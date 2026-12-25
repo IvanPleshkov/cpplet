@@ -16217,7 +16217,7 @@ namespace {
 bool extract_function_template_shape(
     const Node& template_decl,
     std::vector<const Node*>& out_param_types,
-    std::unordered_set<std::string_view>& out_type_param_names,
+    std::unordered_set<std::string_view>& out_param_names,
     bool* out_trailing_pack = nullptr) {
     if (template_decl.kind != NodeKind::TemplateDecl) return false;
     if (template_decl.children.size() < 2) return false;
@@ -16245,20 +16245,9 @@ bool extract_function_template_shape(
     const Node& param_list = *wrapped.children[pl_idx];
     if (param_list.kind != NodeKind::ParamList) return false;
 
-    for (const auto& p : params.children) {
-        if (p->kind != NodeKind::TemplateTypeParam) continue;
-        if (p->children.empty()) continue;
-        if (p->children[0]->kind != NodeKind::NameRef) continue;
-        out_type_param_names.insert(p->children[0]->text);
-    }
-    // NOTE: NTTPs (`template<int N>`) are intentionally NOT added
-    // here. `extract_function_template_shape` feeds the
-    // `is_more_specialized` comparison; including NTTP names there
-    // would make the absorption test treat NameRef-of-NTTP slots as
-    // wild-card-deducible, biasing specialization ordering. The
-    // per-call deduction path (`deduce_template_args` above)
-    // separately collects NTTP names so array-size deduction
-    // (`f(T (&arr)[N])`) works at call time.
+    // Each kind of parameter is deduced ([temp.deduct.partial]/2): `f(X<N>)` takes `f(X<0>)`,
+    // and `f(C<T>)` takes `f(X<T>)`.
+    collect_deducible_param_names(params, out_param_names, nullptr);
     for (const auto& pd : param_list.children) {
         if (pd->kind != NodeKind::ParamDecl) continue;
         if (pd->children.empty()) continue;

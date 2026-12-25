@@ -1,0 +1,68 @@
+// Of two function templates the more specialised one is called ([temp.func.order]),
+// and each kind of template parameter is deduced for that: `X<N>` takes `X<0>`,
+// `X<N, M>` takes `X<N, N>`, `C<T>` takes `Box<T>`. Only type parameters were, and
+// neither of the two was called: "call target unresolved".
+// g++ and clang++: 42.
+template <int N> struct Index {};
+template <int N> inline constexpr Index<N> index{};
+template <int N, int M> struct Pair {};
+template <int... N> struct List {};
+template <class T> struct Box {};
+template <class T> struct Other {};
+enum class E { a, b };
+template <E e> struct Tag {};
+int g, h;
+template <int* p> struct Address {};
+template <class T, int N> struct Vec {};
+constexpr int zero = 0;
+
+template <class T> int first(Index<0>, T) { return 1; }
+template <int N, class T> int first(Index<N>, T) { return 2; }
+template <class T, int N> int last(T, const Index<N>&) { return 2; }
+template <class T> int last(T, const Index<zero>&) { return 1; }
+template <int N> int same(Pair<N, N>) { return 1; }
+template <int N, int M> int same(Pair<N, M>) { return 2; }
+template <int N> int twice(Index<N>, Index<N>) { return 1; }
+template <int N, int M> int twice(Index<N>, Index<M>) { return 2; }
+template <int... M> int head(List<0, M...>) { return 1; }
+template <int N, int... M> int head(List<N, M...>) { return 2; }
+template <class T> int box(Box<T>) { return 1; }
+template <template <class> class C, class T> int box(C<T>) { return 2; }
+template <class T> int tag(Tag<E::a>, T) { return 1; }
+template <E e, class T> int tag(Tag<e>, T) { return 2; }
+template <class T> int address(Address<&g>*, T) { return 1; }
+template <int* p, class T> int address(Address<p>*, T) { return 2; }
+template <class T, int N> int operator+(Vec<T, N>, Vec<T, N>) { return 2; }
+template <class T> int operator+(Vec<T, 2>, Vec<T, 2>) { return 1; }
+
+struct S {
+    int k;
+    template <class... A> constexpr explicit S(Index<0>, A&&... a) : k((0 + ... + a)) {}
+    template <int N, class... A> constexpr explicit S(Index<N>, A&&... a) : S(index<N - 1>, 10, a...) {}
+    template <class T> int f(Index<0>, T) const { return 1; }
+    template <int N, class T> int f(Index<N>, T) const { return 2; }
+    template <class T> static int s(T, Vec<T, 3>) { return 1; }
+    template <class T, int N> static int s(T, Vec<T, N>) { return 2; }
+    int within() const { return f(Index<0>(), 1) * 10 + s(1, Vec<int, 4>()); }
+};
+constexpr S two(index<2>, 1);
+static_assert(two.k == 21);
+
+int main() {
+    if (first(Index<0>(), 1) != 1 || first(Index<3>(), 1) != 2) return 50;
+    if (last(1, Index<0>()) != 1 || last(1, Index<3>()) != 2) return 51;
+    if (same(Pair<1, 1>()) != 1 || same(Pair<1, 2>()) != 2) return 52;
+    if (twice(Index<1>(), Index<1>()) != 1 || twice(Index<1>(), Index<2>()) != 2) return 53;
+    if (head(List<0, 1>()) != 1 || head(List<1>()) != 2) return 54;
+    if (box(Box<int>()) != 1 || box(Other<int>()) != 2) return 55;
+    if (tag(Tag<E::a>(), 1) != 1 || tag(Tag<E::b>(), 1) != 2) return 56;
+    Address<&g> a;
+    Address<&h> b;
+    if (address(&a, 1) != 1 || address(&b, 1) != 2) return 57;
+    if (Vec<int, 2>() + Vec<int, 2>() != 1 || Vec<int, 3>() + Vec<int, 3>() != 2) return 58;
+    S s(index<0>, 1, 2);
+    if (s.k != 3 || S(index<1>, 1).k != 11) return 59;
+    if (s.f(Index<0>(), 1) != 1 || s.f(Index<1>(), 1) != 2) return 60;
+    if (S::s(1, Vec<int, 3>()) != 1 || s.within() != 12) return 61;
+    return 42;
+}
