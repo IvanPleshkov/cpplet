@@ -1,0 +1,60 @@
+// A path that begins with an alias of a class names what it names behind the class
+// ([dcl.typedef]/2, [class.qual]): with `using A = S<int>;` the type `A::N::a` is `S<int>::N::a`.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+
+template <class T> struct S {
+    using t = T;
+    struct N {
+        using a = T;
+        using b = t;
+        using p = T*;
+        struct I { using c = T; };
+        template <class U> struct K { using u = U; using w = T; };
+    };
+    template <class U> struct K { using u = U; using w = T; };
+};
+template <class T> struct S<T*> { struct N { using a = char; }; };
+template <> struct S<short> { struct N { using a = float; }; };
+template <class T> struct Seven { static constexpr int n = 1; };
+template <> struct Seven<int> { static constexpr int n = 7; };
+
+using A = S<int>;
+typedef A B;
+using N = A::N;
+using K = A::K<char>;
+namespace ns { using A = S<long>; template <class T> struct V { using v = T; }; using C = V<char>; }
+struct W { using A = S<char>; };
+template <class X> struct D {
+    using A = S<X>;
+    using M = typename A::N;
+    static constexpr bool z = Same<typename A::N::a, X>::v;
+    static bool f() {
+        return Same<typename A::N::I::c, X>::v && Same<typename M::a, X>::v
+            && Same<typename A::template K<char>::w, X>::v;
+    }
+};
+template <class C> bool inner() { return Same<typename C::v::v, char>::v; }
+struct Base : Seven<A::N::a> {};
+int pick(A::N::a) { return 1; }
+int pick(char) { return 2; }
+
+int main() {
+    if (!Same<A::N::a, int>::v || !Same<A::N::b, int>::v || !Same<A::N::p, int*>::v) return 50;
+    if (!Same<A::N::I::c, int>::v || !Same<B::N::a, int>::v) return 51;
+    if (!Same<S<int*>::N::a, char>::v) return 52;
+    using P = S<int*>;
+    using E = S<short>;
+    if (!Same<P::N::a, char>::v || !Same<E::N::a, float>::v) return 53;
+    if (!Same<N::a, int>::v || !Same<N::I::c, int>::v) return 54;
+    if (!Same<K::u, char>::v || !Same<K::w, int>::v) return 55;
+    if (!Same<A::K<char>::u, char>::v || !Same<A::K<char>::w, int>::v) return 56;
+    if (!Same<A::N::K<char>::w, int>::v) return 57;
+    if (!Same<ns::A::N::a, long>::v || !Same<W::A::N::a, char>::v) return 58;
+    if (!D<int>::z || !D<int>::f() || !D<char>::f()) return 59;
+    if (!inner<ns::V<ns::C>>() || !Same<ns::V<ns::C>::v::v, char>::v) return 60;
+    if (Base::n != 7 || Seven<A::N::a>::n != 7) return 61;
+    A::N::a x = 3;
+    if (Seven<decltype(x)>::n != 7 || pick(x) != 1) return 62;
+    return 42;
+}

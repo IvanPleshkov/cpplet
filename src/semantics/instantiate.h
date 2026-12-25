@@ -326,6 +326,11 @@ NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st);
 const Declaration* declaration_past_namespaces(const Node& qname, SymbolTable& st,
                                                std::size_t& k);
 
+// `S<int>::N::a` for `A::N::a` over `using A = S<int>;`, `S<int>::K<char>::u` for
+// `ns::A::K<char>::u` and `S<int>::K` for `A::K`: the path behind the alias it begins
+// with, null when it begins with none.
+NodePtr path_behind_alias(const Node& qname, SymbolTable& st);
+
 // #2172 — the same reduction, null when ANY specialisation pick on the
 // way was UNDECIDED (specialize.h `SpecMatch::undecided`: no
 // specialisation matched only because a non-type argument is not a

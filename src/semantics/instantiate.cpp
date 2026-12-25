@@ -2895,6 +2895,73 @@ const Declaration* declaration_past_namespaces(const Node& qname, SymbolTable& s
     return named;
 }
 
+// See instantiate.h.
+NodePtr path_behind_alias(const Node& qname, SymbolTable& st) {
+    const Node* first = &qname;
+    while ((first->kind == NodeKind::QualifiedName || first->kind == NodeKind::TemplateId)
+           && !first->children.empty() && first->children[0]) {
+        if (first->kind == NodeKind::TemplateId && first->children[0]->kind == NodeKind::NameRef)
+            return nullptr;
+        first = first->children[0].get();
+    }
+    NodePtr path = std::make_unique<Node>();
+    path->kind = NodeKind::QualifiedName;
+    path->start_loc = qname.start_loc;
+    path->end_loc = qname.end_loc;
+    path->tu_index = qname.tu_index;
+    // The names of `n`, a template-id each where it has arguments.
+    const std::function<bool(const Node&)> append = [&](const Node& n) {
+        if (n.kind == NodeKind::QualifiedName)
+            return std::all_of(n.children.begin(), n.children.end(),
+                               [&](const NodePtr& c) { return c && append(*c); });
+        const Declaration* const of = n.kind == NodeKind::TemplateId && n.children.size() == 2
+            && n.children[0] ? class_template_primary(*n.children[0]) : nullptr;
+        // `std::map<K, V>` is one name.
+        if (n.kind == NodeKind::TemplateId && n.children.size() == 2 && n.children[0]
+            && n.children[0]->kind == NodeKind::QualifiedName
+            && (!of || class_scope_around(of->owning_scope))) {
+            if (!append(*n.children[0]) || path->children.back()->kind != NodeKind::NameRef)
+                return false;
+            NodePtr id = deep_copy(n);
+            id->children[0] = std::move(path->children.back());
+            path->children.back() = std::move(id);
+            return true;
+        }
+        path->children.push_back(deep_copy(n));
+        return n.kind == NodeKind::NameRef || n.kind == NodeKind::TemplateId;
+    };
+    path->is_global_qualified = qname.is_global_qualified;
+    if (!append(qname)) return nullptr;
+    bool behind = false;
+    for (int hop = 0; hop < 16; ++hop) {
+        std::size_t k = 0;
+        const Declaration* d = declaration_past_namespaces(*path, st, k);
+        // `W::A` for a member alias `A` of a class `W`.
+        while (d && names_plain_class(*d) && k + 2 < path->children.size()
+               && path->children[k + 1]->kind == NodeKind::NameRef) {
+            std::vector<const Declaration*> found;
+            class_declares_member(*d, path->children[++k]->text, &found);
+            d = found.size() == 1 ? found[0] : nullptr;
+        }
+        const Node* target = d && !d->is_template && d->ast_node
+            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        if (target) target = ast_helpers::peel_cv(target);
+        if (!target || (has_dependent(*target) && !args_are_concrete(*target))) break;
+        const NodePtr from = deep_copy(*path);
+        path->children.clear();
+        path->is_global_qualified =
+            target->kind == NodeKind::QualifiedName && target->is_global_qualified;
+        if (!append(*target)) return nullptr;
+        for (std::size_t i = k + 1; i < from->children.size(); ++i) {
+            if (!append(*from->children[i])) return nullptr;
+            Node& name = *path->children.back();
+            (name.kind == NodeKind::TemplateId ? *name.children[0] : name).resolved_decl = nullptr;
+        }
+        behind = true;
+    }
+    return behind ? std::move(path) : nullptr;
+}
+
 namespace {
 // The class that `n` is pinned to, or an alias in a class like it names, where its
 // members are concrete as written.
@@ -3061,6 +3128,15 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
     if (const Declaration* cls = qname.children[0] ? class_in_instance(*qname.children[0]) : nullptr;
         cls && !names_plain_class(*cls))
         if (NodePtr r = reduce_member_of_class_in_instance(qname, *cls, st)) return r;
+    if (const NodePtr path = path_behind_alias(qname, st)) {
+        if (NodePtr r = try_reduce_qname_member(*path, st)) return r;
+        // Where the member class has an explicit specialisation, that alone decides (wave d13).
+        const Node& first = *path->children[0];
+        const Declaration* const of =
+            first.kind == NodeKind::TemplateId ? pinned_class_template(first) : nullptr;
+        if (of && path->children.size() > 2 && path->children[1]->kind == NodeKind::NameRef
+            && nested_class_member_specialized(st, of, path->children[1]->text)) return nullptr;
+    }
     // A flat chain such as Traits<T>::value_type::first_type must
     // reduce the type-producing prefix before looking up the final
     // member. Its unpinned middle NameRef is not a namespace path.
@@ -3198,67 +3274,6 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
                 nested_path.push_back(qname.children[j]->text);
             }
             head_p = outer;
-        } else if (k == 0 && outer && outer->kind == NodeKind::NameRef
-                   && qname.children[1]) {
-            // Wave d13 residue — `OL::I::type` over `using OL =
-            // O<long>;` beside an explicit specialisation of a member
-            // class `I` of `O`: read it as `O<long>::I::type`, so the
-            // specialisation is decided below as for the written
-            // template-id. Only then — every other alias head keeps its
-            // own route.
-            const Node* tgt = canonical::peel_alias_target(*outer);
-            const Declaration* tmpl =
-                tgt && tgt->kind == NodeKind::TemplateId
-                    ? pinned_class_template(*tgt) : nullptr;
-            if (tmpl && nested_class_member_specialized(
-                            st, tmpl, qname.children[1]->text)) {
-                NodePtr joined = deep_copy(qname);
-                joined->resolved_decl = nullptr;
-                joined->children[0] = deep_copy(*tgt);
-                for (std::size_t j = 1; j < joined->children.size(); ++j) {
-                    if (joined->children[j])
-                        joined->children[j]->resolved_decl = nullptr;
-                }
-                return try_reduce_qname_member(*joined, st);
-            }
-            // #3264 — `NP::J::jt` over `using NP = V<int>::N;`: the
-            // alias names a class nested in an instance, so the path is
-            // the flat `V<int>::N::J::jt` the nested-class walk reads.
-            // Only when that walk decides.
-            if (tgt && tgt->kind == NodeKind::QualifiedName
-                && tgt->children.size() >= 2 && tgt->children.back()
-                && tgt->children.back()->kind == NodeKind::NameRef
-                && std::all_of(tgt->children.begin(), tgt->children.end(),
-                               [](const NodePtr& c) { return c != nullptr; })
-                && std::any_of(tgt->children.begin(),
-                               tgt->children.end() - 1,
-                               [](const NodePtr& c) {
-                                   return c->kind == NodeKind::TemplateId;
-                               })) {
-                NodePtr flat = std::make_unique<Node>();
-                flat->kind = NodeKind::QualifiedName;
-                flat->start_loc = qname.start_loc;
-                flat->end_loc = qname.end_loc;
-                flat->tu_index = qname.tu_index;
-                flat->is_global_qualified = tgt->is_global_qualified;
-                for (const auto& c : tgt->children) {
-                    flat->children.push_back(deep_copy(*c));
-                }
-                bool all = true;
-                for (std::size_t j = 1; j < qname.children.size(); ++j) {
-                    if (!qname.children[j]) {
-                        all = false;
-                        break;
-                    }
-                    flat->children.push_back(deep_copy(*qname.children[j]));
-                    flat->children.back()->resolved_decl = nullptr;
-                }
-                if (all) {
-                    if (NodePtr r = try_reduce_qname_member(*flat, st)) {
-                        return r;
-                    }
-                }
-            }
         }
     }
     // A NameRef head naming a plain (non-template) alias whose chain
