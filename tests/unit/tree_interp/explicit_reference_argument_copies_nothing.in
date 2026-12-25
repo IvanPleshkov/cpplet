@@ -1,0 +1,25 @@
+// `f<const X&>(x)` for `f(T)` binds a reference ([temp.arg.explicit]/3): that `X` cannot be
+// copied does not matter. `f(x)` deduces `X` and copies.
+template <class T> T&& dv() noexcept;
+struct X { int k; X(int v) : k(v) {} X(const X&) = delete; };
+struct M { template <class T> int take(T t) const { return t.k; } template <class T> static int make(T t) { return t.k + 1; } };
+template <class T> int take(T t) { return t.k; }
+template <class T, class U> int both(T t, U u) { return t.k + u.k; }
+template <class T> using Ref = const T&;
+template <class P, class U> concept Taken = requires { take<P>(dv<U>()); };
+template <class P, class U> concept Member = requires (M m) { m.template take<P>(dv<U>()); M::make<P>(dv<U>()); };
+template <class U> concept Deduced = requires { take(dv<U>()); };
+template <class U> concept Half = requires { both<const X&>(dv<U>(), dv<U>()); };
+template <class T> int read(T& t) requires Taken<const T&, T&> { return take<const T&>(t); }
+template <class T> int read(T&) { return -1; }
+
+int main() {
+    if (!Taken<const X&, X&> || !Taken<X&, X&> || !Taken<X&&, X> || !Taken<const X&, X>) return 50;
+    if (!Taken<Ref<X>, X&> || !Taken<Ref<X>, int>) return 51;
+    if (Taken<X, X&> || Taken<const X, X&> || Taken<X&, X> || Taken<X&&, X&>) return 52;
+    if (!Member<const X&, X&> || !Member<Ref<X>, X> || Member<X, X&>) return 53;
+    if (Deduced<X&> || Deduced<X> || Half<X&>) return 54;
+    X x(6);
+    if (read(x) != 6 || M().take<X&>(x) != 6 || M::make<const X&>(x) != 7) return 55;
+    return 42;
+}

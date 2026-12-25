@@ -31587,6 +31587,10 @@ bool takes_a_deleted_copy(const Declaration& d, const std::vector<const Node*>& 
                 : made.ok && made.tree ? parameter_initialised(*made.tree, scope, *args[i], st, scope) : std::nullopt;
             if (initialised == false) return true;
             if (initialised) continue;
+            // `f<const X&>(x)` for `f(T)` copies nothing.
+            const Node* const given = made.ok && made.tree
+                ? peel_type_alias_chain(ast_helpers::peel_cv(made.tree.get()), st, scope, st.instance_registry()) : nullptr;
+            if (given && given->kind == NodeKind::ReferenceType) continue;
         }
         const Node& at = strip_cv_ref(*arg_types[i]);
         if (at.kind != NodeKind::NameRef && at.kind != NodeKind::QualifiedName
