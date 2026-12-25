@@ -1147,6 +1147,8 @@ std::vector<std::string_view>* coro_awaiter_ends = nullptr;
 // The function's full-expressions that suspend (`declare_temporaries`), for
 // the unwind entry.
 std::vector<std::string_view> coro_temporaries;
+// The sink of the pass, for the builders below. Set by `lower_coroutines`.
+Diagnostics* coro_diagnostics = nullptr;
 const Scope* coro_user_body_scope = nullptr;
 // The resume function's scope: a spilled local is already
 // `__frame->member` when the awaiter is typed, and `__frame` is the
@@ -1155,11 +1157,14 @@ const Scope* coro_resume_scope = nullptr;
 
 // The type of an operand in the rewritten body: from the user-body scope
 // (its parameters are still the ramp's names), else from the resume
-// function's (a spilled local reads through `__frame`).
+// function's (a spilled local reads through `__frame`), else by what each
+// name is already bound to: `__frame->promise.yield_value((z, f()))` has
+// names of both.
 NodePtr infer_operand_type(const Node& e, SymbolTable& st) {
     if (NodePtr t = infer_type(e, st, coro_user_body_scope)) return t;
-    if (coro_resume_scope) return infer_type(e, st, coro_resume_scope);
-    return nullptr;
+    if (!coro_resume_scope) return nullptr;
+    if (NodePtr t = infer_type(e, st, coro_resume_scope)) return t;
+    return infer_type(e, st, nullptr);
 }
 
 // The coroutine's promise class (null when `resolve_promise_class`
@@ -1663,6 +1668,33 @@ std::string_view yield_awaiter_member(SymbolTable& st, int state_K, const Node& 
     return yield_spill_field;
 }
 
+// `static_cast<P&>(__cpplet_promise)`: an lvalue of the promise type for a call that is
+// only typed, or built before the frame is.
+NodePtr promise_named_by_class(SymbolTable& st, const Declaration& promise, const Node& at) {
+    auto type = make_name_ref(promise.name, at);
+    type->resolved_decl = const_cast<Declaration*>(&promise);
+    auto obj = make_node(NodeKind::NamedCast, at);
+    obj->text = st.intern("static_cast");
+    obj->keyword_id = KeywordId::StaticCast;
+    obj->children.push_back(make_lvalue_ref_type(*type, at));
+    obj->children.push_back(make_name_ref(st.intern("__cpplet_promise"), at));
+    return obj;
+}
+
+// The type of `__frame->promise.yield_value(V)`. The names of `V` are those of the body, where
+// `__frame` is none: the promise stands there by its class.
+NodePtr yield_call_type(SymbolTable& st, Node& call) {
+    if (coro_promise_cls) {
+        NodePtr& object = call.children[0]->children[0];
+        NodePtr frame_promise = std::move(object);
+        object = promise_named_by_class(st, *coro_promise_cls, call);
+        NodePtr type = infer_operand_type(call, st);
+        object = std::move(frame_promise);
+        if (type) return type;
+    }
+    return infer_operand_type(call, st);
+}
+
 std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
                                          Declaration* frame_decl) {
     std::vector<NodePtr> rep;
@@ -1694,7 +1726,7 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
         // THIS `co_yield` is the call's own result, typed as a
         // `co_await` operand is, in a fresh field of its own.
         if (coro_frame_body_for_spill && !yield_operator_operand) {
-            NodePtr awaiter_type = infer_operand_type(*yield_call, st);
+            NodePtr awaiter_type = yield_call_type(st, *yield_call);
             if (awaiter_type && awaiter_type->kind != NodeKind::ReferenceType) {
                 std::string_view fld = st.intern("__awaiter_" + std::to_string(state_K));
                 if (add_awaiter_field(st, coro_frame_body_for_spill, awaiter_type.get(), fld,
@@ -1706,6 +1738,12 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
                                                   state_K, fld, co, kStoreSlotNumber, kind);
                 }
             }
+            // One `yield_value` of several that return different awaiters, and nobody knows which.
+            if (!awaiter_type && coro_diagnostics
+                && class_functions(st, coro_promise_cls, "yield_value").size() > 1)
+                coro_diagnostics->error({{}, co.start_loc.line, co.start_loc.column},
+                                        "the 'yield_value' that this 'co_yield' calls is not determined, and the"
+                                        " overloads return different types");
         }
         return build_suspend_protocol(st, std::move(yield_call),
                                       frame_decl, state_K, co,
@@ -7129,6 +7167,7 @@ void walk(SymbolTable& st, Node& n, Diagnostics& diag) {
 }  // namespace
 
 void lower_coroutines(SymbolTable& st, Node& root, Diagnostics& diag) {
+    coro_diagnostics = &diag;
     lowering_root = &root;
     walk(st, root, diag);
     lower_class_instance_member_coroutines(st, diag);
@@ -7136,6 +7175,7 @@ void lower_coroutines(SymbolTable& st, Node& root, Diagnostics& diag) {
     lower_coroutine_template_instances(st, root, diag);
     splice_instance_member_frames();   // #1419 — member template instances'
     lowering_root = nullptr;
+    coro_diagnostics = nullptr;
 }
 
 // ============================================================
@@ -8236,13 +8276,7 @@ bool call_template_promise_member(SymbolTable& st, Node& co, const Scope* at) {
         while (fn->kind != ScopeKind::Function) fn = fn->parent;
         move_implicitly_movable_co_return_operands(st, co, fn);
     }
-    auto type = make_name_ref(promise->name, co);
-    type->resolved_decl = const_cast<Declaration*>(promise);
-    auto obj = make_node(NodeKind::NamedCast, co);
-    obj->text = st.intern("static_cast");
-    obj->keyword_id = KeywordId::StaticCast;
-    obj->children.push_back(make_lvalue_ref_type(*type, co));
-    obj->children.push_back(make_name_ref(st.intern("__cpplet_promise"), co));
+    auto obj = promise_named_by_class(st, *promise, co);
     std::vector<NodePtr> args;
     args.push_back(as_one_argument(std::move(co.children[0])));
     co.children[0] = make_call(make_member_access(std::move(obj), member, co),

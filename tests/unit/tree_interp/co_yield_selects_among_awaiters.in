@@ -1,0 +1,46 @@
+// [expr.yield]: `co_yield E` awaits the result of the `yield_value` that `E` selects. Its type was
+// not found for an operand with a parameter and a call, and the first one's awaiter was used.
+#include <coroutine>
+struct S { int id; };
+S mk(int k) { return S{k}; }
+int calls = 0;
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int) { calls += 1; return {}; }
+        std::suspend_never yield_value(const S&) { calls += 10; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Task() { h.destroy(); }
+};
+// The awaiter of `const S&` does not suspend: the body runs to its end.
+bool ran_through(Task t) { const bool r = calls == 10 && t.h.done(); calls = 0; return r; }
+
+Task comma(int z) { co_yield (z, mk(31)); }
+Task comma_of_local(int z) { int y = z; co_yield (y, z, mk(y)); }
+Task conditional(int z) { int y = z; co_yield (y + z ? mk(y) : mk(z)); }
+Task lvalues(S z) { S y = z; co_yield (y.id ? y : z); }
+template <class U> Task in_a_template(U z) { co_yield (z, mk(31)); }
+template <class U> struct K { U u; Task member(U z) { co_yield (z, mk(u)); } };
+Task suspends(int z) { co_yield (mk(z), z); }
+
+int main() {
+    if (!ran_through(comma(1))) return 50;
+    if (!ran_through(comma_of_local(1))) return 51;
+    if (!ran_through(conditional(1))) return 52;
+    if (!ran_through(lvalues(S{1}))) return 53;
+    if (!ran_through(in_a_template(1))) return 54;
+    K<int> k{1};
+    if (!ran_through(k.member(1))) return 55;
+    int c = 2;
+    auto lambda = [c](int z) -> Task { co_yield (z, mk(c)); };
+    if (!ran_through(lambda(1))) return 56;
+    Task t = suspends(1);
+    if (calls != 1 || t.h.done()) return 57;
+    t.h.resume();
+    return t.h.done() ? 42 : 58;
+}
