@@ -340,6 +340,7 @@ struct DeclaredName {
     // #3261 — a class, enumeration or alias: hides a value of an outer
     // frame, not one of its own ([basic.scope.hiding]).
     bool is_type = false;
+    bool is_local = false;
 };
 using ValueScopes = std::vector<std::vector<DeclaredName>>;
 
@@ -357,6 +358,10 @@ bool opens_value_scope(NodeKind k, NodeKind parent) {
         || k == NodeKind::Block
         || k == NodeKind::ClassBody
         || k == NodeKind::NamespaceBody
+        // `for (int i = 0; …)`, `if (T* p = f())`, `catch (E& e)`.
+        || k == NodeKind::ForStmt || k == NodeKind::RangeForStmt || k == NodeKind::TemplateForStmt
+        || k == NodeKind::IfStmt || k == NodeKind::WhileStmt || k == NodeKind::SwitchStmt
+        || k == NodeKind::CatchClause
         // Holds the ParamList, so params land one frame above the body.
         || owns_param_scope(k)
         // Every OTHER parameter list — a prototype's `void g(int X);`,
@@ -390,6 +395,13 @@ bool is_known_value(const ValueScopes& scopes, std::string_view name) {
         }
         if (hidden) return false;
     }
+    return false;
+}
+
+bool is_local_variable(const ValueScopes& scopes, std::string_view name) {
+    for (std::size_t k = scopes.size(); k-- > 0;)
+        for (const DeclaredName& declared : scopes[k])
+            if (declared.name == name && !declared.is_function) return declared.is_local;
     return false;
 }
 
@@ -433,40 +445,37 @@ NodePtr expr_stmt_from_decl(Node& vd, PunctuatorId op) {
     return stmt;
 }
 
-// #3229 — the braced twin: `a * K{1};` folds as
-// `VarDecl(PointerType(NameRef a), NameRef K, InitList)`, a pointer `K`
-// list-initialised. With `a` a value the declaration reading is gone
-// ([stmt.ambig]/1 needs `a` to be a type) and `K{1}` is the right
-// operand, the CallExpr-over-InitList the parser builds for a braced
-// construction everywhere else.
-bool is_mis_folded_braced_product(const Node& vd) {
-    if (vd.kind != NodeKind::VarDecl || vd.is_pack
-        || vd.children.size() != 3) {
-        return false;
-    }
-    const Node* ty = vd.children[0].get();
-    const Node* name = vd.children[1].get();
-    const Node* init = vd.children[2].get();
-    return ty && name && init && ty->kind == NodeKind::PointerType
-        && ty->children.size() == 1 && ty->children[0]
-        && ty->children[0]->kind == NodeKind::NameRef
-        && name->kind == NodeKind::NameRef
-        && init->kind == NodeKind::InitList;
+// `(x)`, `(x, y)` or `{x}` behind the name of a declarator: the arguments when the
+// name is called.
+bool is_argument_initializer(const Node* init) {
+    return init
+        && (init->kind == NodeKind::ParenExpr
+            || init->kind == NodeKind::InitList      // `a * b, Ty{1, 2};`
+            || (init->kind == NodeKind::ParenGroup
+                && init->children.size() == 1 && init->children[0]
+                && init->children[0]->kind == NodeKind::ArgList));
 }
 
-// `VarDecl(PointerType(a), K, InitList)` → `ExprStmt(BinaryOp(*, a,
-// CallExpr(K, InitList)))`. Steals the nodes out of `vd`.
-NodePtr braced_product_from_decl(Node& vd) {
-    auto call = make_node(NodeKind::CallExpr, *vd.children[1]);
-    call->children.push_back(std::move(vd.children[1]));
-    call->children.push_back(std::move(vd.children[2]));
-    auto bin = make_node(NodeKind::BinaryOp, vd);
-    bin->punct_id = PunctuatorId::Star;
-    bin->children.push_back(std::move(vd.children[0]->children[0]));
-    bin->children.push_back(std::move(call));
-    auto stmt = make_node(NodeKind::ExprStmt, vd);
-    stmt->children.push_back(std::move(bin));
-    return stmt;
+// `T f();`, nothing else in the declaration.
+bool declares_function_without_parameters(const Node& n) {
+    return n.kind == NodeKind::FuncDecl && n.children.size() == 3 && n.children[0] && n.children[1]
+        && n.children[1]->kind == NodeKind::NameRef && n.children[2]
+        && n.children[2]->kind == NodeKind::ParamList
+        && n.children[2]->children.empty()
+        && n.keyword_id == KeywordId::Invalid && !n.is_volatile_method
+        && n.punct_id == PunctuatorId::Invalid && !n.is_noexcept
+        && !n.is_defaulted && !n.is_deleted && !n.is_pure_virtual
+        && !n.is_final;
+}
+
+// `a` and `a`, `N::a` and `N::a`.
+bool is_same_name(const Node& a, const Node& b) {
+    if (a.kind != b.kind || a.children.size() != b.children.size()) return false;
+    if (a.kind == NodeKind::NameRef) return a.text == b.text;
+    if (a.kind != NodeKind::QualifiedName) return false;
+    for (std::size_t k = 0; k < a.children.size(); ++k)
+        if (!a.children[k] || !b.children[k] || !is_same_name(*a.children[k], *b.children[k])) return false;
+    return true;
 }
 
 // A second declarator minted by `multi-decl` from the SAME statement:
@@ -482,7 +491,7 @@ NodePtr braced_product_from_decl(Node& vd) {
 // it the direct-initialised `VarDecl(a, fn, ParenExpr(2))` (several
 // arguments: `ParenGroup(ArgList(…))`); with `fn` a function or a value
 // that is the call `fn(2)`.
-bool is_comma_continuation(const Node& n, std::string_view head,
+bool is_comma_continuation(const Node& n, const Node& head,
                            const ValueScopes& scopes) {
     if (n.kind != NodeKind::VarDecl || n.is_pack
         || (n.children.size() != 2 && n.children.size() != 3)) {
@@ -490,37 +499,21 @@ bool is_comma_continuation(const Node& n, std::string_view head,
     }
     const Node* ty = n.children[0].get();
     const Node* nm = n.children[1].get();
-    if (!ty || !nm || ty->kind != NodeKind::NameRef || ty->text != head
-        || nm->kind != NodeKind::NameRef) {
+    if (!ty || !nm || !is_same_name(*ty, head) || nm->kind != NodeKind::NameRef) {
         return false;
     }
     if (n.children.size() == 2) return is_known_value(scopes, nm->text);
     // The head is a value, so nothing in this statement declares: the
     // parenthesised operand is a call or, for a type `fn`, a functional
     // cast (`a * b, fn(2);` constructs a temporary).
-    const Node* init = n.children[2].get();
-    return init
-        && (init->kind == NodeKind::ParenExpr
-            || init->kind == NodeKind::InitList      // `a * b, Ty{1, 2};`
-            || (init->kind == NodeKind::ParenGroup
-                && init->children.size() == 1 && init->children[0]
-                && init->children[0]->kind == NodeKind::ArgList));
+    return is_argument_initializer(n.children[2].get());
 }
 
 // `a * b, fz();`: the empty parentheses make the replayed declarator a
 // function declaration, `FuncDecl(NameRef a, NameRef fz, ParamList)`;
 // with the head a value it is the call `fz()`.
-bool is_empty_call_continuation(const Node& n, std::string_view head) {
-    return n.kind == NodeKind::FuncDecl && n.children.size() == 3
-        && n.children[0] && n.children[0]->kind == NodeKind::NameRef
-        && n.children[0]->text == head && n.children[1]
-        && n.children[1]->kind == NodeKind::NameRef && n.children[2]
-        && n.children[2]->kind == NodeKind::ParamList
-        && n.children[2]->children.empty()
-        && n.keyword_id == KeywordId::Invalid && !n.is_volatile_method
-        && n.punct_id == PunctuatorId::Invalid && !n.is_noexcept
-        && !n.is_defaulted && !n.is_deleted && !n.is_pure_virtual
-        && !n.is_final;
+bool is_empty_call_continuation(const Node& n, const Node& head) {
+    return declares_function_without_parameters(n) && is_same_name(*n.children[0], head);
 }
 
 // The operand a continuation accepted above stands for: the name, or
@@ -553,8 +546,7 @@ NodePtr comma_continuation_operand(Node& n) {
 // Absorb the continuation declarators that follow the just-rescued
 // `ExprStmt` at `i` into the comma expression the source spelled:
 // `ExprStmt(a * b)` + `VarDecl(a, c)` → `ExprStmt(CommaExpr(a * b, c))`.
-void absorb_comma_continuations(ChildList& children, std::size_t i,
-                                std::string_view head,
+void absorb_comma_continuations(ChildList& children, std::size_t i, const Node& head,
                                 const ValueScopes& scopes) {
     Node& stmt = *children[i];
     std::vector<NodePtr> tail;
@@ -573,6 +565,39 @@ void absorb_comma_continuations(ChildList& children, std::size_t i,
     stmt.children.refresh_kind(0);
     children.erase(children.begin() + static_cast<std::ptrdiff_t>(i + 1),
                    children.begin() + static_cast<std::ptrdiff_t>(j));
+}
+
+// `a * f(x);`, `a && f();`: the rules see a pointer `f` with an initializer, or a
+// function `f` that returns a reference. With `a` a value it is the call `f(x)` behind
+// an operator ([stmt.ambig]/1), which is returned; Invalid for another shape.
+PunctuatorId mis_folded_call(const Node& n) {
+    const bool shaped = n.kind == NodeKind::VarDecl
+        ? !n.is_pack && n.children.size() == 3 && n.children[1]
+            && n.children[1]->kind == NodeKind::NameRef && is_argument_initializer(n.children[2].get())
+        : declares_function_without_parameters(n);
+    const Node* const type = shaped ? n.children[0].get() : nullptr;
+    if (!type || type->children.size() != 1 || !type->children[0]
+        || (type->children[0]->kind != NodeKind::NameRef
+            && type->children[0]->kind != NodeKind::QualifiedName)) return PunctuatorId::Invalid;
+    return type->kind == NodeKind::PointerType ? PunctuatorId::Star
+        : type->kind == NodeKind::ReferenceType ? type->punct_id : PunctuatorId::Invalid;
+}
+
+NodePtr call_statement_from_decl(Node& n, PunctuatorId op) {
+    auto bin = make_node(NodeKind::BinaryOp, n);
+    bin->punct_id = op;
+    bin->children.push_back(std::move(n.children[0]->children[0]));
+    bin->children.push_back(comma_continuation_operand(n));
+    auto stmt = make_node(NodeKind::ExprStmt, n);
+    stmt->children.push_back(std::move(bin));
+    return stmt;
+}
+
+// The nodes that hold statements, which a declaration of a function in them is not.
+bool holds_statements(NodeKind k) {
+    return k == NodeKind::Block || k == NodeKind::IfStmt || k == NodeKind::ForStmt
+        || k == NodeKind::RangeForStmt || k == NodeKind::TemplateForStmt || k == NodeKind::WhileStmt
+        || k == NodeKind::DoStmt || k == NodeKind::SwitchStmt || k == NodeKind::LabelStmt;
 }
 
 // #3275 — the last operand when no declarator starts it. In `a * b, fn(2) +
@@ -719,45 +744,94 @@ void append_split_operands(ChildList& children, std::size_t i,
                    children.begin() + static_cast<std::ptrdiff_t>(end));
 }
 
+using TypeNames = std::unordered_set<std::string_view>;
+
+// Is `a` in the type `a&&` or `a*` a value? A name that nothing in the program declares
+// as a type is one: also a member of a base, or of the class further down. A local
+// variable may have the name of a type of another scope.
+bool refers_to_value(const Node& type, const ValueScopes& scopes, const TypeNames& types) {
+    const Node* name = type.children[0].get();
+    if (name->kind == NodeKind::NameRef && is_local_variable(scopes, name->text)) return true;
+    if (name->kind == NodeKind::QualifiedName && !name->children.empty())
+        name = name->children.back().get();
+    return name && name->kind == NodeKind::NameRef && !types.count(name->text)
+        && name->text.rfind("__builtin_", 0) != 0;      // `__builtin_va_list`
+}
+
+// The operands of a comma expression from `k` on that a declarator was read in:
+// `a &&`, `f`, `(x)` and `a *`, `b` become an operator, and `a && g(y);`, the last
+// one, a statement.
+void fold_loose_operands(ChildList& children, std::size_t k,
+                         const ValueScopes& scopes, const TypeNames& types) {
+    for (; k < children.size() && children[k]; k += 2) {        // operand, `,`
+        Node& n = *children[k];
+        if (const PunctuatorId op = mis_folded_call(n);
+            op != PunctuatorId::Invalid && refers_to_value(*n.children[0], scopes, types)) {
+            children[k] = call_statement_from_decl(n, op);
+            children.refresh_kind(k);
+            return;
+        }
+        if (const PunctuatorId op = mis_folded_binary_op(n);
+            op != PunctuatorId::Invalid && is_known_value(scopes, n.children[0]->children[0]->text)
+            && is_known_value(scopes, n.children[1]->text)) {
+            children[k] = expr_stmt_from_decl(n, op);
+            children.refresh_kind(k);
+            return;
+        }
+        if ((n.kind == NodeKind::ReferenceType || n.kind == NodeKind::PointerType) && n.children.size() == 1
+            && n.children[0] && k + 2 < children.size() && children[k + 1]
+            && children[k + 1]->kind == NodeKind::NameRef && children[k + 2]) {
+            const Node& next = *children[k + 2];
+            const bool no_arguments = next.kind == NodeKind::ParenGroup && next.children.empty();
+            const bool call = no_arguments || is_argument_initializer(&next);
+            if (call ? !refers_to_value(n, scopes, types)
+                     : !is_comma(&next) || n.children[0]->kind != NodeKind::NameRef
+                           || !is_known_value(scopes, n.children[0]->text)
+                           || !is_known_value(scopes, children[k + 1]->text)) return;
+            auto bin = make_node(NodeKind::BinaryOp, n);
+            bin->punct_id = n.kind == NodeKind::PointerType ? PunctuatorId::Star : n.punct_id;
+            bin->children.push_back(std::move(n.children[0]));
+            if (call) {
+                Node declarator;
+                declarator.kind = no_arguments ? NodeKind::FuncDecl : NodeKind::VarDecl;
+                declarator.children.push_back(nullptr);
+                declarator.children.push_back(std::move(children[k + 1]));
+                declarator.children.push_back(std::move(children[k + 2]));
+                bin->children.push_back(comma_continuation_operand(declarator));
+            } else {
+                bin->children.push_back(std::move(children[k + 1]));
+            }
+            children[k] = std::move(bin);
+            children.refresh_kind(k);
+            children.erase(children.begin() + static_cast<std::ptrdiff_t>(k + 1),
+                           children.begin() + static_cast<std::ptrdiff_t>(k + (call ? 3 : 2)));
+        }
+        if (k + 1 >= children.size() || !is_comma(children[k + 1].get())) return;
+    }
+}
+
 // The replayed head `NameRef a` after the statement rescued at `i`.
-void absorb_split_operands(ChildList& children, std::size_t i,
-                          std::string_view head) {
+void absorb_split_operands(ChildList& children, std::size_t i, const Node& head,
+                           const ValueScopes& scopes, const TypeNames& types) {
     if (i + 1 >= children.size() || !children[i + 1]
-        || children[i + 1]->kind != NodeKind::NameRef
-        || children[i + 1]->text != head) return;
+        || !is_same_name(*children[i + 1], head)) return;
+    fold_loose_operands(children, i + 2, scopes, types);
     const auto ops = split_operands(children, i + 2);
     if (!ops.empty()) append_split_operands(children, i, ops);
 }
 
 // `PointerType(a), NameRef b, `,`, …` at `i`: the head itself is loose.
-bool rescue_loose_product(ChildList& children, std::size_t i,
-                          const ValueScopes& scopes) {
-    if (i + 3 >= children.size()) return false;
-    Node* ty = children[i].get();
-    const Node* b = children[i + 1].get();
-    const Node* comma = children[i + 2].get();
-    if (!ty || !b || ty->children.size() != 1 || !ty->children[0]
-        || ty->children[0]->kind != NodeKind::NameRef
-        || b->kind != NodeKind::NameRef || !is_comma(comma)) return false;
-    PunctuatorId op = PunctuatorId::Star;
-    if (ty->kind == NodeKind::ReferenceType) {
-        op = ty->punct_id;
-        if (op != PunctuatorId::Amp && op != PunctuatorId::LogicalAnd) {
-            return false;
-        }
-    } else if (ty->kind != NodeKind::PointerType) {
-        return false;
-    }
-    if (!is_known_value(scopes, ty->children[0]->text)
-        || !is_known_value(scopes, b->text)) return false;
-    const auto ops = split_operands(children, i + 3);
+bool rescue_loose_head(ChildList& children, std::size_t i,
+                       const ValueScopes& scopes, const TypeNames& types) {
+    const NodeKind kind = children[i]->kind;
+    if (kind != NodeKind::ReferenceType && kind != NodeKind::PointerType) return false;
+    fold_loose_operands(children, i, scopes, types);
+    if (children[i]->kind != NodeKind::BinaryOp || i + 1 >= children.size()
+        || !is_comma(children[i + 1].get())) return false;
+    const auto ops = split_operands(children, i + 2);
     if (ops.empty()) return false;
-    auto bin = make_node(NodeKind::BinaryOp, *ty);
-    bin->punct_id = op;
-    bin->children.push_back(std::move(ty->children[0]));
-    bin->children.push_back(std::move(children[i + 1]));
-    auto stmt = make_node(NodeKind::ExprStmt, *ty);
-    stmt->children.push_back(std::move(bin));
+    auto stmt = make_node(NodeKind::ExprStmt, *children[i]);
+    stmt->children.push_back(std::move(children[i]));
     children[i] = std::move(stmt);
     children.refresh_kind(i);
     append_split_operands(children, i, ops);
@@ -782,10 +856,9 @@ bool rescue_loose_product(ChildList& children, std::size_t i,
 // a type that shadows the function — a template parameter, a member
 // typedef, a block-scope class, a reopened namespace's class — on the
 // declaration reading without modelling any of those scopes.
-using TypeNames = std::unordered_set<std::string_view>;
 
-// The name a declaration introduces as a TYPE (or may introduce: a
-// using-declaration can name either, and counts). Empty otherwise.
+// The name a declaration introduces as a TYPE. Empty otherwise; a
+// using-declaration names a type that is declared elsewhere.
 void add_declared_type_name(const Node& n, TypeNames& out) {
     auto add_last_component = [&](const Node* c) {
         if (!c) return;
@@ -800,7 +873,6 @@ void add_declared_type_name(const Node& n, TypeNames& out) {
         case NodeKind::ClassDecl:
         case NodeKind::EnumDecl:
         case NodeKind::UsingAliasDecl:
-        case NodeKind::UsingDecl:
             if (!n.children.empty()) add_last_component(n.children[0].get());
             return;
         case NodeKind::TypedefDecl:
@@ -810,11 +882,6 @@ void add_declared_type_name(const Node& n, TypeNames& out) {
             return;
         case NodeKind::TemplateTypeParam:
         case NodeKind::TemplateTemplateParam:
-        // A CONSTRAINED type parameter (`template <C T>`,
-        // `template <Same<int> T>`) folds to the non-type shape
-        // `(NameRef C, NameRef T)`; collecting a real non-type
-        // parameter's name only makes the rescue more conservative.
-        case NodeKind::TemplateNonTypeParam:
             for (const auto& c : n.children) {
                 if (c && c->kind == NodeKind::NameRef && !c->text.empty()) {
                     out.insert(c->text);
@@ -838,10 +905,32 @@ void add_declared_type_name(const Node& n, TypeNames& out) {
     }
 }
 
-void collect_type_names(const Node& n, TypeNames& out) {
+void collect_concept_names(const Node& n, TypeNames& out) {
+    if (n.kind == NodeKind::ConceptDecl && !n.children.empty() && n.children[0])
+        out.insert(n.children[0]->text);
+    else if (n.kind == NodeKind::NamespaceDecl || n.kind == NodeKind::TemplateDecl
+             || rules::is_decl_scope_kind(n.kind))
+        for (const auto& c : n.children)
+            if (c) collect_concept_names(*c, out);
+}
+
+// Is `C`, `C<int>` or `N::C` the name of a concept?
+bool names_concept(const Node* n, const TypeNames& concepts) {
+    while (n && !n->children.empty()
+           && (n->kind == NodeKind::TemplateId || n->kind == NodeKind::QualifiedName))
+        n = (n->kind == NodeKind::TemplateId ? n->children.front() : n->children.back()).get();
+    return n && n->kind == NodeKind::NameRef && concepts.count(n->text);
+}
+
+void collect_type_names(const Node& n, const TypeNames& concepts, TypeNames& out) {
+    // `template <C T>` and `template <Same<int> T>` declare a type, but have the
+    // shape of `template <E e>`.
+    if (n.kind == NodeKind::TemplateNonTypeParam && n.children.size() > 1 && n.children[1]
+        && n.children[1]->kind == NodeKind::NameRef && names_concept(n.children[0].get(), concepts))
+        out.insert(n.children[1]->text);
     add_declared_type_name(n, out);
     for (const auto& c : n.children) {
-        if (c) collect_type_names(*c, out);
+        if (c) collect_type_names(*c, concepts, out);
     }
 }
 
@@ -1153,6 +1242,25 @@ void rescue_parenthesized_param_name(Node& pd, const TypeNames& types) {
     pd.children.push_back(std::move(id));
 }
 
+// The variables that have no declarator of their own: `auto [a, b] = …`, `for (int i : v)`
+// and the captures of a lambda.
+void add_undeclared_variables(const Node& n, NodeKind parent, ValueScopes& scopes) {
+    auto add = [&](const Node* name) {
+        if (name && name->kind == NodeKind::NameRef && !scopes.empty())
+            scopes.back().push_back({name->text, false, false, true});
+    };
+    if (n.kind == NodeKind::BracketGroup
+        && (parent == NodeKind::StructuredBindingDecl || parent == NodeKind::RangeForStmt
+            || parent == NodeKind::TemplateForStmt)) {
+        for (const auto& c : n.children) add(c.get());
+    } else if (n.kind == NodeKind::Capture && !n.children.empty()) {
+        add(n.children[0].get());
+    } else if ((n.kind == NodeKind::RangeForStmt || n.kind == NodeKind::TemplateForStmt)
+               && n.children.size() > 1) {
+        add(n.children[1].get());
+    }
+}
+
 // The types a declaration statement of a block names: `struct a {…};`,
 // `enum a {…};`, `using a = …;`, `typedef … a;`. Asked before the node's own
 // frame opens, so they land in the block's.
@@ -1180,8 +1288,11 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
     if (frame) scopes.emplace_back();
     if (std::string_view name = declared_value_name(node);
         !name.empty() && !scopes.empty()) {
-        scopes.back().push_back({name, false});
+        const bool local = !rules::is_decl_scope_kind(parent) && parent != NodeKind::ClassBody
+            && parent != NodeKind::TemplateDecl;
+        scopes.back().push_back({name, false, false, local});
     }
+    add_undeclared_variables(node, parent, scopes);
     add_block_type_names(node, parent, scopes);
 
     // Children in source order, so a candidate only sees the value
@@ -1191,27 +1302,23 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
         Node* c = children[i].get();
         if (!c) continue;
         const PunctuatorId op = mis_folded_binary_op(*c);
-        if (op != PunctuatorId::Invalid
-            && is_known_value(scopes, c->children[0]->children[0]->text)
-            && is_known_value(scopes, c->children[1]->text)) {
-            const std::string_view head = c->children[0]->children[0]->text;
-            children[i] = expr_stmt_from_decl(*c, op);
+        const PunctuatorId call = holds_statements(node.kind) ? mis_folded_call(*c) : PunctuatorId::Invalid;
+        if ((op != PunctuatorId::Invalid
+             && is_known_value(scopes, c->children[0]->children[0]->text)
+             && is_known_value(scopes, c->children[1]->text))
+            || (call != PunctuatorId::Invalid
+                && refers_to_value(*c->children[0], scopes, types))) {
+            const Node& head = *c->children[0]->children[0];
+            children[i] = op != PunctuatorId::Invalid ? expr_stmt_from_decl(*c, op)
+                                                      : call_statement_from_decl(*c, call);
             children.refresh_kind(i);
             absorb_comma_continuations(children, i, head, scopes);
             if (node.kind == NodeKind::Block) {
-                absorb_split_operands(children, i, head);
+                absorb_split_operands(children, i, head, scopes, types);
             }
             c = children[i].get();
         } else if (node.kind == NodeKind::Block
-                   && rescue_loose_product(children, i, scopes)) {
-            c = children[i].get();
-        } else if (node.kind == NodeKind::Block
-                   && is_mis_folded_braced_product(*c)
-                   && !types.count(c->children[0]->children[0]->text)
-                   && is_known_value(scopes,
-                                     c->children[0]->children[0]->text)) {
-            children[i] = braced_product_from_decl(*c);
-            children.refresh_kind(i);
+                   && rescue_loose_head(children, i, scopes, types)) {
             c = children[i].get();
         } else if (node.kind == NodeKind::Block) {
             const Node* head = call_declarator_head(*c);
@@ -1251,8 +1358,10 @@ void parser_rescue(Node& root) {
     walk(root);
     mark_explicit_class_instantiations(root);
     mark_deduced_function_instantiations(root);
+    TypeNames concepts;
+    collect_concept_names(root, concepts);
     TypeNames types;
-    collect_type_names(root, types);
+    collect_type_names(root, concepts, types);
     ValueScopes scopes;
     TypeNames values;
     collect_value_names(root, values);

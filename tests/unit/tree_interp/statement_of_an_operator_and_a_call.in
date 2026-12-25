@@ -1,0 +1,99 @@
+// [stmt.ambig]/1: `n && f(x);`, `n * f();` and `n & f(x), g(y);` declare something only
+// when `n` is a type. Of a variable `n` each is an expression with calls in it.
+int calls = 0;
+int f(int x) { calls += x; return 1; }
+int g() { calls += 5; return 1; }
+int f2(int x, int y) { calls += x * y; return 1; }
+int took(int expected) { int r = calls == expected; calls = 0; return r; }
+
+int global = 1;
+enum { one = 1 };
+namespace N { int n = 1; struct Q { static int m; }; int Q::m = 1; using T = int; }
+using N::n;
+
+int of_a_parameter(int a) {
+    a && f(5);
+    if (!took(5)) return 0;
+    a && g();                       // was a declaration of a function `g`
+    if (!took(5)) return 0;
+    a * f(5);                       // and this of a pointer `f`
+    if (!took(5)) return 0;
+    a * g();
+    if (!took(5)) return 0;
+    a & f2(1, 5);
+    if (!took(5)) return 0;
+    a && f(2), f(3), g();
+    if (!took(10)) return 0;
+    a && f(2), a && f(3);
+    if (!took(5)) return 0;
+    a * f(2), a * f(3), a && g(), a & f2(2, 3), global;
+    if (!took(16)) return 0;
+    a - 1 && g();
+    if (!took(0)) return 0;
+    for (int i = 0; i < 3; ++i) i && f(i);
+    if (!took(3)) return 0;
+    if (a) a && g(); else a && f(1);
+    if (!took(5)) return 0;
+    goto label;
+label:
+    a && g();
+    switch (a) { case 1: a && f(1); a * f(1); break; default: a && f(9); }
+    return took(7);
+}
+int of_other_scopes() {
+    global && g();
+    one && f(1);
+    n * f(1);
+    N::n && g();
+    N::n * f(1), N::Q::m && f(1);
+    ::N::Q::m & g();
+    if (!took(19)) return 0;
+    auto [p, q] = [] { struct { int a = 1, b = 0; } s; return s; }();
+    p && g();
+    q && f(1);
+    [&] { p * g(); }();
+    [p](auto v) { p && f(1); v && f(1); }(p);
+    return took(12);
+}
+struct A {
+    int run() { late && g(); late * f(1); return late; }
+    int late = 1;
+};
+template <class B> struct D : B {
+    using B::late;
+    int go() { late && g(); this->late && f(1); return late; }
+};
+template <int k, auto l, class... Ts> int of_a_template(Ts... ts) {
+    k && g();
+    l * f(1);
+    ((ts && f(1)), ...);
+    return took(5 + 1 + int(sizeof...(ts)));
+}
+struct Types { using a = int; template <class p> struct In {}; };     // of other scopes
+
+
+
+template <class T> int declarations(T t) {
+    T&& r(f(2));
+    T* p(&t);
+    T& h();                         // a function
+    const T& c(t);
+    N::T&& s(f(3));
+    typedef int (*F)(int); typedef int L[2];
+    F fn = f; F& fr(fn);
+    L list = {1, 2}; L& lr(list);
+    T* braced{&t};
+    return r + *p + c + s + fr(1) + lr[1] + *braced + (took(6) ? 0 : 100);
+}
+int main() {
+    if (!of_a_parameter(1)) return 50;
+    if (!of_other_scopes()) return 51;
+    if (A().run() != 1 || !took(6)) return 52;
+    if (D<A>().go() != 1 || !took(6)) return 53;
+    if (!of_a_template<1, 1>(1, 1L, true)) return 54;
+    if (declarations(4) != 1 + 4 + 4 + 1 + 1 + 2 + 4) return 55;
+    int T = 1;
+    T && g();
+    if (!took(5)) return 56;
+    return 42;
+}
