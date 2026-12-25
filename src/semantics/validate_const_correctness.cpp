@@ -1087,6 +1087,12 @@ const Node* instance_binding_error(const Node& var, SymbolTable& st,
         ? init : nullptr;
 }
 
+bool returns_const_builtin_lvalue(const Node& fn, SymbolTable& st) {
+    if ((fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl) || !child_at(fn, 0)) return false;
+    bool is_const = false;
+    return builtin_scalar_type(child_at(fn, 0), is_const, st) && is_const;
+}
+
 std::string const_mutation_subject(const Node& target) {
     if (target.kind == NodeKind::NameRef && !target.text.empty())
         return "const variable '" + std::string(target.text) + "'";

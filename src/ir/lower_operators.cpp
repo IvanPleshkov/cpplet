@@ -4199,6 +4199,14 @@ void Lowerer::check_constexpr_mutation(const IrNode* target, const Node& src) {
             + const_mutation_subject(*name));
         return;
     }
+    // `get() = 1` with `const int& get();`.
+    if ((target->kind == IrKind::Call || target->kind == IrKind::VirtualCall) && target->callee && target->type
+        && target->type->kind == TypeKind::Reference && target->callee->ast_back
+        && returns_const_builtin_lvalue(*target->callee->ast_back, st_)) {
+        report_lowering_error(diag_loc(src), "cannot modify a const lvalue returned by '"
+            + std::string(target->callee->name) + "'");
+        return;
+    }
     if (target->kind == IrKind::GlobalRef && target->global_ref
         && target->global_ref->is_constexpr && target->type) {
         if (target->type->kind == TypeKind::Reference) {

@@ -57,6 +57,9 @@ struct Scope;
 // unresolved-overload guard with builtin_selected.
 const Node* const_builtin_mutation_target(const Node& op, SymbolTable& st,
                                           const Scope* scope, bool builtin_selected = false);
+// Does the function `fn` return a reference to a const scalar or pointer (`const int& get();`,
+// a deduced `auto&` of a member of a const object)? One-sided.
+bool returns_const_builtin_lvalue(const Node& fn, SymbolTable& st);
 // #888 — the binding checks of the root pass (`T& r = e;` / `T* p = &e;`
 // with `e` a const lvalue, a reference initialised by what it provably cannot
 // bind) for a declaration in a template INSTANCE, which that pass does not

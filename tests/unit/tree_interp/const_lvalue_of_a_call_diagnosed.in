@@ -1,0 +1,23 @@
+// A call that returns `const int&` names no object that may be changed.
+struct S {
+    int v = 7;
+    const int& get() const { return v; }
+    int& get() { return v; }
+    auto& deduced() const { return v; }
+    const int& operator[](int) const { return v; }
+};
+int n = 1;
+const int* const& pointer() { static const int* p = &n; return p; }
+template <class T> const T& same(const T& t) { return t; }
+int main() {
+    S s;
+    const S c;
+    s.get() = 1;
+    c.get() = 2;
+    s.deduced() = 3;
+    ++s.deduced();
+    c[0] += 4;
+    pointer() = nullptr;
+    same(n)--;
+    return s.v;
+}
