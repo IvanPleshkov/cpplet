@@ -1,0 +1,55 @@
+// `f<int>(1, x, 2)` of `template <class P> void f(int, P, ...)`: the parameters are known, `x` has to initialize an
+// `int` ([temp.arg.explicit]/3, [over.match.viable]/2.2). The `...` takes the rest and nothing else.
+template <class T> T&& dv() noexcept;
+struct N {};
+struct Narrow { explicit operator int() const; };
+struct Good { operator int() const; };
+
+template <class P> void one(int, P, ...);
+template <class P> void two(int, P, ...);
+template <class P> void two(N*, P);
+template <class P> void beside(int, P, ...);
+void beside(int, N, ...);
+void beside(int, N);
+template <class P, class Q> void half(P, Q, ...);
+template <class P> void pointed(P*, ...);
+template <class P> void lvalue(P&, ...);
+template <class A, class... P> void pack(A, P...);
+template <class A> void pack(A*);
+template <class A, class... P> void sole(int, A, P...);
+struct M {
+    template <class P> void g(int, P, ...);
+    template <class P> static void s(P, ...);
+};
+
+template <class P, class U> concept One = requires { one<P>(1, dv<U>(), 2); };
+template <class P, class U> concept OneAlone = requires { one<P>(1, dv<U>()); };
+template <class P> concept TooFew = requires { one<P>(1); };
+template <class P, class U> concept Two = requires { two<P>(1, dv<U>(), 2); };
+template <class P, class U> concept Beside = requires { beside<P>(1, dv<U>()); };
+template <class P, class U> concept Half = requires { half<P>(dv<U>(), dv<U>(), 1); };
+template <class P, class U> concept Pointed = requires { pointed<P>(&dv<U&>(), 1); };
+template <class P, class U> concept Lvalue = requires { lvalue<P>(dv<U>(), 1); };
+template <class P, class U> concept Pack = requires { pack<int, P>(1, dv<U>()); };
+template <class P> concept PackTooFew = requires { pack<int, P>(1); };
+template <class P> concept SoleTooFew = requires { sole<int, P, P>(1, 2, P()); };
+template <class P> concept SoleFull = requires { sole<int, P, P>(1, 2, P(), P(), 5); };
+template <class P, class U> concept Member = requires(M& m) { m.g<P>(1, dv<U>(), 2); };
+template <class P, class U> concept Static = requires { M::s<P>(dv<U>(), 2); };
+
+int main() {
+    if (!One<int, int> || !One<int, Good> || !One<N, N> || !One<const int&, double>) return 50;
+    if (One<int, N> || One<int, Narrow> || One<N, int> || One<int*, int> || One<int&, int>) return 51;
+    if (!OneAlone<int, int> || OneAlone<int, N>) return 52;
+    if (TooFew<int>) return 53;
+    if (!Two<int, int> || Two<int, N> || Two<N, int>) return 54;
+    if (!Beside<int, int> || Beside<int, N> || !Beside<N, N>) return 55;
+    if (!Half<int, int> || Half<int, N> || !Half<int, Good>) return 56;
+    if (!Pointed<int, int> || Pointed<int, double> || Pointed<int, const int>) return 57;
+    if (!Lvalue<int, int&> || Lvalue<int, int> || Lvalue<int, double&> || !Lvalue<const int, double&>) return 58;
+    if (!Pack<int, int> || Pack<int, N> || !Pack<N, N>) return 59;
+    if (PackTooFew<int> || PackTooFew<N>) return 60;
+    if (SoleTooFew<int> || !SoleFull<int> || !SoleFull<N>) return 61;
+    if (!Member<int, int> || Member<int, N> || !Static<int, Good> || Static<int, Narrow>) return 62;
+    return 42;
+}

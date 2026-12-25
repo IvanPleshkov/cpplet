@@ -15905,7 +15905,8 @@ const Node* trailing_pack_of_both(const Declaration& d) {
 }
 
 // The types of the first `arity` parameters of the function template `d` with the written template
-// arguments put in, null where one is still dependent. Empty where they are not all read.
+// arguments put in, null where one is still dependent. Empty where they are not all read. What a `...`
+// takes has no parameter: there are fewer types than arguments then.
 }  // namespace
 static void reduce_probe_type(NodePtr& type, SymbolTable& st, const Scope* scope);
 namespace {
@@ -15913,8 +15914,7 @@ std::vector<NodePtr> explicit_template_parameters(const Declaration& d, const No
                                                   SymbolTable& st) {
     std::vector<NodePtr> out;
     if (!tpl_args || tpl_args->kind != NodeKind::TemplateArgList || is_ctor_decl(d) || !d.is_template
-        || !d.template_decl_node || !d.ast_node || d.template_decl_node->children.empty()
-        || decl_has_c_ellipsis(d)) {
+        || !d.template_decl_node || !d.ast_node || d.template_decl_node->children.empty()) {
         return out;
     }
     const Node* tps = d.template_decl_node->children[0].get();
@@ -15922,6 +15922,7 @@ std::vector<NodePtr> explicit_template_parameters(const Declaration& d, const No
     // `template <class... T> void f(const T&...)`: the pack is the last parameter of both lists.
     const Node* const pack = trailing_pack_of_both(d);
     const int fixed = param_count(d) - (pack ? 1 : 0);
+    if (fixed >= 0 && decl_has_c_ellipsis(d)) arity = std::min(arity, static_cast<std::size_t>(fixed));
     if (pack ? fixed > static_cast<int>(arity)
              : verdict_has_pack_param(d) || fixed < static_cast<int>(arity)
                    || param_count_min(d) > static_cast<int>(arity)
@@ -16112,13 +16113,25 @@ bool signature_refused(const Declaration& like, std::vector<NodePtr> params, con
 bool explicit_specialization_refused(const Declaration& d, const Node* tpl_args,
                                      const std::vector<const Node*>& args,
                                      const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope) {
+    // `f<int, char>(1)` of `template <class A, class... P> void f(A, P...)`: a parameter for each type that is written.
+    if (tpl_args && tpl_args->kind == NodeKind::TemplateArgList && trailing_pack_of_both(d)
+        && std::none_of(tpl_args->children.begin(), tpl_args->children.end(), [](const NodePtr& a) {
+               return !a || a->kind == NodeKind::PackExpansion || tree_has_dependent_name_ref(*a); })) {
+        const auto heading = static_cast<int>(d.template_decl_node->children[0]->children.size());
+        const int written = static_cast<int>(tpl_args->children.size()) - heading + 1;   // elements of the pack
+        if (written > 0 && param_count(d) - 1 + written > static_cast<int>(args.size())) return true;
+    }
     std::vector<NodePtr> params = explicit_template_parameters(d, tpl_args, args.size(), st);
-    if (params.empty() || arg_types.size() != args.size()) return false;
+    if (params.empty() || arg_types.size() != args.size() || params.size() > args.size()) return false;
     for (std::size_t i = 0; i < params.size(); ++i) {   // One still deduced may take anything.
         if (!params[i] && !arg_types[i]) return false;
         if (!params[i]) params[i] = deep_copy(*arg_types[i]);
     }
-    return signature_refused(d, std::move(params), args, arg_types, st, scope);
+    if (params.size() == args.size()) return signature_refused(d, std::move(params), args, arg_types, st, scope);
+    std::vector<NodePtr> types;   // of the arguments that a `...` leaves to the parameters
+    for (std::size_t i = 0; i < params.size(); ++i) types.push_back(arg_types[i] ? deep_copy(*arg_types[i]) : nullptr);
+    const std::vector<const Node*> taken(args.begin(), args.begin() + static_cast<std::ptrdiff_t>(params.size()));
+    return signature_refused(d, std::move(params), taken, types, st, scope);
 }
 
 // Of `f(T&&)` and `f(const T&)` in `f<int>(1)`: is the first no worse, as it binds an rvalue where
@@ -32040,6 +32053,8 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
     for (const Declaration* d : cc.functions) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
         if (barred(d)) continue;                // viable or not: the answer
+        if (!d->is_template && !d->is_specialization && !d->specialization_of && explicit_template_args_of(callee))
+            continue;                           // no candidate for `f<int>(x)`
         if (has_rival(d) || behind_a_tie_by_value(*d)) continue;   // not viable or ambiguous
         if (instance_beside_its_template(d, cc.functions)) continue;
         if (candidate_substitution_fails(st, d, args_v, scope,
@@ -32056,7 +32071,8 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
                 || explicit_specialization_no_worse(*winner, *d, explicit_template_args_of(callee), args_v.size(), st)
                 || (d->is_template
                     && takes_each_argument_as_it_is(st, *winner, args_v, arg_types, scope)))) continue;
-        const bool open = decl_has_c_ellipsis(*d) || param_list_has_pack(*d);
+        // The types that `f<int>(1, x, 2)` writes are known beside a `...` or a pack too.
+        const bool open = (decl_has_c_ellipsis(*d) || param_list_has_pack(*d)) && !explicit_template_args_of(callee);
         if ((open || !deduction_fails(d))
             && !candidate_refused_by_proof(st, d, args_v, arg_types,
                                            cc.res.candidates, scope, object_given)) {
@@ -32342,6 +32358,7 @@ bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
     if (!object_given && ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
     int n = static_cast<int>(args.size());
     if (decl_has_c_ellipsis(*d) || param_list_has_pack(*d)) {
+        if (!param_list_has_pack(*d) && n < merged_param_count_min(st, *d, raw)) return true;
         n = std::min(n, parameters_before_a_pack(*d));
     } else {
         const int pc = param_count(*d);
