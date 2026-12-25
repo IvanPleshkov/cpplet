@@ -1,0 +1,51 @@
+// The exception specification of a function that is only declared names its parameters
+// ([basic.scope.param]/1, [except.spec]/2) as that of a definition does.
+struct N { N(int); };
+struct S { void quiet() noexcept; void loud(); int x; };
+long a;
+int g(int) noexcept;
+long g(long);
+int k(int) noexcept;
+int k(char);
+template <class T> T value() noexcept;
+
+void copy(const N& n) noexcept(noexcept(N(n)));
+void make(int i) noexcept(noexcept(N(i)));
+void quiet(S& s) noexcept(noexcept(s.quiet()));
+void loud(S& s) noexcept(noexcept(s.loud()));
+void first(int x, long y) noexcept(noexcept(g(x)));
+void second(int x, long y) noexcept(noexcept(g(y)));
+void hides(int a) noexcept(noexcept(g(a)));      // the parameter
+void outer(int b) noexcept(noexcept(g(a)));      // the variable
+void size(int x) noexcept(sizeof(x) == 4);
+void size(char x) noexcept(sizeof(x) == 4);
+void size(int y) noexcept(sizeof(y) == 4) {}
+template <class T> void copies(const T& t) noexcept(noexcept(T(t)));
+template <class T> void sized(T t) noexcept(sizeof(t) == 4);
+void placeholder(auto t) noexcept(noexcept(k(t)));
+template <class T> struct W {
+    W(T t) noexcept(sizeof(t) == 4);
+    void f(T t) noexcept(sizeof(t) == 4);
+    static void s(T t) noexcept(sizeof(t) == 4);
+};
+struct Made {
+    Made(int i) noexcept(noexcept(g(i)));
+    Made(char c) noexcept(noexcept(new int(c)));
+};
+namespace space { void f(int x, int y) noexcept(noexcept(g(y))); }
+
+int main() {
+    if (!noexcept(copy(value<N&>())) || noexcept(make(1))) return 50;
+    if (!noexcept(quiet(value<S&>())) || noexcept(loud(value<S&>()))) return 51;
+    if (!noexcept(first(1, 2)) || noexcept(second(1, 2))) return 52;
+    if (!noexcept(hides(1)) || noexcept(outer(1))) return 53;
+    if (!noexcept(size(1)) || noexcept(size('c'))) return 54;
+    if (!noexcept(copies(value<N&>())) || !noexcept(sized(1)) || noexcept(sized('c'))) return 55;
+    if (!noexcept(placeholder(1)) || noexcept(placeholder('c'))) return 56;
+    if (!noexcept(W<int>(1)) || noexcept(W<char>('c'))) return 57;
+    if (!noexcept(value<W<int>&>().f(1)) || noexcept(value<W<char>&>().f('c'))) return 58;
+    if (!noexcept(W<int>::s(1)) || noexcept(W<char>::s('c'))) return 59;
+    if (!noexcept(Made(1)) || noexcept(Made('c'))) return 60;
+    if (!noexcept(space::f(1, 1))) return 61;
+    return 42;
+}

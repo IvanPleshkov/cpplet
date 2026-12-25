@@ -2351,9 +2351,10 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
     }
 }
 
-// The scope of the parameters `params` of a declaration without a body, for its trailing requires-clause `clause`,
-// where the clause names one of them ([basic.scope.param]). `register_template_decl` puts it under the template's.
-void scope_clause_of_declaration(SymbolTable& st, const Node* clause, const Node& params, Scope* parent) {
+// The scope of the parameters `params` of a declaration without a body, for its trailing requires-clause or its
+// exception specification `clause`, where that names one of them ([basic.scope.param]): the scope of `node`.
+// `register_template_decl` puts it under the template's.
+void scope_clause_of_declaration(SymbolTable& st, const Node* clause, const Node& params, Scope* parent, const Node* node) {
     if (!clause || params.kind != NodeKind::ParamList) return;
     const auto declares = [](const NodePtr& p, std::string_view name) {
         return p && p->kind == NodeKind::ParamDecl && p->children.size() > 1 && p->children[1]
@@ -2365,8 +2366,8 @@ void scope_clause_of_declaration(SymbolTable& st, const Node* clause, const Node
             || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_one(*c); });
     };
     if (!names_one(*clause)) return;
-    Scope* const scope = st.make_scope(ScopeKind::Function, parent, clause);
-    st.bind_node_scope(clause, scope);
+    Scope* const scope = st.make_scope(ScopeKind::Function, parent, node);
+    st.bind_node_scope(node, scope);
     for (const NodePtr& p : params.children)
         if (p && p->children.size() > 1 && p->children[1] && declares(p, p->children[1]->text))
             st.make_declaration(p->children[1]->text, DeclKind::Variable, scope, p.get())->location = p->start_loc;
@@ -2394,8 +2395,10 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
     decl->is_static_member = parent && parent->kind == ScopeKind::Class
                              && ast_helpers::names_allocation_function(fd.children[1].get());
     decl->trailing_constraint_holder = trailing_requires_clause_of(fd);   // #1124, as above
-    if (fd.children.size() > 2 && fd.children[2])
-        scope_clause_of_declaration(st, decl->trailing_constraint_holder, *fd.children[2], parent);
+    if (fd.children.size() > 2 && fd.children[2]) {
+        scope_clause_of_declaration(st, decl->trailing_constraint_holder, *fd.children[2], parent, decl->trailing_constraint_holder);
+        scope_clause_of_declaration(st, semantics::exception_spec_of(fd), *fd.children[2], parent, &fd);
+    }
     if (fd.keyword_id == KeywordId::Const) {
         decl->is_const_method = true;
     }
@@ -2451,8 +2454,10 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
         decl = st.make_declaration(nm, DeclKind::Function, parent, &cd);
         decl->location = cd.start_loc;
         decl->trailing_constraint_holder = trailing_requires_clause_of(cd);
-        if (cd.kind == NodeKind::CtorDecl && cd.children.size() > 1 && cd.children[1])
-            scope_clause_of_declaration(st, decl->trailing_constraint_holder, *cd.children[1], parent);
+        if (cd.kind == NodeKind::CtorDecl && cd.children.size() > 1 && cd.children[1]) {
+            scope_clause_of_declaration(st, decl->trailing_constraint_holder, *cd.children[1], parent, decl->trailing_constraint_holder);
+            scope_clause_of_declaration(st, semantics::exception_spec_of(cd), *cd.children[1], parent, &cd);
+        }
         decl->is_noexcept = cd.is_noexcept;
         decl->is_deleted = cd.is_deleted;
         decl->deleted_reason = cd.deleted_reason;
@@ -5874,8 +5879,9 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         // No introduced scope (e.g. FuncDecl forward declaration) —
         // still attach the TemplateParams scope so qualified lookup
         // and dumps work.
-        Scope* const own = d->trailing_constraint_holder ? st.scope_for(d->trailing_constraint_holder) : nullptr;
-        if (own && own->parent && own->parent != tparam_scope && own->ast_node == d->trailing_constraint_holder) {
+        for (const Node* const node : {d->trailing_constraint_holder, d->ast_node}) {
+            Scope* const own = node ? st.scope_for(node) : nullptr;
+            if (!own || !own->parent || own->parent == tparam_scope || own->ast_node != node) continue;
             auto& siblings = own->parent->children;
             siblings.erase(std::remove(siblings.begin(), siblings.end(), own), siblings.end());
             own->parent = tparam_scope;
