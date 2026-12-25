@@ -207,6 +207,35 @@ void spell_type(const Node& n, const std::vector<std::string_view>& from,
     out += ')';
 }
 
+// The requires-clause of a declaration or of a template head, spelled as a
+// type is; empty for none.
+std::string spell_clause(const Node& decl,
+                         const std::vector<std::string_view>& from,
+                         const std::vector<std::string_view>& to) {
+    std::string out;
+    for (const auto& c : decl.children) {
+        if (c && c->kind == NodeKind::RequiresClause) spell_type(*c, from, to, out);
+    }
+    return out;
+}
+
+// What a template head asks of its parameters: `template <Small U>` (the
+// concept stands where a non-type parameter has its type) and
+// `template <class U> requires Small<U>`.
+std::string spell_head_constraints(const Node& tpl,
+                                   const std::vector<std::string_view>& from,
+                                   const std::vector<std::string_view>& to) {
+    std::string out;
+    for (const auto& p : tpl.children[0]->children) {
+        if (p && p->kind == NodeKind::TemplateNonTypeParam && !p->children.empty()
+            && p->children[0]) {
+            spell_type(*p->children[0], from, to, out);
+        }
+        out += ';';
+    }
+    return out + spell_clause(tpl, from, to);
+}
+
 // The spelled parameter TYPES of `fn`, joined — parameter names and
 // default arguments are deliberately excluded, they are not part of the
 // signature.
@@ -247,15 +276,17 @@ bool canonical_params(const Node& fn, const ParamTypeSpeller& speller,
 // A template head's parameters, in order: name, flavour, pack-ness.
 // False when any parameter is unnamed (nothing can restate it).
 struct HeadParams {
+    const Node* tpl = nullptr;          // the TemplateDecl
     std::vector<std::string_view> names;
     std::vector<NodeKind> kinds;
     std::vector<bool> packs;
 };
 
 bool head_params(const Node& tpl, HeadParams& out) {
-    if (tpl.kind != NodeKind::TemplateParamList) return false;
+    if (tpl.children[0]->kind != NodeKind::TemplateParamList) return false;
     HeadParams hp;
-    for (const auto& p : tpl.children) {
+    hp.tpl = &tpl;
+    for (const auto& p : tpl.children[0]->children) {
         if (!p) return false;
         const std::string_view n = template_param_name(*p);
         if (n.empty()) return false;
@@ -265,6 +296,15 @@ bool head_params(const Node& tpl, HeadParams& out) {
     }
     out = std::move(hp);
     return true;
+}
+
+template <class Items, class Pred>
+void keep_only(Items& items, Pred pred) {
+    Items kept;
+    for (auto& item : items) {
+        if (pred(item)) kept.push_back(std::move(item));
+    }
+    items = std::move(kept);
 }
 
 // Two heads declare the same parameter shape position by position
@@ -346,6 +386,12 @@ bool step_plain_name(const std::vector<ChildList*>& cur, std::string_view name,
 // { … };`, `template <> struct ns::E<int*> { … };`), read from `cur` =
 // the lists of a namespace the owner walk passed through, `prefix`
 // being the components it walked from there.
+struct ClassCandidate {
+    Node* body;
+    HeadParams head;
+    bool same_constraints;              // as the definition's head has
+};
+
 struct QualComp;
 bool reduce_qualified_class_head(const Node& h,
                                  const std::vector<QualComp>& prefix,
@@ -375,16 +421,15 @@ bool step_template_id(const std::vector<ChildList*>& cur, std::string_view name,
     }
     std::string want;
     spell_type(args, acc.from, acc.to, want);
-    Node* found = nullptr;
-    HeadParams found_head;
+    std::vector<ClassCandidate> found;
     for (ChildList* list : cur) {
         for (auto& d : *list) {
             if (!d || d->kind != NodeKind::TemplateDecl) continue;
-            if (d->children.size() < 2 || !d->children[0] || !d->children[1]) {
+            if (d->children.size() < 2 || !d->children[0] || !d->children.back()) {
                 continue;
             }
             if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
-            Node& cd = *d->children[1];
+            Node& cd = *d->children.back();
             if (cd.kind != NodeKind::ClassDecl) continue;
             if (cd.children.empty() || !cd.children[0]) continue;
             const Node& h = *cd.children[0];
@@ -412,7 +457,7 @@ bool step_template_id(const std::vector<ChildList*>& cur, std::string_view name,
             if (!hargs) {
                 // The primary.
                 if (!restates || hname != name) continue;
-                if (!head_params(*d->children[0], here)) continue;
+                if (!head_params(*d, here)) continue;
                 if (!same_head_shape(here, *head)) continue;
             } else {
                 if (hname != name) continue;
@@ -423,7 +468,7 @@ bool step_template_id(const std::vector<ChildList*>& cur, std::string_view name,
                     // the shape check against the primary's own head
                     // above tells the two apart.
                     if (tpl_empty) continue;
-                    if (!head_params(*d->children[0], here)) continue;
+                    if (!head_params(*d, here)) continue;
                     if (!same_head_shape(here, *head)) continue;
                     std::vector<std::string_view> from = acc.from, to = acc.to;
                     from.insert(from.end(), head->names.begin(),
@@ -443,18 +488,29 @@ bool step_template_id(const std::vector<ChildList*>& cur, std::string_view name,
             }
             Node* body = class_body_of(cd);
             if (!body) continue;              // forward declaration
-            if (found) return false;          // ambiguous — leave it alone
-            found = body;
-            found_head = std::move(here);
+            bool same_constraints = !head;
+            if (head) {
+                std::vector<std::string_view> from = acc.from, to = acc.to;
+                from.insert(from.end(), head->names.begin(), head->names.end());
+                to.insert(to.end(), here.names.begin(), here.names.end());
+                same_constraints = spell_head_constraints(*head->tpl, from, to)
+                                   == spell_head_constraints(*d, {}, {});
+            }
+            found.push_back({body, std::move(here), same_constraints});
         }
     }
-    if (!found) return false;
-    if (head) {
-        acc.from.insert(acc.from.end(), head->names.begin(), head->names.end());
-        acc.to.insert(acc.to.end(), found_head.names.begin(),
-                      found_head.names.end());
+    // Two partial specialisations may differ in their constraints alone
+    // ([temp.spec.partial.general]/2).
+    if (found.size() > 1) {
+        keep_only(found, [](const ClassCandidate& c) { return c.same_constraints; });
     }
-    body_out = found;
+    if (found.size() != 1) return false;      // ambiguous — leave it alone
+    if (head) {
+        const HeadParams& here = found.front().head;
+        acc.from.insert(acc.from.end(), head->names.begin(), head->names.end());
+        acc.to.insert(acc.to.end(), here.names.begin(), here.names.end());
+    }
+    body_out = found.front().body;
     return true;
 }
 
@@ -615,49 +671,69 @@ bool same_member_name(const Node& decl, const Node& def) {
     return same_operator_name(decl, def);
 }
 
-// The bodiless `FuncDecl` in `body` that the out-of-line definition of
-// `name`/`nparams`/`def_sig` belongs to. Reported through `out`; false
-// when there is no unique match. Name + arity decides on its own when it
-// picks out exactly one declaration — that path predates #534 and stays
-// tolerant of spelling differences the renaming map can't express (an
-// alias, say). Only a same-arity overload set falls back to comparing
-// spelled parameter types. Deliberately mutation-free: the caller only
-// rewrites the definition once a target is known, so a definition we
-// can't place is left exactly as the parser produced it (#514) — a
-// half-rewritten put-back used to register its bare name as a
-// namespace-scope function template.
+// The bodiless `FuncDecl` in `body` that the out-of-line definition `def`
+// of `name` belongs to. Reported through `out`; false when there is no
+// unique match. Name + arity decides on its own when it picks out exactly
+// one declaration — that path predates #534 and stays tolerant of spelling
+// differences the renaming map can't express (an alias, say). A same-arity
+// overload set is told apart by the rest of the signature, one part after
+// the other: the spelled parameter types; when no declaration is spelled
+// like the definition, the types themselves (`speller`, #3337); the
+// member's cv- and ref-qualifiers (`S& top();` + `const S& top() const;`,
+// [over.load]/2.1-2.2; lower_collect's #944 asks the same of the IR
+// route); the trailing requires-clause (`int f() requires A<T>;` + `int
+// f() requires B<T>;`, [temp.over.link]/6, #3365). Deliberately
+// mutation-free: the caller only rewrites the definition once a target is
+// known, so a definition we can't place is left exactly as the parser
+// produced it (#514) — a half-rewritten put-back used to register its bare
+// name as a namespace-scope function template.
+//
+// `from` / `to`: the definition's template parameter names and the class's.
 //
 // `want_alt` widens the accepted declaration kind: the instance-side
 // splice (#556) targets a member that may already carry a body, because
 // the primary defined it (in class or out of line), so it accepts both
 // `FuncDecl` and `FuncDef`.
-//
-// `def` (when given) is the definition itself: a same-arity overload set
-// the parameter types cannot split -- `S& top();` + `const S& top()
-// const;`, the `begin()`/`end()` pair of every container -- is then told
-// apart by the member's cv- and ref-qualifiers, which are part of its
-// signature ([over.load]/2.1-2.2; lower_collect's #944 asks the same of
-// the IR route).
-//
-// `speller` (with `def`): when no declaration of the overload set is
-// spelled like the definition, the types themselves decide (#3337).
 bool same_member_quals(const Node& a, const Node& b) {
     return (a.keyword_id == KeywordId::Const)
                == (b.keyword_id == KeywordId::Const)
            && a.punct_id == b.punct_id;
 }
 
+void keep_same_params(std::vector<Slot>& found, const Node& def,
+                      const std::vector<std::string_view>& from,
+                      const std::vector<std::string_view>& to) {
+    const std::string want = spell_params(def, from, to);
+    keep_only(found, [&](const Slot& slot) {
+        return spell_params(*slot.node(), {}, {}) == want;
+    });
+}
+
+void keep_same_signature(std::vector<Slot>& found, const Node& def,
+                         const std::vector<std::string_view>& from,
+                         const std::vector<std::string_view>& to) {
+    if (found.size() > 1) {
+        keep_only(found, [&](const Slot& slot) {
+            return same_member_quals(*slot.node(), def);
+        });
+    }
+    if (found.size() > 1) {
+        const std::string want = spell_clause(def, from, to);
+        keep_only(found, [&](const Slot& slot) {
+            return spell_clause(*slot.node(), {}, {}) == want;
+        });
+    }
+}
+
 bool find_splice_target(Node& body, NodeKind want, NodeKind want_alt,
-                        const Node& name,
-                        std::size_t nparams, const std::string& def_sig,
-                        Slot& out, const Node* def = nullptr,
-                        const ParamTypeSpeller* speller = nullptr) {
-    const std::vector<std::string_view> no_rename;
+                        const Node& name, const Node& def,
+                        const std::vector<std::string_view>& from,
+                        const std::vector<std::string_view>& to,
+                        Slot& out, const ParamTypeSpeller* speller = nullptr) {
     DefLayout lay;
     if (!def_layout(want, lay)) return false;
-    Slot by_arity, by_type, by_quals;
-    std::size_t n_arity = 0, n_type = 0, n_quals = 0;
-    std::vector<Slot> overloads;
+    const std::size_t nparams = param_count(def);
+    std::vector<Slot> found;
     for (std::size_t i = 0; i < body.children.size(); ++i) {
         Slot slot;
         if (!inner_decl_slot(body.children, i, slot)) continue;
@@ -666,52 +742,24 @@ bool find_splice_target(Node& body, NodeKind want, NodeKind want_alt,
         if (fn->children.size() <= lay.param_idx) continue;
         if (!fn->children[lay.name_idx]) continue;
         if (!same_member_name(*fn->children[lay.name_idx], name)) continue;
-        if (param_count(*fn) != nparams) continue;
-        if (n_arity++ == 0) by_arity = slot;
-        overloads.push_back(slot);
-        if (spell_params(*fn, no_rename, no_rename) == def_sig) {
-            if (n_type++ == 0) by_type = slot;
-            if (def && same_member_quals(*fn, *def)) {
-                if (n_quals++ == 0) by_quals = slot;
+        if (param_count(*fn) == nparams) found.push_back(slot);
+    }
+    if (found.size() > 1) {
+        const std::vector<Slot> overloads = found;
+        keep_same_params(found, def, from, to);
+        std::string want_types;
+        if (found.empty() && speller && canonical_params(def, *speller, want_types)) {
+            for (const Slot& slot : overloads) {
+                std::string types;
+                if (!canonical_params(*slot.node(), *speller, types)) return false;
+                if (types == want_types) found.push_back(slot);
             }
         }
+        keep_same_signature(found, def, from, to);
     }
-    if (n_arity == 1) {
-        out = by_arity;
-        return true;
-    }
-    if (n_type == 1) {          // overload set told apart by param types
-        out = by_type;
-        return true;
-    }
-    if (n_quals == 1) {         // ... and by the member's cv / ref
-        out = by_quals;
-        return true;
-    }
-    std::string want_types;
-    if (n_type || !def || !speller
-        || !canonical_params(*def, *speller, want_types)) {
-        return false;
-    }
-    for (const Slot& slot : overloads) {
-        std::string types;
-        if (!canonical_params(*slot.node(), *speller, types)) return false;
-        if (types != want_types) continue;
-        if (n_type++ == 0) by_type = slot;
-        if (same_member_quals(*slot.node(), *def)) {
-            if (n_quals++ == 0) by_quals = slot;
-        }
-    }
-    if (n_type != 1 && n_quals != 1) return false;
-    out = n_type == 1 ? by_type : by_quals;
+    if (found.size() != 1) return false;
+    out = found.front();
     return true;
-}
-
-bool find_splice_target(Node& body, NodeKind want, const Node& name,
-                        std::size_t nparams, const std::string& def_sig,
-                        Slot& out, const Node* def = nullptr) {
-    return find_splice_target(body, want, want, name, nparams, def_sig, out,
-                              def);
 }
 
 // The `ParamDecl` children of a function's ParamList, in order.
@@ -752,21 +800,29 @@ void carry_default_args(Node& decl, Node& def) {
 // `static`/`inline` `DeclModifierList`). Reported through `out` as the
 // `FuncDecl`'s slot, so the splice keeps the in-class head and its
 // modifiers and only swaps the bodiless declaration for the definition.
-// The head's own parameter names come back in `mem_names_out`: the
+// The head's own parameter names come back in its rename map: the
 // definition is free to spell them differently and has to be renamed
 // into the declaration's spelling, exactly as for a class-template
 // parameter. Matched on name + template-parameter arity + function
-// arity; anything short of a unique hit leaves the definition alone.
+// arity, then, among several, on the parameter types and the constraints;
+// anything short of a unique hit leaves the definition alone.
+struct MemberTemplate {
+    Slot slot;
+    const Node* tpl = nullptr;
+    std::vector<std::string_view> from, to;   // renames the definition
+};
+
 bool find_member_template_target(Node& body, const Node& name,
-                                 std::size_t nparams, const Node& template_params,
-                                 Slot& out,
-                                 std::vector<std::string_view>& mem_names_out) {
-    Slot found;
-    std::vector<std::string_view> found_names;
-    std::size_t n = 0;
+                                 const Node& mem, const Node& def,
+                                 const std::vector<std::string_view>& from,
+                                 const std::vector<std::string_view>& to,
+                                 MemberTemplate& out) {
+    const Node& template_params = *mem.children[0];
+    const std::vector<std::string_view> mem_from = param_names(template_params);
+    std::vector<MemberTemplate> found;
     for (auto& d : body.children) {
         if (!d || d->kind != NodeKind::TemplateDecl) continue;
-        if (d->children.size() < 2 || !d->children[0] || !d->children[1]) continue;
+        if (d->children.size() < 2 || !d->children[0]) continue;
         if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
         std::vector<std::string_view> here = param_names(*d->children[0]);
         if (here.size() != template_params.children.size()) continue;
@@ -778,20 +834,37 @@ bool find_member_template_target(Node& body, const Node& name,
                 same_head = false;
         }
         if (!same_head) continue;
-        Slot slot;
-        if (!inner_decl_slot(d->children, 1, slot)) continue;
-        const Node* fn = slot.node();
+        MemberTemplate m;
+        if (!inner_decl_slot(d->children, d->children.size() - 1, m.slot)) continue;
+        const Node* fn = m.slot.node();
         if (!fn || fn->kind != NodeKind::FuncDecl) continue;
         if (fn->children.size() <= 2 || !fn->children[1]) continue;
         if (!same_member_name(*fn->children[1], name)) continue;
-        if (param_count(*fn) != nparams) continue;
-        if (++n > 1) return false;
-        found = slot;
-        found_names = std::move(here);
+        if (param_count(*fn) != param_count(def)) continue;
+        m.tpl = d.get();
+        m.from = from;
+        m.to = to;
+        for (std::size_t k = 0; k < here.size(); ++k) {
+            if (mem_from[k] == here[k]) continue;
+            m.from.push_back(mem_from[k]);
+            m.to.push_back(here[k]);
+        }
+        found.push_back(std::move(m));
     }
-    if (n != 1) return false;
-    out = found;
-    mem_names_out = std::move(found_names);
+    if (found.size() > 1) {
+        keep_only(found, [&](const MemberTemplate& m) {
+            std::vector<Slot> one{m.slot};
+            keep_same_params(one, def, m.from, m.to);
+            return !one.empty()
+                   && same_member_quals(*m.slot.node(), def)
+                   && spell_clause(*m.slot.node(), {}, {})
+                          == spell_clause(def, m.from, m.to)
+                   && spell_head_constraints(*m.tpl, {}, {})
+                          == spell_head_constraints(mem, m.from, m.to);
+        });
+    }
+    if (found.size() != 1) return false;
+    out = std::move(found.front());
     return true;
 }
 
@@ -816,20 +889,20 @@ bool find_member_template_target(Node& body, const Node& name,
 bool try_merge_member_template(ChildList& decls, std::size_t i,
                                const std::vector<ChildList*>& scope) {
     Node& outer = *decls[i];
-    if (outer.children.size() < 2 || !outer.children[0] || !outer.children[1]) {
+    if (outer.children.size() < 2 || !outer.children[0] || !outer.children.back()) {
         return false;
     }
     if (outer.children[0]->kind != NodeKind::TemplateParamList) return false;
-    const bool nested = outer.children[1]->kind == NodeKind::TemplateDecl;
-    Node& mem = nested ? *outer.children[1] : outer;
+    const bool nested = outer.children.back()->kind == NodeKind::TemplateDecl;
+    Node& mem = nested ? *outer.children.back() : outer;
     if (nested) {
-        if (mem.children.size() < 2 || !mem.children[0] || !mem.children[1]) {
+        if (mem.children.size() < 2 || !mem.children[0] || !mem.children.back()) {
             return false;
         }
         if (mem.children[0]->kind != NodeKind::TemplateParamList) return false;
     }
 
-    Node& def = *mem.children[1];
+    Node& def = *mem.children.back();
     if (def.kind != NodeKind::FuncDef) return false;
     if (def.children.size() < 4 || !def.children[1] || !def.children[3]) return false;
     if (!is_function_body(*def.children[3])) return false;
@@ -856,49 +929,36 @@ bool try_merge_member_template(ChildList& decls, std::size_t i,
         if (!flatten_qualifier(*qn.children[k], comps)) return false;
     }
     HeadParams hp;
-    if (nested && !head_params(*outer.children[0], hp)) return false;
+    if (nested && !head_params(outer, hp)) return false;
     Owner owner;
     if (!find_owner_body(scope, comps, nested ? &hp : nullptr, false, owner)) {
         return false;
     }
-    std::vector<std::string_view> names = owner.from, class_names = owner.to;
-    Node* body = owner.body;
-
-    const std::vector<std::string_view> mem_from = param_names(*mem.children[0]);
-    if (mem_from.empty()) return false;
-    Slot target;
-    std::vector<std::string_view> mem_to;
-    if (!find_member_template_target(*body, *qn.children[member_idx],
-                                     param_count(def),
-                                     *mem.children[0], target, mem_to)) {
-        return false;
-    }
-
+    if (param_names(*mem.children[0]).empty()) return false;
     // One rename pass, one concatenated map: [temp.local]/6 forbids a
     // member head from reusing a class parameter's name, so the two
     // halves can never collide on a source name.
-    std::vector<std::string_view> from = names, to = class_names;
-    for (std::size_t k = 0; k < mem_from.size(); ++k) {
-        if (mem_from[k] == mem_to[k]) continue;
-        from.push_back(mem_from[k]);
-        to.push_back(mem_to[k]);
+    MemberTemplate target;
+    if (!find_member_template_target(*owner.body, *qn.children[member_idx], mem,
+                                     def, owner.from, owner.to, target)) {
+        return false;
     }
 
     // `C<T>::f` → `f`. Hoist the bare name out before overwriting the
     // slot: the assignment destroys the QualifiedName it lives in.
     NodePtr bare_name = std::move(qn.children[member_idx]);
     def.children[1] = std::move(bare_name);
-    if (!from.empty()) {
+    if (!target.from.empty()) {
         for (std::size_t k = 0; k < def.children.size(); ++k) {
             if (k == 1 || !def.children[k]) continue;
-            rename_template_params(*def.children[k], from, to);
+            rename_template_params(*def.children[k], target.from, target.to);
         }
     }
-    carry_default_args(*target.node(), def);
+    carry_default_args(*target.slot.node(), def);
 
-    NodePtr fn = std::move(mem.children[1]);
-    ChildList& list = *target.list;
-    auto pos = list.erase(list.begin() + static_cast<std::ptrdiff_t>(target.idx));
+    NodePtr fn = std::move(mem.children.back());
+    ChildList& list = *target.slot.list;
+    auto pos = list.erase(list.begin() + static_cast<std::ptrdiff_t>(target.slot.idx));
     list.insert(pos, std::move(fn));
     return true;
 }
@@ -1076,50 +1136,42 @@ bool try_merge_member_template_specialization(
     return true;
 }
 
-// The bodiless `DtorDecl` in `body`, reported through `out`. A class has
-// at most one destructor, so — unlike a member function — there is no
-// name/arity/type matching to do; the only question is whether the
-// in-class declaration is the bodiless form an out-of-line definition
-// completes. `= default` / `= delete` and an already-defined `DtorDef`
-// are all rejected: the out-of-line definition would be ill-formed, and
-// splicing over one would silently pick a winner.
-bool find_dtor_splice_target(Node& body, Slot& out) {
-    Slot found;
-    std::size_t n = 0;
+// The destructors of `body` of the kind `want` or `want_alt`, each behind
+// its modifiers (`virtual ~C();`, spliced inside so that they stay
+// attached). A class has one, or several prospective ones that differ in
+// the requires-clause ([class.dtor]/4); then the one with the clause of
+// `def` is meant (#3365). False when no single one is left.
+bool find_dtor_splice_target(Node& body, NodeKind want, NodeKind want_alt,
+                             const Node& def,
+                             const std::vector<std::string_view>& from,
+                             const std::vector<std::string_view>& to, Slot& out) {
+    std::vector<Slot> found;
     for (std::size_t i = 0; i < body.children.size(); ++i) {
-        Node* d = body.children[i].get();
-        if (!d) continue;
-        ChildList* list = &body.children;
-        std::size_t idx = i;
-        if (d->kind == NodeKind::DeclModifierList) {
-            // `virtual ~C();` — the declaration hides one level down;
-            // splice inside so the modifiers stay attached.
-            Node* inner = nullptr;
-            for (std::size_t k = 0; k < d->children.size(); ++k) {
-                if (d->children[k]
-                    && d->children[k]->kind == NodeKind::DtorDecl) {
-                    inner = d->children[k].get();
-                    list = &d->children;
-                    idx = k;
-                    break;
-                }
-            }
-            if (!inner) continue;
-            d = inner;
+        Slot slot{&body.children, i};
+        while (slot.node() && slot.node()->kind == NodeKind::DeclModifierList) {
+            ChildList& inner = slot.node()->children;
+            std::size_t k = 0;
+            while (k < inner.size() && (!inner[k] || inner[k]->kind == NodeKind::TokenKw)) ++k;
+            if (k == inner.size()) break;
+            slot = Slot{&inner, k};
         }
-        if (d->kind != NodeKind::DtorDecl) continue;
-        if (d->is_defaulted || d->is_deleted) return false;
-        if (++n > 1) return false;
-        found = Slot{list, idx};
+        const Node* d = slot.node();
+        if (d && (d->kind == want || d->kind == want_alt)) found.push_back(slot);
     }
-    if (n != 1) return false;
-    out = found;
+    if (found.size() > 1) {
+        const std::string clause = spell_clause(def, from, to);
+        keep_only(found, [&](const Slot& slot) {
+            return spell_clause(*slot.node(), {}, {}) == clause;
+        });
+    }
+    if (found.size() != 1) return false;
+    out = found.front();
     return true;
 }
 
 // `template <class T> C<T>::~C() { … }` — the destructor sibling of the
 // member-function merge above. Its parse shape is `OutOfLineDtorDef`
-// (Qualifier, NameRef, Block): no `QualifiedName`, no ParamList, and the
+// (Qualifier, NameRef, Block, …): no `QualifiedName`, no ParamList, and the
 // in-class counterpart it replaces is a `DtorDecl`, not a `FuncDecl`, so
 // it gets its own path rather than a `DefLayout` row. Returns the
 // `DtorDef` to splice in, or null when the shape doesn't unambiguously
@@ -1142,14 +1194,14 @@ NodePtr build_spliced_dtor_def(Node& def,
     rep->is_noexcept = def.is_noexcept;
     rep->children.push_back(std::move(name));
     rep->children.push_back(std::move(block));
-    // `C<T>::~C() noexcept(cond)` — the written condition rides along,
-    // after the body, as the dtor rules place it.
+    // `C<T>::~C() noexcept(cond) requires A<T>` — the written condition
+    // and the requires-clause ride along, after the body, as the dtor
+    // rules place them.
     for (std::size_t k = 3; k < def.children.size(); ++k) {
-        if (!def.children[k] || def.children[k]->kind != NodeKind::NoexceptSpec) continue;
-        NodePtr spec = std::move(def.children[k]);
-        if (names != class_names) rename_template_params(*spec, names, class_names);
-        rep->children.push_back(std::move(spec));
-        break;
+        if (!def.children[k]) continue;
+        NodePtr part = std::move(def.children[k]);
+        if (names != class_names) rename_template_params(*part, names, class_names);
+        rep->children.push_back(std::move(part));
     }
     return rep;
 }
@@ -1433,18 +1485,18 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
     // the owner two template-ids deep.
     if (head && spec_leaves && !inner_head
         && src->kind == NodeKind::TemplateDecl) {
-        if (src->children.size() != 2 || !src->children[0]
+        if (src->children.size() < 2 || !src->children[0]
             || src->children[0]->kind != NodeKind::TemplateParamList
-            || src->children[0]->children.empty() || !src->children[1]) {
+            || src->children[0]->children.empty() || !src->children.back()) {
             return false;
         }
         HeadParams inner;
-        if (!head_params(*src->children[0], inner)) return false;
-        if (src->children[1]->kind != NodeKind::VarDecl) {
-            return try_merge_member_def(scope, src->children[1], head,
+        if (!head_params(*src, inner)) return false;
+        if (src->children.back()->kind != NodeKind::VarDecl) {
+            return try_merge_member_def(scope, src->children.back(), head,
                                         spec_leaves, &inner);
         }
-        return try_merge_static_member_def(scope, src->children[1], head,
+        return try_merge_static_member_def(scope, src->children.back(), head,
                                            spec_leaves, &inner);
     }
     // `constexpr` / `inline` / `consteval` on the definition wrap it in a
@@ -1476,11 +1528,9 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
     }
 
     if (def.kind == NodeKind::OutOfLineDtorDef) {
-        // (Qualifier, NameRef, body, [NoexceptSpec]) — see
-        // `build_spliced_dtor_def`, which carries the specification.
-        if (def.children.size() != 3
-            && !(def.children.size() == 4 && def.children[3]
-                 && def.children[3]->kind == NodeKind::NoexceptSpec)) return false;
+        // (Qualifier, NameRef, body, [NoexceptSpec], [RequiresClause]) —
+        // see `build_spliced_dtor_def`, which carries the last two.
+        if (def.children.size() < 3) return false;
         if (!def.children[0] || !def.children[1] || !def.children[2]) return false;
         if (def.children[1]->kind != NodeKind::NameRef) return false;
         if (!is_function_body(*def.children[2])) return false;
@@ -1490,7 +1540,12 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
         if (!find_owner_body(scope, comps, head, true, owner,
                              inner_head)) return false;
         Slot target;
-        if (!find_dtor_splice_target(*owner.body, target)) return false;
+        if (!find_dtor_splice_target(*owner.body, NodeKind::DtorDecl,
+                                     NodeKind::DtorDecl, def, owner.from,
+                                     owner.to, target)) return false;
+        // A definition of either would be ill-formed, and splicing over
+        // one would silently pick a winner.
+        if (target.node()->is_defaulted || target.node()->is_deleted) return false;
         NodePtr rep = build_spliced_dtor_def(def, owner.from, owner.to,
                                              owner.class_name);
         if (!rep) return false;
@@ -1544,9 +1599,8 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
     Slot target;
     const NodeKind want = is_ctor ? NodeKind::CtorDecl : NodeKind::FuncDecl;
     bool function_typed = false;
-    if (!find_splice_target(*owner.body, want, *member, param_count(def),
-                            spell_params(def, owner.from, owner.to), target,
-                            &def)) {
+    if (!find_splice_target(*owner.body, want, want, *member, def, owner.from,
+                            owner.to, target)) {
         // #2919 — a member declared with a function TYPE (`FT m;` with
         // `typedef int FT(int);`, `decltype(fn) m;`) reads as a VarDecl
         // here, before any lookup. A function definition can complete
@@ -1602,10 +1656,10 @@ bool specialized_in_an_instance(const std::vector<ChildList*>& scope, std::strin
     const auto is_one = [&](const NodePtr& d) {
         if (!d || d->kind != NodeKind::TemplateDecl || d->children.size() < 2 || !d->children[0]
             || !d->children[0]->children.empty()) return false;
-        const Node* n = d->children[1].get();
+        const Node* n = d->children.back().get();
         if (!n || n->kind != NodeKind::TemplateDecl || n->children.size() < 2 || !n->children[0]
             || n->children[0]->children.empty()) return false;
-        n = n->children[1].get();
+        n = n->children.back().get();
         if (!n || n->kind != NodeKind::ClassDecl || n->children.empty()) return false;
         n = n->children[0].get();
         if (n && n->kind == NodeKind::TemplateId && !n->children.empty()) n = n->children[0].get();
@@ -1627,9 +1681,9 @@ bool try_merge_member_class(const std::vector<ChildList*>& scope, NodePtr& slot,
                             const HeadParams* head) {
     const bool is_template = slot->kind == NodeKind::TemplateDecl;
     HeadParams inner;
-    if (is_template && (slot->children.size() < 2 || !slot->children[0] || !slot->children[1]
-                        || !head_params(*slot->children[0], inner) || inner.names.empty())) return false;
-    Node& def = is_template ? *slot->children[1] : *slot;
+    if (is_template && (slot->children.size() < 2 || !slot->children[0] || !slot->children.back()
+                        || !head_params(*slot, inner) || inner.names.empty())) return false;
+    Node& def = is_template ? *slot->children.back() : *slot;
     if (def.kind != NodeKind::ClassDecl || def.children.empty() || !def.children[0]
         || !class_body_of(def)) return false;
     const bool partial = is_template && def.children[0]->kind == NodeKind::TemplateId
@@ -1654,8 +1708,8 @@ bool try_merge_member_class(const std::vector<ChildList*>& scope, NodePtr& slot,
         Node* m = members[i].get();
         if (!m || (m->kind == NodeKind::TemplateDecl) != is_template) continue;
         if (is_template) {
-            if (m->children.size() < 2 || !m->children[0] || !m->children[1]) continue;
-            m = m->children[1].get();
+            if (m->children.size() < 2 || !m->children[0] || !m->children.back()) continue;
+            m = m->children.back().get();
         }
         if (m->kind != NodeKind::ClassDecl || m->children.empty() || !m->children[0]) continue;
         const Node& id = *m->children[0];
@@ -1668,7 +1722,7 @@ bool try_merge_member_class(const std::vector<ChildList*>& scope, NodePtr& slot,
         std::vector<std::string_view> mine = owner.from, its = owner.to;
         if (is_template) {
             HeadParams here;
-            if (!head_params(*members[i]->children[0], here) || !same_head_shape(here, inner)) {
+            if (!head_params(*members[i], here) || !same_head_shape(here, inner)) {
                 if (partial) continue;
                 return false;
             }
@@ -1679,12 +1733,13 @@ bool try_merge_member_class(const std::vector<ChildList*>& scope, NodePtr& slot,
             std::string written, stands;
             spell_type(*def.children[0]->children[1], mine, its, written);
             spell_type(*id.children[1], {}, {}, stands);
-            if (written != stands) continue;
+            if (written != stands || spell_head_constraints(*slot, mine, its)
+                                         != spell_head_constraints(*members[i], {}, {})) continue;
         }
         if (class_body_of(*m)) return false;   // defined already
         if (declared.list) continue;
         declared.list = is_template ? &members[i]->children : &members;
-        declared.idx = is_template ? 1 : i;
+        declared.idx = is_template ? members[i]->children.size() - 1 : i;
         from = std::move(mine);
         to = std::move(its);
     }
@@ -1700,7 +1755,7 @@ bool try_merge_member_class(const std::vector<ChildList*>& scope, NodePtr& slot,
         members.insert(members.begin() + static_cast<std::ptrdiff_t>(after_primary), std::move(slot));
         return true;
     }
-    NodePtr cls = is_template ? std::move(slot->children[1]) : std::move(slot);
+    NodePtr cls = is_template ? std::move(slot->children.back()) : std::move(slot);
     ChildList& list = *declared.list;
     auto pos = list.erase(list.begin() + static_cast<std::ptrdiff_t>(declared.idx));
     list.insert(pos, std::move(cls));
@@ -1723,7 +1778,7 @@ void process_decl_list(ChildList& decls,
                 merged.push_back(i);
             continue;
         }
-        if (d->children.size() < 2 || !d->children[0] || !d->children[1]) continue;
+        if (d->children.size() < 2 || !d->children[0] || !d->children.back()) continue;
         if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
         if (d->children[0]->children.empty()) {
             // `template <> … C<int>::m(…) { … }` — an explicit member
@@ -1754,9 +1809,9 @@ void process_decl_list(ChildList& decls,
         // a partial specialisation (`S<T*>::f`, #2142), or of a class
         // nested in either (`W<T>::In::g`, #1874).
         HeadParams hp;
-        if (!head_params(*d->children[0], hp)) continue;
-        if (try_merge_member_def(scope, d->children[1], &hp, &spec_leaves)
-            || try_merge_member_class(scope, d->children[1], &hp)
+        if (!head_params(*d, hp)) continue;
+        if (try_merge_member_def(scope, d->children.back(), &hp, &spec_leaves)
+            || try_merge_member_class(scope, d->children.back(), &hp)
             || try_merge_member_class(scope, d, nullptr)) {   // `struct O<int>::I` of `template <> struct O<int>`
             merged.push_back(i);
         }
@@ -2409,33 +2464,12 @@ Node* splice_member_specialization(Node& class_decl, const Node& def,
         Node* dbody = class_body_of(class_decl);
         if (!dbody) return nullptr;
         Slot dt;
-        std::size_t found = 0;
-        for (std::size_t i = 0; i < dbody->children.size(); ++i) {
-            ChildList* list = &dbody->children;
-            std::size_t idx = i;
-            Node* d = dbody->children[i].get();
-            while (d && d->kind == NodeKind::DeclModifierList) {
-                Node* next = nullptr;
-                for (std::size_t k = 0; k < d->children.size(); ++k) {
-                    Node* c = d->children[k].get();
-                    if (!c || c->kind == NodeKind::TokenKw) continue;
-                    next = c;
-                    list = &d->children;
-                    idx = k;
-                }
-                d = next;
-            }
-            if (!d || (d->kind != NodeKind::DtorDecl
-                       && d->kind != NodeKind::DtorDef)) {
-                continue;
-            }
-            if (d->is_deleted || d->children.empty() || !d->children[0]) {
-                return nullptr;
-            }
-            dt = Slot{list, idx};
-            ++found;
+        if (!find_dtor_splice_target(*dbody, NodeKind::DtorDecl,
+                                     NodeKind::DtorDef, def, {}, {}, dt)
+            || dt.node()->is_deleted || dt.node()->children.empty()
+            || !dt.node()->children[0]) {
+            return nullptr;
         }
-        if (found != 1) return nullptr;
         NodePtr copy = deep_copy(def);
         auto rep = std::make_unique<Node>();
         rep->kind = NodeKind::DtorDef;
@@ -2446,11 +2480,7 @@ Node* splice_member_specialization(Node& class_decl, const Node& def,
         rep->children.push_back(deep_copy(*dt.node()->children[0]));
         rep->children.push_back(std::move(copy->children[2]));
         for (std::size_t k = 3; k < copy->children.size(); ++k) {
-            if (copy->children[k]
-                && copy->children[k]->kind == NodeKind::NoexceptSpec) {
-                rep->children.push_back(std::move(copy->children[k]));
-                break;
-            }
+            if (copy->children[k]) rep->children.push_back(std::move(copy->children[k]));
         }
         Node* spliced = rep.get();
         ChildList& dlist = *dt.list;
@@ -2494,14 +2524,11 @@ Node* splice_member_specialization(Node& class_decl, const Node& def,
     // may be a bodiless FuncDecl (the primary only declared it) or a
     // FuncDef (the primary defined it, in class or out of line — the
     // specialization overrides that body for this instance only).
-    const std::vector<std::string_view> no_rename;
     Slot target;
     if (!find_splice_target(*body,
                             is_ctor ? NodeKind::CtorDecl : NodeKind::FuncDecl,
                             is_ctor ? NodeKind::CtorDef : NodeKind::FuncDef,
-                            *bare, param_count(def),
-                            spell_params(def, no_rename, no_rename), target,
-                            &def, speller)) {
+                            *bare, def, {}, {}, target, speller)) {
         return nullptr;
     }
     // Copy, never move: the same specialization has to survive every

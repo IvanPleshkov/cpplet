@@ -33,8 +33,11 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         while (true) {
             const Node* b = peek(p, i, back);
             if (!b) break;
+            // `C<T>::C() requires (A) { … }`, `C<T>::operator int() requires …`:
+            // the name and the empty list are a call by now.
             if (b->kind == NodeKind::ParamList
-                || b->kind == NodeKind::ParenGroup) {
+                || b->kind == NodeKind::ParenGroup
+                || b->kind == NodeKind::CallExpr) {
                 trailing_clause_context = true;
                 break;
             }

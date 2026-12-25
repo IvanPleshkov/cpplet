@@ -1,0 +1,156 @@
+// A member of a class template that is defined outside the class is the
+// member with the same requires-clause ([temp.over.link]/6, #3365).
+// The parser did not know the clause of a destructor there: the
+// definition was dropped, and the destructor never ran, silently. Two
+// members that differ in the clause alone, and every member behind a
+// head with a clause (`template <class T> requires Small<T>`), had no
+// body. g++ and clang++: 42.
+template <class T> concept Small = sizeof(T) == 1;
+int ran = 0;
+
+template <class T> struct OneDtor {
+    ~OneDtor() requires Small<T>;
+    T v;
+};
+template <class T> OneDtor<T>::~OneDtor() requires Small<T> { ran += 1; }
+
+template <class T> struct TwoDtors {
+    ~TwoDtors() noexcept(false) requires Small<T>;
+    ~TwoDtors() requires (!Small<T>);
+    T v;
+};
+template <class U> TwoDtors<U>::~TwoDtors() requires (!Small<U>) { ran += 10; }
+template <class U> TwoDtors<U>::~TwoDtors() noexcept(false) requires Small<U> { ran += 100; }
+
+template <class T> struct DefaultedDtor {
+    ~DefaultedDtor() = default;
+    ~DefaultedDtor() requires Small<T>;
+    T v;
+};
+template <class T> DefaultedDtor<T>::~DefaultedDtor() requires Small<T> { ran += 7; }
+
+namespace n {
+template <class T> struct S {
+    struct Nested { ~Nested() requires Small<T>; };
+    ~S() requires true;
+};
+}
+template <class T> n::S<T>::~S() requires true { ran += 3; }
+template <class T> n::S<T>::Nested::~Nested() requires Small<T> { ran += 5; }
+
+template <class T> struct Members {
+    int v;
+    Members() requires Small<T>;
+    Members() requires (!Small<T>);
+    int f();
+    int f() requires Small<T>;
+    int f() const;
+    int f() const requires Small<T>;
+    int g(int) requires requires(T t) { t.x; };
+    int g(int) requires requires(T t) { t.y; };
+    static int s() requires Small<T>;
+    static int s() requires (!Small<T>);
+    operator int() requires Small<T>;
+    operator int() requires (!Small<T>);
+};
+template <class T> Members<T>::Members() requires (!Small<T>) : v(2) {}
+template <class T> Members<T>::Members() requires Small<T> : v(1) {}
+template <class T> int Members<T>::f() const requires Small<T> { return 4; }
+template <class T> int Members<T>::f() const { return 3; }
+template <class T> int Members<T>::f() requires Small<T> { return 2; }
+template <class T> int Members<T>::f() { return 1; }
+template <class T> int Members<T>::g(int a) requires requires(T t) { t.y; } { return a + 1; }
+template <class T> int Members<T>::g(int a) requires requires(T t) { t.x; } { return a + 2; }
+template <class T> int Members<T>::s() requires (!Small<T>) { return 6; }
+template <class T> int Members<T>::s() requires Small<T> { return 5; }
+template <class T> Members<T>::operator int() requires (!Small<T>) { return 8; }
+template <class T> Members<T>::operator int() requires Small<T> { return 7; }
+struct X { int x; };
+struct Y { int y; };
+
+template <class T> requires Small<T> struct Head {
+    static int s;
+    int v;
+    Head();
+    ~Head();
+    int f();
+    template <class U> requires Small<U> int m(U);
+};
+template <class U> requires Small<U> int Head<U>::s = 5;
+template <class U> requires Small<U> Head<U>::Head() : v(6) {}
+template <class U> requires Small<U> Head<U>::~Head() { ran += 1; }
+template <class U> requires Small<U> int Head<U>::f() { return v + s; }
+template <class U> requires Small<U> template <class V> requires Small<V>
+int Head<U>::m(V) { return 9; }
+
+template <class T> struct Partial { static const int which = 0; };
+template <class T> struct Partial<T*> { int f(); };
+template <class T> requires Small<T> struct Partial<T*> { int f(); };
+template <Small T> struct Partial<T&> { int f(); };
+template <class T> struct Partial<T&> { int f(); };
+template <class T> requires Small<T> int Partial<T*>::f() { return 1; }
+template <class T> int Partial<T*>::f() { return 2; }
+template <class T> int Partial<T&>::f() { return 3; }
+template <Small T> int Partial<T&>::f() { return 4; }
+
+struct Plain {
+    template <class U> requires Small<U> int f(U);
+    template <class U> requires (!Small<U>) int f(U);
+    template <class U> int g(U) requires Small<U>;
+    template <class U> int g(U) requires (!Small<U>);
+    template <Small U> int h(U);
+    template <class U> int h(U);
+    template <class U> int p(U);
+    template <class U> int p(U*);
+};
+template <class V> requires (!Small<V>) int Plain::f(V) { return 2; }
+template <class V> requires Small<V> int Plain::f(V) { return 1; }
+template <class V> int Plain::g(V) requires (!Small<V>) { return 2; }
+template <class V> int Plain::g(V) requires Small<V> { return 1; }
+template <class V> int Plain::h(V) { return 2; }
+template <Small V> int Plain::h(V) { return 1; }
+template <class V> int Plain::p(V*) { return 2; }
+template <class V> int Plain::p(V) { return 1; }
+
+int main() {
+    { OneDtor<char> a; OneDtor<char> b; }
+    if (ran != 2) return 50;
+    ran = 0;
+    { TwoDtors<char> a; TwoDtors<int> b, c; }
+    if (ran != 120) return 51;
+    ran = 0;
+    { DefaultedDtor<char> a; DefaultedDtor<int> b; }
+    if (ran != 7) return 52;
+    ran = 0;
+    { n::S<int> a; n::S<char>::Nested b; }
+    if (ran != 8) return 53;
+
+    Members<char> a;
+    Members<int> b;
+    const Members<char> ca;
+    const Members<int> cb;
+    if (a.v != 1 || b.v != 2) return 54;
+    if (a.f() != 2 || b.f() != 1) return 55;
+    if (ca.f() != 4 || cb.f() != 3) return 56;
+    if (Members<X>().g(1) != 3 || Members<Y>().g(1) != 2) return 57;
+    if (Members<char>::s() != 5 || Members<int>::s() != 6) return 58;
+    if (a != 7 || b != 8) return 59;
+
+    ran = 0;
+    {
+        Head<char> h;
+        if (h.f() != 11) return 60;
+        if (h.m('a') != 9) return 61;
+    }
+    if (ran != 1) return 62;
+
+    if (Partial<char*>().f() != 1 || Partial<int*>().f() != 2) return 63;
+    if (Partial<char&>().f() != 4 || Partial<int&>().f() != 3) return 64;
+
+    Plain p;
+    if (p.f('a') != 1 || p.f(1) != 2) return 65;
+    if (p.g('a') != 1 || p.g(1) != 2) return 66;
+    if (p.h('a') != 1 || p.h(1) != 2) return 67;
+    if (p.p(1) != 1 || p.p("a") != 2) return 68;
+    return 42;
+}

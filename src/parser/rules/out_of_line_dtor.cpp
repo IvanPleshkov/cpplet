@@ -6,7 +6,8 @@ using namespace rules;
 namespace {
 
 // `[NameRef|QualifiedName|TemplateId, ::, ~, NameRef, ParenGroup, Block]`
-// at decl scope → OutOfLineDtorDef. Children = (Qualifier, NameRef, Block).
+// at decl scope → OutOfLineDtorDef. Children = (Qualifier, NameRef, Block,
+// [NoexceptSpec], [RequiresClause]).
 //
 // The `TemplateId` qualifier is the out-of-line destructor of a class
 // TEMPLATE — `template <class T> C<T>::~C() { … }`. It reaches the same
@@ -32,9 +33,9 @@ public:
         return k == NodeKind::NameRef || k == NodeKind::TemplateId
                || k == NodeKind::QualifiedName;
     }
-    // 8: the `= default ;` tail (#1053) reaches offset 7 from the
-    // qualifier — `A :: ~ A () = default ;`.
-    std::size_t lookforward() const override { return 8; }
+    // The longest form that folds piece by piece: `A :: ~ A () noexcept (…)
+    // requires a && b && c = default ;` ends at offset 15 (#1053, #3365).
+    std::size_t lookforward() const override { return 16; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* q = peek(p, i);
         const Node* colon = peek(p, i, 1);
@@ -57,6 +58,19 @@ public:
         body_idx = absorb_exception_spec(p, body_idx, &spec_noexcept,
                                          &exception_condition);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
+        // The requires-clause of a prospective destructor, `C<T>::~C()
+        // requires A<T> { … }` (#3365): the scan / take pair of dtor-def;
+        // the clause is attached last.
+        std::size_t req_kw_idx = SIZE_MAX;
+        std::size_t req_last_idx = SIZE_MAX;
+        if (is_kw(p.children[body_idx].get(), KeywordId::Requires)) {
+            const std::size_t last = scan_requires_clause(p, body_idx);
+            if (last == static_cast<std::size_t>(-1)) return {};
+            req_kw_idx = body_idx;
+            req_last_idx = last;
+            body_idx = index_alive_offset(p, last, 1);
+            if (body_idx == static_cast<std::size_t>(-1)) return {};
+        }
         const Node* b = p.children[body_idx].get();
         if (!b) return {};
         // #1053 — `A::~A() = default;` wears `= default ;` where every
@@ -79,15 +93,16 @@ public:
         rep->is_defaulted = is_defaulted;
         rep->children.push_back(std::move(p.children[i]));
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]));
-        if (is_defaulted) {
-            rep->children.push_back(fresh(NodeKind::Block, end_node, end_node));
-            if (exception_condition) rep->children.push_back(std::move(exception_condition));
-            return {defaulted_semi + 1 - i, std::move(rep)};
-        }
-        rep->children.push_back(std::move(p.children[body_idx]));
+        rep->children.push_back(is_defaulted
+            ? fresh(NodeKind::Block, end_node, end_node)
+            : std::move(p.children[body_idx]));
         // After the body: consumers read the body at children[2].
         if (exception_condition) rep->children.push_back(std::move(exception_condition));
-        return {body_idx + 1 - i, std::move(rep)};
+        if (req_kw_idx != SIZE_MAX) {
+            rep->children.push_back(
+                take_requires_clause(p, req_kw_idx, req_last_idx));
+        }
+        return {(is_defaulted ? defaulted_semi : body_idx) + 1 - i, std::move(rep)};
     }
 };
 
