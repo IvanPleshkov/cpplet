@@ -3143,6 +3143,7 @@ const Node* alias_target_type(const Node& n,
     }
     if (n.kind != NodeKind::NameRef
         && n.kind != NodeKind::QualifiedName) return nullptr;
+    if (n.kind == NodeKind::NameRef && scope_pred::is_class_or_enum(n.resolved_decl)) return nullptr;
     // For an unqualified name, prefer the direct-bucket lookup in
     // the immediate `scope` over both `resolved_decl` and the
     // multi-scope `resolve_class_decl` walk. `resolved_decl` is
@@ -12670,7 +12671,10 @@ static std::optional<bool> builtin_param_types_same(const Node* a, const Node* b
 // or an unpinned name) and the two entities are owned by different scopes
 // — a forward declaration and its definition share the owning scope, so
 // they are never told apart. One-sided: false = not shown distinct.
-static bool pinned_to_distinct_entities(const Node& a, const Node& b) {
+// `cls`: the class both functions are declared in, or null. In `V<size_type>`
+// with a member alias `size_type` the parameters of `f(T)` and `f(size_type)`
+// have one text; the name that came for `T` has the class it means.
+static bool pinned_to_distinct_entities(const Node& a, const Node& b, const Scope* cls) {
     if (a.kind == NodeKind::NameRef || a.kind == NodeKind::QualifiedName) {
         auto pin = [](const Node& n) -> const Declaration* {
             const Declaration* d = n.resolved_decl;
@@ -12696,12 +12700,19 @@ static bool pinned_to_distinct_entities(const Node& a, const Node& b) {
             && owner(da) && owner(db) && owner(da) != owner(db)) {
             return true;
         }
+        if (cls && a.kind == NodeKind::NameRef && b.kind == a.kind && a.text == b.text
+            && scope_pred::is_class_or_enum(da) != scope_pred::is_class_or_enum(db)
+            && owner(names_class(da) ? da : db) != cls) {
+            const auto* const member = cls->find_direct(a.text);
+            return member && !member->empty() && member->front()->ast_node
+                && ast_helpers::alias_target_of(*member->front()->ast_node);
+        }
         if (a.kind == NodeKind::NameRef) return false;
     }
     if (a.children.size() != b.children.size()) return false;
     for (std::size_t i = 0; i < a.children.size(); ++i) {
         if (a.children[i] && b.children[i]
-            && pinned_to_distinct_entities(*a.children[i], *b.children[i])) {
+            && pinned_to_distinct_entities(*a.children[i], *b.children[i], cls)) {
             return true;
         }
     }
@@ -12815,6 +12826,12 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b,
             }
         }
     }
+    const auto declared_in = [](const Declaration& d) -> const Scope* {
+        const Node* const name = ast_helpers::child_at(*d.ast_node, 1);
+        return scope_pred::is_class(d.owning_scope) && name && name->kind != NodeKind::QualifiedName
+            ? d.owning_scope : nullptr;
+    };
+    const Scope* const cls = declared_in(*a) == declared_in(*b) ? declared_in(*a) : nullptr;
     for (std::size_t i = 0; i < pa->children.size(); ++i) {
         const Node* xa = pa->children[i].get();
         const Node* xb = pb->children[i].get();
@@ -12827,7 +12844,7 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b,
         const Node* ta = ast_helpers::peel_cv(xa->children[0].get());
         const Node* tb = ast_helpers::peel_cv(xb->children[0].get());
         if (!ta || !tb) return false;
-        if (pinned_to_distinct_entities(*ta, *tb)) return false;
+        if (pinned_to_distinct_entities(*ta, *tb, cls)) return false;
         if (!types_equal_modulo_tparams(*ta, *tb, ma, mb)
             && !(ti && !a->is_template && !b->is_template
                  && (same_canonical_type(*ta, *tb, *ti)

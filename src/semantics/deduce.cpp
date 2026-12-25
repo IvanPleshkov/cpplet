@@ -23,6 +23,7 @@
 #include "semantics/resolve_auto.h"
 #include "semantics/scope_builder.h"
 #include "semantics/scope.h"
+#include "semantics/scope_predicates.h"
 #include "semantics/specialize.h"
 #include "semantics/fold_variable_templates.h"
 #include "semantics/substitute.h"
@@ -1040,13 +1041,7 @@ const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
             continue;
         }
         if (t->kind == NodeKind::NameRef) {
-            // A name of a class or an enumeration is no alias. It may have come with a
-            // template argument, and `scope` have an alias of that name: `size_type`
-            // in the members of `V<size_type>` ([basic.lookup.unqual]).
-            if (const Declaration* pin = t->resolved_decl;
-                pin && pin->kind == DeclKind::Type && !pin->is_template && pin->ast_node
-                && (pin->ast_node->kind == NodeKind::ClassDecl
-                    || pin->ast_node->kind == NodeKind::EnumDecl)) return t;
+            if (scope_pred::is_class_or_enum(t->resolved_decl)) return t;
             const Declaration* d = lookup_single_decl(t->text, st, scope, t);
             if (!d || !d->ast_node) return t;
             const Node& decl = *d->ast_node;

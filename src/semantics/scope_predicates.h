@@ -100,4 +100,14 @@ inline bool is_concrete_member_class(const Declaration* d) {
     return false;
 }
 
+// Is the declaration a name has (null: none yet) a class or an enumeration, no
+// template? Such a name is the end of a chain of aliases. It may have come with
+// a template argument, and the scope it now stands in have an alias of the same
+// text: `size_type` in the members of `V<size_type>` ([basic.lookup.unqual]).
+inline bool is_class_or_enum(const Declaration* d) {
+    return d && d->kind == DeclKind::Type && !d->is_template && d->ast_node
+        && (d->ast_node->kind == NodeKind::ClassDecl
+            || d->ast_node->kind == NodeKind::EnumDecl);
+}
+
 }  // namespace scope_pred

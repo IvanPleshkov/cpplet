@@ -1,0 +1,46 @@
+// A parameter `T` of `V<size_type>` is the class `size_type`, also where the
+// members of `V` have an alias of that name ([temp.arg.type],
+// [basic.lookup.unqual]).
+struct size_type { int n = 4; };
+enum class kind { a, b };
+
+template <class T> struct V {
+    using value_type = T;
+    using size_type = char;
+    using kind = int;
+    int m;
+    V(value_type) : m(1) {}
+    V(size_type) : m(2) {}
+    static int by_value(T) { return 1; }
+    static int by_value(char) { return 2; }
+    static int by_alias(value_type) { return 1; }
+    static int by_alias(size_type) { return 2; }
+    static int by_ref(const T&) { return 1; }
+    static int by_ref(const size_type&) { return 2; }
+    static int by_pointer(T*) { return 1; }
+    static int by_pointer(size_type*) { return 2; }
+    int member(T) { return 1; }
+    int member(size_type) { return 2; }
+    static int inside(T t, size_type s) { return by_value(t) * 10 + by_value(s); }
+};
+template <class T> struct W {
+    using kind = int;
+    static int f(T) { return 1; }
+    static int f(kind) { return 2; }
+};
+
+int main() {
+    using C = V<size_type>;
+    size_type s;
+    char c = 'c';
+    if (C::by_value(s) != 1 || C::by_value('a') != 2) return 50;
+    if (C::by_alias(s) != 1 || C::by_alias('a') != 2) return 51;
+    if (C::by_ref(s) != 1 || C::by_ref('a') != 2) return 52;
+    if (C::by_pointer(&s) != 1 || C::by_pointer(&c) != 2) return 53;
+    C x(s), y('a');
+    if (x.m != 1 || y.m != 2) return 54;
+    if (x.member(s) != 1 || x.member('a') != 2) return 55;
+    if (C::inside(s, 'a') != 12) return 56;
+    if (W<kind>::f(kind::b) != 1 || W<kind>::f(3) != 2) return 57;
+    return 42;
+}
