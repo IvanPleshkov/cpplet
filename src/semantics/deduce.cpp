@@ -4699,9 +4699,10 @@ DecltypeAnswersKept::~DecltypeAnswersKept() {
 
 NodePtr infer_decltype_type(const Node& decltype_expr, SymbolTable& st, const Scope* scope,
                             const InstanceRegistry* registry) {
+    if (decltype_expr.kind != NodeKind::DecltypeExpr) return nullptr;
     DecltypeAnswers& kept = t_decltype_answers;
-    if (kept.users == 0 || decltype_expr.kind != NodeKind::DecltypeExpr)
-        return decltype_type_now(decltype_expr, st, scope, registry);
+    // The operands inside this one ask the same few questions many times over.
+    const DecltypeAnswersKept one_question;
     const auto instances = [&] { return st.instance_registry() ? st.instance_registry()->entries().size() : 0; };
     if (kept.instances != instances()) {
         kept.known.clear();
