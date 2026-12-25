@@ -1,0 +1,44 @@
+// `(m) + 1` in a lambda with `this` is a sum when `m` is a member, no cast
+// ([expr.cast], [dcl.ambig.res]), and `m < n > (k)` two comparisons.
+struct B { int x = 40; int f() { return 2; } static int s; };
+int B::s = 6;
+struct D : B {
+    int m = 50;
+    template<int N> int t(int q) { return N + q; }
+    int plus() { return [this] { return (x) + 1; }(); }
+    int minus() { return [&] { return (x) - 1; }(); }
+    int times() { return [=, this] { return (m) * 2 + (x) * 3; }(); }
+    int unary() { return [&] { return -(x) * 2 + (x) * 3 - (m) + 10; }(); }
+    int qualified() { return [&] { return (B::x) + 1; }(); }
+    int is_static() { return [&] { return (s) + 1; }(); }
+    int and_and() { return [&] { return (x) & 8; }(); }
+    int nested() { return [this] { return [this] { return (x) + 2; }(); }(); }
+    bool less() { return [this] { return x < m && m > (x); }(); }
+    bool chain() { return [&] { return x < m > (0); }(); }
+    int member_template() { return [&] { return t<5>(x); }(); }
+    int local() { return [&] { int x = 3; return (x) + 1; }(); }
+    // A type stays a type.
+    using T = short;
+    int cast() { return [this] { return (T) + 65537 + (T) - x; }(); }
+};
+template<class T> struct G {
+    T n = 7;
+    int a() { return [this] { return (n) + 1; }(); }
+    int b() { return [&] { return (n) - 1; }(); }
+};
+int main() {
+    D d;
+    if (d.plus() != 41 || d.minus() != 39) return 50;
+    if (d.times() != 220) return 51;
+    if (d.unary() != 0) return 52;
+    if (d.qualified() != 41) return 53;
+    if (d.is_static() != 7) return 54;
+    if (d.and_and() != 8) return 55;
+    if (d.nested() != 42) return 56;
+    if (!d.less() || !d.chain()) return 57;
+    if (d.member_template() != 45) return 58;
+    if (d.local() != 4) return 59;
+    if (d.cast() != -39) return 60;
+    if (G<int>().a() != 8 || G<int>().b() != 6) return 61;
+    return 42;
+}

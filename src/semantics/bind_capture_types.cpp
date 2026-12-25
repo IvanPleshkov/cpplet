@@ -887,6 +887,56 @@ struct BodyRewriter {
     }
 };
 
+// `(m) + 1` is a sum and `m < a > (b)` two comparisons when `m` is a member of
+// the outer class that is no template. The rewriters below leave no name there
+// for `resolve_ambiguous` to look up, so the reading is chosen before them.
+struct MemberAmbiguity {
+    const Scope* outer_class_scope;
+    SymbolTable& st;
+    const std::unordered_set<std::string_view>& shadowed;
+    const std::unordered_set<const Node*>& shadowed_refs;
+    bool changed = false;
+
+    bool names_value_member(const Node& name, bool in_cast) const {
+        const Node* first = &name;
+        while (first->kind != NodeKind::NameRef) {
+            if (first->children.empty() || !first->children[0]) return false;
+            first = first->children[0].get();
+        }
+        if (shadowed_refs.count(first) || shadowed.count(first->text)) return false;
+        if (&name != first) {
+            const Node* const q = qualified_name_of(name);
+            return in_cast && q && names_object_member(outer_class_scope, *q, st) == ObjectMember::Yes;
+        }
+        if (first->is_global_qualified) return false;
+        const Declaration* const member = class_member_decl(outer_class_scope, first->text);
+        return member && (in_cast || !member->is_template);
+    }
+
+    void settle(NodePtr& node) {
+        if (!node || node->kind == NodeKind::LambdaExpr || node->kind == NodeKind::ClassDecl) return;
+        if (node->kind == NodeKind::Ambiguous && node->children.size() == 2 && node->children[1]) {
+            // `Ambiguous(CastExpr(NAME, …) …, BinaryOp)` or
+            // `Ambiguous(CallExpr(TemplateId(NAME, …), …), BinaryOp)`.
+            const Node* alt = node->children[0].get();
+            while (alt && alt->kind == NodeKind::BinaryOp && !alt->children.empty())
+                alt = alt->children[0].get();
+            const bool cast = alt && alt->kind == NodeKind::CastExpr;
+            const Node* name = alt && (cast || alt->kind == NodeKind::CallExpr) && !alt->children.empty()
+                ? alt->children[0].get() : nullptr;
+            if (name && !cast)
+                name = name->kind == NodeKind::TemplateId && !name->children.empty()
+                    ? name->children[0].get() : nullptr;
+            if (name && names_value_member(*name, cast)) {
+                NodePtr chosen = std::move(node->children[1]);
+                node = std::move(chosen);
+                changed = true;
+            }
+        }
+        for (auto& c : node->children) settle(c);
+    }
+};
+
 // The class-name path a hoisted closure has to spell to reach a
 // STATIC member of the class the lambda was written in: `Inner` for a
 // plain class, `Outer::Inner` for a nested one. `lower_lambdas` parks
@@ -2516,6 +2566,12 @@ void rewrite_closure_member_refs(const Scope* outer_class_scope,
     // The body's OWN declarations hide per reference (#870 r3).
     std::unordered_set<const Node*> shadowed_refs;
     collect_body_shadowed_refs(*body, shadowed_refs);
+    MemberAmbiguity ambiguity{outer_class_scope, st, shadowed, shadowed_refs};
+    ambiguity.settle(body);
+    if (ambiguity.changed) {
+        shadowed_refs.clear();
+        collect_body_shadowed_refs(*body, shadowed_refs);
+    }
 
     if (qualify_statics) {
         std::vector<std::string_view> class_path;
