@@ -30445,14 +30445,19 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
                              st.target_info())) {
         return false;
     }
-    // Two templates that nothing orders ([over.match.best.general]/2).
+    // Two templates that nothing orders ([over.match.best.general]/2): their constraints do not, nor does
+    // the object of a member call.
     if (!throwing && !probe.undecided && !explicit_template_args_of(callee) && probe.tied_templates.size() >= 2
         && std::all_of(arg_types.begin(), arg_types.end(), [](const NodePtr& t) {
                const Node& core = strip_cv_ref(*t);
-               return core.kind != NodeKind::ArrayType && core.kind != NodeKind::FunctionType; })
-        && std::count_if(probe.tied_templates.begin(), probe.tied_templates.end(), [&](const Declaration* d) {
-               return takes_the_arguments(*d) && !deduction_fails(d)
-                   && !candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope); }) >= 2) return true;
+               return core.kind != NodeKind::ArrayType && core.kind != NodeKind::FunctionType; })) {
+        std::vector<const Declaration*> tied;
+        for (const Declaration* d : probe.tied_templates)
+            if (takes_the_arguments(*d) && !deduction_fails(d)
+                && !candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope)) tied.push_back(d);
+        if (tied.size() >= 2 && std::all_of(tied.begin(), tied.end(), [&](const Declaration* d) {
+                return d == tied[0] || takes_the_object_alike(*tied[0], *d); })) return true;
+    }
     // Two functions of one scope with one parameter list may be no two candidates here: a
     // friend of a class that is no associated one, a template redeclared.
     const auto declared_twice = [&] {
