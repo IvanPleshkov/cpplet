@@ -654,9 +654,10 @@ NodePtr Lowerer::member_pointer_type_of(const Node& expr,
             cur = owner.get();
             continue;
         }
-        if (cur->kind != NodeKind::NameRef) break;
-        const Node* target =
-            member_ptr_alias_target(*cur, st_, current_scope_);
+        // `H::t r`, `Bx<int C::*>::t r`: an alias of a class is one too.
+        const Node* target = cur->kind == NodeKind::NameRef
+            ? member_ptr_alias_target(*cur, st_, current_scope_)
+            : cur->kind == NodeKind::QualifiedName ? peel_type_alias_chain(cur, st_, current_scope_, &reg_) : nullptr;
         if (!target || target == cur) break;
         cur = target;
     }

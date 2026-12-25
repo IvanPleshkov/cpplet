@@ -1,0 +1,29 @@
+// The type of a pointer to member may be the alias of a class: `H::t r = &C::b; c.*r`, and of an
+// instance, `Bx<int C::*>::t`. `c.*r` was "operator not yet lowered".
+struct C { int a, b; int f() const { return b; } };
+template <class T> struct Bx { using t = T; };
+struct H { using t = int C::*; typedef int (C::*fn)() const; };
+template <class T> struct Of { using t = int T::*; t m; int get(const T& c) const { return c.*m; } };
+template <class T> int through(C& c, typename Bx<T>::t r) { return c.*r; }
+
+int main() {
+    C c{1, 42};
+    C* p = &c;
+    H::t h = &C::b;
+    if (c.*h != 42 || p->*h != 42) return 50;
+    H::fn f = &C::f;
+    if ((c.*f)() != 42 || (p->*f)() != 42) return 51;
+    Bx<int C::*>::t r = &C::b;
+    c.*r = 7;
+    if (c.b != 7 || p->*r + 1 != 8) return 52;
+    const Bx<H::t>::t k = &C::a;
+    auto v = c.*k;
+    if (v != 1 || (k ? c.*k : 0) != 1) return 53;
+    Of<C>::t o = &C::b;
+    if (c.*o != 7 || Of<C>{&C::a}.get(c) != 1) return 54;
+    if (through<int C::*>(c, &C::b) != 7 || through<H::t>(c, &C::a) != 1) return 55;
+    Bx<Bx<H::fn>>::t::t g = &C::f;
+    if ((c.*g)() != 7) return 56;
+    static_assert(__is_same(decltype(c.*r), int&) && __is_same(decltype((c.*g)()), int));
+    return 42;
+}
