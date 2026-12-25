@@ -1,0 +1,34 @@
+// A pack in `sizeof...(C)`, in a fold expression or in an expansion within the
+// pattern of an expansion is expanded there ([temp.variadic]/5): it does not run
+// in step with the packs of the pattern. `g((t + sizeof...(C))...)` of a member
+// template had as many arguments as the class has parameters.
+// g++ and clang++: 42.
+int g(int a, int b, int c) { return a * 100 + b * 10 + c; }
+int two(int a, int b) { return a * 10 + b; }
+int sum(int a, int b, int c) { return a + b + c; }
+
+template <int... I> struct List { static constexpr int n = sizeof...(I); };
+template <class... T> struct Types { static constexpr int n = sizeof...(T); };
+
+template <class... C> struct Q {
+    template <class... T> static int size(T... t) { return g((t + int(sizeof...(C)))...); }
+    template <class... T> static int fold(T... t) { return g((t + (0 + ... + int(sizeof(C))))...); }
+    template <class... T> static int list(T... t) {
+        int v[] = {(t + int(sizeof...(C)))...};
+        return int(sizeof(v) / sizeof(v[0])) * 10 + v[0];
+    }
+    template <int... I> static int values() { return List<(I + sizeof...(C))...>::n; }
+    template <class... T> static int inner(C... c, T... t) { return two(sum(c, t...)...); }
+    template <class... T> using Pairs = Types<Types<C, T...>...>;
+};
+
+int main() {
+    using Two = Q<char, char>;
+    if (Two::size(1, 2, 3) != 345) return 50;
+    if (Two::fold(1, 2, 3) != 345) return 51;
+    if (Two::list(1, 2, 3) != 33) return 52;
+    if (Two::values<1, 2, 3>() != 3) return 53;
+    if (Q<int, int>::inner<int, int>(1, 2, 3, 4) != 89) return 54;
+    if (Two::Pairs<int, int, int>::n != 2) return 55;
+    return 42;
+}

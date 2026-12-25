@@ -46,18 +46,12 @@ const Node* find_pack_name_in_pattern(
 // to drive parallel-expansion of patterns like
 // `static_cast<Args&&>(args)...` where Args and args are sibling
 // packs of equal length and must expand together.
-// `skip_nested_expansions` is for callers whose pattern is NOT itself
-// wrapped in a `PackExpansion` (fold-expression patterns). There an
-// inner `ys...` is a separate expansion that must expand fully at
-// every fold position, so its pack name must not join the lockstep
-// set. `expand_pack` passes false: it already stripped the outer
-// `...`, and a pack name under a further nested expansion is a
-// pack-of-packs shape cpplet doesn't model anyway.
+// A pack within a nested expansion, `ys...`, `(0 + ... + ys)` or
+// `sizeof...(ys)`, is expanded by that one ([temp.variadic]/5).
 void collect_pack_names_in_pattern(
     const Node& pattern,
     const SubstitutionPackMap& pack_mapping,
-    std::vector<std::string_view>& out,
-    bool skip_nested_expansions = false) {
+    std::vector<std::string_view>& out) {
     if (pattern.kind == NodeKind::NameRef
         && pack_mapping.count(pattern.text)) {
         for (std::string_view existing : out) {
@@ -66,14 +60,13 @@ void collect_pack_names_in_pattern(
         out.push_back(pattern.text);
         return;
     }
-    if (skip_nested_expansions
-        && pattern.kind == NodeKind::PackExpansion) {
+    if (pattern.kind == NodeKind::PackExpansion || pattern.kind == NodeKind::FoldExpr
+        || pattern.kind == NodeKind::SizeofPack) {
         return;
     }
     for (const auto& c : pattern.children) {
         if (c) {
-            collect_pack_names_in_pattern(*c, pack_mapping, out,
-                                          skip_nested_expansions);
+            collect_pack_names_in_pattern(*c, pack_mapping, out);
         }
     }
 }
@@ -1090,9 +1083,7 @@ NodePtr walk(const Node& subtree,
             // unsubstituted NameRefs, which lowered to a Placeholder.
             // Same rule `expand_pack` already applies to `...` patterns.
             std::vector<std::string_view> pack_names;
-            collect_pack_names_in_pattern(*pack_side, pack_mapping,
-                                          pack_names,
-                                          /*skip_nested_expansions=*/true);
+            collect_pack_names_in_pattern(*pack_side, pack_mapping, pack_names);
             if (pack_names.empty()) {
                 // Every pack reference sat under a nested `...`, so the
                 // fold itself has no pack to iterate. Keep the old
