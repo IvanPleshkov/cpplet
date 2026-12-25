@@ -1,0 +1,33 @@
+// The type of `new (place) T(...)` is `T*` ([expr.new]/1): not a pointer to what stands in the parentheses.
+void* operator new(decltype(sizeof 0), void* p) noexcept { return p; }
+void* operator new[](decltype(sizeof 0), void* p) noexcept { return p; }
+template <class T, class U> inline constexpr bool same = false;
+template <class T> inline constexpr bool same<T, T> = true;
+
+struct L { int n; };
+template <class T> int of(T* p) { return p->n; }
+template <class T> int of_object(T& p) { return p.n; }
+template <class T> int first(T* p) { return p[0] + 100 * sizeof(T); }
+int pick(unsigned char*) { return 1; }
+int pick(L*) { return 2; }
+int pick(void*) { return 3; }
+template <class T> T* make(void* place, int n) { auto p = new (place) T{n}; return p; }
+
+int main() {
+    alignas(L) unsigned char room[4 * sizeof(L)];
+    void* const place = room;
+    if (of(new (room) L{8}) != 8) return 50;
+    if (of(new (room) L()) != 0) return 51;
+    if (of(new (place) L(9)) != 9) return 52;
+    if (of_object(*new (room) L{10}) != 10) return 53;
+    if ((new (room) L{11})->n != 11) return 54;
+    if (of(new (room + sizeof(L)) L{12}) != 12) return 55;
+    auto q = new (room) L{13};
+    if (q->n != 13 || !same<decltype(q), L*>) return 56;
+    if (first(new (room) int[2]{5, 6}) != 5 + 100 * static_cast<int>(sizeof(int))) return 57;
+    if (pick(new (room) L{1}) != 2) return 58;
+    if (pick(new (room) L*(nullptr)) != 3) return 59;
+    if (!same<decltype(new (place) L{1}), L*>) return 60;
+    if (make<L>(room, 14)->n != 14) return 61;
+    return 42;
+}
