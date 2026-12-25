@@ -1,0 +1,65 @@
+// `N::s` in a member of `Al<int>` is the type that the class `N` of `Al<int>` names
+// ([temp.dep.type], [dcl.typedef]/2), and so in a function that declares the class.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+template <class T> struct Count { static int n; };
+template <class T> int Count<T>::n = 0;
+template <class T> struct Is { static constexpr int v = 1; };
+template <> struct Is<int> { static constexpr int v = 2; };
+
+struct N { using s = char; };
+
+template <class T, int K = 3> struct Al {
+    struct M {};
+    enum E { x };
+    struct Base { using of_base = T; };
+    struct N : Base {
+        typedef T s;
+        using p = s*;
+        using m = M;
+        using e = E;
+        using a = s[K];
+        using self = N;
+        struct I { using s = p; struct J {}; using j = J; };
+    };
+    using alias = N;
+    struct Other { static bool f() { return Same<typename N::s, T>::v; } };
+    static bool types() { return Same<typename N::s, T>::v && Same<typename N::p, T*>::v && Same<typename N::a, T[K]>::v; }
+    static bool deeper() { return Same<typename N::I::s, T*>::v && Same<typename N::I::j, typename N::I::J>::v; }
+    static bool classes() { return Same<typename N::m, M>::v && Same<typename N::e, E>::v && Same<typename N::self, N>::v; }
+    static bool inherited() { return Same<typename N::of_base, T>::v; }
+    static bool aliases() { return Same<typename alias::s, T>::v && Same<typename alias::I::s, T*>::v; }
+    static bool global() { return Same<::N::s, char>::v; }
+    static int pick() { return Is<typename N::s>::v; }
+    static int later();
+    void count() {
+        using X = typename N::s;
+        Count<X>::n++;
+        [] { Count<typename N::s>::n++; }();
+    }
+};
+template <class T, int K> int Al<T, K>::later() { return Same<typename N::s, T>::v; }
+template <> struct Al<bool, 3> {
+    struct N { using s = bool*; };
+    static bool types() { return Same<N::s, bool*>::v; }
+};
+
+template <class T> int local(T) {
+    struct L { using s = T; struct I { using u = s*; }; };
+    return Same<typename L::s, T>::v * 10 + Same<typename L::I::u, T*>::v;
+}
+
+int main() {
+    if (!Al<int>::types() || !Al<char, 5>::types() || !Al<bool>::types()) return 50;
+    if (!Al<int>::deeper()) return 51;
+    if (!Al<int>::classes()) return 52;
+    if (!Al<int>::inherited() || !Al<int>::aliases() || !Al<int>::global()) return 53;
+    if (!Al<int>::Other::f() || !Al<int>::later()) return 54;
+    if (Al<int>::pick() != 2 || Al<char>::pick() != 1) return 55;
+    Al<int>().count();
+    if (Count<int>::n != 2) return 56;
+    if (local(1) != 11 || local('a') != 11) return 57;
+    struct L { struct M {}; using m = M; };
+    if (!Same<L::m, L::M>::v) return 58;
+    return 42;
+}

@@ -1524,6 +1524,18 @@ bool names_plain_class(const Declaration& d) {
     return true;
 }
 
+// A class nested in a class or a local one, in the tree of an instance or outside
+// any template: its members are concrete as written.
+bool is_concrete_nested_class(const Declaration& d) {
+    if (!d.ast_node || d.ast_node->kind != NodeKind::ClassDecl || d.is_template
+        || d.template_decl_node || d.specialization_of || !d.owning_scope
+        || (d.owning_scope->kind != ScopeKind::Class && d.owning_scope->kind != ScopeKind::Block
+            && d.owning_scope->kind != ScopeKind::Function)) return false;
+    for (const Scope* s = d.owning_scope; s; s = s->parent)
+        if (s->kind == ScopeKind::TemplateParams) return false;
+    return true;
+}
+
 // c6f1p-k2 — does the class `cls` itself, or one of its bases, declare
 // `name` ([class.member.lookup]: the class's own members first, hiding
 // the inherited ones)? Any member counts — a static data member, a
@@ -1594,6 +1606,7 @@ bool rehome_class_member_names(
     // re-homed name is qualified by.
     const std::size_t head_n = qname.children.size() - 1;
     const bool plain = names_plain_class(cls);
+    const bool concrete = plain || is_concrete_nested_class(cls);
     auto qualify = [&](NodePtr leaf, const Declaration* pin, std::size_t used) -> NodePtr {
         auto qn = std::make_unique<Node>();
         qn->kind = NodeKind::QualifiedName;
@@ -1611,14 +1624,15 @@ bool rehome_class_member_names(
         // over `namespace ns { using K = ::Clk; }`) re-homed `In` as
         // `ns::K::In` with its middle component unpinned, and the key
         // spelled that path literally — `H<ns::K::In>` next to
-        // `H<Clk::In>`, two instances of one type. Only for a plain
-        // class: a template's member pins do not survive `substitute`,
-        // and the instance's member is found by the head's lookup. A
+        // `H<Clk::In>`, two instances of one type. Only for a class
+        // whose tree is concrete as written: a template's member pins
+        // do not survive `substitute`, and the instance's member is
+        // found by the head's lookup. A
         // TYPE only: a function member's call is re-resolved by overload
         // resolution at the new site, which a node pin would pre-empt.
         // (`pin` is the name's own pin, read before the walk clears
         // it from the leaf.)
-        if (plain && pin
+        if (concrete && pin
             && (pin->kind == DeclKind::Type
                 || pin->kind == DeclKind::TypeAlias)) {
             qn->resolved_decl = pin;
@@ -1661,15 +1675,25 @@ bool rehome_class_member_names(
     auto names_a_type = [](const Declaration& d) {
         return d.kind == DeclKind::Type || d.kind == DeclKind::TypeAlias;
     };
-    // The classes around `d`, each with its pin; empty when one has no name.
+    // The classes around `d`, each with its pin, an instance as its template-id;
+    // empty when one has no name.
     auto classes_around = [](const Declaration& d) {
         std::vector<NodePtr> path;
         for (const Scope* s = d.owning_scope; s && s->kind == ScopeKind::Class; s = s->parent) {
-            if (!s->owning_decl || s->owning_decl->name.empty()) return std::vector<NodePtr>{};
+            const Declaration* const around = s->owning_decl;
+            if (!around || around->name.empty()) return std::vector<NodePtr>{};
             auto name = std::make_unique<Node>();
             name->kind = NodeKind::NameRef;
-            name->text = s->owning_decl->name;
-            name->resolved_decl = s->owning_decl;
+            name->text = template_or_self(*around).name;
+            name->resolved_decl = &template_or_self(*around);
+            if (around->specialization_of) {
+                if (!around->specialization_args) return std::vector<NodePtr>{};
+                auto id = std::make_unique<Node>();
+                id->kind = NodeKind::TemplateId;
+                id->children.push_back(std::move(name));
+                id->children.push_back(deep_copy(*around->specialization_args));
+                name = std::move(id);
+            }
             path.insert(path.begin(), std::move(name));
         }
         return path;
@@ -1726,8 +1750,8 @@ bool rehome_class_member_names(
         // argument and stays as it is.
         for (const Scope* sc = cls.owning_scope; sc; sc = sc->parent) {
             if (sc != pin->owning_scope) continue;
-            // `Al::M`, however `cls` is named.
-            if (plain && names_a_type(*pin)) own_path = classes_around(*pin);
+            // `Al::M`, however `cls` is named; `Al<int>::M` in an instance of `Al`.
+            if (concrete && names_a_type(*pin)) own_path = classes_around(*pin);
             return own_path.empty() ? -1 : kByOwnPath;
         }
         return 0;
@@ -2872,17 +2896,18 @@ const Declaration* declaration_past_namespaces(const Node& qname, SymbolTable& s
 }
 
 namespace {
-// The class nested in an instance that `n` is pinned to, a name of the instance's
-// own tree: its members are concrete as written.
+// The class that `n` is pinned to, or an alias in a class like it names, where its
+// members are concrete as written.
 const Declaration* class_in_instance(const Node& n) {
     const Declaration* d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
-    if (!d || !d->ast_node || d->ast_node->kind != NodeKind::ClassDecl || d->is_template
-        || d->template_decl_node || d->specialization_of || !d->owning_scope
-        || d->owning_scope->kind != ScopeKind::Class) return nullptr;
-    for (const Scope* s = d->owning_scope; s; s = s->parent)
-        if (s->kind != ScopeKind::Class && s->kind != ScopeKind::Namespace
-            && s->kind != ScopeKind::Global) return nullptr;
-    return d;
+    for (int hop = 0; hop < 16 && d && !d->is_template && d->ast_node; ++hop) {
+        const Node* const target = ast_helpers::alias_target_of(*d->ast_node);
+        if (!target) break;
+        for (const Scope* s = d->owning_scope; s; s = s->parent)
+            if (s->kind == ScopeKind::TemplateParams) return nullptr;
+        d = target->kind == NodeKind::NameRef ? target->resolved_decl : nullptr;
+    }
+    return d && is_concrete_nested_class(*d) ? d : nullptr;
 }
 
 // `path`, whose first component is pinned to the class `cls` of an instance.
@@ -2896,6 +2921,17 @@ NodePtr reduce_member_of_class_in_instance(const Node& path, const Declaration& 
     first->children.push_back(deep_copy(*path.children[0]));
     first->children.push_back(deep_copy(*path.children[1]));
     if (path.children[1]->kind != NodeKind::NameRef) return nullptr;
+    // `N::I::s` for a class `I` of `N`.
+    if (path.children.size() > 2) {
+        std::vector<const Declaration*> found;
+        if (class_declares_member(cls, path.children[1]->text, &found) == ClassMember::Yes
+            && found.size() == 1 && found[0] && is_concrete_nested_class(*found[0])) {
+            NodePtr in = deep_copy(path);
+            in->children.erase(in->children.begin());
+            in->children[0]->resolved_decl = const_cast<Declaration*>(found[0]);
+            return reduce_member_of_class_in_instance(*in, *found[0], st);
+        }
+    }
     NodePtr named = reduce_member_in_class_body(*first, *path.children[1], &cls,
                                                 /*plain_body=*/true, SubstitutionMap{},
                                                 SubstitutionPackMap{}, st);
@@ -3020,6 +3056,11 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
     // it was before C-5a.
     canonical::MemberExpansionGuard cycle_guard(qname);
     if (cycle_guard.cycle()) return nullptr;
+    // `N::s` in a member of the instance that has the class `N`, or in the function
+    // that declares it.
+    if (const Declaration* cls = qname.children[0] ? class_in_instance(*qname.children[0]) : nullptr;
+        cls && !names_plain_class(*cls))
+        if (NodePtr r = reduce_member_of_class_in_instance(qname, *cls, st)) return r;
     // A flat chain such as Traits<T>::value_type::first_type must
     // reduce the type-producing prefix before looking up the final
     // member. Its unpinned middle NameRef is not a namespace path.
