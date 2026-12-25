@@ -1,0 +1,46 @@
+// [temp.res.general]/6: in a generic lambda the type of `[&] { return a; }()` with a
+// parameter `auto a` is known in an instance only; an array of it is not judged before.
+template <int N> struct constant { static constexpr int m = N; };
+struct S { int v; S(int x) : v(x) {} };
+struct P { int v, w; };
+
+int in_a_function() {
+    constexpr auto n = constant<2>::m;
+    auto l = [=](auto a) {
+        int v[2] = {constant<n * 2>::m, [&] { return a; }()};
+        S s[2] = {1, [&] { return a; }()};
+        P p[2]{{1, [&] { return a; }()}, {[&] { return a; }()}};
+        char c[2] = {[&] { return char(a); }(), 1};
+        long w[] = {[&] { return a; }(), 1, [&] { return a + 1; }()};
+        return v[0] + v[1] + s[1].v + p[0].w + p[1].v + c[0] + int(w[0] + w[2]) + int(sizeof(w) / sizeof(long));
+    };
+    return l(5);
+}
+template <class T> int in_a_template(T t) {
+    return [t](int a, auto... b) {
+        auto l = [=](auto c) constexpr {
+            int v[2] = {[&] { return c; }(), [&] { return t; }()};
+            return v[0] + v[1];
+        };
+        return l(a) + (0 + ... + b);
+    }(1, 2, 3);
+}
+int main() {
+    if (in_a_function() != 4 + 5 * 6 + 6 + 3) return 50;
+    if (in_a_template(4) != 10) return 51;
+    auto never_called = [](auto a) { int v[2] = {1, [&] { return a; }()}; return v[1]; };
+    auto pointers = [](auto* a) {
+        int* w[2] = {[&] { return a; }()};
+        const char* n[1] = {[&] { return *a ? "a" : "b"; }()};
+        return *w[0] + (n[0][0] == 'a') + (w[1] == nullptr);
+    };
+    int x = 5;
+    if (pointers(&x) != 7) return 52;
+    auto pack = [](auto... a) { int v[] = {[&] { return a; }()...}; return v[1]; };
+    if (pack(2, 5) != 5) return 53;
+    auto around = [](auto a) {
+        return [=](auto b) { int v[2] = {[&] { return a; }(), [&] { return b; }()}; return v[0] * 10 + v[1]; }(2);
+    };
+    if (around(3) != 32) return 54;
+    return 42;
+}
