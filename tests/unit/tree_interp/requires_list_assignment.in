@@ -1,0 +1,39 @@
+// [expr.assign]/8: `x = {v}` is `x = T{v}` for a scalar, which must be a modifiable lvalue, and
+// `x.operator=({v})` for a class.
+template <class T> T&& dv() noexcept;
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+enum E0 {};
+enum class E1 {};
+struct A { int a; };
+struct K { const int k = 1; };
+struct D { D& operator=(const D&) = delete; };
+struct Q { Q& operator=(int); };
+struct Co { Co& operator=(const Co&) const; };
+struct Nd { Nd(int); };
+struct P { P& operator+=(int); };
+template <class T> concept ToConst = requires { dv<const T&>() = {}; };
+template <class T> concept Empty = requires { dv<T&>() = {}; };
+template <class T> concept Temporary = requires { dv<T>() = {}; };
+template <class T> concept Itself = requires(T t) { t = {t}; };
+template <class T> concept One = requires(T t) { t = {1}; };
+template <class T> concept OneToConst = requires(const T t) { t = {1}; };
+template <class T> concept Two = requires(T t) { t = {1, 2}; };
+template <class T> concept Add = requires(T t) { t += {}; };
+
+int main() {
+    row(50, "00000000000010000", ToConst<int>, ToConst<const int>, ToConst<int*>, ToConst<const int*>, ToConst<int* const>, ToConst<E0>, ToConst<E1>, ToConst<decltype(nullptr)>, ToConst<A>, ToConst<K>, ToConst<D>, ToConst<Q>, ToConst<Co>, ToConst<Nd>, ToConst<int A::*>, ToConst<double>, ToConst<bool>);
+    row(51, "10110111100110111", Empty<int>, Empty<const int>, Empty<int*>, Empty<const int*>, Empty<int* const>, Empty<E0>, Empty<E1>, Empty<decltype(nullptr)>, Empty<A>, Empty<K>, Empty<D>, Empty<Q>, Empty<Co>, Empty<Nd>, Empty<int A::*>, Empty<double>, Empty<bool>);
+    row(52, "00000000100110000", Temporary<int>, Temporary<const int>, Temporary<int*>, Temporary<const int*>, Temporary<int* const>, Temporary<E0>, Temporary<E1>, Temporary<decltype(nullptr)>, Temporary<A>, Temporary<K>, Temporary<D>, Temporary<Q>, Temporary<Co>, Temporary<Nd>, Temporary<int A::*>, Temporary<double>, Temporary<bool>);
+    row(53, "1011011110011111", Itself<int>, Itself<const int>, Itself<int*>, Itself<const int*>, Itself<int* const>, Itself<E0>, Itself<E1>, Itself<decltype(nullptr)>, Itself<A>, Itself<K>, Itself<D>, Itself<Q>, Itself<Co>, Itself<int A::*>, Itself<double>, Itself<bool>);
+    row(54, "1000000100101011", One<int>, One<const int>, One<int*>, One<const int*>, One<int* const>, One<E0>, One<decltype(nullptr)>, One<A>, One<K>, One<D>, One<Q>, One<Co>, One<Nd>, One<int A::*>, One<double>, One<bool>);
+    row(55, "00000000000000000", OneToConst<int>, OneToConst<const int>, OneToConst<int*>, OneToConst<const int*>, OneToConst<int* const>, OneToConst<E0>, OneToConst<E1>, OneToConst<decltype(nullptr)>, OneToConst<A>, OneToConst<K>, OneToConst<D>, OneToConst<Q>, OneToConst<Co>, OneToConst<Nd>, OneToConst<int A::*>, OneToConst<double>, OneToConst<bool>);
+    row(56, "00000000000000000", Two<int>, Two<const int>, Two<int*>, Two<const int*>, Two<int* const>, Two<E0>, Two<E1>, Two<decltype(nullptr)>, Two<A>, Two<K>, Two<D>, Two<Q>, Two<Co>, Two<Nd>, Two<int A::*>, Two<double>, Two<bool>);
+    row(57, "0000001", Add<int*>, Add<E0>, Add<E1>, Add<decltype(nullptr)>, Add<A>, Add<const int>, Add<P>);
+    return failed ? failed : 42;
+}

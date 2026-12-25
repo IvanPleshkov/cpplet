@@ -1185,10 +1185,12 @@ private:
         using P = PunctuatorId;
         switch (e.punct_id) {
         case P::DotStar: case P::ArrowStar: return pointer_to_member_refused(e);
-        case P::Assign: return zero_assignment_refused(e);
+        case P::Assign:
+            return e.children[1]->kind == NodeKind::InitList ? list_assignment_refused(e) : zero_assignment_refused(e);
         case P::Comma: return false;
         default: break;
         }
+        if (e.children[1]->kind == NodeKind::InitList) return list_compound_assignment_refused(e);
         const Node* const operands[2] = {e.children[0].get(), e.children[1].get()};
         const TypeView t[2] = {value_type(*operands[0]), value_type(*operands[1])};
         if (t[0].kind == Kind::Unknown || t[1].kind == Kind::Unknown) return false;
@@ -1249,6 +1251,50 @@ private:
                          && (l.kind == Kind::Class || r.kind == Kind::Class))) return false;
         }
         return true;
+    }
+
+    // `x = {v}` ([expr.assign]/8): `x = T{v}` for a scalar, `x.operator=({v})` for a class.
+    bool list_assignment_refused(const Node& e) {
+        const Operand to = operand(*e.children[0]);
+        const Node& list = *e.children[1];
+        const TypeView& t = to.view;
+        if (!to.type || t.kind == Kind::Unknown) return false;
+        if (t.kind == Kind::Void || t.kind == Kind::Array || t.kind == Kind::Function) return true;
+        if (t.kind != Kind::Class) {
+            if (t.ref == TypeView::RValue || t.is_const || list.children.size() > 1) return true;
+            const Node* const one = list.children.empty() ? nullptr : list.children[0].get();
+            return one && one->kind != NodeKind::InitList && one->kind != NodeKind::PackExpansion
+                && one->kind != NodeKind::DesignatedInit && scalar_refuses(*t.core, view(*t.core), operand(*one), true);
+        }
+        const Scope* const body = t.named->introduced_scope;
+        if (!body || !public_functions(*t.named, {"operator=", t.named->name})) return false;
+        std::vector<Declaration*> declared;
+        class_own_member_set(body, "operator=", declared);
+        for (const Declaration* d : declared) {
+            if (!d || d->kind != DeclKind::Function || !d->ast_node || d->is_template
+                || ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
+            if (d->is_deleted || (t.is_const && !d->is_const_method)) continue;
+            const std::vector<const Node*> types = parameter_types(*d);
+            const Node* const p = types.size() == 1 ? types[0] : nullptr;
+            if (!p || !list_provably_unconvertible(list, *p, st_, scope_, d->owning_scope)) return false;
+        }
+        if (t.is_const) return true;
+        const semantics::AssignmentOperatorFacts facts = semantics::assignment_operator_facts(t.named, st_);
+        if (!facts.known || facts.pending) return false;
+        if (!facts.implicit_move_usable && (!facts.implicit_copy_declared || facts.implicit_copy_deleted)) return true;
+        return list_provably_unconvertible(list, *t.core, st_, scope_, scope_);
+    }
+
+    // `x += {}`: only an operator function takes a list; g++ and clang++ differ about a number.
+    bool list_compound_assignment_refused(const Node& e) {
+        const TypeView t = value_type(*e.children[0]);
+        if (!compound_assignment(e.punct_id) || t.kind == Kind::Unknown) return false;
+        if (t.kind == Kind::Arithmetic) return t.is_const;
+        if (!user_type(t)) return true;
+        const Node* const x = e.children[0].get();
+        const OperatorCandidates c = operator_candidates(st_, {x, x}, scope_, "operator" + std::string(punct_spelling(e.punct_id)),
+                                                         registry_, definition_point_);
+        return c.complete && !c.any();
     }
 
     // `x = 0`: a null pointer constant is more than its type.
