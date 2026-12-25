@@ -8,6 +8,7 @@
 #include "semantics/builtin_kinds.h"
 #include "semantics/declaration.h"
 #include "semantics/fold_constants.h"
+#include "semantics/lookup.h"
 #include "semantics/scope.h"
 #include "semantics/scope_builder.h"
 #include "text_format.h"
@@ -1442,20 +1443,23 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
 // and `&v::v1::x`, or `&::g` and an unnamed namespace's `g`, key
 // apart; and an enclosing plain CLASS, whose scope has no
 // `Scope::name` (that is a namespace's), so `&S::m`, `&T::m` and a
-// namespace's `&m` no longer spell one `&m`. A class TEMPLATE's
-// pattern, an instance or explicit specialisation of one, and a
-// dependent class are still left out, as before: a static member of
-// an instance names a PER-INSTANCE constant, and where the folder
-// cannot reduce one (`std::ratio`'s `num`, a constexpr call) its own
-// `using type = ratio<num, den>;` keyed `ratio<ratio<1, 1000>::num,
-// …>`, whose `type` keyed one level deeper, without end. That shape is
-// the C-4 refusal's (instantiate.cpp), and stays as it was.
-bool spell_value_entity(const Node& n, std::string& out) {
+// namespace's `&m` no longer spell one `&m`. A member of a class template's
+// instance is spelled with the instance when the ENTITY is the argument, a
+// function or what `&` or a reference parameter names (`is_entity`):
+// `&W<int>::f` and `&W<char>::f` are two functions. Its VALUE leaves the
+// instance out: a static member of an instance names a PER-INSTANCE constant,
+// and where the folder cannot reduce one (`std::ratio`'s `num`, a constexpr
+// call) its own `using type = ratio<num, den>;` keyed `ratio<ratio<1,
+// 1000>::num, …>`, whose `type` keyed one level deeper, without end. That
+// shape is the C-4 refusal's (instantiate.cpp), and stays as it was. A
+// pattern's member has no instance to name; the path as written does.
+bool spell_value_entity(const Node& n, std::string& out, bool is_entity = false) {
     const Declaration* d = n.resolved_decl;
     if (!d && n.kind == NodeKind::QualifiedName && !n.children.empty()
         && n.children.back()) d = n.children.back()->resolved_decl;
     if (!d || (d->kind != DeclKind::Variable && d->kind != DeclKind::Function)
         || d->is_dependent) return false;
+    is_entity = is_entity || d->kind == DeclKind::Function;
     std::vector<std::string_view> owners;
     std::string local;
     for (const Scope* s = d->owning_scope; s; s = s->parent) {
@@ -1474,6 +1478,12 @@ bool spell_value_entity(const Node& n, std::string& out) {
                 && !oc->is_dependent
                 && oc->name.find('<') == std::string_view::npos) {
                 owners.push_back(oc->name);
+            } else if (is_entity) {
+                if (!oc || !oc->is_specialization || oc->is_dependent
+                    || oc->name.find('<') == std::string_view::npos) return false;
+                owners.push_back(oc->name);
+                // The name of an instance has its namespace in it.
+                if (!oc->owning_scope || oc->owning_scope->kind != ScopeKind::Class) break;
             }
             continue;
         }
@@ -1925,6 +1935,102 @@ bool spell_arg_via_hook(const Node& a, std::string& out,
     return spell_impl(a, out, c, pos);
 }
 
+// The base of `cls` that is an instance of the template of the pattern `owner`,
+// as `cls` writes it: `W<int>` for `struct D : W<int>`, also through other
+// bases.
+constexpr int kMaxBaseDepth = 64;
+bool spell_base_of_template(const ::Declaration& cls, const ::Declaration& owner,
+                            std::string& out, const Contract& c, int depth = 0) {
+    if (depth == kMaxBaseDepth || !cls.ast_node || cls.ast_node->kind != NodeKind::ClassDecl)
+        return false;
+    std::vector<const Node*> types;
+    const auto visit = [&](const Node& list) {
+        for (const auto& b : list.children)
+            if (b && b->kind == NodeKind::BaseSpec)
+                types.push_back(b->children.empty() ? nullptr : b->children[0].get());
+    };
+    visit(*cls.ast_node);
+    for (const auto& part : cls.ast_node->children)
+        if (part && part->kind == NodeKind::BaseSpecList) visit(*part);
+    if (types.size() != cls.bases.size()) return false;
+    for (std::size_t i = 0; i < types.size(); ++i) {
+        const ::Declaration* const base = cls.bases[i];
+        if (!base || !types[i]) continue;
+        if (base == &owner || base == owner.specialization_of)
+            return spell_arg_via_hook(*types[i], out, c);
+        if (!base->is_template) {
+            if (spell_base_of_template(*base, owner, out, c, depth + 1)) return true;
+            continue;
+        }
+        std::vector<Scope*> instances;
+        class_template_base_instance_scopes(&cls, base, instances);
+        for (const Scope* s : instances)
+            if (s->owning_decl
+                && spell_base_of_template(*s->owning_decl, owner, out, c, depth + 1)) return true;
+    }
+    return false;
+}
+
+// What the qualifier `n` ends in names, `D` in `n::D::f`: the resolver pins the
+// first component and the whole.
+const ::Declaration* qualifier_decl(const Node& n) {
+    const ::Declaration* d = nullptr;
+    for (std::size_t i = 0; i + 1 < n.children.size(); ++i) {
+        const Node* const part = n.children[i].get();
+        if (!part || part->kind != NodeKind::NameRef) return nullptr;
+        if (part->resolved_decl) {
+            d = part->resolved_decl;
+            continue;
+        }
+        const auto* const named = d && d->introduced_scope
+            ? d->introduced_scope->find_direct(part->text) : nullptr;
+        if (!named || named->size() != 1) return nullptr;
+        d = named->front();
+    }
+    return d;
+}
+
+// `&D::f` with `struct D : W<int>`, where `f` is still the one of the pattern
+// `W`: the function `W<int>::f`.
+bool spell_inherited_member(const Node& n, std::string& out, const Contract& c) {
+    const ::Declaration* d = head_decl(n);
+    if (!d) d = n.resolved_decl;
+    if (n.kind != NodeKind::QualifiedName || !d || !d->owning_scope
+        || d->owning_scope->kind != ScopeKind::Class) return false;
+    const ::Declaration* const owner = d->owning_scope->owning_decl;
+    if (!owner || !owner->template_decl_node) return false;
+    const ::Declaration* cls = qualifier_decl(n);
+    std::string base;
+    // `D::P::f` with `using P = W<int>;`
+    for (int hop = 0; cls && cls->ast_node && hop < 4; ++hop) {
+        const Node* const target = ast_helpers::alias_target_of(*cls->ast_node);
+        if (!target) break;
+        const ::Declaration* const named = target->kind == NodeKind::TemplateId
+            ? (target->children.empty() || !target->children[0] ? nullptr : head_decl(*target->children[0]))
+            : head_decl(*target);
+        if (target->kind == NodeKind::TemplateId) {
+            if (named != owner && (!named || named != owner->specialization_of)) return false;
+            if (!spell_arg_via_hook(*target, base, c)) return false;
+            break;
+        }
+        cls = named;
+    }
+    if (base.empty() && (!cls || cls == owner || !spell_base_of_template(*cls, *owner, base, c)))
+        return false;
+    out += base;
+    out += "::";
+    out.append(d->name.data(), d->name.size());
+    return true;
+}
+
+// The function, the variable or the member that `n` names as an argument.
+bool spell_argument_entity(const Node& n, std::string& out, const Contract& c,
+                           bool is_entity) {
+    if (spell_value_entity(n, out, is_entity)) return true;
+    const ::Declaration* const d = n.resolved_decl;
+    return (is_entity || (d && d->kind == DeclKind::Function)) && spell_inherited_member(n, out, c);
+}
+
 // ---------------------------------------------------------------
 // #1049 A4 — the default-arg legs. Everything below reproduces one
 // of the six hand-rolled fill/strip copies; which copy each datum
@@ -2225,6 +2331,28 @@ bool spell_fixed_float_nttp(const Node& arg, const Node& param, std::string& out
     return true;
 }
 
+const Node* reduced_binding_step(const Node& t, const target::TargetInfo& ti);
+
+// The argument of a parameter of reference type names an entity
+// ([temp.type]/1.4).
+bool spell_reference_nttp(const Node& arg, const Node& param, const Node* type_binding,
+                          std::string& out, const target::TargetInfo& ti) {
+    if (param.kind != NodeKind::TemplateNonTypeParam || param.children.empty()
+        || (arg.kind != NodeKind::NameRef && arg.kind != NodeKind::QualifiedName)) return false;
+    const Node* t = type_binding ? type_binding : param.children[0].get();
+    for (int hop = 0; t && hop < 4; ++hop) {
+        t = ast_helpers::peel_cv(t);
+        if (!t) return false;
+        if (t->kind == NodeKind::ReferenceType)
+            return spell_argument_entity(arg, out, registry_key(ti), /*is_entity=*/true);
+        if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName
+            && t->kind != NodeKind::TemplateId && t->kind != NodeKind::DecltypeExpr)
+            return false;
+        t = reduced_binding_step(*t, ti);
+    }
+    return false;
+}
+
 // #2266: placeholder NTTP identity includes the deduced type. Fixed
 // integral parameters have already converted their arguments and retain
 // value-only spelling. Both key frames call this one argument policy.
@@ -2276,7 +2404,8 @@ bool spell_integral_nttp(const Node& arg, const Node* param,
     const auto identity = nttp_identity_bound(
         semantics::nttp_identity_of_argument(*param, arg), type_binding, ti);
     if (identity == semantics::NttpIdentity::Structural)
-        return spell_fixed_float_nttp(arg, *param, out, ti);   // #2605
+        return spell_reference_nttp(arg, *param, type_binding, out, ti)
+               || spell_fixed_float_nttp(arg, *param, out, ti);   // #2605
     if (identity == semantics::NttpIdentity::TypedValue
         && spell_typed_float_nttp(arg, out, ti)) return true;   // #2604
     auto value = semantics::nttp_value(arg, ti);
@@ -2752,7 +2881,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
         case NodeKind::BuiltinType:
             return spell_builtin_type(n, out);
         case NodeKind::NameRef: {
-            if (pos == Pos::Arg && spell_value_entity(n, out)) return true;
+            if (pos == Pos::Arg && spell_argument_entity(n, out, c, /*is_entity=*/false)) return true;
             // Attempt-and-rollback: if peeling produces a target
             // shape the canonicaliser can't spell (e.g.
             // `using size_t = decltype(sizeof(0));` — DecltypeExpr
@@ -2827,7 +2956,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             return true;
         }
         case NodeKind::QualifiedName: {
-            if (pos == Pos::Arg && spell_value_entity(n, out)) return true;
+            if (pos == Pos::Arg && spell_argument_entity(n, out, c, /*is_entity=*/false)) return true;
             // Try peeling the LEAF: if the qualified chain
             // ultimately resolves to a `using` / `typedef` alias
             // (`std::chrono::seconds`, `std::vector<int>::iterator`),
@@ -3633,7 +3762,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 && (n.children[0]->kind == NodeKind::NameRef
                     || n.children[0]->kind == NodeKind::QualifiedName)) {
                 out += '&';
-                if (spell_value_entity(*n.children[0], out)) return true;
+                if (spell_argument_entity(*n.children[0], out, c, /*is_entity=*/true)) return true;
                 return spell_impl(*n.children[0], out, c, pos);
             }
             [[fallthrough]];

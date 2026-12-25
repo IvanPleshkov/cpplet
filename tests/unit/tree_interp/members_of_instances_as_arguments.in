@@ -1,0 +1,66 @@
+// `&W<int>::f` and `&W<char>::f` are two arguments ([temp.type]/1.4): the
+// member of an instance is the entity, whether it is named through the
+// instance, an alias of it or a class derived from it.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+
+template <class T> struct W {
+    static int f() { return sizeof(T); }
+    int g() { return 10 + sizeof(T); }
+    static inline int x = 20 + sizeof(T);
+    int m = 30 + sizeof(T);
+    struct In { static int f() { return 40 + sizeof(T); } };
+    static int own();
+};
+template <> struct W<short> { static int f() { return 50; } };
+template <class T> struct W<T*> { static int f() { return 60; } };
+
+template <int (*F)()> struct Call { static int c() { return F(); } };
+template <auto F> struct Any { static int c() { return F(); } };
+template <class T> int W<T>::own() { return Call<&W::f>::c(); }
+template <int* P> struct Read { static int c() { return *P; } };
+template <int& R> struct Ref { static int c() { return R; } };
+template <auto P> struct Member {
+    template <class C> static int call(C c) { return (c.*P)(); }
+    template <class C> static int read(C c) { return c.*P; }
+};
+template <int (*F)()> int counted() { static int n = 0; return ++n * 100 + F(); }
+template <int (*F)()> int deduced(Call<F>) { return F(); }
+
+int over(Call<&W<int>::f>) { return 1; }
+int over(Call<&W<char>::f>) { return 2; }
+
+struct D : W<int> {};
+struct E : W<char> {};
+template <class T> struct X : W<T> {};
+namespace n { struct B { static int h() { return 3; } }; struct D : B, W<int> {}; }
+
+int main() {
+    if (Call<&W<int>::f>::c() != 4) return 50;
+    if (Call<&W<char>::f>::c() != 1) return 51;
+    if (Call<W<int>::f>::c() != 4 || Call<W<char>::f>::c() != 1) return 52;
+    if (Any<&W<int>::f>::c() != 4 || Any<&W<char>::f>::c() != 1) return 53;
+    if (Call<&W<short>::f>::c() != 50 || Call<&W<char*>::f>::c() != 60) return 54;
+    if (Read<&W<int>::x>::c() != 24 || Read<&W<char>::x>::c() != 21) return 55;
+    if (Ref<W<int>::x>::c() != 24 || Ref<W<char>::x>::c() != 21) return 56;
+    if (Member<&W<int>::g>::call(W<int>()) != 14) return 57;
+    if (Member<&W<char>::g>::call(W<char>()) != 11) return 58;
+    if (Member<&W<int>::m>::read(W<int>()) != 34) return 59;
+    if (Member<&W<char>::m>::read(W<char>()) != 31) return 60;
+    if (Call<&W<int>::In::f>::c() != 44 || Call<&W<char>::In::f>::c() != 41) return 61;
+    if (W<int>::own() != 4 || W<char>::own() != 1) return 62;
+    if (counted<&W<int>::f>() != 104 || counted<&W<char>::f>() != 101) return 63;
+    if (counted<&W<int>::f>() != 204) return 64;
+    if (deduced(Call<&W<int>::f>()) != 4 || deduced(Call<&W<char>::f>()) != 1) return 65;
+    if (over(Call<&W<int>::f>()) != 1 || over(Call<&W<char>::f>()) != 2) return 66;
+    if (Same<Call<&W<int>::f>, Call<&W<char>::f>>::v) return 67;
+    if (!Same<Call<&D::f>, Call<&W<int>::f>>::v) return 68;
+    if (Same<Call<&D::f>, Call<&E::f>>::v) return 69;
+    if (!Same<Call<&n::D::f>, Call<&W<int>::f>>::v) return 70;
+    if (!Same<Call<&n::D::h>, Call<&n::B::h>>::v) return 71;
+    if (!Same<Call<&X<int>::f>, Call<&W<int>::f>>::v) return 72;
+    if (Same<Call<&X<int>::f>, Call<&X<char>::f>>::v) return 73;
+    using I = W<int>;
+    if (!Same<Read<&I::x>, Read<&D::x>>::v) return 74;
+    return 42;
+}
