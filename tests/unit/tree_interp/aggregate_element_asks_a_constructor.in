@@ -1,0 +1,38 @@
+// Each element of an aggregate is copy-initialized from its clause ([dcl.init.aggr]/4.2, [dcl.init.general]/16.6): a
+// deleted constructor makes the list ill-formed, and no temporary binds to an element of the type `C&`.
+template <class T> T&& dv() noexcept;
+struct Int { Int(int); };
+struct NoCopy { NoCopy(int); NoCopy(const NoCopy&) = delete; };
+struct NoInt { NoInt(int) = delete; NoInt(char*); };
+struct MoveOnly { MoveOnly(); MoveOnly(MoveOnly&&); };
+struct FromLvalue { FromLvalue(); FromLvalue(FromLvalue&); };
+struct Pair { int a, b; };
+struct Derived : NoCopy { using NoCopy::NoCopy; };
+
+template <class P> struct One { P p; };
+template <class P> struct Two { int a; P p; };
+template <class P> struct Row { P p[2]; };
+template <class P> struct Nested { One<P> m; };
+
+template <class P, class U> concept Braced = requires { One<P>{dv<U>()}; };
+template <class P, class U> concept Second = requires { Two<P>{1, dv<U>()}; };
+template <class P, class U> concept Named = requires { Two<P>{.a = 1, .p = dv<U>()}; };
+template <class P, class U> concept Array = requires { Row<P>{dv<U>(), dv<U>()}; };
+template <class P, class U> concept Elided = requires { Nested<P>{dv<U>()}; };
+template <class P, class U> concept InParens = requires { One<P>(dv<U>()); };
+template <class P, class U> concept All = Braced<P, U> && Second<P, U> && Named<P, U> && Elided<P, U> && InParens<P, U>;
+template <class P, class U> concept None = !Braced<P, U> && !Second<P, U> && !Named<P, U> && !Elided<P, U>
+    && !InParens<P, U>;
+
+int main() {
+    if (!All<Int, int> || !All<Int, Int> || !All<Int, Int&> || !Array<Int, int>) return 50;
+    if (!None<NoCopy, NoCopy&> || !None<NoCopy, const NoCopy&> || Array<NoCopy, NoCopy&>) return 51;
+    if (!All<NoCopy, int> || !Array<NoCopy, int>) return 52;
+    if (!None<MoveOnly, MoveOnly&> || !All<MoveOnly, MoveOnly> || Array<MoveOnly, MoveOnly&>) return 53;
+    if (!All<FromLvalue, FromLvalue&> || !None<FromLvalue, const FromLvalue&>) return 54;
+    if (!None<NoCopy, Derived&>) return 55;
+    if (!None<NoInt, int> || !None<NoInt, double> || !All<NoInt, char*>) return 56;
+    if (!None<Int&, int> || !None<Int&, int&> || !All<Int&, Int&> || !All<const Int&, int>) return 57;
+    if (Braced<Pair&, int> || Braced<const Pair&, int> || !Braced<Pair, int> || !Braced<Pair&, Pair&>) return 58;
+    return 42;
+}

@@ -1,0 +1,32 @@
+// The braces around an aggregate that is an element of an array may be left out: a clause that does not convert to the
+// aggregate initializes its first element ([dcl.init.aggr]/14), and has to be able to.
+template <class T> T&& dv() noexcept;
+struct One { int k; };
+struct Pair { int a, b; };
+struct Outer { Pair p; };
+struct Empty {};
+struct Value { Value(int); };
+struct HoldsValue { Value v; };
+struct ToInt { operator int() const { return 4; } };
+struct ToOne { operator One() const { return One{5}; } };
+template <class P> struct Row { P a[2]; };
+
+template <class P, class U> concept Two = requires { Row<P>{dv<U>(), dv<U>()}; };
+template <class P, class U> concept TwoInside = requires { Row<P>{{dv<U>(), dv<U>()}}; };
+template <class P, class U> concept Four = requires { Row<P>{dv<U>(), dv<U>(), dv<U>(), dv<U>()}; };
+template <class P, class U> concept Five = requires { Row<P>{dv<U>(), dv<U>(), dv<U>(), dv<U>(), dv<U>()}; };
+template <class P, class U> concept Three = requires { Row<P>{dv<U>(), dv<U>(), dv<U>()}; };
+
+int main() {
+    if (!Two<One, int> || !TwoInside<One, int> || !Two<One, One&> || !Two<One, ToInt> || !Two<One, ToOne>) return 50;
+    if (Two<One, int*> || TwoInside<One, int*> || Two<One, Value> || Two<One, double> || Two<One, Pair&>) return 51;
+    if (Three<One, int> || !Two<Pair, int> || !Four<Pair, int> || Five<Pair, int> || Four<Pair, char*>) return 52;
+    if (!Four<Outer, int> || !Two<Outer, Pair&> || Two<Outer, Value>) return 53;
+    if (!Two<HoldsValue, int> || !Two<HoldsValue, Value> || Two<HoldsValue, char*>) return 54;
+    if (Two<Empty, int> || !Two<Empty, Empty>) return 55;
+    Row<Pair> r{1, 2, 3};
+    if (r.a[0].b != 2 || r.a[1].a != 3 || r.a[1].b != 0) return 56;
+    Row<One> s{ToInt(), ToOne()};
+    if (s.a[0].k != 4 || s.a[1].k != 5) return 57;
+    return 42;
+}

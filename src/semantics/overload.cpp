@@ -12674,6 +12674,10 @@ ListConversion list_conversion(const Node& list, const Node& target,
                     && parameter_core->keyword_id == KeywordId::Nullptr))
             && ast_helpers::is_zero_literal(arg))
             result.rank = kRankConversion;
+        // No temporary binds to `C&` ([dcl.init.ref]/5.4).
+        if (declared && declared->kind == NodeKind::ReferenceType && declared->punct_id == PunctuatorId::Amp
+            && !declared->children.empty() && (top_cv_quals(*declared->children[0]) & kCvConst) == 0
+            && class_of(*p, ps) && names_scalar_type(a, st, scope, /*enums=*/true)) return ListConversion{};
         if (class_of(*p, ps)
             && (result.rank == kRankIncompat
                 || !class_of(*a, scope)))
@@ -12682,7 +12686,25 @@ ListConversion list_conversion(const Node& list, const Node& target,
             && list_element_narrows(arg, *a, *p, st, scope, ps, registry))
             result.error = "narrowing conversion in a braced argument";
         const Declaration* const from = class_of(*a, scope);
-        if (from && result.rank != kRankIncompat && !class_of(*p, ps) && !verdict_is_closure_class(from)) {
+        const Declaration* const made = class_of(*p, ps);
+        const bool reference = declared && declared->kind == NodeKind::ReferenceType;
+        // The copy of an object is made by a constructor, which may be deleted ([dcl.init.general]/16.6.2);
+        // a prvalue of the class is the object itself.
+        if (from && made && !reference && result.rank != kRankIncompat && !made->is_template
+            && (from == made || is_derived_from(from, made))) {
+            bool prvalue = false;
+            const NodePtr object = probed_operand_type(arg, st, scope, &prvalue);
+            if (object && !(prvalue && from == made)) {
+                std::vector<const Declaration*> constructors = class_constructor_candidates(*made, &st);
+                drop_inherited_ctors_hidden_by_own(constructors, *made, st, 1, from);
+                const ConstructorChoice copy = choose_constructor(*parameter_core, *made, constructors, {object.get()}, st,
+                                                                  scope, /*copy_init=*/true, nullptr);
+                if (copy.result == ConstructorChoice::Result::None) return ListConversion{};
+                if (copy.result == ConstructorChoice::Result::Refused)
+                    result.error = "the constructor that copies a braced argument is deleted, private or ambiguous";
+            }
+        }
+        if (from && result.rank != kRankIncompat && !made && !verdict_is_closure_class(from)) {
             // A conversion function that is deleted or private is chosen all the same, and then the
             // list is ill-formed ([over.best.ics.general]/2). What it returns may narrow.
             NodePtr gives;
@@ -12709,6 +12731,11 @@ ListConversion list_conversion(const Node& list, const Node& target,
         }
         return result;
     }
+    const auto has_anonymous = [](const Node& of) {
+        return std::any_of(of.children.begin(), of.children.end(),
+                           [](const NodePtr& m) { return m && ast_helpers::is_anonymous_member(*m); });
+    };
+    std::function<ListConversion(const Declaration&, std::size_t&)> parts_of;   // set below
     // [dcl.init.aggr]: consume clauses at each array dimension. Explicit
     // braces end that subarray; unbraced clauses continue through it.
     auto consume = [&](auto&& self, const Node& array, const Scope* array_scope, const Node& clauses,
@@ -12738,12 +12765,19 @@ ListConversion list_conversion(const Node& list, const Node& target,
                 if (pos == before) return unknown;
             } else {
                 const Declaration* ec = class_of(*elem, array_scope);
+                next = element(*arg, *array.children[0], array_scope);
                 if (ec && semantics::is_aggregate_class(ec) && arg->kind != NodeKind::InitList) {
-                    NodePtr source = infer_operand_type(*arg, st, scope, registry);
-                    if (!source || class_of(*source, scope) != ec) return unknown;
+                    if (!next.known) return unknown;
+                    if (next.rank == kRankIncompat) {   // It begins the parts of the element.
+                        const Node* const inner = semantics::class_body_of(ec);
+                        if (!inner || has_anonymous(*inner)) return unknown;
+                        const std::size_t before = pos;
+                        next = parts_of(*ec, pos);
+                        if (next.known && pos == before) return ListConversion{};
+                        --pos;
+                    }
                 }
                 ++pos;
-                next = element(*arg, *array.children[0], array_scope);
             }
             if (!next.known || next.rank == kRankIncompat || next.error) return next;
             result.rank = std::max(result.rank, next.rank);
@@ -12757,6 +12791,75 @@ ListConversion list_conversion(const Node& list, const Node& target,
         }
         return result;
     };
+    // [dcl.init.aggr]/14: a clause that cannot initialise a part that
+    // is an aggregate begins the parts of that one:
+    // `struct A1 { A0 a; }; A1{1}`.
+    struct Part {
+        const Node* type;
+        const Scope* scope;
+        bool has_initializer;
+    };
+    const auto parts = [&](auto&& self, const Declaration& of, std::size_t& pos) -> ListConversion {
+        // The direct bases are the first elements (/2).
+        const std::vector<const Declaration*> bases = concrete_member_bases(&of, st, registry);
+        if (!verdict_bases_known(of, &bases)) return unknown;
+        std::vector<NodePtr> names;
+        std::vector<Part> elements;
+        for (const Declaration* b : bases) {
+            names.push_back(std::make_unique<Node>());
+            names.back()->kind = NodeKind::NameRef;
+            names.back()->text = b->name;
+            names.back()->resolved_decl = b;
+            elements.push_back({names.back().get(), b->owning_scope, false});
+        }
+        for (const Declaration* f : semantics::own_data_members(&of, st)) {
+            const Node* member = f->ast_node;
+            if (!member || member->children.empty() || !member->children[0]) return unknown;
+            elements.push_back({member->children[0].get(), f->owning_scope, member->children.size() >= 3});
+            // Only the first member of a union is initialized.
+            if (of.ast_node->keyword_id == KeywordId::Union) break;
+        }
+        ListConversion result;
+        result.rank = kRankUserConversion;
+        for (const Part& part : elements) {
+            const Node* arg = pos < list.children.size() ? list.children[pos].get() : nullptr;
+            if (pos < list.children.size() && (!arg || arg->kind == NodeKind::DesignatedInit || arg->kind == NodeKind::PackExpansion))
+                return unknown;
+            if (!arg && part.has_initializer) continue;
+            // Nothing binds a reference without a clause ([dcl.init.aggr]/5).
+            if (const Node* r = arg ? nullptr : peel_type_alias_chain(part.type, st, part.scope, registry);
+                r && r->kind == NodeKind::ReferenceType) return ListConversion{};
+            Node empty;
+            empty.kind = NodeKind::InitList;
+            const Node* core = arg && arg->kind != NodeKind::InitList
+                ? list_type_core(part.type, st, part.scope, registry) : nullptr;
+            ListConversion next;
+            if (core && core->kind == NodeKind::ArrayType && arg->kind != NodeKind::StringLit) {
+                next = consume(consume, *core, part.scope, list, pos);
+            } else {
+                next = element(arg ? *arg : empty, *part.type, part.scope);
+                const Node* const written = core ? peel_type_alias_chain(part.type, st, part.scope, registry)
+                                                 : nullptr;
+                const Declaration* mc = core && next.known && next.rank == kRankIncompat
+                        && !(written && written->kind == NodeKind::ReferenceType)
+                    ? class_decl_for_type(*core, st, part.scope, registry) : nullptr;
+                if (mc && semantics::is_aggregate_class(mc)) {
+                    const Node* inner = semantics::class_body_of(mc);
+                    if (!inner || has_anonymous(*inner)) return unknown;
+                    const std::size_t before = pos;
+                    next = self(self, *mc, pos);
+                    // It has no element that the clause could initialize.
+                    if (next.known && pos == before) return ListConversion{};
+                } else if (arg) {
+                    ++pos;
+                }
+            }
+            if (!next.known || next.rank == kRankIncompat) return next;
+            if (next.error) result.error = next.error;
+        }
+        return result;
+    };
+    parts_of = [&](const Declaration& of, std::size_t& pos) { return parts(parts, of, pos); };
     if (t->kind == NodeKind::ArrayType) {
         std::size_t consumed = 0;
         ListConversion result = consume(consume, *t, target_scope, list, consumed);
@@ -12822,10 +12925,6 @@ ListConversion list_conversion(const Node& list, const Node& target,
                 return refused;
             }
         }
-        const auto has_anonymous = [](const Node& of) {
-            return std::any_of(of.children.begin(), of.children.end(),
-                               [](const NodePtr& m) { return m && ast_helpers::is_anonymous_member(*m); });
-        };
         if ((designated && !cls->bases.empty())
             || (body->keyword_id == KeywordId::Union && (designated || list.children.empty()))
             || has_anonymous(*body))
@@ -12844,71 +12943,6 @@ ListConversion list_conversion(const Node& list, const Node& target,
             }
         }
         if (!designated) {
-            // [dcl.init.aggr]/14: a clause that cannot initialise a part that
-            // is an aggregate begins the parts of that one:
-            // `struct A1 { A0 a; }; A1{1}`.
-            struct Part {
-                const Node* type;
-                const Scope* scope;
-                bool has_initializer;
-            };
-            const auto parts = [&](auto&& self, const Declaration& of, std::size_t& pos) -> ListConversion {
-                // The direct bases are the first elements (/2).
-                const std::vector<const Declaration*> bases = concrete_member_bases(&of, st, registry);
-                if (!verdict_bases_known(of, &bases)) return unknown;
-                std::vector<NodePtr> names;
-                std::vector<Part> elements;
-                for (const Declaration* b : bases) {
-                    names.push_back(std::make_unique<Node>());
-                    names.back()->kind = NodeKind::NameRef;
-                    names.back()->text = b->name;
-                    names.back()->resolved_decl = b;
-                    elements.push_back({names.back().get(), b->owning_scope, false});
-                }
-                for (const Declaration* f : semantics::own_data_members(&of, st)) {
-                    const Node* member = f->ast_node;
-                    if (!member || member->children.empty() || !member->children[0]) return unknown;
-                    elements.push_back({member->children[0].get(), f->owning_scope, member->children.size() >= 3});
-                    // Only the first member of a union is initialized.
-                    if (of.ast_node->keyword_id == KeywordId::Union) break;
-                }
-                ListConversion result;
-                result.rank = kRankUserConversion;
-                for (const Part& part : elements) {
-                    const Node* arg = pos < list.children.size() ? list.children[pos].get() : nullptr;
-                    if (pos < list.children.size() && (!arg || arg->kind == NodeKind::DesignatedInit || arg->kind == NodeKind::PackExpansion))
-                        return unknown;
-                    if (!arg && part.has_initializer) continue;
-                    // Nothing binds a reference without a clause ([dcl.init.aggr]/5).
-                    if (const Node* r = arg ? nullptr : peel_type_alias_chain(part.type, st, part.scope, registry);
-                        r && r->kind == NodeKind::ReferenceType) return ListConversion{};
-                    Node empty;
-                    empty.kind = NodeKind::InitList;
-                    const Node* core = arg && arg->kind != NodeKind::InitList
-                        ? list_type_core(part.type, st, part.scope, registry) : nullptr;
-                    ListConversion next;
-                    if (core && core->kind == NodeKind::ArrayType && arg->kind != NodeKind::StringLit) {
-                        next = consume(consume, *core, part.scope, list, pos);
-                    } else {
-                        next = element(arg ? *arg : empty, *part.type, part.scope);
-                        const Declaration* mc = core && next.known && next.rank == kRankIncompat
-                            ? class_decl_for_type(*core, st, part.scope, registry) : nullptr;
-                        if (mc && semantics::is_aggregate_class(mc)) {
-                            const Node* inner = semantics::class_body_of(mc);
-                            if (!inner || has_anonymous(*inner)) return unknown;
-                            const std::size_t before = pos;
-                            next = self(self, *mc, pos);
-                            // It has no element that the clause could initialize.
-                            if (next.known && pos == before) return ListConversion{};
-                        } else if (arg) {
-                            ++pos;
-                        }
-                    }
-                    if (!next.known || next.rank == kRankIncompat) return next;
-                    if (next.error) result.error = next.error;
-                }
-                return result;
-            };
             std::size_t consumed = 0;
             const ListConversion result = parts(parts, *cls, consumed);
             return result.known && consumed < list.children.size() ? ListConversion{} : result;
@@ -28174,7 +28208,8 @@ bool probe_construct(const Node& target_type,
                 if (fcls && fcls->introduced_scope
                     && !(fcls->ast_node
                          && fcls->ast_node->kind == NodeKind::EnumDecl)
-                    && scls && (scls == fcls || is_derived_from(scls, fcls))
+                    && (!scls || scls == fcls || is_derived_from(scls, fcls)
+                        || (scls->ast_node && scls->ast_node->kind == NodeKind::EnumDecl))
                     && !probe_construct(et, {arg_types[a]}, st,
                                         fields[i]->owning_scope,
                                         require_trivial, require_nothrow,
