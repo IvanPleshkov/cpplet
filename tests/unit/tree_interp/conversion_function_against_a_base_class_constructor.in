@@ -1,0 +1,62 @@
+// `M m = d;` chooses among the constructors of `M` and the conversion functions of the
+// class of `d` ([over.match.copy]/1). A function that `D` inherits takes the `D` itself
+// ([over.match.funcs]/5); `M(const Base&)` converts it to the base, which is worse
+// ([over.best.ics]/6). The constructor ran.
+struct Base;
+struct D;
+struct M {
+    int v;
+    M(int x, int) : v(x) {}
+    M(const Base&);
+};
+struct V { int v; V(int x, int) : v(x) {} V(Base); };
+struct N { int v; N(int x, int) : v(x) {} N(D&); N(const Base&); };
+struct Base {
+    operator M() const { return M(5, 0); }
+    operator V() { return V(6, 0); }
+    operator N() const { return N(7, 0); }
+};
+struct D : Base {};
+struct E : D {};
+M::M(const Base&) : v(1) {}
+V::V(Base) : v(2) {}
+N::N(D&) : v(3) {}
+N::N(const Base&) : v(4) {}
+
+int take(M m) { return m.v; }
+int take_v(V v) { return v.v; }
+int take_ref(const M& m) { return m.v; }
+D d;
+const D cd{};
+M made() { return d; }
+M global = d;
+struct Holder { M m = d; };
+struct Agg { M m; };
+
+int main() {
+    E e;
+    M copy = d, of_const = cd, further = e, of_temporary = D{};
+    if (copy.v != 5 || of_const.v != 5 || further.v != 5 || of_temporary.v != 5) return 50;
+    if (take(d) != 5 || take(cd) != 5 || take(D{}) != 5) return 51;
+    if (take_ref(d) != 5) return 52;
+    if (made().v != 5) return 53;
+    if (global.v != 5) return 54;
+    if (Holder{}.m.v != 5) return 55;
+    Agg agg{d};
+    if (agg.m.v != 5) return 56;
+    M array[2] = {d, cd};
+    if (array[0].v != 5 || array[1].v != 5) return 57;
+    copy.v = 0;
+    copy = d;
+    if (copy.v != 5) return 58;
+    // A direct initialization has the function too (CWG2327), and the constructor wins a tie.
+    Base b;
+    M direct(d), of_base(b);
+    if (direct.v != 5 || of_base.v != 1) return 59;
+    V v = d;
+    if (v.v != 6 || take_v(e) != 6) return 60;
+    // Not const, `N(D&)` is better than the function, which takes a `const D&`.
+    N n = d, of_const_n = cd;
+    if (n.v != 3 || of_const_n.v != 7) return 61;
+    return 42;
+}

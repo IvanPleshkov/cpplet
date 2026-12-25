@@ -1,0 +1,70 @@
+// `M m(s);` where `S` has an `operator M()`: `m` is what the function returns, not
+// made by a constructor that another conversion function of `S` reaches (CWG2327).
+// `M(Other)` ran.
+struct Other { int v; };
+struct M {
+    int v;
+    M(int x) : v(x) {}
+    M(Other o) : v(o.v + 1000) {}
+};
+struct S {
+    int k = 3;
+    operator M() const { return M(k); }
+    operator Other() const { return Other{k}; }
+};
+struct Numbers {
+    operator M() const { return M(5); }
+    operator int() const { return 6; }
+};
+struct Hidden {
+    explicit operator M() const { return M(7); }
+    operator int() const { return 8; }
+};
+struct Copied {
+    int v;
+    Copied(int x) : v(x) {}
+    Copied(const Copied& o) : v(o.v + 100) {}
+};
+struct FromCopied {
+    operator Copied() const { return Copied(9); }
+    operator int() const { return 10; }
+};
+struct Taken;
+struct Better { int v; Better(int x) : v(x) {} Better(const Taken&) : v(11) {} };
+struct Taken { operator Better() const { return Better(12); } operator int() const { return 13; } };
+struct NotConst { operator M() { return M(14); } operator int() const { return 15; } };
+struct Derived : S {};
+struct Member { M m; Member(const S& s) : m(s) {} };
+S s;
+M global(s);
+
+int main() {
+    M direct(s);
+    if (direct.v != 3) return 50;
+    if (global.v != 3) return 51;
+    if (Member(s).m.v != 3) return 52;
+    if (M(s).v != 3 || static_cast<M>(s).v != 3 || ((M)s).v != 3) return 53;
+    M* made = new M(s);
+    if (made->v != 3) return 54;
+    delete made;
+    M brace{s}, derived(Derived{});
+    if (brace.v != 3 || derived.v != 3) return 55;
+    Numbers numbers;
+    M of_numbers(numbers);
+    if (of_numbers.v != 5) return 56;
+    Hidden hidden;
+    M of_hidden(hidden);
+    if (of_hidden.v != 7) return 57;
+    FromCopied from;
+    Copied copied(from);
+    if (copied.v != 9) return 58;
+    // A constructor that takes the object itself is better.
+    Taken taken;
+    Better better(taken);
+    if (better.v != 11) return 59;
+    NotConst object;
+    const NotConst constant{};
+    M of_object(object), of_constant(constant);
+    if (of_object.v != 14 || of_constant.v != 15) return 60;
+    return 42;
+}

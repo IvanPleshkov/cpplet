@@ -6815,6 +6815,38 @@ static bool ctor_decl_is_explicit(const Function* f, const target::TargetInfo& t
     return false;
 }
 
+// Contract in lower_internal.h.
+Lowerer::CopyRoute Lowerer::constructor_against_conversion(const Class* cls, TypePtr source,
+                                                           const Node& e, ConvInit init) {
+    if (source && source->kind == TypeKind::Reference) source = source->pointee;
+    if (!cls || !cls->ast_back || !source || source->kind != TypeKind::Struct || !source->class_def
+        || source->class_def == cls || callable_select::class_is_base_of(cls, source->class_def)
+        || callable_select::class_is_base_of(source->class_def, cls)
+        || callable_select::class_declares_conversion_template(source->class_def)) return CopyRoute::Unknown;
+    const bool direct = init == ConvInit::Direct;
+    const bool const_operand = ast_receiver_is_const(e);
+    bool any = false, adds_const = true;
+    for (const Function* m : callable_select::conversion_functions_in_hierarchy(source->class_def)) {
+        if (!m || !m->return_type || (m->is_explicit && !direct)) continue;
+        const bool reference = m->return_type->kind == TypeKind::Reference;
+        const TypePtr to = reference ? m->return_type->pointee : m->return_type;
+        if (!to || to->kind != TypeKind::Struct || to->class_def != cls || (reference && direct)) continue;
+        if (m->ref_qualifier != Function::RefQualifier::None) return CopyRoute::Unknown;
+        if (const_operand && !m->is_const_method) continue;
+        any = true;
+        adds_const = adds_const && m->is_const_method && !const_operand;
+    }
+    const Scope* const body = any ? st_.scope_for(cls->ast_back) : nullptr;
+    if (!body || !body->owning_decl) return CopyRoute::Unknown;
+    const std::optional<ConvertingConstructor> ctor =
+        converting_constructor_for(e, *body->owning_decl, st_, current_scope_, direct);
+    if (!ctor) return CopyRoute::Unknown;
+    if (ctor->converts) return CopyRoute::Function;
+    if (!const_operand && ctor->reference && ctor->to_const != adds_const)
+        return ctor->to_const ? CopyRoute::Function : CopyRoute::Constructor;
+    return direct ? CopyRoute::Constructor : ctor->is_template ? CopyRoute::Function : CopyRoute::Unknown;
+}
+
 // #1488 — see lower_internal.h. Hoisted out of the #1500 leg below so
 // the direct-init constructor routes ask the SAME question instead of
 // growing a copy of it.
@@ -6984,7 +7016,7 @@ void Lowerer::convert_arg_for_udc_ctor(IrNodePtr& arg, TypePtr param_t,
                                        std::size_t param_index) {
     if (maybe_convert_arg_via_ctor(arg, param_t, site, /*bind_reference=*/true,
                                    /*allow_class_arg=*/true, ConvInit::Copy,
-                                   arg_ast)) {
+                                   arg_ast, InitCategory::AsWritten, callee, param_index)) {
         return;
     }
     if (!arg || arg->kind == IrKind::Placeholder || !arg->type || !param_t) return;
@@ -7270,6 +7302,16 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         veto_store = binding_veto({&deduce_src}, {arg.get()}, cat);
         veto = &veto_store;
     }
+    const CopyRoute route = probe ? CopyRoute::Unknown
+        : constructor_against_conversion(class_t->class_def, probe_t, deduce_src, init_ctx);
+    if (route == CopyRoute::Function && !ref_type
+        && convert_via_source_conversion_fn(arg, class_t, src, init_ctx, &deduce_src)) return true;
+    if (route == CopyRoute::Function && ref_type && callee && init_ctx == ConvInit::Copy) {
+        Function* converted_by = nullptr;
+        arg = convert_argument_via_user_function(std::move(arg), ref_type, deduce_src,
+                                                 callee, param_index, &converted_by);
+        if (converted_by || !arg || arg->kind == IrKind::Placeholder) return true;
+    }
     Function* ctor = callable_select::pick_constructor_by_types(
         module_->target.info, class_t->class_def, {pick_probe_t}, /*allow_udc=*/false,
         allow_explicit, &null_args, /*arg_brace_elems=*/nullptr,
@@ -7401,7 +7443,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         // pair), so nothing about this leg's verdict moves. `deduce_src`
         // is the operand AST whose constness picks among several
         // yielding conversion functions (#1223 r2).
-        if (!ref_type
+        if (!ref_type && route != CopyRoute::Constructor
             && convert_via_source_conversion_fn(arg, class_t, src,
                                                 init_ctx, &deduce_src)) {
             return true;

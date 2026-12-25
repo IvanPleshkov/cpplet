@@ -2994,6 +2994,19 @@ static bool takes_class_from_non_class(const Function& ctor, std::size_t i,
     return p && p->kind == TypeKind::Struct && a && a->kind != TypeKind::Struct;
 }
 
+// `T(e)`, `e` of another class: is there a conversion function that makes a `T`? Then no
+// constructor is reached by a second one, and the `T` it makes is the object (CWG2327).
+static bool conversion_function_makes(const Class* cls, TypePtr from, bool is_const) {
+    if (from && from->kind == TypeKind::Reference) from = from->pointee;
+    if (!from || from->kind != TypeKind::Struct || !from->class_def || from->class_def == cls
+        || class_is_base_of(cls, from->class_def)) return false;
+    for (const Function* m : conversion_functions_in_hierarchy(from->class_def)) {
+        if (m && m->return_type && m->return_type->kind == TypeKind::Struct && m->return_type->class_def == cls
+            && m->ref_qualifier == Function::RefQualifier::None && (!is_const || m->is_const_method)) return true;
+    }
+    return false;
+}
+
 // Type-aware ctor pick. Filters by arg count (with the
 // `ctor_trailing_defaults` window) then scores each candidate
 // against the supplied arg types; picks the strict best.
@@ -3008,6 +3021,9 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                             const std::vector<Brace1Elem>* brace1_elems,
                             bool list_of_one_list) {
     if (ambiguous_out) *ambiguous_out = false;
+    if (allow_udc && allow_explicit && arg_types.size() == 1
+        && conversion_function_makes(cls, arg_types[0], !arg_is_const || arg_is_const->empty() || arg_is_const->front()))
+        allow_udc = false;
     Function* best = nullptr;
     int best_score = -1;
     bool ambiguous = false;

@@ -1,0 +1,112 @@
+// `T x = e;` with `e` of another class: the converting constructors of `T` and the
+// conversion functions of `e` are one set of candidates ([over.match.copy]/1). A
+// conversion function wins a tie with a constructor template ([over.match.best.general]/2.5);
+// the template is better where its `U&&` binds an `e` that is not const and the function
+// is const ([over.ics.rank]/3.2.6) (#2358).
+struct T {
+    int n;
+    T(int v) : n(v) {}
+    template <class U> T(U&&) : n(7) {}
+};
+struct S { operator T() const { return T(1); } };       // const
+struct N { operator T() { return T(2); } };             // not const
+struct B {                                              // both
+    operator T() { return T(3); }
+    operator T() const { return T(4); }
+};
+struct X { explicit operator T() const { return T(5); } };
+struct Y : S { int y = 0; };                            // inherited
+
+int by_value(T t) { return t.n; }
+int by_const(const T& t) { return t.n; }
+int by_rvalue(T&& t) { return t.n; }
+T returned(const S& s) { return s; }
+T returned_nonconst(S& s) { return s; }
+struct H {
+    T t;
+};
+struct Taker {
+    int n;
+    Taker(const T& t) : n(t.n) {}
+};
+template <class V> int all(V& v) {
+    T c = v;
+    const T& r = v;
+    return by_value(v) * 1000 + by_const(v) * 100 + by_rvalue(v) * 10 + (c.n == r.n ? c.n : 9);
+}
+S cs_() { return S(); }
+const S gs;
+T g1 = gs;
+S gn;
+T g2 = gn;
+bool yes = true;
+struct Sum {
+    T a, b, c = 0;
+    Sum(const S& x, S& y) : a(x), b(y) {}
+    void put(const T& t) { c = t; }
+    template <class V> void set(V& v) { put(v); }
+};
+
+int main() {
+    S s;
+    const S cs;
+    N n;
+    B b;
+    const B cb;
+    X x;
+    const X cx;
+    Y y;
+    const Y cy;
+    if (all(cs) != 1111) return 50;
+    if (all(s) != 7777) return 51;
+    if (all(n) != 2222) return 52;
+    if (all(b) != 3333) return 53;
+    if (all(cb) != 4444) return 54;
+    if (all(x) != 7777) return 55;
+    if (all(cx) != 7777) return 56;
+    if (all(cy) != 1111) return 57;
+    if (all(y) != 7777) return 58;
+    T d(cs);
+    if (d.n != 7) return 59;
+    T l{cs};
+    if (l.n != 7) return 60;
+    if (returned(cs).n != 1) return 61;
+    if (returned_nonconst(s).n != 7) return 62;
+    T a[2] = {cs, s};
+    if (a[0].n != 1 || a[1].n != 7) return 63;
+    H h{cs};
+    if (h.t.n != 1) return 64;
+    T e(0);
+    e = cs;
+    if (e.n != 1) return 65;
+    e = s;
+    if (e.n != 7) return 66;
+    if (g1.n != 1) return 67;
+    if (Taker(cs).n != 1) return 68;
+    if (Taker(s).n != 7) return 69;
+    if (by_value(cs_()) != 7) return 70;
+    if (by_const(static_cast<const S&&>(cs)) != 1) return 71;
+    auto f = [](const T& t) { return t.n; };
+    if (f(cs) != 1 || f(s) != 7) return 72;
+    if (by_value(s) != 7) return 73;
+    if (by_value(cs) != 1) return 74;
+    H k{s};
+    if (k.t.n != 7) return 75;
+    Sum sum(cs, s);
+    if (sum.a.n != 7 || sum.b.n != 7 || sum.c.n != 0) return 76;
+    sum.set(s);
+    if (sum.c.n != 7) return 77;
+    sum.set(cs);
+    if (sum.c.n != 1) return 78;
+    if (g2.n != 7) return 79;
+    T* p = new T[2]{cs, s};
+    if (p[0].n != 1 || p[1].n != 7) return 80;
+    delete[] p;
+    if ((yes ? T(5) : cs).n != 1 + 4 || (yes ? s : T(5)).n != 7) return 81;
+    auto back = [&]() -> T { return s; };
+    if (back().n != 7) return 82;
+    int (*fp)(T) = by_value;
+    int (*fc)(const T&) = by_const;
+    if (fp(s) != 7 || fp(cs) != 1 || fc(s) != 7 || fc(cs) != 1) return 83;
+    return 42;
+}

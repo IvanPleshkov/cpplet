@@ -12515,6 +12515,33 @@ static bool has_explicit_condition(const Node& td) {
     return false;
 }
 
+// Takes the explicit constructors of `cls` out of the candidates `ctors` for `args`;
+// `explicit(c)` counts where `c` is true for them ([dcl.fct.spec]/4). Is a `c` not known?
+bool drop_explicit_constructors(std::vector<const Declaration*>& ctors, const Declaration& cls,
+                                const std::vector<const Node*>& args, SymbolTable& st,
+                                const Scope* scope, const InstanceRegistry* registry) {
+    bool unread = false;
+    const Node* const body = semantics::class_body_of(&cls);
+    ctors.erase(std::remove_if(ctors.begin(), ctors.end(), [&](const Declaration* d) {
+        if (!d->is_explicit) return false;
+        bool undecided = false, is_explicit = true;
+        if (d->is_template && d->template_decl_node) {
+            if (!has_explicit_condition(*d->template_decl_node)) return true;
+            PickProbe one;
+            const PickResult alone = pick_best({d}, args, st, scope, nullptr, registry, &one);
+            if (!alone.template_decl) { unread |= one.undecided; return true; }
+            is_explicit = template_specialization_is_explicit(
+                *d->template_decl_node, /*written_explicit=*/true, alone.template_mapping,
+                alone.template_pack_mapping, st, d->owning_scope, &undecided);
+        } else if (body) {
+            is_explicit = member_constructor_is_explicit(*body, *d, st, &undecided);
+        }
+        unread |= undecided;
+        return undecided || is_explicit;
+    }), ctors.end());
+    return unread;
+}
+
 ListConversion copy_class_conversion(const Node& arg, const Node& target,
     SymbolTable& st, const Scope* scope, const Scope* target_scope,
     const InstanceRegistry* registry) {
@@ -12527,26 +12554,7 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
     if (!complete) { result.known = false; return result; }
     drop_inherited_ctors_hidden_by_own(ctors, *cls, st, 1);
     std::vector<const Node*> args{&arg};
-    // `explicit(c)` counts where `c` is true for this argument ([dcl.fct.spec]/4).
-    bool unread_explicit = false;
-    const Node* const body = semantics::class_body_of(cls);
-    ctors.erase(std::remove_if(ctors.begin(), ctors.end(), [&](const Declaration* d) {
-        if (!d->is_explicit) return false;
-        bool undecided = false, is_explicit = true;
-        if (d->is_template && d->template_decl_node) {
-            if (!has_explicit_condition(*d->template_decl_node)) return true;
-            PickProbe one;
-            const PickResult alone = pick_best({d}, args, st, scope, nullptr, registry, &one);
-            if (!alone.template_decl) { unread_explicit |= one.undecided; return true; }
-            is_explicit = template_specialization_is_explicit(
-                *d->template_decl_node, /*written_explicit=*/true, alone.template_mapping,
-                alone.template_pack_mapping, st, d->owning_scope, &undecided);
-        } else if (body) {
-            is_explicit = member_constructor_is_explicit(*body, *d, st, &undecided);
-        }
-        unread_explicit |= undecided;
-        return undecided || is_explicit;
-    }), ctors.end());
+    const bool unread_explicit = drop_explicit_constructors(ctors, *cls, args, st, scope, registry);
     const bool inherits = std::any_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
         return d->owning_scope != cls->introduced_scope;
     });
@@ -32506,9 +32514,10 @@ const Declaration* pick_ctor_template(
 
 static PickResult best_constructor(
         const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
-        const Scope* scope, const InstanceRegistry* registry) {
+        const Scope* scope, const InstanceRegistry* registry, bool allow_explicit = true) {
     auto constructors = class_constructor_candidates(cls, &st);
     drop_inherited_ctors_hidden_by_own(constructors, cls, st, args.size());
+    if (!allow_explicit && drop_explicit_constructors(constructors, cls, args, st, scope, registry)) return {};
     PickProbe probe;
     PickResult pick = pick_best(constructors, args, st, scope,
                                 /*explicit_template_args=*/nullptr, registry, &probe);
@@ -32520,6 +32529,31 @@ const Declaration* best_constructor_if_template(
         const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
         const Scope* scope, const InstanceRegistry* registry) {
     return best_constructor(cls, args, st, scope, registry).template_decl;
+}
+
+// See overload.h.
+std::optional<ConvertingConstructor> converting_constructor_for(const Node& arg, const Declaration& cls,
+                                                               SymbolTable& st, const Scope* scope,
+                                                               bool allow_explicit) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    const PickResult pick = best_constructor(cls, {&arg}, st, scope, registry, allow_explicit);
+    if (!pick.template_decl && !pick.concrete) return std::nullopt;
+    NodePtr signature;
+    const Node* const param = chosen_param_type(pick, 0, st, signature);
+    const NodePtr from = infer_operand_type(arg, st, scope, registry);
+    if (!param || !from) return std::nullopt;
+    NodePtr type = deep_copy(*param);
+    reduce_inferred_alias_ids(type, st);
+    const int rank = !type ? kRankIncompat
+        : argument_standard_rank(*from, *type, arg_category(arg, from.get(), st, scope), st, scope,
+                                 cls.introduced_scope);
+    if (rank == kRankIncompat) return std::nullopt;
+    ConvertingConstructor out;
+    out.is_template = pick.template_decl != nullptr;
+    out.converts = rank >= kRankConversion;
+    out.reference = type->kind == NodeKind::ReferenceType && !type->children.empty();
+    out.to_const = out.reference && (top_cv_quals(*type->children[0]) & kCvConst) != 0;
+    return out;
 }
 
 const Declaration* best_constructor_if_plain(

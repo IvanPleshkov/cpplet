@@ -5510,6 +5510,17 @@ private:
     bool ctor_probe_provably_formable(const Function& cand,
                                       const IrNode& arg, const Node& src);
 
+    // `T x = e;`, `e` of another class `source`: the constructor of `cls` that takes `e`
+    // against the conversion functions of `source` ([over.match.copy]/1). The object
+    // argument of a function is always an identity ([over.match.funcs]/5), so it is better
+    // than a constructor that converts `e` to a base; of two bindings to `e` the one that
+    // adds no const is better ([over.ics.rank]/3.2.6); otherwise a function wins against a
+    // template. Unknown: a tie, or not known. `T x(e);` has the functions that return a
+    // `T`, the explicit ones too, and the constructor wins a tie (CWG2327, as g++ and
+    // clang++ do).
+    enum class CopyRoute { Unknown, Constructor, Function };
+    CopyRoute constructor_against_conversion(const Class* cls, TypePtr source, const Node& e, ConvInit init);
+
     // #1488 — the SOURCE side of a class-to-class initialisation: a
     // conversion function of `arg`'s class whose return type IS
     // `class_t`'s class ([over.match.copy]/1.2, and [over.match.ctor]
@@ -7638,6 +7649,11 @@ private:
                     || base_ambiguous) {
                     return expr;
                 }
+            }
+            if (!allow_explicit
+                && constructor_against_conversion(dst_cls, self, operand ? *operand : src,
+                                                  ConvInit::Copy) == CopyRoute::Constructor) {
+                return expr;
             }
             // Identity is the RETURN TYPE, not the spelling. #494: the
             // operator is written with whatever name is in scope at the

@@ -637,6 +637,18 @@ struct ListTaker {
 ListTaker constructor_taking_list(const Node& list, const Declaration& cls, SymbolTable& st,
                                   const Scope* scope, bool nested = false);
 
+// The constructor of the class `cls` that overload resolution chooses for the one argument
+// `arg`, an object of another class. Null: none is best, or that is not known.
+struct ConvertingConstructor {
+    bool is_template = false;
+    bool converts = false;             // `arg` not by an identity: `T(const B&)` for a class derived from `B`
+    bool reference = false;            // the parameter is one, and to a const type
+    bool to_const = false;
+};
+std::optional<ConvertingConstructor> converting_constructor_for(const Node& arg, const Declaration& cls,
+                                                               SymbolTable& st, const Scope* scope,
+                                                               bool allow_explicit);
+
 // Why is `T{…}` of the class `cls`, no aggregate, known to be ill-formed: no constructor
 // is viable or none is the best ([over.match.list])? Null where it is not known to be.
 const char* list_initialization_error(const Node& list, const Declaration& cls, SymbolTable& st,
