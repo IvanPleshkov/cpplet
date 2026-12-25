@@ -66,6 +66,10 @@ public:
         instance_registry_ = r;
     }
 
+    // The functions a walk of `resolve_overloads` left with nothing open, by the serial of
+    // their node, and the fingerprint of the tree then.
+    std::unordered_map<std::uint64_t, std::uint64_t>& settled_functions() { return settled_functions_; }
+
     // #3296 — the TU root's collected fold maps
     // (fold_variable_templates.h `FoldMapWindow`), held only while a pass
     // that opened a window runs. Null until the first window.
@@ -581,6 +585,7 @@ private:
     std::vector<const Declaration*> reflection_registry_{nullptr};
     const InstanceRegistry* instance_registry_ = nullptr;
     std::shared_ptr<semantics::FoldMapCache> fold_map_cache_;
+    std::unordered_map<std::uint64_t, std::uint64_t> settled_functions_;
     const Node* tu_root_ = nullptr;
     std::shared_ptr<ObjectCallRequestQueue> object_call_requests_;
     std::unordered_map<const Declaration*, std::uint32_t>

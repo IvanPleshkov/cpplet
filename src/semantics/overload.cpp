@@ -1163,6 +1163,14 @@ thread_local int g_template_body_depth = 0;
 // Template heads around the node the walk stands at, in the tree it walks: the body of an
 // instance starts at none, also when a pick inside a template makes that instance.
 thread_local int g_pattern_depth = 0;
+
+// A walk of `ResolveScope::Unsettled` passes over the functions in which the last walk
+// left nothing open and which nobody has changed since. `g_open_sites` counts what may get
+// another answer later: a call without a function or with a primary template, an operator
+// that may have a class operand, a variable whose type is still to be deduced.
+thread_local bool g_unsettled_only = false;
+thread_local int g_function_depth = 0;
+thread_local std::size_t g_open_sites = 0;
 // Failed deduction inside a requirement is a requirement failure, not a
 // diagnostic at its enclosing declaration.
 thread_local int g_requirement_depth = 0;
@@ -25085,10 +25093,12 @@ bool waits_for_instantiation(const Node& n) {
                        [](const NodePtr& c) { return c && expr_is_dependent_in_pattern(*c); });
 }
 
-void walk(SymbolTable& st,
-          InstanceRegistry& registry,
-          Diagnostics& diagnostics,
-          Node& node, Scope* current) {
+void walk(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics, Node& node, Scope* current);
+
+void walk_node(SymbolTable& st,
+               InstanceRegistry& registry,
+               Diagnostics& diagnostics,
+               Node& node, Scope* current) {
     Scope* here = current;
     if (Scope* s = st.scope_for(&node)) here = s;
 
@@ -25376,6 +25386,68 @@ void walk(SymbolTable& st,
     // function-pointer parameter of the selected callee, the right
     // operand of an assignment to a function pointer.
     select_by_target_sites(st, registry, diagnostics, node, here);
+}
+
+// What the tree of a function is made of and what its names are pinned to.
+void fingerprint(const Node& n, std::uint64_t& h) {
+    const auto mix = [&h](std::uint64_t v) { h = (h ^ v) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; };
+    mix(n.serial);
+    mix(reinterpret_cast<std::uintptr_t>(n.resolved_decl));
+    mix(static_cast<std::uint64_t>(n.kind) << 32 | n.children.size());
+    for (const auto& c : n.children)
+        if (c) fingerprint(*c, h);
+}
+std::uint64_t fingerprint(const Node& n) {
+    std::uint64_t h = 0;
+    fingerprint(n, h);
+    return h;
+}
+
+// Does the site `n`, resolved just now, wait for an instance or a type? The built-in
+// operator, a call through a pointer and a functional cast have no declaration to pin.
+bool site_is_open(const Node& n, SymbolTable& st, Scope* here, const InstanceRegistry& registry) {
+    const auto typed = [&](const Node& e) { return infer_type(e, st, here, &registry) != nullptr; };
+    switch (n.kind) {
+    case NodeKind::CallExpr: case NodeKind::BinaryOp: case NodeKind::UnaryOp: case NodeKind::PostfixUnaryOp:
+    case NodeKind::SubscriptExpr:
+        if (n.resolved_decl) return n.resolved_decl->is_template;
+        if (n.kind == NodeKind::CallExpr) return !typed(n);
+        return !std::all_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+            return c && (operand_provably_non_class(*c, st, here, &registry) || typed(*c));
+        });
+    case NodeKind::VarDecl:
+        return !n.children.empty() && n.children[0] && type_contains_auto_anchor(*n.children[0]);
+    default: return false;
+    }
+}
+
+void walk(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics, Node& node, Scope* current) {
+    const bool function = g_function_depth == 0
+        && (node.kind == NodeKind::FuncDef || node.kind == NodeKind::CtorDef || node.kind == NodeKind::DtorDef
+            || node.kind == NodeKind::OutOfLineDtorDef || node.kind == NodeKind::TemplateDecl);
+    if (!function) {
+        walk_node(st, registry, diagnostics, node, current);
+        if (g_pattern_depth == 0) {
+            Scope* const own = st.scope_for(&node);
+            if (site_is_open(node, st, own ? own : current, registry)) ++g_open_sites;
+        }
+        return;
+    }
+    auto& settled = st.settled_functions();
+    if (g_unsettled_only) {
+        const auto it = settled.find(node.serial);
+        if (it != settled.end() && it->second == fingerprint(node)) return;
+    }
+    const std::size_t open_before = g_open_sites;
+    {
+        struct InFunction {
+            InFunction() { ++g_function_depth; }
+            ~InFunction() { --g_function_depth; }
+        } in_function;
+        walk_node(st, registry, diagnostics, node, current);
+    }
+    if (g_open_sites == open_before) settled[node.serial] = fingerprint(node);
+    else settled.erase(node.serial);
 }
 
 // Yield the param-type slot at position `i` from a ctor/method
@@ -35592,8 +35664,8 @@ static void resolve_one_instance_tree(SymbolTable& st,
         ~InstanceBody() { --g_instance_body_depth; }
     } instance_body;
     struct OutsideTemplates {
-        int heads = std::exchange(g_pattern_depth, 0);
-        ~OutsideTemplates() { g_pattern_depth = heads; }
+        int heads = std::exchange(g_pattern_depth, 0), functions = std::exchange(g_function_depth, 0);
+        ~OutsideTemplates() { g_pattern_depth = heads; g_function_depth = functions; }
     } outside_templates;
     // #1701 — the discarded arm of an `if constexpr` whose condition
     // is already a constant is removed BEFORE the walk can pick (and
@@ -35608,7 +35680,12 @@ static void resolve_one_instance_tree(SymbolTable& st,
 bool resolve_overloads(SymbolTable& st,
                        InstanceRegistry& registry,
                        Diagnostics& diagnostics,
-                       Node& root) {
+                       Node& root, ResolveScope what) {
+    struct Unsettled {
+        bool before = g_unsettled_only;
+        explicit Unsettled(bool only) { g_unsettled_only = only; }
+        ~Unsettled() { g_unsettled_only = before; }
+    } unsettled(what == ResolveScope::Unsettled);
     // #3296 — this pass writes expressions into the root, by moving the
     // operands written there, by building nodes that declare nothing, or
     // by copying a default argument or regrouping a comma expression (both

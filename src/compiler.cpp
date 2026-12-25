@@ -1776,7 +1776,9 @@ int Compiler::run_pipeline(Stage stop) {
             // declared since the last round join the tree before the
             // round reads it.
             semantics::drain_var_template_objects(*root, st);
-            STEP(ro_name.c_str(), progress = resolve_overloads(st, registry, diagnostics_, *root));
+            // The loop below ends with a walk over everything.
+            const auto what = hop > 0 && full_pipeline ? ResolveScope::Unsettled : ResolveScope::Everything;
+            STEP(ro_name.c_str(), progress = resolve_overloads(st, registry, diagnostics_, *root, what));
             // #1701 — a chain an instance BODY kept requesting was
             // refused for depth; every later pass would re-request it
             // and be refused again: stop here, loud. (A depth refusal
@@ -1887,7 +1889,10 @@ int Compiler::run_pipeline(Stage stop) {
             });
             bool ro_progress = false;
             timed(("resolve_overloads#chain3" + suffix).c_str(), [&] {
-                ro_progress = resolve_overloads(st, registry, diagnostics_, *root);
+                // The round that may be the last one asks everything again.
+                const bool may_end = registry.entries().size() == entries_before && !class_deduced;
+                ro_progress = resolve_overloads(st, registry, diagnostics_, *root,
+                                                may_end ? ResolveScope::Everything : ResolveScope::Unsettled);
             });
             if (instantiation_depth_exceeded()) {   // #1701, as above
                 diagnostics_.emit_to(std::cerr);

@@ -83,10 +83,15 @@ void drop_declarations_after(std::vector<const Declaration*>& functions,
 // (resolve_overloads, resolve_auto_types) pairs and short-circuits
 // once a round returns false; `CPPLET_DBG_CHAIN=1` prints the
 // per-call `resolve_overloads pins=N inst_created=M` progress line.
+//
+// `ResolveScope::Unsettled` passes over the functions where the last walk left nothing open
+// and which have not changed since. An answer found with less than all instances may still
+// be another one now, so only a walk over `Everything` ends a fixpoint.
+enum class ResolveScope { Everything, Unsettled };
 bool resolve_overloads(SymbolTable& st,
                        InstanceRegistry& registry,
                        Diagnostics& diagnostics,
-                       Node& root);
+                       Node& root, ResolveScope what = ResolveScope::Everything);
 
 // #1394 — the viability VERDICT. `pick_best` drops every candidate the
 // ranker refuses and returns no winner when none survives; the pin site
