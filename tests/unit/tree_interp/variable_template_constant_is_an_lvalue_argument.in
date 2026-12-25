@@ -66,6 +66,10 @@ static_assert((seven<int>) == 7);
 static_assert(add(seven<int>, seven<char>) == 14);
 static_assert(Big<int> && !Big<char> && Picks<int>);
 
+template <class T> T&& forward_it(T&& t);
+template <class T> constexpr bool is_const_ref = false;
+template <class T> constexpr bool is_const_ref<const T&> = true;
+
 int main() {
     if (pick(seven<int>) != 2) return 50;
     if (lref(seven<int>) != 1) return 51;
@@ -120,5 +124,6 @@ int main() {
     if (same(counter<int>) != 9) return 85;
     int bound[(seven<int>)];
     if (sizeof bound != 7 * sizeof(int)) return 86;
+    if (!is_lref<decltype(forward_it(seven<int>))> || !is_const_ref<decltype(forward_it(seven<int>))>) return 87;
     return 42;
 }

@@ -939,6 +939,14 @@ inline bool is_lvalue_expr_shape(const Node& e,
             if (d && d->kind == DeclKind::Enumerator) return false;
             return true;
         }
+        // `v<int>`: a specialisation of a variable template is a variable.
+        case NodeKind::TemplateId: {
+            const Node* const head = e.children.empty() ? nullptr : e.children[0].get();
+            const Declaration* d = head ? head->resolved_decl : nullptr;
+            if (!d && head && head->kind == NodeKind::QualifiedName && !head->children.empty()
+                && head->children.back()) d = head->children.back()->resolved_decl;
+            return d && d->kind == DeclKind::Variable;
+        }
         case NodeKind::SubscriptExpr:
             // #2913 — [expr.sub]/2: a subscript of an ARRAY has that
             // array operand's category, so an element of an xvalue array
