@@ -1351,8 +1351,18 @@ std::string_view local_alias_decl_name(const Node& c) {
     return {};
 }
 
+// Is `name` a declaration of the class whose pattern is `pattern`? A name the
+// pattern spells has no declaration yet; one that came with an argument of the
+// instance (`List<Box<Node>>` over a `List` with an alias `Node` of its own) has
+// the one of its own scope ([temp.arg.type], [basic.lookup.unqual]).
+bool may_name_member_of(const Node& name, const Node& pattern) {
+    if (!name.resolved_decl) return true;
+    const Scope* s = name.resolved_decl->owning_scope;
+    return s && s->kind == ScopeKind::Class && s->owning_decl && s->owning_decl->ast_node == &pattern;
+}
+
 void rewrite_sibling_alias_args(Node& n, const ClassScopeAliasMap& aliases,
-                                bool is_class_body,
+                                bool is_class_body, const Node& pattern,
                                 const std::unordered_set<std::string_view>& shadowed) {
     if (!is_class_body && n.kind == NodeKind::ClassBody) return;
     // #707 — a function-local `using iterator = int;` SHADOWS the
@@ -1365,7 +1375,7 @@ void rewrite_sibling_alias_args(Node& n, const ClassScopeAliasMap& aliases,
         std::unordered_set<std::string_view> local = shadowed;
         for (auto& c : n.children) {
             if (!c) continue;
-            rewrite_sibling_alias_args(*c, aliases, false, local);
+            rewrite_sibling_alias_args(*c, aliases, false, pattern, local);
             std::string_view name = local_alias_decl_name(*c);
             if (!name.empty()) local.insert(name);
         }
@@ -1375,6 +1385,7 @@ void rewrite_sibling_alias_args(Node& n, const ClassScopeAliasMap& aliases,
         for (auto& a : n.children) {
             if (!a || a->kind != NodeKind::NameRef) continue;
             if (shadowed.count(a->text)) continue;   // #707
+            if (!may_name_member_of(*a, pattern)) continue;
             auto it = aliases.find(a->text);
             if (it == aliases.end() || !it->second) continue;
             const Node& target = *it->second;
@@ -1397,20 +1408,20 @@ void rewrite_sibling_alias_args(Node& n, const ClassScopeAliasMap& aliases,
         }
     }
     for (auto& c : n.children) {
-        if (c) rewrite_sibling_alias_args(*c, aliases, false, shadowed);
+        if (c) rewrite_sibling_alias_args(*c, aliases, false, pattern, shadowed);
     }
 }
 
 // Entry point: `tree` is a freshly substituted class-instance body
-// (a ClassDecl). No-op for every other instance kind.
-void reduce_sibling_alias_template_args(Node& tree) {
+// (a ClassDecl) of `pattern`. No-op for every other instance kind.
+void reduce_sibling_alias_template_args(Node& tree, const Node& pattern) {
     if (tree.kind != NodeKind::ClassDecl) return;
     for (auto& c : tree.children) {
         if (!c || c->kind != NodeKind::ClassBody) continue;
         ClassScopeAliasMap aliases;
         collect_class_scope_alias_targets(*c, aliases);
         if (aliases.empty()) continue;
-        rewrite_sibling_alias_args(*c, aliases, /*is_class_body=*/true, {});
+        rewrite_sibling_alias_args(*c, aliases, /*is_class_body=*/true, pattern, {});
     }
 }
 
@@ -12868,7 +12879,7 @@ Instance* materialize_one(const Node& template_decl,
         // …and the sibling-alias arguments this body still spells in
         // the primary's own vocabulary (`Rev<iterator>`), which would
         // otherwise be filed as a decoy instance. #517 item 3.
-        reduce_sibling_alias_template_args(*sub_result.tree);
+        reduce_sibling_alias_template_args(*sub_result.tree, *local_body);
         // …and its non-type arguments folded to their values, #2033.
         const ClassInstancesForLayout sizes(registry, diagnostics);
         if (registry.root_ast()) {

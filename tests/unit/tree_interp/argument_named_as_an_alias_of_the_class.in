@@ -1,0 +1,23 @@
+// [temp.arg.type], [basic.lookup.unqual]: a name in a template argument is looked up where the
+// argument is written: `Node` in `List<Box<Node>>` is not the alias `Node` of `List`.
+template<class T> struct Box { T v; };
+template<class T> struct Wrap { T w; int k = 1; };
+template<class T> struct List { using Node = Wrap<T>; using It = Wrap<Node>; typedef Box<int> Bi; Box<Node> head; Box<T> other; T own; Box<It> i; Box<Bi> b; };
+template<class T> struct Name { static constexpr int v = 0; }; template<class T> struct Name<Box<T>> { static constexpr int v = sizeof(T); };
+struct Node { int a = 7; };
+template<class T> struct Fix { using Node = Wrap<int>; Box<Node> head; T own; Box<T> other; };
+struct U { struct Node { long long a = 9; }; List<Box<Node>> l{}; };
+struct U2 { using Node = short; List<Box<Node>> l{}; };
+struct U3 { typedef char It; enum Bi : short { q = 3 }; List<Box<It>> l{}; List<Box<Bi>> m{}; };
+template<class It> int ft(It x) { List<Box<It>> l{}; l.own.v = x; return l.own.v + sizeof(l.own) * 100; }
+int main() {
+  U u; if (u.l.own.v.a != 9 || sizeof(u.l.own) != 8 || u.l.other.v.v.a != 9) return 50;
+  U2 w; if (sizeof(w.l.own) != 2 || Name<decltype(w.l.other)>::v != 2) return 51;
+  U3 x; if (sizeof(x.l.own) != 1 || sizeof(x.m.own) != 2 || Name<decltype(x.m.other)>::v != 2) return 52;
+  struct Node { char c[3] = {1, 2, 3}; }; List<Box<Node>> z{}; if (sizeof(z.own) != 3 || z.own.v.c[2] != 3) return 53;
+  if (ft((short)5) != 205) return 54;
+  using It = long long; List<Box<It>> y{}; if (sizeof(y.own) != 8 || Name<decltype(y.i)>::v != sizeof(Wrap<Wrap<Box<long long>>>)) return 55;
+  List<Box<::Node>> g{}; if (g.own.v.a != 7 || g.other.v.v.a != 7 || g.head.v.w.v.a != 7 || g.head.v.k != 1) return 56;
+  Fix<Box<::Node>> f{}; if (sizeof(f.own) != 4 || f.own.v.a != 7 || f.other.v.v.a != 7 || sizeof(f.head) != 8) return 57;
+  return 42;
+}

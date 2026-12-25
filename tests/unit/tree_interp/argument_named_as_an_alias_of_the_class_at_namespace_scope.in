@@ -1,0 +1,13 @@
+// As argument_named_as_an_alias_of_the_class, with a class at namespace scope only, unqualified.
+template<class T> struct Box { T v; };
+template<class T> struct Wrap { T w; int k = 1; };
+template<class T> struct Fix { using Node = Wrap<int>; Box<Node> head; T own; Box<T> other; };
+template<class T> struct List { using Node = Wrap<T>; Box<Node> head; T own; Box<T> other; };
+struct Node { char a = 7; };
+int main() {
+    Fix<Box<Node>> f{};
+    if (sizeof(f.own) != 1 || f.own.v.a != 7 || f.other.v.v.a != 7 || sizeof(f.head) != 8) return 50;
+    List<Box<Node>> l{};
+    if (sizeof(l.own) != 1 || l.head.v.w.v.a != 7 || l.other.v.v.a != 7 || l.head.v.k != 1) return 51;
+    return 42;
+}
