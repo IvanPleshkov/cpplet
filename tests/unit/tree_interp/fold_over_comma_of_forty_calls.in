@@ -1,0 +1,22 @@
+// The type of `(a, (b, (c, ...)))` is that of its last operand ([expr.comma]/1): it is read
+// once per element, so a fold over forty elements takes no longer than forty calls.
+int total;
+int& add(int x) { total += x; return total; }
+struct Log { int n = 0; void operator()(int) { ++n; } };
+
+template <class... X> decltype(auto) last(X... x) { return (add(x), ...); }
+template <class... X> int counted(X... x) { Log log; (log(x), ...); return log.n; }
+template <class... X> constexpr bool adds = requires (X... x) { (add(x), ...); };
+
+int main() {
+    decltype(auto) r = last(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+                            21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40);
+    if (r != 820) return 50;
+    if (&r != &total) return 51;
+    if (counted(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9) != 40) return 52;
+    static_assert(adds<int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int,
+                       int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int>);
+    static_assert(__is_same(decltype(last(1, 2)), int&));
+    return 42;
+}

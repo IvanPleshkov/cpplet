@@ -7147,9 +7147,11 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // decomposed member-wise.
                 if (expr.children.size() < 2) return nullptr;
                 bool user_operator_possible = false;
+                NodePtr last;   // read once: `(a, (b, (c, ...)))` nests as deep as its pack
                 for (const auto& op : expr.children) {
                     if (!op) return nullptr;
                     NodePtr ot = infer_type(*op, st, scope, registry);
+                    if (ot && &op == &expr.children.back()) last = deep_copy(*ot);
                     peel_arith_operand_type(ot, expr, st.target_info());
                     reduce_arith_operand_aliases(ot, st, expr);
                     if (!ot) return nullptr;
@@ -7183,7 +7185,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         || (!scope && cands.any()))
                         return nullptr;
                 }
-                return type_with_object_cv(*expr.children.back(), st, scope, registry);
+                return qualify_member_expression_type(
+                    std::move(last), *expr.children.back(), DecltypeCategoryContext{&st, scope, registry});
             }
             // `&fn` where fn is a free function yields a function
             // pointer with the function's noexcept spec. We compute
