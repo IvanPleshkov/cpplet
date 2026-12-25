@@ -1,0 +1,40 @@
+// [expr.cond]/4: of a class and a class derived from it the conditional has the type and the value
+// category of the base, instances of class templates included; a base with less cv takes no part.
+template <class T> T&& dv();
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> using cond = decltype(false ? dv<A>() : dv<B>());
+template <class A, class B> concept Has = requires { typename cond<A, B>; };
+template <class A, class B> concept Mixes = requires (A a, B b) { true ? a : b; };
+
+template <class T> struct Base { T v; };
+template <class T> struct Heir : Base<T> {};
+template <class T> struct Far : Heir<T> {};
+struct Plain { int v; };
+struct Sub : Plain {};
+struct Made : Plain { Made(const Plain&) {} };
+template <class T> struct Text { Text(const T*); };
+
+int main() {
+    if (!same<cond<Base<int>&, Heir<int>&>, Base<int>&> || !same<cond<Far<int>&, Base<int>&>, Base<int>&>) return 50;
+    if (!same<cond<Base<int>, Heir<int>>, Base<int>&&> || !same<cond<Heir<int>, const Base<int>>, const Base<int>&&>)
+        return 51;
+    if (!same<cond<const Base<int>&, Heir<int>&>, const Base<int>&>) return 52;
+    if (!same<cond<Base<int>&, Heir<int>>, Base<int>>) return 53;
+    if (Has<Base<int>&, Heir<char>&> || Has<Base<int>&, Text<int>&>) return 54;
+    if (Has<Base<int>&, const Heir<int>&> || Has<Plain&, const Sub&> || Has<const Sub, Plain>) return 55;
+    if (!Has<const Plain&, Sub&> || !same<cond<Plain&, Sub&>, Plain&>) return 56;
+    if (!Mixes<Base<char>, Heir<char>> || Mixes<Base<char>, Heir<long>>) return 57;
+    if (!same<cond<Base<int>*, Heir<int>*>, Base<int>*> || !same<cond<Heir<int>*&, const Base<int>*&>, const Base<int>*>)
+        return 58;
+    Base<int> b{1};
+    Heir<int> h;
+    h.v = 2;
+    bool first = false;
+    auto& r = first ? b : h;
+    if (&r != static_cast<Base<int>*>(&h) || r.v != 2) return 59;
+    (first ? h : b).v = 5;
+    if (b.v != 5 || h.v != 2) return 60;
+    if (!same<cond<Text<char>, const char*>, Text<char>>) return 61;
+    return 42;
+}

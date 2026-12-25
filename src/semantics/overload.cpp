@@ -34654,6 +34654,10 @@ static bool class_has_unfolded_operator_member(const Declaration& cls) {
 }
 
 // See overload.h.
+bool derives_from(const Declaration* derived, const Declaration* base, SymbolTable& st) {
+    return is_derived_from(derived, base) || concrete_base_relation(derived, base, st) != BaseRelation::None;
+}
+
 BaseRelation concrete_base_relation(const Declaration* cls, const Declaration* base,
                                     SymbolTable& st) {
     std::vector<std::vector<const Declaration*>> subobjects;

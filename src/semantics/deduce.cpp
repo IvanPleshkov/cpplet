@@ -6318,9 +6318,9 @@ static NodePtr composite_pointer_type(const Node& t, const Node& e,
         const Declaration* ac = class_decl_for_type(*a.base, st, scope, registry);
         const Declaration* bc = class_decl_for_type(*b.base, st, scope, registry);
         if (!ac || !bc || ac == bc) return nullptr;
-        if (is_derived_from(bc, ac)) {
+        if (derives_from(bc, ac, st)) {
             base = a.base;
-        } else if (is_derived_from(ac, bc)) {
+        } else if (derives_from(ac, bc, st)) {
             base = b.base;
         } else {
             return nullptr;
@@ -9805,8 +9805,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // `false ? der : base` was untyped before: no user-defined
                 // conversion runs between the two.
                 if (tc && ec && tc != ec) {
-                    const bool t_derived = is_derived_from(tc, ec);
-                    if (t_derived != is_derived_from(ec, tc)) {
+                    const bool t_derived = derives_from(tc, ec, st);
+                    if (t_derived != derives_from(ec, tc, st)) {
                         const unsigned dq = t_derived ? tq : eq;
                         const unsigned bq = t_derived ? eq : tq;
                         if (dq & ~bq) return nullptr;
@@ -16216,7 +16216,7 @@ bool ternary_arms_cv_free_base_derived_pair(const Node& ternary, SymbolTable& st
     const Declaration* ac = class_decl_for_type(*pa, st, scope_of(a), st.instance_registry());
     const Declaration* bc = class_decl_for_type(*pb, st, scope_of(b), st.instance_registry());
     return ac && bc && ac != bc
-        && (is_derived_from(ac, bc) || is_derived_from(bc, ac));
+        && (derives_from(ac, bc, st) || derives_from(bc, ac, st));
 }
 
 namespace {

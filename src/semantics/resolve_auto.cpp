@@ -536,8 +536,8 @@ ArmsRelation conditional_arms_relation(const Node& x, const Node& y,
             && d->ast_node->kind == NodeKind::ClassDecl;
     };
     if (!is_class(ac) || !is_class(bc) || ac == bc) return ArmsRelation::Unknown;
-    const bool a_derived = is_derived_from(ac, bc);
-    if (a_derived == is_derived_from(bc, ac)) return ArmsRelation::Unknown;
+    const bool a_derived = derives_from(ac, bc, *ctx.st);
+    if (a_derived == derives_from(bc, ac, *ctx.st)) return ArmsRelation::Unknown;
     auto cv = [](const Node* t) {
         return (value_category::is_const_qualified_type(t) ? 1u : 0u)
             | (value_category::is_cv_qualified_type(t, KeywordId::Volatile, {}) ? 2u : 0u);

@@ -1761,8 +1761,14 @@ private:
         const TypeView &l = a.view, &r = b.view;
         if (l.kind == Kind::Unknown || r.kind == Kind::Unknown) return false;
         if (l.kind == Kind::Void || r.kind == Kind::Void) return l.kind != r.kind;
-        if (l.kind == Kind::Class && r.kind == Kind::Class && related(l, r))
-            return is_base(l, r) ? base_refused(r, l) : is_base(r, l) && base_refused(l, r);
+        if (l.kind == Kind::Class && r.kind == Kind::Class && related(l, r)) {
+            if (!is_base(l, r) && !is_base(r, l)) return false;
+            const Operand &base = is_base(l, r) ? a : b, &derived = is_base(l, r) ? b : a;
+            const TypeView &to = base.view, &of = derived.view;
+            // The base is less cv-qualified than the derived class, which nothing makes of a base.
+            const bool drops = (of.is_const && !to.is_const) || (of.is_volatile && !to.is_volatile);
+            return base_refused(of, to) || (drops && initialises(*of.core, of, base, /*copy=*/true) == false);
+        }
         std::vector<TypeView> left, right;
         if (!offers(l, false, left) || !offers(r, false, right)) return false;
         // A conversion function template is asked for the type of the other operand, or for one that

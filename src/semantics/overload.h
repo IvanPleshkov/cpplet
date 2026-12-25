@@ -918,6 +918,8 @@ bool concrete_base_convertible(const Declaration* cls, const Declaration* base,
 enum class BaseRelation { None, Convertible, Inaccessible, Ambiguous };
 BaseRelation concrete_base_relation(const Declaration* cls, const Declaration* base,
                                     SymbolTable& st);
+// `is_derived_from`, a base that is an instance (`struct D : B<int>`) included.
+bool derives_from(const Declaration* derived, const Declaration* base, SymbolTable& st);
 // There is no conversion to the base `base` ([conv.ptr]/3): it is ambiguous, or `from`, a place without
 // more access than any other, cannot name it.
 bool base_conversion_refused(const Declaration* cls, const Declaration* base, SymbolTable& st,
