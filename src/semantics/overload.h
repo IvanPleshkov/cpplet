@@ -931,6 +931,12 @@ bool qualified_name_head_unmaterialized(const Node& name, SymbolTable& st,
 const Declaration* class_instance_for_type(const Node& type, SymbolTable& st,
         const Scope* scope, const InstanceRegistry* registry);
 
+// Asked where `can_construct_type`, which takes each argument for an xvalue, says no: may the class
+// `cls` be constructed of arguments some of which are `prvalues`? `X()` makes a parameter `X` in
+// place ([dcl.init.general]/16.6.1), though `X` can be neither copied nor moved.
+bool constructs_of_prvalues(const Node& type, const Declaration& cls, const std::vector<const Node*>& types,
+                            const std::vector<bool>& prvalues, SymbolTable& st, const Scope* scope);
+
 bool can_construct_type(const Node& target_type,
                         const std::vector<const Node*>& arg_types,
                         SymbolTable& st,

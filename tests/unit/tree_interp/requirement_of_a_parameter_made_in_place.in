@@ -1,0 +1,71 @@
+// A prvalue argument makes the by-value parameter of a constructor in place
+// ([dcl.init.general]/16.6.1), so a requirement on the conversion holds although the
+// class can be neither copied from an rvalue nor moved. An xvalue is moved to it.
+struct Pinned {
+    int value;
+    Pinned() : value(7) {}
+    Pinned(Pinned&&) = delete;
+};
+struct FromLvalue {
+    FromLvalue() {}
+    FromLvalue(FromLvalue&) {}
+};
+struct Derived : Pinned {
+    Derived() {}
+    Derived(Derived&&) = delete;
+};
+
+template <class T> struct Holder {
+    int value;
+    Holder(T t) : value(t.value) {}
+};
+template <class T> struct Copier { Copier(T) {} };
+template <class T> struct Explicit { explicit Explicit(T) {} };
+template <class T> struct Deleted { Deleted(T) = delete; };
+template <class T> struct ByLvalue { ByLvalue(T&) {} };
+template <class T> struct Second { Second(int, T) {} };
+
+int holder(Holder<Pinned> h) { return h.value; }
+int copier(Copier<FromLvalue>) { return 1; }
+int explicit_one(Explicit<Pinned>) { return 1; }
+int deleted(Deleted<Pinned>) { return 1; }
+int by_lvalue(ByLvalue<Pinned>) { return 1; }
+
+template <class T> concept PassedPrvalue = requires { holder(T()); };
+template <class T> concept PassedXvalue = requires(T t) { holder(static_cast<T&&>(t)); };
+template <class T> concept CopiedPrvalue = requires { copier(T()); };
+template <class T> concept CopiedLvalue = requires(T t) { copier(t); };
+template <class T> concept CopiedConst = requires(const T t) { copier(t); };
+template <class T> concept PassedExplicit = requires { explicit_one(T()); };
+template <class T> concept PassedDeleted = requires { deleted(T()); };
+template <class T> concept PassedByLvalue = requires { by_lvalue(T()); };
+template <class T> concept Built = requires { Holder<Pinned>(T()); };
+template <class T> concept Cast = requires { static_cast<Holder<Pinned>>(T()); };
+template <class T> concept CastXvalue = requires(T t) { static_cast<Holder<Pinned>>(static_cast<T&&>(t)); };
+template <class T> concept BuiltSecond = requires { Second<Pinned>(1, T()); };
+template <class T> concept BuiltTwice = requires { Second<Pinned>(T(), T()); };
+
+template <class T> auto picked(int) -> decltype(Holder<Pinned>(T()), 0) { return 1; }
+template <class T> int picked(...) { return 2; }
+
+int main() {
+    if (!PassedPrvalue<Pinned>) return 50;
+    if (PassedXvalue<Pinned>) return 51;
+    if (PassedPrvalue<Derived>) return 52;      // the base is made from an xvalue
+    if (!CopiedPrvalue<FromLvalue>) return 53;
+    if (!CopiedLvalue<FromLvalue>) return 54;
+    if (CopiedConst<FromLvalue>) return 55;
+    if (PassedExplicit<Pinned>) return 56;
+    if (PassedDeleted<Pinned>) return 57;
+    if (PassedByLvalue<Pinned>) return 58;
+    if (!Built<Pinned>) return 59;
+    if (!Cast<Pinned>) return 60;
+    if (CastXvalue<Pinned>) return 61;
+    if (!BuiltSecond<Pinned>) return 62;
+    if (BuiltTwice<Pinned>) return 63;
+    if (picked<Pinned>(0) != 1) return 64;
+    if (__is_constructible(Holder<Pinned>, Pinned)) return 65;   // the trait asks for an xvalue
+    if (holder(Pinned()) != 7) return 66;
+    if (static_cast<Holder<Pinned>>(Pinned()).value != 7) return 67;
+    return 42;
+}

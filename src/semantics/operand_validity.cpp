@@ -692,7 +692,9 @@ private:
         const NodePtr bound = with_bound_name(target, to);
         const auto made_from = [&](const Node& source) -> std::optional<bool> {
             bool undecided = false;
-            const bool made = can_construct_type(*bound, {&source}, st_, scope_, false, false, copy, &undecided);
+            const bool made = can_construct_type(*bound, {&source}, st_, scope_, false, false, copy, &undecided)
+                || (!undecided && from.prvalue && from.view.kind == Kind::Class && to.kind == Kind::Class
+                    && to.ref == TypeView::None && constructs_of_prvalues(*bound, *to.named, {&source}, {true}, st_, scope_));
             return undecided ? std::nullopt : std::optional<bool>(made);
         };
         const std::optional<bool> made = made_from(*with_bound_name(*from.type, from.view));

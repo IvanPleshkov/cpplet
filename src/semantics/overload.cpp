@@ -12232,7 +12232,8 @@ struct ConstructorChoice {
 ConstructorChoice choose_constructor(const Node& type, const Declaration& cls,
                                      const std::vector<const Declaration*>& declared,
                                      const std::vector<const Node*>& arg_types, SymbolTable& st,
-                                     const Scope* scope, bool copy_init, bool* undecided);
+                                     const Scope* scope, bool copy_init, bool* undecided,
+                                     const std::vector<bool>* prvalues = nullptr);
 
 ListConversion list_conversion(const Node& list, const Node& target,
                                SymbolTable& st, const Scope* scope,
@@ -29841,7 +29842,8 @@ namespace {
 ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
                                      const std::vector<const Declaration*>& declared,
                                      const std::vector<const Node*>& arg_types, SymbolTable& st,
-                                     const Scope* scope, bool copy_init, bool* undecided) {
+                                     const Scope* scope, bool copy_init, bool* undecided,
+                                     const std::vector<bool>* prvalues) {
     using Result = ConstructorChoice::Result;
     const InstanceRegistry* const registry = st.instance_registry();
     const Scope* const body = probe_class_body_scope(cls);
@@ -29858,6 +29860,15 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
         expressions.push_back(probe_argument_expression(*a));
         arguments.push_back(expressions.back().get());
         types.push_back(deep_copy(*expressions.back()->children[0]));
+        // `prvalues`: `X()`, which makes a parameter `X` in place ([dcl.init.general]/16.6.1), and
+        // no `X&&`, which is moved to it.
+        if (prvalues && (*prvalues)[types.size() - 1] && class_of(*types.back(), scope)) {
+            Node& made = *expressions.back();
+            made.kind = NodeKind::CallExpr;
+            made.children[0] = deep_copy(strip_cv_ref(*types.back()));
+            made.children[1] = std::make_unique<Node>();
+            made.children[1]->kind = NodeKind::ArgList;
+        }
         // (What the ranker says of a conversion function for one of several arguments is not proven.)
         const Declaration* const cls_of = arg_types.size() > 1 ? class_of(*types.back(), scope) : nullptr;
         if (cls_of && !class_has_no_conversion_function(*cls_of, 0, &st, registry)) return {};
@@ -30160,8 +30171,9 @@ std::optional<bool> parameter_initialised(const Node& type, const Scope* type_sc
     if (prvalue && class_decl_for_type(strip_cv_ref(*source), st, scope, registry) == cls) return true;
     auto constructors = class_constructor_candidates(*cls, &st);
     drop_inherited_ctors_hidden_by_own(constructors, *cls, st, 1);
+    const std::vector<bool> prvalues{prvalue};
     const ConstructorChoice made = choose_constructor(type, *cls, constructors, {source.get()}, st, scope,
-                                                      /*copy_init=*/true, &waits);
+                                                      /*copy_init=*/true, &waits, &prvalues);
     if (waits || made.result == ConstructorChoice::Result::Unknown) return std::nullopt;
     return made.result == ConstructorChoice::Result::Found;
 }
@@ -33762,6 +33774,17 @@ bool constructor_may_be_accessible(const Declaration& cls, SymbolTable& st, cons
 }
 }  // namespace
 
+// Declared in overload.h.
+bool constructs_of_prvalues(const Node& type, const Declaration& cls, const std::vector<const Node*>& types,
+                            const std::vector<bool>& prvalues, SymbolTable& st, const Scope* scope) {
+    if (std::find(prvalues.begin(), prvalues.end(), true) == prvalues.end()) return false;
+    auto constructors = class_constructor_candidates(cls, &st);
+    drop_inherited_ctors_hidden_by_own(constructors, cls, st, types.size());
+    const ConstructorChoice::Result made = choose_constructor(type, cls, constructors, types, st, scope,
+                                                              /*copy_init=*/false, nullptr, &prvalues).result;
+    return made == ConstructorChoice::Result::Found || made == ConstructorChoice::Result::Unknown;
+}
+
 bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const Scope* scope) {
     if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
         || !call.children[1]
@@ -33826,11 +33849,13 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
     }
     std::vector<NodePtr> owned;
     std::vector<const Node*> types;
+    std::vector<bool> prvalues;
     bool prvalue = false;
     for (const auto& a : args.children) {
         NodePtr at = a ? probed_operand_type(*a, st, scope, &prvalue) : nullptr;
         if (!at) return false;
         types.push_back(at.get());
+        prvalues.push_back(prvalue);
         owned.push_back(std::move(at));
     }
     // `X(X())` is the object that `X()` makes ([dcl.init.general]/16.6.1).
@@ -33846,8 +33871,8 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
         if (!from || !from->ast_node || from->ast_node->kind != NodeKind::ClassDecl) return false;
     }
     bool undecided = false;
-    return !can_construct_type(*t, types, st, scope, false, false, false, &undecided)
-        && !undecided;
+    if (can_construct_type(*t, types, st, scope, false, false, false, &undecided) || undecided) return false;
+    return scalar || !constructs_of_prvalues(*t, *cls, types, prvalues, st, scope);
 }
 
 const Declaration* pick_ctor_template(
