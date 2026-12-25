@@ -306,7 +306,8 @@ public:
         bool void_statement = false;
         if (!is_decltype && type_node->keyword_id == KeywordId::Void
             && p.kind == NodeKind::Block && tail->kind == NodeKind::ParenGroup
-            && is_punct(peek(p, i, 2), PunctuatorId::Semicolon)) {
+            && (is_punct(peek(p, i, 2), PunctuatorId::Semicolon)
+                || is_punct(peek(p, i, 2), PunctuatorId::Comma))) {
             void_statement = true;
             for (const auto& c : tail->children) {
                 if (c) { void_statement = false; break; }
@@ -318,6 +319,17 @@ public:
                 && !is_kw(before, KeywordId::Return)) {
                 void_statement = false;
             }
+        }
+        // Nor is an arm of a conditional operator, `c ? f() : void()`, or an
+        // operand of the comma operator, `f(), void(), g();`; `F<int, void()>`
+        // has the type.
+        const Node* const in_front = peek_prev_alive(p, i);
+        if (tail->kind == NodeKind::ParenGroup && tail->children.empty()
+            && (is_punct(in_front, PunctuatorId::Question)
+                || is_punct(in_front, PunctuatorId::Colon)
+                || (is_punct(in_front, PunctuatorId::Comma) && p.kind == NodeKind::Block
+                    && !angle::find_enclosing_angle(p, i, angle::kBackFuncCallDeclarator).found))) {
+            void_statement = true;
         }
         if (!is_decltype && type_node->keyword_id == KeywordId::Void
             && !void_statement) {

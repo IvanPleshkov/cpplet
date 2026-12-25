@@ -1,0 +1,45 @@
+// `void()` is an operand of `?:` and of the comma operator ([expr.type.conv]/2).
+// 42 = passed.
+int n = 0;
+void f() { ++n; }
+struct S { void g() { ++n; } } s;
+template <class A, class B, int N = 1> struct Types { static constexpr int v = N; };
+template <class A, class B> struct Call { static void go() { n = 100; } };
+template <class A> struct Call<A, void()> { static void go() { n = 9; } };
+struct Fn {
+    void operator()(void (*)(), int = 0) {}
+    void h(int, void());
+};
+int main() {
+    n == 0 ? f() : void();
+    if (n != 1) return 50;
+    n == 0 ? void() : s.g();
+    if (n != 2) return 51;
+    n ? (void)0 : void();
+    (n ? f() : void()), n += 2;
+    if (n != 5) return 52;
+    f(), void(), f();
+    if (n != 7) return 53;
+    void(), n = 8;
+    if (n != 8) return 54;
+    auto l = [](int k) { return k ? void() : f(); };
+    l(0), l(1);
+    if (n != 9) return 55;
+    auto r = [] { return f(), void(), n; };
+    if (r() != 10) return 56;
+    if (n) f(), void(); else f(), void();
+    if (n != 11) return 57;
+    for (int i = 0; i < 2; i ? void() : void(), ++i) ++n;
+    if (n != 13) return 58;
+    if (sizeof(decltype(n ? void() : f())*) != sizeof(void*)) return 59;
+    // `void()` in a list of template arguments is a type.
+    Types<int, void()> a;
+    Types<int, void(), 2> b;
+    if (a.v + b.v != 3) return 60;
+    Call<int, void()>::go(), void();
+    if (n != 9) return 61;
+    Fn i;
+    i(f), void(), i(f);
+    switch (n) { case 9: void(); }
+    return 42;
+}
