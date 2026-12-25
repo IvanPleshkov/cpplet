@@ -1,0 +1,67 @@
+// `[v6 = v2](auto) { decltype((v6)) }` in a lambda that captures `v2`: the
+// type of `v6` is known before its call operator is made.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class T> constexpr int size = sizeof(T);
+
+// Two copies of one variable, the second through the first.
+int two_copies() {
+    int g = 0;
+    int* v2 = &g;
+    return [v2]() {
+        return [v2, v6 = v2](auto a) {
+            return 20 + same<decltype((v6)), int* const&> + 2 * same<decltype(v6), int*> + 4 * same<decltype((v2)), int* const&>;
+        }(1);
+    }();
+}
+// The innermost is mutable, or refers to the copy around it.
+int by_copy_mutable(int x) {
+    return [v2 = x](int) {
+        return [v6 = v2](auto) mutable { return 20 + same<decltype((v6)), int&> + 2 * same<decltype(v6), int>; }(1);
+    }(1);
+}
+int by_reference(int x) {
+    return [v2 = x](int) {
+        return [&v6 = v2](auto) { return 20 + same<decltype((v6)), const int&> + 2 * same<decltype(v6), const int&>; }(1);
+    }(1);
+}
+int by_reference_twice(int x) {
+    return [&v2 = x](int) {
+        return [&v6 = v2](auto) { return 20 + same<decltype((v6)), int&> + 2 * same<decltype(v6), int&>; }(1);
+    }(1);
+}
+// Three levels.
+int three(short x) {
+    return [v2 = x](auto) {
+        return [v4 = v2](auto) {
+            return [v6 = v4](auto) { return size<decltype(v6)> + 10 * size<decltype(v6 + 1LL)> + 100 * same<decltype((v6)), const short&>; }(1);
+        }(1);
+    }(1);
+}
+// In templates.
+template <class T> int in_function(T x) {
+    return [v2 = x](int) {
+        return [&v6 = v2](auto) { return 20 + same<decltype((v6)), const T&> + 2 * same<decltype(v6), const T&>; }(1);
+    }(1);
+}
+template <class T> struct C {
+    T m;
+    int g() {
+        return [v2 = m](int) {
+            return [v6 = v2](auto) mutable { return 20 + same<decltype((v6)), T&> + 2 * same<decltype(v6), T>; }(1);
+        }(1);
+    }
+};
+
+int main() {
+    if (two_copies() != 27) return 50;
+    if (by_copy_mutable(3) != 23) return 51;
+    if (by_reference(3) != 23) return 52;
+    if (by_reference_twice(3) != 23) return 53;
+    if (three(3) != 182) return 54;
+    if (in_function(3) != 23) return 55;
+    if (in_function(3.0) != 23) return 56;
+    if (C<int>{3}.g() != 23) return 57;
+    if (C<char>{'a'}.g() != 23) return 58;
+    return 42;
+}

@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -1869,10 +1870,13 @@ NodePtr infer_through_auto_init(const Declaration& d,
     if (depth >= 8) return nullptr;
     ++depth;
     // The member for `[v = e]` is declared in the closure, `e` is written
-    // outside of it.
-    const Scope* init_scope = d.owning_scope && d.owning_scope->kind == ScopeKind::Class
-            && d.owning_scope->lambda_enclosing ? d.owning_scope->lambda_enclosing
+    // outside of it, where a name may be a capture of the lambda around.
+    const bool of_closure = d.owning_scope && d.owning_scope->kind == ScopeKind::Class
+        && d.owning_scope->lambda_enclosing;
+    const Scope* init_scope = of_closure ? d.owning_scope->lambda_enclosing
         : d.owning_scope ? d.owning_scope : scope;
+    std::optional<ReadThroughCaptures> around;
+    if (of_closure) around.emplace();
     NodePtr inferred = infer_type(*vd->children[2], st, init_scope);
     // #2586 — the member-access cv, as resolve_auto.cpp's
     // `resolve_var_decl` adds it: `auto& c = t;` in a const member
