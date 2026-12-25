@@ -1,1 +1,0 @@
-#2539 — on i386 `Int<int*>` holds, so `Trail j(&i, 0)` (check 58) meets the constrained `Trail(U, int)` beside `explicit Trail(U*, int)`, and cpplet picks the less specialised one (58; g++/clang -m32 42). Delete this file with the fix.

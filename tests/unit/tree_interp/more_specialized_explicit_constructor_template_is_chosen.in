@@ -1,0 +1,65 @@
+// The candidates of a direct initialization are all constructors, the explicit
+// ones too ([over.match.ctor]/1), and of two templates the more specialized
+// one is better; a constraint counts only between two that are otherwise the
+// same ([temp.func.order]/6). The template that is not explicit ran.
+template <class T> concept Pointer = sizeof(T) == sizeof(void*);
+template <class T> concept Any = true;
+
+struct B {
+    int k;
+    template <class U> B(U, int) requires Pointer<U> : k(1) {}
+    template <class U> explicit B(U*, int) : k(2) {}
+};
+struct C {
+    int k;
+    template <class U> explicit C(U*) : k(2) {}
+    template <class U> C(U) requires Any<U> : k(1) {}
+};
+struct Pair {
+    int k;
+    template <class U> Pair(const U&, const U&) requires Any<U> : k(1) {}
+    template <class U> explicit Pair(U* const&, U* const&) : k(2) {}
+};
+struct Same {
+    int k;
+    template <class U> explicit Same(U) : k(1) {}
+    template <class U> Same(U) requires Any<U> : k(2) {}
+};
+struct Arity {
+    int k;
+    template <class U> Arity(U) requires Any<U> : k(0) {}
+    template <class U> Arity(U, int) requires Any<U> && Pointer<U> { k = 1; }
+    template <class U> explicit Arity(U*, int) noexcept requires Any<U> : k(2) {}
+};
+struct Member { B b; Member(int* p) : b(p, 0) {} };
+struct Derived : B { Derived(int* p) : B(p, 0) {} };
+int take(B b) { return b.k; }
+int take(C c) { return c.k; }
+
+int main() {
+    int i = 0;
+    int* const p = &i;
+    B direct(&i, 0);
+    if (direct.k != 2) return 50;
+    B brace{&i, 0};
+    if (brace.k != 2) return 51;
+    if (B(p, 0).k != 2) return 52;
+    B* made = new B(&i, 0);
+    if (made->k != 2) return 53;
+    delete made;
+    if (Member(&i).b.k != 2) return 54;
+    if (Derived(&i).k != 2) return 55;
+    B number(static_cast<char*>(nullptr) - static_cast<char*>(nullptr), 0);
+    if (number.k != 1) return 56;
+    // A copy initialization has the converting constructors only ([over.match.copy]).
+    C one(&i), other = &i, of_number(3);
+    if (one.k != 2 || other.k != 1 || of_number.k != 1) return 58;
+    if (take(C(p)) != 2) return 59;
+    Pair pair(p, p);
+    if (pair.k != 2) return 60;
+    Same same(1), same_copy = 1;
+    if (same.k != 2 || same_copy.k != 2) return 61;
+    Arity other_arity(&i, 0);
+    if (other_arity.k != 2) return 62;
+    return 42;
+}

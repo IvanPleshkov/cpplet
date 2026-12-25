@@ -6059,6 +6059,22 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     // winner (or a winner this selector's own constraint gate
     // refuses) falls back to that order — the #1309 rvalue-binding
     // score, then body order — i.e. unchanged.
+    // First among all the templates that take so many arguments: this pass leaves
+    // `template<class U> explicit B(U*, int)` out, which is better than `B(U, int)`.
+    std::vector<const Node*> callable;
+    for (const Node* member : ctor_templates_callable_with(cls, call_arity)) {
+        if (converting_only
+            && callable_select::ctor_template_is_explicit(*member, module_->target.info))
+            continue;
+        mark_dependent_names(st_, const_cast<Node&>(*member));
+        callable.push_back(member);
+    }
+    const bool left_out = std::any_of(callable.begin(), callable.end(), [&](const Node* member) {
+        return std::none_of(pass1.begin(), pass1.end(), [&](const Pass1Candidate& c) { return c.member == member; });
+    });
+    if (!pass1.empty() && left_out) {
+        if (Function* f = pick_by_ranking(callable)) return f;
+    }
     std::vector<const Node*> pass1_members;
     for (const Pass1Candidate& cand : pass1) pass1_members.push_back(cand.member);
     if (Function* f = pick_by_ranking(pass1_members)) return f;
@@ -6074,11 +6090,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     // `span<T>(It, End)` for a `(ptr, count)` call instead of the
     // picker returning neither. CB-143.
     std::vector<const Node*> viable;   // TemplateDecl nodes
-    for (const Node* member : ctor_templates_callable_with(cls, call_arity)) {
-        if (converting_only
-            && callable_select::ctor_template_is_explicit(*member, module_->target.info))
-            continue;
-        mark_dependent_names(st_, const_cast<Node&>(*member));
+    for (const Node* member : callable) {
         SubstitutionMap m;
         SubstitutionPackMap pm;
         std::vector<NodePtr> os;
