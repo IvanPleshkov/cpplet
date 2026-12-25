@@ -4834,6 +4834,9 @@ std::optional<bool> member_of_instance_nothrow(const Node& call, const Node& cal
                return d.fn == fn->ast_node; })) {
         bool undecided = false;
         const bool nothrow = function_is_nothrow(*fn->ast_node, st, fn->owning_scope, &undecided);
+        // `noexcept(noexcept(t))` of an instance that no fold has reached: the next one reads it.
+        const Node* const spec = undecided && g_a_later_fold_answers ? exception_spec_of(*fn->ast_node) : nullptr;
+        waits = spec && !spec->children.empty() && spec->children[0] && holds_noexcept_expr(*spec->children[0]);
         return undecided ? std::nullopt : std::optional<bool>(nothrow);
     }
     // `Al<char>::s()` with `template <class T> using Al = W<T>;`
@@ -6285,13 +6288,6 @@ void fold_noexcept_operator_in_instances(InstanceRegistry& registry, SymbolTable
     const Node* root = st.tu_root();
     if (!root) return;
     std::optional<NoexceptIndex> index;
-    // The translation unit's own tree: a static member's initializer
-    // that `fold_intrinsics` inlined from a specialisation
-    // (`S<Thr>::v` with `v = noexcept(T())`) arrives substituted.
-    if (tu_root && holds_instance_noexcept_expr(*tu_root)) {
-        index.emplace(*root, &st);
-        fold_pending_noexcept(*tu_root, *index, st, &st.root());
-    }
     for (std::size_t i = from; i < registry.entries().size(); ++i) {
         const auto& inst = registry.entries()[i];
         if (!inst || inst->pruned || !inst->tree) continue;
@@ -6301,6 +6297,14 @@ void fold_noexcept_operator_in_instances(InstanceRegistry& registry, SymbolTable
         // Null scope, as `evaluate_if_constexpr_in_registry_tail` reads
         // an instance: nothing inside a substituted copy is bound.
         fold_pending_noexcept(tree, *index, st, nullptr);
+    }
+    // The translation unit's own tree: a static member's initializer
+    // that `fold_intrinsics` inlined from a specialisation
+    // (`S<Thr>::v` with `v = noexcept(T())`) arrives substituted. After the
+    // instances: `noexcept(w.f())` is what the member of `W<int>` says.
+    if (tu_root && holds_instance_noexcept_expr(*tu_root)) {
+        if (!index) index.emplace(*root, &st);
+        fold_pending_noexcept(*tu_root, *index, st, &st.root());
     }
 }
 
@@ -7209,16 +7213,18 @@ void evaluate_if_constexpr_literal_conditions(Node& tree,
     evaluate_if_constexpr_rec(tree, st, nullptr, ti);
 }
 
+static void evaluate_if_constexpr_in_instances(InstanceRegistry& registry, SymbolTable& st_ref, std::size_t from);
+
 void evaluate_if_constexpr_with_instances(Node& root,
                                           InstanceRegistry& registry,
                                           SymbolTable& st, bool final_pass) {
     const bool saved = g_if_constexpr_final;
     g_if_constexpr_final = final_pass;
     const ALaterFoldAnswers later(!final_pass);
-    fold_noexcept_operator_in_instances(registry, st, registry.entries().size(), &root);
+    fold_noexcept_operator_in_instances(registry, st, 0, &root);
     DiscardedStatements discarded(st);
     evaluate_if_constexpr(root, st);
-    evaluate_if_constexpr_in_registry_tail(registry, st, 0);
+    evaluate_if_constexpr_in_instances(registry, st, 0);
     g_if_constexpr_final = saved;
 }
 
@@ -7230,6 +7236,10 @@ void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
     // every site that completes an instance tree (the pipeline's
     // instance passes, the late instantiation in lowering) runs this.
     fold_noexcept_operator_in_instances(registry, st_ref, from, nullptr);
+    evaluate_if_constexpr_in_instances(registry, st_ref, from);
+}
+
+static void evaluate_if_constexpr_in_instances(InstanceRegistry& registry, SymbolTable& st_ref, std::size_t from) {
     DiscardedStatements discarded(st_ref);
     SymbolTable* st = &st_ref;
     const target::TargetInfo& ti = st_ref.target_info();

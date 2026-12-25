@@ -1,0 +1,40 @@
+// The exception specification of a member of a class template is read in the instance ([except.spec]/13),
+// also where the question is what makes the instance.
+int k(int) noexcept;
+int k(char);
+struct Quiet { void swap(Quiet&) noexcept; };
+struct Loud { void swap(Loud&); };
+template <class T> struct W {
+    T t;
+    void param(T u) noexcept(noexcept(u)) {}
+    void calls(T u) noexcept(noexcept(k(u))) {}
+    void member() noexcept(noexcept(k(t))) {}
+    void made() noexcept(noexcept(k(T()))) {}
+    void self(W& o) noexcept(noexcept(k(o.t))) {}
+    static void fixed(T u) noexcept(noexcept(k(u))) {}
+};
+template <class T> struct Q {
+    T t;
+    void swap(Q& o) noexcept(noexcept(o.t.swap(o.t))) {}
+};
+template <class T> void swap(Q<T>& a, Q<T>& b) noexcept(noexcept(a.swap(b))) {}
+template <class T> void both(T& a) noexcept(noexcept(swap(a, a)) && noexcept(a.swap(a))) {}
+template <bool B> int written() { return B; }
+
+int main() {
+    W<int>* i = nullptr;
+    W<char>* c = nullptr;
+    if (!noexcept(i->param(1))) return 50;
+    if (!noexcept(i->calls(1)) || noexcept(c->calls('c'))) return 51;
+    if (!noexcept(i->member()) || noexcept(c->member())) return 52;
+    if (!noexcept(i->made()) || noexcept(c->made())) return 53;
+    if (!noexcept(i->self(*i)) || noexcept(c->self(*c))) return 54;
+    if (!noexcept(W<int>::fixed(1)) || noexcept(W<char>::fixed('c'))) return 55;
+    Q<Quiet>* q = nullptr;
+    Q<Loud>* l = nullptr;
+    if (!noexcept(swap(*q, *q)) || noexcept(swap(*l, *l))) return 56;
+    if (!noexcept(q->swap(*q)) || noexcept(l->swap(*l))) return 57;
+    if (!noexcept(both(*q)) || noexcept(both(*l))) return 58;
+    if (written<noexcept(i->calls(1))>() != 1 || written<noexcept(swap(*q, *q))>() != 1) return 59;
+    return 42;
+}
