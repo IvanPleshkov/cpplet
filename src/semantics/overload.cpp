@@ -30238,20 +30238,31 @@ int compare_argument_sequences(const ArgumentSequence& a, const ArgumentSequence
     return a.conversion == b.conversion ? compare_standard_sequences(a.standard, b.standard, st) : 0;
 }
 
-// The call is ambiguous ([over.match.best.general]/2): but for the `refused` ones all the
-// functions are no templates and every conversion is known, and none of the functions is better
+// The object is converted alike.
+bool takes_the_object_as(const Declaration& a, const Declaration& b) {
+    return a.is_static_member == b.is_static_member && a.is_const_method == b.is_const_method
+        && a.ast_node->is_volatile_method == b.ast_node->is_volatile_method
+        && member_ref_qual(&a) == member_ref_qual(&b);
+}
+
+// The call is ambiguous ([over.match.best.general]/2): but for the `refused` ones and for templates
+// that cannot be the best, every conversion is known, and none of the functions is better
 // than all others. One that is declared after the call, which only argument-dependent lookup
 // finds, is not known to be a candidate. `callee` is null for a member.
 bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions, const Node* callee,
                const std::vector<const Node*>& args, const std::vector<NodePtr>& arg_types,
                const Scope* scope, const std::function<bool(const Declaration*)>& refused) {
     if (functions.size() < 2 || args.empty() || args_may_be_bit_fields(args, st, scope)) return false;
-    std::vector<const Declaration*> viable;
+    std::vector<const Declaration*> viable, templates;
     std::vector<std::vector<ArgumentSequence>> sequences;
     for (const Declaration* d : functions) {
         if (!d || !d->ast_node) return false;
         if (instance_beside_its_template(d, functions) || refused(d)) continue;
-        if (d->is_template || param_count(*d) != static_cast<int>(args.size()) || decl_has_c_ellipsis(*d)
+        if (d->is_template) {
+            templates.push_back(d);
+            continue;
+        }
+        if (param_count(*d) != static_cast<int>(args.size()) || decl_has_c_ellipsis(*d)
             || param_list_has_pack(*d) || d->associated_constraints() || !d->owning_scope
             || (d->owning_scope->kind != ScopeKind::Class && !plain_signature(*d))) return false;
         bool twice = false;
@@ -30261,11 +30272,7 @@ bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions
             twice = true;
         }
         if (twice) continue;
-        // The object is converted alike.
-        if (!viable.empty()
-            && (viable[0]->is_static_member != d->is_static_member || viable[0]->is_const_method != d->is_const_method
-                || viable[0]->ast_node->is_volatile_method != d->ast_node->is_volatile_method
-                || member_ref_qual(viable[0]) != member_ref_qual(d))) return false;
+        if (!viable.empty() && !takes_the_object_as(*viable[0], *d)) return false;
         if (callee && d->owning_scope->kind != ScopeKind::Class && callee->tu_order != 0
             && d->ast_node->tu_order >= callee->tu_order) {
             const AdlAssociated found = associated_entities(args, st, scope);
@@ -30301,7 +30308,14 @@ bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions
         for (std::size_t y = 0; best && y < viable.size(); ++y) best = x == y || better(x, y);
         if (best) return false;
     }
-    return viable.size() > 1;
+    // No template is better than a function that takes every argument by value as it is (/2.4).
+    if (!templates.empty()
+        && std::none_of(sequences.begin(), sequences.end(), [](const std::vector<ArgumentSequence>& all) {
+               return std::all_of(all.begin(), all.end(), [](const ArgumentSequence& a) {
+                   return !a.conversion && !a.null_pointer && a.standard.identity && a.standard.reference == 0; }); }))
+        return false;
+    return viable.size() > 1 && std::all_of(templates.begin(), templates.end(), [&](const Declaration* d) {
+        return takes_the_object_as(*viable[0], *d); });
 }
 
 // RV-G c6_usable_ifc — [over.best.ics]/4: no implicit conversion takes the argument `arg` of

@@ -1,0 +1,47 @@
+// `f(C)` and `f(const C&)` tie for an object of the class C, and a function template is no better than
+// the first, which is no template ([over.match.best.general]/2.4): the call is ambiguous.
+template <class T> T&& dv() noexcept;
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct C1 {};
+struct D1 : C1 {};
+namespace a { int f(const C1); int f(const C1&); template <class T> int f(T&&) requires true; }
+namespace b { int f(const C1); int f(const C1&); template <class T> int f(T&&); }
+namespace c { int f(C1); int f(C1&&); template <class T> int f(T&&); }
+namespace d { int f(int); int f(const int&); template <class T> int f(T&&); }
+namespace e { int f(const C1&); template <class T> int f(T&&); }
+struct S { int f(int); int f(const int&); template <class T> int f(T&&); };
+struct Q { int f(int) const; int f(const int&) const; template <class T> int f(T&&); };
+template <class T> concept A1 = requires(T&& t) { a::f((t)); };
+template <class T> concept A2 = requires(T t) { a::f(static_cast<T&&>(t)); };
+template <class T> concept B1 = requires(T&& t) { b::f((t)); };
+template <class T> concept B2 = requires(T t) { b::f(static_cast<T&&>(t)); };
+template <class T> concept CC1 = requires(T&& t) { c::f((t)); };
+template <class T> concept CC2 = requires(T t) { c::f(static_cast<T&&>(t)); };
+template <class T> concept DD1 = requires(T&& t) { d::f((t)); };
+template <class T> concept DD2 = requires(T t) { d::f(static_cast<T&&>(t)); };
+template <class T> concept E1 = requires(T&& t) { e::f((t)); };
+template <class T> concept E2 = requires(T t) { e::f(static_cast<T&&>(t)); };
+template <class T> concept MS = requires(T&& t) { dv<S&>().f((t)); };
+template <class T> concept MQ = requires(T&& t) { dv<Q&>().f((t)); };
+
+int main() {
+    row(50, "0000111111", A1<C1>, A1<C1&>, A1<const C1&>, A1<const C1>, A1<D1&>, A1<D1>, A1<int>, A1<int&>, A1<const int&>, A1<long>);
+    row(51, "0000111111", A2<C1>, A2<C1&>, A2<const C1&>, A2<const C1>, A2<D1&>, A2<D1>, A2<int>, A2<int&>, A2<const int&>, A2<long>);
+    row(52, "0000111111", B1<C1>, B1<C1&>, B1<const C1&>, B1<const C1>, B1<D1&>, B1<D1>, B1<int>, B1<int&>, B1<const int&>, B1<long>);
+    row(53, "0000111111", B2<C1>, B2<C1&>, B2<const C1&>, B2<const C1>, B2<D1&>, B2<D1>, B2<int>, B2<int&>, B2<const int&>, B2<long>);
+    row(54, "1111111111", CC1<C1>, CC1<C1&>, CC1<const C1&>, CC1<const C1>, CC1<D1&>, CC1<D1>, CC1<int>, CC1<int&>, CC1<const int&>, CC1<long>);
+    row(55, "0111111111", CC2<C1>, CC2<C1&>, CC2<const C1&>, CC2<const C1>, CC2<D1&>, CC2<D1>, CC2<int>, CC2<int&>, CC2<const int&>, CC2<long>);
+    row(56, "1111110001", DD1<C1>, DD1<C1&>, DD1<const C1&>, DD1<const C1>, DD1<D1&>, DD1<D1>, DD1<int>, DD1<int&>, DD1<const int&>, DD1<long>);
+    row(57, "1111110001", DD2<C1>, DD2<C1&>, DD2<const C1&>, DD2<const C1>, DD2<D1&>, DD2<D1>, DD2<int>, DD2<int&>, DD2<const int&>, DD2<long>);
+    row(58, "1111111111", E1<C1>, E1<C1&>, E1<const C1&>, E1<const C1>, E1<D1&>, E1<D1>, E1<int>, E1<int&>, E1<const int&>, E1<long>);
+    row(59, "1111111111", E2<C1>, E2<C1&>, E2<const C1&>, E2<const C1>, E2<D1&>, E2<D1>, E2<int>, E2<int&>, E2<const int&>, E2<long>);
+    row(60, "1111110001", MS<C1>, MS<C1&>, MS<const C1&>, MS<const C1>, MS<D1&>, MS<D1>, MS<int>, MS<int&>, MS<const int&>, MS<long>);
+    row(61, "1111111111", MQ<C1>, MQ<C1&>, MQ<const C1&>, MQ<const C1>, MQ<D1&>, MQ<D1>, MQ<int>, MQ<int&>, MQ<const int&>, MQ<long>);
+    return failed ? failed : 42;
+}
