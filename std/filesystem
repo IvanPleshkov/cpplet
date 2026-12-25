@@ -60,6 +60,47 @@ inline size_t _path_rfind(const std::string& s, char ch) {
     return std::string::npos;
 }
 
+// The elements of a path after its root directory ([fs.path.itr]/4): the
+// names between separators, and an empty one for a separator at the end.
+struct __path_names {
+    string_view s;
+    size_t at = 0;
+    size_t length = 0;
+    bool done = false;
+
+    explicit __path_names(string_view text) : s(text) {
+        skip_separators();
+        if (at == s.size()) done = true;
+        else measure();
+    }
+    string_view name() const { return s.substr(at, length); }
+    void next() {
+        at += length;
+        if (at == s.size()) { done = true; return; }
+        skip_separators();
+        measure();
+    }
+private:
+    void skip_separators() { while (at < s.size() && s[at] == '/') ++at; }
+    void measure() {
+        length = 0;
+        while (at + length < s.size() && s[at + length] != '/') ++length;
+    }
+};
+// [fs.path.compare]
+inline int __path_compare(string_view a, string_view b) {
+    const bool root_a = !a.empty() && a[0] == '/';
+    const bool root_b = !b.empty() && b[0] == '/';
+    if (root_a != root_b) return root_a ? 1 : -1;
+    __path_names x(a), y(b);
+    while (!x.done && !y.done) {
+        if (const int c = x.name().compare(y.name())) return c;
+        x.next();
+        y.next();
+    }
+    return int(!x.done) - int(!y.done);
+}
+
 // https://en.cppreference.com/w/cpp/filesystem/path
 class path {
 public:
@@ -157,10 +198,10 @@ public:
     std::u16string generic_u16string() const { throw 0; }
     std::u32string generic_u32string() const { throw 0; }
 
-    int compare(const path& rhs) const noexcept { return s_.compare(rhs.s_); }
-    int compare(const string_type& s) const { return s_.compare(s); }
-    // int compare(basic_string_view<value_type>) const { throw 0; }   // CB-LATER
-    int compare(const value_type* s) const { return s_.compare(s); }
+    int compare(const path& rhs) const noexcept { return __path_compare(s_, rhs.s_); }
+    int compare(const string_type& s) const { return __path_compare(s_, s); }
+    int compare(basic_string_view<value_type> s) const { return __path_compare(s_, s); }
+    int compare(const value_type* s) const { return __path_compare(s_, s); }
 
     path root_name() const { throw 0; }
     path root_directory() const { throw 0; }
@@ -415,21 +456,8 @@ public:
     iterator begin() const { throw 0; }
     iterator end() const { throw 0; }
 
-    friend bool operator==(const path& a, const path& b) noexcept {
-        return a.s_ == b.s_;
-    }
-    // operator!= is normally synthesised from operator<=>, but the
-    // current resolver doesn't see the spaceship-derived inequality,
-    // so spell it out.
-    friend bool operator!=(const path& a, const path& b) noexcept {
-        return !(a == b);
-    }
-    // CB-LATER: `operator<=>` skipped — strong_ordering wiring not
-    // ready. Provide `<` directly so map / set still order paths.
-    friend bool operator<(const path& a, const path& b) noexcept {
-        return a.s_ < b.s_;
-    }
-    // friend strong_ordering operator<=>(const path&, const path&) noexcept { throw 0; }
+    friend bool operator==(const path& a, const path& b) noexcept { return a.compare(b) == 0; }
+    friend strong_ordering operator<=>(const path& a, const path& b) noexcept { return a.compare(b) <=> 0; }
     // operator/ : standard hidden friend with `(const path&, const
     // path&)`. The natural body `lhs /= rhs` doesn't return through
     // `path t = lhs; t /= rhs; return t;` because the return-by-
@@ -460,12 +488,13 @@ private:
 
 // https://en.cppreference.com/w/cpp/filesystem/filesystem_error
 class filesystem_error : public system_error {
+    path path1_, path2_;
 public:
     filesystem_error(const string& msg, error_code ec) : system_error(ec, msg) {}
-    filesystem_error(const string& msg, const path& p1, error_code ec) : system_error(ec, msg) {}
-    filesystem_error(const string& msg, const path& p1, const path& p2, error_code ec) : system_error(ec, msg) {}
-    const path& path1() const noexcept { throw 0; }
-    const path& path2() const noexcept { throw 0; }
+    filesystem_error(const string& msg, const path& p1, error_code ec) : system_error(ec, msg), path1_(p1) {}
+    filesystem_error(const string& msg, const path& p1, const path& p2, error_code ec) : system_error(ec, msg), path1_(p1), path2_(p2) {}
+    const path& path1() const noexcept { return path1_; }
+    const path& path2() const noexcept { return path2_; }
 };
 
 // https://en.cppreference.com/w/cpp/filesystem/file_type
@@ -1025,20 +1054,26 @@ inline void __fs_report(error_code& ec, int ev) noexcept {
 inline void __fs_report_missing_or_io(error_code& ec, const path& p) noexcept {
     __fs_report(ec, __fs_host_exists(p) ? EIO : ENOENT);
 }
+inline file_type __fs_host_type(const path& p) noexcept {
+    return static_cast<file_type>(__cpplet_fs_file_type(p.c_str(), static_cast<long>(p.native().size())));
+}
+// The forms without an `error_code&` throw what the others report.
+inline void __fs_check(const error_code& ec, const char* what, const path& p) {
+    if (ec) throw filesystem_error(what, p, ec);
+}
 
 // --- free functions: status / inspection (Phase 1) ------------------
 
 inline file_status status(const path& p) {
-    return file_status(
-        static_cast<file_type>(
-            __cpplet_fs_file_type(p.c_str(),
-                                   static_cast<long>(p.native().size()))));
+    const file_type t = __fs_host_type(p);
+    if (t == file_type::none) throw filesystem_error("status", p, error_code(EIO, generic_category()));
+    return file_status(t);
 }
 // [fs.op.status]: a path that cannot be resolved yields
 // `file_type::not_found` WITH `ec` set; any other failure
 // `file_type::none`.
 inline file_status status(const path& p, error_code& ec) noexcept {
-    file_status s = status(p);
+    file_status s(__fs_host_type(p));
     if (s.type() == file_type::not_found) __fs_report(ec, ENOENT);
     else if (s.type() == file_type::none) __fs_report(ec, EIO);
     else ec.clear();
@@ -1088,11 +1123,12 @@ inline bool is_symlink(file_status s) noexcept {
 inline bool is_symlink(const path& p) { return is_symlink(status(p)); }
 
 // https://en.cppreference.com/w/cpp/filesystem/file_size
+inline uintmax_t file_size(const path& p, error_code& ec) noexcept;
 inline uintmax_t file_size(const path& p) {
-    long r = __cpplet_fs_file_size(p.c_str(),
-                                    static_cast<long>(p.native().size()));
-    if (r < 0) return static_cast<uintmax_t>(-1);
-    return static_cast<uintmax_t>(r);
+    error_code ec;
+    const uintmax_t r = file_size(p, ec);
+    __fs_check(ec, "file_size", p);
+    return r;
 }
 // [fs.op.file.size]: not a regular file is an error; returns
 // `static_cast<uintmax_t>(-1)` on error.
@@ -1101,7 +1137,7 @@ inline uintmax_t file_size(const path& p, error_code& ec) noexcept {
                                     static_cast<long>(p.native().size()));
     if (r < 0) {
         if (!__fs_host_exists(p)) __fs_report(ec, ENOENT);
-        else if (is_directory(p)) __fs_report(ec, EISDIR);
+        else if (__fs_host_type(p) == file_type::directory) __fs_report(ec, EISDIR);
         else __fs_report(ec, EIO);
         return static_cast<uintmax_t>(-1);
     }
@@ -1128,7 +1164,7 @@ inline file_time_type last_write_time(const path& p, error_code& ec) noexcept {
 inline file_time_type last_write_time(const path& p) {
     error_code ec;
     file_time_type t = last_write_time(p, ec);
-    if (ec) throw filesystem_error("last_write_time", p, ec);
+    __fs_check(ec, "last_write_time", p);
     return t;
 }
 // The setters need a host intrinsic that sets a file's mtime; there is
@@ -1138,37 +1174,40 @@ inline file_time_type last_write_time(const path& p) {
 // --- free functions: mutation (Phase 1) -----------------------------
 
 // https://en.cppreference.com/w/cpp/filesystem/create_directory
-inline bool create_directory(const path& p) {
-    return __cpplet_fs_create_directory(
-        p.c_str(), static_cast<long>(p.native().size())) != 0;
-}
-inline bool create_directories(const path& p) {
-    return __cpplet_fs_create_directories(
-        p.c_str(), static_cast<long>(p.native().size())) != 0;
-}
 // [fs.op.create.directory]: an existing DIRECTORY is not an error
 // (returns false); an existing non-directory is `file_exists`.
 inline bool create_directory(const path& p, error_code& ec) noexcept {
-    if (create_directory(p)) { ec.clear(); return true; }
-    if (is_directory(p)) ec.clear();
-    else if (__fs_host_exists(p)) __fs_report(ec, EEXIST);
+    ec.clear();
+    if (__cpplet_fs_create_directory(p.c_str(), static_cast<long>(p.native().size())) != 0) return true;
+    const file_type t = __fs_host_type(p);
+    if (t == file_type::directory) return false;
+    if (t != file_type::not_found) __fs_report(ec, EEXIST);
     else __fs_report_missing_or_io(ec, p.parent_path().empty() ? path(".") : p.parent_path());
     return false;
 }
+inline bool create_directory(const path& p) {
+    error_code ec;
+    const bool r = create_directory(p, ec);
+    __fs_check(ec, "create_directory", p);
+    return r;
+}
 // [fs.op.create.directories]
 inline bool create_directories(const path& p, error_code& ec) {
-    if (create_directories(p)) { ec.clear(); return true; }
-    if (is_directory(p)) ec.clear();
-    else __fs_report(ec, __fs_host_exists(p) ? EEXIST : EIO);
+    ec.clear();
+    if (__cpplet_fs_create_directories(p.c_str(), static_cast<long>(p.native().size())) != 0) return true;
+    const file_type t = __fs_host_type(p);
+    if (t != file_type::directory) __fs_report(ec, t == file_type::not_found ? EIO : EEXIST);
     return false;
+}
+inline bool create_directories(const path& p) {
+    error_code ec;
+    const bool r = create_directories(p, ec);
+    __fs_check(ec, "create_directories", p);
+    return r;
 }
 // bool create_directory(const path&, const path&) { throw 0; }  // CB-LATER
 
 // https://en.cppreference.com/w/cpp/filesystem/remove
-inline bool remove(const path& p) {
-    return __cpplet_fs_remove(p.c_str(),
-                               static_cast<long>(p.native().size())) > 0;
-}
 // [fs.op.remove]: a path that does not exist is not an error.
 inline bool remove(const path& p, error_code& ec) noexcept {
     long r = __cpplet_fs_remove(p.c_str(),
@@ -1177,11 +1216,11 @@ inline bool remove(const path& p, error_code& ec) noexcept {
     ec.clear();
     return r > 0;
 }
-inline uintmax_t remove_all(const path& p) {
-    long r = __cpplet_fs_remove_all(
-        p.c_str(), static_cast<long>(p.native().size()));
-    if (r < 0) return static_cast<uintmax_t>(-1);
-    return static_cast<uintmax_t>(r);
+inline bool remove(const path& p) {
+    error_code ec;
+    const bool r = remove(p, ec);
+    __fs_check(ec, "remove", p);
+    return r;
 }
 // [fs.op.remove.all]: `static_cast<uintmax_t>(-1)` on error.
 inline uintmax_t remove_all(const path& p, error_code& ec) {
@@ -1191,12 +1230,14 @@ inline uintmax_t remove_all(const path& p, error_code& ec) {
     ec.clear();
     return static_cast<uintmax_t>(r);
 }
+inline uintmax_t remove_all(const path& p) {
+    error_code ec;
+    const uintmax_t r = remove_all(p, ec);
+    __fs_check(ec, "remove_all", p);
+    return r;
+}
 
 // https://en.cppreference.com/w/cpp/filesystem/rename
-inline void rename(const path& from, const path& to) {
-    __cpplet_fs_rename(from.c_str(), static_cast<long>(from.native().size()),
-                       to.c_str(),   static_cast<long>(to.native().size()));
-}
 inline void rename(const path& from, const path& to, error_code& ec) noexcept {
     if (__cpplet_fs_rename(from.c_str(), static_cast<long>(from.native().size()),
                            to.c_str(),   static_cast<long>(to.native().size())) != 0)
@@ -1204,20 +1245,13 @@ inline void rename(const path& from, const path& to, error_code& ec) noexcept {
     else
         __fs_report_missing_or_io(ec, from);
 }
+inline void rename(const path& from, const path& to) {
+    error_code ec;
+    rename(from, to, ec);
+    if (ec) throw filesystem_error("rename", from, to, ec);
+}
 
 // https://en.cppreference.com/w/cpp/filesystem/copy
-inline bool copy_file(const path& from, const path& to) {
-    return __cpplet_fs_copy_file(
-        from.c_str(), static_cast<long>(from.native().size()),
-        to.c_str(),   static_cast<long>(to.native().size()),
-        0) != 0;
-}
-inline bool copy_file(const path& from, const path& to, copy_options opts) {
-    return __cpplet_fs_copy_file(
-        from.c_str(), static_cast<long>(from.native().size()),
-        to.c_str(),   static_cast<long>(to.native().size()),
-        static_cast<int>(opts)) != 0;
-}
 // [fs.op.copy.file]: the host answers only copied / not copied, so a
 // `false` is classified by the rules of /4: `from` missing →
 // no_such_file_or_directory; `to` existing with none of
@@ -1226,7 +1260,12 @@ inline bool copy_file(const path& from, const path& to, copy_options opts) {
 // update_existing on a `to` that is not older); anything else io_error.
 inline bool copy_file(const path& from, const path& to, copy_options opts,
                       error_code& ec) {
-    if (copy_file(from, to, opts)) { ec.clear(); return true; }
+    if (__cpplet_fs_copy_file(from.c_str(), static_cast<long>(from.native().size()),
+                              to.c_str(),   static_cast<long>(to.native().size()),
+                              static_cast<int>(opts)) != 0) {
+        ec.clear();
+        return true;
+    }
     if (!__fs_host_exists(from)) { __fs_report(ec, ENOENT); return false; }
     if (__fs_host_exists(to)) {
         const copy_options which = opts & (copy_options::skip_existing
@@ -1243,27 +1282,21 @@ inline bool copy_file(const path& from, const path& to, copy_options opts,
 inline bool copy_file(const path& from, const path& to, error_code& ec) {
     return copy_file(from, to, copy_options::none, ec);
 }
+inline bool copy_file(const path& from, const path& to, copy_options opts) {
+    error_code ec;
+    const bool r = copy_file(from, to, opts, ec);
+    if (ec) throw filesystem_error("copy_file", from, to, ec);
+    return r;
+}
+inline bool copy_file(const path& from, const path& to) {
+    return copy_file(from, to, copy_options::none);
+}
 // void copy(const path&, const path&) { throw 0; }                          // CB-LATER
 // void copy(const path&, const path&, copy_options) { throw 0; }
 // void copy_symlink(const path&, const path&) { throw 0; }
 
 // --- free functions: working directory / path resolution ------------
 
-inline path current_path() {
-    char buf[4096];
-    long n = __cpplet_fs_current_path_get(buf, sizeof(buf));
-    if (n < 0) return path();
-    if (n >= static_cast<long>(sizeof(buf))) n = sizeof(buf) - 1;
-    // Null-terminate so `path(const char*)` ctor picks up the
-    // intended length. Building `r` char-by-char via `r += buf[i]`
-    // routes through the broken `string::operator+=(char)` overload.
-    buf[n] = 0;
-    return path(buf);
-}
-inline void current_path(const path& p) {
-    __cpplet_fs_current_path_set(p.c_str(),
-                                  static_cast<long>(p.native().size()));
-}
 // [fs.op.current.path]: the error forms return `path()` on error.
 inline path current_path(error_code& ec) {
     char buf[4096];
@@ -1283,22 +1316,24 @@ inline void current_path(const path& p, error_code& ec) noexcept {
         ec.clear();
         return;
     }
-    if (!__fs_host_exists(p)) __fs_report(ec, ENOENT);
-    else if (!is_directory(p)) __fs_report(ec, ENOTDIR);
+    const file_type t = __fs_host_type(p);
+    if (t == file_type::not_found) __fs_report(ec, ENOENT);
+    else if (t != file_type::directory) __fs_report(ec, ENOTDIR);
     else __fs_report(ec, EIO);
+}
+inline path current_path() {
+    error_code ec;
+    path r = current_path(ec);
+    if (ec) throw filesystem_error("current_path", ec);
+    return r;
+}
+inline void current_path(const path& p) {
+    error_code ec;
+    current_path(p, ec);
+    __fs_check(ec, "current_path", p);
 }
 
 // https://en.cppreference.com/w/cpp/filesystem/absolute
-inline path absolute(const path& p) {
-    char buf[4096];
-    long n = __cpplet_fs_absolute(p.c_str(),
-                                   static_cast<long>(p.native().size()),
-                                   buf, sizeof(buf));
-    if (n < 0) return path();
-    if (n >= static_cast<long>(sizeof(buf))) n = sizeof(buf) - 1;
-    buf[n] = 0;
-    return path(buf);
-}
 inline path absolute(const path& p, error_code& ec) {
     char buf[4096];
     long n = __cpplet_fs_absolute(p.c_str(),
@@ -1310,17 +1345,13 @@ inline path absolute(const path& p, error_code& ec) {
     ec.clear();
     return path(buf);
 }
-// https://en.cppreference.com/w/cpp/filesystem/canonical
-inline path canonical(const path& p) {
-    char buf[4096];
-    long n = __cpplet_fs_canonical(p.c_str(),
-                                    static_cast<long>(p.native().size()),
-                                    buf, sizeof(buf));
-    if (n < 0) return path();
-    if (n >= static_cast<long>(sizeof(buf))) n = sizeof(buf) - 1;
-    buf[n] = 0;
-    return path(buf);
+inline path absolute(const path& p) {
+    error_code ec;
+    path r = absolute(p, ec);
+    __fs_check(ec, "absolute", p);
+    return r;
 }
+// https://en.cppreference.com/w/cpp/filesystem/canonical
 // [fs.op.canonical]: an existing path is required; `path()` on error.
 inline path canonical(const path& p, error_code& ec) {
     char buf[4096];
@@ -1332,6 +1363,12 @@ inline path canonical(const path& p, error_code& ec) {
     buf[n] = 0;
     ec.clear();
     return path(buf);
+}
+inline path canonical(const path& p) {
+    error_code ec;
+    path r = canonical(p, ec);
+    __fs_check(ec, "canonical", p);
+    return r;
 }
 // https://en.cppreference.com/w/cpp/filesystem/weakly_canonical
 // [fs.op.weakly.canonical]: canonical() of the longest leading
@@ -1367,7 +1404,7 @@ inline path weakly_canonical(const path& p, error_code& ec) {
 inline path weakly_canonical(const path& p) {
     error_code ec;
     path r = weakly_canonical(p, ec);
-    if (ec) throw filesystem_error("weakly_canonical", p, ec);
+    __fs_check(ec, "weakly_canonical", p);
     return r;
 }
 // path relative(const path&, const path& = current_path()) { throw 0; }
@@ -1442,13 +1479,20 @@ inline bool status_known(file_status) noexcept { throw 0; }
 // basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, path&);
 
 inline void swap(path& lhs, path& rhs) noexcept { lhs.swap(rhs); }
-inline size_t hash_value(const path&) noexcept { throw 0; }
+// Equal paths have equal hashes: over the elements, as `compare`.
+inline size_t hash_value(const path& p) noexcept {
+    const string_view s = p.native();
+    size_t h = !s.empty() && s[0] == '/';
+    for (__path_names n(s); !n.done; n.next())
+        h = h * 31 + hash<string_view>()(n.name());
+    return h;
+}
 
 }  // namespace std::filesystem
 
 namespace std {
 template<> struct hash<filesystem::path> {
-    size_t operator()(const filesystem::path& p) const noexcept { throw 0; }
+    size_t operator()(const filesystem::path& p) const noexcept { return filesystem::hash_value(p); }
 };
 
 // https://en.cppreference.com/w/cpp/filesystem/path/formatter

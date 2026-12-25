@@ -1,0 +1,47 @@
+// [fs.err.report]: the forms without an `error_code&` throw a
+// filesystem_error that holds the error and the paths.
+#include <filesystem>
+#include <fstream>
+#include <string>
+namespace fs = std::filesystem;
+
+template <class F>
+int thrown(F f, const fs::path& path1, std::errc e, const fs::path& path2 = fs::path()) {
+    try {
+        f();
+    } catch (const fs::filesystem_error& x) {
+        if (x.path1() != path1) return 2;
+        if (x.path2() != path2) return 3;
+        if (e != std::errc() && x.code() != e) return 4;
+        return x.what()[0] ? 0 : 5;
+    }
+    return 1;
+}
+
+int main(int, char** argv) {
+    const fs::path home = fs::current_path();
+    if (home.empty()) return 50;
+    const fs::path none = "/no/such/directory/file", dir = "/";
+    const auto missing = std::errc::no_such_file_or_directory;
+    if (int n = thrown([&] { return fs::file_size(none); }, none, missing)) return 50 + n;
+    if (thrown([&] { return fs::file_size(dir); }, dir, std::errc::is_a_directory)) return 56;
+    if (thrown([&] { return fs::last_write_time(none); }, none, missing)) return 57;
+    if (thrown([&] { return fs::create_directory(none); }, none, missing)) return 58;
+    if (thrown([&] { fs::rename(none, "/no/other"); }, none, missing, "/no/other")) return 59;
+    if (thrown([&] { return fs::copy_file(none, "/no/other"); }, none, missing, "/no/other")) return 60;
+    if (thrown([&] { return fs::copy_file(none, "/no/other", fs::copy_options::skip_existing); }, none, missing, "/no/other")) return 61;
+    try { fs::current_path(none); return 62; } catch (const fs::filesystem_error& x) { if (x.code() != missing) return 62; }
+    if (thrown([&] { return fs::canonical(none); }, none, missing)) return 63;
+    if (fs::current_path() != home) return 64;
+
+    // What is no error.
+    if (fs::exists(none) || fs::is_directory(none) || fs::is_regular_file(none)) return 70;
+    if (fs::status(none).type() != fs::file_type::not_found) return 71;
+    if (fs::remove(none) || fs::remove_all(none) != 0) return 72;
+    if (fs::create_directory(dir) || fs::create_directories(dir)) return 73;
+    if (!fs::absolute("x").is_absolute()) return 74;
+    if (fs::file_size(argv[0]) < 100) return 75;
+    std::error_code ec;
+    if (fs::file_size(none, ec) != static_cast<std::uintmax_t>(-1) || ec != missing) return 76;
+    return 42;
+}
