@@ -393,7 +393,7 @@ template <class T> static long exact_ops(long cases) {
         {"fma", SoftMathOp::Fma, false, [](T a, T b, T c, int64_t*) { return host_fma(a, b, c); }},
         {"remquo", SoftMathOp::Remquo, false, [](T a, T b, T, int64_t* i) { int q = 0; T r = std::remquo(a, b, &q); *i = q; return r; }},
         {"fpclassify", SoftMathOp::Fpclassify, true, [](T a, T, T, int64_t* i) {
-             int c = std::fpclassify(a); *i = c == FP_ZERO ? 0 : c == FP_INFINITE ? 1 : c == FP_NAN ? 2 : c == FP_SUBNORMAL ? 3 : 4; return T(0); }},
+             *i = std::fpclassify(a); return T(0); }},
         {"signbit", SoftMathOp::Signbit, true, [](T a, T, T, int64_t* i) { *i = std::signbit(a) ? 1 : 0; return T(0); }},
         {"llrint", SoftMathOp::Lrint, true, [](T a, T, T, int64_t* i) { *i = std::llrint(a); return T(0); }},
         {"llround", SoftMathOp::Lround, true, [](T a, T, T, int64_t* i) { *i = std::llround(a); return T(0); }},
