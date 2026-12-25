@@ -135,6 +135,15 @@ diagnostics are unaffected: all twelve validators run before the PRE gate.
    `round=N inst_created=M` trace; only the cap warnings moved out from
    behind it.
 
+   Most rounds do not walk everything (wave d24). With
+   `ResolveScope::Unsettled`, `resolve_overloads` passes over each function
+   that its last walk left with no open site and that nobody has changed
+   since. An answer found while an instance was missing may still become
+   another one, so only a walk over `Everything` ends a fixpoint: the first
+   round of CHAIN and every CB200 round that may be the last. A new pass
+   that changes the body of a function between the rounds changes its
+   fingerprint, and the next round walks it again.
+
 ## Notes
 
 - LEX is identical across all six (all use `Preprocessor` → resolver →
