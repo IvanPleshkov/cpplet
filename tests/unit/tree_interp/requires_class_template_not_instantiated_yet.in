@@ -15,6 +15,8 @@ int main() {
     if (!g<char*>()) return 50;
     if (!Deref<W<int>> || !Data<W<short>> || !Call<W<long>>) return 51;
     if (Index<W<char>> || Plus<W<bool>>) return 52;
-    if (!Size<W<unsigned>> || !SizeT<W<float>> || Size<W<int>[2]>) return 53;
+    if (!Size<W<unsigned>> || !SizeT<W<float>> || SizeT<W<int>[2]>) return 53;
+    // A parameter `W<int> t[2]` is a pointer.
+    if (Size<W<int>[2]> != (sizeof(int*) == sizeof(int))) return 54;
     return 42;
 }
