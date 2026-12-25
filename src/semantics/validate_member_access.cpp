@@ -161,6 +161,16 @@ bool friend_function_names(const Node& cls,
 // evaluator gives no verdict for such a class and the validator keeps
 // judging it; the two must ask the SAME question (declared in the
 // header since #2964: the special-member synthesis asks it too).
+namespace {
+// The declaration with its specifiers, below a template head too; null for another form.
+const Node* modifiers_of(const Node& member) {
+    if (member.kind == NodeKind::DeclModifierList) return &member;
+    if (member.kind != NodeKind::TemplateDecl) return nullptr;
+    for (const auto& c : member.children)
+        if (c && c->kind == NodeKind::DeclModifierList) return c.get();
+    return nullptr;
+}
+}  // namespace
 bool class_has_any_friend(const Node& cls) {
     std::vector<std::string_view> friends;
     if (!friend_function_names(cls, friends) || !friends.empty()) return true;
@@ -168,8 +178,8 @@ bool class_has_any_friend(const Node& cls) {
         if (!c || c->kind != NodeKind::ClassBody) continue;
         for (const auto& m : c->children) {
             const Node* d = m.get();
-            if (d && d->kind == NodeKind::TemplateDecl) d = child_at(*d, 1);
-            if (!d || d->kind != NodeKind::DeclModifierList) continue;
+            if (d) d = modifiers_of(*d);
+            if (!d) continue;
             for (const auto& mod : d->children) {
                 if (mod && mod->kind == NodeKind::TokenKw
                     && mod->keyword_id == KeywordId::Friend) {
@@ -855,8 +865,9 @@ void validate_member_access(SymbolTable& st, Diagnostics& diag, Node& root) {
     ck.walk(root, &st.root());
 }
 
-std::string_view declared_class_name(const Declaration& cls) {
-    const std::string_view key = (cls.specialization_of ? *cls.specialization_of : cls).name;
+namespace {
+// `ft` for the instance `ft<int>`, `H` for `n::H<int>`.
+std::string_view name_in_key(std::string_view key) {
     std::size_t from = 0, to = key.size();
     int depth = 0;
     for (std::size_t i = 0; i < key.size(); ++i) {
@@ -865,6 +876,10 @@ std::string_view declared_class_name(const Declaration& cls) {
         else if (key[i] == ':' && depth == 0) from = i + 1, to = key.size();
     }
     return key.substr(from, to - from);
+}
+}  // namespace
+std::string_view declared_class_name(const Declaration& cls) {
+    return name_in_key((cls.specialization_of ? *cls.specialization_of : cls).name);
 }
 
 namespace {
@@ -881,75 +896,181 @@ bool known_unrelated_context(const Declaration* context, const Declaration* cls,
         if (!known_unrelated_context(base, cls, depth + 1)) return false;
     return true;
 }
+// The name that a class or a function declaration gives; null for another form.
+const Node* name_declared_by(const Node& n) {
+    if (n.kind == NodeKind::ClassDecl) return child_at(n, 0);
+    if (n.kind != NodeKind::FuncDef && n.kind != NodeKind::FuncDecl) return nullptr;
+    for (std::size_t i = 1; i < n.children.size(); ++i)
+        if (n.children[i] && n.children[i]->kind == NodeKind::ParamList) return n.children[i - 1].get();
+    return nullptr;
+}
+// A class or a function around a use; `cls` is null where the name alone is known.
+struct Around {
+    std::string_view name;
+    const Declaration* cls;
+};
 // Adds the names of what a template head or a function scope declares, `C` and `f` for the
 // definition of `C::f`; false when unreadable. A concept, a variable or an alias is never a friend.
-bool names_a_friend_declaration_needs(const Node* n, std::vector<std::string_view>& out) {
+bool names_a_friend_declaration_needs(const Node* n, std::vector<Around>& out) {
     if (n && n->kind == NodeKind::TemplateDecl) n = template_wrapped_decl(*n);
     while (n && n->kind == NodeKind::DeclModifierList)
         n = n->children.empty() ? nullptr : n->children.back().get();
     if (!n) return false;
     if (n->kind == NodeKind::ConceptDecl || n->kind == NodeKind::VarDecl
         || n->kind == NodeKind::UsingAliasDecl || n->kind == NodeKind::RequiresExpr) return true;
-    const Node* name = nullptr;
-    if (n->kind == NodeKind::FuncDef || n->kind == NodeKind::FuncDecl) {
-        for (std::size_t i = 1; i < n->children.size() && !name; ++i)
-            if (n->children[i] && n->children[i]->kind == NodeKind::ParamList) name = n->children[i - 1].get();
-    } else if (n->kind == NodeKind::ClassDecl && !n->children.empty()) {
-        name = n->children[0].get();
-    }
     const std::function<bool(const Node*)> add = [&](const Node* part) {
         if (part && part->kind == NodeKind::TemplateId && !part->children.empty()) part = part->children[0].get();
         if (!part) return false;
         if (part->kind == NodeKind::QualifiedName)
             return std::all_of(part->children.begin(), part->children.end(),
                                [&](const NodePtr& c) { return add(c.get()); });
-        if (part->kind != NodeKind::NameRef || part->text.empty()) return false;
-        out.push_back(part->text);
+        if (part->kind != NodeKind::NameRef || part->text.empty()
+            || part->text.substr(0, 8) == "operator") return false;
+        out.push_back({name_in_key(part->text), nullptr});
         return true;
     };
-    return add(name);
+    return add(name_declared_by(*n));
 }
 bool mentions_name(const Node& n, std::string_view name) {
     return (n.kind == NodeKind::NameRef && n.text == name)
         || std::any_of(n.children.begin(), n.children.end(),
                        [&](const NodePtr& c) { return c && mentions_name(*c, name); });
 }
+// What the alias that `n` names stands for, for an alias template with its parameters in place;
+// null when `n` is no alias.
+const Node* target_of_alias(const Node& n) {
+    const Node* d = n.resolved_decl ? n.resolved_decl->ast_node : nullptr;
+    if (d && d->kind == NodeKind::TemplateDecl) d = template_wrapped_decl(*d);
+    return d ? ast_helpers::alias_target_of(*d) : nullptr;
+}
+// Two template arguments that cannot be the same one ([temp.type]/1), read without a symbol
+// table; false when unsure.
+bool surely_other_arguments(const Node* a, const Node* b, int depth);
+bool surely_other_argument(const Node* a, const Node* b, int depth) {
+    struct Side {
+        const Node* node;
+        bool is_const = false, is_volatile = false, is_reference = false, is_lvalue = false;
+        const Declaration* cls = nullptr;
+        const Node* args = nullptr;
+    };
+    Side sides[2] = {{a}, {b}};
+    for (Side& s : sides) {
+        for (int hops = 0; ; ++hops) {
+            if (!s.node || hops > 16) return false;
+            if (s.node->kind == NodeKind::QualifiedType) {
+                (s.node->keyword_id == KeywordId::Volatile ? s.is_volatile : s.is_const) = true;
+                s.node = child_at(*s.node, 0);
+            } else if (s.node->kind == NodeKind::ReferenceType) {
+                s.is_reference = true;                    // `&` and `&&` collapse to `&`
+                s.is_lvalue = s.is_lvalue || s.node->punct_id != PunctuatorId::LogicalAnd;
+                s.is_const = s.is_volatile = false;
+                s.node = child_at(*s.node, 0);
+            } else if (const Node* const target = target_of_alias(*s.node)) {
+                s.node = target;
+            } else {
+                break;
+            }
+        }
+        const bool id = s.node->kind == NodeKind::TemplateId;
+        const Node* const name = id ? child_at(*s.node, 0) : s.node;
+        if (name && (name->kind == NodeKind::NameRef || name->kind == NodeKind::QualifiedName)) {
+            s.cls = name->resolved_decl;
+            if (!s.cls || s.cls->kind != DeclKind::Type || declared_class_name(*s.cls).empty()
+                || target_of_alias(*name)) return false;
+            s.args = id ? child_at(*s.node, 1) : s.cls->is_template ? nullptr : s.cls->specialization_args;
+        } else if (s.node->kind == NodeKind::ArrayType || s.node->kind == NodeKind::FunctionType) {
+            s.is_const = s.is_volatile = false;           // may be written on the element
+        } else if (s.node->kind != NodeKind::BuiltinType && s.node->kind != NodeKind::PointerType
+                   && s.node->kind != NodeKind::IntegerLit) {
+            return false;
+        }
+    }
+    const Side& x = sides[0];
+    const Side& y = sides[1];
+    if (x.is_const != y.is_const || x.is_volatile != y.is_volatile || x.is_reference != y.is_reference
+        || x.is_lvalue != y.is_lvalue || !x.cls != !y.cls) return true;
+    if (x.cls)
+        return declared_class_name(*x.cls) != declared_class_name(*y.cls)
+            || surely_other_arguments(x.args, y.args, depth + 1);
+    if (x.node->kind != y.node->kind) return true;
+    if (x.node->kind == NodeKind::IntegerLit) return x.node->int_value != y.node->int_value;
+    if (x.node->kind == NodeKind::PointerType)
+        return surely_other_argument(child_at(*x.node, 0), child_at(*y.node, 0), depth + 1);
+    if (x.node->kind != NodeKind::BuiltinType) return false;
+    return x.node->keyword_id != y.node->keyword_id
+        || builtin_identity_modifiers(x.node->keyword_id, x.node->type_modifiers)
+               != builtin_identity_modifiers(y.node->keyword_id, y.node->type_modifiers);
+}
+bool surely_other_arguments(const Node* a, const Node* b, int depth) {
+    if (!a || !b || depth > 8) return false;
+    for (std::size_t i = 0; i < a->children.size() && i < b->children.size(); ++i)
+        if (surely_other_argument(a->children[i].get(), b->children[i].get(), depth)) return true;
+    return false;
+}
+// The class or the function that a friend declaration names, `H<long>` or `C::f`, may be one of
+// those around the use ([class.friend]/1-2, [temp.friend]/1).
+bool may_name_one(const Node& who, const std::vector<Around>& around, int depth = 0) {
+    if (depth > 16) return true;
+    if (const Node* const target = target_of_alias(who)) return may_name_one(*target, around, depth + 1);
+    switch (who.kind) {
+    case NodeKind::QualifiedType:
+        return who.children.empty() || !who.children[0] || may_name_one(*who.children[0], around, depth + 1);
+    case NodeKind::BuiltinType: case NodeKind::PointerType: case NodeKind::ReferenceType:
+    case NodeKind::ArrayType: case NodeKind::FunctionType: case NodeKind::MemberPointerType:
+        return false;                      // `friend T;` is ignored where T is no class ([class.friend]/3)
+    default: break;
+    }
+    const bool id = who.kind == NodeKind::TemplateId;
+    const Node* leaf = id ? child_at(who, 0) : &who;
+    const Node* args = id ? child_at(who, 1) : nullptr;
+    if (leaf && leaf->kind == NodeKind::QualifiedName) {
+        for (std::size_t i = 0; i + 1 < leaf->children.size(); ++i)
+            if (leaf->children[i] && leaf->children[i]->kind == NodeKind::TemplateId
+                && !may_name_one(*leaf->children[i], around, depth + 1)) return false;
+        const Node* const last = leaf->children.empty() ? nullptr : leaf->children.back().get();
+        if (last && last->kind == NodeKind::TemplateId) return may_name_one(*last, around, depth + 1);
+        if (!last || !leaf->resolved_decl) leaf = last;
+    }
+    if (!leaf) return true;
+    if (leaf->kind == NodeKind::OperatorName) return false;       // is no name of a readable scope
+    if (const Node* const target = id ? target_of_alias(*leaf) : nullptr)
+        return may_name_one(*target, around, depth + 1);
+    const Declaration* const named = leaf->resolved_decl;
+    if (named && named->kind != DeclKind::Type && named->kind != DeclKind::Function) return true;
+    const bool is_class = named && named->kind == DeclKind::Type;
+    if (!is_class && leaf->kind != NodeKind::NameRef) return true;
+    const std::string_view name = is_class ? declared_class_name(*named) : leaf->text;
+    if (!args && is_class && !named->is_template) args = named->specialization_args;
+    // The definition of `C::f` gives `C` by name beside the class itself.
+    const bool by_class = std::any_of(around.begin(), around.end(),
+                                      [&](const Around& a) { return a.cls && a.name == name; });
+    return std::any_of(around.begin(), around.end(), [&](const Around& a) {
+        return a.name == name && (a.cls || !by_class)
+            && !(a.cls && !a.cls->is_template && surely_other_arguments(args, a.cls->specialization_args, 0));
+    });
+}
 }  // namespace
 // See validate_member_access.h.
 bool may_be_a_friend(const Node& cls, const Scope* from) {
     if (!class_has_any_friend(cls)) return false;
-    std::vector<std::string_view> names;
+    std::vector<Around> around;
     for (const Scope* s = from; s; s = s->parent) {
         if (s->lambda_enclosing) return true;
         switch (s->kind) {
         case ScopeKind::Global: case ScopeKind::Namespace: case ScopeKind::Block:
             continue;
         case ScopeKind::TemplateParams: case ScopeKind::Function: {
-            if (!names_a_friend_declaration_needs(s->ast_node, names)) return true;
+            if (!names_a_friend_declaration_needs(s->ast_node, around)) return true;
             continue;
         }
         case ScopeKind::Class:
             if (!s->owning_decl || s->owning_decl->name.empty()) return true;
-            names.push_back(declared_class_name(*s->owning_decl));
+            around.push_back({declared_class_name(*s->owning_decl), s->owning_decl});
             continue;
         default:
             return true;
         }
     }
-    // `friend HA;` names what the alias stands for.
-    const auto may_name_one = [&](const Node* who) {
-        for (int hops = 0; ; ++hops) {
-            if (!who || hops > 16 || std::any_of(names.begin(), names.end(), [&](std::string_view name) {
-                    return mentions_name(*who, name); })) return true;
-            const Declaration* const named = who->resolved_decl;
-            if (!named) return false;
-            const Node* const target = named->ast_node ? ast_helpers::alias_target_of(*named->ast_node) : nullptr;
-            if (!target)
-                return named->kind != DeclKind::Type
-                    || std::find(names.begin(), names.end(), declared_class_name(*named)) != names.end();
-            who = target;
-        }
-    };
     for (const auto& body : cls.children) {
         if (!body || body->kind != NodeKind::ClassBody) continue;
         for (std::size_t i = 0; i < body->children.size(); ++i) {
@@ -957,21 +1078,29 @@ bool may_be_a_friend(const Node& cls, const Scope* from) {
             if (!member) continue;
             if (member->kind == NodeKind::TokenKw && member->keyword_id == KeywordId::Friend) {
                 // `friend X;` is no declaration to the parser: the tokens stand in the class body.
-                const Node* const who = child_at(*body, i + 1);
-                const Node* const end = child_at(*body, i + 2);
-                // `friend T;` is ignored where T is `int` or a pointer ([class.friend]/3).
-                if (who && (who->kind == NodeKind::BuiltinType || who->kind == NodeKind::PointerType)) continue;
-                if (!who || (who->kind != NodeKind::TemplateId && !who->resolved_decl)
+                const Node* who = child_at(*body, i + 1);
+                std::size_t end_at = i + 2;
+                if (who && who->kind == NodeKind::TokenKw
+                    && (who->keyword_id == KeywordId::Struct || who->keyword_id == KeywordId::Class
+                        || who->keyword_id == KeywordId::Union)) who = child_at(*body, end_at++);
+                const Node* const end = child_at(*body, end_at);
+                if (!who || ((who->kind == NodeKind::NameRef || who->kind == NodeKind::QualifiedName)
+                             && !who->resolved_decl)
                     || !end || end->kind != NodeKind::TokenPunct || end->punct_id != PunctuatorId::Semicolon
-                    || may_name_one(who)) return true;
+                    || may_name_one(*who, around)) return true;
                 continue;
             }
-            const Node* const d = member->kind == NodeKind::TemplateDecl ? child_at(*member, 1) : member;
-            if (!d || d->kind != NodeKind::DeclModifierList
-                || std::none_of(d->children.begin(), d->children.end(), [](const NodePtr& c) {
+            const Node* const d = modifiers_of(*member);
+            if (!d || std::none_of(d->children.begin(), d->children.end(), [](const NodePtr& c) {
                        return c && c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Friend;
                    })) continue;
-            if (may_name_one(member) || may_name_one(child_at(*d, d->children.size() - 1))) return true;
+            const Node* const declared = child_at(*d, d->children.size() - 1);
+            const Node* who = declared ? name_declared_by(*declared) : nullptr;
+            if (declared && (declared->kind == NodeKind::NameRef || declared->kind == NodeKind::QualifiedName
+                             || declared->kind == NodeKind::TemplateId)) who = declared;
+            if (who ? may_name_one(*who, around)
+                    : std::any_of(around.begin(), around.end(),
+                                  [&](const Around& a) { return mentions_name(*member, a.name); })) return true;
         }
     }
     return false;

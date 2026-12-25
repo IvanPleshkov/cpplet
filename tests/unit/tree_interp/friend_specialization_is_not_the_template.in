@@ -1,0 +1,155 @@
+// [temp.friend]/1: `friend struct H<long>;` befriends that specialization alone, a template
+// friend all of them. A friend was compared with the class around a use by name: the private
+// move constructor of a member was called for `H<int>` too.
+#define CLASSES                                                              \
+    template <class T> struct H;                                             \
+    template <class T> struct G;                                             \
+    template <int N> struct Z;                                               \
+    template <class T, class U = int> struct D;                              \
+    template <class T> using Alias = H<T>;                                   \
+    using Long = long;                                                       \
+    namespace n { template <class T> struct Y; struct X; }
+#define MEMBER(name)                                                         \
+    int by = 0;                                                              \
+    name(name&&) : by(2) {}                                                  \
+public:                                                                      \
+    name() {}                                                                \
+    name(const name&) : by(1) {}                                             \
+    int constructed_by() const { return by; }                                \
+private:
+#define HOLDERS                                                              \
+    template <class T> struct H { W w; };                                    \
+    template <class T> struct G { W w; };                                    \
+    template <int N> struct Z { W w; };                                      \
+    template <class T, class U> struct D { W w; };                           \
+    namespace n { template <class T> struct Y { W w; }; struct X { W w; }; }
+
+template <class T> int moved() {
+    T a;
+    T b(static_cast<T&&>(a));
+    return b.w.constructed_by();
+}
+
+namespace one {
+CLASSES
+class W { MEMBER(W) friend struct H<long>; };
+HOLDERS
+int run() {
+    if (moved<H<int>>() != 1) return 50;
+    if (moved<H<long>>() != 2) return 51;
+    if (moved<H<unsigned long>>() != 1) return 52;
+    if (moved<G<long>>() != 1) return 53;
+    return 0;
+}
+}
+
+namespace aliased {
+CLASSES
+class W { MEMBER(W) friend Alias<Long>; friend struct G<H<int>>; };
+HOLDERS
+int run() {
+    if (moved<H<int>>() != 1) return 54;
+    if (moved<H<long>>() != 2) return 55;
+    if (moved<G<int>>() != 1) return 56;
+    if (moved<G<H<int>>>() != 2) return 57;
+    if (moved<G<H<long>>>() != 1) return 58;
+    return 0;
+}
+}
+
+namespace types {
+CLASSES
+class W { MEMBER(W) friend struct H<const int>; friend struct H<int*>; friend struct H<int&>; };
+HOLDERS
+int run() {
+    if (moved<H<int>>() != 1) return 59;
+    if (moved<H<const int>>() != 2) return 60;
+    if (moved<H<int*>>() != 2) return 61;
+    if (moved<H<const int*>>() != 1) return 62;
+    if (moved<H<int&>>() != 2) return 63;
+    if (moved<H<int&&>>() != 1) return 64;
+    return 0;
+}
+}
+
+namespace others {
+CLASSES
+class W {
+    MEMBER(W)
+    friend struct Z<2>;
+    friend struct D<int, long>;
+    friend struct D<long>;
+    friend struct n::X;
+    friend struct n::Y<int>;
+    friend int f(H<int>&);
+};
+HOLDERS
+int run() {
+    if (moved<Z<1>>() != 1) return 65;
+    if (moved<Z<2>>() != 2) return 66;
+    if (moved<D<int>>() != 1) return 67;
+    if (moved<D<int, long>>() != 2) return 68;
+    if (moved<D<long>>() != 2) return 69;
+    if (moved<n::X>() != 2) return 70;
+    if (moved<n::Y<int>>() != 2) return 71;
+    if (moved<n::Y<long>>() != 1) return 72;
+    if (moved<H<int>>() != 1) return 73;                 // a parameter's type is no friend
+    return 0;
+}
+}
+
+namespace all {
+CLASSES
+class W { MEMBER(W) template <class T> friend struct H; };
+HOLDERS
+int run() {
+    if (moved<H<int>>() != 2) return 74;
+    if (moved<H<long>>() != 2) return 75;
+    if (moved<G<long>>() != 1) return 76;
+    return 0;
+}
+}
+
+namespace in_a_template {
+CLASSES
+template <class T> class Of { MEMBER(Of) friend struct H<T>; };
+template <class T> class OfAlias { MEMBER(OfAlias) friend Alias<T>; };
+template <class T> class OfType { MEMBER(OfType) friend T; };
+template <class T> struct H { Of<int> w; };
+template <class T> struct G { OfType<const G<int>> w; };       // cv is ignored for a class
+template <class T, class U> struct D { OfType<const int> w; };
+namespace n { template <class T> struct Y { OfAlias<T> w; }; }
+template <> struct H<char> { OfAlias<char> w; };
+int run() {
+    if (moved<H<int>>() != 2) return 77;
+    if (moved<H<long>>() != 1) return 78;
+    if (moved<G<int>>() != 2) return 79;
+    if (moved<G<long>>() != 1) return 80;
+    if (moved<D<int>>() != 1) return 81;
+    if (moved<n::Y<int>>() != 1) return 82;
+    if (moved<H<char>>() != 2) return 83;
+    return 0;
+}
+}
+
+// An instance of a friend function template reads what is private.
+class Closed {
+    int value = 7;
+    int read() const { return value; }
+    template <class T> friend int open(T);
+};
+template <class T> int open(T) {
+    Closed c;
+    return c.read();
+}
+
+int main() {
+    if (int r = one::run()) return r;
+    if (int r = aliased::run()) return r;
+    if (int r = types::run()) return r;
+    if (int r = others::run()) return r;
+    if (int r = all::run()) return r;
+    if (int r = in_a_template::run()) return r;
+    if (open(1) != 7) return 84;
+    return 42;
+}
