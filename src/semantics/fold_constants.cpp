@@ -208,6 +208,20 @@ FoldedValue float_operand_as_integral(const target::TargetInfo& ti, const Node* 
                                       const Node& operand, int depth);
 FoldedValue float_comparison(const target::TargetInfo& ti, const Node& expr, int depth);
 
+// `e` as a condition or an operand of `!`, `&&`, `||`: converted to `bool`
+// when it is a floating constant ([conv.bool]).
+FoldedValue eval_condition(const Node& e, int depth, const EvalCtx& ctx) {
+    const FoldedValue v = eval(e, depth, ctx);
+    if (v.kind != FoldedValue::None) return v;
+    static const Node bool_type = [] {
+        Node n;
+        n.kind = NodeKind::BuiltinType;
+        n.keyword_id = KeywordId::Bool;
+        return n;
+    }();
+    return float_operand_as_integral(*ctx.ti, &bool_type, e, depth);
+}
+
 // Defined further down (next to the backend fold, which is its other
 // caller): the initializer of the constant object a name denotes, or
 // null when the name is anything else. ONE definition — the AST fold
@@ -1594,14 +1608,15 @@ FoldedValue read_integral_constant(const Node& type, const Node& init,
     if (type.keyword_id == KeywordId::Bool) {
         if (v.kind == FoldedValue::Bool) return v;
         if (v.kind == FoldedValue::Int) return {FoldedValue::Bool, 0, v.int_val != 0};
-        return {};
+        return float_operand_as_integral(*ctx.ti, &type, *value, depth + 1);
     }
     if (v.kind == FoldedValue::Int)
         return int_of(*ctx.ti, narrow_to_builtin(*ctx.ti, v.int_val, type),
                       promoted_ity(*ctx.ti, type));
     if (v.kind == FoldedValue::Bool)
         return int_of(*ctx.ti, v.bool_val ? 1 : 0, promoted_ity(*ctx.ti, type));
-    return {};
+    // `static constexpr int k = 2.5;` is 2 ([conv.fpint]/1).
+    return float_operand_as_integral(*ctx.ti, &type, *value, depth + 1);
 }
 
 // The same for an object declared `auto`: the type is the initializer's.
@@ -1765,7 +1780,7 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
             for (;;) {
                 if (--budget < 0) return leave(StmtResult::Unknown);
                 if (cond && !(first && s.kind == NodeKind::DoStmt)) {
-                    const FoldedValue c = eval(*cond, depth, ctx);
+                    const FoldedValue c = eval_condition(*cond, depth, ctx);
                     bool go = false;
                     if (c.kind == FoldedValue::Bool)      go = c.bool_val;
                     else if (c.kind == FoldedValue::Int)  go = c.int_val != 0;
@@ -1834,7 +1849,7 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
             if (s.children.size() < 2 || s.children.size() > 3 || !s.children[0]
                 || !s.children[1] || s.children[0]->kind == NodeKind::VarDecl
                 || s.children[0]->kind == NodeKind::ExprStmt) return StmtResult::Unknown;
-            const FoldedValue c = eval(*s.children[0], depth, ctx);
+            const FoldedValue c = eval_condition(*s.children[0], depth, ctx);
             bool taken = false;
             // `if consteval` holds its run-time answer as a literal; this is
             // a constant evaluation ([stmt.if]/3).
@@ -2704,8 +2719,10 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 while (s && s->parent) s = s->parent;
                 sub.root = s;
             }
-            const FoldedValue l = eval(*expr.children[0], depth, sub);
-            const FoldedValue r = eval(*expr.children[1], depth, sub);
+            const bool logical = expr.punct_id == PunctuatorId::LogicalAnd || expr.punct_id == PunctuatorId::LogicalOr;
+            const auto operand = logical ? eval_condition : eval;
+            const FoldedValue l = operand(*expr.children[0], depth, sub);
+            const FoldedValue r = operand(*expr.children[1], depth, sub);
             // #1840 — an operator the resolver pinned to an operator
             // function is a call of it ([over.match.oper]/2), not the
             // built-in. A category comparison (#1683, an `Ordering`
@@ -2777,7 +2794,8 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 const FoldedValue v = eval_operator_call(*f, expr, depth, ctx);
                 if (v.kind != FoldedValue::None) return v;
             }
-            if (const FoldedValue v = eval(*expr.children[0], depth, ctx); v.kind != FoldedValue::None)
+            if (const FoldedValue v = (expr.punct_id == PunctuatorId::LogicalNot ? eval_condition : eval)(
+                    *expr.children[0], depth, ctx); v.kind != FoldedValue::None)
                 return eval_unary(ti, expr, v);
             return eval_class_operator(expr, depth, ctx);
         case NodeKind::TernaryExpr: {
@@ -2787,7 +2805,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // terminates precisely because the unfoldable arm is the
             // one not taken.
             if (expr.children.size() != 3) return {};
-            const FoldedValue c = eval(*expr.children[0], depth, ctx);
+            const FoldedValue c = eval_condition(*expr.children[0], depth, ctx);
             bool taken = false;
             if (c.kind == FoldedValue::Bool)      taken = c.bool_val;
             else if (c.kind == FoldedValue::Int)  taken = c.int_val != 0;

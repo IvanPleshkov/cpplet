@@ -1,0 +1,33 @@
+// [conv.fpint]/1, [conv.bool]: an integral constant with a floating initializer, and a floating
+// condition, in a template argument.
+struct N {
+    static constexpr bool h = 2.5, z = 0.0, f = 0.25f;
+    static constexpr int i = 2.5;
+    static constexpr unsigned char c = 2.5f;
+    static constexpr double d = 2.5;
+    static constexpr int j = d, l = d * 2;
+    static constexpr bool k = d, m = d - 2.5;
+    static constexpr long long n = 3e10;
+    static constexpr unsigned o = 4e9;
+    static constexpr bool s = !0.5, t = 0.5 && 1, t2 = 0.0 || 0;
+    static constexpr int u = 0.5 ? 7 : 8, u2 = 0.0 ? 7 : 8;
+};
+constexpr int count() { int n = 0; while (0.5) if (++n == 3) return 0.0 ? 1 : n; return 0; }
+template <long long X> struct V { static constexpr long long v = X; };
+long long is(long long x) { return x; }
+int main() {
+    if (is(V<(long long)N::h>::v) != 1) return 50;
+    if (is(V<(long long)N::z>::v) != 0) return 51;
+    if (is(V<(long long)N::f>::v) != 1) return 52;
+    if (is(V<N::i>::v) != 2 || is(V<N::i + 1>::v) != 3) return 53;
+    if (is(V<(long long)N::c>::v) != 2) return 54;
+    if (is(V<(long long)N::j>::v) != 2 || is(V<(long long)N::l>::v) != 5) return 55;
+    if (is(V<(long long)N::k>::v) != 1 || is(V<(long long)N::m>::v) != 0) return 56;
+    if (is(V<(long long)N::n>::v) != 30000000000) return 57;
+    if (is(V<(long long)N::o>::v) != 4000000000) return 58;
+    if (is(V<(long long)N::s>::v) != 0) return 59;
+    if (is(V<(long long)N::t>::v) != 1 || is(V<(long long)N::t2>::v) != 0) return 60;
+    if (is(V<(long long)N::u>::v) != 7 || is(V<(long long)N::u2>::v) != 8) return 61;
+    if (is(V<count()>::v) != 3) return 62;
+    return 42;
+}
