@@ -968,6 +968,20 @@ void collect_data_members(const Node& class_body,
     }
 }
 
+// The same with the members of the anonymous unions and structs in it, which follow the class's
+// own ([class.union.anon]/1). `variant[i]`: is the i-th one a member of a union?
+void collect_members_deep(const Node& class_body, bool in_union, std::vector<DataMember>& out,
+                          std::vector<bool>& variant) {
+    collect_data_members(class_body, out);
+    variant.resize(out.size(), in_union);
+    for (const auto& child : class_body.children) {
+        const Node* const n = child ? peel_member(child.get()) : nullptr;
+        if (n && n->kind == NodeKind::ClassDecl && !n->children.empty() && n->children[0]
+            && n->children[0]->kind == NodeKind::ClassBody)
+            collect_members_deep(*n->children[0], n->keyword_id == KeywordId::Union, out, variant);
+    }
+}
+
 // Count own non-static data-member declarations in the class body.
 // Used by `__is_empty` to decide "no own data".
 std::size_t count_own_fields(const Node& class_body) {
@@ -1557,7 +1571,9 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         result.operations[i].push_back(implicit);
     }
     const bool union_type = cls->ast_node->keyword_id == KeywordId::Union;
-    auto incorporate = [&](const Declaration* sub_class, const CopyabilityState& sub, bool base, unsigned member_cv, bool befriended) {
+    // `variant`: a member of a union, or of an anonymous one of this class ([class.union.anon]/1).
+    auto incorporate = [&](const Declaration* sub_class, const CopyabilityState& sub, bool base, unsigned member_cv,
+                           bool befriended, bool variant) {
         result.known &= sub.known;
         result.pending |= sub.pending;
         result.default_ctor_trivial &= sub.default_ctor_trivial;
@@ -1629,21 +1645,21 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
                 // `template <class U> M(U&&)` beside `M(const M&)`: the template moves (#2905).
                 if (move && sub_class && !(source_cv & 2u) && !(assign && member_cv)) {
                     if (const auto chosen = moving_template_of(*sub_class, sub, assign, source_cv, st)) {
-                        if (chosen->unusable_from(scope) || union_type
+                        if (chosen->unusable_from(scope) || variant
                             || (!assign && (!dtor.eligible || !accessible(dtor)))) current.eligible = false;
                         current.trivial = false;
                         continue;
                     }
                 }
                 if (!selected || ambiguous || !selected->eligible || !accessible(*selected)
-                    || (union_type && !selected->trivial)) current.eligible = false;
+                    || (variant && !selected->trivial)) current.eligible = false;
                 if (selected) current.trivial &= selected->trivial;
                 if (i == index(CopyOperation::CopyCtor) || i == index(CopyOperation::MoveCtor))
                     if (!dtor.eligible || !accessible(dtor)) current.eligible = false;
             }
         }
     };
-    struct Subobject { const Declaration* cls; CopyabilityState state; bool base; unsigned cv; };
+    struct Subobject { const Declaration* cls; CopyabilityState state; bool base; unsigned cv; bool variant; };
     const auto friend_of = [&](const Declaration* sub) {
         return sub && sub->ast_node && may_be_a_friend(*sub->ast_node, class_scope_of(*cls));
     };
@@ -1658,10 +1674,12 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     if (null_base_awaits_specialization(*cls, concrete)) result.pending = true;
     for (const Declaration* base : concrete) {
         if (base && base->template_decl_node) result.pending = true;
-        subobjects.push_back({base, copyability_state(base, st, depth + 1), true, 0});
+        subobjects.push_back({base, copyability_state(base, st, depth + 1), true, 0, false});
     }
     std::vector<DataMember> members;
-    collect_data_members(*body, members);
+    std::vector<bool> variants;
+    collect_members_deep(*body, union_type, members, variants);
+    const std::size_t direct = count_own_fields(*body);
     // [expr.prim.lambda.closure]/13: a closure type whose lambda has a
     // lambda-capture has a DELETED copy assignment operator and no move
     // assignment operator; one without has defaulted ones. The lowered
@@ -1701,7 +1719,8 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         }
         return static_cast<const Node*>(nullptr);
     };
-    for (const DataMember& member : members) {
+    for (std::size_t m = 0; m < members.size(); ++m) {
+        const DataMember& member = members[m];
         if (!member.decl || member.decl->children.empty()) { result.known = false; continue; }
         if (has_member_initializer(*member.decl)) result.default_ctor_trivial = false;
         const Node* type = member_type(member.decl->children[0].get());
@@ -1722,7 +1741,9 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             result.pending = true;
             continue;
         }
-        if (type->kind == NodeKind::ReferenceType || (constant && !class_decl_for_type(*type, st, scope, st.instance_registry()))) {
+        // (A `const` scalar in an anonymous union deletes no assignment for clang++, and does for g++.)
+        if (type->kind == NodeKind::ReferenceType
+            || (constant && m < direct && !class_decl_for_type(*type, st, scope, st.instance_registry()))) {
             for (CopyOperation op : {CopyOperation::CopyAssign, CopyOperation::MoveAssign}) {
                 for (auto& state : result.operations[index(op)])
                     if (state.defaulted) state.eligible = false;
@@ -1754,7 +1775,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             result.pending = true;
         if (sub)
             subobjects.push_back({sub, copyability_state(sub, st, depth + 1), false,
-                (constant ? 1u : 0u) | (volatile_member ? 2u : 0u)});
+                (constant ? 1u : 0u) | (volatile_member ? 2u : 0u), variants[m]});
         else if (classify(*type, st, const_cast<Scope*>(scope)).kind != ClassFlavour::Enum)
             result.known = false;
     }
@@ -1771,7 +1792,8 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             if (!accepts_const) own.parameter_cv = 0;
         }
     }
-    for (const auto& sub : subobjects) incorporate(sub.cls, sub.state, sub.base, sub.cv, friend_of(sub.cls));
+    for (const auto& sub : subobjects)
+        incorporate(sub.cls, sub.state, sub.base, sub.cv, friend_of(sub.cls), sub.variant);
     // #3006 — not the destructor: [class.dtor]/8 asks only whether it is
     // virtual itself (stamped where it is declared, and carried in from a
     // base's), never about other virtual functions or virtual bases.
@@ -1963,10 +1985,13 @@ std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTab
         if (!*answer) return false;
     }
     std::vector<DataMember> members;
-    collect_data_members(*body, members);
-    for (const DataMember& member : members) {
+    std::vector<bool> variants;
+    collect_members_deep(*body, cls->ast_node->keyword_id == KeywordId::Union, members, variants);
+    const std::size_t direct = count_own_fields(*body);
+    for (std::size_t m = 0; m < members.size(); ++m) {
+        const DataMember& member = members[m];
         if (!member.decl || member.decl->children.empty()
-            || !member.decl->children[0]) {
+            || !member.decl->children[0] || (variants[m] && m >= direct)) {
             continue;
         }
         const auto answer = type_nothrow_destructible(*member.decl->children[0], st,
@@ -1974,20 +1999,10 @@ std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTab
         if (!answer) return std::nullopt;
         if (!*answer) return false;
     }
-    const auto deletes = [&](const Node& in) {
-        std::vector<DataMember> variants;
-        collect_data_members(in, variants);
-        return std::any_of(variants.begin(), variants.end(), [&](const DataMember& m) {
-            return m.decl && !m.decl->children.empty() && m.decl->children[0]
-                && variant_member_deletes_destructor(*m.decl->children[0], st, scope); });
-    };
     if (provided) return true;   // it destroys no member of a union
-    if (cls->ast_node->keyword_id == KeywordId::Union && deletes(*body)) return false;
-    for (const auto& child : body->children) {   // an anonymous union
-        const Node* const n = child ? peel_member(child.get()) : nullptr;
-        if (n && n->kind == NodeKind::ClassDecl && n->keyword_id == KeywordId::Union && !n->children.empty()
-            && n->children[0] && n->children[0]->kind == NodeKind::ClassBody && deletes(*n->children[0])) return false;
-    }
+    for (std::size_t m = 0; m < members.size(); ++m)
+        if (variants[m] && members[m].decl && !members[m].decl->children.empty() && members[m].decl->children[0]
+            && variant_member_deletes_destructor(*members[m].decl->children[0], st, scope)) return false;
     return true;
 }
 

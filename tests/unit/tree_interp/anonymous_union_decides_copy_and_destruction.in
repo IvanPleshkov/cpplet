@@ -1,0 +1,55 @@
+// A member of an anonymous union is a variant member of the class around it: one that is not copied,
+// assigned or destroyed trivially deletes the function of the class ([class.copy.ctor]/10,
+// [class.copy.assign]/7, [class.dtor]/7).
+struct Destroys { ~Destroys() {} int k; };
+struct Copies { Copies() = default; Copies(const Copies&) {} Copies& operator=(const Copies&) = default; int k; };
+struct Moves { Moves() = default; Moves(const Moves&) = default; Moves(Moves&&) {} Moves& operator=(const Moves&) = default; int k; };
+struct Assigns { Assigns() = default; Assigns(const Assigns&) = default; Assigns& operator=(const Assigns&) { return *this; } int k; };
+struct MoveOnly { MoveOnly() = default; MoveOnly(MoveOnly&&) = default; MoveOnly& operator=(MoveOnly&&) = default; int k; };
+struct Virtual { virtual int f() { return 1; } };
+template <class T> struct Plain { union { T t; int i; }; };
+template <class T> struct Destroyed { Destroyed() {} union { T t; int i; }; ~Destroyed() {} };
+template <class T> struct Defaulted { Defaulted() = default; Defaulted(const Defaulted&) = default; union { T t; int i; }; };
+template <class T> struct Provided { union { int i; T t; }; Provided(const Provided&) {} };
+template <class T> struct Nested { union { union { T t; int j; }; int i; }; };
+template <class T> union Within { union { T t; int j; }; int i; };
+template <class T> struct Elements { union { T t[2]; int i; }; };
+template <class T> struct Member { Plain<T> u; int k; };
+template <class T> struct Derived : Plain<T> {};
+template <class T> struct Beside { union { int i; char c; }; T t; };
+template <class T, class U> concept From = __is_constructible(T, U);
+template <class T> int pick(const T&) requires (!From<T, const T&>) { return 1; }
+template <class T> int pick(const T&) requires From<T, const T&> { return 2; }
+template <class T> constexpr bool destroyed = requires(T& t) { t.~T(); };
+
+int main() {
+    if (__is_constructible(Plain<Copies>, const Plain<Copies>&)) return 50;
+    if (__is_constructible(Plain<Copies>, Plain<Copies>)) return 51;
+    if (!__is_assignable(Plain<Copies>&, const Plain<Copies>&)) return 52;
+    if (!__is_constructible(Plain<Moves>, const Plain<Moves>&)) return 53;
+    if (__is_assignable(Plain<Assigns>&, const Plain<Assigns>&)) return 54;
+    if (!__is_constructible(Plain<Assigns>, const Plain<Assigns>&)) return 55;
+    if (__is_constructible(Plain<MoveOnly>, const Plain<MoveOnly>&)) return 56;
+    if (!__is_constructible(Plain<MoveOnly>, Plain<MoveOnly>)) return 57;
+    if (__is_constructible(Plain<Virtual>, const Plain<Virtual>&)) return 58;
+    if (!__is_constructible(Plain<int>, const Plain<int>&) || !__is_assignable(Plain<int>&, Plain<int>)) return 59;
+    if (__is_constructible(Destroyed<Copies>, const Destroyed<Copies>&)) return 60;
+    if (!__is_constructible(Destroyed<int>, const Destroyed<int>&)) return 61;
+    if (__is_constructible(Defaulted<Copies>, const Defaulted<Copies>&)) return 62;
+    if (!__is_constructible(Defaulted<Assigns>, const Defaulted<Assigns>&)) return 63;
+    if (!__is_constructible(Provided<Copies>, const Provided<Copies>&)) return 64;
+    if (__is_constructible(Nested<Copies>, const Nested<Copies>&) || !__is_constructible(Nested<int>, Nested<int>)) return 65;
+    if (__is_constructible(Within<Copies>, const Within<Copies>&) || !__is_constructible(Within<int>, Within<int>)) return 66;
+    if (__is_constructible(Elements<Copies>, const Elements<Copies>&)) return 67;
+    if (__is_constructible(Member<Copies>, const Member<Copies>&) || __is_assignable(Member<Assigns>&, const Member<Assigns>&)) return 68;
+    if (__is_constructible(Derived<Copies>, const Derived<Copies>&)) return 69;
+    if (!__is_constructible(Beside<Copies>, const Beside<Copies>&)) return 70;
+    if (!__is_trivially_copyable(Plain<int>)) return 71;
+    // The destructor: of a union in a union as well.
+    if (__is_constructible(Plain<Destroys>) || __is_constructible(Nested<Destroys>)) return 72;
+    if (destroyed<Nested<Destroys>> || !destroyed<Nested<int>>) return 73;
+    Destroyed<Copies> d;
+    Destroyed<int> e;
+    if (pick(d) != 1 || pick(e) != 2) return 74;
+    return 42;
+}
