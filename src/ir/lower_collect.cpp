@@ -5767,8 +5767,8 @@ bool subtree_holds(const Node& n, const Node* target, int depth) {
 // access takes no part in selecting it, [over.match.general]/3) is
 // inaccessible from it. One-sided: true only when `pick` is declared in
 // `sub`'s own body under `private:` — or `protected:` for a member
-// subobject of a class not derived from `sub` — `sub` declares no friend
-// of any shape, and `c` is not nested inside `sub` ([class.access.nest]
+// subobject of a class not derived from `sub` — no friend declaration of
+// `sub` may name `c`, and `c` is not nested inside `sub` ([class.access.nest]
 // /1). Anything this cannot read (a template instance, an implicitly
 // declared member, an unknown scope) stays accessible, the old answer —
 // and so does a closure: it is hoisted out of the block that declares it,
@@ -5802,10 +5802,9 @@ bool selected_special_inaccessible(SymbolTable& st, const Class* c,
         && !(access == KeywordId::Protected && !is_base)) {
         return false;
     }
-    if (class_has_any_friend(*sub->ast_back)) return false;
     const Scope* inner = st.scope_for(sub->ast_back);
     const Scope* from = st.scope_for(c->ast_back);
-    if (!inner || !from) return false;
+    if (!inner || !from || may_be_a_friend(*sub->ast_back, from)) return false;
     for (const Scope* s = from; s; s = s->parent) {
         if (s == inner) return false;
     }

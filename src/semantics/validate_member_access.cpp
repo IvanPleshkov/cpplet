@@ -914,7 +914,8 @@ bool mentions_name(const Node& n, std::string_view name) {
         || std::any_of(n.children.begin(), n.children.end(),
                        [&](const NodePtr& c) { return c && mentions_name(*c, name); });
 }
-// May a friend declaration of `cls` name `from`, or what it is written in?
+}  // namespace
+// See validate_member_access.h.
 bool may_be_a_friend(const Node& cls, const Scope* from) {
     if (!class_has_any_friend(cls)) return false;
     std::vector<std::string_view> names;
@@ -951,6 +952,7 @@ bool may_be_a_friend(const Node& cls, const Scope* from) {
     }
     return false;
 }
+namespace {
 // `from` is in no member (nor in a nested class) and no friend of `cls`.
 bool outside_class(const Declaration& cls, const Scope* from, int depth = 0) {
     if (!cls.ast_node || depth > 16 || may_be_a_friend(*cls.ast_node, from)) return false;

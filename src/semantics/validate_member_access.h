@@ -79,3 +79,5 @@ bool selected_conversion_provably_inaccessible(const Declaration& member, const 
 // Such a class grants access to contexts the access readers cannot
 // always name, so every one-sided access proof declines it.
 bool class_has_any_friend(const Node& cls);
+// May a friend declaration of `cls` name `from`, or what it is written in?
+bool may_be_a_friend(const Node& cls, const Scope* from);

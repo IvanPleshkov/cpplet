@@ -1,0 +1,102 @@
+// [class.copy.ctor]/10, [class.copy.assign]/7: a defaulted move of a class
+// is deleted, and so ignored, when the constructor (assignment) selected
+// for a member is inaccessible from it. A friend of the MEMBER's class that
+// is not the class with the member gives it no access ([class.friend]).
+struct Fac;
+
+struct W {
+    int v;
+    W(int x) : v(x) {}
+    W(const W& o) : v(o.v) {}
+    W& operator=(const W& o) { v = o.v; return *this; }
+private:
+    friend struct Fac;
+    friend int peek(const W&);
+    W(W&& o) : v(o.v + 100) {}
+    W& operator=(W&& o) { v = o.v + 100; return *this; }
+};
+struct H {
+    W w{7};
+};
+struct HB : W {
+    HB() : W(8) {}
+};
+struct HA {
+    W w[2] = {W(1), W(2)};
+    HA() {}
+};
+
+// The same move with the class that has the member as the friend.
+struct Friendly;
+struct F {
+    int v;
+    F(int x) : v(x) {}
+    F(const F& o) : v(o.v) {}
+    F& operator=(const F& o) { v = o.v; return *this; }
+private:
+    friend struct Friendly;
+    F(F&& o) : v(o.v + 100) {}
+    F& operator=(F&& o) { v = o.v + 100; return *this; }
+};
+struct Friendly {
+    F f{7};
+};
+
+// A friend that is a template: any of its specializations.
+template <class T>
+struct Box;
+struct G {
+    int v;
+    G(int x) : v(x) {}
+    G(const G& o) : v(o.v) {}
+private:
+    template <class T>
+    friend struct Box;
+    G(G&& o) : v(o.v + 100) {}
+};
+template <class T>
+struct Box {
+    G g{7};
+};
+
+template <class T>
+T&& mv(T& x) { return static_cast<T&&>(x); }
+
+struct Fac {
+    static int own() {
+        W a(3);
+        W b(mv(a));
+        return b.v;
+    }
+};
+
+int main() {
+    H a;
+    H b(mv(a));
+    if (b.w.v != 7) return 50;
+    H c;
+    c.w.v = 0;
+    c = mv(a);
+    if (c.w.v != 7) return 51;
+    HB d;
+    HB e(mv(d));
+    if (e.v != 8) return 52;
+
+    HA l;
+    HA m(mv(l));
+    if (m.w[0].v != 1 || m.w[1].v != 2) return 57;
+
+    Friendly g;
+    Friendly h(mv(g));
+    if (h.f.v != 107) return 53;
+    Friendly i;
+    i = mv(g);
+    if (i.f.v != 107) return 54;
+
+    Box<int> j;
+    Box<int> k(mv(j));
+    if (k.g.v != 107) return 55;
+
+    if (Fac::own() != 103) return 56;
+    return 42;
+}
