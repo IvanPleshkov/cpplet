@@ -6417,11 +6417,14 @@ static NodePtr explicit_nullary_call_type(const Node& call, SymbolTable& st) {
     SubstitutionResult sub = substitute(*fn->children[0], mapping, st.target_info());
     if (!sub.ok || !sub.tree || tree_has_dependent_name_ref(*sub.tree)
         || type_contains_auto_anchor(*sub.tree)) return nullptr;
-    // An alias template or a member type is read once the call is pinned.
-    const Node* named = ast_helpers::peel_cv(sub.tree.get());
-    return named && (named->kind == NodeKind::ReferenceType || named->kind == NodeKind::PointerType
-                     || named->kind == NodeKind::BuiltinType || named->kind == NodeKind::NameRef)
-        ? std::move(sub.tree) : nullptr;
+    // An alias template or a member type that is not known yet is read once the call is pinned.
+    const auto is_read = [&] {
+        const Node* named = ast_helpers::peel_cv(sub.tree.get());
+        return named && (named->kind == NodeKind::ReferenceType || named->kind == NodeKind::PointerType
+                         || named->kind == NodeKind::BuiltinType || named->kind == NodeKind::NameRef);
+    };
+    if (!is_read()) reduce_inferred_alias_ids(sub.tree, st);
+    return sub.tree && is_read() ? std::move(sub.tree) : nullptr;
 }
 
 NodePtr infer_type(const Node& expr,
@@ -8530,6 +8533,18 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 && expr.children.size() == 1) {
                 NodePtr o = infer_type(*expr.children[0], st, scope, registry);
                 if (!o) return nullptr;
+                // `!declval<T>()`, which returns `add_rvalue_reference_t<T>`: the type that an alias
+                // template names, when that is no class.
+                if (expr.punct_id == PunctuatorId::LogicalNot || expr.punct_id == PunctuatorId::Plus
+                    || expr.punct_id == PunctuatorId::Minus || expr.punct_id == PunctuatorId::Tilde) {
+                    NodePtr value = deep_copy(*o);
+                    peel_arith_operand_type(value, expr, st.target_info());
+                    if (value->kind == NodeKind::TemplateId || value->kind == NodeKind::QualifiedName) {
+                        reduce_arith_operand_aliases(value, st, expr);
+                        if (value && (value->kind == NodeKind::BuiltinType || value->kind == NodeKind::PointerType
+                                      || value->kind == NodeKind::MemberPointerType)) o = std::move(value);
+                    }
+                }
                 // [expr.pre.incr]/1-2: a built-in prefix `++` / `--`
                 // yields its UPDATED OPERAND, an lvalue of the operand's
                 // own type — not promoted like unary `+` / `-` / `~`

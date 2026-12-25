@@ -1,0 +1,49 @@
+// `-e` and `!e` where `e` is a call whose declared result is an alias template that names a
+// member type, as `std::declval<T>()` has: a function with such a trailing return type had
+// no return type, and `class = decltype(!declval<T>())` made the call unresolved.
+namespace n {
+template <class T> struct add { using type = T&&; };
+template <> struct add<void> { using type = void; };
+template <class T> using add_t = typename add<T>::type;
+template <class T> add_t<T> dv() noexcept;
+}
+template <class T> n::add_t<T> dv() noexcept;
+enum E { A, B };
+enum class Sc { X };
+struct Z { int operator!() const; long operator-(); };
+
+template <class T> auto no(T) -> decltype(!dv<T>()) { return 7; }
+template <class T> auto neg(T) -> decltype(-dv<T>()) { return 7.5; }
+template <class T> auto pos(T) -> decltype(+n::dv<T>()) { return 7.5; }
+template <class T> auto inv(T) -> decltype(~n::dv<T>()) { return 7.5; }
+template <class T, class = decltype(!n::dv<T>())> int f(T) { return 1; }
+int f(...) { return 2; }
+template <class T, class = decltype(-n::dv<T>())> int g(T) { return 1; }
+int g(...) { return 2; }
+template <class T, class = decltype(*n::dv<T>())> int h(T) { return 1; }
+int h(...) { return 2; }
+template <class T, class = decltype(1 + n::dv<T>())> int p(T) { return 1; }
+int p(...) { return 2; }
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+
+int main() {
+    if (no(1) != 1) return 50;
+    if (neg('a') != 7) return 51;
+    if (neg(1.0) != 7.5) return 52;
+    if (pos('a') != 7) return 53;
+    if (inv(2) != 7) return 54;
+    if (f(1) != 1 || f(A) != 1 || f(Z()) != 1) return 55;
+    if (f(Sc::X) != 2) return 56;
+    if (g(1) != 1 || g(A) != 1 || g(Sc::X) != 2) return 57;
+    int i = 0;
+    if (g(&i) != 2) return 58;
+    if (h(&i) != 1 || h(i) != 2) return 59;
+    if (p(1) != 1 || p(&i) != 1 || p(Sc::X) != 2) return 60;
+    if (!same<decltype(no(1)), bool>) return 61;
+    if (!same<decltype(neg('a')), int>) return 62;
+    if (!same<decltype(!n::dv<Z>()), int>) return 63;
+    if (!same<decltype(-n::dv<Z>()), long>) return 64;
+    if (!same<decltype(-n::dv<float&>()), float>) return 65;
+    return 42;
+}

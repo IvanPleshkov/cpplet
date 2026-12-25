@@ -649,8 +649,10 @@ NodePtr walk(const Node& subtree,
                 // cannot yet distinguish this anchor from a selected
                 // overload when ADL must participate (#2141). ADL adds
                 // nothing to a call without arguments, `dv<const T&>()`.
-                if ((g_unevaluated_depth == 0 || &subtree == g_argumentless_callee)
-                    && subtree.kind == NodeKind::NameRef && rd->owning_scope
+                if ((subtree.kind == NodeKind::NameRef
+                         ? g_unevaluated_depth == 0 || &subtree == g_argumentless_callee
+                         : subtree.kind == NodeKind::QualifiedName && &subtree == g_argumentless_callee)
+                    && rd->owning_scope
                     && (rd->owning_scope->kind == ScopeKind::Namespace
                         || rd->owning_scope->kind == ScopeKind::Global)) {
                     out->resolved_decl = rd;
