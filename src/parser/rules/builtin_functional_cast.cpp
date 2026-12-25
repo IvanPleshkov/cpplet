@@ -574,6 +574,19 @@ public:
                            || is_punct(prev, PunctuatorId::Question)
                            || is_punct(prev, PunctuatorId::Colon)) {
                     ok_context = true;
+                } else if (pk == NodeKind::ParenGroup
+                           && (is_punct(prev, PunctuatorId::Semicolon) || is_header_stmt(prev)
+                               || (prev && prev->kind == NodeKind::UsingAliasDecl))) {
+                    // The condition behind an init-statement: `if (int v = 1; int(z) > 0)`.
+                    // A declaration there has an initializer ([stmt.pre]/1), or is the
+                    // one of a range-based `for`: `int(w) = z`, `int(x) : a`.
+                    const Node* const after = peek(p, i, 2);
+                    ok_context = !(tail_is_paren_expr && tail->children.size() == 1
+                                   && !never_a_declarator(tail->children[0].get()) && after
+                                   && (is_punct(after, PunctuatorId::Assign)
+                                       || is_punct(after, PunctuatorId::Colon)
+                                       || after->kind == NodeKind::InitList
+                                       || after->kind == NodeKind::Block));
                 }
             }
         } else if (pk == NodeKind::Block

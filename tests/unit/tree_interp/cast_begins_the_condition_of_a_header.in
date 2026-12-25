@@ -1,0 +1,55 @@
+// `T(x)` at the start of the condition behind an init-statement is a cast: a
+// declaration there would have an initializer ([stmt.pre]/1).
+#include <coroutine>
+struct S { int v; S(int a) : v(a) {} };
+S pair() { return S(3); }
+template <class T> int in_template(T z) {
+    if constexpr (constexpr int k = 1; int(k) > 0)
+        if (T v = z; T(v) == z) return 42;
+    return 1;
+}
+struct Task {
+    struct promise_type {
+        int value = 0;
+        Task get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_value(int v) { value = v; }
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+struct Get {
+    int k;
+    bool await_ready() { return true; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { return k; }
+};
+Task awaits(int z) {
+    if (const S& s = S(co_await Get{40}); int((co_await Get{5}) << 1) > z) co_return s.v + 2;
+    co_return 1;
+}
+int main() {
+    int z = 1, n = 0;
+    if (int v = 1; int(z) > 0 && v) ++n;
+    if (int v = 1; bool(z)) n += v;
+    if (const int& v = z; double(z) / 2 > 0.4) n += v;
+    if (z = 1; unsigned(z) - 2 > 0u) ++n;
+    if (n != 4) return 50;
+    switch (int v = 2; char(v)) { case 2: ++n; break; default: return 51; }
+    int turns = 0;
+    for (int i = 0; int(i) < 42; int(i++)) ++turns;
+    if (turns != 42) return 52;
+    for (int i = 0, j = 5; long(i) < 5L; ++i, --j) turns += int(j) > 0;
+    if (turns != 47) return 53;
+    if (auto [v] = pair(); int(v) == 3 ? int(z) : 0) ++n;
+    if (int v(1); decltype(v)(z) > 0) ++n;
+    if (n != 7) return 54;
+    if (int v = 1; int w = z) n += v + w;      // a declaration
+    if (n != 9) return 55;
+    if (in_template(1) != 42 || in_template(2L) != 42) return 56;
+    Task t = awaits(1);
+    if (t.h.promise().value != 42) return 57;
+    t.h.destroy();
+    return 42;
+}
