@@ -629,6 +629,8 @@ private:
             return to.kind == Kind::Arithmetic || to.kind == Kind::Enum || to.kind == Kind::Null
                 || (to.kind == Kind::Pointer && under(to).kind != Kind::Function && under(to).kind != Kind::Unknown);
         if (f.kind == Kind::Void) return true;
+        if (to.boolean && to.ref == TypeView::None && f.kind == Kind::Class && f.named->ast_node
+            && is_closure_class_decl(*f.named->ast_node)) return !converts_to_function_pointer(*f.named);
         if (!(to.kind == Kind::Array && f.kind == Kind::Array) && initialises(target, to, from) != false) return false;
         if (to.ref != TypeView::None) return reference_cast_refused(to, f);
         const bool pointer = f.kind == Kind::Pointer || f.kind == Kind::Array || f.kind == Kind::Function;
@@ -1228,6 +1230,29 @@ private:
         });
     }
 
+    // A condition is the initialisation of a `bool` ([conv.general]/4): of the functions that
+    // convert an object of a class one has to be the best, and usable.
+    bool condition_refused(const Node& e, const TypeView& t, Use use = Use::Condition) {
+        if (built_in_unary_refuses(t, use)) return true;
+        return t.kind == Kind::Class && boolean_refused(operand(e));
+    }
+    bool boolean_refused(const Operand& from) {
+        if (from.view.kind != Kind::Class) return false;
+        if (from.view.named->ast_node && is_closure_class_decl(*from.view.named->ast_node))
+            return !converts_to_function_pointer(*from.view.named);
+        Node boolean;
+        boolean.kind = NodeKind::BuiltinType;
+        boolean.keyword_id = KeywordId::Bool;
+        return initialises(boolean, view(boolean), from) == false;
+    }
+    // [expr.prim.lambda.closure]/8; a generic closure has a template for it, which no `bool` deduces.
+    static bool converts_to_function_pointer(const Declaration& closure) {
+        if (closure.ast_node->lambda_pointer_conversion != LambdaPointerConversion::Available
+            || !closure.introduced_scope) return false;
+        const auto* const calls = closure.introduced_scope->find_direct(std::string_view("operator()"));
+        return calls && std::none_of(calls->begin(), calls->end(), [](const Declaration* d) { return d && d->is_template; });
+    }
+
     // ... where one of the two is what a conversion function template makes. The built-in
     // candidates are there for every arithmetic type ([over.built]/12) - more than one, and none
     // is the best - and for the enumerations and the pointers that the operands have themselves.
@@ -1369,7 +1394,7 @@ private:
         }
         if (use == Use::Step && names_what_is_const(*e.children[0])) return true;
         const TypeView t = value_type(*e.children[0]);
-        return built_in_unary_refuses(t, use)
+        return (use == Use::Not ? condition_refused(*e.children[0], t, use) : built_in_unary_refuses(t, use))
             && no_operator_function(args, t, nullptr, "operator" + std::string(punct_spelling(e.punct_id)));
     }
 
@@ -1416,7 +1441,7 @@ private:
         // The comma aside, no operator takes an operand of type `void`.
         if (t[0].kind == Kind::Void || t[1].kind == Kind::Void) return true;
         if (e.punct_id == P::LogicalAnd || e.punct_id == P::LogicalOr) {
-            if (!built_in_unary_refuses(t[0], Use::Condition) && !built_in_unary_refuses(t[1], Use::Condition))
+            if (!condition_refused(*operands[0], t[0]) && !condition_refused(*operands[1], t[1]))
                 return false;
         } else if (!built_in_binary_refused(e, t[0], t[1])) {
             return false;
@@ -1558,7 +1583,7 @@ private:
 
     // [expr.cond]
     bool conditional_refused(const Node& e) {
-        if (built_in_unary_refuses(value_type(*e.children[0]), Use::Condition)) return true;
+        if (condition_refused(*e.children[0], value_type(*e.children[0]))) return true;
         for (std::size_t i = 1; i < 3; ++i)
             if (ast_helpers::peel_parens(e.children[i].get())->kind == NodeKind::ThrowExpr) return false;
         const Operand a = operand(*e.children[1]), b = operand(*e.children[2]);

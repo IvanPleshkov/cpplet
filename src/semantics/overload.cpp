@@ -7380,6 +7380,7 @@ StandardSequence standard_sequence(const Node& arg, const Node& arg_type,
 
 // The second standard conversion of a user-defined one: from the call of a
 // conversion function declared to return `result`.
+bool names_a_pointer_to_member(const Node& type, SymbolTable& st, const Scope* scope);
 StandardSequence sequence_from_result(const Node& result, const Node& param, SymbolTable& st,
                                       const Scope* result_scope, const Scope* param_scope) {
     const Node* r = ast_helpers::peel_cv(
@@ -7395,7 +7396,19 @@ StandardSequence sequence_from_result(const Node& result, const Node& param, Sym
         r = &result;
     }
     const std::optional<TypeShape> from = r ? type_shape(*r, st, result_scope) : std::nullopt;
-    if (!from) return {};
+    if (!from) {
+        // A pointer to member has no shape. It converts to `bool` as a pointer does.
+        const std::optional<TypeShape> to = r && names_a_pointer_to_member(*r, st, result_scope)
+            ? type_shape(param, st, param_scope) : std::nullopt;
+        if (!to || to->levels.size() != 1 || !to->builtin(KeywordId::Bool)) return {};
+        StandardSequence s;
+        s.state = StandardSequence::State::Viable;
+        s.rank = kRankConversion + kSubConvBoolean;
+        s.identity = false;
+        s.to_bool = true;
+        s.yields = *to;
+        return s;
+    }
     StandardSequence s = standard_sequence_of(*from, category, param, st, result_scope, param_scope);
     if (s.state != StandardSequence::State::Unknown) return s;
     // No second user-defined conversion joins a class to another type.
@@ -25819,9 +25832,12 @@ bool probe_construct(const Node& target_type,
             return false;
         }
         const ProbeRefShape shape = probe_ref_shape(*arg_types[0]);
-        if (shape.is_volatile) return false;
+        // The type says `volatile` to the selection; `src` has lost it.
+        const Node* const object = shape.is_volatile && arg_types[0]->kind == NodeKind::ReferenceType
+            && !arg_types[0]->children.empty() ? arg_types[0]->children[0].get()
+            : shape.is_volatile ? arg_types[0] : src;
         bool open = false;
-        const bool found = user_conversion_exists(*src, src_cls, to, nullptr,
+        const bool found = user_conversion_exists(*object, src_cls, to, nullptr,
             st, at, shape.is_ref && !shape.is_rvalue_ref, shape.is_const,
             to_lvalue_ref, /*allow_explicit=*/!copy_init, selected,
             false, nullptr, result, nullptr, &open);
@@ -25942,8 +25958,9 @@ bool probe_construct(const Node& target_type,
             && written->kind == NodeKind::QualifiedType
             && written->keyword_id == KeywordId::Const;
         const Scope* at = scope ? scope : &st.root();
-        return user_conversion_exists(*src, src_decl, *t, nullptr, st, at,
-                                      src_lvalue, src_const,
+        const ProbeRefShape shape = probe_ref_shape(*arg_types[0]);
+        return user_conversion_exists(shape.is_volatile && written ? *written : *src, src_decl, *t, nullptr, st, at,
+                                      src_lvalue, src_const || shape.is_const,
                                       /*to_lvalue_ref=*/false,
                                       /*allow_explicit=*/!copy_init);
     }
@@ -28773,6 +28790,10 @@ bool may_name_a_function(const Node& t, SymbolTable& st, const Scope* scope) {
     return f.kind == ScalarFamily::Function || (f.kind == ScalarFamily::Pointer && f.function != 0)
         || (f.kind == ScalarFamily::None && !names_nullptr_type(t, st, scope)
             && !class_decl_for_type(*peel_ref_cv(t).core, st, scope, st.instance_registry()));
+}
+
+bool names_a_pointer_to_member(const Node& type, SymbolTable& st, const Scope* scope) {
+    return scalar_family(ast_helpers::peel_cv(&type), st, scope).kind == ScalarFamily::Member;
 }
 
 // No standard conversion takes a pointer to a function to the type `param`, whichever it is.

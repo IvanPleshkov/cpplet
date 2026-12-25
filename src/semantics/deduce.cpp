@@ -5411,6 +5411,8 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
                        || enum_node->keyword_id == KeywordId::Struct
                    ? V::IllFormed : V::Builtin;
     const Declaration* cls = resolve_class_decl_for_type(v, st, scope, registry);
+    // A closure that converts to a pointer to function has no declared function for it.
+    if (closure_pointer_type(*v, operand, st, scope, registry)) return V::BuiltinIfWellFormed;
     // A CLASS only: an enumeration (or anything else) that reached here
     // through a name this did not read is not decided.
     if (!cls || cls->kind != DeclKind::Type || !cls->introduced_scope

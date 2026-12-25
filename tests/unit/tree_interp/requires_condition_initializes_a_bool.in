@@ -1,0 +1,59 @@
+// A condition - the operand of `!`, `&&`, `||`, the first one of `?:` - is converted to `bool` as
+// `bool t(e);` does it ([conv.general]/4): of the conversion functions of its class that can be
+// called for the object one has to be the best ([over.match.conv]), and usable.
+template <class T> T&& dv();
+template <class T> concept Not = requires { !dv<T>(); };
+template <class T> concept And = requires { dv<T>() && true; };
+template <class T> concept Or = requires { false || dv<T>(); };
+template <class T> concept Choice = requires { dv<T>() ? 1 : 2; };
+template <class T> concept Cast = requires { static_cast<bool>(dv<T>()); };
+template <class T> auto sig(int) -> decltype(!dv<T>(), 1) { return 1; }
+template <class T> int sig(...) { return 0; }
+template <class T> constexpr bool all = Not<T> && And<T> && Or<T> && Choice<T> && Cast<T>;
+template <class T> constexpr bool none = !Not<T> && !And<T> && !Or<T> && !Choice<T> && !Cast<T>;
+
+class Private { operator bool() const; };
+class Protected { protected: operator bool() const; };
+struct Yes { operator bool() const { return true; } };
+struct PublicBase : Yes {};
+struct PrivateBase : private Yes {};
+struct Deleted { operator bool() const = delete; };
+struct IntChar { operator int() const; operator char() const; };
+struct Pointers { operator int*() const; operator char*() const; };
+struct FunctionOrObject { operator int*() const; using F = void (*)(); operator F() const; };
+struct NumberOrPointer { operator int() const; operator int*() const; };       // the number ([over.ics.rank]/4.1)
+struct X { int m; };
+struct NumberOrMember { operator double() const; using M = int X::*; operator M() const; };
+struct IntA { operator int() const; }; struct IntB { operator int() const; };
+struct TwoBases : IntA, IntB {};
+struct Hides : IntA { operator int(); };
+struct DeletedForRvalue { operator int() = delete; operator bool() const; };
+struct Volatile { operator bool() volatile; };
+struct Lvalue { operator bool() &; };
+struct Rvalue { operator bool() &&; };
+enum Base : int {};
+struct EnumOrInt { operator Base() const; operator int() const; };
+
+int main() {
+    if (!none<Private&> || !none<Protected&> || !none<PrivateBase&> || !none<Deleted&>) return 50;
+    if (!all<Yes&> || !all<PublicBase&> || !all<const PublicBase&>) return 51;
+    // Two functions, none of them better.
+    if (!none<IntChar&> || !none<Pointers&> || !none<FunctionOrObject&> || !none<TwoBases&>) return 52;
+    if (!none<EnumOrInt&>) return 53;
+    if (!all<NumberOrPointer&> || !all<NumberOrMember&>) return 54;
+    // `const`, `volatile` and the value category of the object.
+    if (!all<Hides&> || !none<const Hides&>) return 55;
+    if (!none<DeletedForRvalue> || !all<const DeletedForRvalue&>) return 56;
+    if (!all<Volatile&> || !all<volatile Volatile&> || !none<const volatile Volatile&> || !none<const Volatile&>) return 57;
+    if (!none<volatile Yes&>) return 58;
+    if (!all<Lvalue&> || !none<Lvalue>) return 59;
+    if (!all<Rvalue> || !none<Rvalue&>) return 60;
+    // A closure converts to a pointer to function where it captures nothing.
+    int x = 1;
+    auto captures = [x] { return x; };
+    auto nothing = [] { return 1; };
+    auto generic = [](auto a) { return a; };
+    if (!none<decltype(captures)&> || !all<decltype(nothing)&> || !none<decltype(generic)&>) return 61;
+    if (sig<Yes&>(0) != 1 || sig<IntChar&>(0) != 0 || sig<PrivateBase&>(0) != 0) return 62;
+    return 42;
+}
