@@ -1,0 +1,56 @@
+// [dcl.init.aggr]/16: the braces of the list for a member may be left out behind a designator too.
+int live = 0, made = 0;
+struct K {
+    int k;
+    K(int a = 7) : k(a) { ++live; ++made; }
+    K(const K& o) : k(o.k) { ++live; ++made; }
+    ~K() { --live; }
+};
+struct In { K f; int z; };
+struct Out { int n; In in; int last = 5; };
+struct Deep { Out o; };
+struct Der : In {};
+struct Conv { operator In() const { return In{K(30), 3}; } };
+struct Own { int v; Own(int a) : v(a * 2) {} };      // not an aggregate: no braces to leave out
+struct Mix { Own a; Own b; };
+struct Pt { int x, y; };
+struct Seg { Pt a, b; };
+struct M { Out o = {.n = 1, .in = K(9)}; };
+Out glob = {.n = 2, .in = K(11)};
+int take(Out o) { return o.in.f.k * 10 + o.last; }
+Out ret() { return {.in = K(12), .last = 1}; }
+
+int main() {
+    if (glob.in.f.k != 11 || glob.in.z != 0 || glob.last != 5) return 50;
+    live = made = 0;
+    {
+        Out v = {.n = 76, .in = K()};
+        if (v.n != 76 || v.in.f.k != 7 || v.in.z || v.last != 5 || made != 1) return 51;
+        Deep d{.o = {.n = 1, .in = K(4)}};
+        if (d.o.in.f.k != 4 || made != 2) return 52;
+        In whole{K(5), 6};
+        Out w{.in = whole};
+        if (w.in.f.k != 5 || w.in.z != 6 || made != 4) return 53;
+        Out x{.in = Der{{K(8), 9}}};
+        if (x.in.f.k != 8 || x.in.z != 9) return 54;
+        Out y{.in = Conv()};
+        if (y.in.f.k != 30 || y.in.z != 3) return 55;
+        if (take(Out{.in = K(3)}) != 35 || take(Out{.n = 1, .in = K(2), .last = 4}) != 24) return 56;
+        Out r = ret();
+        if (r.in.f.k != 12 || r.last != 1) return 57;
+        M m;
+        if (m.o.in.f.k != 9 || m.o.last != 5) return 58;
+        Out* p = new Out{.in = K(6)};
+        if (p->in.f.k != 6) return 59;
+        delete p;
+        int k = 13;
+        Out q{.in = k};
+        if (q.in.f.k != 13) return 60;
+    }
+    if (live != 0) return 61;
+    Mix n{.a = 3, .b = Own(4)};
+    if (n.a.v != 6 || n.b.v != 8) return 62;
+    Seg s{.a = 1, .b = {2, 3}};
+    if (s.a.x != 1 || s.a.y || s.b.y != 3) return 63;
+    return 42;
+}

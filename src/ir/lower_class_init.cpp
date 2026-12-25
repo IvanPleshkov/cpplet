@@ -1504,8 +1504,9 @@ void Lowerer::apply_brace_elision(Node& list,
 void Lowerer::normalize_brace_elision(const Node& list, TypePtr target) {
     if (list.kind != NodeKind::InitList || list.children.empty() || !target)
         return;
-    // In a designated list no braces of its own are left out, only in the list
-    // of a member: `{.f = {K()}}` with `struct A { struct { K k; } f[2]; };`.
+    // A designator names a member of the class itself. The braces of that member's
+    // own list may be left out, `{.f = K()}` with `struct A { struct { K k; } f; };`,
+    // and so may those inside it: `{.f = {K()}}` with `struct { K k; } f[2];`.
     if (target->kind == TypeKind::Struct && target->class_def && list.children[0]
         && list.children[0]->kind == NodeKind::DesignatedInit) {
         const auto& fields = target->class_def->fields;
@@ -1513,7 +1514,19 @@ void Lowerer::normalize_brace_elision(const Node& list, TypePtr target) {
             if (!d || d->children.size() != 2 || !d->children[0] || !d->children[1]) continue;
             for (std::size_t i = fields.size(); i-- > 0;) // own members follow those of the bases
                 if (fields[i].name == d->children[0]->text) {
-                    normalize_brace_elision(*d->children[1], fields[i].type);
+                    NodePtr& value = d->children[1];
+                    if (value->kind != NodeKind::InitList && fields[i].type
+                        && fields[i].type->kind == TypeKind::Struct) {
+                        Node only;   // the member as the one element of an array
+                        only.kind = NodeKind::InitList;
+                        only.start_loc = value->start_loc;
+                        only.end_loc = value->end_loc;
+                        only.tu_index = list.tu_index;
+                        only.children.push_back(std::move(value));
+                        normalize_brace_elision(only, module_->types.array_of(fields[i].type, 1));
+                        value = std::move(only.children[0]);
+                    }
+                    normalize_brace_elision(*value, fields[i].type);
                     break;
                 }
         }
