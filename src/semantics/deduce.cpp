@@ -3538,6 +3538,21 @@ bool expr_is_dependent_in_pattern(const Node& n) {
     return operand_is_type_dependent(n);
 }
 
+// Do two functions of the set return types that are spelled differently? A template beside
+// another function: its specialization may.
+static bool member_types_differ(const std::vector<Declaration*>& set) {
+    const Node* first = nullptr;
+    for (const Declaration* d : set) {
+        if (d && d->is_template && set.size() > 1) return true;
+        if (!d || !d->ast_node || d->ast_node->children.empty() || !d->ast_node->children[0]
+            || (d->ast_node->kind != NodeKind::FuncDef && d->ast_node->kind != NodeKind::FuncDecl)) continue;
+        const Node* const type = d->ast_node->children[0].get();
+        if (first && !types_equal(*first, *type)) return true;
+        first = type;
+    }
+    return false;
+}
+
 // An operand of the expression `n` is a name that nothing declares outside: the parameter
 // `a` of `requires(T a) { requires __is_same(decltype(a), int); }`.
 static bool names_unpinned_object(const Node& n) {
@@ -11405,6 +11420,15 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         *hit, expr, recv_is_const, *call_args, st, scope,
                         operator_call || n_concrete == 0 ? 1 : 2);
                     if (operator_call && !up.decl) return nullptr;
+                    // An argument without a type yet (`p.y(mk(1))` while the call `mk(1)` has no
+                    // pin) decides between members of different types: a later pass knows it.
+                    if (!up.decl && member_types_differ(*hit)
+                        && std::any_of(call_args->children.begin(), call_args->children.end(),
+                                       [&](const NodePtr& a) {
+                                           const NodePtr t = a ? infer_type(*a, st, scope, registry) : nullptr;
+                                           return a && (!t || type_contains_auto_anchor(*t));
+                                       }))
+                        return nullptr;
                     if (up.decl) {
                         if (up.owned_return) {
                             return std::move(up.owned_return);

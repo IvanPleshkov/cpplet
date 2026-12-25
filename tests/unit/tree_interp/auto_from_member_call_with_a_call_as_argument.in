@@ -1,0 +1,52 @@
+// [dcl.spec.auto]: `auto r = p.y(mk(1));` has the type of the `y` that the argument selects,
+// also while the type of the argument itself, a call, is not known yet. The first `y` was taken.
+struct S { int id; };
+S mk(int k) { return S{k}; }
+S operator+(S a, S b) { return S{a.id + b.id}; }
+
+struct P {
+    char y(int) { return 1; }
+    long y(const S&) { return 2; }
+    P& self() { return *this; }
+    int inside() { auto r = this->y(mk(1)); return sizeof(r); }
+};
+struct Base : P { };
+struct Q { char y(int) { return 1; } template <class T> T y(T t) { return t; } };
+
+struct A { int v; int g() { return 1; } };
+struct B { int v, w; int g() { return v + w; } };
+struct R { A y(int) { return {1}; } B y(const S&) { return {2, 3}; } };
+
+struct Ints { int a[3]{}; int* begin() { return a; } int* end() { return a + 3; } };
+struct Longs { long a[2]{20, 22}; long* begin() { return a; } long* end() { return a + 2; } };
+struct Lists { Ints y(int) { return {}; } Longs y(const S&) { return {}; } };
+
+P global;
+auto at_namespace_scope = global.y(mk(1));
+auto deduced_return() { return global.y((1, mk(1))); }
+
+template <class T> int in_a_template(T t) { P p; auto r = p.y(mk(t)); return sizeof(r); }
+
+int main() {
+    P p;
+    int z = 1;
+    S s{4};
+    { auto r = p.y(mk(1)); if (sizeof(r) != sizeof(long) || r != 2) return 50; }
+    { auto r = p.y((z, mk(1))); if (sizeof(r) != sizeof(long) || r != 2) return 51; }
+    { auto r = p.y(z ? mk(1) : mk(2)); if (sizeof(r) != sizeof(long)) return 52; }
+    { auto r = p.y(s + s); if (sizeof(r) != sizeof(long)) return 53; }
+    { auto r = p.y([] { return mk(3); }()); if (sizeof(r) != sizeof(long)) return 54; }
+    { auto r = p.self().self().y(mk(1)); if (sizeof(r) != sizeof(long)) return 55; }
+    { Base b; auto r = b.y(mk(1)); if (sizeof(r) != sizeof(long)) return 56; }
+    if (p.inside() != sizeof(long)) return 57;
+    if (sizeof(at_namespace_scope) != sizeof(long) || at_namespace_scope != 2) return 58;
+    if (sizeof(deduced_return()) != sizeof(long)) return 59;
+    if (in_a_template(1) != sizeof(long)) return 60;
+    { auto f = [r = p.y(mk(1))] { return sizeof(r); }; if (f() != sizeof(long)) return 61; }
+    { Q q; auto r = q.y(mk(7)); if (r.id != 7) return 62; }
+    { R o; auto r = o.y(mk(1)); auto c = r; if (c.g() != 5) return 63; }
+    { R o; auto [a, b] = o.y(mk(1)); if (a != 2 || b != 3) return 64; }
+    { Lists o; long n = 0; for (auto x : o.y(mk(1))) { static_assert(sizeof(x) == sizeof(long)); n += x; } if (n != 42) return 65; }
+    { auto r = p.y(1) + p.y(2); static_assert(sizeof(r) == sizeof(int)); if (r != 2) return 66; }
+    return 42;
+}
