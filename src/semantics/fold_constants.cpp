@@ -4056,25 +4056,6 @@ public:
         return it == by_destructor_.end() ? nullptr : &it->second;
     }
 
-private:
-    static bool is_named_function_decl(NodeKind k) {
-        switch (k) {
-            case NodeKind::FuncDecl:
-            case NodeKind::FuncDef:
-            case NodeKind::CtorDecl:
-            case NodeKind::CtorDef:
-                // Dtor nodes are deliberately NOT indexed: a dtor is
-                // implicitly non-throwing ([except.spec]/8) but its
-                // AST node carries a specification only when spelled,
-                // and it shares its NameRef with the class — indexing
-                // it would poison the class-name key every ctor of
-                // that class keys under.
-                return true;
-            default:
-                return false;
-        }
-    }
-
     // The declared name of a function node: its first NameRef-shaped
     // child, or the trailing NameRef of a qualified out-of-line head.
     // For FuncDecl/FuncDef the FIRST child is the RETURN TYPE — for a
@@ -4103,6 +4084,25 @@ private:
             }
         }
         return {};
+    }
+
+private:
+    static bool is_named_function_decl(NodeKind k) {
+        switch (k) {
+            case NodeKind::FuncDecl:
+            case NodeKind::FuncDef:
+            case NodeKind::CtorDecl:
+            case NodeKind::CtorDef:
+                // Dtor nodes are deliberately NOT indexed: a dtor is
+                // implicitly non-throwing ([except.spec]/8) but its
+                // AST node carries a specification only when spelled,
+                // and it shares its NameRef with the class — indexing
+                // it would poison the class-name key every ctor of
+                // that class keys under.
+                return true;
+            default:
+                return false;
+        }
     }
 
     void scan(const Node& n, const Scope* scope, const Node* template_decl,
@@ -4614,6 +4614,14 @@ bool request_classes_of_objects(const Node& n, SymbolTable& st) {
 
 namespace {
 
+// Does an operand of `noexcept` in `n` name a member of `cls`, or `this`? `noexcept(noexcept(m()))`.
+bool operand_names_a_member(const Node& n, const Scope& cls, bool in_operand = false) {
+    in_operand = in_operand || n.kind == NodeKind::NoexceptExpr;
+    if (in_operand && (n.kind == NodeKind::ThisExpr || (n.kind == NodeKind::NameRef && cls.find_direct(n.text)))) return true;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && operand_names_a_member(*c, cls, in_operand); });
+}
+
 std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
                                     const Scope* call_scope, SymbolTable& st,
                                     const NoexceptIndex& index, bool settle, bool* later = nullptr) {
@@ -4625,6 +4633,10 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
         if (spec && !spec->children.empty() && spec->children[0]) condition = deep_copy(*spec->children[0]);
     }
     if (!condition) return std::nullopt;
+    // The members of a class template are those of the instance, which the caller asks.
+    const Scope* cls = d.class_params ? d.scope : nullptr;
+    while (cls && cls->kind != ScopeKind::Class) cls = cls->parent;
+    if (cls && operand_names_a_member(*condition, *cls)) return std::nullopt;
     // #2899 — a member of a specialisation the substitution produced
     // (`sizeof(typename W<long>::type)`) is read through the primary's
     // body, as `function_is_nothrow` and a substituted constraint atom
@@ -5610,6 +5622,7 @@ NodePtr make_bool_for(const Node& at, bool value) {
 }
 
 bool mentions_dependent_name(const Node& n, const DependentNames& names) {
+    if (n.kind == NodeKind::ThisExpr) return true;   // [temp.dep.expr]/2
     if (n.kind == NodeKind::NameRef && names.count(n.text) != 0) return true;
     for (const auto& c : n.children) {
         if (c && mentions_dependent_name(*c, names)) return true;
@@ -5619,8 +5632,11 @@ bool mentions_dependent_name(const Node& n, const DependentNames& names) {
 
 // A variable, parameter or data member declared with a dependent type
 // or initializer ([temp.dep.expr]/3) — in document order, so a chain
-// (`auto g = f;` after `F f`) is followed.
+// (`auto g = f;` after `F f`) is followed. And a function whose exception
+// specification is: `int m() noexcept(sizeof(T) == 1);`.
 void collect_dependent_declarations(const Node& n, DependentNames& names) {
+    if (const Node* const spec = exception_spec_of(n); spec && mentions_dependent_name(*spec, names))
+        if (const std::string_view name = NoexceptIndex::declared_name(n); !name.empty()) names.insert(name);
     if ((n.kind == NodeKind::VarDecl || n.kind == NodeKind::ParamDecl)
         && n.children.size() >= 2 && n.children[1]
         && n.children[1]->kind == NodeKind::NameRef) {

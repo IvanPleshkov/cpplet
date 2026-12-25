@@ -1,0 +1,71 @@
+// The operand of `noexcept` calls a member function whose exception specification depends on the
+// template around it: its value is that of each instance ([temp.dep.constexpr]/2, [except.spec]/13).
+struct A { int m() noexcept { return 0; } void swap(A&) noexcept {} };
+struct N { int m() { return 0; } void swap(N&) {} };
+
+template <class T> struct B {
+    T mem;
+    int m() noexcept(sizeof(T) == 1) { return 0; }
+    int m(int) noexcept(sizeof(T) != 1) { return 0; }
+    int own() { return (noexcept(m()) ? 7 : 3) * 10 + (noexcept(m(1)) ? 7 : 3); }
+    int by_this() { return (noexcept(this->m()) ? 7 : 3) * 10 + (noexcept(this->m(1)) ? 7 : 3); }
+    int before_it_is_declared() { return noexcept(late()) ? 7 : 3; }
+    int late() noexcept(sizeof(T) == 1) { return 0; }
+    static int s() noexcept(sizeof(T) == 1) { return 0; }
+    static int of_a_static() { return noexcept(s()) ? 7 : 3; }
+    int in_a_lambda() { return [this] { return noexcept(m()) ? 7 : 3; }(); }
+};
+template <class T> struct D : B<T> {
+    int f() { return noexcept(this->m()) ? 7 : 3; }
+    int g() { return noexcept(this->m(1)) ? 7 : 3; }
+    int q() noexcept(noexcept(this->m())) { return 0; }
+};
+template <class T> struct Holds {
+    T t;
+    int f() { return noexcept(this->t.m()) ? 7 : 3; }
+};
+// The specification asks for a member itself.
+template <class T> struct Asks {
+    T t;
+    using Me = Asks;
+    int m() noexcept(sizeof(T) == 1) { return 0; }
+    int by_name() noexcept(noexcept(m())) { return 0; }
+    int by_this() noexcept(noexcept(this->m())) { return 0; }
+    int by_an_object() noexcept(noexcept(Me().m())) { return 0; }
+    static int s() noexcept(sizeof(T) == 1) { return 0; }
+    static int by_a_static() noexcept(noexcept(s())) { return 0; }
+};
+template <class T> struct Swaps {
+    T t;
+    int f() noexcept(noexcept(t.m())) { return 0; }
+    int g() noexcept(noexcept(this->t.m())) { return 0; }
+    void swap(Swaps& o) noexcept(noexcept(t.swap(o.t))) { t.swap(o.t); }
+};
+template <class T> void swap(Swaps<T>& a, Swaps<T>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
+
+int main() {
+    if (B<char>().own() != 73 || B<int>().own() != 37) return 50;
+    if (B<char>().by_this() != 73 || B<int>().by_this() != 37) return 51;
+    if (B<char>().before_it_is_declared() != 7 || B<int>().before_it_is_declared() != 3) return 52;
+    if (B<char>::of_a_static() != 7 || B<int>::of_a_static() != 3) return 53;
+    if (B<char>().in_a_lambda() != 7 || B<int>().in_a_lambda() != 3) return 54;
+    if (D<char>().f() != 7 || D<int>().f() != 3) return 56;
+    if (D<char>().g() != 3 || D<int>().g() != 7) return 57;
+    D<char> c;
+    D<int> i;
+    if (!noexcept(c.q()) || noexcept(i.q())) return 58;
+    if (Holds<A>().f() != 7 || Holds<N>().f() != 3) return 59;
+    Asks<char> ac;
+    Asks<int> ai;
+    if (!noexcept(ac.by_name()) || noexcept(ai.by_name())) return 60;
+    if (!noexcept(ac.by_this()) || noexcept(ai.by_this())) return 61;
+    if (!noexcept(ac.by_an_object()) || noexcept(ai.by_an_object())) return 62;
+    if (!noexcept(Asks<char>::by_a_static()) || noexcept(Asks<int>::by_a_static())) return 63;
+    Swaps<A> sa;
+    Swaps<N> sn;
+    if (!noexcept(sa.f()) || noexcept(sn.f())) return 64;
+    if (!noexcept(sa.g()) || noexcept(sn.g())) return 65;
+    if (!noexcept(sa.swap(sa)) || noexcept(sn.swap(sn))) return 66;
+    if (!noexcept(swap(sa, sa)) || noexcept(swap(sn, sn))) return 67;
+    return 42;
+}
