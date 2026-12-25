@@ -842,6 +842,22 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
     arg = convert_argument_via_user_function(std::move(arg), param_t, src,
                                              callee, param_index);
     if (!arg) return arg;
+    // Likewise an object of a class at a parameter of an unrelated one with a
+    // constructor template: the callers have converted it where a conversion
+    // exists, and its bytes are no object of the other class. For a class without
+    // a constructor template it is an error (class_slot_check.cpp).
+    if (arg->kind != IrKind::Placeholder && arg->type && param_t) {
+        const TypePtr pc = param_t->kind == TypeKind::Reference ? param_t->pointee : param_t;
+        const TypePtr at = arg->type->kind == TypeKind::Reference ? arg->type->pointee : arg->type;
+        if (pc && at && pc->kind == TypeKind::Struct && at->kind == TypeKind::Struct
+            && pc->class_def && at->class_def && pc->class_def != at->class_def
+            && !callable_select::class_is_base_of(pc->class_def, at->class_def)
+            && !callable_select::class_is_base_of(at->class_def, pc->class_def)
+            && callable_select::class_declares_ctor_template(pc->class_def)) {
+            return placeholder(src, "no conversion from " + spell_ir_type_for_reason(at)
+                                        + " to " + spell_ir_type_for_reason(pc));
+        }
+    }
     if (param_t && param_t->kind == TypeKind::Reference) {
         const Node* decl_t = spelled_param_type(callee, param_index);
         return bind_ref(std::move(arg), param_t, src, RefBind::Initialise, decl_t);

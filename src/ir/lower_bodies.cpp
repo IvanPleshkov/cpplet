@@ -552,9 +552,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // retry (#544): run the parameter class's converting
             // constructor first, as the member route does.
             const Node& asrc = i < arg_asts.size() && arg_asts[i] ? *arg_asts[i] : src;
-            if (needs_conversion) {
-                maybe_convert_arg_via_ctor(arg_irs[i], pt, asrc,
-                                           /*bind_reference=*/true);
+            if (needs_conversion) {      // a class argument, too
+                convert_arg_for_udc_ctor(arg_irs[i], pt, asrc, &asrc, base_ctor, pidx);
             }
             // D3 (lower_byval.cpp) — one funnel; the `bind_ref` /
             // `to_rvalue` fork is inside `pass_arg`, which also builds
@@ -1370,9 +1369,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     // first, as the member route does.
                     const Node& asrc = i < arg_asts.size() && arg_asts[i]
                         ? *arg_asts[i] : *delegating_mi;
-                    if (dpick.needs_conversion) {
-                        maybe_convert_arg_via_ctor(arg_irs[i], pt, asrc,
-                                                   /*bind_reference=*/true);
+                    if (dpick.needs_conversion) {      // a class argument, too
+                        convert_arg_for_udc_ctor(arg_irs[i], pt, asrc, &asrc, target, pidx);
                     }
                     // D3 (lower_byval.cpp) — one funnel, replacing the
                     // `bind_ref` / `to_rvalue` fork; a by-value class

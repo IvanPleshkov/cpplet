@@ -1,0 +1,120 @@
+// [over.ics.user], [temp.deduct.call]: an argument of a constructor is converted
+// to the class of the parameter by a constructor template of that class, as an
+// argument of a function is. The temporary lives until the end of the full-expression.
+char log[64];
+int at = 0;
+void note(char c) { log[at++] = c; }
+bool logged(const char* s) {
+    int i = 0;
+    for (; s[i]; ++i)
+        if (i >= at || log[i] != s[i]) return false;
+    const bool same = i == at;
+    at = 0;
+    return same;
+}
+
+template <class A, class B> struct same { static const bool value = false; };
+template <class A> struct same<A, A> { static const bool value = true; };
+template <bool B> struct when {};
+template <> struct when<true> { using type = int; };
+
+template <class R> struct D {
+    R r;
+    explicit D(R x) : r(x) { note('i'); }
+    template <class Q> D(const D<Q>& d) : r(R(d.r) + 1) { note('t'); }
+    D(const D& d) : r(d.r) { note('c'); }
+    ~D() { note('~'); }
+};
+// A holder of a pointer that is moved and not copied.
+struct A { int n; A(int k) : n(k) {} };
+struct A2 : A { A2(int k) : A(k) {} };
+struct Z { int z; };
+template <class T> struct U {
+    T* p;
+    explicit U(T* q) : p(q) {}
+    U(U&& u) : p(u.p) { u.p = nullptr; }
+    template <class V, typename when<same<V, Z>::value == same<T, Z>::value>::type = 0> U(U<V>&& u) : p(u.p) { u.p = nullptr; }
+    U(const U&) = delete;
+};
+
+struct ByRef { D<long> d; explicit ByRef(const D<long>& a) : d(a) {} };
+struct ByMove { D<long> d; ByMove(D<long>&& a) : d(a) {} };
+struct ByValue { D<long> d; ByValue(D<long> a) : d(a) {} };
+struct Two { long v; Two(const D<long>& a, D<long> b, int c = 3) : v(a.r * 100 + b.r * 10 + c) {} };
+struct Derived : ByRef { Derived(const D<int>& x) : ByRef(x) {} };
+struct Member { ByRef m; Member(const D<int>& x) : m(x) {} };
+struct Delegate { long v; Delegate(const D<long>& a) : v(a.r) {} Delegate(const D<int>& x, int) : Delegate(D<short>(short(x.r))) {} };
+struct Initialized { ByRef m = ByRef(D<int>(4)); ByRef n{D<int>(5)}; };
+template <class T> struct Generic { T d; explicit Generic(const T& a) : d(a) {} };
+// `U<Z>` converts to no `U<A>`, the other constructor takes it.
+struct Owner { U<A> a; int which; Owner(U<A> x) : a(static_cast<U<A>&&>(x)), which(1) {} Owner(U<Z> x) : a(nullptr), which(2) { delete x.p; } };
+struct Other { int which; Other(const D<long>&) : which(1) {} Other(const Z&) : which(2) {} };
+
+ByRef global(D<int>(7));
+ByRef make(int n) { return ByRef(D<int>(n)); }
+long value(const ByRef& b) { return b.d.r; }
+
+int main() {
+    long v = 0;
+    if (global.d.r != 8 || !logged("itc~~")) return 50;
+    {
+        ByRef b(D<int>(5));
+        if (b.d.r != 6 || !logged("itc~~")) return 51;
+        ByRef c{D<int>(5)};
+        if (c.d.r != 6 || !logged("itc~~")) return 52;
+        ByMove m(D<int>(5));
+        if (m.d.r != 6 || !logged("itc~~")) return 53;
+        ByValue v(D<int>(5));
+        if (v.d.r != 6 || !logged("itc~~")) return 54;
+        ByValue w = ByValue(D<int>(5));
+        if (w.d.r != 6 || !logged("itc~~")) return 55;
+    }
+    if (!logged("~~~~~")) return 56;
+    v = value(ByRef(D<int>(5)));
+    if (v != 6 || !logged("itc~~~")) return 57;
+    v = value(ByRef{D<int>(5)});
+    if (v != 6 || !logged("itc~~~")) return 58;
+    v = value((ByRef)D<int>(5));
+    if (v != 6 || !logged("itc~~~")) return 59;
+    v = value(static_cast<ByRef>(D<int>(5)));
+    if (v != 6 || !logged("itc~~~")) return 60;
+    v = make(6).d.r;
+    if (v != 7 || !logged("itc~~~")) return 61;
+    ByRef* p = new ByRef(D<int>(8));
+    if (p->d.r != 9 || !logged("itc~~")) return 62;
+    delete p;
+    if (!logged("~")) return 63;
+    {
+        long n = 0;
+        const D<int> x(1);
+        if (!logged("i")) return 64;
+        Two t(x, x);
+        if (t.v != 223 || !logged("tt~~")) return 65;
+        n = Two{x, D<long>(4), 5}.v;
+        if (n != 245 || !logged("ti~~")) return 66;
+        Derived d(x);
+        if (d.d.r != 2 || !logged("tc~")) return 67;
+        Member m(x);
+        if (m.m.d.r != 2 || !logged("tc~")) return 68;
+        Delegate e(x, 0);
+        if (e.v != 2 || !logged("it~~")) return 69;
+        Generic<D<long>> g(x);
+        if (g.d.r != 2 || !logged("tc~")) return 70;
+        Other o(x);
+        if (o.which != 1 || !logged("t~")) return 71;
+    }
+    at = 0;
+    Initialized z;
+    if (z.m.d.r != 5 || z.n.d.r != 6 || !logged("itc~~itc~~")) return 72;
+    A2 a(9);
+    Owner o(U<A2>{&a});
+    if (o.which != 1 || o.a.p != &a || o.a.p->n != 9) return 73;
+    if (Owner(U<A2>(&a)).a.p != &a) return 74;
+    if (Owner(U<Z>(new Z{1})).which != 2) return 75;
+    try {
+        throw ByRef(D<int>(3));
+    } catch (const ByRef& b) {
+        if (b.d.r != 4) return 76;
+    }
+    return 42;
+}

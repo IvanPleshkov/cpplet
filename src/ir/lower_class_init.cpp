@@ -1148,7 +1148,9 @@ IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
             ir = lower_expr(*elems[i]);
             if (ir) {
                 maybe_convert_arg_via_ctor(ir, pt, *elems[i],
-                                           /*bind_reference=*/true);
+                                           /*bind_reference=*/true, /*allow_class_arg=*/true,
+                                           ConvInit::Copy, nullptr, InitCategory::AsWritten,
+                                           ctor, i + 1);
             }
         }
         if (!ir || ir->kind == IrKind::Placeholder) return nullptr;

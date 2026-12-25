@@ -757,6 +757,17 @@ static bool class_arg_has_converting_ctor(const ::target::TargetInfo& ti,
     return false;
 }
 
+// Is `param` a `T&`? Such a reference binds no temporary that a conversion
+// makes ([dcl.init.ref]/5.3). The IR type carries no cv, so the spelling is read.
+static bool is_nonconst_lvalue_ref_param(const Variable& param) {
+    if (!param.type || param.type->kind != TypeKind::Reference || param.type->ref_is_rvalue
+        || !param.ast_back || param.ast_back->children.empty() || !param.ast_back->children[0]) return false;
+    const Node& r = *param.ast_back->children[0];
+    return r.kind == NodeKind::ReferenceType && r.punct_id == PunctuatorId::Amp
+        && !r.children.empty() && r.children[0]
+        && !value_category::is_const_qualified_type(r.children[0].get());
+}
+
 // The parameter's declared type AST, with `const` / `&` / `&&`
 // peeled — the spelling, as opposed to the lowered `Variable::type`.
 // #1314 hoisted it out of `ctor_param_score`'s `!pt` fallback block:
@@ -2074,16 +2085,7 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
     // accepts, the #2631 reading).
     if (allow_udc && pt->kind == TypeKind::Struct && at->kind == TypeKind::Struct
         && pt->class_def && at->class_def && pt->class_def != at->class_def) {
-        bool nonconst_lvalue_ref = false;
-        if (pv.type && pv.type->kind == TypeKind::Reference
-            && !pv.type->ref_is_rvalue && pv.ast_back
-            && !pv.ast_back->children.empty() && pv.ast_back->children[0]) {
-            const Node* r = pv.ast_back->children[0].get();
-            nonconst_lvalue_ref = r->kind == NodeKind::ReferenceType
-                && r->punct_id == PunctuatorId::Amp
-                && !r->children.empty() && r->children[0]
-                && !value_category::is_const_qualified_type(r->children[0].get());
-        }
+        const bool nonconst_lvalue_ref = is_nonconst_lvalue_ref_param(pv);
         if (!nonconst_lvalue_ref
             && class_arg_has_converting_ctor(ti, pt->class_def, arg_type)) {
             return 0;
@@ -3012,6 +3014,19 @@ static bool conversion_function_makes(const Class* cls, TypePtr from, bool is_co
     return false;
 }
 
+// Is user parameter `i` of `ctor` a class, or a reference to one that binds a
+// temporary, and the argument an object of another class, not derived from it?
+static bool takes_class_from_other_class(const Function& ctor, std::size_t i, const TypePtr& arg) {
+    if (!arg || i + 1 >= ctor.params.size() || !ctor.params[i + 1]) return false;
+    TypePtr p = ctor.params[i + 1]->type;
+    if (p && p->kind == TypeKind::Reference) p = p->pointee;
+    const TypePtr a = arg->kind == TypeKind::Reference ? arg->pointee : arg;
+    return p && a && p->kind == TypeKind::Struct && a->kind == TypeKind::Struct
+        && p->class_def && a->class_def && p->class_def != a->class_def
+        && !class_has_base(a->class_def, p->class_def)
+        && !is_nonconst_lvalue_ref_param(*ctor.params[i + 1]);
+}
+
 // Type-aware ctor pick. Filters by arg count (with the
 // `ctor_trailing_defaults` window) then scores each candidate
 // against the supplied arg types; picks the strict best.
@@ -3180,6 +3195,10 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                 if (made == BindingAnswer::Refuses) s = -1;
                 else if (made == BindingAnswer::Binds && s < 0) s = 0;
             }
+            // Its constructor templates are deduced on the semantic side:
+            // `template <class U> shared_ptr(const shared_ptr<U>&)`.
+            if (allow_udc && veto && s < 0 && takes_class_from_other_class(*m, i, arg_types[i])
+                && veto->class_converts_from(*m, i) == BindingAnswer::Binds) s = 0;
             // `0` converts to `std::nullptr_t` as it does to a pointer ([conv.ptr]/1).
             if (s < 0 && veto && veto->zero_literal(i) && m->params[i + 1]
                 && is_nullptr_t_type_ast(param_type_ast_peeled(*m->params[i + 1])))
