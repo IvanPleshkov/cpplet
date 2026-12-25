@@ -1090,26 +1090,10 @@ bool wrapper_chain_has_pointer(const Node& t) {
     return false;
 }
 
-// The node directly under the FIRST `PointerType` of the anchor
-// chain — i.e. what the declaration spells on the `auto` anchor
-// ITSELF, below the `*`. `const auto*` yields the `QualifiedType
-// const` wrapping the anchor; `auto*` yields the anchor.
-const Node* anchor_chain_below_pointer(const Node& t) {
-    if (t.kind == NodeKind::PointerType) {
-        return t.children.empty() ? nullptr : t.children[0].get();
-    }
-    if ((t.kind == NodeKind::ReferenceType
-         || t.kind == NodeKind::QualifiedType)
-        && !t.children.empty()) {
-        return anchor_chain_below_pointer(*t.children[0]);
-    }
-    return nullptr;
-}
-
 // The node directly under the FIRST `ReferenceType` of the anchor
 // chain — what the declaration spells on the `auto` anchor itself:
 // `const auto&` yields the `QualifiedType const` wrapping the anchor,
-// `auto&` the anchor. Same walk as `anchor_chain_below_pointer`.
+// `auto&` the anchor.
 const Node* anchor_chain_below_reference(const Node& t) {
     if (t.kind == NodeKind::ReferenceType) {
         return t.children.empty() ? nullptr : t.children[0].get();
@@ -1363,53 +1347,66 @@ bool mentions_dependent_name(const Node& n) {
     return false;
 }
 
-// What `auto` is in the pattern `auto*` for an operand of the type `inferred`; null when that is no
-// pointer. Asked for a variable and for a return.
+// Does the type `t`, seen through aliases, have a pointer at its top, under its cv? Then `t` is written
+// with it. `auto* b = std::begin(v);` infers `iterator`, a member alias of `T*` (c6f4 of #1496).
+static bool expose_pointer(NodePtr& t, SymbolTable& st, const Scope* scope, const InstanceRegistry* reg) {
+    NodePtr* core = &t;
+    const auto below_cv = [](NodePtr* n) {
+        while (*n && (*n)->kind == NodeKind::QualifiedType && (*n)->children.size() == 1) n = &(*n)->children[0];
+        return n;
+    };
+    core = below_cv(core);
+    if (!*core) return false;
+    if ((*core)->kind != NodeKind::PointerType) {
+        const Node* const named = peel_type_alias_chain(core->get(), st, scope, reg);
+        const Node* const bare = named && named != core->get() ? ast_helpers::peel_cv(named) : nullptr;
+        if (!bare || bare->kind != NodeKind::PointerType) return false;
+        *core = deep_copy(*named);
+        core = below_cv(core);
+    }
+    return *core && (*core)->kind == NodeKind::PointerType && !(*core)->children.empty();
+}
+
+// What `auto` is in `pattern`, a chain of `*` and cv over it (`auto*`, `const auto* const*`), for the type
+// `t` ([dcl.type.auto.deduct], [temp.deduct.type]/8): each `*` takes one pointer off `t`. The cv that the
+// pattern spells at a level is matched against that of `t`, not stacked on top of it (#1453); one that only
+// `t` has is part of `auto` below the last `*` and no match above it. Null when `t` is no such pointer.
+static NodePtr match_pointer_pattern(const Node& pattern, NodePtr t, SymbolTable& st, const Scope* scope,
+                                     const InstanceRegistry* reg) {
+    const Node* p = &pattern;
+    for (;;) {
+        const Node* const level = p;
+        p = ast_helpers::peel_cv(p);
+        if (!p || !t) return nullptr;
+        if (p->kind != NodeKind::PointerType) return strip_pattern_cv(level, std::move(t));
+        if (p->children.empty() || !expose_pointer(t, st, scope, reg)) return nullptr;
+        t = strip_pattern_cv(level, std::move(t));
+        if (!t || t->kind != NodeKind::PointerType) return nullptr;
+        hoist_child(t, 0);
+        p = p->children[0].get();
+    }
+}
+
+// What `auto` is in a reference to it, `auto&`, or to a pointer to it, `auto* const&`, for an operand of
+// the type `inferred`. The referent does not decay ([temp.deduct.call]/3).
+static NodePtr referent_for_reference_pattern(const Node& type, NodePtr inferred, SymbolTable& st,
+                                              const Scope* scope, const InstanceRegistry* reg) {
+    inferred = strip_top_reference(std::move(inferred));
+    const Node* const below = anchor_chain_below_reference(type);
+    if (below && wrapper_chain_has_pointer(*below))
+        return match_pointer_pattern(*below, std::move(inferred), st, scope, reg);
+    return strip_reference_pattern_cv(type, std::move(inferred), st, scope, reg);
+}
+
+// The same for an object of the type `type`, `auto*`, that a value of the type `inferred` initializes
+// ([dcl.spec.auto.deduct]/(5.1)): an array and a function are the pointer that they decay to, and the cv of
+// the value itself is dropped ([temp.deduct.call]/2). Asked for a variable and for a return.
 static NodePtr pointee_for_pointer_pattern(const Node& type, NodePtr inferred, SymbolTable& st,
                                            const Scope* scope, const InstanceRegistry* reg) {
-    // `auto* p = …` per [dcl.spec.auto.deduct]/(5.1):
-    // deduction proceeds against a `T*` pattern, so we strip
-    // one pointer layer from the initializer's inferred type
-    // and splice the pointee into the auto slot. The user's
-    // `*` (and any surrounding cv) stays on the declaration.
-    // #1453 — deduction against a `T*` pattern is BY VALUE, so
-    // the initializer's TOP-LEVEL reference and cv are dropped
-    // first ([temp.deduct.call]/2): `auto* p = *it;` where `*it`
-    // is `W* const` deduces `auto = W`. Without this the arm saw
-    // a `QualifiedType`, not a `PointerType`, and bailed — `p`
-    // kept its `auto*` slot and `p->v` lowered to a Placeholder.
-    // Only the TOP level goes: a `const` on the POINTEE (`auto*
-    // p = <const V*>` -> `auto = const V`) is part of A.
-    // An array and a function are the pointer that they decay to ([temp.deduct.call]/2).
     inferred = decay_auto_inference(std::move(inferred));
-    // c6f4 (#1496 family 4) — an alias is not a type
-    // ([dcl.typedef]/2): `auto* b = std::begin(v);` infers the
-    // container's `iterator`, a member alias of `T*`, and the
-    // `T*` pattern must see the pointer it names. Peeled through
-    // the same chase `infer_type` uses; a non-alias is untouched.
-    if (inferred && inferred->kind != NodeKind::PointerType) {
-        const Node* un = peel_type_alias_chain(inferred.get(), st,
-                                               scope, reg);
-        while (un && un != inferred.get()
-               && un->kind == NodeKind::QualifiedType
-               && un->children.size() == 1 && un->children[0]) {
-            un = un->children[0].get();
-        }
-        if (un && un != inferred.get()
-            && un->kind == NodeKind::PointerType) {
-            inferred = deep_copy(*un);
-        }
-    }
-    if (inferred && inferred->kind == NodeKind::PointerType
-        && !inferred->children.empty()) {
-        hoist_child(inferred, 0);
-        // #1453 — the cv the declaration spells BELOW the `*` is
-        // matched against A's, not stacked on top of it.
-        inferred = strip_pattern_cv(anchor_chain_below_pointer(type),
-                                    std::move(inferred));
-        return inferred;
-    }
-    return nullptr;
+    if (!inferred || !expose_pointer(inferred, st, scope, reg)) return nullptr;
+    while (inferred->kind == NodeKind::QualifiedType) hoist_child(inferred, 0);
+    return match_pointer_pattern(type, std::move(inferred), st, scope, reg);
 }
 
 // #577 — both resolvers report whether they actually deduced
@@ -1518,9 +1515,8 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
                 type, std::move(inferred), init,
                 DecltypeCategoryContext{&st, scope, reg});
         }
-        inferred = strip_top_reference(std::move(inferred));
-        inferred = strip_reference_pattern_cv(type, std::move(inferred), st,
-                                              scope, reg);
+        inferred = referent_for_reference_pattern(type, std::move(inferred), st, scope, reg);
+        if (!inferred) return false;
     } else if (wrapper_chain_has_pointer(type)) {
         inferred = pointee_for_pointer_pattern(type, std::move(inferred), st, scope, reg);
         // Initializer didn't yield a pointer type — leave the
@@ -2166,8 +2162,8 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
                 type, std::move(inferred), *returns[ref].expr,
                 DecltypeCategoryContext{&st, returns[ref].scope, reg});
         }
-        inferred = strip_top_reference(std::move(inferred));
-        inferred = strip_reference_pattern_cv(type, std::move(inferred), st, returns[ref].scope, reg);
+        inferred = referent_for_reference_pattern(type, std::move(inferred), st, returns[ref].scope, reg);
+        if (!inferred) return nullptr;
     } else if (wrapper_chain_has_pointer(type)) {
         inferred = pointee_for_pointer_pattern(type, std::move(inferred), st, returns[ref].scope, reg);
         if (!inferred) return nullptr;

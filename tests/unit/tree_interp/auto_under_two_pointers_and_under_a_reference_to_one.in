@@ -1,0 +1,90 @@
+// [dcl.type.auto.deduct], [temp.deduct.type]/8: every `*` of `auto**`, `auto* const*` and `auto*&`
+// takes one pointer off the type of the initializer, and the cv of each level is matched.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+
+int i = 7;
+const int c = 5;
+int* p = &i;
+int** pp = &p;
+const int* pc = &c;
+int* const cp = &i;
+using IP = int*;
+using IPP = IP*;
+struct S { int k; IP q; } s{3, &i};
+struct T {
+    int* q = &i;
+    int f() const { auto* const& r = q; return *r; }
+};
+int fn(int x) { return x; }
+
+auto** by_value() { return &p; }
+auto*& by_reference() { return p; }
+auto* const& by_const_reference() { return p; }
+auto** global = &p;
+
+template <class U> int in_a_template(U* t) {
+    auto** a = &t;
+    if (!Same<decltype(a), U**>::v) return 0;
+    auto* const& b = t;
+    return Same<decltype(b), U* const&>::v ? **a + *b : 0;
+}
+
+int main() {
+    auto** a1 = &p;
+    if (!Same<decltype(a1), int**>::v || **a1 != 7) return 50;
+    auto*** a2 = &pp;
+    if (!Same<decltype(a2), int***>::v || ***a2 != 7) return 51;
+    auto* const* a3 = &p;
+    if (!Same<decltype(a3), int* const*>::v || **a3 != 7) return 52;
+    const auto** a4 = &pc;
+    if (!Same<decltype(a4), const int**>::v || **a4 != 5) return 53;
+    auto** a5 = &pc;
+    if (!Same<decltype(a5), const int**>::v || **a5 != 5) return 54;
+    auto* const* a6 = &cp;
+    if (!Same<decltype(a6), int* const*>::v || **a6 != 7) return 55;
+    const auto* const* a7 = &p;
+    if (!Same<decltype(a7), const int* const*>::v || **a7 != 7) return 56;
+    IPP alias = &p;
+    auto** a8 = alias;
+    if (!Same<decltype(a8), int**>::v || **a8 != 7) return 57;
+    auto** a9 = &s.q;
+    if (!Same<decltype(a9), int**>::v || **a9 != 7) return 58;
+    auto* one = pp;
+    if (!Same<decltype(one), int**>::v || **one != 7) return 59;
+    int* array[2] = {p, p};
+    auto** b1 = array;
+    if (!Same<decltype(b1), int**>::v || *b1[1] != 7) return 60;
+    int (*pf)(int) = fn;
+    auto** b2 = &pf;
+    if ((*b2)(3) != 3) return 61;
+    static auto** b3 = &p;
+    if (**b3 != 7 || **global != 7) return 62;
+    // a reference to a pointer
+    auto*& r1 = p;
+    if (!Same<decltype(r1), int*&>::v || *r1 != 7) return 70;
+    auto* const& r2 = p;
+    if (!Same<decltype(r2), int* const&>::v || *r2 != 7) return 71;
+    auto* const& r3 = &i;
+    if (!Same<decltype(r3), int* const&>::v || *r3 != 7) return 72;
+    auto*&& r4 = &i;
+    if (!Same<decltype(r4), int*&&>::v || *r4 != 7) return 73;
+    const auto*& r5 = pc;
+    if (!Same<decltype(r5), const int*&>::v || *r5 != 5) return 74;
+    auto**& r6 = pp;
+    if (!Same<decltype(r6), int**&>::v || **r6 != 7) return 75;
+    auto* const& r7 = cp;
+    if (!Same<decltype(r7), int* const&>::v || *r7 != 7) return 76;
+    int sum = 0;
+    for (auto* const& e : array) sum += *e;
+    if (sum != 14) return 77;
+    for (auto*& e : array) e = &s.k;
+    if (*array[0] != 3 || *array[1] != 3) return 78;
+    // a return type
+    if (!Same<decltype(by_value()), int**>::v || **by_value() != 7) return 80;
+    if (!Same<decltype(by_reference()), int*&>::v || &by_reference() != &p) return 81;
+    if (!Same<decltype(by_const_reference()), int* const&>::v || &by_const_reference() != &p) return 82;
+    if (T{}.f() != 7) return 83;
+    if (in_a_template(p) != 14) return 84;
+    return 42;
+}
