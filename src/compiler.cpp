@@ -45,6 +45,7 @@
 #include "semantics/symbol_table.h"
 #include "semantics/validate_aggregate_init.h"
 #include "semantics/validate_ambiguous_calls.h"
+#include "semantics/validate_scalar_conversions.h"
 #include "semantics/validate_const_correctness.h"
 #include "semantics/validate_designated_inits.h"
 #include "semantics/validate_fallthrough.h"
@@ -2175,8 +2176,14 @@ int Compiler::run_pipeline(Stage stop) {
     // vector<Node*>(Node*, Node*)`, a constructor-template probe whose
     // `construct(p, *first)` stores a `Node` into a `const Node*`) is
     // one a conforming compiler never instantiates.
-    bool body_error_reported = false;
-    if (!module->class_into_scalar_sites.empty() || !module->deferred_error_sites.empty()) {
+    //
+    // Before it, `long n = m;` with no conversion from `m`: the lowering says more
+    // where a function comes near, "is explicit", and nothing where none does.
+    const bool lowering_refused = diagnostics_.has_errors();
+    timed("validate_scalar_conversions", [&] { validate_scalar_conversions(st, diagnostics_, *root); });
+    bool body_error_reported = !lowering_refused && diagnostics_.has_errors();
+    if (!body_error_reported
+        && (!module->class_into_scalar_sites.empty() || !module->deferred_error_sites.empty())) {
         std::unordered_set<const ir::Function*> live;
         for (const auto& f : module->functions) live.insert(f.get());
         for (const auto* sites : {&module->class_into_scalar_sites,

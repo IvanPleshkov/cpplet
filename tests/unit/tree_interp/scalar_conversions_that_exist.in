@@ -1,0 +1,105 @@
+// The conversions between scalars, and from a class to one, that a validator must leave alone.
+#include <cstddef>
+
+enum E { e = 7 };
+enum class X : unsigned char { x = 7 };
+struct Base { int i; };
+struct Derived : Base {};
+int function() { return 7; }
+struct ToInt { int v; operator int() const { return v; } };
+struct ToLong { explicit operator long() const { return 7; } };
+struct ToBool { explicit operator bool() const { return true; } };
+struct ToAny { template <class T> operator T() const { return T(7); } };
+struct ToPointer { int* p; operator int*() const { return p; } };
+struct ToFunction { typedef int (*F)(); operator F() const { return function; } };
+struct ToReference { int& r; operator int&() const { return r; } };
+struct ToEnum { operator E() const { return e; } };
+struct Inherits : ToInt {};
+template <class T> struct Wraps { T t; operator T() const { return t; } };
+class Friendly {
+    operator int() const { return 7; }
+    friend int reads(const Friendly& f) { return f; }
+public:
+    long own() const { long n = *this; return n; }
+};
+struct Index { int a[8]; int& operator[](const char*) { return a[7]; } };
+
+int takes(long n, const void* p, bool b) { return p && b ? (int)n : 0; }
+
+// The return type of `picks` is deduced; the name `R` is not found where it is called.
+namespace outer { namespace inner {
+class Asks {
+public:
+    enum class R { A, B, C };
+    R source(int e);
+};
+} }
+namespace outer::inner {
+Asks::R Asks::source(int e) {
+    auto picks = [&](const int& k) { return k == 3 ? R::B : source(1); };
+    switch (e) {
+        case 1: return R::A;
+        case 2: return e == 3 ? picks(e) : source(e - 1);
+        case 3: return picks(e);
+    }
+    return R::C;
+}
+}
+
+int main() {
+    int g = 7;
+    Derived d{};
+    // 50: pointers
+    const int* p = &g;
+    void* v = &g;
+    const void* cv = p;
+    Base* b = &d;
+    int Derived::* m = &Base::i;
+    int* null = 0;
+    int* null_long = 0L;
+    int* null_ptr = nullptr;
+    std::nullptr_t np = 0;
+    const char* text = "a";
+    int (*f)() = function;
+    int (*pf)() = &function;
+    if (*p != 7 || v != cv || b != &d || !m || null || null_long || null_ptr || np || *text != 'a'
+        || f() != 7 || pf() != 7) return 50;
+    // 51: to bool
+    bool b1 = p, b2 = function, b3(nullptr), b4 = 0.5, b5 = e, b6 = m, b7 = "a";
+    if (!b1 || !b2 || b3 || !b4 || !b5 || !b6 || !b7) return 51;
+    // 52: arithmetic and enumerations
+    int i1 = e, i2 = 7.5, i3 = 'a', i4 = true, i5 = (int)X::x;
+    double d1 = e, d2 = 7L, d3 = false;
+    X x1{7}, x2 = X(7), x3 = static_cast<X>(7);
+    E e1 = e, e2 = E(7);
+    if (i1 != 7 || i2 != 7 || i3 != 'a' || i4 != 1 || i5 != 7 || d1 != 7 || d2 != 7 || d3 != 0
+        || x1 != X::x || x2 != x3 || e1 != e2) return 52;
+    // 53: from a class
+    long c1 = ToInt{7}, c2(ToLong{}), c3 = (long)ToLong{}, c4 = ToAny{}, c5 = ToEnum{}, c6 = Inherits{{7}};
+    double c7 = ToInt{7};
+    if (c1 != 7 || c2 != 7 || c3 != 7 || c4 != 7 || c5 != 7 || c6 != 7 || c7 != 7) return 53;
+    const int* c8 = ToPointer{&g};
+    void* c9 = ToPointer{&g};
+    int (*c10)() = ToFunction{};
+    int c11 = ToReference{g}, c12 = Wraps<int>{7}, c13 = Wraps<ToInt>{{7}}.t;
+    bool c14(ToBool{}), c15 = ToPointer{&g};
+    if (*c8 != 7 || c9 != &g || c10() != 7 || c11 != 7 || c12 != 7 || c13 != 7 || !c14 || !c15) return 54;
+    if (reads(Friendly()) != 7 || Friendly().own() != 7) return 55;
+    // 56: conditions, indices, bounds, arguments
+    int a[8] = {0, 0, 0, 0, 0, 0, 0, 42};
+    Index x{};
+    x["a"] = 7;
+    if (!ToBool{} || a[ToInt{7}] != 42 || ToInt{7}[a] != 42 || x.a[7] != 7) return 56;
+    int* n = new int[ToInt{8}];
+    n[7] = ToInt{7};
+    const bool ok = n[7] == 7;
+    delete[] n;
+    if (!ok || takes(ToInt{7}, ToPointer{&g}, p) != 7) return 57;
+    // 58: a closure
+    int (*c)(int) = [](int k) { return k; };
+    bool has = [] {};
+    if (c(7) != 7 || !has) return 58;
+    using outer::inner::Asks;
+    if (Asks().source(2) != Asks::R::A || Asks().source(3) != Asks::R::B) return 59;
+    return 42;
+}

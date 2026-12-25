@@ -1140,6 +1140,8 @@ bool reference_init_provably_ill_formed(const Node& ref_type, const Node& init,
 // captureless one converts to a function pointer), a member template,
 // an unresolved base or a missing body answers false.
 bool class_provably_has_no_conversion_function(const Declaration& cls, SymbolTable& st);
+// Is a conversion function of the class or of a base of it a template, or is a base not known?
+bool class_may_convert_by_template(const Declaration& cls, SymbolTable& st);
 
 // Has `cls` a constructor template not declared `explicit`, which could
 // convert an operand of another type to it?

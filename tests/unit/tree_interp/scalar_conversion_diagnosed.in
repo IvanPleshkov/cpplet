@@ -1,0 +1,69 @@
+// What initialises or is assigned to a scalar has to convert to it. Each of these took the
+// bytes that it found.
+enum E { e = 1 };
+enum class X { x = 1 };
+struct None { int i; int f(); };
+struct ToInt { explicit operator int() const; };
+struct ToPointer { operator int*() const; };
+class Hidden { operator int() const; };
+template <class T> struct Wraps { T t; };
+int function();
+void takes(long, int*);
+
+struct Members {
+    long a, b = None();
+    Members(None& n) : a(n) {}
+};
+
+long returns(None n) { return n; }
+int* returns_pointer(int n) { return n; }
+
+int main() {
+    int g = 1;
+    int* p = &g;
+    None n{};
+    ToInt t;
+    ToPointer u;
+    Hidden h;
+    Wraps<int> w{};
+    // a class
+    long a1 = n;
+    long a2(t);
+    long a3{n};
+    long a4 = (long)n;
+    long a5 = static_cast<long>(t);
+    long a6 = long(t);
+    long* a7 = new long(u);
+    bool a8(n);
+    const void* a9 = t;
+    X b1 = (X)t;
+    int b2 = h;
+    int b3 = w;
+    a1 = t;
+    takes(t, p);
+    g = p[n];
+    a7 = new long[u];
+    if (h) return 1;
+    // another scalar
+    int c1 = p;
+    int c2 = function;
+    int c3 = nullptr;
+    int c4 = "a";
+    int c5 = &None::i;
+    int* c6 = 5;
+    int* c7 = g;
+    int* c8 = false;
+    int* c9 = &None::i;
+    void* d1 = function;
+    int (*d2)() = p;
+    bool d3 = nullptr;
+    double d4 = p;
+    E d5 = 1;
+    X d6 = 1;
+    int d7 = X::x;
+    bool d8 = X::x;
+    p = g;
+    g = p;
+    takes(1, g);
+    auto l = [](int* q) -> int { return q; };
+}

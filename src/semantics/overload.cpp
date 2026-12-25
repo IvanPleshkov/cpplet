@@ -19271,6 +19271,17 @@ bool class_provably_has_no_conversion_function(const Declaration& cls, SymbolTab
     return class_has_no_conversion_function(cls, 0, &st, st.instance_registry());
 }
 
+bool class_may_convert_by_template(const Declaration& cls, SymbolTable& st) {
+    const auto bases = concrete_member_bases(&cls, st, st.instance_registry());
+    if (!cls.introduced_scope || !verdict_bases_known(cls, &bases)) return true;
+    for (const auto& [name, declared] : cls.introduced_scope->by_name)
+        if (name.size() > 9 && name.substr(0, 9) == "operator "
+            && std::any_of(declared.begin(), declared.end(), [](const Declaration* d) { return d && d->is_template; }))
+            return true;
+    return std::any_of(bases.begin(), bases.end(),
+                       [&](const Declaration* b) { return !b || class_may_convert_by_template(*b, st); });
+}
+
 bool class_provably_converts_to_no_object_pointer(const Declaration& cls, SymbolTable& st) {
     Node object;   // `const volatile void*`
     object.kind = NodeKind::BuiltinType;
@@ -34072,6 +34083,10 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
     }
     bool undecided = false;
     if (can_construct_type(*t, types, st, scope, false, false, false, &undecided) || undecided) return false;
+    if (const Declaration* const from = scalar
+            ? class_decl_for_type(*unwrap_type_for_probe(types[0]), st, scope, registry) : nullptr;
+        from && !context_is_unprivileged(*from, scope) && !class_has_no_conversion_function(*from, 0, &st, registry))
+        return false;   // a member or a friend may use what is private
     return scalar || !constructs_of_prvalues(*t, *cls, types, prvalues, st, scope);
 }
 

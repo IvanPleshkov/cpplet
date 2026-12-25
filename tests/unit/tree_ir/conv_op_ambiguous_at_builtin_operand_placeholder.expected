@@ -68,3 +68,4 @@
               (UnaryOp AddrOf
                 (VarRef d))))))))
   (Entry main))
+<unknown>:23:14: error: no viable conversion from 'D' to 'long int'
