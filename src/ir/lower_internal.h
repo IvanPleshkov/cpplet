@@ -5530,6 +5530,12 @@ private:
                                       const Node& e, ConvInit init);
     IrNodePtr call_conversion_to_reference(IrNodePtr object, Function* fn, Class* cls, const Node& src);
 
+    // `static_cast<const T&>(e)`, `static_cast<T&&>(e)`, `n`, with a class `T` that is not
+    // the class of `e` nor a base or a derived class of it, and no function that gives a
+    // reference: the temporary `T(e)` that the reference binds ([dcl.init.ref]/5.4.1).
+    // Null for every other cast.
+    IrNodePtr temporary_of_reference_cast(const Node& n, const IrNode& operand, TypePtr ref_type);
+
     // #1488 — the SOURCE side of a class-to-class initialisation: a
     // conversion function of `arg`'s class whose return type IS
     // `class_t`'s class ([over.match.copy]/1.2, and [over.match.ctor]

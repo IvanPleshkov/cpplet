@@ -471,6 +471,39 @@ static const Node* behind_alias_name(const Node* t) {
     return nullptr;
 }
 
+// Contract in lower_internal.h.
+IrNodePtr Lowerer::temporary_of_reference_cast(const Node& n, const IrNode& operand, TypePtr ref_type) {
+    const TypePtr to = ref_type->pointee;
+    TypePtr from = operand.type;
+    if (from && from->kind == TypeKind::Reference) from = from->pointee;
+    if (!to || to->kind != TypeKind::Struct || !to->class_def || !from
+        || operand.kind == IrKind::Placeholder || n.children[1]->kind == NodeKind::InitList) return nullptr;
+    if (!ref_type->ref_is_rvalue
+        && declared_reference_constness(n.children[0].get()) != RefConst::Const) return nullptr;
+    if (from->kind == TypeKind::Struct) {
+        const auto of_target = [&](const Class* c) {
+            return !c || c == to->class_def || callable_select::class_is_base_of(to->class_def, c);
+        };
+        if (of_target(from->class_def) || callable_select::class_is_base_of(from->class_def, to->class_def)
+            || callable_select::class_declares_conversion_template(from->class_def)) return nullptr;
+        for (const Function* m : callable_select::conversion_functions_in_hierarchy(from->class_def)) {
+            const TypePtr r = m ? m->return_type : nullptr;
+            if (r && r->kind == TypeKind::Reference && r->pointee && r->pointee->kind == TypeKind::Struct
+                && of_target(r->pointee->class_def)) return nullptr;
+        }
+    }
+    const Node* const written = behind_alias_name(n.children[0].get());
+    if (!written || written->kind != NodeKind::ReferenceType || written->children.empty()) return nullptr;
+    auto cast = std::make_unique<Node>();
+    cast->kind = NodeKind::NamedCast;
+    cast->keyword_id = KeywordId::StaticCast;
+    cast->start_loc = n.start_loc;
+    cast->end_loc = n.end_loc;
+    cast->children.push_back(deep_copy(*written->children[0]));
+    cast->children.push_back(deep_copy(*n.children[1]));
+    return lower_expr(own_synth_node(std::move(cast)));
+}
+
 IrNodePtr Lowerer::lower_expr(const Node& n) {
     // #2194 — stop before the legacy arrow loops, and use the normal
     // reachability-aware diagnostic funnel for eagerly created bodies.
@@ -908,6 +941,11 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     || (n.kind == NodeKind::CastExpr && !c_style_is_static());
                 if (by_function && n.keyword_id != KeywordId::ConstCast)
                     return call_conversion_to_reference(std::move(operand_lv), by_function, src_cls, n);
+                if (!same_object) {
+                    if (IrNodePtr made = temporary_of_reference_cast(n, *operand_lv, target_type))
+                        operand_lv = std::move(made);
+                    if (operand_lv->kind == IrKind::Placeholder) return operand_lv;
+                }
                 // #2889 — `static_cast<T&>(e)` is `T t(e);`
                 // ([expr.static.cast]/4): DIRECT-initialisation, so an
                 // `explicit` conversion function is a candidate.
