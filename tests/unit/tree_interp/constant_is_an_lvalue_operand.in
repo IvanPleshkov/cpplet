@@ -1,0 +1,64 @@
+// `vt<int>` and `Traits<int>::k` name objects: in an operand of an operator that the
+// program declares, in a `return` that makes a class of it, and in a conditional
+// expression they are lvalues of type `const int` ([expr.prim.id.unqual]/3), so
+// `const int&` is chosen, not `int&&`.
+template <class T> constexpr int vt = 5;
+template <class T> struct Traits { static constexpr int k = 5; };
+
+struct C {
+    int v;
+    C(const int& x) : v(x * 10) {}
+    C(int&& x) : v(x) {}
+    int operator[](const int& i) const { return 20 + i; }
+    int operator[](int&& i) const { return i; }
+};
+int operator+(const C&, const int& i) { return 30 + i; }
+int operator+(const C&, int&& i) { return i; }
+int operator+(const int& i, const C&) { return 40 + i; }
+int operator+(int&& i, const C&) { return i; }
+int operator<<(const C&, const int& i) { return 50 + i; }
+int operator<<(const C&, int&& i) { return i; }
+C& operator+=(C& c, const int& i) { c.v = i * 7; return c; }
+C& operator+=(C& c, int&& i) { c.v = i; return c; }
+
+enum class En { a };
+int operator+(En, const int& i) { return 60 + i; }
+int operator+(En, int&& i) { return i; }
+
+C returned() { return vt<int>; }
+C member() { return Traits<int>::k; }
+C listed() { return {vt<int>}; }
+C either(bool b) { return b ? vt<int> : Traits<int>::k; }
+template <class T> T made() { return vt<T>; }
+template <class T> int sum(T t) { return t + vt<T>; }
+struct Q {
+    operator C() const { return vt<int>; }
+    C c[2] = {vt<int>, Traits<int>::k};
+};
+int defaulted(C c = vt<int>, C d = {Traits<int>::k}) { return c.v + d.v; }
+
+int main() {
+    C x(1);
+    if (x + vt<int> != 35 || x + Traits<int>::k != 35 || x + (vt<int>) != 35) return 50;
+    if (vt<int> + x != 45 || Traits<int>::k + x != 45) return 51;
+    if (x[vt<int>] != 25 || x[Traits<int>::k] != 25) return 52;
+    if ((x << vt<int>) != 55 || En::a + vt<int> != 65) return 53;
+    if (x + (true ? vt<int> : Traits<int>::k) != 35) return 54;
+    x += vt<int>;
+    if (x.v != 35) return 55;
+    if (returned().v != 50 || member().v != 50 || listed().v != 50) return 56;
+    if (either(true).v != 50 || either(false).v != 50) return 57;
+    if (made<C>().v != 50 || made<int>() != 5) return 58;
+    if (sum(C(1)) != 35 || sum(2) != 7) return 59;
+    if (C(Q()).v != 50 || Q().c[0].v != 50 || Q().c[1].v != 50) return 60;
+    if (defaulted() != 100) return 61;
+    if (static_cast<C>(vt<int>).v != 50 || ((C)Traits<int>::k).v != 50) return 62;
+    if ((false ? x : vt<int>).v != 50) return 63;
+    if (![&c = vt<int>] { return &c == &vt<int>; }()) return 64;
+    if ([](auto a) { return a + vt<int>; }(x) != 35) return 65;
+    // A value where a constant is wanted.
+    if (vt<int> + 1 != 6 || x + vt<int> * 1 != 5) return 66;
+    int a[vt<int> + 1] = {};
+    static_assert(sizeof(a) == 6 * sizeof(int) && Traits<int>::k * 2 == 10);
+    return 42;
+}

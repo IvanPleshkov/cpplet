@@ -1048,6 +1048,9 @@ struct TargetMaps {
     mutable const Node* read_for_value = nullptr;
     // The ArgList of the call around it takes no reference.
     mutable const Node* value_args = nullptr;
+    // What `return` names in the function around it is an object: the function
+    // returns a reference or a class.
+    mutable bool returns_object = false;
     // #2058 (round 2, F2) — the `inline_depth` of the `rewrite` slot
     // whose fold is running: a pick's argument evaluation continues the
     // SAME #480 depth count (`rewrite(copy, maps, depth + 1)`) instead
@@ -7512,30 +7515,135 @@ bool takes_only_values(const Node& call) {
     return casts_to_scalar(call) || takes_scalar_values(call);
 }
 
-// Is `type` a class, whose constructors may tell an lvalue from a value? `deduced`:
-// or a class template, whose arguments the initialiser gives.
-bool names_class(const Node* type, bool deduced) {
+// Is `type` a class, whose constructors may tell an lvalue from a value? Or a class
+// template, whose arguments the initialiser gives, or an alias template (`Ref<int>`),
+// which may be one or a reference.
+bool names_class(const Node* type) {
     for (int hop = 0; type && hop < 8; ++hop) {
         type = ast_helpers::peel_cv(type);
-        const bool with_arguments = type->kind == NodeKind::TemplateId;
-        if (with_arguments && !type->children.empty() && type->children[0])
+        if (type->kind == NodeKind::TemplateId && !type->children.empty() && type->children[0])
             type = type->children[0].get();
         const Declaration* d = type->resolved_decl;
         if (!d && type->kind == NodeKind::QualifiedName && !type->children.empty() && type->children.back())
             d = type->children.back()->resolved_decl;
-        if (d && d->kind == DeclKind::Type && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl)
-            return deduced || with_arguments || !d->is_template;
+        if (d && d->kind == DeclKind::Type && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl) return true;
+        if (d && d->is_template && d->ast_node && d->ast_node->kind == NodeKind::UsingAliasDecl) return true;
         type = value_category::alias_hop_through_pin(type);
     }
     return false;
 }
 
+// Does the initialisation of a `type` bind a reference to the initialiser, or
+// may it: a reference, a class with its constructors, or a type that is known in
+// an instance?
+bool takes_object(const Node* type) {
+    while (type && type->kind == NodeKind::ArrayType && !type->children.empty()) type = type->children[0].get();
+    return type && (preserves_object_type(type) || names_class(type) || any_dependent_name_ref(*type));
+}
+
+// The type that `template <…> struct C { static constexpr T m = …; };` declares the
+// member of `C<…>::m` with; null when it is not found.
+const Node* declared_member_type(const Node& e, const TargetMaps& maps) {
+    if (e.kind != NodeKind::QualifiedName || e.children.size() < 2 || !e.children.back()) return nullptr;
+    const Node* const head = e.children[e.children.size() - 2].get();
+    if (!head || head->kind != NodeKind::TemplateId) return nullptr;
+    const auto it = maps.collected->class_templates.find(template_id_name(*head));
+    const Node* const tdecl = it != maps.collected->class_templates.end()
+        ? class_template_for_use(*head, it->second, maps, nullptr) : nullptr;
+    const Node* const cd = tdecl ? class_decl_from_template(*tdecl) : nullptr;
+    if (!cd) return nullptr;
+    for (const auto& body : cd->children) {
+        if (!body || body->kind != NodeKind::ClassBody) continue;
+        for (std::size_t k = 0; k < body->children.size(); ++k) {
+            const Node* const member = body->children[k] ? constant_static_data_member_decl(*body, k) : nullptr;
+            if (member && member->children.size() >= 2 && member->children[1]
+                && member->children[1]->text == e.children.back()->text) return member->children[0].get();
+        }
+    }
+    return nullptr;
+}
+
+// Can an operator with the operand `e` be a function, which takes the other operand
+// by reference: is `e` of a class or an enumeration, or of a type not known yet?
+// A constant of `C<…>` has the type that is declared: `Q<N - 1>::v + Q<N - 1>::v` is
+// folded in each `Q`, before the one below has an instance.
+bool may_have_operators(const Node& e, const TargetMaps& maps) {
+    switch (e.kind) {
+    case NodeKind::IntegerLit:
+    case NodeKind::FloatLit:
+    case NodeKind::BoolLit:
+    case NodeKind::CharLit:
+    case NodeKind::SizeofType:
+    case NodeKind::SizeofExpr: return false;
+    case NodeKind::CastExpr:
+    case NodeKind::NamedCast:
+        if (!e.children.empty() && names_scalar(e.children[0].get())) return false;
+        break;
+    case NodeKind::QualifiedName:
+        if (const Node* declared = declared_member_type(e, maps)) {
+            for (int hop = 0; hop < 16; ++hop) {
+                const Node* const next = value_category::alias_hop_through_pin(ast_helpers::peel_cv(declared));
+                if (!next) break;
+                declared = next;
+            }
+            const bool builtin = ast_helpers::peel_cv(declared)->kind == NodeKind::BuiltinType;
+            return names_class(declared) || (!builtin && names_scalar(declared));   // an enumeration
+        }
+        break;
+    case NodeKind::UnaryOp:
+        if (e.punct_id == PunctuatorId::Star || e.punct_id == PunctuatorId::Amp) break;
+        [[fallthrough]];
+    case NodeKind::ParenExpr:
+    case NodeKind::BinaryOp:
+    case NodeKind::TernaryExpr:
+        return std::any_of(e.children.begin(), e.children.end(),
+                           [&](const NodePtr& c) { return c && may_have_operators(*c, maps); });
+    default: break;
+    }
+    if (!maps.st) return false;
+    const NodePtr type = infer_type(e, *maps.st, nullptr, maps.st->instance_registry());
+    const Node* t = type.get();
+    for (int hop = 0; t && hop < 16; ++hop) {
+        t = ast_helpers::peel_cv(t);
+        if (t->kind == NodeKind::ReferenceType && !t->children.empty()) t = t->children[0].get();
+        else if (const Node* next = value_category::alias_hop_through_pin(t)) t = next;
+        else break;
+    }
+    if (!t) return maps.template_arg_depth == 0;
+    switch (t->kind) {
+    case NodeKind::BuiltinType: return type_contains_auto_anchor(*t);
+    case NodeKind::PointerType:
+    case NodeKind::ArrayType:
+    case NodeKind::FunctionType: return false;
+    default: return true;
+    }
+}
+
+// `vt<int>`, `Traits<int>::k`, also in `( )`, `?:` and `,`: may be replaced by a value.
+bool may_be_folded(const Node& e) {
+    switch (e.kind) {
+    case NodeKind::TemplateId:
+    case NodeKind::QualifiedName: return true;
+    case NodeKind::ParenExpr:
+    case NodeKind::TernaryExpr:
+    case NodeKind::CommaExpr:
+        return std::any_of(e.children.begin(), e.children.end(), [](const NodePtr& c) { return c && may_be_folded(*c); });
+    case NodeKind::BinaryOp:
+        return e.punct_id == PunctuatorId::Comma && e.children.size() == 2 && may_be_folded(*e.children[1]);
+    default: return false;
+    }
+}
+
 // Is what child `i` of `n` names an object there, not its value only? A call
-// takes its arguments as they are until its function is known, and so does the
-// initialisation of a class object; a reference binds to one. `outer`: the answer
-// for `n`, which goes for the operands of `( )`, `?:` and `,` and for the
-// elements of a list.
-bool keeps_objects(const Node& n, std::size_t i, bool outer) {
+// takes its arguments as they are until its function is known, and so does an
+// operator and the initialisation of a class object; a reference binds to one.
+// `outer`: the answer for `n`, which goes for the operands of `( )`, `?:` and `,`
+// and for the elements of a list.
+bool keeps_objects(const Node& n, std::size_t i, bool outer, const TargetMaps& maps) {
+    const auto operand_of = [&](std::size_t other) {
+        return n.children.size() > other && n.children[i] && n.children[other]
+            && may_be_folded(*n.children[i]) && may_have_operators(*n.children[other], maps);
+    };
     switch (n.kind) {
     case NodeKind::ArgList: return true;
     // #2863: `sizeof(L<int>::n)` is parsed as a type-id that names, once
@@ -7545,31 +7653,48 @@ bool keeps_objects(const Node& n, std::size_t i, bool outer) {
     case NodeKind::TemplateArgList:
     case NodeKind::StaticAssertDecl:
     case NodeKind::RequiresClause:
-    case NodeKind::ArrayType: return false;
+    case NodeKind::ArrayType:
+    case NodeKind::Block:
+    case NodeKind::ClassBody: return false;
     case NodeKind::UnaryOp: return outer || n.punct_id == PunctuatorId::Amp;
-    case NodeKind::BinaryOp: return outer && n.punct_id == PunctuatorId::Comma;
+    case NodeKind::BinaryOp:
+        return n.punct_id == PunctuatorId::Comma ? outer : operand_of(1 - i);
+    case NodeKind::SubscriptExpr: return i > 0 && operand_of(0);
+    case NodeKind::TernaryExpr: return i > 0 && (outer || operand_of(3 - i));
     case NodeKind::NamedCast:
-    case NodeKind::CastExpr:
-    case NodeKind::FuncDef:
-    case NodeKind::FuncDecl:
-        return !n.children.empty() && preserves_object_type(n.children[0].get());
-    // The body of a function that returns a reference: not its conditions.
-    case NodeKind::IfStmt:
-    case NodeKind::WhileStmt:
-    case NodeKind::SwitchStmt: return outer && i > 0;
-    case NodeKind::ForStmt:
-    case NodeKind::DoStmt: return outer && i != 1;
+    case NodeKind::CastExpr: return !n.children.empty() && takes_object(n.children[0].get());
+    case NodeKind::ReturnStmt: return maps.returns_object;
+    case NodeKind::CoReturnStmt:
+    case NodeKind::CoYieldExpr: return true;   // of functions of the promise
+    case NodeKind::Capture: return i == 1 && n.is_pack;
+    case NodeKind::MemInit: return i == 1;
     case NodeKind::VarDecl:
-        return i != 2 ? outer
-            : preserves_object_type(n.children[0].get())
-                || (n.children[2] && names_class(n.children[0].get(),
-                                                 ast_helpers::peel_parens(n.children[2].get())->kind == NodeKind::TemplateId));
+    case NodeKind::ParamDecl:
+        return i == 2 && takes_object(n.children[0].get());
+    case NodeKind::NewExpr: return i == 1 && takes_object(n.children[0].get());
     case NodeKind::CallExpr:
         return outer || (i == 1 && n.children[1] && n.children[1]->kind == NodeKind::InitList
-                         && names_class(n.children[0].get(), false));
+                         && takes_object(n.children[0].get()));
     default: return outer;
     }
 }
+
+// Sets `TargetMaps::returns_object` for the body of the function or lambda `n`.
+struct ReturnScope {
+    const TargetMaps& maps;
+    bool saved = maps.returns_object;
+    ReturnScope(const Node& n, const TargetMaps& m) : maps(m) {
+        if (n.kind == NodeKind::FuncDef) {
+            maps.returns_object = !n.children.empty() && takes_object(n.children[0].get());
+        } else if (n.kind == NodeKind::LambdaExpr) {
+            maps.returns_object = false;
+            for (std::size_t i = 2; i + 1 < n.children.size(); ++i)
+                if (n.children[i] && n.children[i]->kind != NodeKind::RequiresClause)
+                    maps.returns_object = takes_object(n.children[i].get());
+        }
+    }
+    ~ReturnScope() { maps.returns_object = saved; }
+};
 
 void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
               const std::string& ns_prefix = std::string(),
@@ -7636,10 +7761,11 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
     // until overload resolution determines each parameter's binding.
     // `P(Id<char>::v)` with an enumeration `P` is a cast and wants the value;
     // so does `f(Id<char>::v)` with `f(int)`.
+    const ReturnScope returns(n, maps);
     const bool values_only = maps.read_for_value == &n;
     maps.read_for_value = nullptr;
     for (std::size_t i = 0; i < n.children.size(); ++i) {
-        const bool child_preserve_objects = !values_only && keeps_objects(n, i, preserve_objects);
+        const bool child_preserve_objects = !values_only && keeps_objects(n, i, preserve_objects, maps);
         // Each argument of a list is a template-argument slot, and so
         // is a non-type parameter's default: it is an argument of every
         // use that omits it.
@@ -8871,10 +8997,11 @@ bool mentions_instance_var_template(const Node& n) {
 
 void rewrite_object_var_templates(Node& n, const TargetMaps& maps, bool outer_keeps_objects = false) {
     if (n.kind == NodeKind::CallExpr && takes_only_values(n)) maps.value_args = n.children[1].get();
+    const ReturnScope returns(n, maps);
     for (std::size_t i = 0; i < n.children.size(); ++i) {
         NodePtr& c = n.children[i];
         if (!c) continue;
-        const bool objects = keeps_objects(n, i, outer_keeps_objects);
+        const bool objects = keeps_objects(n, i, outer_keeps_objects, maps);
         // `decltype` observes the declared type, not an object (#2357);
         // a specialisation's own declarator is its pattern.
         if (c->kind == NodeKind::DecltypeExpr) continue;
