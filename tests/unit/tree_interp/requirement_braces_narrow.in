@@ -1,0 +1,38 @@
+// [dcl.init.list]/7: `U{a}` narrows for a scalar `a` that is no constant, and a parameter of a requirement is none
+// ([expr.prim.req.general]/5). A conversion to a class, to a reference or to a pointer in braces is asked the same way.
+template <class T> T&& dv();
+template <class T, class U> concept ByValue = requires(T a) { U{a}; };
+template <class T, class U> concept ByRef = requires(const T& a) { U{a}; };
+template <class T, class U> concept Cast = requires(T&& a) { U{static_cast<T&&>(a)}; };
+template <class T, class U> concept Paren = requires(T a) { U(a); };
+template <class T, class U> requires requires(T& a, U& b) { U{a}; } constexpr int pick(int) { return 1; }
+template <class T, class U> constexpr int pick(long) { return 2; }
+
+struct FromInt { FromInt(int); };
+struct ToInt { operator int() const; };
+struct Explicit { explicit Explicit(int); };
+struct Pair { int a; int b; };
+struct Base {}; struct Derived : Base {};
+enum Loose { l0 }; enum Typed : int { y0 }; enum class Scoped { s0 };
+template <class T> struct Box { Box(T); };
+
+template <class T, class U> constexpr bool all = ByValue<T, U> && ByRef<T, U> && Cast<T, U>;
+template <class T, class U> constexpr bool none = !ByValue<T, U> && !ByRef<T, U> && !Cast<T, U>;
+
+static_assert(none<double, unsigned> && none<int, unsigned> && none<unsigned, int> && none<int, char> && none<int, float>);
+static_assert(all<int, long long> && all<char, int> && all<float, double> && all<int, int> && all<bool, int>);
+static_assert(none<double, const unsigned> && all<int, const int>);
+
+int main() {
+    if (!Paren<double, unsigned> || !Paren<int, char>) return 50;                 // no braces, no narrowing
+    if (pick<int, unsigned>(0) != 2 || pick<int, int>(0) != 1) return 51;
+    if (!none<double, FromInt> || !all<int, FromInt> || !all<char, FromInt>) return 52;   // to the parameter
+    if (!all<ToInt, int> || !none<ToInt, char>) return 53;
+    if (!none<double, Pair> || !all<int, Pair>) return 54;
+    if (!none<double, Box<int>> || !all<int, Box<int>>) return 55;
+    if (!none<int*, bool> || !none<Derived*, int*> || !all<Derived*, Base*> || !none<Base*, Derived*>) return 56;
+    if (!none<Typed, unsigned> || !all<Typed, long long> || !none<Scoped, int>) return 57;
+    if (!none<double, const int&> || !all<int, const int&> || !none<double, int&&>) return 58;
+    if (!all<int, Explicit> || !none<double, Explicit>) return 59;
+    return 42;
+}

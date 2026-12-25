@@ -228,6 +228,10 @@ bool nonconstant_scalar_source(const Node* e, Scope* from,
                                const Node*& type_node,
                                SymbolTable* alias_context = nullptr) {
     e = peel_parens(e);
+    // `static_cast<T&&>(a)` names `a`.
+    while (alias_context && e && e->kind == NodeKind::NamedCast && e->keyword_id == KeywordId::StaticCast
+           && e->children.size() == 2 && e->children[0] && e->children[0]->kind == NodeKind::ReferenceType)
+        e = peel_parens(e->children[1].get());
     if (!e || e->kind != NodeKind::NameRef || e->text.empty()) return false;
     LookupRequest req;
     req.path.push_back(e->text);
@@ -264,6 +268,11 @@ bool nonconstant_scalar_source(const Node* e, Scope* from,
         t = peel_type_alias_chain(t, *alias_context,
             var->owning_scope ? var->owning_scope : from,
             alias_context->instance_registry());
+        // A parameter is no constant, whatever it is bound to or qualified with ([expr.const]).
+        while (var->ast_node && var->ast_node->kind == NodeKind::ParamDecl && t
+               && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType) && !t->children.empty())
+            t = peel_type_alias_chain(t->children[0].get(), *alias_context,
+                                      var->owning_scope ? var->owning_scope : from, alias_context->instance_registry());
     }
     if (!classify_builtin(t, out, st.target_info())
         && !(alias_context && t && t->kind != NodeKind::QualifiedType && t->kind != NodeKind::ReferenceType

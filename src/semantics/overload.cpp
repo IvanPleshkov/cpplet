@@ -12323,14 +12323,18 @@ bool list_element_narrows(const Node& arg, const Node& source,
         || tree_has_dependent_name_ref(target)) return false;
     const Node* from = list_type_core(&source, st, scope, registry);
     const Node* to = list_type_core(&target, st, target_scope, registry);
-    // An enumeration without a scope to a floating-point type (/7.3); any value of it fits an `int` here,
-    // where the constants are read.
     Node number;
-    if (from && to && to->kind == NodeKind::BuiltinType && semantics::is_floating_type_keyword(to->keyword_id)
-        && enum_decl_of_type_node(from, true, st, scope)) {
+    const Declaration* const enumeration = from && to && to->kind == NodeKind::BuiltinType
+        ? enum_decl_of_type_node(from, true, st, scope) : nullptr;
+    if (enumeration && semantics::is_floating_type_keyword(to->keyword_id)) {
+        // An enumeration without a scope to a floating-point type (/7.3); any value of it fits an `int` here,
+        // where the constants are read.
         number.kind = NodeKind::BuiltinType;
         number.keyword_id = KeywordId::Int;
         from = &number;
+    } else if (const Node* const base = enumeration && enumeration->ast_node
+                   ? ast_helpers::enum_decl_parts(*enumeration->ast_node).base : nullptr) {
+        from = list_type_core(base, st, enumeration->owning_scope, registry);   // its values are those of the fixed type
     }
     return from && to
         && list_conversion_provably_narrows(arg, *from, *to, st, scope, never_constant);
@@ -38377,7 +38381,10 @@ const char* call_braced_initialization_error(SymbolTable& st,
         // `T{…}` creates an object of the type itself.
         const Node& type = *call.children[0];
         const Declaration* named = type.resolved_decl;
-        if (type.kind != NodeKind::BuiltinType && type.kind != NodeKind::TemplateId
+        // `const int`, `const double&`, `int*` are what a template parameter stands for.
+        const bool spelled = type.kind == NodeKind::QualifiedType || type.kind == NodeKind::ReferenceType
+            || type.kind == NodeKind::PointerType || type.kind == NodeKind::MemberPointerType;
+        if (type.kind != NodeKind::BuiltinType && type.kind != NodeKind::TemplateId && !spelled
             && !(named && named->kind == DeclKind::Type && !named->is_template)) return nullptr;
         UnevaluatedOperandScope unevaluated(scope);
         // `X{X()}` is the object that `X()` makes ([dcl.init.list]/3.2, CWG2311).
@@ -38390,7 +38397,9 @@ const char* call_braced_initialization_error(SymbolTable& st,
         }
         const ListConversion made = list_conversion(args, type, st, scope, scope,
                                                     st.instance_registry(), /*direct=*/true);
-        if (made.known && made.error) return made.error;
+        // g++ and clang++ take an explicit constructor for the object that `const X&{1}` binds to.
+        if (made.known && made.error && !(type.kind == NodeKind::ReferenceType && made.error == kExplicitListCtor))
+            return made.error;
         return construction_provably_ill_formed(st, call, scope)
             ? "no viable constructor for the initializer list" : nullptr;
     }
