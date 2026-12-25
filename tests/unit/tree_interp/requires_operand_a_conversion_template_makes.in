@@ -1,0 +1,83 @@
+// [over.built]/1, [over.match.oper]/3.3: a conversion function template makes whatever type a
+// candidate asks for. There is a candidate for every arithmetic type and none is the best, so
+// `t % 1`, `-t` and `t[1]` take no such operand; one for the pointer that the OTHER operand has
+// is the best. One that is not `const` is not called
+// for a `const` object ([over.match.funcs]/4).
+#include <compare>
+#include <cstddef>
+
+template <class T> T dv() noexcept;
+enum E { e0 };
+struct K { int k; };
+
+struct Any { template <class U> operator U(); };
+struct Derived : Any { };
+struct AnyConst { template <class U> operator U() const; };
+struct AnyRvalue { template <class U> operator U() &&; };
+struct AnyRef { template <class U> operator U&(); };
+struct AnyExplicit { template <class U> explicit operator U(); };
+struct AnyPointer { template <class U> operator U*(); };
+struct Int { operator int(); };
+struct Both { template <class U> operator U*(); operator int(); };
+struct Pointer { operator K*(); };
+
+template <class T> concept Rem = requires { dv<T>() % 1; };
+template <class T> concept RemFrom = requires { 1 % dv<T>(); };
+template <class T> concept Plus = requires { dv<T>() + 1; };
+template <class T> concept Neg = requires { -dv<T>(); };
+template <class T> concept Pos = requires { +dv<T>(); };
+template <class T> concept Compl = requires { ~dv<T>(); };
+template <class T> concept Star = requires { *dv<T>(); };
+template <class T> concept Inc = requires { ++dv<T>(); };
+template <class T> concept IncPost = requires { dv<T>()++; };
+template <class T> concept Not = requires { !dv<T>(); };
+template <class T> concept And = requires { dv<T>() && true; };
+template <class T> concept Cond = requires { dv<T>() ? 1 : 2; };
+template <class T> concept At = requires { dv<T>()[1]; };
+template <class T, class U> concept Sub = requires { dv<T>()[dv<U>()]; };
+template <class T, class U> concept Add = requires { dv<T>() + dv<U>(); };
+template <class T, class U> concept Minus = requires { dv<T>() - dv<U>(); };
+template <class T, class U> concept Eq = requires { dv<T>() == dv<U>(); };
+template <class T, class U> concept Less = requires { dv<T>() < dv<U>(); };
+template <class T, class U> concept Three = requires { dv<T>() <=> dv<U>(); };
+template <class T, class U> concept AddTo = requires { dv<T>() += dv<U>(); };
+template <class T, class U> concept Arrow = requires { dv<T>() ->* dv<U>(); };
+template <class T, class U> concept Choose = requires { true ? dv<T>() : dv<U>(); };
+
+template <class T> constexpr bool number = Rem<T> || RemFrom<T> || Plus<T> || Neg<T> || Pos<T> || Compl<T>;
+template <class T> constexpr bool place = Star<T> || Inc<T> || IncPost<T> || At<T>;
+template <class T> constexpr bool all_truth = Not<T> && And<T> && Cond<T>;
+template <class T> constexpr bool truth = Not<T> || And<T> || Cond<T>;
+
+int main() {
+    if (number<Any> || number<Any&> || number<Derived> || number<AnyConst> || number<AnyRvalue>) return 50;
+    if (number<AnyRef> || number<AnyExplicit> || number<AnyPointer>) return 51;
+    if (place<Any> || place<Any&> || place<AnyConst> || place<AnyRef&> || place<AnyExplicit>
+        || place<AnyPointer>) return 52;
+    if (!all_truth<Any> || !all_truth<Any&> || !all_truth<Derived> || !all_truth<const AnyConst&>
+        || !all_truth<AnyRvalue> || !all_truth<AnyRef>) return 53;
+    if (truth<AnyPointer> || !Cond<AnyExplicit> || !Not<AnyExplicit>) return 54;
+    // Not `const`.
+    if (number<const Any&> || place<const Any&> || truth<const Any&> || truth<const Derived&>
+        || truth<const AnyRef&> || truth<const AnyRvalue&> || truth<AnyRvalue&>) return 55;
+    if (number<const Int&> || truth<const Int&> || !Rem<Int> || !Cond<Int&>) return 56;
+    // The type of the other operand.
+    if (Add<Any, int> || Add<Any, Any> || Add<AnyPointer, int*> || Add<const Any&, int*>) return 57;
+    if (!Minus<AnyPointer, int*> || !Minus<int*, AnyPointer> || Minus<int*, Any> || Minus<Any, int>
+        || Minus<const AnyPointer&, int*>) return 58;
+    if (Sub<Any, int> || Sub<Any, Any> || Sub<AnyPointer, int*> || Sub<const Any&, int*>
+        || Sub<const Any&, const Any&> || Sub<Any, int K::*>) return 59;
+    if (Eq<Any, int> || Eq<Any, Any> || Eq<const Any&, int*>) return 60;
+    if (!Eq<AnyPointer, int*> || Eq<AnyPointer, std::nullptr_t> || Eq<AnyPointer, E>
+        || Eq<AnyPointer, int K::*>) return 61;
+    if (!Less<AnyPointer, int*> || Less<Any, std::nullptr_t> || Less<Any, double> || Less<Any, int K::*>
+        || !Three<int*, AnyPointer> || Three<Any, int>) return 62;
+    if (AddTo<int*&, AnyPointer> || AddTo<int&, Any> || AddTo<AnyRef, int> || AddTo<Any&, int>
+        || AddTo<int*&, const Any&>) return 63;
+    if (Arrow<Any, int K::*> || !Arrow<Pointer, int K::*>) return 64;
+    if (!Choose<Any, int> || !Choose<Any, int*> || !Choose<AnyPointer, int*> || Choose<AnyPointer, int>
+        || Choose<const Any&, int> || !Choose<Pointer, AnyPointer>) return 65;
+    // Beside another conversion function.
+    if (!Rem<Both> || !Plus<Both> || !At<Pointer>) return 66;
+    return 42;
+}

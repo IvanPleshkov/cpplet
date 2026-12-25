@@ -24,7 +24,12 @@
 
 namespace {
 
-enum class Kind { Unknown, None, Void, Arithmetic, Enum, Null, Pointer, Member, Class, Array, Function };
+enum class Kind {
+    Unknown, None, Void, Arithmetic, Enum, Null, Pointer, Member, Class, Array, Function,
+    // What the conversion function templates `operator U()` and `operator U*()` give an operation:
+    // what it asks for.
+    Any, AnyPointer
+};
 
 // A type, its aliases followed and its references collapsed ([dcl.ref]/6).
 struct TypeView {
@@ -687,9 +692,13 @@ private:
     }
 
     enum class Use { Dereference, Plus, Minus, Complement, Step, Condition, Not };
+    static bool made_to_ask(const TypeView& t) { return t.kind == Kind::Any || t.kind == Kind::AnyPointer; }
+
     // Does the built-in operation take an operand of the type `t`, which is no class?
     bool takes(const TypeView& t, Use use) {
         if (t.kind == Kind::Unknown) return true;
+        const bool condition = use == Use::Condition || use == Use::Not;
+        if (made_to_ask(t)) return condition && t.kind == Kind::Any;
         switch (use) {
         case Use::Dereference:
             return target_of(t).kind != Kind::None && target_of(t).kind != Kind::Void;
@@ -702,6 +711,35 @@ private:
         case Use::Condition: case Use::Not: return t.kind != Kind::Void && !(t.kind == Kind::Enum && scoped(t));
         }
         return true;
+    }
+
+    // `template <class U> operator U()`, `operator const U&()` or `operator U*()`; the kind is
+    // `Unknown` where a constraint or another parameter chooses what `U` can be.
+    static TypeView conversion_template_gives(const Declaration& d) {
+        TypeView out;
+        const Node* const head = d.template_decl_node;
+        if (!head || head->children.size() != 2 || !head->children[0] || d.ast_node->children.size() < 3
+            || head->children[0]->kind != NodeKind::TemplateParamList || head->children[0]->children.size() != 1
+            || std::any_of(d.ast_node->children.begin(), d.ast_node->children.end(), [](const NodePtr& c) {
+                   return c && c->kind == NodeKind::RequiresClause; })) return out;
+        const Node* const parameter = head->children[0]->children[0].get();
+        if (!parameter || parameter->kind != NodeKind::TemplateTypeParam || parameter->is_pack
+            || parameter->children.empty() || !parameter->children[0]
+            || parameter->children[0]->kind != NodeKind::NameRef) return out;
+        const Node* given = d.ast_node->children[0].get();
+        Kind kind = Kind::Any;
+        for (int depth = 0; given && !given->children.empty() && depth < 8; ++depth) {
+            if (given->kind == NodeKind::ReferenceType && depth == 0) {
+                out.ref = given->punct_id == PunctuatorId::Amp ? TypeView::LValue : TypeView::RValue;
+            } else if (given->kind == NodeKind::PointerType && kind == Kind::Any) {
+                kind = Kind::AnyPointer;
+            } else if (given->kind != NodeKind::QualifiedType) {
+                return out;
+            }
+            given = given->children[0].get();
+        }
+        if (given && given->kind == NodeKind::NameRef && given->text == parameter->children[0]->text) out.kind = kind;
+        return out;
     }
 
     // What an operand of the type `t` can be to a built-in operation: itself, or what the
@@ -727,17 +765,19 @@ private:
                     || name.substr(9, 6) == "delete") continue;
                 for (const Declaration* d : decls) {
                     if (!d || d->kind != DeclKind::Function || !d->ast_node) continue;
-                    if (d->is_template || d->ast_node->children.empty() || !d->ast_node->children[0]) return false;
-                    if (t.is_const && !d->is_const_method
+                    if (d->ast_node->children.empty() || !d->ast_node->children[0]) return false;
+                    if (t.is_const && !d->is_const_method && d->ast_node->keyword_id != KeywordId::Const
                         && !ast_helpers::has_explicit_object_parameter(*d->ast_node)) continue;
                     // `operator int() &` takes an lvalue and `operator int() &&` none.
                     const PunctuatorId ref = d->ast_node->punct_id;
                     if ((ref == PunctuatorId::Amp && !d->is_const_method && t.ref == TypeView::RValue)
                         || (ref == PunctuatorId::LogicalAnd && t.ref == TypeView::LValue)) continue;
-                    const TypeView given = view(*d->ast_node->children[0], c->introduced_scope);
+                    const TypeView given = d->is_template ? conversion_template_gives(*d)
+                        : view(*d->ast_node->children[0], c->introduced_scope);
                     if (given.kind == Kind::Unknown) return false;
                     // One user-defined conversion only ([over.best.ics]/4).
-                    if (given.kind == Kind::Class || (d->is_explicit && !(condition && given.boolean))) continue;
+                    if (given.kind == Kind::Class
+                        || (d->is_explicit && !(condition && (given.boolean || given.kind == Kind::Any)))) continue;
                     out.push_back(given);
                 }
             }
@@ -757,11 +797,41 @@ private:
         });
     }
 
+    // ... where one of the two is what a conversion function template makes. The built-in
+    // candidates are there for every arithmetic type ([over.built]/12) - more than one, and none
+    // is the best - and for the enumerations and the pointers that the operands have themselves.
+    bool built_in_refuses_a_made_one(PunctuatorId op, const TypeView& l, const TypeView& r) {
+        using P = PunctuatorId;
+        const TypeView& made = made_to_ask(l) ? l : r;
+        const TypeView& other = made_to_ask(l) ? r : l;
+        const bool any = made.kind == Kind::Any;
+        const bool pointer = other.kind == Kind::Pointer || other.kind == Kind::Array;
+        switch (op) {
+        case P::Plus: return !any || !steps(other);
+        case P::Minus: return !steps(other) || (any && made_to_ask(r));   // `p - n` or `p - q`
+        case P::PlusAssign: case P::MinusAssign: return !any || made_to_ask(l) || l.kind != Kind::Pointer
+            || l.is_const || !steps(l);
+        case P::Equal: case P::NotEqual:
+            return !pointer && (!any || (other.kind != Kind::Enum && other.kind != Kind::Member
+                                         && other.kind != Kind::Null));
+        case P::Less: case P::Greater: case P::LessEqual: case P::GreaterEqual: case P::Spaceship:
+            return !pointer && (!any || other.kind != Kind::Enum);
+        default: return true;
+        }
+    }
+
+    // Two operands that become any type: no candidate is better than the others.
+    static bool two_templates(const std::vector<TypeView>& l, const std::vector<TypeView>& r) {
+        const auto any = [](const TypeView& t) { return t.kind == Kind::Any; };
+        return std::any_of(l.begin(), l.end(), any) && std::any_of(r.begin(), r.end(), any);
+    }
+
     // Does the built-in `l @ r` refuse operands of these two types, neither a class? `zero`:
     // the operand is a null pointer constant.
     bool built_in_refuses(PunctuatorId op, const TypeView& l, const TypeView& r, bool zero_l, bool zero_r) {
         using P = PunctuatorId;
         if (l.kind == Kind::Void || r.kind == Kind::Void) return true;
+        if (made_to_ask(l) || made_to_ask(r)) return built_in_refuses_a_made_one(op, l, r);
         const bool numbers = number(l) && number(r);
         // The left side of a compound assignment ([expr.assign]/7).
         const bool assigns = l.kind == Kind::Arithmetic && !l.is_const;
@@ -881,9 +951,11 @@ private:
         const bool base_read = offers(t[0], false, base), index_read = offers(t[1], false, index);
         if (!(base_read && base.empty()) && !(index_read && index.empty())) {
             if (!base_read || !index_read) return false;
+            if (two_templates(base, index)) base.clear();
+            const auto counts = [](const TypeView& i) { return integral(i) || i.kind == Kind::Any; };
             for (const TypeView& b : base)   // `a[i]` is `i[a]` ([expr.sub]/2)
                 for (const TypeView& i : index)
-                    if ((steps(b) && integral(i)) || (integral(b) && steps(i))) return false;
+                    if ((steps(b) && counts(i)) || (counts(b) && steps(i))) return false;
         }
         return t[0].kind != Kind::Class
             || no_operator_function({e.children[0].get(), e.children[1].get()}, t[0], &t[1], "operator[]");
@@ -946,6 +1018,7 @@ private:
         // A class that converts to nothing is no operand, whatever the other one is.
         if ((left_read && left.empty()) || (right_read && right.empty())) return true;
         if (!left_read || !right_read) return false;
+        if (two_templates(left, right)) return true;
         const bool zero[2] = {l.kind != Kind::Class && ast_helpers::is_zero_literal(*e.children[0]),
                               r.kind != Kind::Class && ast_helpers::is_zero_literal(*e.children[1])};
         for (const TypeView& x : left) {
@@ -989,9 +1062,16 @@ private:
         if (l.kind == Kind::Class && r.kind == Kind::Class && related(l, r)) return false;
         std::vector<TypeView> left, right;
         if (!offers(l, false, left) || !offers(r, false, right)) return false;
+        // A conversion function template is asked for the type of the other operand, or for one that
+        // a conversion function of the other makes ([over.built]/27).
+        const auto made = [](const TypeView& x, const TypeView& y) {
+            const bool pointer = y.kind == Kind::Pointer || y.kind == Kind::Array || y.kind == Kind::Function;
+            return made_to_ask(x) && !made_to_ask(y)
+                && (x.kind == Kind::Any ? y.kind != Kind::Arithmetic : pointer);
+        };
         for (const TypeView& x : left)
             for (const TypeView& y : right)
-                if ((number(x) && number(y))
+                if ((number(x) && number(y)) || made(x, y) || made(y, x)
                     || (x.kind == Kind::Enum && y.kind == Kind::Enum && same_named(x, y))
                     || (x.kind == Kind::Array && y.kind == Kind::Array && similar(x, y) != false)
                     || (number(x) ? a.zero && !number(y) && y.kind != Kind::Enum
