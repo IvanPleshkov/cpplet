@@ -1,0 +1,53 @@
+// `make()(a)` for an object that no name stands for is judged as `x(a)` is ([over.call.object]),
+// and `*a = b` where the class of `a` converts to a pointer to const alone ([expr.unary.op]/1).
+template <class T> T&& dv() noexcept;
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct M0 { int operator()(int); };
+struct M1 : M0 {};
+struct M2 : M0 { int f; };
+struct M3 { int operator()(int) const; };
+struct M4 : M3 {};
+struct M5 : M0, M3 {};
+struct M6 { int operator()(int) &; };
+struct M7 : M6 {};
+struct M8 { template <class T> int operator()(T); };
+struct M9 : M8 {};
+struct Fn { using type = int (*)(int); operator type() const; };
+struct No {};
+enum E0 {};
+enum class E1 {};
+using Null = decltype(nullptr);
+template <class T, class U> concept OnConst = requires { dv<const T&>()(dv<const U&>()); };
+template <class T, class U> concept OnLvalue = requires { dv<T&>()(dv<const U&>()); };
+template <class T, class U> concept OnTemporary = requires { dv<T>()(dv<const U&>()); };
+struct K0 { operator const char*() const noexcept; };
+struct K1 { operator char*() const; };
+struct K2 { operator int*(); operator const int*() const; };
+struct K3 : K0 {};
+struct K4 { const int& operator*() const; };
+struct K5 { int& operator*() const; };
+struct K6 { int operator*() const; };
+struct K7 { operator void*() const; };
+template <class T> concept Store = requires(const T& a, const int& b) { *a = b; };
+template <class T> concept StoreL = requires(T& a, const int& b) { *a = b; };
+template <class T> concept StoreAt = requires(T& a, const int& b) { a[0] = b; };
+template <class T> concept Add = requires(T& a) { *a += 1; };
+template <class T> concept Step = requires(T& a) { ++*a; };
+
+int main() {
+    row(50, "0000000111000000100", OnConst<M0, int>, OnConst<M0, E0>, OnConst<M0, E1>, OnConst<M1, int>, OnConst<M1, E0>, OnConst<M1, Null>, OnConst<M2, int>, OnConst<M3, int>, OnConst<M4, int>, OnConst<M4, E0>, OnConst<M4, E1>, OnConst<M5, int>, OnConst<M6, int>, OnConst<M7, int>, OnConst<M8, int>, OnConst<M9, int>, OnConst<Fn, int>, OnConst<No, int>, OnConst<int, int>);
+    row(51, "1101101111001111100", OnLvalue<M0, int>, OnLvalue<M0, E0>, OnLvalue<M0, E1>, OnLvalue<M1, int>, OnLvalue<M1, E0>, OnLvalue<M1, Null>, OnLvalue<M2, int>, OnLvalue<M3, int>, OnLvalue<M4, int>, OnLvalue<M4, E0>, OnLvalue<M4, E1>, OnLvalue<M5, int>, OnLvalue<M6, int>, OnLvalue<M7, int>, OnLvalue<M8, int>, OnLvalue<M9, int>, OnLvalue<Fn, int>, OnLvalue<No, int>, OnLvalue<int, int>);
+    row(52, "1101101111000011100", OnTemporary<M0, int>, OnTemporary<M0, E0>, OnTemporary<M0, E1>, OnTemporary<M1, int>, OnTemporary<M1, E0>, OnTemporary<M1, Null>, OnTemporary<M2, int>, OnTemporary<M3, int>, OnTemporary<M4, int>, OnTemporary<M4, E0>, OnTemporary<M4, E1>, OnTemporary<M5, int>, OnTemporary<M6, int>, OnTemporary<M7, int>, OnTemporary<M8, int>, OnTemporary<M9, int>, OnTemporary<Fn, int>, OnTemporary<No, int>, OnTemporary<int, int>);
+    row(53, "010001001000", Store<K0>, Store<K1>, Store<K2>, Store<K3>, Store<K4>, Store<K5>, Store<K6>, Store<K7>, Store<int*>, Store<const int*>, Store<int[2]>, Store<const int[2]>);
+    row(54, "011001001010", StoreL<K0>, StoreL<K1>, StoreL<K2>, StoreL<K3>, StoreL<K4>, StoreL<K5>, StoreL<K6>, StoreL<K7>, StoreL<int*>, StoreL<const int*>, StoreL<int[2]>, StoreL<const int[2]>);
+    row(55, "011000001010", StoreAt<K0>, StoreAt<K1>, StoreAt<K2>, StoreAt<K3>, StoreAt<K4>, StoreAt<K5>, StoreAt<K6>, StoreAt<K7>, StoreAt<int*>, StoreAt<const int*>, StoreAt<int[2]>, StoreAt<const int[2]>);
+    row(56, "011001001010", Add<K0>, Add<K1>, Add<K2>, Add<K3>, Add<K4>, Add<K5>, Add<K6>, Add<K7>, Add<int*>, Add<const int*>, Add<int[2]>, Add<const int[2]>);
+    row(57, "011001001010", Step<K0>, Step<K1>, Step<K2>, Step<K3>, Step<K4>, Step<K5>, Step<K6>, Step<K7>, Step<int*>, Step<const int*>, Step<int[2]>, Step<const int[2]>);
+    return failed ? failed : 42;
+}

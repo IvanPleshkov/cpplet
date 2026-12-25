@@ -66,7 +66,8 @@ public:
         if (e.is_dependent || bound || e.children.empty() || !e.children[0]) return false;
         if (operand_names_no_one_function(e)) return true;
         switch (e.kind) {
-        case NodeKind::CallExpr: return !tree_has_dependent_name_ref(e) && conversion_refused(e);
+        case NodeKind::CallExpr:
+            return !tree_has_dependent_name_ref(e) && (conversion_refused(e) || object_call_refused(e));
         case NodeKind::NewExpr: return !tree_has_dependent_name_ref(e) && new_refused(e);
         case NodeKind::ThrowExpr: return !tree_has_dependent_name_ref(e) && throw_refused(e);
         case NodeKind::DeleteExpr: return !tree_has_dependent_name_ref(e) && delete_refused(e);
@@ -735,6 +736,35 @@ private:
         return scalar_refuses(target, to, from, /*braced=*/true);
     }
 
+    // `x(a)` for an object `x` that no name stands for, `make()(a)` ([expr.call]/1, [over.call.object]).
+    bool object_call_refused(const Node& e) {
+        if (e.children.size() != 2 || !e.children[1] || e.children[1]->kind != NodeKind::ArgList) return false;
+        const Node& callee = *ast_helpers::peel_parens(e.children[0].get());
+        if (callee.kind != NodeKind::CallExpr && callee.kind != NodeKind::NamedCast && callee.kind != NodeKind::CastExpr
+            && callee.kind != NodeKind::SubscriptExpr) return false;
+        const Operand object = operand(callee);
+        if (!object.type || object.view.kind == Kind::Unknown) return false;
+        if (object.view.kind != Kind::Class)
+            return target_of(object.view).kind != Kind::Function && target_of(object.view).kind != Kind::Unknown;
+        std::vector<Operand> given;
+        std::vector<const Node*> types;
+        for (const NodePtr& a : e.children[1]->children) {
+            if (!a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::InitList) return false;
+            given.push_back(operand(*a));
+            if (!given.back().type || given.back().zero || given.back().view.kind == Kind::Unknown) return false;
+            types.push_back(given.back().type.get());
+        }
+        const CallOperatorPick pick = pick_call_operator_of_type(*object.type, types, st_, scope_);
+        if (pick.kind == CallOperatorPick::Undecided && object.view.core->kind == NodeKind::TemplateId) waits_ = true;
+        return (pick.kind == CallOperatorPick::NoOperator || (pick.kind == CallOperatorPick::None && !in_class()))
+            && operators_read(*object.view.named)
+            && std::all_of(pick.conversions.begin(), pick.conversions.end(), [&](const auto& c) {
+                   const TypeView to = c.type && !c.is_template ? view(*c.type, object.view.named->introduced_scope)
+                                                                : TypeView{};
+                   return to.kind != Kind::Unknown && target_of(to).kind != Kind::Unknown
+                       && target_of(to).kind != Kind::Function; });
+    }
+
     // Is `to` a scalar type that the operand does not initialise?
     bool scalar_refuses(const Node& target, const TypeView& to, const Operand& from, bool braced) {
         const TypeView& f = from.view;
@@ -1151,6 +1181,7 @@ private:
             default: return false;
             }
         }
+        if (use == Use::Step && names_what_is_const(*e.children[0])) return true;
         const TypeView t = value_type(*e.children[0]);
         return built_in_unary_refuses(t, use)
             && no_operator_function(args, t, nullptr, "operator" + std::string(punct_spelling(e.punct_id)));
@@ -1183,6 +1214,7 @@ private:
 
     bool binary_refused(const Node& e) {
         using P = PunctuatorId;
+        if ((e.punct_id == P::Assign || compound_assignment(e.punct_id)) && names_what_is_const(*e.children[0])) return true;
         switch (e.punct_id) {
         case P::DotStar: case P::ArrowStar: return pointer_to_member_refused(e);
         case P::Assign:
@@ -1216,6 +1248,27 @@ private:
             return none(false, "operator<=>") && none(true, "operator<=>");
         default: return true;
         }
+    }
+
+    // `*a` or `a[i]` where the class of `a` converts to pointers to const alone.
+    bool names_what_is_const(const Node& e) {
+        const Node& x = *ast_helpers::peel_parens(&e);
+        const bool star = x.kind == NodeKind::UnaryOp && x.punct_id == PunctuatorId::Star && x.children.size() == 1;
+        if ((!star && x.kind != NodeKind::SubscriptExpr) || !x.children[0]) return false;
+        const TypeView a = value_type(*x.children[0]);
+        std::vector<TypeView> given;
+        if (a.kind != Kind::Class || !offers(a, false, given)) return false;
+        given.erase(std::remove_if(given.begin(), given.end(),
+                                   [&](const TypeView& t) { return target_of(t).kind == Kind::None && !made_to_ask(t); }),
+                    given.end());
+        std::vector<const Node*> args{x.children[0].get()};
+        if (!star) args.push_back(x.children[1].get());
+        const TypeView index = star ? TypeView{} : value_type(*x.children[1]);
+        return !given.empty() && (star || index.kind == Kind::Arithmetic)
+            && std::all_of(given.begin(), given.end(), [&](const TypeView& t) {
+                   const TypeView to = target_of(t);
+                   return to.is_const && to.kind != Kind::Class && to.kind != Kind::Unknown && to.kind != Kind::None; })
+            && no_operator_function(args, a, star ? nullptr : &index, star ? "operator*" : "operator[]");
     }
 
     static bool compound_assignment(PunctuatorId op) {
