@@ -4154,6 +4154,7 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
                 reduce_inferred_alias_ids(full[k], st);
                 if (!full[k]) return nullptr;
                 if (!tree_is_fully_reduced(*full[k], &st)) {
+                    request_measured_classes(*full[k], st);
                     if (!binds_non_type_parameter(primary->template_decl_node, k)
                         || has_dependent(*full[k])) return nullptr;
                     value_waits = true;
@@ -4173,6 +4174,8 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
         // but the walk is marked, so a reader that must not take a
         // guess for a verdict (`try_reduce_alias_template_id_decided`,
         // the overload ranker) sees it.
+        if (sm.undecided)
+            for (const Node* a : spec_requested) if (a) request_measured_classes(*a, st);
         if (sm.undecided && value_waits) return nullptr;
         if (sm.undecided || (sm.ambiguous && sm.constraint_undecided)) ++g_undecided_alias_picks;
         // Several match while the constraints of one wait for a class: none is chosen yet.
@@ -9454,6 +9457,12 @@ bool request_class_instance(const Node& tid, SymbolTable& st) {
     }
     ++g_class_requests_waited_for;
     return true;
+}
+
+void request_measured_classes(const Node& n, SymbolTable& st) {
+    if ((n.kind == NodeKind::SizeofType || n.kind == NodeKind::SizeofExpr) && !n.children.empty() && n.children[0])
+        (void)request_class_instance(*n.children[0], st);
+    for (const NodePtr& c : n.children) if (c) request_measured_classes(*c, st);
 }
 
 bool request_qualifying_classes(const Node& n, SymbolTable& st) {

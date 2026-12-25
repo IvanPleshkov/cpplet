@@ -1,0 +1,53 @@
+// A specialization is chosen by the value a default argument is computed to: `S<int>` with
+// `class U = In<cf(sizeof(T))>` is `S<int, In<9>>` however its first argument is written, and the
+// size is that of an instance where `T` is one ([temp.arg]/4, [temp.spec.partial.match]).
+template <class A, class B> constexpr bool Same = false;
+template <class A> constexpr bool Same<A, A> = true;
+template <class A, class B> struct Is { static constexpr bool value = false; };
+template <class A> struct Is<A, A> { static constexpr bool value = true; };
+template <class T> struct Id { using type = T; static constexpr int v = sizeof(T); };
+template <class T> using Al = T;
+constexpr int cf(int a) { return a * 2 + 1; }
+template <class T> constexpr int sz() { return sizeof(T); }
+template <int N> struct In { static constexpr int v = N; };
+template <class... T> struct Tu { static constexpr int n = sizeof...(T); };
+struct Big { int a[4]; };
+template <class T> struct Bx { T a, b; };
+using P4 = Bx<Bx<short>>;
+
+template <class T, class U = In<cf(sizeof(T))>> struct Whole { static constexpr int v = 1; using t = char; };
+template <> struct Whole<int> { static constexpr int v = 2; using t = long long; };
+template <class T, class U = In<sz<T>()>> struct ByFn { static constexpr int v = 1; };
+template <> struct ByFn<int> { static constexpr int v = 2; };
+template <class T, class U = In<Id<T>::v>> struct ByMember { static constexpr int v = 1; };
+template <> struct ByMember<int> { static constexpr int v = 2; };
+template <class T, class U = In<(sizeof(T) > 4)>> struct Large { static constexpr int v = 1; using t = char; };
+template <class T> struct Large<T, In<1>> { static constexpr int v = 2; using t = int; };
+template <class T, class U = In<sizeof(T)>> struct Eight { static constexpr int v = 1; using t = char; };
+template <class T> struct Eight<T, In<8>> { static constexpr int v = 2; using t = int; };
+
+template <class T> int whole() { return Whole<typename Id<T>::type>::v; }
+template <class T> concept C = Same<typename Eight<Bx<T>>::t, int>;
+template <class T> requires Is<typename Eight<Bx<T>>::t, int>::value int f(T) { return 2; }
+int f(...) { return 1; }
+
+int main() {
+    if (Whole<typename Id<int>::type>::v != 2) return 50;
+    if (Whole<Al<int>>::v != 2) return 51;
+    if (Whole<decltype(1)>::v != 2) return 52;
+    if (Whole<typename Id<char>::type>::v != 1) return 53;
+    Whole<typename Id<int>::type> s;
+    if (s.v != 2) return 54;
+    if (sizeof(typename Whole<typename Id<int>::type>::t) != 8) return 55;
+    if (whole<int>() != 2 || whole<char>() != 1) return 56;
+    if (ByFn<typename Id<int>::type>::v != 2) return 57;
+    if (ByMember<typename Id<int>::type>::v != 2) return 58;
+    if (Large<Big>::v != 2 || Large<int>::v != 1) return 59;
+    if (!Same<typename Large<Tu<>>::t, char>) return 60;
+    if (!Same<typename Large<typename Id<Big>::type>::t, int>) return 61;
+    if (Eight<Bx<int>>::v != 2 || Eight<Bx<char>>::v != 1) return 62;
+    if (Eight<P4>::v != 2) return 63;
+    if (!C<int> || C<char>) return 64;
+    if (f(1) != 2 || f('a') != 1) return 65;
+    return 42;
+}

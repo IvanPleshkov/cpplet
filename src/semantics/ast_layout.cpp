@@ -257,6 +257,11 @@ bool type_shape(const Node& t, const Scope* scope, Ctx& c, int depth,
             const AstRecord* r = class_record(cls, c, depth + 1);
             if (!r && (!cls || cls->is_template))
                 r = class_record(class_instance_for_layout(t, c.st), c, depth + 1);
+            // Outside of the passes that make instances for a layout: one that exists.
+            if (!r && !cls && c.st.instance_registry()) {
+                cls = canonical_class_decl(class_decl_for_type(t, c.st, scope, c.st.instance_registry()));
+                if (cls && !cls->is_template) r = class_record(cls, c, depth + 1);
+            }
             if (!r) return false;
             out = target::TypeShape{};
             out.kind = K::Record;

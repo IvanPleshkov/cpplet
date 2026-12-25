@@ -2850,6 +2850,34 @@ bool try_match_spec_list(SymbolTable& st,
     return true;
 }
 
+// `template <> struct S<…>`: a specialisation with a head and no parameter.
+bool is_explicit_specialization(const Declaration& spec) {
+    const Node* const td = spec.template_decl_node;
+    return td && !td->children.empty() && td->children[0]
+        && td->children[0]->kind == NodeKind::TemplateParamList
+        && td->children[0]->children.empty();
+}
+
+// `template <> struct S<int>` of `template <class T, class U = In<sizeof(T)>> struct S` is
+// `S<int, In<4>>`: the default argument is compared by the value of its expression. Asked for an
+// explicit specialization, whose completed list names no parameter.
+bool matches_by_the_values_of_its_defaults(SymbolTable& st, const Declaration& primary, const Declaration& spec,
+                                           const std::vector<const Node*>& full,
+                                           const std::vector<const Node*>& requested_args,
+                                           std::vector<NodePtr>& storage, SpecMatch& out) {
+    const std::size_t written = spec.specialization_args->children.size();
+    if (!is_explicit_specialization(spec) || written >= full.size()
+        || std::find(full.begin(), full.end(), nullptr) != full.end()) return false;
+    std::vector<const Node*> evaluated = full;
+    for (std::size_t i = written; i < full.size(); ++i) {
+        NodePtr value = argument_with_values(st, primary, full, *full[i], i, nullptr);
+        if (!value) return false;
+        evaluated[i] = value.get();
+        storage.push_back(std::move(value));
+    }
+    return try_match_spec_list(st, spec, evaluated, requested_args, out, primary);
+}
+
 // The spec's list as the standard sees it: written args plus the
 // primary's defaults (#1280), and — when that misses — with every
 // nested short template-id completed as well (`completed_spec_patterns`,
@@ -2878,10 +2906,9 @@ bool try_match_spec(SymbolTable& st,
     storage.clear();
     const std::vector<const Node*> full = completed_spec_patterns(
         primary, spec, requested_args.size(), storage, st.target_info());
-    if (storage.empty()) return false;
     SpecMatch retry;
-    if (!try_match_spec_list(st, spec, full, requested_args, retry,
-                             primary)) {
+    if ((storage.empty() || !try_match_spec_list(st, spec, full, requested_args, retry, primary))
+        && !matches_by_the_values_of_its_defaults(st, primary, spec, full, requested_args, storage, retry)) {
         return false;
     }
     for (NodePtr& n : storage) retry.mapping_storage.push_back(std::move(n));
@@ -4180,13 +4207,6 @@ bool holds_non_deduced(const Node& n) {
         || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && holds_non_deduced(*c); });
 }
 
-// Ask for each class whose size the value `n` waits for: `sizeof(Bx<int>)`.
-void request_measured_classes(const Node& n, SymbolTable& st) {
-    if ((n.kind == NodeKind::SizeofType || n.kind == NodeKind::SizeofExpr) && !n.children.empty() && n.children[0])
-        (void)request_class_instance(*n.children[0], st);
-    for (const NodePtr& c : n.children) if (c) request_measured_classes(*c, st);
-}
-
 // `void_t<X...>`: what an alias template names whatever its arguments are.
 const Node* target_of_constant_alias(const Node& n) {
     if (n.kind != NodeKind::TemplateId || n.children.empty() || !n.children[0]) return nullptr;
@@ -4535,14 +4555,6 @@ static NodePtr array_with_element_cv(const Node& t, SymbolTable& st) {
         *slot = std::move(qualified);
     }
     return array;
-}
-
-// `template <> struct S<…>`: a specialisation with a head and no parameter.
-static bool is_explicit_specialization(const Declaration& spec) {
-    const Node* const td = spec.template_decl_node;
-    return td && !td->children.empty() && td->children[0]
-        && td->children[0]->kind == NodeKind::TemplateParamList
-        && td->children[0]->children.empty();
 }
 
 static bool is_undefined_explicit_specialization(const Declaration& spec) {

@@ -710,6 +710,9 @@ bool explicit_member_class_of(SymbolTable& st, const Declaration* primary, const
 // instance. True while the request waits for the next round; false when the instance
 // exists or cannot be made.
 bool request_class_instance(const Node& tid, SymbolTable& st);
+
+// Ask for each class whose size the value `n` waits for: `sizeof(Bx<int>)`.
+void request_measured_classes(const Node& n, SymbolTable& st);
 // The same for every class that qualifies a name in `n`, `H<int>` in `H<int>::t(0)`
 // ([temp.inst]/2); made at once where a pass allows it (`ClassInstancesForLayout`).
 bool request_qualifying_classes(const Node& n, SymbolTable& st);

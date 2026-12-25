@@ -2418,6 +2418,30 @@ bool name_types_of_decltype_aliases(NodePtr& n, SymbolTable& st, int hops = 0) {
     return named;
 }
 
+// `sz<Id<int>::type>()` in `n` is `sz<int>()`: a call is evaluated with the types it names.
+void name_types_given_to_called_templates(Node& n, SymbolTable& st) {
+    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::TemplateId && n.children[0]->children.size() == 2 && n.children[0]->children[1]) {
+        const long guesses = undecided_alias_pick_count();
+        for (NodePtr& a : n.children[0]->children[1]->children) {
+            NodePtr type = a && a->kind == NodeKind::QualifiedName ? member_alias_type_as_written(*a, st) : nullptr;
+            if (type && undecided_alias_pick_count() == guesses) a = std::move(type);
+        }
+    }
+    for (const NodePtr& c : n.children) if (c) name_types_given_to_called_templates(*c, st);
+}
+
+// Has the template, beside its partial specialization `picked`, one without parameters?
+bool explicit_specialization_beside(const SymbolTable& st, const Declaration& primary, const Declaration& picked) {
+    const auto without_parameters = [](const Declaration& d) {
+        const Node* const td = d.template_decl_node;
+        return td && !td->children.empty() && td->children[0] && td->children[0]->children.empty();
+    };
+    const auto& specs = st.specializations_of(&primary);
+    return !without_parameters(picked)
+        && std::any_of(specs.begin(), specs.end(), [&](const Declaration* d) { return d && without_parameters(*d); });
+}
+
 FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
                                           const Node& primary_tdecl,
                                           const Node& args,
@@ -2512,6 +2536,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
             auto holder = std::make_unique<Node>();
             holder->kind = NodeKind::TemplateArgList;
             holder->children.push_back(deep_copy(*r));
+            name_types_given_to_called_templates(*holder, *maps.st);
             fold_template_arg_constants(*holder, *maps.st);
             requested[i] = holder->children[0].get();
             pad_storage.push_back(std::move(holder));
@@ -2578,7 +2603,14 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         && undecided_alias_pick_count() != undecided_type_picks;
     if (spec_match.spec && spec_match.spec->ast_node
         && !first_match_guessed) {
-        return FoldSpecPick::Spec;
+        // `S<Id<int>::type>` with `U = In<sizeof(T)>`: `S<T, In<N>>` matches the arguments as
+        // written, `template <> struct S<int>` only their values.
+        if (values_exposed || !explicit_specialization_beside(*maps.st, *primary, *spec_match.spec)
+            || std::none_of(requested.begin(), requested.end(), [&](const Node* r) {
+                   return r && !any_dependent_name_ref(*r) && nested_nttp_arg_wants_evaluation(*r, *maps.ti, 0);
+               }))
+            return FoldSpecPick::Spec;
+        values_exposed = true;
     }
     // `S<int>::v` with `class D = decltype(V<X>::m)`: no answer before there is `V<int>`.
     if (waits_for_a_class && !first_match_guessed) {
@@ -2593,7 +2625,11 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         const InstanceRegistry* reg = maps.st->instance_registry();
         if (reg && !reg->root_ast()
             && (waits_for_a_class || std::any_of(requested.begin(), requested.end(),
-                           [&](const Node* r) { return r && holds_size_not_known_yet(*r, maps); }))) {
+                           [&](const Node* r) {
+                               // `S<Tu<>>::t` with `U = In<sizeof(T)>` too.
+                               const NodePtr full = r ? complete_defaulted_template_args(*r, *maps.ti) : nullptr;
+                               return r && holds_size_not_known_yet(full ? *full : *r, maps);
+                           }))) {
             spec_match = SpecMatch{};
             if (decided) *decided = false;
             return FoldSpecPick::Undecided;
@@ -9141,7 +9177,7 @@ bool pick_specialization_evaluating_args(
         return false;
     }
     const Node& params = *tdecl->children[0];
-    bool wants = false;
+    bool wants = false, sizes_known = false;
     std::vector<const Node*> requested = requested_args;
     std::vector<NodePtr> reduced;
     for (std::size_t i = 0; i < requested.size(); ++i) {
@@ -9170,7 +9206,26 @@ bool pick_specialization_evaluating_args(
             && params.children[i]->kind == NodeKind::TemplateTypeParam) {
             wants = nested_nttp_arg_wants_evaluation(*requested[i],
                                                      st.target_info());
+            // `In<sizeof(Bx<int>)>`: the size of a class with an instance needs no evaluation.
+            if (wants) {
+                NodePtr copy = deep_copy(*requested[i]);
+                fold_template_arg_constants(*copy, st);
+                if (!nested_nttp_arg_wants_evaluation(*copy, st.target_info())) {
+                    requested[i] = copy.get();
+                    reduced.push_back(std::move(copy));
+                    sizes_known = true;
+                    wants = false;
+                }
+            }
         }
+    }
+    if (!wants && sizes_known) {
+        SpecMatch known = select_specialization(st, primary, requested, enclosing ? *enclosing : EnclosingInstance{});
+        if (undecided) *undecided = known.undecided;
+        if (!known.spec) return false;
+        for (NodePtr& r : reduced) known.mapping_storage.push_back(std::move(r));
+        out = std::move(known);
+        return true;
     }
     if (!wants) return false;
     // #2172 — from here on a false answer is "undecided" unless the
