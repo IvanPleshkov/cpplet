@@ -1,0 +1,66 @@
+// The trailing requires-clause and the return type of a function template may name its parameter pack:
+// `f(a...)` has an argument for each element ([temp.variadic]/5).
+int one(int) { return 0; }
+int by_ref(int&) { return 0; }
+int by_rvalue(int&&) { return 0; }
+int two(int, char*) { return 0; }
+
+template <class... A> int call(A... a) requires requires { one(a...); } { return 7; }
+int call(...) { return 8; }
+template <class... A> int inner(A... a) requires (requires { one(a...); } && sizeof...(a) == 1) { return 7; }
+int inner(...) { return 8; }
+template <class... A> int count(A... a) requires (sizeof...(a) == 2) { return 7; }
+int count(...) { return 8; }
+template <class... A> int sum(A... a) requires requires { (a + ...); } { return 7; }
+int sum(...) { return 8; }
+template <class... A> int lvalue(A&&... a) requires requires { by_ref(a...); } { return 7; }
+int lvalue(...) { return 8; }
+template <class... A> int forward(A&&... a) requires requires { by_ref(static_cast<A&&>(a)...); } { return 7; }
+int forward(...) { return 8; }
+template <class... A> int rvalue(A... a) requires requires { by_rvalue(a...); } { return 7; }
+int rvalue(...) { return 8; }
+template <class T, class... A> int after(T t, A... a) requires requires { t(a...); } { return 7; }
+int after(...) { return 8; }
+template <class... A> auto returns(A... a) -> decltype(one(a...)) { return 7; }
+int returns(...) { return 8; }
+template <class... A> auto returns_each(const A&... a) -> decltype((one(a), ...)) { return 7; }
+int returns_each(...) { return 8; }
+int abbreviated(auto... a) requires requires { one(a...); } { return 7; }
+int abbreviated(...) { return 8; }
+template <class... A> char declared(A... a) requires (sizeof...(a) == 1);
+int declared(...);
+
+struct Object {
+    template <class... A> int operator()(A... a) const requires requires { one(a...); } { return 7; }
+    int operator()(...) const { return 8; }
+    template <class... A> auto method(A... a) const -> decltype(two(a...)) { return 7; }
+    int method(...) const { return 8; }
+};
+struct Made {
+    int k;
+    template <class... A> Made(A... a) requires requires { one(a...); } : k(7) {}
+    Made(...) : k(8) {}
+};
+template <class F, class... A> concept Can = requires(F f, A... a) { f(a...); };
+
+int main() {
+    if (call("") != 8 || call(1) != 7 || call() != 8 || call(1, 2) != 8 || call(2.5) != 7) return 50;
+    if (inner("") != 8 || inner(1) != 7 || inner(1, 2) != 8) return 51;
+    if (count(1) != 8 || count(1, 2) != 7 || count() != 8) return 52;
+    if (sum("", "") != 8 || sum(1, 2) != 7) return 53;
+    int i = 1;
+    if (lvalue("") != 8 || lvalue(i) != 7 || lvalue(1) != 7) return 54;
+    if (forward(1) != 8 || forward(i) != 7) return 55;
+    if (rvalue(1) != 8) return 56;
+    if (after(one, "") != 8 || after(one, 1) != 7 || after(1, 1) != 8) return 57;
+    if (returns("") != 8 || returns(1) != 7 || returns(1, 1) != 8) return 58;
+    if (returns_each("") != 8 || returns_each(1, 2) != 7) return 59;
+    if (abbreviated("") != 8 || abbreviated(1) != 7) return 60;
+    if (sizeof(declared("", 1)) != sizeof(int) || sizeof(declared(1)) != 1) return 61;
+    if (Object()("") != 8 || Object()(1) != 7 || Object()(1, 1) != 8) return 62;
+    if (Object().method(1, "") != 8 || Object().method(1, static_cast<char*>(nullptr)) != 7) return 63;
+    if (Made("").k != 8 || Made(1).k != 7) return 64;
+    auto closure = [](auto... a) requires requires { one(a...); } { return 7; };
+    if (Can<decltype(closure), const char*> || !Can<decltype(closure), int>) return 65;
+    return 42;
+}

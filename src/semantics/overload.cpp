@@ -9515,6 +9515,61 @@ static bool makes_a_constructor_by_value(const Declaration& cand, const Node& fn
         && class_decl_for_type(*made, st, scope, st.instance_registry()) == owner->owning_decl;
 }
 
+// `named` is `packs` with an entry for each function parameter pack `A... a` of `cand` that its trailing requires-clause
+// or the return type `ret_type` names: `*static_cast<int*>(nullptr)`, an object of the type, for the element `int`
+// ([temp.variadic]/5). False where they name none.
+static bool name_own_parameter_packs(const Declaration& cand, const Node& param_list, const Node* ret_type,
+                                     const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                                     SubstitutionPackMap& named, std::vector<NodePtr>& storage, SymbolTable& st) {
+    const Node* const trailing = cand.associated_constraints().trailing;
+    const Node* const returned = ret_type && ret_type->kind == NodeKind::DecltypeExpr ? ret_type : nullptr;
+    if (!trailing && !returned) return false;
+    bool any = false;
+    for (const NodePtr& p : param_list.children) {
+        if (!p || p->kind != NodeKind::ParamDecl || p->children.size() < 2 || !p->children[0] || !p->children[1]
+            || p->children[1]->kind != NodeKind::NameRef || p->children[1]->text.empty()) continue;
+        const Node& type = *p->children[0];
+        if (!p->is_pack && type.kind != NodeKind::PackExpansion) continue;
+        const std::string_view name = p->children[1]->text;
+        const std::function<bool(const Node&)> names_it = [&](const Node& n) {
+            return (n.kind == NodeKind::NameRef && n.text == name)
+                || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_it(*c); });
+        };
+        if (!(trailing && names_it(*trailing)) && !(returned && names_it(*returned))) continue;
+        const auto make = [&](NodeKind kind, NodePtr child) {
+            auto n = std::make_unique<Node>();
+            n->kind = kind;
+            n->start_loc = p->start_loc;
+            n->end_loc = p->end_loc;
+            if (child) n->children.push_back(std::move(child));
+            return n;
+        };
+        const NodePtr list = make(NodeKind::TemplateArgList, type.kind == NodeKind::PackExpansion
+            ? deep_copy(type) : make(NodeKind::PackExpansion, deep_copy(type)));
+        SubstitutionResult types = substitute(*list, mapping, packs, st.target_info());
+        if (!types.ok || !types.tree) continue;
+        std::vector<const Node*> elements;
+        bool known = true;
+        for (NodePtr& t : types.tree->children) {
+            known = known && t && t->kind != NodeKind::PackExpansion;
+            if (!known) break;
+            while (t->kind == NodeKind::ReferenceType && !t->children.empty() && t->children[0]) t = std::move(t->children[0]);
+            NodePtr cast = make(NodeKind::NamedCast, make(NodeKind::PointerType, std::move(t)));
+            cast->keyword_id = KeywordId::StaticCast;
+            cast->children.push_back(make(NodeKind::NullPtrLit, nullptr));
+            NodePtr object = make(NodeKind::UnaryOp, std::move(cast));
+            object->punct_id = PunctuatorId::Star;
+            elements.push_back(object.get());
+            storage.push_back(std::move(object));
+        }
+        if (!known) continue;
+        if (!any) named = packs;
+        named[name] = std::move(elements);
+        any = true;
+    }
+    return any;
+}
+
 int rank_template_candidate(const Declaration& cand,
                              const std::vector<const Node*>& args,
                              SymbolTable& st,
@@ -9757,6 +9812,11 @@ int rank_template_candidate(const Declaration& cand,
         return kRankIncompat;
 
     const SubstitutionContext written_in(written_scope(cand, st));
+    // The packs with the function's own `a...`, which the trailing requires-clause and the return type may name.
+    SubstitutionPackMap with_own_packs;
+    const SubstitutionPackMap& named_packs =
+        name_own_parameter_packs(cand, param_list, ret_type, out_mapping, out_pack_mapping, with_own_packs, out_storage, st)
+            ? with_own_packs : out_pack_mapping;
     // C++20 concepts: if the candidate has a constraint expression,
     // evaluate it against the deduced mapping. The evaluator
     // substitutes per-atom, so a failing sub-expression inside a
@@ -9779,7 +9839,7 @@ int rank_template_candidate(const Declaration& cand,
     // the instance. A caller that cannot wait (no `undecided`
     // out-parameter) keeps the old path.
     if (undecided && constraint_requests_pending(cand.associated_constraints(),
-                                                 out_mapping, out_pack_mapping,
+                                                 out_mapping, named_packs,
                                                  st, scope)) {
         *undecided = true;
         return kRankIncompat;
@@ -9788,7 +9848,7 @@ int rank_template_candidate(const Declaration& cand,
         const long waited_before = class_requests_waited_for();
         ConstraintResult cr = evaluate_associated_constraints(cand.associated_constraints(),
                                                     out_mapping,
-                                                    out_pack_mapping,
+                                                    named_packs,
                                                     st, scope);
         // A class the constraint names a member of has no instance yet.
         if (cr.undecided && undecided && class_requests_waited_for() != waited_before) {
@@ -9805,7 +9865,7 @@ int rank_template_candidate(const Declaration& cand,
             if (!cr.undecided && substitution_fails) *substitution_fails = true;
             if (!cr.undecided && constraint_failure
                 && unsatisfied_constraint_is_proof(cand.associated_constraints(),
-                                                   out_mapping, out_pack_mapping,
+                                                   out_mapping, named_packs,
                                                    cand.owning_scope)) {
                 *constraint_failure = true;
             }
@@ -9951,7 +10011,7 @@ int rank_template_candidate(const Declaration& cand,
         && ret_type->children.size() == 1
         && ret_type->children[0]) {
         SubstitutionResult sub = substitute(*ret_type->children[0],
-                                             out_mapping, out_pack_mapping, st.target_info());
+                                             out_mapping, named_packs, st.target_info());
         if (!sub.ok || !sub.tree) return kRankIncompat;
         // The decltype may name the function's own parameters
         // (`-> decltype(t.mem(), int())`); substitute the parameter
