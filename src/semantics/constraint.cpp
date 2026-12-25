@@ -1015,14 +1015,16 @@ bool every_name_is_bound(const Node& n) {
                        [](const NodePtr& c) { return !c || every_name_is_bound(*c); });
 }
 
+std::string address(const void* p) { return std::to_string(reinterpret_cast<std::uintptr_t>(p)); }
+
 std::size_t registry_size(const SymbolTable& st) {
     const InstanceRegistry* registry = st.instance_registry();
     return registry ? registry->entries().size() : 0;
 }
 
-// What the satisfaction of the concept `cd` depends on; empty when an
-// argument is dependent.
-std::string satisfaction_key(const Declaration& cd, const SubstitutionMap& mapping,
+// What the satisfaction of `constraint` depends on, a concept (`Declaration`) or a requires-expression
+// (its node and serial): empty when an argument is dependent.
+std::string satisfaction_key(std::string constraint, const SubstitutionMap& mapping,
                              const SubstitutionPackMap& packs, SymbolTable& st,
                              const Scope* scope) {
     SatisfactionCache& cache = satisfaction_cache();
@@ -1055,10 +1057,28 @@ std::string satisfaction_key(const Declaration& cd, const SubstitutionMap& mappi
         }
     }
     std::sort(parts.begin(), parts.end());
-    std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(&cd)) + '|'
-        + std::to_string(reinterpret_cast<std::uintptr_t>(closed ? nullptr : scope));
+    std::string key = std::move(constraint) + '|' + address(closed ? nullptr : scope);
     for (const std::string& part : parts) key += '|' + part;
     return key;
+}
+
+// The verdict that `evaluate` gives, computed once for each `key`. One that waits for an instance or
+// was cut short is not kept, and none outlives the next instance.
+template <class Evaluate>
+ConstraintResult kept_satisfaction(const std::string& key, const Node& atom, const SymbolTable& st,
+                                   const Evaluate& evaluate) {
+    if (key.empty()) return evaluate();
+    const auto& known = satisfaction_cache().satisfied;
+    if (const auto hit = known.find(key); hit != known.end())
+        return {hit->second, hit->second ? nullptr : &atom, false};
+    const long cuts = g_cut_evaluations, undecided = undecided_alias_pick_count();
+    const std::size_t instances = satisfaction_cache().instances;
+    const ConstraintResult result = evaluate();
+    SatisfactionCache& cache = satisfaction_cache();
+    if (!result.undecided && cuts == g_cut_evaluations && undecided == undecided_alias_pick_count()
+        && cache.st == &st && cache.instances == instances && registry_size(st) == instances)
+        cache.satisfied.emplace(key, result.satisfied);
+    return result;
 }
 
 // The scope `written` as the instance sees it whose body is evaluated in `scope`: a copy of a
@@ -1098,33 +1118,21 @@ ConstraintResult eval_concept_id(const Node& tid,
                                      scope)) {
         return {false, &tid};
     }
-    const std::string key = satisfaction_key(*cd, inner_mapping, inner_packs, st, scope);
-    if (!key.empty()) {
-        const auto& known = satisfaction_cache().satisfied;
-        const auto hit = known.find(key);
-        if (hit != known.end()) return {hit->second, hit->second ? nullptr : &tid, false};
-    }
-    // A concept whose satisfaction depends on itself has no value.
-    static thread_local int depth = 0;
-    if (depth >= 200) {
-        note_cut_evaluation();
-        return {true, nullptr, true};
-    }
-    const long cuts = g_cut_evaluations;
-    const std::size_t instances = satisfaction_cache().instances;
-    ++depth;
-    const Scope* const written = tid.requires_definition_scope;
-    const SubstitutionContext written_in(written && !scope_of_a_concept(written)
-        ? scope_in_instance(written, scope) : nullptr);
-    const ConstraintResult result = evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);
-    --depth;
-    SatisfactionCache& cache = satisfaction_cache();
-    if (!key.empty() && !result.undecided && cuts == g_cut_evaluations
-        && cache.st == &st && cache.instances == instances
-        && registry_size(st) == instances) {
-        cache.satisfied.emplace(key, result.satisfied);
-    }
-    return result;
+    return kept_satisfaction(satisfaction_key(address(cd), inner_mapping, inner_packs, st, scope), tid, st, [&]() -> ConstraintResult {
+        // A concept whose satisfaction depends on itself has no value.
+        static thread_local int depth = 0;
+        if (depth >= 200) {
+            note_cut_evaluation();
+            return {true, nullptr, true};
+        }
+        const Scope* const written = tid.requires_definition_scope;
+        const SubstitutionContext written_in(written && !scope_of_a_concept(written)
+            ? scope_in_instance(written, scope) : nullptr);
+        ++depth;
+        const ConstraintResult result = evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);
+        --depth;
+        return result;
+    });
 }
 
 bool is_type_shaped(NodeKind k) {
@@ -5596,8 +5604,15 @@ ConstraintResult evaluate_constraint(const Node& expr,
         }
     }
     if (expr.kind == NodeKind::RequiresExpr) {
-        return eval_requires_expr(expr, mapping, pack_mapping, st,
-                                  parameter_scope_of_atom(expr, mapping, pack_mapping, st, scope));
+        // Every candidate of a call asks the same requirement again. Its access checks may depend on
+        // the place that asks.
+        return kept_satisfaction(
+            satisfaction_key(address(&expr) + ':' + std::to_string(expr.serial) + ':' + address(scope) + ':'
+                                 + address(current_substitution_scope()), mapping, pack_mapping, st, scope),
+            expr, st, [&] {
+                return eval_requires_expr(expr, mapping, pack_mapping, st,
+                                          parameter_scope_of_atom(expr, mapping, pack_mapping, st, scope));
+            });
     }
     // Trait-style CallExpr (`__is_integral(T)` and friends) used as a
     // concept's whole body. Substitute against the mapping so a
