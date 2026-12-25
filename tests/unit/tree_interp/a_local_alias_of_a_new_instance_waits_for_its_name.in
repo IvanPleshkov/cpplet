@@ -1,0 +1,33 @@
+// [temp.spec.partial.match]: `Tr<I>` for a local `using I = char*;` of a function
+// template is `Tr<char*>`, the partial specialization, also where the template-id
+// around it depends on the parameter.
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+template <class T> struct Tr { using value = T; };
+template <class T> struct Tr<T*> { using value = T; };
+
+template <class X> bool local() { using I = char*; return Same<typename Tr<I>::value, X>::v; }
+template <class X> bool typedefed() { typedef char* I; return Same<X, typename Tr<I>::value>::v; }
+template <class X> bool two() { using J = char*; { using I = J; return Same<typename Tr<I>::value, X>::v; } }
+template <class X> bool nested() {
+    using I = char*;
+    return Same<Same<typename Tr<I>::value, X>, Same<X, X>>::v;
+}
+template <class X> bool pointer() { using I = char*; return Same<typename Tr<I*>::value, X*>::v; }
+template <class X> struct C {
+    using I = char*;
+    static bool f() { return Same<typename Tr<I>::value, X>::v; }
+    static constexpr bool k = Same<typename Tr<I>::value, X>::v;
+};
+
+int main() {
+    if (!local<char>()) return 50;
+    if (local<char*>()) return 51;
+    if (!typedefed<char>()) return 52;
+    if (!two<char>()) return 53;
+    if (!nested<char>()) return 54;
+    if (!pointer<char>()) return 55;
+    if (!C<char>::f() || C<char*>::f()) return 56;
+    if (!C<char>::k || C<char*>::k) return 57;
+    return 42;
+}
