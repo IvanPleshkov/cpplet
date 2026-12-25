@@ -1,0 +1,39 @@
+// The condition of `explicit((same_v<U, T> && ...))` for a `U...` and a `T...` of two
+// lengths: there is no such specialization ([temp.variadic]/8, [temp.deduct.general]/7),
+// and another constructor is chosen. The question whether the class can be converted had
+// no answer. 42 = right; 50 and up number the wrong check.
+template <class A, class B> constexpr bool to = __is_convertible_to(A, B);
+
+struct Implicit { Implicit(int) {} };
+struct Explicit { explicit Explicit(int) {} };
+
+template <class... T> struct Row {
+    int n = 0;
+    Row() {}
+    template <class... U>
+        requires (sizeof...(U) == sizeof...(T))
+    explicit(!(to<U&&, T> && ...)) Row(U&&...) : n(1) {}
+    template <class... U>
+        requires (sizeof...(U) == sizeof...(T))
+    explicit(!(to<const U&, T> && ...)) Row(const Row<U...>&) : n(2) {}
+    template <class... U>
+        requires (sizeof...(U) == sizeof...(T))
+    explicit(!(to<U&&, T> && ...)) Row(Row<U...>&&) : n(3) {}
+};
+
+int taken(Row<Implicit, int> r) { return r.n; }
+
+int main() {
+    if (!to<Row<int, int>, Row<Implicit, int>>) return 50;
+    if (to<Row<int, int>, Row<Explicit, int>>) return 51;
+    if (!to<const Row<int, int>&, Row<Implicit, int>>) return 52;
+    if (to<const Row<int, int>&, Row<Explicit, int>>) return 53;
+    if (!to<Row<int, int>, Row<long, int>>) return 54;
+    if (!to<Row<int>, Row<Implicit>>) return 55;
+    if (to<Row<int, int>, Row<int>>) return 56;
+    if (!__is_constructible(Row<Explicit, int>, Row<int, int>)) return 57;
+    const Row<int, int> r;
+    if (taken(r) != 2) return 58;
+    if (taken(Row<int, int>()) != 3) return 59;
+    return 42;
+}

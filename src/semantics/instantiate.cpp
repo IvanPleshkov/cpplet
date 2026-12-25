@@ -15289,6 +15289,12 @@ void print_instances(const InstanceRegistry& registry, std::ostream& out) {
     }
 }
 
+static bool holds_packs_of_two_lengths(const Node& n) {
+    return n.pack_length_mismatch || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
+        return c && holds_packs_of_two_lengths(*c);
+    });
+}
+
 // The same explicit(condition) answer is needed before overload viability
 // and after materialization; the primary's conservative bit is not final.
 bool template_specialization_is_explicit(const Node& td, bool written_explicit,
@@ -15306,6 +15312,9 @@ bool template_specialization_is_explicit(const Node& td, bool written_explicit,
                     continue;
                 auto result = substitute(*cond, mapping, packs, ti);
                 if (!result.ok || !result.tree) continue;
+                // `(is_same_v<U, T> && ...)` for packs of two lengths: there is no such
+                // specialization ([temp.variadic]/8), and nothing to wait for.
+                if (holds_packs_of_two_lengths(*result.tree)) return true;
                 if (semantics::explicit_condition_is_false(*result.tree, ti)) return false;
                 const Node* expression = result.tree.get();
                 while ((expression->kind == NodeKind::ParenExpr
