@@ -715,7 +715,9 @@ public:
         // statement only `e{…}` and `e()` do, `typename X<T>::I (x);`
         // declares.
         const bool in_expression = [&] {
-            if (t->kind != NodeKind::QualifiedName) return false;
+            if (t->kind != NodeKind::QualifiedName
+                && !(t->kind == NodeKind::TemplateId && !t->children.empty() && t->children[0]
+                     && t->children[0]->kind == NodeKind::QualifiedName)) return false;
             const Node* left = peek(p, i, -1);
             const Node* next = peek(p, i, 2);
             if (is_kw(left, KeywordId::New))
@@ -729,8 +731,17 @@ public:
                 || is_punct(left, PunctuatorId::Question)
                 || is_punct(left, PunctuatorId::LogicalNot)
                 || is_punct(left, PunctuatorId::Tilde)) return true;
-            if (is_punct(left, PunctuatorId::Colon)) return p.kind == NodeKind::Block
-                && is_punct(peek(p, i, 3), PunctuatorId::Semicolon);
+            // `(void)typename X<T>::I(2)`
+            if (left && left->kind == NodeKind::ParenGroup && left->children.size() == 1
+                && left->children[0] && is_type_kind(left->children[0]->kind)) return true;
+            if (is_punct(left, PunctuatorId::Colon)) {
+                if (p.kind == NodeKind::Block && is_punct(peek(p, i, 3), PunctuatorId::Semicolon)) return true;
+                for (long back = -2;; --back) {   // `b ? 1 : typename …`
+                    const Node* before = peek(p, i, back);
+                    if (!before || is_punct(before, PunctuatorId::Semicolon)) return false;
+                    if (is_punct(before, PunctuatorId::Question)) return true;
+                }
+            }
             if (left && left->kind == NodeKind::TokenPunct
                 && !is_punct(left, PunctuatorId::Less) && !is_punct(left, PunctuatorId::Comma)
                 && infix_precedence(left) > 0) return true;

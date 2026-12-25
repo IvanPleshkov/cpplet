@@ -1,0 +1,38 @@
+// `typename T::template in<int>{1}` and `typename T::num(k).f()` are expressions ([expr.type.conv]/1), also
+// at the start of a statement and after a cast; `typename T::template in<int> (x)(9);` declares.
+int made = 0;
+struct A {
+    struct num { int v; explicit num(int k) : v(k) { ++made; } int f() { made += 10; return v; } };
+    template <class U> struct in { U u; in(U k) : u(k) { ++made; } int g() { made += 100; return u; } template <class V> struct deep { V v; }; };
+    template <class U> struct plain { U u, w; };
+};
+template <class T> int braces() { made = 0; typename T::template in<int>{1}.g(); (void)typename T::template in<int>{1}; (void)typename T::template in<int>(1); return made; }
+template <class T> int plain(int k) {
+    made = 0;
+    typename T::num(k).f();
+    (void)typename T::num(k);
+    if (k) typename T::num(k).f();
+    return made;
+}
+template <class T> int cast() { return ((typename T::num)(1)).v + ((typename T::template in<int>)(2)).u; }
+template <class T> int value() { return typename T::template in<int>{3}.u + typename T::template in<int>(4).u; }
+template <class T> int list() { auto p = typename T::template plain<int>{1, 2}; return p.u * 10 + p.w; }
+template <class T> int heap() { auto* p = new typename T::template in<int>(5); int r = p->u; delete p; return r; }
+template <class T> int deep() { return typename T::template in<int>::template deep<int>{6}.v; }
+template <class T> int choice(bool b) { return b ? typename T::template in<int>(7).u : typename T::template in<int>{8}.u; }
+template <class T> int declares() { made = 0; typename T::template in<int> (x)(9); typename T::template in<int> y(1), z{2}; return x.u + y.u + z.u + made; }
+template <class T> int argument(typename T::template in<int> a, int b = typename T::template in<int>{1}.u) { return a.u + b; }
+template <class T> int calls() { return argument<T>(typename T::template in<int>{2}) + argument<T>(typename T::template in<int>(2), 3); }
+int main() {
+    if (braces<A>() != 103) return 50;
+    if (value<A>() != 7) return 51;
+    if (list<A>() != 12) return 52;
+    if (heap<A>() != 5) return 53;
+    if (deep<A>() != 6) return 54;
+    if (choice<A>(true) != 7 || choice<A>(false) != 8) return 55;
+    if (declares<A>() != 15) return 56;
+    if (calls<A>() != 8) return 57;
+    if (plain<A>(3) != 23) return 58;
+    if (cast<A>() != 3) return 59;
+    return 42;
+}

@@ -7629,6 +7629,39 @@ NodePtr infer_structured_binding_type(const Declaration& d, SymbolTable& st,
     return std::move(types[index]);
 }
 
+// An expression too begins with the keyword, `typename T::type(x).f()` ([expr.type.conv]/1): then it
+// goes, and its mark stays on the name. No declaration is left here to begin with one.
+static void drop_typename_before_expression(Node& block) {
+    for (std::size_t i = 0; i + 1 < block.children.size(); ++i) {
+        const Node* const kw = block.children[i].get();
+        if (!kw || kw->kind != NodeKind::TokenKw || kw->keyword_id != KeywordId::Typename) continue;
+        for (Node* e = block.children[i + 1].get(); e && !e->children.empty() && e->children[0];
+             e = e->children[0].get()) {
+            Node& first = *e->children[0];
+            if (e->kind != NodeKind::CallExpr
+                || (first.kind != NodeKind::QualifiedName && first.kind != NodeKind::TemplateId)) continue;
+            first.after_typename = true;
+            block.children.erase(block.children.begin() + static_cast<std::ptrdiff_t>(i));
+            break;
+        }
+    }
+}
+
+// `(typename T::type)(1)` is the cast `typename T::type(1)`.
+static void drop_parentheses_of_typename(Node& call) {
+    if (call.children.size() != 2 || !call.children[0] || call.children[0]->kind != NodeKind::ParenExpr
+        || call.children[0]->children.size() != 1 || !call.children[1]
+        || call.children[1]->kind != NodeKind::ArgList || call.children[1]->children.size() != 1) return;
+    for (const Node* n = call.children[0]->children[0].get(); n; n = n->children.empty() ? nullptr : n->children[0].get()) {
+        if (n->after_typename) {
+            NodePtr type = std::move(call.children[0]->children[0]);
+            call.children[0] = std::move(type);
+            return;
+        }
+        if (n->kind != NodeKind::QualifiedName && n->kind != NodeKind::TemplateId) return;
+    }
+}
+
 // #2240 — stamp each RequiresExpr and template-id with the nearest enclosing bound scope
 // (`NodePayload::requires_definition_scope`). No scope binding changes.
 static void bind_requires_expression_scopes(SymbolTable& st, const Node& n,
@@ -7669,6 +7702,8 @@ static void bind_requires_expression_scopes(SymbolTable& st, const Node& n,
     if ((n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::TemplateId) && current) {
         const_cast<Node&>(n).requires_definition_scope = current;
     }
+    if (n.kind == NodeKind::Block) drop_typename_before_expression(const_cast<Node&>(n));
+    if (n.kind == NodeKind::CallExpr) drop_parentheses_of_typename(const_cast<Node&>(n));
     for (const auto& c : n.children) {
         if (c) bind_requires_expression_scopes(st, *c, current);
     }

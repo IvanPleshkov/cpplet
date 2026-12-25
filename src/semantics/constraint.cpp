@@ -1490,6 +1490,19 @@ NodePtr bound_to_global_scope(const Node& name, SymbolTable& st, bool& known) {
     return bound;
 }
 
+// `t<int>` with the template pinned, for the id `C::template t<int>`.
+NodePtr id_of_member_template(const Node& id, const Declaration& member) {
+    auto head = std::make_unique<Node>();
+    head->kind = NodeKind::NameRef;
+    head->text = member.name;
+    head->resolved_decl = const_cast<Declaration*>(&member);
+    auto type = std::make_unique<Node>();
+    type->kind = NodeKind::TemplateId;
+    type->children.push_back(std::move(head));
+    type->children.push_back(deep_copy(*id.children[1]));
+    return type;
+}
+
 // Does `name`, `A::B::m`, name a member of the class before the last `::`, looked for in
 // that class (an instance, through aliases) and its bases, and is it what is wanted? A type is
 // accessible from `from` ([expr.prim.req.type], [temp.deduct.general]/8). Undecided
@@ -1504,17 +1517,17 @@ NodePtr type_of_member_alias_id(const Node& id, const Declaration& member, Symbo
     const Node* const declared = member.template_decl_node ? template_wrapped_decl(*member.template_decl_node) : nullptr;
     if (!declared || declared->kind != NodeKind::UsingAliasDecl
         || id.kind != NodeKind::TemplateId || id.children.size() != 2 || !id.children[1]) return nullptr;
-    auto head = std::make_unique<Node>();
-    head->kind = NodeKind::NameRef;
-    head->text = member.name;
-    head->resolved_decl = const_cast<Declaration*>(&member);
-    auto type = std::make_unique<Node>();
-    type->kind = NodeKind::TemplateId;
-    type->children.push_back(std::move(head));
-    type->children.push_back(deep_copy(*id.children[1]));
+    NodePtr type = id_of_member_template(id, member);
     const NodePtr written = deep_copy(*type);
     reduce_inferred_alias_ids(type, st);
     return type && !types_equal(*type, *written) ? std::move(type) : nullptr;
+}
+
+// The type `C::template t<int>`, whose template is `member`.
+NodePtr type_of_member_template_id(const Node& id, const Declaration& member, SymbolTable& st) {
+    const Node* const declared = member.template_decl_node ? template_wrapped_decl(*member.template_decl_node) : nullptr;
+    return declared && declared->kind == NodeKind::ClassDecl ? id_of_member_template(id, member)
+                                                             : type_of_member_alias_id(id, member, st);
 }
 
 Named member_is_named(const Node& name, MemberWanted wanted, SymbolTable& st, const Scope* scope,
@@ -1623,7 +1636,9 @@ Named member_is_named(const Node& name, MemberWanted wanted, SymbolTable& st, co
         answer = Named::Yes;
         const Declaration* found = nullptr;
         for (const Declaration* d : *hit)
-            if (d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias)) found = d;
+            // (A made `t<int>` stands beside its template `t`.)
+            if (d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias)
+                && !(last->kind == NodeKind::TemplateId && found && found->template_decl_node)) found = d;
         if (named_member && i + 1 == n) *named_member = {found, members};
         const Named kind = members_are_wanted(*hit, must_be_type ? MemberWanted::Type : wanted,
                                               last->kind == NodeKind::TemplateId);
@@ -1698,16 +1713,23 @@ NodePtr type_named_by(const Declaration* member) {
     return name;
 }
 
-// `typename C::t(1)`, `typename C::t{}`: puts the type that `C::t` names there.
+// `typename C::t(1)`, `typename C::t{}`: puts the type that `C::t` names there, and for `C::template t<int>`
+// anywhere the id of the class template or what the alias stands for.
 void name_constructed_types(Node& e, SymbolTable& st, const Scope* scope) {
     if (e.kind == NodeKind::RequiresExpr || e.kind == NodeKind::LambdaExpr) return;
-    for (const NodePtr& c : e.children)
-        if (c) name_constructed_types(*c, st, scope);
-    if (e.kind != NodeKind::CallExpr || e.children.empty() || !e.children[0]
-        || e.children[0]->kind != NodeKind::QualifiedName) return;
-    NamedMember named;
-    if (member_is_named_in_made_class(*e.children[0], MemberWanted::Any, st, scope, nullptr, &named) != Named::Yes) return;
-    if (NodePtr type = type_named_by(named.type)) e.children[0] = std::move(type);
+    for (NodePtr& c : e.children) {
+        if (!c) continue;
+        name_constructed_types(*c, st, scope);
+        const bool constructed = e.kind == NodeKind::CallExpr && &c == &e.children[0] && c->kind == NodeKind::QualifiedName;
+        const Node* const head = c->kind == NodeKind::TemplateId && c->children.size() == 2 ? c->children[0].get() : nullptr;
+        if (!constructed && (!head || head->kind != NodeKind::QualifiedName || head->resolved_decl
+                             || head->children.empty() || head->children.back()->resolved_decl)) continue;
+        NamedMember named;
+        if (member_is_named_in_made_class(*c, MemberWanted::Any, st, scope, nullptr, &named) != Named::Yes
+            || !named.type) continue;
+        NodePtr type = constructed ? type_named_by(named.type) : type_of_member_template_id(*c, *named.type, st);
+        if (type) c = std::move(type);
+    }
 }
 
 // Where `C::m` or `object.m` stands in an expression.
@@ -1816,17 +1838,6 @@ bool names_misused_member(const Node& e, MemberUse use, SymbolTable& st, const S
     for (std::size_t k = first; k < e.children.size(); ++k)
         if (child(k, as)) return true;
     return false;
-}
-
-// An expression whose first child is the operand on its left.
-bool starts_an_expression(NodeKind kind) {
-    switch (kind) {
-    case NodeKind::CallExpr: case NodeKind::MemberAccess: case NodeKind::SubscriptExpr: case NodeKind::BinaryOp:
-    case NodeKind::PostfixUnaryOp: case NodeKind::TernaryExpr: case NodeKind::CommaExpr:
-        return true;
-    default:
-        return false;
-    }
 }
 
 // Does `n` name a member of a template parameter whose argument is no class
@@ -3805,19 +3816,6 @@ ConstraintResult eval_requires_expr(const Node& re,
             const Node* next = body.children[i + 1].get();
             if (next->kind == NodeKind::ExprStmt && !next->children.empty()) {
                 const Node& type_expr = *next->children[0];
-                // `typename T::t(1);`, `typename T::t().m;` are expressions.
-                if (!type_expr.children.empty() && starts_an_expression(type_expr.kind)) {
-                    const NodePtr e = deep_copy(type_expr);
-                    Node* type = e.get();
-                    while (starts_an_expression(type->kind) && !type->children.empty() && type->children[0])
-                        type = type->children[0].get();
-                    type->after_typename = true;
-                    const SubstitutionResult made = substitute(*type, mapping, pack_mapping, st.target_info());
-                    if (!made.ok || !made.tree
-                        || member_is_named(*made.tree, MemberWanted::Type, st, eval_scope, access_scope) == Named::No
-                        || !check_substitute_ok(*e)) return {false, next};
-                    continue;
-                }
                 SubstitutionResult sub = substitute(type_expr, mapping,
                                                       pack_mapping, st.target_info());
                 if (!sub.ok || !sub.tree

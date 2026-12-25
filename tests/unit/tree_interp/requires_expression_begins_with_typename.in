@@ -1,0 +1,49 @@
+// `typename T::num(k);` in a requires-expression is an expression, a conversion, not a type-requirement
+// ([expr.prim.req.simple], [expr.type.conv]).
+template <class T> T&& dv();
+struct Converts { using num = int; operator int() const; };
+struct Not { using num = int; };
+struct ToClass { using num = Converts; };
+struct Object { struct num { explicit num(Object); int f(); num operator+(int); operator bool(); }; };
+struct Empty {};
+struct Templates { template <class U> struct of { U u; of(U k) : u(k) {} void f() {} }; };
+struct Aliases { template <class U> using of = Templates::of<U>; };
+template <class V> struct Inside { template <class U> struct of { U u; of(U k) : u(k) {} void f() {} }; };
+template <class T> concept Call = requires(T k) { typename T::num(k); };
+template <class T> concept Braces = requires(T k) { typename T::num{k}; };
+template <class T> concept Declval = requires { typename T::num(dv<T>()); };
+template <class T> concept Two = requires(T k) { typename T::num(k, k); };
+template <class T> concept Deref = requires(T k) { typename T::num(*k); };
+template <class T> concept Member = requires(T k) { typename T::num(k).f(); };
+template <class T> concept Plus = requires(T k) { typename T::num(k) + 1; };
+template <class T> concept Choice = requires(T k) { typename T::num(k) ? 1 : 2; };
+template <class T> concept Compound = requires(T k) { { typename T::num(k) }; };
+template <class T> concept Type = requires { typename T::num; };
+template <class T> concept Both = requires(T k) { typename T::num; typename T::num(k); };
+template <class T> concept Discarded = requires(T k) { (void)typename T::num(k); };
+template <class T> concept Parens = requires(T k) { (typename T::num)(k); };
+template <class T> concept Of = requires { typename T::template of<int*>(1); };
+template <class T> concept OfBraces = requires { typename T::template of<int*>{1}; };
+template <class T> concept OfMember = requires { typename T::template of<int*>(1).f(); };
+template <class T> concept OfCast = requires { static_cast<typename T::template of<int*>>(1); };
+template <class T> concept OfCStyle = requires { (typename T::template of<int*>)1; };
+template <class T> concept OfInt = requires { typename T::template of<int>(1).f(); };
+template <class T> concept OfNew = requires { new typename T::template of<int>{1}; };
+template <class T, class U = typename T::num> concept Name = requires(T k) { U(k); };
+
+template <class T> constexpr bool members = !Of<T> && !OfBraces<T> && !OfMember<T> && !OfCast<T> && !OfCStyle<T> && OfInt<T> && OfNew<T>;
+
+int main() {
+    if (!Call<Converts> || !Braces<Converts> || !Declval<Converts> || !Compound<Converts>) return 50;
+    if (Call<Not> || Braces<Not> || Declval<Not> || Compound<Not>) return 51;
+    if (Call<ToClass> || Braces<ToClass> || Declval<ToClass>) return 52;
+    if (!Call<Object> || !Member<Object> || !Plus<Object> || !Choice<Object>) return 53;
+    if (Member<Converts> || !Plus<Converts> || Plus<Not> || Choice<Not>) return 54;
+    if (Two<Converts> || Deref<Converts> || Call<Empty> || Type<Empty>) return 55;
+    if (!Type<Not> || Both<Not> || !Both<Converts>) return 56;
+    if (!Name<Converts> || Name<Not>) return 57;
+    if (!Discarded<Converts> || Discarded<Not> || !Parens<Converts> || Parens<Not>) return 58;
+    if (!members<Templates> || !members<Aliases> || !members<Inside<int>>) return 59;
+    if (OfInt<Empty>) return 60;
+    return 42;
+}
