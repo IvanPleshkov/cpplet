@@ -1,0 +1,49 @@
+// A type declared in a block is one from there to the end of the block
+// ([basic.scope.block]). In another function, where the name is a member of a
+// base or one declared further down, `a * b;` was read as a declaration.
+// g++ and clang++: 42.
+int alias() { using a = int; a x = 1; a* p = &x; return *p; }
+int old_alias() { typedef int c; c x = 1; c* p = &x; return *p; }
+int local_class() { struct a { int v; }; a x{1}; a* p = &x; { a* q = p; return q->v; } }
+int inner_block() { { using a = int; } int a = 2, b = 3, n = 0; { a * b; a * b, n = a; } return n; }
+int parameter() { using n = int; n x = 2; return x; }
+
+struct Base { int a = 2; };
+struct Members : Base {
+    int twice() { a * b; a * b; return n; }
+    int both() { a * b; a * b, n = c; return n; }
+    int later() { c & b; c && b, n = n + 1; return n; }
+    int in_a_lambda() { auto l = [this] { a * b; a * b, n = c + 1; return n; }; return l(); }
+    template <class T> int in_a_template(T b) { a * b; a * b, n = b; return n; }
+    int as_a_body() { if (!n) a * b; else a * b, n = 1; return n; }
+    int behind_a_label() { x: a * b; y: a * b, n = c; return n; }
+    int n = 4, b = 3, c = 7;
+};
+template <class T> struct Dependent : Base {
+    int both(T v) { a * b; a * b, n = v; return n; }
+    T n = 4, b = 3;
+};
+int named_in_parentheses(int (n)) { return n; }
+
+struct Nested {
+    int f() { e* b; int n = 4; b = &n; e* c = b; return *c; }     // declared further down, a type
+    using e = int;
+};
+int in_a_local_class() {
+    using a = int;
+    struct L { int f() { a* b; a n = 3; b = &n; return *b; } };
+    int n = 1;
+    auto l = [&] { a *b = &n, c = 5; { a* d = b; return *d + c; } };
+    return L().f() * 10 + l();
+}
+
+int main() {
+    if (alias() != 1 || old_alias() != 1 || local_class() != 1 || inner_block() != 2 || parameter() != 2) return 50;
+    if (Members().twice() != 4 || Members().both() != 7 || Members().later() != 5) return 51;
+    if (Members().in_a_lambda() != 8 || Members().in_a_template(6L) != 6) return 52;
+    if (Members().as_a_body() != 1 || Members().behind_a_label() != 7) return 53;
+    if (Dependent<int>().both(8) != 8 || Dependent<short>().both(9) != 9) return 54;
+    if (named_in_parentheses(3) != 3) return 55;
+    if (Nested().f() != 4 || in_a_local_class() != 36) return 56;
+    return 42;
+}

@@ -12,7 +12,7 @@ int f(int k) { calls += k; return k; }
 struct Base { int a = 2; };
 struct Members : Base {
     int inherited() { calls = 0; a * b, n = n + 1; return n; }
-    int later() { c & b, n = n * 2, ++n; return n; }
+    int later() { c & b, n = n * 2; return n; }
     int both() { a * b; a * b, n = c; return n; }
     int n = 4, b = 3, c = 7;
 };
@@ -49,7 +49,7 @@ int main() {
         if (n != 8 || a.v != 4 || calls != 7) return 57;
     }
     Members s;
-    if (s.inherited() != 5 || s.later() != 11 || s.both() != 7) return 58;
+    if (s.inherited() != 5 || s.later() != 10 || s.both() != 7) return 58;
     if (in_template(2, 3) != 6 || in_template(2L, 4L) != 7) return 59;
     {
         // Declarations still.

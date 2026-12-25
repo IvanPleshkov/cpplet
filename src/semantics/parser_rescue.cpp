@@ -575,13 +575,14 @@ NodePtr comma_continuation_operand(Node& n, const Node& head) {
 // `ExprStmt` `stmt`, at `i` or behind a label there, into the comma
 // expression the source spelled:
 // `ExprStmt(a * b)` + `VarDecl(a, c)` → `ExprStmt(CommaExpr(a * b, c))`.
-void absorb_comma_continuations(Node& stmt, ChildList& children, std::size_t i, const Node& head,
-                                const ValueScopes& scopes) {
+void absorb_comma_continuations(Node& stmt, ChildList& children, std::size_t i, bool continues,
+                                const Node& head, const ValueScopes& scopes) {
     std::vector<NodePtr> tail;
     std::size_t j = i + 1;
-    for (; j < children.size(); ++j) {
+    for (; continues && j < children.size(); ++j) {
         Node* n = children[j].get();
         if (!n || !is_comma_continuation(*n, head, scopes)) break;
+        continues = n->declaration_continues;
         tail.push_back(comma_continuation_operand(*n, head));
     }
     if (tail.empty()) return;
@@ -772,6 +773,16 @@ void append_split_operands(Node& stmt, ChildList& children, std::size_t i,
 
 using TypeNames = std::unordered_set<std::string_view>;
 
+// Is `name`, used here, declared as a type? `types` holds the types of the program that
+// are declared outside of a block: one in a block (`using a = int;` in another function)
+// is a type from there to the end of the block, and `scopes` holds those.
+bool is_declared_type(std::string_view name, const ValueScopes& scopes, const TypeNames& types) {
+    for (std::size_t k = scopes.size(); k-- > 0;)
+        for (const DeclaredName& declared : scopes[k])
+            if (declared.name == name && declared.is_type) return true;
+    return types.count(name) != 0;
+}
+
 // Is `a` in the type `a&&` or `a*` a value? A name that nothing in the program declares
 // as a type is one: also a member of a base, or of the class further down. A local
 // variable may have the name of a type of another scope.
@@ -780,7 +791,7 @@ bool refers_to_value(const Node& type, const ValueScopes& scopes, const TypeName
     if (name->kind == NodeKind::NameRef && is_local_variable(scopes, name->text)) return true;
     if (name->kind == NodeKind::QualifiedName && !name->children.empty())
         name = name->children.back().get();
-    return name && name->kind == NodeKind::NameRef && !types.count(name->text)
+    return name && name->kind == NodeKind::NameRef && !is_declared_type(name->text, scopes, types)
         && name->text.rfind("__builtin_", 0) != 0;      // `__builtin_va_list`
 }
 
@@ -948,15 +959,22 @@ bool names_concept(const Node* n, const TypeNames& concepts) {
     return n && n->kind == NodeKind::NameRef && concepts.count(n->text);
 }
 
-void collect_type_names(const Node& n, const TypeNames& concepts, TypeNames& out) {
+// Is `n`, a statement of a block when `parent` is one, the declaration of types?
+bool declares_block_type(const Node& n, NodeKind parent) {
+    return parent == NodeKind::Block
+        && (n.kind == NodeKind::ClassDecl || n.kind == NodeKind::EnumDecl
+            || n.kind == NodeKind::UsingAliasDecl || n.kind == NodeKind::TypedefDecl);
+}
+
+void collect_type_names(const Node& n, NodeKind parent, const TypeNames& concepts, TypeNames& out) {
     // `template <C T>` and `template <Same<int> T>` declare a type, but have the
     // shape of `template <E e>`.
     if (n.kind == NodeKind::TemplateNonTypeParam && n.children.size() > 1 && n.children[1]
         && n.children[1]->kind == NodeKind::NameRef && names_concept(n.children[0].get(), concepts))
         out.insert(n.children[1]->text);
-    add_declared_type_name(n, out);
+    if (!declares_block_type(n, parent)) add_declared_type_name(n, out);
     for (const auto& c : n.children) {
-        if (c) collect_type_names(*c, concepts, out);
+        if (c) collect_type_names(*c, n.kind, concepts, out);
     }
 }
 
@@ -1239,7 +1257,7 @@ void mark_deduced_function_instantiations(Node& node) {
 // Undo it when nothing anywhere in the translation unit declares `x` a
 // type (`TypeNames`) — a template parameter `x` keeps the function
 // type. `void(x)` is left alone: it has no object reading.
-void rescue_parenthesized_param_name(Node& pd, const TypeNames& types) {
+void rescue_parenthesized_param_name(Node& pd, const ValueScopes& scopes, const TypeNames& types) {
     if (pd.kind != NodeKind::ParamDecl || pd.children.size() != 1) return;
     Node* ptr = pd.children[0].get();
     if (!ptr || ptr->kind != NodeKind::PointerType
@@ -1260,7 +1278,7 @@ void rescue_parenthesized_param_name(Node& pd, const TypeNames& types) {
     const Node& name = *inner.children[0];
     if (name.kind != NodeKind::NameRef || name.text.empty()
         || name.keyword_id != KeywordId::Invalid
-        || types.count(name.text)) return;
+        || is_declared_type(name.text, scopes, types)) return;
     NodePtr type = std::move(fn->children[0]);
     NodePtr id = std::move(list.children[0]->children[0]);
     pd.children.clear();
@@ -1291,10 +1309,7 @@ void add_undeclared_variables(const Node& n, NodeKind parent, ValueScopes& scope
 // `enum a {…};`, `using a = …;`, `typedef … a;`. Asked before the node's own
 // frame opens, so they land in the block's.
 void add_block_type_names(const Node& n, NodeKind parent, ValueScopes& scopes) {
-    if (parent != NodeKind::Block || scopes.empty()
-        || (n.kind != NodeKind::ClassDecl && n.kind != NodeKind::EnumDecl
-            && n.kind != NodeKind::UsingAliasDecl
-            && n.kind != NodeKind::TypedefDecl)) return;
+    if (scopes.empty() || !declares_block_type(n, parent)) return;
     TypeNames names;
     add_declared_type_name(n, names);
     for (std::string_view name : names) {
@@ -1345,11 +1360,12 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
                  || (op != PunctuatorId::Invalid && holds_statements(node.kind)))
                 && refers_to_value(*c->children[0], scopes, types))) {
             const Node& head = *c->children[0]->children[0];
+            const bool continues = c->declaration_continues;    // else `a * b; a * c;`
             NodePtr& slot = (*holder)[at];
             slot = op != PunctuatorId::Invalid ? expr_stmt_from_decl(*c, op)
                                                : call_statement_from_decl(*c, call);
             holder->refresh_kind(at);
-            absorb_comma_continuations(*slot, children, i, head, scopes);
+            absorb_comma_continuations(*slot, children, i, continues, head, scopes);
             if (node.kind == NodeKind::Block) absorb_split_operands(*slot, children, i, head, scopes, types);
         } else if (node.kind == NodeKind::Block
                    && rescue_loose_head(children, i, scopes, types)) {
@@ -1357,7 +1373,7 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
             const Node* head = call_declarator_head(*c);
             const bool qualified = head && qualified_function_head(*head);
             if (qualified) head = head->children.back().get();
-            if (head && !types.count(head->text)
+            if (head && !is_declared_type(head->text, scopes, types)
                 && (qualified ? values.count(head->text) != 0
                               : is_known_value_or_function(scopes,
                                                            head->text))) {
@@ -1370,7 +1386,7 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
         }
         c = children[i].get();
         if (c->kind == NodeKind::ParamDecl) {
-            rescue_parenthesized_param_name(*c, types);
+            rescue_parenthesized_param_name(*c, scopes, types);
         }
         // A ParenGroup is transparent for parameter ownership: a
         // requires-expression keeps its ParamList inside one,
@@ -1394,7 +1410,7 @@ void parser_rescue(Node& root) {
     TypeNames concepts;
     collect_concept_names(root, concepts);
     TypeNames types;
-    collect_type_names(root, concepts, types);
+    collect_type_names(root, NodeKind::Root, concepts, types);
     ValueScopes scopes;
     TypeNames values;
     collect_value_names(root, values);
