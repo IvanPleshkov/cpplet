@@ -2621,7 +2621,15 @@ static int ics_rank_position(const Function& a, const Function& b,
         }
     }
     if (ra != rb) return 0;
-    if (ra && ta->ref_is_rvalue != tb->ref_is_rvalue) return 0;
+    if (ra && ta->ref_is_rvalue != tb->ref_is_rvalue) {
+        // The pointer that a closure converts to is an rvalue, which `F&&` binds before
+        // `const F&` (/3.2.3).
+        TypePtr at = arg_type;
+        if (at && at->kind == TypeKind::Reference) at = at->pointee;
+        const bool closure = pa == pb && pa->kind == TypeKind::Pointer && at
+            && at->kind == TypeKind::Struct && closure_has_function_pointer_conversion(at->class_def);
+        return !closure ? 0 : ta->ref_is_rvalue ? 1 : -1;
+    }
     // #2593 — two BY-VALUE non-class parameters. The scorer's pointer
     // band is one number for every pointer conversion, so what orders
     // them is the rank a function call gives the same argument

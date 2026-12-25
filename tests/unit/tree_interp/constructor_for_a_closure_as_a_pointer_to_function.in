@@ -1,0 +1,33 @@
+// The pointer to function that a closure converts to is an rvalue: a constructor
+// that takes `F&&` is better than one that takes `const F&`
+// ([over.ics.rank]/3.2.3). No constructor was chosen.
+#include <memory>
+using F = int (*)(int);
+struct One { int k; One(const F& f) : k(f(1)) {} One(F&& f) : k(f(1) + 10) {} };
+struct Two { int k; Two(int a, F&& f) : k(f(a) + 10) {} Two(int a, const F& f) : k(f(a)) {} };
+struct Lvalue { int k; Lvalue(F& f) : k(1) {} Lvalue(const F&) : k(2) {} };
+struct Member { Two t; Member() : t(3, [](int x) { return x; }) {} };
+int inc(int x) { return x + 1; }
+int freed = 0;
+struct B { int v = 42; };
+
+int main() {
+    One one([](int x) { return x + 4; });
+    if (one.k != 15) return 50;
+    auto closure = [](int x) { return x * 2; };
+    One named(closure), brace{closure};
+    if (named.k != 12 || brace.k != 12) return 51;
+    Two two(4, [](int x) { return x + 1; });
+    if (two.k != 15 || Two(4, closure).k != 18 || Member().t.k != 13) return 52;
+    F f = inc;
+    const F c = inc;
+    if (One(f).k != 2 || One(c).k != 2 || One(inc).k != 12 || Lvalue(f).k != 1 || Lvalue(c).k != 2) return 53;
+    Two* p = new Two(1, closure);
+    if (p->k != 12) return 54;
+    delete p;
+    {
+        std::unique_ptr<B, void (*)(B*)> owner(new B, [](B* b) { ++freed; delete b; });
+        if (owner->v != 42) return 55;
+    }
+    return freed == 1 ? 42 : 56;
+}
