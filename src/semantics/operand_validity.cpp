@@ -1021,10 +1021,50 @@ private:
         return scalar_refuses(target, to, from, /*braced=*/true);
     }
 
+    // A call through a pointer or a reference to a function of the type `function`, or through a pointer to a member
+    // function: each argument initializes its parameter ([expr.call]/6), and none has a default argument.
+    bool arguments_refused(const TypeView& function, const Node& given) {
+        const auto& args = given.children;
+        const Node* const list = function.core && function.core->kind == NodeKind::FunctionType
+            && function.core->children.size() > 1 ? function.core->children[1].get() : nullptr;
+        if (function.kind != Kind::Function || !list || list->kind != NodeKind::ParamList) return false;
+        std::vector<const Node*> types;
+        bool ellipsis = false;
+        for (const NodePtr& p : list->children) {
+            ellipsis |= p && p->kind == NodeKind::VariadicEllipsis;
+            if (!p || p->is_pack) return false;
+            if (p->kind != NodeKind::ParamDecl) continue;
+            if (p->children.empty() || !p->children[0]) return false;
+            types.push_back(p->children[0].get());
+        }
+        if (types.size() == 1 && view(*types[0]).kind == Kind::Void) types.clear();   // `int(void)`
+        for (const NodePtr& a : args)
+            if (!a || a->is_pack || a->kind == NodeKind::PackExpansion) return false;
+        if (args.size() < types.size() || (args.size() > types.size() && !ellipsis)) return true;
+        for (std::size_t i = 0; i < types.size(); ++i) {
+            if (args[i]->kind == NodeKind::InitList) {
+                if (list_provably_unconvertible(*args[i], *types[i], st_, scope_, scope_)) return true;
+                continue;
+            }
+            const Operand from = operand(*args[i]);
+            const bool closure = from.view.kind == Kind::Class && from.view.named->ast_node
+                && is_closure_class_decl(*from.view.named->ast_node);
+            if (!closure && initialises(*types[i], view(*types[i]), from, /*copy=*/true) == false) return true;
+        }
+        return false;
+    }
+
     // `x(a)` for an object `x` ([expr.call]/1, [over.call.object]).
     bool object_call_refused(const Node& e) {
         if (e.children.size() != 2 || !e.children[1] || e.children[1]->kind != NodeKind::ArgList) return false;
         const Node& callee = *ast_helpers::peel_parens(e.children[0].get());
+        if (callee.kind == NodeKind::BinaryOp && callee.children.size() == 2 && callee.children[1]
+            && (callee.punct_id == PunctuatorId::DotStar || callee.punct_id == PunctuatorId::ArrowStar)) {
+            const Operand member = operand(*callee.children[1]);
+            return member.view.kind == Kind::Member && !callee.resolved_decl && !member.view.core->children.empty()
+                && member.view.core->children[0]
+                && arguments_refused(view(*member.view.core->children[0]), *e.children[1]);
+        }
         switch (callee.kind) {
         case NodeKind::CallExpr: case NodeKind::NamedCast: case NodeKind::CastExpr: case NodeKind::SubscriptExpr:
         case NodeKind::CommaExpr: case NodeKind::TernaryExpr: break;
@@ -1041,8 +1081,11 @@ private:
         }
         const Operand object = operand(callee);
         if (!object.type || object.view.kind == Kind::Unknown) return object.view.incomplete;
-        if (object.view.kind != Kind::Class)
-            return target_of(object.view).kind != Kind::Function && target_of(object.view).kind != Kind::Unknown;
+        if (object.view.kind != Kind::Class) {
+            const TypeView function = target_of(object.view);
+            return function.kind == Kind::Function ? arguments_refused(function, *e.children[1])
+                                                   : function.kind != Kind::Unknown;
+        }
         std::vector<Operand> given;
         std::vector<const Node*> types;
         for (const NodePtr& a : e.children[1]->children) {

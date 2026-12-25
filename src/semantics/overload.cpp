@@ -16049,6 +16049,30 @@ bool list_argument_refused(const Declaration& d, const std::vector<const Node*>&
 bool uses_a_barred_conversion(const Declaration& d, const std::vector<const Node*>& args, SymbolTable& st,
                            const Scope* scope);
 
+// Does no conversion function of a class make what a scalar parameter, or a reference to a scalar or to an unrelated
+// class, takes of an argument ([over.best.ics]/6)? An `explicit` one does not, nor one that needs a non-const object.
+bool no_function_converts(const Declaration& d, const std::vector<const Node*>& args, SymbolTable& st, const Scope* scope) {
+    for (std::size_t i = 0; scope && i < args.size(); ++i) {
+        const Node* const p = args[i] ? param_type_at(d, static_cast<int>(i)) : nullptr;
+        const bool scalar = p && names_scalar_type(p, st, d.owning_scope, /*enums=*/true);
+        const Declaration* const to = p && !scalar && p->kind == NodeKind::ReferenceType
+            ? class_decl_for_type(*peel_ref_cv(*p).core, st, d.owning_scope, st.instance_registry()) : nullptr;
+        if (!p || tree_has_dependent_name_ref(*p) || (!scalar && !to)) continue;
+        const NodePtr source = probed_operand_type(*args[i], st, scope, nullptr);
+        const Declaration* const from = source
+            ? class_decl_for_type(*peel_ref_cv(*source).core, st, scope, st.instance_registry()) : nullptr;
+        if (!from || !from->ast_node || from->ast_node->kind != NodeKind::ClassDecl || from->is_template
+            || verdict_is_closure_class(from) || class_has_unfolded_operator_member(from)
+            || !context_is_unprivileged(*from, scope)
+            || (to && (to == from || to->is_template || !context_is_unprivileged(*to, scope)
+                       || concrete_base_relation(from, to, st) != BaseRelation::None))) continue;
+        bool undecided = false;
+        if (!can_construct_type(*p, {source.get()}, st, d.owning_scope, false, false, /*copy_init=*/true, &undecided)
+            && !undecided) return true;
+    }
+    return false;
+}
+
 // Is a call of a function `like`, but with the parameter types `params`, refused?
 bool signature_refused(const Declaration& like, std::vector<NodePtr> params, const std::vector<const Node*>& args,
                        const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope) {
@@ -16080,7 +16104,8 @@ bool signature_refused(const Declaration& like, std::vector<NodePtr> params, con
     plain.owning_scope = like.owning_scope;
     plain.is_static_member = like.is_static_member;
     return candidate_refused_by_proof(st, &plain, args, arg_types, {&plain}, scope)
-        || list_argument_refused(plain, args, st, scope) || uses_a_barred_conversion(plain, args, st, scope);
+        || list_argument_refused(plain, args, st, scope) || uses_a_barred_conversion(plain, args, st, scope)
+        || no_function_converts(plain, args, st, scope);
 }
 
 // Is the function that `d<tpl_args>` names refused as one written with those parameter types is?
@@ -31085,8 +31110,13 @@ ConvertedObject converted_object(const Node& target, const Declaration& cls, con
     const auto takes = [&](const Declaration* of, const Declaration* d) { return of == d || converts_to_base(d, of, st); };
     const Declaration* const from = class_of(argument, scope);
     if (!from || from->template_decl_node || takes(&cls, from)
-        || std::any_of(ctors.begin(), ctors.end(), [](const Declaration* d) { return d && d->is_template; })
         || class_has_no_conversion_function(*from, 0, &st, registry)) return {};
+    // A constructor template is compared only where it is none: `C(T*)` for an object of a class.
+    const NodePtr expression = probe_argument_expression(argument);
+    std::vector<NodePtr> types;
+    types.push_back(deep_copy(*expression->children[0]));
+    if (std::any_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
+            return d && d->is_template && !deduction_provably_fails(st, *d, {expression.get()}, types, scope); })) return {};
     const ProbeRefShape given = probe_ref_shape(argument);
     const Node* object = &argument;
     if (object->kind == NodeKind::ReferenceType && !object->children.empty()) object = object->children[0].get();
@@ -31102,7 +31132,8 @@ ConvertedObject converted_object(const Node& target, const Declaration& cls, con
     out.way = made == &cls && !returned.is_ref ? Way::Itself : Way::Glvalue;
     bool declares_copy = false, takes_result = false, rival = false, compared = false;
     for (const Declaration* ctor : ctors) {
-        if (!ctor || ctor->is_compiler_builtin || !ctor->ast_node || (copy_init && ctor->is_explicit)
+        if (!ctor || ctor->is_compiler_builtin || ctor->is_template || !ctor->ast_node
+            || (copy_init && ctor->is_explicit)
             || ctor_param_count(*ctor) == 0 || ctor_needs_arguments(*ctor) > 1) continue;
         const Node* const p0 = ctor_param_type_at(*ctor, 0);
         if (!p0) return {};

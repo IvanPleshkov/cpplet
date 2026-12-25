@@ -1,0 +1,54 @@
+// A call through a pointer or a reference to a function, through a pointer to a member function
+// or of `f<int>` initializes each parameter with its argument ([expr.call]/6): an `explicit`
+// conversion function, or one for a non-const object, does not convert ([over.best.ics]/6).
+template <class T> T&& dv() noexcept;
+struct Explicit { explicit operator int() const { return 1; } };
+struct ToPointer { template <class T> operator T*() const { return nullptr; } };
+struct NonConst { operator int() { return 3; } };
+struct Implicit { operator int() const { return 4; } };
+struct NoCopy { NoCopy(); NoCopy(const NoCopy&) = delete; };
+struct Num { int v; Num(int n) : v(n) {} };
+struct Other { };
+struct Agg { int a, b; };
+struct Obj { int k; int add(int x) { return k + x; } int sum(Num a, int b) const noexcept { return k + a.v + b; } };
+int twice(int x) { return 2 * x; }
+int over(int); int over(char*);
+template <class T> int id(T t) { return t; }
+template <class T, class U> int second(T, U);
+
+template <class P, class U> concept Ptr = requires (int (*p)(P)) { p(dv<U>()); };
+template <class P, class U> concept Deref = requires (int (*p)(P)) { (*p)(dv<U>()); };
+template <class P, class U> concept Ref = requires (int (&p)(P)) { p(dv<U>()); };
+template <class P, class U> concept Mem = requires (int (Obj::*p)(P), Obj o) { (o.*p)(dv<U>()); };
+template <class P, class U> concept Arrow = requires (int (Obj::*p)(P), Obj* o) { (o->*p)(dv<U>()); };
+template <class P, class U> concept Named = requires { id<P>(dv<U>()); };
+template <class U> concept Second = requires { second<int>(dv<U>(), 1); };
+template <class P, class U> concept All = Ptr<P, U> && Deref<P, U> && Ref<P, U> && Mem<P, U> && Arrow<P, U> && Named<P, U>;
+template <class P, class U> concept Some = Ptr<P, U> || Deref<P, U> || Ref<P, U> || Mem<P, U> || Arrow<P, U> || Named<P, U>;
+template <class T> int pick(T t, int (Obj::*p)(int), Obj o) requires requires { (o.*p)(t); } { return (o.*p)(t); }
+template <class T> int pick(T, ...) { return -1; }
+template <class T> concept Lists = requires (int (*p)(Agg), int (Obj::*m)(T), Obj o) { p({1, 2}); (o.*m)({}); };
+template <class T> concept TooLong = requires (int (*p)(Agg)) { p({T(), 2, 3}); };
+template <class T> concept Sets = requires (int (*p)(int (*)(T))) { p(over); p([](T) { return 1; }); };
+template <class T> concept Many = requires (int (*p)(T, ...), int (*q)(void)) { p(1, 2, 3); q(); };
+template <class T> concept TooMany = requires (int (Obj::*p)(T), Obj o) { (o.*p)(1, 2); };
+template <class T> concept TooFew = requires (int (Obj::*p)(T, int), Obj o) { (o.*p)(1); };
+template <class T> concept Quiet = requires (int (Obj::*p)(Num, T) const noexcept, const Obj o) { (o.*p)(1, 2); };
+template <class T> concept Text = requires (int (*p)(const T*), int (*q)(T*), T* t) { p("abc"); q(t); q(0); };
+
+int main() {
+    if (Some<int, Explicit> || Some<const int&, Explicit> || Some<bool, Explicit> || Second<Explicit>) return 50;
+    if (Some<int, ToPointer> || !All<int*, ToPointer> || !All<const char*, ToPointer>) return 51;
+    if (Some<int, const NonConst&> || !All<int, NonConst&> || !All<int, Implicit> || !Second<Implicit>) return 52;
+    if (Some<int, Other> || Some<int&, int> || Some<int*, int> || !All<int&, int&> || !All<double, int>) return 53;
+    if (Some<NoCopy, NoCopy&> || !All<const NoCopy&, NoCopy&> || !All<Num, int> || Some<Num, Implicit>) return 54;
+    if (Some<const Num&, ToPointer> || Some<Other&, Num&> || Some<Other&&, Explicit>) return 55;
+    if (!Lists<int> || TooLong<int> || !Sets<int> || !Many<int> || TooMany<int> || TooFew<int> || !Quiet<int> || !Text<char>) return 56;
+    if (pick(5, &Obj::add, Obj{10}) != 15 || pick(Implicit(), &Obj::add, Obj{10}) != 14) return 57;
+    if (pick(Explicit(), &Obj::add, Obj{10}) != -1 || pick(Other(), &Obj::add, Obj{10}) != -1) return 58;
+    const Obj c{1};
+    int (Obj::*sum)(Num, int) const noexcept = &Obj::sum;
+    int (*f)(int) = twice;
+    if ((c.*sum)(Implicit() + 1, 3) != 9 || f(Implicit()) != 8 || id<int>(Implicit()) != 4) return 59;
+    return 42;
+}
