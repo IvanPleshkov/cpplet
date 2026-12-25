@@ -151,15 +151,21 @@ public:
                 }
             }
         }
+        // The next live slot. A `-> T&` that has just folded leaves an empty
+        // one behind it, and a lambda that waits for the next pass loses the
+        // `(x)` of `return [](int& r) -> int& { … }(x);` to `expr-stmt`.
+        const auto next = [&p](std::size_t at) {
+            return at == SIZE_MAX ? at : index_alive_offset(p, at, 1);
+        };
         // C++23 P2173 attributes between the introducer and the rest
         // of the lambda apply to the synth `operator()`. Same for
         // attributes after the param list / specifiers. We absorb and
         // discard them — semantics doesn't act on per-operator
         // attributes for our parse-only model.
-        std::size_t after_intro = i + 1;
+        std::size_t after_intro = next(i);
         while (peek(p, after_intro)
                && peek(p, after_intro)->kind == NodeKind::AttributeList) {
-            ++after_intro;
+            after_intro = next(after_intro);
         }
         // C++20 explicit template-parameter list on a lambda:
         //   `[…] <template-parameter-list> [requires-clause] (params) …`
@@ -190,7 +196,7 @@ public:
             if (index_alive_offset(p, after_intro, 1) == j) return {};
             tparams_lt = after_intro;
             tparams_gt = j;
-            after_tparams = j + 1;
+            after_tparams = next(j);
         }
         // [expr.prim.lambda.general]/1 — a requires-clause may follow the
         // template-parameter-list: `[]<class U> requires (sizeof(U) == 4)
@@ -221,7 +227,7 @@ public:
                      && !no_param_list)) return {};
 
         std::size_t body_idx = no_param_list
-            ? after_tparams : after_tparams + 1;
+            ? after_tparams : next(after_tparams);
         bool is_static = false;
         bool spec_noexcept = false;
         NodePtr exception_condition;
@@ -239,18 +245,18 @@ public:
                 || is_kw(spec, KeywordId::Constexpr)
                 || is_kw(spec, KeywordId::Consteval)) {
                 if (is_kw(spec, KeywordId::Mutable)) is_mutable = true;
-                ++body_idx;
+                body_idx = next(body_idx);
                 return true;
             }
             if (is_kw(spec, KeywordId::Static)) {
                 is_static = true;
-                ++body_idx;
+                body_idx = next(body_idx);
                 return true;
             }
             // C++23 P2173 — attributes after the param list apply to
             // operator(). Absorbed silently.
             if (spec && spec->kind == NodeKind::AttributeList) {
-                ++body_idx;
+                body_idx = next(body_idx);
                 return true;
             }
             return false;
@@ -273,10 +279,10 @@ public:
         // Optional trailing return type `-> Type`.
         std::size_t ret_idx = SIZE_MAX;
         if (is_punct(peek(p, body_idx), PunctuatorId::Arrow)) {
-            const Node* rt = peek(p, body_idx + 1);
+            ret_idx = next(body_idx);
+            const Node* rt = peek(p, ret_idx);
             if (!rt || !is_type_kind(rt->kind)) return {};
-            ret_idx = body_idx + 1;
-            body_idx += 2;
+            body_idx = next(ret_idx);
         }
         std::size_t req_kw = SIZE_MAX;
         std::size_t req_last = SIZE_MAX;

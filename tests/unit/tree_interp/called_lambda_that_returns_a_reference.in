@@ -1,0 +1,41 @@
+// `return [](int& r) -> int& { return r; }(x);`: the parentheses behind the body
+// call the lambda ([expr.prim.lambda], [expr.call]) — with a `T&` or `T*` behind
+// the arrow as with a plain `T`.
+struct S { int m; S& self() { return *this; } };
+int cell = 5;
+
+int& one(int& x) { return [](int& r) -> int& { return r; }(x); }
+int other(int k) { return [&](int q) -> int& { return k += q, k; }(3) + 1; }
+int sum(int& x) { return 1 + [](int& r) -> const int& { return r; }(x); }
+int* ptr(int* p) { return [](int*& r) -> int*& { return r; }(p); }
+int elem(int* p) { return [](int* r) -> int* { return r + 1; }(p)[1]; }
+int member(S& s) { return [](S& r) -> S& { return r; }(s).self().m; }
+template<class T> T& any(T& x) { return [](T& r) noexcept -> T& { return r; }(x); }
+template<class T> T& gen(T& x) { return []<class U>(U& r) -> U& { return r; }(x); }
+
+int main() {
+    int x = 7;
+    int a[3] = {1, 2, 3};
+    S s{9};
+    one(x) = 8;
+    if (x != 8) return 50;
+    if (other(2) != 6) return 51;
+    if (sum(x) != 9) return 52;
+    if (ptr(a) != a || elem(a) != 3) return 53;
+    if (member(s) != 9) return 54;
+    any(x) = 10;
+    if (x != 10) return 55;
+    gen(x) = 11;
+    if (x != 11) return 56;
+    [](int& r) -> int& { return r; }(x) = 12;
+    if (x != 12) return 57;
+    int y = [](int& r) mutable -> int& { return ++r; }(x);
+    if (y != 13 || x != 13) return 58;
+    int& z = [](int) -> int& { return cell; }(0);
+    z = 6;
+    if (cell != 6) return 59;
+    y = [](int& r) -> int& { return r; }(x), y += 1;
+    if (y != 14) return 60;
+    if ([](int& r) -> int& { return r; }(x) != 13) return 61;
+    return 42;
+}
