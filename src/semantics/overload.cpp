@@ -28598,8 +28598,13 @@ bool is_only_a_friend(const Declaration& d, const target::TargetInfo& ti) {
     if (!d.declared_as_friend || !d.owning_scope) return false;
     const auto* const named = d.owning_scope->find_direct(d.name);
     return !named || std::none_of(named->begin(), named->end(), [&](const Declaration* x) {
-        return x && x != &d && x->kind == DeclKind::Function && !x->declared_as_friend
-            && function_param_lists_equal(&d, x, &ti);
+        if (!x || x == &d || x->kind != DeclKind::Function || x->declared_as_friend
+            || !function_param_lists_equal(&d, x, &ti)) return false;
+        // Templates that differ in the return type are two ([temp.over.link]/6).
+        const Node* const own = value_category::decl_return_slot(d);
+        const Node* const other = value_category::decl_return_slot(*x);
+        return !d.is_template || !x->is_template || !own || !other
+            || types_equal_modulo_tparams(*own, *other, tparam_index_map(&d), tparam_index_map(x));
     });
 }
 
