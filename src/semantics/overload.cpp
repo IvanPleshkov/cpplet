@@ -13296,7 +13296,13 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b,
         const Node* tb = ast_helpers::peel_cv(xb->children[0].get());
         if (!ta || !tb) return false;
         if (pinned_to_distinct_entities(*ta, *tb, cls)) return false;
-        if (!types_equal_modulo_tparams(*ta, *tb, ma, mb)
+        // [dcl.fct]/5: `T b[2]` declares a `T* b`.
+        const auto is_pointer = [](const Node& t) {
+            return (t.kind == NodeKind::ArrayType || t.kind == NodeKind::PointerType) && !t.children.empty() && t.children[0];
+        };
+        const bool adjusted = is_pointer(*ta) && is_pointer(*tb)
+            && (ta->kind == NodeKind::ArrayType || tb->kind == NodeKind::ArrayType);
+        if (!types_equal_modulo_tparams(adjusted ? *ta->children[0] : *ta, adjusted ? *tb->children[0] : *tb, ma, mb)
             && !(ti && !a->is_template && !b->is_template
                  && (same_canonical_type(*ta, *tb, *ti)
                      || builtin_param_types_same(ta, tb, *ti).value_or(false))))

@@ -1,0 +1,30 @@
+// [dcl.fct]/5: `T b[2]`, `T b[]` and `T* b` are one parameter type, also where a
+// function template is declared twice.
+template <class T> int f1(T a, T b[2]);
+template <class T> int f1(T a, T* b) { return a + b[0]; }
+template <class T> int f2(const T* b);
+template <class T> int f2(const T b[]) { return b[1]; }
+template <class T, int N> int f3(T b[N], int);
+template <class U, int M> int f3(U* b, int c) { return b[1] + M + c; }
+template <class T> int f4(T b[2][3]);
+template <class T> int f4(T (*b)[3]) { return b[0][1]; }
+
+// Two templates each.
+template <class T> int g1(T b[2][3]) { return 1; }
+template <class T> int g1(T (*b)[4]) { return 2; }
+template <class T> int g2(T b[]) { return 1; }
+template <class T> int g2(const T b[]) { return 2; }
+
+int main() {
+    int k[2] = {4, 5};
+    const int m[2] = {6, 7};
+    int n3[2][3] = {{4, 5}};
+    int n4[1][4] = {};
+    if (f1(3, k) != 7) return 50;
+    if (f2(k) != 5 || f2(m) != 7) return 51;
+    if (f3<int, 3>(k, 1) != 9) return 52;
+    if (f4(n3) != 5) return 53;
+    if (g1(n3) != 1 || g1(n4) != 2) return 54;
+    if (g2(k) != 1 || g2(m) != 2) return 55;
+    return 42;
+}
