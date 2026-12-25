@@ -1,0 +1,57 @@
+// [basic.lookup.unqual], [temp.arg.type]: in the members of `V<size_type>` the parameter `T` is the class
+// `size_type` of the program, not the alias `size_type` that `V` declares.
+#include <list>
+#include <vector>
+template <class T> struct V {
+    using size_type = unsigned long;
+    using value_type = T;
+    using reference = value_type&;
+    T t;
+    size_type count = 0;
+    void put(const T& x) { t = x; ++count; }
+    void put(T&& x) { t = x; count += 10; }
+    void set(const value_type& x) { t = x; }
+    void set(value_type&& x) { t = x; ++t.n; }
+    reference get() { return t; }
+};
+struct size_type { int n = 4; };
+struct value_type { int n = 4; };
+struct reference { int n = 1; };
+struct Node { int n = 2; };
+struct const_iterator { int n = 2; };
+enum class pointer : short { p = 3 };
+
+int main() {
+    V<size_type> v;
+    v.put(size_type{7});
+    if (v.t.n != 7 || v.count != 10 || v.get().n != 7) return 50;
+    const size_type c{8};
+    v.put(c);
+    v.put({9});
+    if (v.t.n != 9 || v.count != 21) return 51;
+    V<value_type> w;
+    w.set({6});
+    if (w.get().n != 7) return 52;
+    value_type l{1};
+    w.set(l);
+    if (w.get().n != 1) return 53;
+    V<reference> r;
+    r.set(reference{3});
+    r.put({5});
+    if (r.get().n != 5) return 54;
+    std::vector<size_type> a;
+    a.push_back({6});
+    a.push_back(size_type{7});
+    if (a[0].n * 10 + a[1].n != 67) return 55;
+    std::vector<const_iterator> b;
+    b.push_back(const_iterator{5});
+    b.insert(b.begin(), {3});
+    if (b[0].n * 10 + b[1].n != 35) return 56;
+    std::list<Node> d;
+    d.push_back({6});
+    d.push_front(Node{7});
+    if (d.front().n * 10 + d.back().n != 76) return 57;
+    std::vector<pointer> e(2, pointer::p);
+    if (sizeof(e[0]) != 2 || e[1] != pointer::p) return 58;
+    return 42;
+}
