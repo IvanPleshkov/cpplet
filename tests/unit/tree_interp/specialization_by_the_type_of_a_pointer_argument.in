@@ -1,0 +1,65 @@
+// `template <int* I> struct Q<I>` matches an argument of the type `int*` only: the type of the
+// parameter and that of the argument are compared ([temp.deduct.type]/8), so `Q<&d>` with
+// `double d` is the primary or another specialization.
+int gi;
+double gd;
+const int ci = 1;
+struct S { int a; double b; static int si; static double sd; };
+int S::si;
+double S::sd;
+int fi(int);
+double fd(int);
+struct B {};
+struct D : B {};
+D derived;
+B base;
+using Int = int;
+
+template <auto V> struct Q { static constexpr int k = 0; };
+template <int* I> struct Q<I> { static constexpr int k = 1; };
+template <double* I> struct Q<I> { static constexpr int k = 2; };
+template <auto V> struct R { static constexpr int k = 0; };
+template <Int* I> struct R<I> { static constexpr int k = 1; };
+template <auto V> struct F { static constexpr int k = 0; };
+template <int (*I)(int)> struct F<I> { static constexpr int k = 1; };
+template <auto V> struct M { static constexpr int k = 0; };
+template <int S::*I> struct M<I> { static constexpr int k = 1; };
+template <auto V> struct C { static constexpr int k = 0; };
+template <const int* I> struct C<I> { static constexpr int k = 1; };
+template <auto& V> struct L { static constexpr int k = 0; };
+template <int& I> struct L<I> { static constexpr int k = 1; };
+template <auto V> struct T { static constexpr int k = 0; };
+template <class X, X* I> struct T<I> { static constexpr int k = 1 + sizeof(X); };
+template <auto V> struct Base { static constexpr int k = 0; };
+template <B* I> struct Base<I> { static constexpr int k = 1; };
+template <auto V> struct Null { static constexpr int k = 0; };
+template <decltype(nullptr) I> struct Null<I> { static constexpr int k = 1; };
+
+int main() {
+    if (Q<&gi>::k != 1) return 50;
+    if (Q<&gd>::k != 2) return 51;
+    if (Q<3>::k != 0) return 52;
+    if (R<&gd>::k != 0) return 53;
+    if (R<&gi>::k != 1) return 54;
+    if (R<&S::si>::k != 1) return 55;
+    if (R<&S::sd>::k != 0) return 56;
+    if (R<&ci>::k != 0) return 57;
+    if (R<(int*)nullptr>::k != 1) return 58;
+    if (F<&fi>::k != 1) return 59;
+    if (F<fi>::k != 1) return 60;
+    if (F<&fd>::k != 0) return 61;
+    if (F<fd>::k != 0) return 62;
+    if (M<&S::a>::k != 1) return 63;
+    if (M<&S::b>::k != 0) return 64;
+    if (C<&ci>::k != 1) return 65;
+    if (L<gi>::k != 1) return 66;
+    if (L<gd>::k != 0) return 67;
+    if (T<&gd>::k != 1 + sizeof(double)) return 68;
+    if (T<&gi>::k != 1 + sizeof(int)) return 69;
+    if (T<5>::k != 0) return 70;
+    if (Base<&derived>::k != 0) return 71;
+    if (Base<&base>::k != 1) return 72;
+    if (Null<nullptr>::k != 1) return 73;
+    if (Null<0>::k != 0) return 74;
+    return 42;
+}

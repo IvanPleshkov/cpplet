@@ -12007,6 +12007,92 @@ NodePtr placeholder_nttp_type(const Node& arg, const target::TargetInfo& ti) {
     return t;
 }
 
+// Are `a` and `b`, the types of a non-type parameter and of its argument, provably two
+// types? Read level by level through pointers, member pointers, references, functions and
+// aliases down to arithmetic types and classes; anything else proves nothing.
+bool provably_two_types(const Node& a, const Node& b, const target::TargetInfo& ti, bool top = true, int depth = 0) {
+    if (depth > 16 || !t_ttp_symbols) return false;
+    const auto reach = [&](const Node& t, unsigned& cv) -> const Node* {
+        const Node* n = &t;
+        for (int hop = 0; n && hop < 16; ++hop) {
+            if (n->kind == NodeKind::QualifiedType && !n->children.empty()) {
+                cv |= n->keyword_id == KeywordId::Const ? 1u : n->keyword_id == KeywordId::Volatile ? 2u : 0u;
+                n = n->children[0].get();
+                continue;
+            }
+            if (n->kind != NodeKind::NameRef && n->kind != NodeKind::QualifiedName) return n;
+            const Node* const next = peel_type_alias_chain(n, *t_ttp_symbols, nullptr, t_ttp_symbols->instance_registry());
+            if (!next || next == n) return n;
+            n = next;
+        }
+        return n;
+    };
+    unsigned cv_a = 0, cv_b = 0;
+    const Node* const x = reach(a, cv_a);
+    const Node* const y = reach(b, cv_b);
+    if (!x || !y) return false;
+    if (!top && cv_a != cv_b) return true;
+    const auto class_of = [](const Node& n) -> const Declaration* {
+        const Declaration* d = n.resolved_decl;
+        if (!d && n.kind == NodeKind::QualifiedName && !n.children.empty() && n.children.back())
+            d = n.children.back()->resolved_decl;
+        return n.kind != NodeKind::TemplateId && d && d->kind == DeclKind::Type && !d->is_template && d->ast_node
+                && (d->ast_node->kind == NodeKind::ClassDecl || d->ast_node->kind == NodeKind::EnumDecl) ? d : nullptr;
+    };
+    const auto shape = [&](const Node& n) {
+        switch (n.kind) {
+        case NodeKind::PointerType: return 1;
+        case NodeKind::MemberPointerType: return 2;
+        case NodeKind::ReferenceType: return n.punct_id == PunctuatorId::Amp ? 3 : 4;
+        case NodeKind::FunctionType: return 5;
+        case NodeKind::BuiltinType: return n.keyword_id == KeywordId::Auto || n.keyword_id == KeywordId::Decltype ? 0 : 6;
+        case NodeKind::DecltypeExpr:   // `decltype(nullptr)`
+            return !n.children.empty() && n.children[0] && n.children[0]->kind == NodeKind::NullPtrLit ? 8 : 0;
+        default: break;
+        }
+        return class_of(n) ? 7 : 0;
+    };
+    const int form = shape(*x);
+    if (form == 0 || shape(*y) == 0) return false;
+    if (form != shape(*y)) return true;
+    if (form == 6) {
+        const auto i = canonical::integral_type_of_binding(x, ti), j = canonical::integral_type_of_binding(y, ti);
+        const auto f = semantics::float_kind_of(*x, ti), g = semantics::float_kind_of(*y, ti);
+        return (i && j && *i != *j) || (f && g && *f != *g) || (i && g) || (f && j)
+            || (x->keyword_id == KeywordId::Void) != (y->keyword_id == KeywordId::Void);
+    }
+    const auto two_classes = [&](const Node& c, const Node& d) {
+        return class_of(c) && class_of(d) && class_of(c)->name != class_of(d)->name;
+    };
+    if (form == 7) return two_classes(*x, *y);
+    if (form == 8) return false;
+    const auto parts = [&](std::size_t i, bool with_cv) {
+        return i < x->children.size() && i < y->children.size() && x->children[i] && y->children[i]
+            && provably_two_types(*x->children[i], *y->children[i], ti, !with_cv, depth + 1);
+    };
+    if (form != 5) return parts(0, true) || (form == 2 && x->children.size() == 2 && y->children.size() == 2
+                                             && two_classes(*x->children[1], *y->children[1]));
+    if (parts(0, true)) return true;
+    const auto parameters = [](const Node& f, std::vector<const Node*>& out) {
+        for (const auto& c : f.children) {
+            if (!c || c->kind != NodeKind::ParamList) continue;
+            for (const auto& p : c->children) {
+                if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.empty() || !p->children[0]) return false;
+                out.push_back(p->children[0].get());
+            }
+            if (out.size() == 1 && out[0]->kind == NodeKind::BuiltinType && out[0]->keyword_id == KeywordId::Void) out.clear();
+            return true;
+        }
+        return false;
+    };
+    std::vector<const Node*> p, q;
+    if (!parameters(*x, p) || !parameters(*y, q)) return false;
+    if (p.size() != q.size()) return true;
+    for (std::size_t i = 0; i < p.size(); ++i)
+        if (provably_two_types(*p[i], *q[i], ti, true, depth + 1)) return true;
+    return false;
+}
+
 bool names_unbound(const Node& n, const std::unordered_set<std::string_view>& names,
                    const SubstitutionMap& mapping, const SubstitutionPackMap* packs) {
     if (n.kind == NodeKind::NameRef && names.count(n.text) && !mapping.count(n.text)
@@ -12060,6 +12146,22 @@ bool match_nttp_slot_type(const Node& pattern, const Node* slot_params,
         actual = deduced.get();
     } else {
         actual = slot->children[0].get();
+        const Node& arg = *args[index];
+        const Node* const referent = actual->kind == NodeKind::ReferenceType && !actual->children.empty()
+            ? actual->children[0].get() : nullptr;
+        if (t_ttp_symbols && referent && referent->kind == NodeKind::BuiltinType && ast_helpers::is_auto_builtin(*referent)
+            && (arg.kind == NodeKind::NameRef || arg.kind == NodeKind::QualifiedName)) {
+            // `auto& V`: a reference to what the argument names.
+            NodePtr named = infer_operand_type(arg, *t_ttp_symbols, nullptr);
+            if (!named) return true;
+            deduced = std::make_unique<Node>();
+            deduced->kind = NodeKind::ReferenceType;
+            deduced->punct_id = actual->punct_id;
+            deduced->start_loc = arg.start_loc;
+            deduced->end_loc = arg.end_loc;
+            deduced->children.push_back(std::move(named));
+            actual = deduced.get();
+        }
     }
     if (!actual) return true;
     if (names_unbound(expected, names, mapping, pack_mapping)) {
@@ -12072,7 +12174,7 @@ bool match_nttp_slot_type(const Node& pattern, const Node* slot_params,
     }
     const auto e = nttp_type_class(expected, ti);
     const auto a = nttp_type_class(*actual, ti);
-    return !e || !a || *e == *a;
+    return (!e || !a || *e == *a) && !provably_two_types(expected, *actual, ti);
 }
 
 namespace {
