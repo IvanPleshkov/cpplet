@@ -7,6 +7,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/constraint.h"
 #include "semantics/resolve_auto.h"
+#include "semantics/specialize.h"
 #include "semantics/overload.h"
 #include "semantics/resolver.h"
 #include "semantics/intrinsics.h"
@@ -4665,7 +4666,8 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         const Node* w = template_wrapped_decl(*member);
         if (dbg) std::fprintf(stderr, "[conv-tmpl]   member tdecl wrapped kind=%d children=%zu\n",
                               w ? (int)w->kind : -1, w ? w->children.size() : 0);
-        if (!w || w->kind != NodeKind::FuncDef || w->children.size() < 2) continue;
+        // One without a definition can have a specialisation that has it.
+        if (!w || (w->kind != NodeKind::FuncDef && w->kind != NodeKind::FuncDecl) || w->children.size() < 2) continue;
         const Node& nm = *w->children[1];
         if (dbg) std::fprintf(stderr, "[conv-tmpl]   name kind=%d nchildren=%zu text=%s\n",
                               (int)nm.kind, nm.children.size(), std::string(nm.text).c_str());
@@ -5478,7 +5480,7 @@ std::vector<const Node*> Lowerer::ctor_templates_callable_with(
     for (const auto& body : cls->ast_back->children) {
         if (!body || body->kind != NodeKind::ClassBody) continue;
         for (const auto& member : body->children) {
-            if (!member || member->kind != NodeKind::TemplateDecl) continue;
+            if (!member || member->kind != NodeKind::TemplateDecl || is_constructor_specialization(*member)) continue;
             const Node* w = template_wrapped_decl(*member);
             if (!w || (w->kind != NodeKind::CtorDef
                        && w->kind != NodeKind::CtorDecl)) {
@@ -6016,7 +6018,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     };
     std::vector<Pass1Candidate> pass1;
     for (const auto& member : class_body->children) {
-        if (!member || member->kind != NodeKind::TemplateDecl) continue;
+        if (!member || member->kind != NodeKind::TemplateDecl || is_constructor_specialization(*member)) continue;
         // The wrapped ctor may sit one layer deeper inside a
         // `DeclModifierList` when the ctor carries modifiers
         // (`constexpr Cls(...)` / `explicit Cls(...)`).

@@ -14014,6 +14014,12 @@ Instance* materialize_one(const Node& template_decl,
         // name. Leave it intact — `register_ctor_or_dtor` adds the
         // Decl under the class's bare name, and we recover the
         // matching Decl by ast_node identity below. CB-72.
+        // An explicit specialisation has the arguments, `S<char>(char)`.
+        NodePtr& slot = inst->tree->children[0];
+        if (slot && slot->kind == NodeKind::TemplateId && !slot->children.empty()) {
+            NodePtr bare = std::move(slot->children[0]);
+            slot = std::move(bare);
+        }
     }
 
     // #556: an explicit specialization of one member replaces that

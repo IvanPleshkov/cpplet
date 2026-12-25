@@ -319,6 +319,7 @@ bool member_is_ctor_template(const Node& member, const Node** ctor_out,
     };
     const Node* ctor = nullptr;
     const Node* tparams = nullptr;
+    if (is_constructor_specialization(member)) return false;
     if (member.kind == NodeKind::TemplateDecl) {
         for (const auto& tc : member.children) {
             if (!tc) continue;
@@ -417,7 +418,7 @@ bool ctor_templates_provably_unguarded(const Class* cls) {
         // A requires-clause the parser left unfolded at class-body level
         // (`TemplateParamList` + `requires` loose in the body): unread.
         if (member->kind == NodeKind::TemplateParamList) return false;
-        if (member->kind != NodeKind::TemplateDecl) continue;
+        if (member->kind != NodeKind::TemplateDecl || is_constructor_specialization(*member)) continue;
         const Node* ctor = nullptr;
         bool params_plain = true;
         bool other = false;
@@ -484,7 +485,7 @@ void count_ctor_templates_by_explicitness(const Class* cls,
         return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
     };
     for (const auto& member : class_body->children) {
-        if (!member || member->kind != NodeKind::TemplateDecl) continue;
+        if (!member || member->kind != NodeKind::TemplateDecl || is_constructor_specialization(*member)) continue;
         for (const auto& tc : member->children) {
             if (!tc) continue;
             if (is_ctor(*tc)) { ++plain_n; continue; }
@@ -748,7 +749,7 @@ static bool class_arg_has_converting_ctor(const ::target::TargetInfo& ti,
     for (const auto& bc : cls->ast_back->children) {
         if (!bc || bc->kind != NodeKind::ClassBody) continue;
         for (const auto& mc : bc->children) {
-            if (mc && mc->kind == NodeKind::TemplateDecl
+            if (mc && mc->kind == NodeKind::TemplateDecl && !is_constructor_specialization(*mc)
                 && ctor_template_deduces_from_class_arg(ti, *mc)) {
                 return true;
             }
@@ -3611,7 +3612,7 @@ static std::vector<const Node*> class_member_templates(const Class* cls) {
     for (const auto& bc : cls->ast_back->children) {
         if (!bc || bc->kind != NodeKind::ClassBody) continue;
         for (const auto& mc : bc->children) {
-            if (mc && mc->kind == NodeKind::TemplateDecl) {
+            if (mc && mc->kind == NodeKind::TemplateDecl && !is_constructor_specialization(*mc)) {
                 out.push_back(mc.get());
             }
         }
@@ -5131,7 +5132,7 @@ static bool ctor_template_callable_without_args(const Class* c) {
         return w && w->required <= (w->has_pack ? 1u : 0u);
     };
     for (const auto& member : body->children) {
-        if (!member || member->kind != NodeKind::TemplateDecl) continue;
+        if (!member || member->kind != NodeKind::TemplateDecl || is_constructor_specialization(*member)) continue;
         for (const auto& tc : member->children) {
             if (!tc) continue;
             if (zero_callable(*tc)) return true;

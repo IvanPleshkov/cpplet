@@ -1,0 +1,102 @@
+// An explicit specialisation of a constructor template, `template <> S::S(char) {…}`
+// ([temp.expl.spec]/1), is the constructor for these arguments. With the template
+// defined in its class it was not read, and the program ran the primary, silently;
+// with the template defined outside, `S(1)` had no value.
+// g++ and clang++: 42.
+struct A {
+    int k;
+    template <class T> A(T) : k(1) {}
+};
+template <> A::A(char) : k(2) {}
+
+struct B {
+    int k;
+    template <class T> B(T);
+    template <class T> explicit B(T*, int n = 4) : k(n) {}
+};
+template <> B::B(char) : k(2) {}
+template <class T> B::B(T) : k(1) {}
+template <> B::B(char*, int n) : k(n + 10) {}
+
+struct Base {
+    int b;
+    Base(int b) : b(b) {}
+};
+namespace n {
+struct C : Base {
+    struct D {
+        int k = 3;
+        template <class T> D(T) { k = 1; }
+    };
+    int k;
+    template <class T> C(T) : Base(1), k(1) {}
+    template <class T, class U> C(T, U) : Base(3), k(3) {}
+};
+template <> C::C(char c, int) : Base(c - 'a'), k(8) {}
+}
+template <> n::C::C(char c) : Base(c - 'a'), k(2) {}
+template <> n::C::D::D(char) { k += 2; }
+
+template <class T> struct V {
+    int k;
+    template <class U> V(U) : k(1) {}
+    template <class U> V(U, U);
+};
+template <class T> template <class U> V<T>::V(U, U) : k(3) {}
+template <> template <> V<int>::V(char) : k(2) {}
+template <> template <> V<int>::V(char, char) : k(4) {}
+
+struct P {
+    int k;
+    template <class... T> P(T...) : k(sizeof...(T)) {}
+};
+template <> P::P(char, int);
+template <> P::P(char, int) : k(7) {}
+
+struct Q {
+    int k;
+    template <class T> Q(T) : k(1) {}
+    Q(long) : k(5) {}
+};
+template <> Q::Q(int*) : k(2) {}
+
+struct R {
+    int k;
+    R(int k) : k(k) {}
+    R(const R& r) : k(r.k + 100) {}
+    template <class T> R(T& r) : k(r.k + 10) {}
+};
+template <> R::R(R& r) : k(r.k + 20) {}
+
+struct F {
+    int k;
+    template <class T> F(T&&) : k(1) {}
+};
+template <> F::F(long&) : k(5) {}
+
+int of_a_parameter(A a) { return a.k; }
+
+int main() {
+    if (A('a').k != 2 || A(1).k != 1) return 50;
+    A a = 'a';
+    if (a.k != 2 || of_a_parameter('b') != 2 || (new A('c'))->k != 2) return 51;
+    if (B('a').k != 2 || B(1).k != 1) return 52;
+    char c = 'a';
+    int i = 1;
+    if (B(&c).k != 14 || B(&c, 2).k != 12 || B(&i).k != 4) return 53;
+    n::C x('e');
+    if (x.b != 4 || x.k != 2 || n::C(1).b != 1) return 54;
+    if (n::C('d', 1).b != 3 || n::C('d', 1).k != 8 || n::C(1, 1).k != 3) return 55;
+    if (n::C::D('a').k != 5 || n::C::D(1).k != 1) return 56;
+    if (V<int>('a').k != 2 || V<int>(1).k != 1 || V<char>('a').k != 1) return 57;
+    if (V<int>('a', 'b').k != 4 || V<int>(1, 2).k != 3 || V<char>('a', 'b').k != 3) return 58;
+    if (P('a', 1).k != 7 || P(1, 1).k != 2 || P().k != 0) return 59;
+    // `nullptr` deduces its own type: the specialisation for `int*` is no candidate.
+    if (Q(&i).k != 2 || Q(0L).k != 5 || Q(nullptr).k != 1) return 60;
+    R r(1);
+    const R s(r);
+    if (s.k != 21 || R(s).k != 121 || R(a).k != 12) return 61;
+    long l = 0;
+    if (F(l).k != 5 || F(1L).k != 1) return 62;
+    return 42;
+}

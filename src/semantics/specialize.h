@@ -282,3 +282,8 @@ SpecMatch select_specialization_for_template_id(SymbolTable& st,
 const Declaration* specialization_for_template_id(SymbolTable& st,
                                                   const Declaration& cls,
                                                   const Node& tid);
+
+// `template <> S(char) {…}` in a class: a specialisation of a constructor template, whose
+// name the scope builder has given its arguments, `S<char>`. It is no candidate of its
+// own ([temp.over]/1): the template is, and it is what the template gives for `char`.
+bool is_constructor_specialization(const Node& template_decl);

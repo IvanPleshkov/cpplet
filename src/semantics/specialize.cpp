@@ -5371,3 +5371,9 @@ const Declaration* specialization_for_template_id(
     SpecMatch sm = select_specialization_for_template_id(st, cls, tid);
     return (sm.spec && sm.spec->introduced_scope) ? sm.spec : nullptr;
 }
+
+bool is_constructor_specialization(const Node& template_decl) {
+    const Node* w = template_decl.kind == NodeKind::TemplateDecl ? template_wrapped_decl(template_decl) : nullptr;
+    return w && (w->kind == NodeKind::CtorDef || w->kind == NodeKind::CtorDecl) && !w->children.empty()
+        && w->children[0] && w->children[0]->kind == NodeKind::TemplateId;
+}

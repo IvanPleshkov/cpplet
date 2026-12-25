@@ -1,0 +1,61 @@
+// `template <> S::operator int() {…}` is the conversion to `int` of the template
+// `operator T()` ([temp.expl.spec]/1, [temp.deduct.conv]). It was not read, and the
+// program converted with the primary, silently; with a template that is only
+// declared the bytes of the object were the value.
+// g++ and clang++: 42.
+int x = 3;
+struct S {
+    int k = 1;
+    template <class T> operator T() const { return T(k); }
+    template <class T> operator T*() const { return nullptr; }
+};
+template <> S::operator int*() const { return &x; }
+template <> S::operator long() const;
+template <> S::operator long() const { return 8; }
+
+struct Declared {
+    int k = 1;
+    template <class T> operator T() const;
+    template <class T> T* pointer() const;
+};
+template <> Declared::operator int() const { return k + 5; }
+template <> int* Declared::pointer() const { return &x; }
+
+template <class C> struct V {
+    C k = 1;
+    template <class T> operator T() const { return T(k); }
+};
+template <> template <> V<int>::operator char() const { return 9; }
+
+struct E {
+    template <class T> explicit operator T() const { return T(1); }
+};
+template <> E::operator bool() const { return false; }
+
+struct R {
+    template <class T> operator T&() const { static T v = 1; return v; }
+};
+template <> R::operator int&() const { return x; }
+
+int take(long v) { return int(v); }
+
+int main() {
+    S s;
+    int* p = s;
+    char* q = s;
+    if (p != &x || q != nullptr) return 50;
+    if (long(s) != 8 || int(s) != 1 || take(s) != 8 || static_cast<long>(s) != 8) return 51;
+    Declared d;
+    int i = d;
+    if (i != 6 || int(d) != 6 || d.pointer<int>() != &x) return 52;
+    V<int> v;
+    V<long> w;
+    if (char(v) != 9 || int(v) != 1 || char(w) != 1) return 53;
+    if (E() || !int(E())) return 54;
+    R r;
+    int& y = r;
+    long& z = r;
+    ++y;
+    if (x != 4 || z != 1) return 55;
+    return 42;
+}

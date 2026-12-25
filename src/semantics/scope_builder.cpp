@@ -4437,11 +4437,21 @@ NodePtr synth_logical_and(NodePtr lhs, NodePtr rhs) {
 // Helper: pull the (NameRef, TemplateArgList) pair out of a wrapped
 // decl whose name slot is a TemplateId. Returns true on the spec
 // shape; the out-params point into the source AST.
+bool declares_a_function(const Node& n) {
+    return n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl || n.kind == NodeKind::CtorDef
+        || n.kind == NodeKind::CtorDecl;
+}
+// The return type, which a constructor has not, comes before the name.
+std::size_t function_name_index(const Node& fn) {
+    return fn.kind == NodeKind::CtorDef || fn.kind == NodeKind::CtorDecl ? 0 : 1;
+}
+
 bool wrapped_template_id_head(const Node& wrapped,
                                const Node*& out_name,
                                const Node*& out_args) {
     const Node* head = nullptr;
-    if (wrapped.kind == NodeKind::ClassDecl) {
+    if (wrapped.kind == NodeKind::ClassDecl || wrapped.kind == NodeKind::CtorDef
+        || wrapped.kind == NodeKind::CtorDecl) {
         if (!wrapped.children.empty()) head = wrapped.children[0].get();
     } else if (wrapped.kind == NodeKind::FuncDef
                 || wrapped.kind == NodeKind::FuncDecl
@@ -4452,11 +4462,10 @@ bool wrapped_template_id_head(const Node& wrapped,
     if (head->children.size() < 2) return false;
     const Node& name = *head->children[0];
     // #3065 — an operator-function-id (`operator< <long>`, the member
-    // `operator()<char>` moved into its class) specialises like a name;
-    // a conversion-function-id takes no template arguments.
-    if (name.kind != NodeKind::NameRef
-        && !(name.kind == NodeKind::OperatorName
-             && !conv_target_of_operator_name(name))) return false;
+    // `operator()<char>` moved into its class) specialises like a name. A
+    // conversion-function-id takes no template arguments; it has a list
+    // here as the specialisation of a conversion function template.
+    if (name.kind != NodeKind::NameRef && name.kind != NodeKind::OperatorName) return false;
     out_name = head->children[0].get();
     out_args = head->children[1].get();
     return true;
@@ -4675,15 +4684,15 @@ bool class_decl_has_body(const Node& cls) {
 // params land in the correct sub-scope.
 void register_specialization_body(SymbolTable& st, const Node& wrapped,
                                    Declaration* spec, Scope* parent) {
-    if (wrapped.kind == NodeKind::FuncDef
-        || wrapped.kind == NodeKind::FuncDecl) {
+    if (declares_a_function(wrapped)) {
         Scope* func_scope = st.make_scope(ScopeKind::Function, parent, &wrapped);
         spec->introduced_scope = func_scope;
         st.bind_node_scope(&wrapped, func_scope);
         // Params.
-        if (wrapped.children.size() >= 3
-            && wrapped.children[2]->kind == NodeKind::ParamList) {
-            for (const auto& pd : wrapped.children[2]->children) {
+        const std::size_t params = function_name_index(wrapped) + 1;
+        if (wrapped.children.size() > params
+            && wrapped.children[params]->kind == NodeKind::ParamList) {
+            for (const auto& pd : wrapped.children[params]->children) {
                 if (pd->kind != NodeKind::ParamDecl) continue;
                 if (pd->children.size() < 2) continue;
                 const std::string_view pn = name_of(*pd->children[1], st);
@@ -4694,10 +4703,11 @@ void register_specialization_body(SymbolTable& st, const Node& wrapped,
             }
         }
         // Body block.
-        if (wrapped.kind == NodeKind::FuncDef
-            && wrapped.children.size() >= 4
-            && wrapped.children[3]->kind == NodeKind::Block) {
-            const Node& body = *wrapped.children[3];
+        const Node* const body_p = wrapped.kind == NodeKind::CtorDef ? wrapped.children.back().get()
+            : wrapped.kind == NodeKind::FuncDef && wrapped.children.size() >= 4 ? wrapped.children[3].get() : nullptr;
+        if (body_p && body_p->kind == NodeKind::TryStmt) visit(st, *body_p, func_scope);
+        if (body_p && body_p->kind == NodeKind::Block) {
+            const Node& body = *body_p;
             Scope* block_scope = st.make_scope(ScopeKind::Block, func_scope, &body);
             st.bind_node_scope(&body, block_scope);
             visit_children(st, body, block_scope);
@@ -4782,14 +4792,36 @@ void normalize_template_signature_type(NodePtr& type, SymbolTable& st,
     normalize(normalize, type, scope, 0);
 }
 
+// The declarations in `owner` of which a specialisation named `name` may be one: for
+// `operator int` each conversion function template, `operator T` as well as `operator U*`.
+std::vector<Declaration*> declarations_specialised_as(const Scope& owner, const Node& name, SymbolTable& st) {
+    std::vector<Declaration*> out;
+    if (!conv_target_of_operator_name(name)) {
+        if (const auto* hit = owner.find_direct(name_of(name, st))) out = *hit;
+        return out;
+    }
+    for (const auto& entry : owner.by_name) {
+        for (Declaration* d : entry.second) {
+            const Node* fn = d && d->is_template && d->template_decl_node
+                ? template_wrapped_decl(*d->template_decl_node) : nullptr;
+            if (fn && fn->kind != NodeKind::CtorDef && fn->kind != NodeKind::CtorDecl && declares_a_function(*fn)
+                && fn->children.size() > 1 && fn->children[1] && conv_target_of_operator_name(*fn->children[1]))
+                out.push_back(d);
+        }
+    }
+    return out;
+}
+
 bool function_specialization_matches(const Node& td, const Node& spec,
                                      const Node* args, NodePtr& completed,
                                      SymbolTable& st, const Scope* primary_scope,
                                      const Scope* spec_scope) {
     const auto& ti = st.target_info();
     const Node* fn = template_wrapped_decl(td);
-    if (!fn || fn->children.size() < 3 || !fn->children[2]
-        || spec.children.size() < 3 || !spec.children[2]
+    const std::size_t at = function_name_index(spec) + 1;
+    if (!fn || !declares_a_function(*fn) || function_name_index(*fn) + 1 != at
+        || fn->children.size() <= at || !fn->children[at]
+        || spec.children.size() <= at || !spec.children[at]
         || td.children.empty() || !td.children[0]) return false;
     const Node& params = *td.children[0];
     SubstitutionMap mapping;
@@ -4818,15 +4850,21 @@ bool function_specialization_matches(const Node& td, const Node& spec,
             storage.push_back(std::move(arg));
         }
     }
-    auto signature = [](const Node& f) {
+    auto signature = [at](const Node& f) {
         auto t = std::make_unique<Node>();
         t->kind = NodeKind::FunctionType;
         t->keyword_id = f.keyword_id;
         t->punct_id = f.punct_id;
         t->is_volatile_method = f.is_volatile_method;
         t->is_noexcept = f.is_noexcept;
-        t->children.push_back(deep_copy(*f.children[0]));
-        t->children.push_back(deep_copy(*f.children[2]));
+        if (at == 2) {
+            t->children.push_back(deep_copy(*f.children[0]));
+        } else {
+            t->children.push_back(std::make_unique<Node>());
+            t->children.back()->kind = NodeKind::BuiltinType;
+            t->children.back()->keyword_id = KeywordId::Void;
+        }
+        t->children.push_back(deep_copy(*f.children[at]));
         return t;
     };
     if (!fn->children[0] || !spec.children[0]) return false;
@@ -5309,46 +5347,43 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         if (!td.children.empty() && td.children[0]
             && td.children[0]->kind == NodeKind::TemplateParamList
             && td.children[0]->children.empty()
-            && (inner_decl.kind == NodeKind::FuncDef
-                || inner_decl.kind == NodeKind::FuncDecl)
-            && inner_decl.children.size() >= 2 && inner_decl.children[1]
-            && (inner_decl.children[1]->kind == NodeKind::NameRef
+            && declares_a_function(inner_decl)
+            && inner_decl.children.size() >= 2 && inner_decl.children[function_name_index(inner_decl)]
+            && (inner_decl.children[function_name_index(inner_decl)]->kind == NodeKind::NameRef
+                || conv_target_of_operator_name(*inner_decl.children[function_name_index(inner_decl)])
                 || (inner_decl.children[1]->kind == NodeKind::QualifiedName
                     && !inner_decl.children[1]->children.empty()
                     && inner_decl.children[1]->children.back()
                     && inner_decl.children[1]->children.back()->kind
                            == NodeKind::NameRef))) {
-            const Node& qn = *inner_decl.children[1];
+            NodePtr& name_slot = const_cast<Node&>(inner_decl).children[function_name_index(inner_decl)];
+            const Node& qn = *name_slot;
             const bool qualified = qn.kind == NodeKind::QualifiedName;
             Scope* owner =
                 qualified ? out_of_line_owner_scope(st, qn, parent) : parent;
-            const std::string_view leaf =
-                qualified ? qn.children.back()->text : qn.text;
             bool names_template = false;
             if (owner
                 && (!qualified || owner->kind == ScopeKind::Namespace
                     || owner->kind == ScopeKind::Global)) {
-                if (const auto* hit = owner->find_direct(leaf)) {
-                    for (const Declaration* cand : *hit) {
-                        const Node* ctd = cand ? cand->template_decl_node
-                                               : nullptr;
-                        if (cand && cand->kind == DeclKind::Function
-                            && cand->is_template && ctd
-                            && !ctd->children.empty() && ctd->children[0]
-                            && ctd->children[0]->kind
-                                   == NodeKind::TemplateParamList
-                            && !ctd->children[0]->children.empty()) {
-                            NodePtr completed;
-                            names_template = names_template || qualified
-                                || function_specialization_matches(
-                                       *ctd, inner_decl, nullptr, completed,
-                                       st, cand->introduced_scope, parent);
-                        }
+                for (const Declaration* cand :
+                     declarations_specialised_as(*owner, qualified ? *qn.children.back() : qn, st)) {
+                    const Node* ctd = cand ? cand->template_decl_node
+                                           : nullptr;
+                    if (cand && cand->kind == DeclKind::Function
+                        && cand->is_template && ctd
+                        && !ctd->children.empty() && ctd->children[0]
+                        && ctd->children[0]->kind
+                               == NodeKind::TemplateParamList
+                        && !ctd->children[0]->children.empty()) {
+                        NodePtr completed;
+                        names_template = names_template || qualified
+                            || function_specialization_matches(
+                                   *ctd, inner_decl, nullptr, completed,
+                                   st, cand->introduced_scope, parent);
                     }
                 }
             }
             if (names_template) {
-                Node& fn = const_cast<Node&>(inner_decl);
                 auto tid = std::make_unique<Node>();
                 tid->kind = NodeKind::TemplateId;
                 tid->start_loc = qn.start_loc;
@@ -5359,9 +5394,9 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                 args->start_loc = qn.end_loc;
                 args->end_loc = qn.end_loc;
                 args->tu_index = qn.tu_index;
-                tid->children.push_back(std::move(fn.children[1]));
+                tid->children.push_back(std::move(name_slot));
                 tid->children.push_back(std::move(args));
-                fn.children[1] = std::move(tid);
+                name_slot = std::move(tid);
             }
         }
         bool qualified_head = false;
@@ -5419,10 +5454,10 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             const std::string_view nm = name_of(*spec_name, st);
             Declaration* primary = nullptr;
             NodePtr completed_function_args;
-            if (const auto* hit = parent->find_direct(nm)) {
+            if (const auto hit = declarations_specialised_as(*parent, *spec_name, st); !hit.empty()) {
                 const std::size_t spec_arg_count =
                     spec_args ? spec_args->children.size() : 0;
-                for (Declaration* cand : *hit) {
+                for (Declaration* cand : hit) {
                     if (!cand->is_template) continue;
                     if (!cand->template_decl_node) continue;
                     // #798: a specialization can only specialize a
@@ -5456,16 +5491,13 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                             if (!ast_helpers::template_param_default(*p)) ++required;
                         }
                         const std::size_t total = cand_params.children.size();
-                        const bool function_spec =
-                            inner_decl.kind == NodeKind::FuncDef
-                            || inner_decl.kind == NodeKind::FuncDecl;
+                        const bool function_spec = declares_a_function(inner_decl);
                         if ((!function_spec && spec_arg_count < required)
                             || spec_arg_count > total) {
                             continue;
                         }
                     }
-                    if (inner_decl.kind == NodeKind::FuncDef
-                        || inner_decl.kind == NodeKind::FuncDecl) {
+                    if (declares_a_function(inner_decl)) {
                         NodePtr completed;
                         if (cand->kind != DeclKind::Function
                             || !function_specialization_matches(
@@ -5482,7 +5514,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     break;
                 }
             }
-            if (primary && inner_decl.kind != NodeKind::FuncDef && inner_decl.kind != NodeKind::FuncDecl)
+            if (primary && !declares_a_function(inner_decl))
                 rename_parameters_named_in_defaults(td, *primary->template_decl_node, *tparam_scope);
             // #3165 — a qualified class head placed in its owner but
             // naming no primary found there is in no
@@ -5506,12 +5538,10 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             // as the node (its readers peel it already).
             const bool wrapped_function =
                 wrapped.kind == NodeKind::DeclModifierList
-                && (inner_decl.kind == NodeKind::FuncDef
-                    || inner_decl.kind == NodeKind::FuncDecl);
+                && declares_a_function(inner_decl);
             const Node& spec_node = wrapped_function ? inner_decl : wrapped;
             DeclKind dk = DeclKind::Variable;
-            if (spec_node.kind == NodeKind::FuncDef
-                || spec_node.kind == NodeKind::FuncDecl) dk = DeclKind::Function;
+            if (declares_a_function(spec_node)) dk = DeclKind::Function;
             else if (spec_node.kind == NodeKind::ClassDecl) dk = DeclKind::Type;
 
             // #2842 — a class specialisation declared before (or again
@@ -5583,19 +5613,20 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             // it ambiguous and materialised `f<int>` from the PRIMARY's
             // body, silently. The completed argument lists decide it.
             if (dk == DeclKind::Function && primary && spec_args) {
-                const bool defines = spec_node.kind == NodeKind::FuncDef;
+                const auto is_definition = [](const Node& n) {
+                    return n.kind == NodeKind::FuncDef || n.kind == NodeKind::CtorDef;
+                };
+                const bool defines = is_definition(spec_node);
                 for (Declaration* prior : st.specializations_of(primary)) {
                     if (!prior || prior->kind != DeclKind::Function
                         || !prior->ast_node
-                        || (prior->ast_node->kind != NodeKind::FuncDef
-                            && prior->ast_node->kind != NodeKind::FuncDecl)
+                        || !declares_a_function(*prior->ast_node)
                         || !function_specializations_name_same_entity(
                                prior->specialization_args, spec_args, st,
                                parent)) {
                         continue;
                     }
-                    const bool prior_defines =
-                        prior->ast_node->kind == NodeKind::FuncDef;
+                    const bool prior_defines = is_definition(*prior->ast_node);
                     if (!defines) return;
                     if (prior_defines) continue;
                     spec = prior;

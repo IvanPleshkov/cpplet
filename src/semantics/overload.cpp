@@ -23775,7 +23775,7 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
     };
 
     for (const auto& member : class_body->children) {
-        if (!member || member->kind != NodeKind::TemplateDecl) continue;
+        if (!member || member->kind != NodeKind::TemplateDecl || is_constructor_specialization(*member)) continue;
         const Node* wrapped = nullptr;
         for (const auto& tc : member->children) {
             if (!tc) continue;
