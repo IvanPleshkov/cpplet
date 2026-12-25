@@ -1,0 +1,98 @@
+// [stmt.for]/1 in a coroutine: the variable that the condition of a `for` declares lives
+// through the body and the step expression, and a `continue` does not end it before the
+// step. An init-statement may declare several variables, or a structured binding.
+#include <coroutine>
+
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+    void finish() {
+        while (!h.done()) h.resume();
+        h.destroy();
+    }
+};
+struct Is {
+    int k;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { return k; }
+};
+
+int alive = 0, dead_reads = 0, log = 0;
+struct S {
+    int k;
+    S(int k) : k(k) { ++alive; }
+    S(const S& o) : k(o.k) { ++alive; }
+    ~S() { log = log * 10 + k; k = -1; --alive; }
+    int get() const { if (k < 0) ++dead_reads; return k; }
+    explicit operator bool() const { return get() > 0; }
+};
+struct Pair { S a, b; };
+
+int n = 0;
+Task condition(int step) {
+    for (int i = 0; S s = S(3 - i); i += s.get() > 0 ? 1 : 100) {
+        S inner(7);
+        if (s.get() == 2) continue;
+        n += co_await Is{s.get()};
+        n += s.get() * 10;
+        if (i == step) break;
+    }
+    n += 1000 * alive;
+}
+Task condition_in_a_branch(bool b) {
+    if (b)
+        for (int i = 0; S s = S(1 - i); ++i) n += co_await Is{s.get()} + s.get();
+    n += 1000 * alive;
+}
+Task several() {
+    for (S a(1), b(4); a.k < 3; ++a.k) n += co_await Is{a.get()} * b.get();
+    n += 1000 * alive;
+}
+Task binding() {
+    int i = 0;
+    for (auto [a, b] = Pair{S(1), S(2)}; i < 3; ++i) {
+        if (i == 1) continue;
+        n += co_await Is{a.get()} + b.get();
+    }
+    n += 1000 * alive;
+}
+Task leaves() {
+    for (S a(5), b(6); S s = S(1); ) {
+        n += co_await Is{1};
+        co_return;
+    }
+}
+
+int main() {
+    condition(9).finish();
+    if (n != 44 || alive || dead_reads) return 50;
+    if (log != 7372710) return 51;
+    n = log = 0;
+    condition(0).finish();
+    if (n != 33 || alive || dead_reads || log != 73) return 52;
+    n = log = 0;
+    condition_in_a_branch(true).finish();
+    if (n != 2 || alive || dead_reads || log != 10) return 53;
+    n = log = 0;
+    several().finish();
+    if (n != 12 || alive || dead_reads || log != 43) return 54;
+    n = log = 0;
+    binding().finish();
+    if (n != 6 || alive || dead_reads || log != 21) return 55;
+    n = log = 0;
+    leaves().finish();
+    if (n != 1 || alive || dead_reads || log != 165) return 56;
+    n = log = 0;
+    condition(9).h.destroy();
+    if (alive || log != 73) return 57;
+    several().h.destroy();
+    if (alive || log != 7341) return 58;
+    return 42;
+}
