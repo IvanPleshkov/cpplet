@@ -1,0 +1,28 @@
+// A partial specialization may leave out an argument that has a default, a class
+// template for a template template parameter included ([temp.arg.template], [temp.param]/14).
+template <class T> struct Id { using type = T; };
+template <class T> struct Zd {};
+
+template <class X, template <class> class Y = Id> struct S { static constexpr int v = 1; };
+template <class T> struct S<T> { static constexpr int v = 2; };
+template <class T> struct S<T*, Zd> { static constexpr int v = 3; };
+
+template <class X, int N, template <class> class Y = Id> struct W { static int f() { return 1; } };
+template <class T> struct W<T, 2> { static int f() { return sizeof(T); } };
+
+template <class O> struct Q {
+    template <class X, template <class> class Y = Id> struct S { static constexpr int v = 1; };
+    template <class T> struct S<T> { static constexpr int v = 2 + sizeof(O); };
+};
+
+template <class X, template <class> class = Id> constexpr int V = 1;
+template <class T> constexpr int V<T*> = 2;
+
+int main() {
+    if (S<char>::v != 2 || S<char, Zd>::v != 1 || S<char*, Zd>::v != 3) return 50;
+    if (S<char*>::v != 2 || S<char, Id>::v != 2) return 51;
+    if (W<short, 2>::f() != 2 || W<short, 3>::f() != 1 || W<short, 2, Zd>::f() != 1) return 52;
+    if (Q<char>::S<int>::v != 3 || Q<char>::S<int, Zd>::v != 1) return 53;
+    if (V<int*> != 2 || V<int> != 1 || V<int*, Zd> != 1) return 54;
+    return 42;
+}

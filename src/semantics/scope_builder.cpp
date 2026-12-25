@@ -5282,36 +5282,10 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                         if (p->is_pack) { primary_is_variadic = true; break; }
                     }
                     if (!primary_is_variadic) {
-                        auto param_has_default =
-                            [](const Node& p) -> bool {
-                            if (p.kind == NodeKind::TemplateTypeParam) {
-                                if (p.children.empty()) return false;
-                                // Unnamed default form
-                                // `template<class = void>` — the
-                                // sole child is the default-type
-                                // itself, no NameRef name slot.
-                                if (p.children[0]->kind
-                                        != NodeKind::NameRef) {
-                                    return true;
-                                }
-                                // Named-with-default form
-                                // `template<class T = int>` — name
-                                // is children[0], default is
-                                // children[1].
-                                return p.children.size() >= 2;
-                            }
-                            if (p.kind == NodeKind::TemplateNonTypeParam) {
-                                // Children = (Type, NameRef name,
-                                // default_expr?).
-                                if (p.children.size() < 2) return false;
-                                return p.children.size() >= 3;
-                            }
-                            return false;
-                        };
                         std::size_t required = 0;
                         for (const auto& p : cand_params.children) {
                             if (!p) continue;
-                            if (!param_has_default(*p)) ++required;
+                            if (!ast_helpers::template_param_default(*p)) ++required;
                         }
                         const std::size_t total = cand_params.children.size();
                         const bool function_spec =
