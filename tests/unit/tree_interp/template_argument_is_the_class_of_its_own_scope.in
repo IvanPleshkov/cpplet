@@ -1,0 +1,60 @@
+// A template argument is a type ([temp.arg.type]/1), not a name to look up
+// again: `D<In>` written in `S`, in a namespace or in a function derives from
+// the `In` that is seen there. In the instance the name was looked up from
+// the scope of the template: the functions, types and enumerators of the
+// base and `B::f()` were those of another class `In`, silently, or of none.
+// g++ and clang++: 42.
+template <int N, class Type> struct Base {
+    int f() { return N; }
+    static int s(int a) { return N * 10 + a; }
+    using T = Type;
+    static const int c = N;
+    enum E { e = N };
+    operator int() { return N; }
+    int v = N;
+};
+struct In : Base<1, char> { static int own() { return 1; } int g() { return 1; } using T2 = char; };
+
+template <class B> struct D : B {
+    int inherited() { return this->g() * 100 + this->own() * 10 + sizeof(typename D::T2); }
+    int named() { return B::own() * 100 + B::s(3) + B::c + B::e + (int)B() + B().v; }
+};
+template <class B> struct Twice : D<B> { int twice() { return this->g() + D<B>::own(); } };
+template <class B> int call() { return B::own() * 10 + B().g() + sizeof(typename B::T2) * 100; }
+template <class A, class B> struct Pair : A, B { int sum() { return A::first() * 10 + B::second(); } };
+
+struct S {
+    struct In : Base<2, short> { static int own() { return 2; } int g() { return 2; } using T2 = short; };
+    using Alias = In;
+    struct Left { int first() { return 3; } };
+    struct Right { int second() { return 4; } };
+    int member() { D<In> d; return d.inherited() * (d.g() == 2 && D<In>::own() == 2); }
+    int named() { return D<In>().named(); }
+    int alias() { return D<Alias>().inherited() + Twice<Alias>().twice(); }
+    int called() { return call<In>() + call<S::In>(); }
+    int two() { return Pair<Left, Right>().sum(); }      // no such name outside
+};
+namespace n {
+struct In : Base<3, int> { static int own() { return 3; } int g() { return 3; } using T2 = int; };
+int inherited() { return D<In>().inherited(); }
+int called() { return call<In>(); }
+int derived_is_a_base() { return __is_base_of(In, D<In>) * 2 + __is_base_of(::In, D<In>); }
+}
+int local() {
+    struct In : Base<4, long long> { static int own() { return 4; } int g() { return 4; } using T2 = long long; };
+    return D<In>().inherited() + call<In>();
+}
+
+int main() {
+    if (D<In>().inherited() != 111 || D<In>().named() != 100 + 13 + 4) return 50;
+    S s;
+    if (s.member() != 222) return 51;
+    if (s.named() != 200 + 23 + 8) return 52;
+    if (s.alias() != 226) return 53;
+    if (s.called() != 444) return 54;
+    if (s.two() != 34) return 55;
+    if (n::inherited() != 334 || n::called() != 433) return 56;
+    if (n::derived_is_a_base() != 2) return 57;
+    if (local() != 448 + 844) return 58;
+    return 42;
+}

@@ -4,6 +4,8 @@
 #include "semantics/builtin_kinds.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
@@ -3064,7 +3066,19 @@ bool is_global_qualified_name(const Node& n) {
 
 void apply_global_qualifier(const SymbolTable& st, const Node& name_node,
                             LookupRequest& req) {
-    if (!is_global_qualified_name(name_node)) return;
+    if (!is_global_qualified_name(name_node)) {
+        const Node* first = &name_node;
+        if (first->kind == NodeKind::QualifiedName && !first->children.empty())
+            first = first->children[0].get();
+        const Declaration* d = first && first->kind == NodeKind::NameRef ? first->resolved_decl : nullptr;
+        if (d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias) && d->owning_scope) {
+            req.from_scope = d->owning_scope;
+            // The body of a template stands in front of a local class that
+            // is its argument.
+            req.declared_before_order = std::numeric_limits<std::uint32_t>::max();
+        }
+        return;
+    }
     req.from_scope = const_cast<Scope*>(&st.root());
     req.global_qualified = true;
     // Root the WALK at the global namespace, but keep the use site's

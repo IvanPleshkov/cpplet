@@ -16597,7 +16597,7 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     } else {
         // The first name of a qualified one is looked up at the call too:
         // a later `using a::T;` of the block does not change `T::v()`.
-        if (path.size() > 1) req.declared_before_order = callee.tu_order;
+        if (path.size() > 1 && !req.declared_before_order) req.declared_before_order = callee.tu_order;
         res = (path.size() == 1 && !global_qualified)
             ? lookup_visible_at(st, req, callee.tu_order)
             : lookup(st, req);

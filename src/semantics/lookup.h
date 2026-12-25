@@ -408,9 +408,13 @@ AcrossInstances across_instances(SymbolTable& st, const Declaration& d, int dept
 // TU-local filtering, so under `--program` a `::f` could bind to
 // ANOTHER TU's file-static `f` (round 2; pinned by
 // tests/unit/program/global_qualified_static_other_tu).
-// Callers pass the NAME node (the one the rule stamped); a node
-// without the flag is left completely alone, so the call is safe to
-// place unconditionally at every request-building site.
+// Callers pass the NAME node (the one the rule stamped), and the call is
+// safe to place unconditionally at every request-building site.
+//
+// A name whose first component is known to be a type starts where that is
+// declared. In an instance it may have come with a template argument: `In`
+// of `S` in `struct D<S::In> : In` or `In::f()` is no name of the scope
+// around the template, or another class there.
 // #1242 — does this name node ask for the GLOBAL namespace? True for the
 // stamped NameRef / QualifiedName and for a TemplateId whose HEAD is
 // stamped (`::tmpl<int>`): the parser marks the name the `::` introduced,
