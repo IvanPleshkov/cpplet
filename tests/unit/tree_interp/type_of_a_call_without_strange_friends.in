@@ -1,0 +1,38 @@
+// The type of a call in an unevaluated operand is that of the function a call
+// selects. A friend that only its class declares is a candidate for objects of
+// that class alone ([basic.lookup.argdep]/4, [namespace.memdef]/3).
+template <class A, class B> constexpr bool Same = false;
+template <class A> constexpr bool Same<A, A> = true;
+template <class A, class B> concept Is = Same<A, B>;
+
+namespace y {
+struct P {
+    template <class U> friend int sw(U&) { return 1; }
+    template <class U> friend int gone(U&) = delete;
+};
+struct V {};
+struct D : P {};
+int plain(const V&) { return 1; }
+}
+namespace x {
+template <class T> char sw(T&) { return 2; }
+template <class T> void gone(T&) {}
+template <class T, class R> concept Swaps = requires(T a) { { sw(a) } -> Is<R>; };
+template <class T, class R> concept Goes = requires(T a) { { gone(a) } -> Is<R>; };
+template <class T> int size(T a) { return sizeof(sw(a)); }
+template <class T> decltype(sw(*static_cast<T*>(nullptr))) call(T a) { return sw(a) + 0; }
+}
+template <class T, class R> concept Found = requires(T a) { { sw(a) } -> Is<R>; };
+
+int main() {
+    if (!x::Swaps<y::V, char>) return 50;
+    if (x::Swaps<y::V, int>) return 51;
+    if (!x::Goes<y::V, void>) return 52;
+    if (x::Goes<y::V, int&>) return 53;
+    if (!Found<y::P, int>) return 54;
+    if (!Found<y::D, int>) return 55;
+    if (Found<y::V, int>) return 56;
+    if (x::size(y::V()) != 1) return 57;
+    if (x::call(y::V()) != 2) return 58;
+    return 42;
+}

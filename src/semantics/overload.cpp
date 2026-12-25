@@ -27585,6 +27585,37 @@ UnevaluatedPick unevaluated_pick_of(const PickResult& pick, SymbolTable& st,
 
 }  // namespace
 
+namespace {
+// Does only a friend declaration in a class name `d`: ordinary lookup does not find it
+// ([namespace.memdef]/3), though `by_name` lists it.
+bool is_only_a_friend(const Declaration& d, const target::TargetInfo& ti) {
+    if (!d.declared_as_friend || !d.owning_scope) return false;
+    const auto* const named = d.owning_scope->find_direct(d.name);
+    return !named || std::none_of(named->begin(), named->end(), [&](const Declaration* x) {
+        return x && x != &d && x->kind == DeclKind::Function && !x->declared_as_friend
+            && function_param_lists_equal(&d, x, &ti);
+    });
+}
+
+// A friend that no other declaration names is a candidate for the objects of its class only
+// ([basic.lookup.argdep]/4).
+void drop_strange_friends(CallCandidates& cc, SymbolTable& st, const Scope* scope) {
+    const auto friends = std::stable_partition(cc.functions.begin(), cc.functions.end(), [&](const Declaration* d) {
+        return !d || !is_only_a_friend(*d, st.target_info());
+    });
+    if (friends == cc.functions.end()) return;
+    const AdlAssociated associated = associated_entities(cc.args_v, st, scope);
+    const auto strange = std::remove_if(friends, cc.functions.end(), [&](const Declaration* d) {
+        return std::none_of(associated.classes.begin(), associated.classes.end(), [&](const Declaration* cls) {
+            return std::any_of(cls->hidden_friends.begin(), cls->hidden_friends.end(),
+                               [&](const Declaration* f) { return f && (f == d || f->ast_node == d->ast_node); });
+        });
+    });
+    // With no other candidate left they are judged as before: they refuse most calls themselves.
+    if (strange != cc.functions.begin()) cc.functions.erase(strange, cc.functions.end());
+}
+}  // namespace
+
 // #2031 — the ONE overload resolution for a call that is never
 // evaluated: the operand of `decltype` (and the trait / spec-pick folds
 // that type it) is a type, so `resolve_overloads` pins its CallExpr only
@@ -27611,6 +27642,7 @@ static PickResult select_unevaluated_call(SymbolTable& st, const Node& callee, S
         || cc.functions.empty()) {
         return {};
     }
+    if (callee.kind == NodeKind::NameRef && !is_global_qualified_name(callee)) drop_strange_friends(cc, st, scope);
     // #2868 — a declaration whose written return type is the `decltype`
     // being answered right now (`auto g(int x) -> decltype(g(x))` after
     // `int g(int);`) cannot answer the call's type: it is that
@@ -28675,37 +28707,6 @@ bool ranker_models_the_call(const std::vector<const Declaration*>& functions, co
     };
     return std::all_of(functions.begin(), functions.end(),
                        [&](const Declaration* d) { return d && (modelled(*d) || refused(d)); });
-}
-}  // namespace
-
-namespace {
-// Does only a friend declaration in a class name `d`: ordinary lookup does not find it
-// ([namespace.memdef]/3), though `by_name` lists it.
-bool is_only_a_friend(const Declaration& d, const target::TargetInfo& ti) {
-    if (!d.declared_as_friend || !d.owning_scope) return false;
-    const auto* const named = d.owning_scope->find_direct(d.name);
-    return !named || std::none_of(named->begin(), named->end(), [&](const Declaration* x) {
-        return x && x != &d && x->kind == DeclKind::Function && !x->declared_as_friend
-            && function_param_lists_equal(&d, x, &ti);
-    });
-}
-
-// A friend that no other declaration names is a candidate for the objects of its class only
-// ([basic.lookup.argdep]/4).
-void drop_strange_friends(CallCandidates& cc, SymbolTable& st, const Scope* scope) {
-    const auto friends = std::stable_partition(cc.functions.begin(), cc.functions.end(), [&](const Declaration* d) {
-        return !d || !is_only_a_friend(*d, st.target_info());
-    });
-    if (friends == cc.functions.end()) return;
-    const AdlAssociated associated = associated_entities(cc.args_v, st, scope);
-    const auto strange = std::remove_if(friends, cc.functions.end(), [&](const Declaration* d) {
-        return std::none_of(associated.classes.begin(), associated.classes.end(), [&](const Declaration* cls) {
-            return std::any_of(cls->hidden_friends.begin(), cls->hidden_friends.end(),
-                               [&](const Declaration* f) { return f && (f == d || f->ast_node == d->ast_node); });
-        });
-    });
-    // With no other candidate left they are judged as before: they refuse most calls themselves.
-    if (strange != cc.functions.begin()) cc.functions.erase(strange, cc.functions.end());
 }
 }  // namespace
 
