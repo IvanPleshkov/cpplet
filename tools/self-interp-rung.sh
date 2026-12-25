@@ -133,6 +133,7 @@ scopes) probe=$probes/scopes_build.cpp
              src/semantics/merge_out_of_line_template_members.cpp
              src/semantics/object_class.cpp
              src/semantics/overload.cpp
+             src/semantics/operand_validity.cpp
              src/semantics/resolver.cpp
              src/semantics/scope.cpp
              src/semantics/scope_builder.cpp
@@ -185,6 +186,7 @@ resolve) probe=$probes/resolve_overloads.cpp
              src/semantics/merge_out_of_line_template_members.cpp
              src/semantics/object_class.cpp
              src/semantics/overload.cpp
+             src/semantics/operand_validity.cpp
              src/semantics/resolver.cpp
              src/semantics/scope.cpp
              src/semantics/scope_builder.cpp
@@ -236,6 +238,7 @@ instantiate) probe=$probes/instantiate_templates.cpp
              src/semantics/merge_out_of_line_template_members.cpp
              src/semantics/object_class.cpp
              src/semantics/overload.cpp
+             src/semantics/operand_validity.cpp
              src/semantics/resolver.cpp
              src/semantics/scope.cpp
              src/semantics/scope_builder.cpp
@@ -289,6 +292,7 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/semantics/merge_out_of_line_template_members.cpp
              src/semantics/object_class.cpp
              src/semantics/overload.cpp
+             src/semantics/operand_validity.cpp
              src/semantics/resolver.cpp
              src/semantics/scope.cpp
              src/semantics/scope_builder.cpp
@@ -342,6 +346,7 @@ execute) probe=$probes/execute_program.cpp
              src/semantics/merge_out_of_line_template_members.cpp
              src/semantics/object_class.cpp
              src/semantics/overload.cpp
+             src/semantics/operand_validity.cpp
              src/semantics/resolver.cpp
              src/semantics/scope.cpp
              src/semantics/scope_builder.cpp
