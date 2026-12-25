@@ -4176,6 +4176,14 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             if (NodePtr again = try_reduce_qname_member(*filled, st)) {
                 filled = std::move(again);
             }
+            // `U = Fst<const T>` is the type the alias template names: the
+            // class is keyed `S<int, const int>`, and a lookup through an alias
+            // of `S<T>` finds it by the arguments written here.
+            if (filled->kind == NodeKind::TemplateId) {
+                const long undecided = g_undecided_alias_picks;
+                NodePtr named = try_reduce_alias_template_id(*filled, st);
+                if (named && g_undecided_alias_picks == undecided) filled = std::move(named);
+            }
             // Mark the appended subtree's TemplateIds as
             // "already-default-filled" so a subsequent
             // `instantiate_all` root scan that re-discovers them

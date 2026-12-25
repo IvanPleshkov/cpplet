@@ -108,7 +108,7 @@
       (TemplateArgList
         (NameRef N1 -> N1@12:1)
         (TemplateId
-          (NameRef DelA -> DelA@9:20)
+          (NameRef Del -> Del@8:20)
           (TemplateArgList
             (NameRef N1 -> N1@12:1))))))
   (ClassDecl struct

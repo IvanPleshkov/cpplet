@@ -1,0 +1,57 @@
+// A default template argument written through an alias template is the type the alias
+// names ([temp.alias]/2): `S<T>` is `S<T, const T>`, also read through an alias of the class.
+template <class T, class...> using Fst = T;
+template <class T, class... Z> using Named = T;
+template <class T> using Same = T;
+template <class T> struct Id { using type = T; };
+template <class T> using IdT = typename Id<T>::type;
+
+template <class T, class U = Fst<const T>> struct A { static const int v = 1; enum { e = 1 }; };
+template <class U> struct A<U> { static constexpr int v = 4; enum { e = 4 }; };
+template <class T, class U = Fst<const T, int>> struct B { static const int v = 1; };
+template <class U> struct B<int, U> { static constexpr int v = 3; };
+template <class T, class U = Named<const T>> struct C { static const int v = 1; };
+template <class T> struct C<T*> { static constexpr int v = 5; };
+template <class T, class U = Same<T&>> struct D { static const int v = 1; };
+template <class T> struct D<T> { static constexpr int v = 6; };
+template <class T, class U = IdT<T>> struct E { static const int v = 1; };
+template <class T> struct E<T, T> { static constexpr int v = 7; };
+template <class T, class U = Fst<Fst<T>*>> struct F { static const int v = 1; };
+template <class T> struct F<T, T*> { static constexpr int v = 8; };
+
+template <class T> struct Dep {
+    using a = A<T>;
+    static constexpr int z = a::v;
+    int f[a::v + 1];
+    int g() const { return z * 10 + a::e; }
+};
+template <class T> struct Base : B<T> {
+    using b = B<T>;
+    static constexpr int z = b::v * 2;
+    int g() const { return this->v * 10 + z; }
+};
+template <class T> struct Rest {
+    typedef C<T> c;
+    using d = D<T>;
+    using e = E<T>;
+    using f = F<T>;
+    static constexpr int cv = c::v, dv = d::v, ev = e::v, fv = f::v;
+    static int g() { return cv * 1000 + dv * 100 + ev * 10 + fv; }
+};
+template <class T> struct Outer { using a = A<T>; };
+template <class T> struct Through {
+    static constexpr int z = Outer<T>::a::v;
+    static int g() { return z; }
+};
+
+int main() {
+    if (Dep<int>().g() != 44) return 50;
+    if (sizeof(Dep<char>) != 5 * sizeof(int)) return 51;
+    if (Base<int>().g() != 36) return 52;
+    if (Rest<int*>::g() != 5678) return 53;
+    if (Through<long>::g() != 4) return 54;
+    A<int> a;
+    A<int, const int>& same = a;
+    if (same.v != 4) return 55;
+    return 42;
+}
