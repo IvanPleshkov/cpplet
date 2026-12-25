@@ -465,10 +465,14 @@ bool expression_proven_throwing(const Node& expr, SymbolTable& st, const Scope* 
                                 const Scope* definition_scope);
 
 // Does the initialization of an object of the class `type` from the expressions of `list`, with
-// the destruction of the object, call no function that may throw? Null for any other type and
-// where it is not known; `waits` as below.
+// the destruction of the object, a `temporary`, call no function that may throw? Null for any
+// other type and where it is not known; `waits` as below.
 std::optional<bool> construction_nothrow(const Node& type, const Node& list, SymbolTable& st,
-                                         const Scope* scope, bool* waits);
+                                         const Scope* scope, bool* waits, bool temporary = true);
+
+// Do the allocation function that the new-expression `expr` selects ([expr.new]/12, /20) and the
+// initialization of the object promise not to throw? Null: not known; `waits` as below.
+std::optional<bool> new_nothrow(const Node& expr, SymbolTable& st, const Scope* scope, bool* waits);
 
 // The base whose constructor `cls` inherits ([namespace.udecl]/16) and may call without arguments, or null.
 const Declaration* base_of_inherited_default_constructor(const Declaration& cls, SymbolTable& st);

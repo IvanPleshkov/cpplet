@@ -1,0 +1,55 @@
+// `noexcept(new (p) T(x))` asks the allocation function that the arguments select, one of
+// the class too, and the constructor.
+using size = decltype(sizeof 0);
+void* operator new(size, int* p) noexcept { return p; }
+void* operator new[](size, int* p) noexcept { return p; }
+void* operator new(size, char* p) { return p; }
+int* place() { return nullptr; }
+
+struct Throws { Throws() {} Throws(int) noexcept {} };
+struct Quiet { Quiet() noexcept {} Quiet(int) {} };
+struct Defaulted { int i = 1; };
+struct Pair { int i, j; };
+struct Holder { Quiet q; };
+struct Copied { Copied() noexcept {} Copied(const Copied&) {} Copied(Copied&&) noexcept {} };
+struct Destroyed { ~Destroyed() noexcept(false) {} };
+template <class T> struct Of { Of() noexcept(sizeof(T) == 4) {} Of(T) {} };
+enum E { A };
+
+struct OwnThrows { OwnThrows() {} static void* operator new(size n) noexcept { return ::operator new(n); } };
+struct OwnQuiet { OwnQuiet() noexcept {} static void* operator new(size n) noexcept { return ::operator new(n); } };
+struct OwnMay { OwnMay() noexcept {} static void* operator new(size n) { return ::operator new(n); } };
+struct Inherits : OwnQuiet { Inherits() {} };
+struct InheritsQuiet : OwnQuiet { InheritsQuiet() noexcept {} };
+
+template <class T> bool made(int* p) { return noexcept(new (p) T); }
+template <class T> concept Made = requires (int* p) { { new (p) T } noexcept; };
+template <class T, class... A> constexpr bool from(int* p, A&&... a) { return noexcept(::new (p) T(static_cast<A&&>(a)...)); }
+
+int main() {
+    int* p = nullptr;
+    char* c = nullptr;
+    static_assert(!noexcept(new (p) Throws) && noexcept(new (p) Quiet));
+    if (noexcept(new (p) Throws) || noexcept(new (p) Throws()) || noexcept(new (p) Throws{})) return 50;
+    if (!noexcept(new (p) Throws(1)) || !noexcept(new (p) Throws{1})) return 51;
+    if (!noexcept(new (p) Quiet) || !noexcept(new (p) Quiet()) || noexcept(new (p) Quiet(1))) return 52;
+    if (!noexcept(new (p) int) || !noexcept(new (p) int(1)) || !noexcept(new (p) int*) || !noexcept(new (p) E)) return 53;
+    if (noexcept(new (c) int) || noexcept(new (c) Quiet) || noexcept(new int) || noexcept(new E)) return 54;
+    if (noexcept(new (place()) Quiet)) return 55;
+    if (!noexcept(new (p) Defaulted) || !noexcept(new (p) Pair{1, 2}) || !noexcept(new (p) Pair())) return 56;
+    if (noexcept(new (p) Holder{1}) || !noexcept(new (p) Holder)) return 57;
+    if (!noexcept(new (p) Destroyed)) return 58;
+    if (noexcept(new (p) Throws[2]) || !noexcept(new (p) Quiet[2])) return 59;
+    Copied x;
+    if (noexcept(new (p) Copied(x)) || !noexcept(new (p) Copied(static_cast<Copied&&>(x)))) return 60;
+    if (!noexcept(new (p) Of<int>) || noexcept(new (p) Of<char>) || noexcept(new (p) Of<int>(1))) return 61;
+    if (noexcept(new OwnThrows) || !noexcept(new OwnQuiet) || noexcept(new OwnMay)) return 62;
+    if (noexcept(new Inherits) || !noexcept(new InheritsQuiet) || noexcept(::new OwnQuiet)) return 63;
+    if (made<Throws>(p) || !made<Quiet>(p) || !made<int>(p)) return 64;
+    if (Made<Throws> || !Made<Quiet> || !Made<int>) return 65;
+    if (from<Throws>(p) || !from<Throws>(p, 1) || from<Quiet>(p, 1) || !from<Quiet>(p)) return 66;
+    int storage = 0;
+    int* made_here = new (&storage) int(7);
+    if (*made_here != 7 || storage != 7) return 67;
+    return 42;
+}

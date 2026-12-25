@@ -35538,7 +35538,7 @@ static bool operands_proven_throwing(const Node& e, SymbolTable& st, const Scope
 }
 
 std::optional<bool> construction_nothrow(const Node& type, const Node& list, SymbolTable& st,
-                                         const Scope* scope, bool* waits) {
+                                         const Scope* scope, bool* waits, bool temporary) {
     const InstanceRegistry* const registry = st.instance_registry();
     const Node* const named = ast_helpers::peel_cv(peel_type_alias_chain(&type, st, scope, registry));
     if (named && named->kind == NodeKind::ArrayType) {
@@ -35550,7 +35550,8 @@ std::optional<bool> construction_nothrow(const Node& type, const Node& list, Sym
         while (element && element->kind == NodeKind::ArrayType)
             element = element->children.empty() ? nullptr
                 : ast_helpers::peel_cv(peel_type_alias_chain(element->children[0].get(), st, scope, registry));
-        if (element && semantics::destructor_callable(*element, st, scope, /*nothrow=*/true) == false) return false;
+        if (element && temporary && semantics::destructor_callable(*element, st, scope, /*nothrow=*/true) == false)
+            return false;
         const ListInitialization initialization{st, scope, waits};
         std::size_t pos = 0;
         return list.kind == NodeKind::InitList ? initialization.object(*named, scope, list, /*copy=*/false)
@@ -35562,8 +35563,7 @@ std::optional<bool> construction_nothrow(const Node& type, const Node& list, Sym
         if (!cls && named) (void)default_construction_nothrow(*named, st, scope, waits);
         return std::nullopt;
     }
-    // The object is a temporary, which is destroyed too.
-    if (semantics::destructor_callable(*named, st, scope, /*nothrow=*/true) == false) return false;
+    if (temporary && semantics::destructor_callable(*named, st, scope, /*nothrow=*/true) == false) return false;
     if (list.kind == NodeKind::InitList && (!list.children.empty() || semantics::is_aggregate_class(cls)))
         return ListInitialization{st, scope, waits}.object(*named, scope, list, /*copy=*/false);
     if (std::any_of(list.children.begin(), list.children.end(), [](const NodePtr& a) {
@@ -35614,6 +35614,83 @@ const Declaration* base_of_inherited_default_constructor(const Declaration& cls,
         if (const Declaration* const base = c && !c->is_deleted && !probe_inaccessible(*c) && ctor_needs_arguments(*c) == 0
                 ? constructor_inherited_from(*c, cls) : nullptr) return base;
     return nullptr;
+}
+
+// See overload.h.
+std::optional<bool> new_nothrow(const Node& expr, SymbolTable& st, const Scope* scope, bool* waits) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    const std::size_t at = expr.is_pack ? 1 : 0;   // the placement arguments
+    if (expr.children.size() <= at || !expr.children[at] || tree_has_dependent_name_ref(expr)) return std::nullopt;
+    const Node* const init = expr.children.size() > at + 1 ? expr.children[at + 1].get() : nullptr;
+    const auto named = [&](const Node* t) { return ast_helpers::peel_cv(peel_type_alias_chain(t, st, scope, registry)); };
+    const Node* element = named(expr.children[at].get());
+    NodePtr deduced;
+    if (element && ast_helpers::is_auto_builtin(*element) && init && init->children.size() == 1 && init->children[0]) {
+        deduced = infer_operand_type(*init->children[0], st, scope, registry);
+        element = deduced ? named(&strip_cv_ref(*deduced)) : nullptr;
+    }
+    bool array = false;
+    while (element && element->kind == NodeKind::ArrayType && !element->children.empty()) {
+        array = true;
+        element = named(element->children[0].get());
+    }
+    if (!element) return std::nullopt;
+    const Declaration* cls = class_instance_for_type(*element, st, scope, registry);
+    if (cls && cls->ast_node && cls->ast_node->kind == NodeKind::EnumDecl) cls = nullptr;
+    if (cls && (cls->is_template || cls->template_decl_node || !cls->ast_node
+                || cls->ast_node->kind != NodeKind::ClassDecl)) return std::nullopt;
+    if (!cls && !names_scalar_type(element, st, scope, /*enums=*/true)) return std::nullopt;
+    // The allocation function: a member of the class, or one of the global namespace ([expr.new]/12).
+    const std::string_view name = array ? "operator new[]" : "operator new";
+    std::vector<Declaration*> found;
+    if (cls && expr.punct_id != PunctuatorId::ScopeResolution) {
+        const Scope* const members = class_scope_of(*cls);
+        if (!members) return std::nullopt;
+        class_own_member_set(members, name, found);
+        bool ambiguous = false, undecided = false;
+        if (found.empty()) collect_class_base_members(cls, name, found, ambiguous, &undecided);
+        if (ambiguous || undecided) return std::nullopt;
+    }
+    if (found.empty()) {
+        if (!expr.is_pack) return false;   // `operator new(std::size_t)` ([new.delete.single]/3)
+        if (const auto* const global = st.root().find_direct(name)) found = *global;
+    }
+    Node type;
+    type.kind = NodeKind::BuiltinType;
+    type.keyword_id = KeywordId::Char;
+    type.text = "char";
+    Node size;
+    size.kind = NodeKind::SizeofType;
+    size.start_loc = type.start_loc = expr.start_loc;
+    size.end_loc = type.end_loc = expr.end_loc;
+    size.children.push_back(deep_copy(type));
+    std::vector<const Node*> args;
+    const std::function<void(const Node&)> placement = [&](const Node& n) {
+        if (n.kind != NodeKind::CommaExpr && n.kind != NodeKind::ArgList) { args.push_back(&n); return; }
+        for (const NodePtr& c : n.children) if (c) placement(*c);
+    };
+    if (expr.is_pack) placement(*expr.children[0]);
+    if (std::any_of(args.begin(), args.end(), [](const Node* a) {
+            return a->kind == NodeKind::PackExpansion || a->kind == NodeKind::InitList; })) return std::nullopt;
+    args.insert(args.begin(), &size);
+    const UnevaluatedOperandScope unevaluated(scope);
+    const std::vector<const Declaration*> candidates = member_call_candidates(found, /*is_dtor_call=*/false);
+    PickProbe probe;
+    const PickResult pick = pick_best(candidates, args, st, scope, nullptr, registry, &probe, nullptr);
+    const Declaration* const allocation = pick.template_decl ? pick.template_decl : pick.concrete;
+    const std::optional<bool> quiet = allocation ? declared_nothrow(*allocation, st, &pick, args.size()) : std::nullopt;
+    if (quiet == false) return false;
+    for (std::size_t i = 1; pick.concrete && i < args.size() && static_cast<int>(i) < param_count(*pick.concrete); ++i)
+        if (const Node* const p = param_type_at(*pick.concrete, static_cast<int>(i));
+            p && initialization_nothrow(*p, pick.concrete->owning_scope, {args[i]}, st, scope, true) == false) return false;
+    if (!cls) return quiet;
+    NodePtr list = init ? deep_copy(*init) : std::make_unique<Node>();
+    if (!init) list->kind = NodeKind::ArgList;
+    else if (init->kind != NodeKind::ArgList) list->kind = NodeKind::InitList;
+    const bool elements = !init || deduced || (init->children.empty() && array);
+    const std::optional<bool> made = construction_nothrow(elements ? *element : *expr.children[at], *list, st, scope,
+                                                          waits, /*temporary=*/false);
+    return made && *made ? quiet : made;
 }
 
 NodePtr destroyed_type(const Node& destructor_name, SymbolTable& st, const Scope* scope) {
