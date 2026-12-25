@@ -1,0 +1,44 @@
+// `decltype((v))` in a lambda is an lvalue of the member that its closure has for
+// `v` ([expr.prim.id.unqual]/3): `const` without `mutable`, and with it too when
+// what is copied is the `const` member of a closure that `[&]` refers to.
+template<class A, class B> constexpr int same = 0;
+template<class A> constexpr int same<A, A> = 1;
+template<class F> int call(F f) { return f(); }
+int pick(int&) { return 2; }
+int pick(const int&) { return 3; }
+
+template<class> struct C {
+    int copied() { int v = 1; return [=] { return [&] { return call([v]() mutable { return same<decltype((v)), int&> * 2 + same<decltype((v)), const int&> * 3; }); }(); }(); }
+    int used() { int v = 1; return [v] { return [&] { return [=]() mutable { return pick(v) * 10 + same<decltype((v)), int&> * 2 + same<decltype((v)), const int&> * 3; }(); }(); }(); }
+    int direct() { int v = 1; return [=] { return [=]() mutable { return pick(v) * 10 + same<decltype((v)), int&> * 2 + same<decltype((v)), const int&> * 3; }(); }(); }
+    int through_mutable() { int v = 1; return [=]() mutable { return [&] { return [v]() mutable { return same<decltype((v)), int&> * 2 + same<decltype((v)), const int&> * 3; }(); }(); }(); }
+};
+template<class T> int function() {
+    T v = 1;
+    return [v] { return [&] { return call([v]() mutable { return same<decltype((v)), int&> * 2 + same<decltype((v)), const int&> * 3; }); }(); }();
+}
+template<class A> constexpr int kind() { return same<A, int&> * 2 + same<A, const int&> * 3; }
+
+int main() {
+    C<int> c;
+    if (c.copied() != 3) return 50;
+    if (c.used() != 33) return 51;
+    if (c.direct() != 22) return 52;
+    if (c.through_mutable() != 2) return 53;
+    if (function<int>() != 3) return 54;
+
+    // In and around a generic lambda.
+    int v = 1;
+    if ([&](auto) { return [=] { return same<decltype((v)), int&> * 2 + same<decltype((v)), const int&> * 3; }(); }(0) != 3) return 55;
+    if ([=](auto) { return [=]() mutable { return same<decltype((v)), int&> * 2 + same<decltype((v)), const int&> * 3; }(); }(0) != 2) return 56;
+    if ([v](auto) { return [&] { return [v]() mutable { return same<decltype((v)), int&> * 2 + same<decltype((v)), const int&> * 3; }(); }(); }(0) != 3) return 57;
+    if ([&](auto) { return [=](auto) { return same<decltype((v)), int&> * 2 + same<decltype((v)), const int&> * 3; }(0); }(0) != 3) return 58;
+    if ([v](auto) { return [&](auto) { return [v](auto) mutable { return kind<decltype((v))>(); }(0); }(0); }(0) != 3) return 59;
+
+    // With no other use of `v`: the member has no type of its own yet.
+    if ([v] { return [&] { return same<decltype((v)), int&> * 2 + same<decltype((v)), const int&> * 3; }(); }() != 3) return 60;
+    if ([v] { return [v]() mutable { return same<decltype((v)), int&> * 2 + same<decltype((v)), const int&> * 3; }(); }() != 2) return 61;
+    if ([v]() mutable { return [&] { return same<decltype((v)), int&> * 2 + same<decltype((v)), const int&> * 3; }(); }() != 2) return 62;
+    if ([v = 1] { return [&] { return [v]() mutable { return same<decltype((v)), int&> * 2 + same<decltype((v)), const int&> * 3; }(); }(); }() != 3) return 63;
+    return 42;
+}

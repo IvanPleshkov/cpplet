@@ -4381,28 +4381,65 @@ bool names_local_hidden_from(const Node& operand, SymbolTable& st,
     return false;
 }
 
-// `[=] { decltype((v)) }` with no other use of `v`, a local variable or what an
-// enclosing lambda has captured: the lambda has no capture of it, and the operand
-// is an lvalue of the member that it would have, which is const unless the lambda
-// is `mutable` ([expr.prim.id.unqual]/3). `from` is the scope of the operand; a
-// closure class on the way does not tell how it captures.
-enum class WouldCopy { No, Const, Mutable };
-static WouldCopy would_copy(const Declaration& v, const Scope* from) {
-    for (const Scope* s = from; s && s != v.owning_scope; s = s->parent) {
-        if (s->kind == ScopeKind::Class) break;
-        const auto* const own = s->find_direct(v.name);
-        if (!s->ast_node || s->ast_node->kind != NodeKind::LambdaExpr) {
-            if (own) break;
-            continue;
-        }
-        // Its parameter: `v` is the one of a copy of this lambda.
-        if (own && !own->empty() && own->front() && own->front()->ast_node
-            && own->front()->ast_node->kind != NodeKind::Capture) break;
-        for (const auto& list : s->ast_node->children)
-            if (list && list->kind == NodeKind::CaptureList && list->punct_id == PunctuatorId::Assign)
-                return lambda_call_operator_is_const(*s->ast_node) ? WouldCopy::Const : WouldCopy::Mutable;
+// How the lambda with the captures `list` holds the variable `name` that it uses.
+enum class Holds { Nothing, Copy, Reference };
+static Holds how_lambda_holds(const Node& lambda, std::string_view name) {
+    const Node* const list = lambda.children.empty() ? nullptr : lambda.children[0].get();
+    if (!list || list->kind != NodeKind::CaptureList) return Holds::Nothing;
+    for (const auto& c : list->children) {
+        if (c && c->kind == NodeKind::Capture && c->keyword_id != KeywordId::This
+            && !c->children.empty() && c->children[0]
+            && c->children[0]->kind == NodeKind::NameRef && c->children[0]->text == name)
+            return c->is_pack ? Holds::Reference : Holds::Copy;
     }
-    return WouldCopy::No;
+    return list->punct_id == PunctuatorId::Assign ? Holds::Copy
+        : list->punct_id == PunctuatorId::Amp ? Holds::Reference : Holds::Nothing;
+}
+
+// Is `v`, named in the scope `from`, a `const` lvalue because of the closures
+// around it ([expr.prim.id.unqual]/3)? The innermost lambda that copies it says
+// so by the absence of `mutable`, whether it has a capture of `v` or (`[=] {
+// decltype((v)) }` with no other use) would have one. When that one is `mutable`,
+// its member has the type of what it copies: of the variable `entity`, except
+// that a lambda in between which captures by reference refers to the `const`
+// member of a closure (`[v] { [&] { [v]() mutable { decltype((v)) } } }`).
+static bool names_const_copy(const Declaration& v, const Declaration& entity, const Scope* from) {
+    const auto by_lambda = [](const Scope* s) {
+        return s && s->ast_node && s->ast_node->kind == NodeKind::LambdaExpr;
+    };
+    const Scope* stop = entity.owning_scope;
+    if (stop && stop->kind == ScopeKind::Class) stop = stop->lambda_enclosing;
+    else if (stop && entity.ast_node && entity.ast_node->kind == NodeKind::Capture) stop = stop->parent;
+    bool by_reference = true;
+    bool inside = true;   // the scope that declares `v` is still to come
+    const Node* function = nullptr;
+    for (const Scope* s = from; s != stop;) {
+        const auto* const own = s ? s->find_direct(v.name) : nullptr;
+        const Node* const node = own && !own->empty() && own->front() ? own->front()->ast_node : nullptr;
+        // A closure made already: its call operator is the function around.
+        const bool closure = s && s->kind == ScopeKind::Class && s->lambda_enclosing && function
+            && node && node->kind == NodeKind::VarDecl && !node->children.empty() && node->children[0];
+        // Another class, and a declaration of that name: `v` is the one of a copy
+        // of this lambda.
+        if (!s || (!closure && (s->kind == ScopeKind::Class
+                                || (node && node->kind != NodeKind::Capture && s != v.owning_scope)))) {
+            if (!inside || !by_lambda(v.owning_scope)) return false;
+            s = v.owning_scope;
+        }
+        if (s == v.owning_scope) inside = false;
+        if (s->kind == ScopeKind::Function) function = s->ast_node;
+        const Holds holds = closure
+            ? node->children[0]->kind == NodeKind::ReferenceType ? Holds::Reference : Holds::Copy
+            : by_lambda(s) ? how_lambda_holds(*s->ast_node, v.name) : Holds::Nothing;
+        if (holds == Holds::Reference) by_reference = true;
+        if (holds == Holds::Copy) {
+            if (by_reference && (closure ? function->keyword_id == KeywordId::Const
+                                         : lambda_call_operator_is_const(*s->ast_node))) return true;
+            by_reference = false;
+        }
+        s = closure ? s->lambda_enclosing : s->parent;
+    }
+    return false;
 }
 
 // `[v = e] { decltype(v) }`, asked in the lambda itself, whose closure has the
@@ -4416,10 +4453,23 @@ static NodePtr type_of_copied_capture(const Node& operand, SymbolTable& st, cons
     const Declaration* const d = name && name->kind == NodeKind::NameRef ? name->resolved_decl : nullptr;
     const Node* const cap = d ? d->ast_node : nullptr;
     const Scope* const body = d ? d->owning_scope : nullptr;
-    if (!cap || cap->kind != NodeKind::Capture || cap->is_pack || cap->punct_id != PunctuatorId::Invalid
-        || !body || !body->parent || !body->ast_node || body->ast_node->kind != NodeKind::LambdaExpr) return nullptr;
+    if (!cap || !body) return nullptr;
+    // The member of a closure made already: a lambda in it has a copy, or the
+    // member has no type yet.
+    bool member = false;
+    if (cap->kind == NodeKind::VarDecl && body->kind == ScopeKind::Class && body->lambda_enclosing
+        && name != &operand && !cap->children.empty() && cap->children[0]) {
+        member = type_contains_auto_anchor(*cap->children[0]);
+        for (const Scope* s = from; s && s != body; s = s->parent)
+            member = member || (s->ast_node && s->ast_node->kind == NodeKind::LambdaExpr
+                                && how_lambda_holds(*s->ast_node, d->name) == Holds::Copy);
+    }
+    if (!member
+        && (cap->kind != NodeKind::Capture || cap->is_pack || cap->punct_id != PunctuatorId::Invalid
+            || !body->parent || !body->ast_node || body->ast_node->kind != NodeKind::LambdaExpr)) return nullptr;
     NodePtr type;
-    if (cap->children.size() == 2 && cap->children[1]) {
+    const Declaration* entity = d;
+    if (!member && cap->children.size() == 2 && cap->children[1]) {
         Node var;
         var.kind = NodeKind::VarDecl;
         var.start_loc = cap->start_loc;
@@ -4431,9 +4481,10 @@ static NodePtr type_of_copied_capture(const Node& operand, SymbolTable& st, cons
         var.children.push_back(deep_copy(*cap->children[0]));
         var.children.push_back(deep_copy(*cap->children[1]));
         if (resolve_auto_var_decl(var, st, body->parent)) type = std::move(var.children[0]);
-    } else if (cap->children.size() == 1 && name != &operand) {
-        const Declaration* const entity = entity_behind_capture(st, *d, name->tu_order);
-        if (!entity || entity == d || entity->ast_node->is_pack) return nullptr;
+    } else if ((member || cap->children.size() == 1) && name != &operand) {
+        entity = entity_behind_capture(st, *d, name->tu_order);
+        if (!entity) entity = init_capture_behind(st, *d, name->tu_order);
+        if (!entity || (entity == d && !member) || entity->ast_node->is_pack) return nullptr;
         Node of_entity;
         of_entity.kind = NodeKind::DecltypeExpr;
         of_entity.start_loc = operand.start_loc;
@@ -4456,9 +4507,7 @@ static NodePtr type_of_copied_capture(const Node& operand, SymbolTable& st, cons
         out->children.push_back(std::move(inner));
         return out;
     };
-    const WouldCopy nested = would_copy(*d, from);
-    if (nested == WouldCopy::Const
-        || (nested == WouldCopy::No && lambda_call_operator_is_const(*body->ast_node))) {
+    if (names_const_copy(*d, *entity, from)) {
         type = around(NodeKind::QualifiedType, std::move(type));
         type->keyword_id = KeywordId::Const;
     }
@@ -4785,7 +4834,7 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     if (entity && inner != &operand && inner->kind == NodeKind::NameRef && entity->kind == DeclKind::Variable
         && entity->owning_scope && !entity->is_static_local
         && (entity->owning_scope->kind == ScopeKind::Block || entity->owning_scope->kind == ScopeKind::Function)
-        && would_copy(*entity, decltype_expr.decltype_definition_scope) == WouldCopy::Const) {
+        && names_const_copy(*entity, *entity, decltype_expr.decltype_definition_scope)) {
         if (ty->kind == NodeKind::ReferenceType && !ty->children.empty()) {
             NodePtr referent = std::move(ty->children[0]);
             ty = std::move(referent);
