@@ -1,0 +1,74 @@
+// `struct D<T, std::bool_constant<C>>` under `class = std::true_type`: the
+// argument asked for is spelled through an alias, and where `C` is false the
+// specialization names another type ([temp.spec.partial.match]/2). It was
+// chosen for every `T`.
+#include <type_traits>
+struct C1 {};
+struct C2 { int i; };
+enum En { e0 };
+template <class T> struct Bx {};
+template <class A, class B> struct Pr {};
+template <class A, class... T> struct Tl {};
+template <class T> struct Rc { using type = T; };
+template <class T> struct Rc<const T> { using type = T; };
+
+template <class T, class = std::true_type> struct D1 { static constexpr int v = 0; };
+template <class T> struct D1<T, std::bool_constant<(sizeof(T) > 4)>> { static constexpr int v = 1; };
+
+template <class T, class = std::true_type> struct D2 { static constexpr int v = 0; };
+template <class T> struct D2<T, std::integral_constant<bool, std::is_class<T>::value>> { static constexpr int v = 1; };
+template <class T> struct D2<T, std::integral_constant<bool, std::is_enum<T>::value>> { static constexpr int v = 2; };
+
+template <class T, class = std::true_type> struct D3 { static constexpr int v = 0; };
+template <class T> struct D3<T, typename std::is_integral<T>::type> { static constexpr int v = 1; };
+template <class T> struct D3<T, typename std::is_floating_point<T>::type> { static constexpr int v = 2; };
+
+template <class T, class = std::true_type> struct D4 { static constexpr int v = 0; };
+template <class T> struct D4<T, std::bool_constant<!std::is_class_v<T>>> { static constexpr int v = 1; };
+
+template <class T, class = std::true_type> struct D5 { static constexpr int v = 0; };
+template <class T> struct D5<T, std::bool_constant<std::is_same_v<T, int> || std::is_same_v<T, char>>> { static constexpr int v = 1; };
+template <class T> struct D5<T*, std::bool_constant<std::is_same_v<T, int>>> { static constexpr int v = 2; };
+
+template <class T, class = std::true_type> struct D6 { static constexpr int v = 0; };
+template <class T> struct D6<T, std::bool_constant<T::on>> { static constexpr int v = 1; };
+struct Y { enum { on = 1 }; using type = long long; };
+struct N { static constexpr bool on = false; using type = int; };
+
+template <class T, class = std::true_type> struct D7 { static constexpr int v = 0; };
+template <class T> struct D7<T, std::bool_constant<sizeof(typename T::type) == 8>> { static constexpr int v = 1; };
+template <class T> struct D7<const T, std::bool_constant<(sizeof(typename Rc<const T>::type) == 4)>> { static constexpr int v = 2; };
+
+template <class T, class = std::true_type> struct D8 { static constexpr int v = 0; };
+template <class T> struct D8<Bx<T>, std::bool_constant<(alignof(T) > 1)>> { static constexpr int v = 1; };
+template <class A, class B> struct D8<Pr<A, B>, std::bool_constant<sizeof(A) == sizeof(B)>> { static constexpr int v = 2; };
+template <class A, class... T> struct D8<Tl<A, T...>, std::bool_constant<(std::is_same_v<A, T> && ...)>> { static constexpr int v = 3; };
+
+template <int N, class = std::true_type> struct D9 { static constexpr int v = 0; };
+template <int N> struct D9<N, std::bool_constant<(N > 4)>> { static constexpr int v = 1; };
+template <int N> struct D9<N, std::bool_constant<N % 2 == 1 && N < 4>> { static constexpr int v = 2; };
+
+template <class T, class = std::integral_constant<int, 0>> struct D10 { static constexpr int v = 0; };
+template <class T> struct D10<T, std::integral_constant<int, std::rank<T>::value - 1>> { static constexpr int v = 1; };
+
+template <class T> int in_a_template() { return D1<T>::v; }
+
+int main() {
+    if (D1<long long>::v != 1 || D1<int>::v != 0) return 50;
+    if (D2<C1>::v != 1 || D2<En>::v != 2 || D2<int>::v != 0) return 51;
+    if (D3<int>::v != 1 || D3<float>::v != 2 || D3<int*>::v != 0) return 52;
+    if (D4<int>::v != 1 || D4<C1>::v != 0) return 53;
+    if (D5<int>::v != 1 || D5<char>::v != 1 || D5<long long>::v != 0) return 54;
+    if (D5<int*>::v != 2 || D5<char*>::v != 0) return 55;
+    if (D6<Y>::v != 1 || D6<N>::v != 0 || D6<int>::v != 0) return 56;
+    if (D7<Y>::v != 1 || D7<N>::v != 0) return 57;
+    if (D7<const int>::v != 2 || D7<const long long>::v != 0) return 58;
+    if (D8<Bx<int>>::v != 1 || D8<Bx<char>>::v != 0) return 59;
+    if (D8<Pr<int, float>>::v != 2 || D8<Pr<int, char>>::v != 0) return 60;
+    if (D8<Tl<int, int>>::v != 3 || D8<Tl<int, int, char>>::v != 0) return 61;
+    if (D9<5>::v != 1 || D9<3>::v != 2 || D9<4>::v != 0) return 62;
+    if (D10<int[3]>::v != 1 || D10<int>::v != 0 || D10<int[3][3]>::v != 0) return 63;
+    if (in_a_template<long long>() != 1 || in_a_template<int>() != 0) return 64;
+    if (D1<C2>::v != 0) return 65;
+    return 42;
+}

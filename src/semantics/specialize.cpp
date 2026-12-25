@@ -403,8 +403,14 @@ const Node* peel_binding_aliases(const Node* n);
 bool binding_provably_lacks_member(const Node& bound0,
                                    std::string_view member,
                                    const SymbolTable* st) {
-    const Node* peeled = peel_binding_aliases(&bound0);
-    const Node& bound = peeled ? *peeled : bound0;
+    const Node* bare = &bound0;
+    for (int hop = 0; hop < 8; ++hop) {   // `const int`, `const CI` with `using CI = const int`
+        const Node* peeled = peel_binding_aliases(bare);
+        const Node* next = ast_helpers::peel_cv(peeled ? peeled : bare);
+        if (!next || next == bare) break;
+        bare = next;
+    }
+    const Node& bound = *bare;
     if (is_definitely_memberless(bound)) return true;
     if (member.empty()) return false;
     if (template_instance_lacks_member(bound, member, st)) return true;
@@ -3928,6 +3934,22 @@ bool names_bare_class_template(const Node& n) {
     return false;
 }
 
+// Write out each alias of a namespace in the type `slot`:
+// `std::integral_constant<bool, true>` for `std::true_type`.
+void write_out_namespace_aliases(NodePtr& slot, SymbolTable& st, int depth = 0) {
+    if (!slot || depth > 16) return;
+    if (slot->kind == NodeKind::NameRef || slot->kind == NodeKind::QualifiedName) {
+        const Declaration* d = pinned_decl(*slot);
+        if (!d || d->kind != DeclKind::Type || d->template_decl_node || !d->ast_node || !d->owning_scope
+            || (d->owning_scope->kind != ScopeKind::Namespace && d->owning_scope->kind != ScopeKind::Global)) return;
+        const Node* target = ast_helpers::alias_target_of(*d->ast_node);
+        if (!target || tree_has_dependent_name_ref(*target)) return;
+        slot = read_aliases(*target, st);
+        return write_out_namespace_aliases(slot, st, depth + 1);
+    }
+    for (NodePtr& c : slot->children) write_out_namespace_aliases(c, st, depth);
+}
+
 struct BoundArgument {
     std::string key;
     bool settled = false;
@@ -3948,8 +3970,19 @@ BoundArgument bound_argument(const Node& n, SymbolTable& st) {
         out.key.clear();
         return out;
     }
-    out.settled = spelled_out && undecided_alias_pick_count() == undecided
-        && names_are_settled(*read, st);
+    const bool decided = undecided_alias_pick_count() == undecided;
+    out.settled = decided && spelled_out && names_are_settled(*read, st);
+    if (decided && !out.settled) {
+        NodePtr full = read_aliases(n, st);
+        write_out_namespace_aliases(full, st);
+        std::string key;
+        if (full && settle_member_paths(full, st)
+            && canonical::spell(*full, canonical::registry_key(st.target_info()), key, canonical::Pos::Arg)
+            && key == out.key && undecided_alias_pick_count() == undecided && names_are_settled(*full, st)) {
+            out.settled = true;
+            read = std::move(full);
+        }
+    }
     out.type = std::move(read);
     return out;
 }
@@ -4290,6 +4323,10 @@ bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
         const auto differs = [&](const Node& t) {
             NodePtr full = fill_defaulted_args(t, ti);
             const BoundArgument has = bound_argument(full ? *full : t, st);
+            if (g_dbg_spec) {
+                std::fprintf(stderr, "spec-match: argument %zu is `%s`%s, asked for `%s`%s\n", i, has.key.c_str(),
+                             has.settled ? "" : " (unsettled)", wants.key.c_str(), wants.settled ? "" : " (unsettled)");
+            }
             // `EI<false>::type` names nothing: no type to compare.
             if (has.key.empty() || has.key == wants.key
                 || ast_helpers::peel_cv(has.type.get())->kind == NodeKind::QualifiedName) return false;
