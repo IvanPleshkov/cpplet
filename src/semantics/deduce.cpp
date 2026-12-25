@@ -2851,6 +2851,15 @@ NodePtr synth_function_type(const Declaration& d, const Node& expr) {
     return fnt;
 }
 
+// `infer_type` reads a template-id that nothing pinned as a type, `type`. An operand
+// `e` of `&` or `decltype` is none.
+static bool is_the_operand_itself(const Node& type, const Node& e) {
+    return e.kind == NodeKind::TemplateId && type.kind == NodeKind::TemplateId
+        && type.start_loc.line == e.start_loc.line && type.start_loc.column == e.start_loc.column
+        && !e.children.empty() && !type.children.empty() && e.children[0] && type.children[0]
+        && e.children[0]->kind == type.children[0]->kind && e.children[0]->text == type.children[0]->text;
+}
+
 // The call `a.operator@(b)` that `a @ b`, `@a` or `a@` stands for ([over.match.oper]/3).
 static NodePtr member_operator_call(const Node& e, std::string_view name) {
     const auto node = [&](NodeKind kind) {
@@ -4867,6 +4876,8 @@ DecltypeAnswersKept::~DecltypeAnswersKept() {
     if (--t_decltype_answers.users == 0) t_decltype_answers.known.clear();
 }
 
+NodePtr function_type_of(const Declaration& function, const Node& at) { return synth_function_type(function, at); }
+
 NodePtr infer_decltype_type(const Node& decltype_expr, SymbolTable& st, const Scope* scope,
                             const InstanceRegistry* registry) {
     if (decltype_expr.kind != NodeKind::DecltypeExpr) return nullptr;
@@ -5084,6 +5095,14 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
                 *inner, st, const_cast<Scope*>(scope))) {
             ty = std::move(rt);
         }
+    }
+    // `decltype(&f<int>)` of such a request: `f` is looked up where it is written.
+    if ((!ty || is_the_operand_itself(*ty, *inner)) && !scope && decltype_expr.decltype_definition_scope) {
+        const Node* const named = inner->kind == NodeKind::UnaryOp && inner->punct_id == PunctuatorId::Amp
+                && inner->children.size() == 1 && inner->children[0]
+            ? ast_helpers::peel_parens(inner->children[0].get()) : inner;
+        if (named->kind == NodeKind::TemplateId)
+            ty = infer_type(*inner, st, decltype_expr.decltype_definition_scope, registry);
     }
     // #2703 — `decltype(lim<float>::max())` of a request that waited for the
     // class: its copy has no scope and no pin, and the call names no local.
@@ -6887,7 +6906,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     const Node* w = template_wrapped_decl(*t->template_decl_node);
                     return w && (w->kind == NodeKind::FuncDef || w->kind == NodeKind::FuncDecl);
                 };
-                if (function_template(hd)) return nullptr;
+                // Its arguments may say it all the same: `decltype(f<int>)`.
+                if (function_template(hd)) return type_of_named_specialization(expr, hd, st);
                 // `Tm<int>::tg<int>` where nothing names the member yet: an
                 // expression all the same, for a type wears `typename` or is
                 // resolved.
@@ -6910,8 +6930,21 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     req.from_scope = const_cast<Scope*>(scope);
                     req.kind = LookupKind::Ordinary;
                     req.tu = head.tu_index;
-                    for (const Declaration* c : lookup_declared_before(st, req, head.tu_order).candidates)
-                        if (function_template(c)) return nullptr;
+                    // (The instances made already are found beside the template.)
+                    // The declarations of one template agree.
+                    NodePtr type;
+                    std::string shape;
+                    int templates = 0;
+                    for (const Declaration* c : lookup_declared_before(st, req, head.tu_order).candidates) {
+                        if (!function_template(c)) continue;
+                        NodePtr of_this = type_of_named_specialization(expr, c, st);
+                        std::string its_shape;
+                        if (of_this) append_node_shape(*of_this, its_shape);
+                        if (!of_this || (templates++ && its_shape != shape)) return nullptr;
+                        type = std::move(of_this);
+                        shape = std::move(its_shape);
+                    }
+                    if (type) return type;
                 }
             }
             // A TemplateId is already a type-shape node; deep-copy
@@ -7277,18 +7310,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // MemberPointerType and lowered to a Placeholder.
                 const Declaration* member =
                     addressed_member_decl(*expr.children[0]);
-                // `&f<int>` before `f` is resolved: an operand of `&` is no
-                // type, and which function it names is not known yet.
-                if (const Node& operand = *expr.children[0];
-                    operand.kind == NodeKind::TemplateId && !operand.resolved_decl
-                    && !operand.children.empty() && operand.children[0]) {
-                    const Node& head = *operand.children[0];
-                    if (!head.resolved_decl
-                        && (head.kind != NodeKind::QualifiedName || head.children.empty()
-                            || !head.children.back() || !head.children.back()->resolved_decl))
-                        return nullptr;
-                }
                 NodePtr inner_ty = infer_type(*expr.children[0], st, scope, registry);
+                // `&f<int>` before `f` is resolved: which function it names is not known yet.
+                if (inner_ty && is_the_operand_itself(*inner_ty, *expr.children[0])) return nullptr;
                 // L7 (#1776) — an UNPINNED `&x` whose operand's class
                 // declares a unary member `operator&` is not provably
                 // the built-in address-of ([over.match.oper]/3: that

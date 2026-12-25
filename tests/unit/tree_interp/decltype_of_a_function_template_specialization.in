@@ -1,0 +1,73 @@
+// `decltype(f<int>)` is the type of that function: a use of it as a template
+// argument ended in "qualified-name: unresolved", and a constant in a class that
+// asked for it took the primary template without a word.
+template <class T> struct is_fn { static constexpr int v = 0; };
+template <class R, class... A> struct is_fn<R(A...)> { static constexpr int v = 1 + sizeof...(A); };
+template <class R, class... A> struct is_fn<R(A...) noexcept> { static constexpr int v = 10; };
+template <class R, class... A> struct is_fn<R (*)(A...)> { static constexpr int v = 20; };
+template <class R, class... A> struct is_fn<R (&)(A...)> { static constexpr int v = 30; };
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+
+template <class T> T g(T x) { return x; }
+template <class T, class U> U two(T, U u) { return u; }
+template <class T> T quiet(T x) noexcept { return x; }
+template <class T> auto deduced(T x) { return x; }
+template <int N> int length(char (&)[N]) { return N; }
+template <class T> int many(T) { return 1; }
+template <class T> int many(T, int) { return 2; }
+namespace n { template <class T> T h(T x) { return x + 1; } }
+struct K { template <class T> static T m(T x) { return x + 2; } };
+template <class T> struct V { template <class U> static U m(T, U u) { return u; } };
+
+struct plain { static constexpr int v = is_fn<decltype(g<int>)>::v; };
+template <class T> struct in_class {
+    using G = decltype(g<T>);
+    G* p = g<T>;
+    static constexpr int v = is_fn<decltype(g<T>)>::v;
+    static constexpr int w = is_fn<decltype(n::h<T>)>::v;
+};
+template <class T> int in_function() {
+    if constexpr (is_fn<decltype(g<T>)>::v == 2) return is_fn<decltype(&g<T>)>::v;
+    else return 0;
+}
+template <class T, class F = decltype(g<T>)> int by_default(T) { return is_fn<F>::v; }
+template <class T> auto trailing(T) -> decltype(g<T>)* { return g<T>; }
+
+template <class F> struct holds {
+    F* f;
+    int operator()(int x) const { return f(x); }
+};
+
+int main() {
+    if (is_fn<decltype(g<int>)>::v != 2) return 50;
+    if (is_fn<decltype(&g<int>)>::v != 20) return 51;
+    if (is_fn<decltype((g<int>))>::v != 30) return 52;
+    if (is_fn<decltype(quiet<int>)>::v != 10) return 53;
+    if (is_fn<decltype(two<int, char>)>::v != 3) return 54;
+    if (!same<decltype(two<int, char>), char(int, char)>::v) return 55;
+    if (!same<decltype((two<int, char>)), char (&)(int, char)>::v) return 56;
+    if (!same<decltype(deduced<long>), long(long)>::v) return 57;
+    if (!same<decltype(n::h<int>), int(int)>::v) return 58;
+    if (!same<decltype(K::m<char>), char(char)>::v) return 59;
+    if (!same<decltype(V<int>::m<char>), char(int, char)>::v) return 60;
+    if (!same<decltype(many<int>(1, 2)), int>::v) return 61;
+
+    if (plain::v != 2) return 62;
+    in_class<int> c;
+    if (in_class<int>::v != 2 || in_class<int>::w != 2 || c.p(7) != 7) return 63;
+    if (in_function<int>() != 20) return 64;
+    if (by_default(1) != 2) return 65;
+    if (trailing(1)(5) != 5) return 66;
+
+    decltype(g<int>)* p = g<int>;
+    decltype(g<int>)& r = g<int>;
+    auto&& b = g<int>;
+    if (p(1) + r(2) + b(4) != 7) return 67;
+    if (!same<decltype(b), int (&)(int)>::v) return 68;
+    char text[4];
+    decltype(length<4>)* l = &length<4>;
+    if (l(text) != 4) return 69;
+    holds<decltype(n::h<int>)> w{n::h<int>};
+    return w(41);
+}

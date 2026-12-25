@@ -1312,3 +1312,8 @@ EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
                                           const Scope* scope, std::string_view name,
                                           const InstanceRegistry* registry,
                                           const Declaration** selected = nullptr);
+
+// The type of the function that `tid`, `f<int, char>`, names where its arguments bind every
+// parameter of `head`, the one function template found: read from the signature, for a
+// question that comes before the instance. Null when they do not, and for a deduced return type.
+NodePtr type_of_named_specialization(const Node& tid, const Declaration* head, SymbolTable& st);

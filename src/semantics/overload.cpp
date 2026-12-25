@@ -24539,7 +24539,8 @@ const Declaration* deduce_from_target(const Declaration& cand,
                                       SymbolTable& st,
                                       InstanceRegistry* registry,
                                       Diagnostics* diagnostics,
-                                      bool allow_deducible_pack = false) {
+                                      bool allow_deducible_pack = false,
+                                      NodePtr* signature = nullptr) {
     const Node* td = cand.template_decl_node;
     if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()
         || !td->children[0]
@@ -24709,7 +24710,34 @@ const Declaration* deduce_from_target(const Declaration& cand,
     // A PROBE (overload resolution ranking an argument, no registry)
     // stops at "deduction succeeds": it must not file instances for
     // candidates that may lose.
-    if (!registry || !diagnostics) return &cand;
+    if (!registry || !diagnostics) {
+        // The type alone, for a question that comes before the instance.
+        if (signature && fr && !type_contains_auto_anchor(*fr)) {
+            // `noexcept(c)` is a part of the type, and `c` waits for the instance.
+            if (std::any_of(wrapped->children.begin(), wrapped->children.end(), [](const NodePtr& c) {
+                    return c && c->kind == NodeKind::NoexceptSpec && !c->children.empty()
+                        && c->keyword_id == KeywordId::Invalid;
+                })) return nullptr;
+            Declaration pattern;
+            pattern.kind = DeclKind::Function;
+            pattern.ast_node = const_cast<Node*>(wrapped);
+            const NodePtr type = function_type_of(pattern, *wrapped);
+            if (type) pin_type_names(st, *type, cand.owning_scope);      // it is read elsewhere
+            SubstitutionResult sr = type
+                ? substitute(*type, mapping, pack_mapping, st.target_info()) : SubstitutionResult{};
+            if (!sr.ok || !sr.tree || tree_has_dependent_name_ref(*sr.tree)) return nullptr;
+            // `typename P<C>::t` is what the instance `P<char>` says it is.
+            const auto of_instance = [](auto&& self, const Node& n) -> bool {
+                return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+                    return c && ((n.kind == NodeKind::QualifiedName && c != n.children.back()
+                                  && c->kind == NodeKind::TemplateId) || self(self, *c));
+                });
+            };
+            if (of_instance(of_instance, *sr.tree)) return nullptr;
+            *signature = std::move(sr.tree);
+        }
+        return &cand;
+    }
     OperandTypeMemoSuspend operand_memo_off;
     const Declaration* inst = instantiate_on_demand(
         *td, mapping, pack_mapping, st, *registry, *diagnostics);
@@ -25744,8 +25772,9 @@ void walk_node(SymbolTable& st,
                                   here, /*allow_empty_pack=*/true);
     }
     // So is the initialiser of a declaration, `D d(f<long>);`, `D d = f<long>;`,
-    // and a clause of a list or of a mem-initializer.
-    if (node.kind == NodeKind::InitList || node.kind == NodeKind::ArgList
+    // and a clause of a list or of a mem-initializer; and the operand of
+    // `decltype(f<long>)`.
+    if (node.kind == NodeKind::InitList || node.kind == NodeKind::ArgList || node.kind == NodeKind::DecltypeExpr
         || node.kind == NodeKind::ParenExpr || node.kind == NodeKind::VarDecl) {
         for (std::size_t i = node.kind == NodeKind::VarDecl ? 2 : 0; i < node.children.size(); ++i)
             if (node.children[i] && node.children[i]->kind == NodeKind::TemplateId)
@@ -28818,6 +28847,22 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* und
 }
 
 }  // namespace
+
+// See overload.h.
+NodePtr type_of_named_specialization(const Node& tid, const Declaration* head, SymbolTable& st) {
+    using namespace w73_over_over;
+    if (tid.kind != NodeKind::TemplateId || !head || !head->template_decl_node || !is_function_like(head))
+        return nullptr;
+    // `&C::f<int>` points to a member, and that takes the function found.
+    const Scope* in = head->owning_scope;
+    while (in && in->kind == ScopeKind::TemplateParams) in = in->parent;
+    if (in && in->kind == ScopeKind::Class && !head->is_static_member) return nullptr;
+    const Node* const explicit_args = explicit_template_args_of(tid);
+    if (!explicit_args || tree_has_dependent_name_ref(*explicit_args)) return nullptr;
+    NodePtr type;
+    return deduce_from_target(*head, explicit_args, nullptr, st, nullptr, nullptr,
+                              /*allow_deducible_pack=*/false, &type) ? std::move(type) : nullptr;
+}
 
 static const Declaration* object_call_template_winner(
         const PickResult& pick, const Declaration* outer, SymbolTable& st,

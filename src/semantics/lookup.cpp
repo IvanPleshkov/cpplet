@@ -2737,16 +2737,23 @@ bool member_of_instance_may_hide(const Scope* from, const Declaration* found) {
 }
 
 void pin_type_names(SymbolTable& st, Node& n, const Scope* at) {
-    if (n.kind == NodeKind::QualifiedName) return;
-    if (n.kind == NodeKind::NameRef && !n.resolved_decl && !n.is_dependent) {
+    const bool qualified = n.kind == NodeKind::QualifiedName;
+    if ((qualified || n.kind == NodeKind::NameRef) && !n.resolved_decl && !n.is_dependent) {
         LookupRequest req;
-        req.path = {n.text};
+        if (!qualified) req.path = {n.text};
+        for (const auto& c : n.children) {
+            if (!qualified) break;
+            if (!c || c->kind != NodeKind::NameRef || c->is_dependent) return;
+            req.path.push_back(c->text);
+        }
         req.from_scope = const_cast<Scope*>(at);
+        apply_global_qualifier(st, n, req);
         const LookupResult res = lookup(st, req);
-        if (!res.is_ambiguous && res.candidates.size() == 1
-            && res.candidates[0]->kind == DeclKind::Type && !res.candidates[0]->is_dependent)
+        if (!res.is_ambiguous && res.candidates.size() == 1 && !res.candidates[0]->is_dependent
+            && (res.candidates[0]->kind == DeclKind::Type || res.candidates[0]->kind == DeclKind::TypeAlias))
             n.resolved_decl = const_cast<Declaration*>(res.candidates[0]);
     }
+    if (qualified) return;
     for (auto& c : n.children)
         if (c) pin_type_names(st, *c, at);
 }

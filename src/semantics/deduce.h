@@ -98,6 +98,9 @@ const Declaration* class_declaration_of_type(const Node& t, SymbolTable& st,
 // yet (an undeduced return read back as an expression's type).
 bool type_contains_auto_anchor(const Node& t);
 
+// The type of the function `function` declares, or null; `at` gives the locations.
+NodePtr function_type_of(const Declaration& function, const Node& at);
+
 // #2678 r5 / #2760 — a type that is still the bare NAME of a class
 // template (under any reference / cv wrapper): a placeholder for a
 // deduced class type ([dcl.type.class.deduct]/1) that `apply_ctad` has

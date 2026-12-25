@@ -287,6 +287,21 @@ bool proven_rvalue(const Node& e, const DecltypeCategoryContext& ctx) {
     return c == refbind::Category::XValue || c == refbind::Category::PRValue;
 }
 
+// `f<int>`: it names a function, found already or by its template alone.
+bool names_function_template(const Node& e) {
+    if (e.kind != NodeKind::TemplateId) return false;
+    const Declaration* d = e.resolved_decl;
+    if (!d && !e.children.empty() && e.children[0]) {
+        const Node& head = *e.children[0];
+        d = head.resolved_decl;
+        if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back())
+            d = head.children.back()->resolved_decl;
+    }
+    if (!d) return false;
+    const Node* const declares = d->template_decl_node ? template_wrapped_decl(*d->template_decl_node) : d->ast_node;
+    return declares && (declares->kind == NodeKind::FuncDef || declares->kind == NodeKind::FuncDecl);
+}
+
 // Conservative AST-shape lvalue classification — covers the common
 // shapes that drive `decltype(auto)` deduction. Anything not on the
 // list is treated as a prvalue (so the inferred type is taken as-is
@@ -312,7 +327,8 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
             return !e.resolved_decl
                 || e.resolved_decl->kind != DeclKind::Enumerator;
         case NodeKind::TemplateId:
-            return value_category::names_variable_template(e);
+            // `(f<int>)`: a function is an lvalue too.
+            return value_category::names_variable_template(e) || names_function_template(e);
         case NodeKind::ThisExpr:
             // `this` is a PRVALUE ([expr.prim.this]/2): `decltype(this)` is
             // `S*`, never `S*&` (#2300 T7d-4 review r2).
@@ -593,7 +609,7 @@ bool decltype_names_an_entity(const Node& e) {
     return e.kind == NodeKind::NameRef
         || e.kind == NodeKind::QualifiedName
         || e.kind == NodeKind::MemberAccess
-        || value_category::names_variable_template(e);
+        || value_category::names_variable_template(e) || names_function_template(e);
 }
 
 // The ONE place [dcl.type.decltype]/1's category rule is applied to a
@@ -860,7 +876,9 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& operand,
             hoist_child(inferred, 0);
         }
     }
-    if (!of_a_comma && decltype_names_an_entity(e)) return inferred;
+    if (!of_a_comma && (decltype_names_an_entity(e)
+                        || (e.kind == NodeKind::TemplateId && inferred->kind == NodeKind::FunctionType)))
+        return inferred;
     // #2679 — `decltype((b))` of a binding whose referenced type is
     // itself a reference (`Ti` = `int&&` from `std::tuple<int&&, int>`,
     // a member `int&& r`): the name is an lvalue of the REFERRED type
@@ -882,7 +900,9 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& operand,
         return inferred;
     }
     PunctuatorId spelling;
-    if (is_xvalue_expr(e, ctx)) {
+    if (inferred->kind == NodeKind::FunctionType) {
+        spelling = PunctuatorId::Amp;   // every expression of such a type is an lvalue
+    } else if (is_xvalue_expr(e, ctx)) {
         spelling = PunctuatorId::LogicalAnd;
     } else if (is_lvalue_expr(e, ctx)) {
         spelling = PunctuatorId::Amp;
