@@ -1,0 +1,9 @@
+// The object's `const` holds for a member whose type is written with an alias template.
+template <class T> using Id = T;
+template <class T> struct Q { Id<T> x; };
+
+int main() {
+    const Q<int> q{1};
+    q.x = 5;
+    return 0;
+}

@@ -7,6 +7,7 @@
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
 #include "semantics/overload.h"
@@ -140,29 +141,40 @@ struct WrittenType {
 
 constexpr int kMaxAliasHops = 8;
 
-bool builtin_scalar_type(const Node* type, bool& is_const) {
-        is_const = value_category::is_const_qualified_type(type);
-        for (int hops = 0; type && hops != 16; ++hops) {
-            if (type->kind == NodeKind::ReferenceType) {
-                type = child_at(*type, 0);
-                is_const = value_category::is_const_qualified_type(type);
-            } else if (type->kind == NodeKind::QualifiedType) {
-                type = child_at(*type, 0);
-            } else if (const Node* alias = value_category::alias_hop_through_pin(type)) {
-                type = alias;
-            } else break;
-        }
-        return type && (type->kind == NodeKind::PointerType || concrete_builtin(type));
+bool builtin_scalar_type(const Node* type, bool& is_const, SymbolTable& st) {
+    is_const = value_category::is_const_qualified_type(type);
+    std::vector<NodePtr> held;
+    for (int hops = 0; type && hops != 16; ++hops) {
+        if (type->kind == NodeKind::ReferenceType) {
+            type = child_at(*type, 0);
+            is_const = value_category::is_const_qualified_type(type);
+        } else if (type->kind == NodeKind::QualifiedType) {
+            type = child_at(*type, 0);
+        } else if (const Node* alias = value_category::alias_hop_through_pin(type)) {
+            type = alias;
+        } else if (type->kind == NodeKind::TemplateId && !tree_has_dependent_name_ref(*type)) {
+            NodePtr named = alias_reduce_hook(st)(*type);   // an alias template
+            if (!named) break;
+            type = named.get();
+            is_const = is_const || value_category::is_const_qualified_type(type);
+            held.push_back(std::move(named));
+        } else break;
+    }
+    return type && (type->kind == NodeKind::PointerType || concrete_builtin(type));
 }
 
 // #3096 / #888 — `t` (an inferred type) is, through references, cv and
 // aliases, a pointer or an array: the operand of a BUILT-IN `*` / `[]`.
-static bool pointer_or_array_type(const Node* t) {
+static bool pointer_or_array_type(const Node* t, SymbolTable& st) {
+    std::vector<NodePtr> held;
     for (int hops = 0; t && hops != 16; ++hops) {
         if (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType) {
             t = child_at(*t, 0);
         } else if (const Node* alias = value_category::alias_hop_through_pin(t)) {
             t = alias;
+        } else if (t->kind == NodeKind::TemplateId && !tree_has_dependent_name_ref(*t)) {
+            held.push_back(alias_reduce_hook(st)(*t));   // an alias template
+            t = held.back().get();
         } else break;
     }
     return t && (t->kind == NodeKind::PointerType || t->kind == NodeKind::ArrayType);
@@ -184,7 +196,7 @@ static bool builtin_indirection(const Node& e, SymbolTable& st, const Scope* sco
     }
     if (!operand) return false;
     NodePtr t = infer_type(*operand, st, scope, st.instance_registry());
-    return pointer_or_array_type(t.get());
+    return pointer_or_array_type(t.get(), st);
 }
 
 struct Checker {
@@ -213,6 +225,62 @@ struct Checker {
         LookupResult res = lookup_declared_before(st, req, at);
         if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
         return res.candidates[0];
+    }
+
+    // A template parameter, or an alias template or a member type that is not read yet: no class,
+    // no class template and no enumeration.
+    bool may_name_argument(const Node& type, const Scope* scope) const {
+        if (type.kind == NodeKind::BuiltinType || type.kind == NodeKind::PointerType) return false;
+        LookupRequest req;
+        const Node* last = nullptr;
+        const auto add = [&](const Node* part) {
+            if (part && part->kind == NodeKind::TemplateId) part = child_at(*part, 0);
+            last = part;
+            if (part && part->kind == NodeKind::NameRef) req.path.push_back(part->text);
+            return part && part->kind == NodeKind::NameRef;
+        };
+        // `n::V<T>` has the template's name `n::V` for its head.
+        const Node* named = type.kind == NodeKind::TemplateId ? child_at(type, 0) : &type;
+        bool plain = named;
+        if (named && named->kind == NodeKind::QualifiedName) {
+            for (std::size_t i = 0; plain && i < named->children.size(); ++i)
+                plain = add(named->children[i].get())
+                    && (i + 1 == named->children.size() || named->children[i]->kind == NodeKind::NameRef);
+        } else if (named) {
+            plain = add(named);
+        }
+        const Declaration* d = plain && last ? last->resolved_decl : nullptr;
+        if (plain && !d) {
+            req.from_scope = const_cast<Scope*>(scope);
+            const LookupResult res = lookup_declared_before(st, req, type.tu_order);
+            if (res.candidates.size() == 1) d = res.candidates[0];
+        }
+        if (d && d->ast_node
+            && (d->ast_node->kind == NodeKind::ClassDecl || d->ast_node->kind == NodeKind::EnumDecl)) return false;
+        if (type.kind == NodeKind::NameRef) return d && d->kind == DeclKind::TemplateParam;
+        return !class_decl_for_type(type, st, scope, st.instance_registry());
+    }
+
+    // `declared_const` for the type of `d`, or of a declaration in `scope`. The const of
+    // `const L` with `using L = int&` is ignored ([dcl.ref]/1); so may be the one of a
+    // `const T` in a template, whose instances the lowering judges.
+    bool names_const(const Node* type, const Scope* scope) const {
+        if (!declared_const(type)) return false;
+        const Node* core = type;
+        while (core && (core->kind == NodeKind::QualifiedType || core->kind == NodeKind::ReferenceType))
+            core = child_at(*core, 0);
+        if (!core || (core->kind != NodeKind::NameRef && core->kind != NodeKind::QualifiedName
+                      && core->kind != NodeKind::TemplateId && core->kind != NodeKind::DecltypeExpr))
+            return true;
+        const Node* named = core->kind == NodeKind::DecltypeExpr
+            ? core : peel_type_alias_chain(core, st, scope, st.instance_registry());
+        if (!named) named = core;
+        if (may_name_argument(*named, scope)) return false;
+        const NodePtr collapsed = collapsed_reference_argument(*type, st, scope);
+        return !collapsed || declared_const(collapsed.get());
+    }
+    bool names_const(const Declaration& d) const {
+        return names_const(declared_type_of(d), d.owning_scope);
     }
 
     // Constness belongs to the implicit object that owns this member.
@@ -355,7 +423,7 @@ struct Checker {
             const Node* rhs = child_at(op, 1);
             NodePtr type = rhs ? infer_type(*rhs, st, s, st.instance_registry()) : nullptr;
             bool ignored = false;
-            if (!builtin_scalar_type(type.get(), ignored)) return;
+            if (!builtin_scalar_type(type.get(), ignored, st)) return;
         }
         const Node* name = target_name(child_at(op, 0), in_const_method);
         if (!name || name->text.empty()) return;
@@ -371,8 +439,7 @@ struct Checker {
             cls && class_operator_may_bind_const(*cls, op, s)) {
             return;
         }
-        bool is_const = declared_const(type);
-        if (is_const) {
+        if (names_const(*d)) {
             diag.error(loc_of(*name),
                        "cannot " + std::string(verb) + " const variable '"
                            + std::string(name->text) + "'");
@@ -381,7 +448,16 @@ struct Checker {
         // #2111 — const qualifies the member object, not a reference
         // member's referent. This also covers by-reference captures in
         // the now correctly const-qualified closure call operator.
-        const auto category = value_category::return_type_category(type);
+        const Node* written = ast_helpers::peel_cv(type);
+        if (in_const_method && written
+            && (written->kind == NodeKind::NameRef || written->kind == NodeKind::QualifiedName
+                || written->kind == NodeKind::TemplateId)) {
+            if (const Node* named = peel_type_alias_chain(written, st, d->owning_scope, st.instance_registry()))
+                written = named;
+            if ((written->kind == NodeKind::NameRef || written->kind == NodeKind::QualifiedName
+                 || written->kind == NodeKind::TemplateId) && may_name_argument(*written, d->owning_scope)) return;
+        }
+        const auto category = value_category::return_type_category(written);
         if (in_const_method && is_data_member(*d)
             && member_object_is_const(*d, s)
             && category != value_category::OpCallCategory::LValue
@@ -417,7 +493,7 @@ struct Checker {
         } else {
             return;
         }
-        if (declared_const(type)) return;  // `int* const` / `const int&`
+        if (names_const(type, s)) return;  // `int* const` / `const int&`
         // The pointee / referent slot: const there makes the binding the
         // legal one, and anything deduced or dependent is not judged.
         const Node* inner = child_at(*type, 0);
@@ -428,7 +504,7 @@ struct Checker {
         }
         const Declaration* d = sole(source->text, s, source->tu_order);
         if (!d || d->kind != DeclKind::Variable) return;
-        if (!declared_const(declared_type_of(*d))) return;
+        if (!names_const(*d)) return;
 
         diag.error(loc_of(*source),
                    "cannot bind " + std::string(what)
@@ -482,7 +558,7 @@ struct Checker {
         if (!shape) return nullptr;
         NodePtr t = infer_type(*src, st, s, st.instance_registry());
         bool is_const = false;
-        if (!builtin_scalar_type(t.get(), is_const)) return nullptr;
+        if (!builtin_scalar_type(t.get(), is_const, st)) return nullptr;
         if (!is_const && !expression_object_provably_const(*src, st, s)) return nullptr;
         return src;
     }
@@ -684,7 +760,7 @@ struct Checker {
     void check_const_callable_object(const Node& callee, const Declaration& var,
                                      Scope* s) const {
         const Node* type = declared_type_of(var);
-        if (!type || !declared_const(type)) return;
+        if (!type || !names_const(var)) return;
         const Declaration* cls = class_decl_for_type(*type, st, s, st.instance_registry());
         if (!cls || cls->is_template) return;
         const Scope* body = class_scope_of(*cls);
@@ -765,7 +841,7 @@ struct Checker {
         }
         NodePtr type = infer_type(*target, st, s, registry);
         bool ignored = false;
-        if (!builtin_scalar_type(type.get(), ignored)) return nullptr;
+        if (!builtin_scalar_type(type.get(), ignored, st)) return nullptr;
         if (member) {
             NodePtr object = infer_type(*call, st, s, registry);
             if (!object || !class_decl_for_type(*object, st, s, registry)) return nullptr;
@@ -775,7 +851,7 @@ struct Checker {
             // operator taking the scalar by value.
             const Node* rhs = child_at(op, 1);
             NodePtr other = rhs ? infer_type(*rhs, st, s, registry) : nullptr;
-            if (!builtin_scalar_type(other.get(), ignored)) return nullptr;
+            if (!builtin_scalar_type(other.get(), ignored, st)) return nullptr;
         }
         return target;
     }
@@ -866,7 +942,7 @@ struct Checker {
         }
         const Declaration* var = sole(obj->text, s, obj->tu_order);
         if (!var || var->kind != DeclKind::Variable) return nullptr;
-        const bool recv_const = declared_const(declared_type_of(*var));
+        const bool recv_const = names_const(*var);
 
         const Declaration* recv =
             object_class_or_template(st, *obj, s, /*arrow=*/false);
@@ -1024,7 +1100,7 @@ const Node* const_builtin_mutation_target(const Node& op, SymbolTable& st,
         && !indirection) return nullptr;
     NodePtr type = infer_type(*name, st, scope, st.instance_registry());
     bool is_const = false;
-    if (!builtin_scalar_type(type.get(), is_const)) return nullptr;
+    if (!builtin_scalar_type(type.get(), is_const, st)) return nullptr;
     is_const = is_const || expression_object_provably_const(*name, st, scope);
     if (!is_const) return nullptr;
     if (!builtin_selected && is_assignment(op) && op.punct_id != PunctuatorId::Assign) {
@@ -1033,7 +1109,7 @@ const Node* const_builtin_mutation_target(const Node& op, SymbolTable& st,
         NodePtr other = infer_type(*rhs, st, scope, st.instance_registry());
         bool ignored = false;
         // A class or enum RHS may supply a free overloaded operator.
-        if (!builtin_scalar_type(other.get(), ignored)) return nullptr;
+        if (!builtin_scalar_type(other.get(), ignored, st)) return nullptr;
     }
     return name->kind == NodeKind::MemberAccess ? child_at(*name, 1) : name;
 }

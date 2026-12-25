@@ -1,0 +1,18 @@
+// The `const` that an alias template adds is seen in the instance.
+template <class T> using Id = T;
+template <class T> using Const = const T;
+template <class T> using ToConst = const T*;
+template <class T> using ConstPointer = T* const;
+
+template <class T> void counter(T a) { Const<T> x = a; ++x; }
+template <class T> void pointee(T a) { ToConst<T> p = &a; *p = 5; }
+template <class T> void pointer(T a) { ConstPointer<T> p = &a; p = nullptr; }
+template <class T> void parameter(const Id<T> x) { x = 4; }
+
+int main() {
+    counter(1);
+    pointee(1);
+    pointer(1);
+    parameter<int>(1);
+    return 0;
+}

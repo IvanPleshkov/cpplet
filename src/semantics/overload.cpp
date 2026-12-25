@@ -6940,6 +6940,12 @@ refbind::Category arg_category(const Node& arg, const Node* inferred,
             operand_given_category(*e, st, scope, depth, answered);
         if (answered) return c;
     }
+    // `static_cast<L&&>(x)` where `L` is an alias template or a member type that names `T&`.
+    if ((e->kind == NodeKind::NamedCast || e->kind == NodeKind::CastExpr) && !e->children.empty()
+        && e->children[0] && !tree_has_dependent_name_ref(*e->children[0])) {
+        if (const NodePtr target = collapsed_reference_argument(*e->children[0], st, scope))
+            return target->punct_id == PunctuatorId::Amp ? refbind::Category::LValue : refbind::Category::XValue;
+    }
     if (arg_is_lvalue(arg, inferred)) return refbind::Category::LValue;
     const refbind::Category rvalue = proven_rvalue_category(arg, inferred);
     // A call without a pin, `declval<T>()` of a requirement, is what the return type found
@@ -16983,6 +16989,24 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
     return RecvCv::Unknown;
 }
 
+// `t`, or under its cv what the alias template's id in it stands for; `held` keeps that. The cv
+// of a reference goes ([dcl.ref]/1).
+const Node* through_alias_template(const Node* t, SymbolTable* st, NodePtr& held) {
+    const Node* core = t ? ast_helpers::peel_cv(t) : nullptr;
+    if (!st || !core || (core->kind != NodeKind::TemplateId && core->kind != NodeKind::QualifiedName)
+        || tree_has_dependent_name_ref(*core)) return t;
+    if (core != t && (held = collapsed_reference_argument(*t, *st))) return held.get();
+    if (core->kind != NodeKind::TemplateId || !names_alias_with_arguments(*core)) return t;
+    NodePtr named = alias_reduce_hook(*st)(*core);
+    if (!named) return t;
+    held = deep_copy(*t);
+    NodePtr* slot = &held;
+    while ((*slot)->kind == NodeKind::QualifiedType && !(*slot)->children.empty() && (*slot)->children[0])
+        slot = &(*slot)->children[0];
+    *slot = std::move(named);
+    return held.get();
+}
+
 RecvCv expr_object_cv_direct(const Node& e, const Scope* scope, bool pointee,
                              SymbolTable* st) {
     if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
@@ -17017,7 +17041,8 @@ RecvCv expr_object_cv_direct(const Node& e, const Scope* scope, bool pointee,
     }
     if (e.kind == NodeKind::NameRef) {
         const Declaration* d = object_name_decl(e, st, scope);
-        const Node* t = declared_type_of(d);
+        NodePtr held;
+        const Node* t = through_alias_template(declared_type_of(d), st, held);
         if (pointee) return declared_receiver_cv(t, true, st);
         // #2076 — a data member whose class name is unpinned
         // (`std::vector<Ctrl> ctrl_;`) is proven a class by lookup.
@@ -17049,7 +17074,8 @@ RecvCv expr_object_cv_direct(const Node& e, const Scope* scope, bool pointee,
     if (e.kind == NodeKind::MemberAccess && e.children.size() == 2
         && e.children[0] && e.children[1]) {
         const Declaration* f = access_member_decl(e, st, scope);
-        const Node* ft = declared_type_of(f);
+        NodePtr held;
+        const Node* ft = through_alias_template(declared_type_of(f), st, held);
         if (!ft) return RecvCv::Unknown;
         if (pointee) return declared_receiver_cv(ft, true, st);
         // #2076 — an unpinned class name is proven by lookup instead.

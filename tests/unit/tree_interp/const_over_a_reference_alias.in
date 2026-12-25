@@ -1,0 +1,56 @@
+// `const` over a name for a reference is ignored ([dcl.ref]/1), and `L&&` over `int&` is `int&`
+// ([dcl.ref]/6): the object is written through it.
+template <class T> T&& make();
+using L = int&;
+template <class T> using Ref = T&;
+template <class T> using Deref = decltype(*make<T&>());
+template <class T> struct H { using L = T&; };
+
+template <class T> int alias(int x) { int a = 1; const Ref<T> r = a; r = x; return a; }
+template <class T> int member(int x) { int a = 1; const typename H<T>::L r = a; r = x; return a; }
+template <class T> int deref(int x) { int a = 1; const Deref<T*> r = a; ++r; r += x; return a; }
+struct B {
+    int n = 0;
+    const L r{n};
+    void set(int x) const { r = x; }
+};
+template <class T> struct BT {
+    int n = 0;
+    const Ref<T> r{n};
+    const typename H<T>::L m{n};
+    void set(int x) const { r = x; m += 1; }
+};
+
+// The same in a requirement.
+template <class O> concept Casts = requires(O&& o) { const_cast<const Ref<int>&&>(*o) = 5; static_cast<Ref<int>&&>(*o) = 5; };
+template <class O> concept Members = requires(O&& o) { const_cast<const typename H<int>::L&&>(*o) = 5; };
+template <class O> concept Writes = requires(O&& o) { const_cast<const Deref<O>&&>(*o) = 5; };
+template <class T> concept Parameter = requires(const Ref<T> o) { o = 5; };
+template <class T> concept ParameterMember = requires(const typename H<T>::L o) { o = 5; };
+template <class T> concept ParameterDeref = requires(const Deref<T> o) { o = 5; };
+
+int main() {
+    int a = 1;
+    const L r = a;
+    r = 6;
+    if (a != 6) return 50;
+    const Deref<int*>&& rr = a;
+    rr = 7;
+    if (a != 7) return 51;
+    if (alias<int>(8) != 8 || member<int>(9) != 9 || deref<int>(3) != 5) return 52;
+    B b;
+    b.set(4);
+    if (b.n != 4) return 53;
+    BT<int> bt;
+    bt.set(5);
+    if (bt.n != 6) return 54;
+    if (!Casts<int*&>) return 55;
+    if (!Members<int*&>) return 56;
+    if (!Writes<int*> || Writes<const int*>) return 57;
+    if (!Parameter<int> || Parameter<const int>) return 58;
+    if (!ParameterMember<int> || ParameterMember<const int>) return 59;
+    if (!ParameterDeref<int*> || ParameterDeref<const int*>) return 60;
+    static_cast<Ref<int>&&>(a) = 9;
+    if (a != 9) return 61;
+    return 42;
+}

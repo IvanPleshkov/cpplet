@@ -1135,7 +1135,8 @@ Scope* synthesise_req_param_scope(const Node& re,
         // `S` with no `==`). Same reduction as the concept arguments'.
         reduce_alias_types_deep(sub.tree, st);
         // `decltype(*p)` of an earlier parameter `p`.
-        if (synth && has_decltype(*sub.tree)) reduce_decltype_types_deep(sub.tree, st, synth);
+        if (has_decltype(*sub.tree)) reduce_decltype_types_deep(sub.tree, st, synth ? synth : outer);
+        if (NodePtr collapsed = collapsed_reference_argument(*sub.tree, st, outer)) sub.tree = std::move(collapsed);
         adjust_parameter_type(sub.tree, st, outer);
         Declaration* pd = st.make_declaration(name_n.text, DeclKind::Variable,
                                                 get_synth(), ast_node);

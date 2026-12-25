@@ -4181,8 +4181,12 @@ static void drop_cv_over_reference_in(NodePtr& ty, SymbolTable& st,
         && inner->kind != NodeKind::TemplateId) return;
     const Node* bare = ast_helpers::peel_cv(peel_type_alias_chain(
         inner, st, scope, registry));
-    if (!bare || bare->kind != NodeKind::ReferenceType) return;
-    ty = deep_copy(*inner);
+    if (bare && bare->kind == NodeKind::ReferenceType) {
+        ty = deep_copy(*inner);
+    } else if (inner->kind != NodeKind::NameRef && !tree_has_dependent_name_ref(*ty)) {
+        // An alias template or a member type of an instance.
+        if (NodePtr collapsed = collapsed_reference_argument(*ty, st, scope)) ty = std::move(collapsed);
+    }
 }
 
 static void drop_cv_over_reference(NodePtr& ty, const Declaration& d,
@@ -9521,6 +9525,10 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // rejects.
             if (!expr.children.empty() && expr.children[0]) {
                 const Node* tgt = expr.children[0].get();
+                // `const L&&` where `L` names `T&` is `T&`.
+                const NodePtr collapsed = tree_has_dependent_name_ref(*tgt)
+                    ? nullptr : collapsed_reference_argument(*tgt, st, scope);
+                if (collapsed) tgt = collapsed.get();
                 if (tgt && tgt->kind == NodeKind::ReferenceType
                     && !tgt->children.empty()
                     && tgt->children[0]) {
