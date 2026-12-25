@@ -6426,10 +6426,6 @@ void Lowerer::refuse_explicit_list_ctor(const IrNode* built, const Node& list) {
     const TypePtr t = built->type && built->type->kind == TypeKind::Reference
         ? built->type->pointee : built->type;
     if (!t || t->kind != TypeKind::Struct || t->class_def != ctor->owning_class) return;
-    const std::vector<ListCtor> lists = list_constructors(ctor->owning_class);
-    if (lists.empty() || std::any_of(lists.begin(), lists.end(),
-                                     [&](const ListCtor& l) { return l.fn == ctor; }))
-        return;
     report_lowering_error(diag_loc(list),
                           "the chosen constructor is explicit in copy-list-initialization");
 }

@@ -1,0 +1,12 @@
+// [over.match.list]/1, where the lowering chooses the constructor: an assignment, an
+// argument and a return statement of a template. Three errors.
+struct V { int n; explicit V(unsigned long a) : n((int)a) {} };
+struct U { int n; explicit U(int a, int b) : n(a + b) {} };
+template <class T> T tr() { return {3, 4}; }
+int g(U u) { return u.n; }
+int main() {
+    V v{3};
+    v = {4};
+    v = V{4};
+    return v.n + g({1, 2}) + g(U{1, 2}) + tr<U>().n;
+}

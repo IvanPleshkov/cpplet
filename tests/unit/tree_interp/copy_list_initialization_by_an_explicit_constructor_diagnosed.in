@@ -1,0 +1,25 @@
+// [over.match.list]/1: an explicit constructor is a candidate for `V v = {3}`,
+// and ill-formed when it is chosen, with and without an initializer-list
+// constructor in the class. Seven errors.
+#include <initializer_list>
+struct Tag {};
+struct V { int n; explicit V(unsigned long a) : n((int)a) {} };
+struct U { int n; explicit U(int a, int b) : n(a + b) {} };
+struct Y { int a; template <class... A> explicit Y(Tag, A... as) : a((0 + ... + as)) {} };
+struct L { int n; explicit L(std::initializer_list<int> l) : n((int)l.size()) {} };
+struct Default { int n = 1; explicit Default() {} };
+struct Fine { int n; Fine(int a) : n(a) {} explicit Fine(double) : n(0) {} };
+struct Holder { V v = {5}; };
+V f() { return {3}; }
+int main() {
+    V v = {3};
+    U u = {3, 4};
+    Y y = {Tag{}, 40, 2};
+    L l = {1, 2};
+    Default d = {};
+    Fine fine = {3};
+    V direct{3};
+    U direct_two{3, 4};
+    L direct_list{1, 2};
+    return v.n + u.n + y.a + l.n + d.n + fine.n + direct.n + f().n + Holder().v.n;
+}

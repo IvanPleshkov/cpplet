@@ -6513,10 +6513,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
                                bool direct = false);
 
 // `ListConversion::error` of a copy-list-initialization that chooses an explicit
-// constructor ([over.match.list]/1). The second one, told from the first by its
-// address, is of a class whose initializer-list constructors do not take the list.
+// constructor ([over.match.list]/1).
 const char kExplicitListCtor[] = "explicit constructor in a copy-list-initialized argument";
-const char kExplicitPastListCtors[] = "explicit constructor in a copy-list-initialized argument";
 const char kAmbiguousListCtor[] = "ambiguous constructor in a braced argument";
 
 // Every candidate at one braced-argument position uses this scale:
@@ -12442,15 +12440,13 @@ ListConversion list_conversion(const Node& list, const Node& target,
     std::vector<const Node*> args;
     PickProbe probe;
     PickResult pick;
-    bool list_phase = !list.children.empty() || !has_default;
-    if (list_phase && !list_ctors.empty()) {
+    if ((!list.children.empty() || !has_default) && !list_ctors.empty()) {
         args.push_back(&list);
         pick = pick_best(list_ctors, args, st, scope, nullptr, registry, &probe);
         if (probe.undecided) return unknown;
     }
     if (!pick.concrete && !pick.template_decl && !probe.ambiguous
         && probe.viable == 0) {
-        list_phase = false;
         args.clear();
         for (const auto& a : list.children) args.push_back(a.get());
         // The list in `X{{…}}` makes no object of `X` for a constructor to copy
@@ -12493,7 +12489,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
     }
     if (undecided) return unknown;
     if (is_explicit && !direct)
-        result.error = list_phase || list_ctors.empty() ? kExplicitListCtor : kExplicitPastListCtors;
+        result.error = kExplicitListCtor;
     if (ctor->is_deleted) result.error = "deleted constructor in a braced argument";
     NodePtr signature;
     for (std::size_t i = 0; i < args.size(); ++i) {
@@ -19135,7 +19131,7 @@ ListTaker constructor_taking_list(const Node& list, const Declaration& cls, Symb
     if (made.error && made.rank == kRankIncompat) return {};
     const bool makes_none = made.rank == kRankIncompat;
     ListTaker copy;
-    copy.by_explicit = made.error == kExplicitListCtor || made.error == kExplicitPastListCtors;
+    copy.by_explicit = made.error == kExplicitListCtor;
     if (!makes_none && (!made.error || copy.by_explicit)) copy.by = By::Copy;
     if (semantics::is_aggregate_class(&cls)) return copy;
     // The reference of the copy constructor binds the one element itself where that is
@@ -34856,7 +34852,7 @@ const char* explicit_list_constructor_error(const Node& list, const Node& target
     const bool copy = returned || list.punct_id == PunctuatorId::Assign;
     const ListConversion seq = list_conversion(list, target, st, scope, scope,
                                                st.instance_registry(), /*direct=*/!copy);
-    return seq.known && seq.error == kExplicitPastListCtors
+    return seq.known && seq.error == kExplicitListCtor
         ? "the chosen constructor is explicit in copy-list-initialization" : nullptr;
 }
 

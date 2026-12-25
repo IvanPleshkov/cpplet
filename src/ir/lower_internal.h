@@ -2825,8 +2825,7 @@ private:
                             const std::vector<TypePtr>& arg_types);
     IrNodePtr pass_list_object(IrNodePtr list, const Function& ctor, const Node& src);
     // [over.match.list]/1 for the operand of `a = {…}`: reports `built`, the
-    // temporary the list `list` initialises, when an explicit constructor makes
-    // it, for a class whose initializer-list constructors do not take the list.
+    // temporary the list `list` initialises, when an explicit constructor makes it.
     void refuse_explicit_list_ctor(const IrNode* built, const Node& list);
 
     // #853 — the element half of [over.match.list]/1 that

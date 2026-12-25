@@ -1,11 +1,11 @@
-<unknown>:16:5: error: the chosen constructor is explicit in copy-list-initialization of the temporary a reference binds
-<unknown>:17:5: error: the chosen constructor is explicit in copy-list-initialization of the temporary a reference binds
-<unknown>:18:5: error: the chosen constructor is explicit in copy-list-initialization of the temporary a reference binds
-<unknown>:19:12: error: the chosen constructor is explicit in copy-list-initialization of the temporary a reference binds
-<unknown>:20:5: error: the chosen constructor is explicit in copy-list-initialization of the temporary a reference binds
-<unknown>:21:5: error: the chosen constructor is explicit in copy-list-initialization of the temporary a reference binds
-<unknown>:22:5: error: the chosen constructor is explicit in copy-list-initialization of the temporary a reference binds
-<unknown>:23:5: error: the chosen constructor is explicit in copy-list-initialization of the temporary a reference binds
-<unknown>:24:5: error: the chosen constructor is explicit in copy-list-initialization of the temporary a reference binds
-<unknown>:13:1: error: the chosen constructor is explicit in copy-list-initialization of the temporary a reference binds
-<unknown>:14:1: error: the chosen constructor is explicit in copy-list-initialization of the temporary a reference binds
+<unknown>:13:17: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:14:14: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:16:18: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:17:13: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:18:18: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:19:25: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:20:18: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:21:18: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:22:18: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:23:29: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:24:18: error: the chosen constructor is explicit in copy-list-initialization

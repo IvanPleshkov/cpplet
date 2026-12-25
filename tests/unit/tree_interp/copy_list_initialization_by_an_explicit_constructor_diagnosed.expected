@@ -1,0 +1,7 @@
+<unknown>:12:23: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:13:16: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:15:11: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:16:11: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:17:11: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:18:11: error: the chosen constructor is explicit in copy-list-initialization
+<unknown>:19:17: error: the chosen constructor is explicit in copy-list-initialization
