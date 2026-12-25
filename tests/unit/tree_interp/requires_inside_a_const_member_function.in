@@ -1,0 +1,56 @@
+// In a member function that is `const`, `m` is `this->m` with a pointer to const: a requires-expression
+// there asks about a const object ([expr.prim.this]/2, [expr.ref]/6.2).
+struct A { operator int() = delete; operator bool() const { return true; } };
+struct B {
+    operator bool() const { return true; }
+    int f(int) = delete;
+    int f(int) const { return 1; }
+    void only();
+};
+struct C { operator int(); void operator[](int); C& operator=(int); };
+int h(A&) = delete;
+int h(const A&);
+int takes(bool);
+
+template <class T> struct Holder {
+    T m{};
+    T a[2];
+    mutable T u{};
+    T* p = nullptr;
+    bool not_const() const { return requires { !m; }; }
+    bool not_mutable() { return requires { !m; }; }
+    bool not_mutable_member() const { return requires { !u; }; }
+    bool through_a_pointer() const { return requires { !*p; }; }
+    bool and_const() const { return requires { m && true; }; }
+    bool cast_const() const { return requires { static_cast<bool>(m); bool(m); }; }
+    bool call_const() const { return requires { h(m); }; }
+    bool pass_const() const { return requires { takes(m); }; }
+    bool this_const() const { return requires { !this->m; !(*this).m; }; }
+    bool element_const() const { return requires { !a[0]; }; }
+    bool member_const() const { return requires { m.f(1); }; }
+    bool member_plain() { return requires { m.f(1); }; }
+    bool only_const() const { return requires { m.only(); }; }
+    bool only_plain() { return requires { m.only(); }; }
+    bool index_const() const { return requires { m[0]; }; }
+    bool index_plain() { return requires { m[0]; }; }
+    bool assign_plain() { return requires { m = 1; }; }
+    int branch() const { if constexpr (requires { !m; }) return 1; else return 2; }
+    int branch() { if constexpr (requires { !m; }) return 1; else return 2; }
+};
+
+int main() {
+    Holder<A> a;
+    const Holder<A>& ca = a;
+    // The deleted `operator int` is the better one for an object that is not const.
+    if (!a.not_const() || a.not_mutable() || a.not_mutable_member() || a.through_a_pointer()) return 50;
+    if (!a.and_const() || !a.cast_const() || !a.pass_const() || !a.this_const() || !a.element_const()) return 51;
+    if (!a.call_const()) return 52;
+    if (a.branch() != 2 || ca.branch() != 1) return 53;
+    Holder<B> b;
+    if (!b.member_const() || b.member_plain() || b.only_const() || !b.only_plain()) return 54;
+    Holder<C> c;
+    if (c.not_const() || !c.not_mutable() || !c.not_mutable_member() || !c.through_a_pointer()) return 55;
+    if (c.and_const() || c.cast_const() || c.pass_const() || c.this_const() || c.element_const()) return 56;
+    if (c.index_const() || !c.index_plain() || !c.assign_plain()) return 57;
+    return 42;
+}

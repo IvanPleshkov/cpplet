@@ -1,0 +1,30 @@
+// A conversion function hides those of the bases that convert to the same type, however the type is
+// written ([class.conv.fct]/7), for overload resolution in a requirement too.
+using INT = int;
+using POINTER = int*;
+struct Deleted { operator int() = delete; };
+struct Alias : Deleted { operator INT() const { return 1; } };
+struct Written : Alias { operator int() const { return 2; } };
+struct DeletedPointer { operator int*() = delete; };
+struct AliasPointer : DeletedPointer { operator POINTER() const { return nullptr; } };
+struct Nested { using I = int; operator I() = delete; };
+struct OverNested : Nested { operator int() const { return 1; } };
+struct Other : Deleted { operator long() const { return 1; } };      // another type: nothing is hidden
+struct DeletedReference { operator int&() = delete; };
+struct AliasReference : DeletedReference { operator const INT&() const; };   // `const int&` is another type
+template <class T> concept Not = requires(T t) { !t; };
+template <class T> concept Cast = requires(T t) { static_cast<bool>(t); };
+template <class T> concept ToInt = requires(T t, void (*f)(int)) { f(t); };
+
+int main() {
+    if (!Not<Alias> || !Cast<Alias> || !ToInt<Alias>) return 50;
+    if (!Not<Written> || !Cast<Written> || !ToInt<Written>) return 51;
+    if (!Not<AliasPointer> || !Cast<AliasPointer>) return 52;
+    if (!Not<OverNested> || !Cast<OverNested> || !ToInt<OverNested>) return 53;
+    if (Not<Other> || Cast<Other> || ToInt<Other>) return 54;
+    if (Not<AliasReference> || Cast<AliasReference>) return 55;
+    Alias a;
+    AliasPointer p;
+    if (!a || !!p) return 56;
+    return 42;
+}

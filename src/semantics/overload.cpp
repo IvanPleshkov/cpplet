@@ -17315,6 +17315,7 @@ RecvCv this_pointee_cv(const Scope* scope,
         if (s->kind != ScopeKind::Function) continue;
         const Node* fn = s->ast_node;
         if (!fn) return RecvCv::Unknown;
+        if (fn->kind == NodeKind::RequiresExpr) continue;   // the scope of its parameters
         // `[w = f(v)]` in the body of a closure: its member `v`, read there.
         if (fn->kind == NodeKind::LambdaExpr && implicit_member_owner
             && implicit_member_owner->lambda_enclosing) {
@@ -33629,6 +33630,29 @@ bool concrete_base_convertible(const Declaration* cls, const Declaration* base,
 // class is for another object.
 // `refused`: the conversion function or constructor that is the best one and cannot be used, deleted
 // or not public. The answer is false then.
+// Do `a`, written in the scope `sa`, and `b`, written in `sb`, name one type?
+static bool one_type_in_two_scopes(const Node& a, const Scope* sa, const Node& b, const Scope* sb, SymbolTable& st) {
+    const Node* const x = peel_type_alias_chain(&a, st, sa, st.instance_registry());
+    const Node* const y = peel_type_alias_chain(&b, st, sb, st.instance_registry());
+    if (!x || !y || x->kind != y->kind) return false;
+    switch (x->kind) {
+    case NodeKind::PointerType: case NodeKind::ReferenceType: case NodeKind::QualifiedType:
+        return (x->kind != NodeKind::ReferenceType || x->punct_id == y->punct_id)
+            && (x->kind != NodeKind::QualifiedType || x->keyword_id == y->keyword_id) && x->children.size() == 1
+            && y->children.size() == 1 && x->children[0] && y->children[0]
+            && one_type_in_two_scopes(*x->children[0], sa, *y->children[0], sb, st);
+    case NodeKind::BuiltinType:
+        return builtin_param_types_same(x, y, st.target_info()).value_or(false);
+    case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::TemplateId: {
+        const Declaration* const named = class_decl_for_type(*x, st, sa, st.instance_registry());
+        return named && !named->template_decl_node
+            && named == class_decl_for_type(*y, st, sb, st.instance_registry());
+    }
+    default:
+        return false;
+    }
+}
+
 static bool select_user_conversion(const Node& from_type,
                             const Declaration* from_cls,
                             const Node& to_type,
@@ -33697,6 +33721,7 @@ static bool select_user_conversion(const Node& from_type,
                 pending.push_back(base);
             }
         }
+        std::vector<Declaration*> found_functions;
         for (std::string_view name : conversion_names) {
             std::vector<Declaration*> candidates;
             class_own_member_set(&cs, name, candidates);
@@ -33714,7 +33739,25 @@ static bool select_user_conversion(const Node& from_type,
                     if (ambiguous || undecided) continue;
                 }
             }
-            for (const Declaration* d : candidates) {
+            found_functions.insert(found_functions.end(), candidates.begin(), candidates.end());
+        }
+        // `operator INT()` hides the `operator int()` of a base: they convert to one type
+        // ([class.conv.fct]/7), whatever the lookup of a name says.
+        const auto hidden = [&](const Declaration* d) {
+            const auto type_of = [](const Declaration* f) {
+                return f && f->ast_node && !f->is_template && !f->ast_node->children.empty()
+                    ? f->ast_node->children[0].get() : nullptr;
+            };
+            const Declaration* const of = d && d->owning_scope ? d->owning_scope->owning_decl : nullptr;
+            return of && of != from_cls && type_of(d)
+                && std::any_of(found_functions.begin(), found_functions.end(), [&](const Declaration* own) {
+                       const Declaration* const by = own && own->owning_scope ? own->owning_scope->owning_decl : nullptr;
+                       return by && by != of && own->name != d->name && type_of(own) && is_derived_from(by, of)
+                           && one_type_in_two_scopes(*type_of(own), own->owning_scope, *type_of(d), d->owning_scope, st); });
+        };
+        {
+            for (const Declaration* d : found_functions) {
+                if (hidden(d)) continue;
                 unread |= !d || d->is_template;
                 if (!d || d->kind != DeclKind::Function) continue;
                 if ((!allow_explicit && d->is_explicit) || !d->ast_node || conversion_refused(*d, st)) continue;

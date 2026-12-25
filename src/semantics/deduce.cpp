@@ -5632,8 +5632,9 @@ NodePtr infer_this_type(const Node& source, const Scope* scope) {
         }
         // Original lambda bodies have lexical function scopes too; their
         // qualifiers belong to operator(), not to the captured object.
+        // So has a requires-expression, for its parameters.
         if (!member && s->kind == ScopeKind::Function && s->ast_node
-            && s->ast_node->kind != NodeKind::LambdaExpr) {
+            && s->ast_node->kind != NodeKind::LambdaExpr && s->ast_node->kind != NodeKind::RequiresExpr) {
             member = s->ast_node;
         }
         if (s->kind != ScopeKind::Class || !s->owning_decl
