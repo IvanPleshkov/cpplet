@@ -1,0 +1,30 @@
+// [expr.prim.id.dtor]/2, [temp.deduct.general]/8: `x.~T()` with a reference for `T` names no
+// type, so a function template or a partial specialization that says it is no candidate.
+template <class T> T dv();
+struct M { };
+struct Private { private: ~Private(); };
+using Ref = M&;
+template <class T> struct Box { T t; };
+template <class T> struct Void { using type = void; };
+template <class...> using void_t = void;
+
+template <class T> auto ret(int) -> decltype(dv<T&>().~T());
+template <class T> int ret(...) { return 7; }
+template <class T, class = void> struct A { static constexpr int v = 0; };
+template <class T> struct A<T, typename Void<decltype(dv<T&>().~T())>::type> { static constexpr int v = 1; };
+template <class T, class = void> struct B { static constexpr int v = 0; };
+template <class T> struct B<T, void_t<decltype(dv<T&>().~T())>> { static constexpr int v = 1; };
+
+template <class T> int all() {
+    return A<T>::v + 2 * B<T>::v;
+}
+
+int main() {
+    if (all<M>() != 3 || all<const M>() != 3 || all<int>() != 3 || all<Box<int>>() != 3) return 50;
+    if (all<M&>() != 0) return 51;
+    if (all<M&&>() != 0 || all<const M&>() != 0) return 52;
+    if (all<Ref>() != 0 || all<Box<int>&>() != 0) return 53;
+    if (all<Private>() != 0) return 54;
+    if (ret<M&>(0) != 7 || ret<Ref>(0) != 7 || ret<Box<int>&&>(0) != 7 || ret<Private>(0) != 7) return 55;
+    return 42;
+}
