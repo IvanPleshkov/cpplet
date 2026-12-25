@@ -1,0 +1,56 @@
+// A parameter of a class is initialised from its argument ([expr.call]/7): a call whose
+// function is chosen and whose argument cannot be copied is ill-formed, and so is a
+// requirement of it. The constructor may be deleted or be the copy of a move-only class.
+struct MO { MO(MO&&); };
+struct NC { NC(const NC&) = delete; };
+struct DM : MO { };
+struct CO { CO(const CO&); };
+struct CM { CM(CM&); };
+struct Own { MO m; int n; };
+struct Sp { Sp(Sp&&) = default; Sp(const Sp&) = delete; template <class U> Sp(U&); };
+struct S2 { S2(const S2&) = delete; template <class U> S2(U&&); };
+struct S3 { S3(const S3&) = delete; template <class U> S3(const U&); };
+
+void f(MO); void g(NC); void own(Own); void two(CO, MO); void more(MO, ...); void cm(CM); void sp(Sp);
+template <class X> void t(X);
+template <class X> void t2(X, int);
+template <class... X> void tp(X...);
+template <class X> void tr(const X&);
+struct Ob { void m(MO); static void s(MO); void operator()(MO); void k(const MO&); };
+
+template <class X> concept F = requires (X&& x) { f(static_cast<X&&>(x)); };
+template <class X> concept G = requires (X&& x) { g(static_cast<X&&>(x)); };
+template <class X> concept OwnIt = requires (X&& x) { own(static_cast<X&&>(x)); };
+template <class X, class Y> concept Two = requires (X&& x, Y&& y) { two(static_cast<X&&>(x), static_cast<Y&&>(y)); };
+template <class X> concept More = requires (X&& x) { more(static_cast<X&&>(x), 1); };
+template <class X> concept Cm = requires (X&& x) { cm(static_cast<X&&>(x)); };
+template <class X> concept SpIt = requires (X&& x) { sp(static_cast<X&&>(x)); };
+template <class X> concept T1 = requires (X&& x) { t(static_cast<X&&>(x)); };
+template <class X> concept T2 = requires (X&& x) { t2(static_cast<X&&>(x), 1); };
+template <class X> concept Tp = requires (X&& x) { tp(static_cast<X&&>(x)); };
+template <class X> concept Tr = requires (X&& x) { tr(static_cast<X&&>(x)); };
+template <class X> concept Member = requires (Ob& o, X&& x) { o.m(static_cast<X&&>(x)); };
+template <class X> concept Static = requires (X&& x) { Ob::s(static_cast<X&&>(x)); };
+template <class X> concept Object = requires (Ob& o, X&& x) { o(static_cast<X&&>(x)); };
+template <class X> concept ByRef = requires (Ob& o, X&& x) { o.k(static_cast<X&&>(x)); };
+
+int main() {
+    if (!F<MO> || F<MO&> || F<const MO&> || F<const MO> || F<int>) return 50;
+    if (!F<DM> || F<DM&>) return 51;
+    if (G<NC> || G<NC&>) return 52;
+    if (!OwnIt<Own> || OwnIt<Own&>) return 53;
+    if (!Two<CO&, MO> || Two<CO&, MO&> || !Two<const CO&, MO>) return 54;
+    if (!More<MO> || More<MO&>) return 55;
+    if (!Cm<CM&> || Cm<const CM&> || Cm<CM>) return 56;
+    if (!SpIt<Sp> || !SpIt<Sp&> || SpIt<const Sp&> || !SpIt<int&>) return 57;
+    if (!T1<MO> || T1<MO&> || !T1<CO&> || !T1<int&>) return 58;
+    if (!T2<MO> || T2<MO&> || !Tp<MO> || Tp<MO&> || !Tp<int> || !Tr<MO&>) return 59;
+    if (!Member<MO> || Member<MO&> || !Static<MO> || Static<MO&> || !Object<MO> || Object<MO&> || !ByRef<MO&>) return 60;
+
+    // A constructor template is a better match than the deleted copy for `S2&` ([over.match.best]).
+    if (!__is_constructible(S2, S2&) || __is_constructible(S2, const S2&) || !__is_constructible(S2, S2)) return 61;
+    if (!__is_constructible(S2, const S2) || !__is_convertible(S2&, S2)) return 62;
+    if (__is_constructible(S3, S3&) || __is_constructible(S3, const S3&) || !__is_constructible(S3, int&)) return 63;
+    if (!__is_constructible(Sp, Sp&) || __is_constructible(Sp, const Sp&) || !__is_constructible(Sp, Sp)) return 64;
+    return 42;
+}

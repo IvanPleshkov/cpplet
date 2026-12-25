@@ -1,0 +1,54 @@
+// `requires { f(x); }` is not satisfied when the parameter of a template does not have the form
+// of the argument ([temp.deduct.call], [temp.deduct.type]), or when no standard conversion takes
+// the argument there: pointers to functions, `nullptr`, `enum class`, closures, braced lists.
+template <class X> X&& dv() noexcept;
+struct A { int a; int g(int); }; enum E { e0 }; enum class F { f0 }; template <class T> struct Box { T t; };
+using Fp = int (*)(int); using N = decltype(nullptr); using M = int A::*; using Mf = int (A::*)(int);
+
+template <class T> void ptr(T*); template <class T> void cptr(const T*); template <class T> void vptr(volatile T*);
+template <class T> void rptr(T* const&); template <class T> void pptr(T**); template <class T> void lref(T&);
+template <class R> void fn(R (*)(int)); template <class R> void fn0(R (*)()); template <class R, class P> void fnp(R (*)(P));
+template <class T> void mem(int T::*); template <class T, class C> void any_mem(T C::*); template <class T> void box(Box<T>*);
+template <class T, int I> void arr(T (&)[I]);
+struct FromPtr { template <class T> FromPtr(const T*); }; void made(FromPtr); struct FromInt { FromInt(int); };
+void num(int); void truth(bool); void en(E); void obj(int*); void any(void*); void func(Fp); void null(N); void cls(const FromInt&);
+void rest(...); void rest1(int, ...);
+
+#define ONE(C, F) template <class X> concept C = requires { F(dv<X>()); }
+ONE(Ptr, ptr); ONE(CPtr, cptr); ONE(VPtr, vptr); ONE(RPtr, rptr); ONE(PPtr, pptr); ONE(LRef, lref); ONE(Fn, fn); ONE(Fn0, fn0);
+ONE(FnP, fnp); ONE(Mem, mem); ONE(AnyMem, any_mem); ONE(BoxP, box); ONE(Arr, arr); ONE(Made, made); ONE(Num, num); ONE(Truth, truth);
+ONE(En, en); ONE(Obj, obj); ONE(Any, any); ONE(Func, func); ONE(Null, null); ONE(Cls, cls);
+template <class T> concept Literals = requires { T::obj(1); };
+template <class T> concept Zero = requires (T t) { obj(0); null(0); func(0); t; };
+template <class T> concept List = requires (T t) { rest({}, t); };
+template <class T> concept List1 = requires (T t) { rest1({}, t); };
+template <class T> concept OfList = requires (T t) { T::take({}); };
+struct Take { static void obj(int*); template <class T> static void take(T); }; struct TakeInt { template <class T = int> static void take(T); };
+
+int main() {
+    if (!Ptr<Fp> || CPtr<Fp> || VPtr<Fp&> || !RPtr<Fp> || PPtr<Fp> || !Ptr<int(&)(int)> || CPtr<int(&)(int)> || RPtr<int(&)(int)>) return 50;
+    if (!CPtr<int*> || !CPtr<int(&)[2]> || RPtr<int(&)[2]> || !PPtr<int**> || PPtr<int*> || !VPtr<int*> || Ptr<int> || Ptr<E>) return 51;
+    if (Ptr<N> || CPtr<const N&> || PPtr<N&> || Fn<N> || Mem<N> || AnyMem<N> || LRef<N> || !LRef<N&> || Arr<N>) return 52;
+    if (!Fn<Fp> || Fn0<Fp> || !FnP<Fp> || Fn<int (*)(long)> || !Fn<int(&)(int)> || Fn<int*> || Fn<M> || Fn<int (*)(int, int)>) return 53;
+    if (!Mem<M> || Mem<long A::*> || Mem<Mf> || !AnyMem<Mf> || AnyMem<int*> || LRef<M> || !LRef<M&> || Ptr<M> || Ptr<A>) return 54;
+    if (!BoxP<Box<int>*> || BoxP<int*> || BoxP<E*> || BoxP<int**> || !Arr<int(&)[2]> || Arr<int*> || Arr<A&>) return 55;
+    if (!Made<int*> || Made<Fp> || Made<N> || Made<int>) return 56;
+
+    if (!Num<E> || Num<F> || Num<N> || Num<Fp> || Num<int*> || Num<M> || !Truth<int*> || !Truth<Fp> || Truth<F> || Truth<N>) return 57;
+    if (!En<E> || En<int> || En<F> || En<N> || En<A>) return 58;
+    if (Obj<Fp> || !Obj<N> || Obj<E> || Obj<char*> || !Any<int*> || Any<Fp> || Any<int(&)(int)> || !Any<N>) return 59;
+    if (!Func<Fp> || Func<int*> || Func<const char*> || Func<void*> || Func<E> || Func<F> || !Func<N> || Func<long (*)(int)>) return 60;
+    if (!Null<N> || Null<int*> || Null<int> || Null<E>) return 61;
+    if (!Cls<int> || !Cls<E> || Cls<F> || Cls<Fp> || Cls<N> || Cls<int*>) return 62;
+
+    const auto plain = [](int x) { return x; };
+    using L = decltype(plain);
+    if (Num<L> || En<L> || Obj<L> || Any<L> || Ptr<L> || Fn<L> || Cls<L> || Null<L> || !Func<L>) return 63;
+    const int outer = 1;
+    const auto captures = [&outer](int x) { return x + outer; };
+    using K = decltype(captures);
+    if (Num<K> || Any<K> || Func<K> || Fn<K> || Truth<K>) return 64;
+    if (Literals<Take> || !Zero<int>) return 65;
+    if (List<int> || !List1<int> || OfList<Take> || !OfList<TakeInt>) return 66;
+    return 42;
+}

@@ -1,0 +1,56 @@
+// `requires { f(x); }` is not satisfied by a call two functions tie for ([over.match.best.general],
+// [over.ics.rank]): two user-defined conversions, a value beside a reference, `nullptr` and `{}`
+// for two pointers, two templates neither of which is more specialised.
+template <class X> X&& dv() noexcept;
+struct S { S(int); }; struct ToInt { operator int() const; };
+struct B { int b; }; struct D : B { int d; }; struct Ag { int p, q; }; enum E { e0 }; enum class F { f0 };
+using N = decltype(nullptr); using Fp = int (*)(int);
+
+void made(S); void made(const S&);                      // both by S(int)
+void width(long); void width(unsigned);
+void widths(long); void widths(short); void widths(int);
+void value(int); void value(int&&);
+void refs(const S&); void refs(S&&);
+void deep(B*); void deep(void*);
+void null(void*); void null(Fp);
+void cv(int*); void cv(const int*);
+void bases(B); void bases(const D&);
+void two(int, long); void two(long, int);
+void late(long); void late(unsigned); void late(E);
+template <class T> void bare(T); template <class T> void bare(const T&);
+template <class T> void lvalue(T); template <class T> void lvalue(T&);
+template <class... T> void pack(T...); template <class... T> void pack(const T&...);
+template <class T> void spec(T); template <class T> void spec(T*);
+template <class T> void other(T); void other(long);
+struct O { static void f(int); static void f(long); static void g(void*); static void g(const void*);
+           static void h(char); static void h(N); static void k(S); static void k(Ag); static void l(int); static void l(S);
+           void m(long); void m(unsigned); void n(long); void n(unsigned) const; };
+
+#define ONE(C, F) template <class X> concept C = requires { F(dv<X>()); }
+ONE(Made, made); ONE(Width, width); ONE(Widths, widths); ONE(Value, value); ONE(Refs, refs); ONE(Deep, deep); ONE(Null, null);
+ONE(Cv, cv); ONE(Bases, bases); ONE(Late, late); ONE(Bare, bare); ONE(LValue, lvalue); ONE(Pack, pack); ONE(Spec, spec); ONE(Other, other);
+template <class X, class Y> concept Two = requires { two(dv<X>(), dv<Y>()); };
+template <class T> concept Braces = requires { T::f({}); };
+template <class T> concept Braces1 = requires { T::f({1}); };
+template <class T> concept Null0 = requires { T::g(nullptr); };
+template <class T> concept Null1 = requires { T::g({}); };
+template <class T> concept Zero = requires { T::h(0); };
+template <class T> concept Class0 = requires { T::k({}); };
+template <class T> concept Class1 = requires { T::k({1}); };
+template <class T> concept Int1 = requires { T::l({1}); };
+template <class T> concept Scoped = requires { T::f(F::f0); };
+template <class T, class X> concept Member = requires (T t) { t.m(dv<X>()); };
+template <class T, class X> concept Object = requires (T t) { t.n(dv<X>()); };
+
+int main() {
+    if (Made<E> || Made<int> || Made<S> || Made<S&> || !Refs<int> || !Refs<S&>) return 50;
+    if (Width<ToInt> || Width<int> || !Width<unsigned> || !Widths<ToInt> || Value<ToInt> || Value<int> || !Value<int&>) return 51;
+    if (!Deep<D*> || !Deep<int*> || Deep<int> || Null<N> || !Null<int*> || !Null<Fp> || Cv<N> || !Cv<int*> || !Cv<const int*>) return 52;
+    if (!Bases<D> || !Bases<B> || Bases<int> || !Late<E> || Late<int> || Late<ToInt>) return 53;
+    if (Two<int, int> || Two<long, long> || !Two<int, long> || !Two<long, int> || Two<ToInt, int>) return 54;
+    if (Bare<S&> || Bare<int> || LValue<S&> || LValue<int&> || !LValue<int> || Pack<S> || Pack<int&>) return 55;
+    if (!Spec<int*> || !Spec<int> || !Other<int> || !Other<long> || !Other<ToInt>) return 56;
+    if (Braces<O> || !Braces1<O> || Null0<O> || Null1<O> || Zero<O> || Class1<O> || !Class0<O> || !Int1<O> || Scoped<O>) return 57;
+    if (Member<O, ToInt> || Member<O, int> || !Member<O, long> || !Object<O, long>) return 58;
+    return 42;
+}

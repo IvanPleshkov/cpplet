@@ -1,0 +1,91 @@
+// A call in a requirement is ill-formed when no candidate takes its arguments ([temp.deduct.
+// general]/8, [over.match.viable]): the parameters in front of a pack or `...` count, an
+// argument of a class and its conversion functions, and a scalar at a parameter of a class.
+template <class X> X&& dv() noexcept;
+
+namespace y {
+struct P { };
+struct S { S(int); };
+template <class... X> struct Tu { };
+template <class... X> void begin(Tu<>);
+template <class... X> void end(Tu<X...>);
+template <class... X> void size(const S&);
+template <class... X> void data(int, X...);
+}
+void begin(); void end(); void size(); void data();
+template <class X> concept Begin = requires { begin(dv<X>()); };
+template <class X> concept End = requires { end(dv<X>()); };
+template <class X> concept Size = requires { size(dv<X>()); };
+template <class X, class Y> concept Data = requires { data(dv<X>(), dv<Y>()); };
+
+namespace k {
+namespace y {
+struct P { }; struct Q : P { operator int() const { return 1; } }; struct R { }; struct RQ { RQ(const Q&); };
+void begin(const R&, const R&) noexcept { }
+void end(const RQ&, const RQ&);
+}
+struct Dy : y::Q { }; struct Er : y::R { };
+namespace x {
+template <class X> requires (sizeof(X) > 1) void begin(const X&, const X&) = delete;
+template <class X> void end(const X&, const X&) = delete;
+template <class X, class U> concept Begin = requires { begin(dv<X&>(), dv<U&>()); };
+template <class X, class U> concept End = requires { end(dv<X&>(), dv<U&>()); };
+}
+}
+
+namespace h {
+struct Q { }; struct R { };
+struct FromQ { FromQ(const Q&); friend void swap(FromQ&&, const FromQ&); };
+template <class X> struct Bx { friend void swap(Bx&&, const Bx&) noexcept { } };
+template <class X> struct Cx { Cx(const Q&); friend void swap(Cx&&, const Cx&) noexcept { } };
+}
+void swap() = delete;
+template <class X, class U> concept Swap = requires { swap(dv<X>(), dv<U>()); };
+template <class X, class U> constexpr auto swaps(int) -> decltype(swap(dv<X>(), dv<U>()), true) { return true; }
+template <class X, class U> constexpr bool swaps(...) { return false; }
+
+enum E { e0 }; enum class F { f0 };
+struct ToInt { operator int() const; }; struct ToPtr { operator char*() const; }; struct FromPtr { FromPtr(char*); };
+struct None { }; struct M { int a; };
+void i(int); void p(char*); void e(E); void m(int M::*); void n(None); void fp(FromPtr); void v(int, ...);
+void ir(int&&); void fr(void (&)(int)); void vp(const void*);
+template <class X> concept I = requires { i(dv<X>()); };
+template <class X> concept Pt = requires { p(dv<X>()); };
+template <class X> concept En = requires { e(dv<X>()); };
+template <class X> concept Me = requires { m(dv<X>()); };
+template <class X> concept No = requires { n(dv<X>()); };
+template <class X> concept Fp = requires { fp(dv<X>()); };
+template <class X> concept V = requires { v(dv<X>(), 1, 2); };
+template <class X> concept Ir = requires { ir(dv<X>()); };
+template <class X> concept Fr = requires { fr(dv<X>()); };
+template <class X> concept Vp = requires { vp(dv<X>()); };
+
+int main() {
+    if (Begin<const y::P(&)[2]> || Begin<y::P&> || Begin<y::P*> || Begin<y::Tu<int>>) return 50;
+    if (!Begin<y::Tu<>&> || !Begin<const y::Tu<>>) return 51;
+    if (End<const y::P(&)[2]> || End<y::P&> || !End<y::Tu<>&> || !End<y::Tu<int>>) return 52;
+    if (Size<y::P&> || Size<const y::P(&)[2]> || !Size<y::S&>) return 53;
+    if (Data<y::P&, int> || Data<y::P&, y::P&> || !Data<int, y::P&>) return 54;
+
+    if (k::x::Begin<k::Dy, k::Dy> || k::x::Begin<int, int> || k::x::Begin<k::Er, int>) return 55;
+    if (k::x::Begin<k::Dy, const int> || !k::x::Begin<k::Er, k::y::R>) return 56;
+    if (k::x::End<k::Dy, k::Dy> || k::x::End<k::Dy, int> || k::x::End<k::Er, k::Dy> || !k::x::End<k::Dy, k::y::Q>) return 57;
+
+    using B = h::Bx<h::R>; using C = h::Cx<h::R>;
+    if (!Swap<B, B&> || Swap<B&, B&> || Swap<h::Q&, B&> || Swap<B, h::Q&>) return 58;
+    if (!Swap<C, h::Q&> || !Swap<h::Q&, C&> || Swap<int, B&> || Swap<B, int>) return 59;
+    if (!swaps<B, B&>(0) || swaps<B&, B&>(0) || swaps<B, h::Q&>(0) || swaps<h::Q&, B&>(0)) return 60;
+    if (!swaps<h::FromQ, h::Q&>(0) || !swaps<h::Q&, h::FromQ&>(0)) return 61;
+
+    if (!I<E> || I<F> || I<char*> || I<int M::*> || !I<ToInt> || I<ToPtr> || I<None> || I<decltype(nullptr)>) return 62;
+    if (Pt<int> || Pt<E> || Pt<int*> || Pt<const char*> || !Pt<ToPtr> || Pt<ToInt> || !Pt<decltype(nullptr)>) return 63;
+    if (En<int> || En<F> || En<char*> || !En<E&> || En<ToInt>) return 64;
+    if (Me<int> || Me<char*> || !Me<int M::*> || Me<int None::*> || !Me<decltype(nullptr)> || Me<None>) return 65;
+    if (No<int> || No<M> || No<char*> || No<E> || !No<const None&>) return 66;
+    if (!Fp<char*> || Fp<int> || Fp<ToPtr&> || Fp<int*> || !Fp<decltype(nullptr)> || !Fp<char(&)[2]>) return 67;
+    if (!V<int> || V<None&> || V<char*> || !V<ToInt&>) return 68;
+    if (!Ir<int> || Ir<int&> || !Ir<long&> || Ir<int(&)[2]> || Ir<None>) return 69;
+    if (!Fr<void (&)(int)> || Fr<void (&)()> || Fr<int> || Fr<None> || Fr<void (*)(int)>) return 70;
+    if (!Vp<int*> || Vp<int M::*> || Vp<volatile int*> || Vp<int> || !Vp<ToPtr> || !Vp<int(&)[2]>) return 71;
+    return 42;
+}

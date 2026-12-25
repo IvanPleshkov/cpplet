@@ -504,6 +504,24 @@ bool assignment_provably_ill_formed(SymbolTable& st, const Node& e, const Scope*
 const char* call_braced_initialization_error(SymbolTable& st,
                                              const Node& call, Scope* scope);
 
+// `object.operator->()`, placed at `at`: what `object->m` calls first where `object` is of a
+// class type ([over.ref]/1).
+NodePtr class_arrow_call(const Node& at, NodePtr object);
+
+// The type of the pointer that `object->` goes through, no reference, cv-qualifier or alias
+// around it: that of `object`, or what the `operator->` of its class gives, asked again while
+// that is a class ([over.ref]/1). Null when it is not read.
+NodePtr arrow_pointer_type(const Node& object, SymbolTable& st, const Scope* scope);
+
+// `T&` or `T&&` for an expression of type `T`, by its value category; null for what is more
+// than its type (`{}`, `0`, an overloaded name) or not known. `prvalue`: is it one, for an
+// expression whose type is given?
+NodePtr probed_operand_type(const Node& e, SymbolTable& st, const Scope* scope, bool* prvalue = nullptr);
+// Could `X{…}` be made by a constructor that takes the list as a whole?
+bool class_may_take_a_list(const Declaration& cls, SymbolTable& st);
+// Is no conversion function of the class one to a pointer to an object or to `void`?
+bool class_provably_converts_to_no_object_pointer(const Declaration& cls, SymbolTable& st);
+
 // refbind S5 (#2275) — the IR constructor picker's questions, asked of
 // the ONE semantic answer instead of a second set of binding rules.
 //
