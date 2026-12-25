@@ -22,6 +22,7 @@
 #include "semantics/lower_coroutines.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/resolve_auto.h"
+#include "semantics/resolver.h"
 #include "semantics/scope_builder.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
@@ -4683,6 +4684,56 @@ bool decltype_type_in_progress(const Node& decltype_expr) {
 }
 
 namespace {
+// Does `n` name no variable and nothing unpinned?
+bool names_only_pinned_types(const Node& n) {
+    if (n.kind == NodeKind::LambdaExpr || n.kind == NodeKind::ThisExpr) return false;
+    if (n.kind == NodeKind::NameRef
+        && (!n.resolved_decl || n.resolved_decl->kind == DeclKind::Variable)) return false;
+    for (const auto& c : n.children)
+        if (c && !names_only_pinned_types(*c)) return false;
+    return true;
+}
+
+bool is_member_without_pin(const Node& n) {
+    return n.kind == NodeKind::QualifiedName && !n.resolved_decl && n.children.size() >= 2 && n.children.back()
+        && n.children.back()->kind == NodeKind::NameRef && !n.children.back()->resolved_decl;
+}
+bool names_member_without_pin(const Node& n) {
+    return is_member_without_pin(n) || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
+               return c && names_member_without_pin(*c);
+           });
+}
+
+// `V<int>::m` in `n` was `V<X>::m` in a template, and got no pin when the instance of
+// the template was made before that of `V`: pins each such member. Was there one?
+bool pin_members_of_instances(Node& n, SymbolTable& st) {
+    bool any = false;
+    if (is_member_without_pin(n)) {
+        const auto is_id = [](const NodePtr& c) {
+            return c && c->kind == NodeKind::TemplateId && c->children.size() >= 2 && c->children[0]
+                && c->children[1] && names_only_pinned_types(*c->children[1]);
+        };
+        // `H::m` with `using H = V<int>;`
+        if (n.children[0] && n.children[0]->kind == NodeKind::NameRef) {
+            const Node* cls = n.children[0].get();
+            for (int hop = 0; hop < 16 && cls && cls->kind == NodeKind::NameRef; ++hop)
+                cls = canonical::peel_alias_target(*cls);
+            if (cls && cls->kind == NodeKind::TemplateId) n.children[0] = deep_copy(*cls);
+        }
+        if (std::any_of(n.children.begin(), n.children.end(), is_id)) {
+            mark_dependent_names(st, n);
+            any = n.resolved_decl != nullptr;
+            const InstanceRegistry* const made = st.instance_registry();
+            if (!any && made && !made->root_ast()) note_class_request_waited_for();   // none is made yet
+            for (std::size_t i = 0; !any && i < n.children.size(); ++i)
+                if (is_id(n.children[i])) (void)request_class_instance(*n.children[i], st);
+        }
+    }
+    for (auto& c : n.children)
+        if (c && pin_members_of_instances(*c, st)) any = true;
+    return any;
+}
+
 // The scope of the class template `lim` for a call `lim<float>::max(…)` that
 // names no variable and nothing unpinned beside the members of the path.
 const Scope* scope_of_static_member_call(const Node& call) {
@@ -4694,18 +4745,10 @@ const Scope* scope_of_static_member_call(const Node& call) {
         || !head->children[0]) return nullptr;
     const Declaration* tmpl = head->children[0]->resolved_decl;
     if (!tmpl || !tmpl->is_template) return nullptr;
-    const std::function<bool(const Node&)> self_contained = [&](const Node& n) {
-        if (n.kind == NodeKind::LambdaExpr || n.kind == NodeKind::ThisExpr) return false;
-        if (n.kind == NodeKind::NameRef
-            && (!n.resolved_decl || n.resolved_decl->kind == DeclKind::Variable)) return false;
-        for (const auto& c : n.children)
-            if (c && !self_contained(*c)) return false;
-        return true;
-    };
-    if (head->children.size() < 2 || !head->children[1] || !self_contained(*head->children[1]))
+    if (head->children.size() < 2 || !head->children[1] || !names_only_pinned_types(*head->children[1]))
         return nullptr;
     for (std::size_t i = 1; i < call.children.size(); ++i)
-        if (call.children[i] && !self_contained(*call.children[i])) return nullptr;
+        if (call.children[i] && !names_only_pinned_types(*call.children[i])) return nullptr;
     return tmpl->owning_scope;
 }
 }  // namespace
@@ -4787,6 +4830,10 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
         return nullptr;
     }
     const DecltypeInProgressScope in_progress(decltype_expr);
+    if (names_member_without_pin(*decltype_expr.children[0])) {
+        const NodePtr pinned = deep_copy(decltype_expr);
+        if (pin_members_of_instances(*pinned->children[0], st)) return decltype_type_now(*pinned, st, scope, registry);
+    }
     // The operand EXACTLY as written. The parentheses are not noise:
     // `decltype((x))` is `int&` where `decltype(x)` is `int`
     // ([dcl.type.decltype]/1.2 vs /1.1), so the category rule below

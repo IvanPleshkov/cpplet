@@ -2580,6 +2580,12 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         && !first_match_guessed) {
         return FoldSpecPick::Spec;
     }
+    // `S<int>::v` with `class D = decltype(V<X>::m)`: no answer before there is `V<int>`.
+    if (waits_for_a_class && !first_match_guessed) {
+        spec_match = SpecMatch{};
+        if (decided) *decided = false;
+        return FoldSpecPick::Undecided;
+    }
     auto as_written = [&]() -> FoldSpecPick {
         // `If<(sizeof(B<int>) > 4), T, int>::type` waits for the class `B<int>`: the
         // fold after the instantiator knows the size. So does an alias whose specialization
