@@ -1,0 +1,19 @@
+// The copies of a lambda that is not `mutable` are const, and a reference to a
+// copy in such a closure is one to a const object, whatever the lambda that
+// holds the reference is.
+struct S {
+    int m = 1;
+    int f() const { return [this]() mutable { return ++m; }(); }
+};
+
+int main() {
+    int v = 41;
+    [v]() { return ++v; }();
+    [=]() { return [=]() { return ++v; }(); }();
+    [=]() { return [&]() { return ++v; }(); }();
+    [=]() { return [&]() mutable { return ++v; }(); }();
+    [=]() mutable { return [=]() { return ++v; }(); }();
+    const int c = 41;
+    [c]() mutable { return ++c; }();
+    return 0;
+}

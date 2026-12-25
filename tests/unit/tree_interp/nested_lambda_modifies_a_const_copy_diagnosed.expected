@@ -1,0 +1,7 @@
+<unknown>:11:22: error: cannot modify member 'v' from a const member function
+<unknown>:12:37: error: cannot modify member 'v' from a const member function
+<unknown>:13:37: error: cannot modify const variable 'v'
+<unknown>:14:45: error: cannot modify const variable 'v'
+<unknown>:15:45: error: cannot modify member 'v' from a const member function
+<unknown>:17:30: error: cannot modify const variable 'c'
+<unknown>:6:56: error: cannot modify member 'm' from a const member function

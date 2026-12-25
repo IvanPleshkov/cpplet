@@ -1,0 +1,15 @@
+// As nested_lambda_modifies_a_const_copy_diagnosed, for a part of the copy.
+struct P { int x = 41; };
+
+int main() {
+    P p;
+    const P q{};
+    int a[2] = {40, 41};
+    const int b[2] = {40, 41};
+    [=]() { return [=]() { return ++p.x; }(); }();
+    [=]() { return [&]() mutable { return ++p.x; }(); }();
+    [q]() mutable { return ++q.x; }();
+    [=]() { return [=]() { return ++a[1]; }(); }();
+    [b]() mutable { return ++b[1]; }();
+    return 0;
+}

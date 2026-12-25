@@ -9,6 +9,7 @@
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
+#include "semantics/lower_lambdas.h"
 #include "semantics/object_class.h"
 #include "semantics/overload.h"
 #include "semantics/resolve_auto.h"
@@ -207,9 +208,9 @@ struct Checker {
     // The DeclModifierList the node being walked sits in (its `constexpr`
     // / `extern`), or null.
     mutable const Node* modifiers_ = nullptr;
-    // How many LambdaExpr nodes enclose the node being walked: a lambda's
+    // The LambdaExpr nodes that enclose the node being walked: a lambda's
     // ORIGINAL body is judged through its hoisted closure instead.
-    mutable int lambda_depth_ = 0;
+    mutable std::vector<const Node*> lambdas_;
 
     // Exactly one declaration for `name` as seen from `s`, or null.
     // Ambiguity and overload sets both mean "not pinned down".
@@ -396,12 +397,32 @@ struct Checker {
     }
 
 
+    // The object the target `v`, `v.x`, `v[i]` of a mutation is in is a copy that a
+    // `mutable` lambda around it made: a member of that closure, not of the one
+    // around the lambda. The closure's own `operator()` is walked too.
+    bool in_a_mutable_copy(const Node* target) const {
+        while (target && (target->kind == NodeKind::ParenExpr || target->kind == NodeKind::SubscriptExpr
+                          || (target->kind == NodeKind::MemberAccess && target->punct_id == PunctuatorId::Dot)))
+            target = child_at(*target, 0);
+        if (!target || target->kind != NodeKind::NameRef) return false;
+        for (auto lambda = lambdas_.rbegin(); lambda != lambdas_.rend(); ++lambda) {
+            const Node* const list = child_at(**lambda, 0);
+            if (!list || list->kind != NodeKind::CaptureList) return false;
+            for (const NodePtr& c : list->children) {
+                const Node* const name = c && c->kind == NodeKind::Capture ? child_at(*c, 0) : nullptr;
+                if (name && name->text == target->text && !c->is_pack)   // by reference: the one around it
+                    return !lambda_call_operator_is_const(**lambda);
+            }
+        }
+        return false;
+    }
+
     void check_mutation(const Node& op, Scope* s, bool in_const_method,
                         const char* verb) const {
         // #2505 — a desugared INITIALIZATION spelled `=` (ast.h
         // `is_init_assign`: a coroutine frame's copy of a `const T&`
         // parameter) binds or constructs its target; it mutates nothing.
-        if (op.is_init_assign) return;
+        if (op.is_init_assign || in_a_mutable_copy(child_at(op, 0))) return;
         if (deduced_mutations_only) {
             // The tree still holds a lambda's ORIGINAL body next to its
             // hoisted closure `operator()` (both are walked), so a `[*this]`
@@ -427,7 +448,8 @@ struct Checker {
             if (!builtin_scalar_type(type.get(), ignored, st)) return;
         }
         const Node* name = target_name(child_at(op, 0), in_const_method);
-        if (!name || name->text.empty()) return;
+        // (A lambda's body is walked twice, see `lambdas_`.)
+        if (!name || name->text.empty() || diag.has_error_at(loc_of(*name))) return;
         const Declaration* d = sole(name->text, s, name->tu_order);
         if (!d || d->kind != DeclKind::Variable) return;
 
@@ -598,7 +620,7 @@ struct Checker {
     // operators are pinned. A brace initializer, a lambda's original
     // body and a template body are not judged.
     void check_reference_init(const Node& var, Scope* s) const {
-        if (var.children.size() != 3 || lambda_depth_ > 0 || scope_inside_template(s))
+        if (var.children.size() != 3 || !lambdas_.empty() || scope_inside_template(s))
             return;
         const Node* type = child_at(var, 0);
         const Node* name = child_at(var, 1);
@@ -739,7 +761,7 @@ struct Checker {
     // viable ([over.match.funcs]/4-5), so the call is ill-formed. Not
     // judged inside a template or a lambda's original body.
     void check_const_receiver_call(const Node& call, Scope* s, bool in_const_method) const {
-        if (lambda_depth_ > 0 || scope_inside_template(s)) return;
+        if (!lambdas_.empty() || scope_inside_template(s)) return;
         const Node* callee = child_at(call, 0);
         if (!callee || callee->kind != NodeKind::NameRef || callee->text.empty()) return;
         LookupRequest req;
@@ -1038,7 +1060,7 @@ struct Checker {
                 }
                 break;
         }
-        if (n.kind == NodeKind::LambdaExpr) ++lambda_depth_;
+        if (n.kind == NodeKind::LambdaExpr) lambdas_.push_back(&n);
         for (auto& c : n.children) {
             if (!c) continue;
             const Node* saved = modifiers_;
@@ -1046,7 +1068,7 @@ struct Checker {
             walk(*c, s, inner_const);
             modifiers_ = saved;
         }
-        if (n.kind == NodeKind::LambdaExpr) --lambda_depth_;
+        if (n.kind == NodeKind::LambdaExpr) lambdas_.pop_back();
     }
 };
 

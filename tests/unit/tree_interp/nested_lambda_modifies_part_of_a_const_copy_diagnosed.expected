@@ -1,0 +1,5 @@
+<unknown>:9:39: error: cannot modify const variable 'x'
+<unknown>:10:47: error: cannot modify const variable 'x'
+<unknown>:11:32: error: cannot modify const variable 'x'
+<unknown>:12:37: error: cannot modify a const lvalue
+<unknown>:13:30: error: cannot modify a const lvalue
