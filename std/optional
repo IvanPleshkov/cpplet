@@ -368,7 +368,7 @@ constexpr __synth_three_way_result<T, U> operator<=>(const optional<T>& opt, con
 }
 
 template<class T>
-constexpr void swap(optional<T>& lhs, optional<T>& rhs) noexcept(noexcept(lhs.swap(rhs))) { lhs.swap(rhs); }
+constexpr enable_if_t<is_move_constructible_v<T> && is_swappable_v<T>> swap(optional<T>& lhs, optional<T>& rhs) noexcept(noexcept(lhs.swap(rhs))) { lhs.swap(rhs); }
 
 // https://en.cppreference.com/w/cpp/utility/optional/make_optional
 template<class T>

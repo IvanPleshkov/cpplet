@@ -279,7 +279,7 @@ struct pair {
     { first = static_cast<U1&&>(p.first); second = static_cast<U2&&>(p.second); return *this; }
 
     // https://en.cppreference.com/w/cpp/utility/pair/swap
-    constexpr void swap(pair& p) noexcept { std::swap(first, p.first); std::swap(second, p.second); }
+    constexpr void swap(pair& p) noexcept(is_nothrow_swappable_v<T1> && is_nothrow_swappable_v<T2>) { using std::swap; swap(first, p.first); swap(second, p.second); }
 
 private:
     template<class... A1, class... A2, size_t... I1, size_t... I2>
@@ -306,7 +306,7 @@ constexpr pair<unwrap_ref_decay_t<T1>, unwrap_ref_decay_t<T2>> make_pair(T1&& t,
 }
 
 template<class T1, class T2>
-constexpr void swap(pair<T1, T2>& x, pair<T1, T2>& y) noexcept { x.swap(y); }
+constexpr enable_if_t<is_swappable_v<T1> && is_swappable_v<T2>> swap(pair<T1, T2>& x, pair<T1, T2>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
 // https://en.cppreference.com/w/cpp/utility/tuple_size
 template<class T> struct tuple_size;

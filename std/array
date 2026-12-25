@@ -158,7 +158,7 @@ constexpr __synth_three_way_result<T> operator<=>(const array<T, N>& a, const ar
 }
 
 template<class T, size_t N>
-constexpr void swap(array<T, N>& x, array<T, N>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+constexpr enable_if_t<N == 0 || is_swappable_v<T>> swap(array<T, N>& x, array<T, N>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
 // https://en.cppreference.com/w/cpp/container/array/get
 template<size_t I, class T, size_t N>

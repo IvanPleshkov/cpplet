@@ -1,0 +1,60 @@
+// The non-member `swap` of pair, tuple, optional, variant, array, unique_ptr and the container adaptors takes
+// part only when their members can be swapped ([pairs.spec], [tuple.special], [optional.specalg],
+// [variant.specalg], [array.special], [unique.ptr.special], [queue.special]); `noexcept` follows the members too.
+#include <array>
+#include <memory>
+#include <optional>
+#include <queue>
+#include <stack>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <variant>
+
+namespace n {
+struct Fixed { Fixed() = default; Fixed(Fixed&&) = delete; };
+struct Loud { Loud() {} Loud(Loud&&) {} Loud& operator=(Loud&&) noexcept { return *this; } };
+struct Own { int v = 0; Own() = default; Own(int i) : v(i) {} Own(const Own&) = delete; };
+void swap(Own& a, Own& b) noexcept { int t = a.v; a.v = b.v; b.v = t; }
+}
+
+template <class T> constexpr int swaps = std::is_swappable_v<T> + 2 * std::is_nothrow_swappable_v<T>;
+template <class T> constexpr bool all(int one, int two = -1) {
+    return swaps<std::pair<T, int>> == one && swaps<std::tuple<T>> == one && swaps<std::tuple<int, T>> == one
+        && swaps<std::array<T, 2>> == one && swaps<std::array<T, 0>> == 3
+        && swaps<std::optional<T>> == (two < 0 ? one : two) && swaps<std::variant<int, T>> == (two < 0 ? one : two);
+}
+
+int main() {
+    if (!all<int>(3) || !all<std::string>(3)) return 50;
+    if (!all<n::Fixed>(0) || !all<const int>(0)) return 51;
+    if (!all<n::Loud>(1)) return 52;
+    if (!all<n::Own>(3, 0)) return 53;   // optional and variant move their value too
+    if (swaps<std::tuple<>> != 3 || swaps<std::pair<int&, int&>> != 3 || swaps<std::tuple<int&>> != 3) return 54;
+    if (swaps<std::unique_ptr<int>> != 3 || swaps<std::queue<int>> != 3 || swaps<std::stack<int>> != 3) return 55;
+    if (swaps<std::priority_queue<int>> != 3) return 56;
+
+    std::pair<n::Own, int> a(1, 2), b(3, 4);
+    swap(a, b);
+    if (a.first.v != 3 || a.second != 4 || b.first.v != 1 || b.second != 2) return 57;
+    std::array<n::Own, 2> x, y;
+    x[1].v = 5;
+    swap(x, y);
+    if (x[1].v != 0 || y[1].v != 5) return 58;
+    std::tuple<n::Own, std::string> t(6, "s"), u(7, "u");
+    swap(t, u);
+    if (std::get<0>(t).v != 7 || std::get<1>(u) != "s") return 59;
+    std::priority_queue<int> q, r;
+    q.push(8);
+    swap(q, r);
+    if (!q.empty() || r.top() != 8) return 60;
+    std::stack<int> s, w;
+    s.push(9);
+    swap(s, w);
+    if (!s.empty() || w.top() != 9) return 61;
+    std::optional<std::string> o("o"), z;
+    swap(o, z);
+    if (o || *z != "o") return 62;
+    return 42;
+}

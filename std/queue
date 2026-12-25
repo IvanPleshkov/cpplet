@@ -50,7 +50,7 @@ public:
         for (auto it = rg.begin(); it != rg.end(); ++it) c.push_back(*it);
     }
     void pop() { c.pop_front(); }
-    void swap(queue& q) noexcept { c.swap(q.c); }
+    void swap(queue& q) noexcept(is_nothrow_swappable_v<Container>) { c.swap(q.c); }
 
     // Standard shape (CB-167 fully lifted): `c` is `protected` and the
     // free-fn `operator==` / `operator<=>` reach it via friend template
@@ -74,7 +74,7 @@ auto operator<=>(const queue<T, Container>& a, const queue<T, Container>& b) {
     return a.c <=> b.c;
 }
 template<class T, class Container>
-void swap(queue<T, Container>& x, queue<T, Container>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+enable_if_t<is_swappable_v<Container>> swap(queue<T, Container>& x, queue<T, Container>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
 // https://en.cppreference.com/w/cpp/container/priority_queue
 template<class T, class Container = vector<T>, class Compare = less<typename Container::value_type>>
@@ -140,9 +140,9 @@ public:
         pop_heap(c.begin(), c.end(), comp);
         c.pop_back();
     }
-    void swap(priority_queue& other) noexcept {
+    void swap(priority_queue& other) noexcept(is_nothrow_swappable_v<Container> && is_nothrow_swappable_v<Compare>) {
         c.swap(other.c);
-        auto tmp = comp; comp = other.comp; other.comp = tmp;
+        using std::swap; swap(comp, other.comp);
     }
 
 protected:
@@ -154,6 +154,6 @@ template<class Compare, class Container>
 priority_queue(Compare, Container) -> priority_queue<typename Container::value_type, Container, Compare>;
 
 template<class T, class Container, class Compare>
-void swap(priority_queue<T, Container, Compare>& x, priority_queue<T, Container, Compare>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+enable_if_t<is_swappable_v<Container> && is_swappable_v<Compare>> swap(priority_queue<T, Container, Compare>& x, priority_queue<T, Container, Compare>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
 }  // namespace std

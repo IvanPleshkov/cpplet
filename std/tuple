@@ -431,7 +431,7 @@ operator<=>(const tuple<TTypes...>& t, const tuple<UTypes...>& u) {
 }
 
 template<class... Types>
-constexpr void swap(tuple<Types...>& x, tuple<Types...>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+constexpr enable_if_t<(is_swappable_v<Types> && ...)> swap(tuple<Types...>& x, tuple<Types...>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
 // https://en.cppreference.com/w/cpp/utility/tuple/tuple_cat
 namespace __tuple_detail {

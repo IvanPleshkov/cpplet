@@ -47,7 +47,7 @@ public:
         return c.back();
     }
     void pop() { c.pop_back(); }
-    void swap(stack& other) noexcept { c.swap(other.c); }
+    void swap(stack& other) noexcept(is_nothrow_swappable_v<Container>) { c.swap(other.c); }
 
     // Friend free comparisons need access to `c` per spec.
     template<class T2, class C2>
@@ -74,6 +74,6 @@ auto operator<=>(const stack<T, Container>& a, const stack<T, Container>& b) {
     return strong_ordering::equal;
 }
 template<class T, class Container>
-void swap(stack<T, Container>& x, stack<T, Container>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+enable_if_t<is_swappable_v<Container>> swap(stack<T, Container>& x, stack<T, Container>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
 }  // namespace std
