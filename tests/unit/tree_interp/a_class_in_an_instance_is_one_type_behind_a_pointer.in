@@ -1,0 +1,53 @@
+// [temp.type]/1, [class.nest]: a class nested in an instance of a class template is one type,
+// whichever name leads to it: `VI::N::C` with `using VI = V<int>;` and `V<int>::N::C`. So are
+// pointers to it, arrays of it and functions of it; the class in another instance is another.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+template <class T> struct V {
+    struct N {
+        struct C { T t; };
+        template <class U> struct R { U u; };
+    };
+    template <class U> struct Q { struct D { U u; }; };
+    struct I { T t; };
+};
+using VI = V<int>;
+using NI = V<int>::N;
+
+template <class X> bool in_a_function() {
+    using H = V<X>;
+    return Same<typename H::N::C*, typename V<X>::N::C*>::v && Same<typename H::I*, typename V<X>::I*>::v;
+}
+template <class X> struct S {
+    using H = V<X>;
+    static bool f() { return Same<typename H::I*, typename V<X>::I*>::v; }
+};
+
+int to_member(VI::N*) { return 1; }
+int to_member(const void*) { return 2; }
+int to_inner(VI::N::C*) { return 1; }
+template <class X> int to_inner(X) { return 2; }
+int of_two(V<int>::Q<char>::D*) { return 1; }
+int of_two(V<long>::Q<char>::D*) { return 2; }
+
+int main() {
+    if (!Same<VI::N::C*, V<int>::N::C*>::v) return 50;
+    if (!Same<const VI::N::C&, const V<int>::N::C&>::v) return 51;
+    if (!Same<NI::C[2], V<int>::N::C[2]>::v) return 52;
+    if (!Same<int VI::N::C::*, int V<int>::N::C::*>::v) return 53;
+    if (!Same<VI::N::R<char>*, V<int>::N::R<char>*>::v) return 54;
+    if (!in_a_function<int>()) return 56;
+    if (!S<int>::f()) return 57;
+
+    if (Same<VI::N::C*, V<long>::N::C*>::v) return 58;
+    if (Same<VI::N::R<char>*, V<int>::N::R<int>*>::v) return 59;
+    if (Same<VI::Q<char>::D*, V<long>::Q<char>::D*>::v) return 60;
+
+    V<int>::N* n = nullptr;
+    if (to_member(n) != 1) return 61;
+    V<int>::N::C* c = nullptr;
+    if (to_inner(c) != 1) return 62;
+    V<long>::Q<char>::D* d = nullptr;
+    if (of_two(d) != 2) return 63;
+    return 42;
+}

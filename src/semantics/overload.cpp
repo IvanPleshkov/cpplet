@@ -206,6 +206,21 @@ public:
     bool same(const Node& a, const Node& b) {
         return cmp(a, 0, b, 0, 0);
     }
+    // A declaration whose identity is NOT one type: a member of a class
+    // TEMPLATE (`Outer<int>::In` and `Outer<long>::In` share the
+    // primary's member declaration) or anything under a template
+    // parameter list.
+    static bool decl_in_template(const Declaration& d) {
+        for (const Scope* s = d.owning_scope; s; s = s->parent) {
+            if (s->kind == ScopeKind::TemplateParams) return true;
+            if (s->kind == ScopeKind::Class && s->owning_decl
+                && (s->owning_decl->is_template
+                    || s->owning_decl->template_decl_node)) {
+                return true;
+            }
+        }
+        return false;
+    }
     // A reduction this question used went through an undecided pick.
     bool undecided() const { return undecided_; }
     // The question ran out of its reduction budget (see `reduce_once`).
@@ -556,22 +571,6 @@ private:
         return a == b || (a->ast_node && a->ast_node == b->ast_node);
     }
 
-    // A declaration whose identity is NOT one type: a member of a class
-    // TEMPLATE (`Outer<int>::In` and `Outer<long>::In` share the
-    // primary's member declaration) or anything under a template
-    // parameter list.
-    static bool decl_in_template(const Declaration& d) {
-        for (const Scope* s = d.owning_scope; s; s = s->parent) {
-            if (s->kind == ScopeKind::TemplateParams) return true;
-            if (s->kind == ScopeKind::Class && s->owning_decl
-                && (s->owning_decl->is_template
-                    || s->owning_decl->template_decl_node)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     static bool class_or_enum(const Declaration& d) {
         return d.ast_node && (d.ast_node->kind == NodeKind::ClassDecl
                               || d.ast_node->kind == NodeKind::EnumDecl);
@@ -681,6 +680,7 @@ private:
         const Node* owner = nullptr;
         const Node* name = nullptr;   // the member's NameRef
         const Node* args = nullptr;   // its TemplateArgList, if any
+        bool deeper = false;          // `V<int>::Q<char>::D`: `Q<char>` is a member, too
     };
     static MemberOfInstance member_of_instance(const Node& n) {
         MemberOfInstance m;
@@ -699,6 +699,12 @@ private:
         }
         const Node* last = q->children.back().get();
         const Node* before = q->children[q->children.size() - 2].get();
+        // `VI::N` with `using VI = V<int>;`
+        if (before && before->kind == NodeKind::NameRef) {
+            for (int hop = 0; hop < 16 && before && before->kind == NodeKind::NameRef; ++hop)
+                before = canonical::peel_alias_target(*before);
+            if (before && tree_has_dependent_name_ref(*before)) before = nullptr;
+        }
         if (!last || !before || before->kind != NodeKind::TemplateId) {
             return m;
         }
@@ -712,6 +718,9 @@ private:
             last = last->children[0].get();
         }
         if (last->kind != NodeKind::NameRef || last->text.empty()) return m;
+        const Node* const around = q->children.size() > 2 ? q->children[q->children.size() - 3].get() : nullptr;
+        m.deeper = q->children.size() > 2
+            && !(around && around->resolved_decl && around->resolved_decl->kind == DeclKind::Namespace);
         m.owner = before;
         m.name = last;
         m.args = args;
@@ -757,13 +766,16 @@ private:
                 // any member template-id.
                 // A member template-id, `O<int>::I<char>` and `I<char>` inside
                 // `O<int>`, is one type where the two spell alike in full.
-                if (ma.args || mb.args) return same_named_spelling(a, b, ti_);
+                // So is any other pair of which the pins show no one class: that of a member of
+                // the template, and none yet.
                 const Declaration* da = leaf_decl(a);
                 const Declaration* db = leaf_decl(b);
-                return one_decl(da, db) && class_or_enum(*da)
-                       && !da->is_template && !da->template_decl_node
-                       && !decl_in_template(*da);
+                if (!ma.args && !mb.args && one_decl(da, db) && class_or_enum(*da)
+                    && !da->is_template && !da->template_decl_node
+                    && !decl_in_template(*da)) return true;
+                return same_named_spelling(a, b, ti_);
             }
+            if (ma.deeper || mb.deeper) return same_named_spelling(a, b, ti_);
             if (ma.name->text != mb.name->text) return false;
             if (!ma.args != !mb.args) return false;
             if (!same_class_template_id(*ma.owner, *mb.owner, depth)) {
@@ -778,7 +790,7 @@ private:
             return true;
         }
         // Anything else qualified THROUGH a template-id (`A<int>::B::C`)
-        // is not decided here.
+        // is one type where the two spell alike in full.
         auto through_tid = [](const Node& n) {
             const Node* q = &n;
             if (n.kind == NodeKind::TemplateId) {
@@ -794,7 +806,7 @@ private:
             }
             return false;
         };
-        if (through_tid(a) || through_tid(b)) return false;
+        if (through_tid(a) || through_tid(b)) return same_named_spelling(a, b, ti_);
         if (a.kind == NodeKind::TemplateId || b.kind == NodeKind::TemplateId) {
             if (a.kind != b.kind) return false;
             return same_class_template_id(a, b, depth);
@@ -1011,11 +1023,14 @@ bool same_canonical_type(const Node& a, const Node& b, const target::TargetInfo&
     auto named_type_shape = [](const Node& n) {
         return n.kind == NodeKind::NameRef
                || n.kind == NodeKind::QualifiedName
-               || n.kind == NodeKind::TemplateId;
+               || n.kind == NodeKind::TemplateId
+               || n.kind == NodeKind::DecltypeExpr;
     };
-    if (named_type_shape(a) && named_type_shape(b)
-        && same_named_spelling(a, b, ti)) {
-        return true;
+    if (named_type_shape(a) && named_type_shape(b)) {
+        const long undecided = undecided_alias_pick_count();
+        if (same_named_spelling(a, b, ti)
+            && ((a.kind != NodeKind::DecltypeExpr && b.kind != NodeKind::DecltypeExpr)
+                || undecided_alias_pick_count() == undecided)) return true;
     }
     return same_type_by_structure(a, b, ti);
 }
@@ -14313,7 +14328,23 @@ const Node* verdict_class_body(const Declaration& cls) {
 const Declaration* class_instance_for_type(const Node& type, SymbolTable& st,
         const Scope* scope, const InstanceRegistry* registry) {
     const Declaration* found = class_decl_for_type(type, st, scope, registry);
-    if (found && !found->template_decl_node) return found;
+    if (found && !found->template_decl_node) {
+        // `V<int>::N`, and `VI::N` with `using VI = V<int>;`, named before the instance was
+        // made: the pin is the member of the template.
+        if (type.kind != NodeKind::QualifiedName || type.children.size() < 2
+            || !StructuralTypeIdentity::decl_in_template(*found)) return found;
+        const Node* of = type.children[0].get();
+        for (int hop = 0; hop < 16 && of && of->kind == NodeKind::NameRef; ++hop)
+            of = canonical::peel_alias_target(*of);
+        if (!of || of->kind != NodeKind::TemplateId || tree_has_dependent_name_ref(*of)) return found;
+        const NodePtr whole = deep_copy(type);
+        whole->children[0] = deep_copy(*of);
+        whole->resolved_decl = nullptr;
+        for (std::size_t i = 1; i < whole->children.size(); ++i)
+            if (whole->children[i]) whole->children[i]->resolved_decl = nullptr;
+        const Declaration* const own = class_decl_for_type(*whole, st, scope, registry);
+        return own && !own->template_decl_node ? own : found;
+    }
     // An alias-template id (`ANC<int>` for `template<class T> using ANC =
     // NC<T>`) or a member alias of an instance (`Tr<int>::B`) written in
     // an INSTANCE names the class its alias denotes; read it as if that
