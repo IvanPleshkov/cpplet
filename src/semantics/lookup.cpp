@@ -230,6 +230,10 @@ Scope* alias_target_scope_hop(const Declaration* d, int hops) {
         return nullptr;
     }
     if (!target) return nullptr;
+    // `using true_type = bool_constant<true>;` names an `integral_constant<bool, true>`.
+    NodePtr expanded;
+    if (target->kind == NodeKind::TemplateId)
+        if (const Node* named = written_class(*target, expanded)) target = named;
     // Step 1 — pin the primary class / type Declaration the target
     // names. Resolver-pinned hits sit on the leaf NameRef of a
     // chained QualifiedName or on the TemplateId head's NameRef
@@ -644,7 +648,8 @@ static Scope* base_spec_instance_scope(const Node& bs,
                                        const Declaration* base) {
     if (bs.children.empty() || !bs.children[0]) return nullptr;
     // #1283 gap 4i — the base may be written through an alias.
-    const Node* peeled = peel_base_spec_alias(*bs.children[0]);
+    NodePtr expanded;
+    const Node* peeled = written_class(*bs.children[0], expanded);
     return written_template_id_instance_scope(
         peeled ? *peeled : *bs.children[0], base);
 }
@@ -888,24 +893,8 @@ static UsingSet using_declared_member_set(const Declaration* cls,
         // using First::f;`, a `typedef`) names what the alias names —
         // the #1283 gap 4i peel BaseSpecs use, through the resolver's
         // pin on the written name.
-        const Node* peeled = peel_base_spec_alias(written);
         NodePtr expanded;
-        for (int depth = 0; peeled && depth < 16; ++depth) {
-            if (peeled->kind != NodeKind::TemplateId
-                || peeled->children.empty() || !peeled->children[0]) break;
-            const Node& head = *peeled->children[0];
-            const Declaration* alias = head.resolved_decl;
-            if (!alias && head.kind == NodeKind::QualifiedName
-                && !head.children.empty() && head.children.back()) {
-                alias = head.children.back()->resolved_decl;
-            }
-            if (!alias || !alias->ast_node
-                || alias->ast_node->kind != NodeKind::UsingAliasDecl) break;
-            NodePtr next = expand_alias_template_pattern(*peeled, *alias);
-            if (!next) break;
-            expanded = std::move(next);
-            peeled = expanded.get();
-        }
+        const Node* peeled = written_class(written, expanded);
         const Node& q = peeled ? *peeled : written;
         if (q.kind == NodeKind::NameRef || q.kind == NodeKind::QualifiedName) {
             // A class name: an instance the name is pinned to IS the
@@ -2360,6 +2349,26 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
 }
 
 }  // namespace
+
+// The type `written` names, through aliases and alias templates with arguments
+// (`bool_constant<true>` is `integral_constant<bool, true>`). `keep` owns what the
+// expansion of an alias template makes.
+const Node* written_class(const Node& written, NodePtr& keep) {
+    const Node* named = peel_base_spec_alias(written);
+    for (int depth = 0; named && depth < 16; ++depth) {
+        if (named->kind != NodeKind::TemplateId || named->children.empty() || !named->children[0]) break;
+        const Node& head = *named->children[0];
+        const Declaration* alias = head.resolved_decl;
+        if (!alias && head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back())
+            alias = head.children.back()->resolved_decl;
+        if (!alias || !alias->ast_node || alias->ast_node->kind != NodeKind::UsingAliasDecl) break;
+        NodePtr next = expand_alias_template_pattern(*named, *alias);
+        if (!next) break;
+        keep = std::move(next);
+        named = peel_base_spec_alias(*keep);
+    }
+    return named;
+}
 
 // What the name of the variable captured by `d` (a member of a closure, or a
 // Capture) denotes around the lambda: the variable, or an enclosing lambda's

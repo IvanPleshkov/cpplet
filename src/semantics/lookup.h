@@ -422,3 +422,8 @@ void apply_global_qualifier(const SymbolTable& st, const Node& name_node,
 // including defaults and enclosing instance identity for member templates.
 const Declaration* class_template_instance_decl(const Node& written,
                                                 const Declaration* primary);
+
+// The type `written` names, through aliases and through alias templates with
+// arguments: `bool_constant<true>` is `integral_constant<bool, true>`. `keep` owns
+// what the expansion of an alias template makes.
+const Node* written_class(const Node& written, NodePtr& keep);

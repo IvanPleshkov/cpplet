@@ -1896,6 +1896,17 @@ thread_local int g_template_argument_depth = 0;
 // Depth of `ast_helpers::requires_constant` around it; reset like the above.
 thread_local int g_constant_expression_depth = 0;
 
+// Is `d`, which a name in `here` was found to be, the static data member of a template
+// that `here` is not in? `using B = Box<int>; B::n` names that of `Box<int>` when the
+// instance is made.
+bool waits_for_instance(const Declaration& d, const Scope* here) {
+    if (d.kind != DeclKind::Variable || !scope_pred::is_class(d.owning_scope)
+        || !scope_inside_template(d.owning_scope)) return false;
+    while (here && here != d.owning_scope)
+        here = here->lambda_enclosing ? here->lambda_enclosing : here->parent;
+    return !here;
+}
+
 // A template argument's value is asked for before overload resolution runs
 // on the program (`V<k(1L)>` with `k(int)` and `k(long)`): pin the overload
 // such a call selects, as a lone function is pinned.
@@ -2502,8 +2513,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 }
             }
         }
-    } else if (node.kind == NodeKind::QualifiedName && !node.resolved_decl
-               && node.children.size() >= 2) {
+    } else if (node.kind == NodeKind::QualifiedName && node.children.size() >= 2
+               && (!node.resolved_decl || waits_for_instance(*node.resolved_decl, here))) {
         // Multi-component lookup for `A::B::…` when the leading
         // component is concrete. Post-substitute this also handles
         // `T::value_type` after the template-param T was replaced by
@@ -2520,8 +2531,14 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         bool ok = true;
         bool any_template_id = false;
         const Node* first = &node;   // whose `::` it starts with
+        // `flag<true>::value` with `template <bool B> using flag = constant<bool, B>;`.
+        NodePtr named;
+        const Node* front = node.children[0].get();
+        if (front && front->kind == NodeKind::TemplateId && !front->is_dependent)
+            if (const Node* cls = written_class(*front, named); cls && cls->kind == NodeKind::TemplateId)
+                front = cls;
         for (std::size_t k = 0; k < node.children.size(); ++k) {
-            const auto& c = node.children[k];
+            const Node* const c = k == 0 ? front : node.children[k].get();
             if (!c) { ok = false; break; }
             if (c->kind == NodeKind::NameRef) {
                 if (c->is_dependent) { ok = false; break; }
@@ -2532,7 +2549,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                           })) {
                 // `T::f` where `T` is `ns::C`.
                 for (const NodePtr& part : c->children) req.path.push_back(part->text);
-                first = c.get();
+                first = c;
             } else if (c->kind == NodeKind::TemplateId
                        && k + 1 < node.children.size()) {
                 // `…::Tmpl<args>::member` form (allowed at any
@@ -2614,7 +2631,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             // So with the head of a template-id: `X_t<int>` inlined to
             // `X<int>::type` names the `X` the alias's own namespace
             // declares, and the instance is filed beside that template.
-            if (const Node* tid = node.children[0].get(); tid->kind == NodeKind::TemplateId
+            if (const Node* tid = front; tid->kind == NodeKind::TemplateId
                 && tid->children[0]->kind == NodeKind::NameRef) {
                 const Declaration* tmpl = tid->children[0]->resolved_decl;
                 if (tmpl && tmpl->kind == DeclKind::Type && tmpl->is_template
@@ -2677,6 +2694,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                     }
                 }
             }
+            // Of the template still: as it was.
+            if (picked && node.resolved_decl && scope_inside_template(picked->owning_scope)) picked = nullptr;
             if (picked) {
                 node.resolved_decl = picked;
                 // Pin the leaf-NameRef as well when the head is a
@@ -2689,7 +2708,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                     && !node.children.empty()
                     && node.children.back()
                     && node.children.back()->kind == NodeKind::NameRef
-                    && !node.children.back()->resolved_decl) {
+                    && (!node.children.back()->resolved_decl
+                        || waits_for_instance(*node.children.back()->resolved_decl, here))) {
                     node.children.back()->resolved_decl = picked;
                 }
             }

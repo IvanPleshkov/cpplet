@@ -1,0 +1,70 @@
+// [temp.alias]/2, [class.member.lookup]: `struct same : flag<E> {}` with
+// `template <bool B> using flag = constant<bool, B>;` has the members of
+// `constant<bool, E>`, and an alias of such an instance names it.
+
+template <class T, T V> struct constant {
+    static constexpr T value = V;
+    static int twice() { return 2 * V; }
+};
+template <bool B> using flag = constant<bool, B>;
+template <int N> using number = constant<int, N>;
+template <int N> using positive = flag<(N > 0)>;
+
+template <class A, class B> struct same : flag<__is_same(A, B)> {};
+template <class A> struct wide : flag<(sizeof(A) > 2)> {};
+template <int N> struct factorial : number<N * factorial<N - 1>::value> {};
+template <> struct factorial<0> : number<1> {};
+template <int N> struct up : positive<N> {};
+
+using yes = flag<true>;
+using yes_too = yes;
+typedef number<7> seven;
+using direct = constant<long, 9>;
+struct named : yes_too {};
+
+template <class T> int size(T) { return sizeof(T); }
+template <class T> int size_ref(const T&) { return sizeof(T); }
+template <class T> T get(T t) { return t; }
+template <class... T> int sizes(T... t) { return (0 + ... + int(sizeof(t))); }
+
+struct Out {
+    int bools = 0, ints = 0, longs = 0;
+    Out& operator<<(bool b) { bools += 1 + 10 * b; return *this; }
+    Out& operator<<(int i) { ints += i; return *this; }
+    Out& operator<<(long l) { longs += l; return *this; }
+};
+
+template <int N> int in_template() {
+    up<N> u;
+    auto a = up<N>::value;
+    auto b = positive<N>::value;
+    if (size(b) != 1 || b != a || size(positive<N>::value) != 1) return 0;
+    return size(up<N>::value) + 10 * size(a) + 100 * size_ref(u.value) + 1000 * a;
+}
+
+int main() {
+    if (size(same<int, int>::value) != 1) return 50;
+    if (get(same<int, int>::value) != true || get(same<int, long>::value) != false) return 51;
+    if (size(wide<int>::value) != 1 || get(wide<char>::value)) return 52;
+    if (get(factorial<5>::value) != 120 || size(factorial<5>::value) != sizeof(int)) return 53;
+    if (size(yes::value) != 1 || size_ref(yes_too::value) != 1 || !get(named::value)) return 54;
+    if (get(seven::value) != 7 || size(direct::value) != sizeof(long)) return 55;
+    if (sizes(same<int, int>::value, seven::value, direct::value) != 1 + sizeof(int) + sizeof(long)) return 56;
+
+    Out out;
+    out << same<int, int>::value << same<int, long>::value << seven::value << direct::value << factorial<3>::value;
+    if (out.bools != 12 || out.ints != 13 || out.longs != 9) return 57;
+
+    auto a = wide<int>::value;
+    static_assert(__is_same(decltype(a), bool));
+    static_assert(__is_same(decltype(same<int, int>::value), const bool));
+    same<int, int> s;
+    auto b = s.value;
+    static_assert(__is_same(decltype(b), bool));
+    if (!a || !b || size(s.value) != 1) return 58;
+    if (in_template<3>() != 1111 || in_template<-3>() != 111) return 59;
+    if (same<int, int>::twice() != 2 || seven::twice() != 14 || named::twice() != 2) return 60;
+    if (size(flag<true>::value) != 1 || get(number<8>::value) != 8 || size(positive<2>::value) != 1) return 62;
+    if ([](auto x) { return int(sizeof(x)); }(up<1>::value) != 1) return 61;
+    return 42;
+}

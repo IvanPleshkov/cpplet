@@ -854,6 +854,8 @@ void pad_requested_with_primary_defaults(
     }
 }
 
+const Declaration* alias_template_of(const Node& tid);
+
 // Read the direct base of `class_decl` and, when it's a TemplateId
 // (optionally reached via a `using` alias on a bare-NameRef base),
 // return the trailing name of the TemplateId's head. Empty when no
@@ -868,6 +870,12 @@ std::string_view class_decl_base_template_name(
         if (!c || c->kind != NodeKind::BaseSpec) continue;
         if (c->children.empty()) return {};
         const Node* base = value_alias_base(c->children[0].get(), &type_aliases);
+        // `: flag<E>` with `template <bool B> using flag = constant<bool, B>;`.
+        for (int hop = 0; base && hop < 16; ++hop) {
+            const Declaration* const alias = alias_template_of(*base);
+            if (!alias) break;
+            base = value_alias_base(ast_helpers::alias_target_of(*alias->ast_node), &type_aliases);
+        }
         if (!base || base->kind != NodeKind::TemplateId
             || base->children.empty()) {
             return {};
@@ -4542,6 +4550,13 @@ NodePtr inherited_member_read(const Node& cd, const Node& qname,
     SubstitutionResult sub = substitute(*base_type, mapping, pack_map, ti);
     if (!sub.ok || !sub.tree || any_dependent_name_ref(*sub.tree)) {
         return nullptr;
+    }
+    // `F<N> : k<N * F<N - 1>::value>` with `template <int N> using k = ic<int, N>;`.
+    for (int hop = 0; hop < 16; ++hop) {
+        const Declaration* const alias = alias_template_of(*sub.tree);
+        NodePtr target = alias ? expand_alias_template_pattern(*sub.tree, *alias) : nullptr;
+        if (!target) break;
+        sub.tree = std::move(target);
     }
     // The base is named as the pipeline would have it: its type
     // intrinsics reduced (`info<__underlying_type(E)>` is `info<int>`).
