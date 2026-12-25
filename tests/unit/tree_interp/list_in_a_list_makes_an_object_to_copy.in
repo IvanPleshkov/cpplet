@@ -1,0 +1,26 @@
+// The inner list of `T{{x}}` makes a `T` where `x` initializes one, or is an object of the class or of one derived from it,
+// which is copied ([over.best.ics.general]/4, [dcl.init.list]/3). An `x` of a class with some other base is neither.
+template <class T> T&& dv() noexcept;
+struct Base {};
+struct FromBase : Base {};
+struct Value { Value(int); };
+struct FromValue : Value { using Value::Value; };
+struct NoCopy { NoCopy(int); NoCopy(const NoCopy&) = delete; };
+struct FromLvalue { FromLvalue(); FromLvalue(FromLvalue&); };
+struct MoveOnly { MoveOnly(); MoveOnly(MoveOnly&&); };
+template <class P> struct Holder { P p; };
+
+template <class P, class U> concept Twice = requires { Holder<P>{{dv<U>()}}; };
+template <class P> void take(P);
+template <class P, class U> concept Taken = requires { take<P>({dv<U>()}); };
+template <class P, class U> inline constexpr bool both = Twice<P, U> && Taken<P, U>;
+template <class P, class U> inline constexpr bool none = !Twice<P, U> && !Taken<P, U>;
+
+int main() {
+    if (!none<Value, FromBase&> || !none<Value, FromBase> || !none<Value, Base>) return 50;
+    if (!both<Value, int> || !both<Value, Value&> || !both<Value, FromValue&>) return 51;
+    if (!none<NoCopy, NoCopy&> || !both<NoCopy, int>) return 52;
+    if (!none<FromLvalue, const FromLvalue&> || !both<FromLvalue, FromLvalue&>) return 53;
+    if (!none<MoveOnly, MoveOnly&> || !both<MoveOnly, MoveOnly>) return 54;
+    return 42;
+}

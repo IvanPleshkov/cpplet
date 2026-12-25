@@ -13008,15 +13008,22 @@ ListConversion list_conversion(const Node& list, const Node& target,
         if (!only || only->kind == NodeKind::InitList) return false;
         const NodePtr source = infer_operand_type(*only, st, scope, registry);
         const Declaration* const from = source ? class_of(*source, scope) : nullptr;
-        return !source || (from && (from == cls || !from->bases.empty()));
+        return !source || (from && (from == cls || is_derived_from(from, cls)
+                                    || concrete_base_relation(from, cls, st) != BaseRelation::None));
     };
+    // The copy that `{x}` makes of an object of the class, where it is known to be ill-formed.
+    std::optional<ListConversion> copy_refused;
+    if (sole && !direct && holds_object_of_class()) {
+        const ListConversion copied = element(*list.children[0], *t, target_scope);
+        if (copied.known && (copied.error || copied.rank == kRankIncompat)) copy_refused = copied;
+    }
     // `ctors` has no implicit constructor of a class that declares none: `{}` and `{x}` with
     // an `x` of the class run one of these ([over.match.funcs.general]/9: not an inherited one).
     if (inherits && list.children.size() <= 1
         && std::none_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
                return d->owning_scope == cls->introduced_scope;
            })) {
-        if (list.children.empty() || holds_object_of_class()) return unknown;
+        if (list.children.empty() || holds_object_of_class()) return copy_refused.value_or(unknown);
     }
     std::vector<const Declaration*> list_ctors;
     bool has_default = false;
@@ -13091,7 +13098,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
     }
     const Declaration* ctor = pick.concrete ? pick.concrete : pick.template_decl;
     if (!ctor) {
-        if (holds_object_of_class()) return unknown;
+        if (holds_object_of_class()) return copy_refused.value_or(unknown);
         // The implicit copy or move constructor takes what a conversion function makes of the element.
         const Node* const only = list.children.size() == 1 ? list.children[0].get() : nullptr;
         const NodePtr source = only && only->kind != NodeKind::InitList
