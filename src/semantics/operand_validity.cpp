@@ -1104,6 +1104,13 @@ private:
         const Node* const init = e.children.size() > at + 1 ? e.children[at + 1].get() : nullptr;
         const TypeView to = view(target);
         if (to.ref != TypeView::None || to.kind == Kind::Function || to.kind == Kind::Void) return true;
+        // The bound is converted to `std::size_t` ([expr.new]/8).
+        if (to.kind == Kind::Array && to.core->children.size() > 1 && to.core->children[1]
+            && to.core->children[1]->kind != NodeKind::IntegerLit) {
+            kept_.push_back(semantics::size_t_type_node(e, st_.target_info()));
+            const Node& bound = *kept_.back();
+            if (initialises(bound, view(bound), operand(*to.core->children[1]), /*copy=*/true) == false) return true;
+        }
         TypeView element = to;
         for (int depth = 0; element.kind == Kind::Array && depth < 16; ++depth) element = under(element);
         if (element.kind == Kind::Unknown) return makes_what_is_only_declared(element);

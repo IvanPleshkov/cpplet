@@ -1,0 +1,31 @@
+// The bound of an array new is converted to `std::size_t` ([expr.new]/8): `requires(S s) { new int[s]; }`
+// held for a class without a conversion function. (g++ takes a scoped enumeration and no `double`.)
+template <class T> T&& made() noexcept;
+enum Plain { p0 };
+enum class Scoped { s0 };
+struct None {};
+template <class T> struct To { operator T() const; };
+template <class T> struct Explicit { explicit operator T() const; };
+template <class T> struct NotConst { operator T(); };
+template <class T, class U> struct Two { operator T() const; operator U() const; };
+struct Derived : To<int> {};
+
+template <class T> concept Bound = requires(T& a) { new int[a]; };
+template <class T> concept Rows = requires(T& a) { new None[a][2]; };
+template <class T> concept Pointers = requires { new T*[made<T>()]; };
+template <class T> concept Initialized = requires(T& a) { new int[a](); };
+template <class T> constexpr int all = Bound<T> + Rows<T> * 2 + Pointers<T> * 4 + Initialized<T> * 8;
+
+int main() {
+    if (all<None> != 0 || all<int*> != 0) return 50;
+    if (all<int> != 15 || all<Plain> != 15 || all<bool> != 15) return 51;
+    if (all<To<int>> != 15 || all<To<Plain>> != 15 || all<const To<bool>> != 15) return 52;
+    if (all<To<Scoped>> != 0 || all<To<int*>> != 0) return 53;
+    if (all<Explicit<int>> != 0 || all<Derived> != 15) return 54;
+    if (all<NotConst<int>> != 15) return 55;
+    if (all<Two<int, int*>> != 15) return 56;
+    if (all<decltype(nullptr)> != 0) return 57;
+    int* p = new int[To<int>() ? 2 : 3]{1, 2};
+    return p[1] == 2 ? 42 : 58;
+}
+template <class T> To<T>::operator T() const { return T(1); }
