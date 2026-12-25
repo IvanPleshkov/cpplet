@@ -37179,14 +37179,15 @@ static bool operands_proven_throwing(const Node& e, SymbolTable& st, const Scope
     const bool condition = e.kind == NodeKind::TernaryExpr;
     if (!condition && e.kind != NodeKind::BinaryOp && e.kind != NodeKind::UnaryOp && e.kind != NodeKind::SubscriptExpr)
         return false;
-    if (!condition && (e.punct_id == PunctuatorId::Assign || e.kind == NodeKind::SubscriptExpr
+    const bool subscript = e.kind == NodeKind::SubscriptExpr;
+    if (!condition && (e.punct_id == PunctuatorId::Assign || (subscript && e.children.size() != 2)
                        || (e.kind == NodeKind::UnaryOp && e.punct_id == PunctuatorId::Amp))) return false;
     const InstanceRegistry* const registry = st.instance_registry();
     std::vector<const Node*> operands;
     for (std::size_t i = 0; i < (condition ? 1 : e.children.size()); ++i) operands.push_back(e.children[i].get());
     if (!condition) {
         const OperatorCandidates set = operator_candidates(
-            st, operands, scope, "operator" + std::string(punct_spelling(e.punct_id)), registry);
+            st, operands, scope, subscript ? "operator[]" : "operator" + std::string(punct_spelling(e.punct_id)), registry);
         if (!set.complete || set.any_viable) return false;
     }
     for (const Node* o : operands) {
@@ -37516,7 +37517,10 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
               || (e.kind == NodeKind::NamedCast && e.keyword_id == KeywordId::StaticCast) ? e.children[1].get()
         : e.kind == NodeKind::CallExpr && e.children[0]->kind == NodeKind::BuiltinType
               && e.children[1]->children.size() == 1 ? e.children[1]->children[0].get() : nullptr;
-    if (converted && initialization_nothrow(*e.children[0], scope, {converted}, st, scope, false) == false) return true;
+    // A cast to `void` converts nothing ([expr.static.cast]/4).
+    const Node* const to = converted ? peel_type_alias_chain(e.children[0].get(), st, scope, st.instance_registry()) : nullptr;
+    if (to && !(to->kind == NodeKind::BuiltinType && to->keyword_id == KeywordId::Void)
+        && initialization_nothrow(*e.children[0], scope, {converted}, st, scope, false) == false) return true;
     if (operands_proven_throwing(e, st, scope)) return true;
     if (semantics::new_or_delete_may_throw(e, st, scope)
         || assignment_provably_deleted(e, st, scope, nullptr, /*throwing=*/true)

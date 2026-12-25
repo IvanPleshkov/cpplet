@@ -1,0 +1,35 @@
+// [except.spec]/6: `a[b]` of an object of a class with a conversion function calls that function, and a cast to
+// `void` calls nothing ([expr.static.cast]/4).
+template <class T> T&& dv() noexcept;
+template <class T, class U> concept Subscript = requires(T& a, U& b) { a[b]; };
+template <class T, class U> concept Quiet = requires(T& a, U& b) { { a[b] } noexcept; } && noexcept(dv<T&>()[dv<U&>()]);
+template <class T, class U> concept Loud = Subscript<T, U> && !requires(T& a, U& b) { { a[b] } noexcept; } && !noexcept(dv<T&>()[dv<U&>()]);
+struct Index { operator int() const; };
+struct QuietIndex { operator int() noexcept; };
+struct Pointer { operator int*() const; };
+struct QuietPointer { operator int*() const noexcept; };
+struct Two { operator const char*() const; operator int() &; };
+struct Own { int operator[](int) noexcept; operator int*(); };
+struct OwnLoud { int operator[](int); operator int*() noexcept; };
+
+template <class T> concept Cast = requires(T&& a) { { (void)a } noexcept; { static_cast<void>(a) } noexcept; { void(a) } noexcept; };
+template <class T> constexpr bool cast = noexcept((void)dv<T>()) && noexcept(static_cast<void>(dv<T>()));
+using Nothing = void;
+template <class T> constexpr bool alias = noexcept((Nothing)dv<T>()) && noexcept(Nothing(dv<T>()));
+template <class T> constexpr bool made = noexcept((void)T());
+struct Any { template <class T> operator T(); };
+struct AnyConst { AnyConst(const AnyConst&) = delete; template <class T> operator T() const; };
+struct Throws { Throws(); operator int() const; };
+
+int main() {
+    if (!Loud<int*, Index> || !Loud<Index, int*> || !Loud<int[2], Index>) return 50;
+    if (!Quiet<int*, QuietIndex> || !Quiet<int*, int> || !Quiet<QuietPointer, int> || !Quiet<QuietPointer, QuietIndex>) return 51;
+    if (!Loud<Pointer, int> || !Loud<QuietPointer, Index> || !Loud<Pointer, QuietIndex>) return 52;
+    if (!Loud<Two, int> || !Loud<Two, const char*>) return 53;
+    if (!Quiet<Own, int> || !Loud<OwnLoud, int> || !Loud<Own, Index>) return 54;
+    if (!Cast<Any> || !Cast<AnyConst> || !Cast<Index> || !Cast<int>) return 55;
+    if (!cast<Any> || !cast<AnyConst&> || !cast<Throws>) return 56;
+    if (!alias<Any> || !alias<Index&>) return 57;
+    if (!made<Index> || made<Throws>) return 58;
+    return 42;
+}
