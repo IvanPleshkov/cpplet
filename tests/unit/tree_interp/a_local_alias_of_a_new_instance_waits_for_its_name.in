@@ -20,6 +20,12 @@ template <class X> struct C {
     static constexpr bool k = Same<typename Tr<I>::value, X>::v;
 };
 
+// The callee of a compiler's trait has no declaration, and never gets one.
+template <class T, bool = __is_class(T)> struct Widened {};
+template <class T> struct Widened<T, false> { using type = double; };
+template <class T, class D = typename Widened<T>::type> struct Sum { using type = decltype(D() + 1); };
+template <class T> typename Sum<T>::type sum(T a) { return a + 1.5; }
+
 int main() {
     if (!local<char>()) return 50;
     if (local<char*>()) return 51;
@@ -29,5 +35,6 @@ int main() {
     if (!pointer<char>()) return 55;
     if (!C<char>::f() || C<char*>::f()) return 56;
     if (!C<char>::k || C<char*>::k) return 57;
+    if (sum(1) != 2.5) return 58;
     return 42;
 }

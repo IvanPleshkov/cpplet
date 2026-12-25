@@ -3884,8 +3884,18 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
         if (sm.ambiguous && sm.constraint_undecided) return nullptr;
         // `Tr<I>::type` where the body of a new instance declares `I`: the name has its
         // meaning once the instance is resolved, and may then match one of them.
-        if (std::any_of(spec_requested.begin(), spec_requested.end(), [](const Node* arg) {
-                return arg && !args_are_concrete_at(*arg, /*unresolved_is_concrete=*/false);
+        // The callee in `prom<int, __is_integral(int)>` gets none.
+        const std::function<void(Node&)> drop_callees = [&](Node& n) {
+            if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]
+                && n.children[0]->kind == NodeKind::NameRef) n.children.erase(n.children.begin());
+            for (auto& c : n.children)
+                if (c) drop_callees(*c);
+        };
+        if (std::any_of(spec_requested.begin(), spec_requested.end(), [&](const Node* arg) {
+                if (!arg || args_are_concrete_at(*arg, /*unresolved_is_concrete=*/false)) return false;
+                const NodePtr operands = deep_copy(*arg);
+                drop_callees(*operands);
+                return !args_are_concrete_at(*operands, /*unresolved_is_concrete=*/false);
             })) return nullptr;
         // A type argument that is a `decltype` with no answer yet (a call of a
         // function whose return type is still to be deduced) matches no
