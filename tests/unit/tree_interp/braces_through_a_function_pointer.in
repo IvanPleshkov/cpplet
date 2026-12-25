@@ -1,0 +1,59 @@
+// `p({1, 2})` makes the parameter's object from the list as a call by name does.
+// It was "no conversion from int to N" and "multi-element brace-init not yet supported".
+#include <initializer_list>
+
+int live = 0;
+struct pair { int a; int b; };
+struct nested { int a[3]; pair p; };
+struct counted {
+    int v;
+    counted(int a, int b) : v(a + b) { ++live; }
+    counted(const counted& o) : v(o.v) { ++live; }
+    ~counted() { --live; }
+};
+
+int by_value(pair p) { return p.a * 10 + p.b; }
+int two(pair p, pair q) { return by_value(p) - by_value(q); }
+int by_const_reference(const pair& p) { return by_value(p); }
+int by_rvalue_reference(pair&& p) { return by_value(p); }
+int deep(nested n) { return n.a[2] + n.p.b; }
+int sum(std::initializer_list<int> l) { int s = 0; for (int x : l) s += x; return s; }
+int object(counted c) { return c.v; }
+int reference(const counted& c) { return c.v; }
+int array(int (&&a)[3]) { return a[0] + a[2]; }
+int pointer(pair* p) { return p == nullptr; }
+
+struct holder {
+    int (*field)(pair) = by_value;
+    int member(pair p) const { return by_value(p) + 1; }
+};
+template <class F> int call(F f) { return f({4, 2}); }
+
+int main() {
+    int (*p)(pair) = &by_value;
+    if (p({4, 2}) != 42) return 50;
+    if (p({4}) != 40) return 51;
+    auto q = &two;
+    if (q({4, 2}, {1, 1}) != 31) return 52;
+    int (&r)(const pair&) = by_const_reference;
+    if (r({4, 2}) != 42) return 53;
+    int (*m)(pair&&) = by_rvalue_reference;
+    if (m({4, 2}) != 42) return 54;
+    int (*d)(nested) = deep;
+    if (d({{1, 2, 3}, {4, 5}}) != 8) return 55;
+    int (*s)(std::initializer_list<int>) = sum;
+    if (s({1, 2, 3, 4}) != 10) return 56;
+    int (*o)(counted) = object;
+    int (*c)(const counted&) = reference;
+    if (o({1, 2}) + c({3, 4}) != 10) return 57;
+    if (live != 0) return 58;
+    int (*a)(int (&&)[3]) = array;
+    if (a({1, 2, 3}) != 4) return 59;
+    int (*n)(pair*) = pointer;
+    if (n({}) != 1) return 60;
+    holder h;
+    if (h.field({4, 2}) != 42) return 61;
+    auto pm = &holder::member;
+    if ((h.*pm)({4, 2}) != 43) return 62;
+    return call(p);
+}

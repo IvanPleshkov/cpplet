@@ -8549,11 +8549,11 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // #1290 — the brace-list-at-a-parameter route now lives in
         // `build_brace_list_for_param`, which the overloaded-operator
         // call route asks too.
-        if (a->kind == NodeKind::InitList
-            && callee && pidx < callee->params.size()) {
-            const Variable* p = callee->params[pidx].get();
+        // Through a pointer, `p({1, 2})`, the type of the parameter says it all.
+        if (a->kind == NodeKind::InitList && (callee ? pidx < callee->params.size() : pt != nullptr)) {
+            const Variable* p = callee ? callee->params[pidx].get() : nullptr;
             if (auto built = build_brace_list_for_param(
-                    *a, p ? p->type : TypePtr{}, p)) {
+                    *a, pt, p)) {
                 call_out.children.push_back(
                     pass_arg(std::move(built), pt, *a,
                              InitCategory::AsWritten, callee, pidx));
