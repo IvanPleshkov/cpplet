@@ -1,0 +1,26 @@
+// A partial specialisation `template <int I> struct P<I>` of a template with an
+// `auto` parameter takes arguments of type `int` only ([temp.deduct.type]/20): no
+// floating one, and none of another floating type. 42 = right.
+template <auto V> struct P { static constexpr int id = 0; };
+template <int I> struct P<I> { static constexpr int id = 1; };
+template <auto V> struct F { static constexpr int id = 0; };
+template <float I> struct F<I> { static constexpr int id = 1; };
+template <auto V> struct D { static constexpr int id = 0; };
+template <double I> struct D<I> { static constexpr int id = 1; };
+template <auto V> struct B { static constexpr int id = 0; };
+template <bool I> struct B<I> { static constexpr int id = 1; };
+
+int main() {
+    if (P<0.5>::id != 0) return 50;
+    if (P<1.0>::id != 0) return 51;
+    if (P<1>::id != 1) return 52;
+    if (F<0.5>::id != 0) return 53;
+    if (F<0.5f>::id != 1) return 54;
+    if (F<1>::id != 0) return 55;
+    if (D<0.5f>::id != 0) return 56;
+    if (D<0.5>::id != 1) return 57;
+    if (D<1>::id != 0) return 58;
+    if (B<true>::id != 1) return 59;
+    if (B<0.5>::id != 0) return 60;
+    return 42;
+}

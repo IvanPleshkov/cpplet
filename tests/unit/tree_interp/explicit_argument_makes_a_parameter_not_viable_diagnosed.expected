@@ -1,0 +1,8 @@
+<unknown>:29:5: error: no matching function for call to 'ns::tg' with argument types (ns::P): argument 1: no implicit conversion from 'ns::P' to 'int'
+<unknown>:30:5: error: no matching function for call to 'tg' with argument types (ns::P): argument 1: no implicit conversion from 'ns::P' to 'int'
+<unknown>:31:5: error: no matching function for call to 'by_value' with argument types (int*): argument 1: no implicit conversion from 'int*' to 'int'
+<unknown>:32:5: error: no matching function for call to 'by_lvalue' with argument types (int): argument 1: cannot bind non-const lvalue reference 'int&' to an rvalue of type 'int'
+<unknown>:33:5: error: no matching function for call to 'by_rvalue' with argument types (int): argument 1: cannot bind rvalue reference 'int&&' to an lvalue of type 'int'
+<unknown>:34:5: error: no matching function for call to 'by_const' with argument types (ns::P): argument 1: no implicit conversion from 'ns::P' to 'const int'
+<unknown>:35:9: error: no matching function for call to 'member' with argument types (ns::P): argument 1: no implicit conversion from 'ns::P' to 'int'
+<unknown>:36:5: error: no matching function for call to 'M::fixed' with argument types (ns::P): argument 1: no implicit conversion from 'ns::P' to 'int'

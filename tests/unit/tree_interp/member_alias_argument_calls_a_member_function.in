@@ -1,0 +1,38 @@
+// `using m = K<R(Tr<T>::n).get()>;` in a class template: the argument calls a member
+// function of a temporary that is made from a dependent value. 42 = right.
+struct R {
+    int k;
+    constexpr R(int a) : k(a * 3) {}
+    constexpr int get() const { return k; }
+};
+template <int N> struct K { static constexpr int v = N; };
+template <class T> struct Tr { static constexpr int n = sizeof(T); };
+template <class T> struct W {
+    using from_member = K<R(Tr<T>::n).get()>;
+    using from_sizeof = K<R(sizeof(T)).get()>;
+    using from_braces = K<R{Tr<T>::n}.get()>;
+    using field = K<R(Tr<T>::n).k>;
+    typedef K<R(Tr<T>::n).get()> old_style;
+    struct In { using m = K<R(Tr<T>::n).get() + 1>; };
+};
+template <class T> struct U { static constexpr int v = K<R(sizeof(T)).get()>::v; };
+template <class T> using A = K<R(Tr<T>::n).get()>;
+template <class T> int in_function() {
+    using m = K<R(Tr<T>::n).get()>;
+    return m::v;
+}
+
+int main() {
+    if (K<R(2).get()>::v != 6) return 50;
+    if (U<short>::v != 6) return 51;
+    if (W<short>::from_member::v != 6) return 52;
+    if (W<char>::from_member::v != 3) return 53;
+    if (W<short>::from_sizeof::v != 6) return 54;
+    if (W<short>::from_braces::v != 6) return 55;
+    if (W<short>::field::v != 6) return 56;
+    if (W<short>::old_style::v != 6) return 57;
+    if (W<short>::In::m::v != 7) return 58;
+    if (A<short>::v != 6) return 59;
+    if (in_function<short>() != 6) return 60;
+    return 42;
+}

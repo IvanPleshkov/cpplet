@@ -1,0 +1,54 @@
+// `decltype(r)` of a variable declared `auto` and initialised by a call has the
+// type the call returns where a trait in a template argument asks for it, also
+// when the function's own return type is deduced. 42 = right.
+template <bool B> struct Tag { static constexpr int v = B ? 7 : 8; };
+template <class T> struct Size { static constexpr int v = sizeof(T); };
+struct M { int a; long b; };
+struct C {
+    auto f() { return 'c'; }
+    auto operator()(int) const { return 1.5; }
+};
+long plain() { return 1L; }
+auto deduced() { return 1L; }
+auto made() { return M{}; }
+template <class T> auto same(T t) { return t; }
+const auto& lasting() { static M m; return m; }
+
+template <class T> int in_template() {
+    auto r = same(T{});
+    return Tag<__is_same(decltype(r), T)>::v;
+}
+
+int main() {
+    auto a = plain();
+    if (Tag<__is_same(decltype(a), long)>::v != 7) return 50;
+    auto r = deduced();
+    if (Tag<__is_same(decltype(r), long)>::v != 7) return 51;
+    if (Tag<__is_same(decltype(r), int)>::v != 8) return 52;
+    auto&& rr = made();
+    if (Tag<__is_same(decltype(rr), M&&)>::v != 7) return 53;
+    if (!__is_same(decltype(rr), M&&)) return 54;
+    auto&& [x, y] = made();
+    if (Tag<__is_same(decltype(y), long)>::v != 7) return 55;
+    if (Tag<__is_same(decltype(x), int)>::v != 7) return 56;
+    if (Size<decltype(r)>::v != sizeof(long)) return 57;
+    auto t = same(2.0);
+    if (Tag<__is_same(decltype(t), double)>::v != 7) return 58;
+    C c;
+    auto of_member = c.f();
+    if (Tag<__is_same(decltype(of_member), char)>::v != 7) return 59;
+    const auto of_operator = c(1);
+    if (Tag<__is_same(decltype(of_operator), const double)>::v != 7) return 60;
+    auto& k = lasting();
+    if (Tag<__is_same(decltype(k), const M&)>::v != 7) return 61;
+    auto l = [] { return 1u; };
+    auto of_lambda = l();
+    if (Tag<__is_same(decltype(of_lambda), unsigned)>::v != 7) return 62;
+    if (in_template<int>() != 7 || in_template<M*>() != 7) return 63;
+    auto [p, q] = made();
+    if (Tag<__is_same(decltype(q), long)>::v != 7) return 64;
+    auto s = deduced() + 1;
+    if (Tag<__is_same(decltype(s), long)>::v != 7) return 65;
+    static_assert(Tag<__is_same(decltype(r), long)>::v == 7);
+    return 42;
+}

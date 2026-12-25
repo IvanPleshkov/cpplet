@@ -1,0 +1,31 @@
+// `template <class T, T N = T(4)>`: a default argument that casts to an earlier
+// parameter has its value in the instance ([temp.param]/9). 42 = right.
+template <class T, T N = T(4)> int call() { return N; }
+template <class T, T N = 5> int plain() { return N; }
+template <class T, T N = static_cast<T>(6)> int named() { return N; }
+template <class T, int N = int(4)> int of_int() { return N; }
+template <class T, T N = T{7}> int braces() { return N; }
+template <class T, T N = (T)8> int c_style() { return N; }
+template <class T, T N = T()> int zero() { return N; }
+template <class T, T N = T(4) + 1> int sum(T) { return N; }
+template <class T, bool B = bool(sizeof(T) == 4)> int four() { return B; }
+template <class T, T N = T(4)> struct S { static constexpr T v = N; };
+template <class T, T N = T(3)> constexpr T variable = N;
+struct M { template <class T, T N = T(9)> int m() { return N; } };
+
+int main() {
+    if (call<int>() != 4) return 50;
+    if (call<char>() != 4 || call<long>() != 4) return 51;
+    if (plain<int>() != 5) return 52;
+    if (named<int>() != 6) return 53;
+    if (of_int<int>() != 4) return 54;
+    if (braces<int>() != 7) return 55;
+    if (c_style<int>() != 8) return 56;
+    if (zero<int>() != 0) return 57;
+    if (sum(1) != 5) return 58;
+    if (!four<int>() || four<char>()) return 59;
+    if (S<int>::v != 4 || S<short>::v != 4) return 60;
+    if (variable<int> != 3) return 61;
+    if (M().m<int>() != 9) return 62;
+    return 42;
+}

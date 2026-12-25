@@ -1,0 +1,20 @@
+// A default template argument that reads a recursive class template, whose own step
+// goes through another default argument, ends at the specialisation. 42 = right.
+template <class T, T V> struct ic { static constexpr T value = V; };
+template <int N, class P = ic<int, N - 1>> struct R { static constexpr int v = R<P::value>::v + 1; };
+template <> struct R<0> { static constexpr int v = 0; };
+
+template <class T, int N = R<3>::v> int in_parameter(T t, int k = N) { return t + k; }
+template <class T, int N = R<4>::v> struct S { static constexpr int v = N; };
+template <int N = R<2>::v> int alone() { return N; }
+template <class T, int N = R<sizeof(T)>::v> int dependent(T) { return N; }
+
+int main() {
+    if (in_parameter(1) != 4) return 50;
+    if (S<int>::v != 4) return 51;
+    if (alone() != 2) return 52;
+    if (R<5>::v != 5) return 53;
+    if (dependent('a') != 1) return 54;
+    if (dependent(1) != 4) return 55;
+    return 42;
+}

@@ -1,0 +1,36 @@
+// `M::s<const int&>(x)` with `template <class T> static int s(T&&)`: the parameter
+// is `const int&` ([dcl.ref]/6) and binds the lvalue. 42 = right.
+struct M {
+    template <class T> static int s(T&& a) { return a; }
+    template <class T> int m(T&& a) { return a; }
+    template <class T> static int c(const T& a) { return a; }
+    template <class T, class U> static int two(T&& a, U&& b) { return a + b; }
+};
+template <class U> struct Mt { template <class T> static int s(T&& a) { return a; } };
+template <class T> int g(T&& a) { return a; }
+
+template <class T> int in_static(T& x) { return M::s<const T&>(x); }
+template <class T> int in_member(T& x) { return M().m<const T&>(x); }
+template <class T> int in_free(T& x) { return g<const T&>(x); }
+template <class T> int in_lvalue(T& x) { return M::s<T&>(x); }
+
+int main() {
+    int x = 42;
+    const int y = 42;
+    M m;
+    if (in_static(x) != 42) return 50;
+    if (in_member(x) != 42) return 51;
+    if (in_free(x) != 42) return 52;
+    if (in_lvalue(x) != 42) return 53;
+    if (M::s<const int&>(x) != 42) return 54;
+    if (M::s<const int&>(y) != 42) return 55;
+    if (M::s<const int&>(42) != 42) return 56;
+    if (M::s<int>(42) != 42 || M::s<const int>(42) != 42) return 57;
+    if (M::c<int>(x) != 42) return 58;
+    if (M::two<const int&>(x, 1) != 43) return 59;
+    if (M::two<const int&, const int&>(x, x) != 84) return 60;
+    if (Mt<int>::s<const int&>(x) != 42) return 61;
+    if (m.s<const int&>(x) != 42) return 62;
+    if (M::s<const long&>(x) != 42) return 63;
+    return 42;
+}

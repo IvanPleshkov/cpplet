@@ -1,0 +1,46 @@
+// `requires (ok<int, int>) int f(…)`: the parentheses hold the constraint, they are
+// no parameter list ([temp.pre], requires-clause). 42 = right.
+template <class A, class B> struct Pair { A first; B second; };
+template <class T, class U> constexpr bool ok = true;
+template <class T, class U> constexpr bool no = false;
+template <class T> concept Any = true;
+namespace n { template <class T> constexpr bool four = sizeof(T) == 4; }
+template <class T> struct Trait { static constexpr bool value = true; };
+
+template <class U1, class U2> requires (ok<int, int>) int f(const Pair<U1, U2>&) { return 3; }
+template <class U1, class U2> requires (no<U1, U2>) int g(const Pair<U1, U2>&) { return 3; }
+template <class U1, class U2> int g(const Pair<U1, U2>&) { return 4; }
+template <class T> requires (Any<T>) struct S { T t; };
+template <class T> requires (n::four<T>) int h(T) { return 5; }
+template <class T> requires (!n::four<T>) int h(T) { return 6; }
+template <class T> requires (Trait<T>::value) int k(T) { return 7; }
+template <class T> requires ((ok<T, T>)) int l(T) { return 8; }
+template <class T> requires (ok<T, T>) constexpr int v = 9;
+template <class T> requires (Any<T>) using Pointer = T*;
+template <class T> requires (ok<T, T>) auto trailing(T t) -> T { return t; }
+struct M {
+    template <class T> requires (ok<T, int>) M(T) {}
+    template <class T> requires (ok<T, int>) int m(T) { return 10; }
+    template <class T> requires (ok<T, int>) operator T() { return 11; }
+};
+
+int main() {
+    Pair<short, long> p{7, 8};
+    if (f(p) != 3) return 50;
+    if (g(p) != 4) return 51;
+    if (S<int>{3}.t != 3) return 52;
+    if (h(1) != 5 || h('a') != 6) return 53;
+    if (k(1) != 7) return 54;
+    if (l(1) != 8) return 55;
+    if (v<int> != 9) return 56;
+    M m(1);
+    if (m.m(2) != 10) return 57;
+    int i = m;
+    if (i != 11) return 58;
+    Pointer<int> ip = &i;
+    if (*ip != 11) return 59;
+    if (trailing(5) != 5) return 60;
+    auto closure = []<class T> requires (ok<T, T>) (T) { return 12; };
+    if (closure(1) != 12) return 61;
+    return 42;
+}

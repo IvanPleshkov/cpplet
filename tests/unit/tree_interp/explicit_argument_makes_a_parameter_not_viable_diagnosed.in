@@ -1,0 +1,38 @@
+// An explicit template argument fixes the parameter's type; an argument that does
+// not convert to it leaves no viable function ([over.match.viable]/4). Every call
+// but those of `good` is ill-formed.
+namespace ns {
+struct P {};
+template <class T> int tg(T) { return 7; }
+struct Q { operator int() const { return 1; } };
+}
+template <class T> int by_value(T) { return 1; }
+template <class T> int by_lvalue(T&) { return 1; }
+template <class T> int by_rvalue(T&&) { return 1; }
+template <class T> int by_const(const T&) { return 1; }
+template <class T> int either(T) { return 1; }
+template <class T> int either(ns::P) { return 42; }
+struct M {
+    template <class T> int member(T) { return 1; }
+    template <class T> static int fixed(T) { return 1; }
+};
+
+int good() {
+    ns::P p;
+    ns::Q q;
+    return tg<int>(q) + ns::tg<long>(3) + either<int>(p);
+}
+
+int main() {
+    ns::P p;
+    int i = 1;
+    ns::tg<int>(p);
+    tg<int>(p);
+    by_value<int>(&i);
+    by_lvalue<int>(3);
+    by_rvalue<int>(i);
+    by_const<int>(p);
+    M().member<int>(p);
+    M::fixed<int>(p);
+    return good();
+}

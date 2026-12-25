@@ -1,0 +1,46 @@
+// The call of a lambda as a constant: a template argument, an array bound, the key
+// of a member specialisation, the operand of `noexcept`. 42 = right.
+struct F {
+    int may_throw(int q, bool n = noexcept([] { return 1; }()));
+    int nothrow(int q, bool n = noexcept([]() noexcept { return 1; }()));
+};
+int F::may_throw(int q, bool n) { return q + n; }
+int F::nothrow(int q, bool n) { return q + n; }
+
+template <class T, int N> struct R { static const int n; };
+template <class T, int N> const int R<T, N>::n = N;
+template <> const int R<int, sizeof([] { return 1; }())>::n = 90;
+
+template <int N> struct Q { static constexpr int v = N; };
+template <auto V> struct Any { static constexpr auto v = V; };
+template <int N> constexpr int variable = N;
+template <class T> constexpr int size = sizeof(T);
+template <class T> using Id = T;
+template <class T> using OfSize = Q<[] { return sizeof(T); }()>;
+template <int N> int function() { return N; }
+
+Q<[] { return 2; }()> object;
+Q<[] { return variable<3>; }()> reads_variable_template;
+Q<[] { return size<Id<short>>; }()> reads_alias;
+Q<[] { Id<int> k = 5; return k; }()> declares_with_alias;
+
+int main() {
+    if (F{}.may_throw(3) != 3) return 50;
+    if (F{}.nothrow(3) != 4) return 51;
+    if (R<int, 4>::n != 90) return 52;
+    if (object.v != 2) return 53;
+    if (Q<[] { return 2; }()>::v != 2) return 54;
+    if (Q<[](int a) { return a * 2; }(4)>::v != 8) return 55;
+    if (variable<[] { return 5; }()> != 5) return 56;
+    if (function<[] { return 7; }()>() != 7) return 57;
+    if (OfSize<short>::v != 2) return 58;
+    if (Any<[] { return 'c'; }()>::v != 'c') return 59;
+    int a[([] { return 3; }())];
+    if (sizeof a != 3 * sizeof(int)) return 60;
+    Q<[] { int s = 0; for (int i = 0; i < 4; ++i) s += i; return s; }()> loop;
+    if (loop.v != 6) return 61;
+    if (reads_variable_template.v != 3) return 62;
+    if (reads_alias.v != 2) return 63;
+    if (declares_with_alias.v != 5) return 64;
+    return 42;
+}

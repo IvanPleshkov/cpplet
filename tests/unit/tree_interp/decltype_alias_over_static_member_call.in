@@ -1,0 +1,40 @@
+// `decltype(F<U>::fun(dv<T>()))` as an alias template: in the body of a function
+// template it asks for an instance of `F<U>` that nothing else makes. 42 = right.
+template <class T> T&& dv();
+template <class U> struct F { static U fun(U); };
+template <class T, class U> using fun_t = decltype(F<U>::fun(dv<T>()));
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+template <class T> int returned(T&&) { return same<fun_t<T, unsigned char>, unsigned char>::value ? 42 : 50; }
+template <class T> int asserted(T&&) {
+    static_assert(same<fun_t<T, short>, short>::value);
+    using Tj = fun_t<T, signed char>;
+    static_assert(same<Tj, signed char>::value);
+    return 42;
+}
+
+// The overload set of a variant's converting constructor.
+template <int I, class... Ts> struct Set;
+template <int I> struct Set<I> { static void fun(); };
+template <int I, class T, class... Ts> struct Set<I, T, Ts...> : Set<I + 1, Ts...> {
+    using Set<I + 1, Ts...>::fun;
+    static T fun(T);
+};
+template <class T, class... Ts> using chosen = decltype(Set<0, Ts...>::fun(dv<T>()));
+template <class... Ts> struct Var {
+    template <class T> int m(T&&) {
+        static_assert(same<chosen<T, Ts...>, double>::value || same<chosen<T, Ts...>, char*>::value);
+        return same<chosen<T, Ts...>, double>::value ? 1 : 2;
+    }
+};
+
+int main() {
+    if (returned(1) != 42) return 50;
+    if (asserted(1) != 42) return 51;
+    Var<char*, double> v;
+    if (v.m(1.0) != 1) return 52;
+    char c;
+    if (v.m(&c) != 2) return 53;
+    return 42;
+}
