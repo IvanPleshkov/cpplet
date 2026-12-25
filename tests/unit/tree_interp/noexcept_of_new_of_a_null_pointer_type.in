@@ -1,0 +1,17 @@
+// [expr.new]/12, [except.spec]/6: `new T` calls the allocation function also where T is `std::nullptr_t`.
+using Null = decltype(nullptr);
+template <class T> T&& dv() noexcept;
+void* operator new(decltype(sizeof 0), void* p) noexcept { return p; }
+template <class T> concept Quiet = requires { { new T } noexcept; };
+template <class T> constexpr bool braces = noexcept(new T{});
+template <class T> constexpr bool array = noexcept(new T[2]);
+template <class T> constexpr bool parens = noexcept(new T());
+template <class T> constexpr bool placed = noexcept(::new (dv<void*>()) T) && noexcept(new (dv<void*>()) T(nullptr));
+
+int main() {
+    if (Quiet<Null> || Quiet<const Null> || Quiet<int> || Quiet<int*>) return 50;
+    if (braces<Null> || array<Null> || parens<Null>) return 51;
+    if (!placed<Null> || !placed<int*>) return 52;
+    if (noexcept(new Null) || !noexcept(new (nullptr) Null)) return 53;
+    return 42;
+}

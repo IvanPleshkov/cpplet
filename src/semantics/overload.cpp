@@ -37304,7 +37304,8 @@ std::optional<bool> new_nothrow(const Node& expr, SymbolTable& st, const Scope* 
     if (cls && cls->ast_node && cls->ast_node->kind == NodeKind::EnumDecl) cls = nullptr;
     if (cls && (cls->is_template || cls->template_decl_node || !cls->ast_node
                 || cls->ast_node->kind != NodeKind::ClassDecl)) return std::nullopt;
-    if (!cls && !names_scalar_type(element, st, scope, /*enums=*/true)) return std::nullopt;
+    if (!cls && !names_scalar_type(element, st, scope, /*enums=*/true) && !names_nullptr_type(*element, st, scope))
+        return std::nullopt;
     // The allocation function: a member of the class, or one of the global namespace ([expr.new]/12).
     const std::string_view name = array ? "operator new[]" : "operator new";
     std::vector<Declaration*> found;
