@@ -1,0 +1,59 @@
+// The copy that a nested `mutable` lambda takes of an init-capture has the type of the
+// variable: the `const` that the call operator around it gives an access is none of it
+// ([expr.prim.lambda.capture]/10). In a template, with an initializer whose type overload
+// resolution finds, the copy was const: `++v` refused, `o(v)` the const overload.
+int nf(int q) { return q; }
+template <int N> int nt(int q) { return N + q; }
+int o(int&) { return 1; }
+int o(const int&) { return 2; }
+struct Q { int g() { return 1; } int g() const { return 2; } };
+template <class T> T make() { return {}; }
+
+template <class T> int one() {
+    auto l = [v = nf(3)]() -> int { return [v]() mutable -> int { return ++v; }(); };
+    return l();
+}
+template <class T> int two() {
+    auto l = [v = nf(3)](auto) -> int {
+        return [v]() mutable -> int { return [=]() mutable { return ++v; }(); }();
+    };
+    return l(1);
+}
+template <class T> int of_a_template() {
+    auto l = [v = nt<1>(2)] { return [v]() mutable -> int { return [=]() mutable { return ++v; }(); }(); };
+    return l();
+}
+template <class T> int overload_mutable() {
+    return [v = nf(3)]() -> int { return [v]() mutable -> int { return o(v); }(); }();
+}
+template <class T> int overload_const() {
+    return [v = nf(3)]() -> int { return [v]() -> int { return o(v); }(); }();
+}
+template <class T> int overload_reference() {
+    return [v = nf(3)]() -> int { return [&v]() mutable -> int { return o(v); }(); }();
+}
+template <class T> int member() {
+    return [w = make<T>()](auto) { return [w](auto) mutable { return w.g(); }(1); }(1);
+}
+template <class T> int member_const() {
+    return [w = make<T>()] { return [w] { return w.g(); }(); }();
+}
+template <class T> struct C {
+    int g() {
+        auto l = [v = nt<1>(2)](auto) -> int { return [v]() mutable -> int { return ++v; }(); };
+        return l(1);
+    }
+};
+
+int main() {
+    if (one<int>() != 4) return 50;
+    if (two<int>() != 4) return 51;
+    if (of_a_template<int>() != 4) return 52;
+    if (overload_mutable<int>() != 1) return 53;
+    if (overload_const<int>() != 2) return 54;
+    if (overload_reference<int>() != 2) return 55;
+    if (member<Q>() != 1) return 56;
+    if (member_const<Q>() != 2) return 57;
+    if (C<int>().g() != 4) return 58;
+    return 42;
+}

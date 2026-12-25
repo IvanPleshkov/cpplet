@@ -56,7 +56,11 @@ const Node* outer_type_for_name(std::string_view name, Scope* from,
             d = e;
         }
         if (found) *found = d;
-        if (d->synthesized_type) return d->synthesized_type.get();
+        if (const Node* const t = d->synthesized_type.get()) {
+            // The `const` that a call operator gives its copy is not of the variable.
+            return t->captured_const_added && t->children.size() == 1 && t->children[0]
+                ? t->children[0].get() : t;
+        }
         if (d->ast_node
             && (d->ast_node->kind == NodeKind::VarDecl
                  || d->ast_node->kind == NodeKind::ParamDecl
@@ -2877,9 +2881,12 @@ void type_init_capture(const Node& le, Node& cap, Node& field, Node& classbody,
         if (typed && it != inner->by_name.end()) {
             for (Declaration* d : it->second) {
                 if (d && d->ast_node == &cap && !d->synthesized_type) {
-                    d->synthesized_type = const_object
-                        ? const_qualified(deep_copy(ft))
-                        : deep_copy(ft);
+                    d->synthesized_type = deep_copy(ft);
+                    if (const_object && !(ft.kind == NodeKind::QualifiedType
+                                          && ft.keyword_id == KeywordId::Const)) {
+                        d->synthesized_type = const_qualified(std::move(d->synthesized_type));
+                        d->synthesized_type->captured_const_added = true;
+                    }
                 }
             }
         }

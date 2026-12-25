@@ -11684,6 +11684,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                 q->start_loc = type->start_loc;
                 q->end_loc = type->end_loc;
                 q->children.push_back(std::move(type));
+                q->captured_const_added = true;   // not what a nested lambda copies
                 type = std::move(q);
             }
             d->synthesized_type = std::move(type);
