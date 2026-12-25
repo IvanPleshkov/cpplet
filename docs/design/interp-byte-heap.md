@@ -4215,7 +4215,7 @@ three cell producers and one half-measure; all are fixed at their root:
   before the refusal); the untyped values are three programs no cell of
   which is ever addressed — two rejected programs pinned by their tests
   (`program/alias_conflicting_types_two_tu`, #1194;
-  `c4_ownerless_member_template_alias_diagnosed`, C-4 rule a), and the
+  `c4_ownerless_member_template_alias_diagnosed`, C-4 rule a, typed since d24), and the
   parser test `reflection_expr_basic` run under `--execute` by the census
   only (`auto r = ^^x;` with no `<meta>`: untyped, never used). They are
   STRICT's to reject (C6), not refused at run time: an unused untyped
@@ -5277,7 +5277,7 @@ variable is bytes; `Env::vars` is gone.
   (`dtor_early_return_destroys_members_releases_per_iteration`, 50).
 - *Untyped variables* (an uninstantiated primary's `auto` parameter —
   `paren_init_lambda_first_argument` check 68, #1912 commented with the
-  shape; the untyped locals of `c4_ownerless_member_template_alias_diagnosed`
+  shape; the untyped locals of `c4_ownerless_member_template_alias` until d24
   and `alias_conflicting_types_two_tu`): no storage — the value is
   dropped, a USE is `refuse_variable`'s loud trap; the two goldens keep
   their Placeholder trap, which comes first. A first version refused the

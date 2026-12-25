@@ -1,0 +1,37 @@
+// `OI::Box<char>` over `using OI = Outer<int>;` is the member template of the class
+// `Outer<int>` ([temp.mem]/1, [dcl.typedef]/2), as `Outer<int>::Box<char>` is.
+template <class O>
+struct Outer {
+    template <class It>
+    struct Box {
+        It c;
+        static int z;
+        int tag() const { return sizeof(It) + sizeof(O) * 10; }
+        static int f() { return sizeof(O); }
+    };
+};
+template <class O> template <class It> int Outer<O>::Box<It>::z = sizeof(It) + 6;
+
+using OI = Outer<int>;
+struct Derived : OI::Box<short> {};
+template <class X> struct Dep {
+    using O = Outer<X>;
+    typename O::template Box<char> b;
+    static int g() { return O::template Box<char>::f() * 100 + O::template Box<X>::z; }
+    static int h() { typename O::template Box<X> x{}; return x.tag(); }
+};
+
+int main() {
+    OI::Box<char> a;
+    a.c = 'z';
+    if (a.tag() != 41) return 50;
+    if (OI::Box<char>::f() != 4 || OI::Box<short>::z != 8) return 51;
+    if (sizeof(OI::Box<short>) != 2) return 52;
+    Derived d;
+    if (d.tag() != 42) return 53;
+    if (Dep<short>::g() != 208 || Dep<short>::h() != 22) return 54;
+    Dep<int> e;
+    e.b.c = 'q';
+    if (e.b.tag() != 41 || e.b.c != 'q') return 55;
+    return 42;
+}

@@ -2480,7 +2480,10 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 if (spell_ok && !t.children.empty() && t.children[0]
                     && t.children[0]->kind == NodeKind::QualifiedName
                     && t.children[0]->children.size() >= 2) {
-                    const Node& head = *t.children[0];
+                    // `OI::Box<char>` over `using OI = Outer<int>;` is
+                    // `Outer<int>::Box<char>`.
+                    const NodePtr behind = path_behind_alias(*t.children[0], st_);
+                    const Node& head = behind ? *behind : *t.children[0];
                     // Every spelling here may carry a #657 owner prefix
                     // naming the PRIMARY (`Wrap::Iter<1>`, `A::B<char>`),
                     // because the leaf's pin points at the primary's

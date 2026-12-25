@@ -5489,10 +5489,18 @@ void scan_for_requests(const Node& n,
                 if (n.children.size() >= 1 && n.children[0]
                     && n.children[0]->kind == NodeKind::QualifiedName
                     && !n.children[0]->children.empty()
-                    && n.children[0]->children[0]
-                    && n.children[0]->children[0]->kind
-                        == NodeKind::TemplateId) {
-                    outer_use_site = n.children[0]->children[0].get();
+                    && n.children[0]->children[0]) {
+                    const Declaration* const pin = class_template_primary(*n.children[0]);
+                    if (n.children[0]->children[0]->kind == NodeKind::TemplateId) {
+                        outer_use_site = n.children[0]->children[0].get();
+                    } else if (expanded_storage && (!pin || class_scope_around(pin->owning_scope))) {
+                        // `OI::Inner<false>` over `using OI = Outer<int, Lam>;`.
+                        NodePtr path = path_behind_alias(*n.children[0], st);
+                        if (path && path->children[0]->kind == NodeKind::TemplateId) {
+                            outer_use_site = path->children[0].get();
+                            expanded_storage->push_back(std::move(path));
+                        }
+                    }
                 }
                 // #357: `templates` is keyed by the bare name, so a
                 // qualified `B::X<int>` would instantiate whichever
@@ -14683,11 +14691,8 @@ int instantiate_all(SymbolTable& st,
             // here; it needs the Placeholder-at-the-request-site
             // mechanism (an IR-side signal, like rule (b)'s consumers
             // get), not a Diagnostics error from the instantiator. The
-            // trace line stays, and run/local/991rv/d2_alias_route
-            // (`using OI = Outer<int>; OI::Box<char>`) is pinned by
-            // tests/unit/tree_interp/
-            // c4_ownerless_member_template_alias_diagnosed as the shape
-            // that is still only loud one frame deeper.
+            // trace line stays. (`using OI = Outer<int>; OI::Box<char>`
+            // names its outer instance: `path_behind_alias`.)
             if (std::getenv("CPPLET_DBG_CHAIN")) {
                 std::fprintf(stderr,
                     "[DBG-CHAIN] materialize_one reject ownerless-key %s\n",
