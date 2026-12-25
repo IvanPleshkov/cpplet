@@ -5907,7 +5907,7 @@ static NodePtr selected_enum_operator_return_type(const Declaration* sel) {
     return resolved_return_type(*sel, fn);
 }
 
-// #2869 — [over.match.oper]/2 and [expr.call]/14: a comparison `x @ y`
+// #2869 — [over.match.oper]/2 and [expr.call]/14: a comparison, `&&` or `||`
 // that selects a user `operator@` IS that call, and its type is the
 // function's return type. Every other reading yields `bool`: a built-in
 // candidate ([over.built]), a rewritten `!(x == y)` or reversed `y == x`
@@ -8664,8 +8664,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // operator<(E, E)` makes `a < b` a `W`. The rewritten
                 // forms all yield `bool` and need no such check.
                 //
-                // #2869 — a CLASS operand likewise: an unpinned comparison
-                // is `bool` only when no candidate it may select yields
+                // #2869 — a CLASS operand likewise: an unpinned comparison,
+                // `&&` or `||` is `bool` only when no candidate it may select yields
                 // anything else (`class_comparison_reading`).
                 switch (expr.punct_id) {
                     case PunctuatorId::Equal:
@@ -8673,7 +8673,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     case PunctuatorId::Less:
                     case PunctuatorId::Greater:
                     case PunctuatorId::LessEqual:
-                    case PunctuatorId::GreaterEqual: {
+                    case PunctuatorId::GreaterEqual:
+                    case PunctuatorId::LogicalAnd:
+                    case PunctuatorId::LogicalOr: {
                         if (enum_operands_reading(
                                 expr, {expr.children[0].get(),
                                        expr.children[1].get()},
@@ -8687,9 +8689,6 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         if (pending) return nullptr;
                         return make_builtin(KeywordId::Bool, expr);
                     }
-                    case PunctuatorId::LogicalAnd:
-                    case PunctuatorId::LogicalOr:
-                        return make_builtin(KeywordId::Bool, expr);
                     default:
                         break;
                 }

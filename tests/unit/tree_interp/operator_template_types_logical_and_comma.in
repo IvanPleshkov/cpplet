@@ -1,0 +1,74 @@
+// An `operator&&`, `operator||` or `operator,` that is a template is the function that
+// `x && y`, `x || y` and `x, y` call ([over.match.oper]/2), and its return type is the
+// type of the expression.
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+template <class> struct W { };
+struct C { };
+int gi = 3;
+struct M {
+    template <class T> int operator&&(T*) { return 6; }
+    template <class T> int operator||(W<T>) const { return 7; }
+    template <class T> int operator,(T*) { return 8; }
+    template <class T> long operator,(W<T>) requires requires(T t) { t; } { return 9; }
+};
+template <class T> struct N {   // of a class template
+    T t;
+    template <class U> int operator,(U) const { return (int)sizeof(U) + t; }
+};
+struct F { };
+template <class T> int operator&&(const F&, T) { return 16; }
+template <class T> int operator||(T, const F&) { return 17; }
+template <class T> char* operator,(const F&, T*) { return nullptr; }
+enum E { e1 = 1 };
+int operator||(E, F) { return 18; }
+struct B { };                   // yields bool
+template <class T> bool operator&&(const B&, T) { return true; }
+int kind(int) { return 1; }
+int kind(bool) { return 2; }
+int kind(long) { return 3; }
+
+template <class X> int in_a_template(X x) {
+    auto l = [&] { return x && &gi; };
+    return l() * 100 + (x || W<C>()) * 10 + (x, &gi);
+}
+
+int main() {
+    W<C> w;
+    auto l1 = [&]() { return M() && (const void*)&gi; };
+    if (l1() != 6) return 50;
+    auto l2 = [&]() { return M() || w; };
+    if (l2() != 7) return 51;
+    auto l3 = [&]() { return (M(), &gi); };
+    if (l3() != 8) return 52;
+    int r = (M(), w);
+    if (r != 9) return 53;
+    M m;
+    auto a = m && &gi;
+    if (!same<decltype(a), int> || a != 6) return 54;
+    if (kind(m && &gi) != 1) return 55;
+    if (kind(m || w) != 1) return 56;
+    if (kind((m, w)) != 3) return 57;
+    if (!same<decltype(m && &gi), int>) return 58;
+    if (sizeof((m, w)) != sizeof(long)) return 59;
+    N<int> n{5};
+    if ((n, 'a') != 6) return 60;
+    if ((n, 1, 'a') != 'a') return 61;
+    if ((n, w) != 6) return 62;
+    F f;
+    auto l4 = [&]() { return f && 1; };
+    if (l4() != 16) return 63;
+    auto l5 = [&]() { return 1 || f; };
+    if (l5() != 17) return 64;
+    if (kind(f && f) != 1) return 65;
+    if ((f, &gi) != nullptr) return 66;
+    auto l6 = [&]() { return e1 || f; };
+    if (l6() != 18) return 67;
+    auto l7 = [](B b) { return b && 0; };
+    if (kind(l7(B())) != 2 || !l7(B())) return 68;
+    auto l8 = [&] { return gi && l1(); };
+    if (kind(l8()) != 2) return 69;
+    if (in_a_template(m) != 678) return 70;
+    if ((m && &gi) != 6 || !(m || w)) return 71;
+    return 42;
+}

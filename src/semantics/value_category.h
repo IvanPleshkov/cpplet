@@ -634,12 +634,18 @@ enum class OpCallCategory { Builtin, LValue, XValue, PRValue };
 // category are its right operand's. The one spelling of that question.
 // `names_comma_operator` is the pin half: a function named `operator,`
 // — or an instance of an `operator,` TEMPLATE, which the registry files
-// under its key `operator,<long int>`.
+// under its key: `operator,<long int>`, `M::operator,<int>` of a member.
 inline bool names_comma_operator(const Declaration* d) {
     if (!d || d->kind != DeclKind::Function) return false;
-    constexpr std::string_view kComma = "operator,";
-    if (d->name.substr(0, kComma.size()) != kComma) return false;
-    return d->name.size() == kComma.size() || d->name[kComma.size()] == '<';
+    constexpr std::string_view kMember = "::operator,";
+    constexpr std::string_view kComma = kMember.substr(2);
+    std::size_t end = kComma.size();
+    if (d->name.substr(0, end) != kComma) {
+        const std::size_t at = d->name.find(kMember);
+        if (at == std::string_view::npos) return false;
+        end = at + kMember.size();
+    }
+    return d->name.size() == end || d->name[end] == '<';
 }
 inline bool is_overloaded_comma(const Node& e) {
     return e.kind == NodeKind::CommaExpr && e.children.size() == 2
