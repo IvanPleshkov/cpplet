@@ -56,7 +56,7 @@ enum class SoftMathOp : int {
     Fmin = 19,
     Fmax = 20,
     Fdim = 21,
-    Fpclassify = 22,       // i: FP_ZERO 0, FP_INFINITE 1, FP_NAN 2, FP_SUBNORMAL 3, FP_NORMAL 4
+    Fpclassify = 22,       // i: glibc's FP_NAN 0, FP_INFINITE 1, FP_ZERO 2, FP_SUBNORMAL 3, FP_NORMAL 4
     Signbit = 23,          // i
     Lrint = 24,            // i, n = the destination's width in bits
     Lround = 25,           // i, likewise

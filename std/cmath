@@ -482,26 +482,32 @@ inline long double copysign(long double x, long double y) { return __cpplet_ldm:
 inline double copysign(double x, double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_copysign, x, y); }
 inline float copysign(float x, float y) { return __cpplet_ldm::m2(__cpplet_ldm::k_copysign, x, y); }
 
+// glibc's values; the engine's fpclassify answers with them.
+#define FP_NAN       0
+#define FP_INFINITE  1
+#define FP_ZERO      2
+#define FP_SUBNORMAL 3
+#define FP_NORMAL    4
+
 // FP classification (#2300 T5 review B1): the executor's floating
 // values are real IEEE / x87 values — infinities, NaNs, signed zeros and
 // subnormals included — so each is classified from its own encoding
-// (fpclassify / signbit of every type are engine ops). The FP_* values
-// are the macros at the end of this file.
+// (fpclassify / signbit of every type are engine ops).
 inline int fpclassify(long double v) { return (int)__cpplet_ldm::mi(__cpplet_ldm::k_fpclassify, v, 0); }
 inline int fpclassify(double v) { return (int)__cpplet_ldm::mi(__cpplet_ldm::k_fpclassify, v, 0); }
 inline int fpclassify(float v) { return (int)__cpplet_ldm::mi(__cpplet_ldm::k_fpclassify, v, 0); }
-inline bool isfinite(float v) { const int c = fpclassify(v); return c != 1 && c != 2; }
-inline bool isfinite(double v) { const int c = fpclassify(v); return c != 1 && c != 2; }
-inline bool isfinite(long double v) { const int c = fpclassify(v); return c != 1 && c != 2; }
-inline bool isinf(float v) { return fpclassify(v) == 1; }
-inline bool isinf(double v) { return fpclassify(v) == 1; }
-inline bool isinf(long double v) { return fpclassify(v) == 1; }
-inline bool isnan(float v) { return fpclassify(v) == 2; }
-inline bool isnan(double v) { return fpclassify(v) == 2; }
-inline bool isnan(long double v) { return fpclassify(v) == 2; }
-inline bool isnormal(float v) { return fpclassify(v) == 4; }
-inline bool isnormal(double v) { return fpclassify(v) == 4; }
-inline bool isnormal(long double v) { return fpclassify(v) == 4; }
+inline bool isfinite(float v) { const int c = fpclassify(v); return c != FP_INFINITE && c != FP_NAN; }
+inline bool isfinite(double v) { const int c = fpclassify(v); return c != FP_INFINITE && c != FP_NAN; }
+inline bool isfinite(long double v) { const int c = fpclassify(v); return c != FP_INFINITE && c != FP_NAN; }
+inline bool isinf(float v) { return fpclassify(v) == FP_INFINITE; }
+inline bool isinf(double v) { return fpclassify(v) == FP_INFINITE; }
+inline bool isinf(long double v) { return fpclassify(v) == FP_INFINITE; }
+inline bool isnan(float v) { return fpclassify(v) == FP_NAN; }
+inline bool isnan(double v) { return fpclassify(v) == FP_NAN; }
+inline bool isnan(long double v) { return fpclassify(v) == FP_NAN; }
+inline bool isnormal(float v) { return fpclassify(v) == FP_NORMAL; }
+inline bool isnormal(double v) { return fpclassify(v) == FP_NORMAL; }
+inline bool isnormal(long double v) { return fpclassify(v) == FP_NORMAL; }
 inline bool signbit(long double v) { return __cpplet_ldm::mi(__cpplet_ldm::k_signbit, v, 0) != 0; }
 inline bool signbit(double v) { return __cpplet_ldm::mi(__cpplet_ldm::k_signbit, v, 0) != 0; }
 inline bool signbit(float v) { return __cpplet_ldm::mi(__cpplet_ldm::k_signbit, v, 0) != 0; }
@@ -1165,10 +1171,10 @@ inline long double lgammal(long double x) { return lgamma(x); }
     inline _Tp nextafter(_Tp x, _Tp y) { return __cpplet_ldm::m2(__cpplet_ldm::k_nextafter, x, y); } \
     inline _Tp copysign(_Tp x, _Tp y) { return __cpplet_ldm::m2(__cpplet_ldm::k_copysign, x, y); } \
     inline int fpclassify(_Tp v) { return (int)__cpplet_ldm::mi(__cpplet_ldm::k_fpclassify, v, 0); } \
-    inline bool isfinite(_Tp v) { const int c = fpclassify(v); return c != 1 && c != 2; }      \
-    inline bool isinf(_Tp v) { return fpclassify(v) == 1; }                                    \
-    inline bool isnan(_Tp v) { return fpclassify(v) == 2; }                                    \
-    inline bool isnormal(_Tp v) { return fpclassify(v) == 4; }                                 \
+    inline bool isfinite(_Tp v) { const int c = fpclassify(v); return c != FP_INFINITE && c != FP_NAN; }      \
+    inline bool isinf(_Tp v) { return fpclassify(v) == FP_INFINITE; }                                    \
+    inline bool isnan(_Tp v) { return fpclassify(v) == FP_NAN; }                                    \
+    inline bool isnormal(_Tp v) { return fpclassify(v) == FP_NORMAL; }                                 \
     inline bool signbit(_Tp v) { return __cpplet_ldm::mi(__cpplet_ldm::k_signbit, v, 0) != 0; } \
     inline bool isgreater(_Tp a, _Tp b) { return a > b; }                                      \
     inline bool isgreaterequal(_Tp a, _Tp b) { return a >= b; }                                \
@@ -1344,9 +1350,9 @@ inline __CPPLET_CMATH_IF_INT(_Tp, long long) llrint(_Tp x) { return llrint(doubl
 template <class _Tp>
 inline __CPPLET_CMATH_IF_INT(_Tp, long long) llround(_Tp x) { return llround(double(x)); }
 // Classification of an integer: libstdc++'s answers, without a detour
-// through `double` (FP_NORMAL is 4, FP_ZERO 0 — the macros below).
+// through `double`.
 template <class _Tp>
-constexpr __CPPLET_CMATH_IF_INT(_Tp, int) fpclassify(_Tp x) { return x != 0 ? 4 : 0; }
+constexpr __CPPLET_CMATH_IF_INT(_Tp, int) fpclassify(_Tp x) { return x != 0 ? FP_NORMAL : FP_ZERO; }
 template <class _Tp>
 constexpr __CPPLET_CMATH_IF_INT(_Tp, bool) isfinite(_Tp) { return true; }
 template <class _Tp>
@@ -1439,12 +1445,6 @@ inline long double lgammal_r(long double x, int* signp) {
 #define HUGE_VALL (__builtin_huge_vall())
 #define INFINITY  (__builtin_inff())
 #define NAN       (__builtin_nanf(""))
-
-#define FP_INFINITE  1
-#define FP_NAN       2
-#define FP_NORMAL    4
-#define FP_SUBNORMAL 3
-#define FP_ZERO      0
 
 // ilogb's results for a zero and a NaN (C 7.12/8): the target C library's
 // choice, published by the target description (glibc: both INT_MIN on

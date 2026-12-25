@@ -1,0 +1,32 @@
+// The FP_* macros have the target C library's values (glibc's), and
+// `fpclassify` answers with them.
+#include <cmath>
+#include <limits>
+static_assert(FP_NAN == 0 && FP_INFINITE == 1 && FP_ZERO == 2 && FP_SUBNORMAL == 3 && FP_NORMAL == 4);
+
+template <class T>
+int check() {
+    using L = std::numeric_limits<T>;
+    const T values[] = {L::quiet_NaN(), L::infinity(), T(0), L::denorm_min(), T(1), -L::infinity(), -T(0), -L::denorm_min(), -L::max(), L::min()};
+    const int want[] = {0, 1, 2, 3, 4, 1, 2, 3, 4, 4};
+    for (int i = 0; i < 10; ++i) {
+        const T v = values[i];
+        const int k = want[i];
+        if (std::fpclassify(v) != k) return 1;
+        if (std::isnan(v) != (k == 0) || std::isinf(v) != (k == 1) || std::isfinite(v) != (k >= 2) || std::isnormal(v) != (k == 4)) return 2;
+    }
+    return 0;
+}
+
+int main() {
+    if (int n = check<float>()) return 49 + n;
+    if (int n = check<double>()) return 59 + n;
+    if (int n = check<long double>()) return 69 + n;
+    if (std::fpclassify(0) != 2 || std::fpclassify(-3) != 4) return 80;
+    if (std::isnan(0) || std::isinf(7) || !std::isfinite(0) || std::isnormal(0) || !std::isnormal(1)) return 81;
+    switch (std::fpclassify(0.0)) {
+        case FP_ZERO: break;
+        default: return 82;
+    }
+    return 42;
+}

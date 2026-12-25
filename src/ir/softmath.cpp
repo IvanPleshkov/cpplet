@@ -226,13 +226,13 @@ SoftFloat fmod_rem(::target::FloatFormat f, const SoftParams& P,
 int classify(const SoftFloat& x, const SoftParams& P) {
     const SoftUnpacked u = soft_unpack(x, P);
     switch (u.cls) {
-        case SoftClass::Zero: return 0;
+        case SoftClass::Zero: return 2;
         case SoftClass::Inf: return 1;
         case SoftClass::NaN:
-        case SoftClass::Invalid: return 2;
+        case SoftClass::Invalid: return 0;
         case SoftClass::Finite: return (x.se & 0x7fff) == 0 ? 3 : 4;
     }
-    return 2;
+    return 0;
 }
 
 // The C23 maximum / minimum family. `num`: a NaN loses to a number;
