@@ -510,11 +510,13 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
 // for a pattern's own condition, whose operands may still depend on a
 // parameter in ways no name records (`F f` in `noexcept(f())`).
 // `settle` false leaves an operand that waits on another function's
-// condition undecided.
+// condition undecided. With `waits` a class template that has no instance yet
+// is asked for, and there is no answer before it is made.
 std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
                                                           SymbolTable& st,
                                                           const Scope* scope,
-                                                          bool settle = true);
+                                                          bool settle = true,
+                                                          bool waits = false);
 
 // #3166 — [expr.prim.req.compound]/1.2 for `{ T() } noexcept` /
 // `{ T{} } noexcept`: true only when the verdict cannot depend on a

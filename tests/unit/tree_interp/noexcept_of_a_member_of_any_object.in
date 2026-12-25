@@ -1,0 +1,113 @@
+// `noexcept(x.f())` and `{ x.f() } noexcept` read the exception specification of the
+// member that the call selects, in the instance of the class ([except.spec]/13,
+// [expr.unary.noexcept]/3): whatever expression `x` is, for a member of a base, a member
+// template, an operator and a data member that is called. 42 = right.
+template <class T> T&& dv() noexcept;
+template <class T> struct W {
+    W() noexcept {}
+    int f() noexcept(sizeof(T) == 1) { return 1; }
+    static int s() noexcept(sizeof(T) == 1) { return 1; }
+    template <class U> int t(U) noexcept(sizeof(T) == sizeof(U)) { return 1; }
+    template <class U> int x() noexcept(sizeof(U) == 1) { return 1; }
+    int operator()(int) noexcept(sizeof(T) == 1) { return 1; }
+    int operator+(int) noexcept(sizeof(T) == 1) { return 1; }
+    int operator[](int) noexcept(sizeof(T) == 1) { return 1; }
+    W& self() noexcept { return *this; }
+    struct In { int f() noexcept(sizeof(T) == 1) { return 1; } };
+    In in() noexcept { return {}; }
+};
+template <class T> struct W<T*> { int f() noexcept(sizeof(T) == 1) { return 1; } };
+template <class T> struct D : W<T> {};
+template <class T> struct D2 : D<T> {};
+struct Dc : D<char> {};
+struct Di : D<int> {};
+template <class T> struct H { W<T> w; };
+template <class T> using Al = W<T>;
+template <class T> W<T> mk() noexcept { return W<T>(); }
+
+#define FORMS(X, C, A) \
+    X(0, C{}.f()) X(1, C().f()) X(2, dv<C&>().f()) X(3, (*dv<C*>()).f()) X(4, dv<C*>()->f()) \
+    X(5, dv<C (&)[2]>()[1].f()) X(6, dv<C&>().self().f()) X(7, mk<A>().f()) X(8, Al<A>().f()) \
+    X(9, dv<D<A>&>().f()) X(10, dv<D2<A>&>().f()) X(11, dv<H<A>&>().w.f()) X(12, C::s()) \
+    X(13, dv<C&>().t('c')) X(14, dv<D<A>&>().t('c')) X(15, dv<C&>().template x<A>()) \
+    X(16, C()(1)) X(17, C() + 1) X(18, C()[1]) X(19, dv<D<A>&>()(1)) X(20, dv<D2<A>&>() + 1) \
+    X(21, mk<A>() + 1) X(22, dv<H<A>&>().w(1)) X(23, dv<C&>().in().f()) X(24, Al<A>::s()) \
+    X(25, dv<W<A*>&>().f()) X(26, Al<A>().t('c'))
+
+#define VAR(n, e) template <class T> constexpr bool v##n = noexcept(e);
+FORMS(VAR, W<T>, T)
+#define CONCEPT(n, e) template <class T> concept c##n = noexcept(e);
+FORMS(CONCEPT, W<T>, T)
+#define DIRECT_CHAR(n, e) if (!noexcept(e)) return false;
+#define DIRECT_INT(n, e) if (noexcept(e)) return false;
+bool direct_char() { FORMS(DIRECT_CHAR, W<char>, char) return true; }
+bool direct_int() { FORMS(DIRECT_INT, W<int>, int) return true; }
+template <class T> int in_template() {
+    int n = 0;
+#define COUNT(n_, e) n += noexcept(e);
+    FORMS(COUNT, W<T>, T)
+    return n;
+}
+template <class T> int variables() {
+    int n = 0;
+#define COUNT_VAR(n_, e) n += v##n_<T>;
+    FORMS(COUNT_VAR, W<T>, T)
+    return n;
+}
+template <class T> int concepts() {
+    int n = 0;
+#define COUNT_CONCEPT(n_, e) n += c##n_<T>;
+    FORMS(COUNT_CONCEPT, W<T>, T)
+    return n;
+}
+
+// The compound requirement, of an inherited member and of a member template.
+struct P { int f() { return 1; } int g() noexcept { return 1; } };
+struct Q : P {};
+template <class T> concept calls_f = requires(T& x) { { x.f() } noexcept; };
+template <class T> concept calls_g = requires(T& x) { { x.g() } noexcept; };
+template <class T> concept calls_t = requires(T& x) { { x.t(1) } noexcept; };
+
+// Objects that are called, and conversions of the arguments.
+struct Call { int operator()(int) { return 1; } int operator()(char*) noexcept { return 1; } };
+struct Holder { Call o; int (*p)(int) = nullptr; int (*q)(int) noexcept = nullptr; };
+struct From { From(int) {} };
+struct Into { operator int() { return 1; } };
+void takes(From) noexcept {}
+void takes_ref(const From&) noexcept {}
+void takes_int(int) noexcept {}
+
+int main() {
+    if (!direct_char()) return 50;
+    if (!direct_int()) return 51;
+    if (in_template<char>() != 27) return 52;
+    if (in_template<int>() != 0) return 53;
+    if (variables<char>() != 27) return 54;
+    if (variables<int>() != 0) return 55;
+    if (concepts<char>() != 27) return 56;
+    if (concepts<int>() != 0) return 57;
+
+    if (!calls_f<D<char>> || calls_f<D<int>>) return 58;
+    if (!calls_f<D2<char>> || calls_f<D2<int>>) return 59;
+    if (calls_f<Q> || !calls_g<Q>) return 60;
+    if (calls_t<W<char>> || !calls_t<W<int>>) return 61;
+    if (calls_t<D<char>> || !calls_t<D<int>>) return 62;
+
+    Dc dc;
+    Di di;
+    if (!noexcept(dc.f()) || noexcept(di.f())) return 63;
+    if (!noexcept(dc(1)) || noexcept(di(1))) return 64;
+    if (!noexcept(dc + 1) || noexcept(di + 1)) return 65;
+    if (!noexcept(dc[1]) || noexcept(di[1])) return 66;
+
+    Call c;
+    Holder h;
+    Into into;
+    if (noexcept(c(1)) || noexcept((c)(1))) return 67;
+    if (!noexcept(c((char*)nullptr))) return 68;
+    if (noexcept(h.o(1)) || !noexcept(h.o((char*)nullptr))) return 69;
+    if (noexcept(h.p(1)) || !noexcept(h.q(1))) return 70;
+    if (noexcept(takes(1)) || noexcept(takes_ref(1))) return 71;
+    if (noexcept(takes_int(into)) || !noexcept(takes_int(1))) return 72;
+    return 42;
+}

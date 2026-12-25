@@ -5439,7 +5439,8 @@ ConstraintResult evaluate_constraint(const Node& expr,
         if (!sub.ok || !sub.tree || tree_has_dependent_name_ref(*sub.tree)) {
             return {true, nullptr, true};
         }
-        const auto v = semantics::evaluate_instance_exception_condition(*sub.tree, st, scope);
+        const auto v = semantics::evaluate_instance_exception_condition(*sub.tree, st, scope, /*settle=*/true,
+                                                                        /*waits=*/true);
         if (!v) return {true, nullptr, true};
         return {*v, *v ? nullptr : &expr};
     }

@@ -4257,6 +4257,7 @@ std::string_view callee_name(const Node& callee) {
             for (std::size_t i = callee.children.size(); i-- > 0;) {
                 const Node* part = callee.children[i].get();
                 if (part && part->kind == NodeKind::NameRef) return part->text;
+                if (part && part->kind == NodeKind::TemplateId) return callee_name(*part);
             }
             return {};
         case NodeKind::TemplateId:
@@ -4313,8 +4314,11 @@ bool classes_disagree(const NoexceptIndex& index, std::string_view name,
     return with != 0 && with != defined->size();
 }
 
-// The explicit template-argument list of a call's callee, `f<A, B>(…)`.
+// The explicit template-argument list of a call's callee, `f<A, B>(…)`, `x.f<A>(…)`.
 const Node* callee_template_args(const Node& callee) {
+    if ((callee.kind == NodeKind::MemberAccess || callee.kind == NodeKind::QualifiedName) && callee.children.size() >= 2
+        && callee.children.back() && callee.children.back()->kind == NodeKind::TemplateId)
+        return callee_template_args(*callee.children.back());
     if (callee.kind == NodeKind::ParenExpr && callee.children.size() == 1
         && callee.children[0]) {
         return callee_template_args(*callee.children[0]);
@@ -4372,6 +4376,61 @@ const Node* object_template_args(const Node& callee, std::string_view class_name
     return type->children[1].get();
 }
 
+// The class whose member `callee` names: the type of the object `w().f`, `p->f`, or
+// what `W<char>::f` is qualified with. Null when that is no written type.
+NodePtr class_of_member_callee(const Node& callee, SymbolTable& st, const Scope* scope) {
+    NodePtr type;
+    if (callee.kind == NodeKind::MemberAccess && !callee.children.empty() && callee.children[0])
+        type = infer_unevaluated_type(*callee.children[0], st, scope);
+    else if (callee.kind == NodeKind::QualifiedName && callee.children.size() == 2 && callee.children[0])
+        type = deep_copy(*callee.children[0]);
+    while (type && (type->kind == NodeKind::ReferenceType || type->kind == NodeKind::QualifiedType
+                    || type->kind == NodeKind::PointerType) && !type->children.empty()) {
+        NodePtr inner = std::move(type->children.back());
+        type = std::move(inner);
+    }
+    if (type) reduce_inferred_alias_ids(type, st);
+    const Node* const named = type ? peel_type_alias_chain(type.get(), st, scope, st.instance_registry()) : nullptr;
+    return !named || named == type.get() ? std::move(type) : deep_copy(*named);
+}
+
+// Asks for the instances that the class `type` and its bases still need.
+bool request_class_and_bases(const Node& type, SymbolTable& st, const Scope* scope, int depth = 0) {
+    NodePtr reduced = deep_copy(type);
+    reduce_inferred_alias_ids(reduced, st);
+    const Node* const t = peel_type_alias_chain(reduced.get(), st, scope, st.instance_registry());
+    if (!t || depth > 16) return false;
+    if (request_class_instance(*t, st) || request_qualifying_classes(*t, st)) return true;
+    const Declaration* const cls = class_instance_for_type(*t, st, scope, st.instance_registry());
+    const Node* const def = cls && !cls->is_template && !cls->template_decl_node ? cls->ast_node : nullptr;
+    if (!def || def->kind != NodeKind::ClassDecl) return false;
+    const Scope* const inner = cls->introduced_scope ? cls->introduced_scope : scope;
+    bool waits = false;
+    const std::function<void(const Node&)> bases = [&](const Node& n) {
+        if (n.kind == NodeKind::BaseSpec && !n.children.empty() && n.children[0])
+            waits = request_class_and_bases(*n.children[0], st, inner, depth + 1) || waits;
+        else if (n.kind == NodeKind::BaseSpecList || &n == def)
+            for (const auto& c : n.children) if (c) bases(*c);
+    };
+    bases(*def);
+    return waits;
+}
+
+// Asks for the class of the object `e` when it has no instance yet, or for the one
+// that says what the type of `e` is: `W<int>` for `w().self()`.
+bool request_class_of_object(const Node& e, SymbolTable& st, const Scope* scope) {
+    NodePtr type = infer_unevaluated_type(e, st, scope);
+    if (!type) {
+        const Node* const inner = e.kind != NodeKind::NameRef && !e.children.empty() ? e.children[0].get() : nullptr;
+        return inner && request_class_of_object(*inner, st, scope);
+    }
+    const Node* t = type.get();
+    while ((t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType
+            || t->kind == NodeKind::PointerType) && !t->children.empty() && t->children.back())
+        t = t->children.back().get();
+    return request_class_and_bases(*t, st, scope);
+}
+
 // The condition of the specialisation ONE call selects, with every
 // template parameter it names bound ([except.spec]/13 instantiates it
 // for that specialisation) — never the primary's condition;
@@ -4392,6 +4451,7 @@ const Node* object_template_args(const Node& callee, std::string_view class_name
 NodePtr substituted_condition(const IndexedDecl& d, const Node& call,
                               const Scope* call_scope, SymbolTable& st,
                               bool* ill_formed = nullptr, const Scope** parameters = nullptr) {
+    NodePtr object_class;
     const Node* spec = exception_spec_of(*d.fn);
     if (!spec || spec->children.empty() || !spec->children[0]) return nullptr;
     if (!d.class_params && !d.template_params) return nullptr;
@@ -4405,6 +4465,16 @@ NodePtr substituted_condition(const IndexedDecl& d, const Node& call,
     std::vector<NodePtr> owned;
     if (d.class_params) {
         const Node* class_args = is_ctor ? written : object_template_args(callee, d.class_name);
+        // The condition of a member template, whose arguments only the call has: with those
+        // of the class, unless it is specialized.
+        if (!class_args && !is_ctor && d.template_params) {
+            object_class = class_of_member_callee(callee, st, call_scope);
+            const Node* named = object_class.get();
+            if (named && (named->kind != NodeKind::TemplateId || callee_name(*named) != d.class_name))
+                named = owner_base_specialization(named, d.class_name, st, call_scope, st.instance_registry(), 0, owned);
+            const Declaration* const cls = named ? class_named_by(*named, st, call_scope) : nullptr;
+            if (cls && st.specializations_of(cls).empty()) class_args = callee_template_args(*named);
+        }
         if (!class_args || !bind_written_args(*d.class_params, *class_args, mapping)) {
             return nullptr;
         }
@@ -4666,6 +4736,38 @@ NodePtr specialization_copied(const Node& callee, const Node& args, SymbolTable&
                                                                                                  : nullptr;
 }
 
+// What the member function that `call` selects says in the instance of its class
+// ([except.spec]/13), a base's member included: `w().f()`, `W<char>::s()` with
+// `f() noexcept(sizeof(T) == 1)`. `of_templates` are the functions as written, none
+// of an instance; `waits`: the class has no instance yet.
+std::optional<bool> member_of_instance_nothrow(const Node& call, const Node& callee,
+                                               const std::vector<IndexedDecl>& of_templates, SymbolTable& st, const Scope* scope, bool& waits) {
+    std::optional<bool> of_the_pick;
+    const Declaration* const fn = pick_unevaluated_callee(st, call, const_cast<Scope*>(scope), &of_the_pick).decl;
+    if (fn && of_the_pick && callee.kind == NodeKind::MemberAccess) return of_the_pick;
+    if (fn && fn->ast_node && !fn->is_template
+        && std::none_of(of_templates.begin(), of_templates.end(), [&](const IndexedDecl& d) {
+               return d.fn == fn->ast_node; })) {
+        bool undecided = false;
+        const bool nothrow = function_is_nothrow(*fn->ast_node, st, fn->owning_scope, &undecided);
+        return undecided ? std::nullopt : std::optional<bool>(nothrow);
+    }
+    // `Al<char>::s()` with `template <class T> using Al = W<T>;`
+    if (callee.kind == NodeKind::QualifiedName && callee.children.size() == 2 && callee.children[0]) {
+        NodePtr named = class_of_member_callee(callee, st, scope);
+        if (named && callee_name(*named) != callee_name(*callee.children[0])) {
+            const NodePtr through = deep_copy(call);
+            through->children[0] = deep_copy(callee);
+            through->children[0]->children[0] = std::move(named);
+            return member_of_instance_nothrow(*through, *through->children[0], of_templates, st, scope, waits);
+        }
+    }
+    if (g_a_later_fold_answers && !callee.children.empty() && callee.children[0])
+        waits = callee.kind == NodeKind::MemberAccess ? request_class_of_object(*callee.children[0], st, scope)
+              : callee.kind == NodeKind::QualifiedName && request_qualifying_classes(callee, st);
+    return std::nullopt;
+}
+
 // The verdict of one call through the index. `st` is null before scopes
 // exist; with it, a function template's dependent condition is decided
 // for explicitly-specified template arguments.
@@ -4721,6 +4823,7 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
     // parameter of a template instance, `F f` with `F = void (*)()`),
     // through its declared type. [except.spec]/6: the type's exception
     // specification is the call's.
+    NodePtr member_type;
     const Node* through_type = nullptr;
     if ((callee.kind == NodeKind::CastExpr || callee.kind == NodeKind::NamedCast)
         && !callee.children.empty()) {
@@ -4793,6 +4896,12 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             && !index.variable(var) && var->children.size() >= 2) {
             through_type = called_function_type(var->children[0].get());
         }
+    } else if (st && callee.kind == NodeKind::MemberAccess && !callee.is_destructor_name
+               && member_access_field_decl(callee, *st, scope, st->instance_registry())) {
+        // `m.p(1)` through a data member.
+        member_type = infer_unevaluated_type(callee, *st, scope);
+        through_type = called_function_type(member_type.get());
+        if (!through_type) return Throws::No;   // An object: `expression_proven_throwing`.
     }
     if (through_type) {
         switch (spec_state(*through_type)) {
@@ -5008,7 +5117,8 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
         if (disagree && by_name) {
             if (!st) return Throws::Undecided;
             selected = pick_unevaluated_callee(*st, call, const_cast<Scope*>(scope)).decl;
-            if (!selected && waits) return Throws::Later;
+            if (!selected && (waits || (g_a_later_fold_answers && callee.kind == NodeKind::MemberAccess && callee.children[0]
+                                        && request_class_of_object(*callee.children[0], *st, scope)))) return Throws::Later;
         }
     }
     if (selected && selected->ast_node
@@ -5019,7 +5129,12 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
         switch (spec_state(*selected->ast_node)) {
             case SpecState::Nothrow: return Throws::No;
             case SpecState::Throwing: return Throws::Yes;
-            case SpecState::Undecided: selected = nullptr;
+            case SpecState::Undecided: {
+                bool undecided = false;
+                const bool nothrow = function_is_nothrow(*selected->ast_node, *st, selected->owning_scope, &undecided);
+                if (!undecided) return nothrow ? Throws::No : Throws::Yes;
+                selected = nullptr;
+            }
         }
     }
     // The object is of a class template specialisation that is no instance
@@ -5036,6 +5151,10 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             const std::string_view head = callee_name(*t);
             for (const IndexedDecl& d : *decls)
                 if (d.class_params && d.class_name == head) object_template = head;
+            // The members of a specialization are others.
+            const Declaration* const cls = class_named_by(*t, *st, scope);
+            if (cls && g_a_later_fold_answers && !st->specializations_of(cls).empty() && request_class_instance(*t, *st))
+                return Throws::Later;
         }
     }
     Throws out = Throws::No;
@@ -5053,6 +5172,12 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
                 std::optional<bool> v;
                 bool later = false;
                 if (st) v = decide_for_call(d, call, scope, *st, index, settle, &later);
+                if (!v && st && d.in_class) {
+                    bool no_instance = false;
+                    if (const auto own = member_of_instance_nothrow(call, callee, *indexed, *st, scope, no_instance))
+                        return *own ? Throws::No : Throws::Yes;
+                    later = later || no_instance;
+                }
                 if (!v) {
                     out = merge(out, later ? Throws::Later : Throws::Undecided);
                 } else if (!*v) {
@@ -5203,8 +5328,9 @@ Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable*
     return out;
 }
 
-// Does `n` hold an operator, a cast or an argument that calls a function if an operand is of class type?
-bool calls_by_type(const Node& n) {
+// Does `n` hold an operator, a cast or a call that calls a function when an operand, an
+// argument or the object `b` of `b()` is of class type?
+bool calls_by_type(const Node& n, const NoexceptIndex& index) {
     switch (n.kind) {
     case NodeKind::LambdaExpr: case NodeKind::NoexceptExpr: case NodeKind::SizeofExpr: case NodeKind::SizeofType:
     case NodeKind::DecltypeExpr:
@@ -5221,10 +5347,45 @@ bool calls_by_type(const Node& n) {
                              || c->kind == NodeKind::CallExpr || c->kind == NodeKind::MemberAccess
                              || c->kind == NodeKind::TemplateId); })) return true;
         break;
+    case NodeKind::CallExpr:
+        if (n.children.size() != 2 || !n.children[0] || !n.children[1]
+            || n.children[0]->kind == NodeKind::LambdaExpr) break;
+        if (!n.children[1]->children.empty()
+            || !index.lookup(callee_name(*ast_helpers::peel_parens(n.children[0].get())))) return true;
+        break;
     default:
         break;
     }
-    return std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && calls_by_type(*c); });
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && calls_by_type(*c, index); });
+}
+
+// `w() + 1`, `w()(1)`: an operand is of a class template that has no instance yet, and the
+// class says which operator function this calls. Asks for that instance.
+bool operator_waits_for_a_class(const Node& e, const NoexceptIndex& index, SymbolTable& st, const Scope* scope) {
+    switch (e.kind) {
+        case NodeKind::LambdaExpr: case NodeKind::NoexceptExpr: case NodeKind::SizeofExpr: case NodeKind::SizeofType:
+        case NodeKind::DecltypeExpr: case NodeKind::RequiresExpr: case NodeKind::TemplateArgList:
+            return false;
+        default:
+            break;
+    }
+    const bool of_operator = e.kind == NodeKind::BinaryOp || e.kind == NodeKind::UnaryOp || e.kind == NodeKind::PostfixUnaryOp
+        || e.kind == NodeKind::SubscriptExpr;
+    const Node* const callee = e.kind == NodeKind::CallExpr && !e.children.empty() && e.children[0]
+        ? ast_helpers::peel_parens(e.children[0].get()) : nullptr;
+    bool waits = false;
+    const auto operand = [&](const Node& x) { waits = request_class_of_object(x, st, scope) || waits; };
+    if (callee && callee_is_object(st, *callee, scope)) operand(*callee);
+    // `x.o(1)`: no function is called so, `o` is a data member.
+    else if (callee && callee->kind == NodeKind::MemberAccess && !callee->is_destructor_name && !callee->children.empty()
+             && callee->children[0] && !index.lookup(callee_name(*callee))) operand(*callee->children[0]);
+    for (const auto& c : e.children) {
+        if (!c) continue;
+        if (of_operator) operand(*c);
+        waits = operator_waits_for_a_class(*c, index, st, scope) || waits;
+    }
+    return waits;
 }
 
 // The value of `noexcept(operand)`, or nullopt while it waits on an
@@ -5238,11 +5399,14 @@ std::optional<bool> noexcept_value(const Node& noexcept_expr,
     if (noexcept_expr.children.empty() || !noexcept_expr.children[0]) return true;
     Throws t = operand_may_throw(*noexcept_expr.children[0], index, st, scope, settle);
     // An operator, a conversion or a constructor may be a function: the types say which.
-    if (t == Throws::No && !st && calls_by_type(*noexcept_expr.children[0])) t = Throws::Undecided;
+    if (t == Throws::No && !st && calls_by_type(*noexcept_expr.children[0], index)) t = Throws::Undecided;
     if (t == Throws::No && st) {
         const Scope* const at = st->scope_for(noexcept_expr.children[0].get());
         if (expression_proven_throwing(*noexcept_expr.children[0], *st, at ? at : scope, at ? at : scope))
             t = Throws::Yes;
+        else if (!settle || g_a_later_fold_answers) {
+            if (operator_waits_for_a_class(*noexcept_expr.children[0], index, *st, at ? at : scope)) t = Throws::Later;
+        }
     }
     if (t == Throws::Later) return std::nullopt;
     if (t == Throws::Undecided) {
@@ -5593,7 +5757,8 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
 
 std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
                                                           SymbolTable& st,
-                                                          const Scope* scope, bool settle) {
+                                                          const Scope* scope, bool settle, bool waits) {
+    const ALaterFoldAnswers later(g_a_later_fold_answers || waits);
     if (!holds_noexcept_expr(condition) || tree_has_dependent_name_ref(condition)) {
         return evaluate_exception_condition(condition, st, scope);
     }

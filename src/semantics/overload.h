@@ -389,11 +389,14 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
 UnevaluatedPick pick_unevaluated_among(
         const std::vector<Declaration*>& hit, const Node& member_access,
         bool recv_is_const, const Node& args, SymbolTable& st,
-        const Scope* scope, std::size_t min_candidates = 2);
+        const Scope* scope, std::size_t min_candidates = 2,
+        std::optional<bool>* nothrow = nullptr);
 
 // The function `call` selects, for either form of a call: by name or through a
-// class object (`x.f(a)`, `p->f(a)` with a pointer `p`). Empty when unknown.
-UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope* scope);
+// class object (`x.f(a)`, `p->f(a)` with a pointer `p`). Empty when unknown. `nothrow`, of
+// a member: what its exception specification says for this call, when that is known.
+UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope* scope,
+                                        std::optional<bool>* nothrow = nullptr);
 
 // Is the object that `member_access` names its member in PROVABLY const?
 // Through `->` of a class too (`p->` with `p` a `shared_ptr<const C>`).
@@ -444,6 +447,10 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
 
 // The type of the object that `x.~T` or `p->~T` destroys, null when it is not known.
 NodePtr destroyed_type(const Node& destructor_name, SymbolTable& st, const Scope* scope);
+
+// Is the callee an expression of an object, `f(1)` of a variable `f` or `X{}(1)`, and not
+// the name of a function, a type or a member?
+bool callee_is_object(SymbolTable& st, const Node& name, const Scope* scope, const Declaration** named = nullptr);
 
 // Is the unevaluated `expr` provably potentially-throwing ([except.spec]/6): does it hold a
 // throw-expression, or a call, an operator or an initialization that selects a function which

@@ -2429,8 +2429,10 @@ std::string_view template_id_leaf(const Node& tid) {
     return {};
 }
 
+}  // namespace
+
 // #1283 gap 4d — walk a class type's BASE chain to the specialization
-// of `owner` (the class template that OWNS the member whose return
+// of `owner_name` (the class template that OWNS the member whose return
 // type is being substituted) and hand back the base's TemplateId: the
 // node whose ARGS map onto `owner`'s params.
 //
@@ -2444,12 +2446,12 @@ std::string_view template_id_leaf(const Node& tid) {
 // base of that name is reachable; the caller then declines rather
 // than guessing.
 const Node* owner_base_specialization(const Node* type_node,
-                                      const Declaration& owner,
+                                      std::string_view owner_name,
                                       SymbolTable& st, const Scope* scope,
                                       const InstanceRegistry* registry,
                                       int depth,
                                       std::vector<NodePtr>& storage) {
-    if (!type_node || depth > 4 || owner.name.empty()) return nullptr;
+    if (!type_node || depth > 4 || owner_name.empty()) return nullptr;
     const Declaration* cls =
         resolve_class_decl_for_type(type_node, st, scope, registry);
     if (!cls || !cls->ast_node
@@ -2480,7 +2482,7 @@ const Node* owner_base_specialization(const Node* type_node,
         // substituted node alive. Nothing changes when the head is a
         // real class template: the reducer answers null for it.
         if (bt->kind == NodeKind::TemplateId
-            && template_id_leaf(*bt) != owner.name) {
+            && template_id_leaf(*bt) != owner_name) {
             if (NodePtr reduced = try_reduce_alias_template_id(*bt, st)) {
                 storage.push_back(std::move(reduced));
                 if (const Node* peeled = strip_wrappers_and_aliases(
@@ -2490,11 +2492,11 @@ const Node* owner_base_specialization(const Node* type_node,
             }
         }
         if (bt->kind == NodeKind::TemplateId
-            && template_id_leaf(*bt) == owner.name) {
+            && template_id_leaf(*bt) == owner_name) {
             found = bt;
             return;
         }
-        found = owner_base_specialization(bt, owner, st, inner, registry,
+        found = owner_base_specialization(bt, owner_name, st, inner, registry,
                                           depth + 1, storage);
     };
     for (const auto& c : cls->ast_node->children) {
@@ -2510,6 +2512,8 @@ const Node* owner_base_specialization(const Node* type_node,
     }
     return found;
 }
+
+namespace {
 
 // CB-72: a method / member operator picked on a class TEMPLATE spells
 // its return type in the PRIMARY's template params (`T&`), even when
@@ -2595,7 +2599,7 @@ NodePtr substitute_member_ret(const Declaration& member,
     std::vector<NodePtr> base_walk_storage;
     if (template_id_leaf(*base_t) != owner_decl.name) {
         const Node* via_base = owner_base_specialization(
-            base_t, owner_decl, st, scope, registry, 0, base_walk_storage);
+            base_t, owner_decl.name, st, scope, registry, 0, base_walk_storage);
         if (!via_base || via_base->children.size() < 2
             || !via_base->children[1]) {
             return nullptr;

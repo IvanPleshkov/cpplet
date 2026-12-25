@@ -286,6 +286,14 @@ const Node* peel_type_alias_chain(const Node* t, SymbolTable& st,
                                   const Scope* scope,
                                   const InstanceRegistry* registry);
 
+// The base of the class `type_node` that is a specialization of the class template
+// `owner_name`, as its template-id: `Base<int>` of `D` with `struct D : Base<int>`.
+// Null when it is not reachable. `storage` keeps what an alias template stands for.
+const Node* owner_base_specialization(const Node* type_node, std::string_view owner_name,
+                                      SymbolTable& st, const Scope* scope,
+                                      const InstanceRegistry* registry, int depth,
+                                      std::vector<NodePtr>& storage);
+
 // #3031 — [dcl.constexpr]/10: "A constexpr specifier used in an object
 // declaration declares the object as const." The `const` is carried on
 // the declaration (`Declaration::is_constexpr`), not in its type slot

@@ -28444,6 +28444,8 @@ bool member_object_is_const(const Node& member_access, const Scope* scope, Symbo
     return member_object_arg(member_access, scope, object, &st) && object.is_const;
 }
 
+static std::optional<bool> declared_nothrow(const Declaration& d, SymbolTable& st, const PickResult* picked);
+
 // #2031 — the member-call half, over the SAME set `resolve_member_call`
 // ranks (`member_call_candidates`: concrete methods AND member
 // templates) ranked as it ranks: #2043 — the receiver is the implicit
@@ -28455,7 +28457,8 @@ bool member_object_is_const(const Node& member_access, const Scope* scope, Symbo
 UnevaluatedPick pick_unevaluated_among(
         const std::vector<Declaration*>& hit, const Node& member_access,
         bool recv_is_const, const Node& args, SymbolTable& st,
-        const Scope* scope, std::size_t min_candidates) {
+        const Scope* scope, std::size_t min_candidates,
+        std::optional<bool>* nothrow) {
     if (args.kind != NodeKind::ArgList) return {};
     std::vector<const Node*> args_v;
     args_v.reserve(args.children.size());
@@ -28482,15 +28485,19 @@ UnevaluatedPick pick_unevaluated_among(
     }
     if (!object_known) narrow_ref_qualified_members(all, member_access, &st, scope);
     PickProbe probe;
-    PickResult pick = pick_best(all, args_v, st, scope, nullptr, nullptr,
+    const Node* const written = member_access.children.size() == 2 && member_access.children[1]
+        ? explicit_template_args_of(*member_access.children[1]) : nullptr;
+    PickResult pick = pick_best(all, args_v, st, scope, written, nullptr,
                                 &probe, object_known ? &object : nullptr);
     if (pick.template_decl || pick.concrete) {
+        if (nothrow) *nothrow = declared_nothrow(pick.template_decl ? *pick.template_decl : *pick.concrete, st, &pick);
         return unevaluated_pick_of(pick, st, scope, args_v);
     }
     return {};
 }
 
-UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope* scope) {
+UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope* scope,
+                                        std::optional<bool>* nothrow) {
     if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
         || !call.children[1] || call.children[1]->kind != NodeKind::ArgList) return {};
     const Node* callee = call.children[0].get();
@@ -28498,8 +28505,10 @@ UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope
            && callee->children[0]) callee = callee->children[0].get();
     if (callee->kind != NodeKind::MemberAccess)
         return pick_unevaluated_call(st, *callee, scope, *call.children[1]);
-    if (callee->children.size() != 2 || !callee->children[0] || !callee->children[1]
-        || callee->children[1]->kind != NodeKind::NameRef) return {};
+    if (callee->children.size() != 2 || !callee->children[0] || !callee->children[1]) return {};
+    const Node* const member = callee->children[1]->kind == NodeKind::TemplateId && !callee->children[1]->children.empty()
+        ? callee->children[1]->children[0].get() : callee->children[1].get();
+    if (!member || member->kind != NodeKind::NameRef) return {};
     const NodePtr type = infer_unevaluated_type(*callee->children[0], st, scope);
     const Node* t = type.get();
     const auto peel_cv_ref = [&] {
@@ -28519,7 +28528,7 @@ UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope
     const Scope* members = cls && !cls->is_template ? class_scope_of(*cls) : nullptr;
     if (!members) return {};
     std::vector<Declaration*> hit;
-    const std::string_view name = callee->children[1]->text;
+    const std::string_view name = member->text;
     class_own_member_set(members, name, hit);
     if (hit.empty()) {
         bool ambiguous = false, undecided = false;
@@ -28527,7 +28536,7 @@ UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope
         if (ambiguous || undecided) return {};
     }
     return pick_unevaluated_among(hit, *callee, member_object_is_const(*callee, scope, st),
-                                  *call.children[1], st, scope, 1);
+                                  *call.children[1], st, scope, 1, nothrow);
 }
 
 namespace {
@@ -29299,18 +29308,22 @@ bool names_no_declaration(const Node& head, SymbolTable& st, const Scope* scope,
 
 // Is `d` declared so that it may throw? `picked`: the arguments of its template. A function
 // defaulted on its first declaration has an implicit specification, which is not read here.
-static bool declared_throwing(const Declaration& d, SymbolTable& st, const PickResult* picked) {
+static std::optional<bool> declared_nothrow(const Declaration& d, SymbolTable& st, const PickResult* picked) {
     const Node* const fn = d.ast_node && d.ast_node->kind == NodeKind::TemplateDecl
         ? template_wrapped_decl(*d.ast_node) : d.ast_node;
-    if (!fn || d.is_compiler_builtin || defaulted_without_exception_spec(*fn)) return false;
+    if (!fn || d.is_compiler_builtin || defaulted_without_exception_spec(*fn)) return std::nullopt;
     // The body made for a defaulted comparison stands where its declaration starts.
     const Node* const body = fn->kind == NodeKind::FuncDef && !fn->children.empty() ? fn->children.back().get() : nullptr;
     if (body && std::tie(body->start_loc.line, body->start_loc.column)
-                <= std::tie(fn->start_loc.line, fn->start_loc.column)) return false;
+                <= std::tie(fn->start_loc.line, fn->start_loc.column)) return std::nullopt;
     bool undecided = false;
-    return !function_is_nothrow(*fn, st, d.owning_scope, &undecided, picked ? &picked->template_mapping : nullptr,
-                                picked ? &picked->template_pack_mapping : nullptr)
-        && !undecided;
+    const bool nothrow = function_is_nothrow(*fn, st, d.owning_scope, &undecided, picked ? &picked->template_mapping : nullptr,
+                                             picked ? &picked->template_pack_mapping : nullptr);
+    return undecided ? std::nullopt : std::optional<bool>(nothrow);
+}
+
+static bool declared_throwing(const Declaration& d, SymbolTable& st, const PickResult* picked) {
+    return declared_nothrow(d, st, picked) == false;
 }
 
 namespace {
@@ -31230,9 +31243,8 @@ bool member_call_provably_ambiguous(const MemberCallSet& m,
 
 }  // namespace
 
-// Is the callee an expression of an object, `f(1)` of a variable `f` or `X{}(1)`, and not
-// the name of a function, a type or a member?
-static bool callee_is_object(SymbolTable& st, const Node& name, const Scope* scope, const Declaration** named = nullptr) {
+// overload.h
+bool callee_is_object(SymbolTable& st, const Node& name, const Scope* scope, const Declaration** named) {
     const Node* const callee = &name;
     switch (callee->kind) {
     case NodeKind::NameRef:
@@ -31299,7 +31311,8 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
     if (e.kind == NodeKind::CallExpr && e.children.size() == 2
         && e.children[0] && e.children[1]
         && e.children[0]->kind == NodeKind::MemberAccess
-        && e.children[1]->kind == NodeKind::ArgList) {
+        && e.children[1]->kind == NodeKind::ArgList
+        && !callee_is_object(st, *e.children[0], scope)) {
         UnevaluatedOperandScope unevaluated(scope);
         MemberCallSet m;
         bool any_deleted = false;
@@ -34083,6 +34096,7 @@ static bool names_a_throwing_conversion_template(const Node& callee, SymbolTable
 
 bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* scope,
                                 const Scope* definition_scope) {
+    const UnevaluatedOperandScope unevaluated(scope);
     switch (e.kind) {
     case NodeKind::ThrowExpr:
         return true;
@@ -34106,6 +34120,10 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
         if (names && call_provably_has_no_viable_candidate(st, e, const_cast<Scope*>(scope), definition_scope,
                                                            nullptr, /*throwing=*/true)) return true;
         if (e.children[1]->kind == NodeKind::ArgList && arguments_proven_throwing(e, st, scope)) return true;
+        // A member function, a base's and a specialisation of a template included.
+        std::optional<bool> nothrow;
+        if (callee.kind == NodeKind::MemberAccess
+            && pick_unevaluated_callee(st, e, const_cast<Scope*>(scope), &nothrow).decl && nothrow == false) return true;
         // A pointer or a reference to a function that promises nothing.
         if (callee.kind == NodeKind::TemplateId || callee_is_object(st, callee, scope)) {
             const InstanceRegistry* const registry = st.instance_registry();
