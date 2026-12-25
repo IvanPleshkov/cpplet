@@ -1,0 +1,27 @@
+// 42: whether the pattern `decltype((void)T(dv<U>(), dv<U>()))` of a variable template has a type
+// depends on the class of a constructor's parameter, which has no instance before it is asked for.
+template <class T> struct Holder { Holder(T*) {} };
+template <class T> struct Wide { template <class U> Wide(U) {} };
+struct A { A(int, Holder<int>) {} };
+struct B { B(int, Wide<int>) {} };
+struct C { C(Holder<char>) {} };
+template <class T> T&& dv();
+
+template <class T, class U, class = void> constexpr bool two = false;
+template <class T, class U> constexpr bool two<T, U, decltype((void)T(dv<U>(), dv<U>()))> = true;
+template <class T, class U, class = void> constexpr bool list = false;
+template <class T, class U> constexpr bool list<T, U, decltype((void)T{dv<U>()})> = true;
+template <class T, class U, class = void> struct Two { static constexpr bool value = false; };
+template <class T, class U> struct Two<T, U, decltype((void)T(dv<U>(), dv<U>()))> { static constexpr bool value = true; };
+
+int main() {
+    if (two<A, int>) return 50;
+    if (!two<B, int>) return 51;
+    if (list<C, int> || list<C, int*>) return 52;
+    if (!list<C, char*>) return 53;
+    if (Two<A, int>::value || !Two<B, int>::value) return 54;
+    A a(1, nullptr);
+    B b(1, 'c');
+    C c{nullptr};
+    return 42;
+}

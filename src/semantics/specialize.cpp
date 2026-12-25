@@ -2972,6 +2972,7 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& primary, const D
             // #2135 — the PATTERN is probed under the bindings (not the
             // substituted tree): a bound argument is the use site's own
             // and is never re-judged; only what the spec wrote can fail.
+            const long asked = class_requests_waited_for();
             if (type_provably_ill_formed_under(*a, m.spec_mapping,
                                                m.spec_pack_mapping, st,
                                                scope, wanted_by_parameter(ast_helpers::template_param_for_argument(
@@ -2983,6 +2984,8 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& primary, const D
                 }
                 return false;
             }
+            // The answer needs a class that is not made yet.
+            if (class_requests_waited_for() != asked) *undecided = true;
             if (decltype_asks_classes(*a)) {
                 for (const auto& [name, bound] : m.spec_mapping)
                     if (bound && request_associated_classes(*bound, st, scope)) *undecided = true;
