@@ -1,0 +1,38 @@
+// The specialization that a constraint reads a constant of, `is<decltype(f(T{}))>::v`,
+// is chosen by the type denoted: the primary template was taken, silently.
+template <class T> struct is { static constexpr int v = 0; };
+template <> struct is<int> { static constexpr int v = 1; };
+template <class T> struct is<T*> { static constexpr int v = 2; };
+template <> struct is<int(int)> { static constexpr int v = 3; };
+
+template <class T> T f(T x) { return x; }
+template <class T> T* f(T*) ;
+template <class T> T g(T x) { return x; }
+template <class T> struct box { T t; T get() const; T* operator&() const; };
+
+template <class T> concept call = is<decltype(f(T{}))>::v == 1;
+template <class T> concept explicit_call = is<decltype(g<T>(1))>::v == 1;
+template <class T> concept function = is<decltype(g<T>)>::v == 3;
+template <class T> concept grouped = (is<decltype(g<T>(1))*>::v == 2);
+template <class T> concept member = is<decltype(box<T>{}.get())>::v == 1;
+template <class T> constexpr int through = is<decltype(g<T>(1))>::v;
+template <class T> concept variable = through<T> == 1;
+
+template <class T> requires (is<decltype(g<T>)>::v == 3) int pick(T) { return 1; }
+int pick(...) { return 2; }
+template <class T> int trailing(T) requires (is<decltype(f(T{}))>::v == 1) { return 1; }
+int trailing(...) { return 2; }
+
+static_assert(call<int> && !call<char>);
+
+int main() {
+    if (!call<int> || call<char>) return 50;
+    if (!explicit_call<int> || explicit_call<char>) return 51;
+    if (!function<int> || function<char>) return 52;
+    if (!grouped<int> || !grouped<char>) return 53;
+    if (!member<int> || member<char>) return 54;
+    if (!variable<int> || variable<char>) return 55;
+    if (pick(1) != 1 || pick('a') != 2) return 56;
+    if (trailing(1) != 1 || trailing('a') != 2) return 57;
+    return 42;
+}

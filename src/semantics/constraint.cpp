@@ -4105,6 +4105,25 @@ ConstraintResult eval_requires_expr(const Node& re,
 // single definition shared with the canonical-name NTTP folder.
 using semantics::sizeof_of_type_ast;
 
+bool holds_decltype(const Node& n) {
+    return n.kind == NodeKind::DecltypeExpr
+        || std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && holds_decltype(*c); });
+}
+
+// The types the `decltype`s of `slot` denote in their place; false when one is not known.
+bool answer_decltypes(NodePtr& slot, SymbolTable& st, const Scope* scope) {
+    if (slot->kind == NodeKind::DecltypeExpr) {
+        NodePtr type = infer_decltype_type(*slot, st, scope, st.instance_registry());
+        if (!type || type_contains_auto_anchor(*type) || tree_has_dependent_name_ref(*type)
+            || holds_decltype(*type)) return false;
+        slot = std::move(type);
+        return true;
+    }
+    return std::all_of(slot->children.begin(), slot->children.end(),
+                       [&](NodePtr& c) { return !c || answer_decltypes(c, st, scope); });
+}
+
 // H2 (#2050) — the initializer of the static constant data member a
 // substituted `C::m` / `Tmpl<args>::m` atom operand names, with the
 // class's template arguments substituted into it; null when it is
@@ -4177,6 +4196,12 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
         for (const auto& a : qual.children[1]->children) {
             if (!a || a->kind == NodeKind::PackExpansion) return nullptr;
             args.push_back(a.get());
+            // `X<decltype(f(T{}))>`: the specialization is chosen by the type denoted.
+            if (!holds_decltype(*a)) continue;
+            NodePtr denoted = deep_copy(*a);
+            if (!answer_decltypes(denoted, st, scope)) return nullptr;
+            args.back() = denoted.get();
+            keep.push_back(std::move(denoted));
         }
         // A parameter pack, the last of a primary's parameters, takes the rest.
         const std::size_t arity = params.children.size();
