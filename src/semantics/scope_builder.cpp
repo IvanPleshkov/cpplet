@@ -2037,7 +2037,7 @@ void visit_children(SymbolTable& st, const Node& node, Scope* current) {
 
 // B3 (coroutines) — Tier 0 detection. Walks `body` and returns true
 // when it contains any `co_await` / `co_yield` / `co_return`. Stops
-// descent at `LambdaExpr` so a `co_yield` inside a nested lambda
+// descent at the body of a `LambdaExpr` so a `co_yield` inside a nested lambda
 // does NOT classify the enclosing function as a coroutine (the
 // lambda's own `operator()` is a separate function whose body is
 // lowered later under `lower_lambdas`).
@@ -2053,6 +2053,7 @@ bool body_has_co_construct(const Node& body) {
         case NodeKind::CoReturnStmt:
             return true;
         case NodeKind::LambdaExpr:
+            return ast_helpers::any_capture_initializer(body, [](const NodePtr& e) { return body_has_co_construct(*e); });
         case NodeKind::DecltypeExpr:
         case NodeKind::NoexceptExpr:
         case NodeKind::SizeofExpr:

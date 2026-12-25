@@ -1,0 +1,113 @@
+// [expr.prim.lambda.capture]/6: the initializer of an init-capture belongs to the function around
+// the lambda, so that `[v = co_await e]` suspends that function and makes it a coroutine. The
+// captures are initialized in their order, and end with the closure.
+#include <coroutine>
+
+char trace[200];
+int used = 0;
+void note(char c) { trace[used++] = c; }
+bool is(const char* s) {
+    int i = 0;
+    for (; s[i]; ++i) if (i >= used || trace[i] != s[i]) return false;
+    const bool all = i == used;
+    used = 0;
+    return all;
+}
+
+struct S {
+    char c;
+    explicit S(char c) : c(c) { note(c); }
+    S(const S& o) : c(o.c) { note('+'); }
+    ~S() { note(static_cast<char>(c - 'a' + 'A')); }
+};
+struct Plain {
+    struct promise_type {
+        Plain get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void unhandled_exception() {}
+        void return_void() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+struct Coro {
+    struct promise_type {
+        int last = 0;
+        Coro get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void unhandled_exception() { last = -1; }
+        void return_value(int v) { last = v; }
+    };
+    std::coroutine_handle<promise_type> h;
+    int run() {
+        while (!h.done()) { note('.'); h.resume(); }
+        const int v = h.promise().last;
+        h.destroy();
+        return v;
+    }
+};
+struct Make {
+    char c;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) {}
+    S await_resume() { return S(c); }
+};
+struct Fail {
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { throw 1; }
+};
+
+Coro only_there(int x) {
+    auto l = [s = co_await Make{'a'}, x] { return s.c - 'a' + x; };
+    co_return l();
+}
+Plain no_other_keyword() { (void)[n = (co_await Make{'b'}).c] { return n; }; }
+Coro in_order(S& kept) {
+    int n = [first = S('p'), second = co_await Make{'q'}, &r = (co_await Make{'t'}, kept)](int y) {
+        return first.c * 0 + (second.c == 'q') + (&r.c != nullptr) + y;
+    }(40);
+    co_return n;
+}
+Coro failing() {
+    try {
+        auto l = [s = S('f'), n = co_await Fail{}] { return n; };
+        co_return l();
+    } catch (int) {
+    }
+    co_return 7;
+}
+Coro looped() {
+    int sum = 0;
+    for (int i = 0; i < 2; ++i) sum += [s = co_await Make{'l'}, i] { return s.c == 'l' ? i + 1 : 100; }();
+    co_return sum;
+}
+
+struct Adder {
+    int k;
+    int operator()(int a) const { return a + k; }
+};
+Coro through_an_object(Adder given) {   // the objects live in the frame
+    Adder own{3};
+    auto l = [n = [k = own(0)] { return k + 1; }(), m = given((co_await Make{'g'}).c - 'g')] { return n * 10 + m; };
+    auto nested = [in = [k = own(1)] { return k; }] { return in(); };
+    co_return l() + nested();
+}
+
+int main() {
+    if (only_there(5).run() != 5 || !is("..aA")) return 50;
+    Plain c = no_other_keyword();
+    if (used != 0) return 56;
+    c.h.resume();
+    if (!c.h.done()) return 57;
+    c.h.destroy();
+    if (!is("bB")) return 51;
+    S kept('k');
+    used = 0;
+    if (in_order(kept).run() != 42 || !is(".p.q.tQPT")) return 52;
+    if (failing().run() != 7 || !is(".f.F")) return 53;
+    if (looped().run() != 3 || !is("..lL.lL")) return 54;
+    if (through_an_object({5}).run() != 49 || !is("..gG")) return 55;
+    return 42;
+}

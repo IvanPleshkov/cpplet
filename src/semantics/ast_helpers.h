@@ -533,4 +533,19 @@ inline NodePtr captured_entity_type(const Node& field) {
     return ref;
 }
 
+// Calls `f` for each initializer of an init-capture of `lambda`, until one gives true. They are
+// expressions of the function around the lambda ([expr.prim.lambda.capture]/6), unlike its body:
+// `[v = co_await e]` suspends that function.
+template <class LambdaNode, class F>
+bool any_capture_initializer(LambdaNode& lambda, const F& f) {
+    if (lambda.children.empty() || !lambda.children[0] || lambda.children[0]->kind != NodeKind::CaptureList)
+        return false;
+    for (auto& capture : lambda.children[0]->children) {
+        if (!capture || capture->kind != NodeKind::Capture) continue;
+        for (std::size_t i = 1; i < capture->children.size(); ++i)
+            if (capture->children[i] && f(capture->children[i])) return true;
+    }
+    return false;
+}
+
 }  // namespace ast_helpers

@@ -1760,6 +1760,7 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
 bool has_suspend(const Node& n) {
     switch (n.kind) {
         case NodeKind::LambdaExpr:
+            return ast_helpers::any_capture_initializer(n, [](const NodePtr& e) { return has_suspend(*e); });
         case NodeKind::FuncDef:
         case NodeKind::CtorDef:
         case NodeKind::DtorDef:
@@ -1891,6 +1892,13 @@ NodePtr store_switch_value(SymbolTable& st, NodePtr cond, const Node& type,
 void place_suspends(SymbolTable& st, NodePtr& slot, Declaration* frame_decl,
                     std::string_view& temporaries) {
     if (!slot || !has_suspend(*slot)) return;
+    if (slot->kind == NodeKind::LambdaExpr) {
+        ast_helpers::any_capture_initializer(*slot, [&](NodePtr& e) {
+            place_suspends(st, e, frame_decl, temporaries);
+            return false;
+        });
+        return;
+    }
     for (NodePtr& ch : slot->children) place_suspends(st, ch, frame_decl, temporaries);
     Node& n = *slot;
     if (n.kind != NodeKind::CoAwaitExpr && n.kind != NodeKind::CoYieldExpr) return;
@@ -4396,7 +4404,10 @@ std::vector<std::string_view> add_liveness_flags(
     };
     std::function<void(Node&)> walk = [&](Node& n) {
         switch (n.kind) {
-            case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+            case NodeKind::LambdaExpr:
+                ast_helpers::any_capture_initializer(n, [&](NodePtr& e) { return walk(*e), false; });
+                return;
+            case NodeKind::FuncDef: case NodeKind::CtorDef:
             case NodeKind::DtorDef: case NodeKind::ClassDecl:
                 return;
             default:
@@ -4473,7 +4484,12 @@ NodePtr end_if_alive(SymbolTable& st, Declaration* frame_decl,
 void collect_flagged_members(const Node& n, const std::vector<std::string_view>& flagged,
                              std::vector<std::string_view>& out) {
     switch (n.kind) {
-        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::LambdaExpr:
+            ast_helpers::any_capture_initializer(n, [&](const NodePtr& e) {
+                return collect_flagged_members(*e, flagged, out), false;
+            });
+            return;
+        case NodeKind::FuncDef: case NodeKind::CtorDef:
         case NodeKind::DtorDef: case NodeKind::ClassDecl:
             return;
         default:
@@ -4564,7 +4580,13 @@ void route_resumes_into_tries(SymbolTable& st, Node& n, Declaration* frame_decl,
                               ResumeTargets& targets, std::vector<int>& states,
                               std::vector<Node*>& open_exits) {
     switch (n.kind) {
-        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::LambdaExpr:
+            ast_helpers::any_capture_initializer(n, [&](NodePtr& e) {
+                route_resumes_into_tries(st, *e, frame_decl, resume_scope, flagged, targets, states, open_exits);
+                return false;
+            });
+            return;
+        case NodeKind::FuncDef: case NodeKind::CtorDef:
         case NodeKind::DtorDef: case NodeKind::ClassDecl:
             return;
         default:
@@ -4920,6 +4942,7 @@ void route_lambda_captures(SymbolTable& st, Node& node,
                 }
                 rewrite_local_refs(*init, spilled, frame_param);
                 rewrite_param_refs(st, *init, ramp_params, frame_param);
+                route_lambda_captures(st, *init, spilled, ramp_params, frame_param);
             }
             continue;
         }
@@ -4949,7 +4972,12 @@ void route_lambda_captures(SymbolTable& st, Node& node,
 void spell_object_calls_as_member_calls(SymbolTable& st, Node& n, Scope* scope,
                                         const Scope* func_scope) {
     switch (n.kind) {
-        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::LambdaExpr:   // `[v = f(i)]`: a call here, not in the closure
+            ast_helpers::any_capture_initializer(n, [&](NodePtr& e) {
+                return spell_object_calls_as_member_calls(st, *e, scope, func_scope), false;
+            });
+            return;
+        case NodeKind::FuncDef: case NodeKind::CtorDef:
         case NodeKind::DtorDef: case NodeKind::ClassDecl:
             return;
         default:
@@ -7043,6 +7071,7 @@ bool body_has_co(const Node& body) {
         case NodeKind::CoReturnStmt:
             return true;
         case NodeKind::LambdaExpr:
+            return ast_helpers::any_capture_initializer(body, [](const NodePtr& e) { return body_has_co(*e); });
         case NodeKind::DecltypeExpr:
         case NodeKind::NoexceptExpr:
         case NodeKind::SizeofExpr:
