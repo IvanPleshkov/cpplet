@@ -1,0 +1,31 @@
+// `sizeof` of a function type, of a reference to one, of `void` and of an incomplete class is
+// ill-formed ([expr.sizeof]/1), so a constraint that names it is not satisfied ([temp.constr.atomic]/3).
+template <class T> concept Small = sizeof(T) <= 4;
+int fn(int) { return 1; }
+struct Later;
+template <class T> requires Small<T> int a(T&&) { return 1; }
+template <class... T> int a(const T&...) { return 2; }
+template <class T> requires (sizeof(T) > 0) int b(T&&) { return 1; }
+template <class T> int b(T) { return 2; }
+template <class T> int c(T*) requires (sizeof(T) > 0) { return 1; }
+int c(...) { return 2; }
+template <class T, class = decltype(sizeof(T))> int d(T*) { return 1; }
+int d(...) { return 2; }
+template <class T> int e(T*) requires requires { sizeof(T); } { return 1; }
+int e(...) { return 2; }
+template <class T> int g(T&) requires (sizeof(T&) > 0) { return 1; }
+int g(...) { return 2; }
+int main() {
+    Later* in = nullptr; void* v = nullptr; int i = 0; char ch = 0; long long ll = 0;
+    if (a(fn) != 2) return 50;
+    if (b(fn) != 2) return 51;
+    if (c(fn) != 2) return 52;
+    if (c(in) != 2 || c(v) != 2) return 53;
+    if (d(in) != 2 || d(fn) != 2) return 54;
+    if (e(in) != 2 || e(v) != 2 || e(fn) != 2) return 55;
+    if (g(fn) != 2) return 56;
+    if (Small<int(int)> || Small<int (&)(int)> || !Small<int&>) return 57;
+    if (a(i) != 1 || a(ch) != 1 || a(ll) != 2) return 58;
+    if (c(&i) != 1 || d(&i) != 1 || e(&i) != 1 || g(i) != 1) return 59;
+    return 42;
+}

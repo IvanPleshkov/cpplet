@@ -36,11 +36,11 @@
 
 namespace {
 
-// [expr.sizeof]/1, [expr.alignof]/1: `void` and a function type have no size.
+// [expr.sizeof]/1, [expr.alignof]/1: `void` and a function type have no size, nor has a reference to one.
 bool type_has_no_size(const Node& type, SymbolTable& st, const Scope* scope) {
     const Node* t = &type;
     for (int hops = 0; t && hops < 32; ++hops) {
-        if (t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        if ((t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ReferenceType) && !t->children.empty()) {
             t = t->children[0].get();
             continue;
         }
