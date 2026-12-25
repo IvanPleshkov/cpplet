@@ -63,12 +63,7 @@ public:
             // Rebuild VarDecl(Type, Name, [Init]) from the ParamDecl,
             // the same synthetic node if-stmt/switch-stmt build, so
             // the condition slot has one shape for both header forms.
-            auto& pd = *cond->children[0]->children[0];
-            auto vd = fresh(NodeKind::VarDecl, pd, pd);
-            for (auto& c : pd.children) {
-                vd->children.push_back(std::move(c));
-            }
-            rep->children.push_back(std::move(vd));
+            rep->children.push_back(take_condition_param(*cond->children[0]->children[0]));
         } else if (cx_decl_form) {
             rep->children.push_back(take_init_then_cond_decl(
                 *p.children[index_alive_offset(p, i, 1)], cx_decl));

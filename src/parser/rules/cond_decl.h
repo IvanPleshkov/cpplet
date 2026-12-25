@@ -149,6 +149,16 @@ inline bool match_init_then_cond_decl(const Node& g, InitThenCondDecl& out) {
     return true;
 }
 
+// The `VarDecl(Type, Name, Init)` of a condition that param-list read as a
+// parameter (`if (T x = e)`).
+inline NodePtr take_condition_param(Node& param) {
+    auto vd = fresh(NodeKind::VarDecl, param, param);
+    for (auto& c : param.children) vd->children.push_back(std::move(c));
+    if (vd->children.size() == 3 && vd->children[2]->kind == NodeKind::ParenExpr)
+        vd->children[2] = take_copy_initializer(*vd->children[0], std::move(vd->children[2]));
+    return vd;
+}
+
 // Build `{ init-statement S }` where S is the `if` / `switch` statement
 // whose condition slot holds the declaration: [stmt.if]/4 and
 // [stmt.switch]/3 define the init form as exactly that block, the only
@@ -167,7 +177,7 @@ inline NodePtr take_init_then_cond_decl(Node& g, const InitThenCondDecl& m) {
         vd->children.push_back(std::move(g.children[m.brace]));
     } else {
         vd->children.push_back(std::move(d.children[0]));
-        vd->children.push_back(std::move(d.children[1]));
+        vd->children.push_back(take_copy_initializer(*vd->children[0], std::move(d.children[1])));
         g.children[m.decl].reset();
     }
     if (!m.is_constexpr) return vd;

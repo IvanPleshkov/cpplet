@@ -73,11 +73,8 @@ public:
                 rep->children.push_back(std::move(p.children[i]));
                 rep->children.push_back(
                     std::move(p.children[index_alive_offset(p, i, 1)]));
-                rep->children.push_back(
-                    std::move(p.children[index_alive_offset(p, i, 3)]));
-                // Copy-list-initialization (explicit_list_constructor_error).
-                if (Node& init = *rep->children.back(); init.kind == NodeKind::InitList)
-                    init.punct_id = PunctuatorId::Assign;
+                rep->children.push_back(take_copy_initializer(
+                    *rep->children[0], std::move(p.children[index_alive_offset(p, i, 3)])));
                 return {index_alive_offset(p, i, 4) + 1 - i,
                         std::move(rep)};
             }

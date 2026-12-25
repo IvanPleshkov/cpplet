@@ -13416,18 +13416,16 @@
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 125)))))
+                (UnaryOp -
+                  (IntegerLit 125))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent10)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 37)))))
+                (UnaryOp -
+                  (IntegerLit 37))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -13698,18 +13696,16 @@
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 1021)))))
+                (UnaryOp -
+                  (IntegerLit 1021))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent10)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 307)))))
+                (UnaryOp -
+                  (IntegerLit 307))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -13980,18 +13976,16 @@
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 16381)))))
+                (UnaryOp -
+                  (IntegerLit 16381))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent10)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 4931)))))
+                (UnaryOp -
+                  (IntegerLit 4931))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -14262,18 +14256,16 @@
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 13)))))
+                (UnaryOp -
+                  (IntegerLit 13))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent10)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 4)))))
+                (UnaryOp -
+                  (IntegerLit 4))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -14544,18 +14536,16 @@
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 125)))))
+                (UnaryOp -
+                  (IntegerLit 125))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent10)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 37)))))
+                (UnaryOp -
+                  (IntegerLit 37))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -14826,18 +14816,16 @@
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 1021)))))
+                (UnaryOp -
+                  (IntegerLit 1021))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent10)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 307)))))
+                (UnaryOp -
+                  (IntegerLit 307))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -15108,18 +15096,16 @@
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 16381)))))
+                (UnaryOp -
+                  (IntegerLit 16381))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent10)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 4931)))))
+                (UnaryOp -
+                  (IntegerLit 4931))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -15390,18 +15376,16 @@
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 125)))))
+                (UnaryOp -
+                  (IntegerLit 125))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef min_exponent10)
-                (ParenExpr
-                  (UnaryOp -
-                    (IntegerLit 37)))))
+                (UnaryOp -
+                  (IntegerLit 37))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)

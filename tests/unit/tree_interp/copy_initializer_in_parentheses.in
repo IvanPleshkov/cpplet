@@ -1,0 +1,64 @@
+// `T x = (e);` is copy-initialization from `e`: an `explicit` constructor is no
+// candidate. It was read as `T x(e);`.
+struct E {
+    int v;
+    explicit E(int k) : v(k) {}
+    E(long k) : v(static_cast<int>(k) + 10) {}
+    explicit operator bool() const { return v > 10; }
+};
+
+E of_a_namespace = (1);
+
+struct Member {
+    E e = (1);
+    static inline E s = ((1));
+};
+
+template <class T>
+int in_a_template(int k) {
+    T e = (k), d(k);
+    return e.v * 100 + d.v;
+}
+
+struct Convertible {
+    explicit operator int() const { return 1; }
+    operator long() const { return 2; }
+};
+
+int main() {
+    int n = 1;
+    E a = (1);
+    if (a.v != 11) return 50;
+    E b(1);
+    if (b.v != 1) return 51;
+    E c = 1, d = (n), e(n), f = (n);
+    if (c.v != 11 || d.v != 11 || e.v != 1 || f.v != 11) return 52;
+    static E g = (n);
+    if (g.v != 11) return 53;
+    const E h = (((n)));
+    if (h.v != 11) return 54;
+    if (of_a_namespace.v != 11) return 55;
+    if (Member().e.v != 11 || Member::s.v != 11) return 56;
+    if (in_a_template<E>(1) != 1101) return 57;
+    if (E i = (n)) { if (i.v != 11) return 58; } else return 59;
+    if (int k = 3; E i = (k)) { if (i.v != 13) return 60; } else return 61;
+    for (E i = (n), j = (2); ; ) {
+        if (i.v != 11 || j.v != 12) return 62;
+        break;
+    }
+    // The parentheses of `decltype(auto)` count.
+    decltype(auto) r = (n);
+    r = 5;
+    if (n != 5) return 63;
+    int m = (Convertible());
+    if (m != 2) return 64;
+    // A comma expression is one operand.
+    E l = (n, 2);
+    if (l.v != 12) return 65;
+    const char* p = ("ab");
+    char w[] = ("abc");
+    if (p[1] != 'b' || sizeof w != 4 || w[2] != 'c') return 66;
+    E t = {1L};
+    if (t.v != 11) return 67;
+    return 42;
+}

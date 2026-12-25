@@ -56,11 +56,10 @@
       (VarDecl
         (BuiltinType int)
         (NameRef r4)
-        (ParenExpr
-          (CommaExpr
-            (NameRef a)
-            (NameRef b)
-            (NameRef c))))
+        (CommaExpr
+          (NameRef a)
+          (NameRef b)
+          (NameRef c)))
       (VarDecl
         (BuiltinType int)
         (NameRef r5)

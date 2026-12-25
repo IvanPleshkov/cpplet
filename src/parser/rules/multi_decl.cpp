@@ -446,11 +446,9 @@ public:
         vd->children.push_back(std::move(p.children[i]));
         vd->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         if (init_idx != SIZE_MAX) {
-            vd->children.push_back(std::move(p.children[init_idx]));
-            // Copy-list-initialization, as in `var-decl`.
-            if (Node& init = *vd->children.back();
-                copy_init && init.kind == NodeKind::InitList)
-                init.punct_id = PunctuatorId::Assign;
+            NodePtr init = std::move(p.children[init_idx]);
+            if (copy_init) init = take_copy_initializer(*vd->children[0], std::move(init));
+            vd->children.push_back(std::move(init));
         }
         // Clone the DECLARATION's base type for the remaining
         // declarators — not the leading declarator's decorated one.

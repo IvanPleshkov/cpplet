@@ -7485,13 +7485,9 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // `ParenExpr`, `T x{e}` an `InitList` — both
             // DIRECT-initialisation, where explicit is a candidate —
             // while `T x = e;` hands the initialiser over bare, and
-            // that is copy-initialisation, where it is not.
-            //
-            // One-sided in the ACCEPTING direction: `T x = (e);` is
-            // copy-init whose initialiser also happens to be a
-            // ParenExpr, so it keeps the old permissive behaviour
-            // rather than risking a false rejection of a shape the
-            // AST cannot distinguish here.
+            // that is copy-initialisation, where it is not. The parser
+            // stores `T x = (e);` without the parentheses
+            // (`take_copy_initializer`).
             const NodeKind init_kind = n.children[2]->kind;
             const ConvInit vd_ctx =
                 (init_kind == NodeKind::ParenExpr

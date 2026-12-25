@@ -105,12 +105,7 @@ public:
             // and stand it in the condition slot — the same synthetic
             // VarDecl if-stmt builds, so scope-building and lowering
             // see one shape for all three header forms.
-            auto& pd = *cond->children[0]->children[0];
-            auto vd = fresh(NodeKind::VarDecl, pd, pd);
-            for (auto& c : pd.children) {
-                vd->children.push_back(std::move(c));
-            }
-            rep->children.push_back(std::move(vd));
+            rep->children.push_back(take_condition_param(*cond->children[0]->children[0]));
         } else {
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
         }

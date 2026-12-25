@@ -18,14 +18,13 @@
       (VarDecl
         (BuiltinType int)
         (NameRef y)
-        (ParenExpr
-          (CommaExpr
-            (BinaryOp +
-              (NameRef x)
-              (IntegerLit 1))
-            (BinaryOp *
-              (NameRef x)
-              (IntegerLit 2)))))
+        (CommaExpr
+          (BinaryOp +
+            (NameRef x)
+            (IntegerLit 1))
+          (BinaryOp *
+            (NameRef x)
+            (IntegerLit 2))))
       (ReturnStmt
         (ParenExpr
           (CommaExpr

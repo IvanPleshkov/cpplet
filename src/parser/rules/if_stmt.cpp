@@ -156,12 +156,7 @@ public:
         if (cond_is_var_decl) {
             // Rebuild VarDecl(Type, Name, [Init]) from the ParamDecl
             // and stand it in the cond slot.
-            auto& pd = *cond->children[0]->children[0];
-            auto vd = fresh(NodeKind::VarDecl, pd, pd);
-            for (auto& c : pd.children) {
-                vd->children.push_back(std::move(c));
-            }
-            rep->children.push_back(std::move(vd));
+            rep->children.push_back(take_condition_param(*cond->children[0]->children[0]));
         } else if (cond->kind == NodeKind::ParenGroup) {
             take_init_then_expr(*p.children[cond_idx], *rep);
         } else {

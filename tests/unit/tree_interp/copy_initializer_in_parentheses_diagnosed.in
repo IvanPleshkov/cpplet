@@ -1,0 +1,11 @@
+// Only an `explicit` constructor takes the operand: `T x = (e);` has none.
+struct E {
+    int v;
+    explicit E(int k) : v(k) {}
+};
+
+int main() {
+    E a(1);
+    E b = (1);
+    return a.v + b.v;
+}

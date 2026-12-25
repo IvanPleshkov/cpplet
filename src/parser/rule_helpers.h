@@ -1739,6 +1739,25 @@ inline NodePtr take_substatement(Node& p, std::size_t first, std::size_t last) {
     return block;
 }
 
+// The initializer behind the `=` of a declarator of the type `type`. A `{…}`
+// is marked as the one of a copy-list-initialization, and `T x = (e);` is stored
+// as the `T x = e;` it is: a ParenExpr in the slot is the argument of `T x(e);`,
+// where an `explicit` constructor is a candidate. For `decltype(auto)` the
+// parentheses count ([dcl.type.decltype]/1).
+inline NodePtr take_copy_initializer(const Node& type, NodePtr init) {
+    if (init->kind == NodeKind::InitList) {
+        init->punct_id = PunctuatorId::Assign;
+        return init;
+    }
+    if (type.kind == NodeKind::DecltypeExpr && type.children.size() == 1 && type.children[0]
+        && type.children[0]->kind == NodeKind::BuiltinType
+        && type.children[0]->keyword_id == KeywordId::Auto) return init;
+    while (init->kind == NodeKind::ParenExpr && init->children.size() == 1 && init->children[0]
+           && init->children[0]->kind != NodeKind::FoldExpr)
+        init = std::move(init->children[0]);
+    return init;
+}
+
 // An init-statement moved into the slot 0 of an `IfStmt` / `SwitchStmt`
 // / `ForStmt`: a structured binding declaration is wrapped in a Block
 // (see `is_header_stmt`, #2720); everything else is moved as is.

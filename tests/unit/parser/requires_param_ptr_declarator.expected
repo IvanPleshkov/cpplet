@@ -157,7 +157,6 @@
       (VarDecl
         (BuiltinType int)
         (NameRef y)
-        (ParenExpr
-          (BinaryOp *
-            (NameRef a)
-            (NameRef b)))))))
+        (BinaryOp *
+          (NameRef a)
+          (NameRef b))))))
