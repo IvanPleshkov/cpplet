@@ -2544,11 +2544,13 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
     // which `BodyRewriter` skips — so no reference is touched twice.
     if (outer_class_scope) {
         if (Node* op_def = find_operator_def(classbody)) {
-            if (op_def->children.size() >= 4 && op_def->children.back()) {
+            // The body, and the noexcept-specifier and the requires-clause behind it.
+            for (std::size_t k = 3; k < op_def->children.size(); ++k) {
+                if (!op_def->children[k]) continue;
                 rewrite_closure_member_refs(outer_class_scope,
                                             op_def->children[2].get(),
                                             classbody,
-                                            op_def->children.back(),
+                                            op_def->children[k],
                                             /*qualify_statics=*/true,
                                             has_this_cap, star_this_cap,
                                             nullptr, enclosing, le, st);

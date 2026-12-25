@@ -1,0 +1,41 @@
+// A lambda in a member function reads the members through the captured `this`, also with a
+// noexcept-specifier or a requires-clause behind its declarator ([expr.prim.lambda.capture]/8).
+template <class T> concept Any = true;
+void ext() noexcept {}
+struct Z {
+    int a = 9;
+    static constexpr int k = 5;
+    int f() const { return a + 1; }
+    int nf() const noexcept { return a + 2; }
+    static int sf() noexcept { return 7; }
+    int run(int b) {
+        auto l0 = [&](auto x) requires true { return a; };
+        if (l0(1) != 9) return 50;
+        auto l1 = [this](auto x) requires (sizeof(x) > 1) { return f(); };
+        if (l1(1) != 10) return 51;
+        auto l2 = [=](auto x) requires (sizeof(x) < k) { return this->f() + b + sf() + k; };
+        if (l2(1) != 25) return 52;
+        auto l3 = [&]<class T>(T x) requires Any<T> { a = 20; return a; };
+        if (l3(1) + a != 40) return 53;
+        a = 9;
+        auto l4 = [*this](auto x) requires true { return a; };
+        a = 1;
+        if (l4(1) != 9) return 54;
+        a = 9;
+        auto l5 = [&]() noexcept(true) { return a; };
+        if (l5() != 9 || !noexcept(l5())) return 55;
+        auto l6 = [&]() noexcept(false) { return a; };
+        if (l6() != 9 || noexcept(l6())) return 56;
+        auto l7 = [&]() noexcept(noexcept(f())) { return f(); };
+        if (l7() != 10 || noexcept(l7())) return 57;
+        auto l8 = [&]() noexcept(noexcept(this->nf())) { return nf(); };
+        if (l8() != 11 || !noexcept(l8())) return 58;
+        auto l9 = [&]() noexcept(k == 5) { return sf() + a; };
+        if (l9() != 16 || !noexcept(l9())) return 59;
+        auto l10 = [&](auto x) noexcept(noexcept(x + 1)) -> int requires true { return a + x; };
+        if (l10(1) != 10 || !noexcept(l10(1))) return 60;
+        if ([&](auto x) requires true { return a; }(2) != 9) return 61;
+        return 42;
+    }
+};
+int main() { return Z().run(3); }
