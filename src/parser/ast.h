@@ -1672,6 +1672,10 @@ struct Node : NodePayload {
     // (parser/angle_roles.h): an operand, never a type. Read while parsing
     // only. Never copied: `false` means undecided.
     bool names_variable_template = false;
+    // Has `SymbolTable::bind_node_scope` ever bound a scope to this node? Every walk asks
+    // `scope_for` of every node, and nearly every answer is "none". Never copied, as
+    // `serial`: the scope is bound to this node.
+    mutable bool scope_bound = false;
     // [E4] Owning TreeRewriter instance's epoch when parse_clean was set.
     // Stale across instances: a clean mark from rewriter A is
     // meaningless to rewriter B since B has a different rule set

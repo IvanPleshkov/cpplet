@@ -181,7 +181,10 @@ public:
     // node corresponds to that Scope". Used to keep the resolver's
     // scope-stack walk fast (no AST search).
     void bind_node_scope(const Node* ast_node, Scope* scope);
-    Scope* scope_for(const Node* ast_node) const;
+    Scope* scope_for(const Node* ast_node) const {
+        // Asked for every node each walk visits: a node never bound has no entry.
+        return ast_node && !ast_node->scope_bound ? nullptr : bound_scope(ast_node);
+    }
     // Erase any prior binding. Use right after allocating a Node to
     // defend against Apple's libmalloc-style address reuse leaving
     // stale `scope_for` entries from a freed Node at the same
@@ -498,6 +501,8 @@ public:
     std::unordered_map<const Declaration*, NodePtr> freed_static_types;
 
 private:
+    Scope* bound_scope(const Node* ast_node) const;
+
     const target::Target& target_;
     mutable std::shared_ptr<semantics::AstLayoutCache> ast_layout_cache_;
     std::vector<std::unique_ptr<Scope>> scopes_;
@@ -508,16 +513,6 @@ private:
     // entry; a new Node at the same address has a different serial,
     // so `find` correctly misses the stale entry.
     std::unordered_map<NodeKey, Scope*, NodeKeyHash> node_to_scope_;
-    // time6 — every serial `bind_node_scope` has ever bound, one bit per
-    // serial. `scope_for` is asked for EVERY node each resolve walk
-    // visits (18 % of a resolve_overloads round on src/compiler.cpp)
-    // and almost every answer is "none"; a clear bit proves it without
-    // the hash probe, because every key of `node_to_scope_` carries the
-    // serial it was bound under and serials are never reused. Bits are
-    // never cleared (an unbind leaves a stale bit, which only costs the
-    // probe), so the set is a superset of the map's serials and the
-    // fast "none" is exact.
-    std::vector<std::uint64_t> bound_serials_;
     // Owns synthesised AST nodes registered through
     // `adopt_synth_node` — compiler-builtin declarations
     // (`__builtin_va_list`, etc.) that don't live in the parsed AST.
