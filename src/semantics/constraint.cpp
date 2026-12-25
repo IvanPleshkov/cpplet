@@ -3755,10 +3755,14 @@ ConstraintResult eval_requires_expr(const Node& re,
                     // only `A::operator+(B)` read ill-formed on b's side
                     // before), either one's for a rewritten comparison.
                     // A class the walker cannot see through (bases, a
-                    // conversion function) leaves the set unproven.
+                    // conversion function, a specialization, whose body is
+                    // not that of its template) leaves the set unproven.
                     bool other_unproven = false;
                     {
                         const Declaration* oc = op_cls[1 - side];
+                        if (oc && (oc->is_template || (op_base[1 - side]
+                                       && op_base[1 - side]->kind == NodeKind::TemplateId)))
+                            other_unproven = true;
                         if (oc && oc != cls && oc->introduced_scope
                             && oc->introduced_scope->kind == ScopeKind::Class
                             && (bases_may_hide_member(oc->introduced_scope)

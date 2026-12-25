@@ -1,0 +1,28 @@
+// The members of the left operand's class are candidates ([over.match.oper]/3.1), those of a
+// specialization of a class template too, whatever the class of the right operand is.
+struct N { int k = 3; };
+struct M { int k = 4; };
+template <class P> struct H {
+    int base = 10;
+    int operator+(P p) const { return base + p.k; }
+    int operator-(const P& p) const { return base - p.k; }
+    bool operator==(P p) const { return base == p.k; }
+    H& operator<<(P&& p) { base += p.k; return *this; }
+};
+template <class P> struct Derived : H<P> {};
+template <class T, class U> concept Plus = requires (T h, U n) { h + n; };
+template <class T, class U> concept Minus = requires (T h, U n) { h - n; };
+template <class T, class U> concept Equal = requires (T h, U n) { h == n; n == h; h != n; };
+template <class T, class U> concept Shift = requires (T h) { h << U(); };
+template <class T, class U> int add(const T& t, const U& u) requires Plus<T, U> { return t + u; }
+template <class T, class U> int add(const T&, const U&) { return -1; }
+
+int main() {
+    if (!Plus<H<N>, N> || !Plus<const H<N>, N> || !Plus<H<const N&>, N> || !Plus<Derived<N>, N>) return 50;
+    if (Plus<H<N>, M> || Plus<N, H<N>> || Plus<H<M>, N> || Plus<N, N>) return 51;
+    if (!Minus<H<N>, N> || Minus<H<N>, M> || !Equal<H<N>, N> || Equal<H<N>, M>) return 52;
+    if (!Shift<H<N>, N> || Shift<H<N>, M>) return 53;
+    H<N> h;
+    if (add(h, N{}) != 13 || add(h, M{}) != -1 || add(H<M>{}, M{}) != 14 || add(Derived<N>{}, N{}) != 13) return 54;
+    return 42;
+}
