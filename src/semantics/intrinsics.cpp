@@ -2048,9 +2048,11 @@ bool type_lacks_default_init(const Node& type, SymbolTable& st, const Scope* sco
 // (/2). The object is a base (`is_base`) or a member of `user`, or stands alone (null).
 // `constant`: a const object, which a class without a user-provided default constructor
 // initializes only when it leaves no member without a value ([dcl.init.general]/8). `waits` is
-// set where the answer false may change: a specialization is not materialized yet.
+// set where the answer false may change: a specialization is not materialized yet. `initialized`: the base
+// whose constructor `cls` inherits and calls; it asks for the other parts of the object.
 bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth, bool constant,
-                              const Declaration* user, bool is_base, bool* waits) {
+                              const Declaration* user, bool is_base, bool* waits,
+                              const Declaration* initialized = nullptr) {
     const Node* const body = class_body_of(cls);
     if (!body || depth > 32 || cls->is_template || cls->template_decl_node) return false;
     if (is_closure_class_decl(*cls->ast_node)) {   // [expr.prim.lambda.closure]/15
@@ -2066,7 +2068,7 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
     const Node* chosen = nullptr;
     KeywordId access = default_member_access(*body), chosen_access = access;
     for (const auto& child : body->children) {
-        if (!child) continue;
+        if (!child || initialized) continue;
         if (child->kind == NodeKind::AccessSpec) { access = child->keyword_id; continue; }
         const Node* const fn = peel_member(child.get());
         if (!fn) continue;
@@ -2106,7 +2108,10 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
         chosen = plain;
         chosen_access = access;
     }
-    if (declared && !chosen) return true;
+    if (declared && !chosen) {
+        initialized = base_of_inherited_default_constructor(*cls, st);
+        if (!initialized) return true;
+    }
     if (chosen) {
         if (chosen->is_deleted) return true;
         if ((chosen_access == KeywordId::Private || (chosen_access == KeywordId::Protected && !is_base))
@@ -2121,7 +2126,10 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
         if (waits && base->template_decl_node) *waits = true;
         if (class_body_of(base)
             && class_nothrow_destructible(base, st, depth + 1, KeywordId::Protected, false, cls) == false) return true;
-        if (class_lacks_default_init(base, st, depth + 1, constant, cls, /*is_base=*/true, waits)) return true;
+        if (base == initialized) continue;
+        const bool holds_it = initialized && concrete_base_relation(base, initialized, st) != BaseRelation::None;
+        if (class_lacks_default_init(base, st, depth + 1, constant, cls, /*is_base=*/true, waits,
+                                     holds_it ? initialized : nullptr)) return true;
     }
     const std::function<bool(const Node&, bool)> members_lack = [&](const Node& in, bool is_union) {
         std::vector<DataMember> members;
@@ -2795,6 +2803,10 @@ bool class_is_abstract(const Declaration& cls, SymbolTable& st, bool& waits) {
 bool class_is_polymorphic(const Declaration& cls, SymbolTable& st, bool& waits) {
     return any_in_hierarchy(&cls, has_virtual_member, st, &waits);
 }
+bool class_lacks_default_init(const Declaration& cls, const Declaration& initialized, SymbolTable& st, bool& waits) {
+    return class_lacks_default_init(&cls, st, 0, false, nullptr, /*is_base=*/false, &waits, &initialized);
+}
+
 bool class_lacks_default_init(const Node& type, SymbolTable& st, const Scope* scope, bool& waits) {
     return type_lacks_default_init(type, st, scope, 0, false, false, nullptr, &waits);
 }

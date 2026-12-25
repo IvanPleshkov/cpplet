@@ -44,6 +44,8 @@ bool class_is_abstract(const Declaration& cls, SymbolTable& st, bool& waits);
 bool class_is_polymorphic(const Declaration& cls, SymbolTable& st, bool& waits);
 // A base or a member has no default constructor to be called ([class.default.ctor]/2.4).
 bool class_lacks_default_init(const Node& type, SymbolTable& st, const Scope* scope, bool& waits);
+// The same of a part of `cls` that a constructor inherited from its base `initialized` does not initialize.
+bool class_lacks_default_init(const Declaration& cls, const Declaration& initialized, SymbolTable& st, bool& waits);
 // Why `T x;` and `new T` are ill-formed: a const object is left without a value ([dcl.init.general]/8),
 // or a class has an implicit default constructor alone, which is deleted ([class.default.ctor]/2).
 // Null where that is not proved. `const_rule` false: `const` is ignored, as in `new T()`.

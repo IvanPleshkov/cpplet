@@ -25,6 +25,7 @@
 #include "semantics/lower_coroutines.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/object_class.h"
+#include "semantics/operand_validity.h"
 #include "semantics/ref_binding.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
@@ -26104,7 +26105,8 @@ bool probe_assign(const Node& target_type, const Node& source_type, SymbolTable&
 bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
                            SymbolTable& st, bool* undecided);
 
-bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* undecided);
+bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* undecided,
+                              const Declaration* initialized = nullptr);
 // While the constructor of a base or a member is asked for the implicit exception specification of its
 // class: g++ and clang++ read no default arguments there, although [except.spec]/7.2 names them.
 struct SubobjectAsked {
@@ -26347,6 +26349,25 @@ void drop_inherited_ctors_hidden_by_own(std::vector<const Declaration*>& ctors,
     }), ctors.end());
 }
 
+// Is a `cls` made by `ctor`, which takes `given` arguments, without a call of a function that may throw?
+bool constructor_is_nothrow(const Declaration& ctor, const Declaration& cls, std::size_t given, SymbolTable& st,
+                            bool* undecided, const SubstitutionMap* mapping = nullptr,
+                            const SubstitutionPackMap* packs = nullptr) {
+    if (!call_is_nothrow(*ctor.ast_node, given, st, ctor.owning_scope, undecided, mapping, packs)) return false;
+    const Declaration* const base = constructor_inherited_from(ctor, cls);
+    return !base || implicit_default_nothrow(&cls, st, undecided, base);
+}
+
+// Does `cls` inherit `ctor` from a base and have a part besides that base that is not initialized by default
+// ([class.inhctor.init]/1)? The initialization is ill-formed then.
+bool inherited_constructor_deleted(const Declaration& ctor, const Declaration& cls, SymbolTable& st, bool* undecided) {
+    const Declaration* const base = constructor_inherited_from(ctor, cls);
+    bool waits = false;
+    const bool deleted = base && semantics::class_lacks_default_init(cls, *base, st, waits);
+    if (waits && undecided && !deleted && !semantics::in_final_fold()) *undecided = true;
+    return deleted;
+}
+
 // Try `T(args...)` constructibility. Built-in / pointer / reference
 // `T` handle via conversion_rank. Class `T` walks ctors. Aggregate
 // classes (no user-written ctors) accept empty args (default-init).
@@ -26552,6 +26573,8 @@ bool probe_construct(const Node& target_type,
         no_constructor = choice.result == Result::None;   // an aggregate still takes its elements
         if (choice.result == Result::Refused
             || (no_constructor && !semantics::is_aggregate_class(cls_decl))) return false;
+        if (choice.result == Result::Found && choice.constructor
+            && inherited_constructor_deleted(*choice.constructor, *cls_decl, st, undecided)) return false;
         if (choice.result == Result::Found && !require_trivial && !require_nothrow) return true;
     }
 
@@ -27220,7 +27243,8 @@ bool probe_construct(const Node& target_type,
         const Declaration* winner = pick.template_decl ? pick.template_decl : pick.concrete;
         if (!winner || winner->is_deleted
             || winner->access == Declaration::Access::Private
-            || winner->access == Declaration::Access::Protected) return false;
+            || winner->access == Declaration::Access::Protected
+            || inherited_constructor_deleted(*winner, *cls_decl, st, undecided)) return false;
         if (require_trivial && !ctor_looks_trivial(*winner)) return false;
         if (!require_nothrow) return true;
         // `C() = default;` beside a constructor template throws what its members and bases do.
@@ -27229,9 +27253,9 @@ bool probe_construct(const Node& target_type,
             const Node* const p0 = ctor_param_type_at(*winner, 0);
             return implicit_copy_nothrow(cls_decl, false, p0 && probe_ref_shape(*p0).is_rvalue_ref, st, undecided);
         }
-        return call_is_nothrow(*winner->ast_node, arg_types.size(), st, winner->owning_scope, undecided,
-                               pick.template_decl ? &pick.template_mapping : nullptr,
-                               pick.template_decl ? &pick.template_pack_mapping : nullptr);
+        return constructor_is_nothrow(*winner, *cls_decl, arg_types.size(), st, undecided,
+                                      pick.template_decl ? &pick.template_mapping : nullptr,
+                                      pick.template_decl ? &pick.template_pack_mapping : nullptr);
     }
 
     ProbeCandidates cands;
@@ -27357,12 +27381,13 @@ bool probe_construct(const Node& target_type,
                 if (ok && require_nothrow && !ctor->is_deleted
                     && !(ctor_param_count(*ctor) == 0 && defaulted_without_exception_spec(*ctor->ast_node)
                              ? implicit_default_nothrow(cls_decl, st, &ctor_undecided)
-                             : call_is_nothrow(*ctor->ast_node, arg_types.size(), st, ctor->owning_scope,
-                                               &ctor_undecided))) {
+                             : constructor_is_nothrow(*ctor, *cls_decl, arg_types.size(), st,
+                                                      &ctor_undecided))) {
                     ok = false;
                 }
-                cands.add(score, ctor->is_deleted || probe_inaccessible(*ctor), ok, ctor_undecided,
-                          /*is_template=*/false, ctor);
+                const bool deleted = ctor->is_deleted || probe_inaccessible(*ctor)
+                    || inherited_constructor_deleted(*ctor, *cls_decl, st, &ctor_undecided);
+                cands.add(score, deleted, ok, ctor_undecided, /*is_template=*/false, ctor);
             }
         }
     }
@@ -27424,12 +27449,13 @@ bool probe_construct(const Node& target_type,
                                 st.instance_registry(), &probe);
     if (probe.undecided && undecided) *undecided = true;
     const Declaration* winner = pick.concrete;
-    if (!winner || probe.ambiguous || winner->is_deleted || probe_inaccessible(*winner)) return false;
+    if (!winner || probe.ambiguous || winner->is_deleted || probe_inaccessible(*winner)
+        || inherited_constructor_deleted(*winner, *cls_decl, st, undecided)) return false;
     for (std::size_t i = 0; i < arguments.size() && i < ctor_param_count(*winner); ++i)
         if (const Node* const p = ctor_param_type_at(*winner, i);
             p && implicit_conversion_access_error(*arguments[i], *p, st, &st.root(), winner->owning_scope)) return false;
     if (!require_nothrow) return true;
-    if (!call_is_nothrow(*winner->ast_node, arg_types.size(), st, winner->owning_scope, undecided)) return false;
+    if (!constructor_is_nothrow(*winner, *cls_decl, arg_types.size(), st, undecided)) return false;
     // The conversions of the arguments run too.
     for (std::size_t i = 0; i < arg_types.size() && i < ctor_param_count(*winner); ++i) {
         const Node* const p = ctor_param_type_at(*winner, i);
@@ -28465,7 +28491,10 @@ bool member_initializer_throws(const Declaration& member, SymbolTable& st, bool*
 // declaration, throws exactly when the constructor of a base or member or the
 // initializer of a member may ([except.spec]/7). False is a proof: a part that
 // cannot be read counts as one that does not throw.
-bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* undecided) {
+// `initialized`: a base that a constructor `cls` inherits from it initializes; the others and the
+// members are as a default constructor leaves them ([class.inhctor.init]/1).
+bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* undecided,
+                              const Declaration* initialized) {
     if (!cls) return false;
     static thread_local int depth = 0;
     if (depth >= 16) {
@@ -28514,7 +28543,11 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* und
     const auto bases = concrete_member_bases(cls, st, st.instance_registry());
     if (!verdict_bases_known(*cls, &bases) && !unread()) return false;
     for (const Declaration* base : bases) {
-        if (!base || base->template_decl_node) continue;
+        if (!base || base->template_decl_node || base == initialized) continue;
+        if (initialized && concrete_base_relation(base, initialized, st) != BaseRelation::None) {
+            if (!implicit_default_nothrow(base, st, undecided, initialized)) return false;
+            continue;
+        }
         // The derived class may call a protected constructor, which no trait may.
         const Declaration* own = nullptr;
         bool one = true;
@@ -35557,19 +35590,30 @@ std::optional<bool> construction_nothrow(const Node& type, const Node& list, Sym
         if (!c || !c->ast_node || c->is_compiler_builtin) return std::nullopt;
         if (ctor_needs_arguments(*c) > given
             || (given > ctor_param_count(*c) && !decl_has_c_ellipsis(*c) && !param_list_has_pack(*c))) continue;
-        const bool may = declared_nothrow(*c, st, nullptr, given) == false;
+        bool rest_undecided = false;
+        const Declaration* const base = constructor_inherited_from(*c, *cls);
+        const bool may = declared_nothrow(*c, st, nullptr, given) == false
+            || (base && !implicit_default_nothrow(cls, st, &rest_undecided, base) && !rest_undecided);
         any = true;
         throws = throws && may;
         if (!c->is_template && !c->associated_constraints()) {
             bool undecided = false;
             any_plain = true;
             plain_throws = plain_throws && may;
-            plain_quiet = plain_quiet && call_is_nothrow(*c->ast_node, given, st, c->owning_scope, &undecided) && !undecided;
+            plain_quiet = plain_quiet && constructor_is_nothrow(*c, *cls, given, st, &undecided) && !undecided;
         }
     }
     if (given == 0 && any_plain && plain_quiet) return true;
     // Without arguments no template is better than a function that is none.
     return (given == 0 && any_plain ? plain_throws : any && throws) ? std::optional<bool>(false) : std::nullopt;
+}
+
+// See overload.h.
+const Declaration* base_of_inherited_default_constructor(const Declaration& cls, SymbolTable& st) {
+    for (const Declaration* c : class_constructor_candidates(cls, &st))
+        if (const Declaration* const base = c && !c->is_deleted && !probe_inaccessible(*c) && ctor_needs_arguments(*c) == 0
+                ? constructor_inherited_from(*c, cls) : nullptr) return base;
+    return nullptr;
 }
 
 NodePtr destroyed_type(const Node& destructor_name, SymbolTable& st, const Scope* scope) {

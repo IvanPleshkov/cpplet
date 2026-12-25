@@ -1,0 +1,72 @@
+// A constructor inherited from a base initializes that base; the other bases and the members
+// are initialized as by a default constructor ([class.inhctor.init]/1). So the class is not
+// made where one of them has none, and the call may throw where one of theirs may.
+struct Needs { Needs(int) {} };
+struct Throws { Throws() {} };
+struct Quiet { Quiet() noexcept {} };
+struct Base {
+    Base(int) noexcept : m(1) {}
+    int m;
+};
+struct Plain : Base { using Base::Base; };
+struct WithNeeds : Base { using Base::Base; Needs n; };
+struct WithThrows : Base { using Base::Base; Throws t; };
+struct WithQuiet : Base { using Base::Base; Quiet q; int i = 2; };
+struct Given : Base { using Base::Base; Needs n = 1; };
+struct Own : Base { using Base::Base; Needs n; Own(char) noexcept : Base(1), n(1) {} };
+struct WithReference : Base { using Base::Base; int& r; };
+struct WithConst : Base { using Base::Base; const int c; };
+struct SecondBase : Base, Needs { using Base::Base; };
+struct ThrowingBase : Base, Throws { using Base::Base; };
+struct NeedsArray : Base { using Base::Base; Needs a[2]; };
+struct Undestroyed { Undestroyed() {} ~Undestroyed() = delete; };
+struct WithUndestroyed : Base { using Base::Base; Undestroyed u; };
+
+// Through two levels.
+struct Again : Plain { using Plain::Plain; };
+struct AgainNeeds : WithNeeds { using WithNeeds::WithNeeds; };
+struct AgainThrows : WithThrows { using WithThrows::WithThrows; };
+
+// A template, and a base that is a specialization.
+template <class T> struct Of {
+    Of(T) noexcept {}
+    template <class U> Of(U, U) noexcept {}
+};
+struct OfPlain : Of<int> { using Of<int>::Of; };
+struct OfThrows : Of<int> { using Of<int>::Of; Throws t; };
+struct OfNeeds : Of<int> { using Of<int>::Of; Needs n; };
+
+// Without arguments: the implicit default constructor, else the one that is inherited.
+struct Default { Default(int a = 3) noexcept : m(a) {} int m; };
+struct Implicit : Default { using Default::Default; Throws t; int n = 4; };
+struct ImplicitNeeds : Default { using Default::Default; Needs n; };
+struct Inherits : Default { using Default::Default; Inherits(char) : Default(1) {} };
+struct Deleted : Default { using Default::Default; Deleted() = delete; };
+
+template <class T> concept Made = requires { T(1); };
+
+int main() {
+    static_assert(!__is_constructible(WithNeeds, int) && __is_constructible(Plain, int));
+    static_assert(!__is_nothrow_constructible(WithThrows, int) && __is_nothrow_constructible(Plain, int));
+    if (__is_constructible(WithNeeds, int) || Made<WithNeeds> || !Made<Plain>) return 50;
+    if (!__is_constructible(WithThrows, int) || __is_nothrow_constructible(WithThrows, int)
+        || noexcept(WithThrows(1)) || !noexcept(WithQuiet(1)) || !noexcept(Plain(1))) return 51;
+    if (!__is_constructible(Given, int) || __is_nothrow_constructible(Given, int)) return 52;
+    if (__is_constructible(Own, int) || !__is_nothrow_constructible(Own, char)) return 53;
+    if (__is_constructible(WithReference, int) || __is_constructible(WithConst, int)) return 54;
+    if (__is_constructible(SecondBase, int) || !__is_constructible(ThrowingBase, int)
+        || __is_nothrow_constructible(ThrowingBase, int)) return 55;
+    if (__is_constructible(NeedsArray, int) || __is_constructible(WithUndestroyed, int)) return 56;
+    if (!__is_nothrow_constructible(Again, int) || __is_constructible(AgainNeeds, int)
+        || !__is_constructible(AgainThrows, int) || noexcept(AgainThrows(1))) return 57;
+    if (!__is_nothrow_constructible(OfPlain, int) || !__is_nothrow_constructible(OfPlain, int, int)
+        || __is_nothrow_constructible(OfThrows, int) || __is_nothrow_constructible(OfThrows, int, int)
+        || !__is_constructible(OfThrows, int, int) || __is_constructible(OfNeeds, int)) return 58;
+    if (!__is_constructible(Implicit) || noexcept(Implicit()) || __is_constructible(ImplicitNeeds)) return 59;
+    if (!__is_nothrow_constructible(Inherits) || !noexcept(Inherits()) || __is_constructible(Deleted)) return 60;
+    Inherits i;
+    Implicit d;
+    WithQuiet q(1);
+    if (i.m != 3 || d.m != 3 || d.n != 4 || q.m != 1 || q.i != 2 || Inherits().m != 3) return 61;
+    return 42;
+}

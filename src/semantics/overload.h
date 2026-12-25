@@ -470,6 +470,9 @@ bool expression_proven_throwing(const Node& expr, SymbolTable& st, const Scope* 
 std::optional<bool> construction_nothrow(const Node& type, const Node& list, SymbolTable& st,
                                          const Scope* scope, bool* waits);
 
+// The base whose constructor `cls` inherits ([namespace.udecl]/16) and may call without arguments, or null.
+const Declaration* base_of_inherited_default_constructor(const Declaration& cls, SymbolTable& st);
+
 // Does `T()` for a class whose default constructor is implicit or defaulted on its first
 // declaration call no function that is known to throw? Null for any other type, and, with
 // `waits` set, while a part of the class is not known yet.
