@@ -29296,12 +29296,14 @@ bool type_is_modelled(const Node* t, const Declaration* d, SymbolTable& st, cons
 // argument is more than its type says (a null pointer constant, a string literal, a bit-field).
 bool ranker_models_the_call(const std::vector<const Declaration*>& functions, const std::vector<const Node*>& args,
                             const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope,
-                            const std::function<bool(const Declaration*)>& refused) {
+                            const std::function<bool(const Declaration*)>& refused, bool members = false) {
     for (std::size_t i = 0; i < args.size(); ++i) {
         const Node* a = args[i];
         while (a->kind == NodeKind::ParenExpr && !a->children.empty() && a->children[0]) a = a->children[0].get();
-        if (a->kind != NodeKind::NameRef && a->kind != NodeKind::NamedCast && !calls_a_spelled_type(*a, st, scope))
-            return false;
+        const bool number = (a->kind == NodeKind::IntegerLit && !ast_helpers::is_zero_literal(*a))
+            || a->kind == NodeKind::FloatLit || a->kind == NodeKind::CharLit || a->kind == NodeKind::BoolLit;
+        if (!number && a->kind != NodeKind::NameRef && a->kind != NodeKind::NamedCast
+            && !calls_a_spelled_type(*a, st, scope)) return false;
         if (!type_is_modelled(arg_types[i].get(), nullptr, st, scope)) return false;
         const RefCvShape shape = peel_ref_cv(*arg_types[i]);
         const Node* const object = peel_type_alias_chain(shape.core, st, scope, st.instance_registry());
@@ -29343,7 +29345,7 @@ bool ranker_models_the_call(const std::vector<const Declaration*>& functions, co
         return bound.verdict == refbind::Verdict::Unknown && bound.rank == kRankIncompat;
     };
     const auto modelled = [&](const Declaration& d) {
-        if (!plain_signature(d, /*bounds=*/true)) return false;
+        if (!plain_signature(d, /*bounds=*/true, members)) return false;
         for (int i = 0; i < param_count(d); ++i) {
             const Node* const p = param_type_at(d, i);
             if (!type_is_modelled(p, d.is_template ? &d : nullptr, st, d.owning_scope)
@@ -29762,13 +29764,13 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
         return false;
     };
     if (!probe.undecided && (winner ? barred(winner) : !declared_twice() && !ties_conversions())
-        && !object_call && !explicit_template_args_of(callee)
+        && (!object_call || receiver) && !explicit_template_args_of(callee)
         && ranker_models_the_call(cc.functions, args_v, arg_types, st, scope, [&](const Declaration* d) {
                return d != winner && d->kind == DeclKind::Function && d->ast_node
                    && !ast_helpers::has_explicit_object_parameter(*d->ast_node)
                    && (deduction_fails(d)
                        || candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope));
-           })) return true;
+           }, /*members=*/receiver != nullptr)) return true;
     // #2895 — an AMBIGUOUS call is ill-formed too ([over.match.best]/3).
     // The ranker's word is not the proof (it refuses to order calls it
     // cannot model); `validate_ambiguous_calls`' own ranking is, over

@@ -1,0 +1,38 @@
+// `x.f(1)` selects the deleted `f(int)`, not the `f(double)` beside it: a constraint that does not hold.
+template <class T> T&& dv();
+template <class T> struct W {
+    void f(int) = delete;
+    void f(double) {}
+    void g(T) = delete;
+    template <class U> void h(U) = delete;
+    void operator()(T) = delete;
+    void operator()(void*) {}
+    void k(const T&) = delete;
+    void k(long) {}
+};
+struct Plain { int f(int) = delete; int f(double) { return 1; } int f(const char*) { return 2; } };
+struct Derived : W<int> {};
+struct Used : Plain { using Plain::f; int f(char) { return 3; } };
+template <class T> concept F = requires(T t) { t.f(1); };
+template <class T> concept Fd = requires(T t) { t.f(1.5); };
+template <class T> concept Fc = requires(T t) { t.f('c'); };
+template <class T> concept Fs = requires(T t) { t.f("s"); };
+template <class T> concept G = requires(T t) { t.g(1); };
+template <class T> concept H = requires(T t) { t.h(1); };
+template <class T> concept Call = requires(T t) { t(1); };
+template <class T> concept K = requires(T t) { t.k(1); };
+template <class T> concept Kl = requires(T t) { t.k(1L); };
+template <class T> auto sig(int) -> decltype(dv<T&>().f(1), 1) { return 1; }
+template <class T> int sig(...) { return 0; }
+
+int main() {
+    if (F<W<int>> || F<Plain> || F<Derived> || F<Used>) return 50;
+    if (!Fd<W<int>> || !Fd<Plain> || !Fd<Derived> || !Fd<Used>) return 51;
+    if (Fc<Plain> || !Fc<Used> || !Fs<Plain> || !Fs<Used>) return 52;
+    if (G<W<int>> || H<W<int>> || Call<W<int>> || G<Derived>) return 53;
+    if (K<W<int>> || !Kl<W<int>>) return 54;
+    if (sig<Plain>(0) != 0 || sig<Derived>(0) != 0) return 55;
+    Used u;
+    if (u.f('c') != 3 || u.f(1.5) != 1 || u.f("s") != 2) return 56;
+    return 42;
+}
