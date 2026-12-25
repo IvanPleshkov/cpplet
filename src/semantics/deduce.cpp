@@ -9781,6 +9781,18 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     }
                     return d;
                 };
+                // An implicit conversion sequence is formed from a class that is complete.
+                bool waits = false;
+                for (const Node* arm : {t.get(), e.get()}) {
+                    const Node* const named = peel_type_alias_chain(arm, st, scope, registry);
+                    if (named && named->kind == NodeKind::TemplateId
+                        && !class_instance_for_type(*named, st, scope, registry))
+                        waits |= request_class_instance(*named, st);
+                }
+                if (waits) {
+                    note_undecided_alias_pick();   // a specialization that reads the type waits too
+                    return nullptr;
+                }
                 const Declaration* tc = class_decl_of(*t);
                 const Declaration* ec = class_decl_of(*e);
                 // #3139 — [expr.cond]/4.1, /4.3.2: an operand of a class

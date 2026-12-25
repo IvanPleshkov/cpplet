@@ -1,0 +1,44 @@
+// A constraint that has no value before a class is instantiated refuses no `operator()`: the trait
+// answers when it has one.
+template <class T> T&& dv();
+template <class C> struct Str { Str(const C*); int size() const; };
+template <class A, class B> struct is_same { static constexpr bool value = false; };
+template <class A> struct is_same<A, A> { static constexpr bool value = true; };
+template <class A, class B> using cond = decltype(false ? dv<A>() : dv<B>());
+template <class T> struct Kind { static constexpr int value = 0; };
+template <class T> struct Kind<const Str<T>> { static constexpr int value = 1; };
+template <class T> struct Kind<Str<T>> { static constexpr int value = 2; };
+
+struct Same {
+    template <class T, class U> requires (__is_same(cond<T, U>, T)) int operator()(T, U) const;
+};
+struct Value {
+    template <class T, class U> requires (is_same<cond<const T&, const U&>, const T>::value) auto operator()(T&& t, U&&) const {
+        return t.size();
+    }
+};
+struct Spec {
+    template <class T, class U> requires (Kind<cond<const T&, const U&>>::value == 1) int operator()(T, U) const;
+};
+struct Size {
+    template <class T, class U> requires (sizeof(cond<T, U>) > 0) int operator()(T, U) const;
+};
+template <class A, class B> struct Converts { static constexpr bool value = __is_convertible_to(A, B); };
+template <class A, class B> struct Common { using type = cond<A, B>; };
+struct To {
+    template <class T, class U> requires (Converts<U, const cond<T, U>&>::value) int operator()(T, U) const;
+};
+struct ToMember {
+    template <class T, class U> requires (Converts<U, const typename Common<T, U>::type&>::value) int operator()(T, U) const;
+};
+
+int main() {
+    using S = Str<char>;
+    if (!__is_invocable(Same, S, const char*) || __is_invocable(Same, S, int*)) return 50;
+    if (!__is_invocable(Value, Str<char>, const char*) || __is_invocable(Value, Str<char>, const int*)) return 51;
+    if (!__is_invocable(Spec, Str<int>, const int*) || __is_invocable(Spec, Str<int>, const char*)) return 52;
+    if (!__is_invocable(Size, Str<long>, long*) || __is_invocable(Size, Str<long>, int*)) return 53;
+    if (!__is_invocable(To, Str<short>, const short*) || __is_invocable(To, Str<short>, int*)) return 54;
+    if (!__is_invocable(ToMember, Str<bool>, const bool*)) return 55;
+    return 42;
+}

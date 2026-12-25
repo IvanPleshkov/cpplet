@@ -4212,8 +4212,10 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
             if (nm.empty()) return nullptr;
             mapping[nm] = args[k];
         }
+        const long waited_before = class_requests_waited_for();
         sm = select_specialization(st, *cls, args);
-        if (sm.ambiguous || sm.undecided) return nullptr;
+        // A type among the arguments may wait for a class without an instance yet.
+        if (sm.ambiguous || sm.undecided || class_requests_waited_for() != waited_before) return nullptr;
         if (sm.spec) {
             body = sm.spec;
             mapping = sm.spec_mapping;

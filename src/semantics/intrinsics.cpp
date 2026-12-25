@@ -3096,6 +3096,16 @@ static std::optional<bool> reference_binds_related(const Node& to_type,
     return cv1 == kConst;
 }
 
+namespace {
+// Whether one of two (reduced) types still has a `decltype` without a type, behind an alias
+// template or not, or is a member of a class that has no instance yet, which is requested here.
+bool type_is_not_read_yet(const Node* a, const Node* b, SymbolTable& st) {
+    if ((a && constraint_reaches_decltype(*a)) || (b && constraint_reaches_decltype(*b))) return true;
+    const bool waits = a && request_qualifying_classes(*a, st);
+    return (b && request_qualifying_classes(*b, st)) || waits;
+}
+}  // namespace
+
 NodePtr try_fold_intrinsic_call(const Node& call,
                                   SymbolTable& st,
                                   std::string_view file_name,
@@ -5181,6 +5191,15 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         if (types_equal_with_identity(*lhs, *rhs, st.target_info()))
             return make_bool_lit(true, call);
+        // A type nobody has read yet is no type to tell from another: a later pass answers.
+        NodePtr l = deep_copy(*lhs), r = deep_copy(*rhs);
+        reduce_inferred_alias_ids(l, st);
+        reduce_inferred_alias_ids(r, st);
+        if (type_is_not_read_yet(l.get(), r.get(), st)) return nullptr;
+        if ((constraint_reaches_decltype(*lhs) || constraint_reaches_decltype(*rhs))
+            && types_equal_with_identity(*l, *r, st.target_info())) {
+            return make_bool_lit(true, call);
+        }
         // An argument naming a constant is that constant's value
         // ([temp.type]/1: `K<n>` is `K<3>`); the pass that folds arguments
         // runs after this one.
@@ -6667,6 +6686,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         NodePtr normalized_to = denoted_type(*args.children[1]);
         reduce_inferred_alias_ids(normalized_from, st);
         reduce_inferred_alias_ids(normalized_to, st);
+        if (type_is_not_read_yet(normalized_from.get(), normalized_to.get(), st)) return nullptr;
         const Node* from = peel_type_alias_global(normalized_from.get());
         from = peel_type_alias_global(unwrap_type(from));
         const Node* to = peel_type_alias_global(normalized_to.get());

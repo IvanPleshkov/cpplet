@@ -7778,6 +7778,8 @@ struct PickProbe {
     // signature with no type for the deduced arguments: enough to refuse
     // the candidate in a requirement, not for an error.
     int substitution_fails = 0;
+    // Candidates left out because the value of their associated constraints is not known.
+    int constraint_undecided = 0;
     // #2043 r2 — the pick returned "no unique best" because two maximal
     // candidates' conversion vectors cross ([over.match.best]/2).
     bool ambiguous = false;
@@ -10955,15 +10957,16 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             std::vector<NodePtr> storage;
             std::vector<int> ranks;
             bool braced_non_deduced_failure = false;
-            bool constraint_failure = false, substitution_fails = false;
+            bool constraint_failure = false, substitution_fails = false, constraint_undecided = false;
             int r = rank_template_candidate(*d, args, st, scope,
                                              explicit_template_args,
                                              mapping, pack_mapping, storage,
                                              &ranks, registry, &undecided,
                                              &braced_non_deduced_failure,
-                                             /*constraint_undecided=*/nullptr,
+                                             &constraint_undecided,
                                              &constraint_failure, &substitution_fails);
             if (r == kRankIncompat) {
+                if (probe && constraint_undecided) ++probe->constraint_undecided;
                 if (probe && substitution_fails) ++probe->substitution_fails;
                 if (probe && constraint_failure) ++probe->constrained_out;
                 if (probe && braced_non_deduced_failure)
@@ -11026,7 +11029,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                                  d->associated_constraints().first()->start_loc.column, (int)cr.satisfied);
                 }
                 if (!cr.satisfied) {
-                    if (probe && !cr.undecided) ++probe->substitution_fails;
+                    if (probe) ++(cr.undecided ? probe->constraint_undecided : probe->substitution_fails);
                     if (probe && !cr.undecided
                         && unsatisfied_constraint_is_proof(
                                d->associated_constraints(), {}, {},
@@ -33249,8 +33252,8 @@ CallOperatorPick pick_call_operator_of_type(
                                       &probe, object_known ? &object_arg : nullptr);
     const Declaration* winner = pick.concrete ? pick.concrete : pick.template_decl;
     if (!winner) {
-        out.kind = probe.undecided ? CallOperatorPick::Undecided
-                                   : CallOperatorPick::None;
+        out.kind = probe.undecided || probe.constraint_undecided ? CallOperatorPick::Undecided
+                                                                 : CallOperatorPick::None;
         if (!probe.ambiguous) collect_conversions();
         return out;
     }
