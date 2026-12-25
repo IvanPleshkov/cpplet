@@ -1686,7 +1686,7 @@ int Compiler::run_pipeline(Stage stop) {
         // as long as a deduced specialisation gives the next one its type.
         for (int round = 0; round < 8; ++round) {
             bool deduced = false;
-            STEP("apply_ctad#post-instantiate", deduced = semantics::apply_ctad(st, *root));
+            STEP("apply_ctad#post-instantiate", deduced = semantics::apply_ctad_with_instances(st, *root, registry));
             if (!deduced) break;
             STEP("instantiate_all#post-ctad", instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_));
         }
@@ -1851,6 +1851,11 @@ int Compiler::run_pipeline(Stage stop) {
             timed(("drain_object_call_requests#chain" + suffix).c_str(), [&] {
                 inst_created += drain_object_call_requests(st, registry, diagnostics_);
             });
+            // `B b(id(4));`: the argument has a type since the last round.
+            bool class_deduced = false;
+            timed(("apply_ctad#chain" + suffix).c_str(), [&] {
+                class_deduced = semantics::apply_ctad_with_instances(st, *root, registry);
+            });
             timed(("instantiate_all#chain" + suffix).c_str(), [&] {
                 inst_created += instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
             });
@@ -1921,7 +1926,7 @@ int Compiler::run_pipeline(Stage stop) {
             });
             const std::size_t entries_after = registry.entries().size();
             if (entries_after == entries_before && !ro_progress
-                && !auto_progress && !cap_progress
+                && !auto_progress && !cap_progress && !class_deduced
                 && !has_object_call_requests(st)) {
                 // Converged. An operator expression left untyped for a
                 // user `operator@` the resolver never pinned is the

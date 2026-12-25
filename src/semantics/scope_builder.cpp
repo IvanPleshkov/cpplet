@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "parser/rule_helpers.h"
+#include "semantics/apply_ctad.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/deduce.h"
 #include "semantics/constraint.h"
@@ -3821,7 +3822,7 @@ static bool compute_structured_binding_types(
 
     // Resolve source type via the initializer.
     NodePtr source_type = infer_type(init, st, scope, registry);
-    if (!source_type) return false;
+    if (!source_type || semantics::is_undeduced_class(*source_type, scope)) return false;
     if (source_ok && !source_ok(*source_type)) return false;
     // #2586 — E is declared as `auto& e = init;` would be
     // ([dcl.struct.bind]/1), so its type carries the cv of a member

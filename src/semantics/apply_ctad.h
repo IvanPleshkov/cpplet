@@ -1,7 +1,9 @@
 #pragma once
 
+class InstanceRegistry;
 class SymbolTable;
 struct Node;
+struct Scope;
 
 namespace semantics {
 
@@ -49,5 +51,17 @@ namespace semantics {
 // behind the instantiation, for the arguments typed by an instance (#3307).
 // Did it deduce anything?
 bool apply_ctad(SymbolTable& st, Node& root);
+
+// In a template `B b(Traits<T>::k);` has the type of its argument, and with it
+// the arguments of `B`, only in an instance: the same for the tree of one that has
+// just been made, and for `root` and all instances, for the arguments whose type
+// comes from a call that is resolved later (`B b(id(4));`).
+bool apply_ctad_in_instance(SymbolTable& st, Node& tree);
+bool apply_ctad_with_instances(SymbolTable& st, Node& root, InstanceRegistry& registry);
+
+// Is `type`, inferred for an expression in `scope`, a class template whose arguments
+// are not deduced yet, or a pointer or a reference to one: `B` of `B(id(4))`, `B*` of
+// `new B(id(4))`? Not the injected-class-name, which is a class.
+bool is_undeduced_class(const Node& type, const Scope* scope);
 
 }  // namespace semantics

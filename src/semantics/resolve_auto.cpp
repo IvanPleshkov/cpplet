@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "semantics/fold_constants.h"
+#include "semantics/apply_ctad.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/resolve_auto.h"
 
@@ -1457,6 +1458,8 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     // break condition counts that as forward motion forever (the
     // night-7 non-convergence). Leave the slot open for a later hop.
     if (contains_auto_anchor(*inferred)) return false;
+    // `auto b = B(vt<T>);` where the arguments of `B` are deduced in an instance.
+    if (semantics::is_undeduced_class(*inferred, scope)) return false;
     // #3134 — a string literal is an lvalue of type `const charT[N]`
     // ([expr.prim.literal]/1), which `infer_type` reports decayed: a
     // reference placeholder or `decltype(auto)` deduces from the array
@@ -2072,6 +2075,7 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
     // that is a self-confirming no-op that keeps the fixpoint loop
     // reporting progress forever.
     if (contains_auto_anchor(*inferred)) return nullptr;
+    if (semantics::is_undeduced_class(*inferred, returns[ref].scope)) return nullptr;
     // [dcl.spec.auto.general]/12: in a template, `return mk(b.f());` types
     // as `mk`'s own `R<I>` while its argument has no type yet. That `I` is
     // `mk`'s parameter, not this template's: each instance deduces instead.

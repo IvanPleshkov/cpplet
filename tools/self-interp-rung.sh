@@ -120,6 +120,7 @@ scopes) probe=$probes/scopes_build.cpp
              src/parser/rules/*.cpp
              src/semantics/adl.cpp
              src/semantics/aggregate.cpp
+             src/semantics/apply_ctad.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
              src/semantics/declaration.cpp
@@ -173,6 +174,7 @@ resolve) probe=$probes/resolve_overloads.cpp
              src/parser/rules/*.cpp
              src/semantics/adl.cpp
              src/semantics/aggregate.cpp
+             src/semantics/apply_ctad.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
              src/semantics/declaration.cpp
@@ -225,6 +227,7 @@ instantiate) probe=$probes/instantiate_templates.cpp
              src/parser/rules/*.cpp
              src/semantics/adl.cpp
              src/semantics/aggregate.cpp
+             src/semantics/apply_ctad.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
              src/semantics/declaration.cpp
@@ -279,6 +282,7 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/parser/rules/*.cpp
              src/semantics/adl.cpp
              src/semantics/aggregate.cpp
+             src/semantics/apply_ctad.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
              src/semantics/declaration.cpp
@@ -333,6 +337,7 @@ execute) probe=$probes/execute_program.cpp
              src/parser/rules/*.cpp
              src/semantics/adl.cpp
              src/semantics/aggregate.cpp
+             src/semantics/apply_ctad.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
              src/semantics/declaration.cpp

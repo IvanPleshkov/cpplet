@@ -8,6 +8,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "semantics/abbreviated_templates.h"
+#include "semantics/apply_ctad.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/bind_capture_types.h"
 #include "semantics/canonical_name.h"
@@ -13666,6 +13667,8 @@ Instance* materialize_one(const Node& template_decl,
     }
     inst->awaits_variable_pick |= semantics::variable_picks_without_a_verdict() != still_no_verdict
         || semantics::arguments_without_a_type() != still_no_type;
+
+    semantics::apply_ctad_in_instance(st, *inst->tree);
 
     // #1186 (C-3b) — fold this instance's NON-TYPE template arguments
     // to their values BEFORE its body is scanned for requests. The

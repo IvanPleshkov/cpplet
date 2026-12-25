@@ -18,6 +18,7 @@
 #include <string_view>
 #include <vector>
 #include <unordered_set>
+#include <utility>
 
 namespace semantics {
 
@@ -48,6 +49,14 @@ bool has_dependent_name(const Node& type) {
         if (c && has_dependent_name(*c)) return true;
     return false;
 }
+// `vt<T>` of a variable template in the body of a template stands for its own type.
+bool names_variable_template(const Node& type) {
+    if (type.kind != NodeKind::TemplateId || type.children.empty() || !type.children[0]) return false;
+    const Node* head = type.children[0].get();
+    if (head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
+        head = head->children.back().get();
+    return head->resolved_decl && head->resolved_decl->kind == DeclKind::Variable;
+}
 NodePtr ctad_argument_type(const Node& arg, SymbolTable& st, const Scope* scope) {
     UnevaluatedOperandScope typing(scope);
     NodePtr type = infer_operand_type(arg, st, scope);
@@ -58,7 +67,8 @@ NodePtr ctad_argument_type(const Node& arg, SymbolTable& st, const Scope* scope)
            && !named->children.empty())
         named = named->children[0].get();
     if (named && (names_undeduced_class(*named, scope)
-                  || (has_dependent_name(*named) && holds_undeduced_class(arg, scope))))
+                  || (has_dependent_name(*named) && holds_undeduced_class(arg, scope))
+                  || names_variable_template(*named) || type_contains_auto_anchor(*named)))
         return nullptr;
     return type;
 }
@@ -1775,6 +1785,33 @@ bool apply_ctad(SymbolTable& st, Node& root) {
     walk(st, root, nullptr);
     g_lambda_sites = nullptr;
     return any_deduced;
+}
+
+bool is_undeduced_class(const Node& type, const Scope* scope) {
+    const Node* t = &type;
+    while ((t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType
+            || t->kind == NodeKind::PointerType)
+           && !t->children.empty() && t->children[0])
+        t = t->children[0].get();
+    return names_undeduced_class(*t, scope);
+}
+
+bool apply_ctad_in_instance(SymbolTable& st, Node& tree) {
+    const bool before = any_deduced;   // an argument's type can make an instance
+    any_deduced = false;
+    walk(st, tree, nullptr);
+    return std::exchange(any_deduced, before);
+}
+
+bool apply_ctad_with_instances(SymbolTable& st, Node& root, InstanceRegistry& registry) {
+    bool changed = apply_ctad(st, root);
+    for (std::size_t i = 0; i < registry.entries().size(); ++i) {
+        Instance* const inst = registry.entries()[i].get();
+        if (!inst || inst->pruned || !inst->tree || !apply_ctad_in_instance(st, *inst->tree)) continue;
+        inst->scan_done = false;   // for the class that it names now
+        changed = true;
+    }
+    return changed;
 }
 
 }  // namespace semantics
