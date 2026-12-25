@@ -1,0 +1,62 @@
+// [meta.unary.prop]: `is_swappable_with<T, U>` asks whether `swap(declval<T>(), declval<U>())` and the same
+// with the operands exchanged are valid, with std::swap and with what argument-dependent lookup finds.
+// [utility.swap]: std::swap takes part only for what is move constructible and move assignable.
+#include <concepts>
+#include <string>
+#include <type_traits>
+#include <utility>
+
+namespace n {
+struct Own { Own(const Own&) = delete; };
+void swap(Own&, Own&) noexcept;
+struct May { May(const May&) = delete; };
+void swap(May&, May&);
+struct Deleted {};
+void swap(Deleted&, Deleted&) = delete;
+struct Friend { Friend(Friend&&) = delete; friend void swap(Friend&, Friend&) noexcept {} };
+struct Half {};
+void swap(Half&, int&);
+struct Both {};
+void swap(Both&, int&) noexcept;
+void swap(int&, Both&) noexcept;
+struct Rvalue {};
+void swap(Rvalue&&, Rvalue&&);
+struct Member { Member(Member&&) = delete; void swap(Member&); };
+struct Loud { Loud(Loud&&) {} Loud& operator=(Loud&&) noexcept { return *this; } };
+struct Quiet { Quiet(Quiet&&) noexcept {} Quiet& operator=(Quiet&&) noexcept { return *this; } };
+}
+int global = 1;
+struct Reference { int& r = global; };
+struct Fixed { const int c = 1; };
+struct NoCopy { NoCopy() = default; NoCopy(const NoCopy&) = delete; };
+struct NoAssign { NoAssign& operator=(const NoAssign&) = delete; };
+template <class T> struct Holds { T t; };
+int function(int);
+enum E { e };
+
+template <class T> constexpr int swaps = std::is_swappable_v<T> + 2 * std::is_nothrow_swappable_v<T>;
+template <class T, class U> constexpr int with = std::is_swappable_with_v<T, U> + 2 * std::is_nothrow_swappable_with_v<T, U>;
+template <class T> concept Calls = requires (T& a, T& b) { std::swap(a, b); };
+
+int main() {
+    if (swaps<Reference> || swaps<Fixed> || swaps<NoCopy> || swaps<NoAssign> || swaps<Holds<Fixed>>) return 50;
+    if (swaps<n::Own> != 3 || swaps<n::May> != 1 || swaps<n::Deleted> || swaps<n::Friend> != 3 || swaps<n::Member>) return 51;
+    if (swaps<n::Loud> != 1 || swaps<n::Quiet> != 3 || swaps<Holds<n::Quiet>> != 3 || swaps<std::string> != 3) return 52;
+    if (swaps<int> != 3 || swaps<int&> != 3 || swaps<int&&> != 3 || swaps<const int> || swaps<const int&> || swaps<int*> != 3 || swaps<E> != 3) return 53;
+    if (swaps<void> || swaps<const void> || swaps<int()> || swaps<decltype(function)&> || swaps<int[]>) return 54;
+    if (swaps<int[3]> != 3 || swaps<const int[3]> || swaps<n::Own[2]> != 3 || swaps<n::Loud[2]> != 1 || swaps<n::Quiet[2][3]> != 3
+        || swaps<Fixed[2]>) return 55;
+    if (with<int&, int&> != 3 || with<int, int> || with<int&, long&> || with<const int&, const int&> || with<void, int>) return 56;
+    if (with<n::Half&, int&> || with<n::Both&, int&> != 3 || with<int&, n::Both&> != 3 || with<n::Both, int&>) return 57;
+    if (with<n::Rvalue, n::Rvalue> != 1 || with<int(&)[3], int(&)[3]> != 3 || with<int(&)[3], int(&)[2]>) return 58;
+    if (Calls<Reference> || Calls<Fixed> || Calls<NoCopy[2]> || !Calls<int> || !Calls<int[2]> || !Calls<std::string> || !Calls<n::Quiet>) return 59;
+    if (std::swappable<NoCopy> || !std::swappable<std::string>) return 60;
+    int a[2][2] = {{1, 2}, {3, 4}}, b[2][2] = {{5, 6}, {7, 8}};
+    std::swap(a, b);
+    if (a[0][0] != 5 || b[1][1] != 4) return 61;
+    std::string s = "s", t = "t";
+    std::swap(s, t);
+    std::swap<int>(a[0][0], a[0][1]);
+    if (s != "t" || t != "s" || a[0][0] != 6) return 62;
+    return 42;
+}

@@ -40,15 +40,17 @@ constexpr conditional_t<!is_nothrow_move_constructible_v<T> && is_copy_construct
 move_if_noexcept(T& x) noexcept { return static_cast<conditional_t<!is_nothrow_move_constructible_v<T> && is_copy_constructible_v<T>, const T&, T&&>>(x); }
 
 // https://en.cppreference.com/w/cpp/algorithm/swap
+template<class T> struct is_nothrow_swappable;
 template<class T>
-constexpr void swap(T& a, T& b) noexcept(is_nothrow_move_constructible_v<T> && is_nothrow_move_assignable_v<T>) {
+constexpr enable_if_t<is_move_constructible_v<T> && is_move_assignable_v<T>>
+swap(T& a, T& b) noexcept(is_nothrow_move_constructible_v<T> && is_nothrow_move_assignable_v<T>) {
     T tmp = static_cast<T&&>(a);
     a = static_cast<T&&>(b);
     b = static_cast<T&&>(tmp);
 }
 
 template<class T, size_t N>
-constexpr void swap(T (&a)[N], T (&b)[N]) noexcept(is_nothrow_swappable_v<T>) {
+constexpr enable_if_t<is_swappable<T>::value> swap(T (&a)[N], T (&b)[N]) noexcept(is_nothrow_swappable<T>::value) {
     for (size_t i = 0; i < N; ++i) swap(a[i], b[i]);
 }
 
@@ -75,13 +77,18 @@ template<class T> constexpr T* addressof(T& r) noexcept { return __builtin_addre
 template<class T> const T* addressof(const T&&) = delete;
 
 // https://en.cppreference.com/w/cpp/types/is_swappable
-template<class T> struct is_swappable : true_type {};
-template<class T> struct is_nothrow_swappable : true_type {};
+// [meta.unary.prop]: `swap(declval<T>(), declval<U>())` and the same with the operands exchanged are well-formed,
+// with std::swap and what argument-dependent lookup finds; a type that cannot be referenced is not swappable.
+template<class T, class U> concept __swaps_with = requires { swap(declval<T>(), declval<U>()); swap(declval<U>(), declval<T>()); };
+template<class T, class U> concept __swaps_with_nothrow = __swaps_with<T, U>
+    && noexcept(swap(declval<T>(), declval<U>())) && noexcept(swap(declval<U>(), declval<T>()));
+template<class T> struct is_swappable : bool_constant<__swaps_with<add_lvalue_reference_t<T>, add_lvalue_reference_t<T>>> {};
+template<class T> struct is_nothrow_swappable : bool_constant<__swaps_with_nothrow<add_lvalue_reference_t<T>, add_lvalue_reference_t<T>>> {};
 template<class T> constexpr bool is_swappable_v = is_swappable<T>::value;
 template<class T> constexpr bool is_nothrow_swappable_v = is_nothrow_swappable<T>::value;
 
-template<class T, class U> struct is_swappable_with : true_type {};
-template<class T, class U> struct is_nothrow_swappable_with : true_type {};
+template<class T, class U> struct is_swappable_with : bool_constant<__swaps_with<T, U>> {};
+template<class T, class U> struct is_nothrow_swappable_with : bool_constant<__swaps_with_nothrow<T, U>> {};
 template<class T, class U> constexpr bool is_swappable_with_v = is_swappable_with<T, U>::value;
 template<class T, class U> constexpr bool is_nothrow_swappable_with_v = is_nothrow_swappable_with<T, U>::value;
 
