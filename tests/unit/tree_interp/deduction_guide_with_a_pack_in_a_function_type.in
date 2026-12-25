@@ -1,0 +1,56 @@
+// [over.match.class.deduct]: a guide deduces a pack from the parameters of a function type or
+// from the arguments of a class template, and names it in its result: `F(R (*)(A...)) -> F<R(A...)>`.
+template <class S> struct F;
+template <class R, class... A> struct F<R(A...)> {
+    static constexpr int parameters = sizeof...(A);
+    R (*p)(A...);
+    F(R (*q)(A...)) : p(q) {}
+    R operator()(A... a) { return p(static_cast<A&&>(a)...); }
+};
+template <class R, class... A> F(R (*)(A...)) -> F<R(A...)>;
+
+template <class... T> struct List { List(T...) {} };
+template <class... T> struct Count {
+    static constexpr int n = sizeof...(T);
+    template <class U> Count(U) {}
+};
+template <class... T> Count(List<T...>) -> Count<T...>;
+
+template <int... I> struct Values {};
+template <int... I> struct Sum {
+    static constexpr int n = (I + ... + 0);
+    template <class U> Sum(U) {}
+};
+template <int... I> Sum(Values<I...>) -> Sum<I...>;
+
+int two(int a, char b) { return a + b; }
+int none() { return 7; }
+int refs(int& a, const long& b) { a = b; return a; }
+
+template <class T> int in_a_template(T t) {
+    F f = t;
+    return f(40, 2);
+}
+
+int main() {
+    F f = two;
+    if (f(40, 2) != 42 || f.parameters != 2) return 50;
+    F g = &two;
+    if (g(20, 3) != 23) return 51;
+    F h(two);
+    if (h(1, 1) != 2) return 52;
+    F k{&two};
+    if (k(1, 2) != 3) return 53;
+    int (*q)() = none;
+    F z = q;
+    if (z() != 7 || z.parameters != 0) return 54;
+    int a = 0;
+    F r = refs;
+    if (r(a, 9) != 9 || a != 9) return 55;
+    if (in_a_template(two) != 42) return 56;
+    Count c = List<int, char, long>(1, 'a', 2);
+    if (c.n != 3) return 57;
+    Sum s = Values<20, 21, 1>();
+    if (s.n != 42) return 58;
+    return 42;
+}

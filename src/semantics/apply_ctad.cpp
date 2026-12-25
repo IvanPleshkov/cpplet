@@ -117,7 +117,8 @@ using NameSet = std::unordered_set<std::string_view>;
 // takes an lvalue as `T = A&` only for a parameter of the guide's own, `own`: that of the
 // class makes no forwarding reference ([temp.deduct.call]/3), and binds no lvalue.
 bool deduce_parameter(const Node& param, const Node& arg, const NameSet& names, const NameSet& own,
-                      SubstitutionMap& mapping, std::vector<NodePtr>& owned, SymbolTable& st, const Scope* scope) {
+                      SubstitutionMap& mapping, std::vector<NodePtr>& owned, SymbolTable& st, const Scope* scope,
+                      SubstitutionPackMap* packs = nullptr) {
     // `"abc"` at `const C (&)[N]` is an array: a reference takes it undecayed (/2).
     NodePtr type = undecayed_string_literal_arg(arg, param);
     bool lvalue = false;
@@ -134,7 +135,7 @@ bool deduce_parameter(const Node& param, const Node& arg, const NameSet& names, 
     }
     owned.push_back(std::move(type));
     return deduce_pattern_public(param, argument_for(param, *owned.back()), names, mapping, owned,
-                                 st.target_info(), /*strict_partial_spec=*/false, nullptr, lvalue);
+                                 st.target_info(), /*strict_partial_spec=*/false, packs, lvalue);
 }
 
 // Deduces the pack `name` from the arguments after the first `before` ones, each of them
@@ -803,7 +804,9 @@ NodePtr try_apply_guide(SymbolTable& st,
         // — the arity gate above already refused an omitted REQUIRED
         // one). It deduces nothing; stop the sweep. #1225.
         if (!arg) break;
-        if (!deduce_parameter(*gparam, *arg, param_names, param_names, mapping, owned, st, scope)) return nullptr;
+        // `R (*)(Args...)` deduces the pack as well.
+        if (!deduce_parameter(*gparam, *arg, param_names, param_names, mapping, owned, st, scope, &pack_mapping))
+            return nullptr;
         ++k;
     }
     // Pack absorbs the tail.
