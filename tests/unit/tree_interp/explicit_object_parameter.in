@@ -1,0 +1,105 @@
+// A function with an explicit object parameter ([dcl.fct]/6) takes its object as the first
+// argument: in a member call, a call by its name in the class, an operator and a closure.
+struct Counter {
+    int value;
+    int get(this const Counter& self) { return self.value; }
+    int add(this Counter& self, int n = 1) { return self.value += n; }
+    int copied(this Counter self) { return ++self.value; }
+    int twice() { return add() + add(2); }
+    template <class Self> auto&& field(this Self&& self) { return static_cast<Self&&>(self).value; }
+
+    int operator()(this const Counter& self, int n) { return self.value * n; }
+    int& operator[](this Counter& self, int) { return self.value; }
+    int operator+(this const Counter& self, int n) { return self.value + n; }
+    int operator-(this Counter self) { return -self.value; }
+    int operator<=>(this Counter a, Counter b) { return a.value - b.value; }
+    bool operator==(this const Counter& a, const Counter& b) { return a.value == b.value; }
+    Counter& operator+=(this Counter& self, int n) { self.value += n; return self; }
+    Counter operator++(this Counter& self, int) { Counter old = self; ++self.value; return old; }
+};
+
+// The base sees the class of the object.
+struct Named {
+    template <class Self> int name(this const Self& self) { return self.id * 2; }
+    template <class Self> int operator[](this const Self& self, int n) { return self.id + n; }
+    template <class Self> int operator()(this const Self& self) { return self.id; }
+};
+struct First : Named { int id = 3; };
+struct Second : Named { int id = 4; };
+
+template <class T> struct Box {
+    T item;
+    template <class Self> auto& get(this Self& self) { return self.item; }
+    bool operator==(this const Box& a, const Box& b) { return a.item == b.item; }
+    int out(this const Box& self);
+};
+template <class T> int Box<T>::out(this const Box& self) { return self.item; }
+
+template <class T> concept Adds = requires(T t) { t.add(1); };
+template <class T> concept Calls = requires(T t) { t(1); };
+template <class T> concept Indexes = requires(T t) { t[1]; };
+template <class T> concept PlusLeft = requires(T t) { t + 1; };
+template <class T> concept PlusRight = requires(T t) { 1 + t; };
+
+template <class T> int adds(T& t) {
+    if constexpr (requires { t.add(1); }) return 1;
+    else return 2;
+}
+
+int main() {
+    Counter c{5};
+    const Counter k{7};
+    if (c.get() != 5 || k.get() != 7) return 50;
+    if (c.add() != 6 || c.add(4) != 10) return 51;
+    if (c.copied() != 11 || c.value != 10) return 52;
+    if (c.twice() != 11 + 13 || c.value != 13) return 53;
+    c.field() = 6;
+    if (c.value != 6 || k.field() != 7) return 54;
+    static_assert(__is_same(decltype(c.field()), int&));
+    static_assert(__is_same(decltype(k.field()), const int&));
+    static_assert(__is_same(decltype(Counter().field()), int&&));
+
+    if (c(3) != 18 || k(2) != 14 || Counter{2}(4) != 8) return 55;
+    c[0] = 8;
+    if (c[9] != 8) return 56;
+    if (c + 1 != 9 || -c != -8) return 57;
+    if (!(k < c) || c <= k || !(c == c) || !(c != k)) return 58;
+    c += 2;
+    if ((c++).value != 10 || c.value != 11) return 59;
+
+    First f;
+    Second s;
+    if (f.name() != 6 || s.name() != 8) return 60;
+    if (f[1] != 4 || s[1] != 5) return 61;
+    if (f() != 3 || Second()() != 4) return 62;
+
+    Box<int> b{1}, d{2};
+    b.get() = 2;
+    if (!(b == d) || b != d || b.out() != 2) return 63;
+
+    if (!Adds<Counter> || Adds<const Counter>) return 64;
+    if (!Calls<const Counter> || !Indexes<Counter> || Indexes<const Counter>) return 65;
+    if (!PlusLeft<Counter> || PlusRight<Counter>) return 66;
+    if (adds(c) != 1 || adds(k) != 2) return 67;
+
+    // A pointer to it is a plain one.
+    int (*p)(Counter&, int) = &Counter::add;
+    static_assert(__is_same(decltype(&Counter::get), int (*)(const Counter&)));
+    if (p(c, 1) != 12) return 68;
+
+    // A closure that calls itself.
+    int base = 6;
+    auto by_value = [base](this auto self, int n) -> int { return n == 0 ? base : n + self(n - 1); };
+    auto by_reference = [base](this auto&& self, int n) -> int { return n == 0 ? base : n + self(n - 1); };
+    auto by_const = [&base](this const auto& self, int n) -> int { return n == 0 ? base : n + self(n - 1); };
+    if (by_value(8) != 42 || by_reference(8) != 42 || by_const(8) != 42) return 69;
+    struct Holder {
+        int v = 6;
+        int sum() {
+            auto g = [this](this auto&& self, int n) -> int { return n == 0 ? v : n + self(n - 1); };
+            return g(8);
+        }
+    };
+    if (Holder().sum() != 42) return 70;
+    return 42;
+}

@@ -1,0 +1,9 @@
+<unknown>:3:5: error: a function with an explicit object parameter cannot have a cv-qualifier
+<unknown>:4:12: error: a function with an explicit object parameter cannot be static
+<unknown>:5:13: error: a function with an explicit object parameter cannot be virtual
+<unknown>:6:5: error: a function with an explicit object parameter cannot have a cv-qualifier
+<unknown>:7:34: error: a function with an explicit object parameter cannot be static
+<unknown>:10:1: error: a function with an explicit object parameter cannot have a cv-qualifier
+<unknown>:11:1: error: an explicit object parameter belongs to a member function
+<unknown>:12:20: error: an explicit object parameter belongs to a member function
+<unknown>:14:14: error: a lambda with an explicit object parameter cannot be mutable

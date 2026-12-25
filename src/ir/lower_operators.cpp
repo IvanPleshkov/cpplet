@@ -294,7 +294,8 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
     // #404.
     const Node& lhs_n = *n.children[n.is_reversed_operands ? 1 : 0];
     const Node& rhs_n = *n.children[n.is_reversed_operands ? 0 : 1];
-    if (target->owning_class) {
+    // (A static one has an explicit object parameter: both operands are its arguments.)
+    if (target->owning_class && !target->is_static) {
         IrNodePtr obj_ir = lower_expr(lhs_n);
         if (!obj_ir) return nullptr;
         obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
@@ -3328,7 +3329,7 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         return std::move(operand_cached);
     };
     if (target) {
-        if (target->owning_class) {
+        if (target->owning_class && !target->is_static) {
             IrNodePtr obj_ir = get_operand();
             Class* obj_cls = nullptr;
             if (obj_ir && obj_ir->type) {

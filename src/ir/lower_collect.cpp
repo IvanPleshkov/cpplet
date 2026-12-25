@@ -2864,7 +2864,7 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
             mods.is_static = true;
         }
     }
-    if (owning && ast_helpers::names_allocation_function(&name_n)) mods.is_static = true;
+    if (owning && ast_helpers::is_static_without_the_keyword(fn_ast)) mods.is_static = true;
     fn->is_inline    = mods.is_inline;
     fn->is_virtual   = mods.is_virtual;
     fn->is_explicit  = mods.is_explicit;

@@ -509,6 +509,14 @@ inline bool has_explicit_object_parameter(const Node& fn) {
     return false;
 }
 
+// A member function without a `this` though no `static` says so: an allocation function
+// ([class.free]/1), or one with an explicit object parameter, whose object is an argument
+// ([dcl.fct]/6; `explicit_object_call`, overload.h).
+inline bool is_static_without_the_keyword(const Node& fn) {
+    return (fn.children.size() > 1 && fn.children[1] && names_allocation_function(fn.children[1].get()))
+        || has_explicit_object_parameter(fn);
+}
+
 // What the variable that the closure member `field` captures is declared as
 // (`Node::captured_as`): `const int` for a `const int&` member of `[&k]`,
 // `T&` for the `T` member of `[=]` over a reference. Null for any other node.

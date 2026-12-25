@@ -237,6 +237,17 @@ Arity arity_of(const Node* params) {
     return a;
 }
 
+// The arguments that a call of `fn` writes: the object of an explicit object parameter is none
+// of them ([over.match.funcs.general]/3).
+Arity written_arity_of(const Node& fn) {
+    Arity a = arity_of(child_at(fn, 2));
+    if (ast_helpers::has_explicit_object_parameter(fn)) {
+        if (a.required > 0) --a.required;
+        if (a.total > 0) --a.total;
+    }
+    return a;
+}
+
 // ---------------------------------------------------------------------
 // Integral constant expressions (case labels)
 // ---------------------------------------------------------------------
@@ -655,7 +666,7 @@ struct Checker {
             // about how many parameters it has, so only a dependent
             // member of a NON-template class (an unmodelled shape) bails.
             if (d->is_dependent && !cls->is_template) return;
-            Arity a = arity_of(child_at(*d->ast_node, 2));
+            Arity a = written_arity_of(*d->ast_node);
             if (!a.usable) return;
             arities.push_back(a);
         }
@@ -725,7 +736,7 @@ struct Checker {
             && d->ast_node->kind != NodeKind::FuncDecl) {
             return;
         }
-        Arity a = arity_of(child_at(*d->ast_node, 2));
+        Arity a = written_arity_of(*d->ast_node);
         if (!a.usable) return;
 
         // #1675 — [basic.lookup.argdep]/1: a namespace-scope function found
@@ -1108,10 +1119,47 @@ struct Checker {
         }
     }
 
+    // ---- explicit object parameters ([dcl.fct]/6) ----------------------
+
+    // `this S& self` belongs to a member function that is neither static nor virtual and has no
+    // cv-qualifier, and to a lambda that is not mutable ([expr.prim.lambda.general]/4).
+    void check_explicit_object(const Node& n, const Scope* outer) {
+        if (n.kind == NodeKind::DeclModifierList) {
+            const Node* fn = n.children.empty() ? nullptr : n.children.back().get();
+            while (fn && fn->kind == NodeKind::TemplateDecl && !fn->children.empty()) fn = fn->children.back().get();
+            if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl)
+                || !ast_helpers::has_explicit_object_parameter(*fn)) return;
+            for (const auto& word : n.children) {
+                if (!word || (word->kind != NodeKind::TokenKw)) continue;
+                if (word->keyword_id == KeywordId::Static || word->keyword_id == KeywordId::Virtual)
+                    diag.error(loc_of(*fn), std::string("a function with an explicit object parameter cannot be ")
+                        + (word->keyword_id == KeywordId::Static ? "static" : "virtual"));
+            }
+            return;
+        }
+        const bool lambda = n.kind == NodeKind::LambdaExpr;
+        if ((!lambda && n.kind != NodeKind::FuncDef && n.kind != NodeKind::FuncDecl)
+            || !ast_helpers::has_explicit_object_parameter(n)) return;
+        if (lambda) {
+            if (n.keyword_id == KeywordId::Mutable || n.keyword_id == KeywordId::Static)
+                diag.error(loc_of(n), std::string("a lambda with an explicit object parameter cannot be ")
+                    + (n.keyword_id == KeywordId::Mutable ? "mutable" : "static"));
+            return;
+        }
+        if (n.keyword_id == KeywordId::Const || n.is_volatile_method)
+            diag.error(loc_of(n), "a function with an explicit object parameter cannot have a cv-qualifier");
+        while (outer && outer->kind == ScopeKind::TemplateParams) outer = outer->parent;
+        const Node* const name = child_at(n, 1);
+        if (outer && (outer->kind == ScopeKind::Namespace || outer->kind == ScopeKind::Global)
+            && name && name->kind == NodeKind::NameRef)
+            diag.error(loc_of(n), "an explicit object parameter belongs to a member function");
+    }
+
     // ---- driver ------------------------------------------------------
 
     void walk(Node& n, Scope* outer, bool in_template, bool arity_only = false) {
         Scope* inner = scope_in(n, outer);
+        if (!arity_only) check_explicit_object(n, outer);
         bool child_in_template = in_template;
         switch (n.kind) {
             // A template's body is checked at instantiation time, not

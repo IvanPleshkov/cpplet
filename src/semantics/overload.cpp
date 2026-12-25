@@ -19121,6 +19121,161 @@ NodePtr class_arrow_call(const Node& at, NodePtr object) {
     return call;
 }
 
+NodePtr explicit_object_call(const Node& call, SymbolTable& st, const Scope* scope) {
+    const bool subscript = call.kind == NodeKind::SubscriptExpr;
+    if (!st.has_explicit_object_functions() || (call.kind != NodeKind::CallExpr && !subscript)
+        || call.children.size() != 2 || !call.children[0] || !call.children[1]
+        || (!subscript && call.children[1]->kind != NodeKind::ArgList)) return nullptr;
+    const auto takes_the_object = [](const Declaration* d) {
+        return d && d->kind == DeclKind::Function && d->ast_node && d->owning_scope
+            && ast_helpers::has_explicit_object_parameter(*d->ast_node);
+    };
+    const Node* const callee = call.children[0].get();
+    // `x(args)` is `x.operator()(args)` ([over.call.object]/1), `x[i]` is `x.operator[](i)` ([over.sub]/1).
+    // (`X(args)` with the name of a class makes an object.)
+    bool names_an_object = true;
+    if (callee->kind == NodeKind::NameRef || callee->kind == NodeKind::QualifiedName || callee->kind == NodeKind::TemplateId) {
+        const Declaration* const d = callee->resolved_decl ? callee->resolved_decl
+            : callee->kind == NodeKind::QualifiedName && callee->children.back() ? callee->children.back()->resolved_decl : nullptr;
+        names_an_object = d && d->kind == DeclKind::Variable;
+    }
+    if (NodePtr type = names_an_object ? infer_operand_type(*callee, st, scope, st.instance_registry()) : nullptr) {
+        const Declaration* const cls = tree_has_dependent_name_ref(*type) ? nullptr
+            : class_decl_for_type(strip_cv_ref(*type), st, scope, st.instance_registry());
+        if (cls && cls->kind == DeclKind::Type && cls->introduced_scope && !cls->is_template) {
+            const auto at = [&](NodeKind kind) {
+                auto n = std::make_unique<Node>();
+                n->kind = kind;
+                n->start_loc = call.start_loc;
+                n->end_loc = call.end_loc;
+                n->tu_index = call.tu_index;
+                n->tu_order = call.tu_order;
+                return n;
+            };
+            NodePtr member = at(NodeKind::CallExpr);
+            member->children.push_back(at(NodeKind::MemberAccess));
+            member->children[0]->punct_id = PunctuatorId::Dot;
+            member->children[0]->children.push_back(deep_copy(*callee));
+            member->children[0]->children.push_back(at(NodeKind::NameRef));
+            member->children[0]->children[1]->text = subscript ? "operator[]" : "operator()";
+            if (subscript) {
+                member->children.push_back(at(NodeKind::ArgList));
+                member->children[1]->children.push_back(deep_copy(*call.children[1]));
+            } else {
+                member->children.push_back(deep_copy(*call.children[1]));
+            }
+            return explicit_object_call(*member, st, scope);
+        }
+    }
+    if (subscript) return nullptr;
+    // `m(args)` in a member function is `(*this).m(args)` ([over.call.func]/3).
+    const Node* const plain = callee->kind == NodeKind::TemplateId ? ast_helpers::child_at(*callee, 0) : callee;
+    if (plain && plain->kind == NodeKind::NameRef && !is_global_qualified_name(*callee)) {
+        LookupRequest req;
+        req.path.push_back(plain->text);
+        req.from_scope = const_cast<Scope*>(scope);
+        req.kind = LookupKind::Ordinary;
+        const LookupResult found = lookup(st, req);
+        if (found.candidates.empty() || !std::all_of(found.candidates.begin(), found.candidates.end(), takes_the_object))
+            return nullptr;
+        const auto at = [&](NodeKind kind) {
+            auto n = std::make_unique<Node>();
+            n->kind = kind;
+            n->start_loc = callee->start_loc;
+            n->end_loc = callee->end_loc;
+            n->tu_index = callee->tu_index;
+            n->tu_order = callee->tu_order;
+            return n;
+        };
+        NodePtr member = at(NodeKind::CallExpr);
+        member->children.push_back(at(NodeKind::MemberAccess));
+        member->children[0]->punct_id = PunctuatorId::Arrow;
+        member->children[0]->children.push_back(at(NodeKind::ThisExpr));
+        member->children[0]->children.push_back(deep_copy(*callee));
+        member->children.push_back(deep_copy(*call.children[1]));
+        return explicit_object_call(*member, st, scope);
+    }
+    if (call.children[0]->kind != NodeKind::MemberAccess || call.children[0]->is_destructor_name
+        || call.children[0]->children.size() != 2 || !call.children[0]->children[0]
+        || !call.children[0]->children[1]) return nullptr;
+    const Node& access = *call.children[0];
+    const auto method = ast_helpers::member_function_name(*access.children[1]);
+    if (!method.leaf || method.leaf->kind != NodeKind::NameRef) return nullptr;
+    const InstanceRegistry* const registry = st.instance_registry();
+    const bool arrow = access.punct_id == PunctuatorId::Arrow;
+    NodePtr type = infer_operand_type(*access.children[0], st, scope, registry);
+    if (!type) return nullptr;
+    const Node* core = &strip_cv_ref(*type);
+    bool overloaded_arrow = false;
+    if (arrow) {
+        const Node* const pointer = ast_helpers::peel_cv(peel_type_alias_chain(core, st, scope, registry));
+        overloaded_arrow = pointer && pointer->kind != NodeKind::PointerType;
+        if (overloaded_arrow) {
+            NodePtr reached = arrow_pointer_type(*access.children[0], st, scope);
+            if (!reached) return nullptr;
+            type = std::move(reached);
+            core = type.get();
+        } else {
+            core = pointer;
+        }
+        if (!core || core->children.empty() || !core->children[0]) return nullptr;
+        core = &strip_cv_ref(*core->children[0]);
+    }
+    NodePtr named = ast_helpers::member_function_qualifier(method);   // `x.Base::m()`
+    if (named) core = named.get();
+    if ((core->kind != NodeKind::NameRef && core->kind != NodeKind::QualifiedName
+         && core->kind != NodeKind::TemplateId) || tree_has_dependent_name_ref(*core)) return nullptr;
+    const Declaration* const cls = class_decl_for_type(*core, st, scope, registry);
+    if (!cls || cls->kind != DeclKind::Type || !cls->introduced_scope) return nullptr;
+    const ClassMembers members = class_member_lookup(*cls, *method.leaf, st);
+    if (!members.found || members.found->empty()
+        || !std::all_of(members.found->begin(), members.found->end(), takes_the_object)) return nullptr;
+    const auto node = [&](NodeKind kind) {
+        auto n = std::make_unique<Node>();
+        n->kind = kind;
+        n->start_loc = access.start_loc;
+        n->end_loc = access.end_loc;
+        n->tu_index = access.tu_index;
+        n->tu_order = access.tu_order;
+        return n;
+    };
+    NodePtr object = deep_copy(*access.children[0]);
+    if (arrow) {
+        if (overloaded_arrow) object = class_arrow_call(access, std::move(object));
+        NodePtr star = node(NodeKind::UnaryOp);
+        star->punct_id = PunctuatorId::Star;
+        star->children.push_back(std::move(object));
+        object = std::move(star);
+    }
+    NodePtr name = node(NodeKind::QualifiedName);
+    if (core->kind == NodeKind::QualifiedName) {
+        for (const NodePtr& c : core->children) name->children.push_back(c ? deep_copy(*c) : nullptr);
+        name->is_global_qualified = core->is_global_qualified;
+        // The parts of `ns::X` are looked up again; the class is the one that was found.
+        if (name->children.back() && !name->children.back()->resolved_decl)
+            name->children.back()->resolved_decl = core->resolved_decl;
+    } else {
+        name->children.push_back(deep_copy(*core));
+    }
+    name->children.push_back(deep_copy(*method.leaf));
+    name->children.back()->resolved_decl = nullptr;
+    if (method.template_id) {
+        NodePtr id = node(NodeKind::TemplateId);
+        id->children.push_back(std::move(name));
+        id->children.push_back(deep_copy(*ast_helpers::child_at(*method.template_id, 1)));
+        name = std::move(id);
+    }
+    NodePtr args = node(NodeKind::ArgList);
+    args->children.push_back(std::move(object));
+    for (const NodePtr& a : call.children[1]->children) args->children.push_back(a ? deep_copy(*a) : nullptr);
+    NodePtr out = node(NodeKind::CallExpr);
+    out->start_loc = call.start_loc;
+    out->end_loc = call.end_loc;
+    out->children.push_back(std::move(name));
+    out->children.push_back(std::move(args));
+    return out;
+}
+
 NodePtr arrow_pointer_type(const Node& object, SymbolTable& st, const Scope* scope) {
     const InstanceRegistry* const registry = st.instance_registry();
     NodePtr call;
@@ -20162,6 +20317,34 @@ static bool instance_member_proven_unviable(
     return constraint_proof();
 }
 
+// Has the member function `d` an explicit object parameter ([dcl.fct]/6)?
+static bool takes_an_explicit_object(const Declaration& d, const SymbolTable& st) {
+    return st.has_explicit_object_functions() && d.kind == DeclKind::Function && d.ast_node && d.owning_scope
+        && d.owning_scope->kind == ScopeKind::Class && ast_helpers::has_explicit_object_parameter(*d.ast_node);
+}
+
+// The functions with an explicit object parameter among the members `name` of the class of the
+// operand `object`. They are called with every operand, as the non-members are
+// ([over.match.funcs.general]/3).
+static std::vector<const Declaration*> explicit_object_operators(const Node& object, std::string_view name,
+                                                                 SymbolTable& st, const Scope* scope,
+                                                                 const InstanceRegistry* registry) {
+    if (!st.has_explicit_object_functions()) return {};
+    const NodePtr type = infer_operand_type(object, st, scope, registry);
+    if (!type) return {};
+    const Declaration* const cls = class_decl_for_type(strip_cv_ref(*type), st, scope, registry);
+    if (!cls || cls->kind != DeclKind::Type || cls->is_template || !cls->introduced_scope) return {};
+    Node named;
+    named.kind = NodeKind::NameRef;
+    named.text = name;
+    const ClassMembers members = class_member_lookup(*cls, named, st);
+    std::vector<const Declaration*> out;
+    if (members.found)
+        for (const Declaration* d : *members.found)
+            if (d && takes_an_explicit_object(*d, st)) out.push_back(d);
+    return out;
+}
+
 // Try a member-operator lookup: if `args[0]` has a class type, look
 // up `name` inside that class's introduced scope and run pick_best
 // against args[1..] (since `this` is the implicit first argument).
@@ -20453,7 +20636,8 @@ const Declaration* try_member_operator(SymbolTable& st,
         std::unordered_set<const Node*> seen;
         std::vector<const Declaration*> level{root};
         std::unordered_set<const Declaration*> visited{root};
-        while (!level.empty() && out.empty()) {
+        bool declared = false;
+        while (!level.empty() && out.empty() && !declared) {
             std::vector<const Declaration*> next;
             for (const Declaration* cd : level) {
                 const Scope* cs = class_scope_of(cd);
@@ -20479,6 +20663,8 @@ const Declaration* try_member_operator(SymbolTable& st,
                         if (d->kind != DeclKind::Function) continue;
                         if (d->ast_node
                             && !seen.insert(d->ast_node).second) continue;
+                        // Its object is an argument: `explicit_object_operators`.
+                        if (takes_an_explicit_object(*d, st)) { declared = true; continue; }
                         out.push_back(d);
                     }
                 }
@@ -21102,6 +21288,8 @@ std::vector<const Declaration*> operator_non_member_candidates(
                                 poi_exempt.empty() ? nullptr : &poi_exempt);
         drop_forward_redeclarations(functions, &st.target_info());
     }
+    if (!args.empty() && args[0])
+        for (const Declaration* d : explicit_object_operators(*args[0], name, st, scope, registry)) functions.push_back(d);
     return functions;
 }
 
@@ -21357,7 +21545,7 @@ OperatorCandidates operator_candidates(SymbolTable& st,
                 }
                 if (const auto* hit = c->introduced_scope->find_direct(name))
                     for (const Declaration* f : *hit)
-                        if (f && f->kind == DeclKind::Function)
+                        if (f && f->kind == DeclKind::Function && !takes_an_explicit_object(*f, st))
                             out.members.push_back(f);
                 for (const Declaration* b : concrete_member_bases(c, st, registry)) {
                     if (!b) { out.complete = false; return out; }
@@ -21384,6 +21572,9 @@ OperatorCandidates operator_candidates(SymbolTable& st,
             out.non_members.push_back(d);
         }
     }
+    if (!scope)
+        for (const Declaration* d : explicit_object_operators(*args[0], name, st, scope, registry))
+            out.non_members.push_back(d);
     std::vector<const Declaration*> operand_enums;
     if (!out.non_members.empty() && operands_are_enum_only(args, st, scope, registry, operand_enums))
         out.non_members.erase(std::remove_if(out.non_members.begin(), out.non_members.end(), [&](const Declaration* d) {
@@ -22212,6 +22403,8 @@ void resolve_operator(SymbolTable& st,
                             builtin_reading ? NoneVisible::DropLate
                                             : NoneVisible::KeepAll,
                             poi_exempt.empty() ? nullptr : &poi_exempt);
+    if (args[0])
+        for (const Declaration* d : explicit_object_operators(*args[0], name, st, scope, &registry)) functions.push_back(d);
     // The collapse runs once, over the merged set: ADL can re-add a
     // friend forward-declaration (or any free forward decl), re-tying
     // the picker against the body-bearing definition. CB-167.
@@ -22363,6 +22556,7 @@ void resolve_operator(SymbolTable& st,
         }
         drop_declarations_after(t_fns, op_node, NoneVisible::KeepAll,
                                 t_exempt.empty() ? nullptr : &t_exempt);
+        for (const Declaration* d : explicit_object_operators(*cand_args[0], target, st, scope, &registry)) t_fns.push_back(d);
         drop_forward_redeclarations(t_fns, &st.target_info());
         if (t_fns.empty()) return rc;
         rc.pick = pick_best(t_fns, cand_args, st, scope, nullptr, &registry);
@@ -25415,6 +25609,13 @@ void walk_node(SymbolTable& st,
             node.children[0] = std::move(member);
             ++resolve_overloads_change_count;
         }
+    }
+    if (NodePtr call = explicit_object_call(node, st, here)) {
+        node.kind = NodeKind::CallExpr;
+        node.punct_id = {};
+        node.children = std::move(call->children);
+        node.resolved_decl = nullptr;
+        ++resolve_overloads_change_count;
     }
     if (node.kind == NodeKind::CallExpr && node.children.size() >= 2) {
         Node& callee = *node.children[0];
@@ -30264,6 +30465,11 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
                                   const std::vector<const Node*>& args_v, const ObjectArg* receiver,
                                   bool unqualified, Scope* scope, bool* waits, bool throwing) {
     const bool object_call = cc.went_callable_object || receiver;
+    // `S::m(s, args)`, which `explicit_object_call` makes of `s.m(args)`.
+    const bool object_given = !object_call
+        && (callee.kind == NodeKind::QualifiedName
+            || (callee.kind == NodeKind::TemplateId && !callee.children.empty() && callee.children[0]
+                && callee.children[0]->kind == NodeKind::QualifiedName));
     PickProbe probe;
     ObjectArg object;
     const bool object_known = receiver || implicit_this_object(cc, scope, object);
@@ -30306,7 +30512,7 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
     const auto deduction_fails = [&](const Declaration* d) {
         const Node* const written = explicit_template_args_of(callee);
         return written ? explicit_specialization_refused(*d, written, args_v, arg_types, st, scope)
-                       : deduction_provably_fails(st, *d, args_v, arg_types, scope);
+                       : deduction_provably_fails(st, *d, args_v, arg_types, scope, object_given);
     };
     // The other candidates of a pair neither of which can be the best:
     // functions of two scopes with one signature (a template's return type
@@ -30486,10 +30692,10 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
             || adl_set_complete(callee, arg_types, args_v.size(), st.target_info()))
         && call_ties(st, cc.functions, &callee, args_v, arg_types, scope, [&](const Declaration* d) {
                return deduction_fails(d)
-                   || candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope); })) return true;
+                   || candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope, object_given); })) return true;
     if (winner && !barred(winner) && !has_rival(winner)
         && !deduction_fails(winner)
-        && !candidate_refused_by_proof(st, winner, args_v, arg_types, cc.res.candidates, scope)) {
+        && !candidate_refused_by_proof(st, winner, args_v, arg_types, cc.res.candidates, scope, object_given)) {
         return !throwing && (takes_a_deleted_copy(*winner, args_v, arg_types, st, scope, &pick)
                              || (!winner->is_template && uses_a_barred_conversion(*winner, args_v, st, scope)));
     }
@@ -30509,7 +30715,7 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
         std::vector<const Declaration*> tied;
         for (const Declaration* d : probe.tied_templates)
             if (takes_the_arguments(*d) && !deduction_fails(d)
-                && !candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope)) tied.push_back(d);
+                && !candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope, object_given)) tied.push_back(d);
         if (tied.size() >= 2 && std::all_of(tied.begin(), tied.end(), [&](const Declaration* d) {
                 return d == tied[0] || takes_the_object_alike(*tied[0], *d); })) return true;
     }
@@ -30541,7 +30747,7 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
                     return false;
                 return (is_class(from) || is_class(to)) && from != to
                     && !(from && to && converts_to_base(from, to, st))
-                    && !candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope);
+                    && !candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope, object_given);
             };
             if (std::count_if(cc.functions.begin(), cc.functions.end(), converts) >= 2) return true;
         }
@@ -30553,7 +30759,7 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
                return d != winner && d->kind == DeclKind::Function && d->ast_node
                    && !ast_helpers::has_explicit_object_parameter(*d->ast_node)
                    && (deduction_fails(d)
-                       || candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope));
+                       || candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope, object_given));
            }, /*members=*/receiver != nullptr)) return true;
     // #2895 — an AMBIGUOUS call is ill-formed too ([over.match.best]/3).
     // The ranker's word is not the proof (it refuses to order calls it
@@ -30620,9 +30826,7 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
         if (candidate_substitution_fails(st, d, args_v, scope,
                                         explicit_template_args_of(callee))) continue;
         // An explicit object parameter shifts every position.
-        if (ast_helpers::has_explicit_object_parameter(*d->ast_node)) {
-            return false;
-        }
+        if (!object_given && ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
         // Worse than a pair neither of which can be the best.
         if (std::any_of(cc.functions.begin(), cc.functions.end(), [&](const Declaration* b) {
                 return b != d && has_rival(b) && deduces_one_class(st, *b, args_v, arg_types, scope)
@@ -30636,7 +30840,7 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
         const bool open = decl_has_c_ellipsis(*d) || param_list_has_pack(*d);
         if ((open || !deduction_fails(d))
             && !candidate_refused_by_proof(st, d, args_v, arg_types,
-                                           cc.res.candidates, scope)) {
+                                           cc.res.candidates, scope, object_given)) {
             return false;
         }
     }
@@ -30968,8 +31172,8 @@ bool plain_but_for_constraints(const Declaration& d, bool bounds, bool members) 
     if (d.kind != DeclKind::Function || !d.ast_node || !d.owning_scope
         || (d.owning_scope->kind != ScopeKind::Namespace
             && d.owning_scope->kind != ScopeKind::Global
-            && !(d.owning_scope->kind == ScopeKind::Class
-                 && (d.is_static_member || (members && !ast_helpers::has_explicit_object_parameter(*d.ast_node)))))
+            && !(d.owning_scope->kind == ScopeKind::Class && (d.is_static_member || members)
+                 && !ast_helpers::has_explicit_object_parameter(*d.ast_node)))
         || d.has_c_language_linkage || param_list_has_pack(d)) {
         return false;
     }

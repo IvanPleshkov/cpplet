@@ -515,6 +515,12 @@ const char* call_braced_initialization_error(SymbolTable& st,
 // class type ([over.ref]/1).
 NodePtr class_arrow_call(const Node& at, NodePtr object);
 
+// `X::m(x, args)` for the member call `x.m(args)` where every function that `m` names has an
+// explicit object parameter: the object is its argument ([over.match.funcs.general]/3), and the
+// function is called as a static one. Null for any other call and while the class of `x` is not
+// known.
+NodePtr explicit_object_call(const Node& call, SymbolTable& st, const Scope* scope);
+
 // The type of the pointer that `object->` goes through, no reference, cv-qualifier or alias
 // around it: that of `object`, or what the `operator->` of its class gives, asked again while
 // that is a class ([over.ref]/1). Null when it is not read.

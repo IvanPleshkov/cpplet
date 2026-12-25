@@ -7061,6 +7061,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     return make_builtin(KeywordId::Void, expr);
                 if (NodePtr t = explicit_nullary_call_type(expr, st)) return t;
             }
+            if ((expr.kind == NodeKind::CallExpr || expr.kind == NodeKind::SubscriptExpr) && !expr.resolved_decl)
+                if (const NodePtr call = explicit_object_call(expr, st, scope))
+                    return infer_type(*call, st, scope, registry);
             if (expr.kind == NodeKind::CommaExpr
                 && !value_category::is_overloaded_comma(expr)) {
                 // c6f7 — [expr.comma]/1: "The type and value of the result

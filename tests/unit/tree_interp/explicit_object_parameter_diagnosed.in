@@ -1,0 +1,17 @@
+// [dcl.fct]/6, [expr.prim.lambda.general]/4: where no explicit object parameter may stand.
+struct S {
+    int a(this S& self) const { return 1; }
+    static int b(this S& self) { return 1; }
+    virtual int c(this S& self) { return 1; }
+    int d(this S& self) volatile;
+    template <class Self> static int e(this Self&& self) { return 1; }
+    int right(this S& self) { return 1; }
+};
+int S::d(this S& self) volatile { return 1; }
+int f(this S& self) { return 1; }
+template <class T> int g(this T& self) { return 1; }
+int main() {
+    auto h = [](this auto& self) mutable { return 1; };
+    S s;
+    return s.right();
+}

@@ -732,6 +732,7 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
     // class so `self` has a concrete type from the start.
     NodePtr cloned_params = deep_copy(*parts.param_list);
     NodePtr self_decl;
+    bool takes_const_closure = false;
     if (cloned_params->kind == NodeKind::ParamList
         && !cloned_params->children.empty()
         && cloned_params->children.front()->kind == NodeKind::ParamDecl
@@ -749,6 +750,31 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
             } else {
                 splice_closure_into_auto(type_slot, class_name, le);
             }
+            // `self = *this`: the closure that is called is an lvalue in its body, which
+            // `auto&&` takes as `auto&`.
+            // (The captures named in the body are those of the closure itself, so for a copy the
+            // operator is const: a change of the copy's captures is refused.)
+            Node& declared = *this_pd->children[0];
+            const Node* object = &declared;
+            if (declared.kind == NodeKind::ReferenceType) {
+                declared.punct_id = PunctuatorId::Amp;
+                object = ast_helpers::child_at(declared, 0);
+            }
+            takes_const_closure = object == &declared
+                || (object && object->kind == NodeKind::QualifiedType && object->keyword_id == KeywordId::Const);
+            auto closure = std::make_unique<Node>();
+            closure->kind = NodeKind::UnaryOp;
+            closure->punct_id = PunctuatorId::Star;
+            closure->start_loc = le.start_loc;
+            closure->end_loc = le.end_loc;
+            auto pointer = std::make_unique<Node>();
+            pointer->kind = NodeKind::ThisExpr;
+            pointer->keyword_id = KeywordId::This;
+            pointer->int_value = 2;   // (not the enclosing object that `[this]` captures)
+            pointer->start_loc = le.start_loc;
+            pointer->end_loc = le.end_loc;
+            closure->children.push_back(std::move(pointer));
+            if (this_pd->children.size() == 2) this_pd->children.push_back(std::move(closure));
             this_pd->kind = NodeKind::VarDecl;
             this_pd->keyword_id = KeywordId::Invalid;
             self_decl = std::move(this_pd);
@@ -762,7 +788,7 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
     // #2111 — [expr.prim.lambda.closure]: an implicit-object call
     // operator is const unless the lambda is mutable. Carry that cv
     // on the ordinary function node so lookup and lowering agree.
-    if (lambda_call_operator_is_const(le)) {
+    if (lambda_call_operator_is_const(le) || takes_const_closure) {
         fd->keyword_id = KeywordId::Const;
     }
     fd->start_loc = le.start_loc;

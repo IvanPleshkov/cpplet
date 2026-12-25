@@ -2278,7 +2278,8 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
     decl->location = fd.start_loc;
     decl->is_noexcept = fd.is_noexcept;
     decl->is_static_member = parent && parent->kind == ScopeKind::Class
-                             && ast_helpers::names_allocation_function(fd.children[1].get());
+                             && ast_helpers::is_static_without_the_keyword(fd);
+    if (ast_helpers::has_explicit_object_parameter(fd)) st.note_explicit_object_function();
     // #1124 — a NON-template function can carry a trailing
     // requires-clause: it is what a constrained member of a class
     // TEMPLATE turns into once the class is instantiated
@@ -2393,7 +2394,8 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
     decl->location = fd.start_loc;
     decl->is_noexcept = fd.is_noexcept;
     decl->is_static_member = parent && parent->kind == ScopeKind::Class
-                             && ast_helpers::names_allocation_function(fd.children[1].get());
+                             && ast_helpers::is_static_without_the_keyword(fd);
+    if (ast_helpers::has_explicit_object_parameter(fd)) st.note_explicit_object_function();
     decl->trailing_constraint_holder = trailing_requires_clause_of(fd);   // #1124, as above
     if (fd.children.size() > 2 && fd.children[2]) {
         scope_clause_of_declaration(st, decl->trailing_constraint_holder, *fd.children[2], parent, decl->trailing_constraint_holder);

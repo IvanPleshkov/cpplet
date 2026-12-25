@@ -787,7 +787,7 @@ struct BodyRewriter {
         // template ([over.match.oper]/1 allows none for a pointer).
         // Already rewritten (a child): left alone.
         if (node->kind == NodeKind::ThisExpr) {
-            if (!node->children.empty()) return;
+            if (!node->children.empty() || node->int_value == 2) return;   // 2: the closure's own
             auto t = std::make_unique<Node>();
             t->kind = NodeKind::ThisExpr;
             t->start_loc = node->start_loc;
@@ -1543,7 +1543,7 @@ bool names_only_an_operand(SymbolTable& st, const Declaration& d, FreeName::Use 
 // enclosing lambda frame, so nested LambdaExprs are descended (unlike
 // in `collect_free_body_names`, where only names of THIS frame matter).
 bool body_uses_this(const Node& n) {
-    if (n.kind == NodeKind::ThisExpr) return true;
+    if (n.kind == NodeKind::ThisExpr && n.int_value != 2) return true;
     if (n.kind == NodeKind::Capture && n.keyword_id == KeywordId::This) {
         return true;
     }

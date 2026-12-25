@@ -13,7 +13,9 @@
           (VarDecl
             (ReferenceType
               (NameRef __lambda_0 -> __lambda_0@18:15))
-            (NameRef self))
+            (NameRef self)
+            (UnaryOp *
+              (ThisExpr)))
           (ReturnStmt
             (BinaryOp +
               (CallExpr -> operator()@18:15

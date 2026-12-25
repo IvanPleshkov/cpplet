@@ -40,6 +40,10 @@ public:
     // `target::` inside the class finds the member function), and this TU
     // is self-interpreted.
     const target::TargetInfo& target_info() const { return target_.info; }
+    // Does the program declare a function with an explicit object parameter
+    // (`int f(this X& self)`)? Asked before each call is read for one.
+    bool has_explicit_object_functions() const { return has_explicit_object_functions_; }
+    void note_explicit_object_function() { has_explicit_object_functions_ = true; }
     // #2300 T4 — the target's C++ ABI: the ONE record layout engine and
     // the member-pointer representation (target/cxx_abi.h).
     const target::CXXABI& cxx_abi() const { return target_.cxx_abi(); }
@@ -508,6 +512,7 @@ private:
     Scope* bound_scope(const Node* ast_node) const;
 
     const target::Target& target_;
+    bool has_explicit_object_functions_ = false;
     mutable std::shared_ptr<semantics::AstLayoutCache> ast_layout_cache_;
     std::vector<std::unique_ptr<Scope>> scopes_;
     std::vector<std::unique_ptr<Declaration>> decls_;
