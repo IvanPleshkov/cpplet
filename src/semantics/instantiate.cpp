@@ -2657,6 +2657,7 @@ void expand_member_alias_templates(NodePtr& n, SymbolTable& st, int depth = 0) {
 NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     NodePtr named = reduce_qname_member_as_written(qname, st);
     expand_member_alias_templates(named, st);
+    if (NodePtr collapsed = named ? collapsed_reference_argument(*named, st) : nullptr) return collapsed;
     return named;
 }
 
@@ -8083,6 +8084,11 @@ void reduce_alias_types_deep(NodePtr& n, SymbolTable& st) {
         rep = try_reduce_alias_template_id(*n, st);
     } else if (n->kind == NodeKind::QualifiedName) {
         rep = try_reduce_qname_member(*n, st);
+    } else if ((n->kind == NodeKind::QualifiedType || n->kind == NodeKind::ReferenceType)
+               && !n->children.empty() && n->children[0]) {
+        // `const AL<T>` and `AL<T>&&` where the alias named a reference.
+        const Node* const named = ast_helpers::peel_cv(n->children[0].get());
+        if (named && named->kind == NodeKind::ReferenceType) rep = collapsed_reference_argument(*n, st);
     }
     if (rep) {
         rep->start_loc = n->start_loc;
@@ -8853,6 +8859,49 @@ canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
         if (NodePtr r = try_reduce_decltype_arg(a, st)) return r;
         return try_reduce_plain_alias_tid(a, st);
     };
+}
+
+NodePtr collapsed_reference_argument(const Node& arg, SymbolTable& st, const Scope* scope) {
+    if (arg.kind != NodeKind::ReferenceType && arg.kind != NodeKind::QualifiedType) return nullptr;
+    std::vector<NodePtr> held;
+    // The reference that `t` names, through cv, which it drops ([dcl.ref]/1).
+    const auto named_reference = [&](const Node* t) -> const Node* {
+        for (int hop = 0; t && hop < 16; ++hop) {
+            t = ast_helpers::peel_cv(t);
+            if (!t || t->kind == NodeKind::ReferenceType) return t;
+            if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName
+                && t->kind != NodeKind::TemplateId && t->kind != NodeKind::DecltypeExpr) return nullptr;
+            const Node* next = t->kind == NodeKind::DecltypeExpr ? t
+                : peel_type_alias_chain(t, st, scope ? scope : &st.root(), st.instance_registry());
+            if (!next || next == t) {
+                NodePtr reduced = t->kind == NodeKind::QualifiedName && args_are_concrete(*t)
+                    ? try_reduce_qname_member(*t, st) : nullptr;
+                if (!reduced) reduced = alias_reduce_hook(st)(*t);
+                if (!reduced) return nullptr;
+                next = reduced.get();
+                held.push_back(std::move(reduced));
+            }
+            t = next;
+        }
+        return nullptr;
+    };
+    const Node* to = &arg;
+    bool rvalue = true;
+    int references = 0;
+    while (const Node* ref = named_reference(to)) {
+        rvalue = rvalue && ref->punct_id == PunctuatorId::LogicalAnd;
+        to = ref->children.empty() ? nullptr : ref->children[0].get();
+        ++references;
+    }
+    const int written = arg.kind == NodeKind::ReferenceType ? 1 : 0;
+    if (references == written || !to || !args_are_concrete(*to)) return nullptr;
+    auto out = std::make_unique<Node>();
+    out->kind = NodeKind::ReferenceType;
+    out->punct_id = rvalue ? PunctuatorId::LogicalAnd : PunctuatorId::Amp;
+    out->start_loc = arg.start_loc;
+    out->end_loc = arg.end_loc;
+    out->children.push_back(deep_copy(*to));
+    return out;
 }
 
 bool template_arg_is_default_filled(const Node& arg) {
@@ -12767,6 +12816,11 @@ Instance* materialize_one(const Node& template_decl,
     std::vector<NodePtr> mapping_reduced_storage;
     for (const auto& kv : effective_mapping) {
         const Node* v = kv.second;
+        if (NodePtr collapsed = v ? collapsed_reference_argument(*v, st) : nullptr) {
+            mapping_reduced_storage.push_back(std::move(collapsed));
+            reduced_mapping[kv.first] = mapping_reduced_storage.back().get();
+            continue;
+        }
         if (v && v->kind == NodeKind::TemplateId) {
             if (NodePtr reduced = try_reduce_alias_template_id(*v, st)) {
                 // aliasdecl — an alias template whose type-id IS a
@@ -12854,6 +12908,14 @@ Instance* materialize_one(const Node& template_decl,
         reduced_mapping[kv.first] = v;
     }
     effective_mapping = std::move(reduced_mapping);
+    for (auto& pack : combined_pack) {
+        for (const Node*& v : pack.second) {
+            NodePtr collapsed = v ? collapsed_reference_argument(*v, st) : nullptr;
+            if (!collapsed) continue;
+            mapping_reduced_storage.push_back(std::move(collapsed));
+            v = mapping_reduced_storage.back().get();
+        }
+    }
     // w11-r2 — [temp.arg.nontype]/2: the value a non-type parameter
     // stands for in the BODY is a converted constant expression of the
     // PARAMETER's type. An integer-literal argument is filed as written

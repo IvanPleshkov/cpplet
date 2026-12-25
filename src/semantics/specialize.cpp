@@ -4334,16 +4334,17 @@ SpecMatch select_specialization(SymbolTable& st,
     const auto& specs = st.specializations_of(&primary);
     if (!specs.empty()) {
         std::vector<const Node*> args = requested_args;
-        std::vector<NodePtr> arrays;
+        std::vector<NodePtr> denoted;
         for (const Node*& a : args) {
-            if (NodePtr array = a ? array_with_element_cv(*a, st) : nullptr) {
-                a = array.get();
-                arrays.push_back(std::move(array));
-            }
+            NodePtr type = a ? array_with_element_cv(*a, st) : nullptr;
+            if (!type && a) type = collapsed_reference_argument(*a, st);
+            if (!type) continue;
+            a = type.get();
+            denoted.push_back(std::move(type));
         }
-        if (!arrays.empty()) {
+        if (!denoted.empty()) {
             SpecMatch out = select_specialization(st, primary, args, through);
-            for (NodePtr& array : arrays) out.mapping_storage.push_back(std::move(array));
+            for (NodePtr& type : denoted) out.mapping_storage.push_back(std::move(type));
             return out;
         }
     }

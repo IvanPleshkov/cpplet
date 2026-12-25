@@ -246,6 +246,13 @@ private:
 // registry under different keys and downstream lookups miss.
 canonical::PreSpellHook alias_reduce_hook(SymbolTable& st);
 
+// [dcl.ref]/6 and /1 for a template argument: `L&&` and `const L` with
+// `using L = int&` are `int&`, also when `L` is an alias template, a member type
+// or a `decltype`. The key spells it so; a specialisation is matched with, and a
+// body gets, this type. Null when `arg` is no `&`, `&&` or cv over a reference.
+// Names are looked up from `scope`, without one from the global scope.
+NodePtr collapsed_reference_argument(const Node& arg, SymbolTable& st, const Scope* scope = nullptr);
+
 // #2791 — ONE template argument spelled exactly as an instance KEY
 // spells it (`spell_canonical`'s per-argument contract): an integral
 // non-type argument by value against its parameter `param` (null: none

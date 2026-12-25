@@ -1,0 +1,52 @@
+// [dcl.ref]/6: `L&&` with `using L = int&` is `int&`, and cv over a
+// reference is dropped (/1), as an argument of a template too.
+template <class T> T&& dv();
+template <class T> struct K { static constexpr int v = 0; };
+template <class T> struct K<T&> { static constexpr int v = 1; };
+template <class T> struct K<T&&> { static constexpr int v = 2; };
+template <class T> struct K<const T&> { static constexpr int v = 3; };
+template <class T> constexpr int k = 0;
+template <class T> constexpr int k<T&> = 1;
+template <class T> constexpr int k<T&&> = 2;
+template <class T> constexpr int k<const T&> = 3;
+template <class T> concept Lvalue = K<T>::v == 1;
+
+template <class T> struct Names { using L = T&; using R = T&&; using P = T; };
+template <class T> using AL = T&;
+template <class T> using AR = T&&;
+template <class T> using Deref = decltype(*dv<T&>());
+using L = int&;
+using R = int&&;
+using CL = const int&;
+typedef int (&Array)[3];
+
+static_assert(K<L&&>::v == 1 && k<L&&> == 1 && Lvalue<L&&>);
+static_assert(K<L&>::v == 1 && K<R&>::v == 1 && K<R&&>::v == 2);
+static_assert(K<CL&&>::v == 3 && k<CL&> == 3 && K<Array&&>::v == 1);
+static_assert(K<const L>::v == 1 && K<const R>::v == 2 && k<volatile CL> == 3);
+static_assert(K<Names<int>::L&&>::v == 1 && K<Names<int&>::R&&>::v == 1 && K<Names<int>::R&&>::v == 2);
+static_assert(K<Names<L&&>::P>::v == 1 && K<Names<L&&>::R>::v == 1);
+static_assert(K<AL<int>&&>::v == 1 && K<AR<int&>&&>::v == 1 && K<AR<int>&&>::v == 2);
+static_assert(K<Deref<int*>&&>::v == 1 && k<decltype(*dv<int*&>())&&> == 1);
+
+// The body gets the collapsed type, whichever spelling asks for it first.
+template <class T> int category() { return K<T>::v * 10 + k<T&&>; }
+template <class... T> int sum() { return (K<T>::v + ... + 0); }
+template <class T> struct Wrap { static constexpr int v = K<T&&>::v; };
+
+// The specialisation decides what runs.
+template <class T> struct Reads;
+template <class T> struct Reads<T&> { static int f(T& x) { return x; } };
+template <class T> struct Reads<T&&> { static int f(T&& x) { return -x; } };
+
+int main() {
+    if (category<L&&>() != 11 || category<L>() != 11 || category<int&>() != 11) return 50;
+    if (category<R&&>() != 22 || category<int&&>() != 22) return 51;
+    if (category<const L>() != 11 || category<CL&&>() != 33) return 52;
+    if (sum<L&&, R&&, CL&, int>() != 1 + 2 + 3) return 53;
+    if (Wrap<L>::v != 1 || Wrap<L&&>::v != 1 || Wrap<int>::v != 2) return 54;
+    int a = 7;
+    if (Reads<L&&>::f(a) != 7 || Reads<Deref<int*>&&>::f(a) != 7) return 55;
+    if (Reads<R&&>::f(5) != -5) return 56;
+    return 42;
+}
