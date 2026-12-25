@@ -13,8 +13,8 @@ namespace {
 // already-built `InitList`. The leading `.` is unambiguous in those
 // contexts — there's no expression that legally starts with a bare
 // `.` outside of member access, and member access always has an
-// Expr to the LEFT of the dot (handled by the earlier-priority
-// `member-access` rule, which leaves `.` alone here).
+// Expr to the LEFT of the dot, while a designator is the first entry
+// or stands behind a `,`: `r.k = 6, r.j = 3;` in a block holds none.
 //
 // Must run BEFORE `binary-op` so the `=` between the field name
 // and the value isn't claimed as a BinaryOp(=).
@@ -32,6 +32,8 @@ public:
         const Node* eq = peek(p, i, 2);
         const Node* init = peek(p, i, 3);
         if (!is_punct(dot, PunctuatorId::Dot)) return {};
+        if (const Node* before = i > 0 ? peek(p, i, -1) : nullptr;
+            before && !is_punct(before, PunctuatorId::Comma)) return {};
         if (!name || name->kind != NodeKind::NameRef) return {};
         if (!is_punct(eq, PunctuatorId::Assign)) return {};
         if (!init || !is_expr_kind(init->kind)) return {};

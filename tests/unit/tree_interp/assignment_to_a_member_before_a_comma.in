@@ -1,0 +1,32 @@
+// `r.k = 6, r.j = 3;`: `.k = 6 ,` in braces was read as a designated initializer
+// ([dcl.init.aggr]) also behind an operand, in every block.
+// g++ and clang++: 42.
+struct R { int k; int j; R* next; R& self() { return *this; } };
+R g;
+R& global() { return g; }
+int statement() { R r{}; r.k = 6, r.j = 3; return r.k * 10 + r.j; }
+int returned() { R r{}; return r.k = 6, r.j = 2; }
+int subscript() { R r[2]{}; r[1].k = 6, r[0].j = 1; return r[1].k + r[0].j; }
+int called() { global().k = 5, g.self().j = 2, (g).next = &g; return g.next->k + g.j; }
+int labelled(int v) {
+    R r{};
+    switch (v) { case 1: r.k = 6, r.j = 2; break; default: r.j = 1, r.k = v; }
+    if (r.k == 6) x: r.k = 7, r.j += 1; else r.j = 5, r.k = 4;
+    return r.k * 10 + r.j;
+}
+int thrown() { R r{}; try { throw r.k = 6, r.k + 1; } catch (int e) { return e; } }
+int elements() { R r{}; int a[] = {r.k = 6, r.j = 3}; return a[0] * 10 + a[1] + r.k; }
+int designated() {
+    R r = {.k = 1, .j = 2}, s{.k = r.k = 5, .next = &r};
+    return r.k * 100 + s.k * 10 + s.j + (s.next == &r);
+}
+template <class T> int in_a_template() { T r{}; r.k = 6, r.j = 3; auto l = [&] { return r.j = 4, r.k; }; return l() * 10 + r.j; }
+
+int main() {
+    if (statement() != 63 || returned() != 2 || subscript() != 7 || called() != 7) return 50;
+    if (labelled(1) != 73 || labelled(2) != 45) return 51;
+    if (thrown() != 6 || elements() != 69) return 52;
+    if (designated() != 551) return 53;
+    if (in_a_template<R>() != 64) return 54;
+    return 42;
+}
