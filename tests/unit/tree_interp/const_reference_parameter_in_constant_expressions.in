@@ -1,0 +1,43 @@
+// A call of a constexpr function whose parameters or result are references to
+// `const`, where a constant is required: an enumerator, an alignment, the bound of
+// an array, a template argument, a constraint ([expr.const]).
+template<class T> constexpr const T& greater(const T& a, const T& b) { return a < b ? b : a; }
+constexpr int sum(int a, const int& b) { return a + b; }
+constexpr int up_to(const int& n) {
+    int s = 0;
+    for (int i = 1; i <= n; ++i) s += i;
+    return s;
+}
+enum class Level { low = 1, high = 5 };
+constexpr int number(const Level& l) { return int(l); }
+
+template<class T> constexpr unsigned long size = sizeof(T);
+template<int N> struct Constant { static constexpr int v = N; };
+constexpr int three = int(3);
+
+enum { from_call = greater(three, 2), from_level = number(Level::high) };
+struct alignas(greater(size<char>, size<long long>)) Aligned { char c; };
+template<class A, class B> struct Buffer {
+    enum { length = greater(size<A>, size<B>) };
+    char bytes[greater(size<A>, size<B>)];
+};
+template<bool B, class T> struct enable_if {};
+template<class T> struct enable_if<true, T> { using type = T; };
+template<class A, class B> typename enable_if<(greater(size<A>, size<B>) > 4), int>::type chosen() { return 1; }
+template<class A, class B> typename enable_if<!(greater(size<A>, size<B>) > 4), int>::type chosen() { return 2; }
+template<class A, class B> requires (greater(size<A>, size<B>) > 4) int constrained() { return 1; }
+template<class A, class B> int constrained() { return 2; }
+
+int main() {
+    if (from_call != 3 || from_level != 5) return 50;
+    if (alignof(Aligned) != alignof(long long) && alignof(Aligned) != 8) return 51;
+    if (Buffer<short, long long>::length != 8 || sizeof(Buffer<short, char>) != 2) return 52;
+    if (chosen<char, long long>() != 1 || chosen<char, int>() != 2) return 53;
+    if (constrained<char, long long>() != 1 || constrained<char, int>() != 2) return 54;
+    int array[sum(1, three)];
+    if (sizeof(array) != 4 * sizeof(int)) return 55;
+    int another[sum(1, int(2))];
+    if (sizeof(another) != 3 * sizeof(int)) return 56;
+    if (Constant<up_to(4)>::v != 10 || Constant<sum(three, three)>::v != 6) return 57;
+    return 42;
+}

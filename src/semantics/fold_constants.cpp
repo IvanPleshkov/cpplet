@@ -1870,6 +1870,15 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
         if (!as) as = enum_underlying_type(*ed, storage, ti);
         return as ? cast_to_builtin(ti, as, v) : FoldedValue{};
     };
+    // A reference to `const` reads what it is bound to, and nothing changes that
+    // through it (`std::max(a, b)`).
+    const auto referent = [](const Node* t) {
+        return t->kind == NodeKind::ReferenceType && !t->children.empty() && t->children[0]
+                && t->children[0]->kind == NodeKind::QualifiedType
+                && t->children[0]->keyword_id == KeywordId::Const
+            ? t->children[0].get() : t;
+    };
+    if (ret_type) ret_type = referent(ret_type);
     auto returned = [&](const FoldedValue& v) {
         if (!ret_type) return v;
         const FoldedValue r = cast_to_builtin(ti, ret_type, v);
@@ -1925,8 +1934,11 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
             // promotes; only casts and comparisons read it). A value
             // the folder cannot give leaves it unbound, as before.
             FoldedValue held;
-            if (enum_decl_of_type(param->children[0].get()))
-                held = as_enum_value(param->children[0].get(), eval(*arg, depth, ctx_of_arg));
+            const Node* const type = referent(param->children[0].get());
+            if (enum_decl_of_type(type))
+                held = as_enum_value(type, eval(*arg, depth, ctx_of_arg));
+            else if (type != param->children[0].get())
+                held = cast_to_builtin(ti, type, eval(*arg, depth, ctx_of_arg));
             bound.emplace_back(param, held);
             continue;
         }
