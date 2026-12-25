@@ -1,0 +1,41 @@
+// `f(c * [&] { … }())`: behind `*` stands a lambda-introducer, not the bound of an unnamed
+// parameter `C*[]` ([expr.prim.lambda], [dcl.name]).
+namespace n { constexpr int c = 2; }
+int id(int x) { return x; }
+int second(int, int y) { return y; }
+struct Q { int v; Q(int k) : v(k) {} };
+struct S { int k = 7; };
+int pointers(const char*[]) { return 1; }
+int pointers(S*[2], int) { return 2; }
+int release(S** p) { const int k = p[1] == nullptr ? 42 : 0; delete[] p; return k; }
+template <class T> struct Bound { static constexpr int v = 0; };
+template <class T> struct Bound<T*[2]> { static constexpr int v = 42; };
+
+int main() {
+    int a = 21;
+    const int c = 2;
+    if (id(n::c * [&] { return a; }()) != 42) return 50;
+    if (id(c * [&] { return a; }()) != 42) return 51;
+    if (id(c * [a] { return a; }()) != 42) return 52;
+    if (id(c * [] { return 21; }()) != 42) return 53;
+    if (second(0, n::c * [&] { return a; }()) != 42) return 54;
+    Q q(n::c * [&] { return a; }());
+    if (q.v != 42) return 55;
+    int s(n::c * [&]() -> int { return a; }());
+    if (s != 42) return 56;
+    if (id(1 + n::c * [&] { return a; }()) != 43) return 57;
+    if (id(c * [](int k) mutable { return k; }(21)) != 42) return 58;
+    if (id(c * []<class T>(T k) { return k; }(21)) != 42) return 59;
+    if (id(c * [] mutable { return 21; }()) != 42) return 60;
+    if (id(c * [] -> int { return 21; }()) != 42) return 61;
+
+    const char* texts[1] = {};
+    S* objects[2] = {};
+    if (pointers(texts) != 1) return 62;
+    if (pointers(objects, 0) != 2) return 63;
+    if (release(new S*[2]{}) != 42) return 64;
+    if (release(new S*[2]()) != 42) return 65;
+    if (Bound<S*[2]>::v != 42) return 66;
+    if (sizeof(S*[2]) != 2 * sizeof(void*)) return 67;
+    return 42;
+}

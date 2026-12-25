@@ -466,6 +466,12 @@ public:
         if (name && name->kind == NodeKind::BracketGroup
             && (p.kind == NodeKind::ParenGroup || array_template_arg
                 || p.kind == NodeKind::TemplateArgList)) {
+            // `f(c * [&] { … }())`: a lambda-introducer, no bound.
+            const Node* const behind = peek(p, i, 3);
+            if (behind && (behind->kind == NodeKind::Block || behind->kind == NodeKind::ParenGroup
+                           || behind->kind == NodeKind::ParenExpr || is_punct(behind, PunctuatorId::Less)
+                           || is_punct(behind, PunctuatorId::Arrow) || is_kw(behind, KeywordId::Mutable)))
+                return {};
             if (i > 0) {
                 const Node* prev = peek(p, i, -1);
                 if (prev && is_expr_kind(prev->kind)) return {};
