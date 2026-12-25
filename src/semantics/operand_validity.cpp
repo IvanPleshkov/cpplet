@@ -357,12 +357,25 @@ private:
         return class_provably_has_no_conversion_function(*cls.named, st_);
     }
 
+    // `int[2](x)`: `x` initialises the first element, the others are initialised from nothing
+    // ([dcl.init.general]/16.5).
+    bool array_refuses(const TypeView& to, const Operand& from) {
+        const TypeView element = under(to);
+        if (from.function_set || from.view.kind == Kind::Void) return true;
+        if (element.kind == Kind::Array) return from.view.kind != Kind::Unknown;
+        const Node* const bound = to.core->children.size() > 1 ? to.core->children[1].get() : nullptr;
+        if (element.kind == Kind::Class && bound && bound->kind == NodeKind::IntegerLit && bound->int_value > 1
+            && default_refused(element, /*braced=*/true)) return true;
+        return initialises(*element.core, element, from, /*copy=*/true) == false;
+    }
+
     // [expr.static.cast]
     bool static_cast_refused(const Node& target, const Operand& from) {
         const TypeView to = view(target);
         const TypeView& f = from.view;
         if (to.kind == Kind::Unknown || (to.kind == Kind::Void && to.ref == TypeView::None)) return false;
-        if (to.ref == TypeView::None && (to.kind == Kind::Function || to.kind == Kind::Array)) return true;
+        if (to.ref == TypeView::None && to.kind == Kind::Function) return true;
+        if (to.ref == TypeView::None && to.kind == Kind::Array) return array_refuses(to, from);
         if (to.ref == TypeView::None && to.kind == Kind::Class && semantics::class_is_abstract(*to.named)) return true;
         if (from.function_set)
             return to.kind == Kind::Arithmetic || to.kind == Kind::Enum || to.kind == Kind::Null;
@@ -405,7 +418,9 @@ private:
         if (!one) return false;
         if (!*one) return true;
         // A value of a type that is no class has no cv ([expr.type]/2).
-        return to_lvalue ? !lvalue || drops_cv(f, to) : lvalue && drops_cv(f, to);
+        // `const int (&)[3]` binds an xvalue ([dcl.init.ref]/5.3).
+        const bool binds_an_xvalue = to.kind == Kind::Array && to.is_const && !to.is_volatile;
+        return to_lvalue ? (!lvalue && !binds_an_xvalue) || drops_cv(f, to) : lvalue && drops_cv(f, to);
     }
 
     // [expr.const.cast]
@@ -560,6 +575,11 @@ private:
         const Operand from = operand(*args[0]);
         if (!braced) return to.kind != Kind::Class || to.ref != TypeView::None ? cast_refused(target, from) : false;
         if (to.kind == Kind::Void) return true;
+        if (to.kind == Kind::Array && to.ref == TypeView::None) {   // braces around a row may be left out
+            TypeView element = to;
+            for (int depth = 0; element.kind == Kind::Array && depth < 16; ++depth) element = under(element);
+            return args[0]->kind != NodeKind::StringLit && scalar_refuses(*element.core, element, from, true);
+        }
         if (to.ref == TypeView::LValue && from.literal && !to.is_const && to.kind != Kind::Unknown) return true;
         return scalar_refuses(target, to, from, /*braced=*/true);
     }
@@ -602,10 +622,13 @@ private:
             if (element.kind == Kind::Class) return default_refused(element, braced);
             return !init && (to.is_const || element.is_const);   // [dcl.init.general]/7.4
         }
-        if (to.kind == Kind::Array || init->children.size() != 1 || !init->children[0]
+        if (init->children.size() != 1 || !init->children[0]
             || init->children[0]->is_pack || init->children[0]->kind == NodeKind::PackExpansion
             || init->children[0]->kind == NodeKind::InitList) return false;
         const Operand from = operand(*init->children[0]);
+        if (to.kind == Kind::Array)
+            return init->children[0]->kind != NodeKind::StringLit
+                && (braced ? scalar_refuses(*element.core, element, from, true) : array_refuses(to, from));
         if (to.kind == Kind::Class) {
             Node made;   // `X(args)` or `X{args}`
             made.kind = NodeKind::CallExpr;

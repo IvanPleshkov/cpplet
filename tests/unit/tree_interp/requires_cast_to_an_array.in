@@ -1,0 +1,25 @@
+// [dcl.init.general]/16.5: `static_cast<int[2]>(x)` initialises the first element from `x` and the
+// others from nothing; `new int[2](x)` and `U{x}` ask the element too.
+template <class T> T&& dv() noexcept;
+struct K { int k; };
+struct ToInt { operator int(); };
+struct FromInt { FromInt(int); };
+struct Both { Both(); Both(int); };
+struct Explicit { explicit Explicit(int); };
+
+template <class T, class U> concept Cast = requires(T a) { static_cast<U>(a); };
+template <class T, class U> concept CastR = requires { static_cast<U>(dv<T>()); };
+template <class T, class U> concept New = requires(T a) { new U(a); };
+template <class T, class U> concept Braces = requires(T a) { U{a}; };
+
+int main() {
+    if (!Cast<int, int[1]> || !Cast<int, int[]> || !Cast<int, int[3]> || !Cast<char, const int[2]>) return 50;
+    if (Cast<int*, int[1]> || Cast<K, int[1]> || Cast<decltype(nullptr), int[2]>) return 51;
+    if (Cast<int, int[2][2]> || Cast<int(&)[2], int[2]> || Cast<const char(&)[4], char[4]>) return 52;
+    if (!Cast<ToInt, int[2]> || Cast<const ToInt&, int[2]> || Cast<int, K[1]> || !Cast<K&, K[1]>) return 53;
+    if (!Cast<int, Both[2]> || !Cast<int, FromInt[1]> || Cast<int, FromInt[2]> || Cast<int, Explicit[1]>) return 54;
+    if (!CastR<int[3], const int(&)[3]> || CastR<int[3], int(&)[3]> || !CastR<int[3], int(&&)[3]>) return 55;
+    if (!New<int, int[2]> || New<int*, int[2]> || New<K, int[1]> || New<int, FromInt[2]>) return 56;
+    if (!Braces<int, int[2]> || Braces<int*, int[2]> || Braces<K, int[1]> || !Braces<int, int[2][2]>) return 57;
+    return 42;
+}
