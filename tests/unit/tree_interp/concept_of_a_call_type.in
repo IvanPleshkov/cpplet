@@ -1,0 +1,65 @@
+// Outside every template a concept-id reads the type of a call that is one of its arguments:
+// `Same<decltype(f(2)), long>`.
+#include <compare>
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> concept Same = same<A, B>;
+template <class A> concept Long = same<A, long>;
+template <class A> concept Reads = requires(A a) { a + 1; };
+template <class A, class B> concept Compares = requires(const A& a, const B& b) {
+  { a <=> b } -> Same<std::strong_ordering>;
+  { b <=> a } -> Same<std::strong_ordering>;
+};
+struct Empty {};
+long f(int a) { return a; }
+auto g(int a) { return a + 1L; }
+auto h(int a) -> long { return a; }
+template <class T> T id(T a) { return a; }
+template <class T> auto deduced(T a) { return a; }
+template <class T> auto trailing(T a) -> decltype(a + 1) { return a; }
+Empty empty(int) { return {}; }
+namespace n {
+struct A {};
+auto g(int a) { return a + 1L; }
+long found(A, int);
+}
+int found(int, int);
+struct S {
+  template <class T> static auto s(T a) { return a; }
+  static auto t(long a) { return a; }
+  auto m(int a) { return a + 1L; }
+  bool own() { return Long<decltype(m(2))> && Long<decltype(t(2))> && Long<decltype(s(2L))> && !Long<decltype(s(2))>; }
+};
+template <class T> struct D {
+  T v;
+  template <class U> auto operator<=>(const D<U>& o) const { return v <=> o.v; }
+  template <class U> auto operator-(const D<U>& o) const { return v - o.v; }
+  template <class U> auto operator()(const D<U>& o) const { return o.v; }
+};
+template <class T, class U> auto minus(const D<T>& a, const D<U>& b) { return a.v - b.v; }
+template <class T> int of(T a) { return Long<decltype(f(a))> && Long<decltype(deduced(a))> ? 1 : 2; }
+static_assert(Long<decltype(f(2))> && Same<decltype(g(2)), long>);
+static_assert(!Same<decltype(g(2)), int>);
+constexpr bool at_namespace_scope = Long<decltype(n::g(2))>;
+int main() {
+  if (!Long<decltype(f(2))> || Same<decltype(f(2)), int>) return 50;
+  if (!Long<decltype(g(2))> || Same<decltype(g(2)), int>) return 51;
+  if (!Long<decltype(h(2))>) return 52;
+  if (!Long<decltype(id(2L))> || Long<decltype(id(2))>) return 53;
+  if (!Long<decltype(deduced(2L))> || Long<decltype(deduced(2))>) return 54;
+  if (!Long<decltype(trailing(2L))> || Long<decltype(trailing(2))>) return 55;
+  if (!Long<decltype(n::g(2))> || !at_namespace_scope) return 56;
+  if (!Long<decltype(found(n::A{}, 2))> || Long<decltype(found(1, 2))>) return 57;
+  if (!Long<decltype(S::s(2L))> || !Long<decltype(S::t(2))> || !Long<decltype(S().m(2))> || !S().own()) return 58;
+  auto closure = [](int a) { return a + 1L; };
+  if (!Long<decltype(closure(2))> || Same<decltype(closure(2)), int>) return 59;
+  if (!Long<decltype(D<int>{} - D<long>{})> || Long<decltype(D<int>{} - D<int>{})>) return 60;
+  if (!Same<decltype(D<int>{} <=> D<long>{}), std::strong_ordering>) return 61;
+  if (!Compares<D<int>, D<long>>) return 62;
+  if (!Long<decltype(minus(D<int>{}, D<long>{}))> || !Long<decltype(D<int>{}(D<long>{}))>) return 63;
+  if (!Reads<decltype(g(2))> || Reads<decltype(empty(2))>) return 64;
+  if constexpr (Same<decltype(g(2)), long>) { } else return 65;
+  if constexpr (requires { requires Long<decltype(deduced(2))>; }) return 66;
+  if (of(2L) != 1 || of(2) != 2) return 67;
+  return 42;
+}

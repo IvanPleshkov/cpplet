@@ -28461,13 +28461,18 @@ UnevaluatedPick unevaluated_pick_of(const PickResult& pick, SymbolTable& st,
     // exactly this key answers, once its slot is deduced; with none yet,
     // `object_call_template_winner` records the request for the resolve
     // fixpoint to file through the one request path (#1618), and the
-    // next inference of the same operand finds it. A member template
-    // (whose instance is keyed under its class instance) stays unanswered.
+    // next inference of the same operand finds it. The instance of a member
+    // template is keyed under the class instance that declares it; one of a
+    // plain class inside a class instance stays unanswered.
+    const Declaration* const owner = d->owning_scope && d->owning_scope->kind == ScopeKind::Class
+        ? d->owning_scope->owning_decl : nullptr;
+    const bool of_instance = owner && owner->is_specialization;
     if (type_contains_auto_anchor(*ret) && d->owning_scope
-        && d->owning_scope->kind != ScopeKind::Class
+        && (d->owning_scope->kind != ScopeKind::Class || of_instance
+            || (owner && !scope_inside_template(owner->owning_scope)))
         && d->template_decl_node && st.instance_registry()) {
         const Declaration* inst = object_call_template_winner(
-            pick, nullptr, st, *st.instance_registry());
+            pick, of_instance ? owner : nullptr, st, *st.instance_registry());
         const Node* ifn = inst ? inst->ast_node : nullptr;
         if (ifn && (ifn->kind == NodeKind::FuncDef
                     || ifn->kind == NodeKind::FuncDecl)

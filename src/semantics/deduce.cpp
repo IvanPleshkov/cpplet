@@ -11219,6 +11219,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 for (const Declaration* d : *hit) {
                     if (!d || !d->ast_node) continue;
                     if (d->is_template) continue;
+                    // A specialization that another call made is chosen through its template.
+                    if (d->is_specialization && d->specialization_of
+                        && std::find(hit->begin(), hit->end(), d->specialization_of) != hit->end()) continue;
                     if (d->ast_node->kind != NodeKind::FuncDef
                         && d->ast_node->kind != NodeKind::FuncDecl) {
                         continue;

@@ -610,7 +610,15 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
             args_in = args_pre.get();
         }
     }
-    SubstitutionResult sub = substitute(*args_in, outer_mapping, outer_packs, st.target_info());
+    // Outside every template there is nothing to substitute, and `decltype(f(2))` keeps the
+    // functions that its names were resolved to.
+    SubstitutionResult sub;
+    if (outer_mapping.empty() && outer_packs.empty() && !tree_has_dependent_name_ref(*args_in)) {
+        sub.ok = true;
+        sub.tree = deep_copy(*args_in);
+    } else {
+        sub = substitute(*args_in, outer_mapping, outer_packs, st.target_info());
+    }
     if (!sub.ok || !sub.tree) return false;
     // Nested alias spellings survive substitution verbatim
     // (`const remove_reference_t<int&>&`); reduce them so the
