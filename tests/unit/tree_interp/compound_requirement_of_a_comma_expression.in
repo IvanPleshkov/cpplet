@@ -1,0 +1,34 @@
+// [expr.prim.req.compound]/1: the expression in the braces may have the comma operator, whose type is the one of the
+// right operand.
+template <class A, class B> constexpr bool Same = false; template <class A> constexpr bool Same<A, A> = true;
+template <class A, class B> concept Is = Same<A, B>;
+template <class T> T&& dv() noexcept;
+struct S { int m; int g() noexcept; char h(); }; struct Own {};
+template <class T, class U> struct Pair { T a; U b; };
+template <class T, class U> int g(T, U); template <class T, class U> char* h(T) noexcept;
+
+template <class T, class U> concept Plain = requires { { dv<T&>(), dv<U&>() } -> Is<U&>; };
+template <class T, class U> concept First = requires { { dv<T&>(), dv<U&>() } -> Is<T&>; };
+template <class T, class U> concept Names = requires(T a, U b) { { a, b } -> Is<U&>; };
+template <class T, class U> concept Three = requires(T a, U b) { { a, b, 1 } -> Is<int>; { b, a = a } -> Is<T&>; };
+template <class T, class U> concept Calls = requires(T a, U b) { { g(a, b), h<T, U>(a) } -> Is<char*>; { Pair<T, U>{a, b}, b } -> Is<U&>; };
+template <class T, class U> concept Angles = requires(T a, U b) { { a < b, b > a } -> Is<bool>; { (void)a, U(b) } -> Is<U>; };
+template <class T, class U> concept Quiet = requires(T a, U b) { { h<T, U>(a), b } noexcept; };
+template <class T, class U> concept Loud = requires(T a, U b) { { g(a, b), b } noexcept; };
+template <class T, class U> concept Throws = requires(T a, U b) { { b, g(a, b) } noexcept -> Is<int>; };
+template <class T, class U> concept Bad = requires(T a, U b) { { a.nothing, b }; };
+template <class T, class U> concept Worse = requires(T a, U b) { { b, a.nothing }; };
+template <class T> concept Members = requires(T s) { { s.m, s.g() } noexcept -> Is<int>; { s.g(), s.h() } -> Is<char>; };
+
+int main() {
+    if (!Plain<int, char> || First<int, char> || !First<int, int> || !Plain<S, int> || First<S, int>) return 50;
+    if (!Names<int, char*> || !Names<S, int>) return 51;
+    if (!Three<int, long> || !Three<char, int*>) return 52;
+    if (!Calls<int, long> || !Angles<int, long>) return 53;
+    if (!Quiet<int, long> || Loud<int, long> || Throws<int, long>) return 54;
+    if (Bad<int, long> || Worse<int, long>) return 55;
+    if (!Members<S> || Members<Own>) return 57;
+    int i = 0; char c = 0;
+    if (!requires { { i, c } -> Is<char&>; } || requires { { c, i } -> Is<char&>; }) return 58;
+    return 42;
+}

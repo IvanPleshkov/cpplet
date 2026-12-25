@@ -39,6 +39,24 @@ static bool behind_template_parameters_of_lambda(Node& p, std::size_t i) {
     return false;
 }
 
+// `{ a, b } -> C;`: the expression of a compound requirement has the comma operator
+// ([expr.prim.req.compound]/1); no `;` ends it, which `comma-stmt` waits for.
+static void fold_commas_of_requirements(Node& body) {
+    for (auto& requirement : body.children) {
+        if (!requirement || requirement->kind != NodeKind::Block) continue;
+        auto& parts = requirement->children;
+        const auto comma_at = [&](std::size_t j) { return is_punct(parts[j].get(), PunctuatorId::Comma); };
+        bool whole = parts.size() >= 3 && parts.size() % 2 == 1;
+        for (std::size_t j = 0; whole && j < parts.size(); ++j)
+            whole = parts[j] && (j % 2 == 1 ? comma_at(j) : is_expr_kind(parts[j]->kind));
+        if (!whole) continue;
+        auto comma = fresh(NodeKind::CommaExpr, *parts.front(), *parts.back());
+        for (std::size_t j = 0; j < parts.size(); j += 2) comma->children.push_back(std::move(parts[j]));
+        parts.clear();
+        parts.push_back(std::move(comma));
+    }
+}
+
 std::optional<Match> try_match(Node& p, std::size_t i) {
     const Node* k = peek(p, i);
     if (!is_kw(k, KeywordId::Requires)) return std::nullopt;
@@ -172,6 +190,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         }
         rep->children.push_back(std::move(params));
     }
+    fold_commas_of_requirements(*p.children[cur]);
     rep->children.push_back(std::move(p.children[cur]));
     return Match{std::move(rep), cur + 1 - i};
 }
