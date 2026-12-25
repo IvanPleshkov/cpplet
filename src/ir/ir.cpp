@@ -477,6 +477,7 @@ static bool alloc_fn_defined(const Function& f) {
 
 void class_alloc_overloads(const Class* cls, std::string_view want,
                            std::vector<const Function*>& out) {
+    cls = allocation_scope(cls);
     if (!cls) return;
     for (const Function* m : cls->methods)
         if (m && m->name == want && m->owning_class == cls && !m->is_template_instance)
@@ -511,7 +512,10 @@ const Function* find_usual_class_dealloc_fn(const Class* cls, std::string_view w
     // [expr.delete]/10.2: the preferred kind eliminates the other, when any
     // preferred one is found.
     const int a = extended_align ? (any_aligned ? 1 : 0) : (any_plain ? 0 : 1);
-    const Function* r = pick[a][0] ? pick[a][0] : pick[a][1];
+    // [dcl.fct.def.coroutine]/12: the state of a coroutine goes to the one
+    // with a size, when there are both.
+    const bool sized_first = allocation_scope(cls) != cls;
+    const Function* r = pick[a][sized_first] ? pick[a][sized_first] : pick[a][!sized_first];
     if (sized) *sized = r && r == pick[a][1];
     if (aligned) *aligned = r && a == 1;
     return r;

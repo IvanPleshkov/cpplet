@@ -274,6 +274,7 @@ static std::vector<const Node*> alloc_templates_of(const Class& cls, std::string
 
 // Does the class, or the base its lookup goes on to, declare one?
 static bool class_has_alloc_template(const Class* cls, std::string_view want) {
+    cls = ir::allocation_scope(cls);
     if (!cls) return false;
     if (!alloc_templates_of(*cls, want).empty()) return true;
     for (const Function* m : cls->methods)
@@ -841,6 +842,7 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
 void Lowerer::class_alloc_candidates(Class* cls, std::string_view want,
                                      const std::vector<const Node*>& args, const Node& n,
                                      std::vector<AllocCandidate>& out) {
+    cls = const_cast<Class*>(ir::allocation_scope(cls));
     if (!cls) return;
     for (const Function* m : cls->methods)
         if (m && m->name == want && m->owning_class == cls && !m->is_template_instance)
@@ -1022,7 +1024,25 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
         candidates.push_back(c);
         program_owned |= defined && !is_storage_form(*f);
     }
+    // The new-expression without its new-placement, as above.
+    const auto without_placement = [&] {
+        Node& mn = const_cast<Node&>(n);
+        NodePtr held = std::move(mn.children[0]);
+        mn.children.erase(mn.children.begin());
+        mn.is_pack = false;
+        mn.int_value = 0;
+        IrNodePtr out = lower_new_expr(mn);
+        mn.is_pack = true;
+        mn.int_value = 4;
+        mn.children.insert(mn.children.begin(), std::move(held));
+        return out;
+    };
+    // [dcl.fct.def.coroutine]/9: when no allocation function takes the
+    // parameters of the coroutine, its frame's is given the size only.
+    const bool may_drop_args = elem->kind == TypeKind::Struct
+                               && ir::allocation_scope(elem->class_def) != elem->class_def;
     if (!program_owned) {
+        if (may_drop_args) return without_placement();
         if (args.size() == 1) return nullptr;
         return placeholder(n, "no usable `operator new` takes the arguments of this "
                               "new-placement");
@@ -1062,6 +1082,7 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
         });
         if (wins) best = c->fn;
     }
+    if (fits.empty() && may_drop_args) return without_placement();
     if (args.size() == 1 && (fits.empty() || (best && is_storage_form(*best)))) {
         placed_arg_ = std::move(lowered[0].value);
         return nullptr;
@@ -1078,19 +1099,9 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
             return placeholder(n, "a default argument of `operator new` didn't lower");
         args.push_back(lowered.back().ast);
     }
-    // The new-expression without its new-placement, as above.
-    Node& mn = const_cast<Node&>(n);
-    NodePtr held = std::move(mn.children[0]);
-    mn.children.erase(mn.children.begin());
-    mn.is_pack = false;
-    mn.int_value = 0;
-    const Node* held_pending = placement_new_pending_;
-    placement_new_pending_ = &n;
-    IrNodePtr out = lower_new_expr(mn);
+    const Node* held_pending = std::exchange(placement_new_pending_, &n);
+    IrNodePtr out = without_placement();
     placement_new_pending_ = held_pending;
-    mn.is_pack = true;
-    mn.int_value = 4;
-    mn.children.insert(mn.children.begin(), std::move(held));
     if (!out) return out;
     // [expr.new]/28-29 — the placement deallocation function with the same
     // extra parameters, given the same arguments: names, addresses of names

@@ -5841,6 +5841,43 @@ bool destruction_does_nothing(SymbolTable& st, const Node* t, const Scope* at) {
     return true;
 }
 
+// `*this` and the parameters of the coroutine `fd`, the arguments its frame's
+// allocation function takes after the size when the promise class declares
+// one that does ([dcl.fct.def.coroutine]/9); null when it declares none.
+NodePtr frame_allocation_args(SymbolTable& st, const Node& fd, const Scope* func_scope,
+                              bool member_coro, const Declaration* promise_cls) {
+    bool takes_more = false;
+    for (const Declaration* f : class_functions(st, promise_cls, "operator new")) {
+        const Node* fn = f->ast_node;
+        takes_more = takes_more || f->is_template
+                     || (fn && fn->children.size() >= 3 && fn->children[2]
+                         && fn->children[2]->children.size() > 1);
+    }
+    if (!takes_more) return nullptr;
+    auto args = make_node(NodeKind::CommaExpr, fd);
+    if (member_coro) {
+        auto deref = make_node(NodeKind::UnaryOp, fd);
+        deref->punct_id = PunctuatorId::Star;
+        deref->children.push_back(make_node(NodeKind::ThisExpr, fd));
+        args->children.push_back(std::move(deref));
+    }
+    if (fd.children.size() >= 3 && fd.children[2] && fd.children[2]->kind == NodeKind::ParamList)
+        for (const NodePtr& p : fd.children[2]->children) {
+            if (!p || p->kind != NodeKind::ParamDecl) continue;
+            const Node* name = p->children.size() >= 2 ? p->children[1].get() : nullptr;
+            Declaration* decl = nullptr;
+            if (const auto* hits = name ? func_scope->find_direct(name->text) : nullptr)
+                for (Declaration* d : *hits)
+                    if (d && d->ast_node == p.get()) decl = d;
+            if (!decl) return nullptr;
+            args->children.push_back(make_name_ref(name->text, fd));
+            args->children.back()->resolved_decl = decl;
+        }
+    if (args->children.empty()) return nullptr;
+    if (args->children.size() == 1) return std::move(args->children[0]);
+    return args;
+}
+
 // Build the ramp body for the original FuncDef. The ramp:
 //   __CoroFrame_<fn>* __frame = new __CoroFrame_<fn>;
 //   __frame->state = 0;
@@ -5859,13 +5896,21 @@ bool destruction_does_nothing(SymbolTable& st, const Node* t, const Scope* at) {
 //   }
 // The parameter copies come before the promise ([dcl.fct.def.coroutine]/13),
 // and an exception before the initial suspend point ends what exists (/5, /11).
+//
+// `new` and `delete` of the frame look their functions up in the promise class
+// (/9, /12: ir.h `allocation_scope`). An `operator new` there that takes more
+// than the size is given the parameters, `new (*this, p…) __CoroFrame_<fn>`;
+// when none takes them, the lowering drops them. A promise class with
+// `get_return_object_on_allocation_failure` (/10) has, behind the `new`,
+//   if (!__frame) return <that function>();
 NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
                           std::string_view frame_class_name,
                           std::string_view resume_fn_name,
                           bool member_coro,
                           const Node* promise_type,
                           bool promise_ctor_args,
-                          bool promise_ctor_this) {
+                          bool promise_ctor_this,
+                          const Declaration* promise_cls) {
     const Node& src = fd;
     auto out = make_block(src);
 
@@ -5881,6 +5926,11 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
     new_expr->kind = NodeKind::NewExpr;
     new_expr->start_loc = src.start_loc;
     new_expr->end_loc = src.end_loc;
+    if (NodePtr args = frame_allocation_args(st, fd, func_scope, member_coro, promise_cls)) {
+        new_expr->is_pack = true;   // a new-placement
+        new_expr->int_value = 4;
+        new_expr->children.push_back(std::move(args));
+    }
     new_expr->children.push_back(make_name_ref(frame_class_name, src));
 
     auto frame_var = make_var_decl(std::move(frame_ptr_type),
@@ -5890,6 +5940,20 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
     out->children.push_back(std::move(frame_var));
     Declaration* ramp_frame =
         register_local(st, func_scope, st.intern("__frame"), frame_var_ref);
+
+    const std::vector<const Declaration*> on_failure =
+        class_functions(st, promise_cls, "get_return_object_on_allocation_failure");
+    if (!on_failure.empty()) {
+        auto callee = make_name_ref(on_failure[0]->name, src);
+        callee->resolved_decl = const_cast<Declaration*>(on_failure[0]);
+        auto none = make_node(NodeKind::UnaryOp, src);
+        none->punct_id = PunctuatorId::LogicalNot;
+        none->children.push_back(frame_ref(ramp_frame, src));
+        auto when = make_node(NodeKind::IfStmt, src);
+        when->children.push_back(std::move(none));
+        when->children.push_back(make_return_stmt(make_call(std::move(callee), {}, src), src));
+        out->children.push_back(std::move(when));
+    }
 
     // 1a. __cpplet_coro_init(__frame);  — the frame is one of this class
     {
@@ -6819,7 +6883,8 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
                                        frame_class_name, resume_fn_name,
                                        !owner_class.empty()
                                            && !static_member_fn(*fn_decl) && !hidden_friend,
-                                       promise_type, promise_ctor_args, promise_ctor_this);
+                                       promise_type, promise_ctor_args, promise_ctor_this,
+                                       promise_cls);
     st.bind_node_scope(fd.children[3].get(), func_scope);
 
     fn_decl->is_coroutine = false;  // rewrite consumed it

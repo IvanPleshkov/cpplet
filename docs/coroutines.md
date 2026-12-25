@@ -115,15 +115,12 @@ disturb the existing tiers.
     (`co_yield ranges::elements_of(other_gen)`) for generator
     chaining. Out of scope.
 
-11. **`get_return_object_on_allocation_failure`** — the no-throw
-    allocation path: if defined on the promise type, call it
-    instead of throwing on alloc failure. Cpplet's `new` doesn't
-    fail (the interp's `std::vector` grows or aborts), so this is
-    moot until B7 codegen.
+11. ✅ **`get_return_object_on_allocation_failure`** — called when the
+    `operator new` of the promise type returns null. (A global
+    `operator new(size, nothrow)` is not asked for.)
 
-12. **Allocator-aware promise** — `operator new(size, args…)` on the
-    promise type for per-coroutine custom allocators. Same: moot
-    pre-B7.
+12. ✅ **Allocator-aware promise** — `operator new(size, args…)` on the
+    promise type, templates included (#3353).
 
 13. **Per-state destruction in `destroy()`** — standard says
     `destroy()` runs the dtors of locals live at the current
@@ -207,10 +204,6 @@ Out of scope (deferred to a later pass — call out under "Deferred"):
 - Symmetric transfer's tail-call optimization. We honour the calling
   convention semantically (resume the returned handle) but don't
   optimise the host stack.
-- `get_return_object_on_allocation_failure` (no-throw allocation).
-  We always go through throwing `operator new`.
-- Allocator-aware promise (`operator new(size, args…)`). Plain
-  `new`/`delete` only.
 - Concept-constrained `awaitable` validation diagnostics. We accept
   any shape that follows the member-set; missing members surface as
   ordinary lookup errors at lowering time.
@@ -630,10 +623,13 @@ expression.
 
 ### Frame allocation
 
-Promise-class-aware:
-1. If `Promise::operator new(size_t)` exists, use it.
+Promise-class-aware (`ir::allocation_scope` names the promise class of a
+frame class, for each lookup of an allocation function):
+1. If the promise class declares `operator new`, the one that takes
+   `(size_t[, *this], params…)`, else the one that takes the size.
 2. Else use global `::operator new(size_t)`.
-3. (Skipped: `get_return_object_on_allocation_failure`.)
+3. A null result is the call of `get_return_object_on_allocation_failure`,
+   when the promise class has it.
 
 Destruction (on `coroutine_handle::destroy()` or natural completion):
 1. Run cleanup for whichever state the frame is in. State `K`'s
@@ -1104,10 +1100,6 @@ shippable" cut points are between tiers — Tier 0+1 lands quietly
 - **Symmetric transfer optimisation** — we honour the `coroutine_handle`-
   returning `await_suspend` contract, but call `.resume()` directly
   rather than tail-calling. Stack depth limit applies.
-- **`get_return_object_on_allocation_failure`** — implies a
-  no-throw allocation path; not wired.
-- **Allocator-aware `operator new(size, args…)`** — promise's
-  per-coroutine custom allocator. Skipped.
 - **`std::generator`'s `ranges::elements_of` recursive yield** —
   needs a yield-of-generator awaitable; not on the critical path.
 - **Diagnostic polish** — concept-style "this type doesn't satisfy

@@ -2835,6 +2835,16 @@ inline bool member_ctor_owns_nsdmi(const Class* k) {
     return k && k->member_nsdmi_ctor_owned;
 }
 
+// The class in whose scope the allocation and deallocation functions of an
+// object of class `cls` are looked up: `cls`, and for the frame of a
+// coroutine the promise class ([dcl.fct.def.coroutine]/9, /12).
+inline const Class* allocation_scope(const Class* cls) {
+    if (!cls || cls->leaf.substr(0, 12) != "__CoroFrame_") return cls;
+    for (const Field& f : cls->fields)
+        if (f.name == "promise" && f.type && f.type->kind == TypeKind::Struct) return f.type->class_def;
+    return cls;
+}
+
 // The class-scope allocation function named `want` ("operator new" /
 // "operator delete") that `cls` sees, or null when neither `cls` nor
 // any of its bases defines one. #689 / #709.
@@ -2848,6 +2858,7 @@ inline bool member_ctor_owns_nsdmi(const Class* k) {
 // uses to pick a destructor.
 inline Function* find_class_alloc_fn(const Class* cls,
                                      std::string_view want) {
+    cls = allocation_scope(cls);
     if (!cls) return nullptr;
     for (Function* m : cls->methods) {
         if (m && m->body && m->name == want && m->owning_class == cls)

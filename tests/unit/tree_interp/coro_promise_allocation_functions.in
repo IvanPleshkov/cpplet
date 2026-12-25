@@ -1,0 +1,103 @@
+// [dcl.fct.def.coroutine]/9, /10, /12: the frame of a coroutine comes from the `operator new`
+// of the promise class, which is given the parameters when it takes them, and goes to its
+// `operator delete`; when the allocation fails, the promise class makes the result.
+#include <coroutine>
+#include <cstddef>
+#include <cstdlib>
+
+int made = 0, freed = 0, how = 0;
+std::size_t size_made = 0, size_freed = 0;
+
+template <class Alloc> struct Task {
+    struct promise_type : Alloc {
+        Task get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+
+struct Plain {
+    static void* operator new(std::size_t n) { ++made; size_made = n; return std::malloc(n); }
+    static void operator delete(void* p) { ++freed; std::free(p); }
+};
+struct Sized {
+    static void* operator new(std::size_t n) { ++made; size_made = n; return std::malloc(n); }
+    static void operator delete(void* p) { how = 100; std::free(p); }
+    static void operator delete(void* p, std::size_t n) { ++freed; size_freed = n; std::free(p); }
+};
+struct Pool { char bytes[2000]; std::size_t used = 0; } pool;
+struct FromPool {
+    static void* operator new(std::size_t n, Pool& p, int k) { ++made; how = k; void* r = p.bytes + p.used; p.used += n; return r; }
+    static void* operator new(std::size_t n) { how = -1; return std::malloc(n); }
+    static void operator delete(void* p) { ++freed; if (p < pool.bytes || p >= pool.bytes + 2000) std::free(p); }
+};
+struct Generic {
+    template <class... Args> static void* operator new(std::size_t n, Args&... args) { ++made; how = sizeof...(Args); return std::malloc(n); }
+    static void operator delete(void* p) { ++freed; std::free(p); }
+};
+
+Task<Plain> plain(int a) { co_await std::suspend_never{}; (void)a; }
+Task<Sized> sized(int a, double d) { co_await std::suspend_always{}; (void)a, (void)d; }
+Task<FromPool> pooled(Pool&, int) { co_return; }
+Task<FromPool> not_pooled(int) { co_return; }
+Task<Generic> generic(int, long, char) { co_return; }
+template <class T> Task<Generic> of_template(T) { co_return; }
+
+struct S {
+    int k;
+    struct WithObject {
+        static void* operator new(std::size_t n, S& s, int k) { ++made; how = s.k + k; return std::malloc(n); }
+        static void operator delete(void* p) { ++freed; std::free(p); }
+    };
+    Task<WithObject> member(int) { how += k; co_return; }
+};
+
+struct Fallible {
+    struct promise_type {
+        static void* operator new(std::size_t n) noexcept { ++made; return how ? nullptr : std::malloc(n); }
+        static void operator delete(void* p) { ++freed; std::free(p); }
+        static Fallible get_return_object_on_allocation_failure() { return {-1}; }
+        Fallible get_return_object() { return {1}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    int state;
+};
+int ran = 0;
+Fallible fallible() { ++ran; co_return; }
+
+struct Throws { Throws() = default; Throws(const Throws&) { throw 7; } };
+Task<Plain> copies(Throws) { co_return; }
+
+int main() {
+    plain(1).h.resume();
+    if (made != 1 || freed != 1 || size_made < sizeof(Task<Plain>::promise_type)) return 50;
+    auto t = sized(1, 2);
+    t.h.resume();
+    if (made != 2 || freed != 1) return 51;
+    t.h.destroy();
+    if (freed != 2 || size_freed != size_made || how) return 52;
+    pooled(pool, 5).h.destroy();
+    if (made != 3 || freed != 3 || how != 5 || !pool.used) return 53;
+    not_pooled(5).h.destroy();
+    if (made != 3 || freed != 4 || how != -1) return 54;
+    generic(1, 2, 'c').h.resume();
+    if (made != 4 || freed != 5 || how != 3) return 55;
+    of_template("x").h.resume();
+    if (made != 5 || freed != 6 || how != 1) return 56;
+    S s{30};
+    s.member(4).h.resume();
+    if (made != 6 || freed != 7 || how != 64) return 57;
+    how = 0;
+    if (fallible().state != 1 || made != 7 || freed != 8 || ran != 1) return 58;
+    how = 1;
+    if (fallible().state != -1 || made != 8 || freed != 8 || ran != 1) return 59;
+    try { copies(Throws()); return 60; } catch (int) {}
+    if (made != 9 || freed != 9) return 61;
+    return 42;
+}
