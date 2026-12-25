@@ -4058,22 +4058,22 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
         t_operator_member_call = saved_op_call;
     }
     if (!non_member) return member_answer;
-    // A set with BOTH halves is the full operator ranker's
-    // (resolve_operator's member-vs-free comparison) — declined. One
+    // A set with BOTH halves is compared whole (`choose_operator`). One
     // whose non-member half is provably not viable for these
     // operands (`operator_candidates`, the resolver's own lookup and
-    // ranking) is the member half alone.
-    if (member_answer) {
-        {
-            std::vector<const Node*> operands;
-            for (const auto& c : expr.children) operands.push_back(c.get());
-            if (postfix) operands.push_back(free_args->children[0].get());   // `0`
-            if (operator_non_members_provably_unviable(
-                    st, operator_candidates(st, operands, scope, name, registry),
-                    operands, scope, registry))
-                return member_answer;
+    // ranking) is the member half alone, and the other way round.
+    if (left_has_members) {
+        std::vector<const Node*> operands;
+        for (const auto& c : expr.children) operands.push_back(c.get());
+        if (postfix) operands.push_back(free_args->children[0].get());   // `0`
+        const OperatorCandidates both = operator_candidates(st, operands, scope, name, registry);
+        if (member_answer && operator_non_members_provably_unviable(st, both, operands, scope, registry))
+            return member_answer;
+        if (member_answer || !both.complete || both.any_member_viable) {
+            const OperatorChoice choice = choose_operator(expr, st, scope);
+            if (!choice.function || choice.rewritten) return nullptr;
+            if (choice.member) return member_answer;
         }
-        return nullptr;
     }
     // The non-member half alone: `a @ b` is `operator@(a, b)`, `@a`
     // `operator@(a)`, `a@` `operator@(a, 0)` — ranked by the one

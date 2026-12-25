@@ -2272,7 +2272,7 @@ ConstraintResult eval_requires_expr(const Node& re,
         if (const_builtin_mutation_target(e, st, eval_scope)
             || assignment_provably_deleted(e, st, eval_scope, access_scope)
             || expression_provably_selects_deleted(e, st, eval_scope, access_scope)
-            || compound_assignment_provably_ambiguous(e, st, eval_scope)) return false;
+            || choose_operator(e, st, eval_scope, definition_scope ? &e : nullptr).ill_formed) return false;
         // [expr.sizeof]/1, [expr.alignof]/1: no incomplete type.
         if ((e.kind == NodeKind::SizeofExpr || e.kind == NodeKind::SizeofType)
             && e.children.size() == 1 && e.children[0]

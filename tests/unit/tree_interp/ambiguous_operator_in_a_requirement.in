@@ -1,0 +1,165 @@
+// [over.match.oper], [over.match.best.general]/2: an operator expression that no function is
+// the best for is ill-formed, and so a requirement on it is not satisfied. The type of an
+// operator with members and non-members is what the best of them returns.
+template <class T> T& lv();
+template <class T> T&& rv();
+template <class T, class U> struct same { static constexpr bool value = false; };
+template <class T> struct same<T, T> { static constexpr bool value = true; };
+template <int N> struct R { int n = N; };
+struct X { X(int) {} };
+
+#define CAN(name, e) template <class T> constexpr bool name = requires(T a, const T c) { e; };
+CAN(add, a + 1)
+CAN(add_const, c + 1)
+CAN(add_long, a + 1L)
+CAN(neg, -a)
+CAN(deref, *a)
+CAN(address, &a)
+CAN(index, a[1])
+CAN(call, a(1))
+CAN(assign, a += 1)
+CAN(comma, (a, 1))
+CAN(both, a && 1)
+CAN(equal, a == 1)
+CAN(unequal, a != 1)
+CAN(less, a < 1)
+CAN(own, a + a)
+CAN(own_equal, a == a)
+
+// Two functions, each better for no argument.
+struct A {};
+R<1> operator+(const A&, long);
+R<2> operator+(const A&, char);
+R<1> operator+=(A&, long);
+R<2> operator+=(A&, char);
+R<1> operator,(A&, long);
+R<2> operator,(A&, char);
+R<1> operator&&(A&, long);
+R<2> operator&&(A&, char);
+bool operator==(const A&, long);
+bool operator==(const A&, char);
+bool operator<(const A&, long);
+bool operator<(const A&, char);
+
+// Unary: the object by value and by reference.
+struct U {};
+R<1> operator-(U);
+R<2> operator-(const U&);
+R<1> operator*(U);
+R<2> operator*(U&);
+R<1> operator&(U);
+R<2> operator&(const U&);
+
+// Members.
+struct M {
+    R<1> operator+(long);
+    R<2> operator+(char);
+    R<1> operator[](long);
+    R<2> operator[](char);
+    R<1> operator()(long);
+    R<2> operator()(char);
+    R<1> operator-();
+};
+
+// A member and a function: `m + 1` has the better object, `(m, long)` the better argument.
+struct B {
+    R<1> operator+(X);
+    R<3> operator-() const;
+};
+R<2> operator+(const B&, long);
+struct C {
+    R<1> operator+(long);
+};
+R<2> operator+(const C&, int);
+R<2> operator-(B&);
+
+// Templates that are not ordered, and an ordered pair.
+namespace one {
+struct T1 {};
+template <class T> R<1> operator+(const T1&, T);
+template <class T> R<2> operator+(T, int);
+}
+namespace two {
+struct T2 {};
+template <class T> R<1> operator+(const T&, int);
+template <class T> R<2> operator+(T&, int);
+template <class T> R<1> operator-(T);
+template <class T> requires same<T, T2>::value R<2> operator-(T);
+}
+using one::T1;
+using two::T2;
+
+// Hidden friends of two bases.
+struct F1 { friend R<1> operator+(const F1&, int) { return {}; } };
+struct F2 { friend R<2> operator+(const F2&, int) { return {}; } };
+struct F : F1, F2 {};
+// Members of two bases: the lookup is ambiguous.
+struct G1 { R<1> operator+(int); };
+struct G2 { R<2> operator+(long); };
+struct G : G1, G2 {};
+struct H : G1, G2 { using G1::operator+; using G2::operator+; };
+// A member that hides the one of the base is no candidate for it.
+struct K1 { R<1> operator+(int); };
+struct K : K1 { R<2> operator+(int&&) const = delete; };
+struct L : K1 { R<2> operator+(int*); };
+
+// The rewritten candidates: `x == y` and `y == x` of one member that is not const.
+struct E1 { bool operator==(const E1&); };
+struct E2 { bool operator==(const E2&) const; };
+struct E3 { bool operator==(int) const; };
+struct E4 {};
+bool operator==(const E4&, long);
+bool operator==(char, const E4&);
+struct E5 {};
+bool operator==(const E5&, long);
+bool operator==(const E5&, char);
+bool operator!=(const E5&, int);
+
+static_assert(!add<A> && !add_const<A> && add_long<A> && !assign<A> && !both<A>);
+static_assert(!equal<A> && !unequal<A> && !less<A>);
+static_assert(!neg<U> && !deref<U>);
+static_assert(!add<M> && add_long<M> && !index<M> && !call<M> && neg<M>);
+static_assert(!add<B> && add_const<B> && !add<C> && add_const<C> && neg<B>);
+static_assert(!add<T1> && add<T2> && neg<T2>);
+static_assert(!add<F> && add<F1> && !add<G> && add<G1> && add<H>);
+static_assert(!add<K> && !add<L>);
+static_assert(own_equal<E2> && equal<E3> && unequal<E3> && equal<E4> && unequal<E4>);
+static_assert(!equal<E5> && unequal<E5>);
+static_assert(!own<A> && !add<U> && !add_const<M>);
+
+// The type.
+template <class T> using sum = decltype(lv<T>() + 1);
+template <class T> using sum_const = decltype(lv<const T>() + 1);
+template <class T, class = sum<T>> constexpr int has_sum(int) { return 1; }
+template <class T> constexpr int has_sum(long) { return 0; }
+struct S { R<1> operator+(int); R<1> operator-(); };
+R<2> operator+(const S&, long);
+R<2> operator-(const S&);
+struct V { R<1> operator+(double); };
+R<2> operator+(V&, int);
+static_assert(same<sum<S>, R<1>>::value && same<sum_const<S>, R<2>>::value);
+static_assert(same<sum<V>, R<2>>::value);
+static_assert(same<decltype(-lv<S>()), R<1>>::value && same<decltype(-lv<const S>()), R<2>>::value);
+static_assert(same<sum_const<C>, R<2>>::value && same<decltype(lv<C>() + 1L), R<1>>::value);
+static_assert(same<decltype(-lv<B>()), R<2>>::value && same<decltype(-lv<const B>()), R<3>>::value);
+static_assert(same<sum<T2>, R<2>>::value && same<sum_const<T2>, R<1>>::value);
+static_assert(same<decltype(-lv<T2>()), R<2>>::value);
+static_assert(has_sum<S>(0) == 1 && has_sum<C>(0) == 0 && has_sum<A>(0) == 0 && has_sum<M>(0) == 0);
+
+template <class T> int which() {
+    if constexpr (requires(T a) { a + 1; }) return 1;
+    else return 2;
+}
+
+int main() {
+    if (which<A>() != 2) return 50;
+    if (which<S>() != 1) return 51;
+    if (which<M>() != 2) return 52;
+    if (which<F>() != 2) return 53;
+    if (which<C>() != 2) return 54;
+    if (which<T1>() != 2) return 55;
+    if (which<T2>() != 1) return 56;
+    if (which<int>() != 1) return 57;
+    if (which<int*>() != 1) return 58;
+    return 42;
+}

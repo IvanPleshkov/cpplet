@@ -7260,6 +7260,7 @@ struct StandardSequence {
     int reference = 0;           // 1 an lvalue reference, 2 an rvalue reference
     bool binds_rvalue = false;   // a temporary included
     bool binds_function = false;
+    bool any_object = false;     // the object of a member without a ref-qualifier ([over.ics.rank]/3.2.3)
     TypeShape yields;            // the parameter's type, a reference's referent
 };
 
@@ -7563,7 +7564,7 @@ int compare_standard_sequences(const StandardSequence& a, const StandardSequence
         }
     }
     if (!a.reference || !b.reference) return 0;
-    if (a.reference != b.reference) {
+    if (a.reference != b.reference && !a.any_object && !b.any_object) {
         if (a.binds_function && b.binds_function) return a.reference == 1 ? -1 : 1;   // /3.2.4
         const StandardSequence& r = a.reference == 2 ? a : b;
         if (r.binds_rvalue) return &r == &a ? -1 : 1;          // /3.2.3
@@ -21890,6 +21891,7 @@ OperatorCandidates operator_candidates(SymbolTable& st,
     for (const Declaration* d : out.members)
         if (operator_candidate_may_be_viable(st, d, true, args, args_read, scope)) {
             out.any_viable = true;
+            out.any_member_viable = true;
             break;
         }
     for (const Declaration* d : out.non_members)
@@ -32527,38 +32529,123 @@ bool no_more_specialized(const Declaration& a, const Declaration& b, std::size_t
     return differ;
 }
 
+// How the object of type `at` reaches the implicit object parameter of `member`
+// ([over.match.funcs.general]/4, /5).
+StandardSequence object_sequence(const Node& at, refbind::Category category, const Declaration& member,
+                                 SymbolTable& st, const Scope* scope) {
+    StandardSequence s;
+    const std::optional<TypeShape> from = type_shape(
+        at.kind == NodeKind::ReferenceType && !at.children.empty() ? *at.children[0] : at, st, scope);
+    const Declaration* const cls = member.owning_scope ? member.owning_scope->owning_decl : nullptr;
+    if (!from || from->levels.size() != 1 || !from->is_class || !cls || member.is_static_member
+        || category == refbind::Category::Unknown) return s;
+    const bool same = from->named == cls || from->named->ast_node == cls->ast_node;
+    if (!same && !class_derives(from->named, cls, st)) return s;
+    const MemberRefQual ref = member_ref_qual(&member);
+    const bool lvalue = category == refbind::Category::LValue;
+    const unsigned cv = (member.is_const_method ? kCvConst : 0u)
+        | (member.ast_node->is_volatile_method ? kCvVolatile : 0u);
+    s.yields = *from;
+    s.yields.named = cls;
+    s.yields.levels[0].cv = cv;
+    s.reference = ref == MemberRefQual::Rvalue ? 2 : 1;
+    s.binds_rvalue = !lvalue;
+    s.any_object = ref == MemberRefQual::None;
+    if (!same) {
+        s.rank = kRankConversion;
+        s.identity = false;
+        s.from_class = from->named;
+        s.to_class = cls;
+    }
+    const bool binds = (from->levels[0].cv & ~cv) == 0
+        && (ref == MemberRefQual::None || (ref == MemberRefQual::Rvalue ? !lvalue : lvalue || cv == kCvConst));
+    s.state = binds ? StandardSequence::State::Viable : StandardSequence::State::NotViable;
+    return s;
+}
+
+// A candidate function of a call or an operator expression.
+struct CallCandidate {
+    const Declaration* decl = nullptr;
+    bool of_object = false;   // the first argument is the object of this member, `a` in `a + 1`
+    bool rewritten = false;   // `operator==` for `a != b` ([over.match.oper]/3.4)
+    bool reversed = false;    // its first parameter takes the second operand
+};
+
+// Which of two templates is more specialized for `arguments` operands: negative for `a`, 0 for
+// neither, nothing when that is not known.
+std::optional<int> order_of_templates(const CallCandidate& a, const CallCandidate& b, std::size_t arguments,
+                                      SymbolTable& st) {
+    const Node* const ta = a.decl->template_decl_node;
+    const Node* const tb = b.decl->template_decl_node;
+    if (!ta || !tb || a.reversed != b.reversed || a.of_object != b.of_object) return std::nullopt;
+    if (a.of_object) --arguments;
+    if (partial_order_equivalent(*ta, *tb, st.target_info(), arguments)) {
+        const bool constrained = a.decl->associated_constraints() || b.decl->associated_constraints();
+        if (constrained && constraints_may_order(*ta, *tb)) return std::nullopt;
+        return 0;
+    }
+    for (const Declaration* d : {a.decl, b.decl}) {
+        if (!plain_signature(*d, /*bounds=*/true, a.of_object)) return std::nullopt;
+        for (int i = 0; i < param_count(*d); ++i)
+            if (!type_is_modelled(param_type_at(*d, i), d, st, d->owning_scope)) return std::nullopt;
+    }
+    return int{is_more_specialized(*tb, *ta, st.target_info(), arguments)}
+        - int{is_more_specialized(*ta, *tb, st.target_info(), arguments)};
+}
+
 // The call has no best function ([over.match.best.general]/2), or that one is `barred`: but for the
 // `refused` ones and for templates that cannot be the best, every conversion is known, and none of
 // the other functions is better than all others. One that is declared after the call, which only
 // argument-dependent lookup finds, is not known to be a candidate. `callee` is null for a member,
-// of the object `receiver`.
-bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions, const Node* callee,
-               const std::vector<const Node*>& args, const std::vector<NodePtr>& arg_types,
-               const Scope* scope, const std::function<bool(const Declaration*)>& refused,
-               const ObjectArg* receiver, const std::function<bool(const Declaration*)>& barred) {
-    if (functions.size() < 2 || args.empty() || args_may_be_bit_fields(args, st, scope)) return false;
-    std::vector<const Declaration*> viable, templates;
+// of the object `receiver`, and for an operator, which has `ranked`.
+struct RankedCandidates {
+    std::vector<CallCandidate> viable;
+    std::vector<std::vector<ArgumentSequence>> sequences;   // of `viable`
+    std::size_t best = SIZE_MAX;                            // provably; the call is no tie then
+    bool none = false;                                      // provably no candidate is viable
+};
+bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions, const Node* callee,
+                    const std::vector<const Node*>& args, const std::vector<NodePtr>& arg_types,
+                    const Scope* scope, const std::function<bool(const CallCandidate&)>& refused,
+                    const ObjectArg* receiver, const std::function<bool(const Declaration*)>& barred,
+                    RankedCandidates* ranked = nullptr) {
+    if (functions.size() < (ranked ? 1 : 2) || args.empty()) return false;
+    std::vector<const Node*> integral;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::optional<TypeShape> shape = arg_types[i]
+            ? type_shape(strip_cv_ref(*arg_types[i]), st, scope) : std::nullopt;
+        if (!shape || (shape->levels.size() == 1 && !shape->is_class)) integral.push_back(args[i]);
+    }
+    if (args_may_be_bit_fields(integral, st, scope)) return false;
+    std::vector<const Declaration*> declared;
+    for (const CallCandidate& c : functions) declared.push_back(c.decl);
+    std::vector<CallCandidate> viable;
+    std::vector<const Declaration*> templates;
     std::vector<std::vector<ArgumentSequence>> sequences;
     std::vector<NodePtr> signatures;   // the sequences point into them
-    for (const Declaration* d : functions) {
+    for (const CallCandidate& c : functions) {
+        const Declaration* const d = c.decl;
         if (!d || !d->ast_node) return false;
-        if (instance_beside_its_template(d, functions) || refused(d)) continue;
+        if (instance_beside_its_template(d, declared) || refused(c)) continue;
+        std::vector<const Node*> given = args;   // to the parameters that are written
+        if (c.reversed) std::reverse(given.begin(), given.end());
+        if (c.of_object) given.erase(given.begin());
         const bool ellipsis = (receiver || callee) && !d->is_template && decl_has_c_ellipsis(*d)
             && !param_list_has_pack(*d);
-        const std::size_t fixed = ellipsis ? static_cast<std::size_t>(param_count(*d)) : args.size();
+        const std::size_t fixed = ellipsis ? static_cast<std::size_t>(param_count(*d)) : given.size();
         PickResult made;   // the specialization that the arguments give
         NodePtr signature;
         if (d->is_template) {
             bool undecided = false, constraint_undecided = false, fails = false;
-            const bool deduced = (receiver || callee) && !decl_has_c_ellipsis(*d)
-                && rank_template_candidate(*d, args, st, scope, nullptr, made.template_mapping,
+            const bool deduced = (receiver || callee || ranked) && !decl_has_c_ellipsis(*d)
+                && rank_template_candidate(*d, given, st, scope, nullptr, made.template_mapping,
                                            made.template_pack_mapping, made.mapping_storage, nullptr, nullptr,
                                            &undecided, nullptr, &constraint_undecided, nullptr,
                                            &fails) != kRankIncompat
                 && !undecided && !constraint_undecided;
             if (fails && !undecided && !constraint_undecided) continue;
             made.template_decl = d;
-            const bool read = deduced && !args.empty() && chosen_param_type(made, args.size() - 1, st, signature);
+            const bool read = deduced && !given.empty() && chosen_param_type(made, given.size() - 1, st, signature);
             if (signature) signatures.push_back(std::move(signature));
             if (!read) {
                 templates.push_back(d);
@@ -32567,22 +32654,28 @@ bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions
         } else {
             // Each parameter without an argument has a default one.
             const int least = decl_has_c_ellipsis(*d) && !ellipsis ? -1
-                : param_count(*d) == static_cast<int>(args.size()) ? param_count(*d)
-                : merged_param_count_min(st, *d, functions);
-            if (least < 0 || least > static_cast<int>(args.size())
-                || (!ellipsis && param_count(*d) < static_cast<int>(args.size()))
+                : param_count(*d) == static_cast<int>(given.size()) ? param_count(*d)
+                : merged_param_count_min(st, *d, declared);
+            if (least < 0 || least > static_cast<int>(given.size())
+                || (!ellipsis && param_count(*d) < static_cast<int>(given.size()))
                 || param_list_has_pack(*d) || d->associated_constraints() || !d->owning_scope
                 || (d->owning_scope->kind != ScopeKind::Class && !plain_but_for_constraints(*d))) return false;
         }
         bool twice = false;
-        for (const Declaration* x : viable) {
-            if (x->is_template != d->is_template || (receiver && !takes_the_object_as(*x, *d))
+        for (const CallCandidate& v : viable) {
+            const Declaration* const x = v.decl;
+            if (v.reversed != c.reversed || v.rewritten != c.rewritten || v.of_object != c.of_object
+                || x->is_template != d->is_template
+                || ((receiver || c.of_object) && !takes_the_object_as(*x, *d))
                 || !function_param_lists_equal(d, x, &st.target_info())) continue;
-            if (x->owning_scope != d->owning_scope) return false;
+            if (x->owning_scope != d->owning_scope) {
+                if (ranked) continue;
+                return false;
+            }
             twice = true;
         }
         if (twice) continue;
-        if (!receiver && !viable.empty() && !takes_the_object_as(*viable[0], *d)) return false;
+        if (!receiver && !ranked && !viable.empty() && !takes_the_object_as(*viable[0].decl, *d)) return false;
         if (callee && d->owning_scope->kind != ScopeKind::Class && callee->tu_order != 0
             && d->ast_node->tu_order >= callee->tu_order) {
             const AdlAssociated found = associated_entities(args, st, scope);
@@ -32592,19 +32685,27 @@ bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions
         std::vector<ArgumentSequence> all;
         bool reached = true, known = true;
         for (std::size_t i = 0; reached && known && i < args.size(); ++i) {
-            if (i >= fixed) {   // of a type that no type matters for
+            if (i >= fixed && !ranked) {   // of a type that no type matters for
                 all.push_back({});
                 all.back().ellipsis = true;
                 continue;
             }
-            const Node* const pt = d->is_template ? chosen_param_type(made, i, st, signatures.back())
-                                                  : param_type_at(*d, static_cast<int>(i));
-            if (!pt || (!arg_types[i] && args[i]->kind != NodeKind::InitList) || tree_has_dependent_name_ref(*pt)) {
-                known = false;
-                break;
+            const std::size_t position = c.reversed ? args.size() - 1 - i : i;
+            if (c.of_object && position == 0) {
+                all.push_back({});
+                all.back().standard = object_sequence(*arg_types[i], known_argument_category(
+                    *args[i], *arg_types[i], view_deduced_type(*arg_types[i], st, scope), st, scope), *d, st, scope);
+            } else {
+                const std::size_t at = position - (c.of_object ? 1 : 0);
+                const Node* const pt = d->is_template ? chosen_param_type(made, at, st, signatures.back())
+                                                      : param_type_at(*d, static_cast<int>(at));
+                if (!pt || (!arg_types[i] && args[i]->kind != NodeKind::InitList) || tree_has_dependent_name_ref(*pt)) {
+                    known = false;
+                    break;
+                }
+                all.push_back(argument_sequence(*args[i], arg_types[i] ? *arg_types[i] : *args[i], *pt, st, scope,
+                                                d->owning_scope));
             }
-            all.push_back(argument_sequence(*args[i], arg_types[i] ? *arg_types[i] : *args[i], *pt, st, scope,
-                                            d->owning_scope));
             known = all.back().standard.state != StandardSequence::State::Unknown;
             reached = all.back().standard.state == StandardSequence::State::Viable;
         }
@@ -32614,9 +32715,11 @@ bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions
             continue;
         }
         if (!reached) continue;
-        viable.push_back(d);
+        viable.push_back(c);
         sequences.push_back(std::move(all));
     }
+    bool certain = templates.empty();
+    if (ranked) ranked->none = certain && viable.empty();
     const auto better = [&](std::size_t x, std::size_t y) {
         bool once = false;
         for (std::size_t i = 0; i < args.size(); ++i) {
@@ -32624,30 +32727,59 @@ bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions
             if (order > 0) return false;
             once |= order < 0;
         }
-        const int object = receiver ? compare_object_parameters(*viable[x], *viable[y]) : 0;
+        const Declaration& a = *viable[x].decl;
+        const Declaration& b = *viable[y].decl;
+        const int object = receiver ? compare_object_parameters(a, b) : 0;
         if (object > 0) return false;
-        return once || object < 0
-            || (viable[y]->is_template
-                && !(viable[x]->is_template
-                     && no_more_specialized(*viable[x], *viable[y], args.size())));
+        if (once || object < 0) return true;
+        if (a.is_template != b.is_template) return b.is_template;
+        if (b.is_template) {
+            if (!ranked) return !no_more_specialized(a, b, args.size());
+            const std::optional<int> order = order_of_templates(viable[x], viable[y], args.size(), st);
+            certain = certain && order;
+            if (!order || *order != 0) return !order || *order < 0;   // not known: perhaps this one
+        }
+        if (viable[x].rewritten != viable[y].rewritten) return viable[y].rewritten;   // /2.8, /2.9
+        return viable[y].reversed && !viable[x].reversed;
     };
     for (std::size_t x = 0; x < viable.size(); ++x) {
         bool best = true;
         for (std::size_t y = 0; best && y < viable.size(); ++y) best = x == y || better(x, y);
-        if (best && !(barred && barred(viable[x]))) return false;
+        if (!best || (barred && barred(viable[x].decl))) continue;
+        if (ranked && certain) {
+            ranked->best = x;
+            ranked->viable = std::move(viable);
+            ranked->sequences = std::move(sequences);
+        }
+        return false;
     }
     // No template is better than a function that takes every argument by value as it is (/2.4), nor
     // than such a template if it is no more specialized.
-    return viable.size() > (barred ? 0 : 1) && std::all_of(templates.begin(), templates.end(), [&](const Declaration* d) {
+    if (viable.size() <= (barred ? 0 : 1) || !std::all_of(templates.begin(), templates.end(), [&](const Declaration* d) {
         if (barred && barred(d)) return true;
-        for (std::size_t x = 0; x < viable.size(); ++x)
-            if (takes_the_object_as(*viable[x], *d)
-                && (!viable[x]->is_template
-                    || (callee && no_more_specialized(*d, *viable[x], args.size())))
+        for (std::size_t x = 0; !ranked && x < viable.size(); ++x)
+            if (takes_the_object_as(*viable[x].decl, *d)
+                && (!viable[x].decl->is_template
+                    || (callee && no_more_specialized(*d, *viable[x].decl, args.size())))
                 && std::all_of(sequences[x].begin(), sequences[x].end(), [](const ArgumentSequence& a) {
                        return !a.conversion && !a.null_pointer && !a.ellipsis && a.standard.identity
                            && a.standard.reference == 0; })) return true;
-        return false; });
+        return false; })) return false;
+    if (ranked) {
+        ranked->viable = std::move(viable);
+        ranked->sequences = std::move(sequences);
+    }
+    return true;
+}
+
+bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions, const Node* callee,
+               const std::vector<const Node*>& args, const std::vector<NodePtr>& arg_types,
+               const Scope* scope, const std::function<bool(const Declaration*)>& refused,
+               const ObjectArg* receiver, const std::function<bool(const Declaration*)>& barred) {
+    std::vector<CallCandidate> candidates;
+    for (const Declaration* d : functions) candidates.push_back({d});
+    return candidates_tie(st, candidates, callee, args, arg_types, scope,
+                          [&](const CallCandidate& c) { return refused(c.decl); }, receiver, barred);
 }
 
 // RV-G c6_usable_ifc — [over.best.ics]/4: no implicit conversion takes the argument `arg` of
@@ -33252,6 +33384,105 @@ bool callee_is_object(SymbolTable& st, const Node& name, const Scope* scope, con
     return true;
 }
 
+namespace {
+// The operator expression `a @ b`, `@a` or `a, b`.
+struct OperatorUse {
+    std::string name;
+    std::vector<const Node*> operands;
+    std::vector<std::string> rewritten;   // the other names a comparison looks up
+    bool comparison = false;
+    bool builtin_fallback = false;   // [over.match.oper]/9: `,` and unary `&`
+    Node zero;                       // the operand `x++` passes, [over.inc]/1
+};
+// False where `e` is none, or an assignment.
+bool read_operator_use(const Node& e, SymbolTable& st, const Scope* scope, OperatorUse& use) {
+    use.zero.kind = NodeKind::IntegerLit;
+    use.zero.start_loc = e.start_loc;
+    use.zero.end_loc = e.end_loc;
+    if (e.kind == NodeKind::BinaryOp && e.children.size() == 2
+        && e.children[0] && e.children[1]) {
+        switch (e.punct_id) {
+        case PunctuatorId::Plus: case PunctuatorId::Minus:
+        case PunctuatorId::Star: case PunctuatorId::Slash:
+        case PunctuatorId::Percent: case PunctuatorId::Amp:
+        case PunctuatorId::Pipe: case PunctuatorId::Caret:
+        case PunctuatorId::LeftShift: case PunctuatorId::RightShift:
+        case PunctuatorId::LogicalAnd: case PunctuatorId::LogicalOr:
+        case PunctuatorId::PlusAssign: case PunctuatorId::MinusAssign:
+        case PunctuatorId::StarAssign: case PunctuatorId::SlashAssign:
+        case PunctuatorId::PercentAssign: case PunctuatorId::AmpAssign:
+        case PunctuatorId::PipeAssign: case PunctuatorId::CaretAssign:
+        case PunctuatorId::LeftShiftAssign: case PunctuatorId::RightShiftAssign:
+            break;
+        // The candidates of both operand orders and of the rewritten names
+        // ([over.match.oper]/3.4), each to be refused.
+        case PunctuatorId::NotEqual:
+            use.rewritten.push_back("operator==");
+            use.comparison = true;
+            break;
+        case PunctuatorId::Less: case PunctuatorId::Greater:
+        case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
+            use.rewritten.push_back("operator<=>");
+            use.comparison = true;
+            break;
+        case PunctuatorId::Equal: case PunctuatorId::Spaceship:
+            use.comparison = true;
+            break;
+        default:
+            return false;
+        }
+        use.name = "operator" + std::string(punct_spelling(e.punct_id));
+        use.operands = {e.children[0].get(), e.children[1].get()};
+    } else if (e.kind == NodeKind::UnaryOp && e.children.size() == 1
+               && e.children[0]) {
+        switch (e.punct_id) {
+        case PunctuatorId::Plus: case PunctuatorId::Minus:
+        case PunctuatorId::Tilde: case PunctuatorId::LogicalNot:
+        case PunctuatorId::Star:
+        case PunctuatorId::PlusPlus: case PunctuatorId::MinusMinus:
+            break;
+        case PunctuatorId::Amp:
+            use.builtin_fallback = true;
+            break;
+        default:
+            return false;
+        }
+        use.name = "operator" + std::string(punct_spelling(e.punct_id));
+        use.operands = {e.children[0].get()};
+    } else if (e.kind == NodeKind::PostfixUnaryOp && e.children.size() == 1 && e.children[0]
+               && (e.punct_id == PunctuatorId::PlusPlus
+                   || e.punct_id == PunctuatorId::MinusMinus)) {
+        use.name = "operator" + std::string(punct_spelling(e.punct_id));
+        use.operands = {e.children[0].get(), &use.zero};
+    } else if (e.kind == NodeKind::SubscriptExpr && e.children.size() == 2
+               && e.children[0] && e.children[1]) {
+        use.name = "operator[]";
+        use.operands = {e.children[0].get(), e.children[1].get()};
+    } else if (e.kind == NodeKind::CallExpr && e.children.size() == 2 && e.children[0]
+               && e.children[1] && e.children[1]->kind == NodeKind::ArgList
+               && callee_is_object(st, *ast_helpers::peel_parens(e.children[0].get()), scope)) {
+        // A call through an object, `dv<T&>()(1)`.
+        use.name = "operator()";
+        use.operands = {e.children[0].get()};
+        for (const auto& a : e.children[1]->children) {
+            if (!a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::InitList)
+                return false;
+            use.operands.push_back(a.get());
+        }
+    } else if (e.kind == NodeKind::CommaExpr && e.children.size() >= 2
+               && e.children[0] && e.children[1]) {
+        // The FIRST comma only: `a, b, c` is `(a, b), c`, and the left
+        // operand of the second one is the first one's result.
+        use.name = "operator,";
+        use.operands = {e.children[0].get(), e.children[1].get()};
+        use.builtin_fallback = true;
+    } else {
+        return false;
+    }
+    return !tree_has_dependent_name_ref(e);
+}
+}  // namespace
+
 // #2786 — see overload.h.
 bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const Scope* scope,
                                          const Scope* access_from, bool throwing) {
@@ -33296,96 +33527,12 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
         return any;
     }
     // ── operator expression `a @ b` / `@a` / `a, b` ─────────────────
-    std::string name;
-    std::vector<const Node*> operands;
-    std::vector<std::string> rewritten;   // the other names a comparison looks up
-    bool comparison = false;
-    bool builtin_fallback = false;   // [over.match.oper]/9: `,` and unary `&`
-    Node zero;                       // the operand `x++` passes, [over.inc]/1
-    zero.kind = NodeKind::IntegerLit;
-    zero.start_loc = e.start_loc;
-    zero.end_loc = e.end_loc;
-    if (e.kind == NodeKind::BinaryOp && e.children.size() == 2
-        && e.children[0] && e.children[1]) {
-        switch (e.punct_id) {
-        case PunctuatorId::Plus: case PunctuatorId::Minus:
-        case PunctuatorId::Star: case PunctuatorId::Slash:
-        case PunctuatorId::Percent: case PunctuatorId::Amp:
-        case PunctuatorId::Pipe: case PunctuatorId::Caret:
-        case PunctuatorId::LeftShift: case PunctuatorId::RightShift:
-        case PunctuatorId::LogicalAnd: case PunctuatorId::LogicalOr:
-        case PunctuatorId::PlusAssign: case PunctuatorId::MinusAssign:
-        case PunctuatorId::StarAssign: case PunctuatorId::SlashAssign:
-        case PunctuatorId::PercentAssign: case PunctuatorId::AmpAssign:
-        case PunctuatorId::PipeAssign: case PunctuatorId::CaretAssign:
-        case PunctuatorId::LeftShiftAssign: case PunctuatorId::RightShiftAssign:
-            break;
-        // The candidates of both operand orders and of the rewritten names
-        // ([over.match.oper]/3.4), each to be refused.
-        case PunctuatorId::NotEqual:
-            rewritten.push_back("operator==");
-            comparison = true;
-            break;
-        case PunctuatorId::Less: case PunctuatorId::Greater:
-        case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
-            rewritten.push_back("operator<=>");
-            comparison = true;
-            break;
-        case PunctuatorId::Equal: case PunctuatorId::Spaceship:
-            comparison = true;
-            break;
-        default:
-            return false;
-        }
-        name = "operator" + std::string(punct_spelling(e.punct_id));
-        operands = {e.children[0].get(), e.children[1].get()};
-    } else if (e.kind == NodeKind::UnaryOp && e.children.size() == 1
-               && e.children[0]) {
-        switch (e.punct_id) {
-        case PunctuatorId::Plus: case PunctuatorId::Minus:
-        case PunctuatorId::Tilde: case PunctuatorId::LogicalNot:
-        case PunctuatorId::Star:
-        case PunctuatorId::PlusPlus: case PunctuatorId::MinusMinus:
-            break;
-        case PunctuatorId::Amp:
-            builtin_fallback = true;
-            break;
-        default:
-            return false;
-        }
-        name = "operator" + std::string(punct_spelling(e.punct_id));
-        operands = {e.children[0].get()};
-    } else if (e.kind == NodeKind::PostfixUnaryOp && e.children.size() == 1 && e.children[0]
-               && (e.punct_id == PunctuatorId::PlusPlus
-                   || e.punct_id == PunctuatorId::MinusMinus)) {
-        name = "operator" + std::string(punct_spelling(e.punct_id));
-        operands = {e.children[0].get(), &zero};
-    } else if (e.kind == NodeKind::SubscriptExpr && e.children.size() == 2
-               && e.children[0] && e.children[1]) {
-        name = "operator[]";
-        operands = {e.children[0].get(), e.children[1].get()};
-    } else if (e.kind == NodeKind::CallExpr && e.children.size() == 2 && e.children[0]
-               && e.children[1] && e.children[1]->kind == NodeKind::ArgList
-               && callee_is_object(st, *ast_helpers::peel_parens(e.children[0].get()), scope)) {
-        // A call through an object, `dv<T&>()(1)`.
-        name = "operator()";
-        operands = {e.children[0].get()};
-        for (const auto& a : e.children[1]->children) {
-            if (!a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::InitList)
-                return false;
-            operands.push_back(a.get());
-        }
-    } else if (e.kind == NodeKind::CommaExpr && e.children.size() >= 2
-               && e.children[0] && e.children[1]) {
-        // The FIRST comma only: `a, b, c` is `(a, b), c`, and the left
-        // operand of the second one is the first one's result.
-        name = "operator,";
-        operands = {e.children[0].get(), e.children[1].get()};
-        builtin_fallback = true;
-    } else {
-        return false;
-    }
-    if (tree_has_dependent_name_ref(e)) return false;
+    OperatorUse use;
+    if (!read_operator_use(e, st, scope, use)) return false;
+    const std::string& name = use.name;
+    const std::vector<const Node*>& operands = use.operands;
+    std::vector<std::string>& rewritten = use.rewritten;
+    const bool comparison = use.comparison, builtin_fallback = use.builtin_fallback;
     std::vector<NodePtr> types;
     if (!typed(operands, types)) return false;
     const auto barred = [&](const Declaration* d, bool member, const Declaration* object_class = nullptr) {
@@ -33685,6 +33832,118 @@ static bool find_member_subobjects(const Declaration* cls, std::string_view name
         else ++i;
     }
     return true;
+}
+
+// See overload.h.
+OperatorChoice choose_operator(const Node& e, SymbolTable& st, const Scope* scope, const Node* definition_point) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    const OperatorChoice unknown{};
+    OperatorChoice ill_formed;
+    ill_formed.ill_formed = true;
+    OperatorUse use;
+    if (!read_operator_use(e, st, scope, use)) return unknown;
+    std::vector<NodePtr> types;
+    std::vector<TypeShape> shapes;
+    bool user_type = false, reaches_built_in = !use.builtin_fallback;
+    const bool takes_null = use.name == "operator==" || use.name == "operator!=" || use.name == "operator!"
+        || use.name == "operator&&" || use.name == "operator||" || use.name == "operator()";
+    for (const Node* const a : use.operands) {
+        types.push_back(infer_operand_type(*a, st, scope, registry));
+        if (!types.back() || tree_has_dependent_name_ref(*types.back())) return unknown;
+        const Node& t = *types.back();
+        const std::optional<TypeShape> shape = type_shape(
+            t.kind == NodeKind::ReferenceType && !t.children.empty() ? *t.children[0] : t, st, scope);
+        shapes.push_back(shape ? *shape : TypeShape{});
+        user_type |= shape && shape->levels.size() == 1 && shape->named;
+        reaches_built_in = reaches_built_in && !type_reaches_no_builtin_operator(st, t, scope, takes_null);
+    }
+    if (!user_type) return unknown;   // [over.match.oper]/1
+    std::vector<CallCandidate> candidates;
+    bool ambiguous_lookup = false;
+    const auto add = [&](const std::string& name, bool rewritten, bool reversed) {
+        std::vector<const Node*> operands = use.operands;
+        if (reversed) std::reverse(operands.begin(), operands.end());
+        const OperatorCandidates c = operator_candidates(st, operands, scope, name, registry, definition_point);
+        if (!c.complete) return false;
+        if (!c.members.empty()) {
+            // The members of a base that one of the class itself hides are no candidates.
+            const Declaration* const cls = class_instance_for_type(*types[reversed ? types.size() - 1 : 0], st, scope, registry);
+            std::vector<MemberSubobject> found;
+            if (!cls || !find_member_subobjects(cls, name, st, found)) return false;
+            if (found.size() != 1 || !found[0].members) {
+                ambiguous_lookup |= !reversed && found.size() > 1;   // [class.member.lookup]/6
+                return false;
+            }
+            for (const Declaration* d : *found[0].members) {
+                if (std::find(c.members.begin(), c.members.end(), d) == c.members.end()) {
+                    if (d && d->kind == DeclKind::Function && ast_helpers::has_explicit_object_parameter(*d->ast_node)) continue;
+                    return false;
+                }
+                candidates.push_back({d, true, rewritten, reversed});
+            }
+        }
+        for (const Declaration* d : c.non_members) candidates.push_back({d, false, rewritten, reversed});
+        return true;
+    };
+    if (!add(use.name, false, false)) return ambiguous_lookup ? ill_formed : unknown;
+    if (use.comparison) {
+        if (use.name == "operator==" || use.name == "operator<=>") {
+            if (!add(use.name, true, true)) return unknown;
+        }
+        for (const std::string& op : use.rewritten)
+            if (!add(op, true, false) || !add(op, true, true)) return unknown;
+    }
+    if (candidates.empty()) return unknown;
+    UnevaluatedOperandScope unevaluated(scope);
+    const auto refused = [&](const CallCandidate& c) {
+        std::vector<const Node*> given = use.operands;
+        std::vector<NodePtr> given_types;
+        for (const NodePtr& t : types) given_types.push_back(deep_copy(*t));
+        if (c.reversed) {
+            std::reverse(given.begin(), given.end());
+            std::reverse(given_types.begin(), given_types.end());
+        }
+        if (c.of_object) {
+            given.erase(given.begin());
+            given_types.erase(given_types.begin());
+        }
+        return (!param_list_has_pack(*c.decl) && !decl_has_c_ellipsis(*c.decl) && use.name != "operator()"
+                && param_count(*c.decl) != static_cast<int>(given.size()))
+            || (!given.empty()
+                && (deduction_provably_fails(st, *c.decl, given, given_types, scope)
+                    || candidate_refused_by_proof(st, c.decl, given, given_types, {c.decl}, scope)));
+    };
+    RankedCandidates ranked;
+    const bool tie = candidates_tie(st, candidates, nullptr, use.operands, types, scope, refused, nullptr, nullptr, &ranked);
+    // A built-in operator takes a class by a conversion function alone, and an enumeration by a
+    // promotion: it is no better than a function that takes that operand as it is.
+    const auto beats_built_in = [&](const std::vector<ArgumentSequence>& sequences) {
+        for (std::size_t i = 0; i < shapes.size(); ++i) {
+            if (shapes[i].levels.size() == 1 && shapes[i].named && !sequences[i].conversion
+                && (shapes[i].is_class || (sequences[i].standard.identity && !use.comparison))) return true;
+        }
+        return false;
+    };
+    if (tie)
+        return !reaches_built_in || std::any_of(ranked.sequences.begin(), ranked.sequences.end(), beats_built_in)
+            ? ill_formed : unknown;
+    if (ranked.none) {
+        if (!reaches_built_in && !use.builtin_fallback) return ill_formed;
+        OperatorChoice built_in;
+        built_in.built_in = true;
+        return built_in;
+    }
+    if (ranked.best == SIZE_MAX) return unknown;
+    const std::vector<ArgumentSequence>& best = ranked.sequences[ranked.best];
+    if (reaches_built_in
+        && !(beats_built_in(best) && std::all_of(best.begin(), best.end(), [](const ArgumentSequence& a) {
+                 return !a.conversion && a.standard.identity; }))) return unknown;
+    if (decl_is_deleted(ranked.viable[ranked.best].decl)) return ill_formed;
+    OperatorChoice out;
+    out.function = ranked.viable[ranked.best].decl;
+    out.member = ranked.viable[ranked.best].of_object;
+    out.rewritten = ranked.viable[ranked.best].rewritten;
+    return out;
 }
 
 // #2872 — see overload.h.
@@ -35810,39 +36069,6 @@ bool reference_init_provably_ill_formed(const Node& ref_type, const Node& init,
     NodePtr at = infer_operand_type(init, st, scope, st.instance_registry());
     if (!at || tree_has_dependent_name_ref(*at)) return false;
     return arg_provably_cannot_bind(ref_type, *at, init, var, st, scope, why);
-}
-
-bool compound_assignment_provably_ambiguous(const Node& expr, SymbolTable& st,
-                                              const Scope* scope) {
-    if (expr.kind != NodeKind::BinaryOp || expr.children.size() != 2
-        || !expr.children[0] || !expr.children[1]) return false;
-    switch (expr.punct_id) {
-    case PunctuatorId::PlusAssign: case PunctuatorId::MinusAssign:
-    case PunctuatorId::StarAssign: case PunctuatorId::SlashAssign:
-    case PunctuatorId::PercentAssign: case PunctuatorId::AmpAssign:
-    case PunctuatorId::PipeAssign: case PunctuatorId::CaretAssign:
-    case PunctuatorId::LeftShiftAssign: case PunctuatorId::RightShiftAssign: break;
-    default: return false;
-    }
-    const InstanceRegistry* registry = st.instance_registry();
-    NodePtr type = infer_operand_type(*expr.children[0], st, scope, registry);
-    const Declaration* cls = type ? class_decl_for_type(*type, st, scope, registry) : nullptr;
-    if (!cls || !class_has_no_conversion_function(*cls, 0, &st, registry)) return false;
-    const std::string_view name = op_name_for_punct(expr.punct_id);
-    const std::vector<const Node*> args{expr.children[0].get(), expr.children[1].get()};
-    PickProbe probe;
-    (void)try_member_operator(st, args, scope, name, nullptr, nullptr, &probe, nullptr, registry);
-    if (!probe.ambiguous || probe.undecided) return false;
-    // Keep the same conservative completeness proof as evaluated
-    // compound assignments: no free or conversion-based alternatives.
-    LookupRequest req;
-    req.path = {name};
-    req.from_scope = const_cast<Scope*>(scope);
-    const auto result = lookup(st, req);
-    for (const Declaration* d : function_decls_of(result))
-        if (d && (!d->owning_scope || d->owning_scope->kind != ScopeKind::Class)) return false;
-    auto associated = associated_entities(args, st, scope, registry);
-    return adl_lookup_functions(name, associated.namespaces, associated.classes).empty();
 }
 
 // The comparison behind `pick_implicit_assignment` and

@@ -787,7 +787,6 @@ ConstructorRival converting_ctor_rival(const Declaration& fn, const Node& from_t
 
 // A selected user-deleted assignment makes a requirement/substitution
 // ill-formed. Unknown implicit special-member competition stays unjudged.
-bool compound_assignment_provably_ambiguous(const Node& expr, SymbolTable& st, const Scope* scope);
 bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope,
                                  const Scope* access_from = nullptr, bool throwing = false);
 
@@ -807,6 +806,21 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
 // With `throwing`, so does one that may throw.
 bool expression_provably_selects_deleted(const Node& expr, SymbolTable& st, const Scope* scope,
                                          const Scope* access_from = nullptr, bool throwing = false);
+
+// What the operator expression `expr` calls ([over.match.oper], [over.match.best.general]), of the
+// members of the first operand's class, the functions that lookup finds and, for a comparison, the
+// rewritten candidates: `function`, or none where the expression is `ill_formed`, because no candidate is viable,
+// none is the best, or that one is deleted. `built_in`: no candidate is viable, and a built-in operator may take
+// the operands. None of these: not known. `definition_point` as for `operator_candidates`.
+struct OperatorChoice {
+    bool ill_formed = false;
+    bool built_in = false;
+    const Declaration* function = nullptr;
+    bool member = false;      // called for the first operand
+    bool rewritten = false;   // `operator==` for `a != b`, or with the operands exchanged
+};
+OperatorChoice choose_operator(const Node& expr, SymbolTable& st, const Scope* scope,
+                               const Node* definition_point = nullptr);
 
 // `named` is `packs` with an entry for each function parameter pack `A... a` of `function` that one of `where` names
 // (a requires-clause, a return type, an exception specification): `*static_cast<int*>(nullptr)`, an object of the type,
@@ -1214,7 +1228,8 @@ struct OperatorCandidates {
     // counts). A caller deciding "no user operator applies" needs
     // `complete && !any_viable`.
     bool any_viable = false;
-    // #2869 — the same proof over the non-member half alone.
+    // #2869 — the same proof over each half alone.
+    bool any_member_viable = false;
     bool any_non_member_viable = false;
     bool any() const { return !members.empty() || !non_members.empty(); }
 };
