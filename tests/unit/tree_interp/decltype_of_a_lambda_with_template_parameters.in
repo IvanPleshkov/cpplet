@@ -1,0 +1,47 @@
+// The type of a variable outside every template depends on nothing: `decltype(f)` of a lambda whose
+// `operator()` has template parameters of its own ([expr.prim.lambda.general]) is an argument like any other.
+template <class T> struct Holds { T* p; static T s; static constexpr int v = 7; };
+template <class T> struct IsPointer { static constexpr bool v = false; };
+template <class T> struct IsPointer<T*> { static constexpr bool v = true; };
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+template <class T> using Id = T;
+template <class T> constexpr bool pointer = false;
+template <class T> constexpr bool pointer<T*> = true;
+template <class T> concept TakesInt = requires { Holds<T>::s(1); };
+template <class T> concept TakesPointer = requires(Holds<T>& h, int* p) { h.s(p); };
+
+auto returns = []<class A>(A a) { return a; };
+auto only_pointers = []<class A>(A) requires pointer<A> {};
+auto counts = []<class... A>(A...) { return sizeof...(A); };
+auto sized = []<int N>(int (&)[N]) { return N; };
+
+template <class T> int inside(T t) {
+    auto f = []<class A>(A a) { return a + 1; };
+    auto g = [t]<class A>(A a) { return a + t; };
+    Holds<decltype(f)> h{&f};
+    Holds<decltype(g)> k{&g};
+    if constexpr (same<decltype(f), decltype(g)>) return 0;
+    if constexpr (IsPointer<decltype(&f)>::v) return (*h.p)(1) + (*k.p)(2) + Holds<decltype(f)>::v;
+    return 1;
+}
+
+int main() {
+    Holds<decltype(returns)> h{&returns};
+    if ((*h.p)(5) != 5) return 50;
+    if (!same<decltype(returns), Id<decltype(returns)>>) return 51;
+    if (IsPointer<decltype(returns)>::v || !IsPointer<decltype(&returns)>::v) return 52;
+    if (!TakesInt<decltype(returns)> || !TakesPointer<decltype(returns)>) return 53;
+    if (TakesInt<decltype(only_pointers)> || !TakesPointer<decltype(only_pointers)>) return 54;
+    if (!TakesInt<decltype(counts)> || TakesInt<decltype(sized)>) return 55;
+    auto local = []<class A>(A a, A b) { return a - b; };
+    Holds<decltype(local)> k{&local};
+    if ((*k.p)(5, 3) != 2) return 56;
+    if constexpr (Holds<decltype(local)>::v != 7) return 57;
+    if (Holds<decltype(counts)>::v != 7) return 58;
+    int a[3];
+    decltype(sized)* s = &sized;
+    if ((*s)(a) != 3) return 59;
+    if (inside(1) != 12 || inside(2L) != 13) return 60;
+    return 42;
+}

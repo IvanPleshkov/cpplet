@@ -3302,6 +3302,14 @@ bool names_value_dependent_only_nttp(const Node& n, const SymbolTable* st,
     return !c6f4b_any_dependent(ty) && !spells_auto(ty);
 }
 
+bool declared_in_template(const Declaration& d) {   // or in a closure of one; true when nothing is known
+    const Scope* s = d.owning_scope;
+    if (!s) return true;
+    for (; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
+        if (s->kind == ScopeKind::TemplateParams) return true;
+    return false;
+}
+
 // `st` / `scope` (#2729): the symbol table and the scope `n` was
 // written in, for `names_value_dependent_only_nttp`; null keeps every
 // dependent name type-dependent.
@@ -3340,10 +3348,12 @@ bool operand_is_type_dependent(const Node& n, int depth = 0,
         }
         // A structured binding ([dcl.struct.bind]) is declared the same
         // way — `auto& [c, n] = t;` — its slot and initializer at the
-        // VarDecl's indices.
+        // VarDecl's indices. A variable outside every template has a type
+        // that depends on nothing, whatever names the initializer declares
+        // itself: `auto f = []<class A>(A) {};`.
         if ((an.kind == NodeKind::VarDecl
              || an.kind == NodeKind::StructuredBindingDecl)
-            && depth < 8
+            && depth < 8 && declared_in_template(*n.resolved_decl)
             && an.children.size() >= 3 && an.children[0] && an.children[2]
             && type_contains_auto_anchor(*an.children[0])
             && operand_is_type_dependent(*an.children[2], depth + 1, st,
