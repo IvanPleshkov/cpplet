@@ -1702,6 +1702,31 @@ inline NodePtr take_substatement(NodePtr body) {
     return block;
 }
 
+// The last node of the substatement that starts at `i`, or -1 when there is
+// none or it is not complete. A declaration of several declarators is one
+// statement, of which `multi-decl` leaves a node for each, all but the last
+// marked `declaration_continues`.
+inline std::size_t substatement_end(const Node& p, std::size_t i) {
+    for (std::size_t at = i; at != static_cast<std::size_t>(-1); at = index_alive_offset(p, at, 1)) {
+        const Node* n = peek(p, at);
+        if (at == i ? !is_substatement(n) : !is_declaration_statement(*n)) break;
+        while ((n->kind == NodeKind::DeclModifierList || n->kind == NodeKind::LabelStmt)
+               && !n->children.empty())
+            n = n->children.back().get();
+        if (!n->declaration_continues) return at;
+    }
+    return static_cast<std::size_t>(-1);
+}
+
+// The substatement in the nodes from `first` to `last`.
+inline NodePtr take_substatement(Node& p, std::size_t first, std::size_t last) {
+    if (first == last) return take_substatement(std::move(p.children[first]));
+    auto block = fresh(NodeKind::Block, *p.children[first], *p.children[last]);
+    for (std::size_t at = first; at <= last; ++at)
+        if (p.children[at]) block->children.push_back(std::move(p.children[at]));
+    return block;
+}
+
 // An init-statement moved into the slot 0 of an `IfStmt` / `SwitchStmt`
 // / `ForStmt`: a structured binding declaration is wrapped in a Block
 // (see `is_header_stmt`, #2720); everything else is moved as is.
@@ -4046,11 +4071,37 @@ inline bool declared_as_variable_earlier(const Node& p, std::size_t i,
     return false;
 }
 
-// #3275 — `a * b, mk(3).v;`, `a * b, add(2, 3) * 4;`: does the comma list of
-// the statement at `i` hold an item no init-declarator spells? A member
-// access behind `name` or `name(…)`, or a binary operator behind `name(…)`,
-// makes the whole statement an expression and `a` a value. `&` and `&&` are
-// ref-qualifiers; a `=` or a `<` in front leaves the comma undecided
+// Is the operator `op`, behind a name or behind `name(…)`, one that continues an
+// expression and no declarator? `(…) &` and `(…) &&` may be ref-qualifiers.
+inline bool continues_expression_item(const Node* op, const Node* after, bool behind_parens) {
+    if (!op || op->kind != NodeKind::TokenPunct) return false;
+    switch (op->punct_id) {
+        case PunctuatorId::Amp: case PunctuatorId::LogicalAnd:
+            return !behind_parens || (after && is_expr_kind(after->kind));
+        case PunctuatorId::Dot: case PunctuatorId::Arrow:
+        case PunctuatorId::Plus: case PunctuatorId::Minus:
+        case PunctuatorId::Star: case PunctuatorId::Slash:
+        case PunctuatorId::Percent: case PunctuatorId::Pipe:
+        case PunctuatorId::Caret: case PunctuatorId::LogicalOr:
+        case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+        case PunctuatorId::Less: case PunctuatorId::LessEqual:
+        case PunctuatorId::Greater: case PunctuatorId::GreaterEqual:
+        case PunctuatorId::LeftShift: case PunctuatorId::RightShift:
+        case PunctuatorId::LessOperator: case PunctuatorId::GreaterOperator:
+        case PunctuatorId::RightShiftOperator:
+        case PunctuatorId::PlusPlus: case PunctuatorId::MinusMinus:
+        case PunctuatorId::Question:
+            return true;
+        default:
+            return is_assign_punct(op->punct_id) && op->punct_id != PunctuatorId::Assign;
+    }
+}
+
+// #3275 — `a * b, mk(3).v;`, `a && f(1), b && g();`: does the comma list of
+// the statement at `i` hold an item no init-declarator spells? One that
+// begins with a prefix operator, a literal or a `(…)` with an operand behind it,
+// and an operator behind `name` or `name(…)`, make the whole statement an
+// expression and `a` a value. A `=` or a `<` in front leaves the comma undecided
 // (`T *p = q<a, f(1) + 2>;`).
 inline bool comma_item_proves_expression(const Node& p, std::size_t i) {
     if (p.kind != NodeKind::Block || !type_starts_statement(p, i)) return false;
@@ -4066,32 +4117,31 @@ inline bool comma_item_proves_expression(const Node& p, std::size_t i) {
         }
         if (!item_starts) continue;
         item_starts = false;
-        if (n->kind == NodeKind::MemberAccess) return true;
-        if (n->kind != NodeKind::NameRef) continue;
-        const Node* args = peek(p, i, off + 1);
-        if (is_punct(args, PunctuatorId::Dot)
-            || is_punct(args, PunctuatorId::Arrow)) return true;
-        const Node* op = peek(p, i, off + 2);
-        if (!args || (args->kind != NodeKind::ParenGroup
-                      && args->kind != NodeKind::ParenExpr)
-            || !op || op->kind != NodeKind::TokenPunct) continue;
-        switch (op->punct_id) {
-            case PunctuatorId::Dot: case PunctuatorId::Arrow:
-            case PunctuatorId::Plus: case PunctuatorId::Minus:
-            case PunctuatorId::Star: case PunctuatorId::Slash:
-            case PunctuatorId::Percent: case PunctuatorId::Pipe:
-            case PunctuatorId::Caret: case PunctuatorId::LogicalOr:
-            case PunctuatorId::Equal: case PunctuatorId::NotEqual:
-            case PunctuatorId::Less: case PunctuatorId::LessEqual:
-            case PunctuatorId::Greater: case PunctuatorId::GreaterEqual:
-            case PunctuatorId::LeftShift: case PunctuatorId::RightShift:
-            case PunctuatorId::LessOperator: case PunctuatorId::GreaterOperator:
-            case PunctuatorId::RightShiftOperator:
-            case PunctuatorId::Question:
-                return true;
-            default:
-                break;
+        const Node* next = peek(p, i, off + 1);
+        if (n->kind == NodeKind::TokenPunct) {
+            switch (n->punct_id) {
+                case PunctuatorId::LogicalNot: case PunctuatorId::Tilde:
+                case PunctuatorId::Plus: case PunctuatorId::Minus:
+                case PunctuatorId::PlusPlus: case PunctuatorId::MinusMinus:
+                    return true;
+                default:
+                    continue;
+            }
         }
+        if (n->kind == NodeKind::ParenGroup || n->kind == NodeKind::ParenExpr) {
+            if (next && is_expr_kind(next->kind) && next->kind != NodeKind::ParenExpr   // `(void)0`
+                && next->kind != NodeKind::InitList) return true;
+            if (continues_expression_item(next, peek(p, i, off + 2), true)) return true;
+            continue;
+        }
+        if (n->kind != NodeKind::NameRef) {
+            if (is_expr_kind(n->kind)) return true;
+            continue;
+        }
+        const bool parens = next && (next->kind == NodeKind::ParenGroup || next->kind == NodeKind::ParenExpr);
+        const long op = parens ? off + 2 : off + 1;
+        if (!next || (!parens && is_punct(next, PunctuatorId::Less))) continue;   // `v<int>`
+        if (continues_expression_item(peek(p, i, op), peek(p, i, op + 1), parens)) return true;
     }
 }
 

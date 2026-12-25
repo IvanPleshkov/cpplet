@@ -127,9 +127,10 @@ public:
             body_idx = index_alive_offset(p, body_idx, 1);
         }
         if (body_idx == static_cast<std::size_t>(-1)) return {};
-        const Node* body = p.children[body_idx].get();
-        if (!is_substatement(body)) return {};
-        const std::size_t consume = body_idx + 1 - i;
+        const std::size_t body_end = substatement_end(p, body_idx);
+        if (body_end == static_cast<std::size_t>(-1)) return {};
+        const Node* body = p.children[body_end].get();   // its end
+        const std::size_t consume = body_end + 1 - i;
 
         auto& hc = pg_node->children;
         // Range-based for, optionally behind a C++20 init-statement
@@ -138,7 +139,7 @@ public:
         // folded init-statement if there is one. Try the bare header
         // first, then each tail length with a leading init-statement.
         if (NodePtr rf = match_range_for(hc, 0, *k, *body)) {
-            rf->children.push_back(take_substatement(std::move(p.children[body_idx])));
+            rf->children.push_back(take_substatement(p, body_idx, body_end));
             return {consume, std::move(rf)};
         }
         for (std::size_t tail : {std::size_t{4}, std::size_t{5}}) {
@@ -147,7 +148,7 @@ public:
             if (!is_range_for_init(hc, s)) continue;
             NodePtr rf = match_range_for(hc, s, *k, *body);
             if (!rf) continue;
-            rf->children.push_back(take_substatement(std::move(p.children[body_idx])));
+            rf->children.push_back(take_substatement(p, body_idx, body_end));
             // `for (init; decl : range) body` is `{ init; for (decl :
             // range) body }` ([stmt.range]/1): the init-statement's
             // names are in scope for the range and the body, and end
@@ -282,7 +283,7 @@ public:
         } else {
             rep->children.push_back(std::move(hc[iter_idx]));
         }
-        rep->children.push_back(take_substatement(std::move(p.children[body_idx])));
+        rep->children.push_back(take_substatement(p, body_idx, body_end));
         return {consume, std::move(rep)};
     }
 };

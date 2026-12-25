@@ -1,0 +1,74 @@
+// [stmt.ambig]/1: `n && f(1), g();` of a variable `n` is one expression, as the
+// body of `if`, `for`, `while`, `do`, `switch` and behind a label too.
+int calls = 0;
+int f(int x) { calls = calls * 5 + x; return 1; }
+int g() { calls = calls * 3 + 1; return 1; }
+int took(int expected) { int r = calls == expected; calls = 0; return r; }
+struct K { K(int x) { calls += x; } K(int x, int y) { calls += x * y; } };
+int objects = 0;
+struct S { int k; S(int k) : k(k) { objects = objects * 5 + k; } ~S() { objects = objects * 5 + k; } };
+
+int bodies(int n) {
+    if (n) n && f(1), g();                              // was an error, `n` undeclared
+    if (!took(4)) return 0;
+    if (!n) n && f(2), g(); else n * f(1), g(), f(2);
+    if (!took(22)) return 0;
+    if (n) n & f(1), n && f(2), g();
+    if (!took(22)) return 0;
+    for (int i = 0; i < 3; ++i) i && f(i), g();
+    if (!took(292)) return 0;
+    int m = 2;
+    while (m) m && f(m), --m;
+    if (!took(11)) return 0;
+    do m && f(1), ++m; while (m < 2);
+    if (!took(1)) return 0;
+    switch (n) case 1: n && f(3), g();
+    if (!took(10)) return 0;
+    switch (n) { case 1: n && f(3), g(); break; default: n * f(4), g(); }
+    if (!took(10)) return 0;
+    if (n) n && f(1), K(2), K(3, 4);
+    if (!took(15)) return 0;
+    if (n) { n * f(1), f(2) + 1; }
+    return took(7);
+}
+int labels(int n) {
+    goto x;
+x:
+    n && f(1), g();                                     // `g` was not called
+    if (!took(4)) return 0;
+y: z:
+    n * f(1), n & f(2), g();
+    if (!took(22)) return 0;
+    n && f(1), n && f(2), g();                          // nor here
+    if (!took(22)) return 0;
+    if (n > 5) goto y;
+    if (n > 6) goto z;
+    return 1;
+}
+template <class T> int in_a_template(T n) {
+    if (n) n && f(1), g();
+    for (T i = 0; i < 2; ++i) n * f(1), n && f(2);
+    if (!took(4 * 25 * 25 + 7 * 25 + 7)) return 0;
+    auto body = [&] { if (n) n && f(1), g(); else n && f(2), g(); };
+    body();
+    return took(4);
+}
+// Of a type the same tokens are a declaration, whose objects end with the body.
+int declarations(int n) {
+    using T = int;
+    if (n) T *p(nullptr), &r(n), q = r = 3;
+    if (n != 3) return 0;
+    if (n) S a(1), b(2); else S a(3), b(4);
+    if (objects != 1 * 125 + 2 * 25 + 2 * 5 + 1) return 0;
+    objects = 0;
+    for (int i = 0; i < 2; ++i) S a(1), *p = &a, b = *p;
+    return objects == ((1 * 5 + 1) * 5 + 1) * 125 + (1 * 5 + 1) * 5 + 1;
+}
+
+int main() {
+    if (!bodies(1)) return 50;
+    if (!labels(1)) return 51;
+    if (!in_a_template(1) || !in_a_template(1L)) return 52;
+    if (!declarations(1)) return 53;
+    return 42;
+}

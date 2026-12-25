@@ -19,8 +19,6 @@ public:
             || k == NodeKind::TokenKw       // `if constexpr (...)`
             || k == NodeKind::TokenPunct;   // `if !consteval { … }`
     }
-    // Peek window: `[!]? [constexpr]? cond then [else stmt]` — 6 slots.
-    std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         const Node* cond = peek(p, i, 1);
@@ -116,10 +114,10 @@ public:
             if (nxt == static_cast<std::size_t>(-1)) return {};
             then_idx = nxt;
         }
-        const Node* then_s = peek(p, then_idx);
-        if (!is_substatement(then_s)) return {};
+        const std::size_t then_end = substatement_end(p, then_idx);
+        if (then_end == static_cast<std::size_t>(-1)) return {};
 
-        std::size_t after_then = index_alive_offset(p, then_idx, 1);
+        std::size_t after_then = index_alive_offset(p, then_end, 1);
         const Node* maybe_else =
             (after_then == static_cast<std::size_t>(-1)) ? nullptr
                                                           : peek(p, after_then);
@@ -133,13 +131,12 @@ public:
                 if (nxt == static_cast<std::size_t>(-1)) return {};
                 else_body = nxt;
             }
-            const Node* else_s = peek(p, else_body);
-            if (!is_substatement(else_s)) return {};
             else_idx = else_body;
         }
 
         const std::size_t end_idx = (else_idx == SIZE_MAX)
-            ? then_idx : else_idx;
+            ? then_end : substatement_end(p, else_idx);
+        if (end_idx == static_cast<std::size_t>(-1)) return {};
         auto rep = fresh(NodeKind::IfStmt, *k, *peek(p, end_idx));
         if (is_constexpr) rep->keyword_id = KeywordId::Constexpr;
         // ParenExpr → single child = cond_expr at index 0.
@@ -149,9 +146,9 @@ public:
             // [stmt.if]/4: `{ init-statement if (condition) … }`.
             Node& group = *p.children[cond_idx];
             rep->children.push_back(take_init_then_cond_decl(group, init_decl));
-            rep->children.push_back(take_substatement(std::move(p.children[then_idx])));
+            rep->children.push_back(take_substatement(p, then_idx, then_end));
             if (else_idx != SIZE_MAX) {
-                rep->children.push_back(take_substatement(std::move(p.children[else_idx])));
+                rep->children.push_back(take_substatement(p, else_idx, end_idx));
             }
             return {end_idx + 1 - i,
                     wrap_init_then_cond_decl(group, init_decl, std::move(rep))};
@@ -170,9 +167,9 @@ public:
         } else {
             rep->children.push_back(std::move(p.children[cond_idx]->children[0]));
         }
-        rep->children.push_back(take_substatement(std::move(p.children[then_idx])));
+        rep->children.push_back(take_substatement(p, then_idx, then_end));
         if (else_idx != SIZE_MAX) {
-            rep->children.push_back(take_substatement(std::move(p.children[else_idx])));
+            rep->children.push_back(take_substatement(p, else_idx, end_idx));
         }
         return {end_idx + 1 - i, std::move(rep)};
     }
@@ -197,13 +194,12 @@ private:
             && is_kw(peek(p, after_then), KeywordId::Else)) {
             const std::size_t else_body = index_alive_offset(p, after_then, 1);
             if (else_body == static_cast<std::size_t>(-1)) return {};
-            const Node* else_s = peek(p, else_body);
-            if (!is_substatement(else_s)) return {};
             else_idx = else_body;
         }
 
         const std::size_t end_idx =
-            (else_idx == SIZE_MAX) ? then_idx : else_idx;
+            (else_idx == SIZE_MAX) ? then_idx : substatement_end(p, else_idx);
+        if (end_idx == static_cast<std::size_t>(-1)) return {};
         auto rep = fresh(NodeKind::IfStmt, *k, *peek(p, end_idx));
         rep->keyword_id = KeywordId::Consteval;
         auto cond = fresh(NodeKind::BoolLit, *k, *k);
@@ -211,7 +207,7 @@ private:
         rep->children.push_back(std::move(cond));
         rep->children.push_back(take_substatement(std::move(p.children[then_idx])));
         if (else_idx != SIZE_MAX) {
-            rep->children.push_back(take_substatement(std::move(p.children[else_idx])));
+            rep->children.push_back(take_substatement(p, else_idx, end_idx));
         }
         return {end_idx + 1 - i, std::move(rep)};
     }

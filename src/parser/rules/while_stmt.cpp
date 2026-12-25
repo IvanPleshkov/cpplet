@@ -55,10 +55,10 @@ public:
                && peek(p, body_idx)->kind == NodeKind::AttributeList) {
             ++body_idx;
         }
-        const Node* body = peek(p, body_idx);
-        if (!is_substatement(body)) return {};
+        const std::size_t body_end = substatement_end(p, body_idx);
+        if (body_end == static_cast<std::size_t>(-1)) return {};
 
-        auto rep = fresh(NodeKind::WhileStmt, *k, *body);
+        auto rep = fresh(NodeKind::WhileStmt, *k, *peek(p, body_end));
         if (decl_form) {
             // Rebuild VarDecl(Type, Name, [Init]) from the ParamDecl,
             // the same synthetic node if-stmt/switch-stmt build, so
@@ -75,8 +75,8 @@ public:
         } else {
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
         }
-        rep->children.push_back(take_substatement(std::move(p.children[body_idx])));
-        return {body_idx + 1 - i, std::move(rep)};
+        rep->children.push_back(take_substatement(p, body_idx, body_end));
+        return {body_end + 1 - i, std::move(rep)};
     }
 };
 

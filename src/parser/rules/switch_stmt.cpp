@@ -88,8 +88,8 @@ public:
                 if (nxt == static_cast<std::size_t>(-1)) return {};
                 body_end = nxt;
             }
-            const Node* last = peek(p, body_end);
-            if (!is_substatement(last)) return {};
+            body_end = substatement_end(p, body_end);
+            if (body_end == static_cast<std::size_t>(-1)) return {};
         }
 
         auto rep = fresh(NodeKind::SwitchStmt, *k, *peek(p, body_end));

@@ -54,6 +54,12 @@ public:
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
+        // As in the pointer-type rule: a comma tail in a statement introduces
+        // no new type specifier.
+        if (is_expr_kind(t->kind) && p.kind == NodeKind::Block
+            && is_punct(peek_prev_alive(p, i), PunctuatorId::Comma)
+            && !angle::find_enclosing_angle(p, i,
+                    angle::kBackPointerTypeInTemplate).found) return {};
         // Forwarding-reference parameter pack: `[Type, &&, ..., Name]`
         // in a ParenGroup (function param list). The standard
         // ParamList rule can't recognise the shape because the `&&`
@@ -241,6 +247,11 @@ public:
                 return {};
             }
         }
+
+        // And #533 / #3275, `a && f(1), b && g();`.
+        if (t->kind == NodeKind::NameRef && p.kind == NodeKind::Block
+            && (declared_as_variable_earlier(p, i, *t) || comma_item_proves_expression(p, i)))
+            return {};
 
         // #813 — the `(a, x & y)` family; the pointer-type twin
         // carries the full rationale. A comma on either side of the

@@ -24,9 +24,6 @@ public:
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Template; }
-    // `template for (decl : range) Block` — at most ~5 alive slots
-    // beyond the leading `template`. Cap at 8 for headroom.
-    std::size_t lookforward() const override { return 8; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* tkw = peek(p, i);
         if (!is_kw(tkw, KeywordId::Template)) return {};
@@ -47,9 +44,10 @@ public:
             body_idx = index_alive_offset(p, body_idx, 1);
         }
         if (body_idx == static_cast<std::size_t>(-1)) return {};
-        const Node* body = p.children[body_idx].get();
-        if (!is_substatement(body)) return {};
-        const std::size_t consume = body_idx + 1 - i;
+        const std::size_t body_end = substatement_end(p, body_idx);
+        if (body_end == static_cast<std::size_t>(-1)) return {};
+        const Node* body = p.children[body_end].get();   // its end
+        const std::size_t consume = body_end + 1 - i;
 
         // Header must be range-based-for shaped:
         // [Type, NameRef, :, Range].
@@ -85,7 +83,7 @@ public:
         rep->children.push_back(std::move(hc[0]));
         rep->children.push_back(std::move(hc[1]));
         rep->children.push_back(std::move(range_node));
-        rep->children.push_back(take_substatement(std::move(p.children[body_idx])));
+        rep->children.push_back(take_substatement(p, body_idx, body_end));
         return {consume, std::move(rep)};
     }
 };

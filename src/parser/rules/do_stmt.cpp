@@ -25,24 +25,24 @@ public:
             body_idx = index_alive_offset(p, body_idx, 1);
         }
         if (body_idx == static_cast<std::size_t>(-1)) return {};
-        const std::size_t wk_idx = index_alive_offset(p, body_idx, 1);
-        const std::size_t cond_idx = index_alive_offset(p, body_idx, 2);
-        const std::size_t s_idx = index_alive_offset(p, body_idx, 3);
-        const Node* body = p.children[body_idx].get();
+        const std::size_t body_end = substatement_end(p, body_idx);
+        if (body_end == static_cast<std::size_t>(-1)) return {};
+        const std::size_t wk_idx = index_alive_offset(p, body_end, 1);
+        const std::size_t cond_idx = index_alive_offset(p, body_end, 2);
+        const std::size_t s_idx = index_alive_offset(p, body_end, 3);
         const Node* wk = (wk_idx == static_cast<std::size_t>(-1))
                           ? nullptr : p.children[wk_idx].get();
         const Node* cond = (cond_idx == static_cast<std::size_t>(-1))
                             ? nullptr : p.children[cond_idx].get();
         const Node* s = (s_idx == static_cast<std::size_t>(-1))
                           ? nullptr : p.children[s_idx].get();
-        if (!is_substatement(body)) return {};
         if (!is_kw(wk, KeywordId::While)) return {};
         if (!cond || cond->kind != NodeKind::ParenExpr) return {};
         if (cond->children.size() != 1) return {};
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
 
         auto rep = fresh(NodeKind::DoStmt, *k, *s);
-        rep->children.push_back(take_substatement(std::move(p.children[body_idx])));
+        rep->children.push_back(take_substatement(p, body_idx, body_end));
         rep->children.push_back(std::move(p.children[cond_idx]->children[0]));
         return {s_idx + 1 - i, std::move(rep)};
     }

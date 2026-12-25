@@ -544,11 +544,11 @@ NodePtr comma_continuation_operand(Node& n) {
 }
 
 // Absorb the continuation declarators that follow the just-rescued
-// `ExprStmt` at `i` into the comma expression the source spelled:
+// `ExprStmt` `stmt`, at `i` or behind a label there, into the comma
+// expression the source spelled:
 // `ExprStmt(a * b)` + `VarDecl(a, c)` → `ExprStmt(CommaExpr(a * b, c))`.
-void absorb_comma_continuations(ChildList& children, std::size_t i, const Node& head,
+void absorb_comma_continuations(Node& stmt, ChildList& children, std::size_t i, const Node& head,
                                 const ValueScopes& scopes) {
-    Node& stmt = *children[i];
     std::vector<NodePtr> tail;
     std::size_t j = i + 1;
     for (; j < children.size(); ++j) {
@@ -725,11 +725,10 @@ NodePtr take_split_operand(ChildList& children, const SplitOperand& op) {
     return e;
 }
 
-// Append `ops` to the expression statement at `i` and drop the nodes behind
-// it that they were read from.
-void append_split_operands(ChildList& children, std::size_t i,
+// Append `ops` to the expression statement `stmt` and drop the nodes behind
+// `i` that they were read from.
+void append_split_operands(Node& stmt, ChildList& children, std::size_t i,
                            const std::vector<SplitOperand>& ops) {
-    Node& stmt = *children[i];
     if (stmt.children[0]->kind != NodeKind::CommaExpr) {
         auto comma = make_node(NodeKind::CommaExpr, stmt);
         comma->children.push_back(std::move(stmt.children[0]));
@@ -810,14 +809,14 @@ void fold_loose_operands(ChildList& children, std::size_t k,
     }
 }
 
-// The replayed head `NameRef a` after the statement rescued at `i`.
-void absorb_split_operands(ChildList& children, std::size_t i, const Node& head,
+// The replayed head `NameRef a` after the statement `stmt` rescued at `i`.
+void absorb_split_operands(Node& stmt, ChildList& children, std::size_t i, const Node& head,
                            const ValueScopes& scopes, const TypeNames& types) {
     if (i + 1 >= children.size() || !children[i + 1]
         || !is_same_name(*children[i + 1], head)) return;
     fold_loose_operands(children, i + 2, scopes, types);
     const auto ops = split_operands(children, i + 2);
-    if (!ops.empty()) append_split_operands(children, i, ops);
+    if (!ops.empty()) append_split_operands(stmt, children, i, ops);
 }
 
 // `PointerType(a), NameRef b, `,`, …` at `i`: the head itself is loose.
@@ -834,7 +833,7 @@ bool rescue_loose_head(ChildList& children, std::size_t i,
     stmt->children.push_back(std::move(children[i]));
     children[i] = std::move(stmt);
     children.refresh_kind(i);
-    append_split_operands(children, i, ops);
+    append_split_operands(*children[i], children, i, ops);
     return true;
 }
 
@@ -1301,6 +1300,15 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
     for (std::size_t i = 0; i < children.size(); ++i) {
         Node* c = children[i].get();
         if (!c) continue;
+        // `x: a * b, c;`: the declarators behind the first follow the label.
+        ChildList* holder = &children;
+        std::size_t at = i;
+        while (node.kind == NodeKind::Block && c->kind == NodeKind::LabelStmt && !c->children.empty()
+               && c->children.back()) {
+            holder = &c->children;
+            at = holder->size() - 1;
+            c = holder->back().get();
+        }
         const PunctuatorId op = mis_folded_binary_op(*c);
         const PunctuatorId call = holds_statements(node.kind) ? mis_folded_call(*c) : PunctuatorId::Invalid;
         if ((op != PunctuatorId::Invalid
@@ -1309,18 +1317,15 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
             || (call != PunctuatorId::Invalid
                 && refers_to_value(*c->children[0], scopes, types))) {
             const Node& head = *c->children[0]->children[0];
-            children[i] = op != PunctuatorId::Invalid ? expr_stmt_from_decl(*c, op)
-                                                      : call_statement_from_decl(*c, call);
-            children.refresh_kind(i);
-            absorb_comma_continuations(children, i, head, scopes);
-            if (node.kind == NodeKind::Block) {
-                absorb_split_operands(children, i, head, scopes, types);
-            }
-            c = children[i].get();
+            NodePtr& slot = (*holder)[at];
+            slot = op != PunctuatorId::Invalid ? expr_stmt_from_decl(*c, op)
+                                               : call_statement_from_decl(*c, call);
+            holder->refresh_kind(at);
+            absorb_comma_continuations(*slot, children, i, head, scopes);
+            if (node.kind == NodeKind::Block) absorb_split_operands(*slot, children, i, head, scopes, types);
         } else if (node.kind == NodeKind::Block
                    && rescue_loose_head(children, i, scopes, types)) {
-            c = children[i].get();
-        } else if (node.kind == NodeKind::Block) {
+        } else if (node.kind == NodeKind::Block && holder == &children) {
             const Node* head = call_declarator_head(*c);
             const bool qualified = head && qualified_function_head(*head);
             if (qualified) head = head->children.back().get();
@@ -1333,9 +1338,9 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
                 children[i] = call_expr_stmt_from_decl(*c);
                 children.refresh_kind(i);
                 absorb_call_comma_continuations(children, i, name);
-                c = children[i].get();
             }
         }
+        c = children[i].get();
         if (c->kind == NodeKind::ParamDecl) {
             rescue_parenthesized_param_name(*c, types);
         }
