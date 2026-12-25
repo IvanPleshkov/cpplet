@@ -7044,7 +7044,8 @@ NodePtr synth_template_id(const Node& template_decl,
             // > 0)>>` kept a live `sizeof...(A)` in the key, the
             // request had no identity, and the call / brace init lost
             // its only candidate.
-            // w118 r4 (#2136) — a FUNCTION template's unnamed default
+            // w118 r4 (#2136), #2706 — a function template's or a
+            // constructor template's unnamed default
             // takes the ONE substituted-default rule its NAMED twin
             // takes in `deduce_template_args` (deduce.h
             // `substitute_template_param_default`): `class =
@@ -7054,7 +7055,9 @@ NodePtr synth_template_id(const Node& template_decl,
             // call left unresolved).
             NodePtr sub_tree;
             if (tmpl_name_node && (wrapped.kind == NodeKind::FuncDef
-                                   || wrapped.kind == NodeKind::FuncDecl)) {
+                                   || wrapped.kind == NodeKind::FuncDecl
+                                   || wrapped.kind == NodeKind::CtorDef
+                                   || wrapped.kind == NodeKind::CtorDecl)) {
                 sub_tree = substitute_template_param_default(
                     *unnamed_default, template_decl, mapping, pack_mapping,
                     st);

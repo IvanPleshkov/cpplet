@@ -1,0 +1,91 @@
+// An unnamed default template argument of a constructor template that holds a
+// call, `class = decltype(f(declval<U>()))`, guards the constructor: it takes
+// part for the arguments that make the expression valid, and only for these
+// ([temp.deduct.general]/8). #2706
+template <class T> T&& declval();
+struct Str { int size() const { return 2; } };
+struct None {};
+int f(int);
+
+struct Sized {
+    int k;
+    Sized(unsigned long) : k(1) {}
+    template <class U, class = decltype(declval<U>().size())> Sized(const U&) : k(2) {}
+};
+struct Only {
+    int k;
+    template <class U, class = decltype(f(declval<U>()))> Only(U) : k(2) {}
+};
+struct Either {
+    int k;
+    Either(...) : k(1) {}
+    template <class U, class = decltype(f(declval<U>()))> Either(U) : k(2) {}
+};
+struct Pack {
+    int k;
+    Pack(...) : k(1) {}
+    template <class... U, class = decltype(f(declval<U>()...))> Pack(U...) : k(2) {}
+};
+struct Explicit {
+    int k;
+    Explicit(...) : k(1) {}
+    template <class U, class = decltype(f(declval<U>()))> explicit Explicit(U) : k(2) {}
+};
+struct Two {
+    int k;
+    Two(...) : k(1) {}
+    template <class U, class = decltype(f(declval<U>())), class V, class = decltype(f(declval<V>()))>
+    Two(U, V) : k(2) {}
+};
+struct Heir : Sized { using Sized::Sized; };
+template <class T> struct Holder {
+    T value;
+    template <class U, class = decltype(declval<U>() + declval<T>())> Holder(U u, T v = T(2)) : value(u + v) {}
+};
+struct Members {
+    Only a, b;
+    Members() : a(1), b{2} {}
+};
+struct Aggregate { Only a, b; };
+
+int calls = 0;
+struct Counted {
+    template <class U, class = decltype(f(declval<U>()))> Counted(U) { static int n = 0; calls += ++n; }
+};
+
+int take(Either e) { return e.k; }
+Only make() { return 3; }
+
+int main() {
+    Str s;
+    Sized a(s);
+    if (a.k != 2) return 50;
+    if (Sized(Str()).k != 2) return 51;
+    if (Sized(3ul).k != 1) return 52;
+    Only b(1), c = 2, d{3};
+    if (b.k + c.k + d.k != 6) return 53;
+    if (Only(1).k != 2 || make().k != 2) return 54;
+    if (Either(3).k != 2) return 55;
+    if (Either(None()).k != 1) return 56;
+    if (take(3) != 2 || take(None()) != 1) return 57;
+    if (Pack(3).k != 2) return 58;
+    if (Pack("").k != 1 || Pack(1, 2).k != 1) return 59;
+    Explicit e(3), g = 3;
+    if (e.k != 2) return 60;
+    if (g.k != 1) return 61;
+    if (Two(1, 2).k != 2) return 62;
+    if (Two(1, "").k != 1) return 63;
+    if (Heir(Str()).k != 2 || Heir(3ul).k != 1) return 64;
+    Holder<double> h(3);
+    Holder<int> i = 4;
+    if (h.value != 5 || i.value != 6) return 65;
+    Members m;
+    if (m.a.k + m.b.k != 4) return 66;
+    Aggregate n{1, 2};
+    if (n.a.k + n.b.k != 4) return 67;
+    Only list[] = {1, 2, 3};
+    if (list[2].k != 2) return 68;
+    Counted p(1), q(2), r(2.5), t('c');         // one instance per type
+    if (calls != 1 + 2 + 1 + 1) return 69;
+    return 42;
+}
