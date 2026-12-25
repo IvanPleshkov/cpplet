@@ -1,0 +1,76 @@
+// A partial specialization `S<T>` of `template <class X, class Y = O> struct S`
+// in `Q<O>` is the one for `<T, O>` ([temp.spec.partial.match], [temp.arg]/9):
+// in `Q<int>` it is chosen for `S<char>` and `S<char, int>`.
+template <class T> struct Id { using type = T; };
+template <class T> constexpr int size_of = sizeof(T);
+
+template <class O> struct Q {
+    using A = O;
+    struct In {};
+    static constexpr int k = 3;
+
+    template <class, class = O> struct Unnamed { static constexpr int v = 1; };
+    template <class T> struct Unnamed<T> { static constexpr int v = 2; };
+
+    template <class X, class Y = O> struct S { using type = char; static int f() { return 1; } int m = 1; };
+    template <class T> struct S<T> { using type = int; static int f() { return 2; } int m = 2; };
+    template <class T> struct S<T*, O> { using type = short; static int f() { return 3; } int m = 3; };
+
+    template <class X, class Y = O*, class Z = Y> struct Chain { static constexpr int v = 1; };
+    template <class T> struct Chain<T> { static constexpr int v = 2; };
+
+    template <class X, class Y = A> struct ByAlias { static constexpr int v = 1; };
+    template <class T> struct ByAlias<T> { static constexpr int v = 2; };
+
+    template <class X, class Y = In> struct ByClass { static constexpr int v = 1; };
+    template <class T> struct ByClass<T> { static constexpr int v = 2; };
+
+    template <class X, class Y = typename Id<O>::type> struct ByTrait { static constexpr int v = 1; };
+    template <class T> struct ByTrait<T> { static constexpr int v = 2; };
+
+    template <class X, int N = sizeof(O) + size_of<O>> struct ByValue { static constexpr int v = 1; };
+    template <class T> struct ByValue<T> { static constexpr int v = 2; };
+
+    template <class X, int N = k> struct ByMember { static constexpr int v = 1; };
+    template <class T> struct ByMember<T> { static constexpr int v = 2; };
+
+    struct Nested {
+        template <class X, class Y = O> struct S { static constexpr int v = 1; };
+        template <class T> struct S<T> { static constexpr int v = 2; };
+    };
+    static int inside() { return Unnamed<char>::v * 10 + Unnamed<char, O*>::v; }
+};
+template <class... Os> struct P {
+    template <class X, class Y = Id<void(Os...)>> struct S { static constexpr int v = 1; };
+    template <class T> struct S<T> { static constexpr int v = 2; };
+};
+struct D : Q<int> { static constexpr int w = Unnamed<char>::v; };
+using QI = Q<int>;
+template <class T> using Through = QI::Unnamed<T>;
+template <class Z> int in_template() {
+    return Q<Z>::template Unnamed<char>::v * 10 + Q<Z>::template Unnamed<char, char>::v;
+}
+
+int main() {
+    if (Q<int>::Unnamed<int>::v != 2 || Q<int>::Unnamed<char>::v != 2) return 50;
+    if (Q<int>::Unnamed<char, int>::v != 2 || Q<int>::Unnamed<char, char>::v != 1) return 51;
+    if (sizeof(Q<int>::S<char>::type) != 4 || sizeof(Q<int>::S<char, char>::type) != 1) return 52;
+    if (sizeof(Q<int>::S<char*>::type) != 2 || Q<int>::S<char*>::f() != 3) return 53;
+    if (Q<int>::S<char>::f() != 2 || Q<int>::S<char, long>::f() != 1) return 54;
+    Q<int>::S<char> a;
+    Q<int>::S<char, char> b;
+    if (a.m != 2 || b.m != 1) return 55;
+    if (Q<int>::Chain<char>::v != 2 || Q<int>::Chain<char, int*>::v != 2 || Q<int>::Chain<char, int>::v != 1) return 56;
+    if (Q<int>::ByAlias<char>::v != 2 || Q<int>::ByAlias<char, char>::v != 1) return 57;
+    if (Q<int>::ByClass<char>::v != 2 || Q<int>::ByClass<char, Q<char>::In>::v != 1) return 58;
+    if (Q<int>::ByTrait<char>::v != 2 || Q<int>::ByTrait<char, char>::v != 1) return 59;
+    if (Q<int>::ByValue<char>::v != 2 || Q<int>::ByValue<char, 8>::v != 2 || Q<int>::ByValue<char, 4>::v != 1) return 60;
+    if (Q<int>::ByMember<char>::v != 2 || Q<int>::ByMember<char, 4>::v != 1) return 61;
+    if (Q<int>::Nested::S<char>::v != 2 || Q<int>::Nested::S<char, char>::v != 1) return 62;
+    if (Q<int>::inside() != 21 || Q<char>::inside() != 21) return 63;
+    if (P<int, char>::S<char>::v != 2 || P<int>::S<char, Id<void()>>::v != 1) return 64;
+    if (D::Unnamed<char>::v != 2 || D::w != 2) return 65;
+    if (Through<char>::v != 2 || QI::Unnamed<char>::v != 2) return 66;
+    if (in_template<int>() != 21 || in_template<char>() != 22) return 67;
+    return 42;
+}

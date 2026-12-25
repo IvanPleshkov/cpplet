@@ -3512,6 +3512,30 @@ bool pattern_names_enclosing(const Declaration& primary, const Node& pattern,
     return names(pattern);
 }
 
+// `pattern_names_enclosing` for the pattern of `spec` as it is matched: a
+// default of `primary` that completes it may name the enclosing class too
+// (`template <class T> struct S<T>` of `template <class, class = O> struct S`).
+bool specialization_names_enclosing(const Declaration& primary, const Declaration& spec) {
+    if (!spec.specialization_args) return false;
+    const Node& written = *spec.specialization_args;
+    if (pattern_names_enclosing(primary, written, spec_type_params(spec))) return true;
+    const Node* const td = primary.template_decl_node;
+    const Node* const params = td && !td->children.empty() ? td->children[0].get() : nullptr;
+    if (!params || params->kind != NodeKind::TemplateParamList
+        || written.children.size() >= params->children.size()
+        || std::any_of(written.children.begin(), written.children.end(), [](const NodePtr& a) {
+               return a && a->kind == NodeKind::PackExpansion; }))
+        return false;
+    std::unordered_set<std::string_view> own;
+    for (const auto& p : params->children)
+        if (const Node* name = p ? ast_helpers::template_param_name_node(*p) : nullptr) own.insert(name->text);
+    return std::any_of(params->children.begin() + static_cast<std::ptrdiff_t>(written.children.size()),
+                       params->children.end(), [&](const NodePtr& p) {
+        const Node* const value = p ? ast_helpers::template_param_default(*p) : nullptr;
+        return value && pattern_names_enclosing(primary, *value, own);
+    });
+}
+
 // A member of a class template, not of an instance of it.
 bool is_member_of_template(const Declaration& d) {
     for (const Declaration* c = class_of_scope(d.owning_scope); c;
@@ -4382,8 +4406,7 @@ SpecMatch select_specialization(SymbolTable& st,
         const bool of_enclosing = in_class && enclosing
             && spec->specialization_args
             && (owner == enclosing.instance
-                || pattern_names_enclosing(primary, *spec->specialization_args,
-                                           spec_type_params(*spec)));
+                || specialization_names_enclosing(primary, *spec));
         Candidate cand;
         cand.spec = spec;
         bool undecided = false;
@@ -4581,11 +4604,7 @@ bool specializations_name_enclosing(const Declaration& primary,
                                     SymbolTable& st) {
     if (!class_of_scope(primary.owning_scope)) return false;
     for (const Declaration* spec : st.specializations_of(&primary)) {
-        if (spec && spec->specialization_args
-            && pattern_names_enclosing(primary, *spec->specialization_args,
-                                       spec_type_params(*spec))) {
-            return true;
-        }
+        if (spec && specialization_names_enclosing(primary, *spec)) return true;
     }
     return false;
 }
