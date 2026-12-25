@@ -1,0 +1,9 @@
+// [dcl.pre]/10: the condition is false; nothing else names the objects.
+struct S { static constexpr int m{4}; };
+static_assert(S::m == 0);
+struct D { static constexpr double m{2.5}; };
+static_assert(D::m == 2);
+template <class T> struct A { static constexpr T m{T(4)}; static_assert(S::m == sizeof(T)); };
+A<int> right;
+A<char> wrong;
+int main() { return 42; }

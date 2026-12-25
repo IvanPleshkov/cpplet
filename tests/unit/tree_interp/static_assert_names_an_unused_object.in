@@ -1,0 +1,46 @@
+// [dcl.pre]/10, [expr.const]: a static_assert reads the value of an object that nothing
+// else names — `static constexpr int m{4}` is initialized for the condition, too.
+struct Int { static constexpr int m{4}; };                  static_assert(Int::m == 4);
+struct Sum { static constexpr int m{2 + 2}; };              static_assert(Sum::m == 4);
+struct Flt { static constexpr float m{2.5f}; };             static_assert(Flt::m == 2.5f);
+struct Dbl { static constexpr double m{2.5}; };             static_assert(Dbl::m == 2.5);
+struct Byt { static constexpr unsigned char m{255}; };      static_assert(Byt::m + 1 == 256);
+
+constexpr int four() { return 4; }
+template <class T> constexpr T twice(T x) { return x * 2; }
+struct Fun { static constexpr int m{four()}; static constexpr int n{twice<short>(3)}; };
+static_assert(Fun::m == 4 && Fun::n == 6);
+
+enum class E { a, b };
+struct Enu { static constexpr E m{E::b}; static constexpr E n{1}; };
+static_assert(Enu::m == E::b && Enu::n == E::b);
+
+int g;
+struct Ptr {
+    static constexpr const char* s{"ab"};
+    static constexpr int* p{&g};
+    static constexpr int (*f)(){nullptr};
+};
+static_assert(Ptr::s[1] == 'b' && Ptr::p == &g && !Ptr::f);
+
+// The initializer names another such object, and one of an instance.
+template <class T> struct Of { static constexpr T m{T(sizeof(T))}; };
+struct Two { static constexpr int k{4}; static constexpr int m{k + 1}; static constexpr int n{Of<short>::m}; };
+static_assert(Two::m == 5 && Two::n == 2);
+
+// A static_assert in a class template is asked for each instance.
+struct Lim { static constexpr int m{8}; };
+template <class T> struct Asks { static_assert(sizeof(T) <= Lim::m); static constexpr int m{4}; T t; };
+template <class T> int asks() { Asks<T> a{}; return a.t == 0 ? 1 : 0; }
+
+// The same objects, read when the program runs.
+int main() {
+    if (Int::m != 4) return 50;
+    if (Flt::m != 2.5f) return 51;
+    if (Fun::n != 6) return 52;
+    if (Enu::n != E::b) return 53;
+    if (Ptr::p != &g) return 54;
+    if (Two::m != 5 || Two::n != 2) return 55;
+    if (asks<int>() != 1 || asks<short>() != 1) return 56;
+    return 42;
+}

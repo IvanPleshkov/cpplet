@@ -1126,6 +1126,27 @@ public:
         // implicit default constructor, instantiated only now that the
         // bodies naming it are lowered; theirs are lowered in turn.
         while (complete_pending_special_members()) lower_bodies();
+        // Static asserts: their conditions may reference functions / classes the
+        // earlier phases just populated, and may be the only ones to name an object
+        // (`S::m` for `static constexpr int m{4};`), whose initializer is lowered below.
+        // Instantiated class/function templates live in the
+        // InstanceRegistry, not under root (same split as
+        // `collect_classes` above). Their member static_asserts are
+        // only meaningful post-substitution, so this is where a
+        // `static_assert(sizeof(T) > 0)` in a class template body
+        // actually gets checked.
+        std::size_t asserted_instances = 0;
+        const auto lower_static_asserts = [&] {
+            for (; asserted_instances < reg_.entries().size(); ++asserted_instances) {
+                const Instance* const inst = reg_.entries()[asserted_instances].get();
+                if (inst && !inst->pruned && inst->tree && !instance_of_superseded_closure(*inst))
+                    collect_static_asserts(*inst->tree, &st_.root());
+            }
+            lower_bodies();
+            while (complete_pending_special_members()) lower_bodies();
+        };
+        collect_static_asserts(root, &st_.root());
+        lower_static_asserts();
         // #2819 — the variable-template objects those bodies named first.
         while (lowered_globals_ < module_->globals.size()) {
             lower_global_initializers();
@@ -1133,12 +1154,14 @@ public:
             lower_global_dtors();
             lower_bodies();
             while (complete_pending_special_members()) lower_bodies();
+            lower_static_asserts();   // of the instances made since
         }
         // [class.temporary]/6: the default member initializers whose
         // temporaries live until the constructor exits.
         while (lower_extending_initializers()) {
             lower_bodies();
             while (complete_pending_special_members()) lower_bodies();
+            lower_static_asserts();
         }
         finish_unlowered_static_locals();      // #3152 — after the LAST
                                                // body drain: a static a
@@ -1191,21 +1214,6 @@ public:
                                                // by-address class
                                                // argument is an address
                                                // (lower_byval.cpp).
-        // Static asserts last: their conditions may reference
-        // functions / classes the earlier phases just populated.
-        collect_static_asserts(root, &st_.root());
-        // Instantiated class/function templates live in the
-        // InstanceRegistry, not under root (same split as
-        // `collect_classes` above). Their member static_asserts are
-        // only meaningful post-substitution, so this is where a
-        // `static_assert(sizeof(T) > 0)` in a class template body
-        // actually gets checked.
-        for (const auto& inst : reg_.entries()) {
-            if (inst && !inst->pruned && inst->tree
-                && !instance_of_superseded_closure(*inst)) {
-                collect_static_asserts(*inst->tree, &st_.root());
-            }
-        }
         for (const auto& f : module_->functions) {
             if (f && f->name == "main" && !f->owning_class) {
                 module_->entry = f.get();
