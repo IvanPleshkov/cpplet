@@ -1501,15 +1501,6 @@ bool try_match_spec_list(SymbolTable& st,
             return raw;
         }
         if (const Node* t = decltype_declared_type(a)) return t;
-        // `str::iterator` with `using str = Str<char>;` is `Str<char>::iterator`: the
-        // alias as `Str` declares it names a parameter of `Str`.
-        if (a.kind == NodeKind::QualifiedName) {
-            if (NodePtr path = path_behind_alias(a, st)) {
-                const Node* raw = path.get();
-                out.mapping_storage.push_back(std::move(path));
-                return raw;
-            }
-        }
         if (const Node* t = peel_alias_once(a)) return t;
         if (const Node* t = peel_member_alias(a)) return t;
         last_hop_typed = false;
