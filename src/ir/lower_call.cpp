@@ -6847,6 +6847,44 @@ Lowerer::CopyRoute Lowerer::constructor_against_conversion(const Class* cls, Typ
     return direct ? CopyRoute::Constructor : ctor->is_template ? CopyRoute::Function : CopyRoute::Unknown;
 }
 
+// Contract in lower_internal.h.
+Function* Lowerer::conversion_to_reference(const Class* from, TypePtr to, const Node* declared,
+                                           const Node& e, ConvInit init) {
+    if (!from || !to || to->kind != TypeKind::Reference || !to->pointee || source_is_volatile(e)
+        || callable_select::class_declares_conversion_template(from)) return nullptr;
+    const bool const_operand = ast_receiver_is_const(e);
+    const bool to_const = declared_reference_constness(declared) == RefConst::Const;
+    Function* best = nullptr;
+    bool tie = false;
+    for (Function* m : callable_select::conversion_functions_in_hierarchy(from)) {
+        if (!m || !m->return_type || (m->is_explicit && init != ConvInit::Direct)) continue;
+        const bool reference = m->return_type->kind == TypeKind::Reference;
+        if ((reference ? m->return_type->pointee : m->return_type) != to->pointee) continue;
+        if (m->ref_qualifier != Function::RefQualifier::None) return nullptr;
+        if (const_operand && !m->is_const_method) continue;
+        if (!reference && to->ref_is_rvalue) return nullptr;
+        if (!reference || m->return_type->ref_is_rvalue != to->ref_is_rvalue
+            || (!to_const && value_category::is_const_qualified_type(m->ret_type_ast))) continue;
+        if (!best || (best->is_const_method && !m->is_const_method)) {
+            best = m;
+            tie = false;
+        } else if (best->is_const_method == m->is_const_method) {
+            tie = true;
+        }
+    }
+    return tie ? nullptr : best;
+}
+
+IrNodePtr Lowerer::call_conversion_to_reference(IrNodePtr object, Function* fn, Class* cls, const Node& src) {
+    object = materialize_if_class_prvalue(std::move(object), src);
+    if (!object) return placeholder(src, "conversion: operand didn't lower");
+    auto this_addr = make_node(IrKind::UnaryOp, src);
+    this_addr->un_op = UnOp::AddrOf;
+    this_addr->type = module_->types.pointer_to(module_->types.struct_of(cls));
+    this_addr->children.push_back(std::move(object));
+    return make_conversion_call(fn, cls, std::move(this_addr), src);
+}
+
 // #1488 — see lower_internal.h. Hoisted out of the #1500 leg below so
 // the direct-init constructor routes ask the SAME question instead of
 // growing a copy of it.

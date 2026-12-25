@@ -735,6 +735,17 @@ IrNodePtr Lowerer::convert_argument_via_user_function(
             at = arg->type;
             if (at->kind == TypeKind::Reference) at = at->pointee;
         }
+        if (at && at->kind == TypeKind::Struct && at->class_def && is_scalar_kind(dst)
+            && param_t->kind == TypeKind::Reference) {
+            const Variable* const p = callee && param_index < callee->params.size()
+                ? callee->params[param_index].get() : nullptr;
+            if (Function* fn = conversion_to_reference(
+                    at->class_def, param_t,
+                    p ? conversion_binding.parameter_type(*callee, *p) : declared_type, src, ConvInit::Copy)) {
+                if (selected_conversion) *selected_conversion = fn;
+                return call_conversion_to_reference(std::move(arg), fn, at->class_def, src);
+            }
+        }
         if (at && at->kind == TypeKind::Struct && at->class_def
             && (is_scalar_kind(dst)
                 || (class_conversion && at->class_def != dst->class_def))) {

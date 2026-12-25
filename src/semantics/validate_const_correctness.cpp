@@ -505,6 +505,13 @@ struct Checker {
         const Declaration* d = sole(source->text, s, source->tu_order);
         if (!d || d->kind != DeclKind::Variable) return;
         if (!names_const(*d)) return;
+        // A conversion function of a const object may return the reference
+        // that binds ([dcl.init.ref]/5.1.2): `int& r = c;` with
+        // `C::operator int&() const`.
+        if (type->kind == NodeKind::ReferenceType
+            && class_decl_for_type(*declared_type_of(*d), st, s, st.instance_registry())) {
+            return;
+        }
 
         diag.error(loc_of(*source),
                    "cannot bind " + std::string(what)

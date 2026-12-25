@@ -33,6 +33,7 @@
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -5521,6 +5522,14 @@ private:
     enum class CopyRoute { Unknown, Constructor, Function };
     CopyRoute constructor_against_conversion(const Class* cls, TypePtr source, const Node& e, ConvInit init);
 
+    // The conversion function of `from` that gives the reference `to`, written `declared`,
+    // what it binds directly from the operand `e` ([over.match.ref]/1.1): it returns such a
+    // reference, and no `T&` binds what an `operator const T&` returns. Null: none, two
+    // that are as good, or not known.
+    Function* conversion_to_reference(const Class* from, TypePtr to, const Node* declared,
+                                      const Node& e, ConvInit init);
+    IrNodePtr call_conversion_to_reference(IrNodePtr object, Function* fn, Class* cls, const Node& src);
+
     // #1488 — the SOURCE side of a class-to-class initialisation: a
     // conversion function of `arg`'s class whose return type IS
     // `class_t`'s class ([over.match.copy]/1.2, and [over.match.ctor]
@@ -6326,6 +6335,9 @@ private:
                 && !callable_select::class_is_base_of(referent->class_def, from)
                 && !callable_select::class_is_base_of(from, referent->class_def);
             if (scalar || unrelated_class) {
+                if (Function* fn = conversion_to_reference(from, ref_type, dest_type_ast,
+                                                           operand ? *operand : src, init_ctx))
+                    return call_conversion_to_reference(std::move(expr), fn, from, src);
                 // wave-d10 — the spelled destination decides between
                 // conversion functions to pointers that differ only in
                 // pointee cv (`pick_class_scalar_conversion`).
@@ -7829,16 +7841,18 @@ private:
                 if (!derived && !returns_class_or_ref_to(rt, dst_cls)) continue;
                 if (!viable_on_object(m, src_const)) continue;
                 if (!ref_viable(m)) continue;
-                // cv is not part of the IR type, so a `W&` destination
-                // cannot tell `operator const W&` from `operator W&`:
-                // one-sided in the ACCEPTING direction (only an
-                // ill-formed program can tell the difference).
                 if (dst->ref_is_rvalue == rt->ref_is_rvalue) {
                     (derived ? derived_same : same_kind).push_back(m);
                 } else if (!dst->ref_is_rvalue) {
                     (derived ? derived_other : other_kind).push_back(m);
                 }
             }
+            // The IR type has no cv. No `W&` binds what an `operator const W&` returns, and
+            // for a `const W&` two functions that differ in that alone are a tie: the one
+            // that returns a `W&` first.
+            std::stable_partition(same_kind.begin(), same_kind.end(), [](const Function* m) {
+                return !m->ret_type_ast || !value_category::is_const_qualified_type(m->ret_type_ast);
+            });
             op_fn = pick_by_implicit_object(same_kind, src_const);
             if (!op_fn) op_fn = pick_by_implicit_object(other_kind, src_const);
             if (!op_fn && same_kind.empty() && other_kind.empty()) {

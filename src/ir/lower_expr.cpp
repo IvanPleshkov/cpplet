@@ -457,6 +457,20 @@ static std::size_t member_function_declarations(const Class& cls,
     return count;
 }
 
+// The type a chain of alias names stands for; null: a name with no declaration.
+static const Node* behind_alias_name(const Node* t) {
+    for (int hop = 0; t && hop < 32; ++hop) {
+        if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName) return t;
+        if (t->is_dependent) return nullptr;
+        const Declaration* d = t->resolved_decl;
+        if (!d && t->kind == NodeKind::QualifiedName && !t->children.empty() && t->children.back())
+            d = t->children.back()->resolved_decl;
+        if (!d || !d->ast_node) return nullptr;
+        t = ast_helpers::alias_target_of(*d->ast_node);
+    }
+    return nullptr;
+}
+
 IrNodePtr Lowerer::lower_expr(const Node& n) {
     // #2194 — stop before the legacy arrow loops, and use the normal
     // reachability-aware diagnostic funnel for eagerly created bodies.
@@ -822,15 +836,6 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // `AddrOf(w)` restamped `int&`: the struct's own
                 // payload read back through an int reference.
                 //
-                // Matching is on the operator's RETURN TYPE, not its
-                // spelling (the decl is synthesised as
-                // `operator int`, with the `&` only in the return
-                // type). Reference types are canonical in the arena,
-                // so `int&` and `int&&` are distinct and must agree,
-                // while `const int&` IS `int&` — the IR carries no cv
-                // bit, which is also why a const-only binding
-                // (`static_cast<const int&>(w)` off an
-                // `operator int()` prvalue) is not attempted here.
                 // A named cast is direct-initialisation
                 // ([expr.static.cast]/4), so an `explicit` conversion
                 // operator is a candidate.
@@ -869,56 +874,12 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // ([expr.reinterpret.cast]); only static_cast, the
                 // C-style cast and the functional form do (#1091 review).
                 if (n.keyword_id == KeywordId::ReinterpretCast) src_cls = nullptr;
-                if (src_cls) {
-                    Function* op_fn = nullptr;
-                    std::size_t matches = 0;
-                    for (Function* m : src_cls->methods) {
-                        if (!m || m->owning_class != src_cls) continue;
-                        if (!is_conversion_op(m)) continue;
-                        TypePtr rt = m->return_type;
-                        if (!rt || rt->kind != TypeKind::Reference) continue;
-                        if (rt->ref_is_rvalue != target_type->ref_is_rvalue) {
-                            continue;
-                        }
-                        if (rt->pointee != referent) continue;
-                        if (!op_fn) op_fn = m;
-                        ++matches;
-                    }
-                    // Two operators with the same IR return type (the IR
-                    // has no cv bit: `operator int&()` beside
-                    // `operator const int&() const`, #1093) — a pick by
-                    // declaration order would be a silent wrong value;
-                    // keep the plain restamp until the selector ranks
-                    // by `this`-constness.
-                    if (matches > 1) op_fn = nullptr;
-                    if (op_fn) {
-                        // The operator is called on the referent, so
-                        // the receiver is the operand as an LVALUE
-                        // (a prvalue is materialised first) and
-                        // `AddrOf` over it is the `this` argument —
-                        // the same shape the scalar arm below builds.
-                        IrNodePtr recv = materialize_if_class_prvalue(
-                            std::move(operand_lv), n);
-                        if (!recv) {
-                            return placeholder(
-                                n, "cast: operand didn't lower");
-                        }
-                        auto this_addr = make_node(IrKind::UnaryOp, n);
-                        this_addr->un_op = UnOp::AddrOf;
-                        this_addr->type = module_->types.pointer_to(
-                            module_->types.struct_of(src_cls));
-                        this_addr->children.push_back(std::move(recv));
-                        auto call = make_node(IrKind::Call, n);
-                        call->callee = op_fn;
-                        call->type = op_fn->return_type;
-                        call->children.push_back(std::move(this_addr));
-                        // The call yields a `Value*` payload already,
-                        // which is exactly what a reference cell
-                        // stores; `bind_ref` passes such a node
-                        // through untouched.
-                        return call;
-                    }
-                }
+                // `(T&)e` too is `static_cast<T&>(e)` where a function gives the lvalue
+                // ([expr.cast]/4).
+                Function* const by_function = src_cls
+                    ? conversion_to_reference(src_cls, target_type, n.children[0].get(),
+                                              *n.children[1], ConvInit::Direct)
+                    : nullptr;
                 // #2175 — only a cast that IS a reference initialisation
                 // (`static_cast`, and a C-style cast that static_cast
                 // can perform: to an rvalue reference or to an lvalue
@@ -932,28 +893,11 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // names (`typedef const long& CLR; (CLR)i`); a name
                 // that does not resolve answers "not static_cast" —
                 // the direct binding the prefix gave every cast.
-                const auto peel_alias = [](const Node* t) -> const Node* {
-                    for (int hop = 0; t && hop < 32; ++hop) {
-                        if (t->kind != NodeKind::NameRef
-                            && t->kind != NodeKind::QualifiedName) {
-                            return t;
-                        }
-                        if (t->is_dependent) return nullptr;
-                        const Declaration* d = t->resolved_decl;
-                        if (!d && t->kind == NodeKind::QualifiedName
-                            && !t->children.empty() && t->children.back()) {
-                            d = t->children.back()->resolved_decl;
-                        }
-                        if (!d || !d->ast_node) return nullptr;
-                        t = ast_helpers::alias_target_of(*d->ast_node);
-                    }
-                    return nullptr;
-                };
                 const auto c_style_is_static = [&]() {
-                    const Node* t = peel_alias(n.children[0].get());
+                    const Node* t = behind_alias_name(n.children[0].get());
                     if (!t || t->kind != NodeKind::ReferenceType) return false;
                     if (t->punct_id == PunctuatorId::LogicalAnd) return true;
-                    const Node* r = peel_alias(
+                    const Node* r = behind_alias_name(
                         t->children.empty() ? nullptr : t->children[0].get());
                     return r && r->kind == NodeKind::QualifiedType
                         && r->keyword_id == KeywordId::Const;
@@ -962,6 +906,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     n.keyword_id == KeywordId::ReinterpretCast
                     || n.keyword_id == KeywordId::ConstCast
                     || (n.kind == NodeKind::CastExpr && !c_style_is_static());
+                if (by_function && n.keyword_id != KeywordId::ConstCast)
+                    return call_conversion_to_reference(std::move(operand_lv), by_function, src_cls, n);
                 // #2889 — `static_cast<T&>(e)` is `T t(e);`
                 // ([expr.static.cast]/4): DIRECT-initialisation, so an
                 // `explicit` conversion function is a candidate.

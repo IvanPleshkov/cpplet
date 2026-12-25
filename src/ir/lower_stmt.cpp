@@ -7497,7 +7497,13 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 if (it->kind == TypeKind::Reference && it->pointee) {
                     it = it->pointee;
                 }
-                if (it->kind == TypeKind::Struct && it->class_def) {
+                Function* const direct = it->kind == TypeKind::Struct && it->class_def
+                    ? conversion_to_reference(it->class_def, v_ptr->type, declared_type_node(&n),
+                                              *n.children[2], vd_ctx)
+                    : nullptr;
+                if (direct) {
+                    init = call_conversion_to_reference(std::move(init), direct, it->class_def, n);
+                } else if (it->kind == TypeKind::Struct && it->class_def) {
                     // wave-d10 — a POINTER referent's declared pointee
                     // cv picks between `operator const int*&()` and
                     // `operator int*&()`, one IR type

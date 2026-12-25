@@ -1,0 +1,63 @@
+// The candidates for a reference are the conversion functions that return one
+// it can bind ([over.match.ref]/1.1): no `A&` binds what an `operator const A&`
+// returns. With an object of const functions the first one was called, declared
+// in the derived class or not.
+struct A { int x; };
+A constant{1}, plain{2}, other{3};
+
+struct Base { operator A&() const { return plain; } };
+struct Derived : Base { operator const A&() const { return constant; } };
+struct Later : Base { int k = 9; operator const A&() const { return constant; } };
+struct Numbers { mutable int k = 9; int& get() const { return k; } };
+struct ToInt : Numbers { operator int&() const { return get(); } };
+struct ToConstInt : ToInt { int own = 5; operator const int&() const { return own; } };
+template <class T> struct OfBase { operator T&() const { return plain; } };
+template <class T> struct Of : OfBase<T> { operator const T&() const { return constant; } };
+struct Move { operator A&&() { return static_cast<A&&>(other); } };
+struct Both : Move { operator A&() { return plain; } };
+struct IntMove { int m = 3; operator int&&() { return static_cast<int&&>(m); } };
+struct IntBoth : IntMove { int l = 2; operator int&() { return l; } };
+
+int f(A& a) { return a.x; }
+struct Holder {
+    A& r;
+    template <class D> Holder(D& d) : r(d) {}
+};
+
+template <class D> int uses(int from) {
+    D d;
+    const D c{};
+    A& copy = d;
+    if (copy.x != 2) return from;
+    A& direct(d);
+    if (direct.x != 2) return from + 1;
+    A& of_const = c;
+    if (of_const.x != 2) return from + 2;
+    if (f(d) != 2 || f(c) != 2) return from + 3;
+    if (Holder(d).r.x != 2) return from + 4;
+    if (static_cast<A&>(d).x != 2 || static_cast<A&>(c).x != 2) return from + 5;
+    if (((A&)d).x != 2) return from + 6;
+    if ([&]() -> A& { return d; }().x != 2) return from + 7;
+    return 0;
+}
+
+int main() {
+    if (int r = uses<Derived>(50)) return r;
+    if (int r = uses<Later>(60)) return r;
+    if (int r = uses<Of<A>>(70)) return r;
+
+    ToConstInt n;
+    int& number = n;
+    if (number != 9) return 80;
+    if (static_cast<int&>(n) != 9 || (int&)n != 9) return 81;
+    static_cast<int&>(n) = 4;
+    if (number != 4 || n.own != 5) return 82;
+
+    Both b;
+    if (static_cast<A&>(b).x != 2 || static_cast<A&&>(b).x != 3) return 83;
+    IntBoth i;
+    if (static_cast<int&>(i) != 2 || static_cast<int&&>(i) != 3) return 84;
+    int&& moved = static_cast<int&&>(i);
+    if (&moved != &i.m) return 85;
+    return 42;
+}
