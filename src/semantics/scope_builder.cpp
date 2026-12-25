@@ -7673,6 +7673,31 @@ static void bind_requires_expression_scopes(SymbolTable& st, const Node& n,
     }
 }
 
+// `[v = e]`: the member `v` of the class `closure`, whose scope is `members`, has a copy
+// of `e`, which is written outside of the lambda (`lambda_enclosing`): in `[v = 1.5, w = v]`
+// the second `v` is not the member.
+static void place_init_captures(SymbolTable& st, const Node& closure, Scope& members) {
+    Scope* const outside = members.lambda_enclosing;
+    if (!outside || closure.children.size() < 2 || !closure.children[1]) return;
+    const std::function<void(const Node&)> move = [&](const Node& n) {
+        if (Scope* own = st.scope_for(&n)) {
+            if (own->parent != &members) return;
+            auto& in_class = members.children;
+            in_class.erase(std::remove(in_class.begin(), in_class.end(), own), in_class.end());
+            outside->children.push_back(own);
+            own->parent = outside;
+            return;
+        }
+        for (const auto& c : n.children)
+            if (c) move(*c);
+    };
+    for (const auto& m : closure.children[1]->children) {
+        if (!m || m->kind != NodeKind::VarDecl || m->children.size() < 3 || !m->children[2]) continue;
+        move(*m->children[2]);
+        st.bind_node_scope(m.get(), outside);
+    }
+}
+
 void build_scopes(SymbolTable& st, const Node& root) {
     std::vector<PendingBlockElaborated> pending_elaborated;
     std::vector<PendingBlockElaborated>* const saved_pending =
@@ -7726,6 +7751,7 @@ void build_scopes(SymbolTable& st, const Node& root) {
         Scope* bs = st.scope_for(block);
         if (cs && bs && cs->kind == ScopeKind::Class) {
             cs->lambda_enclosing = bs;
+            place_init_captures(st, *closure, *cs);
         }
     }
     // #1825 round 2 — the deferred block-scope elaborated specifiers,

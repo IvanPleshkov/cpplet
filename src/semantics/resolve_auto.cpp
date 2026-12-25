@@ -2296,7 +2296,16 @@ int walk(Node& n, SymbolTable& st, const Scope* current,
     int changed = 0;
     if (n.kind == NodeKind::TemplateDecl) in_template = true;
     if (n.kind == NodeKind::VarDecl) {
-        if (resolve_var_decl(n, st, current, reg)) ++changed;
+        // `[v = 1.5, w = v]`: the initializer of a closure's member is written
+        // outside of the lambda, where `v` is another variable.
+        const Scope* const outside = current && current->kind == ScopeKind::Class
+            ? current->lambda_enclosing : nullptr;
+        if (outside) {
+            const ReadThroughCaptures around;
+            if (resolve_var_decl(n, st, outside, reg)) ++changed;
+        } else if (resolve_var_decl(n, st, current, reg)) {
+            ++changed;
+        }
     } else if (n.kind == NodeKind::FuncDef) {
         if (resolve_func_def(n, st, current, reg, in_template)) ++changed;
     } else if (n.kind == NodeKind::StructuredBindingDecl) {

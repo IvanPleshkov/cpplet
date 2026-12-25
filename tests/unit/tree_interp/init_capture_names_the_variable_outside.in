@@ -1,0 +1,59 @@
+// The initializer of an init-capture is written outside the lambda: a name in it is
+// not another capture of the same lambda ([expr.prim.lambda.capture]/6, [basic.scope.lambda]).
+struct S {
+    int v;
+};
+int plus(int a) { return a + 1; }
+
+struct M {
+    int v;
+    int reads() const {
+        return [v = 1.5, &w = v] { return w * 10 + sizeof(w); }();
+    }
+    int calls() {
+        return [f = f(1), g = f(2)] { return f * 10 + g; }();
+    }
+    int f(int a) { return a + v; }
+};
+template <class T> int in_a_template(T v) {
+    return [v = v + 0.5, w = v] { return w * 10 + sizeof(w) + (v > 3); }();
+}
+constexpr int constant(int v) {
+    return [v = v + 1, w = v] { return v * 10 + w; }();
+}
+
+int main() {
+    int v = 3;
+    if ([v = 1.5, w = v] { return w * 10 + sizeof(w); }() != 34) return 50;
+    if ([w = v, v = 1.5] { return w * 10 + sizeof(w); }() != 34) return 51;
+    if ([v = 1.5, w = v](auto) { return w * 10 + sizeof(w); }(0) != 34) return 52;
+
+    // A reference is bound to the variable outside.
+    [v = 1.5, &w = v] { w = 7; }();
+    if (v != 7) return 53;
+    v = 3;
+
+    // Two that exchange their names.
+    long b = 5;
+    if ([v = b, b = v] { return v * 10 + b; }() != 53) return 54;
+    if ([v = b, b = v] { return sizeof(b); }() != sizeof(int)) return 55;
+
+    // In a lambda, the variable outside is what that lambda captured or declared.
+    if ([v = v + 0.5] { return [w = v, v = 1] { return (int)(w * 10) + v; }(); }() != 36) return 56;
+    if ([v = v + 0.5] { return [v = 'a', &w = v] { return (int)(w * 10) + sizeof(v); }(); }() != 36) return 57;
+
+    // Objects of other types, functions, lambdas.
+    S s{4};
+    if ([s = s.v, t = s] { return s * 10 + t.v; }() != 44) return 58;
+    int m[3] = {1, 2, 3};
+    if ([m = 5, &n = m] { return m * 10 + n[2]; }() != 53) return 59;
+    if ([plus = plus(3), p = plus] { return plus * 10 + p(1); }() != 42) return 60;
+    if ([v = [v] { return v + 1; }, w = [&v] { return v; }] { return v() * 10 + w(); }() != 43) return 61;
+
+    if (M{3}.reads() != 34) return 62;
+    if (M{3}.calls() != 45) return 63;
+    if (in_a_template(3) != 35) return 64;
+    static_assert(constant(3) == 43);
+    if (constant(v) != 43) return 65;
+    return 42;
+}
