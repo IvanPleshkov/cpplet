@@ -1,0 +1,25 @@
+// `K<g(value<int>)>`: `g` names functions only, so the argument is a call, not the
+// type of a function that takes a `value<int>` ([temp.arg]/2).
+template<class T> constexpr T value = T(3);
+template<int N> struct K { static constexpr int v = N; };
+constexpr int g(int a) { return a; }
+template<class T> constexpr int tg(T a) { return a + 1; }
+namespace ns {
+    constexpr int g(int a) { return a + 2; }
+    template<class T> constexpr T value = T(4);
+}
+template<class T> int in_template() { return K<g(value<T>)>::v * 10 + K<tg<T>(value<T>)>::v; }
+using Named = K<g(value<int>)>;
+// A class template in the parentheses, after a type: still the type of a function.
+template<class T> struct Box { T t; };
+template<class F> struct Result;
+template<class R, class A> struct Result<R(A)> { static constexpr int v = sizeof(A); };
+
+int main() {
+    if (K<g(value<int>)>::v != 3 || Named::v != 3) return 50;
+    if (K<ns::g(value<int>)>::v != 5 || K<g(ns::value<char>)>::v != 4) return 51;
+    if (K<tg(value<int>)>::v != 4 || K<tg<int>(value<char>)>::v != 4) return 52;
+    if (in_template<int>() != 34) return 53;
+    if (Result<int(Box<char>)>::v != 1 || Result<Box<int>(Box<short>)>::v != sizeof(short)) return 54;
+    return 42;
+}

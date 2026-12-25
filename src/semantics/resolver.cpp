@@ -605,8 +605,10 @@ bool try_call_template_arg(Node& arg, Scope* current, const SymbolTable& st) {
     for (const auto& p : params.children) {
         if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.size() != 1
             || !p->children[0]
+            // `f(vt<int>)`: a specialization of a variable template.
             || (p->children[0]->kind != NodeKind::NameRef
-                && p->children[0]->kind != NodeKind::QualifiedName)) return false;
+                && p->children[0]->kind != NodeKind::QualifiedName
+                && p->children[0]->kind != NodeKind::TemplateId)) return false;
     }
     const Node& head = *ft->children[0];
     std::vector<std::string_view> path;
