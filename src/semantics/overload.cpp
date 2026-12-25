@@ -12159,8 +12159,11 @@ ListConversion list_conversion(const Node& list, const Node& target,
             // A conversion function that is deleted or private is chosen all the same, and then the
             // list is ill-formed ([over.best.ics.general]/2). What it returns may narrow.
             NodePtr gives;
-            if (const char* const error = implicit_conversion_access_error(arg, *p, st, scope, ps, nullptr, &gives))
+            bool none = false;
+            if (const char* const error = implicit_conversion_access_error(arg, *p, st, scope, ps, nullptr, &gives, &none))
                 result.error = error;
+            else if (none)
+                return ListConversion{};
             else if (gives && !probe_ref_shape(*p).is_ref   // clang++ binds a reference to the number made
                      && list_element_narrows(arg, *gives, *p, st, scope, ps, registry, /*never_constant=*/true))
                 result.error = "narrowing conversion in a braced argument";
@@ -33240,7 +33243,8 @@ bool concrete_base_convertible(const Declaration* cls, const Declaration* base,
     return concrete_base_relation(cls, base, st) == BaseRelation::Convertible;
 }
 
-// `tie`: no one of several conversion functions is the best.
+// `tie`: no one of several conversion functions is the best. `none`: there is none, and one of the
+// class is for another object.
 // `refused`: the conversion function or constructor that is the best one and cannot be used, deleted
 // or not public. The answer is false then.
 static bool select_user_conversion(const Node& from_type,
@@ -33260,7 +33264,7 @@ static bool select_user_conversion(const Node& from_type,
                             std::string* specialization_identity,
                             bool* undecided,
                             const Declaration** refused,
-                            bool* tie = nullptr) {
+                            bool* tie = nullptr, bool* none = nullptr) {
     if (selected_result) selected_result->reset();
     if (specialization_identity) specialization_identity->clear();
     if (second_standard_rank) *second_standard_rank = kRankIncompat;
@@ -33280,6 +33284,7 @@ static bool select_user_conversion(const Node& from_type,
             StandardSequence second;
         };
         std::vector<Choice> choices;
+        bool unread = false, other_object = false;
         ObjectArg object;
         object.is_const = src_const;
         object.is_volatile = value_category::is_cv_qualified_type(
@@ -33316,16 +33321,19 @@ static bool select_user_conversion(const Node& from_type,
             if (candidates.empty()) {
                 std::vector<MemberSubobject> found;
                 if (find_member_subobjects(from_cls, name, st, found)) {
+                    unread |= found.size() != 1;
                     if (found.size() != 1) continue;
                     candidates = *found[0].members;
                 } else {
                     bool ambiguous = false, undecided = false;
                     collect_class_base_members(from_cls, name, candidates,
                                                ambiguous, &undecided);
+                    unread |= ambiguous || undecided;
                     if (ambiguous || undecided) continue;
                 }
             }
             for (const Declaration* d : candidates) {
+                unread |= !d || d->is_template;
                 if (!d || d->kind != DeclKind::Function) continue;
                 if ((!allow_explicit && d->is_explicit) || !d->ast_node || conversion_refused(*d, st)) continue;
                 const Node& fn = *d->ast_node;
@@ -33334,8 +33342,10 @@ static bool select_user_conversion(const Node& from_type,
                 }
                 if (fn.children.empty() || !fn.children[0]) continue;
                 const int obj = object_param_rank(*d, object);
+                other_object |= obj == kRankIncompat;
                 if (obj == kRankIncompat) continue;
                 const Node* result = conversion_call_result_type(*fn.children[0], st, d->owning_scope);
+                unread |= !result;
                 if (!result) continue;
                 NodePtr specialized_result;
                 std::string specialization;
@@ -33557,6 +33567,7 @@ static bool select_user_conversion(const Node& from_type,
             *tie = choices.size() > 1 && std::all_of(choices.begin(), choices.end(), [&](const Choice& c) {
                 return c.object == choices.front().object && !c.decl->is_template
                     && c.second.state == StandardSequence::State::Viable; });
+        if (none) *none = choices.empty() && other_object && !unread && !to_cls;
         if (!choices.empty()) return false;
     }
     if (to_lvalue_ref) return false;
@@ -35102,7 +35113,8 @@ static bool converting_constructors_tie(const Declaration& cls, const Node& arg,
 }
 
 const char* implicit_conversion_access_error(const Node& argument, const Node& target,
-    SymbolTable& st, const Scope* scope, const Scope* target_scope, bool* deleted_constructor, NodePtr* result) {
+    SymbolTable& st, const Scope* scope, const Scope* target_scope, bool* deleted_constructor, NodePtr* result,
+    bool* none) {
     if (argument.kind == NodeKind::InitList) return nullptr;
     NodePtr source = infer_operand_type(argument, st, scope, st.instance_registry());
     if (!source) return nullptr;
@@ -35131,7 +35143,7 @@ const char* implicit_conversion_access_error(const Node& argument, const Node& t
     (void)select_user_conversion(*source, from, *to_type, to, st, scope,
         cat == refbind::Category::LValue, (top_cv_quals(*source) & kCvConst) != 0,
         ps.is_ref && !ps.is_const && !ps.is_rvalue_ref, false, &selected, false, nullptr, result, nullptr, nullptr,
-        &refused, &tie);
+        &refused, &tie, none);
     if (tie) return "implicit conversion is ambiguous";
     if (result && (!selected || selected->is_constexpr)) result->reset();
     if (!selected && decl_is_deleted(refused)) {

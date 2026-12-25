@@ -1038,10 +1038,11 @@ const char* array_initialization_error(const Node& argument, const Node& target,
 
 // `deleted_constructor`: set where a deleted constructor converts, which every initialization
 // reports by the name of its class. `result`: what the chosen conversion function returns, null for a
-// constexpr one, whose value is not read.
+// constexpr one, whose value is not read. `none`: no conversion function of the argument's class gives
+// what converts to a target that is no class, and one of them is for an object of other qualifiers.
 const char* implicit_conversion_access_error(const Node& argument, const Node& target,
     SymbolTable& st, const Scope* scope, const Scope* target_scope, bool* deleted_constructor = nullptr,
-    NodePtr* result = nullptr);
+    NodePtr* result = nullptr, bool* none = nullptr);
 
 // Shared receiver cv proof, including member chains and reference/mutable
 // exceptions. False includes an unknown receiver.

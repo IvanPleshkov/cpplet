@@ -1,0 +1,31 @@
+// 42: a conversion function which is not for the object given makes no element of a list, so
+// `V{a}` takes the constructor that is not one of an initializer list.
+#include <initializer_list>
+struct A { operator int*() const { return nullptr; } operator int() { return 1; } };
+struct B { operator int() { return 1; } };
+struct C { operator int() const { return 1; } };
+struct D { operator int*() const { return nullptr; } operator int() & { return 1; } };
+struct V {
+    int n;
+    V(std::initializer_list<float>) : n(1) {}
+    template <class... T> V(T&&...) : n(4) {}
+};
+struct W {
+    int n;
+    W(std::initializer_list<int> l) : n(static_cast<int>(l.size())) {}
+    template <class T> W(const T&) : n(4) {}
+};
+template <class T, class U> constexpr bool makes = requires(U& u) { T{u}; };
+int main() {
+    const A a; const B b; const D d;
+    A na; B nb; C c; D nd;
+    if (V{a}.n != 4 || W{a}.n != 4) return 50;
+    if (V{b}.n != 4 || W{b}.n != 4) return 51;
+    if (W{d}.n != 4 || W{D()}.n != 4) return 52;
+    if (W{na}.n != 1 || W{nb}.n != 1 || W{c}.n != 1 || W{nd}.n != 1) return 53;
+    if (!makes<V, const A> || !makes<W, const B> || !makes<W, C> || !makes<W, const D>) return 54;
+    V&& x = V{a};
+    W y{b};
+    if (x.n != 4 || y.n != 4) return 55;
+    return 42;
+}
