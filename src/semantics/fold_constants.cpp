@@ -4027,6 +4027,10 @@ public:
         return variable_names_.count(std::string(name)) != 0;
     }
 
+    // Does some variable or parameter that is not called through its own type carry this name?
+    // Asked before scopes exist.
+    bool names_object(std::string_view name) const { return objects_.count(std::string(name)) != 0; }
+
     // Is this the name of a class whose default constructor is implicit or defaulted?
     bool names_class_without_specification(std::string_view name) const {
         return implicit_default_.count(std::string(name)) != 0;
@@ -4187,8 +4191,9 @@ private:
             if (const Node* fn = st_ ? pinned_callee_function_type(n.children[0].get())
                                      : nullptr) {
                 add_variable(n, fn, scope);
-            } else if (!st_ && names_function_alias(n.children[0].get())) {
-                variable_names_.insert(std::string(n.children[1]->text));
+            } else if (!st_) {
+                (names_function_alias(n.children[0].get()) ? variable_names_ : objects_)
+                    .insert(std::string(n.children[1]->text));
             }
         }
         // Aliases that name a function type or a pointer / reference to
@@ -4292,7 +4297,7 @@ private:
     std::unordered_map<std::string, std::vector<std::pair<const Node*, const Scope*>>> classes_;
     std::unordered_map<const Node*, const Scope*> homes_;
     std::unordered_map<const Node*, IndexedDecl> by_variable_;
-    std::unordered_set<std::string> variable_names_;
+    std::unordered_set<std::string> variable_names_, objects_;
     std::unordered_set<std::string> implicit_default_, subobjects_;
     std::unordered_set<std::string> function_alias_names_;   // #3026
 };
@@ -5028,6 +5033,20 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
         }
     }
     std::string_view name = callee_name(callee);
+    // `f(1)` of an object `f` calls no function of that name, wherever one is declared:
+    // `expression_proven_throwing` reads the operator function.
+    if ((callee.kind == NodeKind::NameRef || callee.kind == NodeKind::QualifiedName) && index.lookup(name)) {
+        if (!st && index.names_object(name)) return Throws::Undecided;
+        const Declaration* const named = callee.resolved_decl || callee.kind == NodeKind::NameRef
+                || callee.children.empty() || !callee.children.back()
+            ? callee.resolved_decl : callee.children.back()->resolved_decl;
+        if (st && named && named->kind == DeclKind::Variable) return Throws::No;
+    }
+    // So of `x.f(1)` with a data member `f`.
+    if (callee.kind == NodeKind::MemberAccess && index.lookup(name)) {
+        if (!st && index.names_object(name)) return Throws::Undecided;
+        if (st && callee_is_object(*st, callee, scope)) return Throws::No;
+    }
     // #3166 — `decltype(x)(…)` constructs x's declared type
     // ([dcl.type.decltype]/1.3: an unparenthesized id-expression names
     // the declared type of the entity), so it calls that class's

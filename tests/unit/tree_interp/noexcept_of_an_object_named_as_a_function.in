@@ -1,0 +1,48 @@
+// `noexcept(f(a))` where `f` is an object asks its operator function, and no function that is
+// called `f` elsewhere.
+struct Never { constexpr void operator()(int) const noexcept {} constexpr void operator()() const noexcept {} };
+struct May { constexpr void operator()(int) const {} constexpr void operator()() const {} };
+struct Sized { template <class T> constexpr void operator()(T) const noexcept(sizeof(T) >= 4) {} };
+namespace r {
+inline constexpr Never never{};
+inline constexpr May may{};
+inline constexpr Sized sized{};
+inline namespace s { inline constexpr Never inner{}; }
+}
+void never(int);
+void never();
+void may(int) noexcept;
+void may() noexcept;
+template <class T> void sized(T) = delete;
+namespace other { void sized(int); void inner(int); void parameter(int); void parameter(); void local(int); }
+struct Holder {
+  static constexpr Never held{};
+  Never member;
+  void other(int);
+  bool both() { return noexcept(held(1)) && noexcept(member(1)) && noexcept(member()); }
+};
+struct Elsewhere { void held(int); void member(int); void member(); };
+bool of(Never parameter) { return noexcept(parameter(1)) && noexcept(parameter()); }
+bool of(May parameter) { return noexcept(parameter(1)) || noexcept(parameter()); }
+template <class T> bool generic(T parameter) { return noexcept(parameter(1)); }
+void outer() noexcept(noexcept(r::never(1))) {}
+void throwing() noexcept(noexcept(r::may(1))) {}
+int main() {
+  if (!noexcept(r::never(1)) || !noexcept(r::never())) return 50;
+  if (noexcept(r::may(1)) || noexcept(r::may())) return 51;
+  if (!noexcept(r::sized(1)) || noexcept(r::sized('a'))) return 52;
+  if (!noexcept(r::inner(1))) return 53;
+  if (noexcept(never(1)) || !noexcept(may(1))) return 54;
+  if (!Holder().both() || !noexcept(Holder::held(1)) || !noexcept(Holder().member(1))) return 55;
+  if (!of(Never()) || of(May())) return 56;
+  if (!generic(Never()) || generic(May())) return 57;
+  Never local;
+  if (!noexcept(local(1))) return 58;
+  using r::sized;
+  {
+    using r::never;
+    if (!noexcept(never(1))) return 59;
+  }
+  if (!noexcept(outer()) || noexcept(throwing())) return 60;
+  return 42;
+}
