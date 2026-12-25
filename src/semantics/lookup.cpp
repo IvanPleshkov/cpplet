@@ -1357,7 +1357,7 @@ bool names_template_param(const Node& n, const Scope* at) {
 // none, with `unknown` set when a base of such a template is a type of its
 // arguments. A dependent base of the template `cls` is not searched ([temp.dep]/3).
 // `path`: the bases from the member's class out to `cls`, a null type where the
-// class is a partial specialization or not decided.
+// class is not decided, or is a partial specialization with the member in a base.
 const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration* cls,
                                               std::string_view name, int depth, bool& unknown,
                                               std::vector<BaseStep>* path = nullptr) {
@@ -1387,6 +1387,7 @@ const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration
         }
         if (depth == 0 && e.primary_scope && dependent) continue;
         const Declaration* base = e.cls;
+        bool partial = false;
         BaseStep step{id, e.primary_scope ? e.base : nullptr,
                       cls->introduced_scope ? cls->introduced_scope->parent : nullptr};
         if (e.primary_scope) {
@@ -1409,8 +1410,7 @@ const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration
                 if (in && scope_pred::is_template_params(in))
                     in = scope_pred::class_body_of_template_params(in);
                 if (in && in->owning_decl) base = in->owning_decl;
-                if (!pick.spec_mapping.empty() || !pick.spec_pack_mapping.empty())
-                    step.type = nullptr;
+                partial = !pick.spec_mapping.empty() || !pick.spec_pack_mapping.empty();
             }
             step.undecided = !decided;
             if (const Declaration* d = member_of(in)) {
@@ -1427,6 +1427,8 @@ const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration
         }
         if (const Declaration* d = uninstantiated_base_member(st, base, name, depth + 1,
                                                               unknown, path)) {
+            // The bases of a partial specialization are written in its parameters.
+            if (partial) step.type = nullptr;
             if (path) path->push_back(step);
             return d;
         }
@@ -2717,14 +2719,16 @@ bool is_instance_of_primary(SymbolTable& st, const Node& type, const Declaration
 }  // namespace
 
 NodePtr uninstantiated_base_with_type(SymbolTable& st, const Declaration* cls,
-                                      std::string_view name, const Node* instance) {
+                                      std::string_view name, const Node* instance,
+                                      bool or_alias) {
     if (instance && !is_instance_of_primary(st, *instance, *cls)) return nullptr;
     bool unknown = false;
     std::vector<BaseStep> path;
     const Declaration* d =
         member_lookup::uninstantiated_base_member(st, cls, name, instance ? 1 : 0, unknown,
                                                   &path);
-    if (!d || d->kind != DeclKind::Type) return nullptr;
+    if (!d || (d->kind != DeclKind::Type && !(or_alias && d->kind == DeclKind::TypeAlias)))
+        return nullptr;
     NodePtr base;
     for (std::size_t i = path.size(); i-- > 0;) {
         const BaseStep& step = path[i];

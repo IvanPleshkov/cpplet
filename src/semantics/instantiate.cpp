@@ -1544,7 +1544,7 @@ ClassMember class_declares_member(const Declaration& cls,
 // using t = R<s>; }; };` — `I::s` would not name it).
 bool rehome_class_member_names(
         NodePtr& root, const Node& qname, const Declaration& cls,
-        const std::unordered_set<std::string_view>& own_names) {
+        const std::unordered_set<std::string_view>& own_names, SymbolTable& st) {
     if (!root) return false;
     if (qname.children.size() < 2) return false;
     // The head components of `qname` (all but its last): the prefix a
@@ -1611,9 +1611,10 @@ bool rehome_class_member_names(
     };
     // Is this NameRef a class-scope name the walk must re-home?
     // 0 = leave it, -1 = it cannot be carried (refuse), n = yes: a member of
-    // `cls` (1) or of the class n - 1 levels out; kByOwnPath = a type that a
-    // class around the plain class `cls` declares: `Al::M`, however `cls` is named.
+    // `cls` (1) or of the class n - 1 levels out; kByOwnPath = `own_path` is the
+    // path of its class.
     constexpr int kByOwnPath = -2;
+    std::vector<NodePtr> own_path;
     auto names_a_type = [](const Declaration& d) {
         return d.kind == DeclKind::Type || d.kind == DeclKind::TypeAlias;
     };
@@ -1629,6 +1630,20 @@ bool rehome_class_member_names(
             path.insert(path.begin(), std::move(name));
         }
         return path;
+    };
+    // `t` of `Al : B<int>` before `B<int>` is instantiated: `B<int>::t`.
+    auto in_base_without_instance = [&](std::string_view name) {
+        for (const Declaration* c = &cls; c;) {
+            if (NodePtr base = uninstantiated_base_with_type(st, c, name, nullptr, true)) {
+                if (base->kind != NodeKind::QualifiedName) own_path.push_back(std::move(base));
+                else for (auto& part : base->children) own_path.push_back(std::move(part));
+                return true;
+            }
+            const Scope* const around = class_scope_around(c->owning_scope);
+            c = around ? around->owning_decl : nullptr;
+            if (c && class_declares_member(*c, name) != ClassMember::No) break;
+        }
+        return false;
     };
     // The tree is the target AFTER `substitute`: besides the class's
     // own names it holds the head's ARGUMENTS, spliced in whole — a
@@ -1661,13 +1676,16 @@ bool rehome_class_member_names(
             case ClassMember::No: break;
         }
         if (const std::size_t out = levels_out(nr)) return static_cast<int>(out) + 1;
-        if (!pin) return 0;
+        if (!pin) return in_base_without_instance(nr.text) ? kByOwnPath : 0;
         // Pinned to a member of a class that is neither `cls` nor one
         // of its bases. An ENCLOSING class's member (`Head::` would not
         // name it) refuses; any other class's member came in with an
         // argument and stays as it is.
         for (const Scope* sc = cls.owning_scope; sc; sc = sc->parent) {
-            if (sc == pin->owning_scope) return plain && names_a_type(*pin) ? kByOwnPath : -1;
+            if (sc != pin->owning_scope) continue;
+            // `Al::M`, however `cls` is named.
+            if (plain && names_a_type(*pin)) own_path = classes_around(*pin);
+            return own_path.empty() ? -1 : kByOwnPath;
         }
         return 0;
     };
@@ -1733,18 +1751,14 @@ bool rehome_class_member_names(
             const bool injected = level != 0;
             const int v = injected ? static_cast<int>(level) : verdict(*c);
             if (v == kByOwnPath) {
-                const Declaration* const pin = c->resolved_decl;
-                std::vector<NodePtr> path = classes_around(*pin);
-                if (path.empty()) {
-                    ok = false;
-                    return;
-                }
+                std::vector<NodePtr> path = std::move(own_path);
+                own_path.clear();
                 if (p.kind != NodeKind::QualifiedName) {
                     auto qn = std::make_unique<Node>();
                     qn->kind = NodeKind::QualifiedName;
                     qn->start_loc = c->start_loc;
                     qn->end_loc = c->end_loc;
-                    qn->resolved_decl = pin;
+                    qn->resolved_decl = c->resolved_decl;
                     qn->children = std::move(path);
                     qn->children.push_back(std::move(p.children[i]));
                     p.children[i] = std::move(qn);
@@ -2371,7 +2385,7 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
         };
         names(t);
         if (!rehome_class_member_names(r.tree, qname, *body_decl,
-                                       own_names)) {
+                                       own_names, st)) {
             r.ok = false;
             r.tree.reset();
         }

@@ -1,0 +1,62 @@
+// A member alias may name a type its class inherits from a specialization of a class
+// template ([basic.lookup.unqual], [class.member.lookup]): `t` of `struct Al : B<int>`.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+
+using hidden = long;
+
+template <class T> struct B {
+    using t = T;
+    using hidden = T*;
+    struct M { T a; };
+    enum E { x, y };
+    template <class U> struct R {};
+    template <class U> using P = U*;
+};
+template <class T> struct B<T*> { using t = B; };
+template <> struct B<char> { using t = short; struct M {}; };
+
+struct Al : B<int> {
+    using d = t;
+    using h = hidden;
+    using m = M;
+    using e = E;
+    using r = R<t>;
+    using p = P<M>;
+    using f = const t& (*)(M*, E);
+    struct N { using s = t; using m = M; struct I { using s = t*; }; };
+};
+struct Far : Al { using g = t; struct N { using s = t; }; };
+struct Spec : B<char> { using d = t; using m = M; };
+struct Part : B<int*> { using d = t; };
+// The base does not depend on the parameter.
+template <class U> struct Tm : B<int> {
+    using t2 = t;
+    using m = M*;
+    struct N { using s = t; using u = U; };
+};
+// A dependent base is not searched ([temp.dep]/3).
+using t = double;
+template <class U> struct Dep : B<U> { using d = t; };
+// What the class declares hides what it inherits.
+struct Own : B<int> { using t = bool; using d = t; struct N { using s = t; }; };
+struct Outer { using t = float; struct In : B<int> { using d = t; }; struct No { using d = t; }; };
+
+int main() {
+    if (!Same<Al::d, int>::v || !Same<Al::h, int*>::v) return 50;
+    if (!Same<Al::m, B<int>::M>::v || !Same<Al::e, B<int>::E>::v) return 51;
+    if (!Same<Al::r, B<int>::R<int>>::v || !Same<Al::p, B<int>::M*>::v) return 52;
+    if (!Same<Al::f, const int& (*)(B<int>::M*, B<int>::E)>::v) return 53;
+    if (!Same<Al::N::s, int>::v || !Same<Al::N::m, B<int>::M>::v || !Same<Al::N::I::s, int*>::v) return 54;
+    if (!Same<Far::g, int>::v || !Same<Far::N::s, int>::v) return 55;
+    if (!Same<Spec::d, short>::v || !Same<Spec::m, B<char>::M>::v || !Same<Part::d, B<int*>>::v) return 56;
+    if (!Same<Tm<char>::t2, int>::v || !Same<Tm<char>::m, B<int>::M*>::v) return 57;
+    if (!Same<Tm<char>::N::s, int>::v || !Same<Tm<char>::N::u, char>::v) return 58;
+    if (!Same<Dep<int>::d, double>::v) return 59;
+    if (!Same<Own::d, bool>::v || !Same<Own::N::s, bool>::v) return 60;
+    if (!Same<Outer::In::d, int>::v || !Same<Outer::No::d, float>::v) return 61;
+    Al::m x{4};
+    Al::d y = 5;
+    if (x.a + y != 9) return 62;
+    return 42;
+}

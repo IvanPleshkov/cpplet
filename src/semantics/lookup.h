@@ -232,10 +232,11 @@ NodePtr type_in_instance(const Node& type, const Node& instance, const Declarati
 // The base of `cls` with no instance yet that declares a type `name`, a
 // template of one included, as a specifier writes it: `TT<char>` for `It` in
 // `struct D : TT<char>`. Null when there is none. `instance`: the template-id of
-// the class template `cls` that is asked, its arguments not dependent.
+// the class template `cls` that is asked, its arguments not dependent. `or_alias`:
+// also for the name of a type or a template declared by an alias.
 NodePtr uninstantiated_base_with_type(SymbolTable& st, const Declaration* cls,
                                       std::string_view name,
-                                      const Node* instance = nullptr);
+                                      const Node* instance = nullptr, bool or_alias = false);
 // The same for the classes around `from`, inside the scope of `found`.
 NodePtr uninstantiated_base_hiding(SymbolTable& st, const Scope* from,
                                    const Declaration& found, std::string_view name);
