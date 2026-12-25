@@ -5213,6 +5213,7 @@ std::string_view returned_class_name(const Node& fn) {
 Throws temporary_destructor_may_throw(const Node& call, const NoexceptIndex& index,
                                       SymbolTable* st, const Scope* scope, bool settle) {
     if (call.children.empty() || !call.children[0]) return Throws::No;
+    if (ast_helpers::peel_parens(call.children[0].get())->is_destructor_name) return Throws::No;   // `x.~T()` makes none
     const std::string_view name = callee_name(*call.children[0]);
     if (name.empty()) return Throws::No;
     // Two classes may have the name; the type of the call says which one is meant.
