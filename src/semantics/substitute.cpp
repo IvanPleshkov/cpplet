@@ -1170,6 +1170,19 @@ NodePtr walk(const Node& subtree,
     // `int[L - 1]` with a value for `L` (#2664).
     if (out->kind == NodeKind::ArrayType) semantics::fold_array_bounds(*out, ti);
 
+    // `x.~T()` with a reference for `T`, or an alias that may name one: ill-formed
+    // ([expr.prim.id.dtor]/2). Another name after `~` stays the parameter's.
+    if (subtree.kind == NodeKind::MemberAccess && subtree.is_destructor_name && out->children.size() == 2
+        && out->children[1] && out->children[1]->kind == NodeKind::NameRef) {
+        const auto argument = mapping.find(out->children[1]->text);
+        const Node* const type = argument == mapping.end() ? nullptr : argument->second;
+        const bool alias = type && (type->kind == NodeKind::NameRef || type->kind == NodeKind::QualifiedName)
+            && !(type->resolved_decl && type->resolved_decl->ast_node
+                 && (type->resolved_decl->ast_node->kind == NodeKind::ClassDecl
+                     || type->resolved_decl->ast_node->kind == NodeKind::EnumDecl));
+        if (type && (alias || type->kind == NodeKind::ReferenceType)) out->children[1] = deep_copy(*type);
+    }
+
     // SFINAE detector: a QualifiedName's qualifier slots must contain
     // name-like nodes after substitution.
     if (out->kind == NodeKind::QualifiedName) {

@@ -6825,6 +6825,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
         case NodeKind::SubscriptExpr:
         case NodeKind::CommaExpr: {
             if (expr.kind == NodeKind::CallExpr && !expr.resolved_decl) {
+                // `x.~T()` ([expr.prim.id.dtor]/3).
+                if (!expr.children.empty() && expr.children[0] && expr.children[0]->is_destructor_name)
+                    return make_builtin(KeywordId::Void, expr);
                 if (NodePtr t = explicit_nullary_call_type(expr, st)) return t;
             }
             if (expr.kind == NodeKind::CommaExpr

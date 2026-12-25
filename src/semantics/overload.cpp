@@ -8625,21 +8625,6 @@ bool expression_argument_type_prunes(const Node& e,
     return false;
 }
 
-// `x.~T()` with a reference for `T` names no type ([expr.prim.id.dtor]/2). The name after `~`
-// stays the parameter's when the arguments are substituted.
-bool destroys_a_reference(const Node& e, const SubstitutionMap& mapping, SymbolTable& st, const Scope* scope) {
-    if (e.kind == NodeKind::LambdaExpr || e.kind == NodeKind::RequiresExpr) return false;
-    if (e.is_destructor_name && e.children.size() > 1 && e.children[1]
-        && e.children[1]->kind == NodeKind::NameRef) {
-        const auto argument = mapping.find(e.children[1]->text);
-        const Node* const type = argument == mapping.end() || !argument->second ? nullptr
-            : peel_type_alias_chain(argument->second, st, scope, st.instance_registry());
-        if (type && type->kind == NodeKind::ReferenceType) return true;
-    }
-    return std::any_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) {
-        return c && destroys_a_reference(*c, mapping, st, scope); });
-}
-
 // [temp.deduct.general]/11: `int[sizeof(T) == 4 ? 1 : -1]`, an array of a negative or zero
 // number of elements.
 bool array_bound_not_positive(const Node& array, const SubstitutionMap& mapping,
@@ -8780,7 +8765,6 @@ bool signature_type_prunes(const Node& t,
             // trailing-decltype leg (#681) uses; it passes every shape
             // it cannot introspect.
             if (t.children.size() != 1 || !t.children[0]) return false;
-            if (destroys_a_reference(*t.children[0], mapping, st, scope)) return true;
             SubstitutionResult sub =
                 substitute(*t.children[0], mapping, pack_mapping, st.target_info());
             if (!sub.ok || !sub.tree) return true;
@@ -9760,7 +9744,6 @@ int rank_template_candidate(const Declaration& cand,
         SubstitutionResult sub = substitute(*ret_type->children[0],
                                              out_mapping, out_pack_mapping, st.target_info());
         if (!sub.ok || !sub.tree) return kRankIncompat;
-        if (destroys_a_reference(*ret_type->children[0], out_mapping, st, scope)) return signature_fails();
         // The decltype may name the function's own parameters
         // (`-> decltype(t.mem(), int())`); substitute the parameter
         // list too so the oracle can type them.
