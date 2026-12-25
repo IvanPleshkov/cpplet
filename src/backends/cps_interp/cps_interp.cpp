@@ -5773,6 +5773,11 @@ private:
         }
         return false;
     }
+    bool is_empty_class(TypePtr t) {
+        if (t->kind != TypeKind::Struct) return false;
+        gmem().data_size(t);   // lays `t` out
+        return t->class_def && t->class_def->layout.record.valid && t->class_def->layout.record.empty;
+    }
     // A whole object of byte-representable type `t` read from / written
     // to guest memory. A class object or an array is its IMAGE (#2300 T7c;
     // an array since T7e stage 2: no register is a list of elements).
@@ -5781,6 +5786,10 @@ private:
             // The object representation, init bits and provenance included.
             Value v;
             v.type = t;
+            if (is_empty_class(t)) {   // no byte is read, as `store_object` writes none
+                v.payload = ImageBox(new ObjectImage(gmem().blank_image(t)));
+                return v;
+            }
             v.payload = ImageBox(new ObjectImage());
             gmem().read_image(t, g, *get_image_if(&v.payload), boom_fail());
             return v;
@@ -5799,10 +5808,7 @@ private:
             // optimisation). Storing its value therefore writes no byte —
             // `Agg{{5}, {}, 7}` with `struct Agg : Pb, Empty` must not
             // overwrite `Pb::a` with Empty's indeterminate byte.
-            const std::uint64_t ds = gmem().data_size(t);  // lays `t` out
-            const bool empty = t->class_def && t->class_def->layout.record.valid
-                               && t->class_def->layout.record.empty;
-            store_class(t, g, v, empty ? 0 : ds);
+            store_class(t, g, v, is_empty_class(t) ? 0 : gmem().data_size(t));
             return;
         }
         if (t && t->kind == TypeKind::Array) {

@@ -1,0 +1,50 @@
+// The copy of an object of an empty class reads nothing: it has no value. The
+// pop of a list, `head = move(head->next)`, assigns the deleter of a node that
+// `reset` has destroyed ([unique.ptr.single.asgn]/3), and the interpreter stopped
+// with "read of a released allocation (use after free)".
+// g++ and clang++: 42.
+template <class T> struct Delete {
+    void operator()(T* p) const { delete p; }
+};
+
+template <class T, class D = Delete<T>> struct Owner {
+    T* p = nullptr;
+    D d;
+    Owner(T* p = nullptr) : p(p) {}
+    Owner(Owner&& o) : p(o.release()), d(static_cast<D&&>(o.d)) {}
+    Owner& operator=(Owner&& o) {
+        reset(o.release());
+        d = static_cast<D&&>(o.d);
+        return *this;
+    }
+    ~Owner() { reset(nullptr); }
+    T* release() {
+        T* r = p;
+        p = nullptr;
+        return r;
+    }
+    void reset(T* n) {
+        T* old = p;
+        p = n;
+        if (old) d(old);
+    }
+};
+
+int alive = 0;
+struct Node {
+    int v;
+    Owner<Node> next;
+    Node(int v, Node* n) : v(v), next(n) { ++alive; }
+    ~Node() { --alive; }
+};
+
+int main() {
+    Owner<Node> head(new Node(1, new Node(2, new Node(3, nullptr))));
+    int s = 0;
+    while (head.p) {
+        s = s * 10 + head.p->v * alive;
+        head = static_cast<Owner<Node>&&>(head.p->next);
+    }
+    if (s != 343 || alive != 0) return 50;
+    return 42;
+}
