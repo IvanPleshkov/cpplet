@@ -210,13 +210,14 @@ bool spell_type_canonical_with_defaults(const Node& n, std::string& out,
 // (where `using T = std::allocator_traits<std::allocator<int>>;`)
 // terminate after resolving `T` because the alias has no child
 // scope to step into.
-Scope* alias_target_scope_hop(const Declaration* d, int hops);
+Scope* alias_target_scope_hop(SymbolTable& st, const Declaration* d, int hops);
+Scope* specialization_scope(SymbolTable& st, const Node& id, const Declaration& of, const Scope& at);
 
-Scope* alias_target_scope(const Declaration* d) {
-    return alias_target_scope_hop(d, 0);
+Scope* alias_target_scope(SymbolTable& st, const Declaration* d) {
+    return alias_target_scope_hop(st, d, 0);
 }
 
-Scope* alias_target_scope_hop(const Declaration* d, int hops) {
+Scope* alias_target_scope_hop(SymbolTable& st, const Declaration* d, int hops) {
     if (!d || !d->ast_node || !d->owning_scope) return nullptr;
     // The alias's own table names the target its key is spelled for.
     const ::target::TargetInfo& ti = target_of(*d->owning_scope);
@@ -477,7 +478,7 @@ Scope* alias_target_scope_hop(const Declaration* d, int hops) {
     // only keeps a malformed tree from recursing forever.
     if (!tgt_decl->introduced_scope && !tgt_decl->is_dependent
         && tgt_decl != d && hops < 16) {
-        return alias_target_scope_hop(tgt_decl, hops + 1);
+        return alias_target_scope_hop(st, tgt_decl, hops + 1);
     }
     // A chased hop answers only with the class the chain DENOTES. The
     // one-hop fallback above hands back a class TEMPLATE's own scope
@@ -488,7 +489,28 @@ Scope* alias_target_scope_hop(const Declaration* d, int hops) {
     // answer the callers are built around; one alias further it would
     // replace their own (correct) resolution of the chain, so refuse.
     if (hops > 0 && tgt_decl->is_template) return nullptr;
+    // The members of a specialization are its own: `using L = numeric_limits<int>;
+    // int a[L::digits];`.
+    const Node* id = target;
+    if (id->kind == NodeKind::QualifiedName) id = id->children.back().get();
+    if (id && id->kind == NodeKind::TemplateId && tgt_decl->has_specialization)
+        return specialization_scope(st, *id, *tgt_decl, *d->owning_scope);
     return tgt_decl->introduced_scope;
+}
+
+// The scope of the class template or of its specialization that `id`, written in `at`,
+// chooses; null where that is not known yet.
+Scope* specialization_scope(SymbolTable& st, const Node& id, const Declaration& of, const Scope& at) {
+    for (const Scope* s = &at; s; s = s->parent)
+        if (s->kind == ScopeKind::TemplateParams && !s->by_name.empty()) return nullptr;
+    // The choice may look up a name behind the same alias.
+    static std::vector<const Node*> asked;
+    if (std::find(asked.begin(), asked.end(), &id) != asked.end()) return nullptr;
+    asked.push_back(&id);
+    const SpecMatch pick = select_specialization_for_template_id(st, of, id);
+    asked.pop_back();
+    if (pick.undecided || pick.ambiguous || pick.constraint_undecided) return nullptr;
+    return (pick.spec ? pick.spec : &of)->introduced_scope;
 }
 
 bool is_value_decl(const Declaration& d) {
@@ -3205,7 +3227,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
             continue;
         }
         Scope* d_scope = d->introduced_scope;
-        if (!d_scope) d_scope = alias_target_scope(d);
+        if (!d_scope) d_scope = alias_target_scope(const_cast<SymbolTable&>(st), d);
         if (!d_scope) continue;
         if (!current) { current = d_scope; continue; }
         if (current == d_scope) continue;
@@ -3328,7 +3350,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
         for (const Declaration* d : *hit) {
             if (!d) continue;
             Scope* d_scope = d->introduced_scope;
-            if (!d_scope) d_scope = alias_target_scope(d);
+            if (!d_scope) d_scope = alias_target_scope(const_cast<SymbolTable&>(st), d);
             if (!d_scope) continue;
             if (!next) { next = d_scope; continue; }
             if (next == d_scope) continue;

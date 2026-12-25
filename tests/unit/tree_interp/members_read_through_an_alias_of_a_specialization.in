@@ -1,0 +1,72 @@
+// `using B = S<int>;`: the members of `B` are those of the specialization that `S<int>`
+// is, in a template argument, an array bound and a type too ([temp.spec.partial.match]/1).
+template <int N> struct I { static constexpr int n = N; };
+template <class T> struct Size { static constexpr int n = sizeof(T); };
+template <int N> struct K { static constexpr int n = 1; };
+
+template <class T> struct S {
+    static constexpr int v = 1;
+    static const int w = 2;
+    enum { e = 3 };
+    using t = char;
+    struct N { char c[3]; };
+    static int f() { return 1; }
+};
+template <> struct S<int> {
+    static constexpr int v = 4;
+    static const int w = 5;
+    enum { e = 6 };
+    using t = int;
+    struct N { char c[7]; };
+    static int f() { return 8; }
+};
+template <class T> struct S<T*> {
+    static constexpr int v = 9;
+    static const int w = sizeof(T);
+    enum { e = 10 };
+    using t = T;
+    struct N { char c[11]; };
+    static int f() { return 12; }
+};
+using B = S<int>;
+typedef S<short*> P;
+using Again = B;
+using Plain = S<long>;
+namespace k { using B = S<int*>; }
+template <> struct K<B::v> { static constexpr int n = 2; };
+
+int kind(char) { return 1; }
+int kind(short) { return 2; }
+int kind(int) { return 3; }
+int g[B::v];
+struct Q { using M = S<int>; unsigned bits : B::v; char c[P::e]; };
+struct D : S<int> {};
+
+template <class X> struct Dep {
+    using B = S<X>;
+    int a[B::v];
+    static int f() { return I<B::v>::n * 100 + I<B::e + 1>::n * 10 + Size<typename B::t>::n; }
+    static int w() { return I<(B::w > 4) ? 1 : 0>::n; }
+};
+template <class X, int N = S<X>::v> int count() { return N; }
+template <int N = B::v> int by_default() { return N; }
+
+int main() {
+    if (I<B::v>::n != 4 || I<P::v>::n != 9 || I<Again::v>::n != 4 || I<Plain::v>::n != 1) return 50;
+    if (I<B::w>::n != 5 || I<P::w>::n != 2 || I<B::e>::n != 6 || I<P::e + 1>::n != 11) return 51;
+    if (sizeof(g) != 4 * sizeof(int) || sizeof(Q::c) != 10 || I<Q::M::v>::n != 4) return 52;
+    int a[P::v];
+    if (sizeof(a) != 9 * sizeof(int) || B::e != 6) return 53;
+    if (Size<B::t>::n != 4 || Size<P::t>::n != 2 || Size<Plain::t>::n != 1 || sizeof(B::N) != 7) return 54;
+    if (kind(B::t()) != 3 || kind(P::t()) != 2 || B::f() != 8 || P::f() != 12) return 55;
+    if (I<k::B::v>::n != 9 || I<D::v>::n != 4 || K<4>::n != 2) return 56;
+    using Local = S<int>;
+    if (I<Local::v>::n != 4) return 57;
+    if (Dep<int>::f() != 474 || Dep<short*>::f() != 1012 || Dep<long>::f() != 141) return 58;
+    if (Dep<int>::w() != 1 || Dep<short*>::w() != 0 || sizeof(Dep<char*>) != 9 * sizeof(int)) return 59;
+    if (count<int>() != 4 || by_default<>() != 4) return 60;
+    Q q;
+    q.bits = 15;
+    if (q.bits != 15) return 61;
+    return 42;
+}

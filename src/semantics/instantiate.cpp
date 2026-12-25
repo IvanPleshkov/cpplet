@@ -1285,11 +1285,16 @@ const Declaration* member_alias_template_of_class_template(const Node& tid, cons
     // Or only a specialization has the name, `template <class O> struct Q<O*> {
     // template <class X> using A = O; };`: which one the arguments take is asked later.
     const Scope* const members = st.scope_for(primary->ast_node);
-    if (!members || !members->find_direct(member->text))
-        for (const Declaration* spec : st.specializations_of(primary))
-            if (!alias && spec) alias = alias_template_in(class_of_specialization(*spec), member->text, st);
+    const bool in_primary = members && members->find_direct(member->text);
     const Declaration* const pin = head.resolved_decl ? head.resolved_decl : member->resolved_decl;
-    return !pin || pin == alias ? alias : nullptr;
+    if (pin && pin == alias) return alias;
+    for (const Declaration* spec : st.specializations_of(primary)) {
+        const Declaration* const own =
+            spec ? alias_template_in(class_of_specialization(*spec), member->text, st) : nullptr;
+        if (own && pin == own) return own;
+        if (!alias && !in_primary) alias = own;
+    }
+    return pin ? nullptr : alias;
 }
 
 namespace {
