@@ -1,0 +1,58 @@
+// [expr.reinterpret.cast]/4: a pointer is converted to an integer type large enough to hold it.
+// And `char(a);` in a requirement is an expression ([expr.prim.req.simple]), no declaration.
+template <class T> T&& dv() noexcept;
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct A { int a; };
+struct ToInt { operator int() const; };
+struct ToPointer { operator int*() const; };
+struct Ex { explicit operator int() const; };
+enum E0 {};
+enum class E1 {};
+template <class T, class U> concept Call = requires { U(dv<T>()) + 0; };
+template <class T, class U> concept Cast = requires(T a) { (U)a; };
+template <class T, class U> concept Size = requires { sizeof(U(dv<T>())); };
+template <class T, class U> concept Alone = requires(T a) { U(a); };
+template <class T, class U> concept Reinterpret = requires { reinterpret_cast<U>(dv<T>()); };
+template <class T> concept Char = requires(T a) { char(a); };
+template <class T> concept Short = requires(T a) { short(a); };
+template <class T> concept Bool = requires(T a) { bool(a); };
+template <class T> concept Double = requires(T a) { double(a); };
+template <class T> concept Two = requires(T a, T b) { char(a); char(b); };
+template <class T> concept Through = requires(T* a) { char(*a); };
+template <class T> concept First = requires(T a) { char(a[0]); };
+template <class T> concept And = true && requires(T a) { char(a); };
+template <class T> concept Unnamed = requires { requires requires(T a) { char(a); }; };
+template <class T> constexpr bool in_body() { return requires(T a) { char(a); }; }
+// The body of a function is none of a requires-expression.
+template <class T> int in_function(T t) requires (sizeof(T) > 0) { int(x) = 7; return x; }
+
+int main() {
+    row(50, "100000010011010", Call<int, char>, Call<const int*, char>, Call<A*, char>, Call<void*, char>, Call<void (*)(), char>, Call<decltype(nullptr), char>, Call<A, char>, Call<ToInt, char>, Call<ToPointer, char>, Call<Ex, char>, Call<E0, char>, Call<E1, char>, Call<int A::*, char>, Call<double, char>, Call<const char (&)[2], char>);
+    row(51, "100000010011010", Cast<int, char>, Cast<const int*, char>, Cast<A*, char>, Cast<void*, char>, Cast<void (*)(), char>, Cast<decltype(nullptr), char>, Cast<A, char>, Cast<ToInt, char>, Cast<ToPointer, char>, Cast<Ex, char>, Cast<E0, char>, Cast<E1, char>, Cast<int A::*, char>, Cast<double, char>, Cast<const char (&)[2], char>);
+    row(52, "100000010011010", Size<int, char>, Size<const int*, char>, Size<A*, char>, Size<void*, char>, Size<void (*)(), char>, Size<decltype(nullptr), char>, Size<A, char>, Size<ToInt, char>, Size<ToPointer, char>, Size<Ex, char>, Size<E0, char>, Size<E1, char>, Size<int A::*, char>, Size<double, char>, Size<const char (&)[2], char>);
+    row(53, "100000010011010", Alone<int, char>, Alone<const int*, char>, Alone<A*, char>, Alone<void*, char>, Alone<void (*)(), char>, Alone<decltype(nullptr), char>, Alone<A, char>, Alone<ToInt, char>, Alone<ToPointer, char>, Alone<Ex, char>, Alone<E0, char>, Alone<E1, char>, Alone<int A::*, char>, Alone<double, char>, Alone<const char (&)[2], char>);
+    row(54, "100000010011010", Call<int, short>, Call<const int*, short>, Call<A*, short>, Call<void*, short>, Call<void (*)(), short>, Call<decltype(nullptr), short>, Call<A, short>, Call<ToInt, short>, Call<ToPointer, short>, Call<Ex, short>, Call<E0, short>, Call<E1, short>, Call<int A::*, short>, Call<double, short>, Call<const char (&)[2], short>);
+    row(55, "100000010011010", Cast<int, short>, Cast<const int*, short>, Cast<A*, short>, Cast<void*, short>, Cast<void (*)(), short>, Cast<decltype(nullptr), short>, Cast<A, short>, Cast<ToInt, short>, Cast<ToPointer, short>, Cast<Ex, short>, Cast<E0, short>, Cast<E1, short>, Cast<int A::*, short>, Cast<double, short>, Cast<const char (&)[2], short>);
+    row(56, "111111011011111", Cast<int, bool>, Cast<const int*, bool>, Cast<A*, bool>, Cast<void*, bool>, Cast<void (*)(), bool>, Cast<decltype(nullptr), bool>, Cast<A, bool>, Cast<ToInt, bool>, Cast<ToPointer, bool>, Cast<Ex, bool>, Cast<E0, bool>, Cast<E1, bool>, Cast<int A::*, bool>, Cast<double, bool>, Cast<const char (&)[2], bool>);
+    row(57, "111111010011011", Cast<int, unsigned long>, Cast<const int*, unsigned long>, Cast<A*, unsigned long>, Cast<void*, unsigned long>, Cast<void (*)(), unsigned long>, Cast<decltype(nullptr), unsigned long>, Cast<A, unsigned long>, Cast<ToInt, unsigned long>, Cast<ToPointer, unsigned long>, Cast<Ex, unsigned long>, Cast<E0, unsigned long>, Cast<E1, unsigned long>, Cast<int A::*, unsigned long>, Cast<double, unsigned long>, Cast<const char (&)[2], unsigned long>);
+    row(58, "000000000000000", Reinterpret<int, char>, Reinterpret<const int*, char>, Reinterpret<A*, char>, Reinterpret<void*, char>, Reinterpret<void (*)(), char>, Reinterpret<decltype(nullptr), char>, Reinterpret<A, char>, Reinterpret<ToInt, char>, Reinterpret<ToPointer, char>, Reinterpret<Ex, char>, Reinterpret<E0, char>, Reinterpret<E1, char>, Reinterpret<int A::*, char>, Reinterpret<double, char>, Reinterpret<const char (&)[2], char>);
+    row(59, "011111000000001", Reinterpret<int, unsigned long>, Reinterpret<const int*, unsigned long>, Reinterpret<A*, unsigned long>, Reinterpret<void*, unsigned long>, Reinterpret<void (*)(), unsigned long>, Reinterpret<decltype(nullptr), unsigned long>, Reinterpret<A, unsigned long>, Reinterpret<ToInt, unsigned long>, Reinterpret<ToPointer, unsigned long>, Reinterpret<Ex, unsigned long>, Reinterpret<E0, unsigned long>, Reinterpret<E1, unsigned long>, Reinterpret<int A::*, unsigned long>, Reinterpret<double, unsigned long>, Reinterpret<const char (&)[2], unsigned long>);
+    row(60, "100000010011010", Char<int>, Char<const int*>, Char<A*>, Char<void*>, Char<void (*)()>, Char<decltype(nullptr)>, Char<A>, Char<ToInt>, Char<ToPointer>, Char<Ex>, Char<E0>, Char<E1>, Char<int A::*>, Char<double>, Char<const char (&)[2]>);
+    row(61, "100000010011010", Short<int>, Short<const int*>, Short<A*>, Short<void*>, Short<void (*)()>, Short<decltype(nullptr)>, Short<A>, Short<ToInt>, Short<ToPointer>, Short<Ex>, Short<E0>, Short<E1>, Short<int A::*>, Short<double>, Short<const char (&)[2]>);
+    row(62, "111111011011111", Bool<int>, Bool<const int*>, Bool<A*>, Bool<void*>, Bool<void (*)()>, Bool<decltype(nullptr)>, Bool<A>, Bool<ToInt>, Bool<ToPointer>, Bool<Ex>, Bool<E0>, Bool<E1>, Bool<int A::*>, Bool<double>, Bool<const char (&)[2]>);
+    row(63, "100000010011010", Double<int>, Double<const int*>, Double<A*>, Double<void*>, Double<void (*)()>, Double<decltype(nullptr)>, Double<A>, Double<ToInt>, Double<ToPointer>, Double<Ex>, Double<E0>, Double<E1>, Double<int A::*>, Double<double>, Double<const char (&)[2]>);
+    row(64, "10010", Two<int>, Two<const char*>, Two<A>, Two<ToInt>, Two<decltype(nullptr)>);
+    row(65, "10010", Through<int>, Through<const char*>, Through<A>, Through<ToInt>, Through<decltype(nullptr)>);
+    row(66, "10010", And<int>, And<const char*>, And<A>, And<ToInt>, And<decltype(nullptr)>);
+    row(67, "10010", Unnamed<int>, Unnamed<const char*>, Unnamed<A>, Unnamed<ToInt>, Unnamed<decltype(nullptr)>);
+    row(68, "01000", First<int>, First<const char*>, First<A>, First<ToInt>, First<decltype(nullptr)>);
+    row(69, "10010", in_body<int>(), in_body<const char*>(), in_body<A>(), in_body<ToInt>(), in_body<decltype(nullptr)>());
+    row(70, "1", in_function(1) == 7);
+    return failed ? failed : 42;
+}

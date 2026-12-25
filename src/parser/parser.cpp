@@ -790,6 +790,37 @@ void drop_header_specifiers(std::vector<NodePtr>& cs) {
     cs.resize(out);
 }
 
+// Does the `{` after `sibs` open the body of a requires-expression, `requires {` or
+// `requires (T a) {`? The body of `void f() requires (C) {` is a function's.
+bool opens_requirement_body(const std::vector<NodePtr>& sibs) {
+    std::size_t k = sibs.size();
+    const Node* t = prefold_live_before(sibs, k);
+    if (rules::is_kw(t, KeywordId::Requires)) return true;
+    if (!t || t->kind != NodeKind::ParenGroup || !rules::is_kw(prefold_live_before(sibs, k), KeywordId::Requires))
+        return false;
+    t = prefold_live_before(sibs, k);
+    if (!t || rules::is_kw(t, KeywordId::Requires) || rules::is_kw(t, KeywordId::Return)) return true;
+    if (t->kind != NodeKind::TokenPunct) return false;
+    switch (t->punct_id) {
+        case PunctuatorId::Assign: case PunctuatorId::LogicalNot: case PunctuatorId::LogicalOr:
+        case PunctuatorId::Question: case PunctuatorId::Colon: case PunctuatorId::Comma:
+            return true;
+        case PunctuatorId::LogicalAnd: {
+            // `f() && requires (C) {` and `f() -> T&& requires (C) {` are functions.
+            const Node* left = prefold_live_before(sibs, k);
+            if (!left || left->kind == NodeKind::ParenGroup || rules::is_kw(left, KeywordId::Const)
+                || rules::is_kw(left, KeywordId::Volatile)) return false;
+            for (; left && !rules::is_punct(left, PunctuatorId::Semicolon) && left->kind != NodeKind::Block;
+                 left = k == 0 ? nullptr : prefold_live_before(sibs, k)) {
+                if (rules::is_punct(left, PunctuatorId::Assign) || rules::is_kw(left, KeywordId::Requires)) return true;
+                if (rules::is_punct(left, PunctuatorId::Arrow)) return false;
+            }
+            return true;
+        }
+        default: return false;
+    }
+}
+
 void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                  const Node* next) {
     PrefoldFrame top = std::move(stack.back());
@@ -803,6 +834,7 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
     }
     auto group = rules::fresh(kind, *top.opener, closer);
     if (kind == NodeKind::ClassBody) group->keyword_id = class_kw;
+    if (kind == NodeKind::Block) group->paren_decl_ambiguous = opens_requirement_body(stack.back().children);
     if (kind == NodeKind::ParenGroup && opens_statement_head(stack.back().children)) {
         drop_header_specifiers(top.children);
     }

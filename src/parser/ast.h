@@ -1338,6 +1338,8 @@ struct NodePayload {
     // B{});` at block scope is a function declaration, `T n(a = 1, b);`
     // a direct-initialisation. `param-list` keeps its declaration reading
     // there instead of deferring an all-`name =` group to the comma fold.
+    // On a `Block`: the body of a requires-expression, where `int(x);` is
+    // an expression and never a declaration ([expr.prim.req.simple]).
     bool paren_decl_ambiguous = false;
     // S12 marker: set on `FuncDecl` / `FuncDef` when the source spelled
     // a trailing `= default` (or for ctors/dtors, the `= default` after

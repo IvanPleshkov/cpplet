@@ -592,6 +592,12 @@ private:
 
     // [expr.reinterpret.cast]; the one of a cast `(T)x` may cast away constness too
     // ([expr.cast]/4).
+    bool narrower_than_a_pointer(const TypeView& t) {   // /4: "large enough to hold all values of its type"
+        const std::optional<target::IntKind> kind = semantics::int_kind_of(*t.core);
+        const target::TargetInfo& on = st_.target_info();
+        return kind && on.int_rep(*kind).width_bits < on.pointer_rep(target::AddressSpace::Data).width_bits;
+    }
+
     bool reinterpret_cast_refused(const Node& target, const Operand& from, bool c_style) {
         const TypeView to = view(target);
         const TypeView& f = from.view;
@@ -605,9 +611,7 @@ private:
         switch (to.kind) {
         case Kind::Arithmetic:
             if (f.kind == Kind::Arithmetic) return to.floating || similar(to, f) == false;
-            // /4: a type that has room for the pointer.
-            return to.floating || to.boolean || (!pointer && f.kind != Kind::Null)
-                || semantics::ast_sizeof(*to.core, st_, scope_) < st_.target_info().pointer_rep(target::AddressSpace::Data).size;
+            return to.floating || to.boolean || (!pointer && f.kind != Kind::Null) || narrower_than_a_pointer(to);
         case Kind::Enum: return f.kind != Kind::Enum || similar(to, f) == false;
         case Kind::Null: return !null;
         case Kind::Member: return f.kind != Kind::Member && !(null && c_style);

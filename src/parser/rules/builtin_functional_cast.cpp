@@ -565,6 +565,12 @@ public:
                     }
                 }
             }
+            // A requirement `int(x);` ([expr.prim.req.simple]) is no declaration.
+            if (pk == NodeKind::Block && p.paren_decl_ambiguous) {
+                const Node* before = peek_prev_alive(p, i);
+                if (!before || is_punct(before, PunctuatorId::Semicolon) || before->kind == NodeKind::Block
+                    || is_substatement(before)) ok_context = true;
+            }
             // #2732 — a raw Block is either a compound statement or a
             // braced-init-list whose `init-list` fold is still pending
             // (`int x{int(v)};`, `P p = {int(v), 3};`, `f({int(v)})`).

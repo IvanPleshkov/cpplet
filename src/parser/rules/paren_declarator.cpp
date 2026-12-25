@@ -99,6 +99,8 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         if (!t || !accepts_first_kind(t->kind)) return {};
+        // No requirement is a declaration.
+        if (p.kind == NodeKind::Block && p.paren_decl_ambiguous) return {};
         // `auto (x) = e;` declares; `auto(x)` with nothing after it would
         // need an initializer to.
         const bool auto_head = is_auto(t)
