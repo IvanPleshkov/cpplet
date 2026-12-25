@@ -489,6 +489,17 @@ inline const Node* peek_prev_alive(const Node& parent, std::size_t i) {
     return nullptr;
 }
 
+// `(this S& self)`: the node at `i` begins the type of an explicit object
+// parameter ([dcl.fct]/6). `this` is folded into a ThisExpr by then, and no
+// operand follows that directly, so a `&`, `&&` or `*` after the node
+// declares and does not operate.
+inline bool follows_explicit_object_this(const Node& parent, std::size_t i) {
+    if (parent.kind != NodeKind::ParenGroup) return false;
+    const Node* const before = peek_prev_alive(parent, i);
+    return before && (before->kind == NodeKind::ThisExpr
+                      || (before->kind == NodeKind::TokenKw && before->keyword_id == KeywordId::This));
+}
+
 // Symmetric: nearest non-null sibling AT or AFTER `i`.
 inline const Node* peek_next_alive(const Node& parent, std::size_t i) {
     while (i < parent.children.size()) {

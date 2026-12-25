@@ -10826,7 +10826,7 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
                                 const std::vector<const Node*>& args,
                                 const std::vector<NodePtr>& arg_types,
                                 const std::vector<const Declaration*>& raw,
-                                const Scope* scope);
+                                const Scope* scope, bool object_given = false);
 
 // Definition beside `function_constraints_equivalent`.
 void drop_members_hidden_by_derived(std::vector<const Declaration*>& functions, SymbolTable& st);
@@ -29650,6 +29650,11 @@ struct MemberCallSet {
     const std::vector<Declaration*>* found = nullptr;   // `raw` and what the object cannot be used for
     ObjectArg receiver;
     bool receiver_known = false;
+    // The object and the arguments, which a function with an explicit object parameter takes
+    // ([over.match.funcs.general]/3); empty where `raw` holds none.
+    std::vector<const Node*> with_object;
+    std::vector<NodePtr> with_object_types;
+    NodePtr object;                  // `*p` of `p->f(1)`
 };
 bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
                           MemberCallSet& out);
@@ -29665,12 +29670,13 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
                                 const std::vector<const Node*>& args,
                                 const std::vector<NodePtr>& arg_types,
                                 const std::vector<const Declaration*>& raw,
-                                const Scope* scope);
+                                const Scope* scope, bool object_given);
 bool list_argument_refused(const Declaration& d, const std::vector<const Node*>& args, SymbolTable& st,
                            const Scope* scope);
 bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
                               const std::vector<const Node*>& args,
-                              const std::vector<NodePtr>& arg_types, const Scope* scope);
+                              const std::vector<NodePtr>& arg_types, const Scope* scope,
+                              bool object_given = false);
 bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions, const Node* callee,
                const std::vector<const Node*>& args, const std::vector<NodePtr>& arg_types,
                const Scope* scope, const std::function<bool(const Declaration*)>& refused,
@@ -29701,7 +29707,7 @@ bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
                                    const std::vector<const Node*>& args,
                                    const std::vector<NodePtr>& arg_types,
                                    const std::vector<const Declaration*>& raw,
-                                   const Scope* scope);
+                                   const Scope* scope, bool object_given = false);
 }  // namespace
 
 namespace {
@@ -30887,6 +30893,7 @@ int parameters_before_a_pack(const Declaration& d) {
 // call: the arity excludes it, or one position is
 // `param_provably_unreachable` — the #2150 / #2790 per-candidate proof,
 // independent of the ranker. Anything unreadable → false (no proof).
+// `object_given`: `args` begins with the object, for an explicit object parameter.
 // The callers below also accept the #2509 proof
 // (`operator_candidate_may_be_viable` false: the ranker's Incompat over
 // fully-read types), which covers a class argument against an unrelated
@@ -30895,9 +30902,9 @@ bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
                                    const std::vector<const Node*>& args,
                                    const std::vector<NodePtr>& arg_types,
                                    const std::vector<const Declaration*>& raw,
-                                   const Scope* scope) {
+                                   const Scope* scope, bool object_given) {
     if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
-    if (ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
+    if (!object_given && ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
     int n = static_cast<int>(args.size());
     if (decl_has_c_ellipsis(*d) || param_list_has_pack(*d)) {
         n = std::min(n, parameters_before_a_pack(*d));
@@ -31083,9 +31090,11 @@ bool deduces_a_parameter(const Declaration& d, const Node& t) {
     }
 }
 
-// A type parameter of the function template `d` that has no default and that no parameter of the
-// function names is never deduced: `template<class> void f(int)` takes no call `f(1)`.
-bool leaves_a_parameter_undeduced(const Declaration& d) {
+// A type parameter of the function template `d` that has no default and that none of the first
+// `given` parameters of the function names is never deduced: `template<class> void f(int)` takes
+// no call `f(1)`. Nor is one named in `decltype` or in a type with a parameter in front of `::`
+// only, `f(typename T::x)` ([temp.deduct.type]/4, /5).
+bool leaves_a_parameter_undeduced(const Declaration& d, std::size_t given) {
     if (!d.is_template || !d.template_decl_node || d.template_decl_node->children.empty()
         || !d.template_decl_node->children[0] || !d.ast_node) return false;
     const auto& parts = d.ast_node->children;
@@ -31093,22 +31102,63 @@ bool leaves_a_parameter_undeduced(const Declaration& d) {
                                    [](const NodePtr& c) { return c && c->kind == NodeKind::ParamList; });
     if (list == parts.end()) return false;
     const auto& params = d.template_decl_node->children[0]->children;
+    // `named`: a parameter of `d`, the one with that name if it is not empty.
+    const auto names = [&](const auto& self, const Node& n, std::string_view named, int depth) -> bool {
+        if (n.kind == NodeKind::DecltypeExpr && !named.empty()) return false;
+        if (n.kind == NodeKind::QualifiedName && !n.children.empty() && !named.empty()
+            && std::any_of(n.children.begin(), n.children.end() - 1,
+                           [&](const NodePtr& c) { return c && self(self, *c, {}, depth); })) return false;
+        if (const Declaration* const alias = depth < 8 ? alias_template_head_decl(n) : nullptr) {
+            const NodePtr target = expand_alias_template_pattern(n, *alias);
+            if (target) return self(self, *target, named, depth + 1);
+        }
+        return (named.empty() ? n.kind == NodeKind::NameRef && is_template_parameter_of(d, n.text) : n.text == named)
+            || (n.kind == NodeKind::BuiltinType && n.keyword_id == KeywordId::Auto)
+            || std::any_of(n.children.begin(), n.children.end(),
+                           [&](const NodePtr& c) { return c && self(self, *c, named, depth); });
+    };
+    const auto& taken = (*list)->children;
+    const auto end = std::any_of(taken.begin(), taken.end(), [](const NodePtr& p) { return !p || p->is_pack; })
+        ? taken.end() : taken.begin() + static_cast<std::ptrdiff_t>(std::min(given, taken.size()));
     return std::any_of(params.begin(), params.end(), [&](const NodePtr& p) {
         if (!p || p->kind != NodeKind::TemplateTypeParam || p->is_pack || p->children.size() > 1) return false;
         if (p->children.empty()) return true;
-        if (!p->children[0] || p->children[0]->kind != NodeKind::NameRef) return false;
-        const std::function<bool(const Node&)> names = [&](const Node& n) {
-            return n.text == p->children[0]->text
-                || (n.kind == NodeKind::BuiltinType && n.keyword_id == KeywordId::Auto)
-                || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names(*c); });
-        };
-        return !names(**list);
+        return p->children[0] && p->children[0]->kind == NodeKind::NameRef
+            && std::none_of(taken.begin(), end, [&](const NodePtr& c) {
+                   return c && names(names, *c, p->children[0]->text, 0); });
     });
+}
+
+// The parameter type `t` with an alias template in it looked through: `P<T>&` with
+// `template<class T> using P = T*;` is `T*&`. Null where it names none.
+NodePtr behind_alias_templates(const Node& t) {
+    NodePtr out;
+    for (int hops = 0; hops < 8; ++hops) {
+        const Node* at = out ? out.get() : &t;
+        std::size_t wrappers = 0;
+        bool reference = false;
+        while ((at->kind == NodeKind::ReferenceType || at->kind == NodeKind::QualifiedType)
+               && !at->children.empty() && at->children[0]) {
+            reference = at->kind == NodeKind::ReferenceType;
+            at = at->children[0].get();
+            ++wrappers;
+        }
+        const Declaration* const alias = alias_template_head_decl(*at);
+        NodePtr target = alias ? expand_alias_template_pattern(*at, *alias) : nullptr;
+        // `R<T>&` with a reference for `R<T>` collapses.
+        if (!target || (reference && target->kind == NodeKind::ReferenceType)) return out;
+        if (!out) out = deep_copy(t);
+        NodePtr* slot = &out;
+        while (wrappers-- > 0) slot = &(*slot)->children[0];
+        *slot = std::move(target);
+    }
+    return out;
 }
 
 // The template argument `a`, written in `scope`, provably does not have the form `p` that a
 // parameter of the function template `d` spells: `R()` for `int`, `T*` for a class.
 bool argument_form_differs(const Declaration& d, const Node& p, const Node& a, SymbolTable& st, const Scope* scope) {
+    if (const NodePtr aliased = behind_alias_templates(p)) return argument_form_differs(d, *aliased, a, st, scope);
     const Node* const given = ast_helpers::peel_cv(peel_type_alias_chain(&a, st, scope, st.instance_registry()));
     if (!given || tree_has_dependent_name_ref(*given)) return false;
     if (p.kind == NodeKind::QualifiedType) {
@@ -31373,9 +31423,11 @@ bool deduced_cores_differ(const Node& a, const Node& b, SymbolTable& st, const S
 
 bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
                               const std::vector<const Node*>& args,
-                              const std::vector<NodePtr>& arg_types, const Scope* scope) {
-    if (!d.is_template) return false;
-    if (leaves_a_parameter_undeduced(d)) return true;
+                              const std::vector<NodePtr>& arg_types, const Scope* scope,
+                              bool object_given) {
+    if (!d.is_template || !d.ast_node) return false;
+    if (!object_given && ast_helpers::has_explicit_object_parameter(*d.ast_node)) return false;
+    if (leaves_a_parameter_undeduced(d, args.size())) return true;
     const auto is_type_parameter = [&](std::string_view name) { return is_type_parameter_of(d, name); };
     struct Deduced { std::string_view name; DeducedTypeView type; bool cv_known; bool is_reference; };
     std::vector<Deduced> deduced;
@@ -31394,6 +31446,8 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
     for (std::size_t i = 0; i < args.size() && i < arg_types.size(); ++i) {
         const Node* pt = param_type_at(d, static_cast<int>(i));
         if (!pt || !args[i]) return false;
+        const NodePtr aliased = behind_alias_templates(*pt);
+        if (aliased) pt = aliased.get();
         const RefCvShape p = peel_ref_cv(*pt);
         // A braced list deduces an array or a `std::initializer_list`, by its elements
         // ([temp.deduct.call]/1).
@@ -31918,8 +31972,9 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
                                 const std::vector<const Node*>& args,
                                 const std::vector<NodePtr>& arg_types,
                                 const std::vector<const Declaration*>& raw,
-                                const Scope* scope) {
-    if (candidate_provably_not_viable(st, d, args, arg_types, raw, scope)) {
+                                const Scope* scope, bool object_given) {
+    if (!object_given && d && d->ast_node && ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
+    if (candidate_provably_not_viable(st, d, args, arg_types, raw, scope, object_given)) {
         return true;
     }
     std::string why;
@@ -31929,9 +31984,7 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
     }
     // RV-G c6_usable_ifc — an argument no converting constructor of
     // the parameter's class can take (`L` for `const std::string&`).
-    if (!d || d->kind != DeclKind::Function || !d->ast_node
-        || ast_helpers::has_explicit_object_parameter(*d->ast_node)
-        || arg_types.size() != args.size()) {
+    if (!d || d->kind != DeclKind::Function || !d->ast_node || arg_types.size() != args.size()) {
         return false;
     }
     const std::size_t n = std::min(args.size(), static_cast<std::size_t>(parameters_before_a_pack(*d)));
@@ -32164,6 +32217,23 @@ bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
         out.raw.erase(std::remove_if(out.raw.begin(), out.raw.end(), [&](const Declaration* d) {
                           return d && d->ast_node && !ast_helpers::has_explicit_object_parameter(*d->ast_node)
                               && object_param_rank(*d, out.receiver) == kRankIncompat; }), out.raw.end());
+    if (std::any_of(out.raw.begin(), out.raw.end(), [](const Declaration* d) {
+            return d && d->ast_node && ast_helpers::has_explicit_object_parameter(*d->ast_node); })) {
+        out.object = deep_copy(*mem.children[0]);
+        if (arrow) {
+            auto star = std::make_unique<Node>();
+            star->kind = NodeKind::UnaryOp;
+            star->punct_id = PunctuatorId::Star;
+            star->start_loc = mem.start_loc;
+            star->end_loc = mem.end_loc;
+            star->children.push_back(std::move(out.object));
+            out.object = std::move(star);
+        }
+        out.with_object.push_back(out.object.get());
+        out.with_object.insert(out.with_object.end(), out.args.begin(), out.args.end());
+        out.with_object_types.push_back(deep_copy(*obj));
+        for (const NodePtr& t : out.arg_types) out.with_object_types.push_back(t ? deep_copy(*t) : nullptr);
+    }
     return true;
 }
 
@@ -32195,10 +32265,13 @@ bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
             return deleted_or_inaccessible(f, access_from, m.cls, st) || (throwing && declared_throwing(*f, st, nullptr));
         };
         if (barred(d)) { any_deleted = true; continue; }
+        const bool with_object = !m.with_object.empty() && ast_helpers::has_explicit_object_parameter(*d->ast_node);
+        const std::vector<const Node*>& args = with_object ? m.with_object : m.args;
+        const std::vector<NodePtr>& arg_types = with_object ? m.with_object_types : m.arg_types;
         if (m.written) {
             const auto refused = [&](const Declaration* f) {
-                return explicit_specialization_refused(*f, m.written, m.args, m.arg_types, st, scope)
-                    || candidate_substitution_fails(st, f, m.args, scope, m.written);
+                return explicit_specialization_refused(*f, m.written, args, arg_types, st, scope)
+                    || candidate_substitution_fails(st, f, args, scope, m.written);
             };
             // Or a deleted one takes the arguments no worse, and not both take each other's.
             if (!refused(d) && std::none_of(m.raw.begin(), m.raw.end(), [&](const Declaration* f) {
@@ -32207,12 +32280,12 @@ bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
                         && !explicit_specialization_no_worse(*d, *f, m.written, m.args.size(), st); })) return false;
             continue;
         }
-        if (!candidate_refused_by_proof(st, d, m.args, m.arg_types, m.raw,
-                                        scope)
-            && !(!d->is_template && list_argument_refused(*d, m.args, st, scope))
-            && !candidate_substitution_fails(st, d, m.args, scope)
-            && !deduction_provably_fails(st, *d, m.args, m.arg_types, scope)
-            && (!ranker_proof
+        if (!candidate_refused_by_proof(st, d, args, arg_types, m.raw,
+                                        scope, with_object)
+            && !(!d->is_template && list_argument_refused(*d, args, st, scope))
+            && !candidate_substitution_fails(st, d, args, scope)
+            && !deduction_provably_fails(st, *d, args, arg_types, scope, with_object)
+            && (!ranker_proof || with_object
                 || operator_candidate_may_be_viable(st, d, false, m.args,
                                                     args_read, scope)))
             return false;

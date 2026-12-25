@@ -335,6 +335,10 @@ bool adjust_array_parameter_type(NodePtr& ty, const Declaration& d,
 // reference to an array keeps its array; an alias is not peeled).
 NodePtr adjusted_parameter_pattern(const Node& written);
 
+// The alias TEMPLATE a TemplateId head names, or null — the head
+// resolution `deduce_pattern`'s alias-template arm reads.
+const Declaration* alias_template_head_decl(const Node& tid);
+
 // Substitute an alias-template-id's written arguments into its target.
 // An owned result; null when the argument shape cannot be expanded.
 NodePtr expand_alias_template_pattern(const Node& pattern,

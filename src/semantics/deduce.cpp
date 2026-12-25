@@ -360,10 +360,7 @@ NodePtr expand_alias_template_pattern(const Node& pattern,
     return expand_over_template_params(pattern, alias_decl, *ad->children[1]);
 }
 
-namespace {
-
-// The alias TEMPLATE a TemplateId head names, or null — the head
-// resolution `deduce_pattern`'s alias-template arm reads.
+// Declared in deduce.h.
 const Declaration* alias_template_head_decl(const Node& tid) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
         || !tid.children[0]) {
@@ -384,6 +381,8 @@ const Declaration* alias_template_head_decl(const Node& tid) {
     }
     return nullptr;
 }
+
+namespace {
 
 // w59-r5 (#1515) — what a NAMED referent (a NameRef, a QualifiedName,
 // or a TemplateId's head) is, read off its resolved declaration — the

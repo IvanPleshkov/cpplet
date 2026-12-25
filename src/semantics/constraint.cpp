@@ -2458,7 +2458,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                                 return false;
                             }
                         } else {
-                        const int n_args =
+                        const int written_args =
                             static_cast<int>(e.children[1]->children.size());
                         // #2976 — a non-const member is not viable on a
                         // const object (`const_object_may_call`).
@@ -2482,6 +2482,9 @@ ConstraintResult eval_requires_expr(const Node& re,
                             if (fn.children.size() < 3) continue;
                             const Node& pl = *fn.children[2];
                             if (pl.kind != NodeKind::ParamList) continue;
+                            // The object is the argument of an explicit object parameter.
+                            const int n_args = written_args
+                                + (ast_helpers::has_explicit_object_parameter(fn) ? 1 : 0);
                             int pc = 0;
                             int pc_min = 0;
                             bool variadic = false, ellipsis = false;

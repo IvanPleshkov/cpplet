@@ -1,0 +1,74 @@
+// [temp.deduct.type]/4, /5: a template parameter named only in front of `::` or in `decltype`
+// is not deduced, so `h(t)` names no function and the requirement does not hold. The answer
+// was `true`. An alias template is looked through ([temp.alias]/2).
+#include <type_traits>
+#include <utility>
+
+struct X { using x = X; };
+template <class T> struct Id { using type = T; };
+template <class T> struct V {};
+template <class U> struct Out { template <class T> struct In {}; };
+template <class T> using P = T*;
+template <class T> using W = V<T>;
+template <class T> using M = typename T::x;
+
+template <class T> void member(typename T::x);
+template <class T> void member(typename T::x, int*);
+template <class T> void identity(typename Id<T>::type);
+template <class T> void both(typename Id<T>::type, T);
+template <class T> void defaulted(typename Id<T>::type, T = T());
+template <class T> void typed(decltype(T()));
+template <class T> void in(typename Out<int>::template In<T>);
+template <class T> void aliased(M<T>);
+template <class T> void pointer(P<T>);
+template <class T> void whole(W<T>&);
+template <class T> void standard(std::type_identity_t<T>);
+template <class T, class U> void second(T, U = 1);
+
+template <class T> concept Member = requires(T t) { member(t); };
+template <class T> concept Identity = requires(T t) { identity(t); };
+template <class T> concept Given = requires(T t) { identity<T>(t); };
+template <class T> concept Both = requires(T t) { both(1, t); };
+template <class T> concept Defaulted = requires(T t) { defaulted(t); };
+template <class T> concept Defaulted2 = requires(T t) { defaulted(t, t); };
+template <class T> concept Typed = requires(T t) { typed(t); };
+template <class T> concept In = requires(T t) { in(t); };
+template <class T> concept Aliased = requires(T t) { aliased(t); };
+template <class T> concept Pointer = requires(T t) { pointer(t); };
+template <class T> concept Whole = requires(T t) { whole(t); };
+template <class T> concept Standard = requires(T t) { standard(t); };
+template <class T> concept Forward = requires(T t) { std::forward(t); };
+template <class T> concept Forward2 = requires(T t) { std::forward<T>(t); };
+template <class T> concept Second = requires(T t) { second(t); };
+template <class T> concept Second2 = requires(T t) { second(t, 'c'); };
+
+struct S {
+    template <class T> int m(typename T::x);
+    template <class T> static int s(typename T::x);
+    template <class T> int operator()(typename T::x) const;
+    template <class T> int operator+(typename T::x) const;
+};
+template <class T> concept CallsM = requires(T t) { t.m(X()); };
+template <class T> concept CallsS = requires(T t) { T::s(X()); };
+template <class T> concept Calls = requires(T t) { t(X()); };
+template <class T> concept Adds = requires(T t) { t + X(); };
+
+template <class T> auto pick(T t) -> decltype(member(t), 1) { return 50; }
+int pick(...) { return 42; }
+
+int main() {
+    if (Member<int> || Member<X>) return 50;
+    if (Identity<int> || !Given<int>) return 51;
+    if (!Both<int> || !Both<long>) return 52;
+    if (Defaulted<int> || !Defaulted2<int>) return 53;
+    if (Typed<int>) return 54;
+    if (!In<Out<int>::In<char>>) return 55;
+    if (Aliased<X>) return 56;
+    if (!Pointer<int*> || Pointer<int>) return 57;
+    if (!Whole<V<int>> || Whole<int>) return 58;
+    if (Standard<int>) return 59;
+    if (Forward<int> || !Forward2<int>) return 60;
+    if (Second<int> || !Second2<int>) return 61;
+    if (CallsM<S> || CallsS<S> || Calls<S> || Adds<S>) return 62;
+    return pick(X());
+}

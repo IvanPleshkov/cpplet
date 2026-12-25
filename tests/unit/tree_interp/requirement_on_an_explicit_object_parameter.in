@@ -1,0 +1,38 @@
+// [over.match.funcs.general]/3: the object is the argument of an explicit object parameter.
+// `requires { t.m(); }` counted it among the arguments that were missing and did not hold for
+// any such function; `(this S& self)` was parsed as the expression `S & self`, and the
+// function was lost (#2531).
+struct Lvalue { int m(this Lvalue& self) { return 1; } };
+struct Rvalue { int m(this Rvalue&& self) { return 1; } };
+struct Const { int m(this const Const& self) { return 1; } };
+struct Value { int m(this Value self) { return 1; } };
+struct Unnamed { int m(this Unnamed&); };
+struct One { int m(this One& self, int a); };
+struct Any { int m(this auto&& self); };
+struct Self { template <class S> int m(this S& self); };
+struct Derived : Lvalue {};
+struct Deduces { template <class S, class T> int m(this S& self, T* p); };
+
+template <class T> concept OnLvalue = requires(T t) { t.m(); };
+template <class T> concept OnConst = requires(const T t) { t.m(); };
+template <class T> concept OnRvalue = requires { T().m(); };
+template <class T> concept OnPointer = requires(T* t) { t->m(); };
+template <class T> concept WithOne = requires(T t) { t.m(1); };
+template <class T> concept WithPointer = requires(T t, int* p) { t.m(p); };
+
+template <class T> constexpr int on =
+    OnLvalue<T> + 2 * OnConst<T> + 4 * OnRvalue<T> + 8 * OnPointer<T> + 16 * WithOne<T> + 32 * WithPointer<T>;
+
+int main() {
+    if (on<Lvalue> != 1 + 8) return 50;
+    if (on<Rvalue> != 4) return 51;
+    if (on<Const> != 1 + 2 + 4 + 8) return 52;
+    if (on<Value> != 1 + 2 + 4 + 8) return 53;
+    if (on<Unnamed> != 1 + 8) return 54;
+    if (on<One> != 16) return 55;
+    if (on<Any> != 1 + 2 + 4 + 8) return 56;
+    if (on<Self> != 1 + 2 + 8) return 57;
+    if (on<Derived> != 1 + 8) return 58;
+    if (on<Deduces> != 32) return 59;
+    return 42;
+}

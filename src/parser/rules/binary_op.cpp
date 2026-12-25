@@ -135,6 +135,7 @@ public:
         const int my_prec = op_precedence(o->punct_id);
         if (my_prec == 0) return {};
         if (!r || !is_expr_kind(r->kind)) return {};
+        if (follows_explicit_object_this(p, i)) return {};
         // The declarations of the names settled it (angle_roles.h): an angle
         // of a list is no operator, and the right operand is a template-id.
         if (opens_list(o) || closes_list(o) || opens_list(peek(p, i, 3))) return {};
