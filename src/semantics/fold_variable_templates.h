@@ -124,6 +124,9 @@ bool pick_specialization_evaluating_args(
 // One-sided: an argument with no trusted literal stays as written.
 // True when something was replaced. Off where the pick is off.
 bool evaluate_nttp_args_for_key_in(Node& n, SymbolTable& st);
+// The bounds of the array types in `n`, constant expressions that name no parameter,
+// as their values: `char[V<int>::k]` is `char[4]`. False when one stays as written.
+bool evaluate_array_bounds_in(Node& n, SymbolTable& st);
 void reset_evaluate_first_pick_memo();
 
 // #2791 — a specialisation of a variable template that is neither

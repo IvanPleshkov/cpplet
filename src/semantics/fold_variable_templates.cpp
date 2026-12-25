@@ -9080,6 +9080,43 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
     return changed;
 }
 
+// The bound of the array type `n`, a constant expression that names no parameter,
+// as its value: `char[V<int>::k]` is `char[4]`. The rules of trust are the ones above.
+bool evaluate_array_bound(Node& n, SymbolTable& st, const Node& tu_root) {
+    NodePtr& bound = n.children[1];
+    auto& memo = evaluated_key_args_memo();
+    std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(&tu_root)) + "[]";
+    append_pick_fingerprint(*bound, key);
+    auto it = memo.find(key);
+    if (it == memo.end()) {
+        std::vector<NodePtr> value(1);
+        const std::shared_ptr<const CollectedMaps> collected = root_maps(tu_root, st);
+        if (collected->names_a_target()) {
+            TargetMaps maps(st.target_info(), collected);
+            Node holder;
+            holder.kind = NodeKind::TemplateArgList;
+            holder.children.push_back(deep_copy(*bound));
+            evaluate_arg_copies(maps, holder, nullptr, 0, [&](const std::vector<const Node*>& asked) {
+                return asked[0] && arg_has_pending_fold(*asked[0], maps);
+            });
+            const auto v = maps.untrusted_reads == 0 && maps.cut_picks == 0
+                    && holder.children.size() == 1 && holder.children[0]
+                ? semantics::nttp_value(*holder.children[0], st.target_info()) : std::nullopt;
+            if (v && *v > 0) {
+                value[0] = std::make_unique<Node>();
+                value[0]->kind = NodeKind::IntegerLit;
+                value[0]->int_value = *v;
+                value[0]->start_loc = bound->start_loc;
+                value[0]->end_loc = bound->end_loc;
+            }
+        }
+        it = memo.emplace(std::move(key), std::move(value)).first;
+    }
+    if (!it->second[0]) return false;
+    bound = deep_copy(*it->second[0]);
+    return true;
+}
+
 void evaluate_nttp_args_for_key_walk(Node& n, SymbolTable& st,
                                      const Node& tu_root, bool& changed) {
     for (auto& c : n.children) {
@@ -9091,6 +9128,17 @@ void evaluate_nttp_args_for_key_walk(Node& n, SymbolTable& st,
     }
 }
 }  // namespace
+
+bool evaluate_array_bounds_in(Node& n, SymbolTable& st) {
+    bool all = true;
+    for (auto& c : n.children) all = (!c || evaluate_array_bounds_in(*c, st)) && all;
+    if (!array_bound_wants_evaluation(n, st.target_info())) return all;
+    // The passes ask it too, and cannot answer it themselves.
+    NttpArgEvaluationForeignQuestion foreign;
+    if (!st.tu_root() || nttp_arg_evaluation_suppressed()) return false;
+    NttpArgEvaluationReentryGuard no_reentry;
+    return evaluate_array_bound(n, st, *st.tu_root()) && all;
+}
 
 bool evaluate_nttp_args_for_key_in(Node& n, SymbolTable& st) {
     if (nttp_arg_evaluation_suppressed()) return false;

@@ -1,0 +1,55 @@
+// An array bound in a member alias is a constant of the class ([dcl.array]/1): with
+// `static constexpr int k = sizeof(T); using s = char[k];` the type `V<int>::s` is `char[4]`.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+
+template <class T> struct V {
+    static constexpr int k = sizeof(T);
+    using s = char[k];
+    using q = char[V::k + 1];
+    typedef T t[k];
+    struct N {
+        using s = char[k];
+        static constexpr int j = k + 1;
+        using r = T (&)[j];
+        struct I { using t = char[j + k]; };
+        static int f() { return Same<s, T[k]>::v * 10 + Same<typename N::s, char[sizeof(T)]>::v; }
+    };
+    struct Own { static constexpr int k = 7; using s = char[k]; using t = char[V::k]; };
+};
+template <class T> struct En { enum { k = sizeof(T) }; struct N { using s = char[k + 1]; }; };
+template <class T> struct Fn {
+    static constexpr int f(int x) { return x + sizeof(T); }
+    struct N { using s = char[f(1)]; };
+};
+template <int N> struct Fac { static constexpr int v = N * Fac<N - 1>::v; };
+template <> struct Fac<0> { static constexpr int v = 1; };
+template <int N> struct OfFac { using s = char[Fac<N>::v]; };
+template <class T, class U = typename V<T>::s> struct D { static constexpr int n = 1; };
+template <class T> struct D<T, char[4]> { static constexpr int n = 7; };
+template <class T, int K> struct Two {
+    static constexpr int k = K;
+    using s = T[k];
+    using u = int (*)(T (&)[k + K]);
+};
+
+int main() {
+    if (!Same<V<int>::s, char[4]>::v) return 50;
+    if (Same<V<int>::s, V<short>::s>::v) return 51;
+    if (!Same<V<int>::q, char[5]>::v) return 52;
+    if (!Same<V<short>::t, short[2]>::v) return 53;
+    if (!Same<V<int>::N::s, char[4]>::v) return 54;
+    if (!Same<V<int>::N::r, int (&)[5]>::v) return 55;
+    if (!Same<V<int>::N::I::t, char[9]>::v) return 56;
+    if (V<char>::N::f() != 11 || V<int>::N::f() != 1) return 57;
+    if (!Same<V<int>::Own::s, char[7]>::v || !Same<V<int>::Own::t, char[4]>::v) return 58;
+    if (!Same<En<int>::N::s, char[5]>::v) return 59;
+    if (!Same<Fn<int>::N::s, char[5]>::v) return 60;
+    if (!Same<OfFac<4>::s, char[24]>::v) return 61;
+    if (D<int>::n != 7 || D<char>::n != 1) return 62;
+    if (!Same<Two<char, 2>::s, char[2]>::v) return 63;
+    if (!Same<Two<char, 2>::u, int (*)(char (&)[4])>::v) return 64;
+    V<int>::s a = {1, 2, 3, 4};
+    if (sizeof(a) != 4 || a[3] != 4) return 65;
+    return 42;
+}

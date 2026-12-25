@@ -2316,6 +2316,11 @@ void fold_member_decltypes_through_mapping(
     }
 }
 
+// #2172 — bumped by every alias-member read whose specialisation pick
+// was undecided (SpecMatch::undecided); see
+// `try_reduce_alias_template_id_decided`.
+static long g_undecided_alias_picks = 0;
+
 // c6f1p — the MEMBER half of `Head::member`: find `leaf` among
 // `body_class`'s member aliases (or on a base, substituted), substitute
 // its target with the head's `mapping`, chase a bare member-alias chain
@@ -2498,13 +2503,10 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
     if (NodePtr again = try_reduce_qname_member(*sr.tree, st)) {
         return again;
     }
+    // `using s = char[k];` is the type `char[4]`; unknown before `k` is computed.
+    if (!semantics::evaluate_array_bounds_in(*sr.tree, st)) ++g_undecided_alias_picks;
     return std::move(sr.tree);
 }
-
-// #2172 — bumped by every alias-member read whose specialisation pick
-// was undecided (SpecMatch::undecided); see
-// `try_reduce_alias_template_id_decided`.
-static long g_undecided_alias_picks = 0;
 
 // #3138 — every explicit specialisation of a member CLASS in the TU
 // (`template <> struct O<long>::I { … };`, `template <> template <>
@@ -6935,6 +6937,13 @@ bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
     // #2698 — a reference parameter's argument names an object.
     if (semantics::nttp_param_binds_object(params, index)) return false;
     return nttp_arg_needs_value_fold(arg, ti);
+}
+
+bool array_bound_wants_evaluation(const Node& type, const target::TargetInfo& ti) {
+    return type.kind == NodeKind::ArrayType && type.children.size() >= 2 && type.children[1]
+        && !semantics::is_template_arg_literal(*type.children[1])
+        && !tree_has_dependent_name_ref(*type.children[1])
+        && nttp_arg_needs_value_fold(*type.children[1], ti);
 }
 
 // See instantiate.h.
