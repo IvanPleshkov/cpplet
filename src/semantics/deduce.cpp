@@ -6594,6 +6594,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             return semantics::int_kind_type_node(*k, expr);
         }
         case NodeKind::BoolLit:
+        case NodeKind::NoexceptExpr:   // [expr.unary.noexcept]/1, before it has its value
             return make_builtin(KeywordId::Bool, expr);
         case NodeKind::NullPtrLit:
             // `nullptr` is of type `std::nullptr_t` ([lex.nullptr]).

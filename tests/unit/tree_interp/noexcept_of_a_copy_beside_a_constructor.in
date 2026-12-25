@@ -1,0 +1,44 @@
+// `N(n)` with an object of the class calls the implicit copy or move constructor, and `N(f())` none at all
+// for a prvalue ([dcl.init.general]/16.6.1), whatever a declared constructor with one parameter may throw.
+template <class T> T value() noexcept;
+template <class T> T thrown();
+struct N { int v; N(int i) : v(i) {} };
+struct Quiet { Quiet(int) noexcept; };
+struct Copies { Copies(int) noexcept {} Copies(const Copies&) noexcept(false); };
+struct Defaulted { explicit Defaulted(int); Defaulted(const Defaulted&) = default; };
+struct Heir : N { using N::N; };
+struct Holds { Copies c; Holds(int) noexcept; };
+template <class T> struct Box { T t; Box(T u) : t(u) {} };
+
+void copy(const N& n) noexcept(noexcept(N(n))) {}
+void make(int i) noexcept(noexcept(N(i))) {}
+template <class T> bool copied(const T& t) { return noexcept(T(t)); }
+template <class T> constexpr bool moved = noexcept(T(value<T&&>()));
+template <class T> void boxed(Box<T>* p) noexcept(noexcept(Box<T>(*p))) {}
+template <bool B> int written() { return B; }
+template <class T> concept quiet_copy = requires(const T& t) { { T(t) } noexcept; };
+
+int main() {
+    if (!noexcept(N(value<N>())) || !noexcept(N(value<N&&>()))) return 50;
+    if (!noexcept(N(value<N&>())) || !noexcept(N(value<const N&>()))) return 51;
+    if (noexcept(N(1)) || noexcept(N(thrown<N>())) || noexcept(N(thrown<N&>()))) return 52;
+    N n(1);
+    if (!noexcept(copy(n)) || noexcept(make(1))) return 53;
+    if (!noexcept(Quiet(1)) || !noexcept(Quiet(value<Quiet&>()))) return 54;
+    if (!noexcept(Copies(value<Copies>())) || noexcept(Copies(value<Copies&>()))) return 55;
+    if (noexcept(Copies(value<Copies&&>())) || !noexcept(Copies(1))) return 56;
+    if (!noexcept(Defaulted(value<Defaulted&>())) || noexcept(Defaulted(1))) return 57;
+    if (!noexcept(Heir(value<Heir&>())) || noexcept(Heir(1))) return 58;
+    if (noexcept(Holds(value<Holds&>())) || !noexcept(Holds(1))) return 59;
+    if (!noexcept(Box<int>(value<Box<int>&>())) || !noexcept(Box<int>(value<Box<int>>()))) return 60;
+    if (noexcept(Box<int>(1)) || noexcept(Box(1)) || !noexcept(Box(value<Box<int>&>()))) return 61;
+    if (!noexcept(Box(value<Box<int>>())) || !noexcept(Box<int>{value<Box<int>&>()})) return 62;
+    Copies c(1);
+    if (!copied(n) || copied(c)) return 63;
+    if (!moved<N> || moved<Copies> || !moved<Box<int>>) return 64;
+    if (!quiet_copy<N> || quiet_copy<Copies> || !quiet_copy<Box<char>>) return 65;
+    Box<long>* p = nullptr;
+    if (!noexcept(boxed(p)) || written<noexcept(boxed(p))>() != 1) return 66;
+    static_assert(noexcept(N(value<N&>())) && !noexcept(N(2)));
+    return 42;
+}

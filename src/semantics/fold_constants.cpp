@@ -5124,6 +5124,11 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             || callee.kind == NodeKind::TemplateId)) {
         if (!st && (call.children[1]->children.empty() || call.children[1]->kind == NodeKind::InitList)
             && index.names_class_without_specification(name)) return Throws::Undecided;
+        // One argument may be an object of the class: the implicit constructors that take it, or none
+        // for a prvalue, are not in the index.
+        const auto* const named = !st && call.children[1]->children.size() == 1 ? index.lookup(name) : nullptr;
+        if (named && std::any_of(named->begin(), named->end(), [](const IndexedDecl& d) {
+                return d.fn->kind == NodeKind::CtorDecl || d.fn->kind == NodeKind::CtorDef; })) return Throws::Undecided;
         const NodePtr in_parens = st ? list_as_arguments(callee, *call.children[1], index, *st, scope) : nullptr;
         const NodePtr deduced = st ? specialization_copied(callee, *call.children[1], *st, scope) : nullptr;
         const std::optional<bool> nothrow = st
@@ -5131,7 +5136,11 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
                                    &waits)
             : std::nullopt;
         if (nothrow) return *nothrow ? Throws::No : Throws::Yes;
-        if (waits && !settle) return Throws::Undecided;
+        const Node* const head = callee.kind == NodeKind::TemplateId && !callee.children.empty()
+            ? callee.children[0].get() : &callee;
+        const bool of_function = head && head->resolved_decl && head->resolved_decl->kind == DeclKind::Function;
+        if (waits && (!settle || (g_a_later_fold_answers && !of_function && call.children[1]->children.size() == 1)))
+            return settle ? Throws::Later : Throws::Undecided;
         if (waits && (call.children[1]->children.empty() || call.children[1]->kind == NodeKind::InitList)) {
             // The constructors this class declares, not those of a namesake.
             const auto* const constructors = index.lookup(name);
