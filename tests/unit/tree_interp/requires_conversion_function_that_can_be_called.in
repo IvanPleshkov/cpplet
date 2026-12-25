@@ -1,0 +1,35 @@
+// The conversion functions of an operand's class that count are those that can be called for the
+// operand: `operator int() &&` for no lvalue, `operator int() &` for no rvalue ([over.match.funcs]/4).
+// The parameter of the built-in `!` takes no `std::nullptr_t` ([conv.bool]/1).
+template <class T> T&& dv() noexcept;
+struct Null { operator decltype(nullptr)(); };
+struct Mixed { operator decltype(nullptr)(); operator int() &&; };
+struct Rvalue { operator int() &&; };
+struct Lvalue { operator int() &; };
+struct Either { operator int() const &; };
+struct Bool { explicit operator bool() &&; };
+
+template <class T> concept Not = requires (T a) { !a; };
+template <class T> concept NotOf = requires { !dv<T>(); };
+template <class T> concept Minus = requires (T a) { -a; };
+template <class T> concept MinusOf = requires { -dv<T>(); };
+template <class T> concept Plus = requires (T a) { a + 1; 1 + a; };
+template <class T> concept PlusOf = requires { dv<T>() + 1; 1 + dv<T>(); };
+template <class T> concept Choose = requires (T a) { a ? 1 : 2; };
+template <class T> concept And = requires (T a) { a && true; };
+template <class T> concept AndOf = requires { dv<T>() && true; };
+template <class T> concept Equal = requires (T a) { a == nullptr; };
+
+int main() {
+    if (Not<Null> || NotOf<Null> || !Equal<Null>) return 50;
+    if (Not<Mixed> || !NotOf<Mixed> || Minus<Mixed> || !MinusOf<Mixed>) return 51;
+    if (Not<Rvalue> || !NotOf<Rvalue> || Minus<Rvalue> || !MinusOf<Rvalue>) return 52;
+    if (Plus<Rvalue> || !PlusOf<Rvalue> || And<Rvalue> || !AndOf<Rvalue>) return 53;
+    if (!Not<Lvalue> || NotOf<Lvalue> || !Minus<Lvalue> || MinusOf<Lvalue> || !MinusOf<Lvalue&>) return 54;
+    if (!Plus<Lvalue> || PlusOf<Lvalue> || !PlusOf<Lvalue&> || !Choose<Lvalue>) return 55;
+    if (!Not<Either> || !NotOf<Either> || !Plus<Either> || !PlusOf<const Either>) return 56;
+    if (Not<Bool> || !NotOf<Bool> || !AndOf<Bool> || And<Bool>) return 57;
+    // A named rvalue reference is an lvalue.
+    if (Not<Rvalue&&> || !Not<Lvalue&&> || !Plus<Lvalue&&> || Minus<Rvalue&&>) return 58;
+    return 42;
+}

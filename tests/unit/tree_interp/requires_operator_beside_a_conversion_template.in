@@ -1,0 +1,29 @@
+// `x @ y` in a requirement where one operand is of a class that converts to nothing: there is no
+// built-in operator for it, whatever a conversion template of the other class gives. A built-in
+// assignment converts nothing on its left ([over.match.oper]/4).
+template <class T> T&& dv() noexcept;
+struct Any { template <class T> operator T(); };
+struct None { };
+struct Own { int operator|=(Any); int operator+(Any); int operator[](Any); int operator->*(Any); };
+struct Ref { operator int&(); };
+
+#define OPERATORS(X) X(0, |=) X(1, &=) X(2, ^=) X(3, +=) X(4, -=) X(5, *=) X(6, /=) X(7, %=) X(8, <<=) X(9, >>=) \
+    X(10, +) X(11, -) X(12, *) X(13, /) X(14, %) X(15, &) X(16, |) X(17, ^) X(18, <<) X(19, >>) X(20, ==) X(21, <) \
+    X(22, &&) X(23, ||)
+#define DECLARE(n, op) template <class A, class B> concept C##n = requires { dv<A>() op dv<B>(); };
+OPERATORS(DECLARE)
+template <class A, class B> concept Index = requires { dv<A>()[dv<B>()]; };
+template <class A, class B> concept Arrow = requires { dv<A>()->*dv<B>(); };
+#define COUNT(n, op) + C##n<A, B>
+template <class A, class B> constexpr int count = 0 OPERATORS(COUNT) + Index<A, B> + Arrow<A, B>;
+
+int main() {
+    if (count<None, Any> != 0 || count<None&, Any&> != 0) return 50;
+    if (count<Any, None> != 0 || count<Any&, None&> != 0) return 51;
+    if (count<None, int> != 0 || count<int&, None> != 0 || count<None, None> != 0) return 52;
+    if (!C0<Own, Any> || !C10<Own, Any> || !Index<Own, Any> || !Arrow<Own, Any> || count<Own, Any> != 4) return 53;
+    if (!C0<Ref, int> || !C3<Ref, int> || !C10<int, Ref> || !C22<Ref, bool>) return 54;
+    if (count<Ref, None> != 0 || count<None, Ref> != 0) return 55;
+    if (count<int, int> != 14) return 56;
+    return 42;
+}

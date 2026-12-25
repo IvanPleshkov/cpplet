@@ -1,0 +1,46 @@
+// A parameter of a requires-expression whose type is an array or a function after the
+// substitution is a pointer ([expr.prim.req.general]/5, [dcl.fct]/5).
+template <class A, class B> constexpr bool is_same = false;
+template <class A> constexpr bool is_same<A, A> = true;
+template <class A, class B> concept Same = is_same<A, B>;
+struct S { int m; };
+using Three = int[3];
+using Function = int(char);
+
+template <class T> concept Step = requires (T a) { ++a; a++; --a; };
+template <class T> concept Move = requires (T a) { a += 1; a -= 1; };
+template <class T> concept Assign = requires (T a) { a = nullptr; };
+template <class T> concept Star = requires (T a) { *a; };
+template <class T> concept Write = requires (T a) { *a = 1; };
+template <class T> concept WriteConst = requires (const T a) { *a = 1; };
+template <class T> concept StepConst = requires (const T a) { ++a; };
+template <class T> concept Call = requires (T a) { a('x'); };
+template <class T> concept Not = requires (T a) { !a; };
+template <class T> concept Element = requires (T a) { a[0]; a + 1; };
+template <class T> concept Pointer = requires (T a) { { a } -> Same<int*&>; };
+template <class T> concept Row = requires (T a[2]) { ++a; { a } -> Same<T*&>; };
+template <class T> concept Alias = requires (Three a, T b) { ++a; a = &b; };
+template <class T> concept Reference = requires (T& a) { ++a; };
+template <class T> concept Size = requires (T a) { requires sizeof(a) == sizeof(void*); };
+template <class T> concept Member = requires (T a) { a->m; };
+
+int main() {
+    if (!Step<int[1]> || !Step<int[]> || !Step<int[2][3]> || !Step<S[2]> || !Step<const int[2]>) return 50;
+    if (Step<int(char)> || Step<int (&)[2]> || Step<S>) return 51;
+    if (!Move<int[1]> || !Move<Three> || Move<Function>) return 52;
+    if (!Assign<int[2]> || !Assign<Function> || Assign<int (&)[2]>) return 53;
+    if (!Star<int[2]> || !Star<Function> || Star<int>) return 54;
+    if (!Write<int[2]> || Write<const int[2]> || Write<Function> || WriteConst<int[2]>) return 55;
+    // `const T a` with an array for `T` is no constant pointer.
+    if (!StepConst<int[2]> || StepConst<int*> || StepConst<int>) return 56;
+    if (!Call<Function> || !Call<int(char)> || Call<void()> || Call<int[2]>) return 57;
+    if (!Not<int[2]> || !Not<Function> || Not<S>) return 58;
+    if (!Element<int[2]> || Element<Function>) return 59;
+    if (!Pointer<int[2]> || !Pointer<int*> || Pointer<int (&)[2]>) return 60;
+    if (!Row<int> || !Row<int[3]> || !Row<S>) return 61;
+    if (!Alias<int> || Alias<char>) return 62;
+    if (Reference<int[2]> || !Reference<int*>) return 63;
+    if (!Size<char[100]> || !Size<Function> || Size<char (&)[100]>) return 64;
+    if (!Member<S[2]> || Member<S>) return 65;
+    return 42;
+}

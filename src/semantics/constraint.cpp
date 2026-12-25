@@ -321,6 +321,39 @@ const Node* template_decl_for_head(const Node& tid, const Scope* scope) {
     return d ? d->template_decl_node : nullptr;
 }
 
+// [dcl.fct]/5 — a parameter whose type is an array or a function type after the substitution is a
+// pointer: `T x` with `T = int[3]` declares `int* x` (`const T x`: `const int* x`, the cv of an
+// array type being its elements', [basic.type.qualifier]/3), and with `T = void()` declares
+// `void (*x)()`.
+void adjust_parameter_type(NodePtr& type, SymbolTable& st, const Scope* scope) {
+    std::vector<const Node*> cv;   // outermost first
+    const Node* core = type.get();
+    for (int hop = 0; hop < 16; ++hop) {
+        for (; core->kind == NodeKind::QualifiedType && core->children.size() == 1 && core->children[0];
+             core = core->children[0].get()) cv.push_back(core);
+        if (core->kind != NodeKind::NameRef && core->kind != NodeKind::QualifiedName
+            && core->kind != NodeKind::TemplateId) break;
+        const Node* const named = peel_type_alias_chain(core, st, scope, st.instance_registry());
+        if (!named || named == core) return;
+        core = named;
+    }
+    const bool array = core->kind == NodeKind::ArrayType && !core->children.empty() && core->children[0];
+    if (!array && core->kind != NodeKind::FunctionType) return;
+    const auto wrap = [&](NodeKind kind, KeywordId keyword, NodePtr inner) {
+        auto out = std::make_unique<Node>();
+        out->kind = kind;
+        out->keyword_id = keyword;
+        out->start_loc = type->start_loc;
+        out->end_loc = type->end_loc;
+        out->children.push_back(std::move(inner));
+        return out;
+    };
+    NodePtr pointee = deep_copy(array ? *core->children[0] : *core);
+    for (auto it = cv.rbegin(); array && it != cv.rend(); ++it)   // cv on a function type: none
+        pointee = wrap(NodeKind::QualifiedType, (*it)->keyword_id, std::move(pointee));
+    type = wrap(NodeKind::PointerType, KeywordId::Invalid, std::move(pointee));
+}
+
 // `mapping` / `packs` are the arguments the constraint is checked with.
 // A `decltype(x)` whose `x` is a PARAMETER declared with a dependent
 // type (`template<class T> int f(T x) requires Int<decltype(x)>`)
@@ -356,49 +389,7 @@ NodePtr param_decltype_through_mapping(const Node& dt,
         return nullptr;
     }
     reduce_alias_types_deep(sub.tree, st);
-    // [dcl.fct]/5 — the parameter's type is ADJUSTED when the
-    // substituted type is an array or a function type: `T x` with
-    // `T = int[3]` declares `int* x` (`const T x`: `const int* x`, the cv
-    // of an array type being its elements', [basic.type.qualifier]/3),
-    // and with `T = void()` declares `void (*x)()`. `decltype(x)` names
-    // the adjusted type. Read as written, `same_as<decltype(x), int*>`
-    // was false for `fa<int[3]>` and the unconstrained overload ran.
-    {
-        std::vector<NodePtr> cv;   // top-level cv wrappers, outermost first
-        NodePtr core = std::move(sub.tree);
-        while (core->kind == NodeKind::QualifiedType && core->children.size() == 1
-               && core->children[0]) {
-            NodePtr inner = std::move(core->children[0]);
-            core->children.clear();
-            cv.push_back(std::move(core));
-            core = std::move(inner);
-        }
-        auto pointer_to = [&](NodePtr pointee) {
-            auto p = std::make_unique<Node>();
-            p->kind = NodeKind::PointerType;
-            p->start_loc = dt.start_loc;
-            p->end_loc = dt.end_loc;
-            p->children.push_back(std::move(pointee));
-            return p;
-        };
-        if (core->kind == NodeKind::ArrayType) {
-            if (core->children.empty() || !core->children[0]) return nullptr;
-            NodePtr elem = std::move(core->children[0]);
-            for (auto it = cv.rbegin(); it != cv.rend(); ++it) {
-                (*it)->children.push_back(std::move(elem));
-                elem = std::move(*it);
-            }
-            return pointer_to(std::move(elem));
-        }
-        if (core->kind == NodeKind::FunctionType) {
-            return pointer_to(std::move(core));   // cv on a function type: none
-        }
-        for (auto it = cv.rbegin(); it != cv.rend(); ++it) {
-            (*it)->children.push_back(std::move(core));
-            core = std::move(*it);
-        }
-        sub.tree = std::move(core);
-    }
+    adjust_parameter_type(sub.tree, st, nullptr);
     return std::move(sub.tree);
 }
 
@@ -1140,6 +1131,7 @@ Scope* synthesise_req_param_scope(const Node& re,
         reduce_alias_types_deep(sub.tree, st);
         // `decltype(*p)` of an earlier parameter `p`.
         if (synth && has_decltype(*sub.tree)) reduce_decltype_types_deep(sub.tree, st, synth);
+        adjust_parameter_type(sub.tree, st, outer);
         Declaration* pd = st.make_declaration(name_n.text, DeclKind::Variable,
                                                 get_synth(), ast_node);
         pd->synthesized_type = std::move(sub.tree);

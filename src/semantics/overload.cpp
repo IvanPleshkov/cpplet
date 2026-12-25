@@ -31182,7 +31182,7 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
         }
         if (v->kind == NodeKind::PointerType
             || v->kind == NodeKind::MemberPointerType
-            || v->kind == NodeKind::ArrayType) {
+            || v->kind == NodeKind::ArrayType || names_nullptr_type(*v, st, scope)) {
             return true;
         }
         if (v->kind == NodeKind::NameRef || v->kind == NodeKind::QualifiedName

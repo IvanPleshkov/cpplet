@@ -595,7 +595,10 @@ private:
         NodePtr type = infer_operand_type(e, st_, scope_, registry_);
         if (!type || tree_has_dependent_name_ref(*type)) return {};
         kept_.push_back(std::move(type));
-        return view(*kept_.back());
+        TypeView out = view(*kept_.back());
+        // Which of the conversion functions can be called.
+        if (out.kind == Kind::Class) out.ref = operand(e).view.ref;   // a named `T&&` is an lvalue
+        return out;
     }
 
     bool lacks_member(const TypeView& cls, const Node& name) {
@@ -681,7 +684,7 @@ private:
         return p.kind == Kind::Class && q.kind == Kind::Class ? !related(p, q) : similar(p, q) == false;
     }
 
-    enum class Use { Dereference, Plus, Minus, Complement, Step, Condition };
+    enum class Use { Dereference, Plus, Minus, Complement, Step, Condition, Not };
     // Does the built-in operation take an operand of the type `t`, which is no class?
     bool takes(const TypeView& t, Use use) {
         if (t.kind == Kind::Unknown) return true;
@@ -694,7 +697,7 @@ private:
         case Use::Step:
             return !t.is_const && ((t.kind == Kind::Arithmetic && !t.boolean)
                                    || (t.kind == Kind::Pointer && steps(t)));
-        case Use::Condition: return t.kind != Kind::Void && !(t.kind == Kind::Enum && scoped(t));
+        case Use::Condition: case Use::Not: return t.kind != Kind::Void && !(t.kind == Kind::Enum && scoped(t));
         }
         return true;
     }
@@ -725,6 +728,10 @@ private:
                     if (d->is_template || d->ast_node->children.empty() || !d->ast_node->children[0]) return false;
                     if (t.is_const && !d->is_const_method
                         && !ast_helpers::has_explicit_object_parameter(*d->ast_node)) continue;
+                    // `operator int() &` takes an lvalue and `operator int() &&` none.
+                    const PunctuatorId ref = d->ast_node->punct_id;
+                    if ((ref == PunctuatorId::Amp && !d->is_const_method && t.ref == TypeView::RValue)
+                        || (ref == PunctuatorId::LogicalAnd && t.ref == TypeView::LValue)) continue;
                     const TypeView given = view(*d->ast_node->children[0], c->introduced_scope);
                     if (given.kind == Kind::Unknown) return false;
                     // One user-defined conversion only ([over.best.ics]/4).
@@ -739,10 +746,12 @@ private:
 
     bool built_in_unary_refuses(const TypeView& t, Use use) {
         std::vector<TypeView> given;
-        if (!offers(t, use == Use::Condition, given)) return false;
+        if (!offers(t, use == Use::Condition || use == Use::Not, given)) return false;
         return std::none_of(given.begin(), given.end(), [&](const TypeView& v) {
-            // `++` needs the lvalue that a reference is.
-            return !(use == Use::Step && t.kind == Kind::Class && v.ref == TypeView::None) && takes(v, use);
+            // `++` needs the lvalue that a reference is, and the parameter of `operator!(bool)` takes
+            // no `std::nullptr_t` ([conv.bool]/1: in a direct initialisation only).
+            return !(t.kind == Kind::Class && ((use == Use::Step && v.ref == TypeView::None)
+                                               || (use == Use::Not && v.kind == Kind::Null))) && takes(v, use);
         });
     }
 
@@ -844,6 +853,7 @@ private:
             case P::Plus: use = Use::Plus; break;
             case P::Minus: use = Use::Minus; break;
             case P::Tilde: use = Use::Complement; break;
+            case P::LogicalNot: use = Use::Not; break;
             case P::PlusPlus: case P::MinusMinus: break;
             case P::Amp: return address_refused(e);
             default: return false;
@@ -866,10 +876,13 @@ private:
     bool subscript_refused(const Node& e) {
         const TypeView t[2] = {value_type(*e.children[0]), value_type(*e.children[1])};
         std::vector<TypeView> base, index;
-        if (!offers(t[0], false, base) || !offers(t[1], false, index)) return false;
-        for (const TypeView& b : base)   // `a[i]` is `i[a]` ([expr.sub]/2)
-            for (const TypeView& i : index)
-                if ((steps(b) && integral(i)) || (integral(b) && steps(i))) return false;
+        const bool base_read = offers(t[0], false, base), index_read = offers(t[1], false, index);
+        if (!(base_read && base.empty()) && !(index_read && index.empty())) {
+            if (!base_read || !index_read) return false;
+            for (const TypeView& b : base)   // `a[i]` is `i[a]` ([expr.sub]/2)
+                for (const TypeView& i : index)
+                    if ((steps(b) && integral(i)) || (integral(b) && steps(i))) return false;
+        }
         return t[0].kind != Kind::Class
             || no_operator_function({e.children[0].get(), e.children[1].get()}, t[0], &t[1], "operator[]");
     }
@@ -923,11 +936,17 @@ private:
             return true;   // `<compare>` is not included ([expr.spaceship]/8)
         }
         std::vector<TypeView> left, right;
-        if (!offers(l, false, left) || !offers(r, false, right)) return false;
+        const bool left_read = offers(l, false, left), right_read = offers(r, false, right);
+        // A built-in assignment takes no temporary for its left side ([over.match.oper]/4).
+        if (l.kind == Kind::Class && compound_assignment(e.punct_id))
+            left.erase(std::remove_if(left.begin(), left.end(),
+                                      [](const TypeView& x) { return x.ref != TypeView::LValue; }), left.end());
+        // A class that converts to nothing is no operand, whatever the other one is.
+        if ((left_read && left.empty()) || (right_read && right.empty())) return true;
+        if (!left_read || !right_read) return false;
         const bool zero[2] = {l.kind != Kind::Class && ast_helpers::is_zero_literal(*e.children[0]),
                               r.kind != Kind::Class && ast_helpers::is_zero_literal(*e.children[1])};
         for (const TypeView& x : left) {
-            if (l.kind == Kind::Class && compound_assignment(e.punct_id) && x.ref != TypeView::LValue) continue;
             for (const TypeView& y : right)
                 if (!built_in_refuses(e.punct_id, x, y, zero[0], zero[1])
                     // No built-in candidate takes a `bool&` and a pointer ([over.built]).
@@ -993,6 +1012,10 @@ private:
             && (right.function_set
                 || !no_operator_function({e.children[0].get(), e.children[1].get()}, object, &member, "operator->*")))
             return false;
+        if (arrow && object.kind == Kind::Class) {
+            std::vector<TypeView> given;
+            if (offers(object, false, given) && given.empty()) return true;
+        }
         if (member.kind == Kind::Class) {
             std::vector<TypeView> given;
             return offers(member, false, given)
