@@ -2053,6 +2053,15 @@ const Declaration* enumeration_of_constant_object(const Node& e) {
     return enumeration_type_decl_named(type);
 }
 
+// The same, or that of the initializer of a constant declared `auto`.
+const Declaration* enumeration_of_constant(const Node& e, const target::TargetInfo& ti) {
+    if (const Declaration* d = enumeration_of_constant_object(e)) return d;
+    const Node* init = e.kind == NodeKind::NameRef || e.kind == NodeKind::QualifiedName
+        ? auto_constant_initializer(e) : nullptr;
+    const auto type = init ? nttp_literal_type(*init, ti) : std::nullopt;
+    return type ? type->enumeration : nullptr;
+}
+
 const Declaration* provable_user_operator(const Node& expr, const Node* enum_being_defined,
                                           int depth);
 
@@ -2424,6 +2433,13 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 return fold_enumerator(ti, *ed, depth, ctx.leg);
             }
             const Node* type = integral_object_type(expr);
+            // A constant of an enumeration has a value of the underlying type. The KEY
+            // leg keeps the name, as it keeps an enumerator (see `EnumLeg`).
+            NodePtr storage;
+            if (!type && ctx.leg == EnumLeg::Any) {
+                if (const Declaration* e = enumeration_of_constant(expr, ti))
+                    type = enum_underlying_type(*e->ast_node, storage, ti);
+            }
             if (const Node* init = type ? nullptr : auto_constant_initializer(expr))
                 return integral_as_written(*init, ctx) ? read_promoted(*init, depth, ctx) : FoldedValue{};
             if (!type) return {};
@@ -3082,6 +3098,10 @@ std::optional<NttpLiteralType> nttp_literal_type(const Node& arg,
                     return std::nullopt;   // r4 — as above
                 }
                 return NttpLiteralType{4, 0, d->enum_type_decl};
+            }
+            if (const Declaration* e = enumeration_of_constant(arg, ti)) {
+                if (!enumeration_value_keyable(*e)) return std::nullopt;
+                return NttpLiteralType{4, 0, e};
             }
             const Node* t = integral_object_type(arg);
             if (const Node* init = t ? nullptr : auto_constant_initializer(arg)) {

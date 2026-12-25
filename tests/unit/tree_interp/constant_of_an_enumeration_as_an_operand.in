@@ -1,0 +1,50 @@
+// A constant of an enumeration is an operand of a constant expression ([expr.const]/5.9.1): `V<(long long)S::m>`
+// with `static constexpr E m = (E)4;` names `V<4>`.
+enum Uc : unsigned char { uc0, uc1 = 1, uc200 = 200 };
+enum Pl { pl0, pl300 = 300 };
+enum class Sc : signed char { m1 = -1, c5 = 5 };
+template <long long X> struct Val { static constexpr long long v = X; };
+template <auto V> struct Au { static constexpr auto v = V; };
+template <Uc V> struct En { static constexpr int v = V + 1; };
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+struct S {
+    static constexpr Uc four = (Uc)4;
+    static constexpr Uc big{(Uc)300};
+    static constexpr Uc named = uc200;
+    static const Pl plain = (Pl)500;
+    static constexpr Sc neg = Sc::m1;
+    static constexpr Sc scast{static_cast<Sc>(251)};
+    static constexpr auto deduced = uc200;
+    static constexpr auto deduced_cast = (Sc)5;
+};
+constexpr Uc g = (Uc)7;
+const Pl h = pl300;
+template <class T> struct Tm { static constexpr T k = (T)5; static constexpr long long w = Val<(long long)k * 2>::v; };
+int is(long long a, long long b) { return a == b; }
+int main() {
+    if (!is(Val<(long long)S::four>::v, 4)) return 50;
+    if (!is(Val<(long long)(S::big)>::v, 44)) return 51;
+    if (!is(Val<S::named + 1>::v, 201)) return 52;
+    if (!is(Val<(long long)S::plain>::v, 500)) return 53;
+    if (!is(Val<static_cast<long long>(S::neg)>::v, -1)) return 54;
+    if (!is(Val<(int)S::scast>::v, -5)) return 55;
+    if (!is(Val<-S::deduced>::v, -200)) return 56;
+    if (!is(Val<(int)S::deduced_cast>::v, 5)) return 57;
+    if (!is(Val<~g>::v, -8)) return 58;
+    if (!is(Val<h * 2>::v, 600)) return 59;
+    if (!is(Val<(S::neg == Sc::m1)>::v, 1)) return 60;
+    if (!is(Val<(S::neg == Sc::c5)>::v, 0)) return 61;
+    if (!is(Val<S::four>::v, 4)) return 62;
+    if (!is(En<S::four>::v, 5)) return 63;
+    if (!is(En<g>::v, 8)) return 64;
+    if (!is((long long)Au<S::plain>::v, 500)) return 65;
+    if (!is((long long)Au<S::scast>::v, -5)) return 66;
+    if (!is(Same<Au<S::four>, Au<(Uc)4>>::v, 1)) return 67;
+    if (!is(Same<Au<S::named>, Au<uc200>>::v, 1)) return 68;
+    if (!is(Same<Au<S::four>, Au<4>>::v, 0)) return 69;
+    if (!is(Same<En<S::four>, En<(Uc)4>>::v, 1)) return 70;
+    if (!is(Tm<Uc>::w, 10)) return 71;
+    if (!is(Tm<Sc>::w, 10)) return 72;
+    return 42;
+}
