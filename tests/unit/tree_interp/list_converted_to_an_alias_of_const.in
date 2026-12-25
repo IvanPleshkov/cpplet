@@ -1,0 +1,38 @@
+// `using CA = const A;`: `CA&` is a reference to const, which binds the object that a
+// list makes ([dcl.init.list]/3.10). `S s{{4}}` wrote 4 to the member or was refused.
+struct A { int v; };
+using CA = const A;
+typedef const A TA;
+template <class T> using Const = const T;
+struct S { int via; S(CA& a) : via(a.v + 10) {} };
+struct T { int via; T(TA& a) : via(a.v + 20) {} };
+struct U { int via; U(Const<A>& a) : via(a.v + 30) {} };
+struct P { int via; P(int k, CA& a) : via(a.v + k) {} };
+struct Z { int z; Z(int k) : z(k) {} };
+struct Source { int k = 2; operator Z() const { return Z(k); } };
+using CZ = const Z;
+struct FromZ { int via; FromZ(CZ& z) : via(z.z + 40) {} };
+struct Holder { S s; Holder() : s{{6}} {} Holder(int) : s({7}) {} };
+int take(S s) { return s.via; }
+
+int main() {
+    S brace{{4}}, paren({4});
+    if (brace.via != 14 || paren.via != 14) return 50;
+    T t{{4}};
+    U u{{4}};
+    if (t.via != 24 || u.via != 34) return 51;
+    P p(5, {4});
+    if (p.via != 9) return 52;
+    S* made = new S{{5}};
+    if (made->via != 15) return 53;
+    delete made;
+    if (Holder().s.via != 16 || Holder(0).s.via != 17) return 54;
+    if (take({{8}}) != 18) return 55;
+    Source source;
+    FromZ z(source);
+    if (z.via != 42) return 56;
+    A a{4};
+    S of_object(a), of_temporary{A{4}};
+    if (of_object.via != 14 || of_temporary.via != 14) return 57;
+    return 42;
+}

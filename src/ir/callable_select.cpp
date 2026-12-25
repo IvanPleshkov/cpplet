@@ -1616,8 +1616,7 @@ bool brace1_aggregate_initialises_param(const ::target::TargetInfo& ti,
         const Node* r = pv.ast_back->children[0].get();
         if (r->kind == NodeKind::ReferenceType && r->punct_id == PunctuatorId::Amp
             && !r->children.empty() && r->children[0]
-            && !(r->children[0]->kind == NodeKind::QualifiedType
-                 && r->children[0]->keyword_id == KeywordId::Const)) {
+            && !value_category::is_const_qualified_type(r->children[0].get())) {
             return false;
         }
     }
@@ -1653,8 +1652,7 @@ static bool class_yields_nonconst_lvalue_ref_to(const Class* src,
             return true;
         }
         const Node* q = r->children[0].get();
-        if (!(q->kind == NodeKind::QualifiedType
-              && q->keyword_id == KeywordId::Const)) {
+        if (!value_category::is_const_qualified_type(q)) {
             return true;
         }
     }
@@ -2084,8 +2082,7 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
             nonconst_lvalue_ref = r->kind == NodeKind::ReferenceType
                 && r->punct_id == PunctuatorId::Amp
                 && !r->children.empty() && r->children[0]
-                && !(r->children[0]->kind == NodeKind::QualifiedType
-                     && r->children[0]->keyword_id == KeywordId::Const);
+                && !value_category::is_const_qualified_type(r->children[0].get());
         }
         if (!nonconst_lvalue_ref
             && class_arg_has_converting_ctor(ti, pt->class_def, arg_type)) {
