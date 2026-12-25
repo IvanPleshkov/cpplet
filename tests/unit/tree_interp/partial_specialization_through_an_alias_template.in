@@ -1,0 +1,54 @@
+// The pattern of a partial specialization may be written through an alias template: `S<ints<I...>>`
+// is `S<seq<int, I...>>` ([temp.alias]/2), and the argument may be named by an alias itself.
+template <class T, T... I> struct seq {};
+template <int... I> using ints = seq<int, I...>;
+template <class A, class B> struct pr {};
+template <class B> using ip = pr<int, B>;
+template <class B> using swapped = pr<B, int>;
+template <class... T> struct list {};
+template <class T> struct wrap {};
+template <class... T> using wraps = list<wrap<T>...>;
+template <class... T> using pointers_too = list<list<T...>, list<T*...>>;
+
+template <class S> struct length { static constexpr int value = -1; };
+template <int... I> struct length<ints<I...>> { static constexpr int value = sizeof...(I); };
+template <class S> struct first;
+template <int H, int... I> struct first<ints<H, I...>> { static constexpr int value = H; using rest = ints<I...>; };
+
+template <class S> struct size { static constexpr int value = 1; };
+template <class B> struct size<ip<B>> { static constexpr int value = 10 + sizeof(B); };
+template <class B> struct size<ip<B>*> { static constexpr int value = 20 + sizeof(B); };
+template <class C, class B> struct size<pr<C, ip<B>>> { static constexpr int value = 30 + sizeof(B); };
+template <class S> constexpr int is_ip = 0;
+template <class B> constexpr int is_ip<ip<B>> = 1;
+
+template <class S> struct wrapped { static constexpr int value = 0; };
+template <class H, class... T> struct wrapped<wraps<H, T...>> { static constexpr int value = sizeof(H) * 10 + sizeof...(T); };
+template <class S> struct twice { static constexpr int value = 0; };
+template <class H, class... T> struct twice<pointers_too<H, T...>> { static constexpr int value = sizeof(H) * 10 + sizeof...(T); };
+
+template <class S> int take(S) { return 1; }
+template <class B> int take(ip<B>) { return 2; }
+template <int H, int... I> int sum(ints<H, I...>) { return H * 100 + (I + ... + 0); }
+
+using named = seq<int, 4, 5, 6>;
+using short_pair = pr<int, short>;
+using swapped_ints = swapped<int>;
+struct Holder { using pair = pr<int, short>; };
+template <class T> int of_member() { return size<typename T::pair>::value; }
+
+int main() {
+    if (length<named>::value != 3 || length<ints<>>::value != 0 || length<seq<long, 1L>>::value != -1) return 50;
+    if (first<named>::value != 4 || first<first<named>::rest>::value != 5
+        || first<first<first<named>::rest>::rest>::value != 6) return 51;
+    if (size<short_pair>::value != 12 || size<pr<long, short>>::value != 1) return 52;
+    if (size<short_pair*>::value != 22 || size<pr<char, short_pair>>::value != 32) return 53;
+    if (size<swapped_ints>::value != 10 + int(sizeof(int)) || size<swapped<long>>::value != 1) return 54;
+    if (size<Holder::pair>::value != 12 || of_member<Holder>() != 12) return 55;
+    if (is_ip<short_pair> != 1 || is_ip<pr<long, short>> != 0) return 56;
+    if (wrapped<list<wrap<short>, wrap<int>, wrap<char>>>::value != 22 || wrapped<list<short, int>>::value != 0) return 57;
+    if (twice<list<list<short, int>, list<short*, int*>>>::value != 21 || twice<list<list<short>, list<int*>>>::value != 0) return 58;
+    if (take(short_pair{}) != 2 || take(pr<long, int>{}) != 1) return 59;
+    if (sum(named{}) != 411 || sum(ints<7>{}) != 700) return 60;
+    return 42;
+}

@@ -249,6 +249,8 @@ static NodePtr expand_over_template_params(const Node& pattern,
     // the PackExpansion arg wholesale.
     SubstitutionMap repl;
     SubstitutionPackMap packs;
+    std::string_view pattern_pack;   // the pack given an expansion, and its arguments
+    std::vector<const Node*> pattern_elements;
     std::vector<NodePtr> owned_defaults;
     std::size_t ai = 0;
     for (const auto& pp : params.children) {
@@ -271,11 +273,12 @@ static NodePtr expand_over_template_params(const Node& pattern,
                     dependent_pack = true;
             }
             if (dependent_pack) {
-                // A deduction pattern's single pack passthrough stays
-                // an expansion. Concrete arguments use the shared pack
+                // `is<H, I...>`: an expansion among the arguments stays
+                // one. Concrete arguments use the shared pack
                 // substitution engine, including an empty pack.
-                if (args.children.size() != ai + 1) return nullptr;
-                repl[name_node->text] = args.children[ai].get();
+                pattern_pack = name_node->text;
+                for (std::size_t k = ai; k < args.children.size(); ++k)
+                    if (args.children[k]) pattern_elements.push_back(args.children[k].get());
             } else {
                 auto& bound = packs[name_node->text];
                 for (std::size_t k = ai; k < args.children.size(); ++k)
@@ -311,10 +314,22 @@ static NodePtr expand_over_template_params(const Node& pattern,
                                             target_of(*alias_decl.owning_scope));
         return sub.ok ? std::move(sub.tree) : nullptr;
     }
-    if (repl.empty()) return nullptr;
-    // Copy the alias target replacing referenced param names. A
-    // `PackExpansion(NameRef P)` whose P maps to a PackExpansion arg
-    // is replaced WHOLE (no nested expansions).
+    if (repl.empty() && pattern_pack.empty()) return nullptr;
+    // Copy the alias target replacing referenced param names. `P...` over the
+    // pack is `P` with each argument, and an argument that is an expansion
+    // gives an expansion again. The pack named otherwise has to be another pack.
+    const auto is_expansion = [](const Node& n) {   // `P...`, the parameter `P...` of a function type
+        return (n.kind == NodeKind::PackExpansion || (n.kind == NodeKind::ParamDecl && n.is_pack))
+            && !n.children.empty() && n.children[0];
+    };
+    const std::function<bool(const Node&)> names_pack = [&](const Node& n) {
+        if (n.kind == NodeKind::NameRef) return n.text == pattern_pack;
+        return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+            return c && !is_expansion(*c) && names_pack(*c);
+        });
+    };
+    bool readable = true;
+    const Node* element = nullptr;   // what the pack stands for inside `P`
     std::function<NodePtr(const Node&)> copy_subst =
         [&](const Node& n) -> NodePtr {
         if (n.kind == NodeKind::NameRef) {
@@ -322,14 +337,12 @@ static NodePtr expand_over_template_params(const Node& pattern,
             if (it != repl.end() && it->second) {
                 return deep_copy(*it->second);
             }
-        }
-        if (n.kind == NodeKind::PackExpansion
-            && !n.children.empty() && n.children[0]
-            && n.children[0]->kind == NodeKind::NameRef) {
-            auto it = repl.find(n.children[0]->text);
-            if (it != repl.end() && it->second
-                && it->second->kind == NodeKind::PackExpansion) {
-                return deep_copy(*it->second);
+            if (!pattern_pack.empty() && n.text == pattern_pack) {
+                const Node* const only = pattern_elements.size() == 1 && !pattern_elements[0]->children.empty()
+                    ? pattern_elements[0]->children[0].get() : nullptr;
+                if (element) return deep_copy(*element);
+                if (only && only->kind == NodeKind::NameRef) return deep_copy(*only);
+                readable = false;
             }
         }
         auto out = std::make_unique<Node>();
@@ -345,11 +358,29 @@ static NodePtr expand_over_template_params(const Node& pattern,
         out->resolved_decl = n.resolved_decl;
         for (const auto& c : n.children) {
             if (!c) { out->children.push_back(nullptr); continue; }
+            if (!pattern_pack.empty() && is_expansion(*c) && names_pack(*c->children[0])) {
+                const Node* const outer = element;
+                for (const Node* given : pattern_elements) {
+                    const bool again = is_expansion(*given);
+                    element = again ? given->children[0].get() : given;
+                    NodePtr one = copy_subst(*c->children[0]);
+                    if (again || c->kind == NodeKind::ParamDecl) {
+                        NodePtr whole = deep_copy(*c);
+                        whole->is_pack = again && c->is_pack;
+                        whole->children[0] = std::move(one);
+                        one = std::move(whole);
+                    }
+                    out->children.push_back(std::move(one));
+                }
+                element = outer;
+                continue;
+            }
             out->children.push_back(copy_subst(*c));
         }
         return out;
     };
-    return copy_subst(written);
+    NodePtr target = copy_subst(written);
+    return readable ? std::move(target) : nullptr;
 }
 
 NodePtr expand_alias_template_pattern(const Node& pattern,
@@ -14053,20 +14084,13 @@ bool deduce_pattern(const Node& pattern,
         if (head_decl && head_decl->ast_node
             && head_decl->ast_node->kind == NodeKind::UsingAliasDecl
             && head_decl->template_decl_node) {
-            // Try a REAL one-level expansion first so deducible
-            // names inside the alias args (incl. NTTP packs —
-            // `index_sequence<I...>`) actually bind (#352). Falls
-            // back to the historical wildcard-accept when the alias
-            // shape is beyond the expander.
-            if (NodePtr expanded =
-                    expand_alias_template_pattern(pattern, *head_decl)) {
-                if (deduce_pattern(*expanded, arg, type_param_names,
-                                    mapping, owned_storage, ti, arg_is_lvalue,
-                                    strict_partial_spec, under_reference,
-                                    pack_mapping)) {
-                    owned_storage.push_back(std::move(expanded));
-                    return true;
-                }
+            // The id is the type it stands for ([temp.alias]/2), so the target
+            // decides (#352); an alias the expander cannot read accepts anything.
+            if (NodePtr expanded = expand_alias_template_pattern(pattern, *head_decl)) {
+                const Node& target = *expanded;
+                owned_storage.push_back(std::move(expanded));
+                return deduce_pattern(target, arg, type_param_names, mapping, owned_storage, ti,
+                                      arg_is_lvalue, strict_partial_spec, under_reference, pack_mapping);
             }
             if (strict_partial_spec) ++g_strict_wildcard_accepts;
             return true;
