@@ -1,0 +1,49 @@
+// [basic.types.general]/9, [class.prop]: a class with a data member whose type is an id of an
+// alias template (`conditional_t<…> i;`) is as trivial as the type is that the id names.
+#include <type_traits>
+#include <utility>
+template <class T> struct id { using type = T; };
+template <class T> using id_t = typename id<T>::type;
+template <class T> using ptr_t = T*;
+struct Copies { Copies(const Copies&) {} Copies() {} };
+struct Ends { ~Ends() {} };
+struct Moves { Moves(Moves&&) = default; Moves& operator=(Moves&&) = default; };
+
+template <class T> struct V {
+    using index = id_t<T>;
+    index i;
+    ~V() requires (sizeof(T) > 0) = default;
+};
+template <class T> struct W {
+    id_t<T> i;
+    ptr_t<T> p;
+    ~W() requires (sizeof(T) > 1) = default;
+    ~W() {}
+};
+template <class... T> struct U {
+    std::conditional_t<(sizeof...(T) < 255), unsigned char, std::size_t> i;
+    id_t<id_t<int>> a[2];
+    ~U() requires (std::is_trivially_destructible_v<T> && ...) = default;
+    ~U() {}
+};
+template <class T> struct Plain { id_t<T> i; };
+template <class T> struct Const { const id_t<T> i; };
+template <class T> struct Ref { id_t<T&> i; };
+
+static_assert(std::is_trivially_destructible_v<V<int>> && std::is_trivially_copyable_v<V<int>>);
+static_assert(!std::is_trivially_destructible_v<V<Ends>> && std::is_trivially_destructible_v<V<Copies>>);
+static_assert(!std::is_trivially_copyable_v<V<Copies>>);
+static_assert(std::is_trivially_destructible_v<W<int>> && !std::is_trivially_destructible_v<W<char>>);
+static_assert(std::is_trivially_destructible_v<U<int, double>> && !std::is_trivially_destructible_v<U<int, Ends>>);
+static_assert(std::is_trivially_copyable_v<Plain<int>> && !std::is_trivially_copyable_v<Plain<Copies>>);
+static_assert(!std::is_copy_constructible_v<Plain<Moves>> && std::is_copy_constructible_v<Plain<Copies>>);
+static_assert(!std::is_copy_assignable_v<Const<int>> && std::is_copy_assignable_v<Plain<int>>);
+static_assert(!std::is_copy_assignable_v<Ref<int>> && std::is_copy_constructible_v<Ref<int>>);
+
+int main() {
+    bool v = std::is_trivially_destructible_v<V<long>>;
+    if (!v) return 50;
+    v = std::is_trivially_destructible_v<W<char>>;
+    if (v) return 51;
+    return 42;
+}

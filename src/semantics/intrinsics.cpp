@@ -1681,15 +1681,21 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     // through its alias — is the type the one authority answers for it
     // (`infer_decltype_type`), read on like any other spelling (#2903).
     // No answer, or one still a `decltype`, leaves the class unknown.
-    std::vector<NodePtr> decltype_answers;
+    // An id of an alias template (`conditional_t<B, char, int> i;`) is
+    // the type it names, which need not be a class.
+    std::vector<NodePtr> answers;
     const auto member_type = [&](const Node* type) {
         for (int hops = 0; hops < 8; ++hops) {
             type = peel_type_alias_chain(type, st, scope, st.instance_registry());
-            if (!type || type->kind != NodeKind::DecltypeExpr) return type;
-            NodePtr answer = infer_decltype_type(*type, st, scope, st.instance_registry());
-            if (!answer || answer->kind == NodeKind::DecltypeExpr) return static_cast<const Node*>(nullptr);
-            decltype_answers.push_back(std::move(answer));
-            type = decltype_answers.back().get();
+            const bool of_expression = type && type->kind == NodeKind::DecltypeExpr;
+            if (!of_expression && (!type || type->kind != NodeKind::TemplateId)) return type;
+            NodePtr answer = of_expression
+                ? infer_decltype_type(*type, st, scope, st.instance_registry())
+                : try_reduce_alias_template_id_decided(*type, st);
+            if (!answer || answer->kind == NodeKind::DecltypeExpr)
+                return of_expression ? static_cast<const Node*>(nullptr) : type;
+            answers.push_back(std::move(answer));
+            type = answers.back().get();
         }
         return static_cast<const Node*>(nullptr);
     };
