@@ -64,6 +64,6 @@ int main() {
     bool d8 = X::x;
     p = g;
     g = p;
-    takes(1, g);
+    int* r5 = g;
     auto l = [](int* q) -> int { return q; };
 }

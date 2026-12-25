@@ -1,0 +1,59 @@
+// No function of these overload sets takes the arguments: a number converts to
+// no pointer, a literal `0` alone ([conv.ptr]/1), and a braced list to a
+// parameter alone ([over.ics.list]/12), so to no `...`.
+int two(int*, int) { return 1; }
+int two(int*, long) { return 2; }
+int open(int*, ...) { return 1; }
+int open(char*, int) { return 2; }
+int reference(int* const&, int) { return 1; }
+int reference(int* const&, long) { return 2; }
+int any(...) { return 1; }
+int one(int, ...) { return 1; }
+struct P { int x, y; };
+int pair(P, ...) { return 1; }
+int pair(P, P) { return 2; }
+struct S {
+    int m(int*, int) { return 1; }
+    int m(int*, long) { return 2; }
+    int n(...) { return 1; }
+};
+enum E { e };
+struct C1 { int a = 1; };
+struct C3 { C3(C1&) {} };
+int by_value(C3) { return 1; }
+int by_reference(const C3&, int) { return 1; }
+int by_reference(int, int) { return 2; }
+
+void takes(long, int*);
+
+int main() {
+    double d = 3.5;
+    const int zero = 0;
+    two(d, 1);
+    two(3, 1);
+    two(true, 1L);
+    two(e, 1);
+    two(zero, 1);
+    open(3.5, 1);
+    reference(3, 1);
+    S{}.m(3.5, 1);
+    any({1});
+    any({});
+    one(1, {1});
+    S{}.n({1});
+    const C1 c{};
+    by_value({c});
+    by_reference({c}, 1);
+    int g = 1;
+    takes(1, g);
+    pair({1, 2}, 3);                  // from here on they are well-formed
+    pair({1, 2}, {3, 4});
+    two(0, 1);
+    two(nullptr, 1);
+    open(0, 1, 2);
+    any(1, 2.5);
+    C1 v;
+    by_value({v});
+    by_reference({v}, 1);
+    return 0;
+}

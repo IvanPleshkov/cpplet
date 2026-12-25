@@ -1,0 +1,41 @@
+// What a braced argument converts to. `{{x}}` with an `x` of the class copies `x`
+// ([over.best.ics.general]/4 keeps only other conversions out), and an alias template
+// is the type it stands for: `f({42})` for `f(Values<int>)`.
+#include <initializer_list>
+struct T {
+    int value, from = 0;                     // from: 1 a copy, 2 a move
+    T(int v) : value(v) {}
+    T(const T& o) : value(o.value), from(1) {}
+    T(T&& o) : value(o.value), from(2) {}
+};
+int take(T t) { return t.value * 10 + t.from; }
+struct Plain { int value; Plain(int v) : value(v) {} };
+int by_const(const Plain& p) { return p.value; }
+int by_rvalue(Plain&& p) { return p.value; }
+
+template <class E> using Values = std::initializer_list<E>;
+template <class E> using Again = Values<E>;
+template <class E> int first(const Values<E>& v) { return *v.begin(); }
+template <class E> int first_of(Again<E> v) { return *v.begin(); }
+template <class E> using To = E*;
+int pointed(To<int> p) { return *p; }
+int pointed(To<double>) { return 1; }
+template <class> using Always = Plain;
+int always(const Always<char>& p) { return p.value; }
+int always(int*) { return 1; }
+template <class E> using Two = E[2];
+int two(const Two<int>& a) { return a[0] + a[1]; }
+
+int main() {
+    T x(4);
+    if (take({{x}}) != 41 || x.value != 4) return 50;
+    if (take({{5}}) != 50 && take({{5}}) != 52) return 51;
+    Plain p(42);
+    if (by_const({{p}}) != 42 || by_rvalue({{p}}) != 42) return 52;
+    if (first({42}) != 42 || first_of({42, 1}) != 42) return 54;
+    int v = 42;
+    if (pointed({&v}) != 42) return 55;
+    if (always({42}) != 42) return 56;
+    if (two({40, 2}) != 42) return 57;
+    return 42;
+}

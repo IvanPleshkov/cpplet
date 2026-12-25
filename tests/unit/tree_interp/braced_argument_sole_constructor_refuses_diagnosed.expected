@@ -1,2 +1,1 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "aggregate route on a class with constructors: 'V' has a user-declared constructor, so the brace list of 2 element(s) is constructor overload resolution ([dcl.init.list]/3), not a member-wise write; no constructor claimed it here" (at 7:48)
-  #0 main called from <entry>
+<unknown>:7:46: error: no matching function for call to 'f' with argument types ({...}); candidates: f(const V&) [argument 1: no implicit conversion of a braced list to 'const V&']

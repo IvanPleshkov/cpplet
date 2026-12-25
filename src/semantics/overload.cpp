@@ -7279,7 +7279,8 @@ StandardSequence convert_shapes(const TypeShape& from, const TypeShape& to, Symb
                                       /*allow_udc=*/false, refbind::Category::PRValue);
         return r >= kRankPromotion && r < kRankUserConversion ? viable(r, false) : s;
     }
-    if (!from.pointer()) return s;                             // `0` to a pointer
+    // (A literal `0` does not come here: `standard_sequence`.)
+    if (!from.pointer()) return from.scalar_core() ? refused() : s;
     if (!to.pointer()) {
         if (!to.builtin(KeywordId::Bool)) return refused();
         s.to_bool = true;
@@ -12250,6 +12251,15 @@ ListConversion list_conversion(const Node& list, const Node& target,
         break;
     }
     if (!t) return unknown;
+    // `template <class T> using V = std::initializer_list<T>;`: `V<int>` has no
+    // declaration that the walk above could read its type from.
+    if (operand_type_spells_alias_template(*t)) {
+        NodePtr meant = deep_copy(*t);
+        reduce_inferred_operand_type(meant, st);
+        if (meant && !operand_type_spells_alias_template(*meant))
+            return list_conversion(list, *meant, st, scope, target_scope, registry, direct);
+        return unknown;
+    }
     // The class a type names; an enumeration is none.
     const auto class_of = [&](const Node& type, const Scope* at) -> const Declaration* {
         const Declaration* d = class_decl_for_type(type, st, at, registry);
@@ -12648,9 +12658,11 @@ ListConversion list_conversion(const Node& list, const Node& target,
     const bool inherits = std::any_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
         return d->owning_scope != cls->introduced_scope;
     });
-    // Is the list `{x}` with an `x` that the implicit copy or move constructor takes?
+    // Is the list `{x}` or `{{x}}` with an `x` that the implicit copy or move constructor takes?
     const auto holds_object_of_class = [&] {
-        const Node* const only = list.children.size() == 1 ? list.children[0].get() : nullptr;
+        const Node* only = list.children.size() == 1 ? list.children[0].get() : nullptr;
+        if (only && only->kind == NodeKind::InitList)
+            only = only->children.size() == 1 ? only->children[0].get() : nullptr;
         if (!only || only->kind == NodeKind::InitList) return false;
         const NodePtr source = infer_operand_type(*only, st, scope, registry);
         const Declaration* const from = source ? class_of(*source, scope) : nullptr;
@@ -12694,8 +12706,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
         args.clear();
         for (const auto& a : list.children) args.push_back(a.get());
         // The list in `X{{…}}` makes no object of `X` for a constructor to copy
-        // ([over.best.ics.general]/4).
-        if (args.size() == 1 && args[0] && args[0]->kind == NodeKind::InitList)
+        // ([over.best.ics.general]/4); `{x}` with an `x` of the class is that object.
+        if (args.size() == 1 && args[0] && args[0]->kind == NodeKind::InitList && !holds_object_of_class())
             ctors.erase(std::remove_if(ctors.begin(), ctors.end(), [&](const Declaration* c) {
                 const Node* p = param_type_at(*c, 0);
                 if (p && p->kind == NodeKind::ReferenceType && !p->children.empty()) p = p->children[0].get();
@@ -14041,6 +14053,7 @@ std::string candidate_spelling(const Declaration& d, const target::TargetInfo& t
         const Node* pt = param_type_at(d, i);
         out += pt ? spell_for_verdict(*pt, ti) : std::string("?");
     }
+    if (decl_has_c_ellipsis(d)) out += pc > 0 ? ", ..." : "...";
     out += ')';
     return out;
 }
@@ -15015,13 +15028,12 @@ bool candidate_provably_nonviable(const Declaration& d,
     if (d.kind != DeclKind::Function || d.is_template || !d.ast_node) {
         return false;
     }
-    if (is_ctor_decl(d) || decl_has_c_ellipsis(d) || verdict_has_pack_param(d)) {
-        return false;
-    }
+    if (is_ctor_decl(d) || verdict_has_pack_param(d)) return false;
+    const bool ellipsis = decl_has_c_ellipsis(d);
     const int pc = param_count(d);
     const int pmin = param_count_min(d);
     if (pc < 0 || pmin < 0) return false;
-    if (args.size() > static_cast<std::size_t>(pc)) {
+    if (!ellipsis && args.size() > static_cast<std::size_t>(pc)) {
         why = "takes " + std::to_string(pc) + " argument"
               + (pc == 1 ? "" : "s") + ", "
               + std::to_string(args.size()) + " given";
@@ -15032,10 +15044,19 @@ bool candidate_provably_nonviable(const Declaration& d,
     if (args.size() < static_cast<std::size_t>(pmin)) return false;
     if (arg_types.size() != args.size()) return false;
     for (std::size_t i = 0; i < args.size(); ++i) {
-        const Node* pt = param_type_at(d, static_cast<int>(i));
+        // [over.ics.list]/12: a braced list converts to a parameter alone.
+        const bool list = args[i] && args[i]->kind == NodeKind::InitList;
+        const bool to_ellipsis = ellipsis && i >= static_cast<std::size_t>(pc);
+        if (to_ellipsis && !list) continue;
+        const Node* pt = to_ellipsis ? nullptr : param_type_at(d, static_cast<int>(i));
         const Node* at = arg_types[i].get();
-        if (!pt) return false;
-        if (tree_has_dependent_name_ref(*pt)) return false;
+        if (!pt && !to_ellipsis) return false;
+        if (pt && tree_has_dependent_name_ref(*pt)) return false;
+        if (list && (to_ellipsis || list_provably_unconvertible(*args[i], *pt, st, scope, d.owning_scope))) {
+            why = "argument " + std::to_string(i + 1) + ": no implicit conversion of a braced list to '"
+                + (pt ? spell_for_verdict(*pt, st.target_info()) : "...") + "'";
+            return true;
+        }
         if (!at || !args[i]) continue;
         std::string w;
         if (arg_provably_cannot_bind(*pt, *at, *args[i], d, st, scope, w,
@@ -15073,8 +15094,12 @@ bool verdict_arg_list(const std::vector<const Node*>& args,
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (!args[i]) return false;
         const Node* t = arg_types[i].get();
-        if (!t) return false;
         if (tree_has_dependent_name_ref(*args[i])) return false;
+        if (args[i]->kind == NodeKind::InitList) {
+            out += i ? ", {...}" : "{...}";
+            continue;
+        }
+        if (!t) return false;
         if (tree_has_dependent_name_ref(*t)) return false;
         std::string s;
         if (!canonical::spell(*t, s, ti) || s.empty()) return false;

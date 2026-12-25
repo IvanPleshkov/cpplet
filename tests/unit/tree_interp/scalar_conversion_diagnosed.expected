@@ -38,5 +38,5 @@
 <unknown>:64:15: error: no viable conversion from 'X' to 'bool'
 <unknown>:65:9: error: no viable conversion from 'int' to 'int*'
 <unknown>:66:9: error: no viable conversion from 'int*' to 'int'
-<unknown>:67:14: error: no viable conversion from 'int' to 'int*'
+<unknown>:67:15: error: no viable conversion from 'int' to 'int*'
 <unknown>:68:41: error: no viable conversion from 'int*' to 'int'
