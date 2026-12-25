@@ -6799,6 +6799,8 @@ Function* SemanticBindingVeto::best_of_tied(
     return nullptr;
 }
 
+static bool class_may_convert(const Class* c, int depth = 0);
+
 // refbind S5 (#2275) — contract in lower_internal.h.
 SemanticBindingVeto Lowerer::binding_veto(
         const std::vector<const Node*>& args,
@@ -6841,6 +6843,8 @@ SemanticBindingVeto Lowerer::binding_veto(
             }
         }
         v.shapes.push_back(shape);
+        v.never_converts.push_back(t && t->kind == TypeKind::Struct && t->class_def
+                                   && !class_may_convert(t->class_def));
         v.rank_by_inference.push_back(
             t && (t->member_of || t->kind == TypeKind::Function
                   || (t->kind == TypeKind::Pointer && t->pointee
@@ -7922,7 +7926,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
 // member named `operator <type>` (own or inherited) whatever its return
 // type, and a closure (its conversion to a function pointer is not a
 // member).
-static bool class_may_convert(const Class* c, int depth = 0) {
+static bool class_may_convert(const Class* c, int depth) {
     if (!c || depth > 16) return true;
     if (class_converts_somehow(c) || class_is_lambda_closure(c)) return true;
     for (const Function* m : c->methods) {
@@ -8135,7 +8139,10 @@ static bool ctor_param_provably_unviable(const Function& m, std::size_t i,
             return pt->kind == TypeKind::Int || pt->kind == TypeKind::Float
                 || pt->kind == TypeKind::Bool || pt->kind == TypeKind::Pointer;
         }
-        return class_unreachable_from(pt->class_def, c);
+        return class_unreachable_from(pt->class_def, c)
+            || (pt->class_def != c && !callable_select::class_is_base_of(pt->class_def, c)
+                && veto.class_without_conversions(i)
+                && veto.class_converts_from(m, i) == callable_select::BindingAnswer::Refuses);
     }
     if (at->kind == TypeKind::Pointer) {
         return pt->kind == TypeKind::Int || pt->kind == TypeKind::Float;

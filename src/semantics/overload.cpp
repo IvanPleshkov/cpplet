@@ -2073,63 +2073,6 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                      bool allow_udc,
                      refbind::Category arg_cat);
 
-// #1818 — a BY-VALUE parameter is copy-initialised from the argument:
-// the lvalue-to-rvalue conversion drops the argument's top-level cv
-// ([conv.lval]/1 for a non-class type; for a class, [over.best.ics]/6:
-// "any difference in top-level cv-qualification is subsumed by the
-// initialization itself and does not constitute a conversion"), and the
-// parameter's own top-level cv is not part of the function type
-// ([dcl.fct]/5). `conversion_rank`'s symmetric cv-strip arm charged the
-// pair kRankCvAdjust, so `f(X)` lost to `template<class C> f(C&)`
-// (`C = const X`, Exact) for a `const X` lvalue. Called at the TOP of an
-// argument's ranking only — the reference and pointer arms recurse with
-// referents, where the cv difference IS the question. Only when the
-// parameter is PROVABLY not a reference (`type_provably_non_reference`:
-// a dependent spelling or an alias to `E&` answers false and keeps the
-// historical path), and never through an array (cv on an array is the
-// element's, and the decayed pointer keeps it).
-static void by_value_param_views(const Node*& arg, const Node*& param) {
-    if (!value_category::type_provably_non_reference(param)) return;
-    auto peel_cv = [](const Node* x) {
-        while (x && x->kind == NodeKind::QualifiedType && !x->children.empty()
-               && x->children[0]
-               && (x->keyword_id == KeywordId::Const
-                   || x->keyword_id == KeywordId::Volatile)) {
-            x = x->children[0].get();
-        }
-        return x;
-    };
-    // `using A = const E;`: the cv is behind the alias.
-    auto peel_aliased_cv = [&](const Node* x) {
-        const Node* const own = peel_cv(x);
-        const Node* t = own;
-        for (int hop = 0; t && hop < 64; ++hop) {
-            const Declaration* d = t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName
-                ? t->resolved_decl : nullptr;
-            const Node* next = d && !d->is_template && !d->is_dependent && d->ast_node
-                ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
-            if (!next) break;
-            t = peel_cv(next);
-            if (t != next) return t;
-        }
-        return own;
-    };
-    const Node* a = arg;
-    if (a->kind == NodeKind::ReferenceType && !a->children.empty()
-        && a->children[0]) {
-        a = a->children[0].get();
-    }
-    const Node* a2 = peel_aliased_cv(a);
-    const Node* p2 = peel_aliased_cv(param);
-    if (!a2 || !p2 || a2->kind == NodeKind::ArrayType
-        || p2->kind == NodeKind::ArrayType
-        || a2->kind == NodeKind::FunctionType) {
-        return;
-    }
-    arg = a2;
-    param = p2;
-}
-
 // #2172 — reference compatibility ([dcl.init.ref]/4), as a TEST, not
 // as a rank band. The reference arm of `conversion_rank` (and every
 // consumer reading "inner <= kRankCvAdjust" as "reference-related")
@@ -6378,6 +6321,78 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     return kRankIncompat;
 }
 
+bool names_scalar_type(const Node* type, SymbolTable& st, const Scope* scope, bool enums);
+
+// #1818 — a BY-VALUE parameter is copy-initialised from the argument:
+// the lvalue-to-rvalue conversion drops the argument's top-level cv
+// ([conv.lval]/1 for a non-class type; for a class, [over.best.ics]/6:
+// "any difference in top-level cv-qualification is subsumed by the
+// initialization itself and does not constitute a conversion"), and the
+// parameter's own top-level cv is not part of the function type
+// ([dcl.fct]/5). `conversion_rank`'s symmetric cv-strip arm charged the
+// pair kRankCvAdjust, so `f(X)` lost to `template<class C> f(C&)`
+// (`C = const X`, Exact) for a `const X` lvalue. Called at the TOP of an
+// argument's ranking only — the reference and pointer arms recurse with
+// referents, where the cv difference IS the question. Only when the
+// parameter is PROVABLY not a reference (`type_provably_non_reference`:
+// a dependent spelling or an alias to `E&` answers false and keeps the
+// historical path), and never through an array (cv on an array is the
+// element's, and the decayed pointer keeps it).
+//
+// The argument keeps its cv where its class is neither the parameter's nor one
+// derived from it: a conversion function is called for that object, and a
+// constructor of the parameter's class binds a reference to it.
+void by_value_param_views(const Node*& arg, const Node*& param, SymbolTable& st,
+                          const Scope* scope, const Scope* param_scope) {
+    if (!value_category::type_provably_non_reference(param)) return;
+    auto peel_cv = [](const Node* x) {
+        while (x && x->kind == NodeKind::QualifiedType && !x->children.empty()
+               && x->children[0]
+               && (x->keyword_id == KeywordId::Const
+                   || x->keyword_id == KeywordId::Volatile)) {
+            x = x->children[0].get();
+        }
+        return x;
+    };
+    // `using A = const E;`: the cv is behind the alias.
+    auto peel_aliased_cv = [&](const Node* x) {
+        const Node* const own = peel_cv(x);
+        const Node* t = own;
+        for (int hop = 0; t && hop < 64; ++hop) {
+            const Declaration* d = t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName
+                ? t->resolved_decl : nullptr;
+            const Node* next = d && !d->is_template && !d->is_dependent && d->ast_node
+                ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+            if (!next) break;
+            t = peel_cv(next);
+            if (t != next) return t;
+        }
+        return own;
+    };
+    const Node* a = arg;
+    if (a->kind == NodeKind::ReferenceType && !a->children.empty()
+        && a->children[0]) {
+        a = a->children[0].get();
+    }
+    const Node* a2 = peel_aliased_cv(a);
+    const Node* p2 = peel_aliased_cv(param);
+    if (!a2 || !p2 || a2->kind == NodeKind::ArrayType
+        || p2->kind == NodeKind::ArrayType
+        || a2->kind == NodeKind::FunctionType) {
+        return;
+    }
+    param = p2;
+    const auto class_at = [&](const Node& t, const Scope* at) -> const Declaration* {
+        const Declaration* const d = refbind::class_of(t, st, at);
+        return d && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl ? d : nullptr;
+    };
+    const Declaration* const from = a2 == a ? nullptr : class_at(*a2, scope);
+    const Declaration* const to = from ? class_at(*p2, param_scope) : nullptr;
+    const bool converts = to ? from != to && !is_derived_from(from, to)
+                             : from && names_scalar_type(p2, st, param_scope, /*enums=*/true);
+    arg = converts ? a : a2;
+}
+
 // Sum the per-position conversion ranks for an arg sequence against
 // a candidate's declared params. Returns kRankIncompat if any
 // position is incompatible; otherwise the sum. Un-inferable arg
@@ -10162,7 +10177,7 @@ int rank_template_candidate(const Declaration& cand,
                 arg_category(*args[arg_i], inferred.get(), st, scope);
             const Node* rank_arg = inferred.get();
             const Node* rank_param = sub.tree.get();
-            by_value_param_views(rank_arg, rank_param);   // #1818
+            by_value_param_views(rank_arg, rank_param, st, scope, param_scope);   // #1818
             if (null_pointer_constant_for(*args[arg_i], *rank_param, st, param_scope, registry))
                 rank_arg = nullptr_t_builtin_node();
             r = conversion_rank(*rank_arg, *rank_param, st, scope, param_scope,
@@ -10361,7 +10376,7 @@ int rank_template_candidate(const Declaration& cand,
                     const refbind::Category cat = arg_category(*args[i], inferred.get(), st, scope);
                     const Node* at = inferred.get();
                     const Node* pt = params[i]->children[0].get();
-                    by_value_param_views(at, pt);
+                    by_value_param_views(at, pt, st, scope, param_scope);
                     r = conversion_rank(*at, *pt, st, scope, param_scope, true, cat);
                     if (r == kRankIncompat) return kRankIncompat;
                 }
@@ -12141,8 +12156,6 @@ bool member_constructor_is_explicit(const Node& body, const Declaration& ctor,
     return true;
 }
 
-bool names_scalar_type(const Node* type, SymbolTable& st, const Scope* scope, bool enums);
-
 // An element of an aggregate: a scalar of the type `type`, or an anonymous class (null) that
 // takes `room` scalars from a list ([dcl.init.aggr]/2, /19).
 struct AggregateElement {
@@ -12318,7 +12331,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
             return unknown;
         const Node* a = source.get();
         const Node* p = &param;
-        by_value_param_views(a, p);
+        by_value_param_views(a, p, st, scope, ps);
         // #2300 T7d-2a review r3/r4 — a closure element converts to a
         // POINTER TO FUNCTION through its conversion function
         // ([expr.prim.lambda.closure]/8), which `conversion_rank` does not
@@ -12861,7 +12874,7 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
         if (sequence.state == StandardSequence::State::NotViable) return false;
         const Node* a = null ? null : source.get();
         const Node* p = param;
-        by_value_param_views(a, p);
+        by_value_param_views(a, p, st, scope, ctor->owning_scope);
         const int copy_rank = sequence.state == StandardSequence::State::Viable ? sequence.rank
             : conversion_rank(*a, *p, st, scope, ctor->owning_scope, false, category);
         // The legacy reference ranker can return an invalid-binding penalty
@@ -19656,7 +19669,7 @@ int argument_standard_rank(const Node& arg_type, const Node& param_type,
     const NodePtr array = array_with_element_cv(arg_type, st, scope);
     const Node* rank_arg = array ? array.get() : &arg_type;
     const Node* rank_param = &param_type;
-    by_value_param_views(rank_arg, rank_param);   // #1818
+    by_value_param_views(rank_arg, rank_param, st, scope, param_scope);   // #1818
     return conversion_rank(*rank_arg, *rank_param, st, scope, param_scope,
                            /*allow_udc=*/true, category);
 }

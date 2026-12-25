@@ -503,6 +503,8 @@ struct BindingVeto {
     virtual BindingAnswer class_converts_from(const Function&, std::size_t) const {
         return BindingAnswer::Unknown;
     }
+    // Is the argument an object of a class with no conversion function, own or inherited?
+    virtual bool class_without_conversions(std::size_t) const { return false; }
     // The one of the constructors `tied` of `cls` that overload resolution
     // on the declarations selects, or null. The IR types have no cv, so two
     // user-defined conversions through one function that only the referent's

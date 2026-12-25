@@ -845,6 +845,7 @@ struct SemanticBindingVeto final : callable_select::BindingVeto {
     std::vector<const Node*> lists;       // which is here
     std::vector<IrOperandShape> shapes;   // the lowered operand's shape
     std::vector<int> proven_xvalue;       // #1506 / [class.copy.elision]/3
+    std::vector<bool> never_converts;     // of a class without conversion functions
     // A pointer to member, a function or a pointer to one: no reference
     // verdict rests on it, and `standard_rank` infers its type.
     std::vector<bool> rank_by_inference;
@@ -874,6 +875,9 @@ struct SemanticBindingVeto final : callable_select::BindingVeto {
     }
     callable_select::BindingAnswer class_converts_from(const Function& ctor,
                                                        std::size_t arg_idx) const override;
+    bool class_without_conversions(std::size_t arg_idx) const override {
+        return arg_idx < never_converts.size() && never_converts[arg_idx];
+    }
     Function* best_of_tied(const Class& cls,
                            const std::vector<Function*>& tied) const override;
     const Node* parameter_type(const Function& fn, const Variable& pv) const;

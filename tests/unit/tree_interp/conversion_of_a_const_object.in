@@ -1,0 +1,97 @@
+// A user-defined conversion to a parameter that is no reference is asked about
+// the argument itself: no `C1&` binds a const object, no function that is not
+// const is called for it. What is dropped is the cv of an object of the
+// parameter's own class, or of one derived from it.
+#include <initializer_list>
+
+struct C1 { int a = 1; };
+struct D1 : C1 {};
+struct C3 { C3(C1&) {} int a = 1; };
+struct M3 { M3(C1&&) {} };
+struct K3 { K3(const C1&) {} };
+
+int call(C3) { return 1; }
+int call(...) { return 2; }
+int moved(M3) { return 1; }
+int moved(...) { return 2; }
+int taken(K3) { return 1; }
+int taken(...) { return 2; }
+int list(std::initializer_list<C3>) { return 1; }
+int list(C1) { return 2; }
+
+struct S {
+    int n;
+    S(C3) : n(1) {}
+    S(...) : n(2) {}
+    int m(C3) const { return 1; }
+    int m(...) const { return 2; }
+};
+struct V {
+    int n;
+    V(std::initializer_list<C3>) : n(1) {}
+    V(C1) : n(2) {}
+};
+struct HasS { S s; HasS(const C1& c) : s(c) {} };
+struct HasV : V { HasV(const C1& c) : V{c} {} };
+
+struct A { operator int() { return 1; } };
+struct P { operator int() { return 1; } operator int() const { return 2; } };
+struct Q { operator int() { return 1; } operator long() const { return 2; } };
+struct B { int v; };
+struct T { operator B() { return {1}; } operator B() const { return {2}; } };
+struct LateC3;
+struct F { operator LateC3(); };
+struct LateC3 { LateC3() {} LateC3(F&&) {} };
+F::operator LateC3() { return {}; }
+struct L { int n; L(std::initializer_list<LateC3>) : n(1) {} L(F) : n(2) {} };
+
+int number(int) { return 1; }
+int number(...) { return 2; }
+int value(int x) { return x; }
+int value_b(B b) { return b.v; }
+
+struct DB : B {};
+int same(B) { return 1; }
+template <class X> int same(X&) { return 2; }
+
+using Const = const C1;
+Const aliased{};
+
+template <class X> int in_a_template(const X& x) { return call(x) * 10 + S(x).m(x); }
+
+int main() {
+    const C1 c{};
+    C1 v;
+    const D1 d{};
+    if (call(c) != 2 || call(v) != 1 || call(C1{}) != 2 || call(aliased) != 2) return 50;
+    if (call(d) != 2) return 51;
+    if (moved(v) != 2 || moved(C1{}) != 1 || moved(static_cast<const C1&&>(c)) != 2) return 52;
+    if (taken(c) != 1 || taken(v) != 1) return 53;
+    if (S(c).n != 2 || S{c}.n != 2 || HasS(c).s.n != 2) return 54;
+    S* p = new S(c);
+    if (p->n != 2 || p->m(c) != 2 || p->m(v) != 1) return 55;
+    delete p;
+    if (V{c}.n != 2 || V{v}.n != 1 || HasV(c).n != 2) return 56;
+    V x{c}, y = {c};
+    V z[2] = {{c}, {v}};
+    if (x.n != 2 || y.n != 2 || z[0].n != 2 || z[1].n != 1) return 57;
+    if (list({c}) != 2) return 58;
+    const A a{};
+    A am;
+    if (number(a) != 2 || number(am) != 1) return 59;
+    const P cp{};
+    P mp;
+    if (value(cp) != 2 || value(mp) != 1) return 60;
+    const Q q{};
+    if (value(q) != 2) return 61;
+    const T t{};
+    T mt;
+    if (value_b(t) != 2 || value_b(mt) != 1) return 62;
+    const F f{};
+    if (L{f}.n != 2) return 63;
+    const B b{42};
+    const DB db{{42}};
+    if (same(b) != 1 || same(db) != 2) return 64;
+    if (in_a_template(v) != 22) return 65;
+    return 42;
+}

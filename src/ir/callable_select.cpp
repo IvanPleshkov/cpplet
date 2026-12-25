@@ -3199,8 +3199,11 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             }
             // Its constructor templates are deduced on the semantic side:
             // `template <class U> shared_ptr(const shared_ptr<U>&)`.
-            if (allow_udc && veto && s < 0 && takes_class_from_other_class(*m, i, arg_types[i])
-                && veto->class_converts_from(*m, i) == BindingAnswer::Binds) s = 0;
+            if (allow_udc && veto && s <= 0 && takes_class_from_other_class(*m, i, arg_types[i])) {
+                const BindingAnswer made = veto->class_converts_from(*m, i);
+                if (made == BindingAnswer::Binds) s = 0;
+                else if (made == BindingAnswer::Refuses && veto->class_without_conversions(i)) s = -1;
+            }
             // `0` converts to `std::nullptr_t` as it does to a pointer ([conv.ptr]/1).
             if (s < 0 && veto && veto->zero_literal(i) && m->params[i + 1]
                 && is_nullptr_t_type_ast(param_type_ast_peeled(*m->params[i + 1])))

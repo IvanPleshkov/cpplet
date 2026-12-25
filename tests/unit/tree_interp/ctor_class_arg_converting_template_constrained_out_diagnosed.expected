@@ -1,1 +1,1 @@
-<unknown>:15:9: error: no viable converting constructor for 'W'
+<unknown>:15:5: error: no matching constructor for initialization of 'F' with argument types (Obj): no constructor of 'F' is viable ([over.match.ctor]), and a class with a user-declared constructor is not an aggregate
