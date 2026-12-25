@@ -1,7 +1,7 @@
 #include <functional>
 #include <string>
 #include <utility>
-struct Surrogate { using P = std::string (*)(); operator P() const { return nullptr; } } g;  // the producer is #1482: re-target when #1482 lands (surrogate call, [over.call.object]/2)
+struct Two { using P = std::string (*)(); using Q = int (*)(); operator P() const { return nullptr; } operator Q() const { return nullptr; } } g;  // `g()` is ambiguous ([over.call.object]/2): no type
 struct Base { int a; int b; };
 struct D : Base { int c; };
 D make() { return { g(), 5 }; }

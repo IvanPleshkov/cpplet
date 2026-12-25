@@ -1,0 +1,77 @@
+// A conversion function to a pointer or a reference to function adds a
+// surrogate call function to the candidates of `c(args)` ([over.call.object]/2).
+// The call passed the pointer "s" to `operator()(int)`, and without an
+// `operator()` it was refused.
+int of_string(const char* s) { return s[0]; }
+int of_int(int i) { return i; }
+int of_two(int a, int b) { return a * 10 + b; }
+int& ref_of(int& i) { return i; }
+
+struct Both {
+    using F = int (*)(const char*);
+    int operator()(int) const { return 1; }
+    operator F() const { return of_string; }
+};
+struct Only {
+    using F = int (*)(const char*);
+    operator F() const { return of_string; }
+};
+struct Reference {
+    using F = int(int, int);
+    operator F&() const { return of_two; }
+};
+struct Several {
+    using F = int (*)(const char*);
+    using G = int (*)(int);
+    using H = int (*)(int, int);
+    operator F() const { return of_string; }
+    operator G() const { return of_int; }
+    operator H() const { return of_two; }
+};
+struct Base { using F = int (*)(const char*); operator F() const { return of_string; } };
+struct Derived : Base { int operator()(int, int) const { return 2; } };
+template <class R, class A> struct Wrap {
+    using F = R (*)(A);
+    F f;
+    R operator()() const { return f(0); }
+    operator F() const { return f; }
+};
+struct Returns { using F = int& (*)(int&); operator F() const { return ref_of; } };
+struct Holder { Both b; int call() { return b("h"); } int call() const { return b("c"); } };
+Both make() { return Both(); }
+template <class C, class A> auto call(const C& c, A a) { return c(a); }
+int over(int) { return 1; }
+int over(char) { return 2; }
+
+int main() {
+    Both b;
+    const Both cb{};
+    Both array[2];
+    Both* p = &b;
+    if (b(1) != 1) return 50;
+    if (b("s") != 's' || cb("t") != 't') return 51;
+    if (array[1]("a") != 'a' || (*p)("p") != 'p' || make()("m") != 'm' || Both()("b") != 'b') return 52;
+    Holder h;
+    const Holder ch{};
+    if (h.call() != 'h' || ch.call() != 'c' || h.b("x") != 'x') return 53;
+    if (Only()("o") != 'o') return 54;
+    Only only;
+    if (only("o") != 'o') return 55;
+    Reference reference;
+    if (reference(4, 2) != 42) return 56;
+    Several several;
+    if (several("s") != 's' || several(7) != 7 || several(1, 2) != 12) return 57;
+    Derived derived;
+    if (derived("d") != 'd' || derived(1, 1) != 2) return 58;
+    Wrap<int, int> wrap{of_int};
+    if (wrap(6) != 6 || wrap() != 0) return 59;
+    int n = 1;
+    Returns()(n) = 5;
+    if (n != 5) return 60;
+    if (call(b, "s") != 's' || call(b, 3) != 1 || call(only, "q") != 'q') return 61;
+    auto deduced = b("z");
+    decltype(only("y")) typed = 3;
+    if (over(deduced) != 1 || over(typed) != 1 || deduced != 'z') return 62;
+    if ([&] { return b("l"); }() != 'l') return 63;
+    return 42;
+}

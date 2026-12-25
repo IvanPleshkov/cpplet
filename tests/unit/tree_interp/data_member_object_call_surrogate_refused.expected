@@ -1,2 +1,0 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "sizeof: type unresolved" (at 31:9)
-  #0 main called from <entry>

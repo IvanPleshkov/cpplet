@@ -6,13 +6,9 @@
 // ([over.call.object]/2), `long(int)` here, and it is the one an `int`
 // argument selects — `operator()(int*)` is not even viable.
 //
-// clang: `b` is `long`, exit 42. Typing the call by the lone
-// `operator()` read `b` as `short` and returned 50 SILENTLY (check 50:
-// `b` is not a `long`). Surrogate call functions are not typed by
-// inference yet (#1482 item 4), so `b` stays untyped and the program is
-// refused LOUDLY at `sizeof(b)` — the same refusal with and without
-// CPPLET_UNTYPED_STRICT: this golden pins it. When the surrogate leg
-// lands, re-bless it to the clang answer (exit 42, no output).
+// Typing the call by the lone `operator()` read `b` as `short` and
+// returned 50 silently; then the program was refused, until surrogate
+// calls were typed (#1482 item 4, #3233).
 long h(int) { return 40; }
 struct C {
     using FP = long (*)(int);

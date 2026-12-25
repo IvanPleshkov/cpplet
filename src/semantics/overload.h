@@ -814,13 +814,15 @@ struct CallOperatorPick {
         bool nothrow = false;
         // A conversion function template: `type` is its pattern.
         bool is_template = false;
+        const Declaration* function = nullptr;
     };
     std::vector<Conversion> conversions;
 };
 CallOperatorPick pick_call_operator_of_type(
         const Node& object_type, const std::vector<const Node*>& arg_types,
         SymbolTable& st, const Scope* scope,
-        std::string_view op = "operator()");
+        std::string_view op = "operator()",
+        const std::vector<const Node*>* expressions = nullptr);   // the arguments themselves
 // Do the constraints of the function `d`, or its signature after deduction, refuse a call with `args`?
 bool constraints_refuse(const Declaration& d, const std::vector<const Node*>& args, SymbolTable& st, const Scope* scope);
 // Is the conversion function `d`, which is no template, no candidate for its constraints?
@@ -829,6 +831,16 @@ bool conversion_refused(const Declaration& d, SymbolTable& st);
 // `home` is where its parameters are named.
 bool function_type_refuses(const Node& type, std::vector<const Node*> args, const std::vector<NodePtr>& arg_types,
                            SymbolTable& st, const Scope* scope, const Scope* home);
+
+// `c(args)`, `c` an object of a class none of whose `operator()` takes `args`: the conversion
+// function to a pointer or a reference to function that the call goes through, `c.f()(args)`
+// ([over.call.object]/2; a surrogate takes `c` by a user-defined conversion, so it is not
+// better than a viable `operator()`). Null: another call, none is best, or not known.
+const Declaration* conversion_for_object_call(const Node& object, const Node& args, SymbolTable& st,
+                                              const Scope* scope, const InstanceRegistry* registry);
+// The expression `object.f()` of the conversion function `f`.
+NodePtr call_of_conversion_function(NodePtr object, const Declaration& f);
+
 // `declval<T>()` as an expression of type and value category `type`
 // names (a `static_cast<T&&>`), for a question asked of types alone.
 NodePtr declval_expression(const Node& type);

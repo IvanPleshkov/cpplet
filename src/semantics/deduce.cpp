@@ -8150,6 +8150,24 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     }
                 }
             }
+            // A call through a conversion function of the object ([over.call.object]/2).
+            if (expr.kind == NodeKind::CallExpr && expr.children.size() >= 2
+                && expr.children[0] && expr.children[1]
+                && expr.children[1]->kind == NodeKind::ArgList
+                && (!expr.resolved_decl || expr.resolved_decl->kind != DeclKind::Function)
+                && !c6f4b_any_dependent(expr)) {
+                if (const Declaration* f = conversion_for_object_call(
+                        *expr.children[0], *expr.children[1], st, scope, registry)) {
+                    Node through;
+                    through.kind = NodeKind::CallExpr;
+                    through.start_loc = expr.start_loc;
+                    through.end_loc = expr.end_loc;
+                    through.children.push_back(
+                        call_of_conversion_function(deep_copy(*expr.children[0]), *f));
+                    through.children.push_back(deep_copy(*expr.children[1]));
+                    return infer_type(through, st, scope, registry);
+                }
+            }
             // w118 (#2136) — a call THROUGH an OBJECT that is not a
             // named variable ([over.call.object]): `declval<F>()(a)`,
             // `std::invoke_result`'s `decltype(declval<Fn>()(declval<

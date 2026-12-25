@@ -25022,6 +25022,15 @@ void walk(SymbolTable& st,
             }
         }
         if (!before && node.resolved_decl) ++resolve_overloads_change_count;
+        if (!node.resolved_decl || node.resolved_decl->kind != DeclKind::Function) {
+            if (const Declaration* f = conversion_for_object_call(*node.children[0], *node.children[1],
+                                                                  st, here, &registry)) {
+                NodePtr object = std::move(node.children[0]);
+                node.children[0] = call_of_conversion_function(std::move(object), *f);
+                node.resolved_decl = nullptr;
+                ++resolve_overloads_change_count;
+            }
+        }
     } else if (node.kind == NodeKind::BinaryOp && node.children.size() == 2) {
         std::vector<const Node*> args = {
             node.children[0].get(), node.children[1].get()
@@ -31679,7 +31688,8 @@ static bool find_member_subobjects(const Declaration* cls, std::string_view name
 // #2872 — see overload.h.
 CallOperatorPick pick_call_operator_of_type(
         const Node& object_type, const std::vector<const Node*>& arg_types,
-        SymbolTable& st, const Scope* scope, std::string_view op) {
+        SymbolTable& st, const Scope* scope, std::string_view op,
+        const std::vector<const Node*>* expressions) {
     CallOperatorPick out;
     const InstanceRegistry* registry = st.instance_registry();
     const NodePtr object = declval_expression(object_type);
@@ -31762,7 +31772,7 @@ CallOperatorPick pick_call_operator_of_type(
                         && function_is_nothrow(*conversion, st, d->owning_scope,
                                                &undecided);
                     out.conversions.push_back({deep_copy(*conversion->children[0]),
-                                               nothrow && !undecided, d->is_template});
+                                               nothrow && !undecided, d->is_template, d});
                 }
             }
             const auto bases = concrete_member_bases(todo[i], st, registry);
@@ -31787,6 +31797,7 @@ CallOperatorPick pick_call_operator_of_type(
         owned.push_back(declval_expression(*t));
         args.push_back(owned.back().get());
     }
+    if (expressions) args.insert(args.end(), expressions->begin(), expressions->end());
     PickProbe probe;
     const PickResult pick = pick_best(ops, args, st, scope, nullptr, registry,
                                       &probe, object_known ? &object_arg : nullptr);
@@ -31915,6 +31926,102 @@ bool function_type_refuses(const Node& type, std::vector<const Node*> args, cons
     }
     args.resize(params.size());
     return signature_refused(like, std::move(spelled), args, given, st, scope);
+}
+
+// See overload.h.
+const Declaration* conversion_for_object_call(const Node& object, const Node& args, SymbolTable& st,
+                                              const Scope* scope, const InstanceRegistry* registry) {
+    if (args.kind != NodeKind::ArgList) return nullptr;
+    NodePtr type = infer_operand_type(object, st, scope, registry);
+    if (!type) return nullptr;
+    const Node& core = strip_cv_ref(*type);
+    if (core.kind != NodeKind::NameRef && core.kind != NodeKind::TemplateId
+        && core.kind != NodeKind::QualifiedName) return nullptr;
+    const Declaration* const cls = class_instance_for_type(core, st, scope, registry);
+    if (!cls || cls->is_template || verdict_is_closure_class(cls)
+        || class_has_no_conversion_function(*cls, 0, &st, registry)) return nullptr;
+    std::vector<const Node*> given;
+    for (const auto& a : args.children) {
+        if (!a || a->kind == NodeKind::PackExpansion) return nullptr;
+        given.push_back(a.get());
+    }
+    if (type->kind != NodeKind::ReferenceType
+        && arg_category(object, type.get(), st, scope) == refbind::Category::LValue) {
+        auto lvalue = std::make_unique<Node>();
+        lvalue->kind = NodeKind::ReferenceType;
+        lvalue->punct_id = PunctuatorId::Amp;
+        lvalue->children.push_back(std::move(type));
+        type = std::move(lvalue);
+    }
+    const CallOperatorPick pick =
+        pick_call_operator_of_type(*type, {}, st, scope, "operator()", &given);
+    if (pick.kind != CallOperatorPick::None && pick.kind != CallOperatorPick::NoOperator) return nullptr;
+    // A function of the parameters of the one converted to, for each candidate.
+    std::vector<NodePtr> trees;
+    std::vector<std::unique_ptr<Declaration>> functions;
+    std::vector<const Declaration*> candidates, converted_by;
+    for (const CallOperatorPick::Conversion& c : pick.conversions) {
+        const Scope* const in = c.function->owning_scope;
+        const Node* t = peel_type_alias_chain(c.type.get(), st, in, registry);
+        if (t && t->kind == NodeKind::ReferenceType && !t->children.empty())
+            t = peel_type_alias_chain(t->children[0].get(), st, in, registry);
+        if (t && t->kind == NodeKind::QualifiedType && !t->children.empty())
+            t = peel_type_alias_chain(t->children[0].get(), st, in, registry);
+        if (t && t->kind == NodeKind::PointerType && !t->children.empty())
+            t = peel_type_alias_chain(t->children[0].get(), st, in, registry);
+        if (!t || t->kind != NodeKind::FunctionType || t->children.size() < 2 || !t->children[0]
+            || !t->children[1] || t->children[1]->kind != NodeKind::ParamList) continue;
+        if (c.is_template) return nullptr;
+        auto f = std::make_unique<Node>();
+        f->kind = NodeKind::FuncDecl;
+        f->start_loc = t->start_loc;
+        f->end_loc = t->end_loc;
+        auto name = std::make_unique<Node>();
+        name->kind = NodeKind::NameRef;
+        name->text = c.function->name;
+        f->children.push_back(deep_copy(*t->children[0]));
+        f->children.push_back(std::move(name));
+        f->children.push_back(deep_copy(*t->children[1]));
+        auto d = std::make_unique<Declaration>();
+        d->name = c.function->name;
+        d->kind = DeclKind::Function;
+        d->owning_scope = const_cast<Scope*>(in);
+        d->ast_node = f.get();
+        candidates.push_back(d.get());
+        converted_by.push_back(c.function);
+        trees.push_back(std::move(f));
+        functions.push_back(std::move(d));
+    }
+    if (candidates.empty()) return nullptr;
+    const PickResult best = pick_best(candidates, given, st, scope, nullptr, registry);
+    for (std::size_t i = 0; best.concrete && i < candidates.size(); ++i)
+        if (candidates[i] == best.concrete) return converted_by[i];
+    return nullptr;
+}
+
+NodePtr call_of_conversion_function(NodePtr object, const Declaration& f) {
+    const auto start = object->start_loc;
+    const auto end = object->end_loc;
+    const auto at = [&](NodeKind kind) {
+        auto n = std::make_unique<Node>();
+        n->kind = kind;
+        n->start_loc = start;
+        n->end_loc = end;
+        return n;
+    };
+    auto name = at(NodeKind::NameRef);
+    name->text = f.name;
+    name->resolved_decl = &f;
+    auto access = at(NodeKind::MemberAccess);
+    access->punct_id = PunctuatorId::Dot;
+    access->tu_order = object->tu_order;
+    access->children.push_back(std::move(object));
+    access->children.push_back(std::move(name));
+    auto call = at(NodeKind::CallExpr);
+    call->resolved_decl = &f;
+    call->children.push_back(std::move(access));
+    call->children.push_back(at(NodeKind::ArgList));
+    return call;
 }
 
 // #2790 — see overload.h. The callee's TYPE alone decides: no argument
