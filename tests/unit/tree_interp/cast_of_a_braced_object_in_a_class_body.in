@@ -1,0 +1,62 @@
+// `bool v = (bool)P{};` as a member of a class: the brace belongs to the operand of the
+// cast. It was read as the body of a function, and the member was not declared.
+struct P {
+    int x = 7;
+    constexpr operator bool() const { return true; }
+    constexpr operator int() const { return 4; }
+};
+template <class T> struct Q {
+    T x;
+    constexpr operator int() const { return 40; }
+};
+struct A {
+    bool a = (bool)P{};
+    int b = (int)P{3}.x, c = 5;
+    int d = 1 + (int)P{};
+    P e = (P)P{6};
+    int f = (int)Q<int>{8}.x;
+    bool g = 1 == 1 && !(bool)P{}, h = true;
+    static inline int i = (int)Q<char>{'a'};
+    int last = 9;
+};
+template <class T> struct B {
+    int a = (int)Q<T>{1};
+    static inline int b = (int)Q<T>{2}.x + 1;
+    int f(int) { return (int)Q<T>{3}.x; }
+};
+// The brace behind the parameters of a function opens its body.
+struct Base {
+    virtual int f(int) { return 1; }
+    virtual ~Base() {}
+};
+struct C : Base {
+    int k = (int)P{2}.x;
+    C() = default;
+    C(int) : k{12} { ++k; }
+    int f(int) override { return 2; }
+    bool operator==(int) const { return true; }
+    C& operator=(int) { k = 21; return *this; }
+    int operator()(int) { return k; }
+    auto g(int) -> P { return P{11}; }
+};
+
+int main() {
+    A a;
+    if (!a.a) return 50;
+    if (a.b != 3 || a.c != 5) return 51;
+    if (a.d != 5) return 52;
+    if (a.e.x != 6) return 53;
+    if (a.f != 8) return 54;
+    if (a.g || !a.h) return 55;
+    if (A::i != 40) return 56;
+    if (a.last != 9) return 57;
+    B<int> b;
+    if (b.a != 40 || B<int>::b != 3) return 58;
+    if (b.f(0) != 3) return 59;
+    C c;
+    if (c.k != 2 || C(1).k != 13) return 60;
+    if (static_cast<Base&>(c).f(1) != 2 || !(c == 1)) return 61;
+    c = 5;
+    if (c(1) != 21 || c.g(1).x != 11) return 62;
+    return 42;
+}

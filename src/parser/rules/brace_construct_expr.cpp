@@ -24,6 +24,23 @@ namespace {
 // that shape has a NameRef between the type and the block, so the
 // previous sibling here would be a NameRef rather than the type.
 // `init-list` handles the var-decl case independently.
+
+// Is there the `=` of an initializer between the begin of the member and the place `i` in a
+// class body?
+bool follows_initializer_sign(const Node& p, std::size_t i) {
+    while (i > 0) {
+        const Node* const x = p.children[--i].get();
+        if (!x) continue;
+        if (is_punct(x, PunctuatorId::Assign)) {
+            const Node* const before = peek_prev_alive(p, i);
+            return before && !is_kw(before, KeywordId::Operator);
+        }
+        if (is_punct(x, PunctuatorId::Semicolon) || x->kind == NodeKind::Block
+            || x->kind == NodeKind::ClassBody) return false;
+    }
+    return false;
+}
+
 class BraceConstructExprRule : public Rule {
 public:
     std::string_view name() const override { return "brace-construct-expr"; }
@@ -67,7 +84,10 @@ public:
         if (in_class_body) {
             if (i == 0) return {};
             const Node* prev = peek(p, i, -1);
-            if (!prev || prev->kind != NodeKind::TokenPunct
+            // `bool v = (bool)P{};`: the pending cast below, in an initializer. Behind the
+            // parameters of a function the brace opens its body.
+            const bool cast = prev && prev->kind == NodeKind::ParenGroup && follows_initializer_sign(p, i);
+            if (!prev || (prev->kind != NodeKind::TokenPunct && !cast)
                 || prev->punct_id == PunctuatorId::Semicolon
                 || prev->punct_id == PunctuatorId::LeftBrace
                 || prev->punct_id == PunctuatorId::Comma) {
