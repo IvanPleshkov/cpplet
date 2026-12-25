@@ -375,6 +375,68 @@ NodePtr try_unroll_template_for_pack(
     return out_block;
 }
 
+// `requires(A... a) { f(a...); }` with `int, char` for `A` is `requires(int a#0, char a#1) { f(a#0, a#1); }`
+// ([temp.variadic]/5). Null without a parameter pack, or where its elements are not known.
+NodePtr walk_requires_with_packs(const Node& re, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                                 const InjectedClassNameMap& injected, const target::TargetInfo& ti, bool& ok) {
+    if (re.children.size() != 2 || !re.children[0] || !re.children[1] || re.children[0]->kind != NodeKind::ParenGroup
+        || re.children[0]->children.size() != 1 || !re.children[0]->children[0]
+        || re.children[0]->children[0]->kind != NodeKind::ParamList) return nullptr;
+    const auto pattern_of = [](const Node& p) -> const Node* {
+        if (p.kind != NodeKind::ParamDecl || p.children.empty() || !p.children[0]) return nullptr;
+        const Node& type = *p.children[0];
+        if (type.kind == NodeKind::PackExpansion) return type.children.empty() ? nullptr : type.children[0].get();
+        return p.is_pack ? &type : nullptr;
+    };
+    const Node& written = *re.children[0]->children[0];
+    if (std::none_of(written.children.begin(), written.children.end(),
+                     [&](const NodePtr& p) { return p && pattern_of(*p); })) return nullptr;
+    static std::unordered_set<std::string> spelled;   // the text of a name lives as long as the tree
+    SubstitutionPackMap named = packs;
+    std::vector<NodePtr> names;
+    const auto copy = [](const Node& n) {
+        auto out = std::make_unique<Node>();
+        copy_node_payload(*out, n, CopyResolvedDecl::No);
+        return out;
+    };
+    NodePtr list = copy(written);
+    for (const NodePtr& p : written.children) {
+        const Node* const pattern = p ? pattern_of(*p) : nullptr;
+        if (!pattern) {
+            list->children.push_back(p ? walk(*p, mapping, named, injected, ti, false, false, ok) : nullptr);
+            continue;
+        }
+        Node expansion;
+        expansion.kind = NodeKind::PackExpansion;
+        expansion.start_loc = p->start_loc;
+        expansion.end_loc = p->end_loc;
+        expansion.children.push_back(deep_copy(*pattern));
+        const Node* const name = p->children.size() > 1 && p->children[1] && p->children[1]->kind == NodeKind::NameRef
+            && !p->children[1]->text.empty() ? p->children[1].get() : nullptr;
+        std::vector<const Node*> elements;
+        for (NodePtr& type : expand_pack(expansion, mapping, named, injected, ti, ok)) {
+            if (!type || type->kind == NodeKind::PackExpansion) return nullptr;
+            NodePtr element = copy(*p);
+            element->is_pack = false;
+            element->children.push_back(std::move(type));
+            if (name) {
+                NodePtr own = copy(*name);
+                own->text = *spelled.insert(std::string(name->text) + '#' + std::to_string(elements.size())).first;
+                names.push_back(deep_copy(*own));
+                elements.push_back(names.back().get());
+                element->children.push_back(std::move(own));
+            }
+            list->children.push_back(std::move(element));
+        }
+        if (name) named[name->text] = std::move(elements);
+    }
+    NodePtr out = copy(re);
+    out->children.push_back(copy(*re.children[0]));
+    out->children[0]->children.push_back(std::move(list));
+    out->children.push_back(walk(*re.children[1], mapping, named, injected, ti, false, false, ok));
+    return out;
+}
+
 NodePtr walk(const Node& subtree,
              const SubstitutionMap& mapping,
              const SubstitutionPackMap& pack_mapping,
@@ -383,6 +445,9 @@ NodePtr walk(const Node& subtree,
              bool in_template_id_head,
              bool parent_is_type_shape,
              bool& ok, const Node* argument_params) {
+    if (subtree.kind == NodeKind::RequiresExpr) {
+        if (NodePtr expanded = walk_requires_with_packs(subtree, mapping, pack_mapping, injected, ti, ok)) return expanded;
+    }
     // C5 / P1306 — `template for (auto x : pack...)` over a bound
     // pack unrolls in place to a Block of iteration sub-Blocks.
     if (subtree.kind == NodeKind::TemplateForStmt) {

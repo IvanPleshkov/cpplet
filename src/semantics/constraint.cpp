@@ -1910,11 +1910,26 @@ bool names_missing_member(const Node& n, SymbolTable& st, const Scope* scope) {
     });
 }
 
+// `requires(A... a) {…}`
+bool has_parameter_pack(const Node& re) {
+    if (re.children.size() < 2 || !re.children[0] || re.children[0]->kind != NodeKind::ParenGroup
+        || re.children[0]->children.empty() || !re.children[0]->children[0]) return false;
+    const auto& params = re.children[0]->children[0]->children;
+    return std::any_of(params.begin(), params.end(), [](const NodePtr& p) {
+        return p && p->kind == NodeKind::ParamDecl
+            && (p->is_pack || (!p->children.empty() && p->children[0] && p->children[0]->kind == NodeKind::PackExpansion)); });
+}
+
 ConstraintResult eval_requires_expr(const Node& re,
                                       const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping,
                                       SymbolTable& st, const Scope* scope) {
     if (re.children.empty()) return {true, nullptr};
+    if (has_parameter_pack(re)) {   // a parameter for each element, as `substitute` writes them
+        SubstitutionResult expanded = substitute(re, {}, pack_mapping, st.target_info());
+        if (expanded.ok && expanded.tree && !has_parameter_pack(*expanded.tree))
+            return eval_requires_expr(*st.adopt_synth_node(std::move(expanded.tree)), mapping, pack_mapping, st, scope);
+    }
     const Node& body = *re.children.back();
     if (body.kind != NodeKind::Block) return {true, nullptr, true};
     const long asked = class_requests_waited_for();

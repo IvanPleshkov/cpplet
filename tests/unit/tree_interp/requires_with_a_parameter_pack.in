@@ -1,0 +1,51 @@
+// A parameter pack of a requires-expression has an element for each argument, which the
+// expansions in the requirements name ([temp.variadic]/5): `T(a...)` and `new T{a...}`
+// were satisfied for every `T`.
+struct M { M(int, int, int = 0) {} };
+struct Z { int f(int, int*); };
+int two(int, int*) { return 0; }
+int none() { return 0; }
+
+template <class T, class... A> constexpr bool parens = requires(A... a) { T(a...); };
+template <class T, class... A> constexpr bool braces = requires(A... a) { T{a...}; };
+template <class T, class... A> constexpr bool new_parens = requires(A... a) { new T(a...); };
+template <class T, class... A> constexpr bool new_braces = requires(A... a) { new T{a...}; };
+template <class T, class... A> concept Member = requires(T t, A... a) { t.f(a...); };
+template <class F, class... A> concept Calls = requires(F f, A&&... a) { static_cast<F&&>(f)(static_cast<A&&>(a)...); };
+template <class... A> concept Count = requires(A... a) { requires sizeof...(a) == 2; };
+template <class... A> concept Sum = requires(A... a) { (a + ...); };
+template <class... A> concept Both = requires(A*... p, int i) { (p[i], ...); two(i, p...); };
+template <class T, class... A> concept Mixed = requires(T t, A... a) { M(t, a...); };
+
+template <class T, class... A> int f(A...) requires requires(A... a) { T(a...); } { return 1; }
+template <class T, class... A> int f(...) { return 2; }
+template <class T, class... A> int g(A... x) {
+    if constexpr (requires(A... a) { T(a...); }) return 1;
+    else return 2;
+}
+template <class T> struct Q {
+    template <class... A> static constexpr bool ok = requires(A... a) { T{a...}; };
+};
+
+int main() {
+    if (parens<M, int, void*>) return 50;
+    if (!parens<M, int, int>) return 51;
+    if (!parens<M, int, int, int>) return 52;
+    if (parens<M, int>) return 53;
+    if (parens<M>) return 54;
+    if (braces<M, int, void*> || !braces<M, int, int>) return 55;
+    if (new_parens<M, int, void*> || !new_parens<M, int, int> || new_parens<M, int>) return 56;
+    if (new_braces<M, int, void*> || !new_braces<M, int, int> || new_braces<int, int, int>) return 57;
+    if (!Member<Z, int, int*> || Member<Z, int, int> || Member<Z, int>) return 58;
+    if (!Calls<int (*)(int, int*), int, int*> || Calls<int (*)(int, int*), int, int>) return 59;
+    if (!Calls<int (*)()> || Calls<int (*)(), int>) return 60;
+    if (!Calls<int (*)(int&), int&> || Calls<int (*)(int&), int>) return 61;
+    if (!Count<int, char> || Count<int>) return 63;
+    if (!Sum<int, long> || Sum<int, Z>) return 64;
+    if (!Both<int> || Both<long>) return 65;
+    if (!Mixed<int, int> || Mixed<int, int*> || Mixed<int>) return 66;
+    if (f<M>(1, 2) != 1) return 67;
+    if (g<M>(1, 2) != 1 || g<M>(1, &none) != 2) return 68;
+    if (!Q<M>::ok<int, int> || Q<M>::ok<int, int*>) return 69;
+    return 42;
+}
