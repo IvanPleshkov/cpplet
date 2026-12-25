@@ -1,0 +1,19 @@
+// The default argument that completes a partial specialization may apply a template
+// template parameter of the class around it ([temp.spec.partial.match]/2).
+template <class T> struct Id { using type = T; };
+template <class T> struct Ptr { using type = T*; };
+
+template <template <class> class O> struct Q {
+    template <class X, class Y = O<X>> struct S { static constexpr int v = 1; };
+    template <class T> struct S<T> { static constexpr int v = 2; };
+    template <class X, class Y = typename O<X>::type> struct U { static constexpr int v = 1; };
+    template <class T> struct U<T> { static constexpr int v = 2 + sizeof(T); };
+};
+
+int main() {
+    if (Q<Id>::S<char>::v != 2 || Q<Id>::S<char, char>::v != 1) return 50;
+    if (Q<Ptr>::S<char>::v != 2 || Q<Ptr>::S<char, Id<char>>::v != 1 || Q<Ptr>::S<char, Ptr<char>>::v != 2) return 51;
+    if (Q<Id>::U<char>::v != 3 || Q<Ptr>::U<char>::v != 3) return 52;
+    if (Q<Ptr>::U<char, char>::v != 1 || Q<Ptr>::U<char, char*>::v != 3) return 53;
+    return 42;
+}

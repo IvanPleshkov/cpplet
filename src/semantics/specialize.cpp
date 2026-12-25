@@ -4045,18 +4045,20 @@ const Node* target_of_constant_alias(const Node& n) {
 // the parameters are known, and it is the one asked for: `Box<X*, typename
 // Tr<X*>::pol>` is no match for `Box<int*, A>` where `Tr<int*>::pol` is `B`.
 // A default must be proven the same; an argument the specialisation wrote is
-// refused only where both are known and differ.
+// refused only where both are known and differ. `bound`: the arguments as the
+// enclosing instance has them, `Id<T>` for `O<T>`; empty when that decided nothing.
 bool non_deduced_argument_differs(SymbolTable& st, const Declaration& primary,
                                   const Declaration& spec,
                                   const std::vector<const Node*>& requested,
-                                  const SpecMatch& m) {
+                                  const SpecMatch& m,
+                                  const std::vector<const Node*>& bound) {
     if (!spec.template_decl_node || !spec.specialization_args) return false;
     const UndecidedAliasPicksApart apart;
     const target::TargetInfo& ti = st.target_info();
     const Node& params = *primary.template_decl_node->children[0];
     std::vector<NodePtr> storage;
-    const std::vector<const Node*> args =
-        completed_spec_args(primary, spec, requested.size(), storage, ti);
+    const std::vector<const Node*> args = !bound.empty() ? bound
+        : completed_spec_args(primary, spec, requested.size(), storage, ti);
     const auto own = spec_type_params(spec);
     // Asked about parameters of an enclosing template: no answer yet.
     bool dependent = false;
@@ -4158,11 +4160,12 @@ enum class BoundMatch {
 // against `requested` with its pattern bound to the enclosing instance.
 // Only a proven answer replaces the one the written pattern gives: every
 // bound argument is compared with the requested one by the key both have.
+// `patterns`: the arguments it was matched as.
 BoundMatch match_bound_spec(SymbolTable& st, const Declaration& primary,
                             const Declaration& spec,
                             const std::vector<const Node*>& requested,
                             const EnclosingInstance& enclosing,
-                            SpecMatch& out) {
+                            SpecMatch& out, std::vector<const Node*>& patterns) {
     std::vector<NodePtr> filled_defaults;
     std::vector<const Node*> args =
         completed_spec_args(primary, spec, requested.size(), filled_defaults,
@@ -4290,6 +4293,8 @@ BoundMatch match_bound_spec(SymbolTable& st, const Declaration& primary,
                 ? BoundMatch::Mismatch : BoundMatch::NotBound;
         }
     }
+    for (NodePtr& n : filled_defaults) m.mapping_storage.push_back(std::move(n));
+    patterns = std::move(args);
     out = std::move(m);
     return BoundMatch::Match;
 }
@@ -4411,9 +4416,10 @@ SpecMatch select_specialization(SymbolTable& st,
         cand.spec = spec;
         bool undecided = false;
         const long wildcards_before = strict_wildcard_accept_count();
+        std::vector<const Node*> patterns;
         const BoundMatch bound = of_enclosing
             ? match_bound_spec(st, primary, *spec, requested_args, enclosing,
-                               cand.match)
+                               cand.match, patterns)
             : BoundMatch::NotBound;
         if (bound == BoundMatch::Mismatch) continue;
         if (bound == BoundMatch::Waits) {
@@ -4423,7 +4429,7 @@ SpecMatch select_specialization(SymbolTable& st,
         if ((bound == BoundMatch::Match
              || try_match_spec(st, primary, *spec, requested_args, cand.match))
             && matched_spec_is_viable(st, primary, *spec, requested_args, cand.match, &undecided)
-            && !non_deduced_argument_differs(st, primary, *spec, requested_args, cand.match)) {
+            && !non_deduced_argument_differs(st, primary, *spec, requested_args, cand.match, patterns)) {
             kept_undecided = kept_undecided || undecided;
             kept_wildcard = kept_wildcard
                 || strict_wildcard_accept_count() != wildcards_before;
