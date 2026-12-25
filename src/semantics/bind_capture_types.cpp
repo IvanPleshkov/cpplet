@@ -1882,8 +1882,9 @@ void expand_default_captures(Node& le, Node& classbody,
         // capture 'a': no enclosing variable" for an empty one.
         const Declaration* outer = find_outer_local(nm, enclosing, le.tu_order);
         if (outer && outer->ast_node
-            && outer->ast_node->kind == NodeKind::ParamDecl
-            && outer->ast_node->is_pack) {
+            && ((outer->ast_node->kind == NodeKind::ParamDecl && outer->ast_node->is_pack)
+                || (outer->ast_node->kind == NodeKind::Capture    // `[... a = f(x)]`
+                    && outer->ast_node->punct_id == PunctuatorId::Ellipsis))) {
             cap->punct_id = PunctuatorId::Ellipsis;
             auto pe = std::make_unique<Node>();
             pe->kind = NodeKind::PackExpansion;
@@ -3030,11 +3031,8 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
                && classbody.children[field_idx]->kind != NodeKind::VarDecl) {
             ++field_idx;
         }
-        // A pack in an instance has a field per element, typed when it was built.
-        if (in_instance && cap.punct_id == PunctuatorId::Ellipsis) {
-            field_idx += cap.children.size() - (cap.text.empty() ? 0 : 1);
-            continue;
-        }
+        // A pack without elements has no field.
+        if (in_instance && cap.punct_id == PunctuatorId::Ellipsis) continue;
         if (field_idx >= classbody.children.size()) break;
         Node& field = *classbody.children[field_idx];
         ++field_idx;

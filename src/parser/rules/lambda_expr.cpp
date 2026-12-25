@@ -379,18 +379,18 @@ public:
             // (`[xs = e...]`) hand downstream passes ONE
             // representation.
             //
-            // By-ref (`[&...xs = e]`) is deliberately NOT accepted: the
-            // closure synthesis behind the Ellipsis marker builds
-            // by-VALUE fields only, so folding it here would turn the
-            // current loud Placeholder into a silently-copying closure.
-            // It stays unparsed alongside `[&xs = e...]` until the
-            // by-ref pack field is implemented.
             bool prefix_pack = false;
-            if (!by_ref && is_punct(x, PunctuatorId::Ellipsis)) {
+            if (is_punct(x, PunctuatorId::Ellipsis)) {
                 prefix_pack = true;
                 ++k;
                 if (k >= bg_children.size()) return {};
                 x = bg_children[k].get();
+            }
+            // `&xs...`: the unary-prefix rule took the expansion as its operand.
+            if (!by_ref && !prefix_pack && x->kind == NodeKind::UnaryOp && x->punct_id == PunctuatorId::Amp
+                && x->children.size() == 1 && x->children[0]->kind == NodeKind::PackExpansion) {
+                by_ref = true;
+                x = x->children[0].get();
             }
             auto cap = fresh(NodeKind::Capture,
                               *bg_children[entry_start],

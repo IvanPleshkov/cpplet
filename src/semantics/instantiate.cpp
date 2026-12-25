@@ -10037,35 +10037,6 @@ void retarget_pack_body(
     }
 }
 
-// Collect every multi-NameRef Capture node in a substituted
-// LambdaExpr. Each such Capture came from a `[xs...]` pack whose
-// substitution expanded the pattern in-place. We treat them as a
-// single "pack group" of captures for the closure synthesis.
-void collect_pack_groups(
-        const Node& capture_list,
-        std::vector<const Node*>& out) {
-    if (capture_list.kind != NodeKind::CaptureList) return;
-    for (const auto& cap : capture_list.children) {
-        if (!cap) continue;
-        if (cap->keyword_id == KeywordId::This) continue;
-        // Pack captures carry `punct_id = Ellipsis` (set by the
-        // lambda-expr parser when it sees `xs...`). After
-        // substitution the original PackExpansion(NameRef) child is
-        // replaced by N NameRef children, but the punct_id sticks.
-        if (cap->punct_id != PunctuatorId::Ellipsis) continue;
-        bool all_names = true;
-        for (const auto& c : cap->children) {
-            if (!c || c->kind != NodeKind::NameRef) {
-                all_names = false;
-                break;
-            }
-        }
-        if (all_names && !cap->children.empty()) {
-            out.push_back(cap.get());
-        }
-    }
-}
-
 // True when `t` is a still-unresolved `auto` type slot (bare, or
 // wrapped in the reference/qualifier layers a capture field can carry).
 bool is_auto_type_node(const Node& t) {
@@ -10679,20 +10650,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     Node& caps = *le.children[0];
 
     const ReadThroughCaptures nested;
-    std::vector<const Node*> pack_groups;
-    collect_pack_groups(caps, pack_groups);
-    // CB-183 — used to bail here when no pack expanded to non-empty;
-    // that dropped the 0-arg `wrap(f)` shape (pack `args...`
-    // expanded to nothing, but the LambdaExpr still has a
-    // template-dependent non-pack capture `f` whose primary-closure
-    // field type is `?`). The non-pack-capture walk below handles
-    // that case — fall through and let it run. Bail only if there
-    // ARE no captures at all (caller checks pack-shape before we
-    // get here).
-
-    // Gather all field-NameRefs from the pack groups in order. The
-    // resolved_decl on each names the source function param that
-    // provides this slot's value at construct time.
+    // The captures in order. The resolved_decl of each names the source
+    // function param that provides this slot's value at construct time.
     struct CapEntry {
         std::string_view name;
         Declaration* src_decl;
@@ -10709,28 +10668,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // #1703 — an init-capture's initializer (`[v = e]`, `[&r = e]`):
         // the field's type is deduced from it, never looked up by name.
         const Node* init = nullptr;
-        // #3135 — one element of the pack init-capture (`[...ws = args]`
-        // / `[...ws{args}]`): its field is `ws_<i>`, reached from the
-        // body through the pack substitution, never by its source name.
-        // Every OTHER capture beside it (`[k, ...ws{args}]`) keeps its
-        // own name and the by-name body retarget.
-        bool from_pack_init = false;
     };
     std::vector<CapEntry> entries;
-    // Pack-init capture (`[args = vs...]`) shape detector — first
-    // child is a NameRef-of-closure-field (Class-scope Variable),
-    // and the remaining children are the pack-expanded values.
-    // Ordinary pack capture (`[xs...]`) has all children referring
-    // to outer locals / function params instead. We track the field
-    // name when the shape is pack-init so the body's `args...`
-    // expansions can be substituted with the synth field names.
-    // Pack-init Captures (`[args = vs...]`) carry a non-empty
-    // `text` field set by the parser — that's the user-written
-    // pack name. Pack-capture (`[xs...]`) leaves `text` empty.
-    // We use it both to skip the leading field-name NameRef when
-    // collecting source params AND as the pack name to expand in
-    // the operator() body further down.
-    //
     // Walk caps.children in their original order so closure-field
     // order matches the LambdaExpr's capture-list order — the
     // post-instantiation `Construct` call (built from the primary
@@ -10738,7 +10677,6 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // mismatched order silently writes f-ptr into the wrong slot
     // and the body's call dispatches through whatever bytes
     // happen to land in `this->f`. CB-183.
-    std::string_view pack_init_field_name;
     for (const auto& cap_owned : caps.children) {
         const Node* cap = cap_owned.get();
         if (!cap) continue;
@@ -10749,26 +10687,9 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                                /*is_this=*/true, cap->is_pack});
             continue;
         }
-        if (cap->punct_id == PunctuatorId::Ellipsis) {
-            // Pack capture: walk children (skipping the optional
-            // leading field-name NameRef for pack-init shape).
-            std::size_t start = 0;
-            if (!cap->text.empty()) {
-                pack_init_field_name = cap->text;
-                start = 1;
-            }
-            for (std::size_t i = start; i < cap->children.size(); ++i) {
-                const auto& nm = cap->children[i];
-                if (!nm || nm->kind != NodeKind::NameRef) continue;
-                if (!nm->resolved_decl) return false;
-                entries.push_back({nm->text,
-                            const_cast<Declaration*>(nm->resolved_decl),
-                            cap->is_pack});
-                entries.back().from_pack_init = start == 1;
-            }
-            continue;
-        }
-        // Single non-pack capture: first non-null NameRef child
+        // A pack without elements (`walk_lambda_with_packs`, substitute.cpp).
+        if (cap->punct_id == PunctuatorId::Ellipsis) continue;
+        // First non-null NameRef child
         // pins the captured entity. By-ref `[&x]` and by-value
         // `[x]` share the same AST shape here, but NOT the same
         // field type — `cap->is_pack` (the by-ref marker) is carried
@@ -10896,8 +10817,6 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // One VarDecl field per capture entry, named identically. Type
     // slot is a deep-copy of the source param's declared type.
     std::unordered_map<std::string_view, Declaration*> field_map;
-    // #3135 — the pack init-capture's `ws_<i>` fields, in capture order.
-    std::vector<std::pair<std::string_view, Declaration*>> pack_init_fields;
     // Look up each capture name in the enclosing function's
     // ParamList — the source-of-truth for the type and a stable
     // Declaration to add to `source_params` for the body retarget.
@@ -11515,14 +11434,9 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             // instance (`*this` is `C<int>`), the deduction
             // `sync_for_lambda` gives the primary closure's field. The
             // primary's own field is no answer here: it was deduced in
-            // the template, and for a name it is still `auto`. One beside
-            // a pack init-capture takes the by-name route below, whose
-            // field naming owns every slot.
-            NodePtr t;
-            if (!e.from_pack_init) {
-                t = infer_type(*e.init, st, class_scope->lambda_enclosing);
-                if (t) reduce_inferred_alias_ids(t, st);
-            }
+            // the template, and for a name it is still `auto`.
+            NodePtr t = infer_type(*e.init, st, class_scope->lambda_enclosing);
+            if (t) reduce_inferred_alias_ids(t, st);
             if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) {
                 NodePtr referent = std::move(t->children[0]);
                 t = std::move(referent);
@@ -11547,7 +11461,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             if (t && type_contains_auto_anchor(*t)) t.reset();
             // A call that overload resolution has not reached: the member is
             // `auto` or `auto&` until `resolve_capture_auto_types` types it.
-            const bool later = !t && !e.from_pack_init && !tree_has_dependent_name_ref(*e.init);
+            const bool later = !t && !tree_has_dependent_name_ref(*e.init);
             if (later) {
                 t = std::make_unique<Node>();
                 t->kind = NodeKind::BuiltinType;
@@ -11652,20 +11566,6 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // body's NameRefs still carry it.
         if (e.src_decl) source_params.insert(e.src_decl);
 
-        // For pack-init capture (`[args = vs...]`) the body refers
-        // to the pack via the field name (`args`), not the
-        // expanded value names — so we name closure fields with a
-        // synthesized "args_N" pattern and remember them on the
-        // side for the body-substitution step below.
-        std::string field_name_storage;
-        std::string_view field_name = e.name;
-        if (e.from_pack_init) {
-            field_name_storage =
-                std::string(pack_init_field_name) + "_"
-                + std::to_string(pack_init_fields.size());
-            field_name = st.intern(field_name_storage);
-        }
-
         auto vd = std::make_unique<Node>();
         vd->kind = NodeKind::VarDecl;
         vd->start_loc = le.start_loc;
@@ -11716,24 +11616,16 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         vd->children.push_back(std::move(field_t));
         auto fn = std::make_unique<Node>();
         fn->kind = NodeKind::NameRef;
-        fn->text = field_name;
+        fn->text = e.name;
         fn->start_loc = le.start_loc;
         fn->end_loc = le.end_loc;
         vd->children.push_back(std::move(fn));
 
-        Declaration* fd = st.make_declaration(field_name,
+        Declaration* fd = st.make_declaration(e.name,
                                                  DeclKind::Variable,
                                                  class_scope, vd.get());
-        if (e.from_pack_init) {
-            // Pack-init elements are reached through the pack
-            // substitution below, in capture order (#3135: the
-            // unordered `field_map` gave the fold its elements in an
-            // arbitrary order).
-            pack_init_fields.emplace_back(field_name, fd);
-        } else {
-            // Map source-param-name → field decl for body retarget.
-            field_map[field_name] = fd;
-        }
+        // Map source-param-name → field decl for body retarget.
+        field_map[e.name] = fd;
         body->children.push_back(std::move(vd));
     }
 
@@ -11754,49 +11646,9 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
 
     // `source_params` is already populated above (instance ParamDecl
     // Declarations + each entry's stale resolved_decl, when set).
-    // For pure pack-capture, we retarget NameRefs that point at
-    // outer-param Declarations to the matching closure-field decl.
-    // For pack-init capture the body refers to the pack by the
-    // field name (`args...`), so we run a substitute pass instead
-    // — passing `args → [args_0, args_1, …]` so the FoldExpr expands
-    // into one BinaryOp chain.
+    // The NameRefs that point at outer-param Declarations go to the
+    // matching closure-field decl.
     retarget_pack_body(*op_body, field_map, source_params, st);
-    if (!pack_init_field_name.empty()) {
-        // Build pack_mapping for the field-name → [field-NameRef nodes].
-        // The substitute machinery walks the FoldExpr and produces a
-        // BinaryOp chain over the per-iter substituted pack_side.
-        SubstitutionMap empty_map;
-        empty_map[pack_init_field_name] = nullptr;  // marker so
-                                                       // NameRef path
-                                                       // recognises
-                                                       // pack
-        SubstitutionPackMap pack_map;
-        std::vector<NodePtr> nameref_storage;
-        std::vector<const Node*> field_refs;
-        nameref_storage.reserve(pack_init_fields.size());
-        for (auto& [fn, fd] : pack_init_fields) {
-            // Generate a NameRef pinned at the field's Declaration so
-            // the lower-pass class-field path emits `this->args_N`.
-            auto nr = std::make_unique<Node>();
-            nr->kind = NodeKind::NameRef;
-            nr->text = fn;
-            nr->resolved_decl = fd;
-            nr->start_loc = le.start_loc;
-            nr->end_loc = le.end_loc;
-            field_refs.push_back(nr.get());
-            nameref_storage.push_back(std::move(nr));
-        }
-        pack_map[pack_init_field_name] = field_refs;
-        SubstitutionResult sr = substitute(*op_body, empty_map, pack_map, st.target_info());
-        if (sr.ok && sr.tree) {
-            op_body = std::move(sr.tree);
-        }
-        // Keep nameref_storage alive long enough for the substituted
-        // body to deep-copy the references. The substitute walk
-        // deep-copies the pattern per iteration, so the references
-        // are no longer needed after substitute returns.
-    }
-
     // #870 — the body copied out of the instance's LambdaExpr is the RAW
     // body: `this` in it still denotes whatever encloses the LambdaExpr,
     // and a bare member name (`base`, `get()`, the implicit `this` of a
@@ -11938,7 +11790,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // copy's twins (`repin_copied_body`).
     if (op_template) {
         register_declaration(st, *op_template, class_scope);
-        if (orig_body && pack_init_field_name.empty()) {
+        if (orig_body) {
             repin_copied_body(st, *orig_body, *op_fd_for_decl);
         }
     } else if (op_fd_for_decl) {
@@ -11968,13 +11820,10 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             && op_fd_for_decl->children[3]->kind == NodeKind::Block) {
             Node* block = op_fd_for_decl->children[3].get();
             // The body's locals get Declarations over the COPY
-            // (`clone_body_scopes`). Only where the copy is still
-            // node-for-node the original: the pack-init route above
-            // re-substituted the body and changed its shape.
+            // (`clone_body_scopes`).
             Scope* orig_scope = orig_body ? st.scope_for(orig_body)
                                           : nullptr;
-            if (orig_scope && orig_scope->ast_node == orig_body
-                && pack_init_field_name.empty()) {
+            if (orig_scope && orig_scope->ast_node == orig_body) {
                 clone_body_scopes(st, *orig_body, *block, fn_scope);
             } else {
                 Scope* block_scope = st.make_scope(ScopeKind::Block,
@@ -12161,37 +12010,9 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
             if (!n.children.empty()
                 && n.children[0]
                 && n.children[0]->kind == NodeKind::CaptureList) {
-                std::vector<const Node*> packs;
-                collect_pack_groups(*n.children[0], packs);
-                bool has_pack_shape = !packs.empty();
-                // CB-183 — also dispatch synth when the LambdaExpr
-                // CARRIED a pack capture at source level even if it
-                // expanded to zero elements (`wrap(f)` with empty
-                // `Args...`). The primary closure still has a `?`-
-                // typed field for `f` (template-dependent), so the
-                // body can't lower without a per-instance class
-                // tailored to the concrete F.
-                // Two detectors: the Capture's own
-                // `punct_id == Ellipsis` survives substitution
-                // intact; and an empty Capture child is the
-                // post-substitute signature of a pack that
-                // expanded to zero elements (substitute drops the
-                // PackExpansion wrapper without leaving a marker
-                // on the surviving Capture in some paths).
-                if (!has_pack_shape) {
-                    for (const auto& cap : n.children[0]->children) {
-                        if (!cap) continue;
-                        if (cap->punct_id == PunctuatorId::Ellipsis) {
-                            has_pack_shape = true;
-                            break;
-                        }
-                        if (cap->children.empty()
-                            && cap->keyword_id != KeywordId::This) {
-                            has_pack_shape = true;
-                            break;
-                        }
-                    }
-                }
+                // CB-183 — a pack captured with no element counts too (an
+                // empty Capture): the primary closure has the pattern.
+                bool own_closure = false;
                 // CB-189(c) — non-pack closures inside instantiated
                 // function templates also need per-instance synthesis.
                 // The primary closure class has template-dependent
@@ -12213,13 +12034,15 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                 // closure gets its own `__this` (the INSTANCE class, at
                 // the capture's position) and its body goes through the
                 // same member rewrite (`synthesize_for_lambda`).
-                if (!has_pack_shape
-                    && !n.children[0]->children.empty()) {
-                    for (const auto& cap : n.children[0]->children) {
-                        if (!cap) continue;
-                        has_pack_shape = true;
-                        break;
-                    }
+                for (const auto& cap : n.children[0]->children)
+                    own_closure = own_closure || cap;
+                // A pack of a template in this instance is not expanded yet.
+                if (std::any_of(n.children[0]->children.begin(), n.children[0]->children.end(), [](const NodePtr& cap) {
+                        return cap && !cap->children.empty() && cap->children.back()
+                            && cap->children.back()->kind == NodeKind::PackExpansion;
+                    })) {
+                    for (auto& c : n.children) if (c) visit(*c);
+                    return;
                 }
 
                 // #1390 — a capture-LESS lambda whose parameter list
@@ -12233,10 +12056,10 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                 // capture, `this` included — #870) keeps its existing
                 // route.
                 bool sig_only = false;
-                if (!has_pack_shape
+                if (!own_closure
                     && n.children[0]->children.empty()
                     && params_name_function_local_class(n)) {
-                    has_pack_shape = true;
+                    own_closure = true;
                     sig_only = true;
                 }
                 // The closure-hoist root — a capture-less lambda
@@ -12245,7 +12068,7 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                 // Same literal-empty-capture-list gate as #1390, for
                 // the same reason: a capturing lambda already has its
                 // route above.
-                if (!has_pack_shape && pattern
+                if (!own_closure && pattern
                     && inner_template_depth == 0
                     && n.children[0]->children.empty()
                     && !n.text.empty()
@@ -12264,12 +12087,12 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                                 *primary, pattern_nodes, names)
                             || lambda_has_instance_local_identity(st,
                                                             *primary)) {
-                            has_pack_shape = true;
+                            own_closure = true;
                             sig_only = true;
                         }
                     }
                 }
-                if (has_pack_shape) {
+                if (own_closure) {
                     push_self = true;
                     self_sig_only = sig_only;
                 }

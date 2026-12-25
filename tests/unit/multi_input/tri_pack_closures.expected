@@ -34,6 +34,8 @@
         (Decl Variable f)
         (Scope Function
           (Decl Variable vs_0)
+          (Decl Variable vs_1)
+          (Decl Variable vs_2)
           (Scope Block)))))
   (Decl Function sum_via_lambda<int, int> specialization
     (Scope Function
@@ -43,6 +45,7 @@
         (Decl Variable f)
         (Scope Function
           (Decl Variable vs_0)
+          (Decl Variable vs_1)
           (Scope Block)))))
   (Decl Type __lambda_0
     (Scope Class
@@ -80,6 +83,8 @@
         (Decl Variable g)
         (Scope Function
           (Decl Variable vs_0)
+          (Decl Variable vs_1)
+          (Decl Variable vs_2)
           (Scope Block)))))
   (Decl Type __lambda_0
     (Scope Class
@@ -125,6 +130,8 @@
         (Decl Variable f)
         (Scope Function
           (Decl Variable vs_0)
+          (Decl Variable vs_1)
+          (Decl Variable vs_2)
           (Scope Block)))))
   (Decl Function sum_via_lambda<int, int> specialization
     (Scope Function
@@ -134,6 +141,7 @@
         (Decl Variable f)
         (Scope Function
           (Decl Variable vs_0)
+          (Decl Variable vs_1)
           (Scope Block)))))
   (Decl Type __lambda_0
     (Scope Class

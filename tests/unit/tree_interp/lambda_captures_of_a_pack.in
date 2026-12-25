@@ -1,0 +1,101 @@
+// A capture that is a pack expansion is one capture per element
+// ([expr.prim.lambda.capture]/17). Of `[... y = e]` only a name was taken for `e`:
+// with `std::forward<T>(x)` or `x + 1` the lambda had no member, and the fold over
+// `y` was its value for an empty pack, silently. `[&x...]` and `[&... y = x]` were
+// not read.
+// g++ and clang++: 42.
+#include <utility>
+
+int copies = 0, moves = 0;
+struct S {
+    int k;
+    S(int k) : k(k) {}
+    S(const S& o) : k(o.k) { ++copies; }
+    S(S&& o) noexcept : k(o.k) { o.k = 0; ++moves; }
+};
+
+int g(int a, int b, int c) { return a * 100 + b * 10 + c; }
+
+template <class... T> int moved(T... x) {
+    auto l = [... y = std::move(x)] { return (0 + ... + y.k); };
+    return l() * 10 + (0 + ... + x.k);
+}
+template <class... T> int forwarded(T&&... x) {
+    return [... y = std::forward<T>(x)] { return (0 + ... + y.k); }();
+}
+template <class... T> int computed(T... x) {
+    auto l = [a = 5, ... y = x * 2 + 1, b = 7](int k) {
+        int s = 0;
+        ((s = s * 10 + y), ...);
+        return s + a + b + k + int(sizeof...(y)) * 1000;
+    };
+    return l(1);
+}
+template <class... T> int by_reference(T... x) {
+    auto l = [&... y = x] { ((y += 1), ...); };
+    l();
+    auto m = [&x...](auto k) { ((x += k), ...); return k; };
+    m(10);
+    return (0 + ... + x);
+}
+template <class... T> int beside_a_reference(T... x) {
+    int a = 1;
+    auto l = [&a, x...] { ((a += x), ...); return (a + ... + x); };
+    return l() * 10 + a;
+}
+template <class F, class... T> auto bind(F f, T&&... x) {
+    return [f, ... y = std::forward<T>(x)](auto&&... z) -> decltype(auto) {
+        return f(y..., std::forward<decltype(z)>(z)...);
+    };
+}
+template <class... T> int nested(T... x) {
+    return [... y = x + 1] {
+        return [... z = y + 1] { return [&] { return (0 + ... + z); }(); }()
+            + [=] { return (0 + ... + y); }() + [&y...] { return (0 + ... + y); }();
+    }();
+}
+template <int... I> int of_values() {
+    auto l = [... y = I * 2]<class U>(U k) { int v[] = {y..., k}; return v[1] * 10 + v[2]; };
+    auto m = l;
+    return m(5);
+}
+struct Holder {
+    int m = 3;
+    template <class... T> int f(T... x) {
+        return [this, ... y = x + m] { return m + (0 + ... + y); }() + [*this, ... x = x] { return (m + ... + x); }();
+    }
+};
+template <class... C> struct Packs {
+    template <class... T> static int f(T... x) {
+        return [... y = x + int(sizeof...(C))] { return (0 + ... + y); }();
+    }
+};
+template <class C> struct Tpl {
+    template <class... T> int f(T... x) {
+        C c = 1;
+        auto l = [&c, ... y = x + c] { return (c + ... + y); };
+        return l();
+    }
+    template <class... T> static int all(T... x) { return [... y = x + int(sizeof(C))] { return (0 + ... + y); }(); }
+    template <class... T> int never(T... x) { return [... y = x + 1] { return (0 + ... + y); }(); }
+};
+
+int main() {
+    if (moved(S(1), S(2)) != 30) return 50;
+    if (copies != 0 || moves != 2) return 51;
+    S a(4);
+    if (forwarded(a, S(5)) != 9 || a.k != 4) return 52;
+    if (copies != 1 || moves != 3) return 53;
+    if (computed(1, 2, 3) != 3000 + 357 + 13) return 54;
+    if (computed() != 13) return 55;
+    if (by_reference(1, 2, 3) != 39) return 56;
+    if (beside_a_reference(1, 2, 3) != 137) return 57;
+    if (bind(g, 1, 2)(3) != 123 || bind(g, 1)(2, 3) != 123 || bind(g)(1, 2, 3) != 123) return 58;
+    if (nested(1, 2) != 7 + 5 + 5) return 59;
+    if (of_values<3, 4>() != 85) return 60;
+    if (Holder().f(1, 2) != 3 + 4 + 5 + 6) return 61;
+    if (Tpl<int>().f(1, 2, 3) != 10) return 62;
+    if (Tpl<char>::all(1, 2, 3) != 9) return 63;
+    if (Packs<char, char>::f(1, 2, 3) != 12) return 64;
+    return 42;
+}
