@@ -1,0 +1,8 @@
+// The element is checked as one of the type named: -1 and `n` are narrowed.
+using Z = decltype(sizeof 0);
+int main() {
+    const Z s[] = {-1, 0};
+    int n = 1;
+    decltype(1.5) d[] = {n};
+    return 0;
+}

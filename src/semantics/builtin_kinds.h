@@ -194,6 +194,10 @@ void stamp_float_literal_values(Node& root, const target::TargetInfo& ti);
 // The same for ONE FloatLit (any other node is left alone): what a pass
 // that synthesises a literal after parsing calls (#2574's builtin NaNs).
 void stamp_float_literal_value(Node& lit, const target::TargetInfo& ti);
+// `decltype(sizeof 0)`, `decltype(0)`: the type is known before any name is, so
+// the tree gets it at once — an alias of it is then an alias of a builtin type
+// for every pass that asks. An operand that holds a name keeps its decltype.
+void name_types_of_constant_decltypes(Node& root, const target::TargetInfo& ti);
 // Do two floating literals denote the same value? `float_value` and, for
 // a stamped (soft-format) literal, the exact stamp.
 bool same_float_literal_value(const Node& a, const Node& b);

@@ -2055,6 +2055,16 @@ bool class_converts_to_by_name(const Scope& cls_scope, const Node& target,
     return false;
 }
 
+// The type a `decltype(e)` type-specifier denotes ([dcl.type.decltype]/1), when
+// the authority answers with a value; null otherwise and for any other type.
+NodePtr type_a_decltype_denotes(const Node& t, SymbolTable& st, const Scope* scope) {
+    if (t.kind != NodeKind::DecltypeExpr || t.is_dependent) return nullptr;
+    NodePtr r = infer_decltype_type(t, st, scope);
+    if (!r || r->kind == NodeKind::DecltypeExpr || decltype_answer_not_yet_a_value(t, r.get()))
+        return nullptr;
+    return r;
+}
+
 // Forward decl: `conversion_rank` has two trailing inputs —
 // `allow_udc` suppresses further user-defined-conversion recursion
 // when matching a constructor's parameter type, and `arg_cat` is the
@@ -4861,24 +4871,11 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     // `sizeof` / `nullptr` terminators of `alias_target_type` are
     // reached first by their own arms below and answer the same type.
     {
-        auto reduce_decltype = [&](const Node& t,
-                                   const Scope* sc) -> NodePtr {
-            if (t.kind != NodeKind::DecltypeExpr || t.is_dependent) {
-                return nullptr;
-            }
-            NodePtr r = infer_decltype_type(t, st, sc);
-            if (!r || r->kind == NodeKind::DecltypeExpr
-                || decltype_answer_not_yet_a_value(t, r.get())) {
-                return nullptr;
-            }
-            return r;
-        };
-        if (NodePtr ra = reduce_decltype(arg_type, scope)) {
+        if (NodePtr ra = type_a_decltype_denotes(arg_type, st, scope)) {
             return conversion_rank(*ra, param_type, st, scope, param_scope,
                                     allow_udc, arg_cat);
         }
-        if (NodePtr rp = reduce_decltype(param_type,
-                                         param_scope ? param_scope : scope)) {
+        if (NodePtr rp = type_a_decltype_denotes(param_type, st, param_scope ? param_scope : scope)) {
             return conversion_rank(arg_type, *rp, st, scope, param_scope,
                                     allow_udc, arg_cat);
         }
@@ -12312,8 +12309,15 @@ ListConversion list_conversion(const Node& list, const Node& target,
     const Node* core = list_type_core(t, st, target_scope, registry);
     if (!core) return unknown;
     t = core;
-    auto element = [&](const Node& arg, const Node& param,
+    auto element = [&](const Node& arg, const Node& declared_type,
                        const Scope* ps) -> ListConversion {
+        // A `const` alias of a decltype may stand for a reference, so nothing
+        // below looks through it.
+        const Node* spelled = peel_type_alias_chain(&declared_type, st, ps, registry);
+        while (spelled && spelled->kind == NodeKind::QualifiedType && !spelled->children.empty())
+            spelled = peel_type_alias_chain(spelled->children[0].get(), st, ps, registry);
+        const NodePtr denoted = spelled ? type_a_decltype_denotes(*spelled, st, ps) : nullptr;
+        const Node& param = denoted ? *denoted : declared_type;
         if (arg.kind == NodeKind::InitList)
             return list_conversion(arg, param, st, scope, ps, registry);
         const Node* parameter_core = list_type_core(&param, st, ps, registry);

@@ -1,0 +1,37 @@
+// `using Z = decltype(sizeof 0);` names a type as any alias does: `const Z s[] = {1, 0};`
+// was "array element cannot be initialized from its initializer list".
+using Z = decltype(sizeof 0);
+using I = decltype(0);
+struct A { int a; };
+A made();
+using C = decltype(made());
+int row[2] = {40, 2};
+using R = decltype(row);
+
+int local(int x) { const Z s[] = {40, 2, 0}; return int(s[0] + s[1]) + x; }
+template <Z... S> int pack() { const Z s[] = {S..., 0}; int n = 0; for (Z k = 0; k < sizeof...(S); ++k) n += int(s[k]); return n; }
+template <class T> int of_t() { const decltype(T()) s[] = {T(40), 2}; return int(s[0] + s[1]); }
+template <Z N, Z... S> constexpr Z sum() { const Z s[] = {S..., 0}; Z n = 0; for (Z k = 0; k < sizeof...(S); ++k) n += s[k]; return n + N; }
+int first(Z) { return 1; }
+int first(const char*) { return 2; }
+int listed(I) { return 1; }
+int listed(long) { return 2; }
+
+int main() {
+    if (local(0) != 42) return 50;
+    if (pack<20, 20, 2>() != 42) return 51;
+    if (of_t<int>() != 42 || of_t<long>() != 42) return 52;
+    static_assert(sum<2, 20, 20>() == 42);
+    const decltype(sizeof 0) direct[] = {40, 2};
+    if (direct[0] + direct[1] != 42) return 53;
+    const Z square[2][2] = {{40, 2}, {}};
+    if (square[0][0] + square[0][1] + square[1][1] != 42) return 54;
+    const C objects[] = {{40}, {2}};
+    if (objects[0].a + objects[1].a != 42) return 55;
+    const R rows[1] = {{40, 2}};
+    if (rows[0][0] + rows[0][1] != 42) return 56;
+    if (first(1) != 1 || listed({1}) != 1) return 57;
+    const decltype(nullptr) nulls[] = {nullptr, nullptr};
+    if (nulls[1] != nullptr) return 58;
+    return 42;
+}

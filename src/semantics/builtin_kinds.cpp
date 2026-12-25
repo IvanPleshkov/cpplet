@@ -1,5 +1,6 @@
 #include "semantics/builtin_kinds.h"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -7,6 +8,7 @@
 #include "ir/softfloat.h"
 
 #include "parser/literal_value.h"
+#include "semantics/ast_helpers.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -448,6 +450,49 @@ void stamp_float_literal_values(Node& root, const TargetInfo& ti) {
         stamp_float_literal_value(*n, ti);
         for (auto& c : n->children)
             if (c) work.push_back(c.get());
+    }
+}
+
+namespace {
+bool built_of_literals_and_builtin_types(const Node& n) {
+    switch (n.kind) {
+    case NodeKind::IntegerLit: case NodeKind::BoolLit: case NodeKind::CharLit: case NodeKind::FloatLit:
+    case NodeKind::NullPtrLit: case NodeKind::BuiltinType:
+        return true;
+    case NodeKind::ParenExpr: case NodeKind::PointerType: case NodeKind::QualifiedType:
+    case NodeKind::SizeofExpr: case NodeKind::SizeofType:
+        return !n.children.empty() && std::all_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
+            return c && built_of_literals_and_builtin_types(*c); });
+    default:
+        return false;
+    }
+}
+
+NodePtr type_of_constant_decltype(const Node& n, const TargetInfo& ti) {
+    if (n.kind != NodeKind::DecltypeExpr || n.children.size() != 1 || !n.children[0]
+        || !built_of_literals_and_builtin_types(*n.children[0])) return nullptr;
+    const Node& operand = *ast_helpers::peel_parens(n.children[0].get());
+    NodePtr type;
+    if (operand.kind == NodeKind::SizeofExpr || operand.kind == NodeKind::SizeofType) {
+        type = size_t_type_node(n, ti);
+    } else if (operand.kind == NodeKind::IntegerLit) {
+        if (const std::optional<IntKind> k = integer_literal_kind_of(operand, ti)) type = int_kind_type_node(*k, n);
+    }
+    if (type) type->tu_order = n.tu_order;
+    return type;
+}
+}  // namespace
+
+void name_types_of_constant_decltypes(Node& root, const TargetInfo& ti) {
+    std::vector<Node*> work{&root};
+    while (!work.empty()) {
+        Node* const n = work.back();
+        work.pop_back();
+        for (auto& c : n->children) {
+            if (!c) continue;
+            if (NodePtr type = n->kind == NodeKind::MemberAccess ? nullptr : type_of_constant_decltype(*c, ti)) c = std::move(type);
+            else work.push_back(c.get());
+        }
     }
 }
 

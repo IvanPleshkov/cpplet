@@ -1,0 +1,7 @@
+// An element of an array of `decltype(S())` is an `S`, which takes no number.
+struct S {};
+using C = decltype(S());
+int main() {
+    const C c[] = {1};
+    return 0;
+}
