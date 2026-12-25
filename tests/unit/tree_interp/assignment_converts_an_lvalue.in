@@ -1,0 +1,100 @@
+// `x = k` for a class without an `operator=` of its own is `x = C(k)`: the constructor
+// is chosen for the operand as it is written ([over.best.ics]/4), so an lvalue takes
+// `C(const int&)` and only an rvalue `C(int&&)`.
+template <class T> constexpr int vt = 5;
+
+struct C {
+    int v = 0;
+    C() {}
+    C(const int& x) : v(x * 10) {}
+    C(int&& x) : v(x) {}
+};
+struct P {
+    const int* p;
+    P(const int& x) : p(&x) {}
+    P(int&&) : p(nullptr) {}
+};
+template <class T> constexpr bool is_lvalue = false;
+template <class T> constexpr bool is_lvalue<T&> = true;
+struct Any {
+    bool lvalue;
+    unsigned long size;
+    Any() : lvalue(false), size(0) {}
+    template <class T> Any(T&& t) : lvalue(is_lvalue<T>), size(sizeof(t)) {}
+};
+struct Text {
+    int n = 0;
+    Text() {}
+    template <int N> Text(const char (&)[N]) : n(N) {}
+};
+struct Holder {
+    C c;
+    void set(int k) { c = k; }
+    int field = 6;
+    void copy() { c = field; }
+};
+struct Bits { int b : 4; };
+enum E { e = 3 };
+struct W {
+    int v;
+    W(const E& x) : v(x * 10) {}
+    W(E&& x) : v(x) {}
+};
+int prvalue() { return 5; }
+template <class T> int assigned(T k) { C x; x = k; return x.v; }
+
+int main() {
+    C x;
+    int k = 5;
+    x = k;
+    if (x.v != 50) return 50;
+    x = 5;
+    if (x.v != 5) return 51;
+    const int& r = k;
+    x = r;
+    if (x.v != 50) return 52;
+    x = static_cast<int&&>(k);
+    if (x.v != 5) return 53;
+    int a[2] = {6, 7};
+    x = a[1];
+    if (x.v != 70) return 54;
+    x = prvalue();
+    if (x.v != 5) return 55;
+    x = vt<int>;
+    if (x.v != 50) return 56;
+    x = k + 1;
+    if (x.v != 6) return 57;
+    x = k ? k : a[0];
+    if (x.v != 50) return 58;
+    P p(1);
+    p = k;
+    if (p.p != &k) return 59;
+    Any any;
+    long l = 1;
+    any = l;
+    if (!any.lvalue || any.size != sizeof(long)) return 60;
+    any = 'a';
+    if (any.lvalue || any.size != 1) return 61;
+    Text t;
+    t = "ab";
+    if (t.n != 3) return 62;
+    Holder h;
+    h.set(4);
+    if (h.c.v != 40) return 63;
+    h.copy();
+    if (h.c.v != 60) return 64;
+    Bits b{3};
+    x = b.b;
+    if (x.v != 30) return 65;
+    E en = e;
+    W w(e);
+    w = en;
+    if (w.v != 30) return 66;
+    w = e;
+    if (w.v != 3) return 67;
+    if (assigned(5) != 50) return 68;
+    C* q = &x;
+    (*q = k).v += 1;
+    if (x.v != 51) return 69;
+    return 42;
+}
