@@ -6878,6 +6878,44 @@ bool nttp_arg_needs_value_fold(const Node& a, const target::TargetInfo& ti) {
     return semantics::fold_template_arg(a, ti) == nullptr;
 }
 
+// `size` of `static constexpr int size = TS<T>::value;` in an instance, whose
+// initializer the folds by name do not read (a partial specialization of `TS` gives
+// the value): written as `(int)TS<X<2>>::value`, which they fold as any argument.
+bool spell_out_member_constants(NodePtr& n) {
+    if (!n || n->kind == NodeKind::TemplateArgList || n->kind == NodeKind::SizeofExpr || n->kind == NodeKind::DecltypeExpr
+        || n->kind == NodeKind::NoexceptExpr || n->kind == NodeKind::LambdaExpr || n->kind == NodeKind::RequiresExpr
+        || (n->kind == NodeKind::UnaryOp && n->punct_id == PunctuatorId::Amp)) return false;
+    if (!names_per_instance_static_member(*n)) {
+        bool any = false;
+        for (auto& c : n->children) any = spell_out_member_constants(c) || any;
+        return any;
+    }
+    const Declaration& d = *n->resolved_decl;
+    const Node* const var = d.ast_node;
+    if (!d.member_specializations.empty() || !var || var->kind != NodeKind::VarDecl || var->children.size() != 3
+        || !var->children[0] || !var->children[2]) return false;
+    const Node* type = var->children[0].get();
+    if (!d.is_constexpr && !(type->kind == NodeKind::QualifiedType && type->keyword_id == KeywordId::Const)) return false;
+    for (int hop = 0; type && hop < 64; ++hop) {
+        type = ast_helpers::peel_cv(type);
+        const Node* const next = value_category::alias_hop_through_pin(type);
+        if (!next) break;
+        type = next;
+    }
+    const Node* init = var->children[2].get();
+    if (init->kind == NodeKind::InitList && init->children.size() == 1) init = init->children[0].get();
+    if (!type || type->kind != NodeKind::BuiltinType || !init || init->kind == NodeKind::InitList
+        || tree_has_dependent_name_ref(*init)) return false;
+    auto cast = std::make_unique<Node>();
+    cast->kind = NodeKind::CastExpr;
+    cast->start_loc = n->start_loc;
+    cast->end_loc = n->end_loc;
+    cast->children.push_back(deep_copy(*type));
+    cast->children.push_back(deep_copy(*init));
+    n = std::move(cast);
+    return true;
+}
+
 // One argument slot `a` that `nttp_arg_wants_evaluation` has already
 // accepted, folded to its VALUE: replaced only when the folds produce a
 // literal, so the slot is either its value or exactly what it was.
@@ -6899,6 +6937,7 @@ bool fold_nttp_slot_to_value(NodePtr& a, SymbolTable& st,
     // after that. Same order here, to a fixpoint — the structural
     // signature stops changing — not a fixed count.
     std::string before;
+    int spelled_out = 0;
     for (;;) {
         semantics::fold_intrinsics(wrapper, st);
         semantics::fold_variable_templates_in(wrapper, sources, &st);
@@ -6909,7 +6948,7 @@ bool fold_nttp_slot_to_value(NodePtr& a, SymbolTable& st,
         }
         std::string after;
         structural_signature(*wrapper.children[0], after);
-        if (after == before) break;
+        if (after == before && (spelled_out++ == 16 || !spell_out_member_constants(wrapper.children[0]))) break;
         before = std::move(after);
     }
     if (wrapper.children.size() == 1 && wrapper.children[0]
@@ -7027,6 +7066,10 @@ void expand_integer_seq(NodePtr& slot, SymbolTable& st, const Node* tu_root) {
     wrapper.start_loc = slot->start_loc;
     wrapper.end_loc = slot->end_loc;
     wrapper.children.push_back(deep_copy(*slot));
+    // The length is the last argument of each of the names.
+    Node& args = *wrapper.children[0]->children[1];
+    if (!args.children.empty() && args.children.back() && nttp_arg_needs_value_fold(*args.children.back(), st.target_info()))
+        (void)fold_nttp_slot_to_value(args.children.back(), st, tu_root);
     semantics::fold_variable_templates_in(wrapper, sources, &st);
     semantics::fold_intrinsics(wrapper, st);
     if (wrapper.children.size() == 1 && wrapper.children[0]
@@ -7079,6 +7122,22 @@ void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
     }
 }
 
+// `static constexpr decltype(g()) size = K;` in an instance: the value of such a
+// constant is asked by its type, so a builtin one is written out.
+void name_decltypes_of_constant_members(Node& n, SymbolTable& st) {
+    for (auto& c : n.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::ClassBody || c->kind == NodeKind::ClassDecl || c->kind == NodeKind::DeclModifierList)
+            name_decltypes_of_constant_members(*c, st);
+        if (c->kind != NodeKind::VarDecl || c->children.size() < 3 || !c->children[0]) continue;
+        NodePtr* type = &c->children[0];
+        while (*type && (*type)->kind == NodeKind::QualifiedType && !(*type)->children.empty()) type = &(*type)->children[0];
+        if (!*type || (*type)->kind != NodeKind::DecltypeExpr || tree_has_dependent_name_ref(**type)) continue;
+        NodePtr named = infer_decltype_type(**type, st, st.scope_for(&n), st.instance_registry());
+        if (named && named->kind == NodeKind::BuiltinType) *type = std::move(named);
+    }
+}
+
 // #3175 — every non-type argument slot of `n` that names this
 // instance's own static member (`names_per_instance_static_member`,
 // read AFTER the instance's names are re-pinned to its declarations),
@@ -7091,7 +7150,9 @@ void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
 void fold_per_instance_member_args(Node& n, SymbolTable& st,
                                    const Node* tu_root) {
     for (auto& c : n.children) {
-        if (c) fold_per_instance_member_args(*c, st, tu_root);
+        if (!c) continue;
+        fold_per_instance_member_args(*c, st, tu_root);
+        expand_integer_seq(c, st, tu_root);   // its length may name the instance's own `c::size`
     }
     if (n.kind != NodeKind::TemplateId || n.children.size() < 2
         || !n.children[1]
@@ -12987,9 +13048,11 @@ Instance* materialize_one(const Node& template_decl,
                 // requirement rule (a) does not need: a reference /
                 // pointer NTTP legitimately names its object.
                 const Node* ty = p->children[0].get();
-                while (ty && ty->kind == NodeKind::QualifiedType
-                       && !ty->children.empty()) {
-                    ty = ty->children[0].get();
+                for (int hop = 0; ty && hop < 64; ++hop) {
+                    ty = ast_helpers::peel_cv(ty);
+                    const Node* const next = value_category::alias_hop_through_pin(ty);
+                    if (!next) break;   // `std::size_t N`
+                    ty = next;
                 }
                 if (!ty || ty->kind != NodeKind::BuiltinType) continue;
                 const Declaration* d = v.resolved_decl;
@@ -13019,6 +13082,7 @@ Instance* materialize_one(const Node& template_decl,
                     || (home->owning_decl
                         && home->owning_decl->is_specialization);
                 if (!per_instance) continue;
+                if (std::string value; canonical::spell_nttp_argument(v, *p, value, st.target_info())) continue;
                 bad_param.assign(p->children[1]->text);
                 std::string spelled;
                 if (!canonical::spell(v, spelled, st.target_info())) spelled = "<unspellable>";
@@ -14389,6 +14453,7 @@ Instance* materialize_one(const Node& template_decl,
     // a non-type argument is its VALUE, and the name is only a
     // stand-in for it. ONE folder serves both sides.
     if (registry.root_ast()) {
+        name_decltypes_of_constant_members(*inst->tree, st);
         fold_per_instance_member_args(*inst->tree, st, registry.root_ast());
     }
     {

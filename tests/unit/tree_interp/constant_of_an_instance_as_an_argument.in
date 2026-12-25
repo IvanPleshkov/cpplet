@@ -1,0 +1,65 @@
+// `static constexpr Z size = …; P<size> p;` in a class template: the value of `size` in each
+// instance makes the key. With `using Z = decltype(sizeof 0);` and a sum both classes had one
+// `P<size>`, silently of the first size; a value that a partial specialization gives was refused.
+using Z = decltype(sizeof 0);
+template <Z N> struct P { char o[N]; };
+template <int N> struct Q { char o[N]; static constexpr int v = N; };
+template <int N> int counted() { static int k = N; return k; }
+
+template <class... T> struct Sum { static constexpr Z size = (sizeof(T) + ... + 0); static constexpr P<size> p = {}; };
+
+int two();
+template <int K> struct Typed {
+    static constexpr decltype(K) a = K;
+    static constexpr decltype(sizeof 0) b = K;
+    static constexpr decltype(two()) c = K;
+    Q<a> qa; Q<b> qb; Q<c> qc;
+};
+template <class T, int K> struct Dependent { static constexpr decltype(T()) size = K; Q<size> q; };
+
+template <class T> struct TS;                       // a trait by a partial specialization
+template <int N> struct X {};
+template <int N> struct TS<X<N>> { static constexpr int value = N; };
+template <class T> struct TS<T*> { static constexpr int value = sizeof(T); };
+template <class T, T V> struct constant { static constexpr T value = V; };
+template <class T> struct size_of;                  // as std::tuple_size: inherited, of a named type
+template <class... T> struct list {};
+template <class... T> struct size_of<list<T...>> : constant<Z, sizeof...(T)> {};
+
+template <class T> struct One {
+    static constexpr int size = TS<T>::value;
+    static constexpr int more = size + 1;
+    static const int plain = TS<T>::value;
+    static constexpr unsigned char narrow{TS<T>::value};
+    static constexpr bool some = TS<T>::value;
+    Q<size> a; Q<more> b; Q<size + 1> c; Q<plain> d; Q<narrow> e; Q<some> f;
+    static int call() { return counted<size>(); }
+    static constexpr int member = Q<size>::v;
+};
+template <class... L> struct All {
+    static constexpr Z size = (size_of<L>::value + ... + 0);
+    static constexpr int cast = (int)size_of<list<L...>>::value;
+    P<size> p; Q<cast> q;
+};
+
+int main() {
+    if (sizeof(Sum<char, char>::p) != 2 || sizeof(Sum<char, char, char>::p) != 3) return 50;
+    if (sizeof(Typed<2>) != 6 || sizeof(Typed<3>) != 9) return 51;
+    if (sizeof(Dependent<int, 2>) != 2 || sizeof(Dependent<long, 3>) != 3) return 52;
+    using A = One<X<2>>;
+    using B = One<X<3>>;
+    if (sizeof(A::a) != 2 || sizeof(B::a) != 3) return 53;
+    if (sizeof(A::b) != 3 || sizeof(B::b) != 4) return 54;
+    if (sizeof(A::c) != 3 || sizeof(B::c) != 4) return 55;
+    if (sizeof(A::d) != 2 || sizeof(B::d) != 3) return 56;
+    if (sizeof(A::e) != 2 || sizeof(B::e) != 3) return 57;
+    if (sizeof(A::f) != 1 || sizeof(B::f) != 1) return 58;
+    if (A::call() != 2 || B::call() != 3) return 59;
+    if (A::member != 2 || B::member != 3) return 60;
+    if (sizeof(One<short*>::a) != 2) return 61;
+    using L = list<int>;
+    using M = list<int, int>;
+    if (sizeof(All<L, M>::p) != 3 || sizeof(All<M, M>::p) != 4) return 62;
+    if (sizeof(All<L, M>::q) != 2 || sizeof(All<L, L, L>::q) != 3) return 63;
+    return 42;
+}

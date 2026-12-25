@@ -1062,6 +1062,7 @@ struct TargetMaps {
     mutable bool template_arg_converted = false;
     mutable const Node* next_arg_params = nullptr;
     mutable const Node* next_arg_list = nullptr;
+    mutable bool next_arg_list_is_integer_seq = false;
     mutable int alias_target_depth = 0;
     // The ArgList `rewrite` visits next, when only the values in it are read.
     mutable const Node* read_for_value = nullptr;
@@ -4754,6 +4755,13 @@ NodePtr bool_member_value(const Node* declared, NodePtr value) {
 // parameter (`const __underlying_type(S)` parses today as a function
 // type whose return type is the bare NAME `__underlying_type`).
 bool has_unbound_name(const Node& n) {
+    // `std::integral_constant`: the name found is what is bound.
+    if (n.kind == NodeKind::QualifiedName && !n.children.empty() && n.children.back()
+        && (n.resolved_decl || n.children.back()->resolved_decl)) {
+        for (const auto& c : n.children)
+            if (c && c->kind != NodeKind::NameRef && has_unbound_name(*c)) return true;
+        return false;
+    }
     if (n.kind == NodeKind::NameRef && !n.resolved_decl && !n.is_dependent) {
         return true;
     }
@@ -5764,8 +5772,13 @@ NodePtr try_inline_class_member(
                                                  mapping, pack_map,
                                                  *maps.st, *maps.ti);
         if (!via_base) return nullptr;
+        // The parameter's type is the one the value takes.
+        const bool typed_by_parameter = maps.template_arg_slot && maps.template_arg_param
+            && !nttp_type_is_deduced(*maps.template_arg_param);
         if (const Declaration* const member = static_member_of_plain_class(*via_base)) {
             via_base->children.back()->resolved_decl = const_cast<Declaration*>(member);
+            if (typed_by_parameter && maps.template_arg_param->kind != NodeKind::ReferenceType)
+                if (NodePtr value = fold_template_arg(*via_base, *maps.st)) return value;
             return via_base;
         }
         ++maps.inherited_read_depth;
@@ -5774,16 +5787,19 @@ NodePtr try_inline_class_member(
                                                 &base_member_type);
         --maps.inherited_read_depth;
         if (!value) return nullptr;
-        // The parameter's type is the one the value takes.
-        if (maps.template_arg_slot && maps.template_arg_param
-            && !nttp_type_is_deduced(*maps.template_arg_param)) {
+        if (typed_by_parameter) {
             if (member_type_out) *member_type_out = base_member_type;
             return value;
         }
-        const Node* const base_type = ast_helpers::peel_cv(base_member_type);
+        const Node* base_type = ast_helpers::peel_cv(base_member_type);
+        for (const Node* seen = nullptr; base_type && base_type != seen; ) {   // `size_t`
+            seen = base_type;
+            base_type = ast_helpers::peel_cv(peel_type_alias_chain(base_type, *maps.st, nullptr, maps.st->instance_registry()));
+        }
         NodePtr kept;
-        if (base_type && base_type->kind == NodeKind::BuiltinType
-            && semantics::int_kind_of(*base_type) == target::IntKind::Int) {
+        const std::optional<target::IntKind> kind = base_type && base_type->kind == NodeKind::BuiltinType
+            ? semantics::int_kind_of(*base_type) : std::nullopt;
+        if (kind && *kind != target::IntKind::Bool) {
             // An `int`, whatever its initializer is: `(int)sizeof(T)`.
             kept = std::make_unique<Node>();
             kept->kind = NodeKind::CastExpr;
@@ -5799,7 +5815,14 @@ NodePtr try_inline_class_member(
         if (kept && member_type_out) *member_type_out = base_member_type;
         return kept;
     }
-    if (member_type_out) *member_type_out = member_type;
+    if (member_type_out) {
+        *member_type_out = member_type;
+        // `static constexpr T value = v;` of `integral_constant<int, 2>` is an `int`.
+        const Node* const spelled = member_type ? ast_helpers::peel_cv(member_type) : nullptr;
+        const auto bound = spelled && spelled->kind == NodeKind::NameRef ? mapping.find(spelled->text) : mapping.end();
+        if (bound != mapping.end() && bound->second && maps.st)
+            *member_type_out = maps.st->adopt_synth_node(deep_copy(*bound->second));
+    }
     SubstitutionResult sub = substitute(*init, mapping, pack_map, *maps.ti);
     if (!sub.ok || !sub.tree || runs(sub.tree.get())) return nullptr;
     // #2359: nullptr_t -> member pointer needs contextual initialization.
@@ -8187,6 +8210,8 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         maps.next_arg_list = nullptr;
         maps.next_arg_params = nullptr;
     }
+    // `__make_integer_seq<S, T, N>` has no declaration: `N` is a `T`.
+    const bool integer_seq = std::exchange(maps.next_arg_list_is_integer_seq, false) && n.children.size() == 3;
     const Node* const operator_around = maps.operator_of_slot;
     maps.operator_of_slot = nullptr;
     const Node* nttp_default = n.kind == NodeKind::TemplateNonTypeParam
@@ -8212,6 +8237,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             ++maps.template_arg_nesting;
             maps.template_arg_slot = true;
             if (nttp_default) maps.template_arg_param = n.children[0].get();
+            else if (integer_seq && i == 2) maps.template_arg_param = n.children[1].get();
             else template_arg_binds(arg_params, i, &maps.template_arg_param);
         } else if (value_slot_fixes_a_type(n, i)) {
             ++maps.template_arg_nesting;
@@ -8532,6 +8558,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             && n.children[i]->kind == NodeKind::TemplateArgList) {
             maps.next_arg_list = n.children[i].get();
             maps.next_arg_params = template_param_list_of(n);
+            maps.next_arg_list_is_integer_seq = template_id_name(n) == "__make_integer_seq";
         }
         if (n.children[i]) {
             if (n.kind == NodeKind::CallExpr && i == 1
