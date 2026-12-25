@@ -1,0 +1,42 @@
+// Which function an operator with a type-dependent operand calls is decided when the
+// template is instantiated ([temp.dep.candidate]/1): `a == b` in `eq` finds the operator
+// declared after it, by the arguments, and not only what the template itself could see.
+template <class T> struct W { T v; };
+template <class T> int operator==(const W<T>&, const W<T>&) { return 1; }
+template <class T> int operator+(const W<T>&, int) { return 2; }
+template <class T> int operator-(const W<T>&) { return 3; }
+template <class T> struct Seq { T v; int operator[](T) const { return 4; } int operator++(int) { return 5; } };
+
+template <class T> int eq(W<T> a, W<T> b) { return a == b; }
+template <class T> int plus(W<T> a) { return a + 1; }
+template <class T> int minus(W<T> a) { return -a; }
+template <class T> int at(Seq<T> s, T i) { return s[i]; }
+template <class T> int post(Seq<T> s) { return s++; }
+template <class T> int plain(T a, T b) { return (a == b) + (a + 1) * 10 - -a; }
+template <class T> struct In {
+    template <class U> static int both(T a, U b) { return a == b; }
+    int one(T a) { auto r = a + 1; return r; }
+};
+template <class T> constexpr bool can_eq = requires(T a) { a == a; };
+
+struct X { int n; };
+int operator==(const W<X>&, const W<X>&) { return 11; }
+int operator+(const W<X>&, int) { return 12; }
+int operator-(const W<X>&) { return 13; }
+int operator==(X, long) { return 14; }
+int operator+(X, int) { return 15; }
+template <> struct Seq<X> { X v; int operator[](X) const { return 16; } int operator++(int) { return 17; } };
+
+int main() {
+    W<int> i{1}; W<X> x{{1}};
+    if (eq(i, i) != 1 || eq(x, x) != 11) return 50;
+    if (plus(i) != 2 || plus(x) != 12) return 51;
+    if (minus(i) != 3 || minus(x) != 13) return 52;
+    if (at(Seq<int>{1}, 1) != 4 || at(Seq<X>{{1}}, X{1}) != 16) return 53;
+    if (post(Seq<int>{1}) != 5 || post(Seq<X>{{1}}) != 17) return 54;
+    if (plain(2, 2) != 33 || plain(2.0, 3.0) != 32) return 55;
+    if (In<int>::both(1, 1L) != 1 || In<X>::both(X{1}, 1L) != 14) return 56;
+    if (In<int>().one(4) != 5 || In<X>().one(X{1}) != 15) return 57;
+    if (!can_eq<int> || can_eq<X> || !can_eq<W<X>>) return 58;
+    return 42;
+}

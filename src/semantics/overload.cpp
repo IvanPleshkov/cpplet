@@ -1160,6 +1160,9 @@ thread_local bool g_record_unviable = false;
 // an UNINSTANTIATED template body is ranked against arguments that do
 // not exist yet, so the verdict never fires there.
 thread_local int g_template_body_depth = 0;
+// Template heads around the node the walk stands at, in the tree it walks: the body of an
+// instance starts at none, also when a pick inside a template makes that instance.
+thread_local int g_pattern_depth = 0;
 // Failed deduction inside a requirement is a requirement failure, not a
 // diagnostic at its enclosing declaration.
 thread_local int g_requirement_depth = 0;
@@ -25072,6 +25075,16 @@ bool rewrite_range_for_to_array(SymbolTable& st, InstanceRegistry& registry,
     return true;
 }
 
+// Is `n` an operator of a template with an operand whose type depends on the parameters?
+// Which function it calls is a question for the instance ([temp.dep.candidate]/1).
+bool waits_for_instantiation(const Node& n) {
+    if (g_pattern_depth == 0) return false;
+    if (n.kind != NodeKind::BinaryOp && n.kind != NodeKind::UnaryOp && n.kind != NodeKind::PostfixUnaryOp
+        && n.kind != NodeKind::SubscriptExpr) return false;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && expr_is_dependent_in_pattern(*c); });
+}
+
 void walk(SymbolTable& st,
           InstanceRegistry& registry,
           Diagnostics& diagnostics,
@@ -25091,7 +25104,7 @@ void walk(SymbolTable& st,
     // walk runs with recording DISARMED (`resolve_one_instance_tree`,
     // eager instantiation vs [temp.inst]/3, #1398).
     const bool tpl_wrapper = (node.kind == NodeKind::TemplateDecl);
-    if (tpl_wrapper) ++g_template_body_depth;
+    if (tpl_wrapper) ++g_template_body_depth, ++g_pattern_depth;
     const bool decltype_operand = node.kind == NodeKind::DecltypeExpr;
     if (decltype_operand) ++g_decltype_depth;
     const bool requirement = node.kind == NodeKind::RequiresExpr;
@@ -25109,7 +25122,7 @@ void walk(SymbolTable& st,
         walk(st, registry, diagnostics, *c, here);
     }
     resolve_arrow_receiver(st, registry, diagnostics, node, here);
-    if (tpl_wrapper) --g_template_body_depth;
+    if (tpl_wrapper) --g_template_body_depth, --g_pattern_depth;
     if (requirement) --g_requirement_depth;
     if (decltype_operand) --g_decltype_depth;
     if (mute) --g_verdict_mute_depth;
@@ -25290,6 +25303,8 @@ void walk(SymbolTable& st,
                 ++resolve_overloads_change_count;
             }
         }
+    } else if (waits_for_instantiation(node)) {
+        // The instance's walk picks the function.
     } else if (node.kind == NodeKind::BinaryOp && node.children.size() == 2) {
         std::vector<const Node*> args = {
             node.children[0].get(), node.children[1].get()
@@ -35576,6 +35591,10 @@ static void resolve_one_instance_tree(SymbolTable& st,
         InstanceBody() { ++g_instance_body_depth; }
         ~InstanceBody() { --g_instance_body_depth; }
     } instance_body;
+    struct OutsideTemplates {
+        int heads = std::exchange(g_pattern_depth, 0);
+        ~OutsideTemplates() { g_pattern_depth = heads; }
+    } outside_templates;
     // #1701 — the discarded arm of an `if constexpr` whose condition
     // is already a constant is removed BEFORE the walk can pick (and
     // instantiate) through it ([stmt.if]/2).
