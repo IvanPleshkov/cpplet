@@ -1,0 +1,35 @@
+// [temp.inst]/2: `Same<typename M<I>::type, X&>` where the member type is `decltype(*i)`
+// for an `i` of the class that `Holds<X>::iterator` names: it needs `ByRef<X>` first.
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+template <class T> T&& dv();
+template <class T> T val(T);
+template <class T> struct ByRef { T& operator*() const; };
+template <class T> struct Holds { using iterator = ByRef<T>; };
+template <class T> struct List { struct It { T& operator*() const; }; };
+
+template <class T> struct M { using type = decltype(*dv<T>()); };
+template <class T> using m = typename M<T>::type;
+template <class T> struct V { using type = decltype(val(*dv<T&>())); };
+template <class T> using v = typename V<T>::type;
+template <class... A> struct Pair { static constexpr bool v = false; };
+template <class A> struct Pair<A, A&> { static constexpr bool v = true; };
+
+template <class X> bool member() { using I = typename Holds<X>::iterator; return Same<typename M<I>::type, X&>::v; }
+template <class X> bool alias() { using I = typename Holds<X>::iterator; return Same<m<I>, X&>::v; }
+template <class X> bool call() { using I = typename Holds<X>::iterator; return Same<typename V<I>::type, X>::v; }
+template <class X> bool call_alias() { using I = typename Holds<X>::iterator; return Same<v<I>, X>::v; }
+template <class X> bool nested() { using I = typename List<X>::It; return Same<m<I>, X&>::v; }
+template <class X> bool two() { using J = typename Holds<X>::iterator; { using I = J; return Same<m<I>, X&>::v; } }
+template <class X> bool pack() { using I = typename Holds<X>::iterator; return Pair<X, m<I>>::v; }
+
+int main() {
+    if (!member<int>()) return 50;
+    if (!alias<int>()) return 51;
+    if (!call<int>()) return 52;
+    if (!call_alias<int>()) return 53;
+    if (!nested<int>()) return 54;
+    if (!two<int>()) return 55;
+    if (!pack<int>()) return 56;
+    return 42;
+}

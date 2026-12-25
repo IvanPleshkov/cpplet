@@ -12547,6 +12547,16 @@ static bool expands_with_own_pack(const Node& member, const SubstitutionPackMap&
     return mixed(member);
 }
 
+// Is an id of an alias template in `n` that cannot be replaced by its type yet?
+bool holds_waiting_alias_id(const Node& n, SymbolTable& st) {
+    if (n.kind == NodeKind::TemplateId && template_id_names_alias_template(n) && args_are_concrete(n)) {
+        const NodePtr type = try_reduce_alias_template_id(n, st);
+        return !type || subtree_has_decltype(*type);
+    }
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && holds_waiting_alias_id(*c, st); });
+}
+
 // Single-instance materialisation: substitute, register, alias. Does
 // NOT scan the new instance body for nested instantiations — that's
 // the caller's job. Returns the materialised Instance (which the
@@ -12802,6 +12812,12 @@ Instance* materialize_one(const Node& template_decl,
     // `spell_canonical`'s ordinary shape bail, which still falls back
     // to `synth_template_id`.
     auto refuse_no_identity = [&](const NoIdentityArg& n) {
+        // `M<I>::type` may be the type of an expression over a class that another
+        // request makes: this one waits as long as the others get on.
+        if (spec_pick_wait) {
+            *spec_pick_wait = true;
+            return nullptr;
+        }
         registry.note_refused_no_identity(&template_decl);
         if (std::getenv("CPPLET_DBG_CHAIN")) {
             std::fprintf(stderr,
@@ -12814,6 +12830,16 @@ Instance* materialize_one(const Node& template_decl,
         }
         return nullptr;
     };
+    if (spec_pick_wait) {
+        const auto waits = [&](const Node* arg) { return arg && holds_waiting_alias_id(*arg, st); };
+        if (std::any_of(mapping.begin(), mapping.end(), [&](const auto& bound) { return waits(bound.second); })
+            || std::any_of(pack_mapping.begin(), pack_mapping.end(), [&](const auto& bound) {
+                   return std::any_of(bound.second.begin(), bound.second.end(), waits);
+               })) {
+            *spec_pick_wait = true;
+            return nullptr;
+        }
+    }
     if (!spell_canonical(template_decl, mapping, st, pack_mapping, canonical,
                           &noid)) {
         if (noid.hit) return refuse_no_identity(noid);
