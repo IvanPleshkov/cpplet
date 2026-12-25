@@ -1,0 +1,45 @@
+// [expr.unary.op]/10: `~f()` in an initializer of a class body is the complement of a call,
+// not a destructor.
+constexpr unsigned one() { return 1; }
+constexpr int f(int x) { return x; }
+constexpr int two(int x, int y) { return x - y; }
+constexpr int N = 4;
+namespace n { constexpr int f(int x) { return x + 1; } constexpr int a = ~f(N); }
+template <class T> constexpr T id(T x) { return x; }
+struct A {
+    static constexpr unsigned l = ~one();
+    static constexpr int k = 3 + ~f(4);
+    static constexpr int m = N * ~f(N);
+    static constexpr int o = N & ~f(1);
+    static constexpr bool p = true && ~f(6);
+    static constexpr int q = true ? 1 : ~f(5);
+    static constexpr int r = ~two(N, 1), s = ~n::f(N), t = ~id<int>(3);
+    int x = ~f(N);
+    int y{~f(2)};
+    int z : 1 + ~f(-5);
+    int d[~f(-4)];
+    ~A();
+public:
+    A(int = ~f(8)) : w(~f(9)) {}
+    int w;
+    int h(int v = ~f(1)) { return v; }
+};
+int ends = 0;
+A::~A() { ++ends; }
+template <class T> struct B { static constexpr T k = ~f(sizeof(T)); static constexpr T c = ~T(3); public: ~B() = default; };
+int main() {
+    {
+        A a;
+        if (A::l != 4294967294u) return 50;
+        if (A::k != -2 || A::m != -20 || A::o != 4) return 51;
+        if (!A::p || A::q != 1) return 52;
+        if (A::r != -4 || A::s != -6 || A::t != -4) return 53;
+        if (a.x != -5 || a.y != -3) return 54;
+        a.z = 7;
+        if (a.z != 7 || sizeof(a.d) != 3 * sizeof(int)) return 55;
+        if (a.w != -10 || a.h() != -2) return 56;
+    }
+    if (ends != 1) return 57;
+    if (n::a != -6 || B<int>::k != -5 || B<short>::c != -4) return 58;
+    return 42;
+}

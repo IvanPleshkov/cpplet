@@ -2844,6 +2844,26 @@ inline bool punct_pins_operator_call(PunctuatorId p) {
     }
 }
 
+// `static constexpr unsigned m = ~one();`, `int n = a * ~f(4);`,
+// `int b : ~f(-5);`: the `~` at `i` follows an operator, so it is the
+// complement and names no destructor.
+inline bool tilde_is_complement(const Node& p, std::size_t i) {
+    const Node* before = peek_prev_alive(p, i);
+    if (!before || before->kind != NodeKind::TokenPunct) return false;
+    switch (before->punct_id) {
+        case PunctuatorId::Semicolon: return false;
+        case PunctuatorId::Star:
+        case PunctuatorId::Amp:
+        case PunctuatorId::LogicalAnd: return true;
+        case PunctuatorId::Colon: {   // `public: ~S();`
+            const Node* access = peek(p, i, -2);
+            return !is_kw(access, KeywordId::Public) && !is_kw(access, KeywordId::Protected)
+                && !is_kw(access, KeywordId::Private);
+        }
+        default: return punct_pins_operator_call(before->punct_id);
+    }
+}
+
 // #3058 — the punctuators that pin an `operator` keyword as a CALLEE
 // only inside an EXPRESSION frame: a function or lambda body, or a
 // paren / bracket group, where no operator declarator can stand.

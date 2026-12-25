@@ -18,7 +18,7 @@ public:
     bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Tilde; }
     std::size_t lookforward() const override { return 7; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!at_member_decl_start(p, i)) return {};
+        if (!at_member_decl_start(p, i) || tilde_is_complement(p, i)) return {};
         const Node* tilde = peek(p, i);
         const Node* n = peek(p, i, 1);
         const Node* pg = peek(p, i, 2);

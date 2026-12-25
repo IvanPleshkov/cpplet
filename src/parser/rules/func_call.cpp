@@ -591,7 +591,7 @@ public:
                 || (i >= 2
                      && is_punct(peek(p, i, -2),
                                    PunctuatorId::ScopeResolution)));
-            if (dtor_ctx) return {};
+            if (dtor_ctx && !tilde_is_complement(p, index_alive_offset(p, i, -1))) return {};
         }
         // `Type :: f(...)` — the callee `f` is the member half of a
         // nested-name-specifier whose head hasn't folded into the
