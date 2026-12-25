@@ -1,0 +1,49 @@
+// [class.qual], [class.member.lookup], [temp.inst]/1: what no diagnostic of a missing member type
+// may refuse: a member of a base, of a class that is complete only later, of a nested class
+// defined outside, one brought in by a using-declaration, and the members of an instance that
+// is named and never needed complete.
+struct Later;
+struct Holder { Later* p; };
+struct Base { using t = int; struct N { using u = char; }; enum class E { a = 40 }; };
+struct Hidden : private Base { using Base::t; using v = N; };
+struct Later { using t = long; static const int n = 2; };
+struct Out { struct In; template <class T> struct Tm; };
+struct Out::In { using t = int; };
+template <class T> struct Out::Tm { using t = T; };
+
+template <class T> struct Tr {};
+template <> struct Tr<int> { using type = long; };
+template <class T> struct Mid : Tr<T> { using x = typename Tr<T>::type; using self = Mid; T t; };
+template <class T> struct Never { using x = typename T::nope; };
+template <class T> struct Lazy {
+    T a = 1;
+    void f() { typename T::nope n; }
+    template <class U> void g(typename U::nope) {}
+};
+template <class T> struct Ctor { T t; Ctor() : t(2) {} };
+struct FromAlias : Ctor<int> { using B = Ctor<int>; using B::B; };
+template <class T, class = void> struct Has { static const int v = 1; };
+template <class T> struct Has<T, decltype(void(sizeof(typename T::nope)))> { static const int v = 2; };
+
+Base::N::u f1(Hidden::t, Hidden::v);
+Out::In::t f2(Out::Tm<int>::t x) { return x; }
+int f3(Never<Later>*) { return 1; }
+
+int main() {
+    Hidden::t a = 40;
+    Later::t b = 2;
+    if (a + b != 42) return 50;
+    if (f2(3) != 3) return 51;
+    if (sizeof(Mid<int>::x) != sizeof(long)) return 52;
+    if (sizeof(Mid<int>::self::type) != sizeof(long)) return 53;
+    if (f3(nullptr) != 1) return 54;
+    Lazy<Later>* q = nullptr;
+    if (q) return 55;
+    FromAlias d;
+    if (d.t != 2) return 56;
+    if (Has<int>::v != 1) return 57;
+    using E = Base::E;
+    int y(Later::n);          // a variable, no function: Later::n is no type
+    if (int(E::a) + y != 42) return 58;
+    return 42;
+}

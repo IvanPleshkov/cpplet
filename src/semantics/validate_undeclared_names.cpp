@@ -316,6 +316,8 @@ struct Checker {
             case NodeKind::StructuredBindingDecl:
             case NodeKind::StaticAssertDecl:
             case NodeKind::ContractAssertStmt:
+            case NodeKind::UsingAliasDecl:
+            case NodeKind::TypedefDecl:
                 return true;
             default:
                 return false;
@@ -370,6 +372,10 @@ struct Checker {
             // Children = (Type, BracketGroup(names), Init).
             case NodeKind::StructuredBindingDecl:
                 any(child(n, 2), inner);
+                return;
+            case NodeKind::UsingAliasDecl:
+            case NodeKind::TypedefDecl:
+                alias_target(n, inner);
                 return;
             default:
                 return;
@@ -560,6 +566,8 @@ struct Checker {
             case NodeKind::VarDecl:
             case NodeKind::FieldDecl:
             case NodeKind::StaticAssertDecl:
+            case NodeKind::UsingAliasDecl:
+            case NodeKind::TypedefDecl:
                 return true;
             default:
                 return false;
@@ -617,6 +625,14 @@ struct Checker {
         }
         if (t->kind == NodeKind::NameRef) report_type(*t, s);
         else if (t->kind == NodeKind::QualifiedName) report_qualified_type(*t, s);
+    }
+
+    // The type of `using R = n::nope;`, `typedef n::nope* R;`.
+    void alias_target(Node& n, Scope* s) {
+        const Node* t = child(n, n.kind == NodeKind::UsingAliasDecl ? 1 : 0);
+        while (t && (t->kind == NodeKind::PointerType || t->kind == NodeKind::ReferenceType
+                     || t->kind == NodeKind::ArrayType) && !t->children.empty()) t = t->children[0].get();
+        type_slot(t, s);
     }
 
     // The return type and the parameter types of a function DEFINITION
@@ -735,7 +751,11 @@ struct Checker {
             case NodeKind::StaticAssertDecl:
                 for (auto& c : n.children) any(c.get(), inner);
                 return;
-            // Templates, concepts, enums, aliases, using-declarations,
+            case NodeKind::UsingAliasDecl:
+            case NodeKind::TypedefDecl:
+                alias_target(n, inner);
+                return;
+            // Templates, concepts, enums, using-declarations,
             // out-of-line definitions, orphaned parse debris — skipped.
             default:
                 return;

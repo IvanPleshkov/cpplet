@@ -1,0 +1,14 @@
+// [basic.lookup.qual], [basic.lookup.unqual]: the type of an alias has to be declared.
+namespace n { struct A {}; inline namespace m { struct B {}; } }
+using R1 = n::nope;          // error
+using R2 = n::nope*;         // error
+typedef n::nope R3;          // error
+using R4 = nowhere;          // error
+struct S { using R5 = nowhere; };   // error
+using R6 = n::A;
+using R7 = n::B;
+int main() {
+    using R8 = n::nope;      // error
+    typedef nowhere R9;      // error
+    return 0;
+}
