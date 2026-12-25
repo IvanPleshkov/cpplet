@@ -1,0 +1,74 @@
+// Two arguments of a pointer, a reference or a member pointer parameter are
+// one when they designate the same ([temp.type]/1), however they are written:
+// `f` and `&f`, `(&x)` and `&x`, `(int*)0` and `nullptr`.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+
+int dbl(int a) { return a * 2; }
+int tri(int a) { return a * 3; }
+int x = 1, y = 2;
+constexpr int* px = &x;
+constexpr int* none = nullptr;
+template <class T> int size() { return sizeof(T); }
+struct M { int k; static int s(int a) { return a; } };
+template <class T> struct W { static int f() { return sizeof(T); } int g() { return sizeof(T); } };
+using I = W<int>;
+struct D : W<char> {};
+
+template <int (*F)(int)> struct G { static int n; static int c(int a) { return F(a); } };
+template <int (*F)(int)> int G<F>::n = 1;
+template <int* P> struct A {};
+template <int& R> struct R1 {};
+template <int M::*P> struct K {};
+template <int (*F)()> struct Z { static int c() { return F(); } };
+template <auto P> struct U {};
+template <auto... P> struct L {};
+
+template <int (*F)(int)> struct Spec { static constexpr int v = 1; };
+template <> struct Spec<&dbl> { static constexpr int v = 2; };
+template <> struct Spec<tri> { static constexpr int v = 3; };
+template <int* P, class T> struct Part { static constexpr int v = 1; };
+template <class T> struct Part<nullptr, T> { static constexpr int v = 2; };
+template <int (*F)(int)> constexpr int number = 1;
+template <> constexpr int number<&dbl> = 2;
+
+template <int (*F)(int)> int& counter() { static int n = 0; return n; }
+template <int (*F)(int)> int both(G<F>, G<F>) { return F(4); }
+int over(G<dbl>*) { return 1; }
+int over(void*) { return 2; }
+
+int main() {
+    if (!Same<G<dbl>, G<&dbl>>::v || Same<G<dbl>, G<&tri>>::v) return 50;
+    if (!Same<U<dbl>, U<&dbl>>::v) return 51;
+    if (!Same<G<(dbl)>, G<(&dbl)>>::v || !Same<G<M::s>, G<&M::s>>::v) return 52;
+    if (!Same<A<&x>, A<(&x)>>::v || !Same<A<&x>, A<&(x)>>::v) return 53;
+    if (!Same<U<&x>, U<(&x)>>::v) return 54;
+    if (!Same<A<nullptr>, A<(int*)0>>::v) return 55;
+    if (!Same<A<nullptr>, A<static_cast<int*>(nullptr)>>::v) return 56;
+    if (!Same<A<none>, A<nullptr>>::v || !Same<A<px>, A<&x>>::v) return 57;
+    if (Same<A<px>, A<&y>>::v || Same<A<&x>, A<nullptr>>::v) return 58;
+    if (!Same<A<0 ? nullptr : &x>, A<&x>>::v) return 59;
+    if (!Same<K<nullptr>, K<(int M::*)0>>::v || Same<K<&M::k>, K<nullptr>>::v) return 60;
+    if (!Same<R1<x>, R1<(x)>>::v || Same<R1<x>, R1<y>>::v) return 61;
+    if (Same<U<nullptr>, U<(int*)nullptr>>::v) return 62;
+    if (!Same<U<(int*)0>, U<(int*)nullptr>>::v) return 63;
+    if (Same<U<(char*)0>, U<(int*)0>>::v) return 64;
+    if (!Same<Z<size<int>>, Z<&size<int>>>::v || Same<Z<size<int>>, Z<size<char>>>::v) return 65;
+    if (Z<&size<int>>::c() != 4 || Z<size<char>>::c() != 1) return 66;
+    if (!Same<L<dbl, (&x), 1>, L<&dbl, &x, 1>>::v) return 67;
+    if (Spec<dbl>::v != 2 || Spec<&dbl>::v != 2) return 68;
+    if (Spec<tri>::v != 3 || Spec<&tri>::v != 3) return 69;
+    if (Part<(int*)0, int>::v != 2 || Part<&x, int>::v != 1) return 70;
+    if (number<dbl> != 2 || number<&dbl> != 2 || number<tri> != 1) return 71;
+    G<dbl>::n = 5;
+    if (G<&dbl>::n != 5 || G<&tri>::n != 1) return 72;
+    counter<dbl>() = 7;
+    if (counter<&dbl>() != 7 || counter<tri>() != 0) return 73;
+    if (both(G<dbl>(), G<&dbl>()) != 8) return 74;
+    G<&dbl> g;
+    if (over(&g) != 1) return 75;
+    // Called through an alias of an instance and through a derived class.
+    if (Z<&I::f>::c() != 4 || Z<I::f>::c() != 4 || Z<&D::f>::c() != 1) return 76;
+    if ((*&I::f)() != 4 || (*I::f)() != 4) return 77;
+    return 42;
+}

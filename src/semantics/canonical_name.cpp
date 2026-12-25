@@ -2023,12 +2023,19 @@ bool spell_inherited_member(const Node& n, std::string& out, const Contract& c) 
     return true;
 }
 
-// The function, the variable or the member that `n` names as an argument.
+// The function, the variable or the member that `n` names as an argument. A
+// function is its address (`is_entity`: the caller has written the `&`).
 bool spell_argument_entity(const Node& n, std::string& out, const Contract& c,
                            bool is_entity) {
-    if (spell_value_entity(n, out, is_entity)) return true;
-    const ::Declaration* const d = n.resolved_decl;
-    return (is_entity || (d && d->kind == DeclKind::Function)) && spell_inherited_member(n, out, c);
+    const ::Declaration* d = head_decl(n);
+    if (!d) d = n.resolved_decl;
+    const bool function = d && d->kind == DeclKind::Function;
+    std::string name;
+    if (!spell_value_entity(n, name, is_entity)
+        && !((is_entity || function) && spell_inherited_member(n, name, c))) return false;
+    if (function && !is_entity) out += '&';
+    out += name;
+    return true;
 }
 
 // ---------------------------------------------------------------
@@ -2332,23 +2339,97 @@ bool spell_fixed_float_nttp(const Node& arg, const Node& param, std::string& out
 }
 
 const Node* reduced_binding_step(const Node& t, const target::TargetInfo& ti);
+bool eval_const_nttp(const Node& n, std::int64_t& out, const target::TargetInfo& ti);
 
-// The argument of a parameter of reference type names an entity
-// ([temp.type]/1.4).
-bool spell_reference_nttp(const Node& arg, const Node& param, const Node* type_binding,
-                          std::string& out, const target::TargetInfo& ti) {
-    if (param.kind != NodeKind::TemplateNonTypeParam || param.children.empty()
-        || (arg.kind != NodeKind::NameRef && arg.kind != NodeKind::QualifiedName)) return false;
+// The type of a value parameter behind cv and aliases, `T` by its argument;
+// null when it is not known.
+const Node* declared_nttp_type(const Node& param, const Node* type_binding,
+                               const target::TargetInfo& ti) {
+    if (param.kind != NodeKind::TemplateNonTypeParam || param.children.empty()) return nullptr;
     const Node* t = type_binding ? type_binding : param.children[0].get();
     for (int hop = 0; t && hop < 4; ++hop) {
         t = ast_helpers::peel_cv(t);
-        if (!t) return false;
-        if (t->kind == NodeKind::ReferenceType)
-            return spell_argument_entity(arg, out, registry_key(ti), /*is_entity=*/true);
-        if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName
-            && t->kind != NodeKind::TemplateId && t->kind != NodeKind::DecltypeExpr)
-            return false;
+        if (!t || (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName
+                   && t->kind != NodeKind::TemplateId && t->kind != NodeKind::DecltypeExpr))
+            return t;
         t = reduced_binding_step(*t, ti);
+    }
+    return nullptr;
+}
+
+// `f<int>`, `n::f<int>`, `W<int>::template f<char>` of a function template.
+bool names_template_instance(const Node& n) {
+    const Node* id = &n;
+    if (n.kind == NodeKind::QualifiedName && !n.children.empty()) id = n.children.back().get();
+    if (!id || id->kind != NodeKind::TemplateId || id->children.empty() || !id->children[0]) return false;
+    const ::Declaration* const d = head_decl(*id->children[0]);
+    return d && d->kind == DeclKind::Function;
+}
+
+// A null pointer constant, or a cast of one: `(int*)0`.
+bool is_null_pointer_value(const Node& arg) {
+    const Node* n = ast_helpers::peel_parens(&arg);
+    while (n && (n->kind == NodeKind::CastExpr || n->kind == NodeKind::NamedCast)
+           && n->children.size() == 2)
+        n = ast_helpers::peel_parens(n->children[1].get());
+    return n && (n->kind == NodeKind::NullPtrLit
+                 || (n != &arg && n->kind == NodeKind::IntegerLit && n->int_value == 0));
+}
+
+// The argument of a pointer, a member pointer or a reference parameter is what
+// it designates ([temp.type]/1.3 to /1.5), however it is written: `f` and `&f`,
+// `(&x)` and `&x`, `(int*)0` and `nullptr`, a constexpr pointer and its value.
+// `type`: the parameter's, null for a placeholder, whose argument keeps its own
+// type.
+bool spell_designated(const Node& arg, const Node* type, std::string& out,
+                      const target::TargetInfo& ti, int depth = 0) {
+    const Node* const n = ast_helpers::peel_parens(&arg);
+    if (!n || depth == kMaxBaseDepth) return false;
+    const auto entity = [&](const Node* e, bool address) {
+        e = ast_helpers::peel_parens(e);
+        std::string name;
+        if (!e) return false;
+        if (names_template_instance(*e)) {
+            if (!spell_impl(*e, name, registry_key(ti), Pos::PathFirst)) return false;
+        } else if ((e->kind != NodeKind::NameRef && e->kind != NodeKind::QualifiedName)
+                   || !spell_argument_entity(*e, name, registry_key(ti), /*is_entity=*/true)) {
+            return false;
+        }
+        if (address) out += '&';
+        out += name;
+        return true;
+    };
+    if (n->kind == NodeKind::UnaryOp && n->punct_id == PunctuatorId::Amp && n->children.size() == 1)
+        return entity(n->children[0].get(), true);
+    if (names_template_instance(*n)) return entity(n, !type || type->kind != NodeKind::ReferenceType);
+    if (n->kind == NodeKind::NameRef || n->kind == NodeKind::QualifiedName) {
+        const ::Declaration* d = head_decl(*n);
+        if (!d) d = n->resolved_decl;
+        if (d && d->kind == DeclKind::Function) return entity(n, true);
+        if (!type) return false;
+        if (type->kind == NodeKind::ReferenceType) return entity(n, false);
+        const Node* const init = d && d->kind == DeclKind::Variable && d->is_constexpr && !d->is_dependent
+            && d->ast_node && d->ast_node->kind == NodeKind::VarDecl
+            ? ast_helpers::child_at(*d->ast_node, 2) : nullptr;
+        return init && spell_designated(*init, type, out, ti, depth + 1);
+    }
+    if (type && type->kind == NodeKind::ReferenceType) return false;
+    if (is_null_pointer_value(*n)) {
+        if (!type && n->kind != NodeKind::NullPtrLit) {
+            std::string name;
+            const Node* const to = n->children[0].get();
+            if (!to || (to->kind != NodeKind::PointerType && to->kind != NodeKind::MemberPointerType)
+                || !spell_arg_via_hook(*to, name, registry_key(ti))) return false;
+            out += '(' + name + ')';
+        }
+        out += "nullptr";
+        return true;
+    }
+    std::int64_t k = 0;
+    if (type && n->kind == NodeKind::TernaryExpr && n->children.size() == 3 && n->children[0]
+        && eval_const_nttp(*n->children[0], k, ti)) {
+        const Node* const taken = n->children[k ? 1 : 2].get();
+        return taken && spell_designated(*taken, type, out, ti, depth + 1);
     }
     return false;
 }
@@ -2403,11 +2484,17 @@ bool spell_integral_nttp(const Node& arg, const Node* param,
     type_binding = nttp_type_binding(*param, type_binding);
     const auto identity = nttp_identity_bound(
         semantics::nttp_identity_of_argument(*param, arg), type_binding, ti);
-    if (identity == semantics::NttpIdentity::Structural)
-        return spell_reference_nttp(arg, *param, type_binding, out, ti)
-               || spell_fixed_float_nttp(arg, *param, out, ti);   // #2605
+    if (identity == semantics::NttpIdentity::Structural) {
+        const Node* const type = declared_nttp_type(*param, type_binding, ti);
+        if (type && (type->kind == NodeKind::ReferenceType || type->kind == NodeKind::PointerType
+                     || type->kind == NodeKind::MemberPointerType || type->kind == NodeKind::FunctionType
+                     || type->kind == NodeKind::ArrayType))
+            return spell_designated(arg, type, out, ti);
+        return spell_fixed_float_nttp(arg, *param, out, ti);   // #2605
+    }
     if (identity == semantics::NttpIdentity::TypedValue
-        && spell_typed_float_nttp(arg, out, ti)) return true;   // #2604
+        && (spell_typed_float_nttp(arg, out, ti)   // #2604
+            || spell_designated(arg, nullptr, out, ti))) return true;
     auto value = semantics::nttp_value(arg, ti);
     // #3143 r3 — an enumerator named through an alias TEMPLATE of its
     // enumeration (`AT<int>::c`), which no pin reaches: its value
@@ -3809,7 +3896,8 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // slot_typed_wrong_type (the golden shows the elision;
             // #1245's fix flips it to a refusal). Valid programs are
             // unaffected.
-            return false;
+            return n.kind == NodeKind::ParenExpr && n.children.size() == 1 && n.children[0]
+                && spell_impl(*n.children[0], out, c, pos);
         }
         default:
             return false;

@@ -1668,6 +1668,13 @@ bool try_match_spec_list(SymbolTable& st,
                 value_decided = false;
             }
         }
+        // `struct G<&f>` for `G<f>`, `struct A<nullptr>` for `A<(int*)0>`.
+        if (cur_param && !mentions_any_name(pattern, spec_tp)
+            && canonical::same_nttp_argument(pattern, arg, *cur_param, ti,
+                                             tj < requested_args.size() ? requested_args[tj] : nullptr)) {
+            value_decided = true;
+            return true;
+        }
         if (spec_tp.empty()) {
             // Explicit spec — the SAME type ([temp.type]/1): literal
             // equality, one pinned declaration, or one canonical

@@ -5360,13 +5360,23 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
     const bool constexpr_owner_collected = d && d->is_constexpr
         && d->owning_scope && d->owning_scope->ast_node
         && class_ast_to_ir_.count(NodeKey{d->owning_scope->ast_node});
-    const Declaration* pinned_static = nullptr;
+    const Declaration* pinned_member = nullptr;
     if (d && d->kind == DeclKind::Variable && d->is_static_member
         && !constexpr_owner_collected && !global_var_map_.count(d)
         && d->owning_scope && d->owning_scope->owning_decl
         && n.children.size() >= 2 && n.children.back()
         && n.children.back()->kind == NodeKind::NameRef) {
-        pinned_static = d;
+        pinned_member = d;
+        d = nullptr;
+    }
+    // `&A::f` is pinned to the function of the pattern in the same way, which
+    // is never lowered.
+    if (d && d->kind == DeclKind::Function && !d->is_template && d->ast_node
+        && d->owning_scope && d->owning_scope->kind == ScopeKind::Class
+        && !fn_ast_to_ir_.count(NodeKey{d->ast_node})
+        && n.children.size() >= 2 && n.children.back()
+        && n.children.back()->kind == NodeKind::NameRef) {
+        pinned_member = d;
         d = nullptr;
     }
     // Multi-step qualified-name fallback. When the resolver
@@ -5563,7 +5573,7 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
             if (!d) d = find_member_in_bases(cur_cls, leaf_n.text);
         }
     }
-    if (!d) d = pinned_static;
+    if (!d) d = pinned_member;
     // #1447 — a QUALIFIED function name in expression position whose
     // resolver pin is EMPTY. `namespace ns { int g(int); }` plus
     // `namespace ns { int g(int v) { … } }` is one entity spelled by
