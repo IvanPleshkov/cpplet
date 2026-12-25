@@ -10667,6 +10667,26 @@ const Node* member_of_enclosing_closure(const Scope* from, std::string_view name
         && field->children[0] && !names_template_parameter(*field->children[0]) ? field : nullptr;
 }
 
+// The type of `*this` in the call operator of a closure whose member `__this` has the
+// type `field`: a pointer, or with `[*this]` the object, const as the operator is.
+NodePtr this_object_type(const Node& field, bool const_operator) {
+    const Node* t = &field;
+    while (t->kind == NodeKind::QualifiedType && !t->children.empty() && t->children[0]
+           && t->children[0]->kind != NodeKind::NameRef && t->children[0]->kind != NodeKind::TemplateId)
+        t = t->children[0].get();
+    if (t->kind == NodeKind::PointerType)
+        return t->children.empty() || !t->children[0] ? nullptr : deep_copy(*t->children[0]);
+    if (!const_operator || (t->kind == NodeKind::QualifiedType && t->keyword_id == KeywordId::Const))
+        return deep_copy(*t);
+    auto q = std::make_unique<Node>();
+    q->kind = NodeKind::QualifiedType;
+    q->keyword_id = KeywordId::Const;
+    q->start_loc = field.start_loc;
+    q->end_loc = field.end_loc;
+    q->children.push_back(deep_copy(*t));
+    return q;
+}
+
 void rescope_decltypes(SymbolTable& st, Node& n, Scope* at) {
     if (Scope* s = st.scope_for(&n); s && s->ast_node == &n) at = s;
     if (n.kind == NodeKind::DecltypeExpr) n.decltype_definition_scope = at;
@@ -11376,18 +11396,29 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // non-static member function's class), i.e. the INSTANCE
     // (`Ctx<int>`), never the bare template the primary closure's
     // `__this` is typed with. A hoisted closure class there would mean
-    // the site is already inside another closure's `operator()` — not
-    // a shape this pass meets (lambdas are visited innermost first);
-    // the synthesis is refused for it rather than guessed.
+    // the site is inside the `operator()` of a generic lambda, made for
+    // its arguments: the class is the one that lambda was written in.
     const Scope* this_class_scope = nullptr;
     Declaration* this_field_decl = nullptr;
+    NodePtr outer_this;   // the type of `*this` in the call operator of a lambda around
     bool this_star = false;
     for (const CapEntry& e : entries) {
         if (!e.is_this) continue;
         const Scope* s = class_scope->lambda_enclosing;
-        while (s && s->kind != ScopeKind::Class) s = s->parent;
+        const Node* op = nullptr;
+        while (s) {
+            for (; s && s->kind != ScopeKind::Class; s = s->parent)
+                if (s->kind == ScopeKind::Function && s->ast_node
+                    && s->ast_node->kind == NodeKind::FuncDef) op = s->ast_node;
+            if (!s || !s->ast_node || !is_closure_class_decl(*s->ast_node)) break;
+            // In the call operator of a generic lambda: `this` is what that one captured.
+            const auto* const held = s->find_direct("__this");
+            const Node* const field = held && held->size() == 1 ? held->front()->ast_node : nullptr;
+            if (!field || field->children.empty() || !field->children[0] || !op) return false;
+            if (!outer_this) outer_this = this_object_type(*field->children[0], op->keyword_id == KeywordId::Const);
+            s = s->lambda_enclosing;
+        }
         if (!s || !s->ast_node || !s->owning_decl
-            || is_closure_class_decl(*s->ast_node)
             || s->ast_node->children.empty() || !s->ast_node->children[0]
             || s->ast_node->children[0]->kind != NodeKind::NameRef) {
             return false;
@@ -11407,7 +11438,9 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             name->start_loc = le.start_loc;
             name->end_loc = le.end_loc;
             NodePtr ftype;
-            if (e.star_this) {
+            if (e.star_this && outer_this) {
+                ftype = std::move(outer_this);
+            } else if (e.star_this) {
                 // A `const T` copy in a const member function, as the
                 // primary closure's field (bind_capture_types).
                 ftype = star_this_capture_type(std::move(name), le,
@@ -11415,7 +11448,15 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             } else {
                 // #2195: preserve the instance member's cv exactly as
                 // the primary capture and ordinary `this` inference do.
-                ftype = infer_this_type(le, class_scope->lambda_enclosing);
+                if (outer_this) {
+                    ftype = std::make_unique<Node>();
+                    ftype->kind = NodeKind::PointerType;
+                    ftype->start_loc = le.start_loc;
+                    ftype->end_loc = le.end_loc;
+                    ftype->children.push_back(std::move(outer_this));
+                } else {
+                    ftype = infer_this_type(le, class_scope->lambda_enclosing);
+                }
                 if (!ftype) return false;
                 if (this_points_to_const_copy()) {
                     // Wave d13 residue — as `bind_capture_types` types

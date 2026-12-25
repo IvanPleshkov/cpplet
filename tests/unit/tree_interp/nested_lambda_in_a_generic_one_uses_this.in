@@ -1,0 +1,39 @@
+// A lambda in a generic lambda that captures `this`: the object is what the generic
+// lambda captured, `*this` of its member function or the copy a `[*this]` holds.
+struct H {
+    int m = 6;
+    int which() { return 1; }
+    int which() const { return 2; }
+    int add(int x) { return m + x; }
+    int both() { return [this](auto a) { return [a, this] { return a + m; }() + a; }(18); }
+    int defaults() { return [&](auto a) { return [&] { return add(a); }() + a; }(18); }
+    int copy() { return [=](auto a) { return [=, this] { return a + this->m; }() + a; }(18); }
+    int constant() const { return [this](auto a) { return [a, this] { return a + which(); }(); }(40); }
+    int object() { return [this](auto a) { return [a, this] { return a + which(); }(); }(41); }
+    int of_a_copy() { return [*this](auto a) { return [a, this] { return a + which(); }(); }(40); }
+    int of_a_mutable_copy() { return [*this](auto a) mutable { return [a, this] { return a + which(); }(); }(41); }
+    int two_copies() { return [*this](auto a) { return [a, *this] { return a + which(); }(); }(40); }
+    int three() { return [this](auto a) { return [a, this] { return [a, this] { return a + m; }(); }() + a; }(18); }
+    int generic() { return [this](auto a) { return [a, this](auto b) { return a + m + b; }(a); }(18); }
+    void write() { [this](auto a) { [a, this] { m += a; }(); }(36); }
+    template <class T> int with(T t) { return [this](auto a) { return [a, this] { return a + m; }() + a; }(t); }
+};
+struct D : H { int inherited() { return [&](auto a) { return [&] { return m + a; }() + a; }(18); } };
+template <class T> struct C {
+    T m = 6;
+    int f() { return [&](auto a) { return [&] { return a + m; }() + a; }(18); }
+};
+int main() {
+    H h;
+    if (h.both() != 42) return 50;
+    if (h.defaults() != 42 || h.copy() != 42) return 51;
+    if (h.constant() != 42 || h.object() != 42) return 52;
+    if (h.of_a_copy() != 42 || h.of_a_mutable_copy() != 42 || h.two_copies() != 42) return 53;
+    if (h.three() != 42 || h.generic() != 42) return 54;
+    if (h.with(18) != 42 || h.with(18L) != 42) return 55;
+    if (D().inherited() != 42) return 56;
+    if (C<int>().f() != 42 || C<long>().f() != 42) return 57;
+    h.write();
+    if (h.m != 42) return 58;
+    return 42;
+}
