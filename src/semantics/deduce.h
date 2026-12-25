@@ -730,6 +730,13 @@ bool is_more_specialized(const Node& a, const Node& b, const target::TargetInfo&
 bool partial_order_equivalent(const Node& a, const Node& b, const target::TargetInfo& ti,
                               std::size_t call_args = SIZE_MAX);
 
+// [temp.func.order]/6.2: between two function templates of which neither is more
+// specialized, the more constrained one is chosen only if their template parameters are
+// equivalent and their parameters have the same types. False where the numbers of the
+// parameters show that this is not so (`template <class U> requires C<U> f(U&&)` and
+// `template <class U> f(U&&, int = 0)`).
+bool constraints_may_order(const Node& a, const Node& b);
+
 // Class-template partial-ordering ([temp.class.order]). Same
 // algorithm as the function-template version but compares
 // specialisation arg-patterns rather than function param-types.

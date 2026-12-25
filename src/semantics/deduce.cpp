@@ -16451,6 +16451,14 @@ bool partial_order_equivalent(const Node& a, const Node& b,
     return partial_order(a, b, call_args, ti) == PartialOrder::Equivalent;
 }
 
+bool constraints_may_order(const Node& a, const Node& b) {
+    std::vector<const Node*> a_params, b_params;
+    std::unordered_set<std::string_view> a_names, b_names;
+    if (!extract_function_template_shape(a, a_params, a_names, nullptr)
+        || !extract_function_template_shape(b, b_params, b_names, nullptr)) return true;
+    return a_params.size() == b_params.size() && a.children[0]->children.size() == b.children[0]->children.size();
+}
+
 bool conversion_template_more_specialized(const Node& a, const Node& b,
                                            const target::TargetInfo& ti) {
     return partial_order(a, b, SIZE_MAX, ti, true) == PartialOrder::AMore;

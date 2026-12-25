@@ -11804,12 +11804,17 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             // every other candidate's. "Constrained beats
             // unconstrained" falls out for free because the latter's
             // atom set is empty.
+            const auto may_order = [&](std::size_t a, std::size_t b) {
+                const Node* const td_a = survivors[a].decl->template_decl_node;
+                const Node* const td_b = survivors[b].decl->template_decl_node;
+                return !td_a || !td_b || constraints_may_order(*td_a, *td_b);
+            };
             std::size_t cwinner = SIZE_MAX;
             for (std::size_t a : templates) {
                 bool dominates_all_others = true;
                 for (std::size_t b : templates) {
                     if (a == b) continue;
-                    if (!is_more_constrained(
+                    if (!may_order(a, b) || !is_more_constrained(
                             survivors[a].decl->associated_constraints(),
                             survivors[a].mapping, survivors[a].pack_mapping,
                             survivors[b].decl->associated_constraints(),
@@ -11836,20 +11841,23 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             // call to the IR's name-based re-pick, which may run a
             // candidate the ranker refused (`x.g(d)` with `g(U)`,
             // `g(U&&)` and a non-viable `g(P&&)` ran `g(P&&)`). Only
-            // UNCONSTRAINED templates: a constraint pair the subsumption
-            // reader cannot order is not a proof.
+            // templates without constraints, or that these do not order:
+            // a constraint pair the subsumption reader cannot order is
+            // not a proof.
             bool proved_tie = probe != nullptr;
             for (std::size_t a : templates) {
                 if (!proved_tie) break;
                 const Declaration* da = survivors[a].decl;
-                if (da->associated_constraints() || !da->template_decl_node) {
+                if (!da->template_decl_node) {
                     proved_tie = false;
                     break;
                 }
                 for (std::size_t b : templates) {
                     if (b <= a) continue;
                     const Node* td_b = survivors[b].decl->template_decl_node;
-                    if (!td_b || !partial_order_equivalent(
+                    const bool constrained = da->associated_constraints()
+                        || survivors[b].decl->associated_constraints();
+                    if (!td_b || (constrained && may_order(a, b)) || !partial_order_equivalent(
                                      *da->template_decl_node, *td_b, st.target_info(),
                                      static_cast<std::size_t>(n_args))) {
                         proved_tie = false;

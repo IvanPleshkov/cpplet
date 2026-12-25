@@ -1,0 +1,45 @@
+// [temp.func.order]/6.2: of two function templates that are equally specialized the more
+// constrained one is chosen only if their template parameters are equivalent and their
+// parameters have the same types. A call that takes both others alike is ambiguous.
+template <class U> requires (sizeof(U) < 100) int by_default(U&&) { return 1; }
+template <class U> int by_default(U&&, int = 0) { return 2; }
+template <class U> requires (sizeof(U) < 100) int by_param(U&&) { return 1; }
+template <class U, class V = int> int by_param(U&&) { return 2; }
+template <class U> requires (sizeof(U) < 100) int alike(U&&) { return 1; }
+template <class U> int alike(U&&) { return 2; }
+template <class U> requires (sizeof(U) < 100) int alike2(U&&, int = 0) { return 1; }
+template <class U> int alike2(U&&, int = 0) { return 2; }
+
+struct S {
+    template <class U> requires (sizeof(U) < 100) static int by_default(U&&) { return 1; }
+    template <class U> static int by_default(U&&, int = 0) { return 2; }
+    template <class U> requires (sizeof(U) < 100) static int alike(U&&) { return 1; }
+    template <class U> static int alike(U&&) { return 2; }
+};
+struct K {
+    template <class U> requires (sizeof(U) < 100) K(U*) {}
+    template <class U> K(U*, int = 0) {}
+};
+struct P {
+    template <class U> requires (sizeof(U) < 100) P(U*) {}
+    template <class U, class V = int> P(U*) {}
+};
+struct Large { char c[200]; };
+
+template <class T> constexpr bool calls_by_default = requires (T t) { by_default(t); };
+template <class T> constexpr bool calls_alike = requires (T t) { alike(t); };
+template <class T> constexpr bool calls_static = requires (T t) { S::by_default(t); };
+
+int main() {
+    if (calls_by_default<int>) return 50;
+    if (__is_constructible(P, int*)) return 51;
+    if (calls_static<int>) return 52;
+    if (__is_constructible(K, int*)) return 53;
+    if (!calls_alike<int> || alike(1) != 1 || alike2(1) != 1 || S::alike(1) != 1) return 54;
+    // Only one of the two takes the call.
+    Large l{};
+    if (!calls_by_default<Large> || by_default(l) != 2 || by_param(l) != 2 || S::by_default(l) != 2) return 55;
+    if (!__is_constructible(K, Large*) || !__is_constructible(P, Large*)) return 56;
+    if (by_default(1, 2) != 2) return 57;
+    return 42;
+}
