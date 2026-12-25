@@ -703,9 +703,9 @@ bool brace_list_is_ctor_selection(const Class* cls, const Node& init_list) {
     }
     // Where no constructor takes so many arguments, the type of an element
     // does not matter; nor does it for a class with a list constructor, which
-    // was asked before.
+    // was asked before, or for `T{{…}}` (`list_ctor_of_the_argument`).
     if (live == 0 || !nested) return live > 0;
-    return has_list_constructor(cls)
+    return live == 1 || has_list_constructor(cls)
         || (ctors_accepting(cls, live).empty()
             && !callable_select::class_declares_ctor_template(cls));
 }
@@ -2408,15 +2408,26 @@ const Node& Lowerer::initializer_of(const Class* cls, const Node& holder) {
         const Node& inner = initializer_of(cls, only);
         return &inner == &only ? holder : inner;
     }
-    if ((holder.kind != NodeKind::ArgList && holder.kind != NodeKind::ParenExpr)
-        || only.kind != NodeKind::InitList) return holder;
+    const bool in_parentheses = holder.kind == NodeKind::ArgList || holder.kind == NodeKind::ParenExpr;
+    if ((!in_parentheses && holder.kind != NodeKind::InitList) || only.kind != NodeKind::InitList) return holder;
     const Scope* const body = st_.scope_for(cls->ast_back);
-    bool by_explicit = false;
-    if (!body || !body->owning_decl
-        || !list_makes_copied_object(only, *body->owning_decl, st_, current_scope_, &by_explicit)) return holder;
-    if (by_explicit && deleted_call_reported_.insert(NodeKey{&only}).second)
-        report_lowering_error(diag_loc(only), "the chosen constructor is explicit in copy-list-initialization");
-    return only;
+    if (!body || !body->owning_decl) return holder;
+    const auto refuse = [&](const char* error) {
+        if (error && deleted_call_reported_.insert(NodeKey{&only}).second)
+            report_lowering_error(diag_loc(only), error);
+    };
+    if (!in_parentheses) {   // `T{{…}}`: the types of the elements refuse no nested list
+        refuse(list_initialization_error(holder, *body->owning_decl, st_, current_scope_));
+        return holder;
+    }
+    using By = ListTaker::By;
+    const ListTaker taker = constructor_taking_list(only, *body->owning_decl, st_, current_scope_);
+    const char* const error = taker.by == By::None ? "no constructor takes the braced list"
+        : taker.by == By::Ambiguous ? "the call of a constructor with the braced list is ambiguous"
+        : taker.by == By::Copy && taker.by_explicit
+        ? "the chosen constructor is explicit in copy-list-initialization" : nullptr;
+    refuse(error);
+    return taker.by == By::Copy ? only : holder;
 }
 
 std::vector<callable_select::Brace1Elem> Lowerer::brace1_elem_kinds(
@@ -7302,19 +7313,25 @@ Function* Lowerer::prefer_same_class_ctor_template(
                                      args_holder, loc_src, allow_explicit);
 }
 
-// #1092 — the one constructor selector for initialising a class object
-// from a positional argument list (contract in lower_internal.h).
-// Everything here was `build_class_ctor_call_block`'s inline body until
-// the namespace-scope / NSDMI route needed the same four steps.
 // Contract in lower_internal.h.
-Function* Lowerer::list_ctor_of_the_argument(Class* cls, Function* picked, const std::vector<const Node*>& args) {
-    if (args.size() != 1 || !args[0] || args[0]->kind != NodeKind::InitList
-        || (picked && !is_list_constructor(picked))) return picked;
+Function* Lowerer::list_ctor_of_the_argument(Class* cls, Function* picked, const std::vector<const Node*>& args,
+                                             bool nested) {
+    if (args.size() != 1 || !args[0] || args[0]->kind != NodeKind::InitList) return picked;
+    const Scope* const body = cls->ast_back ? st_.scope_for(cls->ast_back) : nullptr;
+    if (const ::Declaration* const taker = body && body->owning_decl
+            ? constructor_taking_list(*args[0], *body->owning_decl, st_, current_scope_, nested).ctor : nullptr)
+        for (Function* m : cls->methods)
+            if (m && m->is_constructor && taker->ast_node && m->ast_back == taker->ast_node) return m;
+    if (nested || (picked && !is_list_constructor(picked))) return picked;
     Class* list_cls = nullptr;
     Function* const best = select_il_ctor(cls, *args[0], /*arg_types=*/nullptr, list_cls);
     return best ? best : picked;
 }
 
+// #1092 — the one constructor selector for initialising a class object
+// from a positional argument list (contract in lower_internal.h).
+// Everything here was `build_class_ctor_call_block`'s inline body until
+// the namespace-scope / NSDMI route needed the same four steps.
 Lowerer::InitCtorPick Lowerer::select_init_ctor(
         Class* cls, const std::vector<TypePtr>& arg_types,
         const std::vector<IrNodePtr>& arg_irs, const Node& args_holder,
@@ -7606,7 +7623,12 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
                                                     InitCategory::AsWritten);
         }
     }
-    if (args_holder.kind != NodeKind::InitList) out.ctor = list_ctor_of_the_argument(cls, out.ctor, holder_args);
+    const bool nested = args_holder.kind == NodeKind::InitList;
+    if (Function* const taker = list_ctor_of_the_argument(cls, out.ctor, holder_args, nested);
+        taker != out.ctor && (!nested || allow_explicit || !taker->is_explicit)) {
+        out.ctor = taker;
+        out.needs_conversion = ctor_args_need_udc(taker, arg_types, &holder_args);
+    }
     // #544 — last resort: a ctor whose class-typed parameter the
     // argument only reaches through that class's own converting ctor
     // (`istringstream is("ab")` — `const string&` param, `const

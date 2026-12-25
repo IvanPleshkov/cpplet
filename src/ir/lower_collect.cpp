@@ -5000,6 +5000,12 @@ void Lowerer::lower_global_initializers() {
             continue;
         }
         const Node& init_ast = *written;
+        const auto no_object = [&] {
+            const std::string cls = std::string(gv->type->class_def->name) + "'";
+            return hard_placeholder(*vd.children[2], gv->type->class_def->is_aggregate()
+                                        ? "the list does not fit the elements of '" + cls
+                                        : "no constructor is known to take the list of '" + cls);
+        };
         // Class-type aggregate init via brace-init list: emit a
         // `Construct` with each element as a child so the interp
         // materialises a ValueList directly. `lower_class_construct`
@@ -5017,8 +5023,7 @@ void Lowerer::lower_global_initializers() {
                     init_ast, gv->type->class_def, gv->type)) {
                 gv->init = std::move(out);
             } else if (written != vd.children[2].get()) {
-                gv->init = hard_placeholder(*vd.children[2], "the list does not fit the elements of '"
-                                                                 + std::string(gv->type->class_def->name) + "'");
+                gv->init = no_object();
             }
             continue;
         }
@@ -5222,6 +5227,13 @@ void Lowerer::lower_global_initializers() {
         if (ir && (ir->kind != IrKind::Placeholder || ir->int_value == 1)) {
             gv->init = std::move(ir);
         }
+        // `T g({…});` of a class none of whose constructors is known to take the list.
+        const bool lone_list = init_ast.kind == NodeKind::ParenExpr && init_ast.children.size() == 1
+            && init_ast.children[0] && init_ast.children[0]->kind == NodeKind::InitList;
+        const Type* made = gv->init ? gv->init->type : nullptr;
+        if (made && made->kind == TypeKind::Reference) made = made->pointee;
+        if (lone_list && gv->type && gv->type->kind == TypeKind::Struct && gv->type->class_def
+            && (!made || made->kind != TypeKind::Struct)) gv->init = no_object();
     }
     for (auto& p : pending_il_globals) {
         module_->globals.push_back(std::move(p));

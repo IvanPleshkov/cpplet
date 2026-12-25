@@ -2736,17 +2736,21 @@ private:
     callable_select::Brace1Elem brace1_elem_kind(const Node* arg);
     std::vector<callable_select::Brace1Elem>
     brace1_elem_kinds(const std::vector<const Node*>& arg_asts);
-    // `V({…})`: a list constructor takes the list by the worst conversion of
+    // `V({…})`: the constructor that overload resolution is known to choose for the
+    // list ([over.best.ics]); else a list constructor takes it by the worst conversion of
     // an element ([over.ics.list]/6), a constructor of a class parameter by a
     // user-defined one at best. `picked` is the choice of the picker by types, which
-    // does not rank the elements (null: none), `args` the arguments in the parentheses.
-    Function* list_ctor_of_the_argument(Class* cls, Function* picked, const std::vector<const Node*>& args);
+    // does not rank the elements (null: none), `args` the arguments in the parentheses or,
+    // `nested`, in the braces: `V{{…}}`.
+    Function* list_ctor_of_the_argument(Class* cls, Function* picked, const std::vector<const Node*>& args,
+                                        bool nested = false);
 
     // The initializer an object of `cls` has from the arguments `holder`: the
     // list of `T w({…})` / `T({…})` where the constructor chosen copies a `T`
     // that the list initializes. That `T` is the object itself, no constructor
     // copies it: `T w{…}` ([class.copy.elision]/1; g++ and clang++). Any other
-    // holder is its own answer.
+    // holder is its own answer. A `({…})` or `{{…}}` that is known to be
+    // ill-formed is reported.
     const Node& initializer_of(const Class* cls, const Node& holder);
 
     // Value-category-correct arg type for `pick_constructor`.

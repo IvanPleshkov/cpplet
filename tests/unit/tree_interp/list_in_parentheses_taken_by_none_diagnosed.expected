@@ -1,0 +1,12 @@
+<unknown>:8:27: error: no constructor takes the braced list
+<unknown>:11:9: error: no constructor takes the braced list
+<unknown>:12:7: error: no constructor takes the braced list
+<unknown>:13:11: error: no constructor takes the braced list
+<unknown>:14:9: error: the call of a constructor with the braced list is ambiguous
+<unknown>:15:7: error: the call of a constructor with the braced list is ambiguous
+<unknown>:16:11: error: the call of a constructor with the braced list is ambiguous
+<unknown>:17:9: error: no constructor takes the braced list
+<unknown>:18:12: error: no constructor takes the braced list
+<unknown>:19:7: error: no constructor takes the braced list
+<unknown>:20:11: error: no constructor takes the braced list
+<unknown>:9:5: error: a reference to an array of 3 `int` cannot bind a string literal of type `const char[2]` ([dcl.init.ref]/5: not reference-related)

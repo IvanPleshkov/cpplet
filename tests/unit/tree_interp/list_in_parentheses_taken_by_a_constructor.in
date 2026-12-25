@@ -1,0 +1,100 @@
+// `T({…})` where a constructor other than the copy takes the list by a standard
+// conversion: it is better than the copy constructor, whose parameter needs a
+// user-defined one ([over.ics.rank]/2.1). The classes own a member, so their copy
+// and move constructors are not trivial.
+#include <initializer_list>
+#include <new>
+int live = 0;
+struct K {
+    int k;
+    K(int a = 9) : k(a) { ++live; }
+    K(const K& o) : k(o.k) { ++live; }
+    ~K() { --live; }
+};
+struct A {   // an array
+    int q;
+    K z;
+    A(const int (&a)[2]) : q(a[0] * 10 + a[1]) {}
+    A() : q(1) {}
+    A(int a, int b) : q(100 + a + b), z(b) {}
+};
+struct I {   // a number; the list also makes an I for the copy
+    int q;
+    K z;
+    I(long a) : q((int)a + 200) {}
+    I(int a, int b = 0) : q(a + b) {}
+};
+struct C {   // a pointer
+    int q;
+    K z;
+    C(const char* s) : q(s[0]) {}
+    C(int a, int b) : q(a + b) {}
+};
+struct L {   // a list constructor, exact
+    int q;
+    K z;
+    L(std::initializer_list<int> l) : q(300 + (int)l.size()) {}
+    L(const int (&a)[2]) : q(a[1]) {}
+};
+struct R {   // `{{}}` is no number ([over.ics.list]/10)
+    int q;
+    K z;
+    R(int&&) : q(1) {}
+    R(const int (&a)[2]) : q(20 + a[1]) {}
+};
+struct MR { R r; MR() : r({{}}) {} };
+struct MA { A a; MA() : a({1, 2}) {} };
+struct BA : A { BA() : A({1, 2}) {} };
+struct NA { A a = A({3, 4}); };
+A ga({1, 2});
+C gc({"a"});
+I gi({5});
+int global_objects = live;
+
+int main() {
+    if (global_objects != 3) return 50;
+    if (ga.q != 12) return 51;
+    if (gc.q != 'a') return 52;
+    if (gi.q != 5) return 53;
+    A a({1, 2});
+    if (a.q != 12) return 54;
+    A* p = new A({1, 2});
+    if (p->q != 12) return 55;
+    delete p;
+    if (A({3, 4}).q != 34) return 56;
+    if (MA().a.q != 12) return 57;
+    if (BA().q != 12) return 58;
+    if (NA().a.q != 34) return 59;
+    A b({});
+    if (b.q != 0) return 60;
+    A c({7});
+    if (c.q != 70) return 61;
+    A d({{1}, 2});
+    if (d.q != 12) return 62;
+    p = new A({});
+    if (p->q != 0) return 63;
+    delete p;
+    alignas(A) char buf[sizeof(A)];
+    p = ::new ((void*)buf) A({5, 6});
+    if (p->q != 56) return 64;
+    p->~A();
+    I i({5L});
+    if (i.q != 205) return 65;
+    I* ip = new I({5});
+    if (ip->q != 5) return 66;
+    delete ip;
+    C* cp = new C({"b"});
+    if (cp->q != 'b') return 67;
+    delete cp;
+    L l({1, 2});
+    if (l.q != 302) return 68;
+    static A s({8, 9});
+    if (s.q != 89) return 69;
+    if (live != 10) return 70;
+    if (MR().r.q != 20) return 71;
+    if (R({{}}).q != 20 || R({4}).q != 1) return 72;
+    R* rp = new R({{}});
+    if (rp->q != 20) return 73;
+    delete rp;
+    return 42;
+}

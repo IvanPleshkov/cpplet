@@ -1,0 +1,22 @@
+// `T({…})`, `new T({…})`, `: t({…})` and `T{{…}}` where no constructor takes the list,
+// or two take it equally well ([over.match.ctor], [over.match.list]): each is ill-formed.
+#include <cstddef>
+struct K { int k; K(int a = 9) : k(a) {} K(const K& o) : k(o.k) {} };
+struct A { K z; A(K) {} A(const int (&)[3]) {} };
+struct B { K z; B(double) {} B(std::nullptr_t) {} };
+struct C { K z; C(int) {} C(int*) {} C(int, int) {} };
+struct MA { A a; MA() : a({nullptr}) {} };
+A g({"x"});
+int main() {
+    A a({nullptr});
+    A({1, 2, 3, 4});
+    new A({nullptr});
+    B b({});
+    B({});
+    new B({});
+    C c{{1, 2}};
+    C d = {{1, 2}};
+    C{{1, 2}};
+    new C{{1, 2}};
+    return 42;
+}

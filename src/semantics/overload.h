@@ -620,14 +620,27 @@ bool list_provably_unconvertible(const Node& list, const Node& param, SymbolTabl
 bool list_converts_to_class(const Node& list, const Node& param, SymbolTable& st,
                             const Scope* scope, const Scope* param_scope);
 
-// `T({…})` of the class `cls`, with the one argument `list`: is the constructor that
-// is chosen the one that copies or moves a `T`, which the list then initializes? No
-// where another constructor takes the list, where that is not known, and where the
-// list initializes no `T`: `Z({1, 2})` of `struct Z { P p; int n; }` with `P(int, int)`
-// gives it to `p` ([dcl.init.general]/16.6.2). `by_explicit`: the list makes the `T` by an
-// explicit constructor, which is ill-formed ([over.match.list]/1).
-bool list_makes_copied_object(const Node& list, const Declaration& cls, SymbolTable& st,
-                              const Scope* scope, bool* by_explicit = nullptr);
+// `T({…})` of the class `cls`, with the one argument `list`: what overload resolution is
+// known to choose.
+struct ListTaker {
+    // Copy: the constructor that copies or moves a `T`, which the list then initializes.
+    // Constructor: `ctor`, which is no template. None: no constructor is viable. (Unknown
+    // for an aggregate that the list initializes none of: `Z({1, 2})` of `struct Z { P p;
+    // int n; }` with `P(int, int)` gives it to `p`, [dcl.init.general]/16.6.2.)
+    enum class By : std::uint8_t { Unknown, Copy, Constructor, None, Ambiguous };
+    By by = By::Unknown;
+    const Declaration* ctor = nullptr;
+    // Copy: of a `T` made by an explicit constructor, which is ill-formed ([over.match.list]/1).
+    bool by_explicit = false;
+};
+// `nested`: `T{{…}}`, whose inner `list` makes no `T` to copy ([over.best.ics.general]/4).
+ListTaker constructor_taking_list(const Node& list, const Declaration& cls, SymbolTable& st,
+                                  const Scope* scope, bool nested = false);
+
+// Why is `T{…}` of the class `cls`, no aggregate, known to be ill-formed: no constructor
+// is viable or none is the best ([over.match.list])? Null where it is not known to be.
+const char* list_initialization_error(const Node& list, const Declaration& cls, SymbolTable& st,
+                                      const Scope* scope);
 
 // [over.ics.user]: does the argument `arg` convert to the class of the parameter
 // declared `param`, or a reference to one, by exactly one of the class's own

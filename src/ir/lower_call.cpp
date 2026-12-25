@@ -1393,8 +1393,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             Function* ctor = ok
                 ? pick_constructor(cls, arg_types, arg_asts, arg_irs)
                 : nullptr;
-            if (ok && args_holder && args_holder->kind != NodeKind::InitList)
-                ctor = list_ctor_of_the_argument(cls, ctor, arg_asts);
+            if (ok && args_holder)
+                ctor = list_ctor_of_the_argument(cls, ctor, arg_asts,
+                                                 args_holder->kind == NodeKind::InitList);
             // #1265 — the placement form is a THIRD copy of the
             // ctor-pick chain, and it was missing the same leg the
             // temporary route was: `::new ((void*)p) T(static_cast<
@@ -2473,8 +2474,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 ? pick_constructor(cls, arg_types, arg_asts, arg_irs,
                                    &ctor_tied)
                 : nullptr;
-            if (ok && args_holder->kind != NodeKind::InitList) {
-                ctor = list_ctor_of_the_argument(cls, ctor, arg_asts);
+            if (ok) {
+                ctor = list_ctor_of_the_argument(cls, ctor, arg_asts,
+                                                 args_holder->kind == NodeKind::InitList);
                 if (ctor) ctor_tied = false;
             }
             // #1265 — see the placement twin above; the heap form

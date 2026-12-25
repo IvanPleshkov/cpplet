@@ -6502,6 +6502,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
 // address, is of a class whose initializer-list constructors do not take the list.
 const char kExplicitListCtor[] = "explicit constructor in a copy-list-initialized argument";
 const char kExplicitPastListCtors[] = "explicit constructor in a copy-list-initialized argument";
+const char kAmbiguousListCtor[] = "ambiguous constructor in a braced argument";
 
 // Every candidate at one braced-argument position uses this scale:
 // standard conversions precede user-defined conversions, then ellipsis.
@@ -11129,6 +11130,15 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         bool any_rvalue = false;
         for (std::size_t i = 0; i < args.size(); ++i) {
             if (!args[i]) continue;
+            if (args[i]->kind == NodeKind::InitList) {
+                // The reference binds a temporary made of the list, or what
+                // its one element binds to ([over.ics.list]/10).
+                const auto& of = args[i]->children;
+                rvalue_arg[i] = of.size() != 1 || !of[0] || of[0]->kind == NodeKind::InitList
+                    || value_category::is_rvalue_expr_shape_proven(*of[0]);
+                any_rvalue |= rvalue_arg[i] != 0;
+                continue;
+            }
             bool rvalue = value_category::is_rvalue_expr_shape_proven(*args[i]);
             // wave-d10 — a member of an xvalue object and an element of
             // its array member are xvalues ([expr.ref]/6.2, [expr.sub]/2)
@@ -11477,6 +11487,25 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         const int normalized_order = x == y ? 0 : (x < y ? -1 : 1);
         if (normalized_order != old_order) reference_comparison_refined = true;
         if (x != y) return normalized_order;
+        if (pos >= object_offset && args[pos - object_offset]
+            && args[pos - object_offset]->kind == NodeKind::InitList) {
+            // [over.ics.rank]/3.1.2: of two arrays of one element type, the one with
+            // fewer elements for the list to initialize.
+            const auto array_of = [&](std::size_t k) -> const Node* {
+                const Declaration& d = *survivors[k].decl;
+                const Node* const pt = d.is_template ? nullptr
+                    : param_type_at(d, static_cast<int>(pos - object_offset));
+                const Node* const core = pt ? list_type_core(pt, st, d.owning_scope, registry) : nullptr;
+                return core && core->kind == NodeKind::ArrayType && core->children.size() > 1
+                    && core->children[0] && core->children[1] ? core : nullptr;
+            };
+            const Node* const at = array_of(a);
+            const Node* const bt = at ? array_of(b) : nullptr;
+            const auto an = bt ? semantics::nttp_value(*at->children[1], st.target_info()) : std::nullopt;
+            const auto bn = bt ? semantics::nttp_value(*bt->children[1], st.target_info()) : std::nullopt;
+            if (an && bn && *an != *bn && types_equal(*at->children[0], *bt->children[0]))
+                return *an < *bn ? -1 : 1;
+        }
         if (pos >= object_offset && !binds[a].empty() && !binds[b].empty()) {
             const int ar = binds[a][pos - object_offset];
             const int br = binds[b][pos - object_offset];
@@ -12428,7 +12457,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
         // [over.match.best.general]/2.7 is the constructor picker's.
         if (inherits) return unknown;
         result.rank = kRankUserConversion;
-        result.error = "ambiguous constructor in a braced argument";
+        result.error = kAmbiguousListCtor;
         return result;
     }
     const Declaration* ctor = pick.concrete ? pick.concrete : pick.template_decl;
@@ -18989,29 +19018,55 @@ bool list_provably_unconvertible(const Node& list, const Node& param, SymbolTabl
 }
 
 // See overload.h.
-bool list_makes_copied_object(const Node& list, const Declaration& cls, SymbolTable& st,
-                              const Scope* scope, bool* by_explicit) {
-    if (list.kind != NodeKind::InitList || tree_has_dependent_name_ref(list)) return false;
+const char* list_initialization_error(const Node& list, const Declaration& cls, SymbolTable& st,
+                                      const Scope* scope) {
+    if (list.kind != NodeKind::InitList || tree_has_dependent_name_ref(list)
+        || semantics::is_aggregate_class(&cls)) return nullptr;
+    const std::vector<const Declaration*> ctors = class_constructor_candidates(cls, &st);
+    if (std::any_of(ctors.begin(), ctors.end(), [&](const Declaration* c) {
+            return c->is_template || c->associated_constraints() || c->owning_scope != cls.introduced_scope;
+        })) return nullptr;
+    Node type;
+    type.kind = NodeKind::NameRef;
+    type.text = cls.name;
+    type.resolved_decl = &cls;
+    const ListConversion made = list_conversion(list, type, st, scope, cls.owning_scope,
+                                                st.instance_registry(), /*direct=*/true);
+    if (!made.known) return nullptr;
+    if (made.rank == kRankIncompat) return made.error ? nullptr : "no constructor takes the braced list";
+    return made.error == kAmbiguousListCtor ? "the call of a constructor with the braced list is ambiguous" : nullptr;
+}
+
+// See overload.h.
+ListTaker constructor_taking_list(const Node& list, const Declaration& cls, SymbolTable& st,
+                                  const Scope* scope, bool nested) {
+    using By = ListTaker::By;
+    if (list.kind != NodeKind::InitList || tree_has_dependent_name_ref(list)) return {};
     const InstanceRegistry* const registry = st.instance_registry();
     Node type;
     type.kind = NodeKind::NameRef;
     type.text = cls.name;
     type.resolved_decl = &cls;
-    const ListConversion made = list_conversion(list, type, st, scope, cls.owning_scope, registry);
-    const bool is_explicit = made.error == kExplicitListCtor || made.error == kExplicitPastListCtors;
-    if (by_explicit) *by_explicit = is_explicit;
-    if ((made.error && !is_explicit) || (made.known && made.rank == kRankIncompat)) return false;
-    if (semantics::is_aggregate_class(&cls)) return true;
+    const ListConversion made = nested ? ListConversion{}
+        : list_conversion(list, type, st, scope, cls.owning_scope, registry);
+    if (!made.known)
+        return {!nested && !made.error && semantics::is_aggregate_class(&cls) ? By::Copy : By::Unknown};
+    if (made.error && made.rank == kRankIncompat) return {};
+    const bool makes_none = made.rank == kRankIncompat;
+    ListTaker copy;
+    copy.by_explicit = made.error == kExplicitListCtor || made.error == kExplicitPastListCtors;
+    if (!makes_none && (!made.error || copy.by_explicit)) copy.by = By::Copy;
+    if (semantics::is_aggregate_class(&cls)) return copy;
     // The reference of the copy constructor binds the one element itself where that is
     // a `T` ([dcl.init.list]/3.9): no list initializes an object.
     if (list.children.size() == 1 && list.children[0]) {
         const NodePtr element = infer_operand_type(*list.children[0], st, scope, registry);
         const Declaration* const of = element ? class_decl_for_type(*element, st, scope, registry) : nullptr;
-        if (of && (of == &cls || is_derived_from(of, &cls))) return false;
+        if (of && (of == &cls || is_derived_from(of, &cls))) return {};
     }
     bool complete = true;
     std::vector<const Declaration*> ctors = class_constructor_candidates(cls, &st, 0, &complete);
-    if (!made.known || !complete) return false;
+    if (!complete) return {};
     // The class a constructor takes a reference of the form `punct` to is `cls`.
     const auto refers_to_class = [&](const Declaration* c, PunctuatorId punct) {
         const Node* const p = c->is_template || !callable_with_one_arg(*c) ? nullptr : param_type_at(*c, 0);
@@ -19020,18 +19075,35 @@ bool list_makes_copied_object(const Node& list, const Declaration& cls, SymbolTa
     };
     // The object made of the list is an rvalue: `T&&` takes it before `const T&`
     // ([over.ics.rank]/3.2.3).
-    if (std::any_of(ctors.begin(), ctors.end(),
+    if (nested)
+        ctors.erase(std::remove_if(ctors.begin(), ctors.end(), [&](const Declaration* c) {
+                        return refers_to_class(c, PunctuatorId::Amp) || refers_to_class(c, PunctuatorId::LogicalAnd);
+                    }), ctors.end());
+    else if (std::any_of(ctors.begin(), ctors.end(),
                     [&](const Declaration* c) { return refers_to_class(c, PunctuatorId::LogicalAnd); }))
         ctors.erase(std::remove_if(ctors.begin(), ctors.end(), [&](const Declaration* c) {
                         return refers_to_class(c, PunctuatorId::Amp);
                     }), ctors.end());
     PickProbe probe;
     const PickResult pick = pick_best(ctors, {&list}, st, scope, nullptr, registry, &probe);
-    if (probe.undecided || probe.ambiguous || pick.template_decl) return false;
+    if (probe.undecided || pick.template_decl) return {};
+    const bool plain = std::none_of(ctors.begin(), ctors.end(), [&](const Declaration* c) {
+        return c->is_template || c->associated_constraints() || c->owning_scope != cls.introduced_scope;
+    });
     // The implicit copy and move constructors are no candidates here.
-    if (!pick.concrete) return probe.viable == 0;
-    return !pick.concrete->is_deleted
-        && (refers_to_class(pick.concrete, PunctuatorId::Amp) || refers_to_class(pick.concrete, PunctuatorId::LogicalAnd));
+    if (!pick.concrete) {
+        if (probe.ambiguous || probe.viable != 0)
+            return {plain && (probe.ambiguous || probe.viable > 1) ? By::Ambiguous : By::Unknown};
+        return makes_none ? ListTaker{plain ? By::None : By::Unknown} : copy;
+    }
+    if (refers_to_class(pick.concrete, PunctuatorId::Amp) || refers_to_class(pick.concrete, PunctuatorId::LogicalAnd))
+        return pick.concrete->is_deleted ? ListTaker{} : copy;
+    // Against these, a constructor is known to be better by a standard conversion.
+    const Node* const p = param_type_at(*pick.concrete, 0);
+    const ListConversion c = p ? list_conversion(list, *p, st, scope, pick.concrete->owning_scope, registry)
+                               : ListConversion{};
+    if (!c.known || c.error || c.rank == kRankIncompat || (!makes_none && c.rank >= kRankUserConversion)) return {};
+    return {By::Constructor, pick.concrete};
 }
 
 // See overload.h.
