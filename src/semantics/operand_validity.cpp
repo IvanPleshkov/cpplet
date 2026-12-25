@@ -44,6 +44,7 @@ struct TypeView {
     bool floating = false;
     bool boolean = false;
     enum { None, LValue, RValue } ref = None;
+    const Declaration* by = nullptr;      // the conversion function that gives it
 };
 
 struct Operand {
@@ -1351,7 +1352,7 @@ private:
                     const PunctuatorId ref = d->ast_node->punct_id;
                     if ((ref == PunctuatorId::Amp && !d->is_const_method && t.ref == TypeView::RValue)
                         || (ref == PunctuatorId::LogicalAnd && t.ref == TypeView::LValue)) continue;
-                    const TypeView given = d->is_template ? conversion_template_gives(*d)
+                    TypeView given = d->is_template ? conversion_template_gives(*d)
                         : view(*d->ast_node->children[0], c->introduced_scope);
                     if (given.kind == Kind::Unknown) {
                         if (d->is_template || !names_some_class(*d->ast_node->children[0], c->introduced_scope)) return false;
@@ -1362,6 +1363,7 @@ private:
                     // One user-defined conversion only ([over.best.ics]/4).
                     if (given.kind == Kind::Class
                         || (d->is_explicit && !direct && !(condition && (given.boolean || given.kind == Kind::Any)))) continue;
+                    given.by = d;
                     out.push_back(given);
                 }
             }
@@ -1370,9 +1372,74 @@ private:
         return true;
     }
 
+    // There is a built-in candidate for every promoted arithmetic type ([over.built]). Of the numbers
+    // `given` by the conversion functions of an operand no one is the best where two of them promote
+    // to two types, for each function is the better one for its own, nor where two convert to one type
+    // and neither has it ([over.ics.rank]/3.3, [over.best.ics.general]/10).
+    // `beside_a_pointer`: the candidate takes a `std::ptrdiff_t` alone.
+    bool no_best_number(const std::vector<TypeView>& given, bool to_integral, bool beside_a_pointer = false) {
+        const auto object_alike = [](const Declaration& a, const Declaration& b) {
+            return a.is_const_method == b.is_const_method
+                && a.ast_node->is_volatile_method == b.ast_node->is_volatile_method
+                && a.ast_node->punct_id == b.ast_node->punct_id;
+        };
+        std::vector<const TypeView*> numbers;
+        for (const TypeView& t : given) {
+            if (t.kind == Kind::Any || !t.by) return false;
+            if (t.kind == Kind::Enum && scoped(t)) continue;
+            if ((t.kind != Kind::Arithmetic && t.kind != Kind::Enum) || (to_integral && t.floating)) continue;
+            // The better object parameter comes first.
+            if (ast_helpers::has_explicit_object_parameter(*t.by->ast_node)
+                || (!numbers.empty() && !object_alike(*numbers[0]->by, *t.by))) return false;
+            // The function of a base for the same type is hidden.
+            if (std::none_of(numbers.begin(), numbers.end(), [&](const TypeView* x) {
+                    return x->kind == t.kind && (t.kind == Kind::Enum ? same_named(*x, t)
+                        : same_canonical_type(*x->core, *t.core, st_.target_info())); })) numbers.push_back(&t);
+        }
+        if (numbers.size() < 2) return false;
+        const target::TargetInfo& ti = st_.target_info();
+        std::optional<target::IntKind> one;
+        bool exact = false;
+        for (const TypeView* t : numbers) {
+            if (t->kind == Kind::Enum) continue;   // it promotes, and is never the type itself
+            const std::optional<target::IntKind> kind = t->floating ? std::nullopt : semantics::int_kind_of(*t->core);
+            if (!t->floating && !kind) return false;
+            if (beside_a_pointer) {
+                exact |= kind == ti.ptrdiff_type;
+                continue;
+            }
+            if (t->floating) return true;   // it promotes to no type but itself
+            const target::IntKind to = semantics::promoted_int_kind(*kind, ti);
+            if (one && *one != to) return true;
+            one = to;
+            exact |= to == *kind;
+        }
+        return !exact;
+    }
+    // The numbers `given` by the class of one operand of `op`, the other one is of the type `beside`.
+    bool no_best_number_beside(PunctuatorId op, const TypeView& of, const std::vector<TypeView>& given,
+                               const TypeView& beside, bool on_the_left) {
+        using P = PunctuatorId;
+        if (of.kind != Kind::Class || (on_the_left && compound_assignment(op))) return false;
+        if (steps(beside))
+            return (op == P::Plus || op == P::PlusAssign || (!on_the_left && (op == P::Minus || op == P::MinusAssign)))
+                && std::none_of(given.begin(), given.end(), [](const TypeView& t) { return t.kind == Kind::Pointer; })
+                && no_best_number(given, false, true);
+        const bool compares = op == P::Equal || op == P::NotEqual || op == P::Less || op == P::Greater
+            || op == P::LessEqual || op == P::GreaterEqual || op == P::Spaceship;
+        if (beside.kind != Kind::Arithmetic
+            && (compares || beside.kind != Kind::Enum || scoped(beside))) return false;
+        const bool to_integral = op == P::Percent || op == P::Amp || op == P::Pipe || op == P::Caret
+            || op == P::LeftShift || op == P::RightShift || op == P::PercentAssign || op == P::AmpAssign
+            || op == P::PipeAssign || op == P::CaretAssign || op == P::LeftShiftAssign || op == P::RightShiftAssign;
+        return no_best_number(given, to_integral);
+    }
+
     bool built_in_unary_refuses(const TypeView& t, Use use) {
         std::vector<TypeView> given;
         if (!offers(t, use == Use::Condition || use == Use::Not, given)) return false;
+        if (t.kind == Kind::Class && (use == Use::Plus || use == Use::Minus || use == Use::Complement)
+            && no_best_number(given, use == Use::Complement)) return true;
         return std::none_of(given.begin(), given.end(), [&](const TypeView& v) {
             // `++` needs the lvalue that a reference is, and the parameter of `operator!(bool)` takes
             // no `std::nullptr_t` ([conv.bool]/1: in a direct initialisation only).
@@ -1564,7 +1631,9 @@ private:
         const bool base_read = offers(t[0], false, base), index_read = offers(t[1], false, index);
         if (!(base_read && base.empty()) && !(index_read && index.empty())) {
             if (!base_read || !index_read) return false;
-            if (two_templates(base, index)) base.clear();
+            if (two_templates(base, index)
+                || (steps(t[0]) && t[1].kind == Kind::Class && no_best_number(index, false, true))
+                || (steps(t[1]) && t[0].kind == Kind::Class && no_best_number(base, false, true))) base.clear();
             const auto counts = [](const TypeView& i) { return integral(i) || i.kind == Kind::Any; };
             for (const TypeView& b : base)   // `a[i]` is `i[a]` ([expr.sub]/2)
                 for (const TypeView& i : index)
@@ -1676,7 +1745,9 @@ private:
         // A class that converts to nothing is no operand, whatever the other one is.
         if ((left_read && left.empty()) || (right_read && right.empty())) return true;
         if (!left_read || !right_read) return false;
-        if (two_templates(left, right)) return true;
+        if (two_templates(left, right)
+            || no_best_number_beside(e.punct_id, l, left, r, true)
+            || no_best_number_beside(e.punct_id, r, right, l, false)) return true;
         const bool zero[2] = {l.kind != Kind::Class && ast_helpers::is_zero_literal(*e.children[0]),
                               r.kind != Kind::Class && ast_helpers::is_zero_literal(*e.children[1])};
         for (const TypeView& x : left) {

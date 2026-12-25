@@ -1,0 +1,39 @@
+// A built-in operator takes an operand of class type through a conversion function; two functions
+// that lead to different promoted types, or to one type that is the type of neither, leave it
+// ambiguous ([over.match.oper]/3, [over.built]), so a requirement with it is not satisfied.
+template <class... T> struct To;
+template <class T> struct To<T> { operator T() const { return T(1); } };
+template <class T, class... U> struct To<T, U...> : To<U...> { operator T() const { return T(2); } };
+template <class T, class U> concept Adds = requires(T t, U u) { t + u; };
+template <class T, class U> concept Multiplies = requires(T t, U u) { u * t; };
+template <class T, class U> concept Masks = requires(T t, U u) { t & u; };
+template <class T, class U> concept Shifts = requires(T t, U u) { u << t; };
+template <class T, class U> concept Compares = requires(T t, U u) { t == u; };
+template <class T> concept Plus = requires(T t) { +t; };
+template <class T> concept Minus = requires(T t) { -t; };
+template <class T> concept Flips = requires(T t) { ~t; };
+template <class T> concept Not = requires(T t) { !t; };
+template <class T> concept Indexes = requires(T t, char* p) { p[t]; };
+template <class T> concept Moves = requires(T t, char* p) { p + t; };
+template <class T> int add(T t) requires requires { t + 1; } { return t + 1; }
+int add(...) { return -1; }
+template <class T> auto neg(int, T t) -> decltype(-t) { return -t; }
+template <class T> int neg(long, T) { return -1; }
+int main() {
+    using BC = To<bool, char>; using LI = To<long, int>; using IF = To<int, float>;
+    using C = To<char>; using D = To<double>; using DI = To<double, int>; using SC = To<short, char>;
+    if (Adds<BC, int> || Multiplies<BC, int> || Masks<BC, int> || Shifts<BC, int> || Compares<BC, int>) return 50;
+    if (Plus<BC> || Minus<BC> || Flips<BC> || !Not<BC>) return 51;
+    if (Adds<SC, int> || Multiplies<SC, long> || Masks<SC, char> || Plus<SC> || Minus<SC> || Flips<SC>) return 52;
+    if (Adds<LI, int> || Multiplies<LI, int> || Masks<LI, int> || Compares<LI, int>) return 53;
+    if (Plus<LI> || Minus<LI> || Flips<LI>) return 54;
+    if (Adds<IF, int> || Minus<IF>) return 55;
+    if (!Adds<C, int> || !Masks<C, int> || !Minus<C> || !Flips<C> || !Not<C>) return 56;
+    if (!Adds<D, int> || Masks<D, int> || !Minus<D> || Flips<D> || !Not<D>) return 57;
+    if (Adds<DI, int> || Minus<DI>) return 58;
+    if (Indexes<BC> || Moves<BC>) return 59;
+    if (!Indexes<C> || !Moves<C> || Indexes<D> || Moves<D>) return 60;
+    if (add(BC()) != -1 || add(LI()) != -1 || add(C()) != 2 || add(D()) != 2) return 61;
+    if (neg(0, BC()) != -1 || neg(0, C()) != -1 || neg(0, DI()) != -1) return 62;
+    return 42;
+}
