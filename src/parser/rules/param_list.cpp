@@ -93,6 +93,7 @@ public:
         // was accepted only on the promise that SOME slot in the list
         // carries a declarator name (checked once, after the walk).
         bool needs_named_slot = false;
+        std::size_t name_expansions = 0;
         std::size_t ellipsis_name = kNoName;
         std::size_t j = 0;
         while (j < p.children.size()) {
@@ -203,6 +204,9 @@ public:
                 && !t->children.empty() && t->children[0]) {
                 const NodeKind inner_k = t->children[0]->kind;
                 if (!is_type_kind(inner_k)) break;
+                const Declaration* const known = t->children[0]->resolved_decl;
+                if (!p.is_pack && (inner_k == NodeKind::NameRef || inner_k == NodeKind::QualifiedName)
+                    && !(known && known->kind == DeclKind::TemplateParam)) ++name_expansions;
             }
             ParamSlot slot{j, kNoName, kNoInit, false, is_this,
                            kNoFuse, false};
@@ -468,7 +472,8 @@ public:
         // QualifiedName slot is indistinguishable from a call argument,
         // so the list must carry at least one declarator NAME somewhere
         // to be read as a parameter list at all.
-        if (needs_named_slot) {
+        // So is a list of nothing but expansions of names: `g(a..., b...);`.
+        if (needs_named_slot || name_expansions == slots.size()) {
             bool any_named = false;
             for (const ParamSlot& ps : slots) {
                 // A `fuse`d slot that isn't the CB-194 type-position

@@ -1,0 +1,34 @@
+// `f(a..., b...);`: a statement that calls `f` with two expansions, no list of two parameter packs.
+
+int seen;
+int join(int a, int b) { return seen = a * 10 + b; }
+int four(int a, int b, int c, int d) { return seen = a * 1000 + b * 100 + c * 10 + d; }
+
+template <class... A> int twice(A... a) { four(a..., a...); return seen; }
+template <class... A> int global(A... a) { ::four(a..., a...); if (seen) join(a...); else four(a..., a...); return seen; }
+
+template <class... A> struct Q {
+    template <class... B> int both(A... a, B... b) { join(a..., b...); return seen; }
+    template <class... B> int in_a_lambda(A... a, B... b) { auto l = [&] { join(b..., a...); }; l(); return seen; }
+    template <class... B> int pointer(int (*f)(A..., B...), A... a, B... b) { f(a..., b...); return seen; }
+};
+
+struct G { int g(int, int) { return 1; } int operator()(int, int) { return 1; } };
+template <class... A> struct R {
+    template <class... B> static constexpr bool can = requires(G g, A... a, B... b) { g(a..., b...); };
+    template <class... B> static constexpr bool has = requires(G g, A... a, B... b) { g.g(a..., b...); };
+    template <class F, class... B> int call(F f, A... a, B... b)
+        requires requires(F g, A... x, B... y) { g(x..., y...); } { return f(a..., b...); }
+};
+
+int main() {
+    if (twice(4, 2) != 4242) return 50;
+    if (global(4, 2) != 42) return 51;
+    if (Q<int>().both(4, 2) != 42) return 52;
+    if (Q<int>().in_a_lambda(4, 2) != 24) return 53;
+    if (Q<int>().pointer<int>(join, 4, 2) != 42) return 54;
+    if (!R<int>::can<int> || R<int>::can<> || R<int>::can<int, int>) return 55;
+    if (!R<int>::has<int> || R<int>::has<> || R<int>::has<char*>) return 56;
+    if (R<int>().call(join, 4, 2) != 42) return 57;
+    return 42;
+}
