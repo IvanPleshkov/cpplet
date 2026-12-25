@@ -27065,7 +27065,9 @@ bool probe_construct(const Node& target_type,
                                                                                     st.instance_registry()));
                     waits = waits || (named && named->kind == NodeKind::TemplateId && request_class_instance(*named, st));
                 }
-                if (is_class(probe_resolve_class_decl(*src, st, scope)) || (is_class(to) && to != cls_decl)) {
+                // One argument becomes no object of `cls_decl` for its copy constructor ([over.best.ics]/4); one of several does.
+                if (is_class(probe_resolve_class_decl(*src, st, scope))
+                    || (is_class(to) && (to != cls_decl || arg_types.size() > 1))) {
                     converts = true;
                     continue;
                 }

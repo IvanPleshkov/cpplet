@@ -1,0 +1,39 @@
+// One of several arguments of a constructor may be converted to the class itself, `const M&` from an
+// `int`, by its constructor; a single one is not, for the copy constructor ([over.best.ics.general]/4).
+template <class T> T&& dv();
+struct J { operator int() const { return 3; } };
+template <class T> struct Z { operator T() const; };
+struct M {
+    int k;
+    M(int a) : k(a) {}
+    M(const M& a, int b) : k(a.k * 10 + b) {}
+};
+struct Ellipsis {
+    int k;
+    Ellipsis(int a, ...) : k(a) {}
+    Ellipsis(const Ellipsis& a, const Ellipsis& b) : k(a.k * 10 + b.k) {}
+};
+struct Moved { Moved(int); Moved(Moved&&, int); Moved(const Moved&) = delete; };
+struct Barred { Barred(int) = delete; Barred(const Barred&, int); };
+struct Explicit { explicit Explicit(int); Explicit(const Explicit&, int); };
+struct Other { Other(const M&, int); };
+
+template <class T, class... A> constexpr bool parens = requires { T(dv<A>()...); };
+template <class T, class A, class B> constexpr bool two = requires { T(dv<A>(), dv<B>()); } && requires { T{dv<A>(), dv<B>()}; }
+    && __is_constructible(T, A, B) && requires { new T(dv<A>(), dv<B>()); };
+template <class T, class A, class B> constexpr bool any = requires { T(dv<A>(), dv<B>()); } || requires { T{dv<A>(), dv<B>()}; }
+    || __is_constructible(T, A, B) || requires { new T(dv<A>(), dv<B>()); };
+
+int main() {
+    if (!two<M, int, J> || !two<M, int, int> || !two<M, M, J>) return 50;
+    if (any<M, J, J> || any<M, J, int>) return 51;
+    if (!two<Moved, int, J> || !two<Moved, Moved, J>) return 52;
+    if (any<Barred, int, J> || !two<Barred, Barred, J>) return 53;
+    if (any<Explicit, int, J> || !two<Explicit, Explicit, J>) return 54;
+    if (!two<Other, int, J>) return 55;
+    if (!two<Ellipsis, Z<Ellipsis>, int>) return 56;
+    if (any<M, void*, J> || any<M, int, void*>) return 57;
+    if (M(1, J()).k != 13) return 58;
+    if (!parens<M, J> || parens<Barred, J>) return 59;
+    return 42;
+}
