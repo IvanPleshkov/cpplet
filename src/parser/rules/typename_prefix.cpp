@@ -804,6 +804,12 @@ public:
         const std::size_t kw_idx = index_alive_offset(p, i, 0);
         const std::size_t t_idx = index_alive_offset(p, i, 1);
         auto type_owned = std::move(p.children[t_idx]);
+        for (Node* n = type_owned.get(); n; n = n->children.empty() ? nullptr : n->children[0].get()) {
+            if (n->kind == NodeKind::NameRef || n->kind == NodeKind::QualifiedName || n->kind == NodeKind::TemplateId) {
+                n->after_typename = true;
+                break;
+            }
+        }
         return {t_idx - kw_idx + 1, std::move(type_owned)};
     }
 };

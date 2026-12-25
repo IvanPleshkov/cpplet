@@ -8848,7 +8848,8 @@ bool signature_type_prunes(const Node& t,
             if (t.children.size() != 1 || !t.children[0]) return false;
             SubstitutionResult sub =
                 substitute(*t.children[0], mapping, pack_mapping, st.target_info());
-            if (!sub.ok || !sub.tree) return true;
+            if (!sub.ok || !sub.tree
+                || calls_against_typename(*t.children[0], mapping, pack_mapping, st, scope)) return true;
             // The operand may name the function's own parameters
             // (`decltype(t.m)`); hand the oracle the substituted
             // parameter list so it can type them — exactly what the
@@ -9089,6 +9090,8 @@ bool used_template_default_prunes(const Node& template_decl,
             || default_still_dependent(*sd.tree, *template_decl.children[0])) {
             continue;
         }
+        if (used == dflt && dflt->kind == NodeKind::DecltypeExpr
+            && calls_against_typename(*dflt, mapping, pack_mapping, st, scope)) return true;
         ++g_type_trait_default_probe;
         const SubstitutionContext written_in(st.scope_for(&template_decl));
         const bool prunes = signature_type_prunes(
@@ -13507,6 +13510,13 @@ void drop_forward_redeclarations(
             if (functions[i]->is_const_method
                 != functions[j]->is_const_method) continue;
             if (!same_signature(functions[i], functions[j])) continue;
+            // Two instances made from one declaration are two functions, and to compare `declval<A>`
+            // with `declval<B>` would ask for `A` while its own `decltype` is being read.
+            if (functions[i]->specialization_of
+                && functions[i]->specialization_of == functions[j]->specialization_of
+                && functions[i]->ast_node && functions[j]->ast_node
+                && functions[i]->ast_node->start_loc.line == functions[j]->ast_node->start_loc.line
+                && functions[i]->ast_node->start_loc.column == functions[j]->ast_node->start_loc.column) continue;
             if (!same_return_type(functions[i], functions[j])) continue;
             carry_default_args_forward(functions[j], functions[i]);
             drop[j] = true;

@@ -481,6 +481,9 @@ public:
     // The same for `class_for_access` (constraint.cpp), by the scope and the structure of the type.
     std::unordered_map<std::string, const Declaration*> classes_for_access;
     std::size_t classes_for_access_instances = 0;
+    // The same for `is_more_constrained`, by the two constraints and their mappings.
+    std::unordered_map<std::string, bool> constraint_orders;
+    std::size_t constraint_orders_instances = 0;
     // #3152 — the tags of the lambda-expressions a discarded `if
     // constexpr` arm took with it (fold_constants.cpp): their closures
     // are candidates for `mark_superseded_pattern_closures`, dead unless

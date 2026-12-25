@@ -1,0 +1,86 @@
+// `iter_reference_t<Seq<short>::It>` and the like: the operand's class is nested in a class or
+// in an instance and is named by a member alias, a trait or an alias template. Its operators and
+// members are the ones the class declares.
+template <class T> struct ar { using type = T&&; };
+template <class T> using ar_t = typename ar<T>::type;
+template <class T> ar_t<T> dv() noexcept;
+template <class T> T&& dw();
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+template <class T> using ref_t = decltype(*dv<T&>());
+template <class T> using m_t = decltype(dv<T&>().m());
+template <class T> using id = T;
+
+struct Pl {
+    struct It { short operator*() const; int m(); };
+    using I2 = It;
+    It begin();
+};
+template <class U> struct Sq {
+    struct It { U operator*() const; int m(); };
+    using I2 = It;
+    It begin();
+};
+template <class T> struct mk { using type = typename T::It; };
+template <class T> struct mk2 { using type = typename T::I2; };
+template <class T> using mk_t = typename mk<T>::type;
+template <class T> using mi = typename T::It;
+template <class T> using mi2 = typename T::I2;
+template <class W> using begin_t = decltype(dv<W>().begin());
+
+template <class T> int in_template() {
+    using A = mk_t<T>;
+    using B = typename T::I2;
+    using C = begin_t<T&>;
+    if (!Same<ref_t<A>, short>::v) return 1;
+    if (!Same<ref_t<B>, short>::v) return 2;
+    if (!Same<ref_t<C>, short>::v) return 3;
+    if (!Same<m_t<A>, int>::v) return 4;
+    return 0;
+}
+
+template <class T> struct Holder { using r = ref_t<typename T::It>; };
+
+int main() {
+    // Written in place.
+    if (!Same<ref_t<Sq<short>::It>, short>::v) return 50;
+    if (!Same<ref_t<Sq<short>::I2>, short>::v) return 51;
+    if (!Same<ref_t<mk_t<Sq<short>>>, short>::v) return 52;
+    if (!Same<ref_t<mk2<Sq<short>>::type>, short>::v) return 53;
+    if (!Same<ref_t<mi<Sq<short>>>, short>::v) return 54;
+    if (!Same<ref_t<mi2<Sq<short>>>, short>::v) return 55;
+    if (!Same<ref_t<mk_t<Pl>>, short>::v) return 56;
+    if (!Same<ref_t<mk<Pl>::type>, short>::v) return 57;
+    if (!Same<ref_t<mi<Pl>>, short>::v) return 58;
+    if (!Same<ref_t<begin_t<Pl&>>, short>::v) return 59;
+    if (!Same<m_t<Sq<short>::It>, int>::v) return 60;
+    if (!Same<id<Sq<short>::It>, Sq<short>::It>::v) return 61;
+
+    // Through a name.
+    using A = mk_t<Pl>;
+    using B = mk<Pl>::type;
+    using C = mk2<Pl>::type;
+    using D = mi<Pl>;
+    using E = begin_t<Pl&>;
+    using F = mk_t<Sq<short>>;
+    using G = mi2<Sq<short>>;
+    using H = begin_t<Sq<short>&>;
+    if (!Same<ref_t<A>, short>::v) return 62;
+    if (!Same<ref_t<B>, short>::v) return 63;
+    if (!Same<ref_t<C>, short>::v) return 64;
+    if (!Same<ref_t<D>, short>::v) return 65;
+    if (!Same<ref_t<E>, short>::v) return 66;
+    if (!Same<ref_t<F>, short>::v) return 67;
+    if (!Same<ref_t<G>, short>::v) return 68;
+    if (!Same<ref_t<H>, short>::v) return 69;
+    if (!Same<decltype(*dv<B&>()), short>::v) return 70;
+    if (!Same<decltype(*dw<B&>()), short>::v) return 71;
+    if (!Same<m_t<B>, int>::v) return 72;
+    if (!Same<m_t<F>, int>::v) return 73;
+
+    if (int n = in_template<Pl>()) return 73 + n;
+    if (int n = in_template<Sq<short>>()) return 77 + n;
+    if (!Same<Holder<Pl>::r, short>::v) return 82;
+    if (!Same<Holder<Sq<short>>::r, short>::v) return 83;
+    return 42;
+}

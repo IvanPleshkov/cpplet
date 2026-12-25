@@ -208,53 +208,6 @@ const Node* cast_target_reference(const Node& e) {
     return tgt->kind == NodeKind::ReferenceType ? tgt : nullptr;
 }
 
-// w118 r5 (#2136) — is the operand's type PROVABLY a class or an
-// enumeration ([over.match.oper]/1: only then is a user operator a
-// candidate)? Read through references, cv and aliases. A type nothing
-// can resolve — a dependent spelling, a class-template id not filed
-// yet — answers false, and the caller keeps the built-in reading it
-// always had (one-sided: only a proof flips the category).
-bool operand_type_is_class_or_enum(const Node& operand,
-                                   const DecltypeCategoryContext& ctx) {
-    if (!ctx.st) return false;
-    NodePtr t = infer_type(operand, *ctx.st, ctx.scope, ctx.registry);
-    // `std::declval<It&>()` answers `add_rvalue_reference_t<It&>`: the
-    // ONE inferred-type walker reduces such alias-template spellings
-    // (a dependent or unreducible id is left as it was).
-    if (t) reduce_inferred_alias_ids(t, *ctx.st);
-    const Node* d = t.get();
-    for (int hop = 0; d && hop < 16; ++hop) {
-        if (d->kind == NodeKind::ReferenceType
-            || d->kind == NodeKind::QualifiedType) {
-            d = d->children.empty() ? nullptr : d->children[0].get();
-            continue;
-        }
-        if (d->kind != NodeKind::NameRef
-            && d->kind != NodeKind::QualifiedName
-            && d->kind != NodeKind::TemplateId) {
-            return false;   // built-in, pointer, array, function, ...
-        }
-        if (class_decl_for_type(*d, *ctx.st, ctx.scope, ctx.registry)) {
-            return true;
-        }
-        const Declaration* pin = d->resolved_decl;
-        if (pin && pin->kind == DeclKind::Type && pin->ast_node
-            && pin->ast_node->kind == NodeKind::EnumDecl) {
-            return true;
-        }
-        // `It<int*>` whose class is not filed yet.
-        const Declaration* head = d->kind == NodeKind::TemplateId && !d->children.empty() && d->children[0]
-            ? d->children[0]->resolved_decl : nullptr;
-        if (head && head->is_template && head->ast_node
-            && head->ast_node->kind == NodeKind::ClassDecl) return true;
-        const Node* u =
-            peel_type_alias_chain(d, *ctx.st, ctx.scope, ctx.registry);
-        if (!u || u == d) return false;
-        d = u;
-    }
-    return false;
-}
-
 // w118 r5 (#2136) — the ONE category question for an operator
 // expression whose BUILT-IN form has a fixed category (`*x`, `++x`,
 // `--x`, `x[i]` are lvalues). An overloaded operator is a CALL, and
@@ -268,7 +221,7 @@ bool operand_type_is_class_or_enum(const Node& operand,
 //     call → `PRValue` here, because the type `infer_type` produced
 //     IS that return type (a reference return surfaces as a
 //     ReferenceType, which `apply_decltype_category` keeps as is);
-//   * unpinned over an operand of class or enumeration type — the type
+//   * unpinned with an operator function selected — the type
 //     `infer_type` answered came from the operator function the one
 //     unevaluated ranker selected (`unevaluated_member_operator_type`,
 //     or the #729 member `operator*` arm) → `PRValue` likewise; an
@@ -287,9 +240,7 @@ value_category::OpCallCategory operator_expr_category(
         return C::PRValue;
     }
     if (e.children.empty() || !e.children[0]) return C::Builtin;
-    if (!ctx.st || !operand_type_is_class_or_enum(*e.children[0], ctx)) {
-        return C::Builtin;
-    }
+    if (!ctx.st) return C::Builtin;
     // w118 r6 — a call only when the operator is SELECTED: its category
     // is the SELECTED operator's return type's. The type `infer_type`
     // produced is not that proof — outside a decltype operand the #729

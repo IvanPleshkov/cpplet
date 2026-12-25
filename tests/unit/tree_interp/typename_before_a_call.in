@@ -1,0 +1,44 @@
+// [temp.res.general]/4: in an expression `T::m(1)` calls a function or an object, and with `typename`
+// before it makes an object of the type `m`. For any other member the substitution fails.
+struct Type { using m = int; template <class U> using a = U; };
+struct Function { static int m(int x) { return x; } template <class U> static int a(int x) { return x; } };
+struct Class { struct m { int k; m(int x) : k(x) {} int get() const { return k; } }; };
+template <class T> struct Of { using m = T; };
+
+template <class T> concept Plain = requires { T::m(1); };
+template <class T> concept Typename = requires { typename T::m(1); };
+template <class T> concept Operand = requires { 1 + typename T::m(1); };
+template <class T> concept Comma = requires { typename T::m(1), 2; };
+template <class T> concept Get = requires { typename T::m(1).get(); };
+template <class T> concept Missing = requires { typename T::m(1).set(); };
+template <class T> concept Braces = requires { typename T::m{1}; };
+template <class T> concept Alias = requires { typename T::template a<int>(1); };
+template <class T> concept Call = requires { T::template a<int>(1); };
+
+template <class T> auto trailing(int) -> decltype(typename T::m(1)) { return typename T::m(5); }
+template <class T> int trailing(long) { return 2; }
+template <class T> auto plain(int) -> decltype(T::m(1)) { return T::m(6); }
+template <class T> int plain(long) { return 2; }
+template <class T, class = decltype(typename T::m(1))> int by_default(int) { return 1; }
+template <class T> int by_default(...) { return 2; }
+template <class T> auto of(int) -> decltype(typename Of<T>::m(1)) { return 1; }
+template <class T> int of(long) { return 2; }
+template <class...> using void_t = void;
+template <class T, class = void> struct Has { static constexpr bool value = false; };
+template <class T> struct Has<T, void_t<decltype(T::m(1))>> { static constexpr bool value = true; };
+
+int main() {
+    if (Plain<Type> || !Plain<Function> || Plain<Class>) return 50;
+    if (!Typename<Type> || Typename<Function> || !Typename<Class>) return 51;
+    if (!Operand<Type> || Operand<Function> || Operand<Class>) return 52;
+    if (!Comma<Type> || Comma<Function>) return 53;
+    if (Get<Type> || Get<Function> || !Get<Class> || Missing<Class>) return 54;
+    if (!Braces<Type> || Braces<Function> || !Braces<Class>) return 55;
+    if (!Alias<Type> || Alias<Function> || Call<Type> || !Call<Function>) return 56;
+    if (trailing<Type>(0) != 5 || trailing<Function>(0) != 2 || trailing<Class>(0).k != 5) return 57;
+    if (plain<Type>(0) != 2 || plain<Function>(0) != 6) return 58;
+    if (by_default<Type>(0) != 1 || by_default<Function>(0) != 2) return 59;
+    if (of<int>(0) != 1 || of<Class>(0) != 2) return 60;
+    if (Has<Type>::value || !Has<Function>::value || Has<Class>::value) return 61;
+    return 42;
+}

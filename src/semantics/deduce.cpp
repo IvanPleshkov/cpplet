@@ -60,6 +60,12 @@ bool deducible_parameter_name(const Node& n,
 // same-cv candidates is ranked by the one ranker instead.
 thread_local const Node* t_member_call_args = nullptr;
 
+void read_to_class(NodePtr& type, SymbolTable& st, const InstanceRegistry* registry);
+
+// Defined beside `infer_operand_type`.
+NodePtr answer_operand_decltype_leaf(const Node& t, SymbolTable& st, const Scope* scope,
+                                     const InstanceRegistry* registry, int depth = 0);
+
 // w118 (#2136) — the innermost open `UnevaluatedOperandScope`
 // (deduce.h): the `decltype` operand `infer_type` is typing, if any.
 thread_local const UnevaluatedOperandScope* t_unevaluated_operand = nullptr;
@@ -1431,6 +1437,16 @@ const Declaration* resolve_class_decl_for_type(
         if (t->resolved_decl && t->resolved_decl->kind == DeclKind::Type
             && t->resolved_decl->introduced_scope) {
             return t->resolved_decl;
+        }
+        // `typename T::It` with a class for `T`: the argument is bound, `It` is not.
+        if (t->kind == NodeKind::QualifiedName && !t->resolved_decl) {
+            const Declaration* cls = t->children.size() == 2 && t->children[0] && t->children[1]
+                && t->children[1]->kind == NodeKind::NameRef && !t->children[1]->resolved_decl
+                ? t->children[0]->resolved_decl : nullptr;
+            const Scope* const body = cls && cls->kind == DeclKind::Type && !cls->is_template ? class_scope_of(*cls) : nullptr;
+            const auto* const found = body ? body->find_direct(t->children[1]->text) : nullptr;
+            return found && found->size() == 1 && !found->front()->is_template
+                ? peel_alias_decl_to_class(found->front(), st, registry) : nullptr;
         }
         if (t->kind == NodeKind::NameRef) {
             const Declaration* d = lookup_single_decl(t->text, st, scope, t);
@@ -4016,6 +4032,37 @@ bool tu_may_declare_nonmember_operator(const SymbolTable& st,
     return tu_declares_nonmember_operator(st, op, n);
 }
 
+namespace {
+// `type`, an operand's, with the name under its reference and cv replaced until it finds a class:
+// `ar<X>::type` is `It&` for an `It` nested in an instance, `using B = ar<X>::type;` too, and
+// `ar<B&>::type` is `B&`. Left as it is when there is no class.
+void read_to_class(NodePtr& type, SymbolTable& st, const InstanceRegistry* registry) {
+    for (int step = 0; step < 8; ++step) {
+        NodePtr* leaf = &type;
+        while (*leaf && ((*leaf)->kind == NodeKind::ReferenceType || (*leaf)->kind == NodeKind::QualifiedType)) {
+            if ((*leaf)->children.empty()) return;
+            leaf = &(*leaf)->children[0];
+        }
+        const Node* path = leaf->get();
+        if (!path || (path->kind != NodeKind::NameRef && path->kind != NodeKind::QualifiedName)) return;
+        if (const Declaration* cls = resolve_class_decl_for_type(path, st, nullptr, registry)) {
+            // `Pl::It` made by a substitution: `It` is not bound.
+            if (path->kind == NodeKind::QualifiedName && !path->resolved_decl && path->children.size() == 2
+                && path->children[0] && path->children[0]->kind == NodeKind::NameRef)
+                (*leaf)->resolved_decl = const_cast<Declaration*>(cls);
+            return;
+        }
+        for (int hop = 0; path && path->kind == NodeKind::NameRef && hop < 16; ++hop)
+            path = path->resolved_decl && path->resolved_decl->ast_node
+                ? ast_helpers::alias_target_of(*path->resolved_decl->ast_node) : nullptr;
+        NodePtr next = path && path->kind == NodeKind::QualifiedName
+            ? member_alias_type_as_written(*path, st) : nullptr;
+        if (!next) return;
+        *leaf = std::move(next);
+    }
+}
+}  // namespace
+
 // w118 r6 (#2136) — see deduce.h.
 NodePtr selected_operator_return_type(const Node& expr, SymbolTable& st,
                                       const Scope* scope,
@@ -4042,9 +4089,10 @@ NodePtr selected_operator_return_type(const Node& expr, SymbolTable& st,
         return nullptr;
     }
     if (tu_declares_nonmember_operator(st, "operator*", 1)) return nullptr;
-    NodePtr t = infer_type(*expr.children[0], st, nullptr, registry);
+    NodePtr t = infer_operand_type(*expr.children[0], st, nullptr, registry);
     if (!t) return nullptr;
     reduce_inferred_alias_ids(t, st);
+    read_to_class(t, st, registry);
     const Node* d = t.get();
     while (d && (d->kind == NodeKind::ReferenceType
                  || d->kind == NodeKind::QualifiedType)) {
@@ -7875,6 +7923,11 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     return unqualified ? std::move(unqualified)
                                        : deep_copy(*expr.children[0]);
                 }
+                // `typename T::m(1)` with the argument put in: nothing has bound `S::m`.
+                if (callee_n.kind == NodeKind::QualifiedName && !callee_n.resolved_decl
+                    && (args.kind == NodeKind::InitList || args.kind == NodeKind::ArgList)) {
+                    if (NodePtr named = type_of_member_name(callee_n, st, scope)) return named;
+                }
                 // c6f7 — a functional cast whose destination is spelled
                 // `decltype(e)` (#697: `decltype(a)(a)`), a
                 // simple-type-specifier like any other
@@ -9778,6 +9831,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     && unevaluated_type_spells_reducible_alias(*recv))) {
                 reduce_inferred_operand_type(recv, st);
             }
+            // `K k; k.m()` and `dv<K&>().m()` with `using K = decltype(x);`.
+            if (NodePtr denoted = answer_operand_decltype_leaf(*recv, st, scope, registry)) recv = std::move(denoted);
+            if (t_unevaluated_operand) read_to_class(recv, st, registry);
             const Node* base = recv.get();
             // #731 — remember whether the `->` was satisfied by a raw
             // pointer peel; a class-typed receiver keeps the arrow
@@ -11551,7 +11607,7 @@ NodePtr answer_instance_member_alias_leaf(const Node& t, SymbolTable& st,
 NodePtr answer_operand_decltype_leaf(const Node& t, SymbolTable& st,
                                      const Scope* scope,
                                      const InstanceRegistry* registry,
-                                     int depth = 0) {
+                                     int depth) {
     if (depth > 16) return nullptr;
     if (t.kind == NodeKind::ReferenceType
         || t.kind == NodeKind::QualifiedType) {

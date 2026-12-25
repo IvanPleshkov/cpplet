@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -839,6 +840,22 @@ NormalForm normalize_associated(const AssociatedConstraints& c,
     NormalForm r = normalize(*c.trailing, mapping, packs, st, scope, mode, 1, top);
     return combine(std::move(l), std::move(r), /*distribute=*/mode == NF::DNF);
 }
+
+thread_local long g_cut_evaluations = 0;
+
+// The arguments of the mapping, by the names of their parameters, as a part of a key.
+void append_mapping_key(const SubstitutionMap& mapping, const SubstitutionPackMap& packs, std::string& key) {
+    std::map<std::string_view, std::vector<const Node*>> by_name(packs.begin(), packs.end());
+    for (const auto& [name, argument] : mapping) by_name[name].push_back(argument);
+    for (const auto& [name, arguments] : by_name) {
+        key.append(name);
+        for (const Node* a : arguments) {
+            key += '=';
+            if (a) semantics::append_structural_key(*a, key);
+        }
+        key += ';';
+    }
+}
 }  // namespace
 
 bool is_more_constrained(const AssociatedConstraints& constraint_a,
@@ -849,6 +866,26 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
                           const SubstitutionPackMap& packs_b,
                           SymbolTable& st,
                           const Scope* scope) {
+    if (!constraint_b) return static_cast<bool>(constraint_a);
+    if (!constraint_a) return false;
+    // One use of an iterator type orders the same specialisations of its traits many times over.
+    const InstanceRegistry* const registry = st.instance_registry();
+    const auto known_so_far = [&] { return registry->entries().size() + st.all_decls().size(); };
+    std::string key;
+    if (registry) {
+        if (st.constraint_orders_instances != known_so_far()) {
+            st.constraint_orders.clear();
+            st.constraint_orders_instances = known_so_far();
+        }
+        for (const void* p : {static_cast<const void*>(scope), static_cast<const void*>(constraint_a.head),
+                              static_cast<const void*>(constraint_a.trailing), static_cast<const void*>(constraint_b.head),
+                              static_cast<const void*>(constraint_b.trailing)})
+            key += std::to_string(reinterpret_cast<std::uintptr_t>(p)) + ':';
+        append_mapping_key(mapping_a, packs_a, key);
+        append_mapping_key(mapping_b, packs_b, key);
+        if (const auto known = st.constraint_orders.find(key); known != st.constraint_orders.end()) return known->second;
+    }
+    const long cuts = g_cut_evaluations, undecided = undecided_alias_pick_count();
     NormalForm a_dnf = normalize_associated(constraint_a, mapping_a, packs_a,
                                             st, scope, NF::DNF);
     NormalForm a_cnf = normalize_associated(constraint_a, mapping_a, packs_a,
@@ -859,7 +896,11 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
                                             st, scope, NF::CNF);
     const bool a_subsumes_b = p_subsumes_q(a_dnf, b_cnf);
     const bool b_subsumes_a = p_subsumes_q(b_dnf, a_cnf);
-    return a_subsumes_b && !b_subsumes_a;
+    const bool more = a_subsumes_b && !b_subsumes_a;
+    if (registry && cuts == g_cut_evaluations && undecided == undecided_alias_pick_count()
+        && st.constraint_orders_instances == known_so_far())
+        st.constraint_orders.emplace(std::move(key), more);
+    return more;
 }
 
 bool class_constraints_fail(const Node& tid, SymbolTable& st, const Scope* scope) {
@@ -949,8 +990,6 @@ SatisfactionCache& satisfaction_cache() {
     static thread_local SatisfactionCache cache;
     return cache;
 }
-
-thread_local long g_cut_evaluations = 0;
 
 // Is `n` a type whose names are all bound to their declarations?
 bool every_name_is_bound(const Node& n) {
@@ -1751,6 +1790,17 @@ bool names_misused_member(const Node& e, MemberUse use, SymbolTable& st, const S
     for (std::size_t k = first; k < e.children.size(); ++k)
         if (child(k, as)) return true;
     return false;
+}
+
+// An expression whose first child is the operand on its left.
+bool starts_an_expression(NodeKind kind) {
+    switch (kind) {
+    case NodeKind::CallExpr: case NodeKind::MemberAccess: case NodeKind::SubscriptExpr: case NodeKind::BinaryOp:
+    case NodeKind::PostfixUnaryOp: case NodeKind::TernaryExpr: case NodeKind::CommaExpr:
+        return true;
+    default:
+        return false;
+    }
 }
 
 // Does `n` name a member of a template parameter whose argument is no class
@@ -3694,7 +3744,7 @@ ConstraintResult eval_requires_expr(const Node& re,
 
     auto check_substitute_ok = [&](const Node& expr) -> bool {
         SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
-        if (!sub.ok || !sub.tree) return false;
+        if (!sub.ok || !sub.tree || calls_against_typename(expr, mapping, pack_mapping, st, eval_scope)) return false;
         if (!tree_has_dependent_name_ref(*sub.tree)
             && request_qualifying_classes(*sub.tree, st)) req_undecided = true;
         if (names_misused_member(*sub.tree, MemberUse::Value, st, eval_scope, access_scope)) return false;
@@ -3728,13 +3778,17 @@ ConstraintResult eval_requires_expr(const Node& re,
             const Node* next = body.children[i + 1].get();
             if (next->kind == NodeKind::ExprStmt && !next->children.empty()) {
                 const Node& type_expr = *next->children[0];
-                // `typename T::t(1);` is an expression.
-                if (type_expr.kind == NodeKind::CallExpr && !type_expr.children.empty() && type_expr.children[0]) {
-                    const SubstitutionResult made = substitute(*type_expr.children[0], mapping, pack_mapping,
-                                                               st.target_info());
+                // `typename T::t(1);`, `typename T::t().m;` are expressions.
+                if (!type_expr.children.empty() && starts_an_expression(type_expr.kind)) {
+                    const NodePtr e = deep_copy(type_expr);
+                    Node* type = e.get();
+                    while (starts_an_expression(type->kind) && !type->children.empty() && type->children[0])
+                        type = type->children[0].get();
+                    type->after_typename = true;
+                    const SubstitutionResult made = substitute(*type, mapping, pack_mapping, st.target_info());
                     if (!made.ok || !made.tree
                         || member_is_named(*made.tree, MemberWanted::Type, st, eval_scope, access_scope) == Named::No
-                        || !check_substitute_ok(type_expr)) return {false, next};
+                        || !check_substitute_ok(*e)) return {false, next};
                     continue;
                 }
                 SubstitutionResult sub = substitute(type_expr, mapping,
@@ -4264,6 +4318,42 @@ MemberAnswer members_are_wanted(const std::vector<Declaration*>& members, Member
     if (with_arguments ? std::none_of(members.begin(), members.end(), [&](const Declaration* d) { return d && is_template(*d); })
                        : all_are(is_template)) return Named::No;
     return Named::Yes;
+}
+
+// The mark is on the first node of the name that was complete when `typename` was read.
+static bool stands_after_typename(const Node& name) {
+    for (const Node* n = &name; n; n = n->children.empty() ? nullptr : n->children[0].get()) {
+        if (n->after_typename) return true;
+        if (n->kind != NodeKind::QualifiedName && n->kind != NodeKind::TemplateId) return false;
+    }
+    return false;
+}
+
+bool calls_against_typename(const Node& e, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                                 SymbolTable& st, const Scope* scope) {
+    if (e.kind == NodeKind::RequiresExpr || e.kind == NodeKind::LambdaExpr || e.kind == NodeKind::PackExpansion) return false;
+    const Node* const callee = e.kind == NodeKind::CallExpr && !e.children.empty() ? e.children[0].get() : nullptr;
+    if (callee && tree_has_dependent_name_ref(*callee)
+        && (callee->kind == NodeKind::QualifiedName
+            || (callee->kind == NodeKind::TemplateId && callee->children[0]
+                && callee->children[0]->kind == NodeKind::QualifiedName))) {
+        const SubstitutionResult name = substitute(*callee, mapping, packs, st.target_info());
+        NamedMember named;
+        if (name.ok && name.tree
+            && member_is_named_in_made_class(*name.tree, MemberWanted::Any, st, scope, nullptr, &named) == Named::Yes
+            && named.all.found
+            && members_are_wanted(*named.all.found, stands_after_typename(*callee) ? MemberWanted::Type : MemberWanted::Value,
+                                  callee->kind == NodeKind::TemplateId || callee->children.back()->kind == NodeKind::TemplateId)
+                   == Named::No) return true;
+    }
+    return std::any_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) {
+        return c && calls_against_typename(*c, mapping, packs, st, scope); });
+}
+
+NodePtr type_of_member_name(const Node& name, SymbolTable& st, const Scope* scope) {
+    NamedMember named;
+    return member_is_named(name, MemberWanted::Any, st, scope, nullptr, &named, /*request=*/false) == Named::Yes
+        ? type_named_by(named.type) : nullptr;
 }
 
 MemberWanted wanted_by_parameter(const Node* param) {

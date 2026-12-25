@@ -1,0 +1,68 @@
+// `using K = decltype(x);` names the type of `x`: an operator or a member of an operand
+// of that type is the one its class declares, not the built-in one (`decltype(*dv<K&>())`
+// was read as `int&`).
+template <class T> struct ar { using type = T&&; };
+template <class T> using ar_t = typename ar<T>::type;
+template <class T> ar_t<T> dv() noexcept;
+template <class T> T&& dw();
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+template <class T> using ref_t = decltype(*dv<T&>());
+
+struct P {
+    int operator*() const;
+    long operator+(int) const;
+    short operator[](int) const;
+    bool operator()(int) const;
+    char m() const;
+    char* q;
+};
+P gp;
+P f();
+using N = decltype(gp);
+
+template <class U> struct Seq {
+    struct It { U operator*() const; };
+    It begin();
+};
+template <class W> using begin_t = decltype(dv<W>().begin());
+Seq<short> gs;
+
+template <class U> int in_instance(U u) {
+    using K = decltype(u);
+    if (!Same<decltype(*dv<K&>()), int>::v) return 1;
+    if (!Same<ref_t<K>, int>::v) return 2;
+    if (!Same<decltype(dw<K&>().m()), char>::v) return 3;
+    return 0;
+}
+
+int main() {
+    using K = decltype(gp);
+    using R = decltype((gp));
+    using F = decltype(f());
+    if (!Same<decltype(*dv<K&>()), int>::v) return 50;
+    if (!Same<decltype(*dw<K&>()), int>::v) return 51;
+    if (!Same<decltype(dw<K&>() + 1), long>::v) return 52;
+    if (!Same<decltype(dw<K&>()[1]), short>::v) return 53;
+    if (!Same<decltype(dw<K&>()(1)), bool>::v) return 54;
+    if (!Same<decltype(dw<K&>().m()), char>::v) return 55;
+    if (!Same<decltype(dw<K&>().q), char*>::v) return 56;
+    if (!Same<ref_t<K>, int>::v) return 57;
+    if (!Same<ref_t<R>, int>::v) return 58;
+    if (!Same<ref_t<F>, int>::v) return 59;
+    if (!Same<ref_t<N>, int>::v) return 60;
+    {
+        K k{};
+        if (!Same<decltype(*k), int>::v) return 61;
+        if (!Same<decltype(k.m()), char>::v) return 62;
+    }
+    if (in_instance(gp) != 0) return 63;
+
+    // Two steps: the class is nested in an instance, behind `ar<It&>::type`.
+    using S = decltype(gs);
+    using B = decltype(dv<S&>().begin());
+    if (!Same<ref_t<B>, short>::v) return 64;
+    if (!Same<ref_t<begin_t<S&>>, short>::v) return 65;
+    if (!Same<ref_t<decltype(dv<S&>().begin())>, short>::v) return 66;
+    return 42;
+}

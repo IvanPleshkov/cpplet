@@ -1563,6 +1563,9 @@ struct NodePayload {
     // `int W` cannot be what `struct W* p` names (resolver.cpp). Payload,
     // so an instance copy keeps it.
     bool is_elaborated_type = false;
+    // On the first name, `T`, `T::m` or `V<T>`, of what follows a `typename`. Without the word
+    // a member of a dependent class is no type in an expression ([temp.res.general]/4).
+    bool after_typename = false;
     // #2235: a call through this template-id callee passes more explicit
     // template arguments than any candidate takes; set in INSTANCE bodies
     // (where the resolve walk records no verdict) and lowered as an error

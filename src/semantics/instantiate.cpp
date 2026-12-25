@@ -856,6 +856,28 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st);
 bool tree_is_fully_reduced(const Node& n, SymbolTable* reducible_st);
 bool names_type_of_instance(const Node& path, SymbolTable& st);
 
+// `Seq<short>::It` with `It` a class or an enumeration in the one body `Seq` has: a type
+// itself, there is no alias to replace.
+bool names_member_class(const Node& qname) {
+    const std::size_t n = qname.children.size();
+    if (n < 2 || !qname.children[n - 2] || !qname.children[n - 1]
+        || qname.children[n - 1]->kind != NodeKind::NameRef) return false;
+    const Node& tid = *qname.children[n - 2];
+    if (tid.kind != NodeKind::TemplateId || tid.children.empty() || !tid.children[0]
+        || tid.children[0]->kind != NodeKind::NameRef) return false;
+    for (std::size_t i = 0; i + 2 < n; ++i)
+        if (qname.children[i] && qname.children[i]->kind == NodeKind::TemplateId) return false;
+    const Declaration* cls = tid.children[0]->resolved_decl;
+    if (!cls || !cls->is_template || cls->has_specialization) return false;
+    const Scope* const body = class_scope_of(*cls);
+    const auto* const found = body ? body->find_direct(qname.children[n - 1]->text) : nullptr;
+    return found && !found->empty()
+        && std::all_of(found->begin(), found->end(), [](const Declaration* d) {
+               return d && !d->is_template && d->kind == DeclKind::Type && d->ast_node
+                   && (d->ast_node->kind == NodeKind::ClassDecl || d->ast_node->kind == NodeKind::EnumDecl);
+           });
+}
+
 void reduce_typename_member_aliases(Node& n, SymbolTable& st) {
     for (auto& c : n.children) {
         if (!c) continue;
@@ -7366,7 +7388,7 @@ namespace {
 // never keyed (std/variant's `__fun_t`, `decay_t<T>` in `__fun_set`).
 bool tree_is_fully_reduced(const Node& n, SymbolTable* reducible_st) {
     if (n.kind == NodeKind::DecltypeExpr) return true;
-    if (n.kind == NodeKind::QualifiedName) {
+    if (n.kind == NodeKind::QualifiedName && !names_member_class(n)) {
         for (std::size_t i = 0; i + 1 < n.children.size(); ++i) {
             if (n.children[i]
                 && n.children[i]->kind == NodeKind::TemplateId) {
@@ -8581,28 +8603,35 @@ bool operand_leaf_spells_template_id_member(const Node& t) {
 
 void reduce_inferred_operand_type(NodePtr& slot, SymbolTable& st) {
     if (!slot) return;
-    // The leaf first: a member alias naming an alias-template id is
-    // replaced by that id's reduction (the alias NAME is kept when its
-    // target is a class or does not reduce — the reducer answers null).
-    NodePtr* leaf = &slot;
-    while ((*leaf)->kind == NodeKind::ReferenceType
-           || (*leaf)->kind == NodeKind::QualifiedType
-           || (*leaf)->kind == NodeKind::PointerType) {
-        if ((*leaf)->children.empty() || !(*leaf)->children[0]) break;
-        leaf = &(*leaf)->children[0];
-    }
-    if ((*leaf)->kind == NodeKind::NameRef) {
-        if (const Node* tid = operand_alias_template_leaf(**leaf, nullptr)) {
-            if (args_are_concrete(*tid)) {
-                if (NodePtr r = try_reduce_alias_template_id(*tid, st)) {
-                    r->start_loc = (*leaf)->start_loc;
-                    r->end_loc = (*leaf)->end_loc;
-                    *leaf = std::move(r);
+    const Declaration* named = nullptr;
+    // `add_rvalue_reference_t<B&>` is `B&`, and `using B = iterator_t<R>;` names an alias template again.
+    for (int step = 0; step < kArgReductionBackstop; ++step) {
+        // The leaf first: a member alias naming an alias-template id is
+        // replaced by that id's reduction (the alias NAME is kept when its
+        // target is a class or does not reduce — the reducer answers null).
+        NodePtr* leaf = &slot;
+        while ((*leaf)->kind == NodeKind::ReferenceType
+               || (*leaf)->kind == NodeKind::QualifiedType
+               || (*leaf)->kind == NodeKind::PointerType) {
+            if ((*leaf)->children.empty() || !(*leaf)->children[0]) break;
+            leaf = &(*leaf)->children[0];
+        }
+        const Declaration* const name = (*leaf)->kind == NodeKind::NameRef ? (*leaf)->resolved_decl : nullptr;
+        if (step && (!name || name == named || !operand_alias_template_leaf(**leaf, nullptr))) return;
+        named = name;
+        if ((*leaf)->kind == NodeKind::NameRef) {
+            if (const Node* tid = operand_alias_template_leaf(**leaf, nullptr)) {
+                if (args_are_concrete(*tid)) {
+                    if (NodePtr r = try_reduce_alias_template_id(*tid, st)) {
+                        r->start_loc = (*leaf)->start_loc;
+                        r->end_loc = (*leaf)->end_loc;
+                        *leaf = std::move(r);
+                    }
                 }
             }
         }
+        reduce_inferred_alias_ids(slot, st);
     }
-    reduce_inferred_alias_ids(slot, st);
 }
 
 namespace {
