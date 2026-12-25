@@ -1,0 +1,83 @@
+// [expr.mul], [expr.cast], [expr.sizeof]: behind an operator, a cast or `sizeof` stands an
+// operand, so `a * *p`, `a * b` and `a & b` there declare no pointer or reference.
+using U = int;
+namespace N { using V = long; int a = 3; }
+struct S { int m; };
+template <int> int next(int x) { return x + 1; }
+
+int products(int a, int b, int* p, int** pp, bool no) {
+    int c = 5;
+    c += a * *p;                                        // 17
+    c -= a * *p * b;                                    // -7
+    c = c + a * **pp;                                   // 5
+    c = -a * *p + 20;                                   // 8
+    c |= a * *p;                                        // 12
+    c = no ? a * *p : a * *p + c;                       // 24
+    c = c + a * *p > 0 ? c << a * *p / 12 : 0;          // 48
+    if (c != a * *p * 4) return 0;
+    for (; c < a * *p * 5; ++c) ;                       // 60
+    S s{1 + a * *p};
+    s.m += a * *p;
+    auto l = [&](int x) { return x + a * *p; };
+    int v[] = {a * *p, no + a * *p};
+    return c + s.m + l(1) + v[0] + v[1];                // 60 + 25 + 13 + 24
+}
+int casts(int a, int b, int* p, int** pp, bool no) {
+    int c = 5;
+    c += (U)a * *p;                                     // 17
+    c = (U)a * b;                                       // 6
+    c += (int)a * *p;                                   // 18
+    c += (long long)a * **pp;                           // 30
+    c = c - (N::V)a * b;                                // 24
+    c = no ? (U)a * *p : -(U)a * b + c;                 // 18
+    if ((U)a & b) c += 1;                               // 19
+    bool t = (bool)a && b;
+    bool u = (U)a && b;
+    c = (U)a & b;                                       // 2
+    c += (int)a & b;                                    // 4
+    return c + t + u;                                   // 6
+}
+int returned(int a, int* p) { return (U)a * *p; }
+int product(int a, int b) { return (U)a * b; }
+int masked(int a, int b) { return (U)a & b; }
+unsigned long sizes(char a, int* p, int b) {
+    unsigned long c = 1;
+    c += sizeof a * *p;                                 // 5
+    c = c + sizeof a * b;                               // 7
+    return sizeof a * b + c;                            // 9
+}
+
+// Declarations.
+template <class T, T** Q = nullptr> requires (sizeof(T) > 1) && (sizeof(T) < 100)
+T** same(T** x) { T** y = x; return y; }
+template <class T> requires (sizeof(T) > 1) && (sizeof(T) < 100) T* first(T** x) { return *x; }
+struct D {
+public: U** m;
+private: U* n = nullptr;
+public: U** get() { return m; } U*& ref() { return n; }
+};
+int declarations(U* p, U** pp) {
+    alignas(N::V) U* al = p;
+    D d{};
+    d.m = pp;
+    switch (*p) {
+        case 4: U** x = pp; if (**x != 4) return 0;
+    }
+    goto label;
+label:
+    U** y = same(pp), *z = first(pp);
+    const U** none = nullptr;
+    if (*p) U** in_a_branch = pp;
+    d.ref() = p;
+    return **y + *z + **d.get() + *d.ref() + *al + !none;
+}
+
+int main() {
+    int x = 4, *p = &x;
+    if (products(3, 2, p, &p, false) != 60 + 25 + 13 + 24) return 50;
+    if (casts(3, 2, p, &p, false) != 6) return 51;
+    if (returned(3, p) != 12 || product(3, 2) != 6 || masked(3, 2) != 2) return 52;
+    if (sizes('a', p, 2) != 9) return 53;
+    if (declarations(p, &p) != 21) return 54;
+    return 42;
+}

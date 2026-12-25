@@ -413,6 +413,7 @@ public:
                 // so `default: T& r = n;` really is a declaration.
                 if (left_punct_pins_expression_operand(prev)
                     && !colon_closes_label(p, index_alive_offset(p, i, -1))) return {};
+                if (is_expr_kind(t->kind) && cast_precedes(p, i)) return {};
             }
         }
 

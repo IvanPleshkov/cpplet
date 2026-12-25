@@ -774,11 +774,12 @@ inline bool closes_label_head(const Node& parent,
 // #732 — a keyword whose operand is an EXPRESSION, so a `Name * Name` /
 // `Name & Name` right after it is a multiplication / bitwise AND, never
 // a declarator: `return`, `co_return`, `co_yield` ([expr.yield]),
-// `throw` and `case`. The declarator rules consult this one list.
+// `throw`, `case`, `co_await` and `sizeof` without parentheses. The declarator rules
+// consult this one list.
 inline bool keyword_takes_expression_operand(const Node* n) {
     return is_kw(n, KeywordId::Return) || is_kw(n, KeywordId::CoReturn)
         || is_kw(n, KeywordId::CoYield) || is_kw(n, KeywordId::Throw)
-        || is_kw(n, KeywordId::Case);
+        || is_kw(n, KeywordId::Case) || is_kw(n, KeywordId::Sizeof) || is_kw(n, KeywordId::CoAwait);
 }
 
 // Does the live sibling at offset `off` from `i` open the operand of a
@@ -3614,6 +3615,78 @@ inline bool colon_closes_label(const Node& p, std::size_t colon) {
             && colon_closes_label(p, index_alive_offset(p, colon, -2)))
         || is_stmt_kind(before->kind) || is_declaration_statement(*before)
         || before->kind == NodeKind::StructuredBindingDecl;
+}
+
+// Is `prev`, on the left of slot `i`, an operator with a right operand? `=`, `<`, `,`
+// and the `>` of a template head may have a type there, and so may the `:` of a label.
+inline bool is_operator_before(const Node& p, std::size_t i, const Node& prev) {
+    if (prev.kind != NodeKind::TokenPunct) return false;
+    switch (prev.punct_id) {
+        case PunctuatorId::Assign:
+        case PunctuatorId::Less:
+        case PunctuatorId::Greater:
+        case PunctuatorId::RightShift:
+            return false;
+        default:
+            return op_precedence(prev.punct_id) > 0
+                || (left_punct_pins_expression_operand(&prev)
+                    && !colon_closes_label(p, index_alive_offset(p, i, -1)));
+    }
+}
+
+// A ParenGroup whose contents can only be the head of a C-style cast
+// to a built-in type: every live child is a folded builtin type spec,
+// a cv-qualifier / type keyword still awaiting the type-keyword fold,
+// or a `*`. The unfolded spellings matter: `(long long)`,
+// `(unsigned int)` and `(const int)` only collapse to a single child
+// on a LATER pass, and until then pointer-type would grab the `a * b`
+// that follows the cast as a declarator (#461).
+inline bool is_builtin_cast_head(const Node* pg) {
+    if (!pg || pg->kind != NodeKind::ParenGroup) return false;
+    bool any = false;
+    for (std::size_t k = 0; k < pg->children.size(); ++k) {
+        if (pg->children.kind_at(k) >= kNodeKindSlots) continue;  // tombstoned
+        const Node* c = pg->children[k].get();
+        if (!c) return false;
+        any = true;
+        switch (c->kind) {
+            case NodeKind::BuiltinType:
+            case NodeKind::PointerType:
+            case NodeKind::QualifiedType:
+                continue;
+            case NodeKind::TokenKw:
+                if (is_type_kw(c->keyword_id)
+                    || c->keyword_id == KeywordId::Const
+                    || c->keyword_id == KeywordId::Volatile) continue;
+                return false;
+            case NodeKind::TokenPunct:
+                if (c->punct_id == PunctuatorId::Star) continue;
+                return false;
+            default:
+                return false;
+        }
+    }
+    return any;
+}
+
+// `(double)a * b`, `c = (T)a & b`, `return (T)a * *p`: is the slot at `i` the operand of a
+// cast, and `*` or `&` behind it an operator? A name in the parentheses is a type where
+// an operand is expected.
+inline bool cast_precedes(const Node& p, std::size_t i) {
+    const std::size_t at = index_alive_offset(p, i, -1);
+    if (at == static_cast<std::size_t>(-1) || p.children[at]->kind != NodeKind::ParenGroup) return false;
+    const Node* before = peek(p, at, -1);
+    if (is_builtin_cast_head(p.children[at].get())) return !is_kw(before, KeywordId::Alignas);
+    if (keyword_takes_expression_operand(before)) return true;
+    if (p.kind == NodeKind::ParenGroup && (!before || is_punct(before, PunctuatorId::Comma))) return true;
+    if (!before || (!is_punct(before, PunctuatorId::Assign) && !is_operator_before(p, at, *before))) return false;
+    // `requires C<T> && (sizeof(T) > 1) T* f();`
+    for (std::size_t k = at; k-- > 0;) {
+        const Node* c = p.children[k].get();
+        if (is_kw(c, KeywordId::Requires)) return false;
+        if (c && (is_punct(c, PunctuatorId::Semicolon) || is_stmt_kind(c->kind))) break;
+    }
+    return true;
 }
 
 // #2499 — does the Block at alive index `b` of `p` close a STATEMENT —
