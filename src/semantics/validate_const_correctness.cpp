@@ -234,6 +234,10 @@ struct Checker {
     // no class template and no enumeration.
     bool may_name_argument(const Node& type, const Scope* scope) const {
         if (type.kind == NodeKind::BuiltinType || type.kind == NodeKind::PointerType) return false;
+        // The member of a closure hoisted out of the template that its lambda is
+        // in: no scope around it declares the parameter.
+        const Node* const head = type.kind == NodeKind::QualifiedName ? child_at(type, 0) : &type;
+        if (head && head->kind == NodeKind::NameRef && head->is_dependent) return true;
         LookupRequest req;
         const Node* last = nullptr;
         const auto add = [&](const Node* part) {

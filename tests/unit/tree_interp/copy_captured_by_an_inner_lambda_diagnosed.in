@@ -1,0 +1,5 @@
+// The inner lambda is not mutable: its own copy is const.
+int main() {
+    int v = 41;
+    return [v]() mutable { return [=]() { return ++v; }(); }();
+}
