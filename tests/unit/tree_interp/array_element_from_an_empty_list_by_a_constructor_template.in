@@ -1,0 +1,42 @@
+// The default constructor of `V` is a constructor template: `{}` written as an
+// element of an array calls it, as it does for the elements left out.
+int made = 0;
+struct V {
+    int n;
+    template <class... T> V(T&&... p) : n(40 + static_cast<int>(sizeof...(p))) { ++made; }
+};
+struct W {
+    int n;
+    template <class T = int> W() : n(static_cast<int>(sizeof(T)) == static_cast<int>(sizeof(int)) ? 7 : 8) { ++made; }
+};
+struct Holder {
+    V x[2] = {{}, {}};
+    W w[2] = {{}, W()};
+};
+
+V global[2] = {{}, V(1)};
+
+template <class T> int in_a_template() {
+    T x[2] = {{}, {}};
+    return x[0].n + x[1].n;
+}
+
+int main() {
+    if (global[0].n != 40 || global[1].n != 41 || made != 2) return 50;
+    made = 0;
+    V a[2] = {{}, {}};
+    if (a[0].n != 40 || a[1].n != 40 || made != 2) return 51;
+    static V s[3] = {{}};
+    if (s[0].n != 40 || s[1].n != 40 || s[2].n != 40 || made != 5) return 52;
+    V m[2][2] = {{{}, {}}, {{}, V(1, 2)}};
+    if (m[0][0].n != 40 || m[0][1].n != 40 || m[1][0].n != 40 || m[1][1].n != 42) return 53;
+    made = 0;
+    Holder h;
+    if (h.x[0].n != 40 || h.x[1].n != 40 || h.w[0].n != 7 || h.w[1].n != 7 || made != 4) return 54;
+    if (in_a_template<V>() != 80 || in_a_template<W>() != 14) return 55;
+    made = 0;
+    V* p = new V[2]{{}, {}};
+    if (p[0].n != 40 || p[1].n != 40 || made != 2) return 56;
+    delete[] p;
+    return 42;
+}

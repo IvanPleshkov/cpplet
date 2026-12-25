@@ -638,7 +638,8 @@ IrNodePtr Lowerer::build_omitted_element(TypePtr t, const Node& site) {
 bool Lowerer::list_init_needs_call(Class* c, const Node& init_list) {
     if (!c || list_is_aggregate_elements(c, init_list)) return false;
     if (init_list.children.empty() && empty_list_builds_elements(c)) return false;
-    if (class_needs_ctor_call(c, init_list.children.size())) return true;
+    if (init_list.children.empty() ? has_default_ctor(c) : class_needs_ctor_call(c, init_list.children.size()))
+        return true;
     // A constructor template is not among the methods before it is used.
     if (!init_list.children.empty() && class_has_declared_ctor(c)
         && callable_select::class_declares_ctor_template(c)) {
