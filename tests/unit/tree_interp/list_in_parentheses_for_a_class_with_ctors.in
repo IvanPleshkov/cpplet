@@ -1,0 +1,167 @@
+// `T({…})` of a class with constructors ([dcl.init.general]/16.6.1): the object is `T{…}`
+// where only the copy or the move constructor takes the list, on every route. An `int`
+// has no conversion from a list with a list in it ([over.ics.list]/10), a template
+// deduces nothing from a list ([temp.deduct.call]/1).
+#include <initializer_list>
+#include <new>
+int live = 0;
+struct K {
+    int k;
+    K(int a = 9) : k(a) { ++live; }
+    K(const K& o) : k(o.k) { ++live; }
+    ~K() { --live; }
+};
+struct T {   // trivially copyable
+    int x, y;
+    T(int a = 1, int b = 2) : x(a), y(b) {}
+    int v() const { return x * 10 + y; }
+};
+struct D {   // `{…}` is no argument of D(int), and D() takes none
+    int x, y;
+    D() : x(8), y(9) {}
+    D(int a) : x(a), y(4) {}
+    D(int a, int b) : x(a), y(b) {}
+    int v() const { return x * 10 + y; }
+};
+struct V {   // the only constructor is a template
+    int i = 0;
+    template <class X> V(X&& x) : i(x + 1) {}
+};
+struct P {   // two constructors with two arguments, one with a class
+    int n;
+    K k;
+    P(K a, int b = 5) : n(a.k * 10 + b), k(b) {}
+};
+struct L {   // a list constructor beside another
+    int n;
+    L(std::initializer_list<K> l) : n(100 + (int)l.size()) {}
+    L(int a, int b) : n(a * 10 + b) {}
+    L() : n(0) {}
+};
+int copies = 0;
+struct C {   // declares both; neither runs for `C({…})`
+    int x, y;
+    C(int a, int b = 4) : x(a), y(b) {}
+    C(const C& o) : x(o.x), y(o.y) { ++copies; }
+    C(C&& o) : x(o.x), y(o.y) { ++copies; }
+};
+struct O {   // no copy
+    int x, y;
+    O(int a, int b) : x(a), y(b) {}
+    O(const O&) = delete;
+    O(O&&) = default;
+};
+struct Z { int a; int b; };
+struct Z2 { Z z; Z2() = default; Z2(int a) : z{a, a} {} };
+struct MC { C c; MC() : c({4, 5}) {} };
+struct MT { T t; MT() : t({{}}) {} };
+struct MT2 { T t; MT2() : t({4, 5}) {} };
+struct MV { V v; MV() : v({5}) {} };
+struct BT : T { BT() : T({{}}) {} };
+struct BD : D { BD() : D({1, 2}) {} };
+struct ND { D d = D({1, 2}); };
+struct NP { P p = P{{1}}; };
+struct NQ { P p = P({{{1}}}); };
+T gt({{}});
+T gt2({4, 5});
+D gd({1, 2});
+V gv({5});
+P gp = P{{1}};
+C gc({4, 6});
+int vf(V v) { return v.i; }
+int global_objects = live;
+
+int main() {
+    T a({{}});
+    if (a.v() != 2) return 50;
+    T b({4, 5});
+    if (b.v() != 45) return 51;
+    T* c = new T({{}});
+    if (c->v() != 2) return 52;
+    delete c;
+    if (T({{}}).v() != 2) return 53;
+    if (MT().t.v() != 2) return 54;
+    if (MT2().t.v() != 45) return 55;
+    if (BT().v() != 2) return 56;
+    static T s({{4}, 5});
+    if (s.v() != 45) return 57;
+    if (gt.v() != 2 || gt2.v() != 45) return 58;
+    alignas(T) char buf[sizeof(T)];
+    T* p = ::new ((void*)buf) T({{}});
+    if (p->v() != 2) return 59;
+    D d1({1, 2});
+    if (d1.v() != 12) return 60;
+    D* d2 = new D({1, 2});
+    if (d2->v() != 12) return 61;
+    delete d2;
+    d2 = new D({{}, {}});
+    if (d2->v() != 0) return 62;
+    delete d2;
+    if (BD().v() != 12) return 63;
+    if (ND().d.v() != 12) return 64;
+    if (gd.v() != 12) return 65;
+    if (D({1, {2}}).v() != 12) return 66;
+    V* v = new V({5});
+    if (v->i != 6) return 67;
+    delete v;
+    V v2 = V({5});
+    if (v2.i != 6) return 68;
+    if (MV().v.i != 6) return 69;
+    if (gv.i != 6) return 70;
+    if (vf(V({5})) != 6) return 71;
+    L* l = new L({1, 2});
+    if (l->n != 102) return 72;
+    delete l;
+    l = new L({{1}, 2});
+    if (l->n != 102) return 73;
+    delete l;
+    l = ::new L({});
+    if (l->n != 100) return 74;
+    delete l;
+    alignas(L) char lb[sizeof(L)];
+    L* lp = ::new ((void*)lb) L({1, {2}});
+    if (lp->n != 102) return 75;
+    lp = ::new ((void*)lb) L{{}, 1};
+    if (lp->n != 102) return 76;
+    // The argument of a constructor ends with the full-expression.
+    if (global_objects != 1 || live != 1) return 77;
+    {
+        NP m;
+        if (m.p.n != 15 || live != 2) return 78;
+        NQ q;
+        if (q.p.n != 15 || live != 3) return 79;
+        P* r = new P({{{1}}});
+        if (r->n != 15 || live != 4) return 80;
+        delete r;
+    }
+    if (live != 1) return 81;
+    // `x` that is a `T` itself is what the copy constructor binds.
+    T x(7, 6);
+    if (T({x}).v() != 76) return 82;
+    T* n = new T({x});
+    if (n->v() != 76) return 83;
+    delete n;
+    L y({1, 2});
+    if (L({y}).n != 102) return 84;
+    C c1({4, 5});
+    C* c2 = new C({4, 5});
+    if (c1.y != 5 || c2->x != 4 || C({4, 5}).y != 5 || MC().c.x != 4 || gc.y != 6 || copies != 0) return 85;
+    C c3({c1});
+    if (c3.x != 4 || copies != 1) return 86;
+    delete c2;
+    O o1({4, 5});
+    O* o2 = new O({4, 5});
+    if (o1.x != 4 || o2->y != 5 || O({6, 7}).x != 6) return 87;
+    delete o2;
+    // `{}` value-initializes.
+    alignas(Z2) unsigned char zb[sizeof(Z2)];
+    for (unsigned char& u : zb) u = 1;
+    Z2* z = ::new ((void*)zb) Z2({});
+    if (z->z.a != 0 || z->z.b != 0) return 88;
+    z = new Z2({});
+    if (z->z.b != 0 || Z2({}).z.a != 0) return 89;
+    delete z;
+    Z2 z3({});
+    if (z3.z.a != 0) return 90;
+    return 42;
+}

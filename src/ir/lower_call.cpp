@@ -1142,6 +1142,13 @@ IrNodePtr Lowerer::lower_new_with_placement_args(const Node& n) {
                                     pdel, std::move(del_args));
 }
 
+// Is the default constructor `ctor` of `cls` user-provided? A value-initialized object of
+// any other class is zero before the constructor runs ([dcl.init.general]/9).
+static bool user_provides(const Function& ctor, const Class& cls) {
+    return !ctor.implicitly_declared && !callable_select::is_explicitly_defaulted(&ctor)
+        && !(ctor.ast_back && ctor.ast_back == cls.ast_back);
+}
+
 IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     if (n.children.empty()) return placeholder(n, "new missing type");
     // The array form's allocation is chosen by the executors, by type.
@@ -1258,12 +1265,12 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         if (pointee->kind == TypeKind::Struct
             && pointee->class_def) {
             Class* cls = pointee->class_def;
-            const Node* args_holder = place_init;
-            if (place_init && place_init->kind == NodeKind::ParenExpr
-                && place_init->children.size() == 1) {
-                args_holder = place_init->children[0].get();
+            const Node* args_holder = place_init ? &initializer_of(cls, *place_init) : nullptr;
+            // (`T({…})` stays an argument `{…}` where that makes no `T`.)
+            if (args_holder && args_holder->kind == NodeKind::ParenExpr && args_holder->children.size() == 1
+                && args_holder->children[0] && args_holder->children[0]->kind != NodeKind::InitList) {
+                args_holder = args_holder->children[0].get();
             }
-            if (args_holder) args_holder = &initializer_of(cls, *args_holder);
             // CB-136: `T()` / `T{}` lowers the init as an empty
             // ParenGroup / Block / ArgList. Spot the empty-init
             // shapes so we route to the no-ctor default-init path
@@ -1330,9 +1337,16 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             bool ok = true;
             if (!empty_init && args_holder
                 && (args_holder->kind == NodeKind::ArgList
+                     || args_holder->kind == NodeKind::ParenExpr
                      || args_holder->kind == NodeKind::InitList)) {
                 for (const auto& c : args_holder->children) {
                     if (!c) continue;
+                    if (is_deferred_brace_arg(*c)) {   // as the heap twin below
+                        arg_types.push_back(nullptr);
+                        arg_asts.push_back(c.get());
+                        arg_irs.push_back(nullptr);
+                        continue;
+                    }
                     IrNodePtr ir = lower_expr(*c);
                     if (!ir) { ok = false; break; }
                     // #983 — the value-category / array-decay
@@ -1362,6 +1376,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             Function* ctor = ok
                 ? pick_constructor(cls, arg_types, arg_asts, arg_irs)
                 : nullptr;
+            if (ok && args_holder && args_holder->kind != NodeKind::InitList)
+                ctor = list_ctor_of_the_argument(cls, ctor, arg_asts);
             // #1265 — the placement form is a THIRD copy of the
             // ctor-pick chain, and it was missing the same leg the
             // temporary route was: `::new ((void*)p) T(static_cast<
@@ -1718,11 +1734,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 // A({6})` over `A(initializer_list<int>)` passes a list
                 // of one 6, never the bare element.
                 build_deferred_brace_args(arg_irs, arg_asts, *ctor);
+                for (const auto& a : arg_irs)
+                    if (!a) return placeholder(n, "placement-new: braced argument of " + std::string(cls->name)
+                                                      + " not built for its parameter");
                 auto out = make_node(IrKind::New, n);
                 out->type = ptr_t;
                 out->class_ref = cls;
                 out->callee = ctor;
                 out->int_value = 4;  // placement-class marker
+                out->bool_value = empty_init && args_holder && !user_provides(*ctor, *cls);
                 out->children.push_back(std::move(place_ir));
                 for (std::size_t i = 0; i < arg_irs.size(); ++i) {
                     TypePtr pt = nullptr;
@@ -2436,6 +2456,10 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 ? pick_constructor(cls, arg_types, arg_asts, arg_irs,
                                    &ctor_tied)
                 : nullptr;
+            if (ok && args_holder->kind != NodeKind::InitList) {
+                ctor = list_ctor_of_the_argument(cls, ctor, arg_asts);
+                if (ctor) ctor_tied = false;
+            }
             // #1265 — see the placement twin above; the heap form
             // (`new T(a, B(7))`) had the same missing leg.
             if (ok && ctor) {
@@ -2777,18 +2801,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         // constructor is zero-initialised first (then its default
         // constructor, if non-trivial, runs). `bool_value` on the New is
         // the executor's "zero first" (as on an array new).
-        const Node* init = n.children.size() >= 2 ? n.children[1].get() : nullptr;
+        const Node* init = n.children.size() >= 2 && n.children[1]
+            ? &initializer_of(pointee->class_def, *n.children[1]) : nullptr;
         const bool empty_init =
             init && init->children.empty()
             && (init->kind == NodeKind::InitList || init->kind == NodeKind::ArgList
                 || init->kind == NodeKind::ParenGroup
                 || init->kind == NodeKind::ParenExpr);
         if (Function* dctor = default_ctor_or_template(pointee->class_def, n)) {
-            const bool user_provided =
-                !dctor->implicitly_declared
-                && !callable_select::is_explicitly_defaulted(dctor)
-                && !(dctor->ast_back && dctor->ast_back == pointee->class_def->ast_back);
-            if (empty_init && !user_provided) out->bool_value = true;
+            if (empty_init && !user_provides(*dctor, *pointee->class_def)) out->bool_value = true;
             report_inaccessible_ctor_pick(n, *dctor, pointee->class_def);   // #2940
             if (callable_select::is_deleted_function(dctor)) {   // #1337 landing (see above)
                 report_deleted_ctor_pick(n, *dctor);
@@ -3051,8 +3072,16 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                                      bool allow_il_ctor) {
     if (!cls_type || !cls_type->class_def) return nullptr;
     // `T({a, b})` is `T{a, b}`.
-    if (const Node& list = initializer_of(cls_type->class_def, args); &list != &args) {
-        if (IrNodePtr built = build_class_init_prvalue(n, list, cls_type, allow_il_ctor)) return built;
+    if (const Node& list = initializer_of(cls_type->class_def, args); &list != &args)
+        return build_class_init_prvalue(n, list, cls_type, allow_il_ctor);
+    // `T({x})` of a `T`: the reference of the copy or move constructor binds `x`
+    // ([dcl.init.list]/3.9), no other constructor is asked.
+    if ((args.kind == NodeKind::ArgList || args.kind == NodeKind::ParenExpr) && args.children.size() == 1
+        && args.children[0] && args.children[0]->kind == NodeKind::InitList
+        && !cls_type->class_def->is_aggregate()) {
+        IrNodePtr ir;
+        if (const Node* const x = list_init_whole_object(*args.children[0], cls_type->class_def, ir))
+            return own_class_prvalue(std::move(ir), cls_type, *x);
     }
     // [dcl.init.list]/3.7 — `std::initializer_list<E>{a, b}` is the list's
     // own object over its backing array, the one an argument builds.

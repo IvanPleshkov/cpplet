@@ -2726,21 +2726,11 @@ private:
     callable_select::Brace1Elem brace1_elem_kind(const Node* arg);
     std::vector<callable_select::Brace1Elem>
     brace1_elem_kinds(const std::vector<const Node*>& arg_asts);
-    // #3156 — `X x({e})` (direct-initialisation with the ONE argument
-    // `{e}`) when no constructor takes `{e}` as it is: the remaining
-    // candidates are X's copy / move constructors, whose `X&&` /
-    // `const X&` parameter is copy-list-initialised from `{e}`
-    // ([over.match.ctor], [over.ics.list]/7) — g++ and clang build the
-    // object straight from that list. Answers the inner list `{e}` when
-    // the class is not an aggregate ([dcl.init.aggr]/1: the paren
-    // aggregate fallback is not open), `e` is one plain clause (not a
-    // designator, not a nested list: [over.best.ics]/4), and no other
-    // one-argument constructor has a class parameter `{e}` might reach
-    // through ITS converting constructor (two user-defined conversions
-    // by different constructors are ambiguous) nor is a deleted copy /
-    // move constructor; else null (keep the caller's route).
-    static const Node* paren_brace1_copy_list_source(const Class* cls,
-                                                     const Node& args_holder);
+    // `V({…})`: a list constructor takes the list by the worst conversion of
+    // an element ([over.ics.list]/6), a constructor of a class parameter by a
+    // user-defined one at best. `picked` is the choice of the picker by types, which
+    // does not rank the elements (null: none), `args` the arguments in the parentheses.
+    Function* list_ctor_of_the_argument(Class* cls, Function* picked, const std::vector<const Node*>& args);
 
     // The initializer an object of `cls` has from the arguments `holder`: the
     // list of `T w({…})` / `T({…})` where the constructor chosen copies a `T`
@@ -8826,12 +8816,6 @@ private:
     // across the (potentially multiple) lowering passes for the
     // same call-site CallExpr node.
     NodeKeySet deleted_call_reported_;
-    // #3156 — the argument holder of an `X x({e})` declaration whose
-    // first constructor pick runs while the copy-list route
-    // (`paren_brace1_copy_list_source`) is still to come: that pick's
-    // "associated constraints are not satisfied" verdict waits for it
-    // (`std::variant<int, std::string> v({5})` is valid). Null outside.
-    const Node* brace1_copy_list_holder_ = nullptr;
     // The argument list that `build_global_ctor_construct` made of an initializer `{…}`.
     const Node* list_args_holder_ = nullptr;
     // #2383 — the type `clause_elides_into_class`'s speculative probe

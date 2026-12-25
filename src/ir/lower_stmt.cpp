@@ -7080,60 +7080,11 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             return built;
         };
         // ArgList nested inside ParenGroup — `A a(8, 9)`.
-        // #3156 — `X x({e})` that no constructor takes as it is: the
-        // copy / move constructor's parameter is copy-list-initialised
-        // from `{e}`, and the object is built from that list (no
-        // constructor of a non-aggregate class runs on a FIELD).
-        // The first pick defers its "constraints not satisfied" verdict
-        // to this route (`brace1_copy_list_holder_`), which reports it
-        // when it cannot build the object either.
-        auto ctor_call_block = [&](const Node& args_holder) -> IrNodePtr {
-            Class* cls = v_ptr->type->class_def;
-            if (!paren_brace1_copy_list_source(cls, args_holder)) {
-                return build_class_ctor_call_block(n, v_ptr, args_holder);
-            }
-            const Node* saved = brace1_copy_list_holder_;
-            brace1_copy_list_holder_ = &args_holder;
-            IrNodePtr block = build_class_ctor_call_block(n, v_ptr,
-                                                          args_holder);
-            brace1_copy_list_holder_ = saved;
-            return block;
-        };
-        auto paren_brace1_copy_list = [&](const Node& args_holder)
-            -> IrNodePtr {
-            Class* cls = v_ptr->type->class_def;
-            const Node* list = paren_brace1_copy_list_source(cls,
-                                                             args_holder);
-            if (!list) return nullptr;
-            IrNodePtr block;
-            Class* il_cls = nullptr;
-            if (Function* ctor = select_il_ctor(cls, *list,
-                                                /*arg_types=*/nullptr,
-                                                il_cls)) {
-                if (!ctor->is_explicit) {
-                    block = build_il_ctor_call_block(n, v_ptr, *list, ctor,
-                                                     il_cls);
-                }
-            } else {
-                block = build_class_ctor_call_block(n, v_ptr, *list,
-                                                    ConvInit::Copy);
-            }
-            if (!block && cls->has_unsatisfied_constructor) {
-                report_lowering_error(diag_loc(n),
-                    "no viable constructor: associated constraints are "
-                    "not satisfied");
-            }
-            return block;
-        };
         if (init->kind == NodeKind::ParenGroup
             && !init->children.empty()
             && init->children[0]
             && init->children[0]->kind == NodeKind::ArgList) {
-            if (auto block = ctor_call_block(*init->children[0])) {
-                register_with_frame(v_ptr);
-                return block;
-            }
-            if (auto block = paren_brace1_copy_list(*init->children[0])) {
+            if (auto block = build_class_ctor_call_block(n, v_ptr, *init->children[0])) {
                 register_with_frame(v_ptr);
                 return block;
             }
@@ -7149,11 +7100,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // children are the call args, so reuse the
             // ParenExpr's children list — its single child IS the
             // sole argument.
-            if (auto block = ctor_call_block(*init)) {
-                register_with_frame(v_ptr);
-                return block;
-            }
-            if (auto block = paren_brace1_copy_list(*init)) {
+            if (auto block = build_class_ctor_call_block(n, v_ptr, *init)) {
                 register_with_frame(v_ptr);
                 return block;
             }

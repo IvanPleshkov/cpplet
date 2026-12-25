@@ -1106,7 +1106,7 @@ IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
         TypePtr pt = param_type(i);
         IrNodePtr ir;
         if (elems[i]->kind == NodeKind::InitList && pt
-            && pt->kind == TypeKind::Reference) {
+            && (pt->kind == TypeKind::Reference || pt->kind == TypeKind::Struct)) {
             // #2914 — a nested brace element at a REFERENCE parameter
             // (`R(const P&)` from `return {{3, 4}};`) list-initialises
             // a temporary of the referenced type ([dcl.init.list]/3.10)
@@ -1117,7 +1117,8 @@ IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
             // for a reference MEMBER, which binds the element itself
             // and has no target type to build a list against. A list
             // that builder declines (`{5}` at a `const int&`) keeps
-            // that arm.
+            // that arm. A class parameter taken by value as well: that arm
+            // copies the object into a slot nobody destroys (#1006 below).
             ir = build_brace_list_for_param(*elems[i], pt);
             if (!ir) {
                 ir = lower_aggregate_element(
@@ -2386,47 +2387,6 @@ callable_select::Brace1Elem Lowerer::brace1_elem_kind(const Node* arg) {
     return Brace1Elem::Unknown;
 }
 
-// #3156 — contract in lower_internal.h.
-const Node* Lowerer::paren_brace1_copy_list_source(const Class* cls,
-                                                   const Node& args_holder) {
-    if (!cls
-        || cls->aggregate_verdict
-               != static_cast<signed char>(
-                      semantics::AggregateVerdict::DeclaredCtor)) {
-        return nullptr;
-    }
-    const Node* list = nullptr;
-    for (const auto& c : args_holder.children) {
-        if (!c) continue;
-        if (list) return nullptr;
-        list = c.get();
-    }
-    if (!list || list->kind != NodeKind::InitList
-        || list->children.size() != 1 || !list->children[0]
-        || list->children[0]->kind == NodeKind::InitList
-        || list->children[0]->kind == NodeKind::DesignatedInit) {
-        return nullptr;
-    }
-    for (const Function* m : cls->methods) {
-        if (!m || !m->is_constructor || m->is_template_instance) continue;
-        if (!callable_select::ctor_accepts_arity(*m, 1)
-            || m->params.size() < 2 || !m->params[1]) {
-            continue;
-        }
-        TypePtr pt = m->params[1]->type;
-        if (!pt) return nullptr;
-        if (pt->kind == TypeKind::Reference) pt = pt->pointee;
-        if (!pt) return nullptr;
-        if (pt->kind != TypeKind::Struct) continue;
-        if (pt->class_def == cls) {
-            if (callable_select::is_deleted_function(m)) return nullptr;
-            continue;
-        }
-        if (!callable_select::is_initializer_list_type(pt)) return nullptr;
-    }
-    return list;
-}
-
 // Contract in lower_internal.h.
 const Node& Lowerer::initializer_of(const Class* cls, const Node& holder) {
     if (!cls || !cls->ast_back || holder.children.size() != 1 || !holder.children[0]) return holder;
@@ -2438,8 +2398,12 @@ const Node& Lowerer::initializer_of(const Class* cls, const Node& holder) {
     if ((holder.kind != NodeKind::ArgList && holder.kind != NodeKind::ParenExpr)
         || only.kind != NodeKind::InitList) return holder;
     const Scope* const body = st_.scope_for(cls->ast_back);
-    return body && body->owning_decl && list_makes_copied_object(only, *body->owning_decl, st_, current_scope_)
-        ? only : holder;
+    bool by_explicit = false;
+    if (!body || !body->owning_decl
+        || !list_makes_copied_object(only, *body->owning_decl, st_, current_scope_, &by_explicit)) return holder;
+    if (by_explicit && deleted_call_reported_.insert(NodeKey{&only}).second)
+        report_lowering_error(diag_loc(only), "the chosen constructor is explicit in copy-list-initialization");
+    return only;
 }
 
 std::vector<callable_select::Brace1Elem> Lowerer::brace1_elem_kinds(
@@ -7329,6 +7293,15 @@ Function* Lowerer::prefer_same_class_ctor_template(
 // from a positional argument list (contract in lower_internal.h).
 // Everything here was `build_class_ctor_call_block`'s inline body until
 // the namespace-scope / NSDMI route needed the same four steps.
+// Contract in lower_internal.h.
+Function* Lowerer::list_ctor_of_the_argument(Class* cls, Function* picked, const std::vector<const Node*>& args) {
+    if (args.size() != 1 || !args[0] || args[0]->kind != NodeKind::InitList
+        || (picked && !is_list_constructor(picked))) return picked;
+    Class* list_cls = nullptr;
+    Function* const best = select_il_ctor(cls, *args[0], /*arg_types=*/nullptr, list_cls);
+    return best ? best : picked;
+}
+
 Lowerer::InitCtorPick Lowerer::select_init_ctor(
         Class* cls, const std::vector<TypePtr>& arg_types,
         const std::vector<IrNodePtr>& arg_irs, const Node& args_holder,
@@ -7620,16 +7593,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
                                                     InitCategory::AsWritten);
         }
     }
-    // `V({…})`: a list constructor takes the list by the worst conversion of
-    // an element ([over.ics.list]/6), a constructor of a class parameter by a
-    // user-defined one at best. The picker above does not rank the elements.
-    if (args_holder.kind != NodeKind::InitList && holder_args.size() == 1
-        && holder_args[0]->kind == NodeKind::InitList
-        && (!out.ctor || is_list_constructor(out.ctor))) {
-        Class* list_cls = nullptr;
-        if (Function* best = select_il_ctor(cls, *holder_args[0], /*arg_types=*/nullptr, list_cls))
-            out.ctor = best;
-    }
+    if (args_holder.kind != NodeKind::InitList) out.ctor = list_ctor_of_the_argument(cls, out.ctor, holder_args);
     // #544 — last resort: a ctor whose class-typed parameter the
     // argument only reaches through that class's own converting ctor
     // (`istringstream is("ab")` — `const string&` param, `const
@@ -7730,8 +7694,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         && template_ctor_needs_arg_conversion(out.ctor, arg_types)) {
         out.needs_conversion = true;
     }
-    if (!out.ctor && cls->has_unsatisfied_constructor
-        && &args_holder != brace1_copy_list_holder_) {
+    if (!out.ctor && cls->has_unsatisfied_constructor) {
         report_lowering_error(diag_loc(loc_src),
             "no viable constructor: associated constraints are not satisfied");
     }
@@ -8985,7 +8948,8 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // zeroed `D d;` for a `D() = default`).
     bool written_empty_braces = false;
     for (const auto& c : var_decl_ast.children)
-        if (c.get() == &args_holder) written_empty_braces = true;
+        if (c && (c.get() == &args_holder || &initializer_of(cls, *c) == &args_holder))   // (`T v({});`)
+            written_empty_braces = true;
     // A written EMPTY `ParenExpr` is `T v(args...)` whose pack expanded
     // to nothing — `()`, value-initialisation as well ([dcl.init.general]).
     bool zero_first = false;

@@ -627,9 +627,10 @@ bool list_converts_to_class(const Node& list, const Node& param, SymbolTable& st
 // is chosen the one that copies or moves a `T`, which the list then initializes? No
 // where another constructor takes the list, where that is not known, and where the
 // list initializes no `T`: `Z({1, 2})` of `struct Z { P p; int n; }` with `P(int, int)`
-// gives it to `p` ([dcl.init.general]/16.6.2).
+// gives it to `p` ([dcl.init.general]/16.6.2). `by_explicit`: the list makes the `T` by an
+// explicit constructor, which is ill-formed ([over.match.list]/1).
 bool list_makes_copied_object(const Node& list, const Declaration& cls, SymbolTable& st,
-                              const Scope* scope);
+                              const Scope* scope, bool* by_explicit = nullptr);
 
 // [over.ics.user]: does the argument `arg` convert to the class of the parameter
 // declared `param`, or a reference to one, by exactly one of the class's own
