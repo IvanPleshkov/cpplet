@@ -5823,12 +5823,16 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // most-derived pointer, per the #593 rule the
         // inherited-method path already follows.
         const auto member_name = ast_helpers::member_function_name(*method_ast_ptr);
-        NodePtr method_qualifier_owner = is_dtor_call ? nullptr
+        // `p->B::~B()` names the destructor of `B`, and that one runs.
+        const bool qualified_dtor = is_dtor_call
+            && method_ast_ptr->kind == NodeKind::QualifiedName && method_ast_ptr->is_destructor_name
+            && member_name.qualified;
+        NodePtr method_qualifier_owner = is_dtor_call && !qualified_dtor ? nullptr
             : ast_helpers::member_function_qualifier(member_name);
         const Node* method_qualifier = method_qualifier_owner.get();
         const Node* qualified_method_ast = is_dtor_call ? nullptr : member_name.qualified;
         const Node* method_template_id = is_dtor_call ? nullptr : member_name.template_id;
-        if (!is_dtor_call) method_ast_ptr = member_name.leaf;
+        if (!is_dtor_call || qualified_dtor) method_ast_ptr = member_name.leaf;
         const Node& method_ast = *method_ast_ptr;
         // Pseudo-destructor call on a non-class receiver
         // (`p->~int()` after `T = int` substitution) — no class
@@ -6147,27 +6151,22 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // `find_dtor` that answers, not the first destructor there;
             // and a template parameter spelled like a base (`p->~T()`
             // with `T` = `struct Obj : ::T`) finds the base's by name.
-            if (is_dtor_call && method_ast.kind == NodeKind::NameRef
-                && (!method || method->owning_class != cls)) {
-                method = find_dtor(cls);
+            // `p->~S<int>()` finds nothing by name.
+            if (is_dtor_call && (!method || method->owning_class != lookup_cls)) {
+                method = find_dtor(lookup_cls);
                 ambiguous = false;
             }
             if (!method && is_dtor_call) {
-                for (Function* m : cls->methods) {
-                    if (m && m->is_destructor) { method = m; break; }
-                }
                 // No dtor entry at all — the class's destructor is
                 // trivial/implicit, and invoking it is a no-op
                 // ([class.dtor]/13 pseudo-dtor semantics). Without
                 // this, `p->~T()` on a trivially-destructible class
                 // type spelled via an alias lands on the "method
                 // not found" Placeholder and traps at run time.
-                if (!method) {
-                    auto noop = make_node(IrKind::IntConst, n);
-                    noop->int_value = 0;
-                    noop->type = module_->types.void_t();
-                    return noop;
-                }
+                auto noop = make_node(IrKind::IntConst, n);
+                noop->int_value = 0;
+                noop->type = module_->types.void_t();
+                return noop;
             }
         }
         // Ambiguity tiebreak: when two same-name methods exist

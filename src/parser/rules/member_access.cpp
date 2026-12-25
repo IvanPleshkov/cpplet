@@ -38,7 +38,7 @@ public:
     bool accepts_first_kind(NodeKind k) const override { return is_expr_kind(k); }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
     bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Dot || pid == PunctuatorId::Arrow; }
-    std::size_t lookforward() const override { return 4; }
+    std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* obj = peek(p, i);
         const Node* op = peek(p, i, 1);
@@ -56,16 +56,27 @@ public:
         // `std::allocator_traits<…>::destroy` emits exactly this
         // shape; without the fold, MemberAccess gives up and the
         // bare `~` parses as a unary-not on a functional cast.
+        // The class can be qualified, `p->B::~B()`: what stands between the
+        // operator and the `~` is folded and a `::` follows it.
         bool pseudo_dtor = false;
         std::size_t member_off = 2;
-        if (member && member->kind == NodeKind::TokenPunct
-            && member->punct_id == PunctuatorId::Tilde) {
-            const Node* name = peek(p, i, 3);
+        const bool qualified_dtor = is_punct(peek(p, i, 3), PunctuatorId::ScopeResolution)
+            && is_punct(peek(p, i, 4), PunctuatorId::Tilde);
+        const std::size_t tilde_off = qualified_dtor ? 4 : 2;
+        if (is_punct(peek(p, i, tilde_off), PunctuatorId::Tilde)) {
+            const Node* name = peek(p, i, tilde_off + 1);
+            // `p->~S<int>()`: a destructor is only named to be called, so
+            // what `<` opens behind the name is its template arguments.
+            // The name waits for them.
             if (name && name->kind == NodeKind::NameRef
-                && !name->text.empty()) {
+                && (is_punct(peek(p, i, tilde_off + 2), PunctuatorId::Less)
+                    || opens_list(peek(p, i, tilde_off + 2)))) return {};
+            if (name && (name->kind == NodeKind::TemplateId
+                         || (name->kind == NodeKind::NameRef
+                             && !name->text.empty()))) {
                 pseudo_dtor = true;
-                member = name;
-                member_off = 3;
+                if (!qualified_dtor) member = name;
+                member_off = tilde_off + 1;
             }
         }
         // CB-138: also accept a TemplateId in the member slot
@@ -221,15 +232,31 @@ public:
             // BuiltinType, but the dtor-call shape still holds. The
             // resolver / lowerer read this flag from the parent.
             // The leading `~` token is consumed alongside the class
-            // NameRef — the member-off check above guarantees
-            // `member_off == 3`.
-            const std::size_t tilde_idx = index_alive_offset(p, i, 2);
-            const std::size_t name_idx = index_alive_offset(p, i, 3);
+            // name — the member-off check above guarantees that it
+            // stands right in front of it.
+            const std::size_t tilde_idx = index_alive_offset(p, i, tilde_off);
+            const std::size_t name_idx = index_alive_offset(p, i, member_off);
             Node& name_node = *p.children[name_idx];
             name_node.start_loc = p.children[tilde_idx]->start_loc;
-            name_node.is_destructor_name = true;
+            // (On a TemplateId the flag says that its default arguments
+            // are filled in.)
+            if (name_node.kind == NodeKind::NameRef) name_node.is_destructor_name = true;
             rep->is_destructor_name = true;
-            rep->children.push_back(std::move(p.children[name_idx]));
+            NodePtr named = std::move(p.children[name_idx]);
+            if (qualified_dtor) {
+                NodePtr owner = std::move(p.children[index_alive_offset(p, i, 2)]);
+                if (owner->kind != NodeKind::QualifiedName) {
+                    auto path = fresh(NodeKind::QualifiedName, *owner, *named);
+                    path->children.push_back(std::move(owner));
+                    owner = std::move(path);
+                }
+                owner->end_loc = named->end_loc;
+                owner->children.push_back(std::move(named));
+                owner->is_destructor_name = true;   // not the `~T` that a `T` = `n::S` makes
+                named = std::move(owner);
+            }
+            rep->end_loc = named->end_loc;
+            rep->children.push_back(std::move(named));
             return {name_idx + 1 - i, std::move(rep)};
         }
         if (conv_target_of_operator_name(*member)) {

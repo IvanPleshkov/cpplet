@@ -1,0 +1,99 @@
+// `p->~S<int>()` and `p->B::~B()` ([expr.prim.id.dtor], [class.virtual]/16).
+// 42 = passed.
+#include <new>
+int n = 0;
+template <class T> struct Base { T v; ~Base() { n += 1; } };
+template <class T> struct Other { T w; ~Other() { n += 5; } };
+template <class T> struct Derived : Base<T> { ~Derived() { n += 10; } };
+template <class T> struct Implicit : Base<T>, Other<T> {};
+template <class T> struct Holder : Base<T> { Other<T> m; };
+template <int N> struct Num { ~Num() { n += N; } };
+template <class A, class B = int> struct Two { ~Two() { n += 7; } };
+struct V { virtual ~V() { n += 1; } };
+struct W : V { ~W() { n += 10; } };
+template <class T> struct VT { virtual ~VT() { n += 1; } };
+template <class T> struct WT : VT<T> { ~WT() { n += 10; } };
+namespace ns {
+template <class T> struct X { ~X() { n += 3; } };
+struct Y { virtual ~Y() { n += 5; } };
+}
+struct YY : ns::Y {
+    ~YY() { n += 50; }
+    void own() { this->ns::Y::~Y(); }
+};
+template <class T> void in_template(Base<T>* p) { p->~Base<T>(); }
+template <class T> void qualified(T* p) { p->T::~T(); }
+template <class T> void plain(T* p) { p->~T(); }
+template <class T> void of_base(Derived<T>* p) { p->Base<T>::~Base(); }
+alignas(16) char buf[64];
+void* at = buf;
+int took() { int r = n; n = 0; return r; }
+int main() {
+    Base<int>* a = new (at) Base<int>;
+    a->~Base<int>();
+    if (took() != 1) return 50;
+    Num<9>* b = new (at) Num<9>;
+    (*b).~Num<9>();
+    if (took() != 9) return 51;
+    Num<3>* c = new (at) Num<3>;
+    c->~Num<1 | 2>();
+    if (took() != 3) return 52;
+    Two<V>* d = new (at) Two<V>;
+    d->~Two<V>();
+    if (took() != 7) return 53;
+    d->~Two<V, int>();
+    if (took() != 7) return 54;
+    Derived<int>* e = new (at) Derived<int>;
+    e->~Derived<int>();
+    if (took() != 11) return 55;
+    Implicit<int>* f = new (at) Implicit<int>;
+    f->~Implicit<int>();
+    if (took() != 6) return 56;
+    Holder<int>* g = new (at) Holder<int>;
+    g->~Holder<int>();
+    if (took() != 6) return 57;
+    VT<int>* h = new (at) WT<int>;
+    h->~VT<int>();
+    if (took() != 11) return 58;
+    in_template(new (at) Base<char>);
+    if (took() != 1) return 59;
+    ns::X<int>* i = new (at) ns::X<int>;
+    n == 0 ? i->~X<int>() : void();
+    if (took() != 3) return 60;
+    if (noexcept(i->~X<int>()) != true) return 61;
+    // The destructor that is named runs, and no other.
+    W* j = new (at) W;
+    j->V::~V();
+    if (took() != 1) return 62;
+    W* k = new (at) W;
+    k->W::~W();
+    if (took() != 11) return 63;
+    qualified<V>(new (at) W);
+    if (took() != 1) return 64;
+    qualified(new (at) Holder<int>);
+    if (took() != 6) return 65;
+    of_base(new (at) Derived<char>);
+    if (took() != 1) return 66;
+    YY* l = new (at) YY;
+    l->own();
+    if (took() != 5) return 67;
+    l = new (at) YY;
+    (*l).ns::Y::~Y();
+    if (took() != 5) return 68;
+    i = new (at) ns::X<int>;
+    i->ns::X<int>::~X<int>();
+    if (took() != 3) return 69;
+    int* m = new (at) int(3);
+    qualified(m);
+    if (took() != 0) return 70;
+    // `~T` with a member of a namespace for `T` is not qualified.
+    plain(new (at) ns::X<int>);
+    if (took() != 3) return 71;
+    plain<ns::Y>(new (at) YY);
+    if (took() != 55) return 72;
+    qualified<ns::Y>(new (at) YY);
+    if (took() != 5) return 73;
+    qualified(new (at) ns::X<char>);
+    if (took() != 3) return 74;
+    return 42;
+}

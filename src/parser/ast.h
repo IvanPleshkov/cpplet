@@ -1401,7 +1401,8 @@ struct NodePayload {
     // this flag is what tells the IR lowerer to emit a direct
     // destructor invocation rather than reading `T` as a member
     // name. Mirrors how `Capture::is_pack` marks by-reference
-    // captures without needing a separate AST kind.
+    // captures without needing a separate AST kind. On a `QualifiedName`
+    // in that slot: the source spelled the qualifier, `p->B::~B()`.
     bool is_destructor_name = false;
     // C++20 [over.match.oper]/9: set on a `BinaryOp !=` node when
     // overload resolution found no viable `operator!=` candidate but
