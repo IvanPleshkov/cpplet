@@ -18714,7 +18714,8 @@ NodePtr arrow_pointer_type(const Node& object, SymbolTable& st, const Scope* sco
 bool class_has_converting_constructor_template(const Declaration& cls, SymbolTable& st) {
     const std::vector<const Declaration*> made = class_constructor_candidates(cls, &st);
     return std::any_of(made.begin(), made.end(),
-                       [](const Declaration* d) { return d && d->is_template && !d->is_explicit; });
+                       [](const Declaration* d) {
+                           return d && d->is_template && !d->is_explicit && param_count_min(*d) < 2; });
 }
 
 bool class_provably_has_no_conversion_function(const Declaration& cls, SymbolTable& st) {
@@ -20731,7 +20732,7 @@ static bool operator_candidate_may_be_viable(SymbolTable& st,
         }
         return true;
     };
-    if (!args_read) return reached();
+    if (!args_read && !(member && operator_args_fully_read(st, ranked, rs))) return reached();
     // More arguments than parameters, whatever their types: a postfix `x++`
     // passes a second one.
     if (!decl_has_c_ellipsis(*d) && !verdict_has_pack_param(*d)
@@ -20739,7 +20740,7 @@ static bool operator_candidate_may_be_viable(SymbolTable& st,
         && param_count(*d) >= 0
         && args.size() - (member ? 1 : 0) > static_cast<std::size_t>(param_count(*d))) return false;
     for (std::size_t i = 0; i + (member ? 1 : 0) < args.size(); ++i)
-        if (!type_fully_read(param_type_at(*d, static_cast<int>(i)))) return true;
+        if (!type_fully_read(param_type_at(*d, static_cast<int>(i)))) return reached();
     return !rs || (rank_args_vec(*d, ranked, st, rs) != kRankIncompat && reached());
 }
 
@@ -28712,6 +28713,8 @@ int merged_param_count_min(SymbolTable& st, const Declaration& d,
         if (!lend_list(fn->children[2].get())) return -1;
     }
     auto consider = [&](const Declaration* x) -> bool {
+        // A class declares a member function once ([class.mem.general]/6).
+        if (x && x->owning_scope == d.owning_scope && scope_pred::is_class(d.owning_scope)) return true;
         if (!x || x == &d || x->kind != DeclKind::Function
             || x->name != d.name || x->is_template != d.is_template
             || param_count(*x) != pc) {
@@ -30525,7 +30528,12 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
             if (!core || tree_has_dependent_name_ref(*core)) return false;
         }
         if (!from_class) {
+            // Only a null pointer constant becomes a `std::nullptr_t`, or a pointer from a number.
+            if (names_nullptr_type(*core, st, in))
+                return !names_nullptr_type(*a.core, st, scope) && !ast_helpers::is_zero_literal(arg);
+            const bool pointer = core->kind == NodeKind::PointerType || core->kind == NodeKind::MemberPointerType;
             return is_class(class_decl_for_type(*core, st, in, registry))
+                || (pointer && builtin_is_arithmetic(*a.core) && !ast_helpers::is_zero_literal(arg))
                 || scalar_families_part(at, t, st, in)
                 || decided_standard_rank(kRankExact, arg, at, arg_category(arg, &at, st, scope), t,
                                          st, scope, in) == kRankIncompat;
@@ -30557,12 +30565,14 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
         }
     };
     const RefCvShape p = peel_ref_cv(pt);
-    if (!p.core || !unreachable(pt, d.owning_scope)) return false;
+    if (!p.core) return false;
+    // Only a braced list makes one ([dcl.init.list]/5).
+    const bool list = initializer_list_element(*p.core, st, d.owning_scope, registry) != nullptr;
+    if (!(list && !from_class) && !unreachable(pt, d.owning_scope)) return false;
     // A reference that cannot bind a temporary.
     if (from_class && p.is_ref && !p.is_rvalue_ref && (!p.is_const || p.other_wrapper)) return true;
+    if (list) return true;
     if (p.other_wrapper) return false;   // volatile by value / rvalue ref
-    // Only a braced list makes one ([dcl.init.list]/5).
-    if (initializer_list_element(*p.core, st, d.owning_scope, registry)) return true;
     const Declaration* pc = class_instance_for_type(*p.core, st, d.owning_scope, registry);
     if (!is_class(pc) || !pc->introduced_scope) return false;
     if (p.is_ref && !p.is_rvalue_ref && !p.is_const) return true;
@@ -30576,7 +30586,7 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
     std::vector<NodePtr> types(1);
     for (const Declaration* c : ctors) {
         if (!c || !c->ast_node) return false;
-        if (c->is_explicit) continue;       // not a converting constructor
+        if (c->is_explicit || instance_beside_its_template(c, ctors)) continue;
         if (decl_has_c_ellipsis(*c) || verdict_has_pack_param(*c)
             || param_list_has_pack(*c)) {
             return false;
@@ -30584,12 +30594,11 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
         const int n = param_count(*c);
         if (n < 0) return false;
         if (n == 0) continue;
-        // A first parameter the argument cannot reach decides it whatever the
-        // arity (a later declaration may add defaults to a non-template
-        // member, [dcl.fct.default]/4, so the arity alone proves nothing
-        // there).
+        // A first parameter the argument cannot reach decides it, or a second one that no
+        // declaration gives a default argument ([dcl.fct.default]/4).
         const Node* p0 = param_type_at(*c, 0);
         if (p0 && unreachable(*p0, c->owning_scope)) continue;
+        if (!c->is_template && merged_param_count_min(st, *c, {}) >= 2) continue;
         // A constructor TEMPLATE may deduce A for its first parameter;
         // it takes one argument only when its own declaration — the one
         // that holds all of a template's defaults ([dcl.fct.default]/4)
@@ -30600,6 +30609,7 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
             // `template <class U> X(const X<U>&)` for what is no `X`.
             if (!types.back()) types.back() = deep_copy(at);
             if (types.back() && deduction_provably_fails(st, *c, {&arg}, types, scope)) continue;
+            if (candidate_substitution_fails(st, c, {&arg}, scope)) continue;
         }
         return false;
     }
@@ -31060,18 +31070,18 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
         if (member_call_candidates_refused(m, st, scope, any_deleted,
                                            /*ranker_proof=*/true, access_from, throwing)) return any_deleted;
         if (m.written) return false;
-        // Or the one function that may take the arguments copies one it may not.
-        const Declaration* only = nullptr;
+        // Or every function that may take the arguments makes a parameter it may not.
+        bool any = false;
         for (const Declaration* d : m.raw) {
             if (throwing || !d || d->kind != DeclKind::Function) return false;
             if (instance_beside_its_template(d, m.raw)
                 || (m.raw.size() > 1
                     && candidate_refused_by_proof(st, d, m.args, m.arg_types, m.raw, scope))) continue;
-            if (only) return false;
-            only = d;
+            if (!takes_a_deleted_copy(*d, m.args, m.arg_types, st, scope)
+                && !uses_a_barred_conversion(*d, m.args, st, scope)) return false;
+            any = true;
         }
-        return only && (takes_a_deleted_copy(*only, m.args, m.arg_types, st, scope)
-                        || uses_a_barred_conversion(*only, m.args, st, scope));
+        return any;
     }
     // ── operator expression `a @ b` / `@a` / `a, b` ─────────────────
     std::string name;
@@ -34613,6 +34623,31 @@ const Declaration* single_ordinary_function(
     return pick;
 }
 
+// Do two converting constructors of `cls` tie for `arg` of the type `at`, which is no class
+// ([over.match.copy], [over.best.ics.general]/10)? `S(int)` and `S(long)` for a `double`.
+static bool converting_constructors_tie(const Declaration& cls, const Node& arg, const NodePtr& at, SymbolTable& st,
+                                        const Scope* scope) {
+    std::vector<const Declaration*> converting;
+    for (const Declaration* c : class_constructor_candidates(cls, &st)) {
+        if (!c) return false;
+        if (c->is_explicit || param_count(*c) == 0
+            || (!c->is_template && merged_param_count_min(st, *c, {}) >= 2)) continue;
+        // One that copies takes no other class by a user-defined conversion (/4).
+        const Node* const first = param_type_at(*c, 0);
+        if (first && !c->is_template
+            && class_decl_for_type(strip_cv_ref(*first), st, c->owning_scope, st.instance_registry()) == &cls) continue;
+        // An inherited one is no better than the class's own ([over.match.best.general]/2.7).
+        if (!converting.empty() && converting[0]->owning_scope != c->owning_scope) return false;
+        converting.push_back(c);
+    }
+    if (converting.size() < 2) return false;
+    std::vector<NodePtr> types;
+    types.push_back(deep_copy(*at));
+    return call_ties(st, converting, nullptr, {&arg}, types, scope, [&](const Declaration* c) {
+        return candidate_substitution_fails(st, c, {&arg}, scope)
+            || candidate_refused_by_proof(st, c, {&arg}, types, converting, scope); });
+}
+
 const char* implicit_conversion_access_error(const Node& argument, const Node& target,
     SymbolTable& st, const Scope* scope, const Scope* target_scope, bool* deleted_constructor) {
     if (argument.kind == NodeKind::InitList) return nullptr;
@@ -34648,6 +34683,8 @@ const char* implicit_conversion_access_error(const Node& argument, const Node& t
         if (deleted_constructor) *deleted_constructor = kind == NodeKind::CtorDecl || kind == NodeKind::CtorDef;
         return "selected implicit conversion is deleted";
     }
+    if (!selected && !refused && !from && to && converting_constructors_tie(*to, argument, source, st, scope))
+        return "implicit conversion is ambiguous";
     if (!selected) selected = refused;
     return selected && selected_conversion_provably_inaccessible(*selected, scope)
         ? "selected implicit conversion is inaccessible" : nullptr;

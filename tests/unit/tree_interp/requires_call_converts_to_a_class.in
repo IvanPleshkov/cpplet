@@ -1,0 +1,66 @@
+// A call whose parameter is a class or a reference that binds a temporary of one: no converting
+// constructor takes the argument, or the one that is chosen is deleted ([over.match.copy], [expr.call]/6).
+#include <initializer_list>
+using np = decltype(nullptr);
+template <class T> constexpr bool big = sizeof(T) > 100;
+struct Big { char a[200]; };
+struct Any { int a; };
+
+template <class C> struct S1 {   // the constructors of a string
+    S1(const C*);
+    S1(np) = delete;
+    S1(unsigned long, C, int = 0);
+    S1(const S1&, unsigned long, int = 0);
+    template <class T> requires (big<T>) explicit S1(const T&);
+    template <class T> S1(T, T, int = 0);
+};
+template <class C> struct S2 { S2(const C*); template <class T> requires (big<T>) S2(const T&); };
+struct S3 { S3(int) = delete; S3(const char*); };
+struct S4 { S4(int); S4(long); };
+struct S5 { explicit S5(int); S5(long) = delete; };
+struct S6 { S6(Any) = delete; S6(int*); };
+struct S7 { S7(int, int = 1); S7(const char*, int); };
+
+#define F(N, X) void c##N(const X&); void v##N(X); void r##N(X&&); void e##N(const X&); void e##N(...); \
+    struct M##N { void m(const X&); static void s(X); };                                             \
+    template <class T> concept C##N = requires (T t) { c##N(t); };                                   \
+    template <class T> concept V##N = requires (T t) { v##N(t); };                                   \
+    template <class T> concept R##N = requires (T t) { r##N(t); };                                   \
+    template <class T> concept E##N = requires (T t) { e##N(t); };                                   \
+    template <class T> concept B##N = requires (M##N x, T t) { x.m(t); };                            \
+    template <class T> concept D##N = requires (T t) { M##N::s(t); };                                \
+    template <class T> constexpr bool all##N = C##N<T> && V##N<T> && R##N<T> && B##N<T> && D##N<T>;  \
+    template <class T> constexpr bool none##N = !C##N<T> && !V##N<T> && !R##N<T> && !B##N<T> && !D##N<T>;
+F(1, S1<char>) F(2, S2<char>) F(3, S3) F(4, S4) F(5, S5) F(6, S6) F(7, S7)
+
+// Only a braced list makes a `std::initializer_list` ([dcl.init.list]/5).
+struct L {
+    L& operator+=(const L&); L& operator+=(const char*); L& operator+=(char); L& operator+=(std::initializer_list<char>);
+    void m(const std::initializer_list<char>&); void m(const char*);
+};
+template <class T> concept PL = requires (L l, T t) { l += t; };
+template <class T> concept ML = requires (L l, T t) { l.m(t); };
+
+int main() {
+    if (!all1<const char*> || !all1<char*> || !all1<char[3]>) return 50;
+    if (!none1<int> || !none1<char> || !none1<double> || !none1<bool> || !none1<int*> || !none1<Any>) return 51;
+    if (!none1<np>) return 52;                  // the deleted one
+    if (!none1<Big>) return 53;                 // an explicit one
+    if (!all2<const char*> || !all2<Big> || !all2<np>) return 54;
+    if (!none2<int> || !none2<int*> || !none2<Any>) return 55;
+    if (!none3<int> || !none3<char> || !none3<double> || !all3<char*> || !all3<np> || !none3<int*>) return 56;
+    if (!all4<int> || !all4<long> || !all4<char> || !none4<double> || !none4<char*>) return 57;   // ambiguous
+    if (!none5<int> || !none5<long> || !none5<char*>) return 58;
+    if (!none6<Any> || !all6<int*> || !none6<int> || !none6<Big>) return 59;
+    if (!all7<int> || !all7<double> || !none7<char*>) return 60;
+    // Beside `...`: a deleted constructor is chosen, and one that does not exist is not.
+    if (E1<np> || !E1<int> || !E1<Any> || !E1<const char*>) return 61;
+    if (E3<int> || E3<double> || !E3<int*> || E6<Any> || !E6<Big>) return 62;
+    if (!PL<const char*> || !PL<double> || !PL<L> || !PL<np> || !PL<std::initializer_list<char>>) return 63;
+    if (PL<int*> || PL<Any> || PL<void*> || PL<const wchar_t*> || PL<std::initializer_list<int>>) return 64;
+    if (!ML<char*> || ML<char> || ML<int*> || ML<L> || !ML<std::initializer_list<char>>) return 65;
+    c2("x");
+    return 42;
+}
+void c2(const S2<char>&) { }
+template <class C> S2<C>::S2(const C*) { }

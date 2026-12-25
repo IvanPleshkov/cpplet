@@ -1,0 +1,34 @@
+// What converts to a parameter `const std::string&`, `std::string` or `std::string&&`: a pointer to
+// `char`, a string, a class that converts to one ([string.cons]). `std::string(nullptr_t)` is deleted.
+#include <string>
+#include <string_view>
+#include <vector>
+struct Conv { operator std::string() const; };
+void c(const std::string&);
+void v(std::string);
+void r(std::string&&);
+void w(const std::wstring&);
+void n(const std::vector<int>&);
+template <class T> concept C = requires (T t) { c(t); };
+template <class T> concept V = requires (T t) { v(t); };
+template <class T> concept R = requires (T t) { r(t); };
+template <class T> concept W = requires (T t) { w(t); };
+template <class T> concept N = requires (T t) { n(t); };
+template <class T> concept P = requires (std::vector<std::string> x, T t) { x.push_back(t); };
+template <class T> concept A = requires (std::string s, T t) { s += t; };
+template <class T> constexpr bool all = C<T> && V<T> && P<T>;
+template <class T> constexpr bool none = !C<T> && !V<T> && !R<T> && !P<T>;
+
+int main() {
+    if (!all<const char*> || !all<char*> || !all<char[4]> || !all<Conv> || !all<std::string>) return 50;
+    if (!R<const char*> || !R<char[4]> || !R<Conv> || R<std::string>) return 51;
+    if (!none<int> || !none<char> || !none<double> || !none<bool>) return 52;
+    if (!none<int*> || !none<const wchar_t*> || !none<void*>) return 53;
+    if (!none<std::nullptr_t>) return 54;
+    if (!none<std::string_view> || !none<std::vector<int>> || !none<std::allocator<char>>) return 55;
+    if (!W<const wchar_t*> || W<const char*> || W<char*> || W<int> || W<std::string> || W<void*>) return 56;
+    if (!N<std::vector<int>> || N<int> || N<double> || N<const char*> || N<std::string>) return 57;
+    if (!A<const char*> || !A<char> || !A<int> || !A<std::string> || !A<std::string_view>) return 58;
+    if (A<int*> || A<void*> || A<const wchar_t*> || A<std::allocator<char>> || A<std::vector<int>>) return 59;
+    return 42;
+}
