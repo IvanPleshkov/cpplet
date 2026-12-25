@@ -727,16 +727,8 @@ IrNodePtr Lowerer::convert_argument_via_user_function(
         const bool class_conversion = unrelated_class
             && (param_t->kind != TypeKind::Reference || parameter_ast);
         Function* converted_by = nullptr;
-        if (class_conversion && param_t->kind == TypeKind::Reference) {
-            arg = apply_user_conversion(std::move(arg), param_t, src,
-                                        ConvInit::Copy, nullptr, nullptr,
-                                        &converted_by);
-            if (!arg || !arg->type) return arg;
-            at = arg->type;
-            if (at->kind == TypeKind::Reference) at = at->pointee;
-        }
-        if (at && at->kind == TypeKind::Struct && at->class_def && is_scalar_kind(dst)
-            && param_t->kind == TypeKind::Reference) {
+        if (at->kind == TypeKind::Struct && at->class_def && param_t->kind == TypeKind::Reference
+            && (is_scalar_kind(dst) || class_conversion)) {
             const Variable* const p = callee && param_index < callee->params.size()
                 ? callee->params[param_index].get() : nullptr;
             if (Function* fn = conversion_to_reference(
@@ -745,6 +737,14 @@ IrNodePtr Lowerer::convert_argument_via_user_function(
                 if (selected_conversion) *selected_conversion = fn;
                 return call_conversion_to_reference(std::move(arg), fn, at->class_def, src);
             }
+        }
+        if (class_conversion && param_t->kind == TypeKind::Reference) {
+            arg = apply_user_conversion(std::move(arg), param_t, src,
+                                        ConvInit::Copy, nullptr, nullptr,
+                                        &converted_by);
+            if (!arg || !arg->type) return arg;
+            at = arg->type;
+            if (at->kind == TypeKind::Reference) at = at->pointee;
         }
         if (at && at->kind == TypeKind::Struct && at->class_def
             && (is_scalar_kind(dst)

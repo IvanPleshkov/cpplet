@@ -1360,6 +1360,7 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
     if (one_type && tied.front()->rank == kScalarConvExact) {
         out.unproven = true;
         out.first = tied.front()->fn;
+        for (const ScalarConvCand* c : tied) out.tied.push_back(c->fn);
     }
     return out;
 }

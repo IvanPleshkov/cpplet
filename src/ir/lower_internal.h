@@ -2662,6 +2662,11 @@ private:
                                const std::vector<const Node*>& arg_asts,
                                const std::vector<IrNodePtr>& arg_irs,
                                bool* ambiguous = nullptr);
+    // The reference that `decl` declares, `ref_t`, binds what a conversion function of the class
+    // of `init` returns, if one gives such an lvalue ([dcl.init.ref]/5.1.2,
+    // `conversion_to_reference`): the call of it, or `init`.
+    IrNodePtr convert_to_lvalue_of(IrNodePtr init, TypePtr ref_t, const Node& decl,
+                                   ConvInit init_ctx, const Node& init_ast);
     // wave-d10 — a declared reference to a CLASS `T1` (`ref_t`, the
     // variable's type) initialised from an object of a class `T2` that is
     // not reference-related to it (neither `T1` nor a base or a derived
@@ -5579,13 +5584,18 @@ private:
     enum class CopyRoute { Unknown, Constructor, Function };
     CopyRoute constructor_against_conversion(const Class* cls, TypePtr source, const Node& e, ConvInit init);
 
+    // Is the type that `t` declares, a type or a variable, known to be no reference?
+    static bool declares_a_value(const Node* t);
     // The conversion function of `from` that gives the reference `to`, written `declared`,
     // what it binds directly from the operand `e` ([over.match.ref]/1.1): it returns such a
     // reference, and no `T&` binds what an `operator const T&` returns. Null: none, two
-    // that are as good, or not known.
+    // that are as good (an error when that is proven), or not known.
     Function* conversion_to_reference(const Class* from, TypePtr to, const Node* declared,
                                       const Node& e, ConvInit init);
     IrNodePtr call_conversion_to_reference(IrNodePtr object, Function* fn, Class* cls, const Node& src);
+    // Conversion functions that give one type, cv aside, `scalar` when it is given: none of them is
+    // better by what it returns, a constraint or a ref-qualifier. False when it is not known.
+    bool yield_one_type(const std::vector<Function*>& fns, const Node* scalar = nullptr);
 
     // `static_cast<const T&>(e)`, `static_cast<T&&>(e)`, `n`, with a class `T` that is not
     // the class of `e` nor a base or a derived class of it, and no function that gives a
@@ -7363,6 +7373,10 @@ private:
         }
         callable_select::ScalarConversionPick p =
             callable_select::pick_scalar_conversion(q);
+        // An object of the type `dst` itself, `int i = e;`: each function is a candidate, whatever
+        // reference it returns ([over.match.conv]/1).
+        if (p.unproven && dst_bt && declares_a_value(dst_decl) && yield_one_type(p.tied, dst_bt))
+            p.unproven = false;
         if (p.fn && p.rank == callable_select::kScalarConvExact) return p;
         // A template specialisation yields `dst` exactly: ask for it,
         // nearest class first ([over.match.conv]/1 — a base's template
@@ -7910,11 +7924,13 @@ private:
                     (derived ? derived_other : other_kind).push_back(m);
                 }
             }
-            // The IR type has no cv. No `W&` binds what an `operator const W&` returns, and
-            // for a `const W&` two functions that differ in that alone are a tie: the one
-            // that returns a `W&` first.
-            std::stable_partition(same_kind.begin(), same_kind.end(), [](const Function* m) {
-                return !m->ret_type_ast || !value_category::is_const_qualified_type(m->ret_type_ast);
+            // The IR type has no cv. No `W&` binds what an `operator const W&` returns, no
+            // `const W&` what an `operator const volatile W&` does: the one that returns a
+            // `W&` first, a volatile one last. The declared destination decides where it is
+            // known (`conversion_to_reference`).
+            std::stable_sort(same_kind.begin(), same_kind.end(), [](const Function* a, const Function* b) {
+                return callable_select::declared_cv_levels(a->ret_type_ast).front()
+                    < callable_select::declared_cv_levels(b->ret_type_ast).front();
             });
             op_fn = pick_by_implicit_object(same_kind, src_const);
             if (!op_fn) op_fn = pick_by_implicit_object(other_kind, src_const);

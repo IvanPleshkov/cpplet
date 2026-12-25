@@ -6857,14 +6857,46 @@ Lowerer::CopyRoute Lowerer::constructor_against_conversion(const Class* cls, Typ
 }
 
 // Contract in lower_internal.h.
+bool Lowerer::declares_a_value(const Node* t) {
+    for (int hop = 0; t && hop < 32; ++hop) {
+        if (t->kind == NodeKind::BuiltinType) return t->keyword_id != KeywordId::Auto;
+        if (t->kind == NodeKind::VarDecl || t->kind == NodeKind::ParamDecl || t->kind == NodeKind::QualifiedType)
+            t = t->children.empty() ? nullptr : t->children[0].get();
+        else
+            t = value_category::alias_hop_through_pin(t);
+    }
+    return false;
+}
+
+// Contract in lower_internal.h.
+bool Lowerer::yield_one_type(const std::vector<Function*>& fns, const Node* scalar) {
+    const auto yielded = [](const Function* f) {
+        return f->return_type->kind == TypeKind::Reference ? f->return_type->pointee : f->return_type;
+    };
+    for (const Function* f : fns) {
+        if (f->constraint_satisfied || f->constraint_dependent || f->is_template_instance
+            || f->ref_qualifier != Function::RefQualifier::None || yielded(f) != yielded(fns.front())) return false;
+        if (yielded(f)->kind == TypeKind::Struct) continue;
+        const Node* const t = declared_scalar_builtin(f->ret_type_ast, yielded(f));
+        if (!t || (scalar && !same_declared_scalar(*scalar, *t))) return false;
+        scalar = t;
+    }
+    return true;
+}
+
+// Contract in lower_internal.h.
 Function* Lowerer::conversion_to_reference(const Class* from, TypePtr to, const Node* declared,
                                            const Node& e, ConvInit init) {
     if (!from || !to || to->kind != TypeKind::Reference || !to->pointee || source_is_volatile(e)
         || callable_select::class_declares_conversion_template(from)) return nullptr;
+    const auto is_volatile = [](const Node* t) {
+        return (callable_select::declared_cv_levels(t).front() & 2u) != 0;
+    };
     const bool const_operand = ast_receiver_is_const(e);
     const bool to_const = declared_reference_constness(declared) == RefConst::Const;
+    const bool to_volatile = is_volatile(declared);
     Function* best = nullptr;
-    bool tie = false;
+    Function* tied = nullptr;
     for (Function* m : callable_select::conversion_functions_in_hierarchy(from)) {
         if (!m || !m->return_type || (m->is_explicit && init != ConvInit::Direct)) continue;
         const bool reference = m->return_type->kind == TypeKind::Reference;
@@ -6873,15 +6905,22 @@ Function* Lowerer::conversion_to_reference(const Class* from, TypePtr to, const 
         if (const_operand && !m->is_const_method) continue;
         if (!reference && to->ref_is_rvalue) return nullptr;
         if (!reference || m->return_type->ref_is_rvalue != to->ref_is_rvalue
-            || (!to_const && value_category::is_const_qualified_type(m->ret_type_ast))) continue;
+            || (!to_const && value_category::is_const_qualified_type(m->ret_type_ast))
+            || (!to_volatile && is_volatile(m->ret_type_ast))) continue;
         if (!best || (best->is_const_method && !m->is_const_method)) {
             best = m;
-            tie = false;
+            tied = nullptr;
         } else if (best->is_const_method == m->is_const_method) {
-            tie = true;
+            tied = m;
         }
     }
-    return tie ? nullptr : best;
+    if (!tied) return best;
+    // [over.match.best]/2: the object does not order the two, and `to` binds what either returns
+    // alike.
+    if (yield_one_type({best, tied}) && deleted_call_reported_.insert(NodeKey{&e}).second)
+        report_lowering_error(diag_loc(e), "ambiguous conversion from '" + std::string(from->name)
+            + "' to a reference: more than one conversion function is equally good ([over.match.best])");
+    return nullptr;
 }
 
 IrNodePtr Lowerer::call_conversion_to_reference(IrNodePtr object, Function* fn, Class* cls, const Node& src) {

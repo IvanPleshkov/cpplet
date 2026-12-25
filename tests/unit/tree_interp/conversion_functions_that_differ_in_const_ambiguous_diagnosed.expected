@@ -1,0 +1,10 @@
+<unknown>:17:58: error: ambiguous conversion from 'Derived' to a reference: more than one conversion function is equally good ([over.match.best])
+<unknown>:18:46: error: ambiguous conversion from 'Derived' to a reference: more than one conversion function is equally good ([over.match.best])
+<unknown>:21:18: error: ambiguous conversion from 'Derived' to a reference: more than one conversion function is equally good ([over.match.best])
+<unknown>:22:27: error: ambiguous conversion from 'Derived' to a reference: more than one conversion function is equally good ([over.match.best])
+<unknown>:23:14: error: implicit conversion is ambiguous
+<unknown>:24:5: error: ambiguous conversion from 'Derived' to a scalar type: more than one conversion function is equally good ([over.match.best])
+<unknown>:25:5: error: ambiguous conversion from 'Derived' to a scalar type: more than one conversion function is equally good ([over.match.best])
+<unknown>:26:14: error: implicit conversion is ambiguous
+<unknown>:26:14: error: ambiguous conversion from 'Derived' to a scalar type: more than one conversion function is equally good ([over.match.best])
+<unknown>:27:21: error: ambiguous conversion from 'Derived' to a reference: more than one conversion function is equally good ([over.match.best])

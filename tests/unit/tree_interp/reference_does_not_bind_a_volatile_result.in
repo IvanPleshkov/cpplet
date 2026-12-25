@@ -1,0 +1,57 @@
+// [over.match.ref]/1.1: a conversion function is a candidate for `const A& r = e;` if it returns
+// an lvalue that such a reference binds. `operator const volatile A&` returns none: it was called
+// where the class declares it later than its base, or first.
+struct A { int x; };
+A one{1}, two{2};
+int number = 1, other = 2;
+
+struct Base { operator const A&() const { return two; } operator const int&() const { return other; } };
+struct Derived : Base {
+    operator const volatile A&() const { return one; }
+    operator const volatile int&() const { return number; }
+};
+struct First {
+    operator volatile A&() const { return one; }
+    operator A&() const { return two; }
+    operator const volatile int&() const { return number; }
+    operator const int&() const { return other; }
+};
+struct Member {
+    const A& a;
+    const int& i;
+    template <class T> Member(const T& t) : a(t), i(t) {}
+};
+const A& returned(const First& f) { return f; }
+int argument(const A& a) { return a.x; }
+int scalar(const int& i) { return i; }
+const A& at_namespace_scope = Derived();
+
+int main() {
+    Derived d;
+    const First f{};
+    const A& a = d;
+    if (&a != &two) return 50;
+    const int& i = d;
+    if (&i != &other) return 51;
+    const A& b = f;
+    if (&b != &two) return 52;
+    const int& j = f;
+    if (&j != &other) return 53;
+    if (&returned(f) != &two) return 54;
+    if (argument(d) != 2 || argument(f) != 2) return 55;
+    if (scalar(d) != 2 || scalar(f) != 2) return 56;
+    if (&static_cast<const A&>(d) != &two || &static_cast<const A&>(f) != &two) return 57;
+    Member of_d(d), of_f(f);
+    if (&of_d.a != &two || &of_d.i != &other) return 58;
+    if (&of_f.a != &two || &of_f.i != &other) return 59;
+    if (&at_namespace_scope != &two) return 60;
+    A& c = f;
+    if (&c != &two) return 61;
+    // A reference to volatile binds it.
+    struct Only { operator volatile A&() const { return one; } } only;
+    const volatile A& v = only;
+    if (&v != &one) return 62;
+    volatile A& w = only;
+    if (&w != &one) return 63;
+    return 42;
+}

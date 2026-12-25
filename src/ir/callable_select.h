@@ -569,6 +569,7 @@ struct ScalarConversionPick {
     // tie and the source's value category could not be proven: never
     // resolved by declaration order.
     bool category_undecided = false;
+    std::vector<Function*> tied;     // of an `unproven` answer
 };
 // H5 r1 — the full question. `src_category` is the SOURCE expression's
 // value category (1 lvalue, 2 rvalue, 0 unknown — read as an lvalue,

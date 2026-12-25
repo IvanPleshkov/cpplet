@@ -5107,6 +5107,10 @@ void Lowerer::lower_global_initializers() {
                 if (!bound) bound = lower_expr(init_ast);
             }
             if (bound && bound->kind != IrKind::Placeholder) {
+                bound = convert_to_lvalue_of(std::move(bound), gv->type, vd,
+                                             init_ast.kind == NodeKind::ParenExpr ? ConvInit::Direct
+                                                                                  : ConvInit::Copy,
+                                             init_ast);
                 bound = apply_user_conversion(std::move(bound), gv->type,
                                               vd, ConvInit::Copy,
                                               &init_ast, /*dst_decl=*/&vd);

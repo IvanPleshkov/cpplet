@@ -6237,6 +6237,23 @@ const std::string* Lowerer::undefined_template_member_head(const Node& type_node
     return &slot;
 }
 
+// Contract in lower_internal.h.
+IrNodePtr Lowerer::convert_to_lvalue_of(IrNodePtr init, TypePtr ref_t, const Node& decl,
+                                        ConvInit init_ctx, const Node& init_ast) {
+    TypePtr it = init ? init->type : nullptr;
+    if (it && it->kind == TypeKind::Reference) it = it->pointee;
+    if (!it || it->kind != TypeKind::Struct || !it->class_def || init->kind == IrKind::Placeholder
+        || !ref_t || ref_t->kind != TypeKind::Reference || !ref_t->pointee
+        || init_ast.kind == NodeKind::InitList) return init;
+    const Class* const to = ref_t->pointee->kind == TypeKind::Struct ? ref_t->pointee->class_def : nullptr;
+    if (to ? to == it->class_def || callable_select::class_is_base_of(to, it->class_def)
+                 || callable_select::class_is_base_of(it->class_def, to)
+           : !is_scalar_kind(ref_t->pointee)) return init;
+    Function* const fn = conversion_to_reference(
+        it->class_def, ref_t, to ? class_reference_decl_type(decl) : declared_type_node(&decl), init_ast, init_ctx);
+    return fn ? call_conversion_to_reference(std::move(init), fn, it->class_def, decl) : std::move(init);
+}
+
 // wave-d10 — contract in lower_internal.h.
 IrNodePtr Lowerer::convert_for_class_reference(IrNodePtr init, TypePtr ref_t,
                                                const Node& decl,
@@ -7486,6 +7503,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             if (!list_init_ref_via_temporary(init, *n.children[2],
                                              v_ptr->type,
                                              spelled_decl_type(&n))) {
+                init = convert_to_lvalue_of(std::move(init), v_ptr->type, n, vd_ctx, *n.children[2]);
                 init = apply_user_conversion(std::move(init),
                                              v_ptr->type, n, vd_ctx,
                                              n.children[2].get(),
@@ -7508,13 +7526,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 if (it->kind == TypeKind::Reference && it->pointee) {
                     it = it->pointee;
                 }
-                Function* const direct = it->kind == TypeKind::Struct && it->class_def
-                    ? conversion_to_reference(it->class_def, v_ptr->type, declared_type_node(&n),
-                                              *n.children[2], vd_ctx)
-                    : nullptr;
-                if (direct) {
-                    init = call_conversion_to_reference(std::move(init), direct, it->class_def, n);
-                } else if (it->kind == TypeKind::Struct && it->class_def) {
+                if (it->kind == TypeKind::Struct && it->class_def) {
                     // wave-d10 — a POINTER referent's declared pointee
                     // cv picks between `operator const int*&()` and
                     // `operator int*&()`, one IR type

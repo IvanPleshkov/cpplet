@@ -1,0 +1,33 @@
+// [over.match.best]/2: two conversion functions whose results differ in const alone are as good
+// for a destination that takes both; the first in the order of the classes was called.
+// A function of the base is not hidden: it converts to another type ([class.conv.fct]).
+struct A { int x; };
+struct Base {
+    operator A&() const;
+    operator int() const;
+    operator long&() const;
+};
+struct Derived : Base {
+    operator const A&() const;
+    operator const int() const;
+    operator const long&() const;
+};
+int argument(const A& a);
+int by_value(int i);
+struct Member { const A& a; Member(const Derived& d) : a(d) {} };
+const A& returned(const Derived& d) { return d; }
+int main() {
+    Derived d;
+    const A& a = d;
+    static_cast<const A&>(d);
+    argument(d);
+    int i = d;
+    int j(d);
+    by_value(d);
+    const long& l = d;
+    // These have one best function each.
+    A& r = d;
+    long& m = d;
+    long n = 0;
+    return 42;
+}
