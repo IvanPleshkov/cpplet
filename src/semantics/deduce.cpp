@@ -1229,17 +1229,10 @@ const Declaration* find_instance_structural(const Node& receiver_tid,
     if (head->kind != NodeKind::NameRef) return nullptr;
     const std::string_view head_name = head->text;
     const Declaration* match = nullptr;
-    for (const auto& inst : registry.entries()) {
-        if (!inst || inst->pruned || !inst->decl) continue;
+    for (const Instance* inst : registry.entries_of(head_name)) {
+        if (inst->pruned || !inst->decl) continue;
         if (inst->decl->kind != DeclKind::Type
             || !inst->decl->introduced_scope) {
-            continue;
-        }
-        // Cheap head filter on the registered name: `head<...`.
-        const std::string& name = inst->name;
-        if (name.size() <= head_name.size()
-            || name.compare(0, head_name.size(), head_name) != 0
-            || name[head_name.size()] != '<') {
             continue;
         }
         const Node* spec = inst->decl->specialization_args;

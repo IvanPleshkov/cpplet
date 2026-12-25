@@ -138,6 +138,13 @@ public:
         return entries_;
     }
 
+    // The entries whose key is `head<...>`, in the order of `entries()`.
+    const std::vector<Instance*>& entries_of(std::string_view head) const {
+        static const std::vector<Instance*> none;
+        const auto it = by_head_.find(head);
+        return it == by_head_.end() ? none : it->second;
+    }
+
     // CB-183.c — Root AST pointer cache, populated by
     // `instantiate_all` so on-demand `instantiate_on_demand` calls
     // can collect templates without a separate root argument. Set
@@ -222,6 +229,7 @@ private:
     std::vector<NodePtr> retired_;
     KeyInterner keys_;
     std::unordered_map<std::string_view, Instance*> by_name_;
+    std::unordered_map<std::string_view, std::vector<Instance*>> by_head_;
     // Per-template-decl name buckets. Each template_decl maps to
     // the set of instances it produced, keyed by their canonical
     // names. Lets `find_for_template` disambiguate same-canonical

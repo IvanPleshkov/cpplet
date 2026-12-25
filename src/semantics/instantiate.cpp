@@ -9229,6 +9229,8 @@ Instance* InstanceRegistry::add(std::string name, NodePtr tree, int depth,
     // entry's lifetime.
     std::string_view name_sv(raw->name);
     by_name_[name_sv] = raw;
+    if (const std::size_t open = name_sv.find('<'); open != std::string_view::npos)
+        by_head_[name_sv.substr(0, open)].push_back(raw);
     if (template_decl) {
         by_template_decl_[template_decl][name_sv] = raw;
     }
