@@ -1,0 +1,8 @@
+// #2593 — ctor_tie_const_member_array with no default argument at all.
+struct S { char buf[8] = {}; };
+struct Y { int k; Y(const char*) : k(1) {} Y(char*) : k(2) {} };
+int main() {
+    const S cs{};
+    Y c(cs.buf);
+    return c.k == 1 ? 42 : 50;
+}

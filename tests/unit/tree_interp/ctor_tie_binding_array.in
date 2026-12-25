@@ -1,0 +1,10 @@
+// #2593 — a structured binding to a member array of a const object names a
+// `const char[4]` lvalue, so only `Y(const char*)` is viable.
+struct S { char buf[4] = {}; };
+struct Y { int k; Y(const char*) : k(1) {} Y(char*, int = 0) : k(2) {} };
+int main() {
+    const S cs{};
+    const auto& [bb] = cs;
+    Y y(bb);
+    return y.k == 1 ? 42 : 50;
+}

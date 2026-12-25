@@ -1,0 +1,13 @@
+// #2593 — the implicit-`this` twin of ctor_tie_const_member_array: `buf`
+// inside a const member function is `this->buf` with `this` a `const S*`, so
+// it is `const char[8]` and only `Y(const char*)` is viable.
+struct S { char buf[8] = {}; int get() const; };
+struct Y { int k; Y(const char*) : k(1) {} Y(char*, int = 0) : k(2) {} };
+int S::get() const {
+    Y c(buf);
+    return c.k;
+}
+int main() {
+    S s;
+    return s.get() == 1 ? 42 : 50;
+}

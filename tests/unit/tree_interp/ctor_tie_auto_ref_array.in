@@ -1,0 +1,9 @@
+// #2593 — `const auto& r = a` deduces `const char (&)[4]`, so only
+// `Y(const char*)` is viable.
+struct Y { int k; Y(const char*) : k(1) {} Y(char*, int = 0) : k(2) {} };
+int main() {
+    char a[4] = {};
+    const auto& r = a;
+    Y y(r);
+    return y.k == 1 ? 42 : 50;
+}

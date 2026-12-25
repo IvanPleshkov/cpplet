@@ -1,0 +1,10 @@
+// #2593 — a member array reached through a const object keeps the object's
+// const ([expr.ref]/6.2): `cs.buf` is `const char[8]`, so only
+// `Y(const char*)` is viable.
+struct S { char buf[8] = {}; };
+struct Y { int k; Y(const char*) : k(1) {} Y(char*, int = 0) : k(2) {} };
+int main() {
+    const S cs{};
+    Y c(cs.buf);
+    return c.k == 1 ? 42 : 50;
+}
