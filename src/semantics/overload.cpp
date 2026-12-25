@@ -30436,7 +30436,9 @@ std::optional<bool> parameter_initialised(const Node& type, const Scope* type_sc
     const ConstructorChoice made = choose_constructor(type, *cls, constructors, {source.get()}, st, scope,
                                                       /*copy_init=*/true, &waits, &prvalues);
     if (waits || made.result == ConstructorChoice::Result::Unknown) return std::nullopt;
-    return made.result == ConstructorChoice::Result::Found;
+    if (made.result != ConstructorChoice::Result::Found) return false;
+    const bool deleted = made.constructor && inherited_constructor_deleted(*made.constructor, *cls, st, &waits);
+    return waits ? std::nullopt : std::optional<bool>(!deleted);
 }
 
 // Does the call of `d` from `scope` convert an argument by a deleted or inaccessible constructor or
@@ -33970,12 +33972,17 @@ bool constructor_may_be_accessible(const Declaration& cls, SymbolTable& st, cons
 // Declared in overload.h.
 bool constructs_of_prvalues(const Node& type, const Declaration& cls, const std::vector<const Node*>& types,
                             const std::vector<bool>& prvalues, SymbolTable& st, const Scope* scope) {
-    if (std::find(prvalues.begin(), prvalues.end(), true) == prvalues.end()) return false;
+    bool in_place = false;   // `1` is taken for what it is there, too.
+    for (std::size_t i = 0; i < types.size() && !in_place; ++i)
+        in_place = prvalues[i] && class_decl_for_type(strip_cv_ref(*types[i]), st, scope, st.instance_registry());
+    if (!in_place) return false;
     auto constructors = class_constructor_candidates(cls, &st);
     drop_inherited_ctors_hidden_by_own(constructors, cls, st, types.size());
-    const ConstructorChoice::Result made = choose_constructor(type, cls, constructors, types, st, scope,
-                                                              /*copy_init=*/false, nullptr, &prvalues).result;
-    return made == ConstructorChoice::Result::Found || made == ConstructorChoice::Result::Unknown;
+    const ConstructorChoice made = choose_constructor(type, cls, constructors, types, st, scope,
+                                                      /*copy_init=*/false, nullptr, &prvalues);
+    if (made.result == ConstructorChoice::Result::Found && made.constructor
+        && inherited_constructor_deleted(*made.constructor, cls, st, nullptr)) return false;
+    return made.result == ConstructorChoice::Result::Found || made.result == ConstructorChoice::Result::Unknown;
 }
 
 bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const Scope* scope) {
