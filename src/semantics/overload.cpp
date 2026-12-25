@@ -12425,37 +12425,53 @@ bool member_constructor_is_explicit(const Node& body, const Declaration& ctor,
     return true;
 }
 
-// An element of an aggregate: a scalar of the type `type`, or an anonymous class (null) that
-// takes `room` scalars from a list ([dcl.init.aggr]/2, /19).
-struct AggregateElement {
-    const Node* type;
-    std::size_t room;
-};
+// The types of the scalars that an element of an aggregate takes from a list, one or those of an
+// anonymous class ([dcl.init.aggr]/2, /19).
+using AggregateElement = std::vector<const Node*>;
 
-// Null when an element of the class with the body `body` is neither.
-std::optional<std::vector<AggregateElement>> scalar_elements(const Node& body, SymbolTable& st, const Scope* scope) {
+// Is the member `m` of a class no data member of an object: a function, a type, a static one?
+bool declares_no_element(const Node& m) {
+    switch (m.kind) {
+    case NodeKind::AccessSpec: case NodeKind::FuncDecl: case NodeKind::FuncDef: case NodeKind::DtorDecl:
+    case NodeKind::DtorDef: case NodeKind::TypedefDecl: case NodeKind::UsingAliasDecl: case NodeKind::EnumDecl:
+    case NodeKind::StaticAssertDecl: return true;
+    case NodeKind::ClassDecl: return !ast_helpers::is_anonymous_member(m);
+    case NodeKind::DeclModifierList: {
+        const bool is_static = std::any_of(m.children.begin(), m.children.end(), [](const NodePtr& c) {
+            return c && c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Static; });
+        return !m.children.empty() && m.children.back() && (is_static || declares_no_element(*m.children.back()));
+    }
+    default: return false;
+    }
+}
+
+// The elements of the class with the body `body` up to one that is neither; `complete` where there is none.
+std::vector<AggregateElement> scalar_elements(const Node& body, SymbolTable& st, const Scope* scope, bool& complete) {
     std::vector<AggregateElement> out;
-    for (const NodePtr& m : body.children) {
-        if (!m) return std::nullopt;
-        if (m->kind == NodeKind::AccessSpec) continue;
+    complete = false;
+    for (const NodePtr& member : body.children) {
+        if (!member) return out;
+        if (declares_no_element(*member)) continue;
+        const Node* const m = semantics::peel_member(member.get());   // `mutable int a;`
         if (ast_helpers::is_anonymous_member(*m)) {
             const auto inner = std::find_if(m->children.begin(), m->children.end(), [](const NodePtr& c) {
                 return c && c->kind == NodeKind::ClassBody;
             });
-            const auto nested = scalar_elements(**inner, st, scope);
-            if (!nested) return std::nullopt;
-            std::size_t room = 0;
-            for (const AggregateElement& e : *nested) room += e.room;
-            out.push_back({nested->size() == 1 ? nested->front().type : nullptr, room});
+            bool all = false;
+            const auto nested = scalar_elements(**inner, st, scope, all);
+            if (!all) return out;
+            out.emplace_back();
+            for (const AggregateElement& e : nested) out.back().insert(out.back().end(), e.begin(), e.end());
         } else if (m->kind == NodeKind::VarDecl && m->children.size() >= 2 && m->children[0] && m->children[1]
                    && names_scalar_type(m->children[0].get(), st, scope, /*enums=*/true)) {
-            out.push_back({m->children[0].get(), 1});
+            out.push_back({m->children[0].get()});
         } else {
-            return std::nullopt;
+            return out;
         }
         // Only the first member of a union is initialized.
         if (body.keyword_id == KeywordId::Union) break;
     }
+    complete = true;
     return out;
 }
 
@@ -12463,17 +12479,17 @@ std::optional<std::vector<AggregateElement>> scalar_elements(const Node& body, S
 // not convert to its element (`refuses`)?
 bool list_exceeds_elements(const Node& list, const Node& body, SymbolTable& st, const Scope* scope,
                            const std::function<bool(const Node& clause, const Node& type)>& refuses) {
-    const auto elements = scalar_elements(body, st, scope);
-    if (!elements) return false;
+    bool complete = false;
+    const std::vector<AggregateElement> elements = scalar_elements(body, st, scope, complete);
     std::size_t at = 0, used = 0;
     for (const NodePtr& c : list.children) {
         if (!c || c->kind == NodeKind::DesignatedInit || c->kind == NodeKind::PackExpansion
-            || c->kind == NodeKind::StringLit || (c->kind == NodeKind::InitList && used != 0)) return false;
+            || (c->kind == NodeKind::InitList && used != 0)) return false;
         // No scalar initializes an empty class.
-        if (at == elements->size()) return true;
-        const AggregateElement& e = (*elements)[at];
-        if (c->kind != NodeKind::InitList && (e.room == 0 || (e.type && refuses(*c, *e.type)))) return true;
-        if (c->kind == NodeKind::InitList || ++used == e.room) { ++at; used = 0; }
+        if (at == elements.size()) return complete;
+        const AggregateElement& e = elements[at];
+        if (c->kind != NodeKind::InitList && (e.empty() || refuses(*c, *e[used]))) return true;
+        if (c->kind == NodeKind::InitList || ++used == e.size()) { ++at; used = 0; }
     }
     return false;
 }

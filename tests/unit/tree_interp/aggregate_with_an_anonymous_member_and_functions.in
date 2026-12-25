@@ -1,0 +1,38 @@
+// The clauses of a list are judged for an aggregate with an anonymous union or struct too, whatever member functions, types
+// and static members stand between its elements ([dcl.init.aggr]/2, /19, [class.union.anon]/1).
+template <class T> T&& dv() noexcept;
+struct Text {
+    const char* name = "x";
+    union { int a = 1; long b; };
+    int c{};
+    Text& operator=(const Text&) { return *this; }
+};
+struct Mixed {
+    int a;
+    union { int b; long c; };
+    static int counter;
+    using Number = int;
+    enum Kind { one };
+    struct Inner { int z; };
+    void f();
+    ~Mixed() {}
+};
+struct Row { mutable int a; struct { int b; const char* c; }; };
+struct Nothing { union { }; void f() {} };
+
+template <class T, class... U> concept Takes = requires { T{dv<U>()...}; };
+template <class T> concept Literal = requires { T{"x"}; };
+
+int main() {
+    if (!Takes<Text> || !Takes<Text, const char*> || !Takes<Text, const char*, int, int> || !Literal<Text>) return 50;
+    if (Takes<Text, int> || Takes<Text, const char*, int*> || Takes<Text, const char*, int, int, int>) return 51;
+    if (!Takes<Mixed, int> || !Takes<Mixed, int, int> || Takes<Mixed, int, int, int> || Literal<Mixed>) return 52;
+    if (Takes<Mixed, int*> || Takes<Mixed, int, int*> || Takes<Mixed, const char*>) return 53;
+    if (!Takes<Row, int, int, const char*> || Takes<Row, int, int, int> || Takes<Row, int, char*>) return 54;
+    if (Takes<Row, int, int, const char*, int>) return 55;
+    if (!Takes<Nothing> || Takes<Nothing, int>) return 56;
+    Text t{"y", 5, 6};
+    Row r{1, 2, "z"};
+    if (t.name[0] != 'y' || t.a != 5 || t.c != 6 || r.b != 2 || r.c[0] != 'z') return 57;
+    return 42;
+}
