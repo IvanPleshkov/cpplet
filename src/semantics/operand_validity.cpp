@@ -760,6 +760,13 @@ private:
         return construction_provably_ill_formed(st_, made, scope_);
     }
 
+    // An object of the type `t` has no destructor that can be called from here ([class.dtor]/14).
+    bool destructor_refused(TypeView t) {
+        for (int depth = 0; t.kind == Kind::Array && t.ref == TypeView::None && depth < 16; ++depth) t = under(t);
+        return t.kind == Kind::Class && t.ref == TypeView::None && access_known(*t.named, {"~"})
+            && semantics::destructor_callable(*t.core, st_, scope_, false, &waits_) == false;
+    }
+
     // `T()`, `T{}`, `new T`: not from nothing.
     bool default_refused(const TypeView& cls, bool braced) {
         if (semantics::class_is_abstract(*cls.named)) return true;
@@ -809,7 +816,8 @@ private:
         const Node& target = *e.children[0];
         const TypeView to = view(target);
         const auto& args = e.children[1]->children;
-        if (makes_what_is_only_declared(to) || (to.ref == TypeView::None && to.kind == Kind::Function)) return true;
+        if (makes_what_is_only_declared(to) || (to.ref == TypeView::None && to.kind == Kind::Function)
+            || destructor_refused(to)) return true;
         if (args.empty()) {
             if (to.ref != TypeView::None)
                 return !braced || (to.ref == TypeView::LValue && !to.is_const && to.kind != Kind::Unknown)
@@ -924,10 +932,15 @@ private:
         for (int depth = 0; element.kind == Kind::Array && depth < 16; ++depth) element = under(element);
         if (element.kind == Kind::Unknown) return makes_what_is_only_declared(element);
         const bool braced = init && init->kind != NodeKind::ArgList;
+        if (to.kind == Kind::Array && destructor_refused(element)) return true;   // [expr.new]/24
         if (element.kind == Kind::Class) {
             if (semantics::class_is_abstract(*element.named)) return true;
             // A constructor alone is called; the traits ask for the destructor too.
-            if (semantics::destructor_callable(*element.core, st_, scope_, false) != true) return false;
+            const std::optional<bool> destroyed = semantics::destructor_callable(*element.core, st_, scope_, false);
+            if (destroyed != true)
+                return destroyed == false && !braced && (!init || init->children.empty())
+                    && construction_access_known(*element.named)
+                    && semantics::class_lacks_default_init(init ? *element.core : target, st_, scope_, waits_);
         }
         if (!init || init->children.empty()) {
             if (element.kind == Kind::Class)   // `const` counts without an initializer
@@ -969,7 +982,7 @@ private:
         case Kind::Unknown: return false;
         case Kind::Pointer: {
             const Kind object = under(f).kind;
-            return object == Kind::Function || object == Kind::Void;
+            return object == Kind::Function || object == Kind::Void || destructor_refused(under(f));
         }
         case Kind::Class: return class_provably_converts_to_no_object_pointer(*f.named, st_);
         default: return true;
@@ -1123,6 +1136,19 @@ private:
         return out;
     }
 
+    // A class, or a specialization of a class template that nobody has made yet.
+    bool names_some_class(const Node& type, const Scope* scope) {
+        const Node* t = &type;
+        for (int hops = 0; t && hops < 32; ++hops) {
+            t = peel_type_alias_chain(t, st_, scope, registry_);
+            if (!t || (t->kind != NodeKind::QualifiedType && t->kind != NodeKind::ReferenceType)
+                || t->children.empty()) break;
+            t = t->children[0].get();
+        }
+        const Declaration* const c = t ? class_decl_for_type(*t, st_, scope, registry_) : nullptr;
+        return c && c->kind == DeclKind::Type && c->ast_node && c->ast_node->kind == NodeKind::ClassDecl;
+    }
+
     // What an operand of the type `t` can be to a built-in operation: itself, or what the
     // conversion functions of a class give that can be called for it ([over.match.oper]/3.3,
     // [over.match.conv]/1.1), the `explicit` ones for a `direct` initialisation. False where one of
@@ -1157,7 +1183,10 @@ private:
                         || (ref == PunctuatorId::LogicalAnd && t.ref == TypeView::LValue)) continue;
                     const TypeView given = d->is_template ? conversion_template_gives(*d)
                         : view(*d->ast_node->children[0], c->introduced_scope);
-                    if (given.kind == Kind::Unknown) return false;
+                    if (given.kind == Kind::Unknown) {
+                        if (!d->is_template && names_some_class(*d->ast_node->children[0], c->introduced_scope)) continue;
+                        return false;
+                    }
                     // One user-defined conversion only ([over.best.ics]/4).
                     if (given.kind == Kind::Class
                         || (d->is_explicit && !direct && !(condition && (given.boolean || given.kind == Kind::Any)))) continue;

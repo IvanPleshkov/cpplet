@@ -1273,6 +1273,32 @@ const Declaration* template_named(const Node& id) {
     return c && c->kind == DeclKind::Type && c->is_template ? c : nullptr;
 }
 
+// Is the class `user` a friend of the one with this body? True also for a friend spelled in a
+// way that is not read.
+bool befriends(const Node& body, const Declaration& user, SymbolTable& st, const Scope* scope) {
+    const auto leaf = [](std::string_view name) {   // `H` of the instance `n::H<n::A>`
+        name = name.substr(0, name.find('<'));
+        const std::size_t at = name.rfind("::");
+        return at == std::string_view::npos ? name : name.substr(at + 2);
+    };
+    return std::any_of(body.children.begin(), body.children.end(), [&](const NodePtr& child) {
+        const Node* const modified = child && child->kind == NodeKind::TemplateDecl && !child->children.empty()
+            ? child->children.back().get() : child.get();
+        if (!modified || modified->kind != NodeKind::DeclModifierList
+            || std::none_of(modified->children.begin(), modified->children.end(), [](const NodePtr& k) {
+                   return k && k->kind == NodeKind::TokenKw && k->keyword_id == KeywordId::Friend;
+               })) return false;
+        const Node* const who = modified->children.back().get();
+        if (who && (who->kind == NodeKind::FuncDecl || who->kind == NodeKind::FuncDef)) return false;
+        if (who && who->kind == NodeKind::ClassDecl && !who->children.empty() && who->children[0]
+            && who->children[0]->kind == NodeKind::NameRef) return leaf(who->children[0]->text) == leaf(user.name);
+        const Declaration* const named = who && (who->kind == NodeKind::NameRef || who->kind == NodeKind::QualifiedName
+                                                 || who->kind == NodeKind::TemplateId)
+            ? class_decl_for_type(*who, st, scope, st.instance_registry()) : nullptr;
+        return !named || leaf(named->name) == leaf(user.name);
+    });
+}
+
 CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int depth) {
     CopyabilityState result;
     const Node* body = class_body_of(cls);
@@ -1490,7 +1516,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         result.operations[i].push_back(implicit);
     }
     const bool union_type = cls->ast_node->keyword_id == KeywordId::Union;
-    auto incorporate = [&](const CopyabilityState& sub, bool base, unsigned member_cv) {
+    auto incorporate = [&](const CopyabilityState& sub, bool base, unsigned member_cv, bool befriended) {
         result.known &= sub.known;
         result.pending |= sub.pending;
         result.default_ctor_trivial &= sub.default_ctor_trivial;
@@ -1498,7 +1524,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         // Subobject templates may supply an assignment absent from this
         // special-member-only model (e.g. a volatile object's operator=).
         const auto accessible = [&](const CopyOperationState& op) {
-            return op.access != KeywordId::Private && (base || op.access != KeywordId::Protected);
+            return befriended || (op.access != KeywordId::Private && (base || op.access != KeywordId::Protected));
         };
         // A subobject whose state could not be built (no class body: an
         // incomplete or unresolved class) has no operation lists at all —
@@ -1567,7 +1593,11 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             }
         }
     };
-    struct Subobject { CopyabilityState state; bool base; unsigned cv; };
+    struct Subobject { CopyabilityState state; bool base; unsigned cv; bool befriended; };
+    const auto friend_of = [&](const Declaration* sub) {
+        const Node* const its = class_body_of(sub);
+        return its && befriends(*its, *cls, st, sub->introduced_scope);
+    };
     std::vector<Subobject> subobjects;
     // A base written as a template-id is recorded in `bases` as the
     // primary template (CB-211); its members still name the parameters.
@@ -1579,7 +1609,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     if (null_base_awaits_specialization(*cls, concrete)) result.pending = true;
     for (const Declaration* base : concrete) {
         if (base && base->template_decl_node) result.pending = true;
-        subobjects.push_back({copyability_state(base, st, depth + 1), true, 0});
+        subobjects.push_back({copyability_state(base, st, depth + 1), true, 0, friend_of(base)});
     }
     std::vector<DataMember> members;
     collect_data_members(*body, members);
@@ -1667,7 +1697,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             result.pending = true;
         if (sub)
             subobjects.push_back({copyability_state(sub, st, depth + 1), false,
-                (constant ? 1u : 0u) | (volatile_member ? 2u : 0u)});
+                (constant ? 1u : 0u) | (volatile_member ? 2u : 0u), friend_of(sub)});
         else if (classify(*type, st, const_cast<Scope*>(scope)).kind != ClassFlavour::Enum)
             result.known = false;
     }
@@ -1684,7 +1714,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             if (!accepts_const) own.parameter_cv = 0;
         }
     }
-    for (const auto& sub : subobjects) incorporate(sub.state, sub.base, sub.cv);
+    for (const auto& sub : subobjects) incorporate(sub.state, sub.base, sub.cv, sub.befriended);
     // #3006 — not the destructor: [class.dtor]/8 asks only whether it is
     // virtual itself (stamped where it is declared, and carried in from a
     // base's), never about other virtual functions or virtual bases.
@@ -1772,13 +1802,29 @@ std::optional<bool> type_trivially_copyable(const Node& type, SymbolTable& st, c
 // defaulted or implicit one is deleted by such a subobject ([class.dtor]/7).
 std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
                                               const Scope* scope, int depth,
-                                              bool subobject, bool nothrow = true);
+                                              bool subobject, bool nothrow = true,
+                                              const Declaration* user = nullptr);
+
+// Does a member of a union of this type delete its destructor ([class.dtor]/7.1)?
+bool variant_member_deletes_destructor(const Node& type, SymbolTable& st, const Scope* scope) {
+    const Node* t = &type;
+    for (int hops = 0; t && hops < 32; ++hops) {
+        t = peel_type_alias_chain(t, st, scope, st.instance_registry());
+        if (!t || (t->kind != NodeKind::QualifiedType && t->kind != NodeKind::ArrayType) || t->children.empty()) break;
+        t = t->children[0].get();
+    }
+    const Declaration* const cls = t ? class_instance_for_type(*t, st, scope, st.instance_registry()) : nullptr;
+    if (!cls || cls->is_dependent || cls->is_template || cls->template_decl_node) return false;
+    const CopyabilityState state = copyability_state(cls, st, 0);
+    const auto& dtor = state.operations[static_cast<std::size_t>(CopyOperation::Dtor)];
+    return state.known && !state.pending && !dtor.empty() && !(dtor.front().eligible && dtor.front().trivial);
+}
 
 // `accessible_from`: the weakest access the caller can use — Public for
 // the trait itself and a member subobject, Protected for a base.
 std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTable& st,
                                                int depth, KeywordId accessible_from,
-                                               bool nothrow = true) {
+                                               bool nothrow = true, const Declaration* user = nullptr) {
     const Node* body = class_body_of(cls);
     if (!body || depth > 32) return std::nullopt;
     const Scope* scope = cls->introduced_scope;
@@ -1787,17 +1833,41 @@ std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTab
             if (child && child->kind == ScopeKind::Class) { scope = child; break; }
     }
     KeywordId access = default_member_access(*body);
+    // Of several prospective destructors the one whose constraints hold ([class.dtor]/4).
+    const Node* selected = nullptr;
+    if (declares_constrained_destructor(*body)) {
+        bool constrained = false;
+        for (const auto& child : body->children) {
+            const Node* const fn = child ? peel_member(child.get()) : nullptr;
+            if (!fn || !is_dtor_node(*fn)) continue;
+            const auto clause = std::find_if(fn->children.begin(), fn->children.end(), [](const NodePtr& c) {
+                return c && c->kind == NodeKind::RequiresClause; });
+            if (clause == fn->children.end()) {
+                if (!constrained) selected = fn;
+                continue;
+            }
+            if ((*clause)->children.empty() || !(*clause)->children[0]) return std::nullopt;
+            const ConstraintResult holds = evaluate_constraint(*(*clause)->children[0], {}, {}, st, scope);
+            if (holds.undecided || (holds.satisfied && constrained)) return std::nullopt;
+            if (holds.satisfied) selected = fn;
+            constrained = constrained || holds.satisfied;
+        }
+        if (!selected) return false;
+    }
+    bool provided = false;
     for (const auto& child : body->children) {
         if (!child) continue;
         if (child->kind == NodeKind::AccessSpec) { access = child->keyword_id; continue; }
         const Node* fn = peel_member(child.get());
-        if (!fn || !is_dtor_node(*fn)) continue;
+        if (!fn || !is_dtor_node(*fn) || (selected && fn != selected)) continue;
         if (fn->is_deleted) return false;
-        if (access == KeywordId::Private
-            || (access == KeywordId::Protected && accessible_from == KeywordId::Public)) {
+        if ((access == KeywordId::Private
+             || (access == KeywordId::Protected && accessible_from == KeywordId::Public))
+            && !(user && befriends(*body, *user, st, scope))) {
             return false;
         }
         if (!nothrow && !fn->is_defaulted) return true;   // #3012
+        provided = !fn->is_defaulted;
         if (!nothrow) break;
         if (exception_spec_of(*fn) || fn->is_noexcept) {
             bool undecided = false;
@@ -1816,7 +1886,7 @@ std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTab
         if (t_destructor_waits && base && (base->is_template || base->template_decl_node)) *t_destructor_waits = true;
         if (!base || base == cls || !class_body_of(base)) continue;
         const auto answer = class_nothrow_destructible(base, st, depth + 1,
-                                                       KeywordId::Protected, nothrow);
+                                                       KeywordId::Protected, nothrow, cls);
         if (!answer) return std::nullopt;
         if (!*answer) return false;
     }
@@ -1828,16 +1898,30 @@ std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTab
             continue;
         }
         const auto answer = type_nothrow_destructible(*member.decl->children[0], st,
-                                                      scope, depth + 1, true, nothrow);
+                                                      scope, depth + 1, true, nothrow, cls);
         if (!answer) return std::nullopt;
         if (!*answer) return false;
+    }
+    const auto deletes = [&](const Node& in) {
+        std::vector<DataMember> variants;
+        collect_data_members(in, variants);
+        return std::any_of(variants.begin(), variants.end(), [&](const DataMember& m) {
+            return m.decl && !m.decl->children.empty() && m.decl->children[0]
+                && variant_member_deletes_destructor(*m.decl->children[0], st, scope); });
+    };
+    if (provided) return true;   // it destroys no member of a union
+    if (cls->ast_node->keyword_id == KeywordId::Union && deletes(*body)) return false;
+    for (const auto& child : body->children) {   // an anonymous union
+        const Node* const n = child ? peel_member(child.get()) : nullptr;
+        if (n && n->kind == NodeKind::ClassDecl && n->keyword_id == KeywordId::Union && !n->children.empty()
+            && n->children[0] && n->children[0]->kind == NodeKind::ClassBody && deletes(*n->children[0])) return false;
     }
     return true;
 }
 
 std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
                                               const Scope* scope, int depth,
-                                              bool subobject, bool nothrow) {
+                                              bool subobject, bool nothrow, const Declaration* user) {
     if (depth > 32) return std::nullopt;
     // A type this cannot see: a subobject keeps the historical answer,
     // and so does the trait's own argument once the pipeline's LAST
@@ -1872,7 +1956,7 @@ std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
         case NodeKind::ArrayType:
             if (t->children.size() < 2 || !t->children[0]) return false;
             return type_nothrow_destructible(*t->children[0], st, scope, depth + 1,
-                                             subobject, nothrow);
+                                             subobject, nothrow, user);
         case NodeKind::BuiltinType:
             if (t->keyword_id == KeywordId::Auto) {
                 return unknown();
@@ -1888,7 +1972,7 @@ std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
         || (cls->ast_node && cls->ast_node->kind != NodeKind::ClassDecl)) {
         return unknown();
     }
-    return class_nothrow_destructible(cls, st, depth, KeywordId::Public, nothrow);
+    return class_nothrow_destructible(cls, st, depth, KeywordId::Public, nothrow, user);
 }
 
 bool type_lacks_default_init(const Node& type, SymbolTable& st, const Scope* scope, int depth,
@@ -1909,31 +1993,12 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
     if (scope && scope->kind == ScopeKind::TemplateParams)
         for (const Scope* child : scope->children)
             if (child && child->kind == ScopeKind::Class) { scope = child; break; }
-    const auto leaf = [](std::string_view name) {   // `H` of the instance `n::H<n::A>`
-        name = name.substr(0, name.find('<'));
-        const std::size_t at = name.rfind("::");
-        return at == std::string_view::npos ? name : name.substr(at + 2);
-    };
-    bool declared = false, befriends = false, plain_choice = false;
+    bool declared = false, plain_choice = false;
     const Node* chosen = nullptr;
     KeywordId access = default_member_access(*body), chosen_access = access;
     for (const auto& child : body->children) {
         if (!child) continue;
         if (child->kind == NodeKind::AccessSpec) { access = child->keyword_id; continue; }
-        const Node* const modified = child->kind == NodeKind::TemplateDecl && !child->children.empty()
-            ? child->children.back().get() : child.get();
-        if (user && modified && modified->kind == NodeKind::DeclModifierList
-            && std::any_of(modified->children.begin(), modified->children.end(), [](const NodePtr& k) {
-                   return k && k->kind == NodeKind::TokenKw && k->keyword_id == KeywordId::Friend;
-               })) {
-            const Node* const who = modified->children.back().get();
-            const bool function = who && (who->kind == NodeKind::FuncDecl || who->kind == NodeKind::FuncDef);
-            const std::string_view name = who && who->kind == NodeKind::ClassDecl && !who->children.empty()
-                    && who->children[0] && who->children[0]->kind == NodeKind::NameRef
-                ? std::string_view(who->children[0]->text) : std::string_view();
-            // A friend spelled in another way may be `user`.
-            befriends = befriends || (!function && (name.empty() || name == leaf(user->name)));
-        }
         const Node* const fn = peel_member(child.get());
         if (!fn) continue;
         const bool pattern = fn->kind == NodeKind::TemplateDecl;
@@ -1975,15 +2040,18 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
     if (declared && !chosen) return true;
     if (chosen) {
         if (chosen->is_deleted) return true;
-        if (!befriends && (chosen_access == KeywordId::Private
-                           || (chosen_access == KeywordId::Protected && !is_base))) return true;
+        if ((chosen_access == KeywordId::Private || (chosen_access == KeywordId::Protected && !is_base))
+            && !(user && befriends(*body, *user, st, scope))) return true;
         // `X<T>::X() = default;` outside the class is user-provided ([dcl.fct.def.default]/5); the instance
         // has it as a definition.
         if (!chosen->is_defaulted || chosen->kind == NodeKind::CtorDef) return false;
     }
+    // Nor is it there where the destructor of a subobject is not (/2.10).
     for (const Declaration* base : concrete_member_bases(cls, st, st.instance_registry())) {
         if (!base || base == cls) continue;
         if (waits && base->template_decl_node) *waits = true;
+        if (class_body_of(base)
+            && class_nothrow_destructible(base, st, depth + 1, KeywordId::Protected, false, cls) == false) return true;
         if (class_lacks_default_init(base, st, depth + 1, constant, cls, /*is_base=*/true, waits)) return true;
     }
     const std::function<bool(const Node&, bool)> members_lack = [&](const Node& in, bool is_union) {
@@ -2037,6 +2105,8 @@ bool type_lacks_default_init(const Node& type, SymbolTable& st, const Scope* sco
     const Declaration* const cls = class_instance_for_type(*t, st, scope, st.instance_registry());
     if (waits && names_template_specialization(*t) && (!cls || cls->template_decl_node)) *waits = true;
     if (!cls || cls->is_dependent || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl) return false;
+    if (user && !variant
+        && type_nothrow_destructible(*t, st, scope, depth + 1, true, false, user) == false) return true;
     return class_lacks_default_init(cls, st, depth, constant, user, /*is_base=*/false, waits)
         || (variant && default_ctor_trivial(*t, st, scope) == false);
 }
@@ -5446,7 +5516,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 if (state.known) {
                     const auto& dtor =
                         state.operations[static_cast<std::size_t>(CopyOperation::Dtor)].front();
-                    return make_bool_lit(dtor.eligible && dtor.trivial, call);
+                    // (The model does not read what a member of a union deletes.)
+                    return make_bool_lit(dtor.eligible && dtor.trivial
+                        && type_nothrow_destructible(*t, st, scope, 0, false, /*nothrow=*/false) != false, call);
                 }
             }
             if (constrained) return nullptr;

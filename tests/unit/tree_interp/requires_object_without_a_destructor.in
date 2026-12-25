@@ -1,0 +1,71 @@
+// `T()`, `T{}`, `T(t)`, `delete p` and `new T[2]` destroy an object of the type T, so a destructor that
+// is deleted or not accessible refuses them ([class.dtor]/14, [expr.new]/24); `new T` does not.
+// A class with a subobject that has no destructor has no destructor ([class.dtor]/7) and no implicit
+// constructor ([class.default.ctor]/2.10), a union neither where a member's is not trivial.
+template <class T> concept empty = requires { T(); };
+template <class T> concept braced = requires { T{}; };
+template <class T> concept copied = requires(T& t) { T(t); };
+template <class T> concept news = requires { new T; };
+template <class T> concept news_array = requires { new T[2]; };
+template <class T> concept deletes = requires(T* p) { delete p; };
+template <class T> concept deletes_array = requires(T* p) { delete[] p; };
+template <class T> constexpr int all = empty<T> * 1 + braced<T> * 2 + copied<T> * 4 + news<T> * 8
+    + news_array<T> * 16 + deletes<T> * 32 + deletes_array<T> * 64;
+
+struct Plain { int a; };
+struct Deleted { ~Deleted() = delete; };
+struct Virtual { virtual ~Virtual() = delete; };
+class Private { ~Private(); };
+struct Holds { Deleted d; };
+struct HoldsTwo { Deleted d[2]; };
+struct HoldsPrivate { Private p; };
+struct Derived : Deleted { };
+class Protected { protected: ~Protected() { } };
+struct FromProtected : Protected { };
+struct HoldsProtected { Protected p; };
+struct Custom { Custom() { } Custom(const Custom&) { } ~Custom() { } };
+union Trivial { Plain p; int i; };
+union Variant { Custom c; int i; };
+struct Anonymous { union { Custom c; int i; }; };
+union Provided { Provided() { } Provided(const Provided&) { } ~Provided() { } Custom c; int i; };
+struct Constructed { Constructed() { } ~Constructed() = delete; };
+template <class T> struct Of { T t; };
+
+class Shared { ~Shared() { } friend struct Friend; };
+struct Friend { Shared s; };
+struct Other { Shared s; };
+
+// A conversion to a class offers a built-in operator nothing.
+template <class T> struct View { T* p; int n; };
+struct Text { operator View<const char>() const; operator View<char>() const; };
+template <class T> concept steps = requires(T t) { ++t; };
+template <class T> concept negates = requires(T t) { -t; };
+template <class T> concept inverts = requires(T t) { !t; };
+template <class T> concept reads = requires(T t) { *t; };
+template <class T> concept adds = requires(const T t) { t += 1; };
+
+int main() {
+    if (all<Plain> != 127 || all<Of<int>> != 127) return 50;
+    if ((all<Deleted> & ~16) != 8) return 51;
+    if (all<Virtual> != 8) return 52;
+    if (all<Private> != 8) return 53;
+    if (all<Holds> != 0) return 54;
+    if (all<HoldsTwo> != 0) return 55;
+    if (all<HoldsPrivate> != 0) return 56;
+    if (all<Derived> != 0) return 57;
+    if (all<Protected> != 8) return 58;
+    if ((all<FromProtected> & ~2) != 125) return 59;
+    if (all<HoldsProtected> != 0) return 60;
+    if (all<Custom> != 127) return 61;
+    if (all<Trivial> != 127) return 62;
+    if (all<Variant> != 0) return 63;
+    if (all<Anonymous> != 0) return 64;
+    if (all<Provided> != 127) return 65;
+    if ((all<Constructed> & ~16) != 8) return 66;
+    if (all<Of<Deleted>> != 0) return 67;
+    if (all<Of<Variant>> != 0) return 68;
+    if ((all<Friend> & ~2) != 125) return 69;
+    if (all<Other> != 0) return 70;
+    if (steps<Text> || negates<Text> || inverts<Text> || reads<Text> || adds<Text>) return 71;
+    return 42;
+}

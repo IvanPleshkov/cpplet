@@ -1,0 +1,41 @@
+// [class.dtor]/4, /7, [class.default.ctor]/2: of several prospective destructors the one whose
+// constraints hold is the destructor of the class, for an object that it is a member or a base of too.
+// `std::optional<T>` is written this way. A destructor that a user provides destroys no member of a union.
+#include <type_traits>
+struct Conn { int fd; Conn(int f) : fd(f) {} ~Conn() {} };
+template <class T, bool B> struct Defaulted { ~Defaulted() requires (B) = default; ~Defaulted() requires (!B) = delete; };
+template <class T, bool B> struct Slot { union { char none; T t; }; Slot() : none() {} ~Slot() requires (B) = default; ~Slot() requires (!B) {} };
+template <class T, bool B> struct Deleted { ~Deleted() requires (B) = delete; ~Deleted() {} };
+template <class T, bool B> struct Provided { ~Provided() requires (B) {} ~Provided() = delete; };
+template <class T, bool B> struct Hidden { ~Hidden() requires (B) {} private: ~Hidden(); };
+template <class T, bool B> struct Throws { ~Throws() noexcept(false) requires (B) {} ~Throws() {} };
+template <class T> struct Member { T t; };
+template <class T> struct Derived : T {};
+
+template <class T> concept New = requires { new T; };
+template <class T> concept Delete = requires(T* p) { delete p; };
+template <class T> concept Make = requires { T(); };
+template <class T> constexpr bool quiet = noexcept(static_cast<T*>(nullptr)->~T());
+template <class T> constexpr int all = New<T> + 2 * Delete<T> + 4 * Make<T> + 8 * __is_constructible(T) + 16 * quiet<T>
+    + 32 * std::is_trivially_destructible_v<T>;
+template <class T> constexpr bool is(int own, int within) {
+    return all<T> == own && all<Member<T>> == within && all<Derived<T>> == within;
+}
+
+int main() {
+    if (!is<Defaulted<int, true>>(63, 63)) return 50;
+    if (New<Member<Defaulted<int, false>>> || Make<Defaulted<int, false>> || Delete<Derived<Defaulted<int, false>>>) return 51;
+    if (!is<Slot<int, true>>(63, 63)) return 52;
+    if (!is<Slot<Conn, false>>(31, 31)) return 53;
+    if (Make<Slot<Conn, true>> || New<Member<Slot<Conn, true>>> || std::is_trivially_destructible_v<Slot<Conn, true>>) return 54;
+    if (!is<Deleted<int, false>>(31, 31)) return 55;
+    if (Make<Deleted<int, true>> || New<Member<Deleted<int, true>>>) return 56;
+    if (!is<Provided<int, true>>(31, 31)) return 57;
+    if (Make<Provided<int, false>> || New<Derived<Provided<int, false>>>) return 58;
+    if (!is<Hidden<int, true>>(31, 31)) return 59;
+    if (Make<Hidden<int, false>> || Delete<Member<Hidden<int, false>>>) return 60;
+    if (!is<Throws<int, true>>(15, 15)) return 61;
+    if (!is<Throws<int, false>>(31, 31)) return 62;
+    Member<Slot<Conn, false>> held;
+    return held.t.none == 0 ? 42 : 63;
+}
