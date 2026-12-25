@@ -463,6 +463,11 @@ bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
 bool decltype_is_type_dependent(const Node& decltype_expr,
                                 const SymbolTable* st = nullptr);
 
+// Is `d` declared in a template, or in a closure of one? A variable that is not depends on
+// nothing ([temp.dep.type]), whatever names its initializer declares itself, as
+// `[]<class A>(A) {}` does. True when nothing is known.
+bool declared_in_template(const Declaration& d);
+
 // #2729 — is `decltype_expr` type-dependent through a VARIABLE it names
 // (a declared type, or an `auto` initializer, that is dependent) rather
 // than only through a dependent name? Substitution replaces the names;

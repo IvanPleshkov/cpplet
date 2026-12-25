@@ -5764,7 +5764,8 @@ bool names_variable_of_dependent_type(const Node& e, int hops = 0) {
 bool constant_of_dependent_value(const Node& n) {
     static thread_local int depth = 0;
     const Node* const v = declared_variable(n);
-    if (!v || v->kind != NodeKind::VarDecl || v->children.size() < 3 || !v->children[2] || depth > 16) return false;
+    if (!v || v->kind != NodeKind::VarDecl || v->children.size() < 3 || !v->children[2] || depth > 16
+        || !declared_in_template(*n.resolved_decl)) return false;
     const std::function<bool(const Node&)> depends = [&](const Node& e) {
         if (e.kind == NodeKind::SizeofExpr && names_variable_of_dependent_type(e)) return true;
         return std::any_of(e.children.begin(), e.children.end(),

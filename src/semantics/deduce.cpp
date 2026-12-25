@@ -3322,13 +3322,17 @@ bool names_value_dependent_only_nttp(const Node& n, const SymbolTable* st,
     return !c6f4b_any_dependent(ty) && !spells_auto(ty);
 }
 
-bool declared_in_template(const Declaration& d) {   // or in a closure of one; true when nothing is known
+}  // namespace
+
+bool declared_in_template(const Declaration& d) {
     const Scope* s = d.owning_scope;
     if (!s) return true;
     for (; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
         if (s->kind == ScopeKind::TemplateParams) return true;
     return false;
 }
+
+namespace {
 
 // `st` / `scope` (#2729): the symbol table and the scope `n` was
 // written in, for `names_value_dependent_only_nttp`; null keeps every
