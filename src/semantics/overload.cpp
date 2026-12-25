@@ -9445,6 +9445,9 @@ bool literal_at_bare_parameter(const Node& arg, const Node& pattern,
     return t && t->kind == NodeKind::NameRef && mapping.count(t->text) != 0;
 }
 
+// How often the value of an operator expression waited for the instance of an operand's class.
+static thread_local long g_operator_classes_waited_for = 0;
+
 namespace {
 
 int rank_template_candidate(const Declaration& cand,
@@ -9813,6 +9816,7 @@ int rank_template_candidate(const Declaration& cand,
             (void)nm;
         }
     }
+    const long operator_classes_waited_for = g_operator_classes_waited_for;
     // Same idiom, the other spelling: the gate rides the TYPE of a
     // NON-type parameter rather than a defaulted type parameter —
     // `template<class T, typename enable_if<P<T>, int>::type = 0>`.
@@ -9852,6 +9856,11 @@ int rank_template_candidate(const Declaration& cand,
                                   out_pack_mapping, st, scope, &param_list)) {
             return signature_fails();
         }
+    }
+    // `enable_if_t<C<T>() + 1, int>` with an operator of `C<T>`, which has no instance yet.
+    if (undecided && g_operator_classes_waited_for != operator_classes_waited_for) {
+        *undecided = true;
+        return kRankIncompat;
     }
 
     // Expression SFINAE in the RETURN TYPE. A trailing
@@ -28485,8 +28494,61 @@ semantics::SelectedDefinition static_member_of_template_id(SymbolTable& st, cons
 }
 }  // namespace
 
+static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const PickResult& pick);
+
+// The operator function that `x @ y` or `@x` calls, where an operand is an object of a class
+// and no candidate is a member. None where another candidate, or the built-in operator with a
+// conversion of the object, is not certainly worse.
+static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, const Scope* scope) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    std::vector<const Node*> operands;
+    std::vector<const Declaration*> classes;
+    const Declaration* first = nullptr;
+    for (const auto& c : e.children) {
+        const NodePtr type = c && !tree_has_dependent_name_ref(*c) ? infer_operand_type(*c, st, scope, registry) : nullptr;
+        if (!type || tree_has_dependent_name_ref(*type)) return {};
+        const Node& bare = strip_cv_ref(*type);
+        if (request_class_instance(bare, st)) {
+            ++g_operator_classes_waited_for;
+            return {};
+        }
+        const Declaration* const primary =
+            bare.kind == NodeKind::TemplateId ? class_template_primary(*bare.children[0]) : nullptr;
+        operands.push_back(c.get());
+        classes.push_back(class_instance_for_type(bare, st, scope || !primary ? scope : primary->owning_scope,
+                                                  registry));
+        if (!first) first = classes.back();
+    }
+    if (!first || first->is_template) return {};
+    const std::string name = "operator" + std::string(punct_spelling(e.punct_id));
+    // Asked away from the expression: what the namespace of the class sees, if that is all.
+    const Scope* const from = scope ? scope : first->owning_scope;
+    const OperatorCandidates set = operator_candidates(st, operands, from, name, registry);
+    if (!set.complete || !set.members.empty() || !set.any_non_member_viable) return {};
+    if (!scope)
+        for (const Declaration* d : operator_candidates(st, operands, nullptr, name, registry).non_members)
+            if (std::find(set.non_members.begin(), set.non_members.end(), d) == set.non_members.end()
+                && !is_only_a_friend(*d, st.target_info())   // The set has those of the operands' classes.
+                && operator_candidate_may_be_viable(st, d, false, operands, from)) return {};
+    PickResult pick = pick_best(set.non_members, operands, st, from, nullptr, registry, nullptr, nullptr);
+    const Declaration* const chosen = pick.template_decl ? pick.template_decl : pick.concrete;
+    for (std::size_t i = 0; chosen && i < operands.size(); ++i) {
+        if (!classes[i]) continue;
+        const Node* param = param_type_at(*chosen, static_cast<int>(i));
+        if (!param) return {};
+        const SubstitutionResult type = substitute(*param, pick.template_mapping, pick.template_pack_mapping,
+                                                   st.target_info());
+        if (!type.ok || !type.tree
+            || class_instance_for_type(strip_cv_ref(*type.tree), st, chosen->owning_scope, registry) != classes[i])
+            return {};
+    }
+    return pick;
+}
+
 semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, const Node& call,
                                                            Scope* scope) {
+    if (call.kind == NodeKind::BinaryOp || call.kind == NodeKind::UnaryOp)
+        return definition_of_pick(st, select_nonmember_operator(st, call, scope));
     if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
         || !call.children[1])
         return {};
@@ -28505,8 +28567,10 @@ semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, cons
         else if (!name || !name->ordinary_lookup_scope) return {};
     }
     CallCandidates cc;
-    const PickResult pick =
-        select_unevaluated_call(st, *call.children[0], scope, *call.children[1], cc);
+    return definition_of_pick(st, select_unevaluated_call(st, *call.children[0], scope, *call.children[1], cc));
+}
+
+static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const PickResult& pick) {
     semantics::SelectedDefinition def;
     if (pick.concrete && !pick.template_decl) {
         if (!pick.concrete->is_deleted) def.function = pick.concrete;

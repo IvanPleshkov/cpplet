@@ -2278,6 +2278,27 @@ FoldedValue eval_operator_call(const Declaration& d, const Node& expr, int depth
                               depth, ctx);
 }
 
+// The value of an operator expression with an object of a class for an operand: that of the
+// operator function it calls.
+FoldedValue eval_class_operator(const Node& expr, int depth, const EvalCtx& ctx) {
+    const auto may_be_object = [](const NodePtr& c) {
+        const Node* const o = c ? ast_helpers::peel_parens(c.get()) : nullptr;
+        return o && (o->kind == NodeKind::CallExpr || o->kind == NodeKind::NameRef || o->kind == NodeKind::QualifiedName);
+    };
+    if (!ctx.selected_definition || depth >= kMaxNameFoldDepth
+        || std::none_of(expr.children.begin(), expr.children.end(), may_be_object)
+        || tree_has_dependent_name_ref(expr)) return {};
+    if (const Declaration* const d = expr.resolved_decl)
+        return d->kind == DeclKind::Function && !d->is_template ? eval_operator_call(*d, expr, depth, ctx) : FoldedValue{};
+    const SelectedDefinition def = (*ctx.selected_definition)(expr, ctx.call_scope);
+    if (!def.tree) return def.function ? eval_operator_call(*def.function, expr, depth, ctx) : FoldedValue{};
+    if (def.tree->children.empty() || !def.tree->children[0]) return {};
+    std::vector<const Node*> operands;
+    for (const auto& c : expr.children) operands.push_back(c.get());
+    return eval_function_body(def.tree.get(), def.tree->children[0].get(), operands, depth, ctx, nullptr,
+                              def.scopes.front().get());
+}
+
 FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
     const target::TargetInfo& ti = *ctx.ti;
     switch (expr.kind) {
@@ -2732,9 +2753,10 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             }
             // #2578 — a built-in comparison of floating operands
             // (`0.5 < 1.0`); a pinned operator is a call, not folded here.
-            if ((l.kind == FoldedValue::None || r.kind == FoldedValue::None)
-                && !expr.resolved_decl)
-                return float_comparison(ti, expr, depth);
+            if (l.kind == FoldedValue::None || r.kind == FoldedValue::None) {
+                const FoldedValue v = expr.resolved_decl ? FoldedValue{} : float_comparison(ti, expr, depth);
+                return v.kind != FoldedValue::None ? v : eval_class_operator(expr, depth, ctx);
+            }
             return eval_binary(ti, expr, l, r);
         }
         case NodeKind::UnaryOp:
@@ -2744,7 +2766,9 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 const FoldedValue v = eval_operator_call(*f, expr, depth, ctx);
                 if (v.kind != FoldedValue::None) return v;
             }
-            return eval_unary(ti, expr, eval(*expr.children[0], depth, ctx));
+            if (const FoldedValue v = eval(*expr.children[0], depth, ctx); v.kind != FoldedValue::None)
+                return eval_unary(ti, expr, v);
+            return eval_class_operator(expr, depth, ctx);
         case NodeKind::TernaryExpr: {
             // Only the SELECTED branch is evaluated, per [expr.const].
             // That is load-bearing rather than an optimisation: the

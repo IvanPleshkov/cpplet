@@ -370,7 +370,7 @@ struct UnevaluatedPick {
     const Node* return_type = nullptr;
     NodePtr owned_return;
 };
-// The definition of the constexpr function `call` selects
+// The definition of the constexpr function `call`, a call or an operator expression, selects
 // (`SelectedDefinition`, fold_constants.h). None when no constexpr function
 // is selected or a template argument is a pack or still dependent.
 semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, const Node& call,

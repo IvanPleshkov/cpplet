@@ -1,0 +1,63 @@
+// [temp.deduct.general]/8, [over.match.oper]: an operator of a class in a constant that a
+// template needs is the operator function, not the built-in one with a conversion of the object.
+template <bool B, class T = void> struct enable_if {};
+template <class T> struct enable_if<true, T> { using type = T; };
+template <bool B, class T = void> using enable_if_t = typename enable_if<B, T>::type;
+
+template <int N>
+struct Op {
+    static constexpr int value = N;
+    constexpr operator int() const noexcept { return value; }
+    template <class R> friend constexpr int operator+(Op, R) { return 77; }
+    friend constexpr int operator*(Op, int) { return 0; }
+    friend constexpr int operator*(int, Op) { return 1; }
+    friend constexpr int operator-(Op) { return N == 4; }
+};
+
+namespace n {
+template <int N> struct Q { constexpr operator int() const { return N; } };
+template <int N> constexpr bool operator<(Q<N>, int b) { return N > b; }
+template <int N> constexpr bool operator!(Q<N>) { return true; }
+}
+
+template <int N> struct A { static constexpr int v = N; };
+
+// 77 is not `true` in the converted constant expression of a `bool` parameter.
+template <class T, enable_if_t<Op<sizeof(T)>() + 0, int> = 0> int plus(T) { return 1; }
+template <class T> int plus(...) { return 2; }
+template <class T, enable_if_t<Op<sizeof(T)>{} + 0 == 77, int> = 0> int is77(T) { return 1; }
+template <class T> int is77(...) { return 2; }
+template <class T, enable_if_t<Op<sizeof(T)>() * 5 != 0, int> = 0> int times(T) { return 1; }
+template <class T> int times(...) { return 2; }
+template <class T, enable_if_t<0 * Op<sizeof(T)>() != 0, int> = 0> int rtimes(T) { return 1; }
+template <class T> int rtimes(...) { return 2; }
+template <class T, enable_if_t<(-Op<sizeof(T)>{} > 0), int> = 0> int minus(T) { return 1; }
+template <class T> int minus(...) { return 2; }
+template <class T, enable_if_t<(n::Q<sizeof(T)>() < 3), int> = 0> int less(T) { return 1; }
+template <class T> int less(...) { return 2; }
+template <class T, enable_if_t<!n::Q<sizeof(T)>(), int> = 0> int inv(T) { return 1; }
+template <class T> int inv(...) { return 2; }
+template <class T> enable_if_t<Op<sizeof(T)>() + 0 != 4, int> ret(T) { return 1; }
+template <class T> int ret(...) { return 2; }
+
+// The class has its instance already where the body of `seen<T>` was instantiated first.
+template <class T> int seen() { return Op<sizeof(T)>{} + 0; }
+template <class T, enable_if_t<Op<sizeof(T)>{} + 0 == 4, int> = 0> int after(T) { return 1; }
+template <class T> int after(...) { return 2; }
+template <class T> int call_after() { return after<T>(0); }
+
+int main() {
+    if (plus<int>(0) != 2) return 50;
+    if (is77<int>(0) != 1) return 51;
+    if (times<int>(0) != 2) return 52;
+    if (rtimes<int>(0) != 1) return 53;
+    if (minus<int>(0) != 1) return 54;
+    if (minus<char>(0) != 2) return 55;
+    if (less<int>(0) != 1) return 56;
+    if (less<char>(0) != 2) return 57;
+    if (inv<int>(0) != 1) return 58;
+    if (ret<int>(0) != 1) return 59;
+    if (seen<int>() != 77 || call_after<int>() != 2) return 60;
+    if (A<Op<4>() + 2>::v != 77 || A<2 * Op<4>{}>::v != 1 || A<-Op<4>{}>::v != 1) return 61;
+    return 42;
+}

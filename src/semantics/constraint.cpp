@@ -5527,8 +5527,10 @@ ConstraintResult evaluate_constraint(const Node& expr,
         if (known && names_missing_member(*sub.tree, st, scope)) return {false, &expr, false};
         auto r = evaluate_constraint(*expr.children[0], mapping,
                                        pack_mapping, st, scope);
-        // `!V::k` with an `int k`: the operand is no constraint, `!` makes it a `bool`.
-        if (r.undecided && known && inline_static_member_constants(*sub.tree, st, scope, 0)) {
+        // `!V::k` with an `int k`: the operand is no constraint, `!` makes it a `bool`. For an
+        // object of a class it may be an operator function.
+        if (r.undecided && known) {
+            inline_static_member_constants(*sub.tree, st, scope, 0);
             const NodePtr value = semantics::try_fold_constant(*sub.tree, st, scope);
             if (value && value->kind == NodeKind::BoolLit) {
                 const bool v = value->keyword_id == KeywordId::True;
