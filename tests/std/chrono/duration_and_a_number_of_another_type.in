@@ -1,0 +1,33 @@
+// [time.duration.nonmember]: a duration is multiplied and divided by a number of another
+// type, and the result has the common one; two durations may have different periods.
+#include <chrono>
+#include <type_traits>
+using namespace std::chrono;
+template <class T> struct Tr { static constexpr int k = 2; };
+template <class D, class R> constexpr bool scales = requires(D d, R r) { d * r; r * d; d / r; };
+template <class A, class B> constexpr bool same = std::is_same_v<A, B>;
+int main() {
+    auto a = seconds(1) * 2;
+    if (a != seconds(2) || !same<decltype(a), seconds>) return 50;
+    if (3 * seconds(1) != seconds(3) || seconds(7) / 2 != seconds(3) || seconds(7) % 4 != seconds(3)) return 51;
+    if (seconds(1) * Tr<int>::k != seconds(2)) return 52;
+    const int k = 5; long l = 4; unsigned short u = 3; char c = 2;
+    if (milliseconds(k) * k * l * u / c != milliseconds(150)) return 53;
+    auto d = seconds(3) * 1.5;
+    if (!same<decltype(d), duration<double>> || d.count() != 4.5) return 54;
+    auto e = duration<int>(7) / 2.0;
+    if (e.count() != 3.5) return 55;
+    auto f = duration<int, std::milli>(7) * 2;
+    if (!same<decltype(f), duration<int, std::milli>> || f.count() != 14) return 56;
+    if (hours(2) / minutes(30) != 4 || seconds(90) % minutes(1) != seconds(30) || seconds(9) / seconds(2) != 4) return 57;
+    if (!same<decltype(seconds(90) % minutes(1)), seconds> || seconds(9) % seconds(2) != seconds(1)) return 58;
+    constexpr auto g = 2 * minutes(1) + seconds(3) * 2;
+    static_assert(g == seconds(126));
+    a *= 2; a /= 4; a %= 3;
+    if (a.count() != 1) return 59;
+    auto t = system_clock::time_point(seconds(5)) + 2 * seconds(1);
+    if (t.time_since_epoch() != seconds(7)) return 60;
+    if (duration<double>(1) / duration<double>(4) != 0.25) return 61;
+    if (!scales<seconds, short>) return 62;
+    return 42;
+}
