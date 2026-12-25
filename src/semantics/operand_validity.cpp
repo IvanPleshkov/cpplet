@@ -2044,6 +2044,27 @@ private:
         return true;
     }
 
+    // [expr.cond]/4.1, /4.2: does a reference to the type of `to`, of the category of `to`, bind directly to what a
+    // conversion function of `from` returns? No object is made then, and none is copied.
+    std::optional<bool> bound_by_function(const Operand& from, const Operand& to) {
+        if (from.view.kind != Kind::Class || to.view.kind != Kind::Class || to.prvalue || !from.type
+            || to.view.ref == TypeView::None) return false;
+        NodePtr result;
+        const Declaration* function = nullptr;
+        bool undecided = false;
+        const Node* object = from.type.get();
+        if (object->kind == NodeKind::ReferenceType && !object->children.empty()) object = object->children[0].get();
+        const bool found = user_conversion_exists(*object, from.view.named, *to.view.core, nullptr, st_, scope_,
+            from.view.ref == TypeView::LValue, from.view.is_const, /*to_lvalue_ref=*/false, /*allow_explicit=*/false,
+            &function, false, nullptr, &result, nullptr, &undecided);
+        if (undecided) return std::nullopt;
+        if (!found || !result) return false;
+        const TypeView given = view(*result, function ? function->owning_scope : nullptr);
+        if (given.kind == Kind::Unknown) return std::nullopt;
+        return given.ref == to.view.ref && !(given.is_const && !to.view.is_const)
+            && !(given.is_volatile && !to.view.is_volatile);
+    }
+
     // [expr.cond]/4: is the conditional of `from` and `other`, one of them of a class, ill-formed because each is
     // converted to the type of the other, or because `from` is so in two ways? Or is `from` made an object of the
     // class of `other`, and `other` no operand to copy? `given`, `uneven`: what `offers` tells about `from`.
@@ -2053,12 +2074,13 @@ private:
         if (t.kind == Kind::Array || t.kind == Kind::Function || from.view.kind == Kind::Array
             || from.view.kind == Kind::Function) return false;
         const auto made = [&](const TypeView& to, const Operand& x) { return initialises(*to.core, view(*to.core), x, /*copy=*/true); };
-        const std::optional<bool> converted = made(t, from);
-        if (converted == true && made(from.view, other) == true) return true;
+        const std::optional<bool> converted = made(t, from), bound = bound_by_function(from, other);
+        if ((converted == true || bound == true) && made(from.view, other) == true) return true;
+        if (bound == true) return false;
         // `operator int&()` gives the object itself, no copy is made.
-        if (from.view.kind == Kind::Class
+        if (from.view.kind == Kind::Class && t.kind != Kind::Class
             && std::any_of(given.begin(), given.end(), [](const TypeView& g) { return g.ref != TypeView::None; })) return false;
-        if (to_a_class && t.kind == Kind::Class) return false;
+        if (to_a_class && t.kind == Kind::Class && (converted != true || !bound)) return false;
         if (converted == true) return t.kind == Kind::Class && made(t, other) == false;
         if (converted != false || from.view.kind != Kind::Class || uneven
             || (t.kind == Kind::Class && made(from.view, other) != false)) return false;
@@ -2126,7 +2148,8 @@ private:
                     || (x.kind == Kind::Array && y.kind == Kind::Array && similar(x, y) != false)
                     || (number(x) ? a.zero && !number(y) && y.kind != Kind::Enum
                                   : number(y) ? b.zero && x.kind != Kind::Enum : !no_composite(x, y))) return false;
-        return !class_operand || (converts(a, r) == false && converts(b, l) == false);
+        return !class_operand || (converts(a, r) == false && converts(b, l) == false
+                                  && bound_by_function(a, b) == false && bound_by_function(b, a) == false);
     }
 
     // [expr.mptr.oper]

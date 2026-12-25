@@ -7093,8 +7093,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 case ConstructorRival::Better: selected = ctor; break;
                 case ConstructorRival::None:
                     // [dcl.init]/17.6.3 — a returned reference is then
-                    // copied or moved into the object.
-                    if (by_value_class_init && result->kind == NodeKind::ReferenceType) {
+                    // copied or moved into the object; a reference has to
+                    // bind to what is returned ([dcl.init.ref]/5.4), or to
+                    // what a constructor template makes of the source.
+                    if (to_written && ((to_written->kind == NodeKind::ReferenceType && !has_constructor_template(*td, st))
+                                       || (by_value_class_init && result->kind == NodeKind::ReferenceType))) {
                         const std::vector<const Node*> one{result.get()};
                         value = can_construct_type(*to_written, one, st, nullptr,
                                                    /*require_trivial=*/false,

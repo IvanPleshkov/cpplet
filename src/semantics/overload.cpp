@@ -12485,6 +12485,18 @@ struct ConstructorChoice {
     bool converted = false;   // by a conversion function of the argument first
     PickResult pick;
 };
+// What a conversion function of an argument of another class makes for a new object of the class `cls`:
+// the object `Itself` (a prvalue of the class, [dcl.init.general]/16.6.1), or a `Glvalue` that the copy or move
+// constructor takes. `Refused`: a constructor is as good a candidate. `Unknown`: there is no such function, or a
+// constructor (a template among them) is not compared with it here.
+struct ConvertedObject {
+    enum class Way { Unknown, Refused, Itself, Glvalue };
+    Way way = Way::Unknown;
+    const Declaration* conversion = nullptr;
+    NodePtr result;
+};
+ConvertedObject converted_object(const Node& target, const Declaration& cls, const std::vector<const Declaration*>& ctors,
+                                 const Node& argument, SymbolTable& st, const Scope* scope, bool copy_init);
 ConstructorChoice choose_constructor(const Node& type, const Declaration& cls,
                                      const std::vector<const Declaration*>& declared,
                                      const std::vector<const Node*>& arg_types, SymbolTable& st,
@@ -27547,6 +27559,28 @@ bool probe_construct(const Node& target_type,
             && concrete_base_relation(from, cls_decl, st) == BaseRelation::None
             && !class_has_no_conversion_function(*from, 0, &st, st.instance_registry());
     };
+    if (!usable_copy && !require_trivial && arg_types.size() == 1 && arg_types[0]) {
+        const ProbeRefShape bound = probe_ref_shape(target_type);
+        // No constructor competes with a function whose result the reference binds to.
+        const ConvertedObject object = converted_object(*t, *cls_decl, bound.is_ref ? std::vector<const Declaration*>{} : *ctors,
+                                                        *arg_types[0], st, scope, copy_init);
+        if (object.way == ConvertedObject::Way::Refused) return false;
+        if (object.way != ConvertedObject::Way::Unknown && bound.is_ref) {
+            const ProbeRefShape made = probe_ref_shape(*object.result);
+            const bool lvalue = made.is_ref && !made.is_rvalue_ref;
+            const bool binds = !(made.is_const && !bound.is_const) && !(made.is_volatile && !bound.is_volatile)
+                && (bound.is_rvalue_ref ? !lvalue : lvalue || bound.is_const);
+            if (binds) return !require_nothrow || function_is_nothrow(*object.conversion->ast_node, st,
+                                                                      object.conversion->owning_scope, undecided);
+            // A constructor template may make a temporary object of the argument itself.
+            if (std::none_of(ctors->begin(), ctors->end(), [](const Declaration* d) { return d && d->is_template; })) return false;
+        } else if (object.way != ConvertedObject::Way::Unknown) {
+            if (require_nothrow && !function_is_nothrow(*object.conversion->ast_node, st, object.conversion->owning_scope,
+                                                       undecided)) return false;
+            return object.way == ConvertedObject::Way::Itself
+                || probe_construct(*t, {object.result.get()}, st, scope, false, require_nothrow, false, nullptr, undecided);
+        }
+    }
     if (!usable_copy && !binds_a_converted()) {
         using Result = ConstructorChoice::Result;
         const ConstructorChoice choice =
@@ -28111,64 +28145,6 @@ bool probe_construct(const Node& target_type,
         return true;
     }
 
-    // #2889 — a class target no constructor of which takes the source by
-    // standard conversions: the source's conversion function may still
-    // yield the class. What it RETURNS decides the rest — its value
-    // category and cv, read off the selected function's result type:
-    // - Direct-initialization ([dcl.init.general]/16.6.2,
-    //   [over.match.ctor]) calls the class's copy or move constructor
-    //   with that result ([over.best.ics]/4 admits the user-defined
-    //   conversion there): an lvalue `D&` needs the copy, a `const D`
-    //   prvalue cannot bind `D&&` ([dcl.init.ref]/5.4.4) — the same-class
-    //   pick above is asked with the result's own type.
-    // - Copy-initialization ([dcl.init.general]/16.6.3, [over.match.copy])
-    //   direct-initializes the object from the call: a prvalue of the
-    //   class itself initializes it with no constructor (/16.6.1); any
-    //   other result is asked of the same pick.
-    // A result naming neither the class nor a class derived from it, as
-    // this scope reads it, is not read. A constructor that could take the
-    // source through ANOTHER user-defined conversion would compete with
-    // this one ([over.match.best]); this probe ranks no such pair, so it
-    // keeps the answer it had.
-    auto class_conversion_route = [&]() -> bool {
-        if (require_trivial) return false;
-        for (const Declaration* ctor : *ctors) {
-            if (!ctor || ctor->is_compiler_builtin) continue;
-            if (ctor->is_template) return false;
-            if (!ctor->ast_node || ctor_param_count(*ctor) == 0) continue;
-            const Node* p0 = ctor_param_type_at(*ctor, 0);
-            const Node* d0 = p0 ? unwrap_type_for_probe(p0) : nullptr;
-            if (d0 && probe_ref_shape(*p0).is_ref
-                && (probe_leaf_name(*d0) == cls_decl->name
-                    || probe_resolve_class_decl(*d0, st, scope) == cls_decl)) continue;
-            // Another constructor is a candidate only if it can take the argument.
-            bool waits = false;
-            if (!d0 || arg_types.size() != 1
-                || (ctor_needs_arguments(*ctor) <= 1
-                        && (can_construct_type(*p0, {arg_types[0]}, st, ctor->owning_scope, false, false,
-                                               /*copy_init=*/true, &waits) || waits))) return false;
-        }
-        const Declaration* conversion = nullptr;
-        NodePtr result;
-        if (!user_conversion_route(*t, &conversion, false, &result)) return false;
-        if (!conversion || !conversion->ast_node || !result) return false;
-        const Node* result_class = unwrap_type_for_probe(result.get());
-        const Declaration* rc = result_class
-            ? probe_resolve_class_decl(*result_class, st, scope) : nullptr;
-        if (!rc || (rc != cls_decl
-                    && !converts_to_base(rc, cls_decl, st))) {
-            return false;
-        }
-        if (require_nothrow && !function_is_nothrow(*conversion->ast_node, st,
-                                                   conversion->owning_scope, undecided))
-            return false;
-        // The conversion's prvalue is the object, in direct-initialization too:
-        // no constructor takes it (CWG 2327, as GCC and Clang answer).
-        if (rc == cls_decl && !probe_ref_shape(*result).is_ref) return true;
-        return probe_construct(*t, {result.get()}, st, scope, false, require_nothrow,
-                               false, nullptr, undecided);
-    };
-
     if (std::any_of(ctors->begin(), ctors->end(), [](const Declaration* d) {
             return d && d->is_template && d->template_decl_node;
         })) {
@@ -28399,7 +28375,6 @@ bool probe_construct(const Node& target_type,
         *undecided = true;
         return false;
     }
-    if (class_conversion_route()) return true;
     // No constructor takes the arguments by standard conversions. One may
     // take them through a user-defined conversion of an argument (`X(int)`
     // from a class with `operator int`, `S(std::string)` from "s"), which a copy-
@@ -31094,6 +31069,77 @@ bool ranker_models_the_call(const std::vector<const Declaration*>& functions, co
 }  // namespace
 
 namespace {
+// The function is a candidate beside the constructors of the class, as GCC and Clang answer CWG 2327:
+// - A constructor that needs a user-defined conversion of the argument is none in copy-initialization
+//   ([over.best.ics]/4). In direct-initialization it is worse than a function that yields the object itself, and as
+//   good as the copy or move constructor of the class that takes what `operator C&` returns ([over.ics.rank]/3.3).
+// - One that binds the argument itself is compared by `converting_ctor_rival` in copy-initialization.
+ConvertedObject converted_object(const Node& target, const Declaration& cls, const std::vector<const Declaration*>& ctors,
+                                 const Node& argument, SymbolTable& st, const Scope* scope, bool copy_init) {
+    using Way = ConvertedObject::Way;
+    const InstanceRegistry* const registry = st.instance_registry();
+    const auto class_of = [&](const Node& type, const Scope* at) -> const Declaration* {
+        const Declaration* const d = class_decl_for_type(strip_cv_ref(type), st, at, registry);
+        return d && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl ? d : nullptr;
+    };
+    const auto takes = [&](const Declaration* of, const Declaration* d) { return of == d || converts_to_base(d, of, st); };
+    const Declaration* const from = class_of(argument, scope);
+    if (!from || from->template_decl_node || takes(&cls, from)
+        || std::any_of(ctors.begin(), ctors.end(), [](const Declaration* d) { return d && d->is_template; })
+        || class_has_no_conversion_function(*from, 0, &st, registry)) return {};
+    const ProbeRefShape given = probe_ref_shape(argument);
+    const Node* object = &argument;
+    if (object->kind == NodeKind::ReferenceType && !object->children.empty()) object = object->children[0].get();
+    ConvertedObject out;
+    bool open = false;
+    if (!user_conversion_exists(*object, from, target, nullptr, st, scope ? scope : &st.root(),
+            given.is_ref && !given.is_rvalue_ref, given.is_const, /*to_lvalue_ref=*/false, /*allow_explicit=*/!copy_init,
+            &out.conversion, false, nullptr, &out.result, nullptr, &open)
+        || open || !out.conversion || !out.conversion->ast_node || !out.result) return {};
+    const Declaration* const made = class_of(*out.result, out.conversion->owning_scope);
+    if (!made || !takes(&cls, made)) return {};
+    const ProbeRefShape returned = probe_ref_shape(*out.result);
+    out.way = made == &cls && !returned.is_ref ? Way::Itself : Way::Glvalue;
+    bool declares_copy = false, takes_result = false, rival = false, compared = false;
+    for (const Declaration* ctor : ctors) {
+        if (!ctor || ctor->is_compiler_builtin || !ctor->ast_node || (copy_init && ctor->is_explicit)
+            || ctor_param_count(*ctor) == 0 || ctor_needs_arguments(*ctor) > 1) continue;
+        const Node* const p0 = ctor_param_type_at(*ctor, 0);
+        if (!p0) return {};
+        const ProbeRefShape p = probe_ref_shape(*p0);
+        const Declaration* const of = class_of(*p0, ctor->owning_scope);
+        if (p.is_ref && of == &cls) {
+            declares_copy = true;
+            takes_result |= p.is_const || p.is_rvalue_ref || (returned.is_ref && !returned.is_rvalue_ref && !returned.is_const);
+            continue;
+        }
+        const SubstitutionContext written_in(written_scope(*ctor, st));
+        if (ctor->associated_constraints()
+            && !evaluate_associated_constraints(ctor->associated_constraints(), {}, {}, st, scope).satisfied) continue;
+        if (of && takes(of, from)) {
+            if (!copy_init || compared) return {};
+            compared = true;
+            switch (converting_ctor_rival(*out.conversion, strip_cv_ref(argument), *from, cls, st, scope,
+                                          given.is_ref && !given.is_rvalue_ref, given.is_const, nullptr)) {
+            case ConstructorRival::Ambiguous: out.way = Way::Refused; return out;
+            case ConstructorRival::Better: return {};
+            case ConstructorRival::None: break;
+            }
+        } else if (copy_init) {
+            if (!of && !names_scalar_type(p0, st, ctor->owning_scope, /*enums=*/true)) return {};
+        } else {
+            bool waits = false;
+            rival |= can_construct_type(*p0, {&argument}, st, ctor->owning_scope, false, false, /*copy_init=*/true, &waits);
+            if (waits) return {};
+        }
+    }
+    if (out.way == Way::Glvalue && rival) {
+        if (declares_copy && !takes_result) return {};
+        out.way = Way::Refused;
+    }
+    return out;
+}
+
 ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
                                      const std::vector<const Declaration*>& declared,
                                      const std::vector<const Node*>& arg_types, SymbolTable& st,
@@ -31129,6 +31175,17 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
         if (cls_of && !class_has_no_conversion_function(*cls_of, 0, &st, registry)) return {};
     }
     const Declaration* const from = arguments.size() == 1 ? class_of(*types[0], scope) : nullptr;
+    if (from && arguments.size() == 1) {
+        const ConvertedObject object = converted_object(target, cls, declared, *arg_types[0], st, scope, copy_init);
+        ConstructorChoice made;
+        made.converted = true;
+        made.result = object.way == ConvertedObject::Way::Refused ? Result::Refused : Result::Found;
+        if (object.way == ConvertedObject::Way::Glvalue) {
+            made = choose_constructor(target, cls, declared, {object.result.get()}, st, scope, /*copy_init=*/false, undecided);
+            made.converted = true;
+        }
+        if (object.way != ConvertedObject::Way::Unknown) return made;
+    }
     // What an object of another class converts to is an object to copy, or that object itself.
     bool converts = false, converts_explicitly = false, converts_to_a_glvalue = false;
     unsigned converted_cv = 0;
@@ -36725,6 +36782,11 @@ const Declaration* deleted_converting_constructor(const Node& arg, const Node& a
 }
 
 }  // namespace
+
+bool has_constructor_template(const Declaration& cls, SymbolTable& st) {
+    const auto ctors = class_constructor_candidates(cls, &st);
+    return std::any_of(ctors.begin(), ctors.end(), [](const Declaration* d) { return d && d->is_template; });
+}
 
 ConstructorRival converting_ctor_rival(const Declaration& fn, const Node& from_type,
                                        const Declaration& from_cls, const Declaration& to_cls,

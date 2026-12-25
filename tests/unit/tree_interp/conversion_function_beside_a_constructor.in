@@ -1,0 +1,51 @@
+// A conversion function that yields the class is a candidate beside its constructors: one that
+// needs a user-defined conversion of the argument is none in copy-initialization
+// ([over.best.ics]/4), and is worse than a function that makes the object itself in
+// direct-initialization (CWG 2327). It ties with the copy of what `operator T&` returns.
+template <class T> T&& dv() noexcept;
+struct Any { template <class T> operator T() const { return T(7); } };
+struct AnyRef { template <class T> operator T&() const { static T t(8); return t; } };
+template <class X> struct Both { operator X() const { return X(5); } operator int() const { return 6; } };
+template <class X> struct BothRef { operator X&() const { static X x(9); return x; } operator int() const { return 6; } };
+template <class X> struct Gives { operator X() const { return X(5); } };
+template <class X> struct GivesMoved { operator X&&() const; };
+struct K { int k; K(int v) : k(v) {} };
+struct NoCopy { int k; NoCopy(int v) : k(v) {} NoCopy(const NoCopy&) = delete; };
+struct MoveOnly { int k; MoveOnly(int v) : k(v) {} MoveOnly(MoveOnly&& m) : k(m.k) {} };
+struct NoInt { NoInt(char*, int); NoInt(int) = delete; };
+struct Takes { Takes(const Gives<Takes>&); };
+template <class T, class U> concept Cond = requires { true ? dv<T>() : dv<U>(); };
+template <class T, class U> concept Cast = requires { static_cast<T>(dv<U>()); };
+template <class T, class U> concept Braced = requires { T{dv<U>()}; };
+template <class T, class U> concept New = requires { new T(dv<U>()); };
+template <class T> int f(T) requires Cond<T, Any> { return 1; }
+template <class T> int f(T) requires (!Cond<T, Any>) { return 2; }
+int k_of(K k) { return k.k; }
+
+int main() {
+    // The conditional converts the other operand: no constructor competes.
+    if (!Cond<K, Any> || !Cond<K, const Any&> || !Cond<K, Both<K>> || !Cond<Any, K>) return 50;
+    if (f(K(1)) != 1) return 51;
+    // A function that makes the object itself wins, also where the constructor is deleted.
+    if (!__is_constructible(K, Both<K>) || !__is_constructible(NoInt, Both<NoInt>)) return 52;
+    if (!__is_constructible(NoCopy, Both<NoCopy>) || !__is_constructible(MoveOnly, Both<MoveOnly>)) return 53;
+    if (!Cast<K, Both<K>> || !Braced<K, Both<K>> || !New<K, Both<K>> || !Braced<NoCopy, Both<NoCopy>>) return 54;
+    if (!__is_constructible(K, Any) || !__is_constructible(NoCopy, Any)) return 55;
+    // The reference it returns is copied, and `K(int)` takes the argument as well.
+    if (__is_constructible(K, BothRef<K>) || Cast<K, BothRef<K>> || Braced<K, BothRef<K>> || New<K, BothRef<K>>) return 56;
+    if (__is_constructible(K, AnyRef) || !__is_convertible(AnyRef, K) || !Cond<K, AnyRef>) return 57;
+    if (!__is_convertible(BothRef<K>, K) || __is_constructible(NoCopy, BothRef<NoCopy>)) return 58;
+    // A constructor that takes the argument itself ties in copy-initialization only.
+    if (__is_convertible(Gives<Takes>, Takes) || Cond<Takes, Gives<Takes>> || !__is_constructible(Takes, Gives<Takes>)) return 59;
+    // An operand made by value has the other one copied; a reference bound to what is returned has not.
+    if (Cond<NoCopy, Gives<NoCopy>> || !Cond<NoCopy, GivesMoved<NoCopy>> || __is_convertible(GivesMoved<NoCopy>, NoCopy)) return 60;
+    // A reference binds what a function returns, whatever the constructors are.
+    if (!__is_constructible(const K&, AnyRef) || !__is_constructible(const K&, Both<K>)) return 61;
+    if (!__is_convertible(BothRef<K>, K&) || __is_convertible(BothRef<K>, K&&) || !__is_convertible(Both<K>, K&&)) return 62;
+    // Evaluated.
+    Both<K> both;
+    BothRef<K> ref;
+    if (k_of(both) != 5 || k_of(ref) != 9 || k_of(Any()) != 7) return 63;
+    if ((true ? both : K(1)).k != 5 || (false ? Any() : K(1)).k != 1) return 64;
+    return 42;
+}
