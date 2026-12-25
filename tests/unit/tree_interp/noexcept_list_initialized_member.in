@@ -1,0 +1,94 @@
+// A list may run a constructor or a conversion that may throw for a member of an aggregate, for an
+// element of an array and for the object a reference is bound to: a default member initializer that
+// does so makes the default constructor potentially-throwing ([except.spec]/7, /11).
+int vi;
+struct Quiet { Quiet(int) noexcept; Quiet() noexcept; int k; };
+struct Loud { Loud(int); Loud(); int k; };
+struct Half { Half(int) noexcept; Half(); int k; };   // only the default constructor may throw
+struct ToInt { operator int() const; };
+ToInt& source() noexcept;
+template <class T> struct Box { T t; };
+template <class T> struct Two { T t; int n = 3; T u = 4; };
+struct Three { Box<Loud> b; int k; Quiet z; };
+
+template <class M> struct Braces { Braces() = default; M m{vi}; };
+template <class M> struct Copied { Copied() = default; M m = {vi}; };
+template <class M> struct Twice { Twice() = default; M m{{vi}}; };
+template <class M> struct Named { Named() = default; M m = M{vi}; };
+template <class M> struct Empty { Empty() = default; M m{}; };
+template <class M> struct EmptyNamed { EmptyNamed() = default; M m = M{}; };
+template <class M> struct Implicit { M m{vi}; };
+template <class M> struct Pair { M m[2]{vi, 2}; };
+template <class M> struct Bound { const M& r{vi}; };
+template <class T> struct Derived : T {};
+template <class T> struct Holder { T d; Holder() = default; };
+template <class T> constexpr bool quiet = noexcept(T());
+template <class T> constexpr bool quiet_list = noexcept(T{});
+
+struct D0 { D0() = default; Box<Loud> m0{vi}; };
+struct D1 { D1() = default; Box<Quiet> m0{vi}; };
+struct D2 { Box<Loud> m0 = {vi}; };
+struct D3 : D0 {};
+struct D4 { D0 d; };
+struct D5 { Three t{Box<Loud>{1}, 2, 3}; };
+struct D6 { Box<int> t{source()}; };
+struct D7 { Half h[2]{1}; };                 // g++ and clang++ do not count the element left
+struct D8 { Half h[2]{{}, 1}; };
+struct D9 { Half h[2]; };
+
+int f() noexcept(noexcept(Box<Loud>{vi}));
+int g() noexcept(noexcept(Box<Quiet>{vi}));
+template <class T> int h() noexcept(noexcept(T{vi}));
+template <class T> concept Makes = requires { { T{vi} } noexcept; };
+
+static_assert(!noexcept(D3()));
+static_assert(!noexcept(Three{Box<Loud>{1}}));
+
+int main() {
+    if (noexcept(D0())) return 50;
+    if (noexcept(D0{})) return 51;
+    if (!noexcept(D1())) return 52;
+    if (!noexcept(D1{})) return 53;
+    if (noexcept(D2())) return 54;
+    if (noexcept(D2{})) return 55;
+    if (noexcept(D3())) return 56;
+    if (noexcept(D4())) return 57;
+    if (noexcept(D4{})) return 58;
+    if (noexcept(D5())) return 59;
+    if (noexcept(D6())) return 60;
+    if (!noexcept(D7())) return 61;
+    if (noexcept(D8())) return 62;
+    if (noexcept(D9())) return 63;
+    if (!noexcept(D9{})) return 64;
+
+    if (quiet<Braces<Loud>> || !quiet<Braces<Quiet>>) return 65;
+    if (quiet<Braces<Box<Loud>>> || !quiet<Braces<Box<Quiet>>>) return 66;
+    if (quiet<Copied<Box<Loud>>> || !quiet<Copied<Box<Quiet>>>) return 67;
+    if (quiet<Twice<Box<Loud>>> || !quiet<Twice<Box<Quiet>>>) return 68;
+    if (quiet<Named<Box<Loud>>> || !quiet<Named<Box<Quiet>>>) return 69;
+    if (quiet<Empty<Box<Loud>>> || !quiet<Empty<Box<Quiet>>>) return 70;
+    if (quiet<EmptyNamed<Box<Loud>>> || !quiet<EmptyNamed<Box<Quiet>>>) return 71;
+    if (quiet<Implicit<Box<Loud>>> || !quiet<Implicit<Box<Quiet>>>) return 72;
+    if (quiet<Pair<Box<Loud>>> || !quiet<Pair<Box<Quiet>>>) return 73;
+    if (quiet<Bound<Loud>> || !quiet<Bound<Quiet>>) return 74;
+    if (quiet<Braces<Two<Loud>>> || !quiet<Braces<Two<Quiet>>>) return 75;
+    if (quiet<Braces<Two<Loud>[2]>>) return 76;
+    if (quiet<Braces<Three>> || quiet<Empty<Three>>) return 77;
+    if (!quiet<Braces<Box<Half>>> || quiet<Empty<Box<Half>>>) return 78;
+    if (quiet<Derived<Implicit<Box<Loud>>>> || !quiet<Derived<Implicit<Box<Quiet>>>>) return 79;
+    if (quiet<Holder<Implicit<Box<Loud>>>> || !quiet<Holder<Implicit<Box<Quiet>>>>) return 80;
+    if (quiet_list<Implicit<Box<Loud>>> || !quiet_list<Implicit<Box<Quiet>>>) return 81;
+
+    if (noexcept(Box<Loud>{vi}) || !noexcept(Box<Quiet>{vi})) return 82;
+    if (noexcept(Box<Loud>{{vi}}) || !noexcept(Box<Quiet>{{vi}})) return 83;
+    if (noexcept(Box<Loud>{}) || !noexcept(Box<Quiet>{})) return 84;
+    if (noexcept(Box<Loud>{{}}) || !noexcept(Box<Quiet>{{}})) return 85;
+    if (noexcept(Box<int>{source()}) || !noexcept(Box<int>{vi})) return 86;
+    if (noexcept(Two<Loud>{1, 2}) || !noexcept(Two<Quiet>{1, 2})) return 87;
+    if (noexcept(f()) || !noexcept(g())) return 88;
+    if (noexcept(h<Box<Loud>>()) || !noexcept(h<Box<Quiet>>())) return 89;
+    if (Makes<Box<Loud>> || !Makes<Box<Quiet>>) return 90;
+    if (__is_nothrow_constructible(D0) || !__is_nothrow_constructible(D1)) return 91;
+    if (__is_nothrow_constructible(D3) || __is_nothrow_constructible(D4)) return 92;
+    return 42;
+}

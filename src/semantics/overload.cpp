@@ -27033,6 +27033,217 @@ const Node* member_initializer(const Node& field) {
     return field.children.size() > at ? field.children[at].get() : nullptr;
 }
 
+bool member_initializer_throws(const Declaration& member, SymbolTable& st, bool* waits);
+
+// Do the constructors and conversions that initialize an object of a type from a list promise
+// not to throw ([dcl.init.list]/3, [dcl.init.aggr])? True and false are proofs. The clauses
+// themselves are asked elsewhere. `scope` is where the list is written.
+struct ListInitialization {
+    using Answer = std::optional<bool>;
+    using Clauses = ChildList;
+    SymbolTable& st;
+    const Scope* scope;
+    bool* waits;
+
+    static Answer both(Answer a, Answer b) {
+        if (a == false || b == false) return false;
+        return a && b ? a : std::nullopt;
+    }
+
+    const Declaration* class_of(const Node& type, const Scope* at) const {
+        const Declaration* const cls = class_instance_for_type(type, st, at, st.instance_registry());
+        if (!cls && type.kind == NodeKind::TemplateId && waits && !semantics::in_final_fold()
+            && request_class_instance(type, st)) *waits = true;
+        return cls;
+    }
+
+    // From `{}`, or by the default constructor.
+    Answer from_nothing(const Node& type, const Scope* at) const {
+        const Node* const core = list_type_core(&type, st, at, st.instance_registry());
+        if (!core) return std::nullopt;
+        if (core->kind == NodeKind::ArrayType || names_scalar_type(core, st, at, /*enums=*/true)) {
+            Clauses none;
+            std::size_t pos = 0;
+            return core->kind == NodeKind::ArrayType ? array(*core, at, none, pos) : Answer(true);
+        }
+        const Declaration* const cls = class_of(*core, at);
+        if (!cls) return std::nullopt;
+        if (semantics::is_aggregate_class(cls)) {
+            Clauses none;
+            std::size_t pos = 0;
+            return parts(*cls, none, pos);
+        }
+        bool unread = false;
+        if (probe_construct(*core, {}, st, at, false, true, false, nullptr, &unread)) return true;
+        if (unread || !probe_construct(*core, {}, st, at, false, false, false, nullptr, &unread) || unread) {
+            if (unread && waits && !semantics::in_final_fold()) *waits = true;
+            return std::nullopt;
+        }
+        return false;
+    }
+
+    // From `init`, an expression or a list.
+    Answer object(const Node& type, const Scope* at, const Node& init, bool copy) const {
+        static thread_local int depth = 0;
+        if (depth >= 16) return std::nullopt;
+        struct Guard { Guard() { ++depth; } ~Guard() { --depth; } } guard;
+        const InstanceRegistry* const registry = st.instance_registry();
+        const Node* const core = list_type_core(&type, st, at, registry);
+        if (!core) return std::nullopt;
+        if (init.kind != NodeKind::InitList) {
+            if (core->kind == NodeKind::ArrayType)
+                return init.kind == NodeKind::StringLit ? Answer(true) : std::nullopt;
+            return initialization_nothrow(type, at, {&init}, st, scope, copy);
+        }
+        const Clauses& clauses = init.children;
+        if (std::any_of(clauses.begin(), clauses.end(),
+                        [](const NodePtr& c) { return !c || c->kind == NodeKind::PackExpansion; })) return std::nullopt;
+        if (clauses.empty()) return from_nothing(*core, at);
+        const Node* const only = clauses.size() == 1 ? clauses[0].get() : nullptr;
+        if (core->kind == NodeKind::ArrayType) {
+            if (only && only->kind == NodeKind::StringLit) return true;
+            std::size_t pos = 0;
+            return array(*core, at, clauses, pos);
+        }
+        if (names_scalar_type(core, st, at, /*enums=*/true))
+            return only ? object(type, at, *only, copy) : std::nullopt;
+        const Declaration* const cls = class_of(*core, at);
+        if (!cls) return std::nullopt;
+        if (semantics::is_aggregate_class(cls)) {
+            if (only && takes_whole(*core, *cls, at, *only))
+                return initialization_nothrow(type, at, {only}, st, scope, copy);
+            std::size_t pos = 0;
+            return parts(*cls, clauses, pos);
+        }
+        for (const Declaration* c : class_constructor_candidates(*cls, &st)) {
+            const Node* const p = c && param_count_min(*c) <= 1 ? param_type_at(*c, 0) : nullptr;
+            const auto element = p ? initializer_list_element(*p, st, c->owning_scope, registry) : nullptr;
+            if (!element) continue;
+            const auto taken = list_argument_taken(init, *p, st, scope, c->owning_scope).taken;
+            if (taken == ListArgument::Taken::No) continue;
+            if (taken == ListArgument::Taken::Unknown || c->is_template) return std::nullopt;
+            bool undecided = false;
+            Answer all = function_is_nothrow(*c->ast_node, st, c->owning_scope, &undecided);
+            if (undecided) return std::nullopt;
+            for (const NodePtr& x : clauses) all = both(all, object(*element, c->owning_scope, *x, true));
+            return all;
+        }
+        // The one parameter that `{x}` initializes is initialized from `x` too.
+        if (only && only->kind == NodeKind::InitList && only->children.size() == 1) return object(type, at, *only, copy);
+        if (only && only->kind == NodeKind::InitList && only->children.empty()) {
+            // `X{{}}` runs a constructor with one argument, or copies what `X{}` makes.
+            Answer all;
+            for (const Declaration* c : class_constructor_candidates(*cls, &st)) {
+                if (!c || !c->ast_node || param_count_min(*c) > 1) continue;
+                bool undecided = false;
+                const bool quiet = function_is_nothrow(*c->ast_node, st, c->owning_scope, &undecided);
+                if (undecided || (all && *all != quiet)) return std::nullopt;
+                all = quiet;
+            }
+            return all;
+        }
+        std::vector<const Node*> values;
+        for (const NodePtr& c : clauses) {
+            if (c->kind == NodeKind::InitList || c->kind == NodeKind::DesignatedInit) return std::nullopt;
+            values.push_back(c.get());
+        }
+        return initialization_nothrow(*core, at, values, st, scope, false);
+    }
+
+    // Is the clause `c` an object of the aggregate `cls`, or does it convert to one
+    // ([dcl.init.aggr]/14)? Otherwise it initializes the first element.
+    bool takes_whole(const Node& type, const Declaration& cls, const Scope* at, const Node& c) const {
+        if (c.kind == NodeKind::InitList) return false;
+        const NodePtr from = infer_operand_type(c, st, scope, st.instance_registry());
+        const Declaration* const source = from
+            ? class_instance_for_type(strip_cv_ref(*from), st, scope, st.instance_registry()) : nullptr;
+        return source && (source == &cls || is_derived_from(source, &cls)
+                          || initialization_nothrow(type, at, {&c}, st, scope, true).has_value());
+    }
+
+    // The next element, of `type`, from the clause at `pos` or from none.
+    Answer element(const Node& type, const Scope* at, const Declaration* member, const Clauses& clauses,
+                   std::size_t& pos) const {
+        if (pos >= clauses.size()) {
+            const Node* const init = member ? member_initializer(*member->ast_node) : nullptr;
+            if (!init) return from_nothing(type, at);
+            bool later = false;
+            if (member_initializer_throws(*member, st, &later)) return false;
+            if (later && waits) *waits = true;
+            return later ? std::nullopt : Answer(true);
+        }
+        const Node& c = *clauses[pos];
+        const Node* const core = list_type_core(&type, st, at, st.instance_registry());
+        if (!core) return std::nullopt;
+        if (c.kind != NodeKind::InitList && c.kind != NodeKind::StringLit) {
+            if (core->kind == NodeKind::ArrayType) return array(*core, at, clauses, pos);
+            const Declaration* const cls = names_scalar_type(core, st, at, /*enums=*/true) ? nullptr : class_of(*core, at);
+            if (cls && semantics::is_aggregate_class(cls) && !takes_whole(*core, *cls, at, c))
+                return parts(*cls, clauses, pos);
+        }
+        ++pos;
+        return object(type, at, c, /*copy=*/true);
+    }
+
+    Answer array(const Node& type, const Scope* at, const Clauses& clauses, std::size_t& pos) const {
+        if (type.children.empty() || !type.children[0]) return std::nullopt;
+        const Node* const bound = type.children.size() > 1 ? type.children[1].get() : nullptr;
+        const std::size_t n = bound && bound->kind == NodeKind::IntegerLit
+            ? static_cast<std::size_t>(bound->int_value) : 0;
+        Answer all = true;
+        std::size_t i = 0;
+        for (; pos < clauses.size() && (n == 0 || i < n); ++i) {
+            const std::size_t before = pos;
+            all = both(all, element(*type.children[0], at, nullptr, clauses, pos));
+            if (pos == before) return both(all, std::nullopt);
+        }
+        // g++ and clang++ do not count the constructor that `{}` runs for the elements left.
+        return all;
+    }
+
+    Answer parts(const Declaration& cls, const Clauses& clauses, std::size_t& pos) const {
+        const Node* const body = semantics::class_body_of(&cls);
+        if (!body || std::any_of(body->children.begin(), body->children.end(),
+                                 [](const NodePtr& m) { return m && ast_helpers::is_anonymous_member(*m); }))
+            return std::nullopt;
+        const auto fields = semantics::own_data_members(&cls, st);
+        if (std::any_of(fields.begin(), fields.end(), [](const Declaration* f) {
+                return !f || !f->ast_node || f->ast_node->children.empty() || !f->ast_node->children[0]; }))
+            return std::nullopt;
+        Answer all = true;
+        for (const Declaration* base : concrete_member_bases(&cls, st, st.instance_registry())) {
+            Node name;
+            name.kind = NodeKind::NameRef;
+            name.text = base->name;
+            name.resolved_decl = const_cast<Declaration*>(base);
+            all = both(all, element(name, base->owning_scope, nullptr, clauses, pos));
+        }
+        const bool is_union = body->keyword_id == KeywordId::Union;
+        const bool designated = pos == 0 && !clauses.empty() && clauses[0]->kind == NodeKind::DesignatedInit;
+        for (const Declaration* f : fields) {
+            const Node& type = *f->ast_node->children[0];
+            if (designated) {
+                const Node* value = nullptr;
+                for (const NodePtr& c : clauses)
+                    if (c->children.size() == 2 && c->children[0] && c->children[0]->text == f->name) value = c->children[1].get();
+                std::size_t none = clauses.size();
+                if (value || !is_union)
+                    all = both(all, value ? object(type, f->owning_scope, *value, true)
+                                          : element(type, f->owning_scope, f, clauses, none));
+                continue;
+            }
+            // A union initializes one member, without a clause the one with an initializer.
+            if (is_union && pos >= clauses.size() && !member_initializer(*f->ast_node)
+                && std::any_of(fields.begin(), fields.end(), [](const Declaration* g) { return member_initializer(*g->ast_node); }))
+                continue;
+            all = both(all, element(type, f->owning_scope, f, clauses, pos));
+            if (is_union) break;
+        }
+        if (designated) pos = clauses.size();
+        return all;
+    }
+};
+
 // Does the default member initializer of `member` provably call a function that may throw? The
 // constructor or the conversion that takes the value is part of it.
 bool member_initializer_throws(const Declaration& member, SymbolTable& st, bool* waits) {
@@ -27054,6 +27265,11 @@ bool member_initializer_throws(const Declaration& member, SymbolTable& st, bool*
     for (const Node* value : values) {
         if (!value) return false;
         if (initializer_proven_nothrow(*value, st, member.owning_scope, waits)) continue;
+        if (value->kind == NodeKind::CallExpr && value->children.size() == 2 && value->children[0] && value->children[1]
+            && (value->children[0]->kind == NodeKind::NameRef || value->children[0]->kind == NodeKind::QualifiedName
+                || value->children[0]->kind == NodeKind::TemplateId)
+            && construction_nothrow(*value->children[0], *value->children[1], st, member.owning_scope, waits) == false)
+            return true;
         Node question;
         question.kind = NodeKind::NoexceptExpr;
         question.start_loc = value->start_loc;
@@ -27062,14 +27278,7 @@ bool member_initializer_throws(const Declaration& member, SymbolTable& st, bool*
         if (semantics::evaluate_instance_exception_condition(question, st, member.owning_scope) == false) return true;
     }
     const Scope* const scope = member.owning_scope;
-    const Node* type = member.ast_node->children[0].get();
-    if (type->kind != NodeKind::ArrayType)
-        return initialization_nothrow(*type, scope, values, st, scope, !list) == false;
-    while (type->kind == NodeKind::ArrayType && !type->children.empty() && type->children[0])
-        type = type->children[0].get();
-    return list && std::any_of(values.begin(), values.end(), [&](const Node* v) {
-        return initialization_nothrow(*type, scope, {v}, st, scope, /*copy_init=*/true) == false;
-    });
+    return ListInitialization{st, scope, waits}.object(*member.ast_node->children[0], scope, *init, !list) == false;
 }
 
 // The implicit default constructor of `cls`, or one defaulted on its first
@@ -27110,7 +27319,11 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* und
         const Node* named = ast_helpers::peel_cv(peel_type_alias_chain(core, st, scope, st.instance_registry()));
         if (named && (named->kind == NodeKind::TemplateId || qualified_name_has_template_id(*named))
             && !class_instance_for_type(*named, st, scope, st.instance_registry())
-            && !enum_decl_of_type_node(named, true, st, scope)) return unread();
+            && !enum_decl_of_type_node(named, true, st, scope)) {
+            if (named->kind == NodeKind::TemplateId && !semantics::in_final_fold())
+                (void)request_class_instance(*named, st);
+            return unread();
+        }
         bool waits = false;
         if (probe_construct(*t, {}, st, scope, false, true, false, nullptr, &waits)) return true;
         if (waits) return unread();
@@ -27147,7 +27360,7 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* und
         const Node* field = member ? member->ast_node : nullptr;
         if (!field || field->children.empty() || !field->children[0]) continue;
         const Node* const init = member_initializer(*field);
-        if (!init || (init->kind == NodeKind::InitList && init->children.empty())) {
+        if (!init) {
             if (!constructs(*field->children[0], member->owning_scope)) return false;
             continue;
         }
@@ -32868,16 +33081,16 @@ std::optional<bool> construction_nothrow(const Node& type, const Node& list, Sym
         if (!cls && named) (void)default_construction_nothrow(*named, st, scope, waits);
         return std::nullopt;
     }
-    if (std::any_of(list.children.begin(), list.children.end(), [](const NodePtr& a) {
-            return !a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::InitList; })) return std::nullopt;
     // The object is a temporary, which is destroyed too.
     if (semantics::destructor_callable(*named, st, scope, /*nothrow=*/true) == false) return false;
+    if (list.kind == NodeKind::InitList && (!list.children.empty() || semantics::is_aggregate_class(cls)))
+        return ListInitialization{st, scope, waits}.object(*named, scope, list, /*copy=*/false);
+    if (std::any_of(list.children.begin(), list.children.end(), [](const NodePtr& a) {
+            return !a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::InitList; })) return std::nullopt;
     const std::size_t given = list.children.size();
     if (given == 0) {
         const std::optional<bool> nothrow = default_construction_nothrow(*named, st, scope, waits);
         if (nothrow) return nothrow;
-    } else if (list.kind == NodeKind::InitList) {
-        return std::nullopt;   // An aggregate, or an initializer list.
     } else {
         std::vector<const Node*> values;
         for (const NodePtr& a : list.children) values.push_back(a.get());

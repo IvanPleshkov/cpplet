@@ -4850,8 +4850,8 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
     if (call.children.size() == 2 && call.children[1]
         && (callee.kind == NodeKind::NameRef || callee.kind == NodeKind::QualifiedName
             || callee.kind == NodeKind::TemplateId)) {
-        if (!st && call.children[1]->children.empty() && index.names_class_without_specification(name))
-            return Throws::Undecided;
+        if (!st && (call.children[1]->children.empty() || call.children[1]->kind == NodeKind::InitList)
+            && index.names_class_without_specification(name)) return Throws::Undecided;
         const NodePtr in_parens = st ? list_as_arguments(callee, *call.children[1], index, *st, scope) : nullptr;
         const NodePtr deduced = st ? specialization_copied(callee, *call.children[1], *st, scope) : nullptr;
         const std::optional<bool> nothrow = st
@@ -4861,10 +4861,10 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
         if (nothrow) return *nothrow ? Throws::No : Throws::Yes;
         if (waits && !settle) return Throws::Undecided;
         const auto* const constructors = waits ? index.lookup(name) : nullptr;
-        if (constructors && call.children[1]->children.empty()
-            && std::any_of(constructors->begin(), constructors->end(), [](const IndexedDecl& d) {
+        if (waits && (call.children[1]->children.empty() || call.children[1]->kind == NodeKind::InitList)
+            && (!constructors || std::any_of(constructors->begin(), constructors->end(), [](const IndexedDecl& d) {
                    return d.fn->is_defaulted && !exception_spec_of(*d.fn) && !d.fn->is_noexcept
-                       && arity_admits(*d.fn, 0); })) return Throws::Later;
+                       && arity_admits(*d.fn, 0); }))) return Throws::Later;
     }
     const auto* indexed = index.lookup(name);
     if (!indexed) return Throws::No;
