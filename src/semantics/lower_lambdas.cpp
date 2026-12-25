@@ -1466,6 +1466,7 @@ private:
         fd->children.push_back(make_name_ref(name, lam));
         fd->children.push_back(std::move(params));
         fd->children.push_back(std::move(body));
+        fd->is_noexcept = lam.is_noexcept;
         auto mods = std::make_unique<Node>();
         mods->kind = NodeKind::DeclModifierList;
         mods->start_loc = lam.start_loc;

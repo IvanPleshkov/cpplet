@@ -1,0 +1,28 @@
+// [except.spec]/6: the call of a lambda-expression is potentially throwing unless the lambda has `noexcept`.
+template <class T> T&& dv() noexcept;
+template <class T> concept Generic = requires(T a) { { [](auto x) { return x; }(a) } noexcept; };
+template <class T> concept GenericQuiet = requires(T a) { { [](auto x) noexcept { return x; }(a) } noexcept; };
+template <class T> concept Plain = requires(T a) { { [](T x) { return x; }(a) } noexcept; };
+template <class T> concept Empty = requires { { [] { }() } noexcept; };
+template <class T> concept Constexpr = requires(T a) { { [](auto x) constexpr { return x; }(a) } noexcept; };
+template <class T> concept Condition = requires(T a) { { [](T x) noexcept(sizeof(T) == 4) { return x; }(a) } noexcept; };
+template <class T> concept Not = requires(T a) { { [](T x) noexcept(false) { return x; }(a) } noexcept; };
+template <class T> concept Valid = requires(T a) { { [](auto x) { return x; }(a) }; };
+
+template <class T> constexpr bool loud = noexcept([](auto x) { return x; }(dv<T>()));
+template <class T> constexpr bool quiet = noexcept([](T x) noexcept { return x; }(dv<T>()));
+template <class T> constexpr bool number = noexcept([](int x) noexcept { return x; }(1));
+template <class T> constexpr bool generic = noexcept([](auto x) noexcept { return x; }(dv<T>()));
+template <class T> struct Member { static constexpr bool quiet = noexcept([](T x) noexcept { return x; }(dv<T>())), loud = noexcept([](T x) { return x; }(dv<T>())); };
+template <class T> bool in_a_body() { return noexcept([](T x) noexcept { return x; }(dv<T>())) && !noexcept([](T x) { return x; }(dv<T>())); }
+constexpr bool outside = noexcept([](int x) noexcept { return x; }(1)), outside_loud = noexcept([](int x) { return x; }(1));
+
+int main() {
+    if (Generic<int> || Plain<int> || Plain<char*> || Empty<int> || Constexpr<int>) return 50;
+    if (!GenericQuiet<int> || !Valid<int>) return 51;
+    if (!Condition<int> || Condition<char> || Not<int>) return 52;
+    if (loud<int> || !quiet<int> || !number<int> || !generic<char>) return 53;
+    if (!Member<int>::quiet || Member<int>::loud || !in_a_body<int>()) return 54;
+    if (!outside || outside_loud) return 55;
+    return 42;
+}

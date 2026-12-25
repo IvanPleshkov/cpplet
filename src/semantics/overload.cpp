@@ -37466,6 +37466,13 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
                 || expression_proven_throwing(*callee.children[0], st, scope, definition_scope);
         }
         if (names_a_throwing_conversion_template(callee, st, scope)) return true;
+        if (callee.kind == NodeKind::LambdaExpr && !callee.is_noexcept) {
+            // `[](int u) noexcept(C) { … }(1)`: the lambda spells it.
+            const Node* const spec = semantics::exception_spec_of(callee);
+            const Node* const condition = spec && !spec->children.empty() ? spec->children[0].get() : nullptr;
+            if (!spec || (condition && semantics::evaluate_instance_exception_condition(*condition, st, scope) == false))
+                return true;
+        }
         const bool names = callee.kind == NodeKind::NameRef || callee.kind == NodeKind::QualifiedName
             || callee.kind == NodeKind::TemplateId;
         if ((names || callee.kind == NodeKind::ArrayType)
