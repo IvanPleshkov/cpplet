@@ -4418,6 +4418,14 @@ bool fold_noexcept_operator_rec(Node& n, const NoexceptIndex& index, SymbolTable
                                 const Scope* scope, bool settle, const DependentNames* dep);
 bool holds_noexcept_expr(const Node& n);
 
+// Does `n` ask a type trait of the compiler (`__is_constructible(T)`)?
+bool holds_type_trait(const Node& n) {
+    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::NameRef && n.children[0]->text.substr(0, 5) == "__is_") return true;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && holds_type_trait(*c); });
+}
+
 std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
                                     const Scope* call_scope, SymbolTable& st,
                                     const NoexceptIndex& index, bool settle, bool* later = nullptr) {
@@ -4426,7 +4434,8 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
     NodePtr condition = substituted_condition(d, call, call_scope, st, nullptr, &in);
     if (!condition && settle && later && !d.class_params && !d.template_params) {
         const Node* const spec = exception_spec_of(*d.fn);
-        if (spec && !spec->children.empty() && spec->children[0] && holds_noexcept_expr(*spec->children[0]))
+        if (spec && !spec->children.empty() && spec->children[0]
+            && (holds_noexcept_expr(*spec->children[0]) || holds_type_trait(*spec->children[0])))
             condition = deep_copy(*spec->children[0]);
     }
     if (!condition) return std::nullopt;
@@ -4456,7 +4465,11 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
             return std::nullopt;
         }
     }
-    return evaluate_exception_condition(*condition, st, in);
+    const std::optional<bool> value = evaluate_exception_condition(*condition, st, in);
+    // `noexcept(__is_nothrow_constructible(D))` with a base of `D` that has no
+    // instance yet: the trait waits for it, and so does who asks.
+    if (!value && settle && later && holds_type_trait(*condition)) *later = true;
+    return value;
 }
 
 // What evaluating an operand may do, as far as the index can tell.
@@ -4860,11 +4873,19 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             : std::nullopt;
         if (nothrow) return *nothrow ? Throws::No : Throws::Yes;
         if (waits && !settle) return Throws::Undecided;
-        const auto* const constructors = waits ? index.lookup(name) : nullptr;
-        if (waits && (call.children[1]->children.empty() || call.children[1]->kind == NodeKind::InitList)
-            && (!constructors || std::any_of(constructors->begin(), constructors->end(), [](const IndexedDecl& d) {
-                   return d.fn->is_defaulted && !exception_spec_of(*d.fn) && !d.fn->is_noexcept
-                       && arity_admits(*d.fn, 0); }))) return Throws::Later;
+        if (waits && (call.children[1]->children.empty() || call.children[1]->kind == NodeKind::InitList)) {
+            // The constructors this class declares, not those of a namesake.
+            const auto* const constructors = index.lookup(name);
+            const Declaration* const cls = constructors ? class_named_by(callee, *st, scope) : nullptr;
+            bool declared = false, defaulted = false;
+            for (const IndexedDecl& d : constructors ? *constructors : std::vector<IndexedDecl>{}) {
+                if (cls && !index.may_belong_to(d, *cls, name)) continue;
+                declared = true;
+                defaulted = defaulted || (d.fn->is_defaulted && !exception_spec_of(*d.fn) && !d.fn->is_noexcept
+                                          && arity_admits(*d.fn, 0));
+            }
+            if (!declared || defaulted) return Throws::Later;
+        }
     }
     const auto* indexed = index.lookup(name);
     if (!indexed) return Throws::No;

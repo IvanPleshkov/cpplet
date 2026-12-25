@@ -1,0 +1,32 @@
+// `noexcept(__is_nothrow_constructible(D))` where a base of `D` is a
+// specialisation without an instance yet: the answer is given when it is made.
+// The constructors asked are those of the class, not of a namesake.
+struct No {};
+struct Loud { Loud(int) {} };
+template <class> struct Bn {};
+template <class T> struct Bx { T t; };
+struct Quiet : Bn<No> { Quiet() noexcept = default; };
+struct Noisy : Bn<int> { Noisy() {} };
+template <class T> struct Bv { Bv() noexcept(__is_nothrow_constructible(T)); };
+template <class T> struct Bi { Bi(int) noexcept(__is_constructible(T)); };
+template <class T> void f() noexcept(__is_nothrow_constructible(T));
+struct Plain { Plain() noexcept(__is_nothrow_constructible(Quiet)); };
+struct Louder { Louder() noexcept(__is_nothrow_constructible(Noisy)); };
+namespace a { struct D { D() noexcept(noexcept(int())) {} }; }
+namespace b {
+struct D : virtual Bx<char> { Loud m = 1; };
+struct E : virtual Bx<char> { int m = 1; };
+bool d() { return noexcept(D{}); }
+bool e() { return noexcept(E{}); }
+}
+namespace c { struct E { E() {} }; }
+int main() {
+    if (!noexcept(Bv<Quiet>{}) || !noexcept(Bv<Quiet>())) return 50;
+    if (!noexcept(Bi<Quiet>{1})) return 51;
+    if (!noexcept(f<Quiet>())) return 52;
+    if (!noexcept(Plain{})) return 53;
+    if (noexcept(Bv<Noisy>{}) || noexcept(f<Noisy>()) || noexcept(Louder{})) return 54;
+    if (b::d()) return 55;
+    if (!b::e()) return 56;
+    return 42;
+}
