@@ -63,6 +63,64 @@ public:
         : st_(st), registry_(st.instance_registry()), scope_(scope), access_scope_(access_scope ? access_scope : scope),
           definition_point_(definition_point), waits_(waits) {}
 
+    // Contract in operand_validity.h.
+    bool converts_for_built_in(const Node& e, const std::vector<NodePtr*>& types) {
+        using P = PunctuatorId;
+        const std::size_t n = types.size();
+        if (n == 0 || n > 2 || e.children.size() != n || e.resolved_decl) return false;
+        TypeView of[2];
+        std::vector<const Node*> operands;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!*types[i] || !e.children[i]) return false;
+            of[i] = view(**types[i]);
+            if (of[i].kind == Kind::Unknown) return false;
+            operands.push_back(e.children[i].get());
+        }
+        const bool subscript = e.kind == NodeKind::SubscriptExpr;
+        const bool compound = n == 2 && compound_assignment(e.punct_id);
+        const bool step = e.punct_id == P::PlusPlus || e.punct_id == P::MinusMinus;
+        NodePtr yields[2];
+        for (std::size_t i = 0; i < n; ++i) {
+            if (of[i].kind != Kind::Class) continue;
+            std::vector<TypeView> given;
+            if (!offers(of[i], false, given)) return false;
+            // What has no candidate at all is out: a number for `*x` and `x[1]`, a pointer for `x * 2`.
+            const Kind other = subscript ? of[1 - i].kind : Kind::None;
+            const bool to_pointer = (n == 1 && e.punct_id == P::Star) || other == Kind::Arithmetic || other == Kind::Enum;
+            const bool moves = step || e.punct_id == P::Plus || (n == 2 && e.punct_id == P::Minus)
+                || (i == 0 && (e.punct_id == P::PlusAssign || e.punct_id == P::MinusAssign));
+            const bool to_number = subscript ? other == Kind::Pointer || other == Kind::Array : !to_pointer && !moves;
+            const bool changed = step || (compound && i == 0);
+            given.erase(std::remove_if(given.begin(), given.end(), [&](const TypeView& v) {
+                return (changed && (v.ref != TypeView::LValue || v.is_const)) || (to_pointer && (v.kind == Kind::Arithmetic || v.kind == Kind::Enum || v.kind == Kind::Null))
+                    || (to_number && (v.kind == Kind::Pointer || v.kind == Kind::Null)); }), given.end());
+            if (given.empty() || !std::all_of(given.begin(), given.end(), [&](const TypeView& v) {
+                    return (v.kind == Kind::Arithmetic || v.kind == Kind::Enum || v.kind == Kind::Pointer) && v.core
+                        && (v.kind == Kind::Enum ? given[0].kind == Kind::Enum && same_named(v, given[0])
+                                                 : same_canonical_type(*v.core, *given[0].core, st_.target_info())); }))
+                return false;
+            yields[i] = deep_copy(*given[0].core);
+            const auto wrap = [&](NodeKind kind) {
+                auto w = std::make_unique<Node>();
+                w->kind = kind;
+                w->start_loc = e.start_loc;
+                w->end_loc = e.end_loc;
+                w->children.push_back(std::move(yields[i]));
+                yields[i] = std::move(w);
+            };
+            if (given[0].is_const) { wrap(NodeKind::QualifiedType); yields[i]->keyword_id = KeywordId::Const; }
+            if (given[0].ref != TypeView::None) {
+                wrap(NodeKind::ReferenceType);
+                yields[i]->punct_id = given[0].ref == TypeView::LValue ? P::Amp : P::LogicalAnd;
+            }
+        }
+        if ((!yields[0] && !yields[1])
+            || !no_operator_function(operands, of[0], n == 2 ? &of[1] : nullptr,
+                                     subscript ? "operator[]" : "operator" + std::string(punct_spelling(e.punct_id)))) return false;
+        for (std::size_t i = 0; i < n; ++i) if (yields[i]) *types[i] = std::move(yields[i]);
+        return true;
+    }
+
     // [class.virtual]/2: one name, parameter-type-list, cv- and ref-qualifier.
     bool overrides(const Node& by, const Scope* scope, const Node& virtual_fn, const Scope* virtual_scope) {
         return by.keyword_id == virtual_fn.keyword_id && by.is_volatile_method == virtual_fn.is_volatile_method
@@ -1778,6 +1836,12 @@ bool may_override(const Node& by, const Scope* scope, const Node& virtual_fn, co
                   SymbolTable& st) {
     bool waits = false;
     return OperandChecks(st, scope, nullptr, waits).overrides(by, scope, virtual_fn, virtual_scope);
+}
+
+bool converted_for_built_in_operator(const Node& e, const std::vector<NodePtr*>& types, SymbolTable& st,
+                                     const Scope* scope) {
+    bool waits = false;
+    return scope && OperandChecks(st, scope, nullptr, waits).converts_for_built_in(e, types);
 }
 
 bool names_no_one_function(const Node& e, SymbolTable& st, const Scope* scope) {

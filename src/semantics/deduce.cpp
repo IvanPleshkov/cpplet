@@ -17,6 +17,7 @@
 #include "semantics/intrinsics.h"
 #include "semantics/key_id.h"
 #include "semantics/lookup.h"
+#include "semantics/operand_validity.h"
 #include "semantics/overload.h"
 #include "semantics/lower_coroutines.h"
 #include "semantics/lower_lambdas.h"
@@ -5253,6 +5254,30 @@ static void builtin_operand_class_conversion(
     reduce_arith_operand_aliases(t, st, loc_src);
 }
 
+// The scope that a parameter or a variable which `e` names is declared in.
+static const Scope* scope_of_named_variable(const Node& e) {
+    if (e.kind == NodeKind::NameRef && e.resolved_decl && e.resolved_decl->kind == DeclKind::Variable)
+        return e.resolved_decl->owning_scope;
+    for (const NodePtr& c : e.children)
+        if (const Scope* const s = c ? scope_of_named_variable(*c) : nullptr) return s;
+    return nullptr;
+}
+
+// #2764 — `converted_for_built_in_operator` where one of the types `types` of the operands is a class. Without a
+// `scope` (the declared type `decltype(-t)` of a function) the operator is looked up where `t` is declared.
+static bool class_operands_converted(const Node& expr, const std::vector<NodePtr*>& types, SymbolTable& st,
+                                     const Scope* scope, const InstanceRegistry* registry) {
+    const Scope* at = scope ? scope : scope_of_named_variable(expr);
+    if (!at && t_unevaluated_operand) at = t_unevaluated_operand->scope();
+    return at && !expr.resolved_decl && std::any_of(types.begin(), types.end(), [&](const NodePtr* t) {
+        const Node* const core = *t ? strip_wrappers_and_aliases(t->get(), st, scope, registry) : nullptr;
+        if (!core || (core->kind != NodeKind::NameRef && core->kind != NodeKind::QualifiedName
+                      && core->kind != NodeKind::TemplateId)) return false;
+        const Declaration* const cls = resolve_class_decl_for_type(core, st, scope, registry);
+        return cls && cls->kind == DeclKind::Type && cls->ast_node && cls->ast_node->kind == NodeKind::ClassDecl;
+    }) && converted_for_built_in_operator(expr, types, st, at);
+}
+
 // #2076 — the #935 / #731 alias-chain splice of a member function's
 // return slot, factored out of `infer_type`'s by-name method pick so the
 // PINNED call (`resolve_member_call` now pins `n.children.back()` once
@@ -7494,7 +7519,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         const DecltypeInProgressScope in_progress(
                             fn.children[0] ? *fn.children[0] : *ret);
                         if (NodePtr denoted =
-                                infer_decltype_type(*ret, st, nullptr,
+                                infer_decltype_type(*ret, st, callee_decl->owning_scope,
                                                     registry)) {
                             std::function<bool(const Node&)> open_slot =
                                 [&](const Node& t) -> bool {
@@ -8462,6 +8487,13 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     return element_of(std::move(base_owner),
                                       *expr.children[0]);
                 }
+                // `x[1]` with `operator int*()`, and `1[x]`.
+                if (NodePtr index = infer_type(*expr.children[1], st, scope, registry);
+                    class_operands_converted(expr, {&base_owner, &index}, st, scope, registry)) {
+                    const Node* const b = strip_wrappers_and_aliases(base_owner.get(), st, scope, registry);
+                    const bool first = b && (b->kind == NodeKind::PointerType || b->kind == NodeKind::ArrayType);
+                    return element_of(std::move(first ? base_owner : index), *expr.children[first ? 0 : 1]);
+                }
                 // #2761 — [expr.sub]/2: `E1[E2]` is `*((E1)+(E2))`, so
                 // either operand may be the array / pointer and the
                 // other the integral / unscoped-enum index: `1[a]`,
@@ -8514,6 +8546,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 && expr.children.size() == 1) {
                 NodePtr o = infer_type(*expr.children[0], st, scope, registry);
                 if (!o) return nullptr;
+                (void)class_operands_converted(expr, {&o}, st, scope, registry);
                 const Node* v = o.get();
                 while (v->kind == NodeKind::ReferenceType
                        || v->kind == NodeKind::QualifiedType) {
@@ -8545,6 +8578,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                                       || value->kind == NodeKind::MemberPointerType)) o = std::move(value);
                     }
                 }
+                if (expr.punct_id != PunctuatorId::LogicalNot && expr.punct_id != PunctuatorId::Amp)
+                    (void)class_operands_converted(expr, {&o}, st, scope, registry);
                 // [expr.pre.incr]/1-2: a built-in prefix `++` / `--`
                 // yields its UPDATED OPERAND, an lvalue of the operand's
                 // own type — not promoted like unary `+` / `-` / `~`
@@ -8935,11 +8970,20 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     default:
                         break;
                     }
+                    // `x += 1` with `operator int&()` of the class of `x`.
+                    if (compound && left && left->kind != NodeKind::BuiltinType && left->kind != NodeKind::PointerType
+                        && class_operands_converted(expr, {&l, &r}, st, scope, registry)) {
+                        left = peel_type_alias_chain(l.get(), st, scope, registry);
+                        while (left && (left->kind == NodeKind::ReferenceType || left->kind == NodeKind::QualifiedType)
+                               && !left->children.empty())
+                            left = peel_type_alias_chain(left->children[0].get(), st, scope, registry);
+                    }
                     if (compound && left
                         && ((left->kind == NodeKind::BuiltinType
                              && left->keyword_id != KeywordId::Auto
                              && left->keyword_id != KeywordId::Decltype)
                             || left->kind == NodeKind::PointerType)) {
+                        (void)class_operands_converted(expr, {&l, &r}, st, scope, registry);
                         const Node* right = peel_type_alias_chain(r.get(), st, scope, registry);
                         while (right && (right->kind == NodeKind::ReferenceType
                                          || right->kind == NodeKind::QualifiedType)
@@ -9026,6 +9070,15 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // pinned yet is the function `a | b` calls, so the type is
                 // left to that pin when one provably applies
                 // (`enum_operands_reading`).
+                switch (expr.punct_id) {
+                case PunctuatorId::Plus: case PunctuatorId::Minus: case PunctuatorId::Star: case PunctuatorId::Slash:
+                case PunctuatorId::Percent: case PunctuatorId::Amp: case PunctuatorId::Pipe: case PunctuatorId::Caret:
+                case PunctuatorId::LeftShift: case PunctuatorId::RightShift:
+                    if (l && r) (void)class_operands_converted(expr, {&l, &r}, st, scope, registry);
+                    break;
+                default:
+                    break;
+                }
                 {
                     NodePtr pl = l ? deep_copy(*l) : nullptr;
                     NodePtr pr = r ? deep_copy(*r) : nullptr;

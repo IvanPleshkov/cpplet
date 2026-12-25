@@ -1,0 +1,75 @@
+// The operand of a built-in operator may be of a class with a conversion function ([over.match.oper]/3.3,
+// /7): `s + 1` with `operator int()` is an `int`, for `auto`, `decltype` and the choice of a function too.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class T> T&& dv();
+enum Color : short { red = 3 };
+struct S { int v = 41; operator int() const { return v; } };
+struct Narrow { operator char() const { return 'a'; } };
+struct Real { operator float() const { return 2.5f; } };
+struct Colored { operator Color() const { return red; } };
+struct Ref { int v = 5; operator int&() { return v; } };
+struct ConstRef { long v = 6; operator const long&() const { return v; } };
+struct Both { int v = 7; operator int() { return v; } operator int() const { return v; } };
+struct Flag { explicit operator bool() const { return true; } operator int() const { return 4; } };
+struct P { int* q; operator int*() const { return q; } };
+struct CP { const int* q; operator const int*() const { return q; } };
+struct Derived : S {};
+template <class T> struct W { T v{}; operator T() const { return v; } };
+template <class T, T V> struct constant { static constexpr T value = V; constexpr operator T() const { return V; } };
+struct Own { operator int() const { return 1; } friend long operator+(const Own&, int) { return 9; } };
+
+int which(int) { return 1; }
+int which(long) { return 2; }
+int which(double) { return 3; }
+int which(char) { return 4; }
+template <class T> int size_of(T) { return sizeof(T); }
+template <class T> auto add(T t) -> decltype(t + 1) { return t + 1; }
+template <class T> auto minus(T t) -> decltype(-t) { return 7.9; }
+template <class T> auto at(T t) -> decltype(t[1]) { return t[1]; }
+template <class T, class = decltype(dv<T>() * 2)> int times(T) { return 1; }
+int times(...) { return 2; }
+struct Nothing {};
+
+int main() {
+    S s;
+    const S cs;
+    auto r = s + 1;
+    if (r != 42 || !same<decltype(r), int> || !same<decltype(s + 1), int>) return 50;
+    auto n = -s;
+    if (n != -41 || !same<decltype(-s), int> || !same<decltype(+cs), int> || !same<decltype(~s), int>) return 51;
+    if (!same<decltype(s + 1L), long> || !same<decltype(s * 2.5), double> || !same<decltype(2.5f / s), float>) return 52;
+    if (!same<decltype(s % 2), int> || !same<decltype(s << 1L), int> || !same<decltype(1L << s), long>) return 53;
+    if (which(s + 1) != 1 || which(s + 1L) != 2 || which(s * 2.5) != 3 || which(-Narrow()) != 1) return 54;
+    if (!same<decltype(Narrow() + Narrow()), int> || !same<decltype(Real() * 2), float>) return 55;
+    if (!same<decltype(Real() * Real()), float> || !same<decltype(Colored() + 1), int> || Colored() + 1 != 4) return 56;
+    Ref f;
+    ConstRef c;
+    if (!same<decltype(f - 1), int> || !same<decltype(c - 1), long> || !same<decltype(f + c), long>) return 57;
+    if (!same<decltype(Both() + 1), int> || !same<decltype(Flag() + 1), int> || !same<decltype(Derived() + s), int>) return 58;
+    int a[3] = {1, 2, 3};
+    P p{a};
+    CP cp{a};
+    if (!same<decltype(p[0]), int&> || !same<decltype(*p), int&> || !same<decltype(p + 1), int*>) return 59;
+    if (!same<decltype(cp[0]), const int&> || !same<decltype(1 + cp), const int*> || !same<decltype(1[p]), int&>) return 60;
+    auto next = p + 1;
+    if (*next != 2 || p[2] != 3 || *p != 1 || a[Flag() - 2] != 3) return 61;
+    auto& third = p[2];
+    third = 8;
+    if (a[2] != 8) return 62;
+    W<int> w{41};
+    W<double> d{2.5};
+    auto sum = w + 1;
+    auto product = d * w;
+    if (sum != 42 || product != 102.5 || !same<decltype(d * w), double>) return 63;
+    auto twice = constant<int, 21>{} * 2;
+    if (twice != 42 || !same<decltype(constant<bool, true>{} + 1), int>) return 64;
+    if (add(s) != 42 || minus(s) != 7 || at(p) != 2 || !same<decltype(minus(s)), int>) return 65;
+    if (times(s) != 1 || times(Nothing()) != 2 || times(p) != 2) return 66;
+    if (!same<decltype(Own() + 1), long> || Own() + 1 != 9 || !same<decltype(Own() - 1), int>) return 67;
+    if (size_of(s + 1L) != sizeof(long) || size_of(s * 2.5) != sizeof(double)) return 68;
+    int i = 1;
+    auto& same_i = i += s;
+    if (i != 42 || &same_i != &i || !same<decltype(i += s), int&>) return 69;
+    return 42;
+}

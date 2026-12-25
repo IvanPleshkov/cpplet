@@ -4528,6 +4528,10 @@ private:
     static AstScalarCat enum_category(const Node* enum_decl);
     AstScalarCat ast_type_scalar_category(const Node* ty, TypePtr ir);
     AstScalarCat ast_operand_scalar_category(const Node& e, const IrNode& ir);
+    IrNodePtr class_operand_for_builtin(IrNodePtr operand, const Node& source, const Node& at,
+                                        const std::function<bool(TypePtr)>& fits, AstScalarCat& converted_category,
+                                        bool& conversion_unknown, bool lvalue = false);
+    bool class_operands_convert_for_builtin(const Node& n);
     static StdConv standard_conversion_between(const AstScalarCat& from,
                                                TypePtr from_ir,
                                                const AstScalarCat& to,

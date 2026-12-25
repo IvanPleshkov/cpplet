@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <vector>
 
 #include "semantics/declaration.h"
@@ -17,6 +18,13 @@ class SymbolTable;
 // `waits` is set when the answer needs a class that has just been asked for.
 bool operands_provably_refused(const Node& e, SymbolTable& st, const Scope* scope, const Scope* access_scope,
                                const Node* definition_point, bool& waits);
+
+// The operands of the operator in `e` have the types `types`. Where no operator function takes them, a class
+// among them is converted by its conversion function for the built-in operator ([over.match.oper]/3.3, /7):
+// its type becomes the one that the function yields, `T&` for a reference. False, and nothing is changed,
+// where there is no class, where the functions yield several types, and where something is not known.
+bool converted_for_built_in_operator(const Node& e, const std::vector<std::unique_ptr<Node>*>& types, SymbolTable& st,
+                                     const Scope* scope);
 
 // Is `e` no expression on its own because it names functions of which none is chosen, `f` or `&f`
 // with several, or a member function that is not called?

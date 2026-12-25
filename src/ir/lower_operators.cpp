@@ -1,6 +1,7 @@
 #include "semantics/validate_member_access.h"
 #include "ir/lower_internal.h"
 #include "parser/rule_helpers.h"
+#include "semantics/operand_validity.h"
 #include "semantics/validate_const_correctness.h"
 
 #include "ir/arith_conv.h"
@@ -2285,6 +2286,17 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // through `*__ca` so the lvalue computation happens a single time.
         auto lhs_lv = lower_expr(*n.children[0]);
         check_constexpr_mutation(lhs_lv.get(), n);
+        if (lhs_lv && lhs_lv->type) {   // #2764 — `x += 1` with `operator int&()`
+            const TypePtr t = lhs_lv->type->kind == TypeKind::Reference ? lhs_lv->type->pointee : lhs_lv->type;
+            if (t && t->kind == TypeKind::Struct && t->class_def && class_operands_convert_for_builtin(n)) {
+                AstScalarCat category;
+                bool unknown = false;
+                lhs_lv = class_operand_for_builtin(std::move(lhs_lv), *n.children[0], n, [](TypePtr to) {
+                    return to && !to->member_of && (to->kind == TypeKind::Pointer || to->kind == TypeKind::Int
+                                                    || to->kind == TypeKind::Float); }, category, unknown, true);
+                if (lhs_lv && lhs_lv->kind == IrKind::Placeholder) return lhs_lv;
+            }
+        }
         auto rhs    = to_rvalue(lower_expr(*n.children[1]));
         if (!lhs_lv || !lhs_lv->type || !rhs) {
             return placeholder(n, "compound-assign: child didn't lower");
@@ -3072,6 +3084,86 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     return out;
 }
 
+// The operand `source` of a built-in operator, `operand` of a class, through the one conversion function to a
+// type that `fits` ([over.match.oper]/3.3, /7); as it is, where there is none. `lvalue`: the operand of `++`.
+IrNodePtr Lowerer::class_operand_for_builtin(IrNodePtr operand, const Node& source, const Node& at,
+                                             const std::function<bool(TypePtr)>& fits, AstScalarCat& converted_category,
+                                             bool& conversion_unknown, bool lvalue) {
+    const TypePtr t = operand->type->kind == TypeKind::Reference ? operand->type->pointee : operand->type;
+    Class* cls = t->class_def;
+    const bool src_const = ast_receiver_is_const(source);
+    const int src_category = conversion_source_category(operand.get(), source);
+    auto result_type = [](Function* fn) {
+        TypePtr result = fn ? fn->return_type : TypePtr{};
+        if (result && result->kind == TypeKind::Reference) result = result->pointee;
+        return result;
+    };
+    auto scalar_pick = [&](TypePtr type) {
+        return pick_class_scalar_conversion(cls, type, false, src_const,
+            src_category, nullptr, source);
+    };
+    auto target_of = [&](Function* fn) -> TypePtr {
+        TypePtr result = result_type(fn);
+        if (!fn || !fits(result)) return nullptr;
+        const AstScalarCat category = ast_type_scalar_category(fn->ret_type_ast, result);
+        if (category.kind == AstScalarCat::Enum && (category.scoped || lvalue)) return nullptr;
+        // `++x` changes an object: a reference to one that is not const.
+        if (lvalue && (fn->return_type->kind != TypeKind::Reference || fn->return_type->ref_is_rvalue
+                       || !fn->ret_type_ast || value_category::is_const_qualified_type(fn->ret_type_ast))) return nullptr;
+        // Object cv/ref viability and competing functions come from
+        // the ordinary scalar picker, not a second object rule.
+        const auto selected = scalar_pick(result);
+        conversion_unknown = conversion_unknown || selected.unproven;
+        if (!selected.fn || !same_scalar_type(result_type(selected.fn), result))
+            return nullptr;
+        return result;
+    };
+    const auto visible = callable_select::conversion_functions_in_hierarchy(cls);
+    const auto choice = builtin_operand_conversion::pick<TypePtr, Function*>(
+        visible, TypePtr{}, false, target_of,
+        [](Function* fn) { return fn->is_explicit; },
+        [](TypePtr a, TypePtr b) { return same_scalar_type(a, b); });
+    if (choice.target) {
+        const auto selected = scalar_pick(choice.target);
+        if (selected.fn) {
+            if (selected.fn->ast_back && selected.fn->ast_back->is_deleted) {
+                report_lowering_error(diag_loc(at), "deleted conversion for built-in unary operator");
+                return placeholder(at, "deleted unary conversion");
+            }
+            const Node* function_ast = selected.fn->ast_back;
+            const Declaration* declaration = function_ast ? instance_decl_of(*function_ast) : nullptr;
+            if (function_ast && !declaration)
+                for (const auto& d : st_.all_decls())
+                    if (d->ast_node == function_ast) { declaration = d.get(); break; }
+            if (declaration && selected_conversion_provably_inaccessible(*declaration, current_scope_)) {
+                report_lowering_error(diag_loc(at), "inaccessible conversion for built-in unary operator");
+                return placeholder(at, "inaccessible unary conversion");
+            }
+            converted_category = ast_type_scalar_category(
+                selected.fn->ret_type_ast, selected.fn->return_type);
+            operand = peel_lvalue_to_rvalue(std::move(operand));
+            operand = materialize_if_class_prvalue(std::move(operand), source);
+            auto address = make_node(IrKind::UnaryOp, source);
+            address->un_op = UnOp::AddrOf;
+            address->type = module_->types.pointer_to(module_->types.struct_of(cls));
+            address->children.push_back(std::move(operand));
+            operand = make_conversion_call(selected.fn, cls, std::move(address), source);
+            if (!lvalue) operand = to_rvalue(std::move(operand));
+        }
+    }
+    return operand;
+}
+
+// Is a built-in operator meant by `n`, whose class operands their conversion functions convert?
+bool Lowerer::class_operands_convert_for_builtin(const Node& n) {
+    if (n.resolved_decl) return false;
+    std::vector<NodePtr> types;
+    std::vector<NodePtr*> at;
+    for (const NodePtr& c : n.children) types.push_back(c ? infer_type(*c, st_, current_scope_, &reg_) : nullptr);
+    for (NodePtr& t : types) at.push_back(&t);
+    return converted_for_built_in_operator(n, at, st_, current_scope_);
+}
+
 IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     if (n.children.empty()) return placeholder(n, "unary-op missing operand");
     if ((n.punct_id == PunctuatorId::PlusPlus || n.punct_id == PunctuatorId::MinusMinus
@@ -3280,66 +3372,11 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         bool conversion_unknown = false;
         AstScalarCat converted_category;
         if (t->kind == TypeKind::Struct && t->class_def) {
-            Class* cls = t->class_def;
-            const bool src_const = ast_receiver_is_const(*n.children[0]);
-            const int src_category = conversion_source_category(operand.get(), *n.children[0]);
-            auto result_type = [](Function* fn) {
-                TypePtr result = fn ? fn->return_type : TypePtr{};
-                if (result && result->kind == TypeKind::Reference) result = result->pointee;
-                return result;
-            };
-            auto scalar_pick = [&](TypePtr type) {
-                return pick_class_scalar_conversion(cls, type, false, src_const,
-                    src_category, nullptr, *n.children[0]);
-            };
-            auto target_of = [&](Function* fn) -> TypePtr {
-                TypePtr result = result_type(fn);
-                if (!fn || !fits(result)) return nullptr;
-                const AstScalarCat category = ast_type_scalar_category(fn->ret_type_ast, result);
-                if (category.kind == AstScalarCat::Enum && category.scoped) return nullptr;
-                // Object cv/ref viability and competing functions come from
-                // the ordinary scalar picker, not a second object rule.
-                const auto selected = scalar_pick(result);
-                conversion_unknown = conversion_unknown || selected.unproven;
-                if (!selected.fn || !same_scalar_type(result_type(selected.fn), result))
-                    return nullptr;
-                return result;
-            };
-            const auto visible = callable_select::conversion_functions_in_hierarchy(cls);
-            const auto choice = builtin_operand_conversion::pick<TypePtr, Function*>(
-                visible, TypePtr{}, false, target_of,
-                [](Function* fn) { return fn->is_explicit; },
-                [](TypePtr a, TypePtr b) { return same_scalar_type(a, b); });
-            if (choice.target) {
-                const auto selected = scalar_pick(choice.target);
-                if (selected.fn) {
-                    if (selected.fn->ast_back && selected.fn->ast_back->is_deleted) {
-                        report_lowering_error(diag_loc(n), "deleted conversion for built-in unary operator");
-                        return placeholder(n, "deleted unary conversion");
-                    }
-                    const Node* function_ast = selected.fn->ast_back;
-                    const Declaration* declaration = function_ast ? instance_decl_of(*function_ast) : nullptr;
-                    if (function_ast && !declaration)
-                        for (const auto& d : st_.all_decls())
-                            if (d->ast_node == function_ast) { declaration = d.get(); break; }
-                    if (declaration && selected_conversion_provably_inaccessible(*declaration, current_scope_)) {
-                        report_lowering_error(diag_loc(n), "inaccessible conversion for built-in unary operator");
-                        return placeholder(n, "inaccessible unary conversion");
-                    }
-                    converted_category = ast_type_scalar_category(
-                        selected.fn->ret_type_ast, selected.fn->return_type);
-                    operand = peel_lvalue_to_rvalue(std::move(operand));
-                    operand = materialize_if_class_prvalue(std::move(operand), *n.children[0]);
-                    auto address = make_node(IrKind::UnaryOp, *n.children[0]);
-                    address->un_op = UnOp::AddrOf;
-                    address->type = module_->types.pointer_to(module_->types.struct_of(cls));
-                    address->children.push_back(std::move(operand));
-                    operand = to_rvalue(make_conversion_call(selected.fn, cls,
-                        std::move(address), *n.children[0]));
-                    t = operand ? operand->type : nullptr;
-                    if (t && t->kind == TypeKind::Reference) t = t->pointee;
-                }
-            }
+            operand = class_operand_for_builtin(std::move(operand), *n.children[0], n, fits,
+                                                converted_category, conversion_unknown);
+            if (operand && operand->kind == IrKind::Placeholder) return operand;
+            t = operand ? operand->type : nullptr;
+            if (t && t->kind == TypeKind::Reference) t = t->pointee;
         }
         if (!operand || !t) return operand;
         AstScalarCat category = converted_category.kind != AstScalarCat::Unknown
@@ -3419,6 +3456,19 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     IrNodePtr operand = get_operand();
     if (needs_lvalue && op != UnOp::AddrOf)
         check_constexpr_mutation(operand.get(), n);
+    // #2764 — `*x` with `operator int*()`, `++x` with `operator int&()`.
+    if (op != UnOp::AddrOf && (needs_lvalue || op == UnOp::Deref) && operand && operand->type) {
+        const TypePtr t = operand->type->kind == TypeKind::Reference ? operand->type->pointee : operand->type;
+        if (t && t->kind == TypeKind::Struct && t->class_def && class_operands_convert_for_builtin(n)) {
+            AstScalarCat category;
+            bool unknown = false;
+            operand = class_operand_for_builtin(std::move(operand), *n.children[0], n, [&](TypePtr to) {
+                return to && !to->member_of && (to->kind == TypeKind::Pointer
+                    || (needs_lvalue && (to->kind == TypeKind::Int || to->kind == TypeKind::Float)));
+            }, category, unknown, needs_lvalue);
+            if (operand && operand->kind == IrKind::Placeholder) return operand;
+        }
+    }
     // The address of an overloaded name is selected where it is converted.
     if (op == UnOp::AddrOf && operand && operand->kind == IrKind::Placeholder
         && operand->overload_set != 0) return operand;
@@ -5342,7 +5392,22 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
                                     || base_probe->kind == TypeKind::Struct;
         const bool idx_indexable = idx_probe->kind == TypeKind::Array
                                    || idx_probe->kind == TypeKind::Pointer;
-        if (!base_indexable && idx_indexable) {
+        const auto to_pointer = [&](IrNodePtr& e, const Node& source) {   // #2764 — `x[1]`, `1[x]` with `operator int*()`
+            AstScalarCat category;
+            bool unknown = false;
+            e = class_operand_for_builtin(std::move(e), source, n, [](TypePtr to) {
+                return to && to->kind == TypeKind::Pointer && !to->member_of; }, category, unknown);
+        };
+        const bool base_class = base_probe->kind == TypeKind::Struct && base_probe->class_def;
+        const bool idx_class = idx_probe->kind == TypeKind::Struct && idx_probe->class_def;
+        bool index_is_pointer = !base_indexable && idx_indexable;
+        if ((base_class || (!base_indexable && idx_class)) && class_operands_convert_for_builtin(n)) {
+            const auto is_pointer = [&](const IrNodePtr& e) { return e && e->type && peel(e->type)->kind == TypeKind::Pointer; };
+            if (base_class) to_pointer(base, *n.children[0]);
+            if (!is_pointer(base) && idx_class) to_pointer(raw_idx, *n.children[1]);
+            index_is_pointer = !is_pointer(base) && (idx_indexable || is_pointer(raw_idx));
+        }
+        if (index_is_pointer) {
             std::swap(base, raw_idx);
             index_first = true;
         }
