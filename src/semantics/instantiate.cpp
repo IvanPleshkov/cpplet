@@ -11485,18 +11485,31 @@ bool has_decltype_template_argument(const Node& n, bool in_arguments) {
     });
 }
 
-// Is there an id of a variable template in `n`, outside the templates that it declares?
-bool has_variable_template_id(const Node& n) {
+// Does `n` name a local alias or constant, or something that is not bound?
+bool names_something_local(const Node& n) {
+    if (n.kind == NodeKind::NameRef) {
+        const Declaration* const d = n.resolved_decl;
+        if (!d) return true;
+        return (d->kind == DeclKind::Variable || (d->ast_node && ast_helpers::alias_target_of(*d->ast_node)))
+            && d->owning_scope && (d->owning_scope->kind == ScopeKind::Block || d->owning_scope->kind == ScopeKind::Function);
+    }
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && names_something_local(*c); });
+}
+
+// Is there an id of a variable template in `n`, outside the templates that it declares,
+// with such a name in its arguments?
+bool has_variable_template_id_over_local_names(const Node& n) {
     if (n.kind == NodeKind::TemplateDecl) return false;
-    if (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
+    if (n.kind == NodeKind::TemplateId && n.children.size() > 1 && n.children[0] && n.children[1]) {
         const Node* head = n.children[0].get();
         if (head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
             head = head->children.back().get();
         const Declaration* const d = head->resolved_decl;
-        if (d && d->is_template && d->kind == DeclKind::Variable) return true;
+        if (d && d->is_template && d->kind == DeclKind::Variable && names_something_local(*n.children[1])) return true;
     }
     return std::any_of(n.children.begin(), n.children.end(),
-                       [](const NodePtr& c) { return c && has_variable_template_id(*c); });
+                       [](const NodePtr& c) { return c && has_variable_template_id_over_local_names(*c); });
 }
 
 void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
@@ -13756,7 +13769,7 @@ Instance* materialize_one(const Node& template_decl,
     // `a` is bound to this instance's parameter.
     // `same<R, int>` after `using R = T;` waits in the same way: `R` is bound now.
     if (registry.root_ast()
-        && (has_decltype_template_argument(*inst->tree, false) || has_variable_template_id(*inst->tree)))
+        && (has_decltype_template_argument(*inst->tree, false) || has_variable_template_id_over_local_names(*inst->tree)))
         semantics::fold_variable_templates_in(*inst->tree, {registry.root_ast()}, &st);
 
     return inst;
