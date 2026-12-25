@@ -7564,16 +7564,16 @@ int rank_args_vec(const Declaration& cand,
     // Positions at or past the last declared param are matched by a
     // trailing `...`, if the candidate has one. They convert at
     // `kRankEllipsis` and are never type-checked ([expr.call]/12 only
-    // applies default argument promotions).
+    // applies default argument promotions). A braced list converts to a
+    // parameter alone ([over.ics.list]/12).
     const bool c_ellipsis = decl_has_c_ellipsis(cand);
     const int fixed_params = param_count(cand);
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (c_ellipsis && fixed_params >= 0
             && i >= static_cast<std::size_t>(fixed_params)) {
-            const int rank = args[i]->kind == NodeKind::InitList
-                ? list_argument_rank(kRankEllipsis, false) : kRankEllipsis;
-            if (out_ranks) out_ranks->push_back(rank);
-            total += rank;
+            if (args[i]->kind == NodeKind::InitList) return kRankIncompat;
+            if (out_ranks) out_ranks->push_back(kRankEllipsis);
+            total += kRankEllipsis;
             continue;
         }
         // w73 — an overload-set argument at a function-pointer
@@ -10256,10 +10256,9 @@ int rank_template_candidate(const Declaration& cand,
     // other viable overload outranks this one.
     if (c_ellipsis && pack_idx == SIZE_MAX && args.size() > head_count) {
         for (std::size_t i = head_count; i < args.size(); ++i) {
-            const int rank = args[i]->kind == NodeKind::InitList
-                ? list_argument_rank(kRankEllipsis, false) : kRankEllipsis;
-            if (out_ranks) out_ranks->push_back(rank);
-            total += rank;
+            if (args[i]->kind == NodeKind::InitList) return kRankIncompat;
+            if (out_ranks) out_ranks->push_back(kRankEllipsis);
+            total += kRankEllipsis;
         }
     }
     // Other pack-position args retain the historical zero cost once
@@ -12488,7 +12487,23 @@ ListConversion list_conversion(const Node& list, const Node& target,
         return result;
     }
     const Declaration* ctor = pick.concrete ? pick.concrete : pick.template_decl;
-    if (!ctor) return holds_object_of_class() ? unknown : result;
+    if (!ctor) {
+        if (holds_object_of_class()) return unknown;
+        // The implicit copy or move constructor takes what a conversion function makes of the element.
+        const Node* const only = list.children.size() == 1 ? list.children[0].get() : nullptr;
+        const NodePtr source = only && only->kind != NodeKind::InitList
+            ? infer_operand_type(*only, st, scope, registry) : nullptr;
+        const Declaration* const from = source ? class_of(*source, scope) : nullptr;
+        if (!from || verdict_is_closure_class(from) || object_has_no_conversion_function(*from, false, st))
+            return result;
+        const ListConversion copied = element(*only, *t, target_scope);
+        if (!direct || !copied.known || copied.rank != kRankIncompat) return copied;
+        // `T{x}` reads explicit conversion functions too ([over.match.copy]/1.2).
+        const bool lvalue = arg_category(*only, source.get(), st, scope) == refbind::Category::LValue;
+        return user_conversion_exists(*source, from, *t, cls, st, scope, lvalue,
+                                      (top_cv_quals(*source) & kCvConst) != 0, /*to_lvalue_ref=*/false,
+                                      /*allow_explicit=*/true, nullptr, /*ranking=*/true) ? unknown : copied;
+    }
     result.rank = kRankUserConversion;
     // `explicit(c)` is `c`'s value for the selected specialisation, or for
     // the instance the constructor is a member of ([dcl.fct.spec]/4), not
@@ -12507,6 +12522,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
     if (is_explicit && !direct)
         result.error = kExplicitListCtor;
     if (ctor->is_deleted) result.error = "deleted constructor in a braced argument";
+    else if (scope && selected_conversion_provably_inaccessible(*ctor, scope))
+        result.error = "inaccessible constructor in a braced argument";
     NodePtr signature;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const Node* const pt = chosen_param_type(pick, i, st, signature);
@@ -30623,14 +30640,33 @@ struct ArgumentSequence {
     const Declaration* conversion = nullptr;
     StandardSequence standard;
     bool null_pointer = false;   // a null pointer conversion, or `{}`
+    bool to_list = false;        // a list converts to a `std::initializer_list`
 };
 
-// A braced list of literals ([over.ics.list]). A parameter of an array type or a
-// `std::initializer_list` is not compared.
+ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& pt, SymbolTable& st,
+                                   const Scope* scope, const Scope* param_scope);
+
+// A braced list of literals or of one element ([over.ics.list]). A parameter of an array type, or a
+// `std::initializer_list` for several elements, is not compared.
 ArgumentSequence list_sequence(const Node& list, const Node& pt, SymbolTable& st, const Scope* scope,
                                const Scope* param_scope) {
     const InstanceRegistry* const registry = st.instance_registry();
     ArgumentSequence out;
+    if (const Node* const one = list.children.size() == 1 ? list.children[0].get() : nullptr;
+        one && one->kind != NodeKind::InitList && one->kind != NodeKind::PackExpansion
+        && one->kind != NodeKind::DesignatedInit) {
+        // The conversion of the element is the one of the list (/6, /10).
+        const Node* const element = initializer_list_element(pt, st, param_scope, registry);
+        const std::optional<TypeShape> to = element ? std::nullopt : type_shape(*peel_ref_cv(pt).core, st, param_scope);
+        if (element || (to && !to->array() && !to->function() && !(to->levels.size() == 1 && to->is_class)
+                        && !is_value_literal(*one))) {
+            const NodePtr type = infer_operand_type(*one, st, scope, registry);
+            if (!type) return out;
+            out = argument_sequence(*one, *type, element ? *element : pt, st, scope, param_scope);
+            out.to_list = element != nullptr;
+            return out;
+        }
+    }
     if (!std::all_of(list.children.begin(), list.children.end(),
                      [](const NodePtr& c) { return c && is_value_literal(*c); })
         || initializer_list_element(pt, st, param_scope, registry)) return out;
@@ -30701,6 +30737,7 @@ ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& 
 // [over.ics.rank]/2, /3.3: -1 where `a` is the better one, 1 where `b` is, 0 where neither.
 int compare_argument_sequences(const ArgumentSequence& a, const ArgumentSequence& b, SymbolTable& st) {
     if (!a.conversion != !b.conversion) return a.conversion ? 1 : -1;
+    if (a.to_list != b.to_list) return a.to_list ? -1 : 1;   // /3.1
     // `int*` and `const int*` for a `nullptr`: there is no qualification conversion ([conv.ptr]/1).
     if (a.null_pointer && b.null_pointer && !(a.standard.reference && b.standard.reference)) return 0;
     return a.conversion == b.conversion ? compare_standard_sequences(a.standard, b.standard, st) : 0;
@@ -32612,18 +32649,33 @@ bool parenthesized_list_refused(const Node& list, const Node& type, const Declar
     std::vector<const Declaration*> ctors = class_constructor_candidates(cls, &st, 0, &complete);
     if (!complete || std::any_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
             return d->owning_scope != cls.introduced_scope; })) return false;
+    ctors.erase(std::remove_if(ctors.begin(), ctors.end(), [&](const Declaration* c) {
+        const Node* const p = c->is_template ? nullptr : param_type_at(*c, 0);
+        return p && p->kind == NodeKind::ReferenceType && !p->children.empty() && p->children[0]
+            && class_decl_for_type(*p->children[0], st, c->owning_scope, registry) == &cls;
+    }), ctors.end());
     PickProbe probe;
     const PickResult pick = pick_best(ctors, {&list}, st, scope, nullptr, registry, &probe);
     if (probe.undecided) return false;
-    if (probe.ambiguous) return true;
+    if (probe.ambiguous || (!pick.concrete && !pick.template_decl && probe.viable > 1)) return true;
     if (const Declaration* winner = pick.template_decl ? pick.template_decl : pick.concrete) {
         const Node* const p = param_type_at(*winner, 0);
         if (p && !pick.template_decl
             && braced_argument_initialization_error(list, *p, st, scope, winner->owning_scope, registry)) return true;
+        if (!p || pick.template_decl) return false;
+        const Scope* const ps = winner->owning_scope;
+        const bool takes_list = initializer_list_element(*p, st, ps, registry) != nullptr;
         // The copy of what the list makes would be a worse one.
-        return p && names_scalar_type(p, st, winner->owning_scope, /*enums=*/true)
+        if ((takes_list || names_scalar_type(p, st, ps, /*enums=*/true))
             && (winner->is_deleted || winner->access == Declaration::Access::Private
-                || winner->access == Declaration::Access::Protected);
+                || winner->access == Declaration::Access::Protected)) return true;
+        if (takes_list) return false;
+        // The list makes the parameter and an object to copy, each by a user-defined conversion: neither
+        // is the better one ([over.ics.rank]/3).
+        const ListConversion taken = list_conversion(list, *p, st, scope, ps, registry);
+        if (!taken.known || taken.rank != kRankUserConversion) return false;
+        const ListConversion made = list_conversion(list, type, st, scope, scope, registry);
+        return made.known && !made.error && made.rank == kRankUserConversion;
     }
     if (probe.viable != 0) return false;
     const auto refused = [&](const Node& l, bool direct, bool also_error) {
@@ -32708,7 +32760,11 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
             const ListConversion made = list_conversion(args, type, st, scope, scope, registry, /*direct=*/true);
             return made.known && !made.error && made.rank == kRankIncompat;
         }
-        if (class_may_take_a_list(*cls, st)) return false;
+        if (class_may_take_a_list(*cls, st)) {
+            UnevaluatedOperandScope unevaluated(scope);
+            const ListConversion made = list_conversion(args, type, st, scope, scope, registry, /*direct=*/true);
+            return made.known && (made.error || made.rank == kRankIncompat);
+        }
     }
     std::vector<NodePtr> owned;
     std::vector<const Node*> types;

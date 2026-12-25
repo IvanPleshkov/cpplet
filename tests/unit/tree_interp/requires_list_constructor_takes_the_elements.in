@@ -1,0 +1,54 @@
+// 42: `T{x}` in a requirement and in a signature asks the constructors that take a
+// `std::initializer_list` first, then the others ([over.match.list]/1).
+#include <initializer_list>
+struct None {};
+struct ToInt { operator int() const; };
+struct Ints { Ints(std::initializer_list<int>); };
+struct Text { Text(std::initializer_list<int>); Text(const char*); };
+struct Barred { Barred(std::initializer_list<int>) = delete; Barred(const char*); Barred(int); };
+struct Hidden { Hidden(double); private: Hidden(std::initializer_list<int>); };
+struct Two { Two(std::initializer_list<int>); Two(std::initializer_list<double>); };
+struct Any { Any(...); };
+struct One { One(int); };
+struct OnlyExplicit { explicit OnlyExplicit(int); };
+struct Made; struct Num { Num(int); Num(const char*); };
+struct Made { operator Num() const; };
+struct Nums { Nums(std::initializer_list<Num>); };
+
+template <class T> T&& dv();
+template <class T, class U> constexpr bool braced = requires { T{dv<U>()}; };
+template <class T, class U> constexpr bool braced_two = requires { T{dv<U>(), dv<U>()}; };
+template <class T, class U> constexpr bool inner = requires { T{{dv<U>()}}; };
+template <class T, class U> constexpr bool called = requires { T({dv<U>()}); };
+template <class T, class U> constexpr bool made_new = requires { new T{dv<U>()}; };
+template <class T, class U, class = void> constexpr bool signature = false;
+template <class T, class U> constexpr bool signature<T, U, decltype((void)T{dv<U>()})> = true;
+
+void ints(std::initializer_list<int>);
+void ints(std::initializer_list<double>);
+void rest(...);
+template <class U> constexpr bool to_ints = requires { ints({dv<U>()}); };
+template <class U> constexpr bool to_rest = requires { rest({dv<U>()}); };
+
+int main() {
+    if (!braced<Ints, int> || !braced<Ints, ToInt> || !braced_two<Ints, char>) return 50;
+    if (braced<Ints, None> || braced<Ints, const char*> || braced_two<Ints, None>) return 51;
+    if (braced<Ints, double> || braced<Ints, long long>) return 52;            // they narrow
+    if (!braced<Text, const char*> || braced_two<Text, const char*>) return 53;
+    if (braced<Barred, int> || called<Barred, int> || !braced<Barred, const char*>) return 54;
+    if (braced<Hidden, int> || braced<Hidden, double>) return 55;
+    if (made_new<Ints, None> || !made_new<Ints, int>) return 56;
+    if (signature<Ints, None> || !signature<Ints, int> || signature<Ints, double>) return 57;
+    // Two list constructors that take the element equally well.
+    if (braced<Two, long> || called<Two, long> || !braced<Two, int> || !called<Two, double>) return 58;
+    // A list converts to a parameter, never to `...`.
+    if (inner<Any, int> || inner<Any, None> || !braced<Any, None>) return 59;
+    if (to_rest<int> || to_rest<None>) return 60;
+    if (to_ints<long> || !to_ints<int> || !to_ints<float>) return 61;
+    // `{x}` makes the `int` and a `One` to copy, each by a user-defined conversion.
+    if (called<One, ToInt> || !called<One, int> || !braced<One, ToInt>) return 62;
+    if (!called<OnlyExplicit, ToInt>) return 63;
+    // The copy constructor takes what the conversion function makes.
+    if (!braced<Num, Made> || !called<Num, Made> || !inner<Nums, Made>) return 64;
+    return 42;
+}
