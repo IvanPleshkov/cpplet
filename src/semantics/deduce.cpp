@@ -5405,6 +5405,33 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
     return V::BuiltinIfWellFormed;
 }
 
+// The class `cls` as a type: its name, for an instance of a class template with the
+// arguments ([temp.local]/1). #2257: a name spelling the registry key hides them from the
+// deduction of `C<T>`, from the associated types of ADL and from `types_equal`.
+static NodePtr named_class(const Declaration& cls, const Node& at) {
+    const auto node = [&](NodeKind kind) {
+        auto n = std::make_unique<Node>();
+        n->kind = kind;
+        n->start_loc = at.start_loc;
+        n->end_loc = at.end_loc;
+        return n;
+    };
+    NodePtr name = node(NodeKind::NameRef);
+    name->text = cls.name;
+    name->resolved_decl = const_cast<Declaration*>(&cls);
+    // The class's own translation unit is asking: another one may hold a
+    // class of the same name in its unnamed namespace.
+    if (cls.ast_node) name->tu_index = cls.ast_node->tu_index;
+    if (!cls.specialization_of || !cls.specialization_args) return name;
+    name->text = cls.specialization_of->name;
+    name->resolved_decl = cls.specialization_of;
+    NodePtr id = node(NodeKind::TemplateId);
+    id->resolved_decl = const_cast<Declaration*>(&cls);
+    id->children.push_back(std::move(name));
+    id->children.push_back(deep_copy(*cls.specialization_args));
+    return id;
+}
+
 NodePtr infer_this_type(const Node& source, const Scope* scope) {
     // #1703 — a `this` the USER wrote inside a hoisted closure class is
     // the enclosing object's: [expr.prim.lambda.closure]/12 types `this`
@@ -5437,32 +5464,7 @@ NodePtr infer_this_type(const Node& source, const Scope* scope) {
         }
         if (s->kind != ScopeKind::Class || !s->owning_decl
             || s->owning_decl->name.empty()) continue;
-        auto object = std::make_unique<Node>();
-        object->kind = NodeKind::NameRef;
-        object->text = s->owning_decl->name;
-        object->resolved_decl = const_cast<Declaration*>(s->owning_decl);
-        // The class's own translation unit is asking: another one may hold a
-        // class of the same name in its unnamed namespace.
-        if (s->owning_decl->ast_node) object->tu_index = s->owning_decl->ast_node->tu_index;
-        object->start_loc = source.start_loc;
-        object->end_loc = source.end_loc;
-        // #2257: the injected name of a concrete class-template
-        // instance must retain its arguments. A NameRef spelling the
-        // registry key hides them from function-template deduction and
-        // ADL's associated template-argument types.
-        const Declaration* cls = s->owning_decl;
-        if (cls->specialization_of && cls->specialization_args) {
-            object->text = cls->specialization_of->name;
-            object->resolved_decl = cls->specialization_of;
-            auto tid = std::make_unique<Node>();
-            tid->kind = NodeKind::TemplateId;
-            tid->start_loc = source.start_loc;
-            tid->end_loc = source.end_loc;
-            tid->resolved_decl = const_cast<Declaration*>(cls);
-            tid->children.push_back(std::move(object));
-            tid->children.push_back(deep_copy(*cls->specialization_args));
-            object = std::move(tid);
-        }
+        NodePtr object = named_class(*s->owning_decl, source);
         auto qualify = [&](KeywordId cv) {
             auto q = std::make_unique<Node>();
             q->kind = NodeKind::QualifiedType;
@@ -6867,14 +6869,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         // the IR parameter type equals the FuncAddr
                         // argument's.
                         stamp_member_fn_quals_from_decl(*inner_ty, *member);
-                        const Declaration* owner =
-                            member->owning_scope->owning_decl;
-                        auto cls = std::make_unique<Node>();
-                        cls->kind = NodeKind::NameRef;
-                        cls->text = owner->name;
-                        cls->resolved_decl = owner;
-                        cls->start_loc = expr.start_loc;
-                        cls->end_loc = expr.end_loc;
+                        auto cls = named_class(*member->owning_scope->owning_decl, expr);
                         auto mp = std::make_unique<Node>();
                         mp->kind = NodeKind::MemberPointerType;
                         mp->start_loc = expr.start_loc;

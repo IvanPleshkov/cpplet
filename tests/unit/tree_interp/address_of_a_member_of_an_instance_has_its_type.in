@@ -1,0 +1,40 @@
+// [expr.unary.op]/3: `&V<int>::i` has type `int V<int>::*`. The class was kept as the bare
+// name of the instance, so `is_same` was false and no `T` was deduced from the pair.
+template <class, class> struct same { static const bool v = false; };
+template <class T> struct same<T, T> { static const bool v = true; };
+#define SAME(...) (same<__VA_ARGS__>::v)
+
+template <class T> struct V {
+    T i;
+    T* p;
+    T get(T k) const { return i + k; }
+    struct In { T q; };
+};
+template <> struct V<long> { long i; };
+
+template <class T> int one_type(T, T) { return 1; }
+template <class A, class B> int one_type(A, B) { return 0; }
+template <class T, class C> int member_of(T C::*, C c) { return sizeof(T) == sizeof c.i; }
+template <class M, class T> struct Class { static const int v = 0; };
+template <class M, class T> struct Class<M V<T>::*, T> { static const int v = 1; };
+template <class M> struct Of { M m; };
+
+int main() {
+    if (!SAME(decltype(&V<int>::i), int V<int>::*)) return 50;
+    if (!SAME(decltype(&V<int>::p), int* V<int>::*)) return 51;
+    if (!SAME(decltype(&V<int>::get), int (V<int>::*)(int) const)) return 52;
+    if (!SAME(decltype(&V<int>::In::q), int V<int>::In::*)) return 53;
+    if (!SAME(decltype(&V<long>::i), long V<long>::*)) return 54;
+    if (SAME(decltype(&V<int>::i), int V<char>::*)) return 55;
+    auto p = &V<int>::i;
+    int V<int>::* q = p;
+    if (!SAME(decltype(p), decltype(q)) || p != q) return 56;
+    if (one_type(&V<int>::i, q) != 1 || one_type(&V<int>::p, q) != 0) return 57;
+    if (member_of(&V<int>::i, V<int>{3, nullptr}) != 1) return 58;
+    if (Class<decltype(&V<int>::i), int>::v != 1 || Class<decltype(&V<int>::i), char>::v != 0) return 59;
+    Of<decltype(&V<int>::i)> a{p};
+    Of<int V<int>::*> b = a;
+    V<int> v{7, nullptr};
+    if (v.*b.m != 7) return 60;
+    return 42;
+}
