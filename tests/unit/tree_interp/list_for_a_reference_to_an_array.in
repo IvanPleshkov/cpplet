@@ -1,0 +1,115 @@
+// A reference to an array binds a temporary array that the braced list makes
+// ([dcl.init.list]/3.9): the parameter of a constructor and of a function. The
+// elements the list leaves out are value-initialized; the array ends with the
+// full-expression.
+#include <new>
+int live = 0;
+struct K {
+    int k;
+    K(int a = 9) : k(a) { ++live; }
+    K(const K& o) : k(o.k) { ++live; }
+    ~K() { --live; }
+};
+struct T {
+    int q;
+    T(const int (&a)[2]) : q(a[0] * 10 + a[1]) {}
+    T() : q(1) {}
+    T(int a, int b) : q(a + b) {}
+};
+struct KA {
+    int q;
+    KA(const K (&a)[2], int z = 0) : q(a[0].k * 10 + a[1].k + z + 100 * live) {}
+};
+struct R {
+    int q;
+    R(int (&&a)[2]) : q(a[0]) { a[0] = 0; }
+};
+struct S {
+    int q;
+    S(const char (&a)[4]) : q(a[1] - 'a') {}
+};
+struct N {   // binds no temporary
+    int q;
+    N(int (&a)[2]) : q(a[1]) {}
+    N(int a, int b) : q(a * b) {}
+};
+int f(const int (&a)[2]) { return a[0] * 10 + a[1]; }
+int g(const int (&)[2]) { return 7; }
+int g(long) { return 8; }
+int h(const int (&a)[2][2]) { return a[0][0] * 10 + a[1][1]; }
+int kf(const K (&a)[2]) { return a[0].k * 10 + a[1].k; }
+int take(T t) { return t.q; }
+int taker(const T& t) { return t.q; }
+T r12() { return {{1, 2}}; }
+T r0() { return {{}}; }
+T r3() { return {{3}}; }
+template <class X> X made() { return {{1, 2}}; }
+struct M { T t; T u; M() : t({1, 2}), u{{3, 4}} {} };
+struct B : T { B() : T({1, 2}) {} };
+struct D { T t = T({1, 2}); T u{{3}}; KA k{{{1}, {2}}}; };
+T gt({1, 2});
+T gu = {{1, 2}};
+KA gk({1, 2});
+int global_objects = live;
+
+int main() {
+    if (global_objects != 0) return 50;
+    if (gt.q != 12 || gu.q != 12 || gk.q != 212) return 51;
+    if (r12().q != 12) return 52;
+    if (r0().q != 0) return 53;
+    if (r3().q != 30) return 54;
+    if (made<T>().q != 12) return 55;
+    if (take({{1, 2}}) != 12 || taker({{1, 2}}) != 12) return 56;
+    if (take({{}}) != 0 || taker({{4}}) != 40) return 57;
+    T* p = new T{{1, 2}};
+    if (p->q != 12) return 58;
+    delete p;
+    p = new T({1, 2});
+    if (p->q != 12) return 59;
+    delete p;
+    T t;
+    t = {{1, 2}};
+    if (t.q != 12) return 60;
+    t = {{}};
+    if (t.q != 0) return 61;
+    T a({1, 2});
+    if (a.q != 12) return 62;
+    T b{{1, 2}};
+    if (b.q != 12) return 63;
+    T c = {{1, 2}};
+    if (c.q != 12) return 64;
+    if (T({1, 2}).q != 12 || T{{1, 2}}.q != 12) return 65;
+    static T s({7});
+    if (s.q != 70) return 66;
+    alignas(T) char buf[sizeof(T)];
+    if ((::new ((void*)buf) T({1, 2}))->q != 12) return 67;
+    if (M().t.q != 12 || M().u.q != 34) return 68;
+    if (B().q != 12) return 69;
+    {
+        D d;
+        if (d.t.q != 12 || d.u.q != 30 || d.k.q != 212) return 70;
+    }
+    if (live != 0) return 71;
+    {
+        KA k({1, 2}, 5);
+        if (k.q != 217 || live != 0) return 72;
+        KA l = {{{4}}};
+        if (l.q != 249 || live != 0) return 73;
+        KA* m = new KA({{1}, {2}}, 0);
+        if (m->q != 212 || live != 0) return 74;
+        delete m;
+    }
+    if (R({5, 6}).q != 5) return 75;
+    if (S({'a', 'b', 'c'}).q != 1 || S({"abc"}).q != 1) return 76;
+    if (N({1, 2}).q != 2) return 77;
+    int e[2] = {4, 5};
+    if (T({e}).q != 45) return 78;
+    if (f({1, 2}) != 12 || f({}) != 0 || f({3}) != 30 || f({e}) != 45) return 79;
+    if (g({1, 2}) != 7 || g({1}) != 7) return 80;
+    if (h({{1, 2}, {3, 4}}) != 14 || h({{1}}) != 10) return 81;
+    if (kf({1, 2}) != 12 || kf({{4}}) != 49) return 82;
+    if (live != 0) return 83;
+    T two[2] = {T({1, 2}), {{3, 4}}};
+    if (two[0].q != 12 || two[1].q != 34) return 84;
+    return 42;
+}

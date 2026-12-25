@@ -1831,8 +1831,10 @@ private:
     void build_deferred_brace_args(std::vector<IrNodePtr>& arg_irs,
                                    const std::vector<const Node*>& arg_asts,
                                    const Function& ctor);
+    // `param`: the parameter itself, where the caller has it. Its written type
+    // tells `int (&)[2]`, which binds no temporary, from `const int (&)[2]`.
     IrNodePtr build_brace_list_for_param(const Node& list,
-                                         TypePtr param_full);
+                                         TypePtr param_full, const Variable* param = nullptr);
     // #2933 — [dcl.init.list]/3.10: a reference to a NON-CLASS type `U`
     // list-initialised from ONE element of a class type (never
     // reference-related to `U`) binds a temporary `U` copy-list-

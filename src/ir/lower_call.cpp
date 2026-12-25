@@ -2913,9 +2913,10 @@ void Lowerer::build_deferred_brace_args(
                 TypePtr pt = ctor.params[k]->type;
                 if (pt->kind == TypeKind::Reference && pt->pointee)
                     pt = pt->pointee;
-                if (callable_select::is_initializer_list_type(pt)) {
+                if (callable_select::is_initializer_list_type(pt)
+                    || pt->kind == TypeKind::Array) {
                     if (IrNodePtr built = build_brace_list_for_param(
-                            *arg_asts[i], ctor.params[k]->type)) {
+                            *arg_asts[i], ctor.params[k]->type, ctor.params[k].get())) {
                         arg_irs[i] = std::move(built);
                     }
                     continue;
@@ -2959,7 +2960,8 @@ void Lowerer::build_deferred_brace_args(
             param_type = ctor.params[pidx]->type;
         }
         if (IrNodePtr built =
-                build_brace_list_for_param(*arg_asts[i], param_type)) {
+                build_brace_list_for_param(*arg_asts[i], param_type,
+                                           param_type ? ctor.params[pidx].get() : nullptr)) {
             arg_irs[i] = std::move(built);
         } else if (!arg_irs[i]) {
             arg_irs[i] = lower_expr(*arg_asts[i]);
@@ -7866,6 +7868,34 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     return true;
 }
 
+// Is `param` declared an lvalue reference to an array of elements that are not
+// const? A positive answer only: an alias or a template parameter gives none.
+static bool refers_to_mutable_array(const Variable* param) {
+    const Node* t = param && param->ast_back && !param->ast_back->children.empty()
+        ? param->ast_back->children[0].get() : nullptr;
+    if (!t || t->kind != NodeKind::ReferenceType || t->punct_id != PunctuatorId::Amp) return false;
+    do t = t->children.empty() ? nullptr : t->children[0].get();
+    while (t && t->kind == NodeKind::ArrayType);
+    return t && (t->kind == NodeKind::PointerType
+                 || (t->kind == NodeKind::BuiltinType && t->keyword_id != KeywordId::Auto)
+                 || (t->kind == NodeKind::NameRef && t->resolved_decl
+                     && t->resolved_decl->kind == DeclKind::Type && t->resolved_decl->ast_node
+                     && (t->resolved_decl->ast_node->kind == NodeKind::ClassDecl
+                         || t->resolved_decl->ast_node->kind == NodeKind::EnumDecl)));
+}
+
+// May the list initialize a parameter of the array type `t`? Not with more
+// clauses than elements, nor with elided braces ([over.ics.list]/6).
+static bool list_fits_array(const Node& list, TypePtr t) {
+    if (list.children.size() > static_cast<std::size_t>(t->array.size)) return false;
+    const TypePtr elem = t->array.elem;
+    return !elem || elem->kind != TypeKind::Array
+        || std::all_of(list.children.begin(), list.children.end(), [&](const NodePtr& c) {
+               return c && (c->kind == NodeKind::StringLit
+                            || (c->kind == NodeKind::InitList && list_fits_array(*c, elem)));
+           });
+}
+
 // #1290 / #1285 — the ONE brace-list-at-a-PARAMETER route, lifted out
 // of `lower_call_args` so the OVERLOADED-OPERATOR call route can ask
 // the same question. `x = {…}` on a class with a user-declared
@@ -7892,7 +7922,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
 // Returns nullptr when none of those apply, leaving the caller on its
 // own generic path. #1052: ONE selection, no second copy.
 IrNodePtr Lowerer::build_brace_list_for_param(const Node& list,
-                                              TypePtr param_full) {
+                                              TypePtr param_full, const Variable* param) {
     TypePtr param_t = param_full;
     if (param_t && param_t->kind == TypeKind::Reference
         && param_t->pointee) {
@@ -8044,6 +8074,14 @@ IrNodePtr Lowerer::build_brace_list_for_param(const Node& list,
         z->bool_value = false;
         z->type = param_t;
         return z;
+    }
+    // [dcl.init.list]/3.9 — a reference to an array binds a temporary array
+    // that the list initialises: `T(const int (&a)[2])` from `T({1, 2})`.
+    if (param_full && param_full->kind == TypeKind::Reference && param_t
+        && param_t->kind == TypeKind::Array && param_t->array.size > 0
+        && list_fits_array(list, param_t) && !refers_to_mutable_array(param)
+        && !lone_element_is_object_of(list, param_t)) {
+        return array_list_temporary(list, param_t);
     }
     return nullptr;
 }
@@ -8351,7 +8389,7 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
             && callee && pidx < callee->params.size()) {
             const Variable* p = callee->params[pidx].get();
             if (auto built = build_brace_list_for_param(
-                    *a, p ? p->type : TypePtr{})) {
+                    *a, p ? p->type : TypePtr{}, p)) {
                 call_out.children.push_back(
                     pass_arg(std::move(built), pt, *a,
                              InitCategory::AsWritten, callee, pidx));
