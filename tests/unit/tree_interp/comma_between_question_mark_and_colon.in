@@ -1,0 +1,36 @@
+// What stands between `?` and `:` is an expression, with comma operators as well
+// ([expr.cond]/1). 42 = passed.
+int seen = 0;
+int f(int k) { seen = seen * 10 + k; return k; }
+int two(int a, int b) { return a * 10 + b; }
+int by_default(int a, int b = true ? 1, 4 : 0) { return a + b; }
+template <int A> int g() { return A; }
+template <class T> T h(T c, T z) { return c ? T(1), z : T(); }
+struct S { int m; S(int c) : m(c ? 1, 7 : 0) {} };
+
+int main() {
+    int c = 1, z = 7;
+    int* p = &z;
+    int r = c ? f(1), z : 0, q = 2;
+    if (r != 7 || q != 2 || seen != 1) return 50;
+    if ((c ? f(2), f(3), f(4), z : 3) != 7 || seen != 1234) return 51;
+    if ((!c ? f(5), z : 3) != 3 || seen != 1234) return 52;
+    if ((c ? f(5), c ? f(6), z : 2 : 3) != 7 || seen != 123456) return 53;
+    if ((!c ? 1 : c ? 2, 3 : z) != 3) return 54;
+    if (two(c ? *p, z : 0, 5) != 75) return 55;
+    int a[] = {c ? -z, z : 0, 5};
+    if (sizeof a != 2 * sizeof(int) || a[0] != 7) return 56;
+    c ? q = 40, z = 2 : 0;
+    if (q != 40 || z != 2) return 57;
+    c ? q = 41, z = 3 : z = 9;
+    if (q != 41 || z != 3) return 58;
+    if ((c ? z < 3, z > 4 ? 1 : 2 : 0) != 2) return 59;
+    if ((c ? g<3>(), g<4>() : 0) != 4) return 60;
+    auto l = [=, y = c ? z, z + 1 : 0] { return y; };
+    if (l() != 4) return 61;
+    if (by_default(1) != 5 || h(1, 6) != 6 || h(0, 6) != 0 || S(1).m != 7 || S(0).m != 0) return 62;
+    for (int i = c ? ++z, 0 : 1; i < 1; ++i) q = z;
+    if (q != 4) return 63;
+    if (c ? void(z), z == 4 : false) return 42;
+    return 64;
+}

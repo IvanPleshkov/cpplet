@@ -434,6 +434,8 @@ RuleSet build_rules() {
     // `ternary-expr` after `binary-op` so `a < b ? c : d` parses with
     // the comparison folded first into the ternary's condition slot.
     rs.add(make_ternary_expr_rule());
+    // `c ? a, b : d`: gives that rule its one operand.
+    rs.add(make_ternary_comma_rule());
     // `ternary-reassoc` repairs the residue when that race goes the
     // other way and the ternary captured only the tail of its
     // condition (`X::v == 3 && q == 1 ? a : b`). Registered right

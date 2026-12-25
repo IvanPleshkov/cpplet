@@ -102,6 +102,7 @@ RulePtr make_typeid_expr_rule();
 RulePtr make_decltype_expr_rule(bool pending_operand = false);
 RulePtr make_underlying_type_rule();
 RulePtr make_ternary_expr_rule();
+RulePtr make_ternary_comma_rule();
 RulePtr make_ternary_reassoc_rule();
 
 RulePtr make_param_list_rule();

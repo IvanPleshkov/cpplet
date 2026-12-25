@@ -54,6 +54,36 @@ public:
     }
 };
 
+// `? E, E [,:]` → `? CommaExpr(E, E) [,:]`, a pair at a time: what stands
+// between `?` and `:` is an expression ([expr.cond]/1), the comma operator
+// included. No `,` behind a `?` separates anything else before the `:` comes.
+class TernaryCommaRule : public Rule {
+public:
+    std::string_view name() const override { return "ternary-comma"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_expr_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Comma; }
+    std::size_t lookforward() const override { return 4; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* first = peek(p, i);
+        const Node* second = peek(p, i, 2);
+        const Node* after = peek(p, i, 3);
+        if (!first || !is_expr_kind(first->kind) || !is_punct(peek(p, i, 1), PunctuatorId::Comma)
+            || !second || !is_expr_kind(second->kind)
+            || (!is_punct(after, PunctuatorId::Comma) && !is_punct(after, PunctuatorId::Colon))
+            || i == 0 || !is_punct(peek(p, i, -1), PunctuatorId::Question)) return {};
+        const std::size_t last = index_alive_offset(p, i, 2);
+        auto rep = fresh(NodeKind::CommaExpr, *first, *second);
+        if (first->kind == NodeKind::CommaExpr) {   // the pairs before; one in parentheses is a ParenExpr
+            for (auto& c : p.children[i]->children) rep->children.push_back(std::move(c));
+        } else {
+            rep->children.push_back(std::move(p.children[i]));
+        }
+        rep->children.push_back(std::move(p.children[last]));
+        return {last + 1 - i, std::move(rep)};
+    }
+};
+
 // `BinaryOp(op, L, TernaryExpr(C, T, E))` → `TernaryExpr(BinaryOp(op,
 // L, C), T, E)`, and the same rotation for a prefix
 // `UnaryOp(op, TernaryExpr(C, T, E))` → `TernaryExpr(UnaryOp(op, C),
@@ -190,6 +220,7 @@ private:
 }  // namespace
 
 RulePtr make_ternary_expr_rule() { return std::make_unique<TernaryExprRule>(); }
+RulePtr make_ternary_comma_rule() { return std::make_unique<TernaryCommaRule>(); }
 RulePtr make_ternary_reassoc_rule() {
     return std::make_unique<TernaryReassocRule>();
 }
