@@ -1,0 +1,87 @@
+// A member alias of a class or an enumeration that the class, or a class around it,
+// declares names that class ([dcl.typedef]/2, [temp.type]): `Al<int>::d` is `Al<int>::M`.
+template <class T, class U> struct Same { static constexpr bool v = false; };
+template <class T> struct Same<T, T> { static constexpr bool v = true; };
+template <class X> struct Count { static int n; };
+template <class X> int Count<X>::n = 3;
+
+template <class T> struct Al {
+    struct M { T a; struct K {}; using k = K; };
+    enum class E : char { a, b };
+    template <class U> struct R {};
+    using d = M;
+    using p = const M*;
+    using e = E;
+    using r = R<T>;
+    using k = typename M::K;
+    using far = k*;
+    struct N { using s = M; using f = M& (*)(E, const M&); struct I { using s = M; using n = N; }; };
+    template <class U> struct W { using s = M; };
+    d make() { return {5}; }
+};
+template <class T> struct Al<T*> { struct M {}; using d = M; struct N { using s = M; }; };
+template <> struct Al<char> { struct M {}; using d = M; };
+
+template <class T> struct Base { struct M {}; };
+template <class T> struct Derived : Base<T> { using d = typename Base<T>::M; using own = typename Derived::M; };
+
+struct P {
+    struct M { int a; using w = int; };
+    enum E { x, y };
+    using ptr = M*;
+    template <class T> struct R {};
+    struct N {
+        using s = M;
+        using w = M::w;
+        using e = E;
+        using q = ptr;
+        using r = R<int>;
+        using f = M (*)(ptr, const M&);
+        struct I { using s = M; using n = N; };
+    };
+};
+namespace q {
+struct M {};
+struct Al { struct M {}; struct N { using s = M; }; };
+using X = Same<Al::N::s, Al::M>;
+}
+namespace {
+struct Hidden { struct M {}; struct N { using s = M; }; };
+}
+template <class T> constexpr bool in_template() { return Same<typename Al<T>::N::s, typename Al<T>::M>::v; }
+
+int main() {
+    using A = Al<int>;
+    if (!Same<Al<int>::d, Al<int>::M>::v || Same<Al<int>::d, Al<long>::M>::v || !Same<A::d, Al<int>::M>::v) return 50;
+    if (!Same<Al<int>::p, const Al<int>::M*>::v || !Same<Al<int>::e, Al<int>::E>::v) return 51;
+    if (!Same<Al<int>::r, Al<int>::R<int>>::v || Same<Al<int>::r, Al<int>::R<long>>::v) return 52;
+    if (!Same<Al<int>::k, Al<int>::M::K>::v || !Same<Al<int>::M::k, Al<int>::M::K>::v) return 53;
+    if (!Same<Al<int>::far, Al<int>::M::K*>::v) return 54;
+    if (!Same<Al<int>::N::s, Al<int>::M>::v || !Same<Al<int>::N::I::s, Al<int>::M>::v) return 55;
+    if (!Same<Al<int>::N::f, Al<int>::M& (*)(Al<int>::E, const Al<int>::M&)>::v) return 56;
+    if (!Same<Al<int>::N::I::n, Al<int>::N>::v || !Same<Al<int>::W<char>::s, Al<int>::M>::v) return 57;
+    if (!Same<Al<int*>::d, Al<int*>::M>::v || !Same<Al<int*>::N::s, Al<int*>::M>::v) return 58;
+    if (!Same<Al<char>::d, Al<char>::M>::v || Same<Al<char>::d, Al<int>::M>::v) return 59;
+    if (!Same<Derived<int>::d, Base<int>::M>::v || !Same<Derived<int>::own, Base<int>::M>::v) return 60;
+    using N = Al<int>::N;
+    if (!Same<N::s, Al<int>::M>::v || !in_template<int>() || !in_template<long*>()) return 61;
+    // One class, one static member.
+    Count<Al<long>::d>::n = 5;
+    if (Count<Al<long>::M>::n != 5 || Count<Al<int>::M>::n != 3) return 62;
+    Count<P::N::s>::n = 6;
+    if (Count<P::M>::n != 6) return 63;
+
+    if (!Same<P::N::s, P::M>::v || !Same<P::N::e, P::E>::v || !Same<P::N::w, int>::v) return 64;
+    if (!Same<P::N::q, P::M*>::v || !Same<P::N::r, P::R<int>>::v) return 65;
+    if (!Same<P::N::f, P::M (*)(P::M*, const P::M&)>::v) return 66;
+    if (!Same<P::N::I::s, P::M>::v || !Same<P::N::I::n, P::N>::v) return 67;
+    using PN = P::N;
+    if (!Same<PN::s, P::M>::v) return 68;
+    if (!q::X::v || !Same<q::Al::N::s, q::Al::M>::v || Same<q::Al::N::s, q::M>::v) return 69;
+    if (!Same<Hidden::N::s, Hidden::M>::v) return 70;
+
+    Al<int>::N::s x{4};
+    P::N::s y{7};
+    if (x.a + y.a + Al<int>().make().a != 16) return 71;
+    return 42;
+}

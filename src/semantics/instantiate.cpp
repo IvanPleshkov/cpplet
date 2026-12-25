@@ -851,6 +851,7 @@ bool is_default_filled(const Node& n) {
 // instance never lands. CB-74.
 NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st);
 bool tree_is_fully_reduced(const Node& n, SymbolTable* reducible_st);
+bool names_type_of_instance(const Node& path, SymbolTable& st);
 
 void reduce_typename_member_aliases(Node& n, SymbolTable& st) {
     for (auto& c : n.children) {
@@ -1610,7 +1611,25 @@ bool rehome_class_member_names(
     };
     // Is this NameRef a class-scope name the walk must re-home?
     // 0 = leave it, -1 = it cannot be carried (refuse), n = yes: a member of
-    // `cls` (1) or of the class n - 1 levels out.
+    // `cls` (1) or of the class n - 1 levels out; kByOwnPath = a type that a
+    // class around the plain class `cls` declares: `Al::M`, however `cls` is named.
+    constexpr int kByOwnPath = -2;
+    auto names_a_type = [](const Declaration& d) {
+        return d.kind == DeclKind::Type || d.kind == DeclKind::TypeAlias;
+    };
+    // The classes around `d`, each with its pin; empty when one has no name.
+    auto classes_around = [](const Declaration& d) {
+        std::vector<NodePtr> path;
+        for (const Scope* s = d.owning_scope; s && s->kind == ScopeKind::Class; s = s->parent) {
+            if (!s->owning_decl || s->owning_decl->name.empty()) return std::vector<NodePtr>{};
+            auto name = std::make_unique<Node>();
+            name->kind = NodeKind::NameRef;
+            name->text = s->owning_decl->name;
+            name->resolved_decl = s->owning_decl;
+            path.insert(path.begin(), std::move(name));
+        }
+        return path;
+    };
     // The tree is the target AFTER `substitute`: besides the class's
     // own names it holds the head's ARGUMENTS, spliced in whole — a
     // use-site `value_type` inside `vector<value_type>` is NOT
@@ -1648,7 +1667,7 @@ bool rehome_class_member_names(
         // name it) refuses; any other class's member came in with an
         // argument and stays as it is.
         for (const Scope* sc = cls.owning_scope; sc; sc = sc->parent) {
-            if (sc == pin->owning_scope) return -1;
+            if (sc == pin->owning_scope) return plain && names_a_type(*pin) ? kByOwnPath : -1;
         }
         return 0;
     };
@@ -1713,6 +1732,28 @@ bool rehome_class_member_names(
             const std::size_t level = injected_level(*c, p, i, owner);
             const bool injected = level != 0;
             const int v = injected ? static_cast<int>(level) : verdict(*c);
+            if (v == kByOwnPath) {
+                const Declaration* const pin = c->resolved_decl;
+                std::vector<NodePtr> path = classes_around(*pin);
+                if (path.empty()) {
+                    ok = false;
+                    return;
+                }
+                if (p.kind != NodeKind::QualifiedName) {
+                    auto qn = std::make_unique<Node>();
+                    qn->kind = NodeKind::QualifiedName;
+                    qn->start_loc = c->start_loc;
+                    qn->end_loc = c->end_loc;
+                    qn->resolved_decl = pin;
+                    qn->children = std::move(path);
+                    qn->children.push_back(std::move(p.children[i]));
+                    p.children[i] = std::move(qn);
+                    continue;
+                }
+                p.children.insert(p.children.begin(), std::make_move_iterator(path.begin()),
+                                  std::make_move_iterator(path.end()));
+                return;
+            }
             if (v < 0) {
                 ok = false;
                 return;
@@ -2285,6 +2326,8 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
                     qn->children[1]->resolved_decl = hit->front();
                     again = std::move(qn);
                 }
+            if (!again && qn && qn->children[0]->kind != NodeKind::NameRef
+                && names_type_of_instance(*qn, st)) again = std::move(qn);
             // Two bases with a member of that name: one type or ambiguous.
             if (again && found && !types_equal(*again, *found)) return nullptr;
             if (again) found = std::move(again);
@@ -2411,6 +2454,35 @@ const Declaration* pinned_class_template(const Node& tid) {
         return nullptr;
     }
     return d;
+}
+
+// `Al<int>::M` for a class, an enumeration or a class template `M` of the body that
+// the arguments select: an entity of its own, no alias of one.
+bool names_type_of_instance(const Node& path, SymbolTable& st) {
+    const Declaration* cls = nullptr;
+    for (const auto& c : path.children) {
+        if (!c) return false;
+        if (!cls && c->kind == NodeKind::TemplateId) {
+            const Declaration* const primary = pinned_class_template(*c);
+            if (!primary) return false;
+            const SpecMatch m = select_specialization_for_template_id(st, *primary, *c);
+            if (m.undecided || m.constraint_undecided || m.ambiguous || m.needs_enclosing) return false;
+            cls = m.spec ? m.spec : primary;
+            continue;
+        }
+        if (c->kind != NodeKind::NameRef) return false;
+        if (!cls) continue;   // a namespace in front of the template
+        const Scope* const scope = class_scope_of(*cls);
+        const auto* const named = scope ? scope->find_direct(c->text) : nullptr;
+        if (!named || named->empty()) return false;
+        const bool last = &c == &path.children.back();
+        for (const Declaration* d : *named)
+            if (!d || !d->ast_node || (d->ast_node->kind != NodeKind::ClassDecl
+                                       && d->ast_node->kind != NodeKind::EnumDecl)
+                || (d->is_template && !last)) return false;
+        cls = named->front();
+    }
+    return cls != nullptr;
 }
 
 void collect_member_class_specs(const Node& n,
@@ -7179,6 +7251,7 @@ bool tree_is_fully_reduced(const Node& n, SymbolTable* reducible_st) {
         for (std::size_t i = 0; i + 1 < n.children.size(); ++i) {
             if (n.children[i]
                 && n.children[i]->kind == NodeKind::TemplateId) {
+                if (reducible_st && names_type_of_instance(n, *reducible_st)) break;
                 return false;
             }
         }

@@ -929,21 +929,19 @@ bool head_names_class(const Node& head) {
     auto is_class = [](const ::Declaration* d) {
         return d && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl;
     };
-    if (is_class(head_decl(head))) return true;
     // A QUALIFIED head pinned to the class on the node itself: read the
     // pin directly — `head_decl`'s widening is namespace-scope only, so
     // a class-scope pin (`std::chrono::system_clock::duration` spliced
     // in whole) never reaches it, and a CLASS pin there is exactly the
-    // direct case.
-    if (head.kind == NodeKind::QualifiedName && is_class(head.resolved_decl)) {
-        return true;
-    }
+    // direct case. So is the one an alias names (`using NI = Al::N;`).
+    auto names_class = [&](const Node& n) {
+        return is_class(head_decl(n))
+            || (n.kind == NodeKind::QualifiedName && is_class(n.resolved_decl));
+    };
+    if (names_class(head)) return true;
     const Node* peeled = peel_alias_target(head);
-    if (!peeled || (peeled->kind != NodeKind::NameRef
-                    && peeled->kind != NodeKind::QualifiedName)) {
-        return false;
-    }
-    return is_class(head_decl(*peeled));
+    return peeled && (peeled->kind == NodeKind::NameRef || peeled->kind == NodeKind::QualifiedName)
+        && names_class(*peeled);
 }
 
 const Node* instance_member_alias_target(const Node& qn) {
