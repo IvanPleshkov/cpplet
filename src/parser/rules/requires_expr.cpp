@@ -10,6 +10,20 @@ namespace requires_expr_logic {
 
 struct Match { NodePtr node; std::size_t consumed; };
 
+// `C<T>::C()` and `C<T>::operator int()`, declarators that are read as a call by now.
+static bool names_constructor_or_conversion(const Node& call) {
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0] || !call.children[1]
+        || !call.children[1]->children.empty()) return false;
+    const Node& name = *call.children[0];
+    if (name.kind != NodeKind::QualifiedName || name.children.size() < 2 || !name.children.back()) return false;
+    const Node& last = *name.children.back();
+    if (last.kind == NodeKind::OperatorName) return !last.children.empty();
+    const Node* cls = name.children[name.children.size() - 2].get();
+    if (cls && cls->kind == NodeKind::TemplateId && !cls->children.empty()) cls = cls->children[0].get();
+    if (cls && cls->kind == NodeKind::QualifiedName && !cls->children.empty()) cls = cls->children.back().get();
+    return last.kind == NodeKind::NameRef && cls && cls->kind == NodeKind::NameRef && cls->text == last.text;
+}
+
 std::optional<Match> try_match(Node& p, std::size_t i) {
     const Node* k = peek(p, i);
     if (!is_kw(k, KeywordId::Requires)) return std::nullopt;
@@ -33,11 +47,9 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         while (true) {
             const Node* b = peek(p, i, back);
             if (!b) break;
-            // `C<T>::C() requires (A) { … }`, `C<T>::operator int() requires …`:
-            // the name and the empty list are a call by now.
             if (b->kind == NodeKind::ParamList
                 || b->kind == NodeKind::ParenGroup
-                || b->kind == NodeKind::CallExpr) {
+                || names_constructor_or_conversion(*b)) {
                 trailing_clause_context = true;
                 break;
             }
