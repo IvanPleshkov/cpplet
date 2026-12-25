@@ -45,7 +45,7 @@ public:
         // been swallowed elsewhere). Type-only contexts — `using A
         // = int S::*;`, `using A = int S::*[3];`, parameter types
         // — have no declarator name; recognise the type-terminator
-        // punctuators (`;`, `,`, `)`, `>`, `=`, `&`, `&&`, `[`)
+        // punctuators (`;`, `,`, `)`, `>`, `>>`, `...`, `=`, `&`, `&&`, `[`)
         // there.
         const Node* next = peek(p, i, 4);
         // Prefolding removes the closing ')' from sizeof(type-id),
@@ -69,6 +69,8 @@ public:
                 case PunctuatorId::Comma:
                 case PunctuatorId::RightParen:
                 case PunctuatorId::Greater:
+                case PunctuatorId::RightShift:
+                case PunctuatorId::Ellipsis:
                 case PunctuatorId::Assign:
                 case PunctuatorId::Star:
                 case PunctuatorId::Amp:

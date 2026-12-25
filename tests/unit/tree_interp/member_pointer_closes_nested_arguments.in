@@ -1,0 +1,40 @@
+// `S<Bx<int C::*>>`: the type `int C::*` ends before `>>`, which closes two lists, and before the
+// `...` of a pack. The names stayed loose tokens.
+template <class T> struct Bx { using t = T; };
+struct C { int a, b; };
+struct D { int a; };
+namespace n { struct C { int a; }; }
+template <class T> struct S { static constexpr int v = 7; static int f() { return v; } };
+template <class T, class U> struct Two { static constexpr int v = 8; };
+template <class T> constexpr int vt = 9;
+template <class T> int ft() { return 10; }
+template <class T, class U = Bx<int C::*>> struct Def { static constexpr int v = 11; };
+template <class T> struct Match { static constexpr int v = 1; };
+template <class T, class U> struct Match<Bx<T U::*>> { static constexpr int v = 2; };
+template <class... T> struct Tu { static constexpr int n = sizeof...(T); };
+template <class... T> struct Many { static constexpr int n = Tu<Tu<T C::*...>, int C::*>::n; using t = Tu<T C::*...>; };
+template <class... T> int sum(T C::*... p) { C c{40, 2}; return ((c.*p) + ...); }
+template <class... T> int classes(int T::*... q) { return sizeof...(T); }
+template <int C::*... P> int values() { return sizeof...(P); }
+constexpr int global = S<Bx<int C::*>>::v;
+
+int main() {
+    if (S<Bx<int C::*>>::v != 7 || S<Bx<int C::*>>::f() != 7 || global != 7) return 50;
+    S<Bx<int C::*>> s;
+    if (s.v != 7 || S<Bx<int C::*>>{}.v != 7) return 51;
+    if (S<Bx<const int C::*>>::v != 7 || S<Bx<long int C::*>>::v != 7 || S<Bx<C C::*>>::v != 7) return 52;
+    if (S<Bx<Bx<int C::*>>>::v != 7 || S<Bx<int n::C::*>>::v != 7) return 53;
+    if (S<Two<int, int C::*>>::v != 7 || Two<int, Bx<int C::*>>::v != 8) return 54;
+    if (vt<Bx<int C::*>> != 9 || ft<Bx<int C::*>>() != 10 || Def<int>::v != 11) return 55;
+    using X = S<Bx<int C::*>>;
+    if (X::v != 7 || sizeof(S<Bx<int C::*>>) != 1) return 56;
+    if (Match<Bx<int C::*>>::v != 2 || Match<Bx<int>>::v != 1) return 57;
+    if (Many<int, long>::n != 2 || Many<int, long>::t::n != 2) return 58;
+    if (sum(&C::a, &C::b) != 42 || classes(&C::b, &D::a) != 2 || values<&C::a, &C::b>() != 2) return 59;
+    C c{168, 2};
+    int C::*p = &C::a, C::*q = &C::b;
+    if (c.*p >> 2 != 42 || c.*p >> c.*q != 42) return 60;
+    Bx<Bx<int C::*>>::t::t r = &C::b;
+    if (c.*r != 2) return 61;
+    return 42;
+}
