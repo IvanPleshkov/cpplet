@@ -7386,8 +7386,9 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
         any_dependent_name_ref(*tid.children[1])
         || has_unresolved_decltype_argument(*tid.children[1], maps.st);
     const bool constrained = primary && primary->associated_constraints();
+    // `vt<T, Ts...>` in a template: how many arguments that is, the instance says (#223).
     if (dependent_args
-        && (has_specs || object_primary || constrained
+        && (any_dependent_pack_expansion(*tid.children[1]) || has_specs || object_primary || constrained
             || (primary && primary_names_object(*primary_tdecl, maps.st, true)))) {
         return nullptr;
     }

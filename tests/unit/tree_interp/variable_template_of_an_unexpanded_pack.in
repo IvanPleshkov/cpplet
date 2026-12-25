@@ -1,0 +1,54 @@
+// `once<T, Ts...>` in a template: how many arguments that is, only the instance
+// says. The use was filled in at the definition, with `T` and one more argument.
+template <class T, class U> inline constexpr bool same = __is_same(T, U);
+template <class T, class... Ts> inline constexpr bool once = (0u + ... + unsigned(same<T, Ts>)) == 1;
+template <class... Ts> inline constexpr int count = sizeof...(Ts);
+template <int... N> inline constexpr int sum = (0 + ... + N);
+template <class T, int... N> inline constexpr int weighed = (int(sizeof(T)) + ... + N);
+
+struct S {};
+
+template <class T, class... Ts> int in_return() { return once<T, Ts...> ? 1 : 0; }
+template <class T, class... Ts> int in_assertion() {
+    static_assert(once<T, Ts...>);
+    return 1;
+}
+template <class T, class... Ts> int in_branch() {
+    if constexpr (once<T, Ts...>) return 1;
+    else return 0;
+}
+template <class... Ts> int in_array() {
+    int a[count<Ts...>] = {};
+    return int(sizeof(a) / sizeof(a[0]));
+}
+template <class... Ts> int one_more() { return count<S, Ts...> * 10 + count<Ts..., S, S>; }
+template <int... N> int of_values() { return sum<N...> * 100 + sum<1, N...> + weighed<char, N...>; }
+
+template <class... Ts> struct Holder {
+    static constexpr int size = count<Ts...>;
+    static constexpr int next = count<int, Ts...>;
+    template <class T> static constexpr bool holds = once<T, Ts...>;
+    template <class T> int ask() const { return once<T, Ts...> ? 1 : 0; }
+    template <class T> requires once<T, Ts...> int constrained() const { return 1; }
+    template <class T> int constrained() const { return 2; }
+};
+
+int main() {
+    if (in_return<S, int, S>() != 1) return 50;
+    if (in_return<S, int, int>() != 0) return 51;
+    if (in_return<S>() != 0) return 52;
+    if (in_return<S, S, S>() != 0) return 53;
+    if (in_assertion<S, int, S>() != 1) return 54;
+    if (in_branch<S, char, S, int>() != 1) return 55;
+    if (in_branch<S, S, S, int>() != 0) return 56;
+    if (in_array<int, S, char>() != 3) return 57;
+    if (one_more<int, char>() != 34) return 58;
+    if (one_more<>() != 12) return 59;
+    if (of_values<1, 2, 3>() != 614) return 60;
+    using H = Holder<int, S, char, char>;
+    if (H::size != 4 || H::next != 5) return 61;
+    if (!H::holds<S> || H::holds<char> || H::holds<long>) return 62;
+    if (H().ask<int>() != 1 || H().ask<char>() != 0) return 63;
+    if (H().constrained<int>() != 1 || H().constrained<char>() != 2) return 64;
+    return 42;
+}
