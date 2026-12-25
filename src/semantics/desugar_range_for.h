@@ -96,6 +96,9 @@ void rewrite_array_range_fors(SymbolTable& st, Node& root);
 // Runs after `mark_dependent_names`: an element type's class and a
 // TemplateId head are pinned there.
 void complete_array_bounds(SymbolTable& st, Node& root);
+// The same for one variable that is no member: a closure copies its type before
+// that pass runs.
+void complete_array_bound(SymbolTable& st, Node& decl, const Scope* scope);
 void complete_array_bounds_in_instance(SymbolTable& st, Node& instance_tree);
 
 // The resolver half of the array case (#2570): a range whose type is

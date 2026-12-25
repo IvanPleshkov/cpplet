@@ -5,6 +5,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/desugar_range_for.h"
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
@@ -66,6 +67,8 @@ const Node* outer_type_for_name(std::string_view name, Scope* from,
                  || d->ast_node->kind == NodeKind::ParamDecl
                  || d->ast_node->kind == NodeKind::FieldDecl)
             && !d->ast_node->children.empty()) {
+            // `int v[] = {5, 3};` has the type `int[2]`, and so has its copy.
+            complete_array_bound(st, *const_cast<Node*>(d->ast_node), d->owning_scope);
             return d->ast_node->children[0].get();
         }
         if (found) *found = nullptr;

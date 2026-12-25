@@ -769,7 +769,13 @@ NodePtr initializer_bound(const Node& elem, const Node& init, SymbolTable& st,
     for (const auto& c : init.children) {
         if (!c || c->kind == NodeKind::PackExpansion) return nullptr;
     }
-    if (clauses_may_elide(init, elem, st, scope)) return elided_array_bound(init, elem, st, scope);
+    // `decltype(a) v[] = {a, 3};`: whether braces are elided is the question of the type of `a`.
+    const Node* spelled = ast_helpers::peel_cv(&elem);
+    if (const Node* u = peel_type_alias_chain(spelled, st, scope, nullptr)) spelled = ast_helpers::peel_cv(u);
+    const NodePtr denoted = spelled->kind == NodeKind::DecltypeExpr
+        ? infer_decltype_type(*spelled, st, scope) : nullptr;
+    const Node& element = denoted ? *denoted : elem;
+    if (clauses_may_elide(init, element, st, scope)) return elided_array_bound(init, element, st, scope);
     return make_int_lit(static_cast<std::int64_t>(init.children.size()), init);
 }
 
@@ -783,6 +789,19 @@ bool has_static_specifier(const Node& modifiers) {
     return false;
 }
 
+// The array type of the variable `decl` when it has an initializer and no bound.
+Node* unbounded_array_of(const Node& decl) {
+    if (decl.kind != NodeKind::VarDecl || decl.children.size() < 3
+        || !decl.children[0] || !decl.children[2]) return nullptr;
+    Node* arr = decl.children[0].get();
+    while (arr->kind == NodeKind::QualifiedType && arr->children.size() == 1
+           && arr->children[0]) {
+        arr = arr->children[0].get();
+    }
+    return arr->kind == NodeKind::ArrayType && arr->children.size() == 1
+        && arr->children[0] ? arr : nullptr;
+}
+
 // `member` marks a NON-STATIC data member: its type must be complete
 // ([class.mem]/2 — `int m[] = {1, 2};` in a class is ill-formed), so it
 // is never completed. `ancestors` is the path from the root (the root
@@ -791,28 +810,15 @@ bool has_static_specifier(const Node& modifiers) {
 // null for a substituted instance body, which has no scopes.
 void bounds_walk(SymbolTable& st, Node& n, bool member,
                  std::vector<const Node*>* ancestors) {
-    if (n.kind == NodeKind::VarDecl && !member && n.children.size() >= 3
-        && n.children[0] && n.children[2]) {
-        Node* arr = n.children[0].get();
-        while (arr->kind == NodeKind::QualifiedType && arr->children.size() == 1
-               && arr->children[0]) {
-            arr = arr->children[0].get();
-        }
-        if (arr->kind == NodeKind::ArrayType && arr->children.size() == 1
-            && arr->children[0]) {
-            const Scope* scope = nullptr;
-            if (ancestors) {
-                for (auto it = ancestors->rbegin();
-                     !scope && it != ancestors->rend(); ++it) {
-                    scope = st.scope_for(*it);
-                }
-            }
-            if (NodePtr bound = initializer_bound(*arr->children[0],
-                                                  *n.children[2], st, scope)) {
-                retarget_locs(*bound, *arr);
-                arr->children.push_back(std::move(bound));
+    if (!member && unbounded_array_of(n)) {
+        const Scope* scope = nullptr;
+        if (ancestors) {
+            for (auto it = ancestors->rbegin();
+                 !scope && it != ancestors->rend(); ++it) {
+                scope = st.scope_for(*it);
             }
         }
+        complete_array_bound(st, n, scope);
     }
     if (ancestors) ancestors->push_back(&n);
     for (auto& c : n.children) {
@@ -831,6 +837,15 @@ void bounds_walk(SymbolTable& st, Node& n, bool member,
 }
 
 }  // namespace
+
+void complete_array_bound(SymbolTable& st, Node& decl, const Scope* scope) {
+    Node* const arr = unbounded_array_of(decl);
+    if (!arr) return;
+    if (NodePtr bound = initializer_bound(*arr->children[0], *decl.children[2], st, scope)) {
+        retarget_locs(*bound, *arr);
+        arr->children.push_back(std::move(bound));
+    }
+}
 
 void complete_array_bounds(SymbolTable& st, Node& root) {
     std::vector<const Node*> ancestors;
