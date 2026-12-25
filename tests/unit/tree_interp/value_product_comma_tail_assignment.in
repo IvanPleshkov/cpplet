@@ -1,0 +1,62 @@
+// `a * b, n = n + 1;` with the variables `a` and `b` is an expression
+// ([stmt.ambig]/1). The parser reads the pointer `b` and a second object
+// `n`, and the pass that knows the variables put only names and calls
+// back: the assignment initialized a new `n`, silently (#3311). With `a` a
+// member of a base or declared further down, the whole statement declared.
+// g++ and clang++: 42.
+int calls = 0;
+struct K { int v; };
+K operator*(K a, K) { ++calls; return a; }
+int f(int k) { calls += k; return k; }
+
+struct Base { int a = 2; };
+struct Members : Base {
+    int inherited() { calls = 0; a * b, n = n + 1; return n; }
+    int later() { c & b, n = n * 2, ++n; return n; }
+    int both() { a * b; a * b, n = c; return n; }
+    int n = 4, b = 3, c = 7;
+};
+
+template <class T> T in_template(T a, T b) {
+    T n = 1;
+    { a * b, n = n + a; }
+    if (n) a && b, n = n + b;
+    return n;
+}
+
+int main() {
+    int a = 2, b = 3, n = 4, m = 5, arr[2][2] = {{1, 2}, {3, 4}};
+    int* p = &n;
+    int* q[2] = {&n, &m};
+    { a * b, n = n + 1; }
+    if (n != 5) return 50;
+    { a & b, n = m = 7, m = n + 1; }
+    if (n != 7 || m != 8) return 51;
+    { a && b, *p = 6, arr[1][0] = *p, *q[1] = 9; }
+    if (n != 6 || arr[1][0] != 6 || m != 9) return 52;
+    { a * f(5), n = calls + 1, f(1); }
+    if (n != 6 || calls != 6) return 53;
+    { x: a * b, m, n = m ? 1 : 2; }
+    if (n != 1) return 54;
+    switch (a) { case 2: a * b, n = n + 1; }
+    if (n != 2) return 55;
+    auto l = [&](int b) { a * b, n = n + b; };
+    l(3);
+    if (n != 5) return 56;
+    {
+        K a{1}, b{2};
+        { a * b, a.v = 4, n = a.v * 2; }
+        if (n != 8 || a.v != 4 || calls != 7) return 57;
+    }
+    Members s;
+    if (s.inherited() != 5 || s.later() != 11 || s.both() != 7) return 58;
+    if (in_template(2, 3) != 6 || in_template(2L, 4L) != 7) return 59;
+    {
+        // Declarations still.
+        using a = int;
+        a *b = &n, n = 12, *r = &m, w[1] = {3};
+        if (*b != 8 || n != 12 || *r != 9 || w[0] != 3) return 60;
+    }
+    if (n != 8) return 61;
+    return 42;
+}

@@ -490,35 +490,39 @@ bool is_same_name(const Node& a, const Node& b) {
 // #3229 — a CALL as the later operand, `a * b, fn(2);`: multi-decl makes
 // it the direct-initialised `VarDecl(a, fn, ParenExpr(2))` (several
 // arguments: `ParenGroup(ArgList(…))`); with `fn` a function or a value
-// that is the call `fn(2)`.
+// that is the call `fn(2)`. With empty parentheses, `a * b, fz();`, it is
+// the function declaration `FuncDecl(NameRef a, NameRef fz, ParamList)`.
+//
+// #3311 — an assignment, `a * b, n = n + 1;`, is an initializer, and the
+// operators in front of the name and the `[i]` behind it are parts of the
+// type: `VarDecl(PointerType(a), p, 6)` is `*p = 6`.
 bool is_comma_continuation(const Node& n, const Node& head,
                            const ValueScopes& scopes) {
-    if (n.kind != NodeKind::VarDecl || n.is_pack
-        || (n.children.size() != 2 && n.children.size() != 3)) {
+    const bool function = declares_function_without_parameters(n);
+    if (!function
+        && (n.kind != NodeKind::VarDecl || n.is_pack
+            || (n.children.size() != 2 && n.children.size() != 3))) {
         return false;
     }
     const Node* ty = n.children[0].get();
-    const Node* nm = n.children[1].get();
-    if (!ty || !nm || !is_same_name(*ty, head) || nm->kind != NodeKind::NameRef) {
-        return false;
+    while (ty && !is_same_name(*ty, head)) {
+        const std::size_t operands = ty->kind == NodeKind::ArrayType ? 2 : 1;
+        if ((ty->kind != NodeKind::PointerType && ty->kind != NodeKind::ArrayType
+             && (ty->kind != NodeKind::ReferenceType || ty->punct_id != PunctuatorId::Amp))
+            || ty->children.size() != operands || !ty->children.back()) return false;
+        ty = ty->children[0].get();
     }
-    if (n.children.size() == 2) return is_known_value(scopes, nm->text);
+    const Node* nm = n.children[1].get();
+    if (!ty || !nm || nm->kind != NodeKind::NameRef) return false;
     // The head is a value, so nothing in this statement declares: the
     // parenthesised operand is a call or, for a type `fn`, a functional
     // cast (`a * b, fn(2);` constructs a temporary).
-    return is_argument_initializer(n.children[2].get());
+    return function || n.children.size() == 3 || is_known_value(scopes, nm->text);
 }
 
-// `a * b, fz();`: the empty parentheses make the replayed declarator a
-// function declaration, `FuncDecl(NameRef a, NameRef fz, ParamList)`;
-// with the head a value it is the call `fz()`.
-bool is_empty_call_continuation(const Node& n, const Node& head) {
-    return declares_function_without_parameters(n) && is_same_name(*n.children[0], head);
-}
-
-// The operand a continuation accepted above stands for: the name, or
-// the call `fn(args)` of its parenthesised initializer.
-NodePtr comma_continuation_operand(Node& n) {
+// The name of a declarator, or the call `fn(args)` of its parenthesised
+// initializer.
+NodePtr take_declared_name_or_call(Node& n) {
     if (n.kind == NodeKind::FuncDecl) {
         auto call = make_node(NodeKind::CallExpr, *n.children[1]);
         auto args = make_node(NodeKind::ArgList, *n.children[2]);
@@ -526,7 +530,8 @@ NodePtr comma_continuation_operand(Node& n) {
         call->children.push_back(std::move(args));
         return call;
     }
-    if (n.children.size() == 2) return std::move(n.children[1]);
+    if (n.children.size() == 2 || !is_argument_initializer(n.children[2].get()))
+        return std::move(n.children[1]);
     Node& init = *n.children[2];
     NodePtr args;
     if (init.kind == NodeKind::InitList) {
@@ -543,6 +548,29 @@ NodePtr comma_continuation_operand(Node& n) {
     return call;
 }
 
+// The operand a continuation accepted above stands for. `head` spells the
+// type that all its declarators share.
+NodePtr comma_continuation_operand(Node& n, const Node& head) {
+    const bool assigns = n.kind == NodeKind::VarDecl && n.children.size() == 3 && n.children[2]
+        && !is_argument_initializer(n.children[2].get());
+    NodePtr e = take_declared_name_or_call(n);
+    // The outermost type stands next to the name: `*c[1]` is an array of pointers.
+    for (Node* ty = n.children[0].get(); !is_same_name(*ty, head); ty = ty->children[0].get()) {
+        const bool subscript = ty->kind == NodeKind::ArrayType;
+        auto op = make_node(subscript ? NodeKind::SubscriptExpr : NodeKind::UnaryOp, *e);
+        op->children.push_back(std::move(e));
+        if (subscript) op->children.push_back(std::move(ty->children[1]));
+        else op->punct_id = ty->kind == NodeKind::PointerType ? PunctuatorId::Star : ty->punct_id;
+        e = std::move(op);
+    }
+    if (!assigns) return e;
+    auto assign = make_node(NodeKind::BinaryOp, *e);
+    assign->punct_id = PunctuatorId::Assign;
+    assign->children.push_back(std::move(e));
+    assign->children.push_back(std::move(n.children[2]));
+    return assign;
+}
+
 // Absorb the continuation declarators that follow the just-rescued
 // `ExprStmt` `stmt`, at `i` or behind a label there, into the comma
 // expression the source spelled:
@@ -553,9 +581,8 @@ void absorb_comma_continuations(Node& stmt, ChildList& children, std::size_t i, 
     std::size_t j = i + 1;
     for (; j < children.size(); ++j) {
         Node* n = children[j].get();
-        if (!n || (!is_comma_continuation(*n, head, scopes)
-                   && !is_empty_call_continuation(*n, head))) break;
-        tail.push_back(comma_continuation_operand(*n));
+        if (!n || !is_comma_continuation(*n, head, scopes)) break;
+        tail.push_back(comma_continuation_operand(*n, head));
     }
     if (tail.empty()) return;
     auto comma = make_node(NodeKind::CommaExpr, stmt);
@@ -587,7 +614,7 @@ NodePtr call_statement_from_decl(Node& n, PunctuatorId op) {
     auto bin = make_node(NodeKind::BinaryOp, n);
     bin->punct_id = op;
     bin->children.push_back(std::move(n.children[0]->children[0]));
-    bin->children.push_back(comma_continuation_operand(n));
+    bin->children.push_back(take_declared_name_or_call(n));
     auto stmt = make_node(NodeKind::ExprStmt, n);
     stmt->children.push_back(std::move(bin));
     return stmt;
@@ -796,7 +823,7 @@ void fold_loose_operands(ChildList& children, std::size_t k,
                 declarator.children.push_back(nullptr);
                 declarator.children.push_back(std::move(children[k + 1]));
                 declarator.children.push_back(std::move(children[k + 2]));
-                bin->children.push_back(comma_continuation_operand(declarator));
+                bin->children.push_back(take_declared_name_or_call(declarator));
             } else {
                 bin->children.push_back(std::move(children[k + 1]));
             }
@@ -1314,7 +1341,8 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
         if ((op != PunctuatorId::Invalid
              && is_known_value(scopes, c->children[0]->children[0]->text)
              && is_known_value(scopes, c->children[1]->text))
-            || (call != PunctuatorId::Invalid
+            || ((call != PunctuatorId::Invalid
+                 || (op != PunctuatorId::Invalid && holds_statements(node.kind)))
                 && refers_to_value(*c->children[0], scopes, types))) {
             const Node& head = *c->children[0]->children[0];
             NodePtr& slot = (*holder)[at];
