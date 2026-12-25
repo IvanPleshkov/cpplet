@@ -743,9 +743,11 @@ private:
         if (f.kind == Kind::Void) return true;
         if (to.boolean && to.ref == TypeView::None && f.kind == Kind::Class && f.named->ast_node
             && is_closure_class_decl(*f.named->ast_node)) return !converts_to_function_pointer(*f.named);
-        // No aggregate is made in parentheses for a reference ([dcl.init.ref]/5.4).
+        // No aggregate is made in parentheses for a reference, and what a class converts to makes no other
+        // object for it: that is copy-initialized ([dcl.init.ref]/5.4).
         if (to.ref != TypeView::None && to.kind == Kind::Class && f.kind != Kind::Unknown
-            && semantics::is_aggregate_class(to.named)) {
+            && (semantics::is_aggregate_class(to.named)
+                || (f.kind == Kind::Class && initialises(target, to, from, /*copy=*/true) == false))) {
             std::vector<TypeView> given;
             bool to_a_class = false;
             if (f.kind != Kind::Class) return true;

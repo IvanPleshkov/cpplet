@@ -2201,7 +2201,7 @@ ConstraintResult eval_requires_expr(const Node& re,
         return waiting;
     };
     // What an object of a class converts to, and what is converted to the class, is known when there is the class
-    // ([temp.inst]/2): the operands of an assignment and a new-expression that are objects of a specialization
+    // ([temp.inst]/2): the operands of an assignment, a new-expression and a cast that are objects of a specialization
     // without an instance ask for it, and so do the arguments and parameters of a function called through a
     // pointer or a reference. Does `e` wait for one?
     const auto written_type = [&](const Node* t) {
@@ -2227,6 +2227,12 @@ ConstraintResult eval_requires_expr(const Node& re,
     const auto operand_classes_wait = [&](const Node& e) {
         if (e.kind == NodeKind::NewExpr || (e.kind == NodeKind::BinaryOp && e.punct_id == PunctuatorId::Assign))
             return classes_of_operands_wait(e);
+        if ((e.kind == NodeKind::CastExpr || (e.kind == NodeKind::NamedCast && e.keyword_id == KeywordId::StaticCast))
+            && e.children.size() == 2 && e.children[0] && e.children[1]) {
+            const NodePtr from = infer_operand_type(*e.children[1], st, eval_scope);
+            const bool target_waits = class_waits(e.children[0].get());
+            return class_waits(from.get()) || target_waits;
+        }
         if (e.kind != NodeKind::CallExpr || e.children.empty() || !e.children[0]) return false;
         const NodePtr callee = infer_operand_type(*e.children[0], st, eval_scope);
         const Node* fn = written_type(callee.get());

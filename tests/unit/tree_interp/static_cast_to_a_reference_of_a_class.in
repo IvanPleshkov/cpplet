@@ -1,0 +1,27 @@
+// `static_cast<const X&>(s)` binds the reference as an initialization does ([expr.static.cast]/4): what
+// makes an object for it is one user-defined conversion ([dcl.init.ref]/5.4), so `s` that converts to
+// `int` makes no `X(int)`, though `X(s)` does.
+template <class T> T&& made() noexcept;
+struct X { X(int); };
+struct Two { Two(int); Two(double); };
+struct ToInt { operator int() const; };
+struct ToX { operator X() const; };
+struct Explicit { explicit operator X&() const; };
+struct FromClass { FromClass(ToInt); };
+struct Derived : X { using X::X; };
+template <class T> struct To { operator T() const; };
+template <class T, class U> concept Casts = requires { static_cast<T>(made<U>()); };
+template <class T, class U> constexpr bool chosen = false;
+template <class T, class U> requires requires { static_cast<T>(made<U>()); }
+constexpr bool chosen<T, U> = true;
+
+int main() {
+    if (Casts<const X&, ToInt> || Casts<X&&, const ToInt&> || !Casts<X, ToInt>) return 50;
+    if (Casts<const Two&, ToInt> || Casts<Two&&, To<double>>) return 51;
+    if (!Casts<const X&, int> || !Casts<X&&, int> || !Casts<const X&, ToX> || !Casts<X&&, ToX>) return 52;
+    if (!Casts<X&, Explicit> || !Casts<const FromClass&, ToInt>) return 53;
+    if (!Casts<const X&, Derived> || !Casts<Derived&, X&> || Casts<Derived&, const X&>) return 54;
+    if (chosen<const X&, To<int>> || !chosen<X, To<short>> || !chosen<const X&, To<X>>) return 55;
+    if (chosen<X, To<X*>> || !chosen<int, To<char>>) return 56;
+    return 42;
+}
