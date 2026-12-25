@@ -106,7 +106,11 @@ public:
         const bool auto_head = is_auto(t)
             || (t->kind == NodeKind::DecltypeExpr && !t->children.empty()
                 && is_auto(t->children[0].get()));
+        // `if (int(w) = z)`, `for (int k = 0; int(x) : a)`: the second part
+        // of a header declares too, when an initializer follows.
+        const bool condition = starts_condition(p, i);
         if (auto_head ? !is_punct(peek(p, i, 2), PunctuatorId::Assign)
+                            && !(condition && is_punct(peek(p, i, 2), PunctuatorId::Colon))
                             && !type_continues_declaration(p, i)
                       : !is_unambiguous_type(t->kind)
                             && !type_continues_declaration(p, i)
@@ -153,13 +157,7 @@ public:
         const bool after_typename = i > 0
             && typename_opens_declaration(p, index_alive_offset(p, i, -1));
         if (!after_typename
-            && (!is_declaration_container(p) || !type_starts_statement(p, i))) {
-            return {};
-        }
-        // In a `for` / `if` / `switch` header only the init-statement
-        // declares; the condition and the increment follow a `;` too.
-        if (p.kind == NodeKind::ParenGroup && !after_typename
-            && peek_prev_alive(p, i)) {
+            && ((!is_declaration_container(p) && !condition) || !type_starts_statement(p, i))) {
             return {};
         }
         // The declarator silhouette: `*` / `&` and subscript layers
@@ -203,8 +201,8 @@ public:
         // `init-list` fold is still pending: `int(x) { … }` is no
         // compound statement (no `;` ends the expression) and no
         // function body (no parameter list).
-        const bool continues =
-            is_punct(after, PunctuatorId::Semicolon)
+        const bool continues = condition ? continues_condition_declaration(*after)
+            : is_punct(after, PunctuatorId::Semicolon)
             || is_punct(after, PunctuatorId::Assign)
             || is_punct(after, PunctuatorId::Comma)
             || after->kind == NodeKind::InitList

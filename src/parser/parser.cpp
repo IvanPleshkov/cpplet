@@ -749,15 +749,18 @@ bool paren_opens_lambda_declarator(const std::vector<NodePtr>& sibs) {
 }
 
 // Close the top frame and merge into the parent frame as a group node.
-bool opens_statement_head(const std::vector<NodePtr>& sibs) {
+KeywordId opens_statement_head(const std::vector<NodePtr>& sibs) {
     std::size_t k = sibs.size();
     while (k > 0 && !sibs[k - 1]) --k;
     const Node* n = k > 0 ? sibs[k - 1].get() : nullptr;
-    return n && n->kind == NodeKind::TokenKw
-        && (n->keyword_id == KeywordId::For || n->keyword_id == KeywordId::If
-            || n->keyword_id == KeywordId::While
-            || n->keyword_id == KeywordId::Switch
-            || n->keyword_id == KeywordId::Constexpr);
+    if (n && n->kind == NodeKind::TokenKw)
+        switch (n->keyword_id) {
+            case KeywordId::For: case KeywordId::If: case KeywordId::While: case KeywordId::Switch:
+                return n->keyword_id;
+            case KeywordId::Constexpr: return KeywordId::If;
+            default: break;
+        }
+    return KeywordId::Invalid;
 }
 
 // `for ([[maybe_unused]] int j = 0; …)`, `for (alignas(8) auto& x : v)`,
@@ -850,8 +853,9 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
     auto group = rules::fresh(kind, *top.opener, closer);
     if (kind == NodeKind::ClassBody) group->keyword_id = class_kw;
     if (kind == NodeKind::Block) group->paren_decl_ambiguous = opens_requirement_body(stack.back().children);
-    if (kind == NodeKind::ParenGroup && opens_statement_head(stack.back().children)) {
-        drop_header_specifiers(top.children);
+    if (kind == NodeKind::ParenGroup) {
+        group->keyword_id = opens_statement_head(stack.back().children);
+        if (group->keyword_id != KeywordId::Invalid) drop_header_specifiers(top.children);
     }
     for (auto& c : top.children) group->children.push_back(std::move(c));
     // Left-context disambiguation for ParenGroup: when the `(` was

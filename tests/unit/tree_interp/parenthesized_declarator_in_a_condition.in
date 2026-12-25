@@ -1,0 +1,39 @@
+// `T (D) = e` in the condition of a header and `T (D) : r` in a range-based `for`
+// declare what `T D` declares ([stmt.pre]/1, [dcl.meaning.general]/5); without an
+// initializer `T (x)` is a cast there. 42 = passed.
+int g() { return 7; }
+
+int main() {
+    int z = 7, n = 0, a[2] = {3, 4};
+    if (int(w) = z) { if (w != 7) return 50; } else return 51;
+    if (int(w){z}) { if (w != 7) return 52; } else return 53;
+    if (int k = 1; int((w)) = z) { if (w + k != 8) return 54; } else return 55;
+    if (int(*w) = &z) { if (*w != 7) return 56; } else return 57;
+    if (int k = 0; int(&w) = z) w = 6 + k; else return 58;
+    if (z != 6) return 59;
+    if (constexpr int(w) = 5) { static_assert(w == 5); } else return 60;
+    if (auto(w) = &z) { if (*w != 6) return 61; } else return 62;
+    switch (int(w) = z) { case 6: if (w != 6) return 63; break; default: return 64; }
+    switch (int k = 1; int(w) = z + k) { case 7: if (w != 7) return 65; break; default: return 66; }
+    while (int(w) = z) { z = w - 1; ++n; }
+    if (z != 0 || n != 6) return 67;
+    for (int(x) : a) n += x;
+    for (auto(&x) : a) x += 1;
+    for (int k = 1; int(x) : a) n += x * k;
+    if (n != 22) return 68;
+    z = 3;
+    for (; int(w) = z; ) z = w - 1;
+    for (int i = 0; int(w) = 2 - i; ++i) n += w;
+    if (z != 0 || n != 25) return 69;
+    if (int (*q)() = g) { if (q() != 7) return 70; } else return 71;
+    // Casts.
+    z = 5;
+    if (int(z), z == 5) n = 0;
+    if (int k = 1; int(z) == 5 && int(k)) ++n;
+    if (auto(z)) ++n;
+    if (int(z) ? true : false) ++n;
+    for (int(i) = 0; int(i) < 3; int(i++)) ++n;
+    while (int(z) > 1) --z;
+    if (n != 6 || z != 1) return 72;
+    return 42;
+}

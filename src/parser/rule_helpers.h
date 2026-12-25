@@ -4319,6 +4319,22 @@ inline bool in_class_member_initializer(const Node& p, std::size_t i) {
     return in_class_init;
 }
 
+// Does the condition of a header, or the declaration of a range-based `for`,
+// start at `i`? `prefold_groups` puts the keyword of the statement on the group.
+inline bool starts_condition(const Node& p, std::size_t i) {
+    if (p.kind != NodeKind::ParenGroup) return false;
+    const Node* before = i > 0 ? peek(p, i, -1) : nullptr;
+    if (is_kw(before, KeywordId::Constexpr)) before = i > 1 ? peek(p, i, -2) : nullptr;
+    return before ? ends_header_part(before) : p.keyword_id != KeywordId::Invalid && !is_statement_header(p);
+}
+
+// What stands behind the declarator there: an initializer ([stmt.pre]/1) or the
+// `:` of the `for`. Not `,` and not `;`, those continue an init-statement.
+inline bool continues_condition_declaration(const Node& after) {
+    return is_punct(&after, PunctuatorId::Assign) || is_punct(&after, PunctuatorId::Colon)
+        || after.kind == NodeKind::InitList || after.kind == NodeKind::Block;
+}
+
 // The containers a simple-declaration may sit in: a block, namespace
 // or class scope, or the init-statement of an `if` / `switch` / `for`
 // (#2733) — `is_statement_header` (a top-level `;` or a folded

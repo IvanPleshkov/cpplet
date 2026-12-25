@@ -540,8 +540,8 @@ public:
             || pk == NodeKind::TemplateArgList) {
             // `if (int v = 5; int(z) > 1)`, `for (; int(z) > i; ++i)`: the
             // condition or the third expression of a header.
-            const bool later_part = i > 0 && pk == NodeKind::ParenGroup && ends_header_part(left);
-            if (i == 0 || later_part) {
+            const bool condition = starts_condition(p, i);
+            if (i == 0 || condition) {
                 // #3132 — the init-statement of a `for` / `if` /
                 // `switch` header starts a statement, so [stmt.ambig]/1
                 // reads `T(D)` followed by what only a declaration can
@@ -549,18 +549,20 @@ public:
                 // declares `i` (`paren-declarator` drops the group).
                 const Node* after = peek(p, i, 2);
                 const bool declares =
-                    pk == NodeKind::ParenGroup && is_statement_header(p)
-                    && type_node->keyword_id != KeywordId::Auto
+                    (condition || is_statement_header(p))
                     && tail_is_paren_expr
                     && tail->children.size() == 1
                     && !never_a_declarator(tail->children[0].get())
                     && after
-                    && (is_punct(after, PunctuatorId::Assign)
-                        // A condition has an initializer, a range-based `for` its `:`.
-                        || is_punct(after, later_part ? PunctuatorId::Colon : PunctuatorId::Semicolon)
-                        || (!later_part && is_punct(after, PunctuatorId::Comma))
-                        || after->kind == NodeKind::InitList
-                        || after->kind == NodeKind::Block);
+                    // `auto(x)` is a copy, `auto(x) = e` declares.
+                    && (type_node->keyword_id != KeywordId::Auto || is_punct(after, PunctuatorId::Assign)
+                        || is_punct(after, PunctuatorId::Colon))
+                    && (condition ? continues_condition_declaration(*after)
+                        : is_punct(after, PunctuatorId::Assign)
+                          || is_punct(after, PunctuatorId::Semicolon)
+                          || is_punct(after, PunctuatorId::Comma)
+                          || after->kind == NodeKind::InitList
+                          || after->kind == NodeKind::Block);
                 ok_context = !declares;
             } else {
                 const Node* prev = peek(p, i, -1);
