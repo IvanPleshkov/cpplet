@@ -1,0 +1,53 @@
+// The operands of a requirement are unevaluated ([expr.prim.req.general]/2): a call of a
+// function template by a qualified name, or one whose return type is spelled through a member
+// of a class template, as `std::declval`, has a type there like any other call.
+template <class T> struct Ref { using type = T&&; };
+template <> struct Ref<void> { using type = void; };
+template <class T> using RefT = typename Ref<T>::type;
+namespace k {
+template <class T> T&& plain() noexcept;
+template <class T> typename Ref<T>::type member() noexcept;
+}
+template <class T> RefT<T> alias() noexcept;
+using k::member;
+
+struct S { int d; int g(int) const; }; struct U { }; struct Num { int v; Num operator+(int) const; int operator[](int) const; };
+struct Fn { int operator()(int) const; }; struct Ptr { S* operator->() const; U operator*() const; };
+void take(int); void take(S&&);
+
+#define FORMS(CALL, N) \
+template <class T> concept Star##N = requires { *CALL<T>(); }; \
+template <class T> concept Call##N = requires { CALL<T>()(1); }; \
+template <class T> concept Plus##N = requires { CALL<T>() + 1; }; \
+template <class T> concept Index##N = requires { CALL<T>()[1]; }; \
+template <class T> concept Member##N = requires { CALL<T>().d; }; \
+template <class T> concept Arrow##N = requires { CALL<T>()->g(1); }; \
+template <class T> concept Method##N = requires { CALL<T>().g(CALL<int>()); }; \
+template <class T> concept Take##N = requires { take(CALL<T>()); }; \
+template <class T> concept Assign##N = requires { CALL<T>() = 1; }; \
+template <class T, class X> concept Cast##N = requires { static_cast<T>(CALL<X>()); }; \
+int form##N() { \
+    if (!Star##N<int*> || !Star##N<Ptr> || Star##N<int> || Star##N<S> || Star##N<void*>) return 0; \
+    if (!Call##N<int(*)(int)> || !Call##N<Fn> || Call##N<int> || Call##N<S> || Call##N<int S::*>) return 1; \
+    if (!Plus##N<int> || !Plus##N<Num&> || !Plus##N<S*> || Plus##N<S> || Plus##N<int S::*>) return 2; \
+    if (!Index##N<int*> || !Index##N<const Num&> || Index##N<int> || Index##N<S&>) return 3; \
+    if (!Member##N<S> || !Member##N<const S&> || Member##N<U> || Member##N<S*>) return 4; \
+    if (!Arrow##N<S*> || !Arrow##N<Ptr> || Arrow##N<U*> || Arrow##N<S&>) return 5; \
+    if (!Method##N<S> || Method##N<U> || Method##N<int>) return 6; \
+    if (!Take##N<int> || !Take##N<S> || Take##N<S&> || Take##N<U> || Take##N<int*>) return 7; \
+    if (!Assign##N<int&> || Assign##N<int> || Assign##N<const int&> || Assign##N<S&>) return 8; \
+    if (!Cast##N<int, double> || !Cast##N<void, S> || Cast##N<int, S> || Cast##N<U*, S*>) return 9; \
+    return 42; \
+}
+FORMS(k::plain, 0)
+FORMS(k::member, 1)
+FORMS(alias, 2)
+FORMS(member, 3)
+
+int main() {
+    if (int r = form0(); r != 42) return 50 + r;
+    if (int r = form1(); r != 42) return 60 + r;
+    if (int r = form2(); r != 42) return 70 + r;
+    if (int r = form3(); r != 42) return 80 + r;
+    return 42;
+}

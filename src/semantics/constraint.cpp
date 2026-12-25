@@ -1562,6 +1562,8 @@ ConstraintResult eval_requires_expr(const Node& re,
     Scope* inner_scope = synthesise_req_param_scope(re, mapping, pack_mapping,
                                                       st, scope);
     const Scope* eval_scope = inner_scope ? inner_scope : scope;
+    // [expr.prim.req.general]/2: what the requirements name are unevaluated operands.
+    const UnevaluatedOperandScope unevaluated(eval_scope);
     // A parameter whose type cannot be formed makes the expression false
     // ([expr.prim.req.general]/5): `T& a` with `T = void`. The type may name an
     // earlier parameter: `requires(T* p, decltype(*p) x)`.
