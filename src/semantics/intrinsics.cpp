@@ -16,6 +16,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/lower_lambdas.h"
+#include "semantics/operand_validity.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
@@ -2630,6 +2631,12 @@ QualConv qualification_convertible(const Node* from, const Node* to,
 enum class Invocable { No, Yes, Undecided };
 
 }  // namespace
+
+bool class_is_abstract(const Declaration& cls) { return hierarchy_is_abstract(&cls); }
+bool class_is_polymorphic(const Declaration& cls) { return any_in_hierarchy(&cls, has_virtual_member); }
+bool class_lacks_default_init(const Node& type, SymbolTable& st, const Scope* scope, bool& waits) {
+    return type_lacks_default_init(type, st, scope, 0, false, false, nullptr, &waits);
+}
 
 std::optional<bool> destructor_callable(const Node& type, SymbolTable& st, const Scope* scope,
                                         bool nothrow) {

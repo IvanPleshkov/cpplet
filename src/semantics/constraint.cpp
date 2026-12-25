@@ -20,6 +20,7 @@
 
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
+#include "semantics/operand_validity.h"
 #include "semantics/overload.h"
 
 #include <algorithm>
@@ -1383,15 +1384,11 @@ bool member_access_provably_inaccessible(const Node& e, SymbolTable& st, const S
     if (name->kind == NodeKind::TemplateId && !name->children.empty()) name = name->children[0].get();
     if (!name || name->kind != NodeKind::NameRef || !st.may_be_inaccessible(name->text)) return false;
     UnevaluatedOperandScope unevaluated(scope);
-    const NodePtr type = infer_operand_type(*e.children[0], st, scope, st.instance_registry());
-    const Node* object = type.get();
-    if (object && e.punct_id == PunctuatorId::Arrow) {
-        if (object->kind == NodeKind::ReferenceType)
-            object = object->children.empty() ? nullptr : object->children[0].get();
-        object = ast_helpers::peel_cv(peel_type_alias_chain(object, st, scope, st.instance_registry()));
-        object = object && object->kind == NodeKind::PointerType && !object->children.empty()
-            ? object->children[0].get() : nullptr;
-    }
+    const bool arrow = e.punct_id == PunctuatorId::Arrow;
+    const NodePtr type = arrow ? arrow_pointer_type(*e.children[0], st, scope)
+                               : infer_operand_type(*e.children[0], st, scope, st.instance_registry());
+    const Node* const object = !type || !arrow ? type.get()
+                             : type->children.empty() ? nullptr : type->children[0].get();
     const Declaration* const cls = object ? class_for_access(*object, st, scope) : nullptr;
     return cls && all_provably_inaccessible(*cls, *name, st, from, /*through_object=*/true);
 }
@@ -1676,7 +1673,7 @@ ConstraintResult eval_requires_expr(const Node& re,
     // over the member of its own name, `ranges::begin` over `x.begin()`.
     // Nor is a pointer to a function.
     auto has_plain_call_operator = [&](const Node& object) -> bool {
-        const NodePtr type = infer_type(object, st, eval_scope);
+        const NodePtr type = infer_operand_type(object, st, eval_scope);
         const Node* named = type ? peel_ref_cv(type.get()) : nullptr;
         if (named && named->kind == NodeKind::PointerType) return true;
         if (named && named->kind == NodeKind::TemplateId && !named->children.empty())
@@ -1904,7 +1901,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                 && !has_plain_call_operator(callee);
             if (is_cpo_object) {
                 NodePtr arg_ty =
-                    infer_type(*e.children[1]->children[0], st, eval_scope);
+                    infer_operand_type(*e.children[1]->children[0], st, eval_scope);
                 if (!arg_ty
                     && e.children[1]->children[0]->kind == NodeKind::NamedCast
                     && !e.children[1]->children[0]->children.empty()) {
@@ -2023,12 +2020,18 @@ ConstraintResult eval_requires_expr(const Node& re,
             const Node& mem = *e.children[0];
             const Node& method_ref = *mem.children[1];
             NodePtr recv_ty =
-                infer_type(*mem.children[0], st, eval_scope);
+                infer_operand_type(*mem.children[0], st, eval_scope);
             if (!recv_ty
                 && mem.children[0]->kind == NodeKind::NamedCast
                 && !mem.children[0]->children.empty()
                 && mem.children[0]->children[0]) {
                 recv_ty = deep_copy(*mem.children[0]->children[0]);
+            }
+            if (recv_ty && mem.punct_id == PunctuatorId::Arrow) {
+                const Node* const pointer = peel_ref_cv(recv_ty.get());
+                if (pointer && pointer->kind != NodeKind::PointerType) {
+                    recv_ty = arrow_pointer_type(*mem.children[0], st, eval_scope);
+                }
             }
             if (recv_ty) {
                 const Node* base = peel_ref_cv(recv_ty.get());
@@ -2204,7 +2207,7 @@ ConstraintResult eval_requires_expr(const Node& re,
         if (e.kind == NodeKind::UnaryOp && e.children.size() == 1
             && e.children[0] && e.punct_id == PunctuatorId::LogicalNot
             && !e.resolved_decl) {
-            NodePtr ot = infer_type(*e.children[0], st, eval_scope);
+            NodePtr ot = infer_operand_type(*e.children[0], st, eval_scope);
             // #2537 (f15) — the operator's unqualified lookup is made
             // at the requirement's definition, ADL at instantiation.
             if (ot && logical_not_verdict(ot.get(), *e.children[0], e, st,
@@ -2214,8 +2217,9 @@ ConstraintResult eval_requires_expr(const Node& re,
                 return false;
         }
         if (assignment_provably_ill_formed(st, e, eval_scope)) return false;
-        if (operand_provably_unusable(e, st, eval_scope, st.instance_registry(),
-                                      definition_scope ? &e : nullptr)) return false;
+        waits = false;
+        if (operands_provably_refused(e, st, eval_scope, definition_scope ? &e : nullptr, waits)) return false;
+        req_undecided |= waits;
         if (e.kind == NodeKind::BinaryOp && e.children.size() == 2
             && e.children[0] && e.children[1]) {
             static const PunctuatorId kProbed[] = {
@@ -2774,8 +2778,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                         }
                         return semantics::sizeof_of_type_ast(*b, st.target_info()) > 0 ? kIntegral : kUnknown;
                     };
-                    NodePtr lt = infer_type(*e.children[0], st, eval_scope);
-                    NodePtr rt = lt ? infer_type(*e.children[1], st, eval_scope)
+                    NodePtr lt = infer_operand_type(*e.children[0], st, eval_scope);
+                    NodePtr rt = lt ? infer_operand_type(*e.children[1], st, eval_scope)
                                     : nullptr;
                     const Cat lc = lt ? cat_of(lt.get()) : kUnknown;
                     const Cat rc = rt ? cat_of(rt.get()) : kUnknown;
@@ -2816,7 +2820,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                 const Node* op_base[2] = {nullptr, nullptr};
                 const Declaration* op_cls[2] = {nullptr, nullptr};
                 for (int side = 0; side < 2; ++side) {
-                    op_ty[side] = infer_type(*e.children[side], st, eval_scope);
+                    op_ty[side] = infer_operand_type(*e.children[side], st, eval_scope);
                     if (!op_ty[side]) continue;
                     const Node* b = peel_ref_cv(op_ty[side].get());
                     if (b && (b->kind == NodeKind::NameRef
@@ -3384,7 +3388,7 @@ ConstraintResult eval_requires_expr(const Node& re,
             && e.children.size() == 2
             && e.children[1]
             && e.children[1]->kind == NodeKind::NameRef) {
-            NodePtr recv_ty = infer_type(*e.children[0], st, eval_scope);
+            NodePtr recv_ty = infer_operand_type(*e.children[0], st, eval_scope);
             // `static_cast<T&&>(t)` and friends — `infer_type`
             // doesn't model NamedCast yet, but the target type
             // (the first child of the cast) IS the cast's static
@@ -3408,6 +3412,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                 && base && base->kind == NodeKind::PointerType
                 && !base->children.empty()) {
                 base = peel_ref_cv(base->children[0].get());
+            } else if (e.punct_id == PunctuatorId::Arrow) {
+                // `x->m` of a class is a member of what its `operator->` gives
+                // ([over.ref]/1): operands_provably_refused has looked there.
+                return true;
             }
             // Template-instance receiver: peek through to the
             // primary class so the member-existence check runs
@@ -3690,7 +3698,8 @@ ConstraintResult eval_requires_expr(const Node& re,
         // `expr;` — simple requirement.
         if (c->kind == NodeKind::ExprStmt) {
             if (!c->children.empty()) {
-                if (!check_substitute_ok(*c->children[0])) {
+                if (!check_substitute_ok(*c->children[0])
+                    || names_function_templates(*c->children[0], st, eval_scope)) {
                     return {false, c};
                 }
             }

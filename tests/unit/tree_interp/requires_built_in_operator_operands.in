@@ -1,0 +1,70 @@
+// A requirement `a @ b` is not satisfied when neither the built-in operator nor an operator
+// function takes the operands ([over.match.oper], [over.built]). An operand of a class is to
+// the built-in one what the conversion functions give that can be called for it.
+#include <compare>
+template <class X> X&& dv() noexcept;
+
+enum E { e0 }; enum class F { f0 };
+struct A { int a; int g(); }; struct D : A { }; struct U { int b; };
+struct ToInt { operator int() const; };
+struct ToPtr { operator int*(); };            // not for a `const` object
+struct ToRef { operator int&(); };
+struct ToEnum { operator E() const; };
+struct ToBool { explicit operator bool() const; };
+struct ToDouble { operator double() const; };
+struct Op { friend Op operator+(const Op&, const Op&); friend Op operator*(Op&, int); bool operator==(const Op&) const = default; };
+struct Ix { int operator[](int*); Ix& operator+=(int); void operator->*(int); };
+struct FromInt { FromInt(int); friend void operator-(FromInt, FromInt); };
+using P = int*; using V = void*; using N = decltype(nullptr); using M = int A::*; using G = int (A::*)(); using Fn = void (&)(int);
+
+template <class X, class Y> concept Add = requires { dv<X>() + dv<Y>(); };
+template <class X, class Y> concept Sub = requires { dv<X>() - dv<Y>(); };
+template <class X, class Y> concept Mul = requires { dv<X>() * dv<Y>(); };
+template <class X, class Y> concept Mod = requires { dv<X>() % dv<Y>(); };
+template <class X, class Y> concept Eq = requires { dv<X>() == dv<Y>(); };
+template <class X, class Y> concept Lt = requires { dv<X>() < dv<Y>(); };
+template <class X, class Y> concept Three = requires { dv<X>() <=> dv<Y>(); };
+template <class X, class Y> concept And = requires { dv<X>() && dv<Y>(); };
+template <class X, class Y> concept AddTo = requires { dv<X>() += dv<Y>(); };
+template <class X, class Y> concept At = requires { dv<X>()[dv<Y>()]; };
+template <class X, class Y> concept Cond = requires { dv<bool>() ? dv<X>() : dv<Y>(); };
+template <class X, class Y> concept Mem = requires { dv<X>().*dv<Y>(); };
+template <class X, class Y> concept Arrow = requires { dv<X>()->*dv<Y>(); };
+template <class X, class Y> concept Set = requires { dv<X>() = dv<Y>(); };
+template <class X> concept Zero = requires { dv<X>() == 0; };
+template <class X> concept SetZero = requires { dv<X>() = 0; };
+template <class X> concept Deref = requires { *dv<X>(); };
+
+int main() {
+    if (!Add<int, E> || !Add<P, long> || !Add<int, P> || Add<P, P> || Add<P, double> || Add<F, int>) return 50;
+    if (Add<V, int> || Add<Fn, int> || Add<N, int> || Add<N, Fn> || Add<M, int>) return 51;
+    if (!Add<ToInt, int> || !Add<P, ToInt> || !Add<ToPtr&, int> || Add<const ToPtr&, int> || Add<ToInt, F>) return 52;
+    if (!Add<Op, Op> || Add<Op, int> || Add<Op, M> || Add<Op, P>) return 53;
+
+    if (!Sub<P, const int*> || Sub<P, char*> || Sub<A*, D*> || Sub<int, P> || Sub<V, V>) return 54;
+    if (!Sub<FromInt, int> || Sub<FromInt, P> || Sub<FromInt, M> || Sub<A&, int>) return 55;
+    if (Mul<P, int> || Mul<int&, char*> || !Mul<ToDouble, ToInt> || !Mul<Op&, int> || Mul<Op&, M> || Mul<const Op&, int>) return 56;
+    if (!Mod<ToEnum, ToInt> || Mod<ToInt, double> || Mod<double, int> || Mod<ToPtr&, int>) return 57;
+
+    if (!Eq<P, V> || !Eq<A*, D*> || Eq<A*, U*> || Eq<P, char*> || Eq<int**, char**> || Eq<Fn, V> || !Eq<Fn, N>) return 58;
+    if (Eq<M, G> || !Eq<M, N> || Eq<M, P> || Eq<int, P> || !Eq<ToPtr&, N> || Eq<ToPtr&, char*> || Eq<Op, M> || Eq<Op, int(&)[2]>) return 59;
+    if (!Lt<P, V> || Lt<P, N> || Lt<N, N> || Lt<M, M> || !Lt<F, F> || Lt<F, E> || Lt<Op, Op> || !Lt<ToInt, double>) return 60;
+    if (!Three<int, long> || Three<bool, int> || Three<ToInt, bool> || Three<E, double> || Three<Fn, Fn> || Three<P, N>) return 61;
+    if (Three<U, int&> || Three<ToInt, V> || Three<int(&)[2], int(&)[2]> || !Three<int(&)[2], P>) return 62;
+    if (!And<int, P> || And<F, int> || !And<ToBool, M> || And<A, int> || !And<ToPtr&, int> || And<const ToPtr&, int>) return 63;
+
+    if (!AddTo<int&, E> || AddTo<int, int> || AddTo<const int&, int> || AddTo<E&, int> || !AddTo<P&, ToInt> || AddTo<P&, P>) return 64;
+    if (!AddTo<ToRef&, int> || AddTo<ToInt&, int> || !AddTo<bool&, P> || AddTo<P, ToInt> || !AddTo<Ix&, int> || AddTo<Ix&, M>) return 65;
+    if (!At<P, E> || !At<int, P> || At<P, double> || At<V, int> || At<N, int> || !At<int(&)[2], ToInt> || At<int, int>) return 66;
+    if (!At<Ix&, P> || At<Ix&, M> || At<const Ix&, P> || At<Ix&, int>) return 67;
+
+    if (!Cond<int, E> || Cond<int, P> || Cond<F, int> || !Cond<P, V> || Cond<P, char*> || !Cond<M, N> || Cond<M, P>) return 68;
+    if (!Cond<A&, D&> || Cond<A&, U&> || !Cond<ToInt, long> || Cond<A&, int> || !Cond<FromInt&, int> || Cond<FromInt&, P> || Cond<void, int>) return 69;
+    if (!Mem<A&, M> || !Mem<D&, M> || Mem<U&, M> || Mem<A*, M> || Mem<A&, int> || Mem<int&, M> || Mem<A&, ToInt>) return 70;
+    if (!Arrow<A*, M> || !Arrow<D*, M> || Arrow<U*, M> || Arrow<A&, M> || Arrow<P, M> || !Arrow<Ix&, int> || Arrow<Ix&, M>) return 71;
+    if (!Set<E&, E> || Set<E, E> || Set<F, F&> || Set<int(&)[2], int(&)[2]> || Set<int, int>) return 72;
+    if (!Zero<P> || !Zero<M> || Zero<F> || !Zero<N> || !Zero<ToPtr&> || Zero<A>) return 73;
+    if (!SetZero<int&> || !SetZero<P&> || SetZero<E&> || SetZero<F&> || SetZero<A&> || !SetZero<M&> || SetZero<int(&)[2]>) return 74;
+    if (!Deref<Fn> || !Deref<P> || Deref<V> || Deref<N> || Deref<const ToPtr&> || !Deref<ToPtr&> || Deref<M>) return 75;
+    return 42;
+}

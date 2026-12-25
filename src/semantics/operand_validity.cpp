@@ -1,0 +1,1028 @@
+#include "semantics/operand_validity.h"
+
+#include "lexer/token.h"
+#include "parser/ast.h"
+#include "semantics/aggregate.h"
+#include "semantics/ast_helpers.h"
+#include "semantics/bind_capture_types.h"
+#include "semantics/builtin_kinds.h"
+#include "semantics/constraint.h"
+#include "semantics/deduce.h"
+#include "semantics/instantiate.h"
+#include "semantics/intrinsics.h"
+#include "semantics/lookup.h"
+#include "semantics/overload.h"
+#include "semantics/scope.h"
+#include "semantics/symbol_table.h"
+
+#include <algorithm>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+enum class Kind { Unknown, Void, Arithmetic, Enum, Null, Pointer, Member, Class, Array, Function };
+
+// A type, its aliases followed and its references collapsed ([dcl.ref]/6).
+struct TypeView {
+    Kind kind = Kind::Unknown;
+    const Node* core = nullptr;
+    const Declaration* named = nullptr;   // the class, complete, or the enumeration
+    bool is_const = false;
+    bool is_volatile = false;
+    bool floating = false;
+    bool boolean = false;
+    enum { None, LValue, RValue } ref = None;
+};
+
+struct Operand {
+    NodePtr type;                // `T&` or `T&&`; null when it is not known
+    TypeView view;
+    bool zero = false;           // `0`: a null pointer constant too
+    bool literal = false;
+    bool prvalue = false;
+    bool function_set = false;   // the name of a function template
+};
+
+class OperandChecks {
+public:
+    OperandChecks(SymbolTable& st, const Scope* scope, const Node* definition_point, bool& waits)
+        : st_(st), registry_(st.instance_registry()), scope_(scope), definition_point_(definition_point),
+          waits_(waits) {}
+
+    bool refused(const Node& e) {
+        if (e.is_dependent || e.resolved_decl || e.children.empty() || !e.children[0]) return false;
+        switch (e.kind) {
+        case NodeKind::CallExpr: return !tree_has_dependent_name_ref(e) && conversion_refused(e);
+        case NodeKind::NewExpr: return !tree_has_dependent_name_ref(e) && new_refused(e);
+        case NodeKind::ThrowExpr: return !tree_has_dependent_name_ref(e) && throw_refused(e);
+        case NodeKind::DeleteExpr: return !tree_has_dependent_name_ref(e) && delete_refused(e);
+        case NodeKind::MemberAccess: return !tree_has_dependent_name_ref(e) && member_refused(e);
+        case NodeKind::NamedCast:
+            return e.children.size() == 2 && e.children[1] && !tree_has_dependent_name_ref(e)
+                && named_cast_refused(e);
+        case NodeKind::CastExpr:
+            return e.children.size() == 2 && e.children[1] && !tree_has_dependent_name_ref(e)
+                && cast_refused(*e.children[0], operand(*e.children[1]));
+        case NodeKind::UnaryOp: case NodeKind::PostfixUnaryOp:
+            return e.children.size() == 1 && !tree_has_dependent_name_ref(e) && unary_refused(e);
+        case NodeKind::BinaryOp:
+            return e.children.size() == 2 && e.children[1] && !tree_has_dependent_name_ref(e)
+                && binary_refused(e);
+        case NodeKind::SubscriptExpr:
+            return e.children.size() == 2 && e.children[1] && !tree_has_dependent_name_ref(e)
+                && subscript_refused(e);
+        case NodeKind::TernaryExpr:
+            return e.children.size() == 3 && e.children[1] && e.children[2]
+                && !tree_has_dependent_name_ref(e) && conditional_refused(e);
+        default: return false;
+        }
+    }
+
+private:
+    SymbolTable& st_;
+    const InstanceRegistry* const registry_;
+    const Scope* const scope_;
+    const Node* const definition_point_;
+    bool& waits_;
+    std::vector<NodePtr> kept_;   // the types that views point into
+
+    TypeView view(const Node& type) { return view(type, scope_); }
+    TypeView view(const Node& type, const Scope* scope) {
+        TypeView v;
+        const Node* n = &type;
+        for (int hop = 0; n && hop < 32; ++hop) {
+            switch (n->kind) {
+            case NodeKind::QualifiedType:
+                (n->keyword_id == KeywordId::Const ? v.is_const : v.is_volatile) = true;
+                n = n->children.empty() ? nullptr : n->children[0].get();
+                continue;
+            case NodeKind::ReferenceType:
+                if (n->punct_id != PunctuatorId::Amp && n->punct_id != PunctuatorId::LogicalAnd) return {};
+                v.is_const = v.is_volatile = false;   // cv of a reference is ignored
+                if (v.ref != TypeView::LValue)
+                    v.ref = n->punct_id == PunctuatorId::Amp ? TypeView::LValue : TypeView::RValue;
+                n = n->children.empty() ? nullptr : n->children[0].get();
+                continue;
+            case NodeKind::BuiltinType:
+                if (n->keyword_id == KeywordId::Auto || n->keyword_id == KeywordId::Decltype) return {};
+                v.core = n;
+                v.kind = n->keyword_id == KeywordId::Void ? Kind::Void
+                    : n->keyword_id == KeywordId::Nullptr ? Kind::Null : Kind::Arithmetic;
+                v.boolean = n->keyword_id == KeywordId::Bool;
+                v.floating = v.kind == Kind::Arithmetic && !v.boolean && !semantics::int_kind_of(*n);
+                return v;
+            case NodeKind::DecltypeExpr:
+                if (n->children.size() != 1 || !n->children[0]
+                    || n->children[0]->kind != NodeKind::NullPtrLit) return {};
+                v.core = n;
+                v.kind = Kind::Null;
+                return v;
+            case NodeKind::PointerType: case NodeKind::MemberPointerType:
+            case NodeKind::ArrayType: case NodeKind::FunctionType:
+                if (n->children.empty() || !n->children[0]) return {};
+                v.core = n;
+                v.kind = n->kind == NodeKind::PointerType ? Kind::Pointer
+                    : n->kind == NodeKind::MemberPointerType ? Kind::Member
+                    : n->kind == NodeKind::ArrayType ? Kind::Array : Kind::Function;
+                if (v.kind == Kind::Array) {
+                    const TypeView element = view(*n->children[0], scope);
+                    v.is_const |= element.is_const;
+                    v.is_volatile |= element.is_volatile;
+                }
+                return v;
+            case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::TemplateId: {
+                const Node* const next = peel_type_alias_chain(n, st_, scope, registry_);
+                if (next && next != n) {
+                    n = next;
+                    continue;
+                }
+                const Declaration* const d = class_instance_for_type(*n, st_, scope, registry_);
+                if (d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl) {
+                    v.kind = Kind::Enum;
+                } else if (d && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl
+                           && !d->is_template && !d->template_decl_node && semantics::class_body_of(d)) {
+                    v.kind = Kind::Class;
+                } else {
+                    if (n->kind == NodeKind::TemplateId && request_class_instance(*n, st_)) waits_ = true;
+                    return v;
+                }
+                v.core = n;
+                v.named = d;
+                return v;
+            }
+            default: return {};
+            }
+        }
+        return {};
+    }
+
+    // What a pointer, an array or a pointer to member is made of.
+    TypeView under(const TypeView& v) { return view(*v.core->children[0]); }
+
+    static bool same_named(const TypeView& a, const TypeView& b) {
+        return a.named == b.named || a.named->ast_node == b.named->ast_node;
+    }
+    bool related(const TypeView& a, const TypeView& b) {
+        return same_named(a, b) || concrete_base_relation(a.named, b.named, st_) != BaseRelation::None
+            || concrete_base_relation(b.named, a.named, st_) != BaseRelation::None
+            || !bases_read(a) || !bases_read(b);
+    }
+    bool bases_read(const TypeView& cls) {
+        Node nothing;
+        nothing.kind = NodeKind::NameRef;
+        return !class_member_lookup(*cls.named, nothing, st_).unknown;
+    }
+
+    // [conv.qual]/2: one type but for cv, at whatever level.
+    std::optional<bool> similar(const TypeView& a, const TypeView& b) {
+        if (a.kind == Kind::Unknown || b.kind == Kind::Unknown) return std::nullopt;
+        if (a.kind != b.kind) return false;
+        if (a.kind != Kind::Class && same_canonical_type(*a.core, *b.core, st_.target_info())) return true;
+        switch (a.kind) {
+        case Kind::Enum: case Kind::Class: return same_named(a, b);
+        case Kind::Arithmetic: return false;
+        case Kind::Pointer: return similar(under(a), under(b));
+        case Kind::Array: {
+            const std::optional<bool> elements = similar(under(a), under(b));
+            if (elements != true) return elements;
+            const auto bound = [](const TypeView& v) {
+                const Node* const n = v.core->children.size() > 1 ? v.core->children[1].get() : nullptr;
+                return n && n->kind == NodeKind::IntegerLit ? n->int_value : 0;
+            };
+            if (bound(a) == 0 || bound(b) == 0) return std::nullopt;
+            return bound(a) == bound(b);
+        }
+        case Kind::Member: {
+            const std::optional<bool> members = similar(under(a), under(b));
+            return members == false || types_equal(*a.core, *b.core) ? members : std::nullopt;
+        }
+        case Kind::Function: {
+            if (types_equal(*a.core, *b.core)) return true;
+            const auto parts = [](const Node& function) {   // the result, then the parameters
+                std::vector<const Node*> types{function.children[0].get()};
+                const Node* const list = function.children.size() > 1 ? function.children[1].get() : nullptr;
+                if (!list || list->kind != NodeKind::ParamList) return std::vector<const Node*>{};
+                for (const auto& p : list->children) {
+                    if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.empty() || !p->children[0])
+                        return std::vector<const Node*>{};
+                    types.push_back(p->children[0].get());
+                }
+                return types;
+            };
+            const auto x = parts(*a.core), y = parts(*b.core);
+            if (x.empty() || y.empty()) return std::nullopt;
+            if (x.size() != y.size())   // `(void)` is a list of none
+                return x.size() + y.size() == 3 ? std::nullopt : std::optional<bool>(false);
+            for (std::size_t i = 0; i < x.size(); ++i) {
+                const TypeView v = view(*x[i]), w = view(*y[i]);
+                if (v.ref != w.ref || similar(v, w) == false) return false;
+            }
+            return std::nullopt;
+        }
+        default: return true;
+        }
+    }
+
+    static bool drops_cv(const TypeView& from, const TypeView& to) {
+        return (from.is_const && !to.is_const) || (from.is_volatile && !to.is_volatile);
+    }
+
+    Operand operand(const Node& e) {
+        Operand out;
+        const Node& bare = *ast_helpers::peel_parens(&e);
+        out.literal = bare.kind == NodeKind::IntegerLit || bare.kind == NodeKind::FloatLit
+            || bare.kind == NodeKind::CharLit || bare.kind == NodeKind::BoolLit
+            || bare.kind == NodeKind::NullPtrLit;
+        out.zero = ast_helpers::is_zero_literal(bare);
+        if (out.zero) {
+            NodePtr type = infer_type(bare, st_, scope_, registry_);
+            if (!type || type->kind == NodeKind::ReferenceType) return out;
+            out.type = reference_to(std::move(type));
+        } else {
+            out.type = probed_operand_type(e, st_, scope_, &out.prvalue);
+        }
+        if (out.type) {
+            out.view = view(*out.type);
+        } else if (bare.kind == NodeKind::NameRef || bare.kind == NodeKind::QualifiedName) {
+            out.function_set = names_function_templates(bare, st_, scope_);
+        }
+        return out;
+    }
+
+    static NodePtr reference_to(NodePtr type) {
+        auto ref = std::make_unique<Node>();
+        ref->kind = NodeKind::ReferenceType;
+        ref->punct_id = PunctuatorId::LogicalAnd;
+        ref->start_loc = type->start_loc;
+        ref->end_loc = type->end_loc;
+        ref->children.push_back(std::move(type));
+        return ref;
+    }
+
+    // Every declaration of the class whose name begins with one of `names` is public: from a
+    // friend or a member another one could be used too.
+    static bool public_functions(const Declaration& cls, std::initializer_list<std::string_view> names) {
+        if (!cls.introduced_scope) return false;
+        for (const auto& bucket : cls.introduced_scope->by_name) {
+            const std::string_view name = bucket.first;
+            if (std::none_of(names.begin(), names.end(), [&](std::string_view n) {
+                    return name.substr(0, n.size()) == n; })) continue;
+            for (const Declaration* d : bucket.second)
+                if (d && (d->access == Declaration::Access::Private
+                          || d->access == Declaration::Access::Protected)) return false;
+        }
+        return true;
+    }
+    static bool public_construction(const Declaration& cls) {
+        std::string_view name = cls.name;
+        name = name.substr(0, name.find('<'));
+        if (const std::size_t at = name.rfind("::"); at != std::string_view::npos) name.remove_prefix(at + 2);
+        return public_functions(cls, {name, "~"});
+    }
+
+    // Could the operand initialise an object or a reference of the type `target`, directly or
+    // with `copy` as `=` does? No value when that is not known.
+    std::optional<bool> initialises(const Node& target, const TypeView& to, const Operand& from, bool copy = false) {
+        if (!from.type || to.kind == Kind::Unknown || from.view.kind == Kind::Unknown
+            || (to.kind == Kind::Array && (from.view.kind == Kind::Array || from.view.kind == Kind::Class))
+            || (to.kind == Kind::Class && !public_construction(*to.named))
+            || (from.view.kind == Kind::Class && !public_functions(*from.view.named, {"operator "})))
+            return std::nullopt;
+        // The object that the operand makes ([dcl.init.general]/16.6.1).
+        if (to.kind == Kind::Class && from.prvalue && from.view.kind == Kind::Class && same_named(to, from.view))
+            return true;
+        const auto made_from = [&](const Node& source) -> std::optional<bool> {
+            bool undecided = false;
+            const bool made = can_construct_type(target, {&source}, st_, scope_, false, false, copy, &undecided);
+            return undecided ? std::nullopt : std::optional<bool>(made);
+        };
+        const std::optional<bool> made = made_from(*from.type);
+        if (made != false || !from.zero) return made;
+        auto null = std::make_unique<Node>();
+        null->kind = NodeKind::BuiltinType;
+        null->keyword_id = KeywordId::Nullptr;
+        return made_from(*reference_to(std::move(null)));
+    }
+
+    bool converts_to_nothing(const TypeView& cls) {
+        return class_provably_has_no_conversion_function(*cls.named, st_);
+    }
+
+    // [expr.static.cast]
+    bool static_cast_refused(const Node& target, const Operand& from) {
+        const TypeView to = view(target);
+        const TypeView& f = from.view;
+        if (to.kind == Kind::Unknown || (to.kind == Kind::Void && to.ref == TypeView::None)) return false;
+        if (to.ref == TypeView::None && (to.kind == Kind::Function || to.kind == Kind::Array)) return true;
+        if (to.ref == TypeView::None && to.kind == Kind::Class && semantics::class_is_abstract(*to.named)) return true;
+        if (from.function_set)
+            return to.kind == Kind::Arithmetic || to.kind == Kind::Enum || to.kind == Kind::Null;
+        if (f.kind == Kind::Void) return true;
+        if (!(to.kind == Kind::Array && f.kind == Kind::Array) && initialises(target, to, from) != false) return false;
+        if (to.ref != TypeView::None) return reference_cast_refused(to, f);
+        const bool pointer = f.kind == Kind::Pointer || f.kind == Kind::Array || f.kind == Kind::Function;
+        switch (to.kind) {
+        case Kind::Class: return true;
+        case Kind::Arithmetic:
+            if (f.kind == Kind::Arithmetic || f.kind == Kind::Enum) return false;
+            return f.kind == Kind::Class || !to.boolean;
+        case Kind::Enum:
+            if (f.kind == Kind::Arithmetic || f.kind == Kind::Enum) return false;
+            return f.kind != Kind::Class || converts_to_nothing(f);
+        case Kind::Null: return !from.zero && f.kind != Kind::Null;
+        case Kind::Member:
+            return !from.zero && f.kind != Kind::Null && f.kind != Kind::Member;
+        case Kind::Pointer: {
+            if (from.zero || f.kind == Kind::Null) return false;
+            if (!pointer) return true;
+            const TypeView p = under(to);
+            const TypeView q = f.kind == Kind::Function ? f : under(f);
+            if (p.kind == Kind::Unknown || q.kind == Kind::Unknown) return false;
+            if (q.kind != Kind::Function && drops_cv(q, p)) return true;
+            if (q.kind == Kind::Void) return p.kind == Kind::Function;
+            if (p.kind == Kind::Class && q.kind == Kind::Class) return !related(p, q);
+            return similar(p, q) == false;
+        }
+        default: return false;
+        }
+    }
+
+    // /2 and /3 where the reference `to` is not initialised by `f`.
+    bool reference_cast_refused(const TypeView& to, const TypeView& f) {
+        const bool to_lvalue = to.ref == TypeView::LValue, lvalue = f.ref == TypeView::LValue;
+        if (to.kind == Kind::Class && f.kind == Kind::Class && related(to, f))
+            return drops_cv(f, to) || (to_lvalue && !lvalue);
+        const std::optional<bool> one = similar(to, f);
+        if (!one) return false;
+        if (!*one) return true;
+        // A value of a type that is no class has no cv ([expr.type]/2).
+        return to_lvalue ? !lvalue || drops_cv(f, to) : lvalue && drops_cv(f, to);
+    }
+
+    // [expr.const.cast]
+    bool const_cast_refused(const Node& target, const Operand& from) {
+        const TypeView to = view(target);
+        const TypeView& f = from.view;
+        if (to.kind == Kind::Unknown || !from.type || f.kind == Kind::Unknown) return false;
+        if (to.ref != TypeView::None) {
+            return to.kind == Kind::Function || (to.ref == TypeView::LValue && f.ref == TypeView::RValue)
+                || similar(to, f) == false;
+        }
+        if (to.kind == Kind::Member) return f.kind != Kind::Member;
+        if (to.kind != Kind::Pointer) return true;
+        if (f.kind != Kind::Pointer && f.kind != Kind::Array) return true;
+        const TypeView p = under(to);
+        return p.kind == Kind::Function || similar(p, under(f)) == false;
+    }
+
+    // [expr.reinterpret.cast]; the one of a cast `(T)x` may cast away constness too
+    // ([expr.cast]/4).
+    bool reinterpret_cast_refused(const Node& target, const Operand& from, bool c_style) {
+        const TypeView to = view(target);
+        const TypeView& f = from.view;
+        if (to.kind == Kind::Unknown || !from.type || f.kind == Kind::Unknown) return false;
+        if (f.kind == Kind::Void) return true;
+        if (to.ref != TypeView::None) return from.literal || (!c_style && drops_cv(f, to));
+        const bool null = from.zero || f.kind == Kind::Null;
+        const bool pointer = f.kind == Kind::Pointer || f.kind == Kind::Array || f.kind == Kind::Function;
+        switch (to.kind) {
+        case Kind::Arithmetic:
+            if (f.kind == Kind::Arithmetic) return to.floating || similar(to, f) == false;
+            return to.floating || to.boolean || (!pointer && f.kind != Kind::Null);
+        case Kind::Enum: return f.kind != Kind::Enum || similar(to, f) == false;
+        case Kind::Null: return !null;
+        case Kind::Member: return f.kind != Kind::Member && !(null && c_style);
+        case Kind::Pointer: {
+            if (f.kind == Kind::Arithmetic) return f.floating;
+            if (f.kind == Kind::Enum) return false;
+            if (f.kind == Kind::Null) return !c_style;
+            if (!pointer) return true;
+            if (c_style || f.kind == Kind::Function) return false;
+            const TypeView p = under(to), q = under(f);
+            return p.kind != Kind::Unknown && p.kind != Kind::Function && q.kind != Kind::Unknown
+                && q.kind != Kind::Function && drops_cv(q, p);
+        }
+        default: return true;
+        }
+    }
+
+    // [expr.dynamic.cast]
+    bool dynamic_cast_refused(const Node& target, const Operand& from) {
+        const TypeView to = view(target);
+        const TypeView& f = from.view;
+        if (to.kind == Kind::Unknown || !from.type || f.kind == Kind::Unknown) return false;
+        const bool reference = to.ref != TypeView::None;
+        if (reference ? to.kind != Kind::Class : to.kind != Kind::Pointer) return true;
+        if (!reference && f.kind != Kind::Pointer && f.kind != Kind::Array) return true;
+        const TypeView t = reference ? to : under(to);
+        const TypeView s = reference ? f : under(f);
+        if (t.kind == Kind::Unknown || s.kind == Kind::Unknown) return false;
+        if ((t.kind != Kind::Class && (reference || t.kind != Kind::Void)) || s.kind != Kind::Class) return true;
+        if (drops_cv(s, t) || (reference && to.ref == TypeView::LValue && f.ref == TypeView::RValue)) return true;
+        if (t.kind == Kind::Class
+            && (same_named(s, t) || concrete_base_relation(s.named, t.named, st_) != BaseRelation::None)) return false;
+        return bases_read(s) && !semantics::class_is_polymorphic(*s.named);
+    }
+
+    bool named_cast_refused(const Node& e) {
+        const Operand from = operand(*e.children[1]);
+        switch (e.keyword_id) {
+        case KeywordId::StaticCast: return static_cast_refused(*e.children[0], from);
+        case KeywordId::ConstCast: return const_cast_refused(*e.children[0], from);
+        case KeywordId::ReinterpretCast: return reinterpret_cast_refused(*e.children[0], from, false);
+        case KeywordId::DynamicCast: return dynamic_cast_refused(*e.children[0], from);
+        default: return false;
+        }
+    }
+
+    // `(T)x` and `T(x)` ([expr.cast]/4).
+    bool cast_refused(const Node& target, const Operand& from) {
+        return static_cast_refused(target, from) && from.type && const_cast_refused(target, from)
+            && reinterpret_cast_refused(target, from, true);
+    }
+
+    // `T()`, `T{}`, `new T`: not from nothing.
+    bool default_refused(const TypeView& cls, bool braced) {
+        if (semantics::class_is_abstract(*cls.named)) return true;
+        if (!public_construction(*cls.named)
+            || (braced && (semantics::is_aggregate_class(cls.named) || class_may_take_a_list(*cls.named, st_))))
+            return false;
+        bool undecided = false;
+        if (!can_construct_type(*cls.core, {}, st_, scope_, false, false, false, &undecided)) return !undecided;
+        return semantics::class_lacks_default_init(*cls.core, st_, scope_, waits_);
+    }
+
+    static bool names_a_type(const Node& n) {
+        switch (n.kind) {
+        case NodeKind::BuiltinType: case NodeKind::PointerType: case NodeKind::MemberPointerType:
+        case NodeKind::ArrayType: case NodeKind::FunctionType: case NodeKind::ReferenceType:
+        case NodeKind::QualifiedType:
+            return true;
+        case NodeKind::DecltypeExpr: return true;
+        case NodeKind::TemplateId:
+            return !n.children.empty() && n.children[0] && n.children[0]->kind == NodeKind::NameRef
+                && names_a_type(*n.children[0]);
+        case NodeKind::NameRef: case NodeKind::QualifiedName: {
+            const Declaration* const d = n.resolved_decl;
+            return d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias);
+        }
+        default: return false;
+        }
+    }
+
+    // `T()`, `T{}`, `T(x)`, `T{x}` ([expr.type.conv]).
+    bool conversion_refused(const Node& e) {
+        if (e.children.size() != 2 || !e.children[1] || !names_a_type(*e.children[0])) return false;
+        const bool braced = e.children[1]->kind == NodeKind::InitList;
+        if (!braced && e.children[1]->kind != NodeKind::ArgList) return false;
+        const Node& target = *e.children[0];
+        const TypeView to = view(target);
+        const auto& args = e.children[1]->children;
+        if (to.ref == TypeView::None && to.kind == Kind::Function) return true;
+        if (args.empty()) {
+            if (to.ref != TypeView::None)
+                return !braced || (to.ref == TypeView::LValue && !to.is_const && to.kind != Kind::Unknown)
+                    || (to.kind == Kind::Class && default_refused(to, braced));
+            return (!braced && to.kind == Kind::Array) || (to.kind == Kind::Class && default_refused(to, braced));
+        }
+        if (args.size() != 1 || !args[0] || args[0]->is_pack || args[0]->kind == NodeKind::PackExpansion
+            || args[0]->kind == NodeKind::InitList) return false;
+        if (to.ref == TypeView::None && to.kind == Kind::Class && semantics::class_is_abstract(*to.named)) return true;
+        const Operand from = operand(*args[0]);
+        if (!braced) return to.kind != Kind::Class || to.ref != TypeView::None ? cast_refused(target, from) : false;
+        if (to.kind == Kind::Void) return true;
+        if (to.ref == TypeView::LValue && from.literal && !to.is_const && to.kind != Kind::Unknown) return true;
+        return scalar_refuses(target, to, from, /*braced=*/true);
+    }
+
+    // Is `to` a scalar type that the operand does not initialise?
+    bool scalar_refuses(const Node& target, const TypeView& to, const Operand& from, bool braced) {
+        const TypeView& f = from.view;
+        if (to.kind != Kind::Arithmetic && to.kind != Kind::Enum && to.kind != Kind::Null
+            && to.kind != Kind::Pointer && to.kind != Kind::Member) return false;
+        if (from.function_set)
+            return to.kind == Kind::Arithmetic || to.kind == Kind::Enum || to.kind == Kind::Null;
+        // `E{1}` of an enumeration with a fixed underlying type ([dcl.init.list]/3.8).
+        if (braced && to.kind == Kind::Enum && f.kind == Kind::Arithmetic) {
+            const Node& declared = *to.named->ast_node;
+            return !ast_helpers::enum_decl_parts(declared).base && declared.keyword_id != KeywordId::Class
+                && declared.keyword_id != KeywordId::Struct;
+        }
+        if (to.boolean && f.kind == Kind::Null) return false;   // [conv.bool]/1
+        return initialises(target, to, from) == false;
+    }
+
+    // [expr.new]
+    bool new_refused(const Node& e) {
+        const std::size_t at = e.is_pack ? 1 : 0;   // the placement arguments
+        if (e.children.size() <= at || !e.children[at]) return false;
+        const Node& target = *e.children[at];
+        const Node* const init = e.children.size() > at + 1 ? e.children[at + 1].get() : nullptr;
+        const TypeView to = view(target);
+        if (to.ref != TypeView::None || to.kind == Kind::Function || to.kind == Kind::Void) return true;
+        TypeView element = to;
+        for (int depth = 0; element.kind == Kind::Array && depth < 16; ++depth) element = under(element);
+        if (element.kind == Kind::Unknown) return false;
+        const bool braced = init && init->kind != NodeKind::ArgList;
+        if (element.kind == Kind::Class) {
+            if (semantics::class_is_abstract(*element.named)) return true;
+            // A constructor alone is called; the traits ask for the destructor too.
+            if (semantics::destructor_callable(*element.core, st_, scope_, false) != true) return false;
+        }
+        if (!init || init->children.empty()) {
+            if (element.kind == Kind::Class) return default_refused(element, braced);
+            return !init && (to.is_const || element.is_const);   // [dcl.init.general]/7.4
+        }
+        if (to.kind == Kind::Array || init->children.size() != 1 || !init->children[0]
+            || init->children[0]->is_pack || init->children[0]->kind == NodeKind::PackExpansion
+            || init->children[0]->kind == NodeKind::InitList) return false;
+        const Operand from = operand(*init->children[0]);
+        if (to.kind == Kind::Class) {
+            Node made;   // `X(args)` or `X{args}`
+            made.kind = NodeKind::CallExpr;
+            made.children.push_back(deep_copy(target));
+            made.children.push_back(deep_copy(*init));
+            if (braced) made.children[1]->kind = NodeKind::InitList;
+            return construction_provably_ill_formed(st_, made, scope_);
+        }
+        return scalar_refuses(target, to, from, braced);
+    }
+
+    // [except.throw]/3: the exception object is initialised from the operand.
+    bool throw_refused(const Node& e) {
+        const Operand from = operand(*e.children[0]);
+        const TypeView& f = from.view;
+        if (f.kind == Kind::Void) return true;
+        if (f.kind != Kind::Class) return false;
+        return semantics::class_is_abstract(*f.named)
+            || (semantics::destructor_callable(*f.core, st_, scope_, false) == true
+                && initialises(*f.core, view(*f.core), from) == false);
+    }
+
+    // [expr.delete]/1
+    bool delete_refused(const Node& e) {
+        const Operand from = operand(*e.children[0]);
+        const TypeView& f = from.view;
+        switch (f.kind) {
+        case Kind::Unknown: return false;
+        case Kind::Pointer: {
+            const Kind object = under(f).kind;
+            return object == Kind::Function || object == Kind::Void;
+        }
+        case Kind::Class: return class_provably_converts_to_no_object_pointer(*f.named, st_);
+        default: return true;
+        }
+    }
+
+    TypeView value_type(const Node& e) {
+        UnevaluatedOperandScope unevaluated(scope_);
+        NodePtr type = infer_operand_type(e, st_, scope_, registry_);
+        if (!type || tree_has_dependent_name_ref(*type)) return {};
+        kept_.push_back(std::move(type));
+        return view(*kept_.back());
+    }
+
+    bool lacks_member(const TypeView& cls, const Node& name) {
+        const ClassMembers members = class_member_lookup(*cls.named, name, st_);
+        return !members.found && !members.unknown;
+    }
+
+    // Every `operator->` of the class is a plain function that is not `const`.
+    bool has_const_arrow(const TypeView& cls, const Node& arrow) {
+        const ClassMembers members = class_member_lookup(*cls.named, arrow, st_);
+        return !members.found || std::any_of(members.found->begin(), members.found->end(), [](const Declaration* d) {
+            return !d || d->kind != DeclKind::Function || d->is_const_method || d->is_template || !d->ast_node
+                || ast_helpers::has_explicit_object_parameter(*d->ast_node);
+        });
+    }
+
+    // [expr.ref]; the name of a destructor or of a conversion function is not looked up here.
+    bool member_refused(const Node& e) {
+        if (e.children.size() != 2 || !e.children[1]) return false;
+        const Node& name = *e.children[1];
+        if (e.is_destructor_name) return false;
+        TypeView object = value_type(*e.children[0]);
+        if (e.punct_id == PunctuatorId::Arrow) {
+            Node arrow;
+            arrow.kind = NodeKind::NameRef;
+            arrow.text = "operator->";
+            NodePtr pointer;
+            for (int hop = 0; object.kind == Kind::Class; ++hop) {
+                if (lacks_member(object, arrow) || (object.is_const && !has_const_arrow(object, arrow))) return true;
+                if (hop == 16) return false;
+                pointer = class_arrow_call(e, pointer ? std::move(pointer) : deep_copy(*e.children[0]));
+                object = value_type(*pointer);
+            }
+            if (object.kind == Kind::Unknown) return false;
+            if (object.kind != Kind::Pointer && object.kind != Kind::Array) return true;
+            object = under(object);
+            if (object.kind == Kind::Unknown) return false;
+        }
+        if (object.kind != Kind::Class) return object.kind != Kind::Unknown;
+        return name.kind == NodeKind::NameRef && !name.text.empty() && name.text[0] != '~'
+            && name.text.substr(0, 8) != "operator" && lacks_member(object, name);
+    }
+
+    static bool scoped(const TypeView& t) {
+        const KeywordId key = t.named->ast_node->keyword_id;
+        return key == KeywordId::Class || key == KeywordId::Struct;
+    }
+    static bool number(const TypeView& t) {
+        return t.kind == Kind::Arithmetic || (t.kind == Kind::Enum && !scoped(t));
+    }
+    static bool integral(const TypeView& t) { return number(t) && !t.floating; }
+
+    // What the pointer that `t` is or becomes points to: `Unknown` with `known` false where
+    // that is not read, `t` no pointer at all where it is `Null`.
+    TypeView target_of(const TypeView& t) {
+        if (t.kind == Kind::Function) return t;
+        if (t.kind == Kind::Pointer || t.kind == Kind::Array) return under(t);
+        TypeView none;
+        none.kind = Kind::Null;
+        return none;
+    }
+    // A pointer that can be moved ([expr.add]/1).
+    bool steps(const TypeView& t) {
+        const Kind to = target_of(t).kind;
+        return to != Kind::Null && to != Kind::Void && to != Kind::Function;
+    }
+
+    // The composite type of two pointers, of two pointers to members or of one and a null pointer
+    // ([expr.type]/3, /4): none?
+    bool no_composite(const TypeView& l, const TypeView& r) {
+        const auto null_or = [](const TypeView& t) {
+            return t.kind == Kind::Null || t.kind == Kind::Pointer || t.kind == Kind::Array
+                || t.kind == Kind::Function || t.kind == Kind::Member;
+        };
+        if (!null_or(l) || !null_or(r)) return true;
+        if (l.kind == Kind::Null || r.kind == Kind::Null) return false;
+        if ((l.kind == Kind::Member) != (r.kind == Kind::Member)) return true;
+        if (l.kind == Kind::Member) return similar(under(l), under(r)) == false;
+        const TypeView p = target_of(l), q = target_of(r);
+        if (p.kind == Kind::Unknown || q.kind == Kind::Unknown) return false;
+        if ((p.kind == Kind::Function) != (q.kind == Kind::Function)) return true;
+        if (p.kind == Kind::Void || q.kind == Kind::Void) return false;
+        return p.kind == Kind::Class && q.kind == Kind::Class ? !related(p, q) : similar(p, q) == false;
+    }
+
+    enum class Use { Dereference, Plus, Minus, Complement, Step, Condition };
+    // Does the built-in operation take an operand of the type `t`, which is no class?
+    bool takes(const TypeView& t, Use use) {
+        if (t.kind == Kind::Unknown) return true;
+        switch (use) {
+        case Use::Dereference:
+            return target_of(t).kind != Kind::Null && target_of(t).kind != Kind::Void;
+        case Use::Plus: return number(t) || target_of(t).kind != Kind::Null;
+        case Use::Minus: return number(t);
+        case Use::Complement: return integral(t);
+        case Use::Step:
+            return !t.is_const && ((t.kind == Kind::Arithmetic && !t.boolean)
+                                   || (t.kind == Kind::Pointer && steps(t)));
+        case Use::Condition: return t.kind != Kind::Void && !(t.kind == Kind::Enum && scoped(t));
+        }
+        return true;
+    }
+
+    // What an operand of the type `t` can be to a built-in operation: itself, or what the
+    // conversion functions of a class give that can be called for it ([over.match.oper]/3.3,
+    // [over.match.conv]/1.1). False where one of them is not known.
+    bool offers(const TypeView& t, bool condition, std::vector<TypeView>& out) {
+        if (t.kind == Kind::Unknown) return false;
+        if (t.kind != Kind::Class) {
+            out.push_back(t);
+            return true;
+        }
+        std::vector<const Declaration*> todo{t.named}, seen;
+        while (!todo.empty()) {
+            const Declaration* const c = todo.back();
+            todo.pop_back();
+            if (std::find(seen.begin(), seen.end(), c) != seen.end()) continue;
+            if (!c || !c->introduced_scope || c->is_template || seen.size() >= 64
+                || class_has_unfolded_operator_member(c)
+                || (c->ast_node && is_closure_class_decl(*c->ast_node))) return false;
+            seen.push_back(c);
+            for (const auto& [name, decls] : c->introduced_scope->by_name) {
+                if (name.substr(0, 9) != "operator " || name.substr(9, 3) == "new"
+                    || name.substr(9, 6) == "delete") continue;
+                for (const Declaration* d : decls) {
+                    if (!d || d->kind != DeclKind::Function || !d->ast_node) continue;
+                    if (d->is_template || d->ast_node->children.empty() || !d->ast_node->children[0]) return false;
+                    if (t.is_const && !d->is_const_method
+                        && !ast_helpers::has_explicit_object_parameter(*d->ast_node)) continue;
+                    const TypeView given = view(*d->ast_node->children[0], c->introduced_scope);
+                    if (given.kind == Kind::Unknown) return false;
+                    // One user-defined conversion only ([over.best.ics]/4).
+                    if (given.kind == Kind::Class || (d->is_explicit && !(condition && given.boolean))) continue;
+                    out.push_back(given);
+                }
+            }
+            for (const Declaration* base : concrete_member_bases(c, st_, registry_)) todo.push_back(base);
+        }
+        return true;
+    }
+
+    bool built_in_unary_refuses(const TypeView& t, Use use) {
+        std::vector<TypeView> given;
+        if (!offers(t, use == Use::Condition, given)) return false;
+        return std::none_of(given.begin(), given.end(), [&](const TypeView& v) {
+            // `++` needs the lvalue that a reference is.
+            return !(use == Use::Step && t.kind == Kind::Class && v.ref == TypeView::None) && takes(v, use);
+        });
+    }
+
+    // Does the built-in `l @ r` refuse operands of these two types, neither a class? `zero`:
+    // the operand is a null pointer constant.
+    bool built_in_refuses(PunctuatorId op, const TypeView& l, const TypeView& r, bool zero_l, bool zero_r) {
+        using P = PunctuatorId;
+        if (l.kind == Kind::Void || r.kind == Kind::Void) return true;
+        const bool numbers = number(l) && number(r);
+        // The left side of a compound assignment ([expr.assign]/7).
+        const bool assigns = l.kind == Kind::Arithmetic && !l.is_const;
+        switch (op) {
+        case P::Plus: return !numbers && !(steps(l) && integral(r)) && !(integral(l) && steps(r));
+        case P::Minus:
+            return !numbers && !(steps(l) && (integral(r)
+                                              || (steps(r) && similar(target_of(l), target_of(r)) != false)));
+        case P::Star: case P::Slash: return !numbers;
+        case P::Percent: case P::Amp: case P::Pipe: case P::Caret: case P::LeftShift: case P::RightShift:
+            return !integral(l) || !integral(r);
+        case P::PlusAssign: case P::MinusAssign:
+            if (l.kind == Kind::Pointer) return l.is_const || !steps(l) || !integral(r);
+            // `b += p` is `b = b + p`, a pointer converted to `bool`.
+            return !assigns || !(number(r) || (l.boolean && op == P::PlusAssign && steps(r)));
+        case P::StarAssign: case P::SlashAssign: return !assigns || !number(r);
+        case P::PercentAssign: case P::AmpAssign: case P::PipeAssign: case P::CaretAssign:
+        case P::LeftShiftAssign: case P::RightShiftAssign: return !assigns || l.floating || !integral(r);
+        case P::Equal: case P::NotEqual: case P::Less: case P::Greater:
+        case P::LessEqual: case P::GreaterEqual: case P::Spaceship: break;
+        default: return false;
+        }
+        const bool equality = op == P::Equal || op == P::NotEqual, three_way = op == P::Spaceship;
+        const bool enums = l.kind == Kind::Enum && r.kind == Kind::Enum;
+        if (enums && same_named(l, r)) return false;
+        if (three_way
+            && (enums || l.boolean != r.boolean || (l.kind == Kind::Enum && r.floating)
+                || (r.kind == Kind::Enum && l.floating) || (l.kind == Kind::Array && r.kind == Kind::Array)
+                || target_of(l).kind == Kind::Function || target_of(r).kind == Kind::Function)) return true;
+        if (numbers) return false;
+        if (number(l)) return !(equality && zero_l && !number(r) && r.kind != Kind::Enum);
+        if (number(r)) return !(equality && zero_r && l.kind != Kind::Enum);
+        if (!equality && (l.kind == Kind::Null || r.kind == Kind::Null || l.kind == Kind::Member)) return true;
+        return no_composite(l, r);
+    }
+
+    static bool user_type(const TypeView& t) { return t.kind == Kind::Class || t.kind == Kind::Enum; }
+
+    // Is no operator function `name` callable as `args[0] @ args[1]`, operands of the types
+    // `first` and `second`? The member functions of `first` take part.
+    bool no_operator_function(const std::vector<const Node*>& args, const TypeView& first, const TypeView* second,
+                              const std::string& name) {
+        if (!user_type(first) && !(second && user_type(*second))) return true;   // [over.match.oper]/1
+        const OperatorCandidates c = operator_candidates(st_, args, scope_, name, registry_, definition_point_);
+        if (!c.complete) return false;
+        // A constructor template of a parameter's class could convert an operand;
+        // the ranking does not deduce it from the operand's cv and value category.
+        const auto converts_by_template = [&](const Declaration* d) {
+            const Node* const fn = d ? d->ast_node : nullptr;
+            if (!second || (d && d->is_template)) return false;   // deduced, never converted to
+            if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl)
+                || fn->children.size() < 3 || !fn->children[2]) return false;
+            return std::any_of(fn->children[2]->children.begin(), fn->children[2]->children.end(),
+                [&](const NodePtr& p) {
+                    if (!p || p->kind != NodeKind::ParamDecl || p->children.empty() || !p->children[0])
+                        return false;
+                    const TypeView t = view(*p->children[0], d->owning_scope);
+                    return t.kind == Kind::Class && !(t.named == first.named && t.named == second->named)
+                        && class_has_converting_constructor_template(*t.named, st_);
+                });
+        };
+        if (std::any_of(c.members.begin(), c.members.end(), converts_by_template)
+            || std::any_of(c.non_members.begin(), c.non_members.end(), converts_by_template)) return false;
+        if (!c.any_viable) return true;
+        if (c.any_non_member_viable && !operator_non_members_provably_unviable(st_, c, args, scope_, registry_))
+            return false;
+        // Members alone, each deleted, one a const operand cannot call, or one
+        // the other operand does not convert to.
+        return std::all_of(c.members.begin(), c.members.end(), [&](const Declaration* d) {
+            return d->is_deleted || (!d->is_template && !operator_candidate_may_be_viable(st_, d, true, args, scope_))
+                || (first.is_const && !d->is_static_member && !d->is_const_method && d->ast_node
+                    && (d->ast_node->kind == NodeKind::FuncDef || d->ast_node->kind == NodeKind::FuncDecl)
+                    && !ast_helpers::has_explicit_object_parameter(*d->ast_node));
+        });
+    }
+
+    bool unary_refused(const Node& e) {
+        using P = PunctuatorId;
+        Use use = Use::Step;
+        std::vector<const Node*> args{e.children[0].get()};
+        auto zero = std::make_unique<Node>();   // the second operand of `x++`
+        zero->kind = NodeKind::IntegerLit;
+        zero->start_loc = e.start_loc;
+        zero->end_loc = e.end_loc;
+        if (e.kind == NodeKind::PostfixUnaryOp) {
+            if (e.punct_id != P::PlusPlus && e.punct_id != P::MinusMinus) return false;
+            args.push_back(zero.get());
+        } else {
+            switch (e.punct_id) {
+            case P::Star: use = Use::Dereference; break;
+            case P::Plus: use = Use::Plus; break;
+            case P::Minus: use = Use::Minus; break;
+            case P::Tilde: use = Use::Complement; break;
+            case P::PlusPlus: case P::MinusMinus: break;
+            case P::Amp: return address_refused(e);
+            default: return false;
+            }
+        }
+        const TypeView t = value_type(*e.children[0]);
+        return built_in_unary_refuses(t, use)
+            && no_operator_function(args, t, nullptr, "operator" + std::string(punct_spelling(e.punct_id)));
+    }
+
+    // `&x` takes an lvalue or names a member ([expr.unary.op]/3).
+    bool address_refused(const Node& e) {
+        if (e.children[0]->kind == NodeKind::QualifiedName) return false;
+        const Operand from = operand(*e.children[0]);
+        return from.view.ref == TypeView::RValue && from.view.kind != Kind::Unknown
+            && from.view.kind != Kind::Function
+            && no_operator_function({e.children[0].get()}, from.view, nullptr, "operator&");
+    }
+
+    bool subscript_refused(const Node& e) {
+        const TypeView t[2] = {value_type(*e.children[0]), value_type(*e.children[1])};
+        std::vector<TypeView> base, index;
+        if (!offers(t[0], false, base) || !offers(t[1], false, index)) return false;
+        for (const TypeView& b : base)   // `a[i]` is `i[a]` ([expr.sub]/2)
+            for (const TypeView& i : index)
+                if ((steps(b) && integral(i)) || (integral(b) && steps(i))) return false;
+        return t[0].kind != Kind::Class
+            || no_operator_function({e.children[0].get(), e.children[1].get()}, t[0], &t[1], "operator[]");
+    }
+
+    bool binary_refused(const Node& e) {
+        using P = PunctuatorId;
+        switch (e.punct_id) {
+        case P::DotStar: case P::ArrowStar: return pointer_to_member_refused(e);
+        case P::Assign: return zero_assignment_refused(e);
+        case P::Comma: return false;
+        default: break;
+        }
+        const Node* const operands[2] = {e.children[0].get(), e.children[1].get()};
+        const TypeView t[2] = {value_type(*operands[0]), value_type(*operands[1])};
+        if (t[0].kind == Kind::Unknown || t[1].kind == Kind::Unknown) return false;
+        // The comma aside, no operator takes an operand of type `void`.
+        if (t[0].kind == Kind::Void || t[1].kind == Kind::Void) return true;
+        if (e.punct_id == P::LogicalAnd || e.punct_id == P::LogicalOr) {
+            if (!built_in_unary_refuses(t[0], Use::Condition) && !built_in_unary_refuses(t[1], Use::Condition))
+                return false;
+        } else if (!built_in_binary_refused(e, t[0], t[1])) {
+            return false;
+        }
+        const auto none = [&](bool reversed, const std::string& name) {
+            return no_operator_function({operands[reversed], operands[!reversed]}, t[reversed], &t[!reversed], name);
+        };
+        const std::string name = "operator" + std::string(punct_spelling(e.punct_id));
+        if (!none(false, name)) return false;
+        // The rewritten candidates ([over.match.oper]/3.4).
+        switch (e.punct_id) {
+        case P::Equal: return none(true, name);
+        case P::NotEqual: return none(false, "operator==") && none(true, "operator==");
+        case P::Spaceship: return none(true, name);
+        case P::Less: case P::Greater: case P::LessEqual: case P::GreaterEqual:
+            return none(false, "operator<=>") && none(true, "operator<=>");
+        default: return true;
+        }
+    }
+
+    static bool compound_assignment(PunctuatorId op) {
+        using P = PunctuatorId;
+        return op == P::PlusAssign || op == P::MinusAssign || op == P::StarAssign || op == P::SlashAssign
+            || op == P::PercentAssign || op == P::AmpAssign || op == P::PipeAssign || op == P::CaretAssign
+            || op == P::LeftShiftAssign || op == P::RightShiftAssign;
+    }
+
+    bool built_in_binary_refused(const Node& e, const TypeView& l, const TypeView& r) {
+        if (compound_assignment(e.punct_id)) {
+            if (l.kind != Kind::Class && operand(*e.children[0]).view.ref == TypeView::RValue) return true;
+        } else if (e.punct_id == PunctuatorId::Spaceship && !std_comparison_category_type(st_, false, e)) {
+            return true;   // `<compare>` is not included ([expr.spaceship]/8)
+        }
+        std::vector<TypeView> left, right;
+        if (!offers(l, false, left) || !offers(r, false, right)) return false;
+        const bool zero[2] = {l.kind != Kind::Class && ast_helpers::is_zero_literal(*e.children[0]),
+                              r.kind != Kind::Class && ast_helpers::is_zero_literal(*e.children[1])};
+        for (const TypeView& x : left) {
+            if (l.kind == Kind::Class && compound_assignment(e.punct_id) && x.ref != TypeView::LValue) continue;
+            for (const TypeView& y : right)
+                if (!built_in_refuses(e.punct_id, x, y, zero[0], zero[1])
+                    // No built-in candidate takes a `bool&` and a pointer ([over.built]).
+                    && !(x.boolean && compound_assignment(e.punct_id) && steps(y)
+                         && (l.kind == Kind::Class || r.kind == Kind::Class))) return false;
+        }
+        return true;
+    }
+
+    // `x = 0`: a null pointer constant is more than its type.
+    bool zero_assignment_refused(const Node& e) {
+        if (!ast_helpers::is_zero_literal(*e.children[1])) return false;
+        const Operand to = operand(*e.children[0]), from = operand(*e.children[1]);
+        if (!to.type || !from.type || to.view.kind == Kind::Unknown) return false;
+        if (to.view.kind == Kind::Array || to.view.kind == Kind::Function) return true;
+        if (to.view.kind == Kind::Class && !public_functions(*to.view.named, {"operator=", to.view.named->name}))
+            return false;
+        auto null = std::make_unique<Node>();
+        null->kind = NodeKind::BuiltinType;
+        null->keyword_id = KeywordId::Nullptr;
+        const NodePtr pointer = reference_to(std::move(null));
+        for (const Node* source : {from.type.get(), pointer.get()}) {
+            bool undecided = false;
+            if (can_assign_type(*to.type, *source, st_, scope_, false, false, &undecided) || undecided) return false;
+        }
+        return true;
+    }
+
+    // [expr.cond]
+    bool conditional_refused(const Node& e) {
+        if (built_in_unary_refuses(value_type(*e.children[0]), Use::Condition)) return true;
+        for (std::size_t i = 1; i < 3; ++i)
+            if (ast_helpers::peel_parens(e.children[i].get())->kind == NodeKind::ThrowExpr) return false;
+        const Operand a = operand(*e.children[1]), b = operand(*e.children[2]);
+        const TypeView &l = a.view, &r = b.view;
+        if (l.kind == Kind::Unknown || r.kind == Kind::Unknown) return false;
+        if (l.kind == Kind::Void || r.kind == Kind::Void) return l.kind != r.kind;
+        if (l.kind == Kind::Class && r.kind == Kind::Class && related(l, r)) return false;
+        std::vector<TypeView> left, right;
+        if (!offers(l, false, left) || !offers(r, false, right)) return false;
+        for (const TypeView& x : left)
+            for (const TypeView& y : right)
+                if ((number(x) && number(y))
+                    || (x.kind == Kind::Enum && y.kind == Kind::Enum && same_named(x, y))
+                    || (x.kind == Kind::Array && y.kind == Kind::Array && similar(x, y) != false)
+                    || (number(x) ? a.zero && !number(y) && y.kind != Kind::Enum
+                                  : number(y) ? b.zero && x.kind != Kind::Enum : !no_composite(x, y))) return false;
+        // Or one is converted to the type of the other, if either is a class (/4).
+        const auto converts = [&](const Operand& from, const TypeView& to) {
+            return to.kind != Kind::Array && initialises(*to.core, view(*to.core), from, /*copy=*/true) != false;
+        };
+        return (l.kind != Kind::Class && r.kind != Kind::Class) || (!converts(a, r) && !converts(b, l));
+    }
+
+    // [expr.mptr.oper]
+    bool pointer_to_member_refused(const Node& e) {
+        const bool arrow = e.punct_id == PunctuatorId::ArrowStar;
+        const Operand right = operand(*e.children[1]);
+        TypeView object = value_type(*e.children[0]);
+        const TypeView& member = right.view;
+        if (object.kind == Kind::Unknown || (member.kind == Kind::Unknown && !right.function_set)) return false;
+        if (arrow && (user_type(object) || user_type(member))
+            && (right.function_set
+                || !no_operator_function({e.children[0].get(), e.children[1].get()}, object, &member, "operator->*")))
+            return false;
+        if (member.kind == Kind::Class) {
+            std::vector<TypeView> given;
+            return offers(member, false, given)
+                && std::none_of(given.begin(), given.end(), [](const TypeView& t) { return t.kind == Kind::Member; });
+        }
+        if (member.kind != Kind::Member) return true;
+        if (arrow) {
+            if (object.kind == Kind::Class) {
+                std::vector<TypeView> given;
+                return offers(object, false, given)
+                    && std::none_of(given.begin(), given.end(), [&](const TypeView& t) {
+                           return target_of(t).kind == Kind::Class || target_of(t).kind == Kind::Unknown;
+                       });
+            }
+            if (object.kind != Kind::Pointer && object.kind != Kind::Array) return true;
+            object = under(object);
+            if (object.kind == Kind::Unknown) return false;
+        }
+        if (object.kind != Kind::Class) return true;
+        if (member.kind != Kind::Member || member.core->children.size() != 2 || !member.core->children[1]) return false;
+        const TypeView of = view(*member.core->children[1]);
+        return of.kind == Kind::Class && bases_read(object) && !same_named(of, object)
+            && concrete_base_relation(object.named, of.named, st_) == BaseRelation::None;
+    }
+};
+
+}  // namespace
+
+bool names_function_templates(const Node& e, SymbolTable& st, const Scope* scope) {
+    const Node& name = *ast_helpers::peel_parens(&e);
+    if (name.kind != NodeKind::NameRef || !scope) return false;
+    LookupRequest req;
+    req.path.push_back(name.text);
+    req.from_scope = const_cast<Scope*>(scope);
+    req.kind = LookupKind::Ordinary;
+    const LookupResult found = lookup(st, req);
+    return found.found_any()
+        && std::all_of(found.candidates.begin(), found.candidates.end(),
+                       [](const Declaration* d) { return d && d->kind == DeclKind::Function && d->is_template; });
+}
+
+bool operands_provably_refused(const Node& e, SymbolTable& st, const Scope* scope,
+                               const Node* definition_point, bool& waits) {
+    return scope && OperandChecks(st, scope, definition_point, waits).refused(e);
+}

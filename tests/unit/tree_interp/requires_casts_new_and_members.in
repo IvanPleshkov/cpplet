@@ -1,0 +1,75 @@
+// A cast, `T()`, `T{x}`, `new`, `delete`, `throw`, `x.m`, `x->m` and `&x` in a requirement are
+// judged by the types of their operands ([expr.prim.req.simple]).
+template <class X> X&& dv() noexcept;
+
+enum E { e0 }; enum class F { f0 };
+struct A { int a; int f(int) const; virtual ~A(); }; struct D : A { }; struct U { int b; };
+struct Abstract { virtual void f() = 0; }; struct Made : Abstract { void f() override; };
+struct NoDefault { NoDefault(int); }; struct Derived : NoDefault { };
+struct NC { NC(); NC(const NC&) = delete; }; NC make();
+struct ToInt { operator int() const; }; struct ToPtr { operator int*() const; };
+struct Ex { explicit Ex(int); };
+struct Any { template <class T> Any(T); };
+struct Ag { int a; long b; }; struct Un { union { }; };
+struct Ptr { A* operator->(); int here; }; struct Twice { Ptr operator->() const; };
+class Hidden { int a; }; struct ToHidden { Hidden* operator->(); }; struct Closed { void operator delete(void*) = delete; };
+using P = int*; using V = void*; using N = decltype(nullptr); using M = int A::*; using Fn = int(int);
+
+template <class T, class X> concept Static = requires { static_cast<T>(dv<X>()); };
+template <class T, class X> concept Const = requires { const_cast<T>(dv<X>()); };
+template <class T, class X> concept Bits = requires { reinterpret_cast<T>(dv<X>()); };
+template <class T, class X> concept Dynamic = requires { dynamic_cast<T>(dv<X>()); };
+template <class T, class X> concept Cast = requires { (T)dv<X>(); };
+template <class T> concept Empty = requires { T(); };
+template <class T> concept Braces = requires { T{}; };
+template <class T> concept Of1 = requires { T(1); };
+template <class T> concept Braced1 = requires { T{1}; };
+template <class T> concept New = requires { new T; };
+template <class T> concept NewEmpty = requires { new T(); };
+template <class T> concept New1 = requires { new T(1); };
+template <class T> concept Delete = requires { delete dv<T>(); };
+template <class T> concept Throw = requires { throw dv<T>(); };
+template <class T> concept Address = requires { &dv<T>(); };
+template <class T> concept DotA = requires { dv<T>().a; };
+template <class T> concept ArrowA = requires { dv<T>()->a; };
+template <class T> concept ArrowF = requires { dv<T>()->f(1); };
+template <class T> concept ArrowF0 = requires { dv<T>()->f(); };
+template <class T> concept Again = requires { T(make()); };
+template <class T> concept AgainBraces = requires { T{make()}; };
+template <class T> concept Itself = requires { T(T()); };
+template <class T> concept ThrowMade = requires { throw T(); };
+template <class T> concept Name = requires { dv; };
+
+int main() {
+    if (!Static<int, E> || Static<int, P> || !Static<F, int> || Static<N, int> || !Static<P, V> || Static<P, char*>) return 50;
+    if (!Static<D&, A&> || Static<U&, A&> || Static<D&, const A&> || !Static<const D&, A&> || !Static<D*, A*> || Static<int, A>) return 51;
+    if (!Static<Ex, int> || Static<Ex, P> || Static<int&, int> || !Static<int&&, int&> || !Static<int, ToInt> || Static<P, ToInt>) return 52;
+    if (!Static<bool, P> || Static<P, long> || Static<Abstract, Abstract&> || Static<int[2], int(&)[2]> || !Static<void, U>) return 53;
+    if (!Const<int&, const int&> || Const<int&, int> || Const<int, const int&> || Const<P, char*> || !Const<P, const int*>) return 54;
+    if (!Bits<long, P> || Bits<int&&, void> || Bits<double, long> || !Bits<char*, P> || Bits<P, double> || Bits<M, P> || Bits<P, const int*>) return 55;
+    if (!Dynamic<D*, A*> || Dynamic<D*, U*> || Dynamic<U*, int*> || !Dynamic<V, A*> || Dynamic<int, A*> || !Dynamic<A&, D&>) return 56;
+    if (!Cast<P, const char*> || Cast<P, M> || Cast<U, int*> || Cast<double, P> || Cast<int, U> || !Cast<F, E>) return 57;
+
+    if (!Empty<int> || Empty<int&> || Empty<NoDefault> || Empty<Derived> || Empty<Abstract> || !Empty<Made> || Empty<Fn>) return 58;
+    if (Empty<Any> || Empty<int[2]> || !Empty<void> || !Empty<NC>) return 59;
+    if (!Braces<int[2]> || Braces<NoDefault> || Braces<Any> || !Braces<const int&> || Braces<int&> || Braces<Abstract>) return 60;
+    if (!Of1<F> || Of1<U*&> || Of1<A> || !Of1<Ag> || Of1<N> || Of1<NC> || !Of1<Any> || Of1<M>) return 61;
+    if (!Braced1<int> || Braced1<P> || Braced1<Un> || !Braced1<F> || Braced1<E> || !Braced1<Ex> || Braced1<NC> || !Braced1<Any>) return 62;
+    if (!New<int> || New<const int> || New<int&> || New<void> || New<NoDefault> || New<Fn> || New<Abstract>) return 63;
+    if (!NewEmpty<const int> || NewEmpty<Derived> || !New1<Ex> || New1<P> || New1<NC> || New1<A> || !New1<Ag>) return 64;
+
+    if (!Delete<P> || Delete<int> || Delete<Fn*> || !Delete<ToPtr> || Delete<ToInt> || Delete<N>) return 65;
+    if (!Throw<int> || !Throw<Made> || !ThrowMade<NC>) return 66;
+    if (!Address<int&> || Address<int> || Address<U> || !Address<U&> || Address<E>) return 67;
+    if (!DotA<A> || !DotA<D&> || DotA<U> || DotA<A*> || DotA<int> || DotA<Ptr&>) return 68;
+    if (!ArrowA<A*> || !ArrowA<D*> || ArrowA<A&> || ArrowA<N&> || ArrowA<U*> || !ArrowA<Ptr&> || ArrowA<const Ptr&> || ArrowA<int*>) return 69;
+
+    if (ArrowA<ToHidden&> || !ArrowA<Twice> || !ArrowF<const D*> || !ArrowF<Ptr&> || ArrowF<const Ptr&> || !ArrowF<const Twice&>) return 70;
+    if (ArrowF<ToHidden&> || ArrowF0<Ptr&> || ArrowF0<Twice> || ArrowF<U*> || ArrowF<int>) return 71;
+
+    // The object that a prvalue makes is no copy of another ([dcl.init.general]/16.6.1).
+    if (!Again<NC> || !AgainBraces<NC> || !Itself<NC> || Again<U>) return 72;
+    // A function template has no type of its own ([over.over]).
+    if (Name<int>) return 73;
+    return 42;
+}
