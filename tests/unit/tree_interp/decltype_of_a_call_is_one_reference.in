@@ -1,0 +1,36 @@
+// `decltype(n::get<0>(t))` with `el_t<0, T>& get(T&)` and an element `S&` is `S&`, one reference:
+// `remove_reference` took one of two away and said `S&`.
+namespace n {
+template <class A, class B> struct pair { A a; B b; };
+template <int I, class T> struct el;
+template <class A, class B> struct el<0, pair<A, B>> { using type = A; };
+template <class A, class B> struct el<1, pair<A, B>> { using type = B; };
+template <int I, class T> using el_t = typename el<I, T>::type;
+template <int I, class A, class B> el_t<I, pair<A, B>>& get(pair<A, B>& p) { if constexpr (I == 0) return p.a; else return p.b; }
+template <int I, class A, class B> el_t<I, pair<A, B>>&& get(pair<A, B>&& p) {
+    if constexpr (I == 0) return static_cast<el_t<I, pair<A, B>>&&>(p.a); else return static_cast<el_t<I, pair<A, B>>&&>(p.b);
+}
+}
+template <class T> T&& dv() noexcept;
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+template <class T> struct bare { using type = T; };
+template <class T> struct bare<T&> { using type = T; };
+template <class T> struct bare<T&&> { using type = T; };
+
+struct S {};
+template <class T> using got = decltype(n::get<0>(dv<T>()));
+template <class T> struct A {
+    static constexpr bool reference = same<S&, got<T>>;
+    static constexpr bool value = same<S, typename bare<got<T>>::type>;
+    static bool in_function() { return same<S, typename bare<decltype(n::get<0>(dv<T>()))>::type>; }
+};
+
+int main() {
+    using P = n::pair<S&, int>;
+    if (!A<P&>::reference || !A<P&>::value || !A<P&>::in_function()) return 50;
+    if (!A<P>::reference || !A<P>::value || !A<P>::in_function()) return 51;     // `S& &&` is `S&`
+    if (!same<S, bare<got<P&>>::type>) return 52;
+    if (!same<int&&, decltype(n::get<1>(dv<P>()))> || !same<int&, decltype(n::get<1>(dv<P&>()))>) return 53;
+    return 42;
+}

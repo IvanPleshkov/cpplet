@@ -4825,6 +4825,9 @@ NodePtr infer_decltype_type(const Node& decltype_expr, SymbolTable& st, const Sc
     const long cuts = cut_evaluation_count(), waits = class_requests_waited_for();
     const long guesses = undecided_alias_pick_count();
     NodePtr type = decltype_type_now(decltype_expr, st, scope, registry);
+    // `tuple_element_t<0, tuple<S&>>&`, what `std::get<0>(t)` returns, is `S&`.
+    if (type && type->kind == NodeKind::ReferenceType)
+        if (NodePtr collapsed = collapsed_reference_argument(*type, st, scope)) type = std::move(collapsed);
     if (cuts == cut_evaluation_count() && kept.instances == instances())
         kept.known[key] = {type ? deep_copy(*type) : nullptr, waits != class_requests_waited_for(),
                            guesses != undecided_alias_pick_count()};
