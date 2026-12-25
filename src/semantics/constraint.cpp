@@ -2200,6 +2200,45 @@ ConstraintResult eval_requires_expr(const Node& re,
         }
         return waiting;
     };
+    // What an object of a class converts to, and what is converted to the class, is known when there is the class
+    // ([temp.inst]/2): the operands of an assignment and a new-expression that are objects of a specialization
+    // without an instance ask for it, and so do the arguments and parameters of a function called through a
+    // pointer or a reference. Does `e` wait for one?
+    const auto written_type = [&](const Node* t) {
+        return t ? peel_ref_cv(peel_type_alias_chain(peel_ref_cv(t), st, eval_scope, st.instance_registry())) : nullptr;
+    };
+    const auto class_waits = [&](const Node* t) {
+        const Node* const cls = written_type(t);
+        return cls && cls->kind == NodeKind::TemplateId && !tree_has_dependent_name_ref(*cls)
+            && request_class_instance(*cls, st);
+    };
+    std::function<bool(const Node&)> classes_of_operands_wait;
+    classes_of_operands_wait = [&](const Node& e) {
+        bool waits = false;
+        for (const NodePtr& c : e.children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::ArgList || c->kind == NodeKind::InitList || c->kind == NodeKind::ArrayType)
+                waits |= classes_of_operands_wait(*c);
+            else if (const NodePtr type = infer_operand_type(*c, st, eval_scope))
+                waits |= class_waits(type.get());
+        }
+        return waits;
+    };
+    const auto operand_classes_wait = [&](const Node& e) {
+        if (e.kind == NodeKind::NewExpr || (e.kind == NodeKind::BinaryOp && e.punct_id == PunctuatorId::Assign))
+            return classes_of_operands_wait(e);
+        if (e.kind != NodeKind::CallExpr || e.children.empty() || !e.children[0]) return false;
+        const NodePtr callee = infer_operand_type(*e.children[0], st, eval_scope);
+        const Node* fn = written_type(callee.get());
+        const bool pointer = fn && fn->kind == NodeKind::PointerType && !fn->children.empty();
+        if (pointer) fn = written_type(fn->children[0].get());
+        if (!fn || fn->kind != NodeKind::FunctionType || fn->children.size() < 2 || !fn->children[1]
+            || (!pointer && ast_helpers::peel_parens(e.children[0].get())->kind == NodeKind::NameRef)) return false;
+        bool waits = classes_of_operands_wait(e);
+        for (const NodePtr& p : fn->children[1]->children)
+            if (p && p->kind == NodeKind::ParamDecl && !p->children.empty()) waits |= class_waits(p->children[0].get());
+        return waits;
+    };
     // The scope with the members of an object of type `type`. A specialization of a class template
     // does not have those of the primary template: the instance is asked, and there is no answer
     // (null) before it is made.
@@ -2558,6 +2597,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                     }
                 }
             }
+        }
+        if (operand_classes_wait(e)) {
+            req_undecided = true;
+            return true;
         }
         // #2150 — a QUALIFIED call by name whose whole candidate set is
         // provably not viable is ill-formed, not "untyped": the one

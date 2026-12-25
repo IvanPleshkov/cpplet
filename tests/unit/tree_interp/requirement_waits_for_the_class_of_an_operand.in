@@ -1,0 +1,44 @@
+// Whether an object of a specialization converts, and what converts to it, is known when the class
+// is there ([temp.inst]/2). A partial specialization is chosen by such a requirement before anything
+// else has asked for the class: `Assigned<Base, Unrelated<int>>` was chosen, `Called<Base, Derived<int>>` was not.
+template <class T> T&& made() noexcept;
+struct Base { int a = 1; };
+template <class T> struct Unrelated { using type = T; };
+template <class T> struct Derived : Base {};
+template <class T> struct FromBase { FromBase(Base); FromBase(int*); };
+template <class T> struct To { operator T() const; };
+
+template <class T, class U> constexpr bool Assigned = false;
+template <class T, class U> requires requires { made<T&>() = made<const U&>(); }
+constexpr bool Assigned<T, U> = true;
+template <class T, class U> constexpr bool ConstAssigned = false;
+template <class T, class U> requires requires(const T& t, const U& u) { t = u; }
+constexpr bool ConstAssigned<T, U> = true;
+template <class T, class U> constexpr bool Called = false;
+template <class T, class U> requires requires { made<void (*)(T)>()(made<const U&>()); }
+constexpr bool Called<T, U> = true;
+template <class T, class U> constexpr bool CalledByName = false;
+template <class T, class U> requires requires(void (*f)(int, T), U u) { f(1, u); }
+constexpr bool CalledByName<T, U> = true;
+template <class T, class U> constexpr bool CalledByReference = false;
+template <class T, class U> requires requires { made<void (&)(const T&)>()(made<const U&>()); }
+constexpr bool CalledByReference<T, U> = true;
+template <class T, class U> constexpr bool New = false;
+template <class T, class U> requires requires(const U& u) { new T(u); }
+constexpr bool New<T, U> = true;
+
+int main() {
+    if (Assigned<Base, Unrelated<int>> || !Assigned<Base, Derived<int>>) return 50;
+    if (!Assigned<FromBase<int>, int*> || Assigned<FromBase<int>, Unrelated<unsigned>>) return 51;
+    if (ConstAssigned<Base, Unrelated<char>> || ConstAssigned<Base, Derived<char>>) return 52;
+    if (Called<Unrelated<short>, Base> || !Called<Base, Derived<short>>) return 53;
+    if (Called<Unrelated<long>, Unrelated<bool>> || !Called<Unrelated<float>, Unrelated<float>>) return 54;
+    if (Called<int*, To<int>> || !Called<int, To<int>> || !Called<Base, To<Base>>) return 55;
+    if (Called<int, Unrelated<double>> || Called<FromBase<char>, long>) return 56;
+    if (!CalledByName<Base, Derived<long>> || CalledByName<Base, Unrelated<signed char>>) return 57;
+    if (CalledByName<Derived<bool>, Base> || !CalledByName<FromBase<short>, Base>) return 58;
+    if (CalledByReference<Unrelated<char*>, Base> || !CalledByReference<FromBase<long>, int*>) return 59;
+    if (CalledByReference<Derived<char*>, Base> || !CalledByReference<Base, Derived<int*>>) return 60;
+    if (New<int, Unrelated<int*>> || !New<int, To<char>> || !New<Base, Derived<float>>) return 61;
+    return 42;
+}
