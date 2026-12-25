@@ -35461,7 +35461,8 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
     if (!t) return false;
     const bool of_list = !braced && args.children.size() == 1 && args.children[0]
         && args.children[0]->kind == NodeKind::InitList;   // `T({…})`
-    if (of_list && t->kind == NodeKind::ReferenceType) return true;
+    // `C&(x)` is the cast `(C&)x`, which operands_provably_refused judges.
+    if (!braced && t->kind == NodeKind::ReferenceType) return of_list;
     bool scalar = t->kind == NodeKind::PointerType || t->kind == NodeKind::MemberPointerType
         || (t->kind == NodeKind::BuiltinType && t->keyword_id != KeywordId::Void
             && t->keyword_id != KeywordId::Auto);

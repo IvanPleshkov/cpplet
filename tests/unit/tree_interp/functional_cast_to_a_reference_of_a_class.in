@@ -1,0 +1,29 @@
+// [expr.type.conv]/2: `U(a)` with one operand is the cast `(U)a`; for `U = C&` it reinterprets any lvalue
+// ([expr.cast]/4.4) and makes no object of C from it.
+template <class T> T&& dv();
+template <class T, class U> concept Call = requires(T a) { U(a); };
+template <class T, class U> concept Cast = requires(T a) { (U)a; };
+template <class T, class U> concept OfConst = requires(const T& a) { U(a); };
+template <class T, class U> concept Static = requires(T& a) { static_cast<U>(a); };
+template <class T, class U> constexpr auto calls(int) -> decltype((void)U(dv<T&>()), true) { return true; }
+template <class T, class U> constexpr bool calls(...) { return false; }
+struct M { int m; };
+struct FromInt { int v; FromInt(int i) : v(i) {} };
+struct Only;
+struct Gives { operator M&() const; };
+template <class T> int& bits(T& a) { using R = M&; R r = R(a); return r.m; }
+
+template <class T, class U> constexpr bool casts = Call<T, U> && Cast<T, U> && OfConst<T, U> && calls<T, U>(0);
+
+int main() {
+    if (!casts<int, M&> || !casts<int M::*, M&> || !casts<bool, M&> || !casts<double*, M&>) return 50;
+    if (!casts<int, const M&> || !casts<int, M&&> || !casts<FromInt, M&> || !casts<Gives, M&>) return 51;
+    if (!casts<int, FromInt&> || !casts<int, const FromInt&> || !casts<double, FromInt&&>) return 52;
+    if (!casts<int, Only&> || !casts<M, Only&>) return 53;
+    if (Static<int, M&> || Static<FromInt, M&> || Static<int, FromInt&> || !Static<int, FromInt&&>) return 54;
+    if (Call<int*, M> || Cast<int*, M> || !Call<int, FromInt>) return 55;                // an object, not a reference
+    int i = 7;
+    bits(i) = 8;
+    if (i != 8) return 56;
+    return 42;
+}
