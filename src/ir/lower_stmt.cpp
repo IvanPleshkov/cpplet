@@ -1920,6 +1920,10 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
             // here the first one wins and the rest are unreachable.
             labels[i] = st_.intern("__default" + sfx);
             if (default_lbl.empty()) default_lbl = labels[i];
+        } else if (c->kind == NodeKind::TokenKw
+                   && (c->keyword_id == KeywordId::Case || c->keyword_id == KeywordId::Default)) {
+            // A label that the parser did not fold: a trap, or the switch passes it by.
+            out->children.push_back(lower_stmt(*c));
         } else if (is_case_nesting_stmt(c->kind)) {
             collect_nested_case_labels(*c, nested);
         }

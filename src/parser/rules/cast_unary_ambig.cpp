@@ -131,18 +131,6 @@ bool sign_operand_tail_pending(const Node& p, std::size_t i, bool binary_tail = 
     }
 }
 
-// May a `( Name )` group sitting immediately after `before` be a cast
-// prefix? The shared `paren_group_may_start_cast` table, plus the ONE
-// keyword this arm adds to it.
-//
-// `case (T)-1:` — after `case` a ParenGroup can be nothing BUT a
-// parenthesised constant or a cast type, which is exactly the two
-// readings this rule builds, so the Ambiguous decides it. The BUILTIN
-// spelling (`case (unsigned char)-1:`) already works — `cast-builtin`
-// skips the table for a pure builtin — so this only closes the NAMED
-// half of the same position. The widening is kept LOCAL to the sign arm
-// rather than put in the shared table, which `cast-builtin`,
-// `cast-named-primary-ambig` and `brace-construct-expr` also read.
 // A double cast `(int)(u8)-1` / `(unsigned)(Byte)+x`: the ParenGroup
 // to the left of our `(Name)` group holds a type built only from
 // keywords, so it has no value reading and no call reading — it is a
@@ -175,22 +163,13 @@ bool group_is_pending_named_cast(const Node& p, std::size_t g) {
         && paren_group_may_start_cast(p, g);
 }
 
-bool sign_group_left_context_ok(const Node& p, std::size_t g) {
-    const Node* before = peek(p, g, -1);
-    if (before && before->kind == NodeKind::TokenKw
-        && before->keyword_id == KeywordId::Case) {
-        return true;
-    }
-    return paren_group_may_start_cast(p, g);
-}
-
 // The shape both new arms share: a `( Name )` ParenGroup sitting in a
 // cast POSITION, followed by a prefix operator and an expression. The
-// left-context gate is `sign_group_left_context_ok` — the shared
-// `paren_group_may_start_cast` table, which already refuses a condition's
-// parens (`while (x) -y;`, `if (p) ++n;`), a `sizeof` / `alignof`
-// operand, a named cast's `>` and any already-folded type node to our
-// left. The `*` / `&` arms are deliberately NOT routed through it:
+// left-context gate is the shared `paren_group_may_start_cast` table,
+// which already refuses a condition's parens (`while (x) -y;`,
+// `if (p) ++n;`), a `sizeof` / `alignof` operand, a named cast's `>`
+// and any already-folded type node to our left. The `*` / `&` arms are
+// deliberately NOT routed through it:
 // they keep the hand-rolled guards they were landed with.
 //
 // `allow_pending_operand` is the paren-expr-only widening: in
@@ -234,7 +213,7 @@ bool named_type_group_before_prefix(const Node& p, std::size_t i,
     }
     if (i > 0) {
         const Node* before = peek(p, i, -1);
-        if (!sign_group_left_context_ok(p, i)) return false;
+        if (!paren_group_may_start_cast(p, i)) return false;
         // `paren_group_may_start_cast`'s ONE permissive arm is a
         // ParenGroup to the left — #1282's nested `(u64)(uint)x`, where
         // the outer group really is a cast type. It is too permissive
@@ -710,5 +689,5 @@ bool prefix_sign_defers_to_pending_named_cast(const Node& p,
         return false;
     }
     if (sign_operand_unusable(rhs)) return false;
-    return sign_group_left_context_ok(p, index_alive_offset(p, i, -1));
+    return paren_group_may_start_cast(p, index_alive_offset(p, i, -1));
 }

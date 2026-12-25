@@ -1,0 +1,40 @@
+// [stmt.label]: the constant of a `case` may start with a C-style cast to a named type.
+// The cast was left out of the label, and none of these cases was taken.
+using U = int;
+enum E { e1 = 1, e2, e3, e9 = 9 };
+enum class F : unsigned char { f = 7 };
+namespace N { using V = unsigned char; template <class T> using Same = T; }
+template <class T, T v> struct Constant { static constexpr T value = v; };
+
+int kind(int a) {
+    switch (a) {
+        case (U)3: return 6;
+        case (U)4 + 1: return 7;
+        case (E)6: return 8;
+        case (N::V)0x107 + 1: return 9;
+        case (N::Same<int>)e2 * 5: return 10;
+        case (int)(U)11: return 11;
+        case (U)(int)12: return 12;
+        case (U)Constant<int, 13>::value: return 13;
+        case (U)sizeof(char) + 13: { return 14; }
+        case (U)F::f + 8: int z; z = 15; return z;
+        case (const U)-16: case (U)16: ++a;
+        case (U)99: return a;
+    }
+    return 0;
+}
+template <class T> int of_a_type(T t) {
+    switch (t) {
+        case (T)1: return 1;
+        case (T)-2: return 2;
+        case (T)Constant<T, 3>::value: return 3;
+        default: return 9;
+    }
+}
+int main() {
+    if (kind(3) != 6 || kind(5) != 7 || kind(6) != 8 || kind(8) != 9 || kind(10) != 10) return 50;
+    if (kind(11) != 11 || kind(12) != 12 || kind(13) != 13 || kind(14) != 14 || kind(15) != 15) return 51;
+    if (kind(16) != 17 || kind(-16) != -15 || kind(99) != 99 || kind(4) != 0) return 52;
+    if (of_a_type(1) != 1 || of_a_type(-2L) != 2 || of_a_type((short)3) != 3 || of_a_type('a') != 9) return 53;
+    return 42;
+}
