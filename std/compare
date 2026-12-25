@@ -204,19 +204,19 @@ concept three_way_comparable =
         { a <=> b } -> __cmp_detail::__compares_as<Cat>;
     };
 
-// NOT spelled, pending cpplet: comparison-common-type-with<T, U>
-// ([concept.comparisoncommontype]) and three_way_comparable<
-// common_reference_t<const remove_reference_t<T>&, const
-// remove_reference_t<U>&>, Cat>. <type_traits>' common_reference_t is
-// not reliable enough to decide them yet: common_reference_t<int*
-// const&, const int* const&> is neither a pointer nor a reference under
-// cpplet (g++ answers `const int*`, clang `const int* const&`), so both
-// would read FALSE for the valid pair `int*`, `const int*` (wave d11 F9
-// residue, no issue filed yet). Leaving them out can only make a pair
-// with no common reference read true.
+// comparison-common-type-with<T, U> ([concept.comparisoncommontype]).
+namespace __cmp_detail {
+template<class T, class U, class C = common_reference_t<const T&, const U&>>
+concept __common_type_with_impl = is_same_v<common_reference_t<const T&, const U&>, common_reference_t<const U&, const T&>>
+    && (__convertible_to<const T&, const C&> || __convertible_to<T, const C&>)
+    && (__convertible_to<const U&, const C&> || __convertible_to<U, const C&>);
+template<class T, class U> concept __common_type_with = __common_type_with_impl<remove_cvref_t<T>, remove_cvref_t<U>>;
+}  // namespace __cmp_detail
+
 template<class T, class U, class Cat = partial_ordering>
 concept three_way_comparable_with =
-    three_way_comparable<T, Cat> && three_way_comparable<U, Cat>
+    three_way_comparable<T, Cat> && three_way_comparable<U, Cat> && __cmp_detail::__common_type_with<T, U>
+    && three_way_comparable<common_reference_t<const remove_reference_t<T>&, const remove_reference_t<U>&>, Cat>
     && __cmp_detail::__weakly_equality_comparable_with<T, U>
     && __cmp_detail::__partially_ordered_with<T, U>
     && requires(const remove_reference_t<T>& t, const remove_reference_t<U>& u) {
@@ -275,15 +275,15 @@ constexpr __synth_three_way_result<typename C::value_type> __container_three_way
 
 // https://en.cppreference.com/w/cpp/utility/compare/compare_three_way
 //
-// Canonical libc++/libstdc++ shape uses `T&& <=> U&&` perfect-
-// forwarding. CB-96 fixed the spaceship-on-forwarding-ref parser
-// gap but the result value flowing through the forwarding casts
-// still doesn't yield the right comparison sign (returns zero on
-// non-equal inputs). Stay on the non-forwarding `T <=> U` body
-// until that residual lands.
+// [comparisons.three.way]/1: the call operator takes only types that
+// satisfy three_way_comparable_with<T, U>, so that a call with two
+// types that have no common comparison category is no valid expression.
+// It yields std::forward<T>(t) <=> std::forward<U>(u), and
+// `is_transparent` marks it as usable for heterogeneous lookup.
 struct compare_three_way {
     template<class T, class U>
-    constexpr auto operator()(T t, U u) const { return t <=> u; }
+        requires three_way_comparable_with<T, U>
+    constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) <=> static_cast<U&&>(u); }
     using is_transparent = void;
 };
 

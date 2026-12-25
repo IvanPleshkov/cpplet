@@ -9624,6 +9624,106 @@
                       (NameRef __compares_as))
                     (TemplateArgList
                       (NameRef Cat)))))))))
+      (NamespaceDecl
+        (NameRef __cmp_detail)
+        (NamespaceBody
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U))
+              (TemplateTypeParam class
+                (NameRef C)
+                (TemplateId
+                  (NameRef common_reference_t)
+                  (TemplateArgList
+                    (ReferenceType
+                      (QualifiedType const
+                        (NameRef T)))
+                    (ReferenceType
+                      (QualifiedType const
+                        (NameRef U)))))))
+            (ConceptDecl
+              (NameRef __common_type_with_impl)
+              (BinaryOp &&
+                (BinaryOp &&
+                  (TemplateId
+                    (NameRef is_same_v)
+                    (TemplateArgList
+                      (TemplateId
+                        (NameRef common_reference_t)
+                        (TemplateArgList
+                          (ReferenceType
+                            (QualifiedType const
+                              (NameRef T)))
+                          (ReferenceType
+                            (QualifiedType const
+                              (NameRef U)))))
+                      (TemplateId
+                        (NameRef common_reference_t)
+                        (TemplateArgList
+                          (ReferenceType
+                            (QualifiedType const
+                              (NameRef U)))
+                          (ReferenceType
+                            (QualifiedType const
+                              (NameRef T)))))))
+                  (ParenExpr
+                    (BinaryOp ||
+                      (TemplateId
+                        (NameRef __convertible_to)
+                        (TemplateArgList
+                          (ReferenceType
+                            (QualifiedType const
+                              (NameRef T)))
+                          (ReferenceType
+                            (QualifiedType const
+                              (NameRef C)))))
+                      (TemplateId
+                        (NameRef __convertible_to)
+                        (TemplateArgList
+                          (NameRef T)
+                          (ReferenceType
+                            (QualifiedType const
+                              (NameRef C))))))))
+                (ParenExpr
+                  (BinaryOp ||
+                    (TemplateId
+                      (NameRef __convertible_to)
+                      (TemplateArgList
+                        (ReferenceType
+                          (QualifiedType const
+                            (NameRef U)))
+                        (ReferenceType
+                          (QualifiedType const
+                            (NameRef C)))))
+                    (TemplateId
+                      (NameRef __convertible_to)
+                      (TemplateArgList
+                        (NameRef U)
+                        (ReferenceType
+                          (QualifiedType const
+                            (NameRef C))))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ConceptDecl
+              (NameRef __common_type_with)
+              (TemplateId
+                (NameRef __common_type_with_impl)
+                (TemplateArgList
+                  (TemplateId
+                    (NameRef remove_cvref_t)
+                    (TemplateArgList
+                      (NameRef T)))
+                  (TemplateId
+                    (NameRef remove_cvref_t)
+                    (TemplateArgList
+                      (NameRef U)))))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -9639,15 +9739,43 @@
             (BinaryOp &&
               (BinaryOp &&
                 (BinaryOp &&
+                  (BinaryOp &&
+                    (BinaryOp &&
+                      (TemplateId
+                        (NameRef three_way_comparable)
+                        (TemplateArgList
+                          (NameRef T)
+                          (NameRef Cat)))
+                      (TemplateId
+                        (NameRef three_way_comparable)
+                        (TemplateArgList
+                          (NameRef U)
+                          (NameRef Cat))))
+                    (TemplateId
+                      (QualifiedName
+                        (NameRef __cmp_detail)
+                        (NameRef __common_type_with))
+                      (TemplateArgList
+                        (NameRef T)
+                        (NameRef U))))
                   (TemplateId
                     (NameRef three_way_comparable)
                     (TemplateArgList
-                      (NameRef T)
-                      (NameRef Cat)))
-                  (TemplateId
-                    (NameRef three_way_comparable)
-                    (TemplateArgList
-                      (NameRef U)
+                      (TemplateId
+                        (NameRef common_reference_t)
+                        (TemplateArgList
+                          (ReferenceType
+                            (QualifiedType const
+                              (TemplateId
+                                (NameRef remove_reference_t)
+                                (TemplateArgList
+                                  (NameRef T)))))
+                          (ReferenceType
+                            (QualifiedType const
+                              (TemplateId
+                                (NameRef remove_reference_t)
+                                (TemplateArgList
+                                  (NameRef U)))))))
                       (NameRef Cat))))
                 (TemplateId
                   (QualifiedName
@@ -10031,6 +10159,12 @@
                 (NameRef T))
               (TemplateTypeParam class
                 (NameRef U)))
+            (RequiresClause
+              (TemplateId
+                (NameRef three_way_comparable_with)
+                (TemplateArgList
+                  (NameRef T)
+                  (NameRef U))))
             (DeclModifierList
               (TokenKw constexpr)
               (FuncDef const
@@ -10038,16 +10172,24 @@
                 (OperatorName operator())
                 (ParamList
                   (ParamDecl
-                    (NameRef T)
+                    (ReferenceType
+                      (NameRef T))
                     (NameRef t))
                   (ParamDecl
-                    (NameRef U)
+                    (ReferenceType
+                      (NameRef U))
                     (NameRef u)))
                 (Block
                   (ReturnStmt
                     (BinaryOp <=>
-                      (NameRef t)
-                      (NameRef u)))))))
+                      (NamedCast static_cast
+                        (ReferenceType
+                          (NameRef T))
+                        (NameRef t))
+                      (NamedCast static_cast
+                        (ReferenceType
+                          (NameRef U))
+                        (NameRef u))))))))
           (UsingAliasDecl
             (NameRef is_transparent)
             (BuiltinType void))))

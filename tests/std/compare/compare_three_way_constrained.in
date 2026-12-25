@@ -1,0 +1,57 @@
+// [comparisons.three.way]: the call operator of `std::compare_three_way` takes part only for types that
+// satisfy `three_way_comparable_with`, and [cmp.concept] asks these for a common reference that is
+// three-way comparable itself. #3098 #3139
+#include <chrono>
+#include <compare>
+#include <concepts>
+#include <functional>
+#include <memory>
+#include <string>
+#include <type_traits>
+
+template <class T> struct Mixed {               // no common type with another Mixed
+    T v;
+    auto operator<=>(const Mixed&) const = default;
+    template <class U> auto operator<=>(const Mixed<U>& o) const { return v <=> o.v; }
+    template <class U> bool operator==(const Mixed<U>& o) const { return v == o.v; }
+};
+struct Base { int b; auto operator<=>(const Base&) const = default; };
+struct Heir : Base {};
+struct Nothing {};
+struct Equal { bool operator==(const Equal&) const = default; };
+
+template <class T, class U> constexpr bool calls = std::is_invocable_v<std::compare_three_way, T, U>;
+template <class T, class U> constexpr bool with = std::three_way_comparable_with<T, U>;
+
+int main() {
+    using namespace std::chrono;
+    // [concept.comparisoncommontype]
+    if (!with<int, long> || !with<int, double> || with<int, int*> || with<int, Nothing>) return 50;
+    if (!with<int*, const int*> || !with<int*, void*> || with<int*, long*>) return 51;
+    if (!with<seconds, milliseconds> || !with<std::string, const char*>) return 52;
+    if (with<Mixed<int>, Mixed<long>> || !with<Mixed<int>, Mixed<int>>) return 53;
+    if (!with<Base, Heir> || with<Equal, Equal> || with<Nothing, Nothing>) return 54;
+    if (!with<const int&, int&&> || !with<Base&, const Heir&>) return 55;
+    if (!std::three_way_comparable_with<int, long, std::strong_ordering>) return 56;
+    if (std::three_way_comparable_with<int, double, std::strong_ordering>) return 57;
+    // The function object.
+    if (!calls<int, int> || !calls<int, long> || !calls<const int&, long&&>) return 58;
+    if (calls<int, int*> || calls<Nothing, Nothing> || calls<Equal, Equal>) return 59;
+    if (!calls<int*, int*> || !calls<int*, const int*>) return 60;
+    if (calls<int (*)(), int (*)()> || calls<Mixed<int>, Mixed<long>>) return 61;
+    if (!calls<std::string, std::string> || !calls<std::string&, const char*>) return 62;
+    std::compare_three_way c;
+    if (!(c(1, 2) < 0) || !(c(2, 2) == 0) || !(c(3L, 2) > 0) || !(c(1.5, 2) < 0)) return 63;
+    static_assert(std::is_same_v<decltype(c(1, 2)), std::strong_ordering>);
+    static_assert(std::is_same_v<decltype(c(1.5, 2)), std::partial_ordering>);
+    const std::string a = "ab";
+    const char* const b = "b";
+    if (calls<const std::string&, const char (&)[2]> || !(c(a, b) < 0) || !(c(std::string("c"), a) > 0) || !(c(a, a) == 0)) return 64;
+    int two[2] = {};
+    const int* second = two + 1;
+    if (!(c(two + 0, second) < 0) || !(c(second, two + 1) == 0)) return 65;
+    if (!(c(Base{2}, Heir{1}) > 0) || !(c(1s, 1000ms) == 0) || !(c(1s, 1ms) > 0)) return 66;
+    std::unique_ptr<int> p(new int(1)), q;
+    if (!(c(p, q) > 0) || !(c(q, q) == 0)) return 67;
+    return 42;
+}
