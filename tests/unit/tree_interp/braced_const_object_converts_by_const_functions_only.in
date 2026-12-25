@@ -1,0 +1,35 @@
+// [over.match.funcs.general]/4, [over.ics.list]: a conversion function that is not `const`, or
+// that is `&` or `&&`, is not there for a const object, so `{c}` is no list of the element type
+// where the `const` one gives something else. Another constructor, or function, takes it.
+#include <initializer_list>
+struct P { operator int*() const { return nullptr; } operator int() { return 1; } };
+struct L { operator int*() const { return nullptr; } operator int() & { return 1; } operator float() && { return 1; } };
+struct Base { operator int() { return 1; } };
+struct D : Base { operator int*() const { return nullptr; } };
+struct Both { operator int*() { return nullptr; } operator int() const { return 7; } };
+enum E { e };
+
+template <class T> struct List {
+    int n;
+    List(std::initializer_list<T>) : n(1) {}
+    template <class... A> List(A&&...) : n(2) {}
+};
+struct Any { template <class T> Any(const T&) {} };
+template <class T> struct Holds { T m; };
+template <class T> int made(Holds<T>, int) { return 1; }
+template <class T> int made(Any, long) { return 2; }
+
+template <class C, class T> int list() { const C c{}; return List<T>{c}.n; }
+template <class C, class T> int member() { const C c{}; return made<T>({c}, 0); }
+
+int main() {
+    if (list<P, float>() != 2 || list<P, int>() != 2 || list<P, E>() != 2) return 50;
+    if (list<P, int*>() != 1) return 51;
+    if (list<L, float>() != 2 || list<L, int>() != 2 || list<L, int*>() != 1) return 52;
+    if (list<D, float>() != 2 || list<D, int*>() != 1) return 53;
+    if (list<Both, int>() != 1 || list<Both, int*>() != 2) return 54;
+    if (member<P, float>() != 2 || member<L, int>() != 2 || member<P, int*>() != 1) return 55;
+    P p;
+    if (List<int>{p}.n != 1) return 56;
+    return 42;
+}

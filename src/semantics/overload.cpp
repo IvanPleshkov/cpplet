@@ -7494,6 +7494,8 @@ bool same_parameter(const StandardSequence& a, const StandardSequence& b, Symbol
 // is proven not to exist.
 bool object_has_no_conversion_function(const Declaration& cls, bool is_const, SymbolTable& st,
                                        int depth = 0);
+bool const_object_has_no_conversion_to(const Declaration& cls, const Node& param, SymbolTable& st,
+                                       const Scope* param_scope);
 bool verdict_is_closure_class(const Declaration* cls);
 bool function_pointer_reaches_not(const Node& param, SymbolTable& st, const Scope* scope);
 int decided_standard_rank(int rank, const Node& arg, const Node& arg_type,
@@ -12122,8 +12124,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
             from && parameter_core && (parameter_core->kind == NodeKind::BuiltinType
                                        || parameter_core->kind == NodeKind::PointerType
                                        || parameter_core->kind == NodeKind::MemberPointerType)
-            && (top_cv_quals(*source) & kCvConst) != 0
-            && object_has_no_conversion_function(*from, true, st))
+            && (top_cv_quals(*source) & kCvConst) != 0 && const_object_has_no_conversion_to(*from, *p, st, ps))
             return ListConversion{};
         ListConversion result;
         // What a reference to a function binds does not depend on the value category.
@@ -14200,8 +14201,7 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth,
         if (kv.first.size() > 9 && kv.first.substr(0, 9) == "operator ") {
             for (const Declaration* d : kv.second) {
                 if (!d || d->kind != DeclKind::Function || (st && conversion_refused(*d, *st))) continue;
-                if (to && to->const_object && !d->is_const_method && !d->is_template
-                    && member_ref_qual(d) == MemberRefQual::None) {
+                if (to && to->const_object && !d->is_const_method && !d->is_template) {   // `&` and `&&` too
                     to->uncallable = true;
                     continue;
                 }
@@ -14259,6 +14259,15 @@ bool object_has_no_conversion_function(const Declaration& cls, bool is_const, Sy
     return std::all_of(bases.begin(), bases.end(), [&](const Declaration* b) {
         return object_has_no_conversion_function(*b, is_const, st, depth + 1);
     });
+}
+
+// A `const` object of `cls` has none that gives what the scalar type `param` takes:
+// `operator int*() const` and `operator int()` for a `float`.
+bool const_object_has_no_conversion_to(const Declaration& cls, const Node& param, SymbolTable& st,
+                                       const Scope* param_scope) {
+    const ConversionTarget to{param, st, param_scope, /*const_object=*/true};
+    return object_has_no_conversion_function(cls, true, st)
+        || class_has_no_conversion_function(cls, 0, &st, st.instance_registry(), &to);
 }
 
 bool class_reaches_no_other_type(const Declaration& cls, SymbolTable& st) {
