@@ -726,6 +726,12 @@ NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
                 inferred->punct_id = PunctuatorId::Amp;
                 return inferred;
             }
+            // Asked with the reference taken off: `src + 2` in a lambda with `[&src]`.
+            const Node* const declared = field->ast_node && field->ast_node->kind == NodeKind::VarDecl
+                    && !field->ast_node->children.empty()
+                ? peel_type_alias_chain(field->ast_node->children[0].get(), *ctx.st, field->owning_scope, ctx.registry)
+                : nullptr;
+            if (declared && declared->kind == NodeKind::ReferenceType) return inferred;
             // #2586 — the object of an implicit access is `*this`. A
             // SCOPE-LESS caller (a registry key spelling a `decltype((m))`
             // argument) still knows where the operand was written:
@@ -1357,6 +1363,55 @@ bool mentions_dependent_name(const Node& n) {
     return false;
 }
 
+// What `auto` is in the pattern `auto*` for an operand of the type `inferred`; null when that is no
+// pointer. Asked for a variable and for a return.
+static NodePtr pointee_for_pointer_pattern(const Node& type, NodePtr inferred, SymbolTable& st,
+                                           const Scope* scope, const InstanceRegistry* reg) {
+    // `auto* p = …` per [dcl.spec.auto.deduct]/(5.1):
+    // deduction proceeds against a `T*` pattern, so we strip
+    // one pointer layer from the initializer's inferred type
+    // and splice the pointee into the auto slot. The user's
+    // `*` (and any surrounding cv) stays on the declaration.
+    // #1453 — deduction against a `T*` pattern is BY VALUE, so
+    // the initializer's TOP-LEVEL reference and cv are dropped
+    // first ([temp.deduct.call]/2): `auto* p = *it;` where `*it`
+    // is `W* const` deduces `auto = W`. Without this the arm saw
+    // a `QualifiedType`, not a `PointerType`, and bailed — `p`
+    // kept its `auto*` slot and `p->v` lowered to a Placeholder.
+    // Only the TOP level goes: a `const` on the POINTEE (`auto*
+    // p = <const V*>` -> `auto = const V`) is part of A.
+    // An array and a function are the pointer that they decay to ([temp.deduct.call]/2).
+    inferred = decay_auto_inference(std::move(inferred));
+    // c6f4 (#1496 family 4) — an alias is not a type
+    // ([dcl.typedef]/2): `auto* b = std::begin(v);` infers the
+    // container's `iterator`, a member alias of `T*`, and the
+    // `T*` pattern must see the pointer it names. Peeled through
+    // the same chase `infer_type` uses; a non-alias is untouched.
+    if (inferred && inferred->kind != NodeKind::PointerType) {
+        const Node* un = peel_type_alias_chain(inferred.get(), st,
+                                               scope, reg);
+        while (un && un != inferred.get()
+               && un->kind == NodeKind::QualifiedType
+               && un->children.size() == 1 && un->children[0]) {
+            un = un->children[0].get();
+        }
+        if (un && un != inferred.get()
+            && un->kind == NodeKind::PointerType) {
+            inferred = deep_copy(*un);
+        }
+    }
+    if (inferred && inferred->kind == NodeKind::PointerType
+        && !inferred->children.empty()) {
+        hoist_child(inferred, 0);
+        // #1453 — the cv the declaration spells BELOW the `*` is
+        // matched against A's, not stacked on top of it.
+        inferred = strip_pattern_cv(anchor_chain_below_pointer(type),
+                                    std::move(inferred));
+        return inferred;
+    }
+    return nullptr;
+}
+
 // #577 — both resolvers report whether they actually deduced
 // something, so the CB-200 residual loop can count auto-progress in
 // its break condition. Once deduced, the type no longer contains an
@@ -1467,57 +1522,12 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
         inferred = strip_reference_pattern_cv(type, std::move(inferred), st,
                                               scope, reg);
     } else if (wrapper_chain_has_pointer(type)) {
-        // `auto* p = …` per [dcl.spec.auto.deduct]/(5.1):
-        // deduction proceeds against a `T*` pattern, so we strip
-        // one pointer layer from the initializer's inferred type
-        // and splice the pointee into the auto slot. The user's
-        // `*` (and any surrounding cv) stays on the declaration.
-        // #1453 — deduction against a `T*` pattern is BY VALUE, so
-        // the initializer's TOP-LEVEL reference and cv are dropped
-        // first ([temp.deduct.call]/2): `auto* p = *it;` where `*it`
-        // is `W* const` deduces `auto = W`. Without this the arm saw
-        // a `QualifiedType`, not a `PointerType`, and bailed — `p`
-        // kept its `auto*` slot and `p->v` lowered to a Placeholder.
-        // Only the TOP level goes: a `const` on the POINTEE (`auto*
-        // p = <const V*>` -> `auto = const V`) is part of A.
-        while (inferred
-               && (inferred->kind == NodeKind::ReferenceType
-                   || inferred->kind == NodeKind::QualifiedType)
-               && inferred->children.size() == 1) {
-            hoist_child(inferred, 0);
-        }
-        // c6f4 (#1496 family 4) — an alias is not a type
-        // ([dcl.typedef]/2): `auto* b = std::begin(v);` infers the
-        // container's `iterator`, a member alias of `T*`, and the
-        // `T*` pattern must see the pointer it names. Peeled through
-        // the same chase `infer_type` uses; a non-alias is untouched.
-        if (inferred && inferred->kind != NodeKind::PointerType) {
-            const Node* un = peel_type_alias_chain(inferred.get(), st,
-                                                   scope, reg);
-            while (un && un != inferred.get()
-                   && un->kind == NodeKind::QualifiedType
-                   && un->children.size() == 1 && un->children[0]) {
-                un = un->children[0].get();
-            }
-            if (un && un != inferred.get()
-                && un->kind == NodeKind::PointerType) {
-                inferred = deep_copy(*un);
-            }
-        }
-        if (inferred && inferred->kind == NodeKind::PointerType
-            && !inferred->children.empty()) {
-            hoist_child(inferred, 0);
-            // #1453 — the cv the declaration spells BELOW the `*` is
-            // matched against A's, not stacked on top of it.
-            inferred = strip_pattern_cv(anchor_chain_below_pointer(type),
-                                        std::move(inferred));
-        } else {
-            // Initializer didn't yield a pointer type — leave the
-            // declaration un-deduced so downstream lowering surfaces
-            // a clean diagnostic instead of an internally-consistent
-            // wrong type.
-            return false;
-        }
+        inferred = pointee_for_pointer_pattern(type, std::move(inferred), st, scope, reg);
+        // Initializer didn't yield a pointer type — leave the
+        // declaration un-deduced so downstream lowering surfaces
+        // a clean diagnostic instead of an internally-consistent
+        // wrong type.
+        if (!inferred) return false;
     } else {
         inferred = decay_auto_inference(std::move(inferred));
     }
@@ -2112,6 +2122,12 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
         }
     }
     // Same decay rule as for var-decl auto.
+    // A member of a const object is const ([expr.ref]/6.2), also the elements of an array.
+    if (!is_decltype_auto(type)) {
+        inferred = qualify_member_expression_type(std::move(inferred), *returns[ref].expr,
+                                                  DecltypeCategoryContext{&st, returns[ref].scope, reg});
+        if (!inferred) return nullptr;
+    }
     if (is_decltype_auto(type)) {
         // `decltype(auto) f() { return (g); }` deduces `int&` — the
         // parenthesized operand is an lvalue, not an entity name, so
@@ -2122,6 +2138,7 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
         inferred = apply_decltype_category(
             std::move(inferred), *returns[ref].expr,
             DecltypeCategoryContext{&st, returns[ref].scope, reg});
+        if (!inferred) return nullptr;
     } else if (wrapper_chain_has_reference(type)) {
         // #994 — a cv-free `auto&&` return is a FORWARDING reference
         // ([dcl.spec.auto.deduct]/4 → [temp.deduct.call]/3): an LVALUE
@@ -2150,6 +2167,10 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
                 DecltypeCategoryContext{&st, returns[ref].scope, reg});
         }
         inferred = strip_top_reference(std::move(inferred));
+        inferred = strip_reference_pattern_cv(type, std::move(inferred), st, returns[ref].scope, reg);
+    } else if (wrapper_chain_has_pointer(type)) {
+        inferred = pointee_for_pointer_pattern(type, std::move(inferred), st, returns[ref].scope, reg);
+        if (!inferred) return nullptr;
     } else {
         inferred = decay_auto_inference(std::move(inferred));
     }

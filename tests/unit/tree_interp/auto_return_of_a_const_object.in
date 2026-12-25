@@ -1,0 +1,107 @@
+// `auto&`, `auto&&`, `auto*` and `auto` of a return deduce what a variable deduces: a member of a
+// const object is const ([expr.ref]/6.2), an array is a pointer to its elements.
+struct T { int v = 1; };
+struct S {
+    int v = 7;
+    int a[2] = {1, 2};
+    int m[2][3] = {};
+    int* p = nullptr;
+    mutable int open = 3;
+    T t;
+    auto& ref() const { return v; }
+    auto& ref() { return v; }
+    auto&& any() const { return this->v; }
+    const auto& written() const { return v; }
+    auto& open_ref() const { return open; }
+    auto& nested() const { return t.v; }
+    auto& array() const { return a; }
+    auto& element() const { return a[1]; }
+    auto decayed() const { return a; }
+    auto next() const { return a + 1; }
+    auto rows() const { return m; }
+    auto* pointer() const { return &v; }
+    auto* pointer() { return &v; }
+    auto* of_array() const { return a; }
+    auto* member() const { return p; }
+    auto* self() const { return this; }
+    auto value() const { return v; }
+};
+auto& get(const S& s) { return s.v; }
+auto&& forward(const S* s) { return (*s).v; }
+template <class X> auto& field(X& x) { return x.v; }
+template <class X> auto&& moved(X&& x) { return static_cast<X&&>(x).v; }
+int g = 4;
+auto* address() { return &g; }
+auto* literal() { return "ab"; }
+auto* function() { return address; }
+
+template <class X> struct V {
+    X items[3];
+    auto begin() const { return items; }
+    auto end() const { return items + 3; }
+};
+template <class X> concept Writes = requires(X x) { get(x) = 1; };
+
+// A member that is a reference takes no const from its object, nor does an array captured by one.
+template <class I> bool same_types(I, I) { return true; }
+bool same_types(...) { return false; }
+struct Refers {
+    int (&a)[2];
+    bool decays() const { return same_types(a, a + 1); }
+};
+
+int main() {
+    S s;
+    const S c;
+#define SAME(e, ...) static_assert(__is_same(decltype(e), __VA_ARGS__))
+    SAME(s.ref(), int&);
+    SAME(c.ref(), const int&);
+    SAME(c.any(), const int&);
+    SAME(s.written(), const int&);
+    SAME(c.open_ref(), int&);
+    SAME(c.nested(), const int&);
+    SAME(c.array(), const int (&)[2]);
+    SAME(c.element(), const int&);
+    SAME(c.decayed(), const int*);
+    SAME(c.next(), const int*);
+    SAME(c.rows(), const int (*)[3]);
+    SAME(c.pointer(), const int*);
+    SAME(s.pointer(), int*);
+    SAME(c.of_array(), const int*);
+    SAME(c.member(), int*);
+    SAME(c.self(), const S*);
+    SAME(c.value(), int);
+    SAME(get(s), const int&);
+    SAME(forward(&s), const int&);
+    SAME(field(s), int&);
+    SAME(field(c), const int&);
+    SAME(moved(c), const int&);
+    SAME(moved(S()), int&&);
+    SAME(address(), int*);
+    SAME(literal(), const char*);
+    SAME(function(), int* (*)());
+    if (Writes<S>) return 50;
+    *s.pointer() = 8;
+    if (s.ref() != 8 || get(s) != 8) return 51;
+    *address() = 5;
+    if (g != 5 || *function()() != 5) return 52;
+    if (literal()[1] != 'b') return 53;
+    V<int> v{{1, 2, 3}};
+    int sum = 0;
+    for (auto& x : v) {
+        SAME(x, const int&);
+        sum += x;
+    }
+    if (sum != 6) return 54;
+    int a[2] = {1, 42};
+    auto* first = a;
+    const auto* same = a;
+    SAME(first, int*);
+    SAME(same, const int*);
+    if (first[1] != same[1]) return 55;
+    const Refers r{a};
+    if (!r.decays() || !same_types(r.a, r.a + 1)) return 56;
+    auto captured = [&a] { return same_types(a, a + 1) && same_types(1 + a, a); };
+    if (!captured()) return 57;
+    return 42;
+}

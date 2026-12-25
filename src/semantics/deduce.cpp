@@ -9279,8 +9279,14 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 };
                 if (expr.punct_id == PunctuatorId::Plus
                     || expr.punct_id == PunctuatorId::Minus) {
-                    NodePtr lp = as_pointer(deep_copy(*l));
-                    NodePtr rp = as_pointer(deep_copy(*r));
+                    // The elements of an array in a const object are const ([expr.ref]/6.2).
+                    const auto operand = [&](const Node& t, std::size_t i) -> NodePtr {
+                        if (t.kind != NodeKind::ArrayType) return deep_copy(t);
+                        return qualify_member_expression_type(deep_copy(t), *expr.children[i],
+                                                              DecltypeCategoryContext{&st, scope, registry});
+                    };
+                    NodePtr lp = as_pointer(operand(*l, 0));
+                    NodePtr rp = as_pointer(operand(*r, 1));
                     // #2628 — [over.match.oper]/1-3: an operand of class
                     // (or enumeration) type makes a user `operator+` /
                     // `operator-` a candidate, and the built-in `ptr ± n`
