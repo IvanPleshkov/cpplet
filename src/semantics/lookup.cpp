@@ -2440,9 +2440,11 @@ const Declaration* constant_behind_capture(SymbolTable& st, const Declaration& m
         if (!d) return nullptr;
         if (d->kind == DeclKind::Variable && (!crossing_needs_capture(d) || const_with_initializer(*d))) {
             // In a template it may have a value for an instance only: the
-            // closure of the instance asks again there.
+            // closure of the instance asks again there. With one value for all
+            // of them it is read here; the instances may share this closure.
             for (const Scope* s = d->owning_scope; s; s = s->parent)
-                if (s->kind == ScopeKind::TemplateParams) return nullptr;
+                if (s->kind == ScopeKind::TemplateParams)
+                    return across_instances(st, *d, /*depth=*/1) == AcrossInstances::Same ? d : nullptr;
             return d;
         }
     }

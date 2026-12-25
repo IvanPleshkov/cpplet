@@ -1,0 +1,53 @@
+// A constant of an enclosing lambda, captured by name, in a template argument of a
+// lambda nested in it, inside a template: `Iq<v1 * 2>` had no value there, so a member
+// of it was not found, or found for no instance. One value for every instance is read
+// where the lambda is written.
+template <int N> struct Iq { static constexpr int m = N; };
+struct S { int v; };
+
+template <class T> int by_ref() {
+    return [&] { const int v1 = 3; return [&v1](auto) { S v5(Iq<v1 * 2>::m); return v5.v; }(1); }();
+}
+template <class T> int by_copy() {
+    return [&] { const int v1 = 3; return [v1](auto) { S v5(Iq<v1 * 2>::m); return v5.v; }(1); }();
+}
+template <class T> int result_written() {
+    return [&] { const int v1 = 3; return [&v1](auto) -> int { return S{Iq<v1 * 2>::m}.v; }(1); }();
+}
+template <class T> int through_an_alias() {
+    return [&] { const int v1 = 3; return [&v1](auto) -> int { using Q = Iq<v1 * 2>; return Q::m; }(1); }();
+}
+template <class T> int no_parameter() {
+    return [&] { const int v1 = 3; return [&v1] { S v5(Iq<v1 * 2>::m); return v5.v; }(); }();
+}
+template <class T> int both_generic() {
+    return [&](auto) { const int v1 = 3; return [&v1](auto) { S v5(Iq<v1 * 2>::m); return v5.v; }(1); }(2);
+}
+template <class T> int an_object() {
+    return [&] { const int v1 = 3; return [&v1](auto) { Iq<v1 * 2> q; return q.m; }(1); }();
+}
+// A value of its own for each instance.
+template <class T> int dependent() {
+    const int v1 = sizeof(T) + 2;
+    return [&] { return [&v1](auto) { S v5(Iq<v1 * 2>::m); return v5.v; }(1); }();
+}
+template <class T> struct W {
+    int f() {
+        return [&] { const int v1 = 3; return [&v1](auto) { S v5(Iq<v1 * 2>::m); return v5.v; }(1); }();
+    }
+};
+
+int main() {
+    if (by_ref<int>() != 6) return 50;
+    if (by_copy<int>() != 6) return 51;
+    if (result_written<int>() != 6) return 52;
+    if (through_an_alias<int>() != 6) return 53;
+    if (no_parameter<int>() != 6) return 54;
+    if (both_generic<int>() != 6) return 55;
+    if (an_object<int>() != 6) return 56;
+    if (dependent<char>() != 6) return 57;
+    if (dependent<short>() != 8) return 58;
+    if (W<int>().f() != 6) return 59;
+    if (by_ref<char>() != 6) return 60;
+    return 42;
+}
