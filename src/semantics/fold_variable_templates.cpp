@@ -5771,7 +5771,8 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
         // An operand with a type-dependent part has a type where the part does not
         // decide it (`decltype((k ? a : b))`), yet no category before the instance:
         // [temp.dep.type]/10 makes the whole `decltype` dependent.
-        if (decltype_is_type_dependent(n, st)) return true;
+        // In an instance it still has the stamp of the pattern until its names are bound anew.
+        if (n.is_dependent || decltype_is_type_dependent(n, st)) return true;
         NodePtr answer = infer_decltype_type(n, *st, scope, st->instance_registry());
         if (!answer || decltype_answer_not_yet_a_value(n, answer.get())
             || any_dependent_name_ref(*answer)) return true;
@@ -8454,6 +8455,35 @@ void fold_variable_templates_in(Node& subtree,
     if (whole_tu) (void)pin_member_template_heads(subtree, maps);
     normalize_fixed_nttp_args_in(subtree, st->target_info());   // #2058 N1 — see above
     rewrite(subtree, maps);
+}
+
+void fold_variable_ids_over_calls(Node& root, InstanceRegistry& registry, SymbolTable& st) {
+    std::vector<Node*> parents;
+    const std::function<bool(const Node&)> names_a_type_of_an_expression = [&](const Node& n) {
+        return n.kind == NodeKind::DecltypeExpr
+            || std::any_of(n.children.begin(), n.children.end(),
+                           [&](const NodePtr& c) { return c && names_a_type_of_an_expression(*c); });
+    };
+    const std::function<void(Node&)> walk = [&](Node& parent) {
+        bool waits = false;
+        for (const auto& c : parent.children) {
+            if (!c || c->kind == NodeKind::TemplateDecl) continue;
+            if (c->kind == NodeKind::TemplateId && c->children.size() == 2 && c->children[0] && c->children[1]) {
+                const Node* head = c->children[0].get();
+                if (head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
+                    head = head->children.back().get();
+                const Declaration* const d = head->resolved_decl;
+                waits |= d && d->is_template && d->kind == DeclKind::Variable
+                    && names_a_type_of_an_expression(*c->children[1]);
+            }
+            walk(*c);
+        }
+        if (waits) parents.push_back(&parent);
+    };
+    walk(root);
+    for (const auto& inst : registry.entries())
+        if (inst && !inst->pruned && inst->tree) walk(*inst->tree);
+    for (Node* parent : parents) fold_variable_templates_in(*parent, {&root}, &st);
 }
 
 

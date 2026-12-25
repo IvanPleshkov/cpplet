@@ -1,0 +1,53 @@
+// The value of `same<decltype(e), int>` is chosen when the type of `e` is known: in an instance,
+// for a call after overload resolution. And a built-in `l, r` has the type and category of `r`.
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+template <class T> T id(T);
+template <class T> T& ref(T&);
+long plain(int);
+int plain(char);
+struct S { int&& r; int m; const int c; };
+
+template <class T> int casts(T a) {
+    return same<decltype(static_cast<int>(a)), int> + 2 * same<decltype((int)a), int>
+         + 4 * same<decltype(T(a)), int> + 8 * same<decltype(static_cast<const T&>(a)), const int&>
+         + 16 * same<decltype(const_cast<T&>(a)), int&> + 32 * same<decltype(a + a), int>;
+}
+template <class T> int calls(T a) {
+    return same<decltype(id(a)), int> + 2 * same<decltype(ref(a)), T&> + 4 * same<decltype(plain(a)), long>;
+}
+template <class T> int calls_checked(T a) {
+    static_assert(same<decltype(id(a)), T>);
+    if constexpr (same<decltype(plain(a)), int>) return 1;
+    return 2;
+}
+template <class T> decltype(auto) last(T&& t) { return (0, t); }
+
+int main() {
+    if (casts(1) != 63) return 50;
+    if (casts(1L) != 3) return 51;
+    if (calls(1) != 7) return 52;
+    if (calls(static_cast<short>(1)) != 6) return 53;
+    if (calls_checked('a') != 1 || calls_checked(1) != 2) return 54;
+    int a = 0;
+    if (!same<decltype(id(a)), int> || same<decltype(plain(a)), int>) return 55;
+    if constexpr (!same<decltype(plain('a')), int>) return 56;
+    constexpr bool b = same<decltype(ref(a)), int&>;
+    if (!b) return 57;
+
+    int&& rr = static_cast<int&&>(a);
+    if (!same<decltype((0, rr)), int&> || !same<decltype((0, 1, (rr))), int&>) return 58;
+    decltype(auto) d = (0, rr);
+    if (!same<decltype(d), int&>) return 59;
+    d = 7;
+    if (a != 7) return 60;
+    S s{static_cast<int&&>(a), 1, 2};
+    const S k{static_cast<int&&>(a), 1, 2};
+    if (!same<decltype((0, s.r)), int&> || !same<decltype((0, s.m)), int&>) return 61;
+    if (!same<decltype((0, k.m)), const int&> || !same<decltype((0, s.c)), const int&>) return 62;
+    decltype(auto) x = (0, static_cast<S&&>(s).m);
+    if (!same<decltype(x), int&&>) return 63;
+    if (!same<decltype((0, a + 1)), int> || !same<decltype((0, 5)), int>) return 64;
+    if (!same<decltype(last(1)), int&>) return 65;
+    return 42;
+}

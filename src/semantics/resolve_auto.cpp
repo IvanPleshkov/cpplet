@@ -858,9 +858,20 @@ bool conditional_arm_is_lvalue(const Node& operand, const DecltypeCategoryContex
         == value_category::OpCallCategory::LValue;
 }
 
-NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
+NodePtr apply_decltype_category(NodePtr inferred, const Node& operand,
                                 const DecltypeCategoryContext& ctx) {
     if (!inferred) return inferred;
+    // A built-in `l, r` has the type and the category of `r` ([expr.comma]/1) and names no entity.
+    const Node* right = &operand;
+    bool of_a_comma = false;
+    for (;;) {
+        const Node* const inner = ast_helpers::peel_parens(right);
+        if (inner->kind != NodeKind::CommaExpr || value_category::is_overloaded_comma(*inner)
+            || inner->children.empty() || !inner->children.back()) break;
+        right = inner->children.back().get();
+        of_a_comma = true;
+    }
+    const Node& e = *right;
     // #2586 — a structured binding's NAME types as the reference the
     // declaration wrote (`auto& [c, n] = m;` → `const S&`), but the
     // binding is not a reference variable: `decltype(c)` is the
@@ -892,7 +903,7 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
             hoist_child(inferred, 0);
         }
     }
-    if (decltype_names_an_entity(e)) return inferred;
+    if (!of_a_comma && decltype_names_an_entity(e)) return inferred;
     // #2679 — `decltype((b))` of a binding whose referenced type is
     // itself a reference (`Ti` = `int&&` from `std::tuple<int&&, int>`,
     // a member `int&& r`): the name is an lvalue of the REFERRED type

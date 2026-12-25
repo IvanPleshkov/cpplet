@@ -2023,6 +2023,10 @@ int Compiler::run_pipeline(Stage stop) {
     // Overload resolution may have triggered lazy instantiations whose bodies
     // still carry `__is_integral(T)`-shaped calls that bailed pre-substitution.
     STEP("mark_dependent_names#final", mark_dependent_names(st, *root));
+    {
+        const ClassInstancesForLayout sizes(registry, diagnostics_);
+        STEP("fold_variable_ids_over_calls", semantics::fold_variable_ids_over_calls(*root, registry, st));
+    }
     STEP("fold_intrinsics#final", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_, /*final_pass=*/true));
     // #876 — a SECOND `if constexpr` fold, here at the last possible
     // moment before lowering. The INST-segment call above cannot see
