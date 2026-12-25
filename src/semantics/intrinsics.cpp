@@ -6304,7 +6304,6 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 if (!pick.nothrow) {
                     return pick.nothrow_undecided ? Invocable::Undecided : Invocable::No;
                 }
-                if (!pick.defaults_nothrow) return Invocable::No;
                 if (pick.object_param
                     && passes(*types[0], *pick.object_param) != Invocable::Yes) {
                     return Invocable::No;
@@ -6630,7 +6629,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (!value || !nothrow) return make_bool_lit(value, call);
             if (!selected || !selected->ast_node) return nullptr;
             bool undecided = false;
-            const bool ok = function_is_nothrow(*selected->ast_node, st,
+            const bool ok = call_is_nothrow(*selected->ast_node, 1, st,
                 selected->owning_scope, &undecided);
             return undecided ? nullptr : make_bool_lit(ok, call);
         };

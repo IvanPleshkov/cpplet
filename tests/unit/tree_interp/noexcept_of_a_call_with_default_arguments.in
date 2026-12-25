@@ -1,0 +1,70 @@
+// A default argument that a call evaluates is part of the call: `noexcept(f())` is false
+// for `void f(int = k()) noexcept` when `k` may throw, and `f(1)` does not evaluate it.
+// So is the initialization of the parameter from it.
+int k() { return 1; }
+int quiet() noexcept { return 2; }
+
+int f(int a = k()) noexcept { return a; }
+int q(int a = quiet()) noexcept { return a; }
+int two(char, int a = 1, int b = k()) noexcept { return a + b; }
+int size(int a = sizeof(k())) noexcept { return a; }
+
+struct S { S() {} S(const S&) noexcept {} };
+struct R { R() noexcept {} };
+struct FromInt { FromInt(int) {} };
+void made(S = S()) noexcept {}
+void listed(S = {}) noexcept {}
+void bound(const S& = {}) noexcept {}
+void converted(FromInt = 1) noexcept {}
+void made_quietly(R a = R(), const R& b = {}) noexcept {}
+
+struct M {
+    int f(int a = k()) noexcept { return a; }
+    static int s(int a = k()) noexcept { return a; }
+    int operator()(int a = k()) const noexcept { return a; }
+    int operator()(char, R = R()) const noexcept { return 3; }
+};
+template <class T> struct W {
+    static int s(T a = k()) noexcept { return a; }
+    int f(T a = T()) const noexcept { return 4; }
+};
+template <class T> int of(T, int a = k()) noexcept { return a; }
+template <class T> int made_of(T = T()) noexcept { return 5; }
+
+struct C { C(int a = k()) noexcept : m(a) {} int m; };
+struct Copy { Copy() noexcept {} Copy(const Copy&, int = k()) noexcept {} };
+struct D : C {};
+struct H { C c; };
+struct Given { C c{1}; };
+template <class T> struct Of { Of(T = T()) noexcept {} };
+
+int later(int a = k()) noexcept;
+int later(int a) noexcept { return a; }
+
+template <class T> concept Quiet = requires (T t) { { t.f() } noexcept; };
+template <class T> concept QuietCall = requires (T t) { { t() } noexcept; };
+
+int main() {
+    static_assert(!noexcept(f()) && noexcept(f(1)) && noexcept(q()));
+    static_assert(!__is_nothrow_constructible(C) && __is_nothrow_constructible(C, int));
+    if (noexcept(f()) || !noexcept(f(1)) || !noexcept(q())) return 50;
+    if (noexcept(two('c')) || noexcept(two('c', 1)) || !noexcept(two('c', 1, 1))) return 51;
+    if (!noexcept(size())) return 52;
+    if (noexcept(made()) || noexcept(listed()) || noexcept(bound()) || noexcept(converted())) return 53;
+    if (!noexcept(made_quietly()) || noexcept(made(S()))) return 54;
+    M m;
+    if (noexcept(m.f()) || !noexcept(m.f(1)) || noexcept(M::s()) || !noexcept(M::s(1))) return 55;
+    if (noexcept(m()) || !noexcept(m(1)) || !noexcept(m('c')) || noexcept(M()()) || !noexcept(M()('c'))) return 56;
+    if (noexcept(W<int>::s()) || !noexcept(W<int>::s(1)) || !noexcept(W<int>().f()) || noexcept(W<S>().f())) return 57;
+    if (noexcept(of(1)) || !noexcept(of(1, 1)) || !noexcept(made_of<int>()) || noexcept(made_of<S>())) return 58;
+    if (noexcept(C()) || !noexcept(C(1)) || noexcept(new C) || !__is_nothrow_constructible(C, int)) return 59;
+    if (__is_nothrow_constructible(Copy, const Copy&) || !__is_nothrow_constructible(Copy, const Copy&, int)) return 60;
+    if (noexcept(H{}) || !noexcept(Given())) return 61;
+    if (__is_nothrow_constructible(Of<S>) || !__is_nothrow_constructible(Of<R>)
+        || !__is_nothrow_constructible(Of<int>)) return 62;
+    if (noexcept(later()) || !noexcept(later(1))) return 63;
+    if (Quiet<M> || !Quiet<W<int>> || Quiet<W<S>> || QuietCall<M>) return 65;
+    if (f() + f(5) + q() + two('c') + m.f() + m() + m('c') + of(1) + later() != 17) return 66;
+    if (C().m != 1 || Given().c.m != 1 || W<int>::s() != 1) return 67;
+    return 42;
+}

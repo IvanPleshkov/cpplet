@@ -799,6 +799,13 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
     const SubstitutionMap* mapping = nullptr,
     const SubstitutionPackMap* packs = nullptr);
 
+// The same of a call that passes `given` arguments: the default arguments that it evaluates, and the
+// initialization of their parameters, are part of it ([intro.execution]/4). `enclosing_scope` is where
+// `function` is declared.
+bool call_is_nothrow(const Node& function, std::size_t given, SymbolTable& st, const Scope* enclosing_scope,
+                     bool* undecided = nullptr, const SubstitutionMap* mapping = nullptr,
+                     const SubstitutionPackMap* packs = nullptr);
+
 // #2872 — the `operator()` the call `declval<Object>()(declval<Args>()
 // ...)` selects ([over.call.object]), asked over TYPES alone by the
 // `__is_invocable` / `__is_nothrow_invocable` builtins: the class's own
@@ -825,11 +832,10 @@ struct CallOperatorPick {
     // Winner: its return type, the template arguments substituted; null
     // while it is a placeholder (`auto`) or could not be spelled.
     NodePtr result;
-    // The winner's own exception specification, and whether evaluating
-    // the default arguments the call leaves to it is proved not to throw.
+    // The winner's own exception specification, and that no default
+    // argument the call leaves to it is proved to throw.
     bool nothrow = false;
     bool nothrow_undecided = false;
-    bool defaults_nothrow = true;
     // Without a winner: the non-explicit conversion functions usable on
     // the object — one to a pointer or reference to function is a
     // surrogate call function ([over.call.object]/2), and the call runs

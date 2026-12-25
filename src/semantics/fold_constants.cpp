@@ -4823,6 +4823,13 @@ NodePtr specialization_copied(const Node& callee, const Node& args, SymbolTable&
                                                                                                  : nullptr;
 }
 
+// Has a parameter of `fn` after the first `given` a default argument?
+bool has_default_argument(const Node& fn, std::size_t given) {
+    return std::any_of(fn.children.begin(), fn.children.end(), [&](const NodePtr& list) {
+        return list && list->kind == NodeKind::ParamList && list->children.size() > given && list->children.back()
+            && list->children.back()->kind == NodeKind::ParamDecl && list->children.back()->children.size() > 2; });
+}
+
 // What the member function that `call` selects says in the instance of its class
 // ([except.spec]/13), a base's member included: `w().f()`, `W<char>::s()` with
 // `f() noexcept(sizeof(T) == 1)`. `of_templates` are the functions as written, none
@@ -4835,6 +4842,7 @@ std::optional<bool> member_of_instance_nothrow(const Node& call, const Node& cal
     if (fn && fn->ast_node && !fn->is_template
         && std::none_of(of_templates.begin(), of_templates.end(), [&](const IndexedDecl& d) {
                return d.fn == fn->ast_node; })) {
+        if (of_the_pick) return of_the_pick;
         bool undecided = false;
         const bool nothrow = function_is_nothrow(*fn->ast_node, st, fn->owning_scope, &undecided);
         // `noexcept(noexcept(t))` of an instance that no fold has reached: the next one reads it.
@@ -5290,6 +5298,13 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
         if (zero_arg_non_template && d.template_params) continue;
         switch (spec_state(*d.fn)) {
             case SpecState::Nothrow:
+                // `W<int>::f()`: the instance says what the default arguments of `f` are.
+                if (st && d.class_params && nargs && has_default_argument(*d.fn, *nargs)) {
+                    bool no_instance = false;
+                    const auto own = member_of_instance_nothrow(call, callee, *indexed, *st, scope, no_instance);
+                    if (own == false) return Throws::Yes;
+                    if (!own && no_instance) out = merge(out, Throws::Later);
+                }
                 break;
             case SpecState::Throwing:
                 return Throws::Yes;
@@ -5515,9 +5530,14 @@ bool calls_by_type(const Node& n, const NoexceptIndex& index) {
     case NodeKind::CallExpr:
         if (n.children.size() != 2 || !n.children[0] || !n.children[1]
             || n.children[0]->kind == NodeKind::LambdaExpr) break;
-        if (!n.children[1]->children.empty()
-            || !index.lookup(callee_name(*ast_helpers::peel_parens(n.children[0].get())))) return true;
-        break;
+        if (!n.children[1]->children.empty()) return true;
+        if (const auto* const named = index.lookup(callee_name(*ast_helpers::peel_parens(n.children[0].get())))) {
+            // `f()` evaluates the default arguments of `f`.
+            if (std::any_of(named->begin(), named->end(), [](const IndexedDecl& d) {
+                    return has_default_argument(*d.fn, 0); })) return true;
+            break;
+        }
+        return true;
     default:
         break;
     }

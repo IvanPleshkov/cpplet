@@ -2539,6 +2539,19 @@ void drop_inherited_ctors_hidden_by_own(std::vector<const Declaration*>& ctors,
                                         const Declaration& cls, SymbolTable& st,
                                         std::size_t arg_count);
 
+// The base class that `ctor` is a constructor of, where a using-declaration makes it one of `cls`; else null.
+const Declaration* constructor_inherited_from(const Declaration& ctor, const Declaration& cls) {
+    const Scope* home = ctor.owning_scope;
+    while (home && home->kind == ScopeKind::TemplateParams) home = home->parent;
+    const Declaration* const of = home && home->kind == ScopeKind::Class ? home->owning_decl : nullptr;
+    return of && of != &cls && of != cls.specialization_of && !of->template_decl_node ? of : nullptr;
+}
+
+bool all_constructors_inherited(const std::vector<const Declaration*>& ctors, const Declaration& cls) {
+    return !ctors.empty() && std::all_of(ctors.begin(), ctors.end(), [&](const Declaration* c) {
+        return c && constructor_inherited_from(*c, cls); });
+}
+
 bool converting_ctor_accepts(const Declaration& target_cls_ref,
                              const Node& arg_type,
                              SymbolTable& st,
@@ -26092,6 +26105,15 @@ bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
                            SymbolTable& st, bool* undecided);
 
 bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* undecided);
+// While the constructor of a base or a member is asked for the implicit exception specification of its
+// class: g++ and clang++ read no default arguments there, although [except.spec]/7.2 names them.
+struct SubobjectAsked {
+    static thread_local bool now;
+    const bool before = now;
+    explicit SubobjectAsked(bool asked) { now = asked; }
+    ~SubobjectAsked() { now = before; }
+};
+thread_local bool SubobjectAsked::now = false;
 const Node* member_initializer(const Node& field);
 bool member_initializer_throws(const Declaration& member, SymbolTable& st, bool* waits);
 
@@ -26510,6 +26532,8 @@ bool probe_construct(const Node& target_type,
     // the constructor set by declaration kind, as ordinary overloads do.
     auto ctor_set = class_constructor_candidates(*cls_decl, &st);
     drop_inherited_ctors_hidden_by_own(ctor_set, *cls_decl, st, arg_types.size());
+    // The implicit default constructor is better than one that is inherited ([over.match.best.general]/2.7).
+    if (arg_types.empty() && all_constructors_inherited(ctor_set, *cls_decl)) ctor_set.clear();
     const auto* ctors = &ctor_set;
     bool no_constructor = false;
     // A reference binds to what a conversion function returns, no object is made ([dcl.init.ref]/5.1.2, /5.3.2).
@@ -26831,7 +26855,7 @@ bool probe_construct(const Node& target_type,
                         || require_trivial) return false;
                     if (usable_copy) *usable_copy = false;
                     return !require_nothrow
-                        || function_is_nothrow(*best_template->ast_node, st,
+                        || call_is_nothrow(*best_template->ast_node, 1, st,
                                best_template->owning_scope, undecided,
                                &best_mapping, &best_packs);
                 }
@@ -26904,7 +26928,7 @@ bool probe_construct(const Node& target_type,
                             const Node* p0 = ctor_param_type_at(*best_copy, 0);
                             const bool move = p0 && probe_ref_shape(*p0).is_rvalue_ref;
                             if (!implicit_copy_nothrow(cls_decl, false, move, st, undecided)) return false;
-                        } else if (!function_is_nothrow(fn, st, best_copy->owning_scope, undecided)) {
+                        } else if (!call_is_nothrow(fn, 1, st, best_copy->owning_scope, undecided)) {
                             return false;
                         }
                     }
@@ -27205,9 +27229,9 @@ bool probe_construct(const Node& target_type,
             const Node* const p0 = ctor_param_type_at(*winner, 0);
             return implicit_copy_nothrow(cls_decl, false, p0 && probe_ref_shape(*p0).is_rvalue_ref, st, undecided);
         }
-        return function_is_nothrow(*winner->ast_node, st, winner->owning_scope, undecided,
-                                   pick.template_decl ? &pick.template_mapping : nullptr,
-                                   pick.template_decl ? &pick.template_pack_mapping : nullptr);
+        return call_is_nothrow(*winner->ast_node, arg_types.size(), st, winner->owning_scope, undecided,
+                               pick.template_decl ? &pick.template_mapping : nullptr,
+                               pick.template_decl ? &pick.template_pack_mapping : nullptr);
     }
 
     ProbeCandidates cands;
@@ -27333,8 +27357,8 @@ bool probe_construct(const Node& target_type,
                 if (ok && require_nothrow && !ctor->is_deleted
                     && !(ctor_param_count(*ctor) == 0 && defaulted_without_exception_spec(*ctor->ast_node)
                              ? implicit_default_nothrow(cls_decl, st, &ctor_undecided)
-                             : function_is_nothrow(*ctor->ast_node, st, ctor->owning_scope,
-                                                   &ctor_undecided))) {
+                             : call_is_nothrow(*ctor->ast_node, arg_types.size(), st, ctor->owning_scope,
+                                               &ctor_undecided))) {
                     ok = false;
                 }
                 cands.add(score, ctor->is_deleted || probe_inaccessible(*ctor), ok, ctor_undecided,
@@ -27405,7 +27429,7 @@ bool probe_construct(const Node& target_type,
         if (const Node* const p = ctor_param_type_at(*winner, i);
             p && implicit_conversion_access_error(*arguments[i], *p, st, &st.root(), winner->owning_scope)) return false;
     if (!require_nothrow) return true;
-    if (!function_is_nothrow(*winner->ast_node, st, winner->owning_scope, undecided)) return false;
+    if (!call_is_nothrow(*winner->ast_node, arg_types.size(), st, winner->owning_scope, undecided)) return false;
     // The conversions of the arguments run too.
     for (std::size_t i = 0; i < arg_types.size() && i < ctor_param_count(*winner); ++i) {
         const Node* const p = ctor_param_type_at(*winner, i);
@@ -28101,6 +28125,7 @@ bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
             target->children.push_back(deep_copy(*t));
         }
         auto probe = [&](bool require_nothrow, bool* waits) {
+            const SubobjectAsked asked(true);
             return assignment
                 ? probe_assign(*target, *source_ref, st, scope, false, require_nothrow, waits)
                 : probe_construct(*t, {source_ref.get()}, st, scope, false, require_nothrow,
@@ -28277,7 +28302,7 @@ struct ListInitialization {
             if (taken == ListArgument::Taken::No) continue;
             if (taken == ListArgument::Taken::Unknown || c->is_template) return std::nullopt;
             bool undecided = false;
-            Answer all = function_is_nothrow(*c->ast_node, st, c->owning_scope, &undecided);
+            Answer all = call_is_nothrow(*c->ast_node, 1, st, c->owning_scope, &undecided);
             if (undecided) return std::nullopt;
             for (const NodePtr& x : clauses) all = both(all, object(*element, c->owning_scope, *x, true));
             return all;
@@ -28290,7 +28315,7 @@ struct ListInitialization {
             for (const Declaration* c : class_constructor_candidates(*cls, &st)) {
                 if (!c || !c->ast_node || param_count_min(*c) > 1) continue;
                 bool undecided = false;
-                const bool quiet = function_is_nothrow(*c->ast_node, st, c->owning_scope, &undecided);
+                const bool quiet = call_is_nothrow(*c->ast_node, 1, st, c->owning_scope, &undecided);
                 if (undecided || (all && *all != quiet)) return std::nullopt;
                 all = quiet;
             }
@@ -28401,6 +28426,7 @@ struct ListInitialization {
 // Does the default member initializer of `member` provably call a function that may throw? The
 // constructor or the conversion that takes the value is part of it.
 bool member_initializer_throws(const Declaration& member, SymbolTable& st, bool* waits) {
+    const SubobjectAsked asked(false);
     const Node* const init = member_initializer(*member.ast_node);
     if (!init) return false;
     // Nothing else may ask for the instance that a type in the initializer needs.
@@ -28479,6 +28505,7 @@ bool implicit_default_nothrow(const Declaration* cls, SymbolTable& st, bool* und
             return unread();
         }
         bool waits = false;
+        const SubobjectAsked asked(true);
         if (probe_construct(*t, {}, st, scope, false, true, false, nullptr, &waits)) return true;
         if (waits) return unread();
         return !probe_construct(*t, {}, st, scope, false, false, false, nullptr, nullptr);
@@ -29160,7 +29187,8 @@ bool member_object_is_const(const Node& member_access, const Scope* scope, Symbo
     return member_object_arg(member_access, scope, object, &st) && object.is_const;
 }
 
-static std::optional<bool> declared_nothrow(const Declaration& d, SymbolTable& st, const PickResult* picked);
+static std::optional<bool> declared_nothrow(const Declaration& d, SymbolTable& st, const PickResult* picked,
+                                            std::optional<std::size_t> given = std::nullopt);
 
 // #2031 — the member-call half, over the SAME set `resolve_member_call`
 // ranks (`member_call_candidates`: concrete methods AND member
@@ -29206,7 +29234,8 @@ UnevaluatedPick pick_unevaluated_among(
     PickResult pick = pick_best(all, args_v, st, scope, written, nullptr,
                                 &probe, object_known ? &object : nullptr);
     if (pick.template_decl || pick.concrete) {
-        if (nothrow) *nothrow = declared_nothrow(pick.template_decl ? *pick.template_decl : *pick.concrete, st, &pick);
+        if (nothrow) *nothrow = declared_nothrow(pick.template_decl ? *pick.template_decl : *pick.concrete, st, &pick,
+                                                 args_v.size());
         return unevaluated_pick_of(pick, st, scope, args_v);
     }
     return {};
@@ -29223,7 +29252,7 @@ UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope
         CallCandidates cc;
         const PickResult pick = select_unevaluated_call(st, *callee, scope, *call.children[1], cc);
         if (nothrow && (pick.template_decl || pick.concrete))
-            *nothrow = declared_nothrow(pick.template_decl ? *pick.template_decl : *pick.concrete, st, &pick);
+            *nothrow = declared_nothrow(pick.template_decl ? *pick.template_decl : *pick.concrete, st, &pick, cc.args_v.size());
         return unevaluated_pick_of(pick, st, scope, cc.args_v);
     }
     if (callee->children.size() != 2 || !callee->children[0] || !callee->children[1]) return {};
@@ -30287,9 +30316,11 @@ bool names_no_declaration(const Node& head, SymbolTable& st, const Scope* scope,
 }
 }  // namespace
 
-// Is `d` declared so that it may throw? `picked`: the arguments of its template. A function
+// Is `d` declared so that it may throw, or a default argument that a call with `given` arguments
+// evaluates? `picked`: the arguments of its template. A function
 // defaulted on its first declaration has an implicit specification, which is not read here.
-static std::optional<bool> declared_nothrow(const Declaration& d, SymbolTable& st, const PickResult* picked) {
+static std::optional<bool> declared_nothrow(const Declaration& d, SymbolTable& st, const PickResult* picked,
+                                            std::optional<std::size_t> given) {
     const Node* const fn = d.ast_node && d.ast_node->kind == NodeKind::TemplateDecl
         ? template_wrapped_decl(*d.ast_node) : d.ast_node;
     if (!fn || d.is_compiler_builtin || defaulted_without_exception_spec(*fn)) return std::nullopt;
@@ -30301,8 +30332,10 @@ static std::optional<bool> declared_nothrow(const Declaration& d, SymbolTable& s
     const Node* const spec = !picked && (d.is_template || d.template_decl_node) ? semantics::exception_spec_of(*fn) : nullptr;
     if (spec && spec->keyword_id == KeywordId::Invalid && !spec->children.empty()) return std::nullopt;
     bool undecided = false;
-    const bool nothrow = function_is_nothrow(*fn, st, d.owning_scope, &undecided, picked ? &picked->template_mapping : nullptr,
-                                             picked ? &picked->template_pack_mapping : nullptr);
+    const SubstitutionMap* const mapping = picked ? &picked->template_mapping : nullptr;
+    const SubstitutionPackMap* const packs = picked ? &picked->template_pack_mapping : nullptr;
+    const bool nothrow = given ? call_is_nothrow(*fn, *given, st, d.owning_scope, &undecided, mapping, packs)
+                               : function_is_nothrow(*fn, st, d.owning_scope, &undecided, mapping, packs);
     return undecided ? std::nullopt : std::optional<bool>(nothrow);
 }
 
@@ -32937,75 +32970,6 @@ NodePtr declval_expression(const Node& type) {
     return cast;
 }
 
-// Is `type`, behind its references, cv and aliases, PROVED not to be a
-// class: a built-in or pointer type, or an enumeration?
-static bool proved_not_a_class(const Node& type, SymbolTable& st) {
-    NodePtr reduced = deep_copy(type);
-    reduce_inferred_alias_ids(reduced, st);
-    const Node* t = reduced.get();
-    for (int hop = 0; t && hop < 32; ++hop) {
-        t = &strip_cv_ref(*t);
-        const Node* next = value_category::alias_hop_through_pin(t);
-        if (!next) break;
-        t = next;
-    }
-    if (!t) return false;
-    if (t->kind == NodeKind::BuiltinType || t->kind == NodeKind::PointerType
-        || t->kind == NodeKind::MemberPointerType) {
-        return true;
-    }
-    return t->kind == NodeKind::NameRef && t->resolved_decl
-        && t->resolved_decl->ast_node
-        && t->resolved_decl->ast_node->kind == NodeKind::EnumDecl;
-}
-
-// Is evaluating the default argument of `param` — the expression and its
-// conversion to the parameter — PROVED not to throw ([expr.unary.noexcept],
-// [except.spec]/6)? Proved only for an expression of literals and names of
-// built-in type that initialises a parameter of non-class type: nothing in
-// it calls a function.
-static bool default_argument_proved_nothrow(const Node& param, SymbolTable& st,
-                                            const Scope* scope) {
-    if (param.children.size() < 3 || !param.children[0] || !param.children[2]) {
-        return false;
-    }
-    if (!proved_not_a_class(*param.children[0], st)) return false;
-    auto calls_nothing = [&](auto& self, const Node& e) -> bool {
-        switch (e.kind) {
-        case NodeKind::IntegerLit:
-        case NodeKind::FloatLit:
-        case NodeKind::BoolLit:
-        case NodeKind::CharLit:
-        case NodeKind::StringLit:
-        case NodeKind::NullPtrLit:
-            return true;
-        case NodeKind::NameRef:
-        case NodeKind::QualifiedName: {
-            const Node& leaf = e.kind == NodeKind::QualifiedName && !e.children.empty()
-                    && e.children.back() ? *e.children.back() : e;
-            const Declaration* d = leaf.resolved_decl ? leaf.resolved_decl
-                                                      : e.resolved_decl;
-            // An operator on an enumeration may be a user's function.
-            if (d && d->kind == DeclKind::Enumerator) return &e == param.children[2].get();
-            const NodePtr t = infer_unevaluated_type(e, st, scope);
-            const Node* core = t ? &strip_cv_ref(*t) : nullptr;
-            return core && (core->kind == NodeKind::BuiltinType
-                            || core->kind == NodeKind::PointerType);
-        }
-        case NodeKind::ParenExpr:
-        case NodeKind::UnaryOp:
-        case NodeKind::BinaryOp:
-            for (const auto& c : e.children) {
-                if (c && !self(self, *c)) return false;
-            }
-            return true;
-        default:
-            return false;
-        }
-    };
-    return calls_nothing(calls_nothing, *param.children[2]);
-}
-
 // One class subobject member lookup reached ([class.member.lookup]/3):
 // the class that declares the name, and the base path from the last
 // virtual edge on, which is what tells two subobjects of one class apart.
@@ -33276,8 +33240,6 @@ CallOperatorPick pick_call_operator_of_type(
             if (explicit_objects && i == 0) out.object_param = std::move(type);
             else out.params.push_back(std::move(type));
             ++i;
-        } else if (!default_argument_proved_nothrow(*param, st, winner->owning_scope)) {
-            out.defaults_nothrow = false;
         }
     }
     out.params.resize(arg_types.size());
@@ -33285,8 +33247,8 @@ CallOperatorPick pick_call_operator_of_type(
         && !type_contains_auto_anchor(*fn->children[0])) {
         out.result = spelled(*fn->children[0], std::nullopt);
     }
-    out.nothrow = function_is_nothrow(
-        *fn, st, winner->owning_scope, &out.nothrow_undecided,
+    out.nothrow = call_is_nothrow(
+        *fn, args.size() - (explicit_objects ? 1 : 0), st, winner->owning_scope, &out.nothrow_undecided,
         pick.concrete ? nullptr : &pick.template_mapping,
         pick.concrete ? nullptr : &pick.template_pack_mapping);
     return out;
@@ -35589,18 +35551,20 @@ std::optional<bool> construction_nothrow(const Node& type, const Node& list, Sym
         }
     }
     bool any = false, any_plain = false, plain_throws = true, plain_quiet = true, throws = true;
-    for (const Declaration* c : class_constructor_candidates(*cls, &st)) {
+    std::vector<const Declaration*> constructors = class_constructor_candidates(*cls, &st);
+    if (given == 0 && all_constructors_inherited(constructors, *cls)) constructors.clear();
+    for (const Declaration* c : constructors) {
         if (!c || !c->ast_node || c->is_compiler_builtin) return std::nullopt;
         if (ctor_needs_arguments(*c) > given
             || (given > ctor_param_count(*c) && !decl_has_c_ellipsis(*c) && !param_list_has_pack(*c))) continue;
-        const bool may = declared_throwing(*c, st, nullptr);
+        const bool may = declared_nothrow(*c, st, nullptr, given) == false;
         any = true;
         throws = throws && may;
         if (!c->is_template && !c->associated_constraints()) {
             bool undecided = false;
             any_plain = true;
             plain_throws = plain_throws && may;
-            plain_quiet = plain_quiet && function_is_nothrow(*c->ast_node, st, c->owning_scope, &undecided) && !undecided;
+            plain_quiet = plain_quiet && call_is_nothrow(*c->ast_node, given, st, c->owning_scope, &undecided) && !undecided;
         }
     }
     if (given == 0 && any_plain && plain_quiet) return true;
@@ -35707,7 +35671,7 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
         if (e.children[1]->kind == NodeKind::ArgList && arguments_proven_throwing(e, st, scope)) return true;
         // A member function, a base's and a specialisation of a template included.
         std::optional<bool> nothrow;
-        if (callee.kind == NodeKind::MemberAccess
+        if ((names || callee.kind == NodeKind::MemberAccess)
             && pick_unevaluated_callee(st, e, const_cast<Scope*>(scope), &nothrow).decl && nothrow == false) return true;
         // A pointer or a reference to a function that promises nothing.
         if (callee.kind == NodeKind::TemplateId || callee_is_object(st, callee, scope)) {
@@ -35773,6 +35737,7 @@ std::optional<bool> default_construction_nothrow(const Node& type, SymbolTable& 
     bool declared = false, defaulted = false;
     for (const Declaration* c : class_constructor_candidates(*cls, &st)) {
         if (!c || !c->ast_node) return std::nullopt;
+        if (constructor_inherited_from(*c, *cls)) continue;
         declared = true;
         if (ctor_needs_arguments(*c) > 0) continue;
         if (!defaulted_without_exception_spec(*c->ast_node)) return std::nullopt;
@@ -35869,6 +35834,55 @@ bool name_own_parameter_packs(const Node& function, const std::vector<const Node
     return any;
 }
 
+// Does evaluating a default argument of `function` that a call with `given` arguments uses provably throw?
+// It is part of the call ([intro.execution]/4), and so is the initialization of the parameter. `scope`: where
+// `function` is declared.
+static bool default_argument_throws(const Node& function, std::size_t given, SymbolTable& st, const Scope* scope,
+                                    const SubstitutionMap* mapping, const SubstitutionPackMap* packs) {
+    static thread_local int depth = 0;   // `struct S { S(const S& = S()); };`
+    const auto params = std::find_if(function.children.begin(), function.children.end(), [](const NodePtr& c) {
+        return c && c->kind == NodeKind::ParamList; });
+    if (params == function.children.end() || depth >= 8) return false;
+    struct Guard {
+        Guard() { ++depth; }
+        ~Guard() { --depth; }
+    } const guard;
+    const bool of_template = (mapping && !mapping->empty()) || (packs && !packs->empty());
+    static const SubstitutionPackMap no_packs;
+    const auto specialized = [&](const Node& n) -> NodePtr {
+        if (!of_template) return deep_copy(n);
+        SubstitutionResult sub = substitute(n, mapping ? *mapping : SubstitutionMap{}, packs ? *packs : no_packs,
+                                            st.target_info());
+        return sub.ok ? std::move(sub.tree) : nullptr;
+    };
+    std::size_t i = 0;
+    for (const NodePtr& p : (*params)->children) {
+        if (!p || p->kind != NodeKind::ParamDecl || p->is_pack) break;
+        if (p->keyword_id == KeywordId::This || i++ < given || p->children.size() < 3 || !p->children[0] || !p->children[2])
+            continue;
+        const NodeKind value_kind = p->children[2]->kind;
+        const NodeKind type_kind = strip_cv_ref(*p->children[0]).kind;
+        if ((type_kind == NodeKind::BuiltinType || type_kind == NodeKind::PointerType)
+            && (value_kind == NodeKind::IntegerLit || value_kind == NodeKind::BoolLit || value_kind == NodeKind::CharLit
+                || value_kind == NodeKind::FloatLit || value_kind == NodeKind::StringLit
+                || value_kind == NodeKind::NullPtrLit)) continue;
+        const NodePtr type = specialized(*p->children[0]);
+        const NodePtr value = specialized(*p->children[2]);
+        if (!type || !value || tree_has_dependent_name_ref(*type)) continue;
+        if (value->kind == NodeKind::InitList ? construction_nothrow(strip_cv_ref(*type), *value, st, scope, nullptr) == false
+                : expression_proven_throwing(*value, st, scope, scope)
+                    || initialization_nothrow(*type, scope, {value.get()}, st, scope, true) == false) return true;
+    }
+    return false;
+}
+
+// Contract in overload.h.
+bool call_is_nothrow(const Node& function, std::size_t given, SymbolTable& st, const Scope* enclosing_scope,
+                     bool* undecided, const SubstitutionMap* mapping, const SubstitutionPackMap* packs) {
+    if (!function_is_nothrow(function, st, enclosing_scope, undecided, mapping, packs)) return false;
+    return SubobjectAsked::now || !default_argument_throws(function, given, st, enclosing_scope, mapping, packs);
+}
+
 bool function_is_nothrow(const Node& function, SymbolTable& st,
     const Scope* enclosing_scope, bool* undecided,
     const SubstitutionMap* mapping, const SubstitutionPackMap* packs) {
@@ -35880,6 +35894,7 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
     if (!spec || spec->children.empty() || !spec->children[0]) return function.is_noexcept;
     if (spec->keyword_id == KeywordId::True) return true;
     if (spec->keyword_id == KeywordId::False) return false;
+    const SubobjectAsked asked(false);
     const Scope* scope = st.scope_for(&function);
     if (!scope) scope = enclosing_scope;
     // #2899 — a picked function TEMPLATE: the specialisation's condition,

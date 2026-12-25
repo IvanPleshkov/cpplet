@@ -1,0 +1,19 @@
+// std::is_nothrow_invocable asks the default arguments that the call evaluates too.
+#include <type_traits>
+
+int k() { return 1; }
+struct S { S() {} };
+struct R { R() noexcept {} };
+struct M {
+    void operator()(int = k()) const noexcept {}
+    void operator()(char, R = R()) const noexcept {}
+    void operator()(char*, S = {}) const noexcept {}
+    void operator()(int, int, const R& = {}) const noexcept {}
+};
+
+int main() {
+    if (std::is_nothrow_invocable_v<M> || !std::is_nothrow_invocable_v<M, int>) return 50;
+    if (!std::is_nothrow_invocable_v<M, char> || std::is_nothrow_invocable_v<M, char*>) return 51;
+    if (!std::is_nothrow_invocable_v<M, int, int>) return 52;
+    return 42;
+}
