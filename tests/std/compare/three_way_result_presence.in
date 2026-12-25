@@ -1,0 +1,30 @@
+// [cmp.result]: compare_three_way_result<T, U> has a member `type` only where a
+// `const remove_reference_t<T>` and a `const remove_reference_t<U>` can be compared by `<=>`.
+#include <compare>
+#include <type_traits>
+struct Eq { bool operator==(const Eq&) const = default; };
+struct NotConst { std::weak_ordering operator<=>(NotConst&) const { return std::weak_ordering::less; } };
+struct Whole { int k; auto operator<=>(const Whole&) const = default; };
+struct Real { double k; auto operator<=>(const Real&) const = default; };
+template <class T, class U, class = void> struct Has { static constexpr bool value = false; };
+template <class T, class U> struct Has<T, U, std::void_t<std::compare_three_way_result_t<T, U>>> { static constexpr bool value = true; };
+template <class T> concept Compares = requires { typename std::compare_three_way_result_t<T>; };
+template <class T> std::compare_three_way_result_t<T> compare(const T& a, const T& b) { return a <=> b; }
+
+int main() {
+    if (!Has<int, long>::value) return 50;
+    if (Has<int, unsigned>::value) return 51;
+    if (Has<Eq, Eq>::value) return 52;
+    if (Has<int*, int>::value) return 53;
+    if (Compares<NotConst>) return 54;
+    if (!Compares<Whole>) return 55;
+    if (Compares<Eq>) return 56;
+    if (!std::is_same_v<std::compare_three_way_result_t<int>, std::strong_ordering>) return 57;
+    if (!std::is_same_v<std::compare_three_way_result_t<int&, const long&>, std::strong_ordering>) return 58;
+    if (!std::is_same_v<std::compare_three_way_result_t<double, int>, std::partial_ordering>) return 59;
+    if (!std::is_same_v<std::compare_three_way_result_t<int*>, std::strong_ordering>) return 60;
+    if (!std::is_same_v<std::compare_three_way_result_t<Real>, std::partial_ordering>) return 61;
+    if (!(compare(Whole{1}, Whole{2}) < 0)) return 62;
+    if (!(compare(Real{2}, Real{1}) > 0)) return 63;
+    return 42;
+}

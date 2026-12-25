@@ -225,7 +225,13 @@ concept three_way_comparable_with =
     };
 
 // https://en.cppreference.com/w/cpp/utility/compare/compare_three_way_result
-template<class T, class U = T> struct compare_three_way_result { using type = decltype(declval<T>() <=> declval<U>()); };
+// [cmp.result]: no member `type` where the operands have no `<=>`.
+template<class T, class U = T> struct compare_three_way_result {};
+template<class T, class U>
+    requires requires(const remove_reference_t<T>& t, const remove_reference_t<U>& u) { t <=> u; }
+struct compare_three_way_result<T, U> {
+    using type = decltype(declval<const remove_reference_t<T>&>() <=> declval<const remove_reference_t<U>&>());
+};
 template<class T, class U = T> using compare_three_way_result_t = typename compare_three_way_result<T, U>::type;
 
 // [expos.only.entity] synth-three-way and synth-three-way-result: `<=>` where
