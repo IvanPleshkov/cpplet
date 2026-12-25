@@ -89,6 +89,7 @@ const Declaration* sole_function_decl(const Node& name, Scope* from,
     req.path = std::move(path);
     req.from_scope = from;
     req.kind = LookupKind::Ordinary;
+    apply_global_qualifier(st, name, req);
     LookupResult res = lookup_declared_before(st, req, name.tu_order);   // #2612
     if (!res.found_any() || res.is_ambiguous) return nullptr;
     const Declaration* found = nullptr;
@@ -140,6 +141,7 @@ bool definitely_non_void(const Node* e, Scope* from, const SymbolTable& st) {
             req.path = std::move(path);
             req.from_scope = from;
             req.kind = LookupKind::Ordinary;
+            apply_global_qualifier(st, *e, req);
             LookupResult res = lookup_declared_before(st, req, e->tu_order);   // #2612
             if (!res.found_any() || res.is_ambiguous) return false;
             for (const Declaration* d : res.candidates) {

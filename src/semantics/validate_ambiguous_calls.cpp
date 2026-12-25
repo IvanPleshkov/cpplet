@@ -310,6 +310,7 @@ bool arg_type(const Node* e, Scope* from, const SymbolTable& st,
             // names the global int). The resolver's pin asks the same
             // lookup, so the validator judges the variable the program
             // actually uses.
+            apply_global_qualifier(st, *e, req);
             LookupResult res = lookup_declared_before(st, req, e->tu_order);
             if (!res.found_any() || res.is_ambiguous) return false;
             if (res.candidates.size() != 1) return false;
@@ -646,6 +647,7 @@ void check_call(const Node& call, Scope* s, const ClosureHomes& homes,
     req.path.push_back(callee->text);
     req.from_scope = s;
     req.kind = LookupKind::Ordinary;
+    apply_global_qualifier(st, *callee, req);
     LookupResult res = lookup_visible_at(st, req, callee->tu_order);
     if (!res.found_any() || res.is_ambiguous) return;
 
@@ -713,6 +715,7 @@ void check_address_of_overload_set(const Node& unary, Scope* s,
     req.path.push_back(name->text);
     req.from_scope = s;
     req.kind = LookupKind::Ordinary;
+    apply_global_qualifier(st, *name, req);
     LookupResult res = lookup_declared_before(st, req, name->tu_order);   // #2612
     if (!res.found_any() || res.is_ambiguous) return;
 

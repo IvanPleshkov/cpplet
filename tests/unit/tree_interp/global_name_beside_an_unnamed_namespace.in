@@ -1,0 +1,43 @@
+// `::h` names the functions of the global namespace: those of an unnamed
+// namespace in it are looked for only when it has no `h` itself
+// ([namespace.qual]/3). An unqualified `h` finds both.
+int h() { return 42; }
+int over(long) { return 42; }
+int only_global(int) { return 7; }
+template <class T> int spec() { return 42; }
+namespace {
+int h() { return 1; }
+int over(int) { return 1; }
+int hidden() { return 42; }
+int only_global(int, int) { return 8; }
+template <class T> int spec() { return 1; }
+}
+
+template <int (*F)()> struct Call { static int go() { return F(); } };
+template <class T> int in_template(T t) { return ::over(t); }
+
+struct S {
+    int h() { return 3; }
+    int call() { return ::h(); }
+    int (*address())() { return &::h; }
+};
+
+int main() {
+    if (::h() != 42) return 50;
+    auto p = &::h;
+    if (p() != 42) return 51;
+    int (&r)() = ::h;
+    if (r() != 42) return 52;
+    if (Call<&::h>::go() != 42 || Call<::h>::go() != 42) return 53;
+    if (::over(1) != 42 || over(1) != 1) return 54;
+    if (in_template(1) != 42) return 55;
+    if (::spec<int>() != 42 || (&::spec<int>)() != 42) return 56;
+    if (Call<&::spec<int>>::go() != 42) return 57;
+    if (::hidden() != 42 || (&::hidden)() != 42) return 58;
+    S s;
+    if (s.call() != 42 || s.address()() != 42) return 59;
+    auto l = [q = &::h] { return q() == 42 ? ::h() : 0; };
+    if (l() != 42) return 60;
+    if (only_global(1) != 7 || only_global(1, 2) != 8) return 61;
+    return 42;
+}

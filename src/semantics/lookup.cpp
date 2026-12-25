@@ -116,6 +116,7 @@ struct WalkScratch {
     bool lambda_template_stop = true;
     // #3073 — `LookupRequest::unevaluated_operand`.
     bool unevaluated_operand = false;
+    bool global_qualified = false;   // `LookupRequest::global_qualified`
 };
 
 // #798 — TU-local visibility (`decl_visible_in_tu`, declaration.h, holds
@@ -2073,11 +2074,13 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         const auto* direct = s->find_direct(name);
         if (edge.skips(s)) continue;
         // The members of an inline or an unnamed namespace are found beside the
-        // enclosing namespace's own ([namespace.def]/8, [namespace.unnamed]/1).
+        // enclosing namespace's own ([namespace.def]/8, [namespace.unnamed]/1); not those of
+        // an unnamed one for `::f` ([namespace.qual]/3).
         if (direct && !s->inline_namespace_children.empty()
             && scope_pred::is_namespace_like(s)) {
             scratch.inline_members.clear();
-            append_named_inline_members(s, name, scratch.inline_members, tu, /*unnamed_too=*/true);
+            append_named_inline_members(s, name, scratch.inline_members, tu,
+                                        /*unnamed_too=*/!scratch.global_qualified);
             // Only functions overload; a member declared after the use is
             // not there yet.
             auto& all = scratch.inline_members;
@@ -3130,6 +3133,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     scratch.declared_before_order = req.declared_before_order;
     scratch.lambda_template_stop = req.lambda_template_stop;
     scratch.unevaluated_operand = req.unevaluated_operand;
+    scratch.global_qualified = req.global_qualified;
     scratch.qualifiers_only = req.path.size() > 1;
     scratch.definition_st = (req.definition_context || scratch.qualifiers_only) ? &st : nullptr;
     for (const Scope* s = req.from_scope; s; s = s->parent) {

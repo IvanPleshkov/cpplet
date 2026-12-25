@@ -24467,6 +24467,7 @@ bool pin_single_specialization(SymbolTable& st, InstanceRegistry& registry,
     req.from_scope = const_cast<Scope*>(scope ? scope : &st.root());
     req.kind = LookupKind::Ordinary;
     req.tu = name->tu_index;
+    apply_global_qualifier(st, *name, req);
     LookupResult res = lookup_declared_before(st, req, name->tu_order);   // #2612
     const Declaration* pick = nullptr;
     for (const Declaration* d : res.candidates) {
