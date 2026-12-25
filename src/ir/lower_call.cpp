@@ -1583,14 +1583,13 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     arg_t = arg_t->pointee;
                 }
                 // #2930 — or a class DERIVED from it (`new D(e)`, `E : D`):
-                // D's implicit copy / move binds e's D subobject, and
-                // with no `Function` for it the pick is null; the funnel
-                // slices.
+                // D's implicit or defaulted copy / move binds e's D
+                // subobject; the funnel slices.
                 if (arg_t && arg_t->kind == TypeKind::Struct
                     && arg_t->class_def
                     && (arg_t->class_def == cls
-                        || (!ctor && callable_select::class_is_base_of(
-                                         cls, arg_t->class_def)))) {
+                        || ((!ctor || ctor_is_bitwise_default)
+                            && callable_select::class_is_base_of(cls, arg_t->class_def)))) {
                     // #602: peel a Reference-typed RVALUE arg
                     // through Deref before the copy — see the
                     // heap-new implicit-copy twin below.
@@ -2592,14 +2591,13 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     arg_t = arg_t->pointee;
                 }
                 // #2930 — or a class DERIVED from it (`new D(e)`, `E : D`):
-                // D's implicit copy / move binds e's D subobject, and
-                // with no `Function` for it the pick is null; the funnel
-                // slices.
+                // D's implicit or defaulted copy / move binds e's D
+                // subobject; the funnel slices.
                 if (arg_t && arg_t->kind == TypeKind::Struct
                     && arg_t->class_def
                     && (arg_t->class_def == cls
-                        || (!ctor && callable_select::class_is_base_of(
-                                         cls, arg_t->class_def)))) {
+                        || ((!ctor || ctor_is_bitwise_default)
+                            && callable_select::class_is_base_of(cls, arg_t->class_def)))) {
                     // #602: a Reference-typed RVALUE arg (`new T(
                     // static_cast<T&&>(x))` — the cast lowers to
                     // AddrOf) is an ADDRESS that to_rvalue passes

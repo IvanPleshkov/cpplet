@@ -1,0 +1,53 @@
+// `new T(d)` and `new (p) T(d)` for an object of a class derived from `T` copy or move its subobject, also by a
+// constructor that is defaulted where the class declares it ([class.copy.ctor]/14, [dcl.init.general]/16.6.2).
+#include <memory>
+#include <new>
+struct Defaulted { int v; int w; Defaulted(int x) : v(x), w(x + 1) {} Defaulted(const Defaulted&) = default; Defaulted(Defaulted&&) = default; };
+struct Child : Defaulted { int z; Child(int a) : Defaulted(a), z(100) {} };
+struct Grandchild : Child { Grandchild(int a) : Child(a) {} };
+struct Before { int u = 3; };
+struct Second : Before, Defaulted { Second(int a) : Defaulted(a) {} };
+struct CopyOnly { int v; CopyOnly(int x) : v(x) {} CopyOnly(const CopyOnly&) = default; };
+struct CopyChild : CopyOnly { CopyChild(int a) : CopyOnly(a) {} };
+struct Implicit { int v; Implicit(int x) : v(x) {} };
+struct ImplicitChild : Implicit { ImplicitChild(int a) : Implicit(a) {} };
+struct Written { int v; Written(int x) : v(x) {} Written(const Written& o) : v(o.v + 1) {} Written(Written&& o) : v(o.v + 2) {} };
+struct WrittenChild : Written { WrittenChild(int a) : Written(a) {} };
+struct Template { int v; Template(int x) : v(x) {} Template(const Template&) = default; Template(Template&&) = default;
+                  template <class U> Template(U& u) : v(u.v + 10) {} };
+struct TemplateChild : Template { TemplateChild(int a) : Template(a) {} };
+struct Holder { Defaulted member; int after; };
+struct HolderChild : Holder { HolderChild(int a) : Holder{Defaulted(a), 9} {} };
+
+template <class T, class D> int from_prvalue(int x) { T* p = new T(D(x)); int v = p->v; delete p; return v; }
+template <class T, class D> int from_xvalue(int x) { D d(x); T* p = new T(static_cast<D&&>(d)); int v = p->v; delete p; return v; }
+template <class T, class D> int from_lvalue(int x) { D d(x); T* p = new T(d); int v = p->v; delete p; return v; }
+template <class T, class D> int from_const(int x) { const D d(x); T* p = new T(d); int v = p->v; delete p; return v; }
+template <class T, class D> int braced(int x) { T* p = new T{D(x)}; int v = p->v; delete p; return v; }
+template <class T, class D> int placed(int x) { alignas(T) unsigned char room[sizeof(T)]; T* p = ::new (room) T(D(x)); return p->v; }
+template <class T, class D> int placed_braced(int x) { alignas(T) unsigned char room[sizeof(T)]; D d(x); T* p = ::new (static_cast<void*>(room)) T{d}; return p->v; }
+template <class T, class D> int made(int x) { return std::make_unique<T>(D(x))->v; }
+template <class T, class D> int element(int x) { T* p = new T[2]{D(x), D(x)}; int v = p[1].v; delete[] p; return v; }
+template <class T, class D> bool all(int x) {
+    return from_prvalue<T, D>(x) == x && from_xvalue<T, D>(x) == x && from_lvalue<T, D>(x) == x && from_const<T, D>(x) == x
+        && braced<T, D>(x) == x && placed<T, D>(x) == x && placed_braced<T, D>(x) == x && made<T, D>(x) == x && element<T, D>(x) == x;
+}
+
+int main() {
+    if (!all<Defaulted, Child>(5)) return 50;
+    if (!all<Defaulted, Grandchild>(6)) return 51;
+    if (!all<Defaulted, Second>(7)) return 52;
+    if (!all<CopyOnly, CopyChild>(8)) return 53;
+    if (!all<Implicit, ImplicitChild>(9)) return 54;
+    if (from_prvalue<Written, WrittenChild>(5) != 7 || from_lvalue<Written, WrittenChild>(5) != 6 || placed<Written, WrittenChild>(5) != 7
+        || braced<Written, WrittenChild>(5) != 7 || element<Written, WrittenChild>(5) != 7) return 55;
+    if (from_prvalue<Template, TemplateChild>(5) != 5 || from_lvalue<Template, TemplateChild>(5) != 15 || placed<Template, TemplateChild>(5) != 5
+        || braced<Template, TemplateChild>(5) != 5 || made<Template, TemplateChild>(5) != 5) return 56;
+    Defaulted* p = new Defaulted(Second(5));
+    if (p->v != 5 || p->w != 6) return 57;
+    Holder* h = new Holder(HolderChild(4));
+    if (h->member.v != 4 || h->member.w != 5 || h->after != 9) return 58;
+    delete p;
+    delete h;
+    return 42;
+}
