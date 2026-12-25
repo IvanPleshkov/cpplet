@@ -284,6 +284,24 @@ void collect_waiting_member_templates(const Node& n, SymbolTable& st,
     }
 }
 
+// Is there an object `C<…>()` or `C<…>{}` of a class template in `n`? Converted to an
+// arithmetic type it may be a constant (`fold_variable_templates`).
+bool holds_object_of_class_template(const Node& n) {
+    if (n.kind == NodeKind::CallExpr && n.children.size() == 2 && n.children[0] && n.children[1]
+        && (n.children[1]->kind == NodeKind::ArgList || n.children[1]->kind == NodeKind::InitList)
+        && n.children[1]->children.empty()) {
+        const Node* const callee = n.children[0].get();
+        const Node* const last = callee->kind == NodeKind::QualifiedName && !callee->children.empty()
+            ? callee->children.back().get() : callee;
+        const Declaration* const d = last ? last->resolved_decl : nullptr;
+        if (last && (last->kind == NodeKind::TemplateId
+                     || (d && d->ast_node && (d->ast_node->kind == NodeKind::UsingAliasDecl
+                                              || d->ast_node->kind == NodeKind::TypedefDecl)))) return true;
+    }
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && holds_object_of_class_template(*c); });
+}
+
 // The live `TemplateDecl` node a constraint atom's TemplateId head
 // names — the declaration `fold_variable_templates_in` folds
 // through. The resolver pins the head (`NameRef`, or the
@@ -5660,9 +5678,13 @@ ConstraintResult evaluate_constraint(const Node& expr,
     // through to the fail-open default.
     // #1152 — a bare non-type parameter (`template<bool B> requires B`)
     // is the same kind of atom once substituted.
+    // So is a cast, `static_cast<bool>(sizeof(T) == 4)`, `bool(…)`, `(bool)…`.
     if (expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::UnaryOp
         || expr.kind == NodeKind::NameRef || expr.kind == NodeKind::MemberAccess
-        || expr.kind == NodeKind::QualifiedName) {
+        || expr.kind == NodeKind::QualifiedName || expr.kind == NodeKind::CastExpr
+        || (expr.kind == NodeKind::NamedCast && expr.keyword_id == KeywordId::StaticCast)
+        || (expr.kind == NodeKind::CallExpr && !expr.children.empty() && expr.children[0]
+            && expr.children[0]->kind == NodeKind::BuiltinType)) {
         if (names_member_of_scalar(expr, mapping)) return {false, &expr, false};
         // `sizeof(x)` over a function parameter: see
         // `replace_pinned_variable_sizeof`.
@@ -5701,6 +5723,9 @@ ConstraintResult evaluate_constraint(const Node& expr,
             if (!folded) {
                 std::vector<const Node*> members;
                 collect_waiting_member_templates(*sub.tree, st, members);
+                if (st.instance_registry() && st.instance_registry()->root_ast()
+                    && holds_object_of_class_template(*sub.tree))
+                    members = {st.instance_registry()->root_ast()};
                 if (!members.empty()) {
                     Node wrapper;
                     wrapper.kind = NodeKind::ExprStmt;

@@ -1,0 +1,48 @@
+// A constraint may be a cast, `static_cast<bool>(E)`, `bool(E)` or `(bool)E`: it has the type
+// `bool` ([temp.constr.atomic]/3), and its value decides ([temp.constr.constr]).
+#include <type_traits>
+
+template <class T> requires (static_cast<bool>(sizeof(T) == 4)) constexpr int f1(T) { return 1; }
+template <class T> constexpr int f1(T) { return 0; }
+template <class T> requires (bool(sizeof(T) == 4)) constexpr int f2(T) { return 1; }
+template <class T> constexpr int f2(T) { return 0; }
+template <class T> requires ((bool)(sizeof(T) == 4)) constexpr int f3(T) { return 1; }
+template <class T> constexpr int f3(T) { return 0; }
+template <class T> requires (static_cast<bool>(std::is_same<T, int>())) constexpr int f4(T) { return 1; }
+template <class T> constexpr int f4(T) { return 0; }
+template <class T> requires (bool(std::is_same<T, int>{})) constexpr int f5(T) { return 1; }
+template <class T> constexpr int f5(T) { return 0; }
+template <class T> requires (static_cast<bool>(sizeof(T) & 4)) constexpr int f6(T) { return 1; }
+template <class T> constexpr int f6(T) { return 0; }
+template <class T> requires (static_cast<bool>(sizeof(typename T::none))) constexpr int f7(T) { return 1; }
+template <class T> constexpr int f7(T) { return 0; }
+template <class T> concept c1 = static_cast<bool>(sizeof(T) == 4);
+template <class T> concept c2 = bool(std::is_same<T, int>{});
+template <class T> concept c3 = (bool)(sizeof(T) & 4) && sizeof(T) < 8;
+template <c1 T> constexpr int g(T) { return 1; }
+template <class T> constexpr int g(T) { return 0; }
+template <class T> struct S { static constexpr int k = 0; };
+template <class T> requires (static_cast<bool>(sizeof(T) == 1)) struct S<T> { static constexpr int k = 1; };
+
+int main() {
+    if (f1(1) != 1) return 50;
+    if (f1('c') != 0) return 51;
+    if (f2(1) != 1) return 52;
+    if (f2('c') != 0) return 53;
+    if (f3(1) != 1) return 54;
+    if (f3('c') != 0) return 55;
+    if (f4(1) != 1) return 56;
+    if (f4('c') != 0) return 57;
+    if (f5(1) != 1) return 58;
+    if (f5('c') != 0) return 59;
+    if (f6(1) != 1) return 60;
+    if (f6('c') != 0) return 61;
+    if (f7(1) != 0) return 62;
+    if (!c1<int> || c1<char>) return 63;
+    if (!c2<int> || c2<char>) return 64;
+    if (!c3<int> || c3<char>) return 65;
+    if (g(1) != 1) return 66;
+    if (g('c') != 0) return 67;
+    if (S<int>::k != 0 || S<char>::k != 1) return 68;
+    return 42;
+}
