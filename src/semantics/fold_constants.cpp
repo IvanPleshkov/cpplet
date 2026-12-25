@@ -1095,6 +1095,15 @@ bool constant_aggregate_initializer(const Node& declared_type, const Node& initi
 }
 
 ConstantSubobject member_subobject(const ConstantSubobject& object, std::string_view name);
+ConstantSubobject object_of(const Node& type, const Node& init, int depth, const EvalCtx& ctx);
+ConstantSubobject aggregate_object(const Node& type, const Node& init, int depth, const EvalCtx& ctx);
+ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx& ctx);
+ConstantSubobject constructed_object(const Node& type, const std::vector<const Node*>& args,
+                                     int depth, const EvalCtx& ctx);
+std::vector<const Node*> initializer_arguments(const Node& init);
+const Declaration* constant_name_decl(const Node& name);
+NodePtr converted_floating_literal(const Node& operand, const Node& type, int depth,
+                                   const target::TargetInfo& ti);
 NodePtr make_int_lit(const target::TargetInfo& ti, std::int64_t v, const Node& src,
                      IntKind ity);
 NodePtr make_bool_lit(bool v, const Node& src);
@@ -1121,6 +1130,166 @@ const Declaration* plain_class_of(const Node* type) {
     return cls && cls->kind == DeclKind::Type && !cls->is_template ? cls : nullptr;
 }
 
+// The data members of an object in the making, with the value of each where it is known: what
+// a default member initializer or a mem-initializer reads under a member's name.
+using MemberValues = std::vector<std::pair<const Node*, FoldedValue>>;
+
+bool names_a_member(const Node& e, const std::vector<const Declaration*>& fields) {
+    if (e.kind == NodeKind::ThisExpr) return true;
+    if (e.kind == NodeKind::NameRef) {
+        for (const Declaration* f : fields)
+            if (e.resolved_decl ? e.resolved_decl == f : e.text == f->name) return true;
+    }
+    return std::any_of(e.children.begin(), e.children.end(),
+                       [&](const NodePtr& c) { return c && names_a_member(*c, fields); });
+}
+
+// What a member of the type `type` holds after the initialization with `src`, as an item of a
+// built list; null when that is not known here. `held` is its value for the later members.
+NodePtr held_by_member(const Node& type, const Node& src, const std::vector<const Declaration*>& fields,
+                       int depth, const EvalCtx& ctx, FoldedValue& held) {
+    const target::TargetInfo& ti = *ctx.ti;
+    const Node* builtin = nttp_param_builtin(type);
+    NodePtr storage;
+    if (const Declaration* e = !builtin && ctx.leg == EnumLeg::Any ? enumeration_type_decl_named(type) : nullptr)
+        builtin = enum_underlying_type(*e->ast_node, storage, ti);
+    if (!builtin) {
+        if (names_a_member(src, fields)) return nullptr;
+        const ConstantSubobject nested = object_of(type, src, depth + 1, ctx);
+        if (!nested.init || std::any_of(nested.init->children.begin(), nested.init->children.end(),
+                                        [](const NodePtr& c) { return !c; })) return nullptr;
+        return deep_copy(*nested.init);
+    }
+    const Node* value = &src;
+    while (value->kind == NodeKind::InitList && value->children.size() == 1 && value->children[0])
+        value = value->children[0].get();
+    if (value->kind == NodeKind::InitList && !value->children.empty()) return nullptr;
+    const bool zero = value->kind == NodeKind::InitList;
+    if (!int_kind_of(*builtin)) {
+        return zero || names_a_member(*value, fields) ? nullptr
+                                                      : converted_floating_literal(*value, *builtin, depth + 1, ti);
+    }
+    held = cast_to_builtin(ti, builtin, zero ? int_of(ti, 0, IntKind::Int) : eval(*value, depth + 1, ctx));
+    if (held.kind == FoldedValue::None && !names_a_member(*value, fields))
+        held = float_operand_as_integral(ti, builtin, *value, depth + 1);
+    if (held.kind == FoldedValue::Int) return make_int_lit(ti, held.int_val, src, held.ity);
+    return held.kind == FoldedValue::Bool ? make_bool_lit(held.bool_val, src) : nullptr;
+}
+
+// Is the expression `e` a constant or a prvalue `C(…)`, `C{…}` of the class `cls`?
+bool is_object_of(const Node& e, const Declaration* cls) {
+    const Node* o = &e;
+    while (o->kind == NodeKind::ParenExpr && o->children.size() == 1 && o->children[0]) o = o->children[0].get();
+    if (!cls) return false;
+    if (o->kind == NodeKind::CallExpr)
+        return o->children.size() == 2 && o->children[1] && plain_class_of(o->children[0].get()) == cls;
+    // The copy of an object, member by member: no constructor of the class can do otherwise.
+    if (o->kind != NodeKind::NameRef && o->kind != NodeKind::QualifiedName) return false;
+    const Declaration* d = constant_name_decl(*o);
+    return d && d->kind == DeclKind::Variable && d->is_constexpr && d->ast_node && is_aggregate_class(cls)
+        && d->ast_node->kind == NodeKind::VarDecl && !d->ast_node->children.empty()
+        && plain_class_of(d->ast_node->children[0].get()) == cls;
+}
+
+// The object of the class or array type `type` that the initializer `init` makes.
+ConstantSubobject object_of(const Node& type, const Node& init, int depth, const EvalCtx& ctx) {
+    if (depth > kMaxNameFoldDepth) return {};
+    if (constant_aggregate_initializer(type, init, depth + 1, ctx)) return {&type, &init};
+    const Declaration* cls = plain_class_of(&type);
+    if (!cls || volatile_object_type(&type)) return {};
+    const auto args = initializer_arguments(init);
+    if (args.size() == 1 && args[0] && is_object_of(*args[0], cls)) return constant_subobject(*args[0], depth + 1, ctx);
+    return is_aggregate_class(cls) ? aggregate_object(type, init, depth + 1, ctx)
+                                   : constructed_object(type, args, depth + 1, ctx);
+}
+
+// Is the value of `clause`, an item of a braced list, known and one that the builtin type
+// `type` holds? Braces allow no narrowing ([dcl.init.list]/7).
+bool holds_item(const Node& type, const Node& clause, int depth, const EvalCtx& ctx) {
+    const Node* value = &clause;
+    while (value->kind == NodeKind::InitList && value->children.size() == 1 && value->children[0])
+        value = value->children[0].get();
+    if (value->kind == NodeKind::InitList) return value->children.empty();
+    const FoldedValue v = eval(*value, depth + 1, ctx);
+    const auto kind = int_kind_of(type);
+    if (v.kind == FoldedValue::Bool) return kind && int_kind_holds_value(*kind, v.bool_val ? 1 : 0, false, *ctx.ti);
+    return kind && v.kind == FoldedValue::Int
+        && int_kind_holds_value(*kind, v.int_val, !int_is_signed(v.ity, *ctx.ti), *ctx.ti);
+}
+
+// The object that the list `init` makes of an aggregate, or the same in parentheses: a member
+// has the clause at its place or under its designator, else its default member initializer, else
+// an empty list ([dcl.init.aggr]/5). One item per member, null for one whose value is not known
+// here.
+ConstantSubobject aggregate_object(const Node& type, const Node& init, int depth, const EvalCtx& ctx) {
+    if (depth > kMaxNameFoldDepth || volatile_object_type(&type)
+        || (init.kind != NodeKind::InitList && init.kind != NodeKind::ArgList
+            && init.kind != NodeKind::ParenExpr && init.kind != NodeKind::ParenGroup)) return {};
+    const Declaration* cls = plain_class_of(&type);
+    const Node* body = class_body_of(cls);
+    if (!body || body->keyword_id == KeywordId::Union || !cls->bases.empty() || !is_aggregate_class(cls)) return {};
+    for (const auto& m : body->children) {   // the members of an unnamed union take a clause too
+        const Node* member = peel_member(m.get());
+        if (member && member->kind == NodeKind::ClassDecl
+            && (member->children.empty() || !member->children[0] || member->children[0]->kind != NodeKind::NameRef))
+            return {};
+    }
+    const auto fields = own_data_members(cls);
+    const std::vector<const Node*> given = initializer_arguments(init);
+    std::vector<const Node*> clauses(fields.size(), nullptr);
+    for (std::size_t i = 0; i < given.size(); ++i) {
+        const Node* c = given[i];
+        std::size_t at = i;
+        if (c && c->kind == NodeKind::DesignatedInit) {
+            if (c->children.size() != 2 || !c->children[0] || !c->children[1]) return {};
+            for (at = 0; at < fields.size() && fields[at]->name != c->children[0]->text;) ++at;
+            c = c->children[1].get();
+        }
+        if (!c || at >= fields.size()) return {};
+        clauses[at] = c;
+    }
+    static const Node empty = [] {
+        Node n;
+        n.kind = NodeKind::InitList;
+        return n;
+    }();
+    auto list = std::make_shared<Node>();
+    list->kind = NodeKind::InitList;
+    MemberValues members;
+    EvalCtx within(*ctx.ti);
+    within.leg = ctx.leg;
+    within.sizeof_query = ctx.sizeof_query;
+    within.selected_definition = ctx.selected_definition;
+    within.params = &members;
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        const Node* decl = fields[i]->ast_node;
+        if (!decl || decl->children.empty() || !decl->children[0]) return {};
+        const Node& ft = *decl->children[0];
+        const bool scalar = nttp_param_builtin(ft) || enumeration_type_decl_named(ft);
+        // Without braces of its own a clause can begin the elements of this member.
+        if (clauses[i] && !scalar && clauses[i]->kind != NodeKind::InitList
+            && !is_object_of(*clauses[i], plain_class_of(&ft))) return {};
+        FoldedValue held;
+        if (decl->kind == NodeKind::BitFieldDecl) {
+            list->children.push_back(nullptr);
+        } else {
+            const Node* own = decl->children.size() > 2 ? decl->children[2].get() : nullptr;
+            list->children.push_back(clauses[i]
+                ? held_by_member(ft, *clauses[i], {}, depth + 1, ctx, held)
+                : held_by_member(ft, own ? *own : empty, fields, depth + 1, within, held));
+        }
+        members.emplace_back(decl, held);
+        // What is no constant, or does not fit, makes no constant object.
+        const Node* const builtin = clauses[i] ? nttp_param_builtin(ft) : nullptr;
+        if (builtin && int_kind_of(*builtin) && decl->kind != NodeKind::BitFieldDecl
+            && (init.kind == NodeKind::InitList ? !holds_item(*builtin, *clauses[i], depth, ctx)
+                                                : held.kind == FoldedValue::None)) return {};
+        // `D{x}` may copy or convert `x`.
+        if (i == 0 && clauses[0] && given.size() == 1 && !list->children[0]) return {};
+    }
+    return {&type, list.get(), list};
+}
+
 // #3339 — the object `type(args)` / `type{args}` makes through a constexpr
 // constructor that only initialises members: an empty body, and every
 // mem-initializer naming a member of a builtin integral type with one
@@ -1145,12 +1314,14 @@ ConstantSubobject constructed_object(const Node& type, const std::vector<const N
             return {};
     }
     const Node* chosen = nullptr;
+    bool declares_constructor = false;
     for (const auto& m : body->children) {
         if (!m) continue;
         const Node* member = peel_member(m.get());
         if (!member) continue;
         if (member->kind == NodeKind::TemplateDecl && template_wraps_ctor(*member)) return {};
         if (!is_ctor_node(*member)) continue;
+        declares_constructor = true;
         const Node* params = nullptr;
         for (const auto& c : member->children)
             if (c && c->kind == NodeKind::ParamList) params = c.get();
@@ -1173,6 +1344,10 @@ ConstantSubobject constructed_object(const Node& type, const std::vector<const N
             return {};
         }
         if (chosen || args.size() != params->children.size()) return {};
+        if (member->is_defaulted) {
+            chosen = member;
+            continue;
+        }
         bool is_constexpr = false;
         if (m->kind == NodeKind::DeclModifierList) {
             for (const auto& c : m->children) {
@@ -1184,12 +1359,13 @@ ConstantSubobject constructed_object(const Node& type, const std::vector<const N
         if (!is_constexpr || member->kind != NodeKind::CtorDef) return {};
         chosen = member;
     }
-    if (!chosen) return {};
+    if (!chosen && (declares_constructor || !args.empty())) return {};
     std::vector<std::pair<const Node*, FoldedValue>> bound;
     const Node* inits = nullptr;
-    for (const auto& c : chosen->children) {
+    for (std::size_t k = 0; chosen && k < chosen->children.size(); ++k) {
+        const Node* c = chosen->children[k].get();
         if (!c) continue;
-        if (c->kind == NodeKind::MemInitList) inits = c.get();
+        if (c->kind == NodeKind::MemInitList) inits = c;
         else if (c->kind == NodeKind::Block && !c->children.empty()) return {};
         else if (c->kind == NodeKind::ParamList) {
             for (std::size_t i = 0; i < c->children.size(); ++i) {
@@ -1201,12 +1377,7 @@ ConstantSubobject constructed_object(const Node& type, const std::vector<const N
         }
     }
     const auto fields = own_data_members(cls);
-    auto list = std::make_shared<Node>();
-    list->kind = NodeKind::InitList;
-    for (std::size_t i = 0; i < fields.size(); ++i) list->children.push_back(nullptr);
-    EvalCtx fresh(*ctx.ti);
-    fresh.leg = ctx.leg;
-    fresh.params = &bound;
+    std::vector<const Node*> own(fields.size(), nullptr);
     for (std::size_t k = 0; inits && k < inits->children.size(); ++k) {
         const Node* mi = inits->children[k].get();
         if (!mi || mi->kind != NodeKind::MemInit || mi->children.size() != 2
@@ -1214,24 +1385,43 @@ ConstantSubobject constructed_object(const Node& type, const std::vector<const N
         std::size_t at = 0;
         while (at < fields.size() && fields[at]->name != mi->children[0]->text) ++at;
         if (at == fields.size()) return {};   // a delegating constructor
-        const Node* decl = fields[at]->ast_node;
-        if (!decl || decl->kind == NodeKind::BitFieldDecl || decl->children.empty()
-            || !decl->children[0] || !nttp_param_builtin(*decl->children[0])
-            || mi->children[1]->children.size() > 1) continue;
-        const FoldedValue v = mi->children[1]->children.empty()
-            ? int_of(*ctx.ti, 0, IntKind::Int)
-            : eval(*mi->children[1]->children[0], depth + 1, fresh);
-        const FoldedValue held = cast_to_builtin(*ctx.ti, decl->children[0].get(), v);
-        if (held.kind == FoldedValue::Int)
-            list->children[at] = make_int_lit(*ctx.ti, held.int_val, *mi, held.ity);
-        else if (held.kind == FoldedValue::Bool)
-            list->children[at] = make_bool_lit(held.bool_val, *mi);
+        own[at] = mi->children[1].get();
+    }
+    // In the order of the declarations ([class.base.init]/13.3): a mem-initializer
+    // reads the parameters and the members before its own, a default member
+    // initializer the members.
+    auto list = std::make_shared<Node>();
+    list->kind = NodeKind::InitList;
+    MemberValues members;
+    EvalCtx fresh(*ctx.ti);
+    fresh.leg = ctx.leg;
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        const Node* decl = fields[i]->ast_node;
+        if (!decl || decl->children.empty() || !decl->children[0]) return {};
+        const Node* src = own[i] ? own[i] : decl->children.size() > 2 ? decl->children[2].get() : nullptr;
+        MemberValues frame = members;
+        if (own[i]) frame.insert(frame.end(), bound.begin(), bound.end());
+        fresh.params = &frame;
+        // `a()` and `a(x)` as the lists they are for a scalar.
+        NodePtr item;
+        if (own[i] && src->kind != NodeKind::InitList) {
+            item = deep_copy(*src);
+            item->kind = NodeKind::InitList;
+            if (nttp_param_builtin(*decl->children[0]) || enumeration_type_decl_named(*decl->children[0]))
+                src = item.get();
+        }
+        FoldedValue held;
+        list->children.push_back(src && decl->kind != NodeKind::BitFieldDecl
+            ? held_by_member(*decl->children[0], *src, fields, depth + 1, fresh, held) : nullptr);
+        members.emplace_back(decl, held);
     }
     return {&type, list.get(), list};
 }
 
 // The arguments an object's initializer passes to its constructor.
 std::vector<const Node*> initializer_arguments(const Node& init) {
+    if (init.kind == NodeKind::ParenGroup && init.children.size() == 1 && init.children[0]
+        && init.children[0]->kind == NodeKind::ArgList) return initializer_arguments(*init.children[0]);
     if (init.kind != NodeKind::InitList && init.kind != NodeKind::ArgList
         && init.kind != NodeKind::ParenExpr) return {&init};
     std::vector<const Node*> out;
@@ -1257,19 +1447,12 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
                 n.kind = NodeKind::InitList;
                 return n;
             }();
-            if (constant_aggregate_initializer(*type, nothing, depth + 1, ctx)) return {type, &nothing};
-            return constructed_object(*type, {}, depth + 1, ctx);
+            return object_of(*type, nothing, depth + 1, ctx);
         }
         if (!init || !type) return {};
-        if (constant_aggregate_initializer(*type, *init, depth + 1, ctx)) return {type, init};
         EvalCtx fresh(*ctx.ti);
         fresh.leg = ctx.leg;
-        // `constexpr C c = C{1};` — the object is the prvalue's.
-        if (init->kind == NodeKind::CallExpr && init->children.size() == 2
-            && plain_class_of(init->children[0].get())
-            && plain_class_of(init->children[0].get()) == plain_class_of(type)
-            && !volatile_object_type(type)) return constant_subobject(*init, depth + 1, fresh);
-        return constructed_object(*type, initializer_arguments(*init), depth + 1, fresh);
+        return object_of(*type, *init, depth + 1, fresh);
     }
     // #3339 — a prvalue of a class, `T{1}` / `T(1)`.
     if (expr.kind == NodeKind::CallExpr) {
@@ -1277,18 +1460,8 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
             || !expr.children[1] || !plain_class_of(expr.children[0].get())) return {};
         const Node& type = *expr.children[0];
         const Node& args = *expr.children[1];
-        if (args.kind == NodeKind::InitList
-            && constant_aggregate_initializer(type, args, depth + 1, ctx)) return {&type, &args};
         if (args.kind != NodeKind::InitList && args.kind != NodeKind::ArgList) return {};
-        // [dcl.init.general]/16.6.2.2 — `P(1)` for an aggregate: the same
-        // elements in order, without brace elision.
-        if (args.kind == NodeKind::ArgList && is_aggregate_class(plain_class_of(&type))) {
-            std::shared_ptr<Node> list = deep_copy(args);
-            list->kind = NodeKind::InitList;
-            if (!constant_aggregate_initializer(type, *list, depth + 1, ctx)) return {};
-            return {&type, list.get(), list};
-        }
-        return constructed_object(type, initializer_arguments(args), depth + 1, ctx);
+        return object_of(type, args, depth + 1, ctx);
     }
     // #3106 — [expr.sub]/1, [expr.const]/5: an element of a constexpr
     // array is the clause at its index. The index folds through `eval`
@@ -1338,7 +1511,7 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
         const Node* clause = object.init->children[static_cast<std::size_t>(i)].get();
         if (!clause || clause->kind == NodeKind::DesignatedInit
             || volatile_object_type(elem)) return {};
-        return {elem, clause};
+        return {elem, clause, object.built};
     }
     if (expr.kind != NodeKind::MemberAccess || expr.punct_id == PunctuatorId::Arrow
         || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]) return {};
@@ -1379,7 +1552,7 @@ ConstantSubobject member_subobject(const ConstantSubobject& object, std::string_
         const Node* ft = decl->children[0].get();
         // Any preceding compound element needs its own braces: otherwise
         // this clause can belong to a subobject through brace elision.
-        if (!nttp_param_builtin(*ft) && clause->kind != NodeKind::InitList) return {};
+        if (!object.built && !nttp_param_builtin(*ft) && clause->kind != NodeKind::InitList) return {};
         if (f->name == name) {
             if (f->is_mutable_member || volatile_object_type(ft)) return {};
             return {ft, clause, object.built};
@@ -2458,6 +2631,10 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
         case NodeKind::MemberAccess: {
             const auto member = constant_subobject(expr, depth, ctx);
             const Node* type = member.type ? nttp_param_builtin(*member.type) : nullptr;
+            NodePtr storage;
+            if (const Declaration* e = member.type && !type && ctx.leg == EnumLeg::Any
+                    ? enumeration_type_decl_named(*member.type) : nullptr)
+                type = enum_underlying_type(*e->ast_node, storage, ti);
             if (!type || !int_kind_of(*type) || !member.init) return {};
             return read_integral_constant(*type, *member.init, depth, ctx);
         }
@@ -7599,6 +7776,8 @@ const Node* constant_var_initializer(const Node& name) {
     const bool const_object = type && type->kind == NodeKind::QualifiedType
                               && value_category::is_const_qualified_type(type);
     if (!d->is_constexpr && !const_object) return nullptr;
+    // The default initializer of a non-static member is not the value every object has.
+    if (!d->is_static_member && d->owning_scope && d->owning_scope->kind == ScopeKind::Class) return nullptr;
     return var->children[2].get();
 }
 
@@ -8897,6 +9076,17 @@ std::optional<FloatConst> float_eval(const Node& e, int depth, const target::Tar
             if (e.children.size() != 2 || !e.children[0] || !e.children[1])
                 return std::nullopt;
             return float_converted(*e.children[1], *e.children[0], depth, ti);
+        case NodeKind::SubscriptExpr:
+        case NodeKind::MemberAccess: {
+            EvalCtx ctx(ti);
+            ctx.leg = EnumLeg::Any;
+            const ConstantSubobject member = constant_subobject(e, depth, ctx);
+            if (!member.type || !member.init) return std::nullopt;
+            const Node* init = member.init;
+            while (init->kind == NodeKind::InitList && init->children.size() == 1 && init->children[0])
+                init = init->children[0].get();
+            return float_converted(*init, *member.type, depth + 1, ti);
+        }
         case NodeKind::CallExpr: {
             // a functional cast `double(x)` / `double{x}`
             if (e.children.size() != 2 || !e.children[0] || !e.children[1]) return std::nullopt;
@@ -9016,6 +9206,16 @@ NodePtr float_const_literal(const FloatConst& c, const Node& src,
     static std::unordered_set<std::string> spellings;
     n->set_float_spelling(*spellings.insert(ir::soft_format(x, 'a', -1, ir::kSoftFmtHexPrefix)).first);
     return n;
+}
+
+NodePtr converted_floating_literal(const Node& operand, const Node& type, int depth,
+                                   const target::TargetInfo& ti) {
+    try {
+        const auto c = float_converted(operand, type, depth, ti);
+        return c ? float_const_literal(*c, operand, ti) : nullptr;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
 }
 
 }  // namespace

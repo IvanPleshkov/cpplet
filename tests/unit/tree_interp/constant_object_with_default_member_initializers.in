@@ -1,0 +1,90 @@
+// The members of a constant object that its initializer leaves out have the values of their default
+// member initializers ([dcl.init.aggr]/5.1, [class.base.init]/9.1), in a template argument too.
+enum Uc : unsigned char { uc0, uc200 = 200 };
+template <long long X> struct V { static constexpr long long v = X; static int f() { return X; } };
+struct D {
+    int m = 4;
+    unsigned char k = 300;
+    bool b = 2.5;
+    float f = 2.75;
+    Uc e = (Uc)201;
+    int n = m * 10 + k;
+    int z = int();
+    long long w{-1};
+};
+constexpr D d;
+constexpr D d7{7};
+constexpr D designated{.k = 3, .z = 8};
+struct N { D in; int a[2] = {5, 6}; int t = 9; D two{1, 2}; };
+constexpr N n;
+constexpr N n1{{3}, {1, 2}};
+struct C {
+    const int a = 4;
+    int b = a;
+    constexpr C() {}
+    constexpr C(int x) : a(x), b(a + 1) {}
+    constexpr C(int x, int y) : a(x + y) {}
+};
+constexpr C c0;
+constexpr C c9(9);
+constexpr C c5(2, 3);
+struct P { const int a = 4; int b = a + 1; };
+constexpr P p{8};
+struct Q { int m = 4, k = 5; constexpr int sum() const { return m * 10 + k; } };
+constexpr Q q{7, 8};
+constexpr Q same = q, listed{q};
+constexpr Q round(7);
+constexpr Q made = Q();
+struct R { Q in = Q{1}; int z = 3; };
+constexpr R r;
+constexpr R r1{q};
+constexpr R r2{{6}};
+class H { int m = 4; public: int k = m + 1; constexpr int f() const { return m; } };
+constexpr H h;
+struct J { int k = 6; int m; constexpr J(int k) : m(k * 2) {} J() = default; };
+constexpr J j(4);
+struct M { int m[2][2] = {{1, 2}, {3, 4}}; int y = 4; };
+constexpr M m2{};
+int is(long long a, long long b) { return a == b; }
+int main() {
+    if (!is(V<(long long)d.m>::v, 4)) return 50;
+    if (!is(V<d.k>::v, 44)) return 51;
+    if (!is(V<d.b + 1>::v, 2)) return 52;
+    if (!is(V<(long long)(d.f * 100)>::v, 275)) return 53;
+    if (!is(V<(int)d.e>::v, 201)) return 54;
+    if (!is(V<d.n>::v, 84)) return 55;
+    if (!is(V<d.z>::v, 0)) return 56;
+    if (!is(V<d.w>::v, -1)) return 57;
+    if (!is(V<d7.m * 1>::v, 7)) return 58;
+    if (!is(V<d7.n * 1>::v, 114)) return 59;
+    if (!is(V<designated.k * 1>::v, 3)) return 60;
+    if (!is(V<designated.n * 1>::v, 43)) return 61;
+    if (!is(V<designated.z * 1>::v, 8)) return 62;
+    if (!is(V<n.in.m + 0>::v, 4)) return 63;
+    if (!is(V<n.a[1] + 0>::v, 6)) return 64;
+    if (!is(V<n.t + 0>::v, 9)) return 65;
+    if (!is(V<n.two.n + 0>::v, 12)) return 66;
+    if (!is(V<n1.in.n + 0>::v, 74)) return 67;
+    if (!is(V<n1.a[1] + 0>::v, 2)) return 68;
+    if (!is(V<c0.a + 0>::v, 4)) return 69;
+    if (!is(V<c0.b + 0>::v, 4)) return 70;
+    if (!is(V<c9.a + 0>::v, 9)) return 71;
+    if (!is(V<c9.b + 0>::v, 10)) return 72;
+    if (!is(V<c5.b + 0>::v, 5)) return 73;
+    if (!is(V<p.b + 0>::v, 9)) return 74;
+    using W = V<(long long)d.m>;
+    if (!is(W::v, 4)) return 75;
+    if (V<(long long)d.m>::f() != 4) return 76;
+    if (!is(V<D{}.m + 0>::v, 4)) return 77;
+    if (!is(V<D{.m = 6}.n + 0>::v, 104)) return 78;
+    if (!is(V<same.k + 0>::v, 8) || !is(V<listed.k + 0>::v, 8)) return 79;
+    if (!is(V<round.k + 0>::v, 5) || !is(V<made.m + 0>::v, 4)) return 80;
+    if (!is(V<q.sum()>::v, 78) || !is(V<round.sum()>::v, 75)) return 81;
+    if (!is(V<r.in.k * 10 + r.z>::v, 53)) return 82;
+    if (!is(V<r1.in.k * 10 + r1.z>::v, 83)) return 83;
+    if (!is(V<r2.in.k * 10 + r2.z>::v, 53)) return 84;
+    if (!is(V<h.k * 10 + h.f()>::v, 54)) return 85;
+    if (!is(V<j.k * 10 + j.m>::v, 68)) return 86;
+    if (!is(V<m2.m[1][0] + m2.y>::v, 7)) return 87;
+    return 42;
+}
