@@ -4534,6 +4534,60 @@ bool Lowerer::conversion_yields_exactly(const Function* m,
     return same_declared_scalar(*rbt, *dst_bt);
 }
 
+namespace {
+// The type `t` as a program writes it; null where the IR type does not tell.
+NodePtr type_as_written(TypePtr t, const Node& at, SymbolTable& st) {
+    if (!t) return nullptr;
+    const Node* ast = static_cast<const Node*>(t->enum_of);
+    if (!ast && t->kind == TypeKind::Bool) return semantics::int_kind_type_node(::target::IntKind::Bool, at);
+    if (!ast && t->kind == TypeKind::Int) return semantics::int_kind_type_node(t->int_.kind, at);
+    if (t->kind == TypeKind::Float) return semantics::float_kind_type_node(t->float_.kind, at);
+    NodePtr n = std::make_unique<Node>();
+    n->start_loc = at.start_loc;
+    n->end_loc = at.end_loc;
+    if (t->kind == TypeKind::Void) {
+        n->kind = NodeKind::BuiltinType;
+        n->keyword_id = KeywordId::Void;
+        return n;
+    }
+    if (t->kind == TypeKind::Pointer) {
+        NodePtr pointee = type_as_written(t->pointee, at, st);
+        if (!pointee) return nullptr;
+        n->kind = NodeKind::PointerType;
+        n->children.push_back(std::move(pointee));
+        return n;
+    }
+    // A class or an enumeration names itself through its own Declaration, the shape
+    // `SemanticBindingVeto::implicit_param_type` builds; an instance with its arguments.
+    if (!ast && t->kind == TypeKind::Struct && t->class_def) ast = t->class_def->ast_back;
+    const Scope* const cs = ast ? st.scope_for(ast) : nullptr;
+    const ::Declaration* const cd = cs ? cs->owning_decl : nullptr;
+    if (!cd || cd->is_template || cd->ast_node != ast) return nullptr;
+    if (cd->is_specialization) return semantics::instance_type_node(*cd, at, st.instance_registry());
+    n->kind = NodeKind::NameRef;
+    n->text = cd->name;
+    n->resolved_decl = cd;
+    return n;
+}
+// The type a conversion function `operator P()` yields, as deduction compares it with the
+// destination ([temp.deduct.conv]/2-4): without the reference, without cv, and without the cv of what
+// a pointer points to, which the IR type of the destination does not know.
+NodePtr conversion_pattern(const Node& type) {
+    const Node* t = &type;
+    while ((t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+           && !t->children.empty() && t->children[0]) t = t->children[0].get();
+    NodePtr copy = deep_copy(*t);
+    if (copy->kind == NodeKind::PointerType && !copy->children.empty() && copy->children[0])
+        copy->children[0] = conversion_pattern(*copy->children[0]);
+    return copy;
+}
+bool names_one_of(const Node& n, const std::unordered_set<std::string_view>& names) {
+    return (n.kind == NodeKind::NameRef && names.count(n.text))
+        || std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && names_one_of(*c, names); });
+}
+}  // namespace
+
 Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
                                                        const Node& loc_src,
                                                        const Node* dst_bt) {
@@ -4586,71 +4640,10 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
             t->end_loc = loc_src.end_loc;
             return t;
         }
-        switch (dst->kind) {
-            case TypeKind::Bool:
-                return semantics::int_kind_type_node(::target::IntKind::Bool,
-                                                     loc_src);
-            case TypeKind::Int:
-                return semantics::int_kind_type_node(dst->int_.kind, loc_src);
-            case TypeKind::Float:
-                return semantics::float_kind_type_node(dst->float_.kind,
-                                                       loc_src);
-            case TypeKind::Void: {
-                NodePtr v = std::make_unique<Node>();
-                v->kind = NodeKind::BuiltinType;
-                v->keyword_id = KeywordId::Void;
-                v->start_loc = loc_src.start_loc;
-                v->end_loc = loc_src.end_loc;
-                return v;
-            }
-            case TypeKind::Struct: {
-                // A CLASS destination ([over.match.copy]/1.2: `T b = o;`
-                // through `template<class X> operator X()`) names the
-                // class through its own Declaration, the shape
-                // `SemanticBindingVeto::implicit_param_type` builds. A
-                // template or a specialisation is not spelled here (an
-                // instance's key is its argument list, which a bare
-                // name does not carry): no node, no deduction.
-                const Scope* cs = dst->class_def && dst->class_def->ast_back
-                    ? st_.scope_for(dst->class_def->ast_back) : nullptr;
-                const ::Declaration* cd = cs ? cs->owning_decl : nullptr;
-                if (!cd || cd->is_template || cd->is_specialization
-                    || cd->ast_node != dst->class_def->ast_back) {
-                    return nullptr;
-                }
-                NodePtr nm = std::make_unique<Node>();
-                nm->kind = NodeKind::NameRef;
-                nm->text = cd->name;
-                nm->resolved_decl = cd;
-                nm->start_loc = loc_src.start_loc;
-                nm->end_loc = loc_src.end_loc;
-                return nm;
-            }
-            default: return nullptr;
-        }
+        return type_as_written(dst, loc_src, st_);
     };
-    // H5 r1 — a POINTER destination `U*` deduces against a template
-    // whose conversion-type-id is `P*` ([temp.deduct.conv]/1: P = `T*`,
-    // A = `U*`, so T = U): `int* p = s;` through `template<class T>
-    // operator T*()` (the ledger's "refused"). The pointee is what T
-    // names — a fundamental type or `void`; a class pointee has no
-    // node built here and stays unanswered.
-    bool want_ptr = false;
-    if (dst->kind == TypeKind::Pointer && dst->pointee
-        && (dst->pointee->kind == TypeKind::Bool
-            || dst->pointee->kind == TypeKind::Int
-            || dst->pointee->kind == TypeKind::Float
-            || dst->pointee->kind == TypeKind::Void)) {
-        want_ptr = true;
-        dst = dst->pointee;
-        dst_bt = nullptr;
-    }
-    switch (dst->kind) {
-        case TypeKind::Bool: case TypeKind::Int: case TypeKind::Float: break;
-        case TypeKind::Void: if (want_ptr) break; return nullptr;
-        case TypeKind::Struct: if (dst->class_def) break; return nullptr;
-        default: return nullptr;
-    }
+    if (dst->kind == TypeKind::Void) return nullptr;
+    if (dst->kind == TypeKind::Pointer) dst_bt = nullptr;
     const Node* class_body = nullptr;
     for (const auto& c : cls->ast_back->children) {
         if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
@@ -4664,14 +4657,14 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
     // best of them is instantiated ([over.match.best.general]/2.5-2.6).
     struct Candidate {
         const Node* member;
-        NodePtr target;
         SubstitutionMap mapping;
         SubstitutionPackMap packs;
-        std::vector<NodePtr> defaults;
+        std::vector<NodePtr> storage;
         bool names_parameter;
         const Declaration* decl;
     };
     std::vector<Candidate> candidates;
+    NodePtr target;
     for (const auto& member : class_body->children) {
         if (!member || member->kind != NodeKind::TemplateDecl) continue;
         const Node* w = template_wrapped_decl(*member);
@@ -4683,84 +4676,41 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         if (dbg) std::fprintf(stderr, "[conv-tmpl]   name kind=%d nchildren=%zu text=%s\n",
                               (int)nm.kind, nm.children.size(), std::string(nm.text).c_str());
         if (nm.kind != NodeKind::OperatorName) continue;
-        // The conversion target: the OperatorName's child when the
-        // parser attached one, else the FuncDef's return-type slot
-        // (`operator T()` parses as `(FuncDef (NameRef T)
-        // (OperatorName operator T) …)`), else the name's own text.
-        std::string_view conv_target;
-        // #1223 — `operator U&()` / `operator U*()` ride the WHOLE
-        // conversion-type-id as the child now (the declarator is part
-        // of the name); the head it is spelled from is still `U`, the
-        // text the flat encoding used to carry.
-        const Node* conv_child =
-            nm.children.empty() ? nullptr : nm.children[0].get();
-        int ptr_wraps = 0;
-        while (conv_child
-               && (conv_child->kind == NodeKind::ReferenceType
-                   || conv_child->kind == NodeKind::PointerType)
-               && conv_child->children.size() == 1) {
-            if (conv_child->kind == NodeKind::PointerType) ++ptr_wraps;
-            conv_child = conv_child->children[0].get();
-        }
-        // H5 r1 — the declarator must match the destination's: one `*`
-        // for a pointer destination deduces T = the pointee, none
-        // deduces T = the whole pointer type (H5 r2: `void* vp = c;`
-        // through `template<class T> operator T()` is T = `void*`, an
-        // exact match that beats `operator const char*()`'s pointer
-        // conversion); an arithmetic destination takes no `*` (`T*`
-        // deduced against `int` would yield `int*` — no conversion).
-        if (want_ptr ? ptr_wraps > 1 : ptr_wraps != 0) continue;
-        if (conv_child && conv_child->kind == NodeKind::NameRef) {
-            conv_target = conv_child->text;
-        } else if (w->children[0]
-                   && w->children[0]->kind == NodeKind::NameRef) {
-            conv_target = w->children[0]->text;
-        } else {
-            conv_target = nm.text;
-        }
-        // The conversion target names one TYPE parameter; every other
-        // parameter has a default. Or it names none (`template<int N = 7>
-        // operator int()`), and then the type it yields decides below.
-        if (member->children.empty() || !member->children[0]
+        if (!w->children[0] || member->children.empty() || !member->children[0]
             || member->children[0]->kind != NodeKind::TemplateParamList) {
             continue;
         }
         const Node& tparams = *member->children[0];
-        std::string_view tparam;
-        bool deducible = true;
+        std::unordered_set<std::string_view> names;
+        for (const auto& p : tparams.children)
+            if (const Node* pn = p ? ast_helpers::template_param_name_node(*p) : nullptr) names.insert(pn->text);
+        if (!target) target = make_target();
+        if (!target) return nullptr;
+        mark_dependent_names(st_, const_cast<Node&>(*member));
+        // `operator W<T>()` deduces T from the destination; `template <int N = 7> operator int()`
+        // names no parameter, and then the type it yields decides below.
+        SubstitutionMap mapping;
+        SubstitutionPackMap pack_mapping;
+        std::vector<NodePtr> storage;
+        const NodePtr pattern = conversion_pattern(*w->children[0]);
+        const bool names_parameter = names_one_of(*pattern, names);
+        if (names_parameter
+            && !deduce_pattern_public(*pattern, *target, names, mapping, storage, st_.target_info(),
+                                      /*strict_partial_spec=*/false, &pack_mapping)) continue;
+        bool complete = !tparams.children.empty();
         for (const auto& p : tparams.children) {
             const Node* pn = p ? ast_helpers::template_param_name_node(*p) : nullptr;
-            if (p && p->kind == NodeKind::TemplateTypeParam && !p->is_pack && pn
-                && pn->text == conv_target) {
-                tparam = pn->text;
-            } else if (!p || p->is_pack || !ast_helpers::template_param_default(*p)) {
-                deducible = false;
+            if (pn && (mapping.count(pn->text) || pack_mapping.count(pn->text))) continue;
+            if (p && p->is_pack) {
+                if (pn) pack_mapping.emplace(pn->text, std::vector<const Node*>{});
+                continue;
             }
-        }
-        if (!deducible || tparams.children.empty()) continue;
-        NodePtr target = make_target();
-        if (!target) return nullptr;
-        if (want_ptr && ptr_wraps == 0) {
-            NodePtr pt = std::make_unique<Node>();
-            pt->kind = NodeKind::PointerType;
-            pt->start_loc = loc_src.start_loc;
-            pt->end_loc = loc_src.end_loc;
-            pt->children.push_back(std::move(target));
-            target = std::move(pt);
-        }
-        mark_dependent_names(st_, const_cast<Node&>(*member));
-        SubstitutionMap mapping;
-        if (!tparam.empty()) mapping[tparam] = target.get();
-        SubstitutionPackMap pack_mapping;
-        std::vector<NodePtr> defaults;
-        bool complete = true;
-        for (const auto& p : tparams.children) {
-            const Node* pn = ast_helpers::template_param_name_node(*p);
-            if (!pn || pn->text == tparam) continue;   // an unnamed one: nothing reads it
-            defaults.push_back(fill_default_arg(*ast_helpers::template_param_default(*p),
-                                                mapping, nullptr, *p, st_.target_info()));
-            if (!defaults.back()) { complete = false; break; }
-            mapping[pn->text] = defaults.back().get();
+            const Node* const written = p ? ast_helpers::template_param_default(*p) : nullptr;
+            if (!written) { complete = false; break; }
+            if (!pn) continue;   // an unnamed one: nothing reads it
+            storage.push_back(fill_default_arg(*written, mapping, nullptr, *p, st_.target_info()));
+            if (!storage.back()) { complete = false; break; }
+            mapping[pn->text] = storage.back().get();
         }
         if (!complete) continue;
         if (tparams.children.size() > 1) {
@@ -4773,9 +4723,8 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
                 decl->associated_constraints(), mapping, pack_mapping, st_, decl->owning_scope);
             if (!met.satisfied && !met.undecided) continue;
         }
-        candidates.push_back({member.get(), std::move(target), std::move(mapping),
-                              std::move(pack_mapping), std::move(defaults),
-                              !tparam.empty(), decl});
+        candidates.push_back({member.get(), std::move(mapping), std::move(pack_mapping),
+                              std::move(storage), names_parameter, decl});
     }
     const auto better = [&](const Candidate& a, const Candidate& b) {
         if (conversion_template_more_specialized(*a.member, *b.member, st_.target_info()))
@@ -4791,10 +4740,10 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
     for (Candidate& c : candidates) {
         Function* f = instantiate_member_template_late(
                 *c.member, c.mapping, c.packs, cls, outer_inst, loc_src);
-        if (f && !c.names_parameter) {
+        if (f && (!c.names_parameter || dst->kind == TypeKind::Struct || dst->kind == TypeKind::Pointer)) {
             TypePtr rt = f->return_type;
             if (rt && rt->kind == TypeKind::Reference) rt = rt->pointee;
-            const bool same = !want_ptr && rt
+            const bool same = rt
                 && (dst->kind == TypeKind::Struct
                         ? rt->kind == TypeKind::Struct && rt->class_def == dst->class_def
                         : conversion_yields_exactly(f, dst, dst_bt));

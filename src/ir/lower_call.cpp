@@ -6342,6 +6342,20 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             lower_call_args(n, *out, /*this_arg=*/nullptr);
             return out;
         };
+        // `c.operator Pl()` where the class has a conversion function
+        // template: the name's type is what it is deduced from
+        // ([temp.mem]/8, [temp.deduct.conv]).
+        if (!method && !field_callable_pin && method_ast.kind == NodeKind::NameRef
+            && method_ast.children.size() == 1 && method_ast.children[0]
+            && method_ast.children[0]->kind == NodeKind::OperatorName
+            && method_ast.children[0]->children.size() == 1
+            && method_ast.children[0]->children[0]) {
+            const Node& written = *method_ast.children[0]->children[0];
+            if (const TypePtr to = lower_type(written)) {
+                method = instantiate_class_conversion_template(
+                    lookup_cls, to, n, declared_scalar_builtin(&written, to));
+            }
+        }
         if (!method) {
             // No method with this name on `cls` — try a field of
             // function-pointer type. `h.f(21)` where `Holder::f` is

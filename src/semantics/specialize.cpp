@@ -3303,8 +3303,10 @@ std::vector<EnclosingLevel> enclosing_levels(const Declaration& primary,
     return out;
 }
 
-// The type an enclosing instance is: `Out<int>`, `A<int>::B<char>`.
-NodePtr instance_type_node(const Declaration& inst, const Node& at,
+}  // namespace
+
+// See specialize.h.
+NodePtr semantics::instance_type_node(const Declaration& inst, const Node& at,
                            const InstanceRegistry* reg) {
     const Declaration& named =
         inst.specialization_of ? *inst.specialization_of : inst;
@@ -3312,7 +3314,7 @@ NodePtr instance_type_node(const Declaration& inst, const Node& at,
     head->text = named.name;
     head->resolved_decl = const_cast<Declaration*>(&named);
     if (const Declaration* outer = class_of_scope(inst.owning_scope)) {
-        NodePtr qualifier = instance_type_node(*outer, at, reg);
+        NodePtr qualifier = semantics::instance_type_node(*outer, at, reg);
         if (!qualifier) return nullptr;
         head = path_to_member(std::move(qualifier), std::move(head), at);
     }
@@ -3324,6 +3326,8 @@ NodePtr instance_type_node(const Declaration& inst, const Node& at,
     tid->children.push_back(deep_copy(*args));
     return tid;
 }
+
+namespace {
 
 // The parameters of the class template `of` for the complete list `args`.
 bool bind_class_parameters(const Declaration& of,
@@ -3439,7 +3443,7 @@ private:
     // The class the level `l` is, as a type.
     NodePtr type_of(const EnclosingLevel& l, const Node& at) {
         return l.instance
-            ? instance_type_node(*l.instance, at, st_.instance_registry())
+            ? semantics::instance_type_node(*l.instance, at, st_.instance_registry())
             : deep_copy(*l.type);
     }
     // The template the class of `l` is made from; null for a plain class.
@@ -3892,7 +3896,7 @@ bool settle_member_paths(NodePtr& slot, SymbolTable& st, int depth = 0) {
         return all;
     }
     const NodePtr in_type = in.instance
-        ? instance_type_node(*in.instance, n, st.instance_registry()) : nullptr;
+        ? semantics::instance_type_node(*in.instance, n, st.instance_registry()) : nullptr;
     const Node* declaring = in.instance ? in_type.get() : in.written.get();
     if (!declaring) return false;
     std::vector<PathComponent> path;
@@ -4086,7 +4090,7 @@ bool never_the_same_type(const Node& a, const Node& b, SymbolTable& st) {
             class_of_scope(name->resolved_decl->owning_scope);
         if (!outer || !outer->specialization_of) return;
         NodePtr qualifier =
-            instance_type_node(*outer, *n, st.instance_registry());
+            semantics::instance_type_node(*outer, *n, st.instance_registry());
         if (!qualifier) return;
         home = deep_copy(*n);
         home->children[0] =

@@ -8,6 +8,7 @@
 #include <unordered_set>
 #include <vector>
 
+class InstanceRegistry;
 class SymbolTable;
 struct Declaration;
 struct Node;
@@ -256,6 +257,9 @@ struct NttpArgEvaluationForeignQuestion {
 private:
     int saved_pass_;
 };
+// The type that the class `inst` is, as a program names it: `Out<int>`, `A<int>::B<char>`. Null for
+// an instance whose arguments the registry does not have.
+NodePtr instance_type_node(const Declaration& inst, const Node& at, const InstanceRegistry* reg);
 }  // namespace semantics
 
 // w31 — [temp.spec.partial.general]/7 + [temp.expl.spec]: the class a

@@ -3557,14 +3557,15 @@ private:
     // deduces `dst` (or `dst` is a class this cannot name, see
     // `try_instantiate_conversion_template`).
     Function* instantiate_class_conversion_template(Class* cls, TypePtr dst,
-                                                    const Node& loc_src) {
+                                                    const Node& loc_src,
+                                                    const Node* dst_bt = nullptr) {
         std::vector<Class*> tier{cls};
         std::vector<Class*> visited{cls};
         for (int guard = 0; !tier.empty() && guard < 16; ++guard) {
             std::vector<Class*> next;
             for (Class* c : tier) {
                 if (Function* f =
-                        try_instantiate_conversion_template(c, dst, loc_src)) {
+                        try_instantiate_conversion_template(c, dst, loc_src, dst_bt)) {
                     return f;
                 }
                 for (Class* b : c->bases) {
@@ -6419,8 +6420,8 @@ private:
             && ref_type->kind == TypeKind::Reference && ref_type->pointee
             && source_type && source_type->kind == TypeKind::Struct
             && source_type->class_def
-            && !callable_select::conversion_functions_in_hierarchy(
-                    source_type->class_def).empty()) {
+            && (!callable_select::conversion_functions_in_hierarchy(source_type->class_def).empty()
+                || callable_select::class_declares_conversion_template(source_type->class_def))) {
             const TypePtr referent = ref_type->pointee;
             Class* const from = source_type->class_def;
             const bool scalar = is_scalar_kind(referent);
@@ -7958,6 +7959,16 @@ private:
             if (!op_fn && same_kind.empty() && other_kind.empty()) {
                 op_fn = pick_by_implicit_object(derived_same, src_const);
                 if (!op_fn) op_fn = pick_by_implicit_object(derived_other, src_const);
+            }
+            // `template <class T> operator T&()`, as in the class arm.
+            if (!op_fn && same_kind.empty() && other_kind.empty()
+                && callable_select::class_declares_conversion_template(cls, 0, /*class_yielding_only=*/true)) {
+                Function* const spec = instantiate_class_conversion_template(cls, dst->pointee, src);
+                const TypePtr rt = spec ? spec->return_type : nullptr;
+                if (rt && rt->kind == TypeKind::Reference && (allow_explicit || !spec->is_explicit)
+                    && is_conversion_op(spec) && returns_class_or_ref_to(rt, dst_cls)
+                    && (rt->ref_is_rvalue == dst->ref_is_rvalue || !dst->ref_is_rvalue)
+                    && viable_on_object(spec, src_const) && ref_viable(spec)) op_fn = spec;
             }
             if (!op_fn) {
                 // #1223 r3 — `const S s; W& r = s;` with only a
