@@ -35437,6 +35437,14 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
                         || (throwing && implicit.known && declared_throwing(*selected, st, nullptr)));
 }
 
+static NodePtr lvalue_reference_to(NodePtr type) {
+    auto ref = std::make_unique<Node>();
+    ref->kind = NodeKind::ReferenceType;
+    ref->punct_id = PunctuatorId::Amp;
+    ref->children.push_back(std::move(type));
+    return ref;
+}
+
 // Does the initialization of a `to` from `values` call no function that may throw? Null when it is
 // not known, or ill-formed: a constant may be converted where its type is not. `to_scope` is
 // where `to` is written.
@@ -35456,6 +35464,12 @@ static std::optional<bool> initialization_nothrow(const Node& to, const Scope* t
     for (const Node* v : values) {
         v = ast_helpers::peel_parens(v);
         NodePtr type = v->kind == NodeKind::InitList ? nullptr : infer_operand_type(*v, st, scope, registry);
+        // The type inferred for a string literal is the pointer; it is an lvalue of an array type ([lex.string]/10).
+        if (v->kind == NodeKind::StringLit && v->ud_suffix.empty()
+            && !names_scalar_type(target.get(), st, to_scope, /*enums=*/true)) {
+            types.push_back(owned.emplace_back(lvalue_reference_to(string_literal_array_type(*v))).get());
+            continue;
+        }
         // The value of `a, b` is that of `b`.
         if (v->kind == NodeKind::CommaExpr && !v->children.empty() && v->children.back()
             && (!type || arg_category(*v, type.get(), st, scope) == refbind::Category::Unknown)) {
@@ -35473,13 +35487,7 @@ static std::optional<bool> initialization_nothrow(const Node& to, const Scope* t
             const Declaration* const made = class_instance_for_type(strip_cv_ref(*type), st, scope, registry);
             if (values.size() == 1 && category == refbind::Category::PRValue && made
                 && made == class_instance_for_type(strip_cv_ref(*target), st, to_scope, registry)) return true;
-            if (category == refbind::Category::LValue) {
-                auto ref = std::make_unique<Node>();
-                ref->kind = NodeKind::ReferenceType;
-                ref->punct_id = PunctuatorId::Amp;
-                ref->children.push_back(std::move(type));
-                type = std::move(ref);
-            }
+            if (category == refbind::Category::LValue) type = lvalue_reference_to(std::move(type));
         }
         types.push_back(type.get());
         owned.push_back(std::move(type));
@@ -35491,6 +35499,38 @@ static std::optional<bool> initialization_nothrow(const Node& to, const Scope* t
         return std::nullopt;
     const bool nothrow = can_construct_type(*target, types, st, to_scope, false, true, copy_init, &undecided);
     return undecided ? std::nullopt : std::optional<bool>(nothrow);
+}
+
+// Does passing `value` to a parameter of the type `to` provably call a function that may throw: the conversion or
+// the copy that initializes the parameter, or the destructor of the object made for it, both of which are part of
+// the full-expression of the call ([expr.call]/6)? An argument and a default argument are asked alike. A class
+// without an instance yet is requested (`class_requests_waited_for`).
+static bool passing_throws(const Node& to, const Scope* to_scope, const Node& value, SymbolTable& st, const Scope* scope) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    const Node* const written = peel_type_alias_chain(&strip_cv_ref(to), st, to_scope, registry);
+    if (written && strip_cv_ref(*written).kind == NodeKind::TemplateId && !semantics::in_final_fold()
+        && !class_instance_for_type(strip_cv_ref(*written), st, to_scope, registry)
+        && request_class_instance(strip_cv_ref(*written), st)) return false;
+    if (value.kind == NodeKind::InitList) {
+        if (construction_nothrow(strip_cv_ref(to), value, st, to_scope, nullptr) == false) return true;
+    } else if (initialization_nothrow(to, to_scope, {&value}, st, scope, true) == false) {
+        return true;
+    }
+    const Node* const named = peel_type_alias_chain(&to, st, to_scope, registry);
+    if (!named || tree_has_dependent_name_ref(*named)) return false;
+    const Node& object = strip_cv_ref(*named);
+    const Declaration* const cls = class_instance_for_type(object, st, to_scope, registry);
+    if (!cls || semantics::destructor_callable(object, st, to_scope, /*nothrow=*/true) != false) return false;
+    const bool reference = to.kind == NodeKind::ReferenceType || named->kind == NodeKind::ReferenceType;
+    if (!reference || value.kind == NodeKind::InitList) return true;
+    // A reference is bound to a temporary of the class when no class gives an object to bind to.
+    const UnevaluatedOperandScope unevaluated(scope);
+    const NodePtr type = infer_operand_type(value, st, scope, registry);
+    if (!type || tree_has_dependent_name_ref(*type)) return false;
+    if (names_scalar_type(type.get(), st, scope, /*enums=*/true)) return true;
+    const Declaration* const from = class_instance_for_type(strip_cv_ref(*type), st, scope, registry);
+    return from && from != cls && concrete_base_relation(from, cls, st) == BaseRelation::None
+        && class_has_no_conversion_function(*from, 0, &st, registry);
 }
 
 // Do the arguments of the call `e` provably reach the parameters of the function it selects
@@ -35512,7 +35552,7 @@ static bool arguments_proven_throwing(const Node& e, SymbolTable& st, const Scop
     if (!object || args.empty() || std::any_of(args.begin(), args.end(), [](const Node* a) {
             return !a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::InitList; })) return false;
     const auto throws = [&](const Node* p, const Scope* at, const Node& a) {
-        return p && !tree_has_dependent_name_ref(*p) && initialization_nothrow(*p, at, {&a}, st, scope, true) == false;
+        return p && !tree_has_dependent_name_ref(*p) && passing_throws(*p, at, a, st, scope);
     };
     const Declaration* const d = e.kind == NodeKind::CallExpr
         ? pick_unevaluated_callee(st, e, const_cast<Scope*>(scope)).decl : nullptr;
@@ -35743,7 +35783,7 @@ std::optional<bool> new_nothrow(const Node& expr, SymbolTable& st, const Scope* 
     if (quiet == false) return false;
     for (std::size_t i = 1; pick.concrete && i < args.size() && static_cast<int>(i) < param_count(*pick.concrete); ++i)
         if (const Node* const p = param_type_at(*pick.concrete, static_cast<int>(i));
-            p && initialization_nothrow(*p, pick.concrete->owning_scope, {args[i]}, st, scope, true) == false) return false;
+            p && passing_throws(*p, pick.concrete->owning_scope, *args[i], st, scope)) return false;
     if (!cls) return quiet;
     NodePtr list = init ? deep_copy(*init) : std::make_unique<Node>();
     if (!init) list->kind = NodeKind::ArgList;
@@ -35836,7 +35876,7 @@ static bool call_operator_proven_throwing(const Node& object, const Node& type, 
     for (std::size_t i = 0; i < given.size() && i < params.size(); ++i) {
         const Node* const p = params[i] && params[i]->kind == NodeKind::ParamDecl && !params[i]->children.empty()
             ? params[i]->children[0].get() : params[i].get();
-        if (p && initialization_nothrow(*p, f->owning_scope, {given[i]}, st, scope, true) == false) return true;
+        if (p && passing_throws(*p, f->owning_scope, *given[i], st, scope)) return true;
     }
     return false;
 }
@@ -36068,9 +36108,8 @@ static bool default_argument_throws(const Node& function, std::size_t given, Sym
         const NodePtr type = specialized(*p->children[0]);
         const NodePtr value = specialized(*p->children[2]);
         if (!type || !value || tree_has_dependent_name_ref(*type)) continue;
-        if (value->kind == NodeKind::InitList ? construction_nothrow(strip_cv_ref(*type), *value, st, scope, nullptr) == false
-                : expression_proven_throwing(*value, st, scope, scope)
-                    || initialization_nothrow(*type, scope, {value.get()}, st, scope, true) == false) return true;
+        if ((value->kind != NodeKind::InitList && expression_proven_throwing(*value, st, scope, scope))
+            || passing_throws(*type, scope, *value, st, scope)) return true;
     }
     return false;
 }
@@ -36079,7 +36118,12 @@ static bool default_argument_throws(const Node& function, std::size_t given, Sym
 bool call_is_nothrow(const Node& function, std::size_t given, SymbolTable& st, const Scope* enclosing_scope,
                      bool* undecided, const SubstitutionMap* mapping, const SubstitutionPackMap* packs) {
     if (!function_is_nothrow(function, st, enclosing_scope, undecided, mapping, packs)) return false;
-    return SubobjectAsked::now || !default_argument_throws(function, given, st, enclosing_scope, mapping, packs);
+    if (SubobjectAsked::now) return true;
+    const long waited_before = class_requests_waited_for();
+    if (default_argument_throws(function, given, st, enclosing_scope, mapping, packs)) return false;
+    if (class_requests_waited_for() == waited_before) return true;
+    if (undecided) *undecided = true;
+    return false;
 }
 
 bool function_is_nothrow(const Node& function, SymbolTable& st,

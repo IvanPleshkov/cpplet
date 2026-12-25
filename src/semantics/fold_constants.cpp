@@ -5597,10 +5597,12 @@ std::optional<bool> noexcept_value(const Node& noexcept_expr,
     if (t == Throws::No && !st && calls_by_type(*noexcept_expr.children[0], index)) t = Throws::Undecided;
     if (t == Throws::No && st) {
         const Scope* const at = st->scope_for(noexcept_expr.children[0].get());
+        const long waited_before = class_requests_waited_for();
         if (expression_proven_throwing(*noexcept_expr.children[0], *st, at ? at : scope, at ? at : scope))
             t = Throws::Yes;
         else if (!settle || g_a_later_fold_answers) {
-            if (operator_waits_for_a_class(*noexcept_expr.children[0], index, *st, at ? at : scope)) t = Throws::Later;
+            if (class_requests_waited_for() != waited_before
+                || operator_waits_for_a_class(*noexcept_expr.children[0], index, *st, at ? at : scope)) t = Throws::Later;
         }
     }
     if (t == Throws::Later) return std::nullopt;

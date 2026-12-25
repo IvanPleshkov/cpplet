@@ -1,0 +1,55 @@
+// The parameter of a call is initialized and destroyed as a part of the call: `noexcept(f())` is false
+// for `void f(S = "x") noexcept` when `S(const char*)` or `~S()` may throw, and so is `noexcept(f("x"))`.
+template <class C> struct Str { Str(const C*) {} };
+struct S { S(const char*) {} };
+struct Quiet { Quiet(const char*) noexcept {} };
+struct OfArray { OfArray(const char (&)[2]) {} };
+struct Counted { Counted(const char*, int) {} Counted(int, const char*) noexcept {} };
+struct Loud { Loud(int) noexcept {} Loud(const Loud&) noexcept {} ~Loud() noexcept(false) {} };
+struct Still { Still(int) noexcept {} ~Still() {} };
+struct FromLoud { FromLoud(const Loud&) noexcept {} };
+struct Heir : Loud { Heir() noexcept : Loud(1) {} };
+
+int f(int, S = "x") noexcept { return 1; }
+int q(int, Quiet = "x") noexcept { return 2; }
+int bound(int, const S& = "x") noexcept { return 3; }
+int array(OfArray = "x") noexcept { return 4; }
+int listed(S = {"x"}) noexcept { return 5; }
+int several(Counted = {"x", 1}) noexcept { return 6; }
+int several_quiet(Counted = {1, "x"}) noexcept { return 7; }
+int pointer(const char* = "x", const char* const& = "y") noexcept { return 8; }
+int instance(Str<char> s = "x") noexcept { return 9; }
+
+int loud(Loud = 1) noexcept { return 10; }
+int still(Still = 1) noexcept { return 11; }
+int loud_bound(const Loud& = 1) noexcept { return 12; }
+int from_loud(FromLoud) noexcept { return 13; }
+template <class T> int of(T) noexcept { return 14; }
+
+struct Text { int operator()(int, S = "x") const noexcept { return 15; } };
+struct Ends { int operator()(int, Loud = 1) const noexcept { return 16; } };
+struct QuietText { int operator()(int, Quiet = "x", const char* = "y") const noexcept { return 17; } };
+struct Later { int operator()(int, Str<wchar_t> s = L"x") const noexcept { return 18; } };
+struct Made { Made(int, S = "x") noexcept {} Made(char, Quiet = "x") noexcept {} };
+
+int main() {
+    if (noexcept(f(1)) || !noexcept(q(1)) || noexcept(bound(1)) || noexcept(array())) return 50;
+    if (noexcept(listed()) || noexcept(several()) || !noexcept(several_quiet()) || !noexcept(pointer())) return 51;
+    if (noexcept(instance()) || noexcept(instance("x"))) return 52;
+    if (noexcept(f(1, "x")) || !noexcept(q(1, "x")) || noexcept(bound(1, ("x"))) || noexcept(array("y"))) return 53;
+    Loud l(1);
+    Heir h;
+    if (noexcept(loud()) || noexcept(loud(1)) || noexcept(loud(l)) || noexcept(of(l))) return 54;
+    if (!noexcept(still()) || !noexcept(still(1)) || !noexcept(of(1))) return 55;
+    if (noexcept(loud_bound()) || noexcept(loud_bound(1)) || !noexcept(loud_bound(l)) || !noexcept(loud_bound(h))) return 56;
+    if (!noexcept(from_loud(l)) || noexcept(from_loud(Loud(1)))) return 57;
+    int (*p)(Loud) noexcept = loud;
+    if (noexcept(p(l)) || noexcept(Text()(1)) || noexcept(Ends()(1)) || !noexcept(QuietText()(1))) return 58;
+    if (__is_nothrow_invocable(Text, int) || __is_nothrow_invocable(Ends, int) || __is_nothrow_invocable(Later, int)
+        || !__is_nothrow_invocable(QuietText, int)) return 59;
+    if (__is_nothrow_constructible(Made, int) || !__is_nothrow_constructible(Made, char) || noexcept(Made(1))) return 60;
+    if (f(1) + q(1) + bound(1) + array() + listed() + several() + several_quiet() + pointer() + instance() != 45) return 61;
+    if (loud() + still() + loud_bound() + from_loud(l) + of(1) + Text()(1) + Ends()(1) + QuietText()(1) + Later()(1) != 126)
+        return 62;
+    return 42;
+}
