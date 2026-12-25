@@ -5789,7 +5789,7 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
         if (const auto v = literal_truth(*folded)) return v;
     }
     const ConstraintResult r = evaluate_constraint(condition, {}, {}, st, scope);
-    if (r.undecided) return std::nullopt;
+    if (r.undecided) return condition_with_all_templates(condition, st, scope);
     return r.satisfied;
 }
 
@@ -6101,6 +6101,7 @@ void validate_noexcept_conditions(const Node& n, Diagnostics& diag,
 }
 
 void stamp_exception_specs(Node& root, SymbolTable& st) {
+    const FoldMapWindow fold_maps(st, "stamp_exception_specs");
     run_noexcept_folds(root, st.target_info(), &st, true);
     std::unordered_set<const Scope*> seen;
     stamp_declarations(st, st.root(), seen);

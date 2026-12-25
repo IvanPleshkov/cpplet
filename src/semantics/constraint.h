@@ -2,6 +2,8 @@
 
 #include "semantics/substitute.h"
 
+#include <optional>
+
 struct Node;
 struct Declaration;
 struct AssociatedConstraints;
@@ -333,3 +335,7 @@ bool member_more_constrained(const Node& a, const Node& b, SymbolTable& st,
 // template with its arguments filled in: a pick of a specialisation asks for it before
 // `X<args>` is an instance. What cannot be read stays as it is.
 void read_constants_of_specializations(Node& tree, SymbolTable& st, const Scope* scope);
+
+// The value of `expr`, which names no template parameter, converted to `bool`, read with every
+// template of the translation unit at hand. None where it cannot be computed.
+std::optional<bool> condition_with_all_templates(const Node& expr, SymbolTable& st, const Scope* scope);

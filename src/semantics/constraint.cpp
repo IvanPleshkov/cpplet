@@ -5404,6 +5404,65 @@ bool associated_constraints_dependent(const AssociatedConstraints& c) {
 }
 
 namespace {
+// `C<int>{}.v` is `C<int>::v` where `v` is a static member ([class.static.general]/1):
+// `static_member_constant` reads no other.
+void name_members_of_objects(Node& n) {
+    for (auto& c : n.children) {
+        if (!c) continue;
+        name_members_of_objects(*c);
+        if (c->kind != NodeKind::MemberAccess || c->punct_id == PunctuatorId::Arrow || c->children.size() != 2
+            || !c->children[0] || !c->children[1] || c->children[1]->kind != NodeKind::NameRef) continue;
+        const Node* const object = ast_helpers::peel_parens(c->children[0].get());
+        if (!object || object->kind != NodeKind::CallExpr || !holds_object_of_class_template(*object)
+            || !object->children[1]->children.empty()) continue;
+        NodePtr name = deep_copy(*c);
+        name->kind = NodeKind::QualifiedName;
+        name->punct_id = PunctuatorId::Invalid;
+        name->children[0] = deep_copy(*object->children[0]);
+        c = std::move(name);
+    }
+}
+
+// Is there a name in `n` that the templates of the unit can give a value? A concept-id and a
+// requires-expression have theirs from the evaluator of constraints alone.
+bool holds_name_with_a_value(const Node& n, const Scope* scope) {
+    if (n.kind == NodeKind::RequiresExpr || (n.kind == NodeKind::TemplateId && is_concept_id_node(n, scope))) return false;
+    if (n.kind == NodeKind::TemplateId || n.kind == NodeKind::QualifiedName || n.kind == NodeKind::NameRef) return true;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && holds_name_with_a_value(*c, scope); });
+}
+
+// The value of `expr`, which names no template parameter, with every template of the
+// translation unit at hand: `C<int>::v` of a base of the class, `C<int>{}` converted to an
+// arithmetic type, `C<int>{}.v`.
+NodePtr constant_with_all_templates(const Node& expr, SymbolTable& st, const Scope* scope) {
+    if (!st.tu_root() || tree_has_dependent_name_ref(expr) || !holds_name_with_a_value(expr, scope)) return nullptr;
+    Node wrapper;
+    wrapper.kind = NodeKind::ExprStmt;
+    wrapper.children.push_back(deep_copy(expr));
+    name_members_of_objects(wrapper);
+    semantics::fold_variable_templates_in(wrapper, {st.tu_root()}, &st);
+    inline_static_member_constants(wrapper, st, scope, 0);
+    return semantics::try_fold_constant(*wrapper.children[0], st, scope);
+}
+}  // namespace
+
+// Contract in constraint.h.
+std::optional<bool> condition_with_all_templates(const Node& expr, SymbolTable& st, const Scope* scope) {
+    Node cast;
+    cast.kind = NodeKind::CastExpr;
+    cast.start_loc = expr.start_loc;
+    cast.end_loc = expr.end_loc;
+    cast.children.push_back(std::make_unique<Node>());
+    cast.children[0]->kind = NodeKind::BuiltinType;
+    cast.children[0]->keyword_id = KeywordId::Bool;
+    cast.children.push_back(deep_copy(expr));
+    const NodePtr value = constant_with_all_templates(cast, st, scope);
+    if (!value || value->kind != NodeKind::BoolLit) return std::nullopt;
+    return value->keyword_id == KeywordId::True;
+}
+
+namespace {
 bool holds_noexcept_operator(const Node& n) {
     if (n.kind == NodeKind::NoexceptExpr) return true;
     // A requires-expression's operands are its own question.
@@ -5538,8 +5597,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
         // `!V::k` with an `int k`: the operand is no constraint, `!` makes it a `bool`. For an
         // object of a class it may be an operator function.
         if (r.undecided && known) {
-            inline_static_member_constants(*sub.tree, st, scope, 0);
-            const NodePtr value = semantics::try_fold_constant(*sub.tree, st, scope);
+            const NodePtr value = constant_with_all_templates(*sub.tree, st, scope);
             if (value && value->kind == NodeKind::BoolLit) {
                 const bool v = value->keyword_id == KeywordId::True;
                 return {v, v ? nullptr : &expr};
@@ -5552,9 +5610,13 @@ ConstraintResult evaluate_constraint(const Node& expr,
     // answers instead of staying undecided.
     if (expr.kind == NodeKind::TernaryExpr && expr.children.size() == 3
         && expr.children[0] && expr.children[1] && expr.children[2]) {
-        const auto c = evaluate_constraint(*expr.children[0], mapping,
-                                           pack_mapping, st, scope);
-        if (c.undecided) return {true, nullptr, true};
+        auto c = evaluate_constraint(*expr.children[0], mapping, pack_mapping, st, scope);
+        if (c.undecided) {
+            const SubstitutionResult sub = substitute(*expr.children[0], mapping, pack_mapping, st.target_info());
+            const auto v = sub.ok && sub.tree ? condition_with_all_templates(*sub.tree, st, scope) : std::nullopt;
+            if (!v) return {true, nullptr, true};
+            c.satisfied = *v;
+        }
         return evaluate_constraint(*expr.children[c.satisfied ? 1 : 2], mapping,
                                    pack_mapping, st, scope);
     }
@@ -5733,10 +5795,8 @@ ConstraintResult evaluate_constraint(const Node& expr,
             if (!folded) {
                 std::vector<const Node*> members;
                 collect_waiting_member_templates(*sub.tree, st, members);
-                if (st.instance_registry() && st.instance_registry()->root_ast()
-                    && holds_object_of_class_template(*sub.tree))
-                    members = {st.instance_registry()->root_ast()};
-                if (!members.empty()) {
+                folded = constant_with_all_templates(*sub.tree, st, scope);
+                if (!folded && !members.empty()) {
                     Node wrapper;
                     wrapper.kind = NodeKind::ExprStmt;
                     wrapper.children.push_back(std::move(sub.tree));

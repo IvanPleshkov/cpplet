@@ -8951,9 +8951,7 @@ void fold_variable_templates_in(Node& subtree,
                                  SymbolTable* st) {
     NttpArgEvaluationGuard own_evaluation;   // #2171 — see above
     // The live TU root, as opposed to a few declarations of a constraint.
-    const InstanceRegistry* reg = st->instance_registry();
-    const bool whole_tu = decl_sources.size() == 1 && decl_sources[0]
-        && reg && reg->root_ast() == decl_sources[0];
+    const bool whole_tu = decl_sources.size() == 1 && decl_sources[0] && st->tu_root() == decl_sources[0];
     const std::shared_ptr<const CollectedMaps> collected =
         whole_tu ? root_maps(*decl_sources[0], *st)
                  : collect_maps_from(decl_sources, st);

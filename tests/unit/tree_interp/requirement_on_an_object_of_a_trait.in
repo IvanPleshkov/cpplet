@@ -1,0 +1,91 @@
+// [temp.constr.atomic]/3, [except.spec]/1: a constraint or an exception specification may read a
+// trait through its object, `!is_i<T>()`, `is_i<T>{}.value`, `is_i<T>{} ? a : b`, or through a
+// base that is a template of the program. 42 = right; 50 and up number the wrong check.
+template <class T, T V> struct ic {
+    static constexpr T value = V;
+    constexpr operator T() const noexcept { return value; }
+};
+template <class T> struct is_i : ic<bool, false> {};
+template <> struct is_i<int> : ic<bool, true> {};
+template <class A, class B> struct same : ic<bool, false> {};
+template <class A> struct same<A, A> : ic<bool, true> {};
+template <class T> struct size : ic<int, sizeof(T)> {};
+struct Counted { static int made; bool value = true; Counted() { ++made; } };
+int Counted::made = 0;
+
+// The digits for `int`, `char` and `long long`: 1 where the constrained function is chosen.
+template <class F> int digits(F f) { return f(1) * 100 + f('a') * 10 + f(1ll); }
+#define REQUIRED(name, ...)                                              \
+    template <class T> requires __VA_ARGS__ int name(T) { return 1; }    \
+    template <class T> int name(T) { return 0; }
+#define DIGITS(name) digits([](auto t) { return name(t); })
+
+REQUIRED(not_object, (!is_i<T>()))
+REQUIRED(not_braces, (!is_i<T>{}))
+REQUIRED(not_not, (!!is_i<T>()))
+REQUIRED(arm, (is_i<T>{} ? true : false))
+REQUIRED(other_arm, (is_i<T>() ? false : true))
+REQUIRED(of_both, ((is_i<T>() && true) ? true : false))
+REQUIRED(member, (is_i<T>{}.value))
+REQUIRED(member_of_call, (is_i<T>().value))
+REQUIRED(not_member, (!is_i<T>().value))
+REQUIRED(either, (!is_i<T>().value) || (!same<T, char>{}.value))
+REQUIRED(neither, (!is_i<T>()) && (!same<T, char>{}))
+REQUIRED(sum, (is_i<T>{} + 0 == 1))
+REQUIRED(size_is, (size<T>{} == 4))
+REQUIRED(size_member, (size<T>().value == 4))
+REQUIRED(nested, requires { requires (is_i<T>{} ? true : false); })
+REQUIRED(nested_member, requires { requires is_i<T>{}.value; })
+REQUIRED(nested_not, requires { requires !is_i<T>(); })
+REQUIRED(nested_value, requires { requires !is_i<T>::value; })
+
+template <class T> concept NotInt = !is_i<T>{}.value;
+template <NotInt T> int by_concept(T) { return 1; }
+template <class T> int by_concept(T) { return 0; }
+
+template <class T> struct Members {
+    int f() requires (!is_i<T>()) { return 1; }
+    int f() { return 0; }
+};
+
+template <class T> void n_object(T) noexcept(is_i<T>()) {}
+template <class T> void n_braces(T) noexcept(is_i<T>{}) {}
+template <class T> void n_not(T) noexcept(!is_i<T>()) {}
+template <class T> void n_member(T) noexcept(is_i<T>{}.value) {}
+template <class T> void n_cast(T) noexcept(bool(is_i<T>{})) {}
+template <class T> void n_either(T) noexcept(is_i<T>() || same<T, char>{}) {}
+template <class T> void n_size(T) noexcept(size<T>() == 4) {}
+#define NOEXCEPT(name) (noexcept(name(1)) * 100 + noexcept(name('a')) * 10 + noexcept(name(1ll)))
+
+int main() {
+    if (DIGITS(not_object) != 11) return 50;
+    if (DIGITS(not_braces) != 11) return 51;
+    if (DIGITS(not_not) != 100) return 52;
+    if (DIGITS(arm) != 100) return 53;
+    if (DIGITS(other_arm) != 11) return 54;
+    if (DIGITS(of_both) != 100) return 55;
+    if (DIGITS(member) != 100) return 56;
+    if (DIGITS(member_of_call) != 100) return 57;
+    if (DIGITS(not_member) != 11) return 58;
+    if (DIGITS(either) != 111) return 59;
+    if (DIGITS(neither) != 1) return 60;
+    if (DIGITS(sum) != 100) return 61;
+    if (DIGITS(size_is) != 100) return 62;
+    if (DIGITS(size_member) != 100) return 63;
+    if (DIGITS(nested) != 100) return 64;
+    if (DIGITS(nested_member) != 100) return 65;
+    if (DIGITS(nested_not) != 11) return 66;
+    if (DIGITS(nested_value) != 11) return 67;
+    if (DIGITS(by_concept) != 11) return 68;
+    if (Members<int>().f() != 0 || Members<char>().f() != 1) return 69;
+    if (NOEXCEPT(n_object) != 100) return 70;
+    if (NOEXCEPT(n_braces) != 100) return 71;
+    if (NOEXCEPT(n_not) != 11) return 72;
+    if (NOEXCEPT(n_member) != 100) return 73;
+    if (NOEXCEPT(n_cast) != 100) return 74;
+    if (NOEXCEPT(n_either) != 110) return 75;
+    if (NOEXCEPT(n_size) != 100) return 76;
+    // An object that is made is not named by its class.
+    if (!Counted().value || Counted::made != 1) return 77;
+    return 42;
+}
