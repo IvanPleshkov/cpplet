@@ -1,0 +1,79 @@
+// A requirement or a signature that calls a NAMED member function asks what the call itself asks:
+// which functions the object can be used for ([over.match.funcs.general]/4), and which of them is
+// the best one for the object and for the arguments ([over.match.best.general]/2).
+template <class T> T&& dv();
+template <class T, class U> concept Calls = requires(T&& t, U&& u) { static_cast<T&&>(t).g(static_cast<U&&>(u)); };
+template <class T, class U> concept Calls2 = requires(T&& t, U&& u) { static_cast<T&&>(t).g(u, u); };
+template <class T, class U, class = void> struct Sig { static constexpr bool value = false; };
+template <class T, class U> struct Sig<T, U, decltype((void)dv<T>().g(dv<U>()))> { static constexpr bool value = true; };
+template <class T, class U> constexpr bool both() { return Calls<T, U> && Sig<T, U>::value; }
+template <class T, class U> constexpr bool none() { return !Calls<T, U> && !Sig<T, U>::value; }
+
+struct Plain { char g(int); };
+struct Cv { char g(int) const; char g(int) volatile; };
+struct RefTie { char g(int&); int g(int); };
+struct TemplateTie { template <class T> char g(T); template <class T> int g(T&); };
+struct Pack { template <class... T> char g(const T&...); template <class T> int g(T&&) const; };
+struct Ellipsis { char g(...); };
+struct EllipsisAfter { char g(int, ...); int g(...); };
+struct Conflict { template <class T> char g(T&&, T); };
+struct Conflict2 { template <class T> char g(T*, T); };
+struct Lvalue { char g(int) &; };
+struct Rvalue { char g(int) &&; int g(int) const&; };
+struct Derived : Plain { using Plain::g; int g(long); };
+struct Null { template <class T> char g(T*, T*); };
+
+template <class T> concept CallsNull = requires(T& t, int* p) { t.g(p, nullptr); };
+template <class T> concept CallsPointer = requires(T& t, int* p) { t.g(p, p); };
+template <class T> concept CallsPointerInt = requires(T& t, int* p) { t.g(p, p); } || requires(T& t, int* p, int i) { t.g(p, i); };
+
+struct Run {
+    int g(int) const { return 1; }
+    int g(int) volatile { return 2; }
+};
+
+int main() {
+    if (!both<Plain&, int>()) return 50;
+    // The object is volatile, and the function is not.
+    if (!none<volatile Plain&, int>()) return 51;
+    if (!none<const Plain&, int>()) return 52;
+    // `const` and `volatile`: neither is better for an object that is neither.
+    if (!none<Cv&, int>()) return 53;
+    if (!both<const Cv&, int>()) return 54;
+    if (!both<volatile Cv&, int>()) return 55;
+    if (!none<const volatile Cv&, int>()) return 56;
+    // `int&` and `int` for an lvalue, one of them for an rvalue.
+    if (!none<RefTie&, int&>()) return 57;
+    if (!both<RefTie&, int>()) return 58;
+    if (!none<TemplateTie&, int&>()) return 59;
+    if (!both<TemplateTie&, int>()) return 60;
+    // One function is better for the object, the other one for the argument.
+    if (!none<Pack&, int>()) return 61;
+    if (!both<const Pack&, int>()) return 62;
+    // An ellipsis takes the argument, and is worse than a parameter.
+    if (!both<Ellipsis&, int>()) return 63;
+    if (!none<const Ellipsis&, int>()) return 64;
+    if (!both<EllipsisAfter&, int>()) return 65;
+    if (sizeof(dv<EllipsisAfter&>().g(1)) != 1) return 66;
+    // One parameter deduced as two types.
+    if (Calls2<Conflict&, int&>) return 67;
+    if (CallsPointerInt<Conflict&>) return 68;
+    if (CallsPointer<Conflict2&>) return 69;
+    if (!CallsPointerInt<Conflict2&>) return 70;
+    if (CallsNull<Null&>) return 71;
+    if (!CallsPointer<Null&>) return 72;
+    // What the object is: an lvalue or an rvalue.
+    if (!both<Lvalue&, int>()) return 73;
+    if (!none<Lvalue, int>()) return 74;
+    if (!both<Rvalue, int>()) return 75;
+    if (sizeof(dv<Rvalue>().g(1)) != 1) return 76;
+    if (sizeof(dv<Rvalue&>().g(1)) != sizeof(int)) return 77;
+    if (!both<Derived&, int>()) return 78;
+    if (!both<Derived&, long>()) return 79;
+    if (!none<Derived&, unsigned>()) return 80;
+    const Run c;
+    volatile Run v;
+    if (c.g(1) != 1) return 81;
+    if (v.g(1) != 2) return 82;
+    return 42;
+}

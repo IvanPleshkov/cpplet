@@ -2382,9 +2382,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                             if (pl.kind != NodeKind::ParamList) continue;
                             int pc = 0;
                             int pc_min = 0;
-                            bool variadic = false;
+                            bool variadic = false, ellipsis = false;
                             for (const auto& p : pl.children) {
                                 if (!p) continue;
+                                ellipsis |= p->kind == NodeKind::VariadicEllipsis;
                                 if (p->kind == NodeKind::ParamDecl) {
                                     if (p->is_pack) variadic = true;
                                     ++pc;
@@ -2398,7 +2399,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                                     any_match = true;
                                     break;
                                 }
-                            } else if (n_args >= pc_min && n_args <= pc) {
+                            } else if (n_args >= pc_min && (n_args <= pc || ellipsis)) {
                                 any_match = true;
                                 break;
                             }
