@@ -192,8 +192,14 @@ public:
         // definition; the DECL-only path was insufficient.
         bool is_deleted = false;
         std::string_view deleted_reason;
-        if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)
-            && is_kw(peek(p, after_pg, 1), KeywordId::Delete)) {
+        const Node* const after_assign = is_punct(p.children[after_pg].get(), PunctuatorId::Assign)
+            ? peek(p, after_pg, 1) : nullptr;
+        const bool is_pure_virtual = after_assign && after_assign->kind == NodeKind::IntegerLit
+            && after_assign->int_value == 0;   // `virtual operator int() = 0;`
+        if (is_pure_virtual) {
+            after_pg = index_alive_offset(p, after_pg, 2);
+            if (after_pg == SIZE_MAX) return {};
+        } else if (is_kw(after_assign, KeywordId::Delete)) {
             is_deleted = true;
             after_pg = index_alive_offset(p, after_pg, 2);
             if (after_pg == SIZE_MAX) return {};
@@ -209,7 +215,7 @@ public:
         }
         const Node* term = p.children[after_pg].get();
         const bool is_def = (term && term->kind == NodeKind::Block);
-        if (!is_def && !is_punct(term, PunctuatorId::Semicolon)) return {};
+        if (is_def ? is_pure_virtual : !is_punct(term, PunctuatorId::Semicolon)) return {};
         // Out-of-line, only the definition exists: a bare
         // `S::operator int();` is not a declaration of anything, and
         // claiming it would swallow a genuine qualified call statement.
@@ -272,6 +278,7 @@ public:
         rep->is_volatile_method = is_volatile;
         rep->is_noexcept = spec_noexcept;
         rep->is_deleted = is_deleted;
+        rep->is_pure_virtual = is_pure_virtual;
         rep->deleted_reason = deleted_reason;
         rep->children.push_back(std::move(ret));
         if (folded) {

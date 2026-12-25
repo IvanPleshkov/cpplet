@@ -1,0 +1,76 @@
+// A trait that asks for a complete class reads the specialization or the instance that a template-id
+// names, not the primary template, and so do the bases and the members of the class.
+template <class T> struct A { int a; virtual void f() = 0; };
+template <> struct A<int> { };
+template <> struct A<char> { int a; private: int b; };
+template <> struct A<long> final { int a; };
+template <class T> struct B { int a; };
+template <> struct B<int> { B(int); };
+template <class T> struct B<T*> { virtual void f(); };
+template <> struct B<char> { virtual void f() = 0; };
+template <> struct B<short> { virtual ~B(); };
+
+struct Da : A<int> { };
+struct Db : B<int*> { };
+struct Dc : B<char> { };
+struct Dd : B<short> { };
+struct De : A<short> { void f(); };
+template <class T> struct Df : B<T> { int b; };
+struct Ma { B<int*> m; };
+struct Mb { A<char> m; };
+struct Mc { B<long> m[2]; };
+template <class T> struct Md { B<T> m; };
+template <class T> using Alias = B<T*>;
+struct Has { using type = A<int>; template <class U> using re = B<U>; };
+template <int N> struct Y { };
+template <> struct Y<0> { virtual void f() = 0; };
+template <int N> struct X : Y<N> { };
+template <class T> struct Fn;   // the primary template has no body
+template <class R, class... A> struct Fn<R(A...)> { Fn(int); };
+
+struct Pure { virtual void f(int) = 0; };
+struct Hides : Pure { void f(long); };
+struct Const : Pure { void f(int) const; };
+typedef int I;
+struct Overrides : Pure { void f(const I); };
+struct Call { virtual int operator()(int) = 0; };
+struct Calls : Call { int operator()(int); };
+
+template <class T> constexpr int traits = __is_abstract(T) * 1 + __is_polymorphic(T) * 2 + __is_aggregate(T) * 4
+    + __is_empty(T) * 8 + __is_final(T) * 16 + __is_standard_layout(T) * 32 + __has_virtual_destructor(T) * 64;
+
+int main() {
+    if (traits<A<int>> != 4 + 8 + 32) return 50;
+    if (traits<A<char>> != 0) return 51;
+    if (traits<A<long>> != 4 + 16 + 32) return 52;
+    if (traits<A<short>> != 1 + 2) return 53;
+    if (traits<B<int>> != 8 + 32) return 54;
+    if (traits<B<int*>> != 2 || traits<const B<int*>> != 2) return 55;
+    if (traits<B<char>> != 1 + 2) return 56;
+    if (traits<B<short>> != 2 + 64) return 57;
+    if (traits<B<long>> != 4 + 32) return 58;
+    if (traits<Da> != 4 + 8 + 32) return 59;
+    if (traits<Db> != 2) return 60;
+    if (traits<Dc> != 1 + 2) return 61;
+    if (traits<Dd> != 2 + 64) return 62;
+    if (traits<De> != 2) return 63;
+    if (traits<Df<int>> != 4 + 32 || traits<Df<long>> != 4) return 64;
+    if (traits<Df<int*>> != 2 || traits<Df<char>> != 1 + 2) return 65;
+    if (traits<Ma> != 4 || traits<Mb> != 4) return 66;
+    if (traits<Mc> != 4 + 32) return 67;
+    if (traits<Md<int>> != 4 + 32 || traits<Md<int*>> != 4) return 68;
+    if (traits<Alias<int>> != 2) return 69;
+    if (traits<Has::type> != 4 + 8 + 32 || traits<Has::re<int*>> != 2) return 70;
+    if (traits<X<0>> != 1 + 2 || traits<X<1>> != 4 + 8 + 32) return 71;
+    if (!__is_abstract(Hides) || !__is_abstract(Const) || __is_abstract(Overrides)) return 72;
+    if (!__is_abstract(Call) || __is_abstract(Calls)) return 73;
+    if (traits<Fn<int(int)>> != 8 + 32 || __is_aggregate(Fn<void()>)) return 76;
+    int n = 0;
+    auto plain = [] { };
+    auto copies = [n] { return n; };
+    auto refers = [&n] { return n; };
+    if (traits<decltype(plain)> & 4 || traits<decltype(copies)> & 4 || traits<decltype(refers)> & 4) return 74;
+    if (!__is_constructible(decltype(plain)) || __is_constructible(decltype(copies))
+        || __is_constructible(decltype(refers))) return 75;
+    return 42;
+}

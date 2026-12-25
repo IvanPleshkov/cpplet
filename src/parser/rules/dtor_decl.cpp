@@ -27,7 +27,7 @@ public:
         if (!is_func_param_paren(pg)) return {};
 
         // Optional `= default` / `= delete` for defaulted / deleted
-        // destructors (C++11+).
+        // destructors (C++11+), `= 0` for a pure virtual one.
         std::size_t after_pg = index_alive_offset(p, i, 3);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
         // Optional `noexcept` / `throw(...)` exception spec.
@@ -57,10 +57,15 @@ public:
         }
         bool is_deleted = false;
         bool is_defaulted = false;
+        bool is_pure_virtual = false;
         std::string_view deleted_reason;
         if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)) {
             const Node* rhs = peek(p, after_pg, 1);
-            if (is_kw(rhs, KeywordId::Default)
+            if (rhs && rhs->kind == NodeKind::IntegerLit && rhs->int_value == 0) {   // `virtual ~B() = 0;`
+                is_pure_virtual = true;
+                after_pg = index_alive_offset(p, after_pg, 2);
+                if (after_pg == static_cast<std::size_t>(-1)) return {};
+            } else if (is_kw(rhs, KeywordId::Default)
                 || is_kw(rhs, KeywordId::Delete)) {
                 if (rhs->keyword_id == KeywordId::Default) is_defaulted = true;
                 if (rhs->keyword_id == KeywordId::Delete) is_deleted = true;
@@ -91,6 +96,7 @@ public:
         rep->is_noexcept = spec_noexcept;
         rep->is_final = dtor_is_final;
         rep->is_defaulted = is_defaulted;
+        rep->is_pure_virtual = is_pure_virtual;
         rep->is_deleted = is_deleted;
         rep->deleted_reason = deleted_reason;
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));

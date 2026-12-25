@@ -22,13 +22,18 @@ bool operands_provably_refused(const Node& e, SymbolTable& st, const Scope* scop
 // with several, or a member function that is not called?
 bool names_no_one_function(const Node& e, SymbolTable& st, const Scope* scope);
 
+// Do two member functions of one name agree in the parameters and in the qualifiers of `*this`
+// ([class.virtual]/2)? True also where a type is not read.
+bool may_override(const Node& by, const Scope* scope, const Node& virtual_fn, const Scope* virtual_scope,
+                  SymbolTable& st);
+
 // Is `type` a class, or an instance of a class template, that is declared and nowhere defined?
 bool type_is_only_declared(const Node& type, SymbolTable& st, const Scope* scope);
 
 namespace semantics {
 // Defined in intrinsics.cpp ([class.abstract], [class.virtual]).
-bool class_is_abstract(const Declaration& cls);
-bool class_is_polymorphic(const Declaration& cls);
+bool class_is_abstract(const Declaration& cls, SymbolTable& st, bool& waits);
+bool class_is_polymorphic(const Declaration& cls, SymbolTable& st, bool& waits);
 // A base or a member has no default constructor to be called ([class.default.ctor]/2.4).
 bool class_lacks_default_init(const Node& type, SymbolTable& st, const Scope* scope, bool& waits);
 // Why `T x;` and `new T` are ill-formed: a const object is left without a value ([dcl.init.general]/8),

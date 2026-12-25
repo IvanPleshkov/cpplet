@@ -62,6 +62,13 @@ public:
         : st_(st), registry_(st.instance_registry()), scope_(scope), definition_point_(definition_point),
           waits_(waits) {}
 
+    // [class.virtual]/2: one name, parameter-type-list, cv- and ref-qualifier.
+    bool overrides(const Node& by, const Scope* scope, const Node& virtual_fn, const Scope* virtual_scope) {
+        return by.keyword_id == virtual_fn.keyword_id && by.is_volatile_method == virtual_fn.is_volatile_method
+            && by.punct_id == virtual_fn.punct_id
+            && same_parameters(by, scope, virtual_fn, virtual_scope, /*qualifiers=*/true);
+    }
+
     bool refused(const Node& e) {
         if (e.is_dependent || e.children.empty() || !e.children[0]) return false;
         if (e.resolved_decl) {   // `f(x)` for a variable `f`, `A()` and `E(x)` for a type
@@ -203,8 +210,10 @@ public:
 
 private:
     static std::vector<const Node*> parameter_types(const Declaration& function) {
+        return parameter_types(*function.ast_node);
+    }
+    static std::vector<const Node*> parameter_types(const Node& fn) {
         std::vector<const Node*> out;
-        const Node& fn = *function.ast_node;
         const Node* const list = (fn.kind == NodeKind::FuncDef || fn.kind == NodeKind::FuncDecl) && fn.children.size() > 2
             ? fn.children[2].get() : nullptr;
         for (std::size_t i = 0; list && i < list->children.size(); ++i) {
@@ -215,13 +224,21 @@ private:
         return out;
     }
     bool same_parameters(const Declaration& a, const Declaration& b) {   // `true` where that is not read
+        return same_parameters(*a.ast_node, a.owning_scope, *b.ast_node, b.owning_scope, /*qualifiers=*/false);
+    }
+    bool same_parameters(const Node& a, const Scope* in_a, const Node& b, const Scope* in_b, bool qualifiers) {
         const std::vector<const Node*> x = parameter_types(a), y = parameter_types(b);
         if (x.size() != y.size()) {   // `(void)`
             const Node* const one = x.size() + y.size() == 1 ? (x.empty() ? y[0] : x[0]) : nullptr;
-            return one && view(*one, a.owning_scope).kind == Kind::Void;
+            return one && view(*one, in_a).kind == Kind::Void;
         }
-        for (std::size_t i = 0; i < x.size(); ++i)
-            if (x[i] && y[i] && similar(view(*x[i], a.owning_scope), view(*y[i], b.owning_scope)) == false) return false;
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            if (!x[i] || !y[i]) continue;
+            const TypeView v = view(*x[i], in_a), w = view(*y[i], in_b);
+            if (similar(v, w) == false) return false;
+            if (qualifiers && v.kind != Kind::Unknown && w.kind != Kind::Unknown
+                && (v.ref != w.ref || (v.ref != TypeView::None && v.is_const != w.is_const))) return false;
+        }
         return true;
     }
 
@@ -607,7 +624,7 @@ private:
         if (to.kind == Kind::Unknown || (to.kind == Kind::Void && to.ref == TypeView::None)) return makes_what_is_only_declared(to);
         if (to.ref == TypeView::None && to.kind == Kind::Function) return true;
         if (to.ref == TypeView::None && to.kind == Kind::Array) return array_refuses(to, from);
-        if (to.ref == TypeView::None && to.kind == Kind::Class && semantics::class_is_abstract(*to.named)) return true;
+        if (to.ref == TypeView::None && to.kind == Kind::Class && semantics::class_is_abstract(*to.named, st_, waits_)) return true;
         if (from.function_set)
             return to.kind == Kind::Arithmetic || to.kind == Kind::Enum || to.kind == Kind::Null
                 || (to.kind == Kind::Pointer && under(to).kind != Kind::Function && under(to).kind != Kind::Unknown);
@@ -730,7 +747,7 @@ private:
         if (drops_cv(s, t) || (reference && to.ref == TypeView::LValue && f.ref == TypeView::RValue)) return true;
         if (t.kind == Kind::Class
             && (same_named(s, t) || concrete_base_relation(s.named, t.named, st_) != BaseRelation::None)) return false;
-        return bases_read(s) && !semantics::class_is_polymorphic(*s.named);
+        return bases_read(s) && !semantics::class_is_polymorphic(*s.named, st_, waits_);
     }
 
     bool named_cast_refused(const Node& e) {
@@ -769,7 +786,7 @@ private:
 
     // `T()`, `T{}`, `new T`: not from nothing.
     bool default_refused(const TypeView& cls, bool braced) {
-        if (semantics::class_is_abstract(*cls.named)) return true;
+        if (semantics::class_is_abstract(*cls.named, st_, waits_)) return true;
         if (!construction_access_known(*cls.named)
             || (braced && (semantics::is_aggregate_class(cls.named) || class_may_take_a_list(*cls.named, st_))))
             return false;
@@ -830,7 +847,7 @@ private:
                    return !a || a->is_pack || a->kind == NodeKind::PackExpansion; })) return true;
         if (args.size() != 1 || !args[0] || args[0]->is_pack || args[0]->kind == NodeKind::PackExpansion
             || args[0]->kind == NodeKind::InitList) return false;
-        if (to.ref == TypeView::None && to.kind == Kind::Class && semantics::class_is_abstract(*to.named)) return true;
+        if (to.ref == TypeView::None && to.kind == Kind::Class && semantics::class_is_abstract(*to.named, st_, waits_)) return true;
         const Operand from = operand(*args[0]);
         if (!braced) return to.kind != Kind::Class || to.ref != TypeView::None ? cast_refused(target, from) : false;
         if (to.kind == Kind::Void) return true;
@@ -934,7 +951,7 @@ private:
         const bool braced = init && init->kind != NodeKind::ArgList;
         if (to.kind == Kind::Array && destructor_refused(element)) return true;   // [expr.new]/24
         if (element.kind == Kind::Class) {
-            if (semantics::class_is_abstract(*element.named)) return true;
+            if (semantics::class_is_abstract(*element.named, st_, waits_)) return true;
             // A constructor alone is called; the traits ask for the destructor too.
             const std::optional<bool> destroyed = semantics::destructor_callable(*element.core, st_, scope_, false);
             if (destroyed != true)
@@ -969,7 +986,7 @@ private:
         const TypeView& f = from.view;
         if (f.kind == Kind::Void) return true;
         if (f.kind != Kind::Class) return false;
-        return semantics::class_is_abstract(*f.named)
+        return semantics::class_is_abstract(*f.named, st_, waits_)
             || (semantics::destructor_callable(*f.core, st_, scope_, false) == true
                 && initialises(*f.core, view(*f.core), from) == false);
     }
@@ -1616,6 +1633,12 @@ private:
 bool type_is_only_declared(const Node& type, SymbolTable& st, const Scope* scope) {
     bool waits = false;
     return OperandChecks(st, scope, nullptr, waits).names_what_is_only_declared(type);
+}
+
+bool may_override(const Node& by, const Scope* scope, const Node& virtual_fn, const Scope* virtual_scope,
+                  SymbolTable& st) {
+    bool waits = false;
+    return OperandChecks(st, scope, nullptr, waits).overrides(by, scope, virtual_fn, virtual_scope);
 }
 
 bool names_no_one_function(const Node& e, SymbolTable& st, const Scope* scope) {

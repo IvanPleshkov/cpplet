@@ -1,0 +1,42 @@
+// A destructor and a conversion function may be pure ([class.abstract]/2): `= 0` after `~B()` and after
+// `operator int()`. A pure destructor is defined all the same, and an implicit one overrides it.
+// One overrider of a function of a virtual base is final on every path ([class.virtual]/2).
+struct B { virtual ~B() = 0; virtual int f() { return 1; } int n = 5; };
+int log = 0;
+B::~B() { log = log * 10 + 1; }
+struct D : B { ~D() { log = log * 10 + 2; } int f() { return 2; } };
+struct D0 : B { int f() { return 3; } };
+struct C { virtual operator int() = 0; virtual explicit operator bool() const = 0; virtual operator const char*() const noexcept = 0; };
+struct E : C { operator int() { return 7; } explicit operator bool() const { return true; } operator const char*() const noexcept { return "x"; } };
+template <class T> struct Q { virtual ~Q() = 0; virtual operator T() const = 0; };
+template <class T> Q<T>::~Q() { log = log * 10 + 3; }
+struct R : Q<int> { operator int() const { return 9; } };
+struct S { virtual ~S() noexcept = 0; };
+inline S::~S() noexcept { log = log * 10 + 4; }
+struct U : S { };
+struct V { virtual void f() = 0; };
+struct L : virtual V { void f() { log = log * 10 + 5; } };
+struct M : virtual V { };
+struct W : M, L { };
+int main() {
+    B* p = new D; int r = p->f(); delete p;
+    if (r != 2 || log != 21) return 50;
+    log = 0; p = new D0; r = p->f(); delete p;
+    if (r != 3 || log != 1) return 51;
+    E e; C& c = e;
+    if (int(c) != 7) return 52;
+    if (!c) return 53;
+    const char* s = c;
+    if (s[0] != 'x') return 54;
+    log = 0;
+    { R x; Q<int>& q = x; if (q != 9) return 55; }
+    if (log != 3) return 56;
+    { U u; }
+    if (log != 34) return 57;
+    log = 0;
+    { W w; V& v = w; v.f(); }
+    if (log != 5) return 58;
+    if (__is_abstract(W) || !__is_abstract(M) || !__is_abstract(B) || __is_abstract(D0) || !__is_abstract(C) || __is_abstract(E)) return 59;
+    if (!__is_abstract(Q<int>) || __is_abstract(R) || !__is_abstract(S) || __is_abstract(U)) return 60;
+    return 42;
+}

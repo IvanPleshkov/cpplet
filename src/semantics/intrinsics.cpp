@@ -752,6 +752,10 @@ struct ClassFlavour {
     const Declaration* decl = nullptr; // the class Declaration, for base walks
 };
 
+ClassFlavour flavour_of(const Declaration* d);
+bool names_template_specialization(const Node& type);
+bool null_base_awaits_specialization(const Declaration& cls, const std::vector<const Declaration*>& concrete);
+
 ClassFlavour classify(const Node& arg_type,
                        SymbolTable& st,
                        Scope* from_scope) {
@@ -776,11 +780,12 @@ ClassFlavour classify(const Node& arg_type,
         lookup_target = t->children[0].get();
     }
 
-    const Declaration* d = resolve_type_name(*lookup_target, st, from_scope);
-    if (!d) return cf;
-    if (d->kind != DeclKind::Type) return cf;
-    if (!d->ast_node) return cf;
+    return flavour_of(resolve_type_name(*lookup_target, st, from_scope));
+}
 
+ClassFlavour flavour_of(const Declaration* d) {
+    ClassFlavour cf;
+    if (!d || d->kind != DeclKind::Type || !d->ast_node) return cf;
     const Node& decl_ast = *d->ast_node;
     cf.decl = d;
     if (decl_ast.kind == NodeKind::ClassDecl) {
@@ -803,6 +808,22 @@ ClassFlavour classify(const Node& arg_type,
                           || decl_ast.keyword_id == KeywordId::Struct);
     }
     return cf;
+}
+
+// The same for a type that has to be complete: the specialization or the instance a template-id
+// names, not the primary template. `waits` is set where it is not made yet, and the primary
+// stands for it.
+ClassFlavour classify_made(const Node& type, SymbolTable& st, const Scope* scope, bool* waits) {
+    const ClassFlavour named = classify(type, st, const_cast<Scope*>(scope));
+    const Node* const t = unwrap_type(&type);
+    if (!t || !names_template_specialization(*t)) return named;
+    const Declaration* const made = class_instance_for_type(*t, st, scope, st.instance_registry());
+    if (made && !made->template_decl_node && !made->is_template) return flavour_of(made);
+    if (waits && named.decl) {
+        *waits = true;
+        if (t->kind == NodeKind::TemplateId) (void)request_class_instance(*t, st);
+    }
+    return named;
 }
 
 // `peel_member`, `is_ctor_node`, `class_body_of`, `has_virtual_member`,
@@ -970,79 +991,98 @@ bool body_makes_nonempty(const Node& body) {
     return count_own_fields(body) > 0 || has_virtual_member(body);
 }
 
-// Collect member-function names from a class body that are either pure-
-// virtual (`pure==true`) or non-pure declarations/definitions
-// (`pure==false`, i.e. potential overriders). FuncDecl/FuncDef name is
-// children[1] (a NameRef); a wrapping DeclModifierList is peeled.
-void gather_func_names(const Node& body, bool pure,
-                       std::vector<std::string_view>& out) {
-    for (const auto& c : body.children) {
-        if (!c) continue;
-        const Node* probe = c.get();
-        if (probe->kind == NodeKind::DeclModifierList
-            && !probe->children.empty()) {
-            probe = probe->children.back().get();
-        }
-        if (!probe) continue;
-        if (probe->kind != NodeKind::FuncDecl
-            && probe->kind != NodeKind::FuncDef) continue;
-        if (probe->is_pure_virtual != pure) continue;
-        if (probe->children.size() < 2 || !probe->children[1]) continue;
-        const Node* nm = probe->children[1].get();
-        if (nm->kind == NodeKind::NameRef) out.push_back(nm->text);
-    }
+// The direct bases of a class. `Declaration::bases` records the primary template for a base written as
+// a template-id (CB-211); this is the specialization or the instance the base names. `waits` is set
+// where it is not made yet, and the primary stands for it.
+std::vector<const Declaration*> bases_made(const Declaration& d, SymbolTable& st, bool* waits) {
+    std::vector<const Declaration*> out = concrete_member_bases(&d, st, st.instance_registry());
+    if (waits && (null_base_awaits_specialization(d, out)
+                  || std::any_of(out.begin(), out.end(), [](const Declaration* b) { return b && b->template_decl_node; })))
+        *waits = true;
+    return out;
 }
 
-// name → "is still pure-virtual here", folded over one hierarchy.
-using AbstractStates = std::vector<std::pair<std::string_view, bool>>;
-
-void set_abstract_state(AbstractStates& states,
-                        std::string_view name, bool pure) {
-    for (auto& e : states) {
-        if (e.first == name) { e.second = pure; return; }
-    }
-    states.emplace_back(name, pure);
+// The class and every base of it, each once (the primaries of recursive templates form cycles, #1625).
+void collect_hierarchy(const Declaration* d, SymbolTable& st, bool* waits, std::vector<const Declaration*>& out) {
+    if (!d || std::find(out.begin(), out.end(), d) != out.end()) return;
+    out.push_back(d);
+    for (const Declaration* base : bases_made(*d, st, waits)) collect_hierarchy(base, st, waits, out);
 }
 
-// Fold the hierarchy's virtual member functions into one name → is-pure
-// map. Bases are folded BEFORE the class's own body so the most-derived
-// declaration of a name wins: overriding only ever happens downwards
-// ([class.abstract]/4), so a derived class re-declaring an inherited
-// function `= 0` becomes abstract again, and a base's non-pure
-// definition never "un-pures" a derived class's pure declaration.
-// Within one body the pure declarations are applied last, so a
-// same-named non-pure overload can't mask a pure one.
-void collect_abstract_states(const Declaration* d, AbstractStates& states,
-                             int depth = 0) {
-    // #1625 — bounded like its siblings below (`count_data_carriers`,
-    // `collect_bases`): the base graph can hold a cycle through two
-    // primaries (CB-211). A bound, not a visited set, so a diamond
-    // keeps visiting its shared base on both paths exactly as before.
+bool any_in_hierarchy(const Declaration* d, bool (*pred)(const Node&), SymbolTable& st, bool* waits) {
+    std::vector<const Declaration*> classes;
+    collect_hierarchy(d, st, waits, classes);
+    return std::any_of(classes.begin(), classes.end(), [&](const Declaration* c) {
+        const Node* const body = class_body_of(c);
+        return body && pred(*body); });
+}
+
+// A pure virtual function of a hierarchy, and the last declaration that overrides it. A function of a
+// virtual base is one function on all the paths to it (`shared`).
+struct FinalOverrider { const Node* function; const Scope* scope; const Node* origin; bool shared; };
+
+std::vector<bool> virtual_bases(const Node& class_decl) {   // for each base specifier
+    std::vector<bool> out;
+    for (const auto& c : class_decl.children) {
+        if (c && c->kind == NodeKind::BaseSpec) out.push_back(c->int_value == 1);
+        if (c && c->kind == NodeKind::BaseSpecList)
+            for (const auto& b : c->children)
+                if (b && b->kind == NodeKind::BaseSpec) out.push_back(b->int_value == 1);
+    }
+    return out;
+}
+
+// `d`'s own functions after those of its bases: each overrides what it agrees with ([class.virtual]/2),
+// and a destructor, the implicit one too, the destructors of the bases.
+void collect_overriders(const Declaration* d, std::vector<FinalOverrider>& last,
+                        SymbolTable& st, bool* waits, int depth = 0) {
+    // The primaries of recursive templates form cycles (#1625).
     if (!d || depth > 16) return;
-    for (const Declaration* base : d->bases) {
-        collect_abstract_states(base, states, depth + 1);
+    const Node* const body = class_body_of(d);
+    if (!body) return;
+    const std::vector<const Declaration*> bases = bases_made(*d, st, waits);
+    const std::vector<bool> is_virtual = virtual_bases(*d->ast_node);
+    for (std::size_t i = 0; i < bases.size(); ++i) {
+        const std::size_t before = last.size();
+        collect_overriders(bases[i], last, st, waits, depth + 1);
+        if (is_virtual.size() == bases.size() && is_virtual[i])
+            for (std::size_t k = before; k < last.size(); ++k) last[k].shared = true;
     }
-    if (const Node* body = class_body_of(d)) {
-        std::vector<std::string_view> pure, plain;
-        gather_func_names(*body, /*pure=*/true, pure);
-        gather_func_names(*body, /*pure=*/false, plain);
-        for (std::string_view n : plain) set_abstract_state(states, n, false);
-        for (std::string_view n : pure) set_abstract_state(states, n, true);
+    // An overrider on one path to a virtual base is the final one on the others ([class.virtual]/2).
+    std::vector<const Node*> overridden;
+    for (const FinalOverrider& f : last)
+        if (f.shared && f.function != f.origin) overridden.push_back(f.origin);
+    last.erase(std::remove_if(last.begin(), last.end(), [&](const FinalOverrider& f) {
+        return f.shared && f.function == f.origin
+            && std::find(overridden.begin(), overridden.end(), f.origin) != overridden.end(); }), last.end());
+    last.erase(std::remove_if(last.begin(), last.end(),
+                              [](const FinalOverrider& f) { return is_dtor_node(*f.function); }), last.end());
+    const auto name_of = [](const Node& fn) {
+        return is_dtor_node(fn) || fn.children.size() < 2 ? nullptr : fn.children[1].get();
+    };
+    for (const NodePtr& child : body->children) {
+        const Node* const fn = child ? peel_member(child.get()) : nullptr;
+        if (!fn || (!is_dtor_node(*fn) && fn->kind != NodeKind::FuncDecl && fn->kind != NodeKind::FuncDef)) continue;
+        const Node* const name = name_of(*fn);
+        if (!is_dtor_node(*fn) && !name) continue;
+        for (FinalOverrider& f : last) {
+            const Node* const other = name_of(*f.function);
+            if (!name || !other || name->kind != other->kind
+                || !(name->kind == NodeKind::OperatorName ? same_operator_name(*name, *other)
+                                                          : name->kind == NodeKind::NameRef && name->text == other->text)
+                || !may_override(*fn, d->introduced_scope, *f.function, f.scope, st)) continue;
+            f.function = fn;
+            f.scope = d->introduced_scope;
+        }
+        if (fn->is_pure_virtual) last.push_back({fn, d->introduced_scope, fn, false});
     }
 }
 
-// A class is abstract if some pure-virtual function — declared here or
-// inherited — is not overridden by a non-pure declaration in a MORE
-// DERIVED class ([class.abstract]). Override detection is name-based;
-// cpplet's traits don't model full signatures, which is adequate for
-// the common one-override-per-name case.
-bool hierarchy_is_abstract(const Declaration* d) {
-    AbstractStates states;
-    collect_abstract_states(d, states);
-    for (const auto& e : states) {
-        if (e.second) return true;
-    }
-    return false;
+// Has the class a virtual function whose final overrider is pure ([class.abstract]/4)?
+bool hierarchy_is_abstract(const Declaration* d, SymbolTable& st, bool* waits = nullptr) {
+    std::vector<FinalOverrider> last;
+    collect_overriders(d, last, st, waits);
+    return std::any_of(last.begin(), last.end(), [](const FinalOverrider& f) { return f.function->is_pure_virtual; });
 }
 
 // --- [class.prop]/3: standard-layout ---------------------------------
@@ -1064,13 +1104,13 @@ bool hierarchy_is_abstract(const Declaration* d) {
 // does for any member type it cannot resolve.
 
 bool class_is_standard_layout(const Declaration* d, SymbolTable& st,
-                              int depth);
+                              int depth, bool* waits);
 
 // Is `type_node` — as spelled in a member declaration — a standard-layout
 // type? Scalars, pointers and enums are; arrays are iff their element is;
 // references never are ([class.prop]/3.1); class types recurse.
-bool type_is_standard_layout(const Node& type_node, SymbolTable& st,
-                             int depth) {
+bool type_is_standard_layout(const Node& type_node, SymbolTable& st, const Scope* scope,
+                             int depth, bool* waits) {
     if (depth > 16) return true;
     const Node* t = peel_type_alias_global(&type_node);
     // Strip cv and descend through array levels: `const P arr[3]` is
@@ -1088,10 +1128,10 @@ bool type_is_standard_layout(const Node& type_node, SymbolTable& st,
     }
     if (!t) return true;
     if (t->kind == NodeKind::ReferenceType) return false;
-    ClassFlavour cf = classify(*t, st, nullptr);
+    ClassFlavour cf = classify_made(*t, st, scope, waits);
     if (cf.kind == ClassFlavour::ClassOrStruct
         || cf.kind == ClassFlavour::Union) {
-        return class_is_standard_layout(cf.decl, st, depth + 1);
+        return class_is_standard_layout(cf.decl, st, depth + 1, waits);
     }
     // Builtin / pointer / enum / unresolved: standard-layout (or
     // unknown, and this trait errs permissive).
@@ -1103,14 +1143,14 @@ bool type_is_standard_layout(const Node& type_node, SymbolTable& st,
 // members to be declared in the SAME class, so more than one carrier
 // disqualifies — that is what makes `struct D : B { int y; }` with a
 // non-empty `B` not standard-layout while an empty base is fine.
-std::size_t count_data_carriers(const Declaration* d, int depth) {
+std::size_t count_data_carriers(const Declaration* d, SymbolTable& st, int depth) {
     if (!d || depth > 16) return 0;
     std::size_t n = 0;
     if (const Node* body = class_body_of(d)) {
         if (count_own_fields(*body) > 0) n = 1;
     }
-    for (const Declaration* base : d->bases) {
-        n += count_data_carriers(base, depth + 1);
+    for (const Declaration* base : bases_made(*d, st, nullptr)) {
+        n += count_data_carriers(base, st, depth + 1);
     }
     return n;
 }
@@ -1989,6 +2029,11 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
                               const Declaration* user, bool is_base, bool* waits) {
     const Node* const body = class_body_of(cls);
     if (!body || depth > 32 || cls->is_template || cls->template_decl_node) return false;
+    if (is_closure_class_decl(*cls->ast_node)) {   // [expr.prim.lambda.closure]/15
+        std::vector<DataMember> captures;
+        collect_data_members(*body, captures);
+        return closure_has_lambda_capture(*cls->ast_node, !captures.empty());
+    }
     const Scope* scope = cls->introduced_scope;
     if (scope && scope->kind == ScopeKind::TemplateParams)
         for (const Scope* child : scope->children)
@@ -2114,10 +2159,10 @@ bool type_lacks_default_init(const Node& type, SymbolTable& st, const Scope* sco
 // Collect the whole transitive base list (with repeats) so
 // [class.prop]/3.5 — "at most one base class subobject of any given
 // type" — can reject a non-virtual diamond.
-void collect_bases(const Declaration* d, int depth,
+void collect_bases(const Declaration* d, SymbolTable& st, int depth,
                    std::vector<const Declaration*>& out) {
     if (!d || depth > 16) return;
-    for (const Declaration* base : d->bases) {
+    for (const Declaration* base : bases_made(*d, st, nullptr)) {
         // H6 r3 — a null slot is an UNKNOWN base (scope_builder keeps
         // one slot per BaseSpec, so `W<int>::V, W<long>::V` is two
         // nulls). Listing it would make two unknowns read as the same
@@ -2125,7 +2170,7 @@ void collect_bases(const Declaration* d, int depth,
         // permissive answer the trait gives any class it cannot see.
         if (!base) continue;
         out.push_back(base);
-        collect_bases(base, depth + 1, out);
+        collect_bases(base, st, depth + 1, out);
     }
 }
 
@@ -2256,7 +2301,7 @@ bool derived_to_base_convertible_impl(const Declaration* d,
 }
 
 bool class_is_standard_layout(const Declaration* d, SymbolTable& st,
-                              int depth) {
+                              int depth, bool* waits) {
     if (!d || depth > 16) return true;
     const Node* body = class_body_of(d);
     // Opaque / forward-declared: nothing to inspect, stay permissive.
@@ -2264,13 +2309,13 @@ bool class_is_standard_layout(const Declaration* d, SymbolTable& st,
 
     // 3.2 — no virtual functions and no virtual base classes, anywhere
     // in the hierarchy.
-    if (any_in_hierarchy(d, has_virtual_member)
-        || any_in_hierarchy(d, has_virtual_destructor)) {
+    if (any_in_hierarchy(d, has_virtual_member, st, waits)
+        || any_in_hierarchy(d, has_virtual_destructor, st, waits)) {
         return false;
     }
     if (declares_virtual_base(d)) return false;
     std::vector<const Declaration*> bases;
-    collect_bases(d, 0, bases);
+    collect_bases(d, st, 0, bases);
     for (const Declaration* b : bases) {
         if (declares_virtual_base(b)) return false;
     }
@@ -2291,17 +2336,17 @@ bool class_is_standard_layout(const Declaration* d, SymbolTable& st,
         if (!m.decl || m.decl->children.empty() || !m.decl->children[0]) {
             continue;
         }
-        if (!type_is_standard_layout(*m.decl->children[0], st, depth)) {
+        if (!type_is_standard_layout(*m.decl->children[0], st, d->introduced_scope, depth, waits)) {
             return false;
         }
     }
 
     // 3.4 — every base class is itself standard-layout, and 3.6 — the
     // non-static data members are all declared in one class.
-    for (const Declaration* b : d->bases) {
-        if (!class_is_standard_layout(b, st, depth + 1)) return false;
+    for (const Declaration* b : bases_made(*d, st, waits)) {
+        if (!class_is_standard_layout(b, st, depth + 1, waits)) return false;
     }
-    return count_data_carriers(d, 0) <= 1;
+    return count_data_carriers(d, st, 0) <= 1;
 }
 
 // Build an IntegerLit node carrying `value` with source location of
@@ -2717,8 +2762,15 @@ enum class Invocable { No, Yes, Undecided };
 
 }  // namespace
 
-bool class_is_abstract(const Declaration& cls) { return hierarchy_is_abstract(&cls); }
-bool class_is_polymorphic(const Declaration& cls) { return any_in_hierarchy(&cls, has_virtual_member); }
+bool class_is_abstract(const Declaration& cls, SymbolTable& st, bool& waits) {
+    bool pending = false;
+    const bool abstract = hierarchy_is_abstract(&cls, st, &pending);
+    waits = waits || pending;
+    return abstract && !pending;
+}
+bool class_is_polymorphic(const Declaration& cls, SymbolTable& st, bool& waits) {
+    return any_in_hierarchy(&cls, has_virtual_member, st, &waits);
+}
 bool class_lacks_default_init(const Node& type, SymbolTable& st, const Scope* scope, bool& waits) {
     return type_lacks_default_init(type, st, scope, 0, false, false, nullptr, &waits);
 }
@@ -4707,6 +4759,16 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         const Node* t = strip_cv(args.children[0].get());
         return t ? classify(*t, st, scope) : ClassFlavour{};
     };
+    // For the traits that ask for a complete class: the specialization or the instance the argument
+    // names, not the primary template. `awaits_class` where it, or a base of it, is not made yet.
+    bool awaits_class = false;
+    auto classify_made_arg0 = [&] {
+        const Node* t = strip_cv(args.children[0].get());
+        return t ? classify_made(*t, st, scope, &awaits_class) : ClassFlavour{};
+    };
+    const auto made_class_answers = [&](bool answer) {
+        return awaits_class && !t_final_fold ? NodePtr() : make_bool_lit(answer, call);
+    };
     auto is_builtin_kw = [](const Node* t, KeywordId k) {
         return t && t->kind == NodeKind::BuiltinType && t->keyword_id == k;
     };
@@ -5316,31 +5378,33 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return lit;
     }
     if (name == "__is_final") {
-        return make_bool_lit(classify_arg0().is_final, call);
+        return made_class_answers(classify_made_arg0().is_final);
     }
     if (name == "__is_polymorphic") {
-        ClassFlavour cf = classify_arg0();
+        ClassFlavour cf = classify_made_arg0();
+        if (awaits_class && !t_final_fold) return nullptr;
         if (cf.kind != ClassFlavour::ClassOrStruct
             && cf.kind != ClassFlavour::Union) {
             return make_bool_lit(false, call);
         }
         if (!cf.class_body) return make_bool_lit(false, call);
         // Polymorphic if the class OR any base declares a virtual member.
-        return make_bool_lit(
-            any_in_hierarchy(cf.decl, has_virtual_member), call);
+        return made_class_answers(any_in_hierarchy(cf.decl, has_virtual_member, st, &awaits_class));
     }
     if (name == "__is_abstract") {
-        ClassFlavour cf = classify_arg0();
+        ClassFlavour cf = classify_made_arg0();
+        if (awaits_class && !t_final_fold) return nullptr;
         if (cf.kind != ClassFlavour::ClassOrStruct) {
             return make_bool_lit(false, call);
         }
         if (!cf.class_body) return make_bool_lit(false, call);
         // Abstract if a pure-virtual (own or inherited-and-unoverridden)
         // remains.
-        return make_bool_lit(hierarchy_is_abstract(cf.decl), call);
+        return made_class_answers(hierarchy_is_abstract(cf.decl, st, &awaits_class));
     }
     if (name == "__is_empty") {
-        ClassFlavour cf = classify_arg0();
+        ClassFlavour cf = classify_made_arg0();
+        if (awaits_class && !t_final_fold) return nullptr;
         if (cf.kind != ClassFlavour::ClassOrStruct) {
             return make_bool_lit(false, call);
         }
@@ -5354,8 +5418,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         if (cf.decl && cf.decl->is_template) return nullptr;
         // Empty: no non-static data members and no virtual functions in
         // the class or any (non-empty) base ([meta.unary.prop]).
-        return make_bool_lit(
-            !any_in_hierarchy(cf.decl, body_makes_nonempty), call);
+        return made_class_answers(!any_in_hierarchy(cf.decl, body_makes_nonempty, st, &awaits_class));
     }
     if (name == "__is_aggregate") {
         // [dcl.init.aggr]/1 — an array is an aggregate whatever its
@@ -5368,7 +5431,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                      || subscript_array_element(arr) != nullptr)) {
             return make_bool_lit(true, call);
         }
-        ClassFlavour cf = classify_arg0();
+        ClassFlavour cf = classify_made_arg0();
+        if (awaits_class && !t_final_fold) return nullptr;
         // A UNION is an aggregate on the same terms as a class
         // ([dcl.init.aggr]/1 says "an array or a class", and
         // [class.union] makes a union a class). It cannot have bases,
@@ -5385,7 +5449,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // the lowerer's `ir::Class` stamp shares. The leg-by-leg
         // rationale (direct-only vs hierarchy, the `= default`
         // non-tolerance) lives there.
-        return make_bool_lit(is_aggregate_class(cf.decl), call);
+        if (is_closure_class_decl(*cf.decl->ast_node)) return make_bool_lit(false, call);   // [expr.prim.lambda.closure]/1
+        const AggregateVerdict verdict = classify_aggregate(cf.decl);
+        const bool own = verdict == AggregateVerdict::Aggregate || verdict == AggregateVerdict::InheritedVirtualFn;
+        return made_class_answers(own && !any_in_hierarchy(cf.decl, has_virtual_member, st, &awaits_class));
     }
     if (name == "__is_standard_layout") {
         // [class.prop]/3 — an INDEPENDENT property from triviality, so
@@ -5411,9 +5478,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             elem = subscript_array_element(t);
         }
         if (elem) {
-            return make_bool_lit(type_is_standard_layout(*elem, st, 0), call);
+            return made_class_answers(type_is_standard_layout(*elem, st, scope, 0, &awaits_class));
         }
-        ClassFlavour cf = classify_arg0();
+        ClassFlavour cf = classify_made_arg0();
+        if (awaits_class && !t_final_fold) return nullptr;
         if (cf.kind != ClassFlavour::ClassOrStruct
             && cf.kind != ClassFlavour::Union) {
             // Scalars, enums, pointers and arrays of them are all
@@ -5421,7 +5489,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // keeps the trait's permissive one-sidedness.
             return make_bool_lit(true, call);
         }
-        return make_bool_lit(class_is_standard_layout(cf.decl, st, 0), call);
+        return made_class_answers(class_is_standard_layout(cf.decl, st, 0, &awaits_class));
     }
     if (name == "__is_trivially_copyable") {
         const Node* t = strip_cv(args.children[0].get());
@@ -5543,7 +5611,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // by the same rule — it has no bases, and a union without user-
         // declared ctors/dtors is trivial.
         return make_bool_lit(
-            !any_in_hierarchy(cf.decl, body_blocks_trivial), call);
+            !any_in_hierarchy(cf.decl, body_blocks_trivial, st, nullptr), call);
     }
     if (name == "__is_nothrow_destructible" || name == "__is_destructible") {
         // #2892 — see `type_nothrow_destructible`; #3012 — and
@@ -5565,7 +5633,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return answer ? make_bool_lit(*answer, call) : nullptr;
     }
     if (name == "__has_virtual_destructor") {
-        ClassFlavour cf = classify_arg0();
+        ClassFlavour cf = classify_made_arg0();
+        if (awaits_class && !t_final_fold) return nullptr;
         if (cf.kind != ClassFlavour::ClassOrStruct) {
             return make_bool_lit(false, call);
         }
@@ -5577,10 +5646,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // `struct VD1 : VD {}` and was self-inconsistent with
         // `body_blocks_trivial`, which reaches the same predicate
         // through `any_in_hierarchy`.
-        return make_bool_lit(
-            has_virtual_destructor(*cf.class_body)
-            || any_in_hierarchy(cf.decl, has_virtual_destructor),
-            call);
+        return made_class_answers(any_in_hierarchy(cf.decl, has_virtual_destructor, st, &awaits_class));
     }
     if (name == "__is_base_of" && args.children.size() >= 2) {
         // [meta.rel] `__is_base_of(B, D)` — true iff B and D are
@@ -5783,9 +5849,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         // No object of an abstract class type exists ([class.abstract]/3).
         if (!undecided && value && target->kind != NodeKind::ReferenceType) {
-            const ClassFlavour made = classify(*target, st, const_cast<Scope*>(enclosing_scope));
-            if (made.kind == ClassFlavour::ClassOrStruct && made.class_body && hierarchy_is_abstract(made.decl))
-                return make_bool_lit(false, call);
+            const ClassFlavour made = classify_made(*target, st, const_cast<Scope*>(enclosing_scope), &awaits_class);
+            const bool abstract = made.kind == ClassFlavour::ClassOrStruct && made.class_body
+                && hierarchy_is_abstract(made.decl, st, &awaits_class);
+            if (awaits_class && !t_final_fold) return nullptr;
+            if (abstract) return make_bool_lit(false, call);
         }
         // The variable `T t(args...);` is destroyed too ([meta.unary.prop]/9).
         if (!undecided && value) {
@@ -6803,11 +6871,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // so a by-value abstract To is never reached.
             if (!to_ref_single && to_written
                 && to_written->kind != NodeKind::ReferenceType) {
-                const ClassFlavour tcf = classify(*to, st, scope);
-                if (tcf.kind == ClassFlavour::ClassOrStruct && tcf.class_body
-                    && hierarchy_is_abstract(tcf.decl)) {
-                    return make_bool_lit(false, call);
-                }
+                const ClassFlavour tcf = classify_made(*to, st, scope, &awaits_class);
+                const bool abstract = tcf.kind == ClassFlavour::ClassOrStruct && tcf.class_body
+                    && hierarchy_is_abstract(tcf.decl, st, &awaits_class);
+                if (awaits_class && !t_final_fold) return nullptr;
+                if (abstract) return make_bool_lit(false, call);
             }
         }
         bool ptr_peeled = false;
