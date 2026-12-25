@@ -2118,6 +2118,18 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
     // kept before the decay below (the comparison above reads the same).
     const NodePtr recursive_ref_type =
         recursive_ref ? deep_copy(*inferred) : nullptr;
+    // A string literal is an lvalue of its array type, as for a variable (#3134): `auto& f()
+    // { return "ab"; }` returned a reference to a temporary pointer. Two literals of
+    // different lengths deduce two types.
+    if (is_decltype_auto(type) || wrapper_chain_has_reference(type)) {
+        if (NodePtr lit = string_literal_lvalue_type(*returns[ref].expr)) {
+            for (const auto& site : returns) {
+                const NodePtr other = string_literal_lvalue_type(*site.expr);
+                if (other && !types_equal(*lit, *other)) return nullptr;
+            }
+            inferred = std::move(lit);
+        }
+    }
     // Same decay rule as for var-decl auto.
     if (is_decltype_auto(type)) {
         // `decltype(auto) f() { return (g); }` deduces `int&` — the

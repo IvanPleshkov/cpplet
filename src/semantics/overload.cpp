@@ -6524,7 +6524,7 @@ bool arg_is_lvalue(const Node& arg, const Node* inferred) {
     // the array-to-pointer conversion's prvalue, which a `const char*&&`
     // binds — so only the array answers "lvalue". (The shared shape rule
     // stays silent: the IR lowers a literal as its decayed pointer.)
-    if (x->kind == NodeKind::StringLit) {
+    if (string_literal_operand(*x)) {
         return inferred && inferred->kind == NodeKind::ArrayType;
     }
     if (x->kind != NodeKind::CallExpr || !inferred) return false;
@@ -7323,8 +7323,8 @@ StandardSequence standard_sequence(const Node& arg, const Node& arg_type,
     }
     NodePtr literal;
     const Node* at = &arg_type;
-    if (e->kind == NodeKind::StringLit) {
-        literal = string_literal_array_type(*e);
+    if (const Node* const lit = string_literal_operand(*e)) {
+        literal = string_literal_array_type(*lit);
         at = literal.get();
         category = refbind::Category::LValue;   // [expr.prim.literal]/1
     } else if (at->kind == NodeKind::ReferenceType && !at->children.empty()) {
@@ -9237,8 +9237,7 @@ bool cv_parameter_is_function(const Node& pattern, const SubstitutionMap& mappin
 // A string literal, an lvalue array, at a `const T&&`: `T` is its array type.
 bool literal_at_bare_parameter(const Node& arg, const Node& pattern,
                                const SubstitutionMap& mapping) {
-    const Node* const e = ast_helpers::peel_parens(&arg);
-    if (!e || e->kind != NodeKind::StringLit || pattern.kind != NodeKind::ReferenceType
+    if (!string_literal_operand(arg) || pattern.kind != NodeKind::ReferenceType
         || pattern.children.empty()) return false;
     const Node* const t = ast_helpers::peel_cv(pattern.children[0].get());
     return t && t->kind == NodeKind::NameRef && mapping.count(t->text) != 0;

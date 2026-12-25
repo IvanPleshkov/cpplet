@@ -4526,7 +4526,9 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     // type `const charT[N]` and no id-expression: `decltype("a")` is
     // `const char (&)[2]` ([dcl.type.decltype]/1.5). `infer_type`
     // reports the decayed pointer.
-    if (NodePtr lit = string_literal_lvalue_type(operand)) return lit;
+    if (NodePtr lit = string_literal_lvalue_type(operand);
+        lit && (ast_helpers::peel_parens(&operand)->kind == NodeKind::StringLit
+                || infer_type(operand, st, scope, registry))) return lit;
     // The member of a closure stands for the variable captured: `decltype(x)`
     // is what `x` is declared as, by whatever way it is held.
     if (operand.kind == NodeKind::NameRef && operand.resolved_decl && operand.resolved_decl->ast_node)
@@ -8253,6 +8255,12 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                             v->kind == NodeKind::ArrayType ? *v->children[0] : *v));
                         return ptr;
                     }
+                }
+                if (expr.punct_id == PunctuatorId::Plus) {
+                    const Node* v = o->kind == NodeKind::ReferenceType && !o->children.empty()
+                        ? o->children[0].get() : o.get();
+                    v = ast_helpers::peel_cv(peel_type_alias_chain(v, st, scope, registry));
+                    if (v && v->kind == NodeKind::PointerType) return deep_copy(*v);
                 }
                 if (expr.punct_id == PunctuatorId::Plus
                     || expr.punct_id == PunctuatorId::Star) {
@@ -13773,9 +13781,8 @@ bool deduce_from_derived_base(
 // Declared in deduce.h, which carries the rule and the scope note.
 NodePtr undecayed_string_literal_arg(const Node& arg,
                                       const Node& param_type) {
-    // `("a")` is the literal itself ([expr.prim.paren]/1).
-    const Node* const lit = ast_helpers::peel_parens(&arg);
-    if (!lit || lit->kind != NodeKind::StringLit) return nullptr;
+    const Node* const lit = string_literal_operand(arg);
+    if (!lit) return nullptr;
     // `T (&)[N]` — written (`const T (&)[N]`, cv on the element) or
     // substituted (`const char (&)[6]`). Anything else keeps the
     // decayed pointer; see the header for why a bare `const T&` is
@@ -13832,14 +13839,33 @@ NodePtr string_literal_array_type(const Node& arg) {
     return arr;
 }
 
+// See deduce.h.
+const Node* string_literal_operand(const Node& e) {
+    switch (e.kind) {
+    case NodeKind::StringLit:
+        return e.ud_suffix.empty() ? &e : nullptr;
+    case NodeKind::CommaExpr:
+        if (value_category::is_overloaded_comma(e)) return nullptr;
+        [[fallthrough]];
+    case NodeKind::ParenExpr:
+        return e.children.empty() || !e.children.back() ? nullptr
+            : string_literal_operand(*e.children.back());
+    case NodeKind::TernaryExpr: {
+        if (e.children.size() != 3 || !e.children[1] || !e.children[2]) return nullptr;
+        const Node* const a = string_literal_operand(*e.children[1]);
+        const Node* const b = a ? string_literal_operand(*e.children[2]) : nullptr;
+        return b && types_equal(*string_literal_array_type(*a), *string_literal_array_type(*b))
+            ? a : nullptr;
+    }
+    default:
+        return nullptr;
+    }
+}
+
 // #3134 — see deduce.h.
 NodePtr string_literal_lvalue_type(const Node& e) {
-    const Node* lit = &e;
-    while (lit->kind == NodeKind::ParenExpr && lit->children.size() == 1
-           && lit->children[0]) {
-        lit = lit->children[0].get();
-    }
-    if (lit->kind != NodeKind::StringLit) return nullptr;
+    const Node* const lit = string_literal_operand(e);
+    if (!lit) return nullptr;
     auto ref = std::make_unique<Node>();
     ref->kind = NodeKind::ReferenceType;
     ref->punct_id = PunctuatorId::Amp;
@@ -13889,8 +13915,8 @@ static NodePtr adjust_arg_for_param(
                 undecayed_string_literal_arg(arg, *param_type)) {
             return undecayed;
         }
-        const Node* const lit = ast_helpers::peel_parens(&arg);
-        if (type_param_names && lit && lit->kind == NodeKind::StringLit) {
+        const Node* const lit = type_param_names ? string_literal_operand(arg) : nullptr;
+        if (lit) {
             std::vector<NodePtr> storage;
             const Node* fwd = nullptr;
             const ReferenceParamKind k = classify_reference_param(
@@ -14084,9 +14110,7 @@ NodePtr adjusted_parameter_pattern(const Node& written) {
 // lvalue ([expr.prim.literal]/1). Decayed, it is the pointer prvalue the
 // array-to-pointer conversion yields, and the shape rule's answer stands.
 static bool literal_is_array_lvalue(const Node& arg, const Node* adjusted) {
-    const Node* const lit = ast_helpers::peel_parens(&arg);
-    return lit && lit->kind == NodeKind::StringLit && adjusted
-        && adjusted->kind == NodeKind::ArrayType;
+    return adjusted && adjusted->kind == NodeKind::ArrayType && string_literal_operand(arg);
 }
 
 // c2-r2 — [expr.type] / [over.match.viable]: an expression of type

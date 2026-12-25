@@ -1,0 +1,70 @@
+// [expr.comma]/1, [expr.cond]/4: `(x, "abc")` and `c ? "abc" : "abd"` are lvalues of type
+// `const char[4]` as the literal is. They were `const char*` in `sizeof`, in `decltype`,
+// for `auto&` and in the deduction of `const char (&)[N]` and `T&&` (#3209), and a function
+// that returns `auto&` returned a reference to a temporary pointer for `return "abc";`.
+template <class, class> struct same { static const bool v = false; };
+template <class T> struct same<T, T> { static const bool v = true; };
+#define SAME(...) (same<__VA_ARGS__>::v)
+
+template <int M> int len(const char (&)[M]) { return M; }
+template <class T> int forwarded(T&&) { return SAME(T, const char (&)[4]) ? sizeof(T) : 0; }
+template <class T> int by_ref(const T&) { return sizeof(T); }
+template <class T> int by_value(T) { return SAME(T, const char*) ? 1 : 0; }
+int pointer(const char* p) { return p[1]; }
+
+struct K { int n; };
+const char* operator,(K k, const char* s) { return s + k.n; }
+
+auto& ref_to_literal() { return "abc"; }
+const auto& ref_to_comma(int x) { return (x, "abc"); }
+auto&& ref_to_conditional(bool c) { return c ? "abc" : "abd"; }
+decltype(auto) as_is() { return "abc"; }
+decltype(auto) two(bool c) { if (c) return "abc"; return "xyz"; }
+auto pointer_to_literal() { return "abc"; }
+
+template <class Z> int in_template(Z x) {
+    if (sizeof((x, "abcd")) != 5 || sizeof(x ? "ab" : "cd") != 3) return 1;
+    if (len((x, "abc")) != 4 || len(x ? "abc" : "abd") != 4) return 2;
+    int n = 0;
+    for (char c : (x, "ab")) n += c;
+    for (auto& c : x ? "ab" : "cd") n += c;
+    return n == 2 * ('a' + 'b') ? 0 : 3;
+}
+
+int main() {
+    int x = 1;
+    if (sizeof((x, "abcd")) != 5) return 50;
+    if (sizeof((x, (x, "ab"))) != 3) return 51;
+    if (sizeof((x, L"ab")) != 3 * sizeof(wchar_t)) return 52;
+    if (sizeof(x ? "ab" : "cd") != 3 || sizeof(x ? "ab" : "abc") != sizeof(char*)) return 53;
+    if (sizeof(x ? (x, "ab") : "cd") != 3) return 54;
+    if (!SAME(decltype((x, "abc")), const char (&)[4])) return 55;
+    if (!SAME(decltype(x ? "abc" : "abd"), const char (&)[4])) return 56;
+    if (!SAME(decltype(+(x, "abc")), const char*) || !SAME(decltype(+"abc"), const char*)) return 57;
+    if (len((x, "abc")) != 4 || len(x ? "abc" : "abd") != 4) return 58;
+    if (forwarded((x, "abc")) != 4 || forwarded(x ? "abc" : "abd") != 4) return 59;
+    if (by_ref((x, "abc")) != 4 || by_value((x, "abc")) != 1 || by_value(x ? "ab" : "cd") != 1) return 60;
+    if (pointer((x, "abc")) != 'b' || pointer(x ? "abc" : "xyz") != 'b') return 61;
+    int written = 0;
+    if (len((written = 5, "abc")) != 4 || written != 5) return 62;
+
+    auto& a = (x, "abc");
+    auto&& b = x ? "abc" : "abd";
+    decltype(auto) c = (x, "abc");
+    const char (&d)[4] = (x, "abc");
+    auto e = (x, "abc");
+    if (sizeof(a) != 4 || sizeof(b) != 4 || sizeof(c) != 4 || !SAME(decltype(e), const char*)) return 63;
+    if (a[1] != 'b' || b[2] != 'c' || c[0] != 'a' || d[2] != 'c' || e[1] != 'b') return 64;
+
+    if (sizeof((K{1}, "abc")) != sizeof(char*) || (K{1}, "abc")[0] != 'b') return 65;
+    if (!SAME(decltype((K{1}, "abc")), const char*)) return 66;
+
+    if (sizeof(ref_to_literal()) != 4 || ref_to_literal()[2] != 'c') return 67;
+    if (sizeof(ref_to_comma(1)) != 4 || ref_to_comma(1)[1] != 'b') return 68;
+    if (sizeof(ref_to_conditional(true)) != 4 || ref_to_conditional(false)[2] != 'd') return 69;
+    if (!SAME(decltype(as_is()), const char (&)[4]) || as_is()[2] != 'c') return 70;
+    if (sizeof(two(true)) != 4 || two(false)[2] != 'z') return 71;
+    if (!SAME(decltype(pointer_to_literal()), const char*)) return 72;
+    if (int bad = in_template(1)) return 72 + bad;
+    return 42;
+}

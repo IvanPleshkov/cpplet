@@ -384,8 +384,13 @@ private:
 // ([lex.string]/6-10), before the array-to-pointer conversion
 // `infer_type` reports it after.
 NodePtr string_literal_array_type(const Node& lit);
-// #3134 — `const charT (&)[N]` when `e` (parentheses aside) is a string
-// literal — an lvalue of its array type ([expr.prim.literal]/1) — and
+// The string literal whose array type, and lvalue, the expression `e` has: the literal,
+// `(e)`, the last operand of a built-in comma ([expr.comma]/1), a conditional between two
+// of one type ([expr.cond]/4). Null for any other. `infer_type` reports the decayed pointer
+// for each; a comma that may still be a user's has no type there, ask that first.
+const Node* string_literal_operand(const Node& e);
+// #3134 — `const charT (&)[N]` when `e` is a string literal or has its type
+// (`string_literal_operand`) — an lvalue of its array type ([expr.prim.literal]/1) — and
 // null otherwise: the type `decltype(e)` denotes, and the one a
 // reference placeholder (`auto&&`, `auto&`, `decltype(auto)`) deduces from.
 NodePtr string_literal_lvalue_type(const Node& e);

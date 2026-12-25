@@ -6556,8 +6556,10 @@ private:
             // (the #965 comma arm below).
             if (arm && arm->kind == IrKind::ExprBlock && !arm->children.empty()
                 && arm->children.back()
-                && arm->children.back()->kind == IrKind::Construct
-                && arm->children.back()->var_ref)
+                && ((arm->children.back()->kind == IrKind::Construct
+                     && arm->children.back()->var_ref)
+                    || string_literal_binds_as_array(module_->target.info,
+                                                     arm->children.back().get(), ref_type)))
                 return true;
             return arm && arm->kind == IrKind::Construct && arm->var_ref;
         };
@@ -6678,6 +6680,7 @@ private:
                          || yields_operand_lvalue(*tail)   // #2500: `x += 1`
                          || tail->kind == IrKind::Ternary
                          || tail->kind == IrKind::ExprBlock
+                         || string_literal_binds_as_array(module_->target.info, tail.get(), ref_type)
                          || (tail->kind == IrKind::Construct
                              && tail->var_ref))) {
                 IrNodePtr bound = bind_ref(std::move(tail), ref_type, src, how,

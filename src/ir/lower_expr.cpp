@@ -3391,7 +3391,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // operand is a type, not an expression, so
                     // route through `lower_type` directly.
                     operand_type = lower_type(op);
-                } else if (op.kind == NodeKind::StringLit) {
+                } else if (const Node* const lit = string_literal_operand(op);
+                           lit && (lit == &op || infer_type(op, st_, current_scope_, &reg_))) {
                     // A string literal is an ARRAY of N+1 code units
                     // ([lex.string]/14), not the pointer it decays to
                     // everywhere else in this lowering — `sizeof` is
@@ -3400,9 +3401,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // than letting `lower_expr` hand back the decayed
                     // `const char*`, which measured the pointer.
                     operand_type = module_->types.array_of(
-                        character_literal_type(op),
+                        character_literal_type(*lit),
                         static_cast<std::uint32_t>(
-                            string_lit_units(module_->target.info, op) + 1));
+                            string_lit_units(module_->target.info, *lit) + 1));
                 } else {
                     // A structured binding, or the capture of an enclosing
                     // lambda, has no declared type to read and need not have a
