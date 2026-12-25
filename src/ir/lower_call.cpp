@@ -1151,6 +1151,23 @@ static bool user_provides(const Function& ctor, const Class& cls) {
 
 IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     if (n.children.empty()) return placeholder(n, "new missing type");
+    // `new const int`, `new N` and `new N()` for a class without a default constructor.
+    const std::size_t type_at = n.is_pack && n.int_value == 4 ? 1 : 0;
+    const Node* const init = n.children.size() == type_at + 2 ? n.children[type_at + 1].get() : nullptr;
+    const bool value = init && init->kind == NodeKind::ArgList && init->children.empty();
+    const Node* element = n.children.size() > type_at ? n.children[type_at].get() : nullptr;
+    while (element && element->kind == NodeKind::ArrayType && !element->children.empty())   // `new T[n]`
+        element = element->children[0].get();
+    if ((value || n.children.size() == type_at + 1) && element) {
+        const bool array = element != n.children[type_at].get();
+        const TypePtr made = lower_type(*element);
+        if (!value) report_invalid_default_init(n, *element, made, current_fn_, true);
+        // An array, and a constructor that is deleted or private, are judged where the constructor is called.
+        const Class* const cls = !array && made && made->kind == TypeKind::Struct ? made->class_def : nullptr;
+        if (cls && std::none_of(cls->methods.begin(), cls->methods.end(), [](const Function* m) {
+                return m && m->is_constructor && !m->implicitly_declared && callable_select::ctor_accepts_arity(*m, 0); }))
+            report_invalid_default_init(n, *element, made, current_fn_, false);
+    }
     // The array form's allocation is chosen by the executors, by type.
     if (is_global_form(n) && !n.is_pack && n.children[0]
         && n.children[0]->kind == NodeKind::ArrayType) {

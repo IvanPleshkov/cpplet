@@ -1,0 +1,49 @@
+// Const objects that are default-initialized and have a value ([dcl.init.general]/8), and members that
+// are const and get one.
+struct Own { int k; Own() : k(3) {} };
+struct Out { int k; Out(); };
+Out::Out() = default;
+struct Nsdmi { int k = 4; const int c = 5; };
+struct Empty { };
+struct Base : Own { };
+struct Both { const Own o; const Nsdmi n; };
+
+struct Dflt { int k; Dflt(int n = 7) : k(n) {} };
+struct Tmpl { int k; template <class T = int> Tmpl(T t = 8) : k(t) {} };
+struct Mem { const int k; const Empty e; Mem() : k(9), e() {} };
+struct Agg { const int k; const Own o; };
+class Friend { int k; Friend() : k(10) {} friend int look(); };
+template <class T> int of() { const T t; const T* p = new const T; int n = t.k + p->k; delete p; return n; }
+int look() { const Friend f; const Friend* p = new const Friend; int n = f.k + p->k; delete p; return n; }
+extern const int later;
+extern const Agg agg;
+struct Holder { static const int k; static const Agg a; };
+const Own go;
+const Nsdmi gn;
+const Both gb;
+const Own ga[2];
+
+int main() {
+    extern const int later;
+    if (of<Own>() != 6 || of<Nsdmi>() != 8 || of<Base>() != 6 || of<Dflt>() != 14 || of<Tmpl>() != 16) return 50;
+    if (go.k != 3 || gn.k + gn.c != 9 || gb.o.k + gb.n.c != 8 || ga[1].k != 3) return 51;
+    const Empty e; const Own o[2]; const Nsdmi n[2][2]; const Mem m; Mem m2;
+    if (o[1].k != 3 || n[1][1].k != 4 || m.k + m2.k != 18) return 52;
+    const Own* p = new const Own[2]; const Empty* q = new const Empty; const Out* r = new const Out;
+    if (p[1].k != 3) return 53;
+    delete[] p; delete q; delete r;
+    const int* i = new const int(); const int* j = new const int{3}; const int* k = new const int[2]{1, 2}; const int* z = new const int[2]();
+    if (*i != 0 || *j != 3 || k[1] != 2 || z[1] != 0) return 54;
+    delete i; delete j; delete[] k; delete[] z;
+    Agg g{}; Agg h{4}; const Agg* v = new const Agg{5};
+    if (g.k != 0 || h.k + h.o.k != 7 || v->k != 5) return 55;
+    delete v;
+    if (look() != 20 || later != 11 || Holder::k != 12 || agg.k != 13 || Holder::a.k != 14) return 56;
+    alignas(Own) char room[sizeof(Own)];
+    if (sizeof(int) != 4) { static const Own s; (void)room; }
+    return 42;
+}
+const int later = 11;
+const int Holder::k = 12;
+const Agg agg{13};
+const Agg Holder::a{14};

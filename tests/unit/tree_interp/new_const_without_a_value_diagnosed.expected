@@ -1,0 +1,22 @@
+<unknown>:16:12: error: default-initialization of an object of const type 'const K' without a user-provided default constructor
+<unknown>:17:12: error: default-initialization leaves an object of a const type without a value
+<unknown>:18:12: error: default-initialization of an object of const type 'const K' without a user-provided default constructor
+<unknown>:19:14: error: default-initialization of an object of const type 'const K' without a user-provided default constructor
+<unknown>:20:14: error: default-initialization leaves an object of a const type without a value
+<unknown>:21:12: error: default-initialization leaves an object of a const type without a value
+<unknown>:22:12: error: default-initialization leaves an object of a const type without a value
+<unknown>:23:12: error: default-initialization leaves an object of a const type without a value
+<unknown>:24:12: error: default-initialization leaves an object of a const type without a value
+<unknown>:29:5: error: default-initialization leaves an object of a const type without a value
+<unknown>:30:5: error: default-initialization leaves an object of a const type without a value
+<unknown>:31:5: error: default-initialization leaves an object of a const type without a value
+<unknown>:32:5: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:33:12: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:34:12: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:35:5: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:10:38: error: default-initialization of an object of const type 'const K' without a user-provided default constructor
+<unknown>:10:38: error: default-initialization leaves an object of a const type without a value
+<unknown>:11:39: error: default-initialization of an object of const type 'const K' without a user-provided default constructor
+<unknown>:11:39: error: default-initialization leaves an object of a const type without a value
+<unknown>:38:1: error: default-initialization of an object of const type 'const K' without a user-provided default constructor
+<unknown>:39:1: error: default-initialization calls an implicitly deleted default constructor

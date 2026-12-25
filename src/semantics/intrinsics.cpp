@@ -1977,7 +1977,9 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
         if (chosen->is_deleted) return true;
         if (!befriends && (chosen_access == KeywordId::Private
                            || (chosen_access == KeywordId::Protected && !is_base))) return true;
-        if (!chosen->is_defaulted) return false;
+        // `X<T>::X() = default;` outside the class is user-provided ([dcl.fct.def.default]/5); the instance
+        // has it as a definition.
+        if (!chosen->is_defaulted || chosen->kind == NodeKind::CtorDef) return false;
     }
     for (const Declaration* base : concrete_member_bases(cls, st, st.instance_registry())) {
         if (!base || base == cls) continue;
@@ -1995,6 +1997,7 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
         if (is_union && std::any_of(members.begin(), members.end(),
                                     [&](const DataMember& m) { return m.decl && has_initializer(*m.decl); }))
             return false;
+        if (is_union && constant && !members.empty()) return true;
         for (const DataMember& m : members)
             if (m.decl && !m.decl->children.empty() && m.decl->children[0] && !has_initializer(*m.decl)
                 && type_lacks_default_init(*m.decl->children[0], st, scope, depth + 1, constant, is_union, cls,
@@ -2648,6 +2651,31 @@ bool class_is_abstract(const Declaration& cls) { return hierarchy_is_abstract(&c
 bool class_is_polymorphic(const Declaration& cls) { return any_in_hierarchy(&cls, has_virtual_member); }
 bool class_lacks_default_init(const Node& type, SymbolTable& st, const Scope* scope, bool& waits) {
     return type_lacks_default_init(type, st, scope, 0, false, false, nullptr, &waits);
+}
+
+const char* default_initialization_error(const Node& type, bool const_rule, SymbolTable& st, const Scope* scope) {
+    const Node* t = &type;
+    bool constant = false, waits = false;
+    for (int hops = 0; t && hops < 32; ++hops) {
+        t = peel_type_alias_chain(t, st, scope, st.instance_registry());
+        if (!t || t->children.empty() || !t->children[0]) break;
+        if (t->kind == NodeKind::QualifiedType) constant = constant || t->keyword_id == KeywordId::Const;
+        else if (t->kind != NodeKind::ArrayType) break;
+        t = t->children[0].get();
+    }
+    if (!t || t->kind == NodeKind::ReferenceType || tree_has_dependent_name_ref(*t)) return nullptr;
+    const bool any = type_lacks_default_init(*t, st, scope, 0, false, false, nullptr, &waits);
+    if (!any && const_rule && constant && type_lacks_default_init(*t, st, scope, 0, true, false, nullptr, &waits) && !waits)
+        return "default-initialization leaves an object of a const type without a value";
+    const Declaration* const cls = any ? class_instance_for_type(*t, st, scope, st.instance_registry()) : nullptr;
+    if (!cls || waits) return nullptr;
+    const Node* const body = class_body_of(cls);
+    const bool declares = !body || std::any_of(body->children.begin(), body->children.end(), [](const NodePtr& m) {
+        const Node* const fn = m ? peel_member(m.get()) : nullptr;
+        const Node* const plain = fn && fn->kind == NodeKind::TemplateDecl ? template_wrapped_decl(*fn) : fn;
+        return plain && is_ctor_node(*plain);
+    });
+    return declares ? nullptr : "default-initialization calls an implicitly deleted default constructor";
 }
 
 std::optional<bool> destructor_callable(const Node& type, SymbolTable& st, const Scope* scope,

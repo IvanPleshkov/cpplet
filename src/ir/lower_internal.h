@@ -5066,6 +5066,9 @@ private:
     const Node* cast_being_lowered_ = nullptr;
     void report_invalid_default_init(const Node& var, TypePtr type,
                                      Function* fn, bool const_rule);
+    // The same for an object of the type `written`.
+    void report_invalid_default_init(const Node& at, const Node& written, TypePtr type,
+                                     Function* fn, bool const_rule);
     void report_instance_binding(const Node& var);
     void report_body_error(const Node& at, std::string message,
                            bool needs_use_proof = true);

@@ -1,0 +1,39 @@
+// A const object is default-initialized only by a constructor that somebody wrote, or where no member
+// is left without a value ([dcl.init.general]/8): `new const T` as `const T t;`, behind an alias too.
+// A class with a const member and no constructor has none to call ([class.default.ctor]/2.2).
+// Each line is ill-formed on its own (g++ and clang++ reject each).
+struct K { int k; };
+union U { int a; };
+enum En { a1 };
+using CK = const K;
+using CI = const int;
+template <class T> void t() { delete new const T; }
+template <class T> void t2() { delete new T; }
+struct L { const K k; };
+struct Li { const int k; };
+
+int main() {
+    delete new const K;
+    delete new const int;
+    delete new CK;
+    delete[] new const K[2];
+    delete[] new const int[2];
+    delete new const U;
+    delete new const En;
+    delete new (int* const);
+    delete new CI;
+    t<K>();
+    t<int>();
+    t2<const K>();
+    t2<const int>();
+    CI x;
+    const char s[3];
+    int K::* const m;
+    L l;
+    delete new L;
+    delete new Li;
+    L la[2];
+    return 0;
+}
+CK gk;
+L gl;

@@ -278,10 +278,10 @@ public:
     // B> v(b)` runs `B(const B&)`, never `B::operator=`. That slot already
     // holds the default-constructed _Tj `__store_` built, so it is ENDED
     // first — a placement new over it alone loses that destructor, and
-    // one B is never destroyed. If the construction throws, a default _Tj
-    // (every alternative has one: `__store_` just built them all) is put
-    // back, so the destruction of `__store_` that unwinds this
-    // constructor still meets a live object.
+    // one B is never destroyed. If the construction throws, what
+    // `__store_` built is put back (a default _Tj, zero where it has no
+    // default constructor), so the destruction of `__store_` that unwinds
+    // this constructor still meets a live object.
     constexpr variant(T&& t) : __active_(nullptr) {
         using _Tj = __variant_detail::fun_alt_t<T, Types...>;
         _Tj& slot = __variant_detail::tget<_Tj, Types...>::at(__store_);
@@ -289,7 +289,7 @@ public:
         try {
             ::new ((void*)__builtin_addressof(slot)) _Tj(static_cast<T&&>(t));
         } catch (...) {
-            ::new ((void*)__builtin_addressof(slot)) _Tj();
+            if constexpr (is_default_constructible_v<_Tj>) ::new ((void*)__builtin_addressof(slot)) _Tj(); else for (size_t i = 0; i < sizeof(_Tj); ++i) ((unsigned char*)__builtin_addressof(slot))[i] = 0;
             throw;
         }
         __active_ = &slot;

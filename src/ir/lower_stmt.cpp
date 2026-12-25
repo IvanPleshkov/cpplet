@@ -7,6 +7,7 @@
 #include "ir/callable_select.h"
 #include "ir/result_lend.h"
 #include "semantics/aggregate.h"
+#include "semantics/operand_validity.h"
 #include "parser/rule_helpers.h"
 #include "semantics/validate_aggregate_init.h"
 #include "semantics/validate_const_correctness.h"
@@ -2811,30 +2812,38 @@ void Lowerer::report_body_error(const Node& at, std::string message,
 // either; otherwise /7, asked where no constructor was found to run.
 void Lowerer::report_invalid_default_init(const Node& var, TypePtr type,
                                           Function* fn, bool const_rule) {
-    while (type && type->kind == TypeKind::Array) type = type->array.elem;
-    if (!type || type->kind != TypeKind::Struct || !type->class_def
-        || type->class_def->incomplete || class_is_lambda_closure(type->class_def)
-        || var.children.size() != 2 || !var.children[0] || !var.children[1]
+    if (var.children.size() != 2 || !var.children[0] || !var.children[1]
         || var.children[1]->text.substr(0, 2) == "__") {
         return;
     }
-    if (fn && ((fn->ast_back && tree_has_dependent_name_ref(*fn->ast_back))
-               || !cx_arm_proven_live())) {
+    report_invalid_default_init(var, *var.children[0], type, fn, const_rule);
+}
+
+void Lowerer::report_invalid_default_init(const Node& var, const Node& written, TypePtr type,
+                                          Function* fn, bool const_rule) {
+    while (type && type->kind == TypeKind::Array) type = type->array.elem;
+    if (!type || (fn && ((fn->ast_back && tree_has_dependent_name_ref(*fn->ast_back))
+                         || !cx_arm_proven_live()))) {
         return;
     }
-    const Class* cls = type->class_def;
+    const Class* cls = type->kind == TypeKind::Struct ? type->class_def : nullptr;
+    if (type->kind == TypeKind::Struct && (!cls || cls->incomplete || class_is_lambda_closure(cls)
+                                           || cls->leaf.substr(0, 12) == "__CoroFrame_")) return;
     std::string text;
-    if (callable_select::class_lacks_default_ctor(cls)) {
+    if (cls && callable_select::class_lacks_default_ctor(cls)) {
         if (const_rule) return;
         text = "no matching constructor for default-initialization of '"
             + std::string(cls->name) + "': it has no default constructor";
-    } else if (const_rule
-               && value_category::is_cv_qualified_type(var.children[0].get(),
+    } else if (cls && const_rule
+               && value_category::is_cv_qualified_type(&written,
                                                        KeywordId::Const, {})
                && callable_select::class_not_const_default_constructible(cls)) {
         text = "default-initialization of an object of const type 'const "
             + std::string(cls->name)
             + "' without a user-provided default constructor";
+    } else if (const char* const error =
+                   semantics::default_initialization_error(written, const_rule, st_, current_scope_)) {
+        text = error;
     } else {
         return;
     }
@@ -7164,6 +7173,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         return block;
     }
 
+    if (n.children.size() == 2) report_invalid_default_init(n, v_ptr->type, current_fn_, true);
     // Default-init for array-of-class locals with no initializer:
     // `E arr[3];`. [dcl.init]/general default-initialises each
     // element, i.e. the element class's default ctor runs once per
@@ -7173,7 +7183,6 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     if (v_ptr->type
         && v_ptr->type->kind == TypeKind::Array
         && n.children.size() == 2) {
-        report_invalid_default_init(n, v_ptr->type, current_fn_, true);
         auto block = make_node(IrKind::Block, n);
         auto vd = make_node(IrKind::VarDecl, n);
         vd->var_ref = v_ptr;
@@ -7215,7 +7224,6 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         empty_init.kind = NodeKind::InitList;
         empty_init.start_loc = n.start_loc;
         empty_init.end_loc = n.end_loc;
-        report_invalid_default_init(n, v_ptr->type, current_fn_, true);
         if (auto block = build_class_ctor_call_block(
                 n, v_ptr, empty_init)) {
             register_with_frame(v_ptr);
