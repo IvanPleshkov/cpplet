@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <string>
 #include <string_view>
 
 // Small, shape-only AST accessors that several semantics passes had each
@@ -42,6 +43,14 @@ inline bool static_member_def_supersedes(const Node* in_class,
 // than their canonical shape while the parser fixpoint is still running.
 inline const Node* child_at(const Node& n, std::size_t i) {
     return i < n.children.size() ? n.children[i].get() : nullptr;
+}
+
+// What a function type spells in the node's flags, `noexcept` and `volatile`: a
+// structural key of a type holds it beside `keyword_id` and `punct_id`, or
+// `R(A)` and `R(A) noexcept` ([dcl.fct]/8, [except.spec]/7) are one key.
+inline void append_function_type_flags(const Node& n, std::string& out) {
+    if (n.is_noexcept) out += 'n';
+    if (n.is_volatile_method) out += 'v';
 }
 
 // The parser can put the explicit argument list around a qualified name

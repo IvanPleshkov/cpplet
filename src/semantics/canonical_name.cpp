@@ -685,6 +685,7 @@ void append_member_shape(const Node& n, std::string& out) {
             out += 'p';
             out += std::to_string(static_cast<int>(n.punct_id));
         }
+        ast_helpers::append_function_type_flags(n, out);
     }
     out += '(';
     for (const auto& c : n.children) {

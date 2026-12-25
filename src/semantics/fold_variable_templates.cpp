@@ -1556,6 +1556,7 @@ void append_pick_fingerprint(const Node& n, std::string& out) {
     out += std::to_string(static_cast<int>(n.type_modifiers));
     out += ':';
     out += std::to_string(reinterpret_cast<std::uintptr_t>(n.resolved_decl));
+    ast_helpers::append_function_type_flags(n, out);
     // `decltype((v))` is `const int&` in a `[=]` lambda and `int&` outside.
     if (n.kind == NodeKind::DecltypeExpr && !n.children.empty() && n.children[0]
         && n.children[0]->kind == NodeKind::ParenExpr)
@@ -6961,6 +6962,7 @@ void append_slot_fingerprint(const Node& n, std::string& out) {
         out.append(n.ud_suffix.data(), n.ud_suffix.size());
     }
     if (n.is_pack) out += 'P';
+    ast_helpers::append_function_type_flags(n, out);
     // `decltype((v))` is `const int&` in a `[=]` lambda and `int&` outside.
     if (n.kind == NodeKind::DecltypeExpr && !n.children.empty() && n.children[0]
         && n.children[0]->kind == NodeKind::ParenExpr)

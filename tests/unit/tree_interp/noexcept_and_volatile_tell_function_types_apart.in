@@ -1,0 +1,63 @@
+// `int(*)(int)` and `int(*)(int) noexcept` are two types ([dcl.fct]/8,
+// [except.spec]/7), and so are `R(A)` and `R(A) volatile`: whatever is remembered
+// for one of them — the specialization picked for its value, the overload a call
+// selects, the member a definition belongs to — says nothing of the other.
+template<class F> struct Kind { static constexpr int k = 0; };
+template<class R, class A> struct Kind<R(A)> { static constexpr int k = 1; };
+template<class R, class A> struct Kind<R(A) noexcept> { static constexpr int k = 2; };
+template<class R, class A> struct Kind<R(A) volatile> { static constexpr int k = 3; };
+template<class R, class A> struct Kind<R(*)(A)> { static constexpr int k = 4; };
+template<class R, class A> struct Kind<R(*)(A) noexcept> { static constexpr int k = 5; };
+
+template<class F> constexpr int kind = 0;
+template<class R, class C, class A> constexpr int kind<R (C::*)(A)> = 1;
+template<class R, class C, class A> constexpr int kind<R (C::*)(A) volatile> = 2;
+template<class R, class C, class A> constexpr int kind<R (C::*)(A) noexcept> = 3;
+template<class F> constexpr int through = Kind<F>::k * 10;
+
+struct C {
+    int plain(C) { return 0; }
+    int shared(C) volatile { return 0; }
+    int quiet(C) noexcept { return 0; }
+};
+int f(int) { return 0; }
+int g(int) noexcept { return 0; }
+
+struct Select {
+    int operator()(int (*)(int)) const { return 1; }
+    double operator()(int (*)(int) noexcept) const { return 2; }
+};
+template<class T> int select(T) {
+    Select s;
+    auto a = s(f);
+    auto b = s(g);
+    return sizeof(a) == sizeof(int) && sizeof(b) == sizeof(double) ? a * 10 + int(b) : 0;
+}
+
+template<class T> struct Members {
+    int f(int (*)(T));
+    int f(int (*)(T) noexcept);
+};
+template<class T> struct OfClass {
+    int m(int (T::*)(T));
+    int m(int (T::*)(T) volatile);
+};
+template<class T> int Members<T>::f(int (*)(T) noexcept) { return 2; }
+template<class T> int Members<T>::f(int (*)(T)) { return 1; }
+template<class T> int OfClass<T>::m(int (T::*)(T) volatile) { return 4; }
+template<class T> int OfClass<T>::m(int (T::*)(T)) { return 3; }
+
+int main() {
+    if (Kind<int(int)>::k != 1 || Kind<int(int) noexcept>::k != 2 || Kind<int(int) volatile>::k != 3) return 50;
+    if (Kind<char(int) volatile>::k != 3 || Kind<char(int) noexcept>::k != 2 || Kind<char(int)>::k != 1) return 51;
+    if (Kind<int(*)(int)>::k != 4 || Kind<int(*)(int) noexcept>::k != 5) return 52;
+    if (Kind<decltype(&g)>::k != 5 || Kind<decltype(&f)>::k != 4) return 53;
+    if (kind<int (C::*)(C)> != 1 || kind<int (C::*)(C) volatile> != 2 || kind<int (C::*)(C) noexcept> != 3) return 54;
+    if (through<int(int)> != 10 || through<int(int) noexcept> != 20 || through<int(int) volatile> != 30) return 55;
+    if (select(1) != 12) return 56;
+    Members<int> a;
+    if (a.f(f) != 1 || a.f(g) != 2) return 57;
+    OfClass<C> b;
+    if (b.m(&C::plain) != 3 || b.m(&C::shared) != 4) return 58;
+    return 42;
+}

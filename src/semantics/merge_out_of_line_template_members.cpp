@@ -187,6 +187,7 @@ void spell_type(const Node& n, const std::vector<std::string_view>& from,
     out += ':';
     out += std::to_string(static_cast<long long>(n.int_value));
     out += ':';
+    ast_helpers::append_function_type_flags(n, out);
     std::string_view text = n.text;
     if (n.kind == NodeKind::NameRef) {
         for (std::size_t i = 0; i < from.size() && i < to.size(); ++i) {

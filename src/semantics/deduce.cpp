@@ -3003,6 +3003,7 @@ void append_node_shape(const Node& t, std::string& out) {
     out += ',';
     out += std::to_string(reinterpret_cast<std::uintptr_t>(t.resolved_decl));
     out += ',';
+    ast_helpers::append_function_type_flags(t, out);
     out += t.text;
     out += '(';
     for (const auto& c : t.children) {
