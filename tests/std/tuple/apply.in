@@ -1,0 +1,58 @@
+// [tuple.apply]: `apply(f, t)` is INVOKE(f, get<I>(t)...), with its value category and its noexcept.
+#include <array>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
+struct S {
+    int m = 40;
+    int add(int a) const { return m + a; }
+    int two() const { return m + 2; }
+};
+struct ByCategory {
+    int operator()(int) & { return 1; }
+    int operator()(int) && { return 2; }
+    int operator()(int) const& { return 3; }
+};
+int& same(int& x) { return x; }
+int sure(int) noexcept { return 1; }
+int unsure(int) { return 1; }
+constexpr int sum(int a, int b) { return a + b; }
+static_assert(std::apply(sum, std::tuple(40, 2)) == 42);
+
+int main() {
+    if (std::apply([](auto... x) { return (x + ... + 0); }, std::tuple(1, 2L, 'a')) != 3 + 'a') return 50;
+    if (std::apply(sum, std::pair(40, 2)) != 42) return 51;
+    if (std::apply([](int a, int b, int c) { return a * b + c; }, std::array<int, 3>{4, 10, 2}) != 42) return 52;
+    if (std::apply([] { return 42; }, std::tuple<>()) != 42) return 53;
+
+    std::tuple<int> t(1);
+    static_assert(std::is_same_v<decltype(std::apply(same, t)), int&>);
+    std::apply(same, t) = 5;                         // the element itself, not a copy
+    if (std::get<0>(t) != 5) return 54;
+    if (&std::apply(same, t) != &std::get<0>(t)) return 55;
+    std::pair<int, int> p(1, 2);
+    std::apply([](int& a, int& b) { a = b; }, p);
+    if (p.first != 2) return 56;
+    static_assert(std::is_same_v<decltype(std::apply([](auto&& x) -> decltype(auto) { return static_cast<decltype(x)>(x); },
+                                                     std::tuple<int>(1))), int&&>);
+
+    S s;                                             // a member function, a data member
+    if (std::apply(&S::add, std::tuple<S, int>(s, 2)) != 42) return 57;
+    if (std::apply(&S::two, std::tuple<S&>(s)) != 42) return 58;
+    if (std::apply(&S::add, std::tuple<S*, int>(&s, 2)) != 42) return 59;
+    std::apply(&S::m, std::tuple<S&>(s)) = 7;
+    if (s.m != 7) return 60;
+
+    ByCategory f;
+    const ByCategory cf;
+    if (std::apply(f, std::tuple(1)) != 1 || std::apply(ByCategory(), std::tuple(1)) != 2 || std::apply(cf, std::tuple(1)) != 3) return 61;
+
+    static_assert(noexcept(std::apply(sure, t)));
+    static_assert(!noexcept(std::apply(unsure, t)));
+
+    int n = 0;
+    std::apply([&](const auto&... x) { ((n += int(sizeof(x))), ...); }, std::tuple<int, char, short>(1, 'c', 2));
+    if (n != 7) return 62;
+    return 42;
+}

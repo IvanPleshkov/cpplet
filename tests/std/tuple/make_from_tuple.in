@@ -1,0 +1,26 @@
+// [tuple.apply]/3: `make_from_tuple<T>(t)` is T(get<I>(t)...), so explicit constructors too.
+#include <array>
+#include <memory>
+#include <string>
+#include <tuple>
+#include <utility>
+
+struct E { int v; explicit E(int a, int b) : v(a + b) {} };
+struct Owner { std::unique_ptr<int> p; int n; Owner(std::unique_ptr<int> q, int m) : p(std::move(q)), n(m) {} };
+struct Ref { int& r; Ref(int& x) : r(x) {} };
+struct C { int a; constexpr C(int x, int y) : a(x + y) {} };
+static_assert(std::make_from_tuple<C>(std::tuple(40, 2)).a == 42);
+
+int main() {
+    if (std::make_from_tuple<E>(std::tuple(40, 2)).v != 42) return 50;
+    if (std::make_from_tuple<E>(std::pair(40, 2)).v != 42) return 51;
+    if (std::make_from_tuple<E>(std::array<int, 2>{40, 2}).v != 42) return 52;
+    if (std::make_from_tuple<std::string>(std::tuple(3, 'a')) != "aaa") return 53;
+    const Owner o = std::make_from_tuple<Owner>(std::tuple(std::make_unique<int>(40), 2));
+    if (*o.p + o.n != 42) return 54;
+    int x = 1;
+    std::make_from_tuple<Ref>(std::tie(x)).r = 5;
+    if (x != 5) return 55;
+    if (std::make_from_tuple<int>(std::tuple<>()) != 0) return 56;
+    return 42;
+}

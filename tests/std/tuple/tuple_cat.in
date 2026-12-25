@@ -1,0 +1,59 @@
+// [tuple.creation]/tuple_cat: the elements of all arguments in order, each of its declared type.
+#include <array>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
+constexpr auto joined = std::tuple_cat(std::tuple(40), std::tuple(2));
+static_assert(std::get<0>(joined) + std::get<1>(joined) == 42);
+static_assert(std::is_same_v<decltype(std::tuple_cat()), std::tuple<>>);
+
+struct Text {                                                   // counts its copies; -1: moved from
+    int v;
+    int copies = 0;
+    explicit Text(int n) : v(n) {}
+    Text(const Text& o) : v(o.v), copies(o.copies + 1) {}
+    Text(Text&& o) : v(o.v), copies(o.copies) { o.v = -1; }
+};
+struct Owner {                                                  // cannot be copied
+    int v;
+    explicit Owner(int n) : v(n) {}
+    Owner(Owner&& o) : v(o.v) { o.v = -1; }
+};
+
+template <class F, class... A> auto bind_front(F f, A... a) {
+    return [f, t = std::make_tuple(a...)](auto... b) { return std::apply(f, std::tuple_cat(t, std::make_tuple(b...))); };
+}
+
+int main() {
+    auto four = std::tuple_cat(std::make_tuple(1, 2L), std::make_tuple('c'), std::tuple<>(), std::make_tuple(38));
+    static_assert(std::is_same_v<decltype(four), std::tuple<int, long, char, int>>);
+    if (std::get<0>(four) != 1 || std::get<1>(four) != 2 || std::get<2>(four) != 'c' || std::get<3>(four) != 38) return 50;
+
+    int a = 1;
+    auto refs = std::tuple_cat(std::tie(a), std::make_tuple(2.5));
+    static_assert(std::is_same_v<decltype(refs), std::tuple<int&, double>>);
+    std::get<0>(refs) = 7;
+    if (a != 7) return 51;
+
+    auto mixed = std::tuple_cat(std::pair(1, 'b'), std::array<int, 3>{3, 4, 5}, std::tuple(27L));
+    static_assert(std::is_same_v<decltype(mixed), std::tuple<int, char, int, int, int, long>>);
+    if (std::get<1>(mixed) != 'b' || std::get<4>(mixed) != 5 || std::get<5>(mixed) != 27) return 52;
+
+    auto owner = std::tuple_cat(std::tuple<Owner>(Owner(40)), std::make_tuple(2));
+    if (std::get<0>(owner).v + std::get<1>(owner) != 42) return 53;
+
+    std::tuple<Text> s(1), r(2);
+    auto three = std::tuple_cat(s, std::move(r), s);             // a copy, the element itself, a copy
+    if (std::get<0>(three).v != 1 || std::get<1>(three).v != 2 || std::get<2>(three).v != 1) return 54;
+    if (std::get<0>(three).copies != 1 || std::get<1>(three).copies != 0 || std::get<2>(three).copies != 1) return 57;
+    if (std::get<0>(s).v != 1 || std::get<0>(r).v != -1) return 58;
+
+    const std::tuple<int, int> c(3, 4);
+    auto of_const = std::tuple_cat(c, c);
+    static_assert(std::is_same_v<decltype(of_const), std::tuple<int, int, int, int>>);
+    if (std::get<3>(of_const) != 4) return 55;
+
+    if (bind_front([](int x, int y, int z) { return x * y + z; }, 4, 10)(2) != 42) return 56;
+    return 42;
+}

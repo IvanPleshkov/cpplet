@@ -269,12 +269,6 @@ constexpr tuple<Types&&...> forward_as_tuple(Types&&... args) noexcept {
     return tuple<Types&&...>(static_cast<Types&&>(args)...);
 }
 
-// https://en.cppreference.com/w/cpp/utility/tuple/tuple_cat
-// BLOCKED (#3366), as `apply` and `make_from_tuple` below: a specialisation does
-// not match a `make_index_sequence` argument.
-template<class... Tuples>
-constexpr auto tuple_cat(Tuples&&... args) { throw 0; }
-
 // https://en.cppreference.com/w/cpp/utility/tuple/ignore
 struct ignore_t {
     template<class T> constexpr const ignore_t& operator=(const T&) const { return *this; }
@@ -428,13 +422,81 @@ operator<=>(const tuple<TTypes...>& t, const tuple<UTypes...>& u) {
 template<class... Types>
 constexpr void swap(tuple<Types...>& x, tuple<Types...>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
+// https://en.cppreference.com/w/cpp/utility/tuple/tuple_cat
+namespace __tuple_detail {
+template<class T> using places_of = make_index_sequence<tuple_size_v<remove_cvref_t<T>>>;
+
+// The elements of the arguments, in order, as one tuple.
+template<class T, class I> struct elements;
+template<class T, size_t... I> struct elements<T, index_sequence<I...>> { using type = tuple<tuple_element_t<I, T>...>; };
+template<class... Lists> struct joined;
+template<> struct joined<> { using type = tuple<>; };
+template<class... Ts> struct joined<tuple<Ts...>> { using type = tuple<Ts...>; };
+template<class... Ts, class... Us, class... Rest>
+struct joined<tuple<Ts...>, tuple<Us...>, Rest...> : joined<tuple<Ts..., Us...>, Rest...> {};
+template<class... Tuples>
+using cat_result = typename joined<typename elements<remove_cvref_t<Tuples>, places_of<Tuples>>::type...>::type;
+
+// `us` are the elements of the arguments taken apart already.
+template<class Result, class I, class... Tuples> struct cat;
+template<class Result> struct cat<Result, index_sequence<>> {
+    template<class... Us>
+    static constexpr Result run(Us&&... us) { return Result(static_cast<Us&&>(us)...); }
+};
+template<class Result, size_t... I, class T> struct cat<Result, index_sequence<I...>, T> {
+    template<class... Us>
+    static constexpr Result run(T&& t, Us&&... us) {
+        return Result(static_cast<Us&&>(us)..., get<I>(static_cast<T&&>(t))...);
+    }
+};
+template<class Result, size_t... I, class T, class Next, class... Rest>
+struct cat<Result, index_sequence<I...>, T, Next, Rest...> {
+    template<class... Us>
+    static constexpr Result run(T&& t, Next&& next, Rest&&... rest, Us&&... us) {
+        return cat<Result, places_of<Next>, Next, Rest...>::run(
+            static_cast<Next&&>(next), static_cast<Rest&&>(rest)..., static_cast<Us&&>(us)...,
+            get<I>(static_cast<T&&>(t))...);
+    }
+};
+template<class First = tuple<>, class...> struct first { using places = places_of<First>; };
+}  // namespace __tuple_detail
+template<class... Tuples>
+constexpr __tuple_detail::cat_result<Tuples...> tuple_cat(Tuples&&... args) {
+    return __tuple_detail::cat<__tuple_detail::cat_result<Tuples...>,
+                               typename __tuple_detail::first<Tuples...>::places, Tuples...>::run(
+        static_cast<Tuples&&>(args)...);
+}
+
 // https://en.cppreference.com/w/cpp/utility/apply
+namespace __tuple_detail {
+template<size_t I, class Tuple> using got = decltype(get<I>(declval<Tuple>()));
+// INVOKE(std::forward<F>(f), get<I>(std::forward<Tuple>(t))...), as `std::invoke`.
+template<class F, class Tuple, class I> struct applied;
+template<class F, class Tuple, size_t... I> struct applied<F, Tuple, index_sequence<I...>> {
+    static constexpr bool nothrow = is_nothrow_invocable_v<F, got<I, Tuple>...>;
+    static constexpr invoke_result_t<F, got<I, Tuple>...> run(F&& f, Tuple&& t) noexcept(nothrow) {
+        return __invoke_detail::call<__invoke_detail::form_v<F, got<I, Tuple>...>>
+            ::template run<invoke_result_t<F, got<I, Tuple>...>>(
+                static_cast<F&&>(f), get<I>(static_cast<Tuple&&>(t))...);
+    }
+};
+template<class F, class Tuple> using apply_of = applied<F, Tuple, places_of<Tuple>>;
+}  // namespace __tuple_detail
 template<class F, class Tuple>
-constexpr decltype(auto) apply(F&& f, Tuple&& t) { throw 0; }
+constexpr decltype(auto) apply(F&& f, Tuple&& t) noexcept(__tuple_detail::apply_of<F, Tuple>::nothrow) {
+    return __tuple_detail::apply_of<F, Tuple>::run(static_cast<F&&>(f), static_cast<Tuple&&>(t));
+}
 
 // https://en.cppreference.com/w/cpp/utility/make_from_tuple
+namespace __tuple_detail {
+template<class T, class Tuple, size_t... I>
+    requires is_constructible_v<T, got<I, Tuple>...>
+constexpr T make_from(Tuple&& t, index_sequence<I...>) { return T(get<I>(static_cast<Tuple&&>(t))...); }
+}  // namespace __tuple_detail
 template<class T, class Tuple>
-constexpr T make_from_tuple(Tuple&& t) { throw 0; }
+constexpr T make_from_tuple(Tuple&& t) {
+    return __tuple_detail::make_from<T>(static_cast<Tuple&&>(t), __tuple_detail::places_of<Tuple>());
+}
 
 // https://en.cppreference.com/w/cpp/memory/uses_allocator
 template<class... Types, class Alloc>
