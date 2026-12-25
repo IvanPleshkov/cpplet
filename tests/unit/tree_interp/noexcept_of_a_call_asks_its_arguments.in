@@ -1,0 +1,59 @@
+// [except.spec]/6: a call is potentially-throwing if the conversion or the copy
+// that initializes a parameter is, whatever the function itself promises.
+struct Loud { operator int() const { return 1; } };
+struct Quiet { operator int() const noexcept { return 1; } };
+struct Virt : virtual Loud {};
+struct One { int a; };
+struct Two { int b; int a; };
+struct X { X() noexcept {} X(const X&) {} X(int) noexcept {} };
+struct Y { Y() noexcept {} Y(const Y&) noexcept {} Y(const X&) {} };
+void by_int(int) noexcept {}
+void by_x(X) noexcept {}
+void by_y(Y) noexcept {}
+void by_ref(const X&) noexcept {}
+struct S {
+    void m(int) noexcept {}
+    static void s(X) noexcept {}
+    int operator()(int) noexcept { return 0; }
+    int operator[](int) noexcept { return 0; }
+    S& operator+=(int) noexcept { return *this; }
+};
+template <class T> void any(T) noexcept {}
+template <class T> void second(T, int) noexcept {}
+template <class T, class U> concept Paren = requires(const U& u) { { T(u) } noexcept; };
+template <class T, class U> concept Brace = requires(const U& u) { { T{u} } noexcept; };
+template <class T, class U> constexpr bool paren(const U& u) { return noexcept(T(u)); }
+template <class T, class U> constexpr bool brace(const U& u) { return noexcept(T{u}); }
+template <bool B> struct Bo { static constexpr int v = B ? 1 : 2; };
+
+int main() {
+    Loud l; Quiet q; Virt v; X x; Y y; S s; int i = 0;
+    if (noexcept(by_int(l)) || !noexcept(by_int(q)) || !noexcept(by_int(i))) return 50;
+    if (noexcept(by_x(x)) || !noexcept(by_x(i)) || !noexcept(by_x(X()))) return 51;
+    if (!noexcept(by_y(y)) || noexcept(by_y(x))) return 52;
+    if (!noexcept(by_ref(x)) || !noexcept(by_ref(i))) return 53;
+    if (noexcept(s.m(l)) || !noexcept(s.m(q)) || noexcept(S::s(x)) || !noexcept(S::s(i))) return 54;
+    if (noexcept(s(l)) || !noexcept(s(q)) || noexcept(s[l]) || !noexcept(s[q])) return 55;
+    if (noexcept(s += l) || !noexcept(s += q)) return 56;
+    if (noexcept(any(x)) || !noexcept(any(y)) || !noexcept(any(l))) return 57;
+    if (noexcept(second(1, l)) || !noexcept(second(1, q)) || noexcept(second(x, 1))) return 58;
+    if (!noexcept(any<X>(i)) || noexcept(any<Y>(x))) return 59;
+    auto f = [](int) noexcept {};
+    auto g = [](X) noexcept {};
+    if (noexcept(f(l)) || !noexcept(f(q)) || noexcept(g(x)) || !noexcept(g(i))) return 60;
+    void (*fp)(int) noexcept = by_int;
+    void (*gp)(X) noexcept = by_x;
+    if (noexcept(fp(l)) || !noexcept(fp(q)) || noexcept(gp(x)) || !noexcept(gp(i))) return 61;
+    static_assert(!noexcept(by_int(l)) && noexcept(by_int(q)));
+    if (Bo<noexcept(by_int(l))>::v != 2 || Bo<noexcept(by_int(q))>::v != 1) return 62;
+    // An aggregate: its first element is converted to.
+    using K = const One;
+    if (noexcept(One(l)) || noexcept(One{l}) || !noexcept(One(q)) || !noexcept(One{q})) return 63;
+    if (noexcept(K(l)) || noexcept(K{l}) || !noexcept(K(q)) || !noexcept(K{q})) return 64;
+    if (noexcept(Two{l, l}) || noexcept(Two{q, l}) || !noexcept(Two{q, q})) return 65;
+    if (Paren<One, Loud> || Paren<const One, Loud> || Paren<const One, Virt> || !Paren<const One, Quiet>) return 66;
+    if (Brace<One, Loud> || Brace<const One, Loud> || Brace<const One, Virt> || !Brace<const One, Quiet>) return 67;
+    if (paren<One>(l) || paren<K>(v) || !paren<K>(q) || brace<One>(l) || brace<K>(v) || !brace<K>(q)) return 68;
+    if (noexcept(X(x)) || !noexcept(X(i)) || noexcept(Y(x)) || !noexcept(Y(y))) return 69;
+    return 42;
+}

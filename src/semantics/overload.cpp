@@ -33226,16 +33226,78 @@ static std::optional<bool> initialization_nothrow(const Node& to, const Scope* t
 }
 
 // Do the arguments of the call `e` provably reach the parameters of the function it selects
-// through a conversion or a copy that may throw?
+// through a conversion or a copy that may throw? `x[a]` and `x += a` call a member too.
 static bool arguments_proven_throwing(const Node& e, SymbolTable& st, const Scope* scope) {
-    const Declaration* const d = pick_unevaluated_callee(st, e, const_cast<Scope*>(scope)).decl;
-    if (!d || d->is_template || !d->ast_node || d->kind != DeclKind::Function
-        || ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
-    const auto& args = e.children[1]->children;
-    for (std::size_t i = 0; i < args.size() && static_cast<int>(i) < param_count(*d); ++i) {
-        const Node* const p = param_type_at(*d, static_cast<int>(i));
-        if (!p || !args[i] || tree_has_dependent_name_ref(*p)) return false;
-        if (initialization_nothrow(*p, d->owning_scope, {args[i].get()}, st, scope, true) == false) return true;
+    const InstanceRegistry* const registry = st.instance_registry();
+    std::vector<const Node*> args;
+    std::string member;   // the operator that an object is called with
+    const Node* object = nullptr;
+    if (e.kind == NodeKind::CallExpr) {
+        for (const NodePtr& a : e.children[1]->children) args.push_back(a.get());
+        object = ast_helpers::peel_parens(e.children[0].get());
+        member = "operator()";
+    } else if ((e.kind == NodeKind::SubscriptExpr || e.kind == NodeKind::BinaryOp) && e.children.size() == 2) {
+        object = e.children[0].get();
+        args.push_back(e.children[1].get());
+        member = e.kind == NodeKind::SubscriptExpr ? "operator[]" : "operator" + std::string(punct_spelling(e.punct_id));
+    }
+    if (!object || args.empty() || std::any_of(args.begin(), args.end(), [](const Node* a) {
+            return !a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::InitList; })) return false;
+    const auto throws = [&](const Node* p, const Scope* at, const Node& a) {
+        return p && !tree_has_dependent_name_ref(*p) && initialization_nothrow(*p, at, {&a}, st, scope, true) == false;
+    };
+    const Declaration* const d = e.kind == NodeKind::CallExpr
+        ? pick_unevaluated_callee(st, e, const_cast<Scope*>(scope)).decl : nullptr;
+    if (d && d->ast_node && d->kind == DeclKind::Function) {
+        if (ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
+        const Node* const heading = d->is_template && d->template_decl_node && !d->template_decl_node->children.empty()
+            ? d->template_decl_node->children[0].get() : nullptr;
+        const std::vector<NodePtr> named = explicit_template_parameters(*d, explicit_template_args_of(*object),
+                                                                        args.size(), st);
+        for (std::size_t i = 0; i < args.size() && static_cast<int>(i) < param_count(*d); ++i) {
+            const Node* const p = param_type_at(*d, static_cast<int>(i));
+            if (i < named.size() && named[i] ? throws(named[i].get(), scope, *args[i])
+                                             : throws(p, d->owning_scope, *args[i])) return true;
+            // `f(T)` copies the argument.
+            if (!heading || !p || p->kind != NodeKind::NameRef || (i < named.size() && named[i])
+                || std::none_of(heading->children.begin(), heading->children.end(), [&](const NodePtr& t) {
+                       return t && !t->is_pack && ast_helpers::template_param_name(*t) == p->text; })) continue;
+            const NodePtr type = infer_operand_type(*args[i], st, scope, registry);
+            const Node* const made = type ? &strip_cv_ref(*type) : nullptr;
+            if (made && class_instance_for_type(*made, st, scope, registry) && throws(made, scope, *args[i])) return true;
+        }
+        return false;
+    }
+    const NodePtr type = infer_operand_type(*object, st, scope, registry);
+    if (!type || tree_has_dependent_name_ref(*type)) return false;
+    if (class_instance_for_type(strip_cv_ref(*type), st, scope, registry)) {
+        if (e.kind == NodeKind::BinaryOp) {
+            const OperatorCandidates set = operator_candidates(st, {object, args[0]}, scope, member, registry);
+            if (!set.complete || set.any_non_member_viable || set.members.empty()) return false;
+        }
+        std::vector<NodePtr> owned;
+        std::vector<const Node*> types;
+        for (const Node* a : args) {
+            owned.push_back(infer_operand_type(*a, st, scope, registry));
+            if (!owned.back() || tree_has_dependent_name_ref(*owned.back())) return false;
+            types.push_back(owned.back().get());
+        }
+        const CallOperatorPick pick = pick_call_operator_of_type(*type, types, st, scope, member);
+        if (pick.kind != CallOperatorPick::Winner) return false;
+        for (std::size_t i = 0; i < args.size() && i < pick.params.size(); ++i)
+            if (throws(pick.params[i].get(), scope, *args[i])) return true;
+        return false;
+    }
+    // Through a pointer or a reference to a function.
+    const Node* fn = e.kind == NodeKind::CallExpr ? peel_type_alias_chain(&strip_cv_ref(*type), st, scope, registry) : nullptr;
+    if (fn && fn->kind == NodeKind::PointerType && !fn->children.empty())
+        fn = peel_type_alias_chain(fn->children[0].get(), st, scope, registry);
+    if (!fn || fn->kind != NodeKind::FunctionType || fn->children.size() < 2 || !fn->children[1]) return false;
+    const auto& params = fn->children[1]->children;
+    for (std::size_t i = 0; i < args.size() && i < params.size(); ++i) {
+        const Node* const p = params[i].get();
+        if (throws(p && p->kind == NodeKind::ParamDecl && !p->children.empty() ? p->children[0].get() : p, scope, *args[i]))
+            return true;
     }
     return false;
 }
@@ -33345,7 +33407,7 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
         break;
     }
     if (e.kind == NodeKind::CallExpr && e.children.size() == 2 && e.children[0] && e.children[1]) {
-        const Node& callee = *ast_helpers::peel_parens(e.children[0].get());
+        const Node& callee = *ast_helpers::peel_cv(ast_helpers::peel_parens(e.children[0].get()));
         if (callee.is_destructor_name && !callee.children.empty() && callee.children[0]) {
             const NodePtr type = destroyed_type(callee, st, scope);
             return (type && semantics::destructor_callable(*type, st, scope, true) == false)
@@ -33356,9 +33418,10 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
         if (names && construction_nothrow(callee, *e.children[1], st, scope, nullptr) == false) return true;
         if (names && call_provably_has_no_viable_candidate(st, e, const_cast<Scope*>(scope), definition_scope,
                                                            nullptr, /*throwing=*/true)) return true;
-        if ((names || callee.kind == NodeKind::MemberAccess) && e.children[1]->kind == NodeKind::ArgList
-            && arguments_proven_throwing(e, st, scope)) return true;
+        if (e.children[1]->kind == NodeKind::ArgList && arguments_proven_throwing(e, st, scope)) return true;
     }
+    if ((e.kind == NodeKind::SubscriptExpr || e.kind == NodeKind::BinaryOp) && arguments_proven_throwing(e, st, scope))
+        return true;
     // `int(x)`, `(int)x`, `static_cast<int>(x)`.
     const Node* const converted = e.children.size() != 2 || !e.children[0] || !e.children[1] ? nullptr
         : e.kind == NodeKind::CastExpr

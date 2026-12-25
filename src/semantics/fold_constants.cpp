@@ -4695,6 +4695,7 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             break;
         }
     }
+    if (peeled && peeled->kind == NodeKind::QualifiedType) peeled = ast_helpers::peel_cv(peeled);   // `T(x)`, T = const C
     if (!peeled) return Throws::No;
     // #3166 — `((THP)th)()` parses as an Ambiguous cast-or-parenthesis
     // that only resolve_ambiguous (after scopes) settles: it waits.
@@ -5202,7 +5203,7 @@ Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable*
     return out;
 }
 
-// Does `n` hold an operator or a cast that calls a function if an operand is of class type?
+// Does `n` hold an operator, a cast or an argument that calls a function if an operand is of class type?
 bool calls_by_type(const Node& n) {
     switch (n.kind) {
     case NodeKind::LambdaExpr: case NodeKind::NoexceptExpr: case NodeKind::SizeofExpr: case NodeKind::SizeofType:
@@ -5210,6 +5211,7 @@ bool calls_by_type(const Node& n) {
         return false;
     case NodeKind::BinaryOp: case NodeKind::UnaryOp: case NodeKind::PostfixUnaryOp: case NodeKind::SubscriptExpr:
     case NodeKind::CastExpr: case NodeKind::NamedCast: case NodeKind::CommaExpr:
+    case NodeKind::ArgList: case NodeKind::InitList:
         if (std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
                 return c && (c->kind == NodeKind::NameRef || c->kind == NodeKind::QualifiedName
                              || c->kind == NodeKind::CallExpr || c->kind == NodeKind::MemberAccess
