@@ -1,0 +1,27 @@
+// [over.match.oper]/2: `a, b` with an operand of a class or an enumeration calls the `operator,` that overload
+// resolution selects, in an unevaluated operand too; without one it is the right operand ([expr.comma]/1).
+template <class A, class B> constexpr bool Same = false; template <class A> constexpr bool Same<A, A> = true;
+template <class A, class B> concept Is = Same<A, B>;
+struct A { long operator,(int) const; };
+struct F {}; char& operator,(const F&, const F&) noexcept;
+struct G { template <class T> T* operator,(T); A operator,(A); };
+struct N {}; struct Converts { operator int() const; };
+enum E { e0 }; E operator,(E, E);
+template <class T> struct V { T t; }; template <class T> T operator,(V<T>, V<T>);
+
+template <class T, class U, class R> concept Gives = requires(T a, U b) { { (a, b) } -> Is<R>; };
+template <class T, class U> concept Quiet = requires(T a, U b) { { (a, b) } noexcept; };
+template <class T, class U, class R> concept Three = requires(T a, U b) { { (a, b, 1) } -> Is<R>; };
+template <class T, class U, class R> concept Behind = requires(T a, U b) { { (1, a, b) } -> Is<R>; { ((void)a, (a, b)) } -> Is<R>; };
+
+int main() {
+    if (!Gives<A, int, long> || Gives<A, int, int&> || Gives<A, int, int> || !Gives<A, char, long>) return 50;
+    if (!Gives<F, F, char&> || !Gives<G, char, char*> || !Gives<G, A, A> || !Gives<V<int>, V<int>, int>) return 51;
+    if (!Gives<E, E, E> || !Gives<E, int, int&>) return 52;
+    if (!Gives<A, N, N&> || !Gives<F, N, N&> || !Gives<N, A, A&> || !Gives<int, A, A&> || !Gives<Converts, int, int&>) return 53;
+    if (Gives<A, N, long> || !Gives<V<int>, V<char>, V<char>&>) return 54;
+    if (Quiet<A, int> || !Quiet<F, F> || !Quiet<A, N>) return 55;
+    if (!Three<A, int, int> || Three<A, int, long> || !Three<G, A, long> || !Three<F, F, int> || !Three<N, A, long>) return 56;
+    if (!Behind<A, int, long> || !Behind<F, F, char&> || !Behind<A, N, N&>) return 57;
+    return 42;
+}

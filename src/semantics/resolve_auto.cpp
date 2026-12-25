@@ -266,6 +266,13 @@ value_category::OpCallCategory operator_expr_category(
     return C::PRValue;
 }
 
+// Is the last comma of `a, b, c` the call of an `operator,` that nothing has pinned yet? What that returns
+// is the type of the expression, a reference included.
+bool comma_calls_operator(const Node& e, const DecltypeCategoryContext& ctx) {
+    const NodePtr nested = nested_commas(e);
+    return operator_expr_category(nested ? *nested : e, ctx) != value_category::OpCallCategory::Builtin;
+}
+
 bool operator_expr_is_builtin_or_lvalue(const Node& e,
                                         const DecltypeCategoryContext& ctx) {
     const value_category::OpCallCategory c = operator_expr_category(e, ctx);
@@ -410,7 +417,8 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
             // `infer_type` surfaces itself.
             return !value_category::is_overloaded_comma(e)
                 && !e.children.empty() && e.children.back()
-                && is_lvalue_expr(*e.children.back(), ctx);
+                && is_lvalue_expr(*e.children.back(), ctx)
+                && !comma_calls_operator(e, ctx);
         case NodeKind::TernaryExpr:
             // #3139 — two lvalue arms of class types one of which
             // converts to the other through a constructor or a
@@ -839,7 +847,7 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& operand,
     for (;;) {
         const Node* const inner = ast_helpers::peel_parens(right);
         if (inner->kind != NodeKind::CommaExpr || value_category::is_overloaded_comma(*inner)
-            || inner->children.empty() || !inner->children.back()) break;
+            || inner->children.empty() || !inner->children.back() || comma_calls_operator(*inner, ctx)) break;
         right = inner->children.back().get();
         of_a_comma = true;
     }

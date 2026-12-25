@@ -3793,6 +3793,23 @@ static long open_questions() {
     return cut_evaluation_count() + undecided_alias_pick_count() + class_requests_waited_for();
 }
 
+// See deduce.h.
+NodePtr nested_commas(const Node& comma) {
+    if (comma.kind != NodeKind::CommaExpr || comma.children.size() < 3) return nullptr;
+    NodePtr left = deep_copy(*comma.children[0]);
+    for (std::size_t i = 1; i < comma.children.size(); ++i) {
+        auto pair = std::make_unique<Node>();
+        pair->kind = NodeKind::CommaExpr;
+        pair->start_loc = left->start_loc;
+        pair->end_loc = comma.children[i]->end_loc;
+        pair->tu_index = comma.tu_index;
+        pair->children.push_back(std::move(left));
+        pair->children.push_back(deep_copy(*comma.children[i]));
+        left = std::move(pair);
+    }
+    return left;
+}
+
 // w118 r4 (#2136) — see deduce.h.
 NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
                                          const Scope* scope,
@@ -3801,7 +3818,8 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
     if (!scope || expr.resolved_decl) return nullptr;
     const bool postfix = expr.kind == NodeKind::PostfixUnaryOp;
     const bool unary = expr.kind == NodeKind::UnaryOp;
-    const bool binary = expr.kind == NodeKind::BinaryOp;
+    const bool comma = expr.kind == NodeKind::CommaExpr;
+    const bool binary = expr.kind == NodeKind::BinaryOp || comma;
     // w118 r6 — `a[i]` over a class is `(a).operator[](i)`, and
     // `operator[]` must be a member ([over.sub]/1): its candidate set
     // is member-only by definition.
@@ -3989,7 +4007,8 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
         }
     }
     const std::string_view name = subscript
-        ? std::string_view("operator[]") : op_name_for_punct(expr.punct_id);
+        ? std::string_view("operator[]")
+        : comma ? std::string_view("operator,") : op_name_for_punct(expr.punct_id);
     if (name.empty()) return nullptr;
     KnownOperands operands_of_this(expr);
     // Only a CLASS left operand has a member `operator@`; a fundamental
@@ -7517,6 +7536,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 }
                 // Of `a, b, c` each operand is asked with the one before it,
                 // the pairs `resolve_comma_operators` splits the list by.
+                const Scope* const from = scope || !t_unevaluated_operand ? scope : t_unevaluated_operand->scope();
                 for (std::size_t i = 1; user_operator_possible && i < expr.children.size(); ++i) {
                     const std::vector<const Node*> pair{expr.children[i - 1].get(), expr.children[i].get()};
                     // #2741 r2 — scope-less (the key hook typing a
@@ -7527,11 +7547,15 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     // Y&)` was typed as `y`. Its "nothing viable" is a
                     // proof there only when nothing was ranked.
                     // A template is asked for its deduction too: `T*` takes no `short`.
-                    if (scope && operator_order_provably_unviable(st, pair, scope, "operator,", registry)) continue;
-                    if (expr.children.size() == 2 && choose_operator(expr, st, scope).built_in) continue;
-                    if (scope) return nullptr;
-                    const OperatorCandidates cands = operator_candidates(st, pair, scope, "operator,", registry);
-                    if (!cands.complete || cands.any()) return nullptr;
+                    if (from && operator_order_provably_unviable(st, pair, from, "operator,", registry)) continue;
+                    if (expr.children.size() == 2 && choose_operator(expr, st, from).built_in) continue;
+                    const OperatorCandidates cands = operator_candidates(st, pair, from, "operator,", registry);
+                    if (from || !cands.complete || cands.any()) {
+                        if (!t_unevaluated_operand || expr.resolved_decl) return nullptr;
+                        if (const NodePtr nested = nested_commas(expr))
+                            return infer_type(*nested, st, scope, registry);
+                        return unevaluated_member_operator_type(expr, st, from, registry);
+                    }
                 }
                 return qualify_member_expression_type(
                     std::move(last), *expr.children.back(), DecltypeCategoryContext{&st, scope, registry});

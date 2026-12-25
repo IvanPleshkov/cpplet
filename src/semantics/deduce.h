@@ -556,6 +556,10 @@ NodePtr selected_operator_return_type(const Node& expr, SymbolTable& st,
                                       const Scope* scope,
                                       const InstanceRegistry* registry);
 
+// The flat list `a, b, c` as the tree `(a, b), c` that it means ([expr.comma]/1), where each pair may call an
+// `operator,`; null for two operands.
+NodePtr nested_commas(const Node& comma);
+
 // w118 r4 (#2136) — a function or class template parameter's DEFAULT
 // argument ([temp.param]/14), substituted through the bindings
 // `mapping` / `pack_mapping` hold. ONE rule for a NAMED parameter
