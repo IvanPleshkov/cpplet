@@ -4239,6 +4239,27 @@ static const Node* variable_declarator_of(const Node* n) {
         ? n : nullptr;
 }
 
+// Is `type`, which the primary template of the variable template `d` declares, the
+// type in every specialisation too: `constexpr bool same<A, A> = true;`?
+static bool every_specialization_declares(const Node& type, const Declaration& d, const SymbolTable& st) {
+    if (type.kind != NodeKind::BuiltinType || ast_helpers::is_auto_builtin(type)) return false;
+    const auto& specs = st.specializations_of(&d);
+    return std::all_of(specs.begin(), specs.end(), [&](const Declaration* spec) {
+        const Node* const vd = spec ? variable_declarator_of(spec->ast_node) : nullptr;
+        return vd && vd->children[0]->kind == NodeKind::BuiltinType
+            && vd->children[0]->keyword_id == type.keyword_id
+            && vd->children[0]->type_modifiers == type.type_modifiers && spec->is_constexpr == d.is_constexpr;
+    });
+}
+
+// Does `n` name something dependent? A `decltype` has the stamp of the pattern in an
+// instance too.
+static bool names_dependent_parameter(const Node& n) {
+    if (n.is_dependent && n.kind != NodeKind::DecltypeExpr) return true;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && names_dependent_parameter(*c); });
+}
+
 // `vt<args>` names a variable ([temp.pre]/1): its type is the declared type
 // of the specialisation the arguments pick, with the arguments put in, and
 // `const` when the declaration is `constexpr`. Null when `tid` names no
@@ -4261,11 +4282,17 @@ NodePtr variable_template_specialization_type(const Node& tid, SymbolTable& st,
     // `T::template k<int>`, `H<int>::b<char>`: the class named has it.
     if (const Declaration* named = semantics::template_of_named_class(tid, st))
         d = named;
-    if (!d || d->kind != DeclKind::Variable || !d->is_template
-        || !d->template_decl_node || type_mentions_dependent(*tid.children[1])) {
-        return nullptr;
-    }
+    if (!d || d->kind != DeclKind::Variable || !d->is_template || !d->template_decl_node) return nullptr;
     const Node* vd = variable_declarator_of(d->ast_node);
+    // `same<decltype(f(x)), int>` in an instance is a `bool` before `f(x)` has a type.
+    const auto whatever_the_arguments = [&]() -> NodePtr {
+        if (!vd || !every_specialization_declares(*vd->children[0], *d, st)) return nullptr;
+        NodePtr ty = deep_copy(*vd->children[0]);
+        qualify_constexpr_object(ty, *d, st, scope, registry);
+        return ty;
+    };
+    if (type_mentions_dependent(*tid.children[1]))
+        return names_dependent_parameter(*tid.children[1]) ? nullptr : whatever_the_arguments();
     const Declaration* used = d;
     SpecMatch match;
     if (!st.specializations_of(d).empty()) {
@@ -4281,7 +4308,7 @@ NodePtr variable_template_specialization_type(const Node& tid, SymbolTable& st,
             bool undecided = false;
             semantics::pick_specialization_evaluating_args(st, *d, requested,
                                                            evaluated, &undecided);
-            if (undecided) return nullptr;
+            if (undecided) return whatever_the_arguments();
         }
     }
     if (!vd) return nullptr;

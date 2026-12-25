@@ -5879,14 +5879,22 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
         if (!answer) ++g_arguments_without_a_type;
         if (!answer || decltype_answer_not_yet_a_value(n, answer.get())
             || any_dependent_name_ref(*answer)) return true;
-        // `decltype(a) w;` of a parameter `auto a`: so is `decltype(w)`.
-        const std::function<bool(const Node&)> holds_open_decltype = [&](const Node& t) {
+        // `decltype(a) w;` of a parameter `auto a`: so is `decltype(w)`. And `T`, not
+        // marked in the closure of the pattern, is the type of `k()` until `k` is
+        // bound to the closure of the instance.
+        const std::function<bool(const Node&)> holds_open_type = [&](const Node& t) {
             if (t.kind == NodeKind::DecltypeExpr)
                 return has_unresolved_decltype_argument(t, st, nested, nullptr);
-            return std::any_of(t.children.begin(), t.children.end(),
-                               [&](const NodePtr& c) { return c && holds_open_decltype(*c); });
+            if (t.kind == NodeKind::NameRef && !t.resolved_decl) {
+                ++g_arguments_without_a_type;
+                return true;
+            }
+            const bool named_by_parts = t.kind == NodeKind::QualifiedName || t.kind == NodeKind::TemplateId;
+            return std::any_of(t.children.begin(), t.children.end(), [&](const NodePtr& c) {
+                return c && !(named_by_parts && c->kind == NodeKind::NameRef) && holds_open_type(*c);
+            });
         };
-        return holds_open_decltype(*answer);
+        return holds_open_type(*answer);
     }
     static thread_local std::vector<const Declaration*> active;
     const Declaration* decl = n.resolved_decl;

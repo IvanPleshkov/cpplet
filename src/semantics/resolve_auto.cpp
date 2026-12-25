@@ -1897,6 +1897,20 @@ bool reduce_or_keep(NodePtr& inferred, const LocalAliasSet& s,
     return false;
 }
 
+// `decltype(l(x)) r = 5; return r;`: the operand names what only the body can see.
+// false = the type is not known yet.
+bool reduce_decltypes(NodePtr& type, SymbolTable& st, const Scope* scope) {
+    if (!type || !contains_decltype_expr(*type)) return true;
+    if (type->kind == NodeKind::DecltypeExpr) {
+        NodePtr named = infer_decltype_type(*type, st, scope);
+        if (!named || contains_decltype_expr(*named)) return false;
+        type = std::move(named);
+        return true;
+    }
+    return std::all_of(type->children.begin(), type->children.end(),
+                       [&](NodePtr& c) { return reduce_decltypes(c, st, scope); });
+}
+
 // Does `type` hold a dependent name that nothing around `scope` declares,
 // or (`R<auto>`, of an argument not deduced yet) a placeholder?
 bool names_foreign_parameter(const Node& type, const Scope* scope) {
@@ -2061,7 +2075,8 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
     LocalTypeSet body_types;
     collect_body_local_aliases(body, body_aliases, body_types);
     if (!reduce_or_keep(inferred, body_aliases, body_types, st,
-                        returns[ref].scope)) {
+                        returns[ref].scope)
+        || !reduce_decltypes(inferred, st, returns[ref].scope)) {
         return nullptr;
     }
     // #1052 (from the #1122 review) — the same alias reduction the
@@ -2123,7 +2138,8 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
         // spelled through the SAME body-local alias reads as a
         // different type than the reduced reference and vetoes.
         if (!reduce_or_keep(other, body_aliases, body_types, st,
-                            returns[i].scope)) {
+                            returns[i].scope)
+            || !reduce_decltypes(other, st, returns[i].scope)) {
             return nullptr;
         }
         reduce_inferred_alias_ids(other, st);

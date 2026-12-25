@@ -1,0 +1,61 @@
+// `decltype(k())` of a closure of a template, in the arguments of a variable template with
+// specializations and in a deduced return type, has its type in the instance.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> struct same_t { static constexpr bool value = false; };
+template <class A> struct same_t<A, A> { static constexpr bool value = true; };
+template <class T> T id(T t) { return t; }
+
+template <class T> int called(T t) {
+    auto k = [t] { return t; };
+    auto w = [t]() -> T { return t; };
+    auto l = [](auto a) { return a(); };
+    auto m = [](auto a) -> decltype(a()) { return a(); };
+    auto n = [](auto a) { return a; };
+    if (!same<decltype(k()), T> || !same<decltype(w()), T>) return 1;
+    if (!same<decltype(l(k)), T> || !same<decltype(m(k)), T> || !same<decltype(n(k)()), T>) return 2;
+    if (!same<decltype(l([t] { return t; })), T> || same<decltype(l(k)), T*>) return 3;
+    if constexpr (!same<decltype(l(k)), T>) return 4;
+    using R = decltype(l(k));
+    if (!same<R, T> || !same_t<R, T>::value || sizeof(R) != sizeof(T)) return 5;
+    return 0;
+}
+template <class T> int inside(T t) {
+    auto l = [](auto a) { if constexpr (same<decltype(a()), int>) return 1; else return 2.5; };
+    auto k = [t] { return t; };
+    return same<decltype(l(k)), int> + 2 * same<decltype(l(k)), double>;
+}
+template <class X> auto kind(X x) { return same<decltype(id(x)), int>; }
+template <class X> auto closure_kind(X x) {
+    auto l = [=](auto a) { return a + x; };
+    return same<decltype(l(1)), int>;
+}
+template <class X> auto variable(X x) {
+    auto l = [](auto a) { return a; };
+    decltype(l(x)) r = 5;
+    return r;
+}
+template <class X> auto cast(X x) {
+    auto l = [](auto a) { return a; };
+    return static_cast<decltype(l(x))>(5);
+}
+
+int main() {
+    if (int r = called(1)) return 49 + r;
+    if (int r = called('a')) return 54 + r;
+    if (inside(1) != 1 || inside('a') != 2) return 60;
+    if (!kind(1) || kind('a') || !closure_kind(1) || closure_kind(1LL)) return 61;
+    if (variable(1) != 5 || sizeof(variable('a')) != 1 || sizeof(cast(1)) != 4 || cast('a') != 5) return 62;
+    auto o = [](auto x) {
+        auto l = [=](auto a) { return a + x; };
+        return same<decltype(l(1)), int>;
+    };
+    auto v = [](auto x) {
+        auto l = [=](auto a) { return a + x; };
+        auto r = l(1);
+        return same<decltype(r), int>;
+    };
+    if (!o(1) || o(1LL) || !v(1) || v(1LL)) return 63;
+    static_assert(same<decltype(kind(1)), bool> && same<decltype(o(1)), bool>);
+    return 42;
+}
