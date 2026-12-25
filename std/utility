@@ -61,8 +61,8 @@ constexpr add_const_t<T>& as_const(T& t) noexcept { return t; }
 template<class T> void as_const(const T&&) = delete;
 
 // https://en.cppreference.com/w/cpp/utility/declval
-template<class T>
-typename add_rvalue_reference<T>::type declval() noexcept;
+// Declared in <type_traits>, whose traits need it too.
+//
 
 // https://en.cppreference.com/w/cpp/utility/to_underlying
 template<class Enum>

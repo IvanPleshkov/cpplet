@@ -1,0 +1,31 @@
+// #2838 — `typename id<decltype(std::declval<T&>().fun())>::type` names a type where the call is
+// well-formed ([expr.prim.req.type]), in a function template as in a concept.
+#include <utility>
+template <class T> struct id { using type = T; };
+struct Args { int fun(int); };
+struct Del { int fun() = delete; };
+struct None {};
+struct Ok { int fun(); };
+template <class T> int body() { return requires { typename id<decltype(std::declval<T&>().fun())>::type; } ? 1 : 0; }
+template <class T> concept C = requires { typename id<decltype(std::declval<T&>().fun())>::type; };
+template <class T> int branch() {
+    if constexpr (requires { typename id<decltype(std::declval<T&>().fun())>::type; }) return 1;
+    else return 0;
+}
+template <class T> int lambda() {
+    return []() -> bool { return requires { typename id<decltype(std::declval<T&>().fun())>::type; }; }();
+}
+template <class T> int expr() { return requires { std::declval<T&>().fun(); }; }
+
+#define CHECK(f, code) \
+    if (f<Args>() || f<Del>() || f<None>() || f<int>()) return code; \
+    if (!f<Ok>()) return code + 1;
+
+int main() {
+    CHECK(body, 50)
+    CHECK(branch, 52)
+    CHECK(lambda, 54)
+    CHECK(expr, 56)
+    if (C<Args> || C<Del> || C<None> || C<int> || !C<Ok>) return 58;
+    return 42;
+}
