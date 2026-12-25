@@ -1818,6 +1818,10 @@ int Compiler::run_pipeline(Stage stop) {
         }
     }
 
+    // The requests of the hops are served before the loop below counts its instances: each one served
+    // inside it costs a whole round.
+    STEP("drain_object_call_requests#hops", drain_object_call_requests(st, registry, diagnostics_));
+
     // ---- CB200: transitive residual instantiation loop (fixpoint) -----------
     // Full pipeline only. Iterate (instantiate, mark, fold, resolve_overloads,
     // resolve_auto) until no new instances AND no new callsite resolutions.

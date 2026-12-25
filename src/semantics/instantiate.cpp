@@ -277,9 +277,11 @@ bool decltype_of_placeholder_typed_name(const Node& dt) {
 // stale `is_dependent` flag, but its NameRef leaves all resolve
 // to concrete classes — so this check queues the inner
 // instantiation correctly.
+// Which names may be without a pin: none, the components of a qualified name, all.
+enum class Unpinned { None, Components, All };
 bool args_are_concrete_at(const Node& subtree,
                           bool unresolved_is_concrete = true,
-                          bool unpinned_ok = false,
+                          Unpinned unpinned_ok = Unpinned::None,
                           std::vector<const Declaration*>* active_aliases = nullptr) {
     if (decltype_of_placeholder_typed_name(subtree)) return false;
     // #2729 — `decltype(e)` with a type-dependent `e` is a dependent
@@ -361,7 +363,7 @@ bool args_are_concrete_at(const Node& subtree,
         // still reaches this refusal is a name with no identity to
         // have: #1194 cross-TU `using QT` conflict, whose two
         // conflicting aliases must not share one `Box<QT>` key.
-        if (!d && !unresolved_is_concrete && !unpinned_ok) return false;
+        if (!d && !unresolved_is_concrete && unpinned_ok == Unpinned::None) return false;
         // NOTE (#1201): there used to be a second, WIDER mode here
         // (`peel_primary_aliases`, #1179 measurement only) that peeled
         // a class-scope alias of a template PRIMARY before answering,
@@ -407,9 +409,15 @@ bool args_are_concrete_at(const Node& subtree,
     //    full std in the author's own gate.
     // A position that really IS dependent still says so through
     // `is_dependent` and the TemplateParam pin, both still tested.
-    const bool unpinned_here = subtree.kind == NodeKind::QualifiedName
-                            || subtree.kind == NodeKind::MemberAccess
-                            || subtree.kind == NodeKind::DecltypeExpr;
+    // The arguments in `remove_cvref<I2>::type` are pinned like any others: `iterator_traits<typename
+    // remove_cvref<I2>::type>` with an `I2` that nobody binds was filed as `iterator_traits<I2, void>`.
+    if (subtree.kind == NodeKind::MemberAccess || subtree.kind == NodeKind::DecltypeExpr) {
+        unpinned_ok = Unpinned::All;
+    } else if (subtree.kind == NodeKind::QualifiedName && unpinned_ok == Unpinned::None) {
+        unpinned_ok = Unpinned::Components;
+    } else if (subtree.kind == NodeKind::TemplateArgList && unpinned_ok == Unpinned::Components) {
+        unpinned_ok = Unpinned::None;
+    }
     // A parameter inside a FUNCTION TYPE argument (`function<void(
     // string_view message)>`, `Fn<int(int x)>`) may carry a declarator
     // NAME: it declares, it does not refer, and the resolver rightly
@@ -466,8 +474,7 @@ bool args_are_concrete_at(const Node& subtree,
         }
     }
     for (const auto& c : subtree.children) {
-        if (c && !args_are_concrete_at(*c, unresolved_is_concrete,
-                                       unpinned_ok || unpinned_here, active_aliases)) {
+        if (c && !args_are_concrete_at(*c, unresolved_is_concrete, unpinned_ok, active_aliases)) {
             return false;
         }
     }
@@ -8830,6 +8837,10 @@ bool explicit_member_class_of(SymbolTable& st, const Declaration* primary, const
     return explicit_member_class_spec_for(st, *primary, head, args, name, spec);
 }
 
+namespace {
+bool mapping_binds_unresolved_name(const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping);
+}  // namespace
+
 bool request_class_instance(const Node& tid, SymbolTable& st) {
     const InstanceRegistry* const registry = st.instance_registry();
     if (!registry || tid.kind != NodeKind::TemplateId || tid.children.size() < 2
@@ -8854,6 +8865,7 @@ bool request_class_instance(const Node& tid, SymbolTable& st) {
     SubstitutionMap mapping;
     SubstitutionPackMap packs;
     if (!build_mapping(*td, *filled, mapping, packs, st)
+        || mapping_binds_unresolved_name(mapping, packs)   // `materialize_one` would refuse it
         || find_existing_instance(*td, mapping, packs, nullptr, st, *registry)
         || !defer_object_call_request(st, *td, mapping, packs, nullptr)) {
         return false;

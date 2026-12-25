@@ -8070,8 +8070,25 @@ static bool concrete_template_id_names_nothing(
         return false;
     }
     const Node& params = *tdecl->children[0];
+    // Does the class that `d` declares, without a base, have what is wanted? Undecided for others.
+    const auto declares = [&](const Declaration& d) {
+        const Scope* const body = class_is_defined(&d) && !class_has_any_base(&d) ? class_scope_of(d) : nullptr;
+        if (!body || body->kind != ScopeKind::Class) return MemberAnswer::Undecided;
+        const auto* const hit = body->find_direct(leaf);
+        return !hit || hit->empty() ? MemberAnswer::No : members_are_wanted(*hit, wanted, /*with_arguments=*/false);
+    };
+    const auto usable = [&] { return !g_substitution_scope || !st.may_be_inaccessible(leaf); };
     for (const auto& tp : params.children) {
-        if (!tp || tp->is_pack) return false;
+        if (!tp) return false;
+        if (!tp->is_pack) continue;
+        // `common_comparison_category<Ts...>::type`: whichever class is chosen, it has the member.
+        const auto& specs = st.specializations_of(&prim);
+        *supplied = !prim.associated_constraints() && usable() && st.qualified_specializations_named(prim.name).empty()
+            && tid.children[1]->children.size() + 1 >= params.children.size()
+            && declares(prim) == MemberAnswer::Yes
+            && std::all_of(specs.begin(), specs.end(),
+                           [&](const Declaration* d) { return d && declares(*d) == MemberAnswer::Yes; });
+        return false;
     }
     SubstitutionResult sub = substitute(tid, mapping, pack_mapping, st.target_info());
     if (!sub.ok || !sub.tree || sub.tree->children.size() < 2
@@ -8151,6 +8168,18 @@ static bool concrete_template_id_names_nothing(
                     || r->kind == NodeKind::ReferenceType) {
                     return true;
                 }
+                // `tuple<T...>` against `pair<int, long>`.
+                const auto class_template = [](const Node& id) {
+                    const Node* name = id.children.empty() ? nullptr : id.children[0].get();
+                    if (name && name->kind == NodeKind::QualifiedName && !name->children.empty()) name = name->children.back().get();
+                    const Declaration* const d = name && name->kind == NodeKind::NameRef ? name->resolved_decl : nullptr;
+                    return d && d->kind == DeclKind::Type && d->is_template ? d : nullptr;
+                };
+                if (r->kind == NodeKind::TemplateId) {
+                    const Declaration* const pattern = class_template(*p);
+                    const Declaration* const given = class_template(*r);
+                    if (pattern && given && pattern != given && pattern->name != given->name) return true;
+                }
                 const Declaration* rd = r->kind == NodeKind::NameRef ? r->resolved_decl : nullptr;
                 if (rd && rd->ast_node && rd->ast_node->kind == NodeKind::ClassDecl
                     && !rd->is_template && !rd->is_specialization
@@ -8196,23 +8225,8 @@ static bool concrete_template_id_names_nothing(
     SpecMatch sm = select_specialization(st, prim, requested);
     if (sm.ambiguous || sm.undecided) return false;
     const Declaration* chosen = sm.spec ? sm.spec : &prim;
-    if (!class_is_defined(chosen) || class_has_any_base(chosen)
-        || !chosen->introduced_scope) {
-        return false;
-    }
-    const Scope* member_scope = chosen->introduced_scope;
-    if (member_scope->kind == ScopeKind::TemplateParams) {
-        for (Scope* c : member_scope->children) {
-            if (c && c->kind == ScopeKind::Class) {
-                member_scope = c;
-                break;
-            }
-        }
-    }
-    if (member_scope->kind != ScopeKind::Class) return false;
-    const auto* hit = member_scope->find_direct(leaf);
-    const MemberAnswer named = !hit || hit->empty() ? MemberAnswer::No
-        : members_are_wanted(*hit, wanted, /*with_arguments=*/false);
+    const MemberAnswer named = declares(*chosen);
+    if (named == MemberAnswer::Undecided) return false;
     const bool missing = named == MemberAnswer::No;
     if (dbg) {
         std::fprintf(stderr, "sfinae-probe   concrete pick %s -> %s: %s\n",
@@ -8220,7 +8234,7 @@ static bool concrete_template_id_names_nothing(
                      sm.spec ? "specialisation" : "primary",
                      missing ? "lacks" : "supplies");
     }
-    *supplied = named == MemberAnswer::Yes && (!g_substitution_scope || !st.may_be_inaccessible(leaf));
+    *supplied = named == MemberAnswer::Yes && usable();
     return missing;
 }
 
