@@ -12761,6 +12761,35 @@ bool holds_waiting_alias_id(const Node& n, SymbolTable& st) {
                        [&](const NodePtr& c) { return c && holds_waiting_alias_id(*c, st); });
 }
 
+// `template <> int f(char*, int n) {…}` cannot say it ([temp.expl.spec]), but `n` has the default
+// argument that `template <class T> int f(T*, int n = 4)` gives it.
+void take_default_arguments(Node& specialisation, const Node& primary, const SubstitutionMap& mapping,
+                            const SubstitutionPackMap& packs, const target::TargetInfo& ti) {
+    const auto parameters = [](const Node& fn) -> const Node* {
+        const bool named_first = fn.kind == NodeKind::CtorDef || fn.kind == NodeKind::CtorDecl;
+        if (!named_first && fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl) return nullptr;
+        const std::size_t at = named_first ? 1 : 2;
+        return fn.children.size() > at && fn.children[at] && fn.children[at]->kind == NodeKind::ParamList
+            ? fn.children[at].get() : nullptr;
+    };
+    const Node* const from = parameters(primary);
+    Node* const to = const_cast<Node*>(parameters(specialisation));
+    if (!from || !to) return;
+    for (std::size_t i = 0; i < from->children.size() && i < to->children.size(); ++i) {
+        const Node* const given = from->children[i].get();
+        Node* const param = to->children[i].get();
+        if (!given || !param || given->is_pack) return;
+        if (given->children.size() < 3 || !given->children[2] || param->children.size() > 2) continue;
+        NodePtr value = fill_default_arg(*given->children[2], mapping, &packs, *given->children[2], ti);
+        if (!value) continue;
+        if (param->children.size() == 1) {   // unnamed
+            param->children.push_back(std::make_unique<Node>());
+            param->children.back()->kind = NodeKind::NameRef;
+        }
+        param->children.push_back(std::move(value));
+    }
+}
+
 // Single-instance materialisation: substitute, register, alias. Does
 // NOT scan the new instance body for nested instantiations — that's
 // the caller's job. Returns the materialised Instance (which the
@@ -13302,6 +13331,9 @@ Instance* materialize_one(const Node& template_decl,
     // The expansion mutates a deep-copy of the body — we never touch
     // the source template tree.
     NodePtr local_body = deep_copy(*body_source);
+    if (spec_match.spec)
+        take_default_arguments(*local_body, *template_wrapped_decl(template_decl), mapping, pack_mapping,
+                               st.target_info());
     SubstitutionPackMap combined_pack = effective_pack_mapping;
     // Helper: expand pack ParamDecl(s) inside a ParamList at
     // `params_idx` of `fn_node` (a FuncDef/FuncDecl/CtorDef/CtorDecl).

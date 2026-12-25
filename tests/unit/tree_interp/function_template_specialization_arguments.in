@@ -1,0 +1,45 @@
+// The specialisation of a function template has the default arguments of the
+// template and may not have others ([temp.expl.spec]): "too few arguments to
+// function". And `f(char&)` is the specialisation of `f(T&&)` for `T = char&`
+// ([temp.deduct.type]/10): of a member function template it was not found, and the
+// call ran the primary, silently.
+// g++ and clang++: 42.
+template <class T> int f(T*, int n = 4, T v = T(1)) { return n + v; }
+template <> int f(char*, int n, char v) { return n * 10 + v; }
+
+template <class T> int g(T&&) { return 1; }
+template <> int g<char&>(char&) { return 5; }
+template <> int g(const char&) { return 7; }
+template <> int g(int&&) { return 3; }
+
+template <class... T> int h(T&&... t) { return sizeof...(t); }
+template <> int h(char&, int&&) { return 9; }
+
+struct S {
+    int k = 14;
+    template <class T> int f(T*, int = 6) { return k; }
+    template <class T> static int g(T&&) { return 1; }
+};
+template <> int S::f(char*, int n) { return n; }
+template <> int S::g(char&) { return 5; }
+template <> int S::g(const char&) { return 7; }
+
+template <class C> struct V {
+    template <class T> int f(T, C c = C(sizeof(T))) { return c; }
+};
+template <> template <> int V<int>::f(char, int c) { return c * 10; }
+
+int main() {
+    char c = 'a';
+    const char d = 'b';
+    int i = 0;
+    if (f(&c) != 41 || f(&c, 2) != 21 || f(&i) != 5) return 50;
+    if (g(c) != 5 || g(d) != 7 || g(1) != 3 || g('c') != 1 || g(i) != 1) return 51;
+    if (h(c, 1) != 9 || h(c, i) != 2 || h('c', 1) != 2) return 52;
+    S s;
+    if (s.f(&c) != 6 || s.f(&i) != 14) return 53;
+    if (S::g(c) != 5 || S::g(d) != 7 || S::g('c') != 1) return 54;
+    V<int> v;
+    if (v.f('a') != 10 || v.f(1) != int(sizeof(int))) return 55;
+    return 42;
+}

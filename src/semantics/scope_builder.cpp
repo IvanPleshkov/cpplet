@@ -4834,6 +4834,27 @@ bool function_specialization_matches(const Node& td, const Node& spec,
     NodePtr actual = signature(spec);
     normalize_template_signature_type(pattern, st, primary_scope);
     normalize_template_signature_type(actual, st, spec_scope);
+    // A forwarding reference `T&&` has the type `char&` for `T = char&` ([temp.deduct.type]/10).
+    ChildList& declared = pattern->children[1]->children;
+    ChildList& written = actual->children[1]->children;
+    const auto referent = [](Node& param) -> NodePtr* {
+        return !param.children.empty() && param.children[0] && param.children[0]->kind == NodeKind::ReferenceType
+            && param.children[0]->children.size() == 1 ? &param.children[0]->children[0] : nullptr;
+    };
+    for (std::size_t i = 0; i < declared.size(); ++i) {
+        NodePtr* const t = declared[i] ? referent(*declared[i]) : nullptr;
+        if (!t || declared[i]->children[0]->punct_id != PunctuatorId::LogicalAnd || !*t
+            || (*t)->kind != NodeKind::NameRef || !names.count((*t)->text)) continue;
+        NodePtr name = std::move(*t);
+        declared[i]->children[0] = std::move(name);
+        for (std::size_t k = i; k < written.size() && (k == i || declared[i]->is_pack); ++k) {
+            NodePtr* const a = written[k] ? referent(*written[k]) : nullptr;
+            if (!a) return false;
+            if (written[k]->children[0]->punct_id != PunctuatorId::LogicalAnd) continue;
+            NodePtr type = std::move(*a);
+            written[k]->children[0] = std::move(type);
+        }
+    }
     if (!deduce_pattern_public(*pattern, *actual, names, mapping, storage,
                                 ti, /*strict_partial_spec=*/true, &packs))
         return false;
