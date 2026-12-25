@@ -1765,6 +1765,12 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                                 || n->keyword_id == KeywordId::Constexpr
                                 || n->keyword_id == KeywordId::Consteval
                                 || n->keyword_id == KeywordId::Inline;
+                        case NodeKind::ParenExpr:
+                        case NodeKind::ParenGroup:   // `explicit(c)`
+                            for (std::size_t z = before_idx; z-- > 0;) {
+                                if (sibs2[z]) return rules::is_kw(sibs2[z].get(), KeywordId::Explicit);
+                            }
+                            return false;
                         default:
                             return false;
                     }

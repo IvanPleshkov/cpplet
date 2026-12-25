@@ -1,0 +1,51 @@
+// `explicit(c) S(T...) {}`: the group behind the name holds parameters, as without the
+// condition ([dcl.fct.spec]/1, [class.ctor]/1). The members were loose tokens: no such
+// constructor existed. 42 = right; 50 and up number the wrong check.
+template <class A, class B> struct Two { A a; B b; };
+
+template <class... T> struct Pack {
+    int n;
+    explicit(false) Pack(T...) : n(sizeof...(T)) {}
+};
+template <class... T> struct Sized {
+    int n;
+    explicit(sizeof...(T) == 1) Sized(T...) : n(sizeof...(T)) {}
+    explicit(sizeof...(T) != 1) Sized(char*) : n(9) {}
+};
+template <class T> struct ByValue {
+    int n;
+    explicit(false) ByValue(Two<T, int> p) : n(p.b) {}
+    explicit(true) constexpr ByValue(Two<T, char> p) : n(p.b + 1) {}
+};
+template <class... T> struct Mixed {
+    int n;
+    constexpr explicit(true) Mixed(T...) : n(1) {}
+    explicit(false) constexpr Mixed(T*...) : n(2) {}
+};
+
+template <class S> int first(S s) { return s.n; }
+
+int main() {
+    Pack<int, char> a = {1, 'c'};
+    if (a.n != 2) return 50;
+    Pack<int> b = 1;
+    if (b.n != 1) return 51;
+    Sized<int, int> c = {1, 2};
+    if (c.n != 2) return 52;
+    Sized<int> d(1);
+    if (d.n != 1) return 53;
+    char ch = 0;
+    Sized<int> e = &ch;
+    if (e.n != 9) return 54;
+    if (first<Pack<int, int, int>>({1, 2, 3}) != 3) return 55;
+    Two<int, int> t{1, 7};
+    ByValue<int> f = t;
+    if (f.n != 7) return 56;
+    ByValue<int> g(Two<int, char>{1, 7});
+    if (g.n != 8) return 57;
+    int i = 0;
+    Mixed<int, char> h(1, 'c');
+    Mixed<int, char> k = {&i, &ch};
+    if (h.n != 1 || k.n != 2) return 58;
+    return 42;
+}
