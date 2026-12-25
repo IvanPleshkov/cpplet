@@ -23,7 +23,10 @@ class Gen:
         if not scope:
             return str(R.randint(1, 9))
         n, k = R.choice(scope)
+        # 'cint', an int behind a reference to const: its copy in a closure is const, no `++` ([expr.prim.lambda.capture]/10)
         return R.choice({
+            'cint': [n, f'{n} * 2', f'pick({n})', f'Same<decltype(({n})), const int&>', f'(int)sizeof({n})', f'[&] {{ return {n}; }}()', f'[{n}] {{ return {n} + 1; }}()', f'[&{n}] {{ return pick({n}); }}()',
+                     f'[=]() mutable {{ return pick({n}); }}()', f'[z = {n}]() mutable {{ return ++z; }}()'],
             'const': [n, f'{n} + 1', f'Iq<{n}>::m', f'Iq<{n} * 2>::m', f'nf<{n}>({n})', f'(int)sizeof(int[{n}])', f'Iq<({n} > 1)>::m', f'pick({n})', f'Same<decltype({n}), const int>', f'({n})', f'[&] {{ return {n}; }}()',
                       f'[=] {{ return {n} * 2; }}()', f'Same<decltype(({n})), const int&>'],
             'int': [n, n, f'{n} * 2', f'pick({n})', f'pick(({n}))', f'Same<decltype({n}), int>', f'Same<decltype(({n})), int&>', f'Same<decltype(({n})), const int&>', f'(int)sizeof({n})', f'[&] {{ return {n}; }}()',
@@ -40,6 +43,7 @@ class Gen:
         y = self.new()
         x = R.randrange(16)
         ints = [n for n, k in scope if k == 'int']
+        readable = [(n, k) for n, k in scope if k in ('int', 'cint')]
         consts = [n for n, k in scope if k == 'const']
         if x < 2:
             s = f'int {y} = {self.use(scope)};'
@@ -55,9 +59,10 @@ class Gen:
             return s
         if x == 7 and ints and not inside:
             return f'{R.choice(ints)} += {self.use(scope)};'
-        if x == 8 and ints:
-            s = f'decltype({R.choice(ints)}) {y} = 3; r += pick({y});'
-            scope.append((y, 'int'))
+        if x == 8 and readable:
+            n, k = R.choice(readable)
+            s = f'decltype({n}) {y} = 3; r += pick({y});'
+            scope.append((y, k))
             return s
         if x == 9 and consts:
             c = R.choice(consts)
@@ -73,8 +78,8 @@ class Gen:
             return f'r += with({self.lam(scope, d + 1, "a")}, {self.use(scope)});'
         if x == 13:
             return f'r += call({self.lam(scope, d + 1, "")});'
-        if x == 14 and ints:
-            return f'const auto& {y} = {R.choice(ints)}; r += [&] {{ return {y} + (int)sizeof({y}); }}();'
+        if x == 14 and readable:
+            return f'const auto& {y} = {R.choice(readable)[0]}; r += [&] {{ return {y} + (int)sizeof({y}); }}();'
         if x == 15:
             return f'r += Ov{{[&](int a) {{ return a + {self.use(scope)}; }}, [=](const char*) {{ return {self.use(scope)}; }}}}({R.choice(["1", chr(34) + "a" + chr(34)])});'
         return f'r += {self.use(scope)};'
@@ -99,7 +104,7 @@ class Gen:
         if par:
             p = R.choice(['int a', 'auto a', 'auto a', 'auto&& a', 'const auto& a', 'auto... a', 'int a, auto... b'])
             if p != 'auto... a':
-                inner.append(('a', 'int'))
+                inner.append(('a', 'cint' if p.startswith('const') else 'int'))
         return (f'[{", ".join(cap)}]({p}){R.choice(["", "", "", " mutable", " mutable", " noexcept", " constexpr"])}{R.choice(["", "", "", " -> int"])} '
                 f'{{ {self.body(inner, d)} }}')
 
