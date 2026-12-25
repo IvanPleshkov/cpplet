@@ -1,0 +1,32 @@
+// `D<Bx<T>>` in the body of a function template, where the default argument
+// of `D` is `In<sizeof(T)>`: the default names a type by a value that is
+// computed when the function is instantiated ([temp.arg]/9).
+template <class T> struct Bx { T t; };
+template <int N> struct In { static constexpr int n = N; };
+template <class T, class U = In<sizeof(T)>> struct D {
+    static constexpr int v = U::n;
+    int g() { return v + 1; }
+};
+template <class T> struct D<T*> { static constexpr int v = 90; };
+template <class T, class U = In<__is_class(T) ? 3 : 4>, class V = In<U::n + 1>> struct E {
+    static constexpr int v = U::n * 10 + V::n;
+};
+template <class T> int f() { return D<Bx<T>>::v; }
+template <class T> int g() { D<Bx<T>> d; return d.g(); }
+template <class T> int h() { return D<T*>::v; }
+template <class T> int e() { return E<Bx<T>>::v; }
+template <class T> struct F { int m() { return D<Bx<T>>::v; } };
+template <class T> auto r(T) -> D<Bx<T>> { return {}; }
+
+int main() {
+    if (f<long long>() != 8) return 50;
+    if (f<char>() != 1) return 51;
+    if (g<int>() != 5) return 52;
+    if (h<int>() != 90) return 53;
+    if (e<int>() != 34) return 54;
+    if (F<short>().m() != 2) return 55;
+    if (r(1.0).g() != 9) return 56;
+    auto k = [](auto x) { return D<Bx<decltype(x)>>::v; };
+    if (k(1.0f) != 4) return 57;
+    return 42;
+}

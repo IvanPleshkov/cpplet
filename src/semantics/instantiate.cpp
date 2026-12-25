@@ -7114,6 +7114,26 @@ void fold_per_instance_member_args(Node& n, SymbolTable& st,
 // `bool = Out<int>::M<char, char>::v`) may still wait in the queue.
 bool arg_has_no_identity(const Node& v, const target::TargetInfo& ti);
 
+// The values inside the type `n`, `In<sizeof(Bx<long>)>`, folded likewise.
+bool fold_values_in_type(Node& n, SymbolTable& st, const Node* tu_root) {
+    bool changed = false;
+    const Node* const params = template_param_list_of_head(n);
+    for (auto& c : n.children) {
+        if (!c) continue;
+        if (!params || c->kind != NodeKind::TemplateArgList) {
+            changed = fold_values_in_type(*c, st, tu_root) || changed;
+            continue;
+        }
+        for (std::size_t i = 0; i < c->children.size(); ++i) {
+            NodePtr& a = c->children[i];
+            if (!a) continue;
+            const bool value = nttp_arg_wants_evaluation(*a, *params, i, st.target_info());
+            changed = (value ? fold_nttp_slot_to_value(a, st, tu_root) : fold_values_in_type(*a, st, tu_root)) || changed;
+        }
+    }
+    return changed;
+}
+
 bool fold_default_filled_nttp_args(const Node& template_decl,
                                    const Node& tid, SymbolTable& st,
                                    const Node* tu_root,
@@ -7148,7 +7168,9 @@ bool fold_default_filled_nttp_args(const Node& template_decl,
         NodePtr& a = args.children[i];
         if (!a || !template_arg_is_default_filled(*a)) continue;
         const bool member_of_auto = placeholder_slot_wants_member_value(*a, params, i, st.target_info());
-        if (!member_of_auto && !nttp_arg_wants_evaluation(*a, params, i, st.target_info())) {
+        const Node* const param = params.children[std::min(i, params.children.size() - 1)].get();
+        const bool type = param && param->kind == NodeKind::TemplateTypeParam;
+        if (!member_of_auto && !type && !nttp_arg_wants_evaluation(*a, params, i, st.target_info())) {
             continue;
         }
         const NodeKey old_key{a.get()};
@@ -7161,7 +7183,7 @@ bool fold_default_filled_nttp_args(const Node& template_decl,
             value = std::move(whole->children[1]->children[i]);
         } else {
             value = deep_copy(*a);
-            if (!fold_nttp_slot_to_value(value, st, tu_root)) continue;
+            if (!(type ? fold_values_in_type(*value, st, tu_root) : fold_nttp_slot_to_value(value, st, tu_root))) continue;
         }
         a->live_ticket_.edited();
         replaced.push_back(std::move(a));
