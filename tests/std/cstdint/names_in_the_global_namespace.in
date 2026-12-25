@@ -1,0 +1,42 @@
+// [headers]/4: the names of <stdint.h> are in the global namespace too, as in every hosted
+// implementation, and name the same types as those of `std`.
+#include <cstdint>
+#include <type_traits>
+
+template <class T> struct Is { static constexpr int v = 0; };
+template <> struct Is<std::int64_t> { static constexpr int v = 1; };
+template <class T> constexpr int is = 0;
+template <> constexpr int is<std::uint8_t> = 1;
+
+int over(std::int64_t v) { return static_cast<int>(v); }
+int over(int64_t v);   // the same function
+enum Small : uint8_t { small = 7 };
+template <class T> T through(T a) {
+    int64_t x = a;
+    return static_cast<T>(x);
+}
+
+namespace own {
+using uint8_t = int;   // hides the global one
+uint8_t f() { return 300; }
+}  // namespace own
+
+namespace all {
+using namespace std;
+int32_t g() { return 8; }   // found in both: one type
+}  // namespace all
+
+int main() {
+    int64_t a = 40;
+    if (over(a) != 40) return 50;
+    if (Is<int64_t>::v != 1 || is<uint8_t> != 1) return 51;
+    uint8_t b = 298;
+    if (b != 42) return 52;
+    if (sizeof(Small) != 1 || small != 7) return 53;
+    if (through(9) != 9) return 54;
+    if (own::f() != 300 || all::g() != 8) return 55;
+    if (!std::is_same_v<uintptr_t, std::uintptr_t> || !std::is_same_v<::uint_fast16_t, std::uint_fast16_t>) return 56;
+    int int8_t = 3;   // no keyword
+    if (int8_t != 3) return 57;
+    return 42;
+}
