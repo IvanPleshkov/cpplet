@@ -1,0 +1,14 @@
+<unknown>:13:24: error: no constructor takes the braced list
+<unknown>:15:35: error: no constructor takes the braced list
+<unknown>:16:31: error: no constructor takes the braced list
+<unknown>:24:15: error: no constructor takes the braced list
+<unknown>:25:14: error: no constructor takes the braced list
+<unknown>:26:13: error: no constructor takes the braced list
+<unknown>:27:14: error: no constructor takes the braced list
+<unknown>:28:12: error: no constructor takes the braced list
+<unknown>:29:7: error: no constructor takes the braced list
+<unknown>:30:11: error: no constructor takes the braced list
+<unknown>:31:17: error: no constructor takes the braced list
+<unknown>:11:10: error: no constructor takes the braced list
+<unknown>:20:57: error: no constructor takes the braced list
+<unknown>:17:22: error: no matching constructor for initialization of 'C3' with argument types (C1): no constructor of 'C3' is viable ([over.match.ctor]), and a class with a user-declared constructor is not an aggregate

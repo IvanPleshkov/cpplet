@@ -1632,6 +1632,7 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
             if (e->kind == NodeKind::DesignatedInit) designated = true;
             ++live;
         }
+        if (!designated && live > 0) report_list_initialization_error(cls, init_list);
         if (!designated) {
             if (Function* ctor = sole_ctor_for_arity(cls, init_list, live)) {
                 if (auto call = build_forced_ctor_construct(
@@ -2420,12 +2421,8 @@ const Node& Lowerer::initializer_of(const Class* cls, const Node& holder) {
     if ((!in_parentheses && holder.kind != NodeKind::InitList) || only.kind != NodeKind::InitList) return holder;
     const Scope* const body = st_.scope_for(cls->ast_back);
     if (!body || !body->owning_decl) return holder;
-    const auto refuse = [&](const char* error) {
-        if (error && deleted_call_reported_.insert(NodeKey{&only}).second)
-            report_lowering_error(diag_loc(only), error);
-    };
     if (!in_parentheses) {   // `T{{…}}`: the types of the elements refuse no nested list
-        refuse(list_initialization_error(holder, *body->owning_decl, st_, current_scope_));
+        report_list_initialization_error(cls, holder);
         return holder;
     }
     using By = ListTaker::By;
@@ -2434,8 +2431,21 @@ const Node& Lowerer::initializer_of(const Class* cls, const Node& holder) {
         : taker.by == By::Ambiguous ? "the call of a constructor with the braced list is ambiguous"
         : taker.by == By::Copy && taker.by_explicit
         ? "the chosen constructor is explicit in copy-list-initialization" : nullptr;
-    refuse(error);
+    if (error && deleted_call_reported_.insert(NodeKey{&only}).second)
+        report_lowering_error(diag_loc(only), error);
     return taker.by == By::Copy ? only : holder;
+}
+
+// Contract in lower_internal.h.
+void Lowerer::report_list_initialization_error(const Class* cls, const Node& list) {
+    const Scope* const body = cls && cls->ast_back ? st_.scope_for(cls->ast_back) : nullptr;
+    if (!body || !body->owning_decl || constexpr_if_depth_ != 0
+        || deleted_call_reported_.count(NodeKey{&list})) return;
+    const char* const error = list_initialization_error(list, *body->owning_decl, st_, current_scope_);
+    if (!error) return;
+    deleted_call_reported_.insert(NodeKey{&list});
+    const Node* const nested = list.children.size() == 1 ? list.children[0].get() : nullptr;
+    report_lowering_error(diag_loc(nested && nested->kind == NodeKind::InitList ? *nested : list), error);
 }
 
 std::vector<callable_select::Brace1Elem> Lowerer::brace1_elem_kinds(
@@ -7875,15 +7885,16 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // non-aggregate (`X x(y)`, `X(y)`, a mem-initializer `m(y)`, a
     // namespace-scope `X g(y)`) found no constructor: when no candidate
     // can be viable, say so instead of letting the caller fall into the
-    // P0960 member-wise reading or a forced wrong call. Braces are
-    // [over.match.list] (an initializer_list constructor sees the
-    // ELEMENTS) and keep their #1271 / #2532 refusal; copy-initialisation
-    // has its own diagnoses above.
+    // P0960 member-wise reading or a forced wrong call. Of braces, where an
+    // initializer_list constructor sees the ELEMENTS ([over.match.list]), the
+    // semantic side says it; copy-initialisation has its own diagnoses above.
     if (!out.ctor && !out.blocked_explicit && init_ctx == ConvInit::Direct
         && args_holder.kind != NodeKind::InitList
         && holder_args.size() == arg_irs.size()) {
         report_no_viable_ctor(cls, arg_irs, holder_args, loc_src);
     }
+    if (!out.ctor && !out.blocked_explicit && args_holder.kind == NodeKind::InitList && !holder_args.empty())
+        report_list_initialization_error(cls, args_holder);
     // #2940 — access is checked on the constructor overload resolution
     // selected ([over.match]/3), here for every route that shares this
     // selector: a declared object, `T(args)`, a namespace-scope object or
@@ -10427,6 +10438,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
     if (brace_list_is_ctor_selection(cls, init_list)) {
         trace_aggregate_gate("block", cls, init_list.children.size(),
                              "refused-nonaggregate");
+        report_list_initialization_error(cls, init_list);
         auto stmt = make_node(IrKind::ExprStmt, init_list);
         stmt->children.push_back(hard_placeholder(
             init_list, nonaggregate_refusal_reason(cls, init_list)));

@@ -2798,6 +2798,11 @@ private:
     // ill-formed is reported.
     const Node& initializer_of(const Class* cls, const Node& holder);
 
+    // Reports `list`, the initializer of an object of the class `cls` that is no
+    // aggregate, where it is known that no constructor takes the elements or that
+    // the call of one is ambiguous ([over.match.list]).
+    void report_list_initialization_error(const Class* cls, const Node& list);
+
     // Value-category-correct arg type for `pick_constructor`.
     // `callable_select::ctor_param_score` reads a top-level
     // `TypeKind::Reference` on

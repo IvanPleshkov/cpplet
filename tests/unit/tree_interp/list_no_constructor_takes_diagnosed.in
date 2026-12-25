@@ -1,0 +1,37 @@
+// A braced list initializes a class by one of its constructors ([over.match.list]):
+// where none can take the elements the program is ill-formed. The only
+// constructor of the arity was called all the same, or the member was left out.
+struct C1 { int a = 1; };
+struct C3 { C3(C1&) {} };
+struct M3 { M3(C1&&) {} };
+struct I3 { I3(int&) {} };
+struct P3 { P3(C1&, int) {} };
+
+const C1 c{};
+C3 global{c};
+
+C3 returned() { return {c}; }
+
+struct Member { C3 m; Member() : m{c} {} };
+struct Base : C3 { Base() : C3{c} {} };
+struct Default { C3 m{c}; };
+struct Aggregate { C3 m; };
+
+template <class T> void in_a_template(const T& t) { C3 x{t}; }
+
+int main() {
+    C1 v;
+    C3 copy = {c};
+    C3 direct{C1{}};
+    M3 moved{v};
+    I3 number{1};
+    P3 pair{c, 1};
+    C3{c};
+    new C3{c};
+    Aggregate a{{c}};
+    Default d{};
+    in_a_template(c);
+    C3 fine{v};                       // these are well-formed
+    M3 also{static_cast<C1&&>(v)};
+    return 0;
+}
