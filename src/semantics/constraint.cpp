@@ -4807,6 +4807,9 @@ ClassMembers class_member_lookup(const Declaration& cls, const Node& name, Symbo
                 out.holder = c;
                 continue;
             }
+            // `D::B` is the base `B` itself ([class.pre]/2), of which no declaration tells here.
+            if (c != &cls && !name.text.empty()
+                && name.text == std::string_view(c->name).substr(0, c->name.find('<'))) out.unknown = true;
             if (c->ast_node)
                 for (const auto& b : c->ast_node->children)
                     if (b && b->kind == NodeKind::BaseSpecList

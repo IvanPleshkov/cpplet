@@ -1,0 +1,31 @@
+// [class.pre]/2, [class.member.lookup]: the name of a class is a member of that class, and so is
+// found in every class derived from it: `typename D::B` is `B`, in a requirement and in a
+// default argument, too.
+struct B { int a = 42; };
+template <class T> struct Tm { T t = 3; };
+struct D : B {};
+struct E : D, Tm<int> {};
+struct Other {};
+
+template <class...> using void_t = void;
+template <class T, class = void> struct HasB { static constexpr int v = 1; };
+template <class T> struct HasB<T, void_t<typename T::B>> { static constexpr int v = 2; };
+template <class T> concept WithB = requires { typename T::B; };
+template <class T> concept WithTm = requires { typename T::Tm; };
+
+int main() {
+    using R = D::B;
+    R r;
+    if (r.a != 42) return 50;
+    E::B* p = &r;
+    if (p->a != 42) return 51;
+    E::Tm m;
+    if (m.t != 3) return 52;
+    if (HasB<D>::v != 2) return 53;
+    if (HasB<E>::v != 2) return 54;
+    if (HasB<Other>::v != 1) return 55;
+    if (!WithB<E>) return 56;
+    if (!WithTm<E>) return 57;
+    if (WithB<Other> || WithTm<D>) return 58;
+    return 42;
+}
