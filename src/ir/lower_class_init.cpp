@@ -2462,11 +2462,15 @@ Function* Lowerer::pick_il_constructor(Class* cls, Class*& out_il_cls) {
 }
 
 // Contract in lower_internal.h.
-std::vector<Lowerer::ListCtor> Lowerer::list_constructors(const Class* cls) {
+std::vector<Lowerer::ListCtor> Lowerer::list_constructors(const Class* cls, const Function* of_template) {
     std::vector<ListCtor> out;
     for (Function* m : cls->methods) {
         if (!m || !m->is_constructor || m->owning_class != cls || m->params.size() < 2)
             continue;   // [this, il, …]
+        // (A template gives a constructor for each list anew: `list_ctor_of_template`.)
+        if (m != of_template && (m->is_template_instance
+                                 || (m->inherited_from && m->inherited_from->is_template_instance)))
+            continue;
         const Variable* p = m->params[1].get();
         if (!p || !callable_select::is_initializer_list_type(p->type)) continue;
         const bool ref = p->type->kind == TypeKind::Reference;
@@ -2492,6 +2496,23 @@ std::vector<Lowerer::ListCtor> Lowerer::list_constructors(const Class* cls) {
         out.push_back({m, (ref ? p->type->pointee : p->type)->class_def});
     }
     return out;
+}
+
+// Contract in lower_internal.h.
+Lowerer::ListCtor Lowerer::list_ctor_of_template(Class* cls, const Node& list) {
+    if (list.children.empty() || !callable_select::class_declares_ctor_template(cls)) return {};
+    Node holder;
+    holder.kind = NodeKind::ArgList;
+    holder.start_loc = list.start_loc;
+    holder.end_loc = list.end_loc;
+    holder.children.push_back(deep_copy(list));
+    ctor_templates_asked_ = CtorTemplates::List;
+    Function* const fn = try_instantiate_own_ctor_template(cls, holder, list, CtorTemplateConstraints::Decide,
+                                                           InitCategory::AsWritten, /*copy_candidate=*/false);
+    if (fn)
+        for (const ListCtor& c : list_constructors(cls, fn))
+            if (c.fn == fn) return c;
+    return {};
 }
 
 ListArgument Lowerer::list_taken(const ListCtor& ctor, const Node& list) {
@@ -2560,8 +2581,10 @@ Lowerer::ListCtor Lowerer::best_list_ctor(const std::vector<ListCtor>& ctors, co
     const auto better = [&](std::size_t i, std::size_t j) {
         if (ranks[i] != ranks[j]) return ranks[i] > ranks[j];
         const TypePtr p = ctors[i].fn->params[1]->type, q = ctors[j].fn->params[1]->type;
-        return ctors[i].list == ctors[j].list && p->kind == TypeKind::Reference
-            && q->kind == TypeKind::Reference && p->ref_is_rvalue && !q->ref_is_rvalue;
+        if (ctors[i].list == ctors[j].list && p->kind == TypeKind::Reference
+            && q->kind == TypeKind::Reference && p->ref_is_rvalue != q->ref_is_rvalue) return p->ref_is_rvalue;
+        // [over.match.best]/2.4
+        return !ctors[i].fn->is_template_instance && ctors[j].fn->is_template_instance;
     };
     for (std::size_t i = 0; i < ctors.size(); ++i) {
         bool best = true;
@@ -2693,7 +2716,9 @@ Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
         || (args.children.empty() && has_default_ctor(cls))) {
         return nullptr;
     }
-    const std::vector<ListCtor> ctors = list_constructors(cls);
+    std::vector<ListCtor> ctors = list_constructors(cls);
+    const ListCtor of_template = list_ctor_of_template(cls, args);
+    if (of_template.fn) ctors.push_back(of_template);
     if (ctors.empty()) return nullptr;
     std::vector<TypePtr> probed;
     if (!arg_types) {
@@ -2761,7 +2786,9 @@ Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
         known_ranks = !known.empty() && !unranked;
         if (!known.empty()) viable = std::move(known);
     }
-    const ListCtor best = best_list_ctor(viable, args, *arg_types);
+    ListCtor best = best_list_ctor(viable, args, *arg_types);
+    if (!best.fn && viable.size() == 2 && viable.back().fn == of_template.fn)
+        best = viable.front();   // not known to be worse than the template
     // No other constructor is asked once one of these is viable
     // ([over.match.list]/1).
     if (!best.fn && known_ranks && constexpr_if_depth_ == 0 && !diag_.has_error_at(diag_loc(args))
@@ -5306,7 +5333,7 @@ Function* Lowerer::try_converting_ctor_template(Class* cls, const Node& args_hol
     callable_select::count_ctor_templates_by_explicitness(cls, explicit_n, plain_n,
                                                           module_->target.info);
     if (explicit_n == 0 || plain_n == 0) return nullptr;
-    converting_ctor_templates_only_ = true;
+    ctor_templates_asked_ = CtorTemplates::Converting;
     Function* f = try_instantiate_own_ctor_template(
         cls, args_holder, loc_src, CtorTemplateConstraints::Decide, first_arg_cat);
     return f && !f->is_explicit ? f : nullptr;
@@ -5523,11 +5550,40 @@ bool Lowerer::failed_cross_instance_conversion_is_provable(
         && !path_to_subobject(src_cls, dst_cls, base_path, ambiguous);
 }
 
+// Is `member` the template of an initializer-list constructor ([dcl.init.list]/2)
+// that a braced list may call?
+static bool template_takes_initializer_list(const Node& member, const SymbolTable& st) {
+    const Node* const ctor = template_wrapped_decl(member);
+    const auto arity = ctor ? callable_select::arity_window(ctor) : std::nullopt;
+    if (!arity || arity->required > 1 || arity->total == 0 || ctor->children.size() < 2 || !ctor->children[1])
+        return false;
+    const auto& params = ctor->children[1]->children;
+    const auto first = std::find_if(params.begin(), params.end(),
+        [](const NodePtr& p) { return p && p->kind == NodeKind::ParamDecl; });
+    if (first == params.end() || (*first)->is_pack || (*first)->children.empty()) return false;
+    const auto inner = [](const Node* t) { return t->children.empty() ? nullptr : t->children[0].get(); };
+    const Node* type = (*first)->children[0].get();
+    bool is_const = true;
+    if (type && type->kind == NodeKind::ReferenceType) {   // a temporary: no `T&`
+        is_const = type->punct_id == PunctuatorId::LogicalAnd;
+        type = inner(type);
+    }
+    for (; type && type->kind == NodeKind::QualifiedType; type = inner(type))
+        is_const = is_const || type->keyword_id == KeywordId::Const;
+    if (type && type->kind == NodeKind::QualifiedName && !type->children.empty()) type = type->children.back().get();
+    if (!is_const || !type || type->kind != NodeKind::TemplateId) return false;
+    const Node* head = inner(type);
+    const Declaration* named = head ? head->resolved_decl : nullptr;
+    if (head && head->kind == NodeKind::QualifiedName && !head->children.empty()) head = head->children.back().get();
+    if (!named && head) named = head->resolved_decl;
+    return named ? is_std_initializer_list_template(named, st) : head && head->text == "initializer_list";
+}
+
 Function* Lowerer::try_instantiate_own_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints, InitCategory first_arg_cat,
         bool copy_candidate) {
-    const bool converting_only = std::exchange(converting_ctor_templates_only_, false);
+    const CtorTemplates asked = std::exchange(ctor_templates_asked_, CtorTemplates::All);
     if (!cls || !cls->ast_back) return nullptr;
     const Node& cd = *cls->ast_back;
     const Node* class_body = nullptr;
@@ -5537,6 +5593,11 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         }
     }
     if (!class_body) return nullptr;
+    const auto is_asked = [&](const Node& member) {
+        return asked == CtorTemplates::Converting
+            ? !callable_select::ctor_template_is_explicit(member, module_->target.info)
+            : asked == CtorTemplates::All || template_takes_initializer_list(member, st_);
+    };
     // Synthesise an ArgList from args_holder's children — the
     // deduction API wants an ArgList-shaped Node.
     Node synth_args;
@@ -6007,9 +6068,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
             }
         }
         if (!wrapped) continue;
-        if (converting_only
-            && callable_select::ctor_template_is_explicit(*member, module_->target.info))
-            continue;
+        if (!is_asked(*member)) continue;
         pass1.push_back({member.get(), rvalue_bind_score(wrapped),
                          pass1.size()});
     }
@@ -6067,9 +6126,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     // `template<class U> explicit B(U*, int)` out, which is better than `B(U, int)`.
     std::vector<const Node*> callable;
     for (const Node* member : ctor_templates_callable_with(cls, call_arity)) {
-        if (converting_only
-            && callable_select::ctor_template_is_explicit(*member, module_->target.info))
-            continue;
+        if (!is_asked(*member)) continue;
         mark_dependent_names(st_, const_cast<Node&>(*member));
         callable.push_back(member);
     }
@@ -6082,6 +6139,8 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     std::vector<const Node*> pass1_members;
     for (const Pass1Candidate& cand : pass1) pass1_members.push_back(cand.member);
     if (Function* f = pick_by_ranking(pass1_members)) return f;
+    // Two alike initializer-list constructors: none is called.
+    if (asked == CtorTemplates::List && pass1.size() > 1) return nullptr;
     for (const Pass1Candidate& cand : pass1) {
         if (Function* f = instantiate_member(*cand.member)) return f;
     }
@@ -7649,7 +7708,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // #3124 r3 — a template the rescue crowned through a
         // user-defined conversion meets the non-template the `allow_udc`
         // retry below would crown, ranked ([over.match.best]/2).
-        if (out.ctor && ctor_args_need_udc(out.ctor, arg_types)) {
+        if (out.ctor && ctor_args_need_udc(out.ctor, arg_types, &holder_args)) {
             Function* concrete = callable_select::pick_constructor_by_types(
                 module_->target.info, cls, arg_types, /*allow_udc=*/true,
                 allow_explicit, &arg_is_null, brace_elems, arg_is_const,

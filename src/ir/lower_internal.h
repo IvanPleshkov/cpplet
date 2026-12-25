@@ -2843,7 +2843,11 @@ private:
     // `initializer_list`, or a reference that binds a temporary one, and every
     // other parameter has a default argument.
     struct ListCtor { Function* fn = nullptr; Class* list = nullptr; };
-    std::vector<ListCtor> list_constructors(const Class* cls);
+    // Of the constructors that templates have given, only `of_template`.
+    std::vector<ListCtor> list_constructors(const Class* cls, const Function* of_template = nullptr);
+    // The one that a constructor template of `cls` gives for the braced list
+    // `list`, its only argument ([temp.deduct.call]/1).
+    ListCtor list_ctor_of_template(Class* cls, const Node& list);
     // Does the parameter of `ctor` take `list` ([over.ics.list]/6)?
     ListArgument list_taken(const ListCtor& ctor, const Node& list);
     // The best of the viable `ctors` for the list `args`: the worst conversion
@@ -3402,7 +3406,9 @@ private:
     // when none of them takes the arguments.
     Function* try_converting_ctor_template(Class* cls, const Node& args_holder,
                                            const Node& loc_src, InitCategory first_arg_cat);
-    bool converting_ctor_templates_only_ = false;   // read once, by the next selection
+    // The constructor templates that the next selection considers; read once.
+    enum class CtorTemplates { All, Converting, List };
+    CtorTemplates ctor_templates_asked_ = CtorTemplates::All;
     // #1873 — the two halves of the above: a ctor template the class
     // declares ITSELF, and one it INHERITS through `using B::B;`
     // ([namespace.udecl]/13 — B's constructor templates are candidates

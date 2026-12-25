@@ -1,0 +1,114 @@
+// [over.match.list]/1: a list considers the initializer-list constructors
+// first, and a template whose first parameter is deduced to be an
+// std::initializer_list is one of them ([temp.deduct.call]/1).
+#include <initializer_list>
+
+struct S {
+    S(const char*) {}
+};
+
+struct Pair {
+    int by;
+    Pair(int, int) : by(1) {}
+    template <class T>
+    Pair(std::initializer_list<T> l) : by(10 + (int)l.size()) {}
+};
+
+// The type in the list is deduced from the elements that have one.
+struct Any {
+    int by;
+    Any(...) : by(1) {}
+    template <class T>
+    Any(std::initializer_list<T>, int = 0) : by(2) {}
+};
+
+// No type for T: the other constructors are asked.
+struct Mixed {
+    int by;
+    Mixed(int, long) : by(1) {}
+    template <class T>
+    Mixed(std::initializer_list<T>) : by(2) {}
+};
+
+// Between two initializer-list constructors the ranking decides: the
+// same conversions, so the one that is no template; an exact match wins
+// over a conversion.
+struct Two {
+    int by;
+    Two(std::initializer_list<int>) : by(1) {}
+    template <class T>
+    Two(std::initializer_list<T>) : by(2) {}
+};
+struct Conv {
+    int by;
+    Conv(std::initializer_list<S>) : by(1) {}
+    template <class T>
+    Conv(std::initializer_list<T>) : by(2) {}
+};
+
+// Beside a copy constructor: `M m({v})` is no copy of an M made of {v}.
+struct Copy {
+    int by;
+    Copy(const Copy&) : by(1) {}
+    template <class T>
+    Copy(std::initializer_list<T>) : by(2) {}
+};
+
+struct Holder {
+    Pair p;
+    Holder() : p{3, 4} {}
+};
+struct Derived : Pair {
+    Derived() : Pair{3, 4} {}
+};
+struct Agg {
+    Pair p;
+};
+
+int take(Pair p) { return p.by; }
+Pair give() { return {1, 2}; }
+
+int main() {
+    int v = 5;
+    long g = 6;
+
+    Pair a{1, 2};
+    if (a.by != 12) return 50;
+    Pair b(1, 2);
+    if (b.by != 1) return 51;
+    Pair c = {v, v, v};
+    if (c.by != 13) return 52;
+    Pair d{{}, v};
+    if (d.by != 12) return 53;
+    if (Pair{v, v}.by != 12) return 54;
+    if (take({1, 2}) != 12) return 55;
+    if (give().by != 12) return 56;
+    if (Holder().p.by != 12) return 57;
+    if (Derived().by != 12) return 58;
+    Agg e{{1, 2}};
+    if (e.p.by != 12) return 59;
+    Pair f[2] = {{1, 2}, {1, 2, 3}};
+    if (f[0].by != 12 || f[1].by != 13) return 60;
+    Pair* h = new Pair{1, 2};
+    int hb = h->by;
+    delete h;
+    if (hb != 12) return 61;
+
+    if (Any{"a", "b"}.by != 2) return 62;
+    if (Any(v, v).by != 1) return 63;
+
+    if (Mixed{v, g}.by != 1) return 64;
+    if (Mixed{v, v}.by != 2) return 65;
+
+    if (Two{v, v}.by != 1) return 66;
+    if (Two{g, g}.by != 2) return 67;
+    if (Conv{"a", "b"}.by != 2) return 68;
+
+    Copy i({v});
+    if (i.by != 2) return 69;
+    Copy j{v};
+    if (j.by != 2) return 70;
+    Copy k(j);
+    if (k.by != 1) return 71;
+    return 42;
+}
