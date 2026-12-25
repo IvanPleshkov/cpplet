@@ -15836,19 +15836,6 @@
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
-            (NameRef T)))
-        (FuncDecl
-          (QualifiedName
-            (TemplateId
-              (NameRef add_rvalue_reference)
-              (TemplateArgList
-                (NameRef T)))
-            (NameRef type))
-          (NameRef declval)
-          (ParamList)))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
             (NameRef Enum)))
         (DeclModifierList
           (TokenKw constexpr)
