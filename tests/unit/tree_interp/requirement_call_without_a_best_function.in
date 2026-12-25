@@ -1,0 +1,58 @@
+// A call that is ambiguous, or whose best function is deleted, is no valid expression
+// ([over.match.best.general]/2, [expr.prim.req.simple]). The conversions of the arguments are
+// compared for templates, packs, `...` and functions with default arguments too.
+struct C {}; struct D : C {};
+struct N { operator int() const { return 1; } };
+struct A { template <class T> operator T() const { return T(); } };
+struct X { template <class T> X(T) {} X() = default; };
+struct W { int w = 0; };
+template <class T> struct B { T t; B() {} };
+template <class T> struct V { V() {} template <class U> V(U&&) {} };
+namespace a { template <class T> int f(T) requires (!__is_class(T)) { return 1; } template <class T> int f(const T) { return 2; } template <class T> int f(T&&) { return 3; } }
+namespace b { int f(C) { return 1; } template <class T> int f(T&&) { return 3; } int f(const C&, int = 0) { return 4; } }
+namespace c { template <class T> int f(T) { return 1; } template <class T> int f(const T&&) { return 2; } template <class... T> int f(T&&...) { return 4; } }
+namespace d { template <class T> int f(T&&) requires (sizeof(T) > 1) { return 3; } template <class T> int f(const T) { return 4; } }
+namespace e { int f(X&&) = delete; int f(const X&) { return 2; } int f(X&) = delete; template <class... T> int f(T&&...) { return 5; } }
+namespace g { int f(C) { return 2; } int f(...) { return 3; } int f(const C&&, int = 0) { return 4; } template <class... T> int f(T&&...) { return 5; } }
+namespace h { int f(B<char>&) { return 1; } }
+namespace i { int f(V<int>&) { return 1; } int f(const double&) { return 2; } }
+namespace j { int f(int) { return 1; } int f(long) { return 2; } }
+namespace k { int f(const W&) { return 1; } int f(W&&) { return 2; } }
+namespace l { template <class T> int f(T) { return 1; } template <class T> int f(T*) { return 2; } template <class T> int f(const T&) = delete; }
+namespace m { template <class T> int f(T&) { return 1; } template <class T> int f(const T&) { return 2; } template <class T> int f(const T&&) { return 3; } }
+namespace n { int f(int, int = 1) { return 1; } template <class T> int f(T, int = 1) { return 2; } int f(...) { return 3; } }
+namespace o { int f(int) { return 1; } int f(int, int = 1) { return 2; } }
+namespace p { int f(const C&) = delete; int f(B<int>&) { return 2; } int f(...) { return 3; } }
+#define CALL(F) template <class T> concept F##_ok = requires(T&& t) { F::f(static_cast<T&&>(t)); }; \
+    template <class T> auto F##_(int, T&& t) -> decltype(F::f(static_cast<T&&>(t))) { return F::f(static_cast<T&&>(t)); } \
+    template <class T> int F##_(long, T&&) { return -1; }
+CALL(a) CALL(b) CALL(c) CALL(d) CALL(e) CALL(g) CALL(h) CALL(i) CALL(j) CALL(k) CALL(l) CALL(m) CALL(n) CALL(o) CALL(p)
+int main() {
+    C cc; const C kc; D dd; N nn; A aa; X xx; W ww; int q = 1; short s = 2; long r = 3;
+    if (a_(0, &q) != -1 || a_ok<int*>) return 50;
+    if (a_(0, cc) != -1 || a_ok<C&>) return 51;
+    if (b_(0, C()) != -1 || b_ok<C>) return 52;
+    if (b_(0, dd) != 3 || !b_ok<D&>) return 53;
+    if (c_(0, r - 1) != -1 || c_ok<long>) return 54;
+    if (c_(0, r) != 1 || !c_ok<long&>) return 55;
+    if (d_(0, &q) != -1 || d_ok<int*>) return 56;
+    if (d_(0, 'a') != 4 || !d_ok<char>) return 57;
+    if (e_(0, xx) != -1 || e_ok<X&>) return 58;
+    if (e_(0, static_cast<const X&>(xx)) != 2 || !e_ok<const X&>) return 59;
+    if (g_(0, C()) != -1 || g_ok<C>) return 60;
+    if (g_(0, kc) != 2 || !g_ok<const C&>) return 61;
+    if (h_(0, aa) != -1 || h_ok<A&>) return 62;
+    if (i_(0, nn) != 2 || !i_ok<N&>) return 63;
+    if (j_(0, aa) != -1 || j_ok<A&>) return 64;
+    if (j_(0, s) != 1 || !j_ok<short&>) return 65;
+    if (k_(0, aa) != 2 || !k_ok<A>) return 66;
+    if (k_(0, ww) != 1 || !k_ok<W&>) return 67;
+    if (l_(0, q) != -1 || l_ok<int&>) return 68;
+    if (l_(0, &q) != 2 || !l_ok<int*>) return 69;
+    if (m_(0, q) != 1 || m_(0, 1) != 3 || m_(0, static_cast<const int&>(q)) != 2) return 70;
+    if (n_(0, q) != 1 || n_(0, s) != 2 || !n_ok<long>) return 71;
+    if (o_(0, q) != -1 || o_ok<int>) return 72;
+    if (p_(0, aa) != -1 || p_ok<A&>) return 73;
+    if (p_(0, q) != 3 || !p_ok<int>) return 74;
+    return 42;
+}

@@ -3543,6 +3543,9 @@ namespace {
 // itself. For the reference-binding verdict below (defined after the
 // conversion-function reader).
 bool class_reaches_no_other_type(const Declaration& cls, SymbolTable& st);
+// Neither the class nor a base of it is a specialisation of a template of that name.
+bool class_provably_no_specialization_of(const Declaration& cls, std::string_view name, SymbolTable& st,
+                                         int depth = 0);
 }  // namespace
 
 namespace {
@@ -4050,6 +4053,17 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
                     && yc->ast_node->kind == NodeKind::ClassDecl) {
                     return Rel::Unrelated;
                 }
+            }
+            // Nor is `W<int>` related to a class that is no `W` and has no base that is one.
+            if (xc && xc != yc && y->kind == NodeKind::TemplateId && xc->ast_node
+                && xc->ast_node->kind == NodeKind::ClassDecl && !y->children.empty() && y->children[0]) {
+                const Node* head = y->children[0].get();
+                if (!head->resolved_decl && head->kind == NodeKind::QualifiedName && !head->children.empty()
+                    && head->children.back()) head = head->children.back().get();
+                const Declaration* const primary = head->resolved_decl;
+                if (primary && primary->is_template && primary->ast_node
+                    && primary->ast_node->kind == NodeKind::ClassDecl
+                    && class_provably_no_specialization_of(*xc, primary->name, st)) return Rel::Unrelated;
             }
             // refbind S4 — a fundamental type and a class are never
             // reference-related ([dcl.init.ref]/4: neither is the other
@@ -30189,7 +30203,8 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
 bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions, const Node* callee,
                const std::vector<const Node*>& args, const std::vector<NodePtr>& arg_types,
                const Scope* scope, const std::function<bool(const Declaration*)>& refused,
-               const ObjectArg* receiver = nullptr);
+               const ObjectArg* receiver = nullptr,
+               const std::function<bool(const Declaration*)>& barred = nullptr);
 bool takes_the_object_as(const Declaration& a, const Declaration& b);
 struct DeducedTypeView;
 refbind::Category known_argument_category(const Node& arg, const Node& type,
@@ -31008,7 +31023,22 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
             || adl_set_complete(callee, arg_types, args_v.size(), st.target_info()))
         && call_ties(st, cc.functions, &callee, args_v, arg_types, scope, [&](const Declaration* d) {
                return deduction_fails(d)
-                   || candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope, object_given); })) return true;
+                   || candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope, object_given); },
+               nullptr, barred)) return true;
+    // Where the ranker finds no best function it may have counted one that a proof refuses.
+    if (!winner && probe.viable >= 2) {
+        std::vector<const Declaration*> rest;
+        std::copy_if(cc.functions.begin(), cc.functions.end(), std::back_inserter(rest), [&](const Declaration* d) {
+            return d && !deduction_fails(d)
+                && !candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope, object_given); });
+        if (!rest.empty() && rest.size() < cc.functions.size()) {
+            PickProbe second;
+            pick = pick_best(rest, cc.args_v, st, scope, explicit_template_args_of(callee), nullptr, &second,
+                             object_known ? &object : nullptr);
+            winner = pick.template_decl ? pick.template_decl : pick.concrete;
+            probe = std::move(second);
+        }
+    }
     if (winner && !barred(winner) && !has_rival(winner)
         && !deduction_fails(winner)
         && !candidate_refused_by_proof(st, winner, args_v, arg_types, cc.res.candidates, scope, object_given)) {
@@ -31566,7 +31596,7 @@ bool class_has_other_name(const Declaration& cls, std::string_view name) {
 // True when neither the class `cls` nor a base of it is a specialisation of a template
 // called `name`. Every base has to be known.
 bool class_provably_no_specialization_of(const Declaration& cls, std::string_view name,
-                                         SymbolTable& st, int depth = 0) {
+                                         SymbolTable& st, int depth) {
     if (depth > 32 || !class_has_other_name(cls, name)) return false;
     const auto bases = concrete_member_bases(&cls, st, st.instance_registry());
     return verdict_bases_known(cls, &bases)
@@ -32089,6 +32119,8 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
                                     lvalue})) return true;
             continue;
         }
+        // `const T&&` is no forwarding reference: it takes no lvalue.
+        if (p.is_rvalue_ref && category == refbind::Category::LValue) return true;
         // A prvalue that is no object of a class has none ([expr.type]/2).
         const bool cv_known = typed_as_written
             || (category == refbind::Category::PRValue && type.core->kind == NodeKind::PointerType);
@@ -32105,6 +32137,7 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
 // braced list makes), and then by `standard`. Its state is `Unknown` where that is not known.
 struct ArgumentSequence {
     const Declaration* conversion = nullptr;
+    std::string specialization;  // of `conversion`, a conversion function template: `operator T()`
     StandardSequence standard;
     bool null_pointer = false;   // a null pointer conversion, or `{}`
     bool to_list = false;        // a list converts to a `std::initializer_list`
@@ -32188,17 +32221,22 @@ ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& 
     const Node* const param = peel_type_alias_chain(&pt, st, param_scope, registry);
     if (!param) return out;
     const UserSequence user = user_sequence_of(arg, at, *param, st, scope, param_scope, registry);
-    // Which specialization a conversion template gives is not compared.
-    if (!user.conversion || user.conversion->is_template || !user.conversion->ast_node) return out;
+    if (!user.conversion || !user.conversion->ast_node) return out;
     const NodeKind kind = user.conversion->ast_node->kind;
-    if (kind == NodeKind::CtorDef || kind == NodeKind::CtorDecl) {
+    const bool constructor = kind == NodeKind::CtorDef || kind == NodeKind::CtorDecl;
+    if (user.conversion->is_template && !constructor && user.specialization.empty()) return out;
+    if (constructor) {
         const Node* const made = refbind::peel_ref_and_cv(param);
         if (made) out.standard = sequence_from_result(*made, *param, st, param_scope, param_scope);
     } else {
         out.standard = user.second;
     }
-    if (out.standard.state == StandardSequence::State::Viable) out.conversion = user.conversion;
-    else out.standard = {};
+    if (out.standard.state != StandardSequence::State::Viable) {
+        out.standard = {};
+        return out;
+    }
+    out.conversion = user.conversion;
+    out.specialization = user.specialization;
     return out;
 }
 
@@ -32209,7 +32247,8 @@ int compare_argument_sequences(const ArgumentSequence& a, const ArgumentSequence
     if (a.to_list != b.to_list) return a.to_list ? -1 : 1;   // /3.1
     // `int*` and `const int*` for a `nullptr`: there is no qualification conversion ([conv.ptr]/1).
     if (a.null_pointer && b.null_pointer && !(a.standard.reference && b.standard.reference)) return 0;
-    return a.conversion == b.conversion ? compare_standard_sequences(a.standard, b.standard, st) : 0;
+    return a.conversion == b.conversion && a.specialization == b.specialization
+        ? compare_standard_sequences(a.standard, b.standard, st) : 0;
 }
 
 // The object is converted alike.
@@ -32232,14 +32271,80 @@ int compare_object_parameters(const Declaration& a, const Declaration& b) {
     return b.is_const_method <= a.is_const_method && vb <= va ? 1 : 0;
 }
 
-// The call is ambiguous ([over.match.best.general]/2): but for the `refused` ones and for templates
-// that cannot be the best, every conversion is known, and none of the functions is better
-// than all others. One that is declared after the call, which only argument-dependent lookup
-// finds, is not known to be a candidate. `callee` is null for a member, of the object `receiver`.
+// Is the function template `a`, called with `n` arguments, no more specialized than `b`
+// ([temp.deduct.partial]), and ordered before it by no constraint? False where that is not known.
+bool no_more_specialized(const Declaration& a, const Declaration& b, std::size_t n) {
+    struct Parameter { const Node* type = nullptr; bool pack = false; };
+    const auto parameter = [](const Declaration& d, std::size_t i) {
+        const std::size_t before = static_cast<std::size_t>(parameters_before_a_pack(d));
+        Parameter p{param_type_at(d, static_cast<int>(std::min(i, before))), i >= before};
+        if (p.type && p.type->kind == NodeKind::PackExpansion && !p.type->children.empty())
+            p.type = p.type->children[0].get();
+        return p;
+    };
+    const bool packs = param_list_has_pack(a) || param_list_has_pack(b);
+    bool differ = false;   // constraints order equal parameter lists alone ([over.match.best.general]/2.6)
+    std::vector<std::string_view> seen;
+    // One type but for the names of the parameters: each is as specialized as the other.
+    std::unordered_map<std::string_view, std::string_view> named, named_back;
+    const std::function<bool(const Node&, const Node&)> alike = [&](const Node& x, const Node& y) {
+        if (x.kind != y.kind || x.children.size() != y.children.size() || x.keyword_id != y.keyword_id
+            || x.punct_id != y.punct_id || x.type_modifiers != y.type_modifiers || x.int_value != y.int_value
+            || x.is_pack != y.is_pack) return false;
+        if (x.kind == NodeKind::NameRef && is_type_parameter_of(a, x.text) && is_type_parameter_of(b, y.text))
+            return named.emplace(x.text, y.text).first->second == y.text
+                && named_back.emplace(y.text, x.text).first->second == x.text;
+        if (x.text != y.text || x.resolved_decl != y.resolved_decl) return false;
+        for (std::size_t k = 0; k < x.children.size(); ++k)
+            if (!x.children[k] || !y.children[k] || !alike(*x.children[k], *y.children[k])) return false;
+        return true;
+    };
+    bool all_alike = true;
+    for (std::size_t i = 0; all_alike && i < n; ++i) {
+        const Parameter pa = parameter(a, i), pb = parameter(b, i);
+        if (!pa.type || !pb.type) return false;
+        const RefCvShape x = peel_ref_cv(*pa.type), y = peel_ref_cv(*pb.type);
+        all_alike = pa.pack == pb.pack && x.core && y.core && !x.other_wrapper && !y.other_wrapper
+            && !(x.is_ref && y.is_ref) && alike(*x.core, *y.core);
+        differ |= x.is_ref != y.is_ref;
+    }
+    if (all_alike) {   // the one without the pack that the arguments leave empty is the more specialized (/11)
+        const bool pack_a = param_list_has_pack(a), pack_b = param_list_has_pack(b);
+        if (pack_a != pack_b) return pack_a;
+        if (differ) return true;
+    }
+    differ = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        const Parameter pa = parameter(a, i), pb = parameter(b, i);
+        if (!pa.type || !pb.type) return false;
+        if (pa.pack && !pb.pack) return true;   // an element of a pack deduces no parameter that is none (/8)
+        // The parameters of `a` are its own type parameters, one each: `b` is at least as specialized,
+        // but for the two rules about references (/9).
+        const RefCvShape x = peel_ref_cv(*pa.type), y = peel_ref_cv(*pb.type);
+        if (packs || !x.core || !y.core || x.other_wrapper || y.other_wrapper
+            || x.core->kind != NodeKind::NameRef || !is_type_parameter_of(a, x.core->text)
+            || std::find(seen.begin(), seen.end(), x.core->text) != seen.end()) {
+            if (!packs) return false;
+            continue;
+        }
+        seen.push_back(x.core->text);
+        if (x.is_ref && y.is_ref
+            && ((!x.is_rvalue_ref && y.is_rvalue_ref) || (x.is_const && !y.is_const))) return false;
+        differ |= x.is_ref != y.is_ref || (x.is_ref && (x.is_rvalue_ref != y.is_rvalue_ref || x.is_const != y.is_const))
+            || y.core->kind != NodeKind::NameRef || !is_type_parameter_of(b, y.core->text);
+    }
+    return differ;
+}
+
+// The call has no best function ([over.match.best.general]/2), or that one is `barred`: but for the
+// `refused` ones and for templates that cannot be the best, every conversion is known, and none of
+// the other functions is better than all others. One that is declared after the call, which only
+// argument-dependent lookup finds, is not known to be a candidate. `callee` is null for a member,
+// of the object `receiver`.
 bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions, const Node* callee,
                const std::vector<const Node*>& args, const std::vector<NodePtr>& arg_types,
                const Scope* scope, const std::function<bool(const Declaration*)>& refused,
-               const ObjectArg* receiver) {
+               const ObjectArg* receiver, const std::function<bool(const Declaration*)>& barred) {
     if (functions.size() < 2 || args.empty() || args_may_be_bit_fields(args, st, scope)) return false;
     std::vector<const Declaration*> viable, templates;
     std::vector<std::vector<ArgumentSequence>> sequences;
@@ -32247,17 +32352,20 @@ bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions
     for (const Declaration* d : functions) {
         if (!d || !d->ast_node) return false;
         if (instance_beside_its_template(d, functions) || refused(d)) continue;
-        const bool ellipsis = receiver && !d->is_template && decl_has_c_ellipsis(*d) && !param_list_has_pack(*d);
+        const bool ellipsis = (receiver || callee) && !d->is_template && decl_has_c_ellipsis(*d)
+            && !param_list_has_pack(*d);
         const std::size_t fixed = ellipsis ? static_cast<std::size_t>(param_count(*d)) : args.size();
         PickResult made;   // the specialization that the arguments give
         NodePtr signature;
         if (d->is_template) {
-            bool undecided = false, constraint_undecided = false;
-            const bool deduced = receiver && !decl_has_c_ellipsis(*d)
+            bool undecided = false, constraint_undecided = false, fails = false;
+            const bool deduced = (receiver || callee) && !decl_has_c_ellipsis(*d)
                 && rank_template_candidate(*d, args, st, scope, nullptr, made.template_mapping,
                                            made.template_pack_mapping, made.mapping_storage, nullptr, nullptr,
-                                           &undecided, nullptr, &constraint_undecided) != kRankIncompat
+                                           &undecided, nullptr, &constraint_undecided, nullptr,
+                                           &fails) != kRankIncompat
                 && !undecided && !constraint_undecided;
+            if (fails && !undecided && !constraint_undecided) continue;
             made.template_decl = d;
             const bool read = deduced && !args.empty() && chosen_param_type(made, args.size() - 1, st, signature);
             if (signature) signatures.push_back(std::move(signature));
@@ -32265,10 +32373,16 @@ bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions
                 templates.push_back(d);
                 continue;
             }
-        } else if ((ellipsis ? param_count(*d) > static_cast<int>(args.size())
-                             : param_count(*d) != static_cast<int>(args.size()) || decl_has_c_ellipsis(*d))
-            || param_list_has_pack(*d) || d->associated_constraints() || !d->owning_scope
-            || (d->owning_scope->kind != ScopeKind::Class && !plain_signature(*d))) return false;
+        } else {
+            // Each parameter without an argument has a default one.
+            const int least = decl_has_c_ellipsis(*d) && !ellipsis ? -1
+                : param_count(*d) == static_cast<int>(args.size()) ? param_count(*d)
+                : merged_param_count_min(st, *d, functions);
+            if (least < 0 || least > static_cast<int>(args.size())
+                || (!ellipsis && param_count(*d) < static_cast<int>(args.size()))
+                || param_list_has_pack(*d) || d->associated_constraints() || !d->owning_scope
+                || (d->owning_scope->kind != ScopeKind::Class && !plain_but_for_constraints(*d))) return false;
+        }
         bool twice = false;
         for (const Declaration* x : viable) {
             if (x->is_template != d->is_template || (receiver && !takes_the_object_as(*x, *d))
@@ -32321,18 +32435,24 @@ bool call_ties(SymbolTable& st, const std::vector<const Declaration*>& functions
         }
         const int object = receiver ? compare_object_parameters(*viable[x], *viable[y]) : 0;
         if (object > 0) return false;
-        // Whether one template is more specialized than another is not asked: perhaps.
-        return once || object < 0 || viable[y]->is_template;
+        return once || object < 0
+            || (viable[y]->is_template
+                && !(viable[x]->is_template
+                     && no_more_specialized(*viable[x], *viable[y], args.size())));
     };
     for (std::size_t x = 0; x < viable.size(); ++x) {
         bool best = true;
         for (std::size_t y = 0; best && y < viable.size(); ++y) best = x == y || better(x, y);
-        if (best) return false;
+        if (best && !(barred && barred(viable[x]))) return false;
     }
-    // No template is better than a function that takes every argument by value as it is (/2.4).
-    return viable.size() > 1 && std::all_of(templates.begin(), templates.end(), [&](const Declaration* d) {
+    // No template is better than a function that takes every argument by value as it is (/2.4), nor
+    // than such a template if it is no more specialized.
+    return viable.size() > (barred ? 0 : 1) && std::all_of(templates.begin(), templates.end(), [&](const Declaration* d) {
+        if (barred && barred(d)) return true;
         for (std::size_t x = 0; x < viable.size(); ++x)
-            if (!viable[x]->is_template && takes_the_object_as(*viable[x], *d)
+            if (takes_the_object_as(*viable[x], *d)
+                && (!viable[x]->is_template
+                    || (callee && no_more_specialized(*d, *viable[x], args.size())))
                 && std::all_of(sequences[x].begin(), sequences[x].end(), [](const ArgumentSequence& a) {
                        return !a.conversion && !a.null_pointer && !a.ellipsis && a.standard.identity
                            && a.standard.reference == 0; })) return true;
