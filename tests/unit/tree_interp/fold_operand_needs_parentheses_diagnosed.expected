@@ -1,0 +1,8 @@
+<unknown>:2:53: error: an operand of a fold-expression that is no cast-expression needs parentheses
+<unknown>:3:56: error: an operand of a fold-expression that is no cast-expression needs parentheses
+<unknown>:4:60: error: an operand of a fold-expression that is no cast-expression needs parentheses
+<unknown>:5:51: error: an operand of a fold-expression that is no cast-expression needs parentheses
+<unknown>:6:57: error: an operand of a fold-expression that is no cast-expression needs parentheses
+<unknown>:7:55: error: an operand of a fold-expression that is no cast-expression needs parentheses
+<unknown>:8:59: error: an operand of a fold-expression that is no cast-expression needs parentheses
+<unknown>:10:57: error: an operand of a fold-expression that is no cast-expression needs parentheses

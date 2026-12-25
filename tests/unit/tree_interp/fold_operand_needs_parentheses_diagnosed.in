@@ -1,0 +1,18 @@
+// The operands of a fold-expression are cast-expressions ([expr.prim.fold]/1).
+template <class... T> int product(T... p) { return (2 * p + ...); }
+template <class... T> int left(T... p) { return (... + 2 * p); }
+template <class... T> int init(T... p) { return (p + ... + 2 * 1); }
+template <class... T> int first(T... p) { return (2 * 1 + ... + p); }
+template <class... T> int conditional(T... p) { return (p ? 1 : 0 + ...); }
+template <class... T> bool compared(T... p) { return (p == 1 && ...); }
+template <class... T> void assigned(T... p) { int n = 0; (n += p, ...); }
+struct C { int a; };
+template <class... T> int member(C c, T... p) { return (c.*p + ...); }
+// These are.
+template <class... T> int fine(T... p) {
+    int n = 0;
+    ((n += p), ...);
+    (n += ... += p);
+    return ((2 * p) + ...) + (-p + ...) + ((int)p + ...) + (p + ... + (2 * 1)) + ([&] { return p; }() + ...);
+}
+int main() { return fine(1, 2); }

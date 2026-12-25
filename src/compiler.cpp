@@ -1509,6 +1509,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("merge_out_of_line_template_members",
          semantics::merge_out_of_line_template_members(*root));
     STEP("validate_requires_placement", validate_requires_placement(*root, diagnostics_));
+    STEP("validate_fold_operands", validate_fold_operands(*root, diagnostics_));
     // #2723 — `C auto x = e;` / `C auto f()` deduce as `auto`; the
     // constraint rides on the `auto` node (abbreviated_templates.h).
     STEP("unconstrain_declared_placeholders", unconstrain_declared_placeholders(*root));

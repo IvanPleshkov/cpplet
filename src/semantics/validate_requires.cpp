@@ -49,3 +49,24 @@ void walk(const Node& node, Diagnostics& diagnostics, bool templated) {
 void validate_requires_placement(const Node& root, Diagnostics& diagnostics) {
     walk(root, diagnostics, false);
 }
+
+void validate_fold_operands(const Node& node, Diagnostics& diagnostics) {
+    for (const auto& child : node.children) {
+        if (!child) continue;
+        if (node.kind == NodeKind::FoldExpr) {
+            switch (child->kind) {
+                // (g++ and clang++ take a `throw` there, which is none either.)
+                case NodeKind::BinaryOp: case NodeKind::TernaryExpr: case NodeKind::CommaExpr: {
+                    DiagnosticLocation location;
+                    location.line = child->start_loc.line;
+                    location.column = child->start_loc.column;
+                    diagnostics.error(location,
+                        "an operand of a fold-expression that is no cast-expression needs parentheses");
+                    break;
+                }
+                default: break;
+            }
+        }
+        validate_fold_operands(*child, diagnostics);
+    }
+}
