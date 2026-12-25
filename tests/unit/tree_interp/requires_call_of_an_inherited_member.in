@@ -1,0 +1,39 @@
+// [class.member.lookup], [over.match.funcs.general]: a call of a member function that a base gives
+// asks its parameters, as a call of the class's own does.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct A {};
+struct ToA { operator A() const; };
+struct Plain { void f(A); void g(int*); static void s(A); void o(int); void o(const char*); void d(A) = delete; void d(int); };
+struct D : Plain {};
+struct DD : D {};
+struct Hides : Plain { void f(int); void o(A); };
+struct Uses : Plain { using Plain::f; void f(int); };
+template <class T> struct B { void f(T); void g(T*); static void s(T); void o(int); void o(const char*); void d(T) = delete; void d(int); };
+template <class T> struct DB : B<T> {};
+struct DBA : B<A> {};
+
+#define REQ(Name, ...) template <class T, class U> concept Name = requires(T x, T* p, U u) { __VA_ARGS__; };
+REQ(F, x.f(u))
+REQ(G, p->g(u))
+REQ(S, x.s(u))
+REQ(SN, T::s(u))
+REQ(O, x.o(u))
+REQ(Del, x.d(u))
+#define ARGS(C, X) C<X, A>, C<X, ToA>, C<X, int>, C<X, const char*>, C<X, int*>, C<X, decltype(nullptr)>
+#define ALL(C) ARGS(C, Plain), ARGS(C, D), ARGS(C, DD), ARGS(C, Hides), ARGS(C, Uses), ARGS(C, B<A>), ARGS(C, DB<A>), ARGS(C, DBA)
+
+int main() {
+    row(50, "110000110000110000001000111000110000110000110000", ALL(F));
+    row(51, "000011000011000011000011000011000001000001000001", ALL(G));
+    row(52, "110000110000110000110000110000110000110000110000", ALL(S));
+    row(53, "110000110000110000110000110000110000110000110000", ALL(SN));
+    row(54, "001101001101001101110000001101001101001101001101", ALL(O));
+    row(55, "001000001000001000001000001000001000001000001000", ALL(Del));
+    return failed ? failed : 42;
+}

@@ -475,12 +475,6 @@ std::optional<bool> default_construction_nothrow(const Node& type, SymbolTable& 
 bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
                                      const Scope* scope);
 
-// `s.f(args)` where `f` names a data member ([over.call.object], or a call
-// through a pointer or reference to function): does overload resolution choose
-// an `operator()` of its class for the arguments? False as well when the member
-// or its class is not known.
-bool data_member_call_is_viable(SymbolTable& st, const Node& call, const Scope* scope);
-
 // #3068 — `static_cast<T>(e)` (a NamedCast) where `T` is a (cv) scalar
 // type spelled structurally — a pointer, a pointer to member or a
 // fundamental type other than `void` — and `e` is of a complete
@@ -804,6 +798,10 @@ CallOperatorPick pick_call_operator_of_type(
 bool constraints_refuse(const Declaration& d, const std::vector<const Node*>& args, SymbolTable& st, const Scope* scope);
 // Is the conversion function `d`, which is no template, no candidate for its constraints?
 bool conversion_refused(const Declaration& d, SymbolTable& st);
+// Is a call through `type`, a pointer or a reference to a function, refused for these arguments?
+// `home` is where its parameters are named.
+bool function_type_refuses(const Node& type, std::vector<const Node*> args, const std::vector<NodePtr>& arg_types,
+                           SymbolTable& st, const Scope* scope, const Scope* home);
 // `declval<T>()` as an expression of type and value category `type`
 // names (a `static_cast<T&&>`), for a question asked of types alone.
 NodePtr declval_expression(const Node& type);

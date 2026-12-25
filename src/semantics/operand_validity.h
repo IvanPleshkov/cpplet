@@ -22,6 +22,9 @@ bool operands_provably_refused(const Node& e, SymbolTable& st, const Scope* scop
 // with several, or a member function that is not called?
 bool names_no_one_function(const Node& e, SymbolTable& st, const Scope* scope);
 
+// Is `type` a class, or an instance of a class template, that is declared and nowhere defined?
+bool type_is_only_declared(const Node& type, SymbolTable& st, const Scope* scope);
+
 namespace semantics {
 // Defined in intrinsics.cpp ([class.abstract], [class.virtual]).
 bool class_is_abstract(const Declaration& cls);

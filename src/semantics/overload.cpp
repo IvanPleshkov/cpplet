@@ -15188,23 +15188,19 @@ bool explicit_template_provably_nonviable(
     return false;
 }
 
-// Is the function that `d<tpl_args>` names refused as one written with those parameter types is?
-bool explicit_specialization_refused(const Declaration& d, const Node* tpl_args,
-                                     const std::vector<const Node*>& args,
-                                     const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope) {
-    std::vector<NodePtr> params = explicit_template_parameters(d, tpl_args, args.size(), st);
-    if (params.empty() || arg_types.size() != args.size() || d.ast_node->children.size() < 3) return false;
-    for (std::size_t i = 0; i < params.size(); ++i) {   // One still deduced may take anything.
-        if (!params[i] && !arg_types[i]) return false;
-        if (!params[i]) params[i] = deep_copy(*arg_types[i]);
-    }
+// Is a call of a function `like`, but with the parameter types `params`, refused?
+bool signature_refused(const Declaration& like, std::vector<NodePtr> params, const std::vector<const Node*>& args,
+                       const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope) {
     Node function;
     function.kind = NodeKind::FuncDecl;
-    function.start_loc = d.ast_node->start_loc;
-    function.end_loc = d.ast_node->end_loc;
+    function.start_loc = like.ast_node->start_loc;
+    function.end_loc = like.ast_node->end_loc;
     auto result = std::make_unique<Node>();
     result->kind = NodeKind::BuiltinType;
     result->keyword_id = KeywordId::Void;
+    auto name = std::make_unique<Node>();
+    name->kind = NodeKind::NameRef;
+    name->text = like.name;
     auto list = std::make_unique<Node>();
     list->kind = NodeKind::ParamList;
     for (NodePtr& p : params) {
@@ -15214,15 +15210,28 @@ bool explicit_specialization_refused(const Declaration& d, const Node* tpl_args,
         list->children.push_back(std::move(param));
     }
     function.children.push_back(std::move(result));
-    function.children.push_back(d.ast_node->children[1] ? deep_copy(*d.ast_node->children[1]) : nullptr);
+    function.children.push_back(std::move(name));
     function.children.push_back(std::move(list));
     Declaration plain;
     plain.kind = DeclKind::Function;
-    plain.name = d.name;
+    plain.name = like.name;
     plain.ast_node = &function;
-    plain.owning_scope = d.owning_scope;
-    plain.is_static_member = d.is_static_member;
+    plain.owning_scope = like.owning_scope;
+    plain.is_static_member = like.is_static_member;
     return candidate_refused_by_proof(st, &plain, args, arg_types, {&plain}, scope);
+}
+
+// Is the function that `d<tpl_args>` names refused as one written with those parameter types is?
+bool explicit_specialization_refused(const Declaration& d, const Node* tpl_args,
+                                     const std::vector<const Node*>& args,
+                                     const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope) {
+    std::vector<NodePtr> params = explicit_template_parameters(d, tpl_args, args.size(), st);
+    if (params.empty() || arg_types.size() != args.size()) return false;
+    for (std::size_t i = 0; i < params.size(); ++i) {   // One still deduced may take anything.
+        if (!params[i] && !arg_types[i]) return false;
+        if (!params[i]) params[i] = deep_copy(*arg_types[i]);
+    }
+    return signature_refused(d, std::move(params), args, arg_types, st, scope);
 }
 
 // Of `f(T&&)` and `f(const T&)` in `f<int>(1)`: is the first no worse, as it binds an rvalue where
@@ -30771,8 +30780,8 @@ bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
         || !cls->introduced_scope) {
         return false;
     }
-    const auto* hit = cls->introduced_scope->find_direct(name->text);
-    if (!hit || hit->empty()) return false;
+    const ClassMembers members = class_member_lookup(*cls, *name, st);
+    if (!members.found || members.found->empty() || members.unknown) return false;
     for (const auto& c : e.children[1]->children) {
         if (!c || c->kind == NodeKind::PackExpansion
             || c->kind == NodeKind::InitList) {
@@ -30786,7 +30795,7 @@ bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
         out.arg_types.push_back(std::move(t));
     }
     out.cls = cls;
-    out.raw.assign(hit->begin(), hit->end());
+    out.raw.assign(members.found->begin(), members.found->end());
     return true;
 }
 
@@ -30820,7 +30829,8 @@ bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
         if (barred(d)) { any_deleted = true; continue; }
         if (m.written) {
             const auto refused = [&](const Declaration* f) {
-                return explicit_specialization_refused(*f, m.written, m.args, m.arg_types, st, scope);
+                return explicit_specialization_refused(*f, m.written, m.args, m.arg_types, st, scope)
+                    || candidate_substitution_fails(st, f, m.args, scope, m.written);
             };
             // Or a deleted one takes the arguments no worse, and not both take each other's.
             if (!refused(d) && std::none_of(m.raw.begin(), m.raw.end(), [&](const Declaration* f) {
@@ -30910,7 +30920,7 @@ bool member_call_provably_ambiguous(const MemberCallSet& m,
 
 // Is the callee an expression of an object, `f(1)` of a variable `f` or `X{}(1)`, and not
 // the name of a function, a type or a member?
-static bool callee_is_object(SymbolTable& st, const Node& name, const Scope* scope) {
+static bool callee_is_object(SymbolTable& st, const Node& name, const Scope* scope, const Declaration** named = nullptr) {
     const Node* const callee = &name;
     switch (callee->kind) {
     case NodeKind::NameRef:
@@ -30919,6 +30929,14 @@ static bool callee_is_object(SymbolTable& st, const Node& name, const Scope* sco
         if (!d && callee->kind == NodeKind::QualifiedName
             && !callee->children.empty() && callee->children.back()) {
             d = callee->children.back()->resolved_decl;
+        }
+        // `X<A>::f` of an instance: a static data member.
+        const Declaration* const cls = !d && callee->kind == NodeKind::QualifiedName && callee->children.size() == 2
+                && callee->children[0] && callee->children[1] && callee->children[1]->kind == NodeKind::NameRef
+            ? class_instance_for_type(*callee->children[0], st, scope, st.instance_registry()) : nullptr;
+        if (cls) {
+            const ClassMembers members = class_member_lookup(*cls, *callee->children[1], st);
+            if (members.found && !members.unknown && members.found->size() == 1) d = members.found->front();
         }
         if (!d && callee->kind == NodeKind::NameRef && scope) {
             LookupRequest req;
@@ -30931,11 +30949,15 @@ static bool callee_is_object(SymbolTable& st, const Node& name, const Scope* sco
             }
         }
         if (!d || d->kind != DeclKind::Variable) return false;
+        if (named) *named = d;
         break;
     }
-    case NodeKind::MemberAccess:
+    case NodeKind::MemberAccess: {
         // `s.f(1)` with a data member `f` is a call through the object `s.f`.
-        return member_access_field_decl(*callee, st, scope, st.instance_registry()) != nullptr;
+        const Declaration* const field = member_access_field_decl(*callee, st, scope, st.instance_registry());
+        if (named) *named = field;
+        return field != nullptr;
+    }
     case NodeKind::TemplateId:
         return false;
     default:
@@ -31619,6 +31641,29 @@ bool conversion_refused(const Declaration& d, SymbolTable& st) {
     return !d.is_template && d.associated_constraints() && constraints_refuse(d, {}, st, d.owning_scope);
 }
 
+// See overload.h.
+bool function_type_refuses(const Node& type, std::vector<const Node*> args, const std::vector<NodePtr>& arg_types,
+                           SymbolTable& st, const Scope* scope, const Scope* home) {
+    const Node* const function = w73_over_over::target_function_type(&type, st, home, st.instance_registry());
+    const Node* result = nullptr;
+    std::vector<const Node*> params;
+    if (!function || args.size() != arg_types.size()
+        || !w73_over_over::split_function_type(*function, result, params)) return false;
+    if (args.size() < params.size()
+        || (args.size() > params.size() && !w73_over_over::has_c_ellipsis(*function, 1))) return true;
+    Declaration like;
+    like.name = "call";
+    like.ast_node = function;
+    like.owning_scope = const_cast<Scope*>(home);
+    std::vector<NodePtr> spelled, given;
+    for (std::size_t i = 0; i < params.size(); ++i) {
+        spelled.push_back(deep_copy(*params[i]));
+        given.push_back(arg_types[i] ? deep_copy(*arg_types[i]) : nullptr);
+    }
+    args.resize(params.size());
+    return signature_refused(like, std::move(spelled), args, given, st, scope);
+}
+
 // #2790 — see overload.h. The callee's TYPE alone decides: no argument
 // list makes a non-callable object callable. A callee that is a NAME
 // counts only when it names a variable (a function name or an overload
@@ -31649,7 +31694,13 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
         object_name->resolved_decl = nullptr;
         callee = object_name.get();
     }
-    if (!callee_is_object(st, *callee, scope)) return false;
+    const Declaration* named = nullptr;
+    if (!callee_is_object(st, *callee, scope, &named)) return false;
+    if (callee->kind == NodeKind::QualifiedName && !callee->resolved_decl && !callee->children.back()->resolved_decl) {
+        object_name = deep_copy(*callee);   // `X<A>::f`, not pinned yet
+        object_name->children.back()->resolved_decl = const_cast<Declaration*>(named);
+        callee = object_name.get();
+    }
     const InstanceRegistry* registry = st.instance_registry();
     NodePtr t = infer_operand_type(*callee, st, scope, registry);
     if (!t || tree_has_dependent_name_ref(*t) || type_contains_auto_anchor(*t)) {
@@ -31848,18 +31899,9 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
         [[fallthrough]];
     case NodeKind::FunctionType:
         // The parameters of the function type.
-        if (const Node* fn = v->kind == NodeKind::FunctionType ? v : v->children[0].get();
-            fn->kind == NodeKind::FunctionType && fn->children.size() >= 2 && fn->children[1]
-            && fn->children[1]->kind == NodeKind::ParamList && read_arguments()) {
-            const auto& params = fn->children[1]->children;
-            if (std::any_of(params.begin(), params.end(), [](const NodePtr& p) {
-                    return !p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.empty()
-                        || !p->children[0];
-                })) return false;
-            if (args.size() != params.size()) return true;
-            for (std::size_t i = 0; i < args.size(); ++i)
-                if (param_provably_unreachable(*params[i]->children[0], *types[i], *args[i], st, scope))
-                    return true;
+        if (read_arguments()) {
+            return function_type_refuses(*v, args, types, st, scope,
+                                         named && named->owning_scope ? named->owning_scope : scope);
         }
         return false;
     case NodeKind::NameRef:
@@ -31873,57 +31915,6 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
     default:
         return false;
     }
-}
-
-// See overload.h.
-bool data_member_call_is_viable(SymbolTable& st, const Node& call, const Scope* scope) {
-    if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
-        || !call.children[1] || call.children[1]->kind != NodeKind::ArgList
-        || tree_has_dependent_name_ref(call)) return false;
-    const Node* callee = ast_helpers::peel_parens(call.children[0].get());
-    const InstanceRegistry* registry = st.instance_registry();
-    const Declaration* field = callee->kind == NodeKind::MemberAccess
-        ? member_access_field_decl(*callee, st, scope, registry) : nullptr;
-    if (!field) return false;
-    const NodePtr type = infer_type(*callee, st, scope, registry);
-    if (!type || type_contains_auto_anchor(*type)) return false;
-    const Scope* from = field->owning_scope ? field->owning_scope : scope;
-    const Node* object = peel_object_type_alias(&strip_cv_ref(*type), st, from, registry);
-    std::vector<const Node*> args;
-    for (const NodePtr& a : call.children[1]->children) {
-        if (!a || a->kind == NodeKind::PackExpansion) return false;
-        args.push_back(a.get());
-    }
-    const Node* function = object;
-    if (object->kind == NodeKind::PointerType && !object->children.empty() && object->children[0])
-        function = peel_type_alias_chain(object->children[0].get(), st, from, registry);
-    if (function && function->kind == NodeKind::FunctionType) {
-        const Node* params = function->children.size() >= 2 ? function->children[1].get() : nullptr;
-        if (!params || params->kind != NodeKind::ParamList
-            || params->children.size() != args.size()) return false;
-        for (std::size_t i = 0; i < args.size(); ++i) {
-            const Node* p = params->children[i].get();
-            if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.empty()
-                || !p->children[0]) return false;
-            const Node& to = *p->children[0];
-            const int as_function_set = rank_function_set_argument(*args[i], to, st, from, scope);
-            if (as_function_set == kRankExact) continue;
-            const NodePtr at = as_function_set == kRankIncompat
-                ? nullptr : infer_operand_type(*args[i], st, scope, registry);
-            if (!at || argument_standard_rank(*at, to, argument_value_category(*args[i], at.get(), st, scope),
-                                              st, scope, from) == kRankIncompat) return false;
-        }
-        return true;
-    }
-    std::vector<const Declaration*> operators;
-    if (!collect_call_operators_of_type(st, object, from, registry, operators)) return false;
-    ObjectArg object_arg;
-    const bool object_known = expression_object_arg(*callee, scope, object_arg, &st);
-    const PickResult pick = pick_best(operators, args, st, scope, nullptr, registry, nullptr,
-                                      object_known ? &object_arg : nullptr);
-    const Declaration* chosen = pick.template_decl ? pick.template_decl : pick.concrete;
-    return chosen && !decl_is_deleted(chosen) && chosen->access != Declaration::Access::Private
-        && chosen->access != Declaration::Access::Protected;
 }
 
 // #3068 — see overload.h.
@@ -33586,6 +33577,21 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
         if (names && call_provably_has_no_viable_candidate(st, e, const_cast<Scope*>(scope), definition_scope,
                                                            nullptr, /*throwing=*/true)) return true;
         if (e.children[1]->kind == NodeKind::ArgList && arguments_proven_throwing(e, st, scope)) return true;
+        // A pointer or a reference to a function that promises nothing.
+        if (callee.kind == NodeKind::TemplateId || callee_is_object(st, callee, scope)) {
+            const InstanceRegistry* const registry = st.instance_registry();
+            const bool member = callee.kind == NodeKind::BinaryOp && callee.children.size() == 2 && callee.children[1]
+                && (callee.punct_id == PunctuatorId::DotStar || callee.punct_id == PunctuatorId::ArrowStar);
+            const NodePtr type = infer_operand_type(member ? *callee.children[1] : callee, st, scope, registry);
+            const Node* called = !type || tree_has_dependent_name_ref(*type) ? nullptr
+                : peel_type_alias_chain(&strip_cv_ref(*type), st, scope, registry);
+            if (called && member)
+                called = called->kind == NodeKind::MemberPointerType && !called->children.empty()
+                    ? called->children[0].get() : nullptr;
+            if (called && callee.kind == NodeKind::TemplateId && called->kind != NodeKind::PointerType) called = nullptr;
+            const Node* const function = w73_over_over::target_function_type(called, st, scope, registry);
+            if (function && !function->is_noexcept && !semantics::exception_spec_of(*function)) return true;
+        }
     }
     if ((e.kind == NodeKind::SubscriptExpr || e.kind == NodeKind::BinaryOp) && arguments_proven_throwing(e, st, scope))
         return true;

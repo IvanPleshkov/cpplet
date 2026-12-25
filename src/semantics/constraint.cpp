@@ -1022,13 +1022,6 @@ std::string satisfaction_key(const Declaration& cd, const SubstitutionMap& mappi
     return key;
 }
 
-bool scope_is_a_concepts(const Scope* scope) {
-    const Node* n = scope ? scope->ast_node : nullptr;
-    return n && n->kind == NodeKind::TemplateDecl
-        && std::any_of(n->children.begin(), n->children.end(), [](const NodePtr& c) {
-               return c && c->kind == NodeKind::ConceptDecl;
-           });
-}
 // The scope `written` as the instance sees it whose body is evaluated in `scope`: a copy of a
 // template's body keeps the scopes of the template.
 const Scope* scope_in_instance(const Scope* written, const Scope* scope) {
@@ -1045,7 +1038,7 @@ const Scope* scope_in_instance(const Scope* written, const Scope* scope) {
 // constraints or signature are asked for, else in the expression at `scope`.
 const Scope* concept_use_scope(const Scope* scope, const Scope* definition) {
     const Scope* const use = current_substitution_scope() ? current_substitution_scope() : scope;
-    return use && !scope_is_a_concepts(use) ? use : definition;
+    return use && !scope_of_a_concept(use) ? use : definition;
 }
 
 ConstraintResult eval_concept_id(const Node& tid,
@@ -1082,7 +1075,7 @@ ConstraintResult eval_concept_id(const Node& tid,
     const std::size_t instances = satisfaction_cache().instances;
     ++depth;
     const Scope* const written = tid.requires_definition_scope;
-    const SubstitutionContext written_in(written && !scope_is_a_concepts(written)
+    const SubstitutionContext written_in(written && !scope_of_a_concept(written)
         ? scope_in_instance(written, scope) : nullptr);
     const ConstraintResult result = evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);
     --depth;
@@ -1822,7 +1815,7 @@ ConstraintResult eval_requires_expr(const Node& re,
     // Its access checks belong there too, but those of a concept belong to the
     // declaration or expression that names the concept, as g++ and clang read
     // [temp.constr.atomic]/3: `C<D>` may use a private member in a member of `D`.
-    const Scope* const access_scope = definition_scope && scope_is_a_concepts(definition_scope)
+    const Scope* const access_scope = definition_scope && scope_of_a_concept(definition_scope)
         ? concept_use_scope(scope, definition_scope) : scope_in_instance(definition_scope, scope);
 
     // Recursive helper: peel through `QualifiedType` (cv) and
@@ -1905,7 +1898,8 @@ ConstraintResult eval_requires_expr(const Node& re,
     auto has_plain_call_operator = [&](const Node& object) -> bool {
         const NodePtr type = infer_operand_type(object, st, eval_scope);
         const Node* named = type ? peel_ref_cv(type.get()) : nullptr;
-        if (named && named->kind == NodeKind::PointerType) return true;
+        if (const Node* const aliased = named ? peel_type_alias_chain(named, st, eval_scope, st.instance_registry()) : nullptr;
+            aliased && (aliased->kind == NodeKind::PointerType || aliased->kind == NodeKind::FunctionType)) return true;
         if (named && named->kind == NodeKind::TemplateId && !named->children.empty())
             named = named->children[0].get();
         if (!named || (named->kind != NodeKind::NameRef && named->kind != NodeKind::QualifiedName))
@@ -2089,6 +2083,7 @@ ConstraintResult eval_requires_expr(const Node& re,
             }
             if (type->kind == NodeKind::ArrayType || type->kind == NodeKind::FunctionType) return false;
             const std::optional<bool> callable = semantics::destructor_callable(*type, st, eval_scope, false);
+            if (!callable && type_is_only_declared(*type, st, eval_scope)) return false;
             if (!callable) {
                 if (type->kind == NodeKind::TemplateId) request_class_instance(*type, st);
                 req_undecided = true;
@@ -2358,8 +2353,11 @@ ConstraintResult eval_requires_expr(const Node& re,
                             std::all_of(hit->begin(), hit->end(), [](const Declaration* d) {
                                 return d && d->kind == DeclKind::Variable;
                             });
-                        if (names_data_member ? !data_member_call_is_viable(st, e, eval_scope)
-                                              : !any_match) return false;
+                        // A call of an object is judged below as one that no member names.
+                        if (!names_data_member && !any_match) return false;
+                        if (names_data_member && base->kind == NodeKind::TemplateId
+                            && !class_instance_for_type(*base, st, eval_scope, st.instance_registry())
+                            && request_class_instance(*base, st)) req_undecided = true;
                         }
                     }
                 }

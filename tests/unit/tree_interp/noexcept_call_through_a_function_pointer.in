@@ -1,0 +1,110 @@
+// [except.spec]/6, [expr.unary.noexcept]/3: a call through a pointer or a reference to function
+// or to member function may throw unless the type of the function says `noexcept`.
+template <class T> T&& dv() noexcept;
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct A {};
+struct Mk { operator A() const; };
+struct Mn { operator A() const noexcept; };
+int g0(A) { return 0; }
+int g1(A) noexcept { return 0; }
+int (*fp)(A);
+int (*fn)(A) noexcept;
+int (&rf)(A) = g0;
+int (&rn)(A) noexcept = g1;
+using P0 = int (*)(A);
+using P1 = int (*)(A) noexcept;
+P0 ap;
+P1 an;
+struct Ho { int (*m)(A); int (*n)(A) noexcept; };
+Ho ho;
+int (*arr[2])(A);
+int (*arn[2])(A) noexcept;
+template <class T> using Fp = int (*)(T);
+template <class T> Fp<T> vt = nullptr;
+struct S {
+    int f(int) const;
+    int g(int) const noexcept;
+};
+int (S::*pf)(int) const = nullptr;
+int (S::*pg)(int) const noexcept = nullptr;
+int (*made())(A) noexcept { return nullptr; }
+int (*made0() noexcept)(A) { return nullptr; }
+int (*made1() noexcept)(A) noexcept { return nullptr; }
+void (*fc)(int) noexcept(false) = nullptr;
+void (*fd)(int) noexcept(sizeof(int) == 4) = nullptr;
+void (*fe)(int) noexcept(sizeof(int) == 5) = nullptr;
+using U = void() noexcept;
+using V = void();
+U* up;
+V* vp;
+auto l1 = [](int) {};
+auto l2 = [](int) noexcept {};
+
+#define REQ(Name, ...) template <class T> concept Name = requires(T t, int (*q)(T), int (*qn)(T) noexcept) { { __VA_ARGS__ } noexcept; };
+REQ(Var, fp(t))
+REQ(VarN, fn(t))
+REQ(StarN, (*fn)(t))
+REQ(Ref, rf(t))
+REQ(RefN, rn(t))
+REQ(AliasN, an(t))
+REQ(Member, ho.m(t))
+REQ(MemberN, ho.n(t))
+REQ(ElementN, arn[0](t))
+REQ(Param, q(t))
+REQ(ParamN, qn(t))
+REQ(Declval, dv<P0>()(t))
+REQ(DeclvalN, dv<P1>()(t))
+REQ(Template, vt<A>(t))
+#define ALL(C) C<A>, C<Mk>, C<Mn>, C<const A>
+template <class F> concept Calls = requires(F& f) { { f() } noexcept; };
+template <class F> concept CallsOne = requires(F f) { { f(1) } noexcept; };
+template <class T> concept OfMember = requires(const T& s) { { (s.*pf)(1) } noexcept; };
+template <class T> concept OfMemberN = requires(const T& s) { { (s.*pg)(1) } noexcept; };
+template <class T> int body(int number, const char* want) {
+    T t{};
+    int (*lp)(T) = nullptr;
+    int (*ln)(T) noexcept = nullptr;
+    auto cp = fp;
+    auto cn = fn;
+    row(number, want, noexcept(lp(t)), noexcept(ln(t)), noexcept(cp(t)), noexcept(cn(t)), noexcept(rf(t)), noexcept(rn(t)));
+    return 0;
+}
+
+int main() {
+    row(50, "0000", ALL(Var));
+    row(51, "1011", ALL(VarN));
+    row(52, "1011", ALL(StarN));
+    row(53, "0000", ALL(Ref));
+    row(54, "1011", ALL(RefN));
+    row(55, "1011", ALL(AliasN));
+    row(56, "0000", ALL(Member));
+    row(57, "1011", ALL(MemberN));
+    row(58, "1011", ALL(ElementN));
+    row(59, "0000", ALL(Param));
+    row(60, "1111", ALL(ParamN));
+    row(61, "0000", ALL(Declval));
+    row(62, "1011", ALL(DeclvalN));
+    row(63, "0000", ALL(Template));
+    row(64, "1010", Calls<U>, Calls<V>, Calls<U*>, Calls<V*>);
+    row(65, "0101", CallsOne<decltype(l1)>, CallsOne<decltype(l2)>, CallsOne<int (&)(int)>, CallsOne<int (&)(int) noexcept>);
+    row(66, "01", OfMember<S>, OfMemberN<S>);
+    A a;
+    Mk k;
+    S s;
+    const S* p = &s;
+    row(67, "0100101", noexcept(fp(a)), noexcept(fn(a)), noexcept(fn(k)), noexcept(rf(a)), noexcept(rn(a)), noexcept(ap(a)), noexcept(an(a)));
+    row(68, "010110", noexcept(ho.m(a)), noexcept(ho.n(a)), noexcept(arr[0](a)), noexcept(arn[0](a)), noexcept((*fn)(a)), noexcept((*fp)(a)));
+    row(69, "0101", noexcept((s.*pf)(1)), noexcept((s.*pg)(1)), noexcept((p->*pf)(1)), noexcept((p->*pg)(1)));
+    row(70, "0101001", noexcept(fc(1)), noexcept(fd(1)), noexcept(fe(1)), noexcept(up()), noexcept(vp()), noexcept((&g0)(a)), noexcept((&g1)(a)));
+    row(71, "001", noexcept(made()(a)), noexcept(made0()(a)), noexcept(made1()(a)));
+    body<A>(90, "010101");
+    body<Mk>(91, "010000");
+    body<Mn>(92, "010101");
+    return failed ? failed : 42;
+}

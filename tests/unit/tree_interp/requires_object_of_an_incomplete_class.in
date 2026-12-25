@@ -1,0 +1,93 @@
+// [expr.new]/1, [expr.type.conv]/2, [expr.static.cast], [expr.add]/1, [expr.sub]/1, [over.oper]: an object
+// is made, copied, assigned or destroyed, and a pointer moved over objects, only when their class is
+// complete. A class that is declared and nowhere defined makes such a requirement false.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+template <class T> T&& dv() noexcept;
+struct Defined {};
+struct Later;
+struct Declared;
+union Union;
+template <class T> struct DeclaredOf;
+template <class T> struct DefinedOf { T a; };
+template <class T> struct Special;
+template <> struct Special<int> {};
+struct Later {};
+template <class T> void any(T&);
+template <class T> void refs(T&&, const void*);
+void address(const void*);
+
+#define REQ(Name, ...) template <class T> concept Name = requires(T* p, T& r, const T& c, const T*& cp, const T* const q) { __VA_ARGS__; };
+REQ(New, new T)
+REQ(NewArray, new T[2])
+REQ(NewBraces, new T{})
+REQ(NewCopy, new T(r))
+REQ(Braces, T{})
+REQ(Parens, T())
+REQ(Copy, T(r))
+REQ(CopyBraces, T{r})
+REQ(CStyle, (T)r)
+REQ(Static, static_cast<T>(r))
+REQ(FromInt, T(1))
+REQ(ListOfInt, T{1})
+REQ(Add, p + 1)
+REQ(AddLeft, 1 + p)
+REQ(Subtract, p - 1)
+REQ(Difference, q - q)
+REQ(Subscript, q[1])
+REQ(SubscriptLeft, 2[p])
+REQ(Increment, ++p)
+REQ(PostDecrement, cp--)
+REQ(Move, p += 1)
+REQ(MoveBack, cp -= 1)
+REQ(Assign, r = c)
+REQ(AssignThrough, *p = r)
+REQ(Destroy, r.~T())
+REQ(DestroyThrough, p->~T())
+REQ(Call, r())
+REQ(Argument, address(new T))
+REQ(Size, sizeof(T))
+// These need no object:
+REQ(Name, *p, r, c, any(r), refs(r, q), &r, address(p), p == q, p < q, !p, cp = p, p ? 1 : 2, true ? r : r, dv<T>())
+REQ(Cast, static_cast<const T&>(r), static_cast<void*>(p), static_cast<T&&>(r), (const T*)p, reinterpret_cast<char*>(p), dv<T T::*>(), dv<T (*)(T)>())
+#define ALL(C) C<Defined>, C<Later>, C<Declared>, C<Union>, C<DeclaredOf<int>>, C<DefinedOf<int>>, C<Special<int>>, C<Special<char>>
+
+int main() {
+    row(50, "11000110", ALL(New));
+    row(51, "11000110", ALL(NewArray));
+    row(52, "11000110", ALL(NewBraces));
+    row(53, "11000110", ALL(NewCopy));
+    row(54, "11000110", ALL(Braces));
+    row(55, "11000110", ALL(Parens));
+    row(56, "11000110", ALL(Copy));
+    row(57, "11000110", ALL(CopyBraces));
+    row(58, "11000110", ALL(CStyle));
+    row(59, "11000110", ALL(Static));
+    row(60, "00000100", ALL(FromInt));
+    row(61, "00000100", ALL(ListOfInt));
+    row(62, "11000110", ALL(Add));
+    row(63, "11000110", ALL(AddLeft));
+    row(64, "11000110", ALL(Subtract));
+    row(65, "11000110", ALL(Difference));
+    row(66, "11000110", ALL(Subscript));
+    row(67, "11000110", ALL(SubscriptLeft));
+    row(68, "11000110", ALL(Increment));
+    row(69, "11000110", ALL(PostDecrement));
+    row(70, "11000110", ALL(Move));
+    row(71, "11000110", ALL(MoveBack));
+    row(72, "11000110", ALL(Assign));
+    row(73, "11000110", ALL(AssignThrough));
+    row(74, "11000110", ALL(Destroy));
+    row(75, "11000110", ALL(DestroyThrough));
+    row(76, "00000000", ALL(Call));
+    row(77, "11000110", ALL(Argument));
+    row(78, "11000110", ALL(Size));
+    row(79, "11111111", ALL(Name));
+    row(80, "11111111", ALL(Cast));
+    return failed ? failed : 42;
+}

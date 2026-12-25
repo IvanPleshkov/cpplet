@@ -415,6 +415,9 @@ AcrossInstances across_instances(SymbolTable& st, const Declaration& d, int dept
 // stamped (`::tmpl<int>`): the parser marks the name the `::` introduced,
 // the composer wraps it later. Every consumer asks THIS, never the bit.
 bool is_global_qualified_name(const Node& n);
+
+// Is `scope` the one of a concept's template parameters?
+bool scope_of_a_concept(const Scope* scope);
 void apply_global_qualifier(const SymbolTable& st, const Node& name_node,
                             LookupRequest& req);
 

@@ -1,0 +1,41 @@
+// [expr.static.cast]/4, /10: `static_cast<E>(x)` of a class initialises an `E` from `x`, for which a
+// conversion to a number is not enough.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+enum E { e1 };
+enum class S { s1 };
+struct Nothing {};
+struct ToE { operator E() const; };
+struct ToS { operator S(); };
+struct ToInt { operator int() const; };
+struct Explicit { explicit operator E() const; };
+struct ToRef { operator E&() const; };
+struct ToConst { operator const E() const; };
+struct ToOther { operator S() const; operator int() const; };
+struct Generic { template <class T> operator T() const; };
+struct Derived : ToE {};
+template <class T> struct Limited { operator E() const requires (sizeof(T) <= 4); };
+
+#define REQ(Name, ...) template <class T> concept Name = requires(T& x, const T& c) { __VA_ARGS__; };
+REQ(Cast, static_cast<E>(x))
+REQ(CCast, static_cast<E>(c))
+REQ(OldCast, (E)x)
+REQ(Call, E(x))
+REQ(Scoped, static_cast<S>(x))
+REQ(CScoped, static_cast<S>(c))
+#define ALL(C) C<Nothing>, C<ToE>, C<ToS>, C<ToInt>, C<Explicit>, C<ToRef>, C<ToConst>, C<ToOther>, C<Generic>, C<Derived>, C<Limited<int>>, C<Limited<double>>, C<int>, C<double>, C<E>, C<S>, C<int*>
+
+int main() {
+    row(50, "01001110111011110", ALL(Cast));
+    row(51, "01001110111011110", ALL(CCast));
+    row(52, "01001110111011110", ALL(OldCast));
+    row(53, "01001110111011110", ALL(Call));
+    row(54, "00100001100011110", ALL(Scoped));
+    row(55, "00000001100011110", ALL(CScoped));
+    return failed ? failed : 42;
+}

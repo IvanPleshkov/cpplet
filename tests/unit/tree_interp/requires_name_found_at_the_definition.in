@@ -1,0 +1,44 @@
+// An unqualified name in a requirement is looked up where the concept is written and by the
+// arguments ([temp.res.general]/1, [basic.lookup.argdep]), not where the concept is used: an
+// object with the name of the function there is not called.
+namespace adl {
+template <class T> void swp(T&, T&) = delete;   // the poison pill
+template <class T> concept Has = requires(T& a, T& b) { swp(a, b); };
+}
+int seen(int);
+template <class T> concept Seen = requires(T t) { seen(t); };
+
+namespace cpo {
+struct Fn {
+    template <class T> requires adl::Has<T> constexpr int operator()(T&, T&) const { return 1; }
+    template <class T, int N> requires requires(const Fn& f, T& x, T& y) { f(x, y); }
+    constexpr int operator()(T (&)[N], T (&)[N]) const { return 10 + N; }
+    template <class T> requires(!adl::Has<T> && __is_constructible(T, T&&)) constexpr int operator()(T&, T&) const { return 2; }
+};
+inline constexpr Fn swp{};
+}
+struct Own { Own(int); Own(Own&&) = delete; friend void swp(Own&, Own&) { } };
+struct Not { Not(int); Not(Not&&) = delete; };
+template <class T> concept Swappable = requires(T& a, T& b) { cpo::swp(a, b); };
+
+namespace use {
+struct Object { void operator()(char*) const; };
+inline constexpr Object seen{};
+template <class T> requires Seen<T> constexpr int f(T) { return 1; }
+template <class T> constexpr int f(T) { return 2; }
+template <class T> constexpr int g(T t) {
+    const Object seen{};
+    if constexpr (Seen<T>) return 1; else return 2;
+}
+}
+
+int main() {
+    if (!Swappable<int> || !Swappable<Own> || Swappable<Not>) return 50;
+    if (!Swappable<int[2]> || !Swappable<int[2][3]> || !Swappable<Own[2]> || Swappable<Not[2]>) return 51;
+    if (Swappable<Not[2][3]>) return 52;
+    int a[2] = {}, b = 0;
+    if (cpo::swp(a, a) != 12 || cpo::swp(b, b) != 2) return 53;
+    if (use::f(1) != 1 || use::g(1) != 1) return 54;
+    if (use::f((char*)nullptr) != 2 || use::g((char*)nullptr) != 2) return 55;
+    return 42;
+}

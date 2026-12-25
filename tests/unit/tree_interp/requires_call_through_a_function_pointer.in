@@ -1,0 +1,97 @@
+// [expr.call]/1, /7: a call through a pointer or a reference to function initialises the parameters
+// that the function type gives, whatever the callee is: a variable, a data member, an array element.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct A {};
+struct Mk { operator A() const; };
+struct Fr { Fr(int); };
+struct Ex { explicit Ex(int); };
+int (*fp)(A);
+int (*const cfp)(A) = nullptr;
+int g0(A) { return 0; }
+int (&rf)(A) = g0;
+using Type = int(A);
+Type* al;
+using Pointer = int (*)(A);
+Pointer alp;
+struct Ob { int operator()(A) const; };
+Ob ob;
+struct Ho { int (*m)(A); static int (*s)(A); };
+Ho ho;
+Ho* pho;
+int (*arr[2])(A);
+void (*fr)(Fr);
+void (*fx)(Ex);
+void (*two)(int, const char*);
+void (*fref)(A&);
+void (*fcref)(const A&);
+void (*frr)(A&&);
+void (*fint)(int*);
+int (*fdots)(...);
+int (*fdots1)(int, ...);
+
+#define REQ(Name, ...) template <class T> concept Name = requires(T t) { __VA_ARGS__; };
+REQ(Var, fp(t))
+REQ(Star, (*fp)(t))
+REQ(Const, cfp(t))
+REQ(Ref, rf(t))
+REQ(Alias, al(t))
+REQ(AliasPointer, alp(t))
+REQ(Member, ho.m(t))
+REQ(Arrow, pho->m(t))
+REQ(Static, Ho::s(t))
+REQ(Element, arr[0](t))
+REQ(Object, ob(t))
+REQ(Converts, fr(t))
+REQ(Explicit, fx(t))
+REQ(First, two(t, "a"))
+REQ(Second, two(1, t))
+REQ(LRef, fref(t))
+REQ(CRef, fcref(t))
+REQ(RRef, frr(t))
+REQ(Moved, frr(static_cast<T&&>(t)))
+REQ(IntPointer, fint(t))
+REQ(Dots, fdots(t))
+REQ(IntDots, fdots1(t))
+REQ(TooMany, fp(t, t))
+template <class T> concept Nested = requires(T t) { requires requires { fp(t); }; };
+template <class T> int pick(T t) requires requires { fp(t); } { return 1; }
+int pick(...) { return 2; }
+template <class T> auto deduced(T t) -> decltype(fp(t)) { return 3; }
+int deduced(...) { return 4; }
+
+#define ALL(C) C<A>, C<Mk>, C<int>, C<const char*>, C<int*>, C<double>, C<decltype(nullptr)>, C<const A>
+int main() {
+    row(50, "11000001", ALL(Var));
+    row(51, "11000001", ALL(Star));
+    row(52, "11000001", ALL(Const));
+    row(53, "11000001", ALL(Ref));
+    row(54, "11000001", ALL(Alias));
+    row(55, "11000001", ALL(AliasPointer));
+    row(56, "11000001", ALL(Member));
+    row(57, "11000001", ALL(Arrow));
+    row(58, "11000001", ALL(Static));
+    row(59, "11000001", ALL(Element));
+    row(60, "11000001", ALL(Object));
+    row(61, "00100100", ALL(Converts));
+    row(62, "00000000", ALL(Explicit));
+    row(63, "00100100", ALL(First));
+    row(64, "00010010", ALL(Second));
+    row(65, "10000000", ALL(LRef));
+    row(66, "11000001", ALL(CRef));
+    row(67, "01000000", ALL(RRef));
+    row(68, "11000000", ALL(Moved));
+    row(69, "00001010", ALL(IntPointer));
+    row(70, "11111111", ALL(Dots));
+    row(71, "00100100", ALL(IntDots));
+    row(72, "00000000", ALL(TooMany));
+    row(73, "11000001", ALL(Nested));
+    if (pick(A()) != 1 || pick(1) != 2 || pick("a") != 2) return 80;
+    if (sizeof(deduced(A())) != sizeof(int) || deduced(1) != 4 || deduced("a") != 4) return 81;
+    return failed ? failed : 42;
+}

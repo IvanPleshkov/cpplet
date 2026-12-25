@@ -1,0 +1,105 @@
+// [over.call.object], [over.match.funcs.general]/4: a call of an object, whatever names it, asks the
+// `operator()` that its cv, its value category and its arguments allow, and the conversions of its
+// class to a pointer or a reference to function.
+int failed = 0;
+// The answers `got` in order, `want` as g++ and clang++ give them.
+template <class... B> void row(int number, const char* want, B... got) {
+    const bool all[] = {got...};
+    for (unsigned i = 0; i < sizeof...(B); ++i)
+        if (all[i] != (want[i] == '1') && failed == 0) failed = number;
+}
+struct Plain { int operator()(); int operator()(int); };
+struct Const { int operator()() const; int operator()(int) const; };
+struct Left { int operator()() &; int operator()(int) &; };
+struct Right { int operator()() &&; int operator()(int) &&; };
+struct Volatile { int operator()() volatile; int operator()(int) volatile; };
+struct Template { template <class U = int> int operator()(U = 0); };
+struct Derived : Plain {};
+struct Deleted { int operator()() = delete; int operator()(int) = delete; };
+struct NoConst { int operator()(); int operator()(int); int operator()() const = delete; int operator()(int) const = delete; };
+class Private { int operator()(); int operator()(int); };
+struct Nothing {};
+struct ToPointer { using F = int (*)(int); operator F() const; };
+struct ToPointer1 { using F = int (*)(int); operator F(); };
+struct ToReference { using F = int (&)(int); operator F() const; };
+struct Explicit { using F = int (*)(int); explicit operator F() const; };
+struct Two { int operator()(int, long) const; int operator()(long, int) const; int operator()(int*) const; int operator()(long*) const; };
+template <class T> struct Holds {
+    T f;
+    mutable T mf;
+    const T cf;
+    static T sf;
+    T* pf;
+    T af[2];
+};
+
+#define REQ(Name, ...) template <class T> concept Name = requires(const Holds<T>& h, Holds<T>& m, T& t, const T& c, T* p, const T* q, volatile T& v) { __VA_ARGS__; };
+REQ(Var, t())
+REQ(CVar, c())
+REQ(Star, (*p)())
+REQ(CStar, (*q)())
+REQ(VVar, v())
+REQ(Moved, static_cast<T&&>(t)())
+REQ(CMoved, static_cast<const T&&>(t)())
+REQ(One, t(1))
+REQ(COne, c(1))
+REQ(Pointer, c(p))
+REQ(Paren, (c)(1))
+REQ(Member, h.f(1))
+REQ(Mutable, h.mf(1))
+REQ(CMember, m.cf(1))
+REQ(Static, h.sf(1))
+REQ(StaticName, Holds<T>::sf(1))
+REQ(ThroughPointer, h.pf(1))
+REQ(Pointee, (*h.pf)(1))
+REQ(Element, h.af[0](1))
+REQ(Arrow, (&h)->f(1))
+REQ(Comma, (0, t)(1))
+REQ(Either, (true ? c : c)(1))
+REQ(String, m.f("a"))
+REQ(TwoArgs, c(1, 2))
+template <class T> concept ByName = requires(const T d) { d(1); };
+template <class F> constexpr bool body(F& f, const F& g) { return requires { f(1); } && !requires { g(1); }; }
+#define ALL(C) C<Plain>, C<Const>, C<Left>, C<Right>, C<Volatile>, C<Template>, C<Derived>, C<Deleted>, C<NoConst>, C<Private>, C<Nothing>
+#define MORE(C) C<ToPointer>, C<ToPointer1>, C<ToReference>, C<Explicit>, C<Two>, C<int>, C<int*>, C<int (*)(int)>, C<void (*)(const char*)>
+auto l = [](int) {};
+auto lm = [](int) mutable {};
+auto lc = [](const char*) {};
+template <class T> constexpr bool is_pointer = false;
+template <class T> constexpr bool is_pointer<T*> = true;
+auto lg = []<class A>(A) requires is_pointer<A> {};
+auto made() { int c = 1; return [c](int) mutable { return ++c; }; }
+#define LAMBDAS(C) C<decltype(l)>, C<decltype(lm)>, C<decltype(lc)>, C<decltype(lg)>, C<decltype(made())>
+
+int main() {
+    row(50, "11101110100", ALL(Var));
+    row(51, "01000000000", ALL(CVar));
+    row(52, "11101110100", ALL(Star));
+    row(53, "01000000000", ALL(CStar));
+    row(54, "00001000000", ALL(VVar));
+    row(55, "11011110100", ALL(Moved));
+    row(56, "01000000000", ALL(CMoved));
+    row(57, "1110111010011100001011001", ALL(One), MORE(One), LAMBDAS(One));
+    row(58, "0100000000010100001011000", ALL(COne), MORE(COne), LAMBDAS(COne));
+    row(59, "0000000000000000000000010", ALL(Pointer), MORE(Pointer), LAMBDAS(Pointer));
+    row(60, "0100000000010100001011000", ALL(Paren), MORE(Paren), LAMBDAS(Paren));
+    row(61, "0100000000010100001011000", ALL(Member), MORE(Member), LAMBDAS(Member));
+    row(62, "1110111010011100001011001", ALL(Mutable), MORE(Mutable), LAMBDAS(Mutable));
+    row(63, "0100000000010100001011000", ALL(CMember), MORE(CMember), LAMBDAS(CMember));
+    row(64, "1110111010011100001011001", ALL(Static), MORE(Static), LAMBDAS(Static));
+    row(65, "1110111010011100001011001", ALL(StaticName), MORE(StaticName), LAMBDAS(StaticName));
+    row(66, "0000000000000000000000000", ALL(ThroughPointer), MORE(ThroughPointer), LAMBDAS(ThroughPointer));
+    row(67, "1110111010011100001011001", ALL(Pointee), MORE(Pointee), LAMBDAS(Pointee));
+    row(68, "0100000000010100001011000", ALL(Element), MORE(Element), LAMBDAS(Element));
+    row(69, "0100000000010100001011000", ALL(Arrow), MORE(Arrow), LAMBDAS(Arrow));
+    row(70, "1110111010011100001011001", ALL(Comma), MORE(Comma), LAMBDAS(Comma));
+    row(71, "0100000000010100001011000", ALL(Either), MORE(Either), LAMBDAS(Either));
+    row(72, "0000010000000000000100110", ALL(String), MORE(String), LAMBDAS(String));
+    row(73, "0000000000000000000000000", ALL(TwoArgs), MORE(TwoArgs), LAMBDAS(TwoArgs));
+    row(74, "0100000000010100001011000", ALL(ByName), MORE(ByName), LAMBDAS(ByName));
+    Plain d;
+    Const k;
+    auto counts = made();
+    if (!body(d, d) || body(k, k) || !body(counts, counts) || body(l, l)) return 80;
+    return failed ? failed : 42;
+}

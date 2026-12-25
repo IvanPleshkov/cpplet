@@ -3039,8 +3039,8 @@ void apply_global_qualifier(const SymbolTable& st, const Node& name_node,
     req.tu = name_node.tu_index;
 }
 
-// Is `scope` the one of a concept's template parameters?
-static bool scope_of_a_concept(const Scope* scope) {
+// See lookup.h.
+bool scope_of_a_concept(const Scope* scope) {
     const Node* n = scope ? scope->ast_node : nullptr;
     return n && n->kind == NodeKind::TemplateDecl
         && std::any_of(n->children.begin(), n->children.end(), [](const NodePtr& c) {
