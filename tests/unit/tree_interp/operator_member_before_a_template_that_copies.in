@@ -1,0 +1,67 @@
+// [over.match.best.general]/2.4: `-q` calls the member where a template takes the object as
+// well as the member does: a parameter by value takes it by identity, and the `const` that
+// the object of a member gets orders two reference bindings only ([over.ics.rank]/3.2.6).
+template <int N> struct R { int n = N; };
+
+namespace by_value {
+struct Q {
+    R<1> operator-() const& { return {}; }
+    R<1> operator!() const { return {}; }
+    R<1> operator+(int) const& { return {}; }
+    R<1> operator*(int) { return {}; }
+    R<1> operator/(int) const { return {}; }
+    R<1> operator%(long) const { return {}; }
+    R<1> operator[](int) const { return {}; }
+};
+template <class T> R<2> operator-(T) { return {}; }
+template <class T> R<2> operator!(T) { return {}; }
+template <class T> R<2> operator+(T, int) { return {}; }
+template <class T> R<2> operator*(T, int) { return {}; }
+template <class T> R<2> operator/(const T&, int) { return {}; }
+template <class T> R<2> operator%(T, int) { return {}; }
+}
+
+// A reference that needs no `const` is better than the member's object.
+namespace by_reference {
+struct P {
+    R<1> operator-() const { return {}; }
+    R<1> operator~() const { return {}; }
+    R<1> operator+(int) const { return {}; }
+};
+R<2> operator-(P&) { return {}; }
+template <class T> R<2> operator~(T&) { return {}; }
+template <class T> R<2> operator+(T&&, int) { return {}; }
+}
+using by_value::Q;
+using by_reference::P;
+
+template <class T> int minus(T& t) { return (-t).n; }
+template <class T> int plus(T& t) { return (t + 1).n; }
+template <class T> int typed(T& t) { auto x = -t; R<1> y = t + 1; return x.n + y.n; }
+template <class T> struct Holds {
+    T t;
+    int minus() { return (-t).n; }
+    int plus() { return (t + 1).n; }
+    int constant() const { return (-t).n * 10 + (t + 1).n; }
+    int through() { return (-this->t).n; }
+};
+
+int main() {
+    Q q;
+    const Q c;
+    if ((-q).n != 1 || (-c).n != 1 || (-Q()).n != 1) return 50;
+    if ((!q).n != 1 || (!c).n != 1) return 51;
+    if ((q + 1).n != 1 || (c + 1).n != 1 || (Q() + 1).n != 1) return 52;
+    if ((q * 1).n != 1 || (c * 1).n != 2) return 53;
+    if ((q / 1).n != 1 || (c / 1).n != 1) return 54;
+    if ((q % 1).n != 2 || (q % 1L).n != 1) return 55;
+    if (minus(q) != 1 || plus(q) != 1 || typed(q) != 2) return 56;
+    Holds<Q> h;
+    if (h.minus() != 1 || h.plus() != 1 || h.constant() != 11 || h.through() != 1) return 57;
+    P p;
+    const P r;
+    if ((-p).n != 2 || (-r).n != 1) return 58;
+    if ((~p).n != 2 || (~r).n != 1) return 59;
+    if ((p + 1).n != 2 || (r + 1).n != 1) return 60;
+    return 42;
+}

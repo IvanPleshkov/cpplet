@@ -22243,12 +22243,15 @@ static bool member_is_inherited_by(const Declaration& member, const Node& recv,
 }
 
 static const Declaration* better_free_operator_ranked(
-        SymbolTable& st, const Declaration& member,
+        SymbolTable& st, const Node& op_node, const Declaration& member,
         const std::vector<const Node*>& args, const Scope* scope,
         std::string_view name, InstanceRegistry& registry,
         Diagnostics& diagnostics) {
     if (args.empty() || !args[0]) return nullptr;
     if (member.is_template) return nullptr;
+    // Where every conversion is known, the whole set has one answer; the ranks below are for the rest.
+    const OperatorChoice choice = choose_operator(op_node, st, scope);
+    if (choice.function && choice.member && !choice.rewritten) return nullptr;
 
     // The member ranks only the explicit arguments; args[0] is the
     // receiver, which it takes as its implicit object parameter.
@@ -22296,6 +22299,14 @@ static const Declaration* better_free_operator_ranked(
     } else {
         return nullptr;
     }
+    const auto selected = [&]() -> const Declaration* {
+        if (pick.concrete) return pick.concrete;
+        const Declaration* instance = materialise_pick(pick, st, registry, diagnostics);
+        operand_type_memo_invalidate();
+        return instance;
+    };
+    if (choice.function && !choice.rewritten
+        && choice.function == (pick.concrete ? pick.concrete : pick.template_decl)) return selected();
     if (free_ranks.size() != args.size()) return nullptr;
     // [over.match.viable]/4 + [dcl.init.ref]/5.4 — an rvalue reference
     // parameter does not bind an lvalue receiver. The rankers charge
@@ -22400,11 +22411,7 @@ static const Declaration* better_free_operator_ranked(
     const bool free_wins_tie = receiver_ties && !member_binds_rvalue_better
         && member.is_specialization && pick.concrete
         && !pick.concrete->is_specialization;
-    if (!strictly_better && !free_wins_tie) return nullptr;
-    if (pick.concrete) return pick.concrete;
-    const Declaration* instance = materialise_pick(pick, st, registry, diagnostics);
-    operand_type_memo_invalidate();
-    return instance;
+    return strictly_better || free_wins_tie ? selected() : nullptr;
 }
 
 // H6 r4 — the member pick stands when no free operator is proven the
@@ -22418,6 +22425,7 @@ static const Declaration* better_free_operator_ranked(
 // class) a silent member pick would print the number. `*undecided` then
 // asks the caller to leave the operator unresolved — loud, as before.
 const Declaration* better_free_operator(SymbolTable& st,
+                                         const Node& op_node,
                                          const Declaration& member,
                                          const std::vector<const Node*>& args,
                                          const Scope* scope,
@@ -22426,7 +22434,7 @@ const Declaration* better_free_operator(SymbolTable& st,
                                          Diagnostics& diagnostics,
                                          bool* undecided = nullptr) {
     const Declaration* r = better_free_operator_ranked(
-        st, member, args, scope, name, registry, diagnostics);
+        st, op_node, member, args, scope, name, registry, diagnostics);
     if (r || !undecided || args.size() < 2 || member.is_template) return r;
     std::vector<const Node*> explicit_args(args.begin() + 1, args.end());
     std::vector<int> member_ranks;
@@ -22554,7 +22562,7 @@ void resolve_operator(SymbolTable& st,
     if (m) {
         bool undecided = false;
         const Declaration* freer =
-            better_free_operator(st, *m, args, scope, name, registry,
+            better_free_operator(st, op_node, *m, args, scope, name, registry,
                                  diagnostics, &undecided);
         // H6 r4 — see `free_receiver_slot`: an undecidable receiver slot
         // where the member is viable only through an enum promotion is
