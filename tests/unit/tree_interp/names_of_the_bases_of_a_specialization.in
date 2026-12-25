@@ -1,0 +1,73 @@
+// [class.member.lookup], [basic.lookup.unqual]/8: a name in a partial or an explicit
+// specialization is looked up in its non-dependent bases before the namespace.
+int k = 2;
+int g() { return 1; }
+using t = long;
+enum { e = 5 };
+template <class T> struct X { static constexpr int v = 1; };
+
+struct B {
+    int k = 7;
+    using t = char;
+    static int g() { return 3; }
+    enum { e = 6 };
+    template <class T> struct X { static constexpr int v = 2; };
+};
+struct BB : B {};
+template <class T> struct TB { int k = 9; using t = char; static int g() { return 4; } };
+
+template <class A> struct S { int f() { return 0; } };
+template <class A> struct S<A*> : B {
+    int f() { return k * 10 + g(); }
+    int types() { return sizeof(t) * 100 + X<int>::v * 10 + e; }
+    int own() { return this->k; }
+    int lambda() { return [this] { return k + g(); }(); }
+    int outside();
+    static int nested() { return N::q(); }
+    struct N { t m; static int q() { return sizeof(m) * 10 + g(); } };
+};
+template <class A> int S<A*>::outside() { return k * 10 + sizeof(t); }
+
+template <> struct S<int> : BB {
+    int f() { return k * 10 + g(); }
+    int types() { return sizeof(t) * 100 + X<int>::v * 10 + e; }
+    int outside();
+};
+int S<int>::outside() { return k * 10 + sizeof(t); }
+
+template <> struct S<char> : TB<int> { int f() { return k * 10 + g(); } };
+
+// [temp.dep]/3: a dependent base is not looked in.
+template <class A> struct S<A&> : TB<A> {
+    int f() { return k * 10 + g(); }
+    int own() { return this->k; }
+};
+template <class A> struct S<A&&> : TB<A> {
+    using TB<A>::k;
+    int f() { return k * 10 + g(); }
+};
+
+// [temp.local]/8: the member of such a base hides a template parameter.
+struct H { using A = short; };
+template <class X> struct P { static int f() { return 0; } };
+template <class A> struct P<A*> : H { static int f() { return sizeof(A); } };
+
+int main() {
+    S<char*> p;
+    if (p.f() != 73) return 50;
+    if (p.types() != 126) return 51;
+    if (p.own() != 7) return 52;
+    if (p.lambda() != 10) return 53;
+    if (p.outside() != 71) return 54;
+    if (p.nested() != 13) return 55;
+    S<int> x;
+    if (x.f() != 73) return 56;
+    if (x.types() != 126) return 57;
+    if (x.outside() != 71) return 58;
+    if (S<char>().f() != 94) return 59;
+    if (S<int&>().f() != 21) return 60;
+    if (S<int&>().own() != 9) return 61;
+    if (S<int&&>().f() != 91) return 62;
+    if (P<char*>::f() != 2) return 63;
+    return 42;
+}

@@ -1372,11 +1372,11 @@ bool names_template_param(const Node& n, const Scope* at) {
 // class is not decided, or is a partial specialization with the member in a base.
 const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration* cls,
                                               std::string_view name, int depth, bool& unknown,
-                                              std::vector<BaseStep>* path = nullptr) {
+                                              std::vector<BaseStep>* path = nullptr,
+                                              bool of_specialization = false) {
     if (!cls || depth > 64) return nullptr;
     std::vector<BaseEdge> edges;
     if (!direct_bases(cls, edges)) {
-        // An explicit specialization's bases are not on its declaration.
         if (depth > 0) unknown = true;
         return nullptr;
     }
@@ -1437,8 +1437,13 @@ const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration
                 }
             }
         }
-        if (const Declaration* d = uninstantiated_base_member(st, base, name, depth + 1,
-                                                              unknown, path)) {
+        // Ordinary lookup reads the bases of the primary template instead.
+        if (const Declaration* d = of_specialization && !e.primary_scope ? member_of(e.scope) : nullptr) {
+            if (path) path->push_back(step);
+            return d;
+        }
+        if (const Declaration* d = uninstantiated_base_member(st, base, name, depth + 1, unknown, path,
+                                                              of_specialization || base != e.cls)) {
             // The bases of a partial specialization are written in its parameters.
             if (partial) step.type = nullptr;
             if (path) path->push_back(step);

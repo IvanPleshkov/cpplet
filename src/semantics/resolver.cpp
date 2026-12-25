@@ -2768,7 +2768,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                     && ((node.kind == NodeKind::BinaryOp
                          && node.punct_id == PunctuatorId::Assign)
                         || node.kind == NodeKind::CommaExpr));
-            // A name in a base-clause is looked up from the scope that
+            // A name in a base-clause, or in the arguments of the
+            // specialization (`struct S<A*> : H`), is looked up from the scope that
             // ENCLOSES the class: the class's own scope is its member-
             // specification ([basic.scope.class]/1), and the members of
             // its bases are not known before the clause is read. From the
@@ -2779,7 +2780,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             const NodeKind ck = node.children[i]->kind;
             if (node.kind == NodeKind::ClassDecl && here && here->parent
                 && here->kind == ScopeKind::Class
-                && (ck == NodeKind::BaseSpec || ck == NodeKind::BaseSpecList))
+                && (ck == NodeKind::BaseSpec || ck == NodeKind::BaseSpecList
+                    || (ck == NodeKind::TemplateId && i == 0)))
                 child_scope = here->parent;
             const bool constant = ast_helpers::requires_constant(node, i);
             g_constant_expression_depth += constant;

@@ -6027,7 +6027,12 @@ void scan_for_requests(const Node& n,
     // request and stamp it with `outer_use_site = OuterTID` so
     // the queue loop can find the materialised outer instance
     // and propagate its args into the inner mapping.
-    for (std::size_t i = 0; i < n.children.size(); ++i) {
+    // `struct S<int> : Base<char>` is made after `Base<char>`: a closure in it reads the
+    // members of the base when it is made.
+    const bool specialization = n.kind == NodeKind::ClassDecl && !n.children.empty()
+        && n.children[0] && n.children[0]->kind == NodeKind::TemplateId;
+    for (std::size_t k = 0; k < n.children.size(); ++k) {
+        const std::size_t i = specialization ? (k + 1) % n.children.size() : k;
         const Node* c = n.children[i].get();
         if (const Node* own = member_template_at(n, i, templates, local_templates, st)) {
             fill_defaults_in_path(n, i, *own, st);

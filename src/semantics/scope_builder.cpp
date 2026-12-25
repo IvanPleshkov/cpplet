@@ -2736,6 +2736,131 @@ void visit_class_body(SymbolTable& st, const Node& sd, const Declaration& decl, 
     }
 }
 
+// Resolve direct base classes via ordinary lookup in the class's
+// enclosing scope. We populate `decl->bases` with the resolved
+// Declarations so `is_derived_from` can walk the graph for B5
+// catch matching and overload-resolution derived-to-base
+// conversions. Unresolvable bases (forward decls, dependent
+// templates, names this walk cannot spell) leave a null slot —
+// callers must skip them; there is exactly one slot per BaseSpec.
+void record_base_classes(SymbolTable& st, const Node& sd, Declaration* decl, Scope* parent) {
+    for (const auto& c : sd.children) {
+        if (c->kind != NodeKind::BaseSpec
+            && c->kind != NodeKind::BaseSpecList) continue;
+        auto handle = [&](const Node& bs) {
+            // H6 r2 — ONE slot per BaseSpec, by construction: a base
+            // this walk cannot name (a qualified name through a
+            // template-id, `W<int>::V`; a decltype; an empty spec)
+            // takes the same null slot as an unresolvable one, so
+            // `bases[i]` stays the i-th BaseSpec and every reader that
+            // zips the two (member lookup's virtual flags, reflection's
+            // access / virtual bits) keeps them. A reader treats a null
+            // slot as UNKNOWN, never as absent.
+            auto unnamed = [&] {
+                decl->bases.push_back(bs.children.empty() || !bs.children[0]
+                    || target_mentions_dependent(*bs.children[0], parent)
+                    ? nullptr : class_named_by_alias(st, *bs.children[0], parent));
+                if (!decl->bases.back()) st.classes_with_unnamed_base.push_back(decl);
+            };
+            if (bs.children.empty()) { unnamed(); return; }
+            const Node& name = *bs.children[0];
+            std::vector<std::string_view> path;
+            if (name.kind == NodeKind::NameRef) {
+                path.push_back(name.text);
+            } else if (name.kind == NodeKind::QualifiedName) {
+                for (const auto& part : name.children) {
+                    if (part->kind != NodeKind::NameRef) { path.clear(); break; }
+                    path.push_back(part->text);
+                }
+            } else if (name.kind == NodeKind::TemplateId
+                       && !name.children.empty()
+                       && name.children[0]) {
+                // CB-211: CRTP base `Derived : Base<Args>` — record
+                // the primary template's Declaration as the base
+                // for ADL / hidden-friend reachability. The IR-side
+                // `resolve_class_decl` upgrades this to the
+                // instantiated Class via the registry at lowering
+                // time. The TemplateId head can be a bare NameRef
+                // (`Base<…>`) or a QualifiedName (`ns::Base<…>`).
+                const Node& head = *name.children[0];
+                if (head.kind == NodeKind::NameRef) {
+                    path.push_back(head.text);
+                } else if (head.kind == NodeKind::QualifiedName) {
+                    for (const auto& part : head.children) {
+                        if (part->kind != NodeKind::NameRef) {
+                            path.clear();
+                            break;
+                        }
+                        path.push_back(part->text);
+                    }
+                }
+            } else {
+                unnamed();
+                return;
+            }
+            if (path.empty()) { unnamed(); return; }
+            LookupRequest req;
+            req.path = std::move(path);
+            req.from_scope = parent;
+            req.kind = LookupKind::Ordinary;
+            // #1253: `struct Outer { struct B{}; struct D : ::B {…}; }`
+            // — the base clause is resolved from the ENCLOSING scope,
+            // so without this the class-scope walk hands back
+            // `Outer::B`. `::B` is [basic.lookup.qual]/1 global-only.
+            apply_global_qualifier(st, name, req);
+            LookupResult res = lookup(st, req);
+            if (!res.found_any() || res.is_ambiguous) {
+                decl->bases.push_back(nullptr);
+                return;
+            }
+            Declaration* base_decl = nullptr;
+            for (const Declaration* d : res.candidates) {
+                if (d->kind == DeclKind::Type) {
+                    base_decl = const_cast<Declaration*>(d);
+                    break;
+                }
+            }
+            // #1283 gap 4i — a base written through a type alias
+            // resolves to the alias, which no base walk can step
+            // through; record the class it names instead.
+            base_decl = peel_alias_base(st, base_decl);
+            if (base_decl && base_decl->ast_node
+                && ast_helpers::alias_target_of(*base_decl->ast_node)
+                && !target_mentions_dependent(name, parent)) {
+                if (Declaration* d = class_named_by_alias(st, name, parent)) base_decl = d;
+            }
+            // #1625 — a class TEMPLATE whose base names ANOTHER
+            // specialisation of the SAME template (`template<long A,
+            // long B> struct G : G<B, A % B> {}` + a terminating
+            // `G<A, 0>`): the CB-211 approximation above answers the
+            // head `G` with the primary's own Declaration, so the
+            // primary became ITS OWN BASE and every recursive walk of
+            // the base graph (`any_in_hierarchy`, lookup's base walk,
+            // `is_derived_from`, …) recursed until the host stack died
+            // (SIGSEGV). A class is never its own base
+            // ([class.derived]/2 — a base must be a complete class, and
+            // the class is incomplete inside its own base clause); the
+            // base here is a DEPENDENT specialisation this pattern
+            // cannot name, so it takes the null slot the contract above
+            // gives every unresolvable base. An instance (`G<14, 7>`)
+            // is a different Declaration and keeps its edge to the
+            // primary, whose own slot is now null — the walk ends.
+            if (base_decl == decl) base_decl = nullptr;
+            decl->bases.push_back(base_decl);
+            if (base_decl && base_decl->ast_node   // still the alias
+                && ast_helpers::alias_target_of(*base_decl->ast_node))
+                st.classes_with_unnamed_base.push_back(decl);
+        };
+        if (c->kind == NodeKind::BaseSpec) {
+            handle(*c);
+        } else {
+            for (const auto& bs : c->children) {
+                if (bs->kind == NodeKind::BaseSpec) handle(*bs);
+            }
+        }
+    }
+}
+
 void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
     if (sd.children.empty()) return;
     // Anonymous union/struct (no leading NameRef child) — inject members
@@ -2899,128 +3024,7 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
         decl->introduced_scope = class_scope;
         st.bind_node_scope(&sd, class_scope);
     }
-    // Resolve direct base classes via ordinary lookup in the class's
-    // enclosing scope. We populate `decl->bases` with the resolved
-    // Declarations so `is_derived_from` can walk the graph for B5
-    // catch matching and overload-resolution derived-to-base
-    // conversions. Unresolvable bases (forward decls, dependent
-    // templates, names this walk cannot spell) leave a null slot —
-    // callers must skip them; there is exactly one slot per BaseSpec.
-    for (const auto& c : sd.children) {
-        if (c->kind != NodeKind::BaseSpec
-            && c->kind != NodeKind::BaseSpecList) continue;
-        auto handle = [&](const Node& bs) {
-            // H6 r2 — ONE slot per BaseSpec, by construction: a base
-            // this walk cannot name (a qualified name through a
-            // template-id, `W<int>::V`; a decltype; an empty spec)
-            // takes the same null slot as an unresolvable one, so
-            // `bases[i]` stays the i-th BaseSpec and every reader that
-            // zips the two (member lookup's virtual flags, reflection's
-            // access / virtual bits) keeps them. A reader treats a null
-            // slot as UNKNOWN, never as absent.
-            auto unnamed = [&] {
-                decl->bases.push_back(bs.children.empty() || !bs.children[0]
-                    || target_mentions_dependent(*bs.children[0], parent)
-                    ? nullptr : class_named_by_alias(st, *bs.children[0], parent));
-                if (!decl->bases.back()) st.classes_with_unnamed_base.push_back(decl);
-            };
-            if (bs.children.empty()) { unnamed(); return; }
-            const Node& name = *bs.children[0];
-            std::vector<std::string_view> path;
-            if (name.kind == NodeKind::NameRef) {
-                path.push_back(name.text);
-            } else if (name.kind == NodeKind::QualifiedName) {
-                for (const auto& part : name.children) {
-                    if (part->kind != NodeKind::NameRef) { path.clear(); break; }
-                    path.push_back(part->text);
-                }
-            } else if (name.kind == NodeKind::TemplateId
-                       && !name.children.empty()
-                       && name.children[0]) {
-                // CB-211: CRTP base `Derived : Base<Args>` — record
-                // the primary template's Declaration as the base
-                // for ADL / hidden-friend reachability. The IR-side
-                // `resolve_class_decl` upgrades this to the
-                // instantiated Class via the registry at lowering
-                // time. The TemplateId head can be a bare NameRef
-                // (`Base<…>`) or a QualifiedName (`ns::Base<…>`).
-                const Node& head = *name.children[0];
-                if (head.kind == NodeKind::NameRef) {
-                    path.push_back(head.text);
-                } else if (head.kind == NodeKind::QualifiedName) {
-                    for (const auto& part : head.children) {
-                        if (part->kind != NodeKind::NameRef) {
-                            path.clear();
-                            break;
-                        }
-                        path.push_back(part->text);
-                    }
-                }
-            } else {
-                unnamed();
-                return;
-            }
-            if (path.empty()) { unnamed(); return; }
-            LookupRequest req;
-            req.path = std::move(path);
-            req.from_scope = parent;
-            req.kind = LookupKind::Ordinary;
-            // #1253: `struct Outer { struct B{}; struct D : ::B {…}; }`
-            // — the base clause is resolved from the ENCLOSING scope,
-            // so without this the class-scope walk hands back
-            // `Outer::B`. `::B` is [basic.lookup.qual]/1 global-only.
-            apply_global_qualifier(st, name, req);
-            LookupResult res = lookup(st, req);
-            if (!res.found_any() || res.is_ambiguous) {
-                decl->bases.push_back(nullptr);
-                return;
-            }
-            Declaration* base_decl = nullptr;
-            for (const Declaration* d : res.candidates) {
-                if (d->kind == DeclKind::Type) {
-                    base_decl = const_cast<Declaration*>(d);
-                    break;
-                }
-            }
-            // #1283 gap 4i — a base written through a type alias
-            // resolves to the alias, which no base walk can step
-            // through; record the class it names instead.
-            base_decl = peel_alias_base(st, base_decl);
-            if (base_decl && base_decl->ast_node
-                && ast_helpers::alias_target_of(*base_decl->ast_node)
-                && !target_mentions_dependent(name, parent)) {
-                if (Declaration* d = class_named_by_alias(st, name, parent)) base_decl = d;
-            }
-            // #1625 — a class TEMPLATE whose base names ANOTHER
-            // specialisation of the SAME template (`template<long A,
-            // long B> struct G : G<B, A % B> {}` + a terminating
-            // `G<A, 0>`): the CB-211 approximation above answers the
-            // head `G` with the primary's own Declaration, so the
-            // primary became ITS OWN BASE and every recursive walk of
-            // the base graph (`any_in_hierarchy`, lookup's base walk,
-            // `is_derived_from`, …) recursed until the host stack died
-            // (SIGSEGV). A class is never its own base
-            // ([class.derived]/2 — a base must be a complete class, and
-            // the class is incomplete inside its own base clause); the
-            // base here is a DEPENDENT specialisation this pattern
-            // cannot name, so it takes the null slot the contract above
-            // gives every unresolvable base. An instance (`G<14, 7>`)
-            // is a different Declaration and keeps its edge to the
-            // primary, whose own slot is now null — the walk ends.
-            if (base_decl == decl) base_decl = nullptr;
-            decl->bases.push_back(base_decl);
-            if (base_decl && base_decl->ast_node   // still the alias
-                && ast_helpers::alias_target_of(*base_decl->ast_node))
-                st.classes_with_unnamed_base.push_back(decl);
-        };
-        if (c->kind == NodeKind::BaseSpec) {
-            handle(*c);
-        } else {
-            for (const auto& bs : c->children) {
-                if (bs->kind == NodeKind::BaseSpec) handle(*bs);
-            }
-        }
-    }
+    record_base_classes(st, sd, decl, parent);
     visit_class_body(st, sd, *decl, class_scope);
 }
 
@@ -4619,6 +4623,7 @@ void register_specialization_body(SymbolTable& st, const Node& wrapped,
         // `B<void>::operator()<int, int>`).
         class_scope->owning_decl = spec;
         st.bind_node_scope(&wrapped, class_scope);
+        record_base_classes(st, wrapped, spec, parent);
         visit_class_body(st, wrapped, *spec, class_scope);
     }
 }
