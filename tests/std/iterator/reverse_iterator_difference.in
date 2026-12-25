@@ -1,0 +1,46 @@
+// [reverse.iter.nonmember]: `r2 - r1` and `n + r`; the algorithms divide a range by its length.
+#include <algorithm>
+#include <deque>
+#include <functional>
+#include <iterator>
+#include <list>
+#include <string>
+#include <utility>
+#include <vector>
+
+template <class T> concept has_difference = requires(const T a, const T b) { a - b; };
+
+int main() {
+    int a[5] = {4, 1, 5, 2, 3};
+    std::reverse_iterator<int*> first(a + 5), last(a);
+    if (last - first != 5 || first - last != -5 || first - first != 0) return 50;
+    auto n = last - first;
+    static_assert(std::is_same_v<decltype(n), std::ptrdiff_t>);
+    std::reverse_iterator<const int*> cfirst(first);
+    if (last - cfirst != 5) return 51;
+    if (*(2 + first) != 5 || (2 + first) - first != 2 || *(first + 2) != *(2 + first)) return 52;
+    if (std::distance(first, last) != 5) return 53;
+    static_assert(has_difference<std::reverse_iterator<int*>>);
+    static_assert(!has_difference<std::reverse_iterator<std::list<int>::iterator>>);
+
+    std::sort(first, last);
+    if (a[0] != 5 || a[4] != 1) return 54;
+    std::vector<std::pair<unsigned long, int>> v;
+    for (int i = 0; i < 40; ++i) v.push_back({static_cast<unsigned long>(i * 7 % 40), i});
+    std::sort(v.rbegin(), v.rend());
+    for (int i = 0; i < 40; ++i) if (v[i].first != static_cast<unsigned long>(39 - i)) return 55;
+    std::deque<int> d = {3, 1, 2, 9, 7};
+    std::stable_sort(d.rbegin(), d.rend());
+    if (d.front() != 9 || d.back() != 1) return 56;
+    auto at = std::lower_bound(d.rbegin(), d.rend(), 7);
+    if (at - d.rbegin() != 3 || *at != 7) return 57;
+    std::string s = "hello";
+    std::sort(s.rbegin(), s.rend(), std::less<char>());
+    if (s != "ollhe") return 58;
+    std::vector<int> w = {5, 3, 8, 1, 9, 2};
+    std::nth_element(w.rbegin(), w.rbegin() + 2, w.rend());
+    if (w[3] != 3) return 59;
+    std::partial_sort(w.rbegin(), w.rbegin() + 3, w.rend());
+    if (w[5] != 1 || w[4] != 2 || w[3] != 3) return 60;
+    return 42;
+}

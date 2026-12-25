@@ -418,6 +418,12 @@ constexpr auto operator<=>(const reverse_iterator<Iter1>& x, const reverse_itera
     if (b < a) return strong_ordering::greater;
     return strong_ordering::equal;
 }
+// https://en.cppreference.com/w/cpp/iterator/reverse_iterator/operator-
+template<class Iter1, class Iter2>
+constexpr auto operator-(const reverse_iterator<Iter1>& x, const reverse_iterator<Iter2>& y) -> decltype(y.base() - x.base()) { return y.base() - x.base(); }
+// https://en.cppreference.com/w/cpp/iterator/reverse_iterator/operator+
+template<class Iter>
+constexpr reverse_iterator<Iter> operator+(typename reverse_iterator<Iter>::difference_type n, const reverse_iterator<Iter>& x) { return reverse_iterator<Iter>(x.base() - n); }
 // https://en.cppreference.com/w/cpp/iterator/make_reverse_iterator
 template<class Iterator>
 constexpr reverse_iterator<Iterator> make_reverse_iterator(Iterator i) { return reverse_iterator<Iterator>(i); }
