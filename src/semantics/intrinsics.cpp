@@ -16,12 +16,14 @@
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/lower_lambdas.h"
+#include "semantics/object_class.h"
 #include "semantics/operand_validity.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
+#include "semantics/validate_member_access.h"
 #include "semantics/value_category.h"
 
 #include <algorithm>
@@ -1313,32 +1315,6 @@ const Declaration* template_named(const Node& id) {
     return c && c->kind == DeclKind::Type && c->is_template ? c : nullptr;
 }
 
-// Is the class `user` a friend of the one with this body? True also for a friend spelled in a
-// way that is not read.
-bool befriends(const Node& body, const Declaration& user, SymbolTable& st, const Scope* scope) {
-    const auto leaf = [](std::string_view name) {   // `H` of the instance `n::H<n::A>`
-        name = name.substr(0, name.find('<'));
-        const std::size_t at = name.rfind("::");
-        return at == std::string_view::npos ? name : name.substr(at + 2);
-    };
-    return std::any_of(body.children.begin(), body.children.end(), [&](const NodePtr& child) {
-        const Node* const modified = child && child->kind == NodeKind::TemplateDecl && !child->children.empty()
-            ? child->children.back().get() : child.get();
-        if (!modified || modified->kind != NodeKind::DeclModifierList
-            || std::none_of(modified->children.begin(), modified->children.end(), [](const NodePtr& k) {
-                   return k && k->kind == NodeKind::TokenKw && k->keyword_id == KeywordId::Friend;
-               })) return false;
-        const Node* const who = modified->children.back().get();
-        if (who && (who->kind == NodeKind::FuncDecl || who->kind == NodeKind::FuncDef)) return false;
-        if (who && who->kind == NodeKind::ClassDecl && !who->children.empty() && who->children[0]
-            && who->children[0]->kind == NodeKind::NameRef) return leaf(who->children[0]->text) == leaf(user.name);
-        const Declaration* const named = who && (who->kind == NodeKind::NameRef || who->kind == NodeKind::QualifiedName
-                                                 || who->kind == NodeKind::TemplateId)
-            ? class_decl_for_type(*who, st, scope, st.instance_registry()) : nullptr;
-        return !named || leaf(named->name) == leaf(user.name);
-    });
-}
-
 // Does a function of the class that is no template (`assign`: an `operator=`) take an xvalue
 // of the class, of the cv `cv`, as well as the template `chosen` does (null: as any may)?
 static bool taken_by_non_template(const CopyabilityState& s, bool assign, unsigned cv, const MovingTemplate* chosen) {
@@ -1669,8 +1645,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     };
     struct Subobject { const Declaration* cls; CopyabilityState state; bool base; unsigned cv; };
     const auto friend_of = [&](const Declaration* sub) {
-        const Node* const its = class_body_of(sub);
-        return its && befriends(*its, *cls, st, sub->introduced_scope);
+        return sub->ast_node && may_be_a_friend(*sub->ast_node, class_scope_of(*cls));
     };
     std::vector<Subobject> subobjects;
     // A base written as a template-id is recorded in `bases` as the
@@ -1952,7 +1927,7 @@ std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTab
         if (fn->is_deleted) return false;
         if ((access == KeywordId::Private
              || (access == KeywordId::Protected && accessible_from == KeywordId::Public))
-            && !(user && befriends(*body, *user, st, scope))) {
+            && !(user && may_be_a_friend(*cls->ast_node, class_scope_of(*user)))) {
             return false;
         }
         if (!nothrow && !fn->is_defaulted) return true;   // #3012
@@ -2135,7 +2110,7 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
     if (chosen) {
         if (chosen->is_deleted) return true;
         if ((chosen_access == KeywordId::Private || (chosen_access == KeywordId::Protected && !is_base))
-            && !(user && befriends(*body, *user, st, scope))) return true;
+            && !(user && may_be_a_friend(*cls->ast_node, class_scope_of(*user)))) return true;
         // `X<T>::X() = default;` outside the class is user-provided ([dcl.fct.def.default]/5); the instance
         // has it as a definition.
         if (!chosen->is_defaulted || chosen->kind == NodeKind::CtorDef) return false;

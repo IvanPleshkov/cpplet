@@ -1,0 +1,71 @@
+// [class.access.general]/5, [class.friend]: a private destructor or constructor may be used in the
+// class itself and by its friends, in a requires-expression too; a friend may be named by an alias.
+template <class T> concept Deletable = requires(T* p) { delete p; };
+template <class T> concept Makeable = requires { new T; };
+
+struct Friend;
+using Alias = Friend;
+template <class T> struct Every;
+template <class T> struct One;
+
+class W {
+    W() {}
+    ~W() {}
+    friend Alias;
+    template <class T> friend struct Every;
+    friend struct One<int>;
+public:
+    static bool concepts() { return Deletable<W> && Makeable<W>; }
+    static bool plain(W* p) { return requires { delete p; }; }
+    template <class T> static bool in_template() { return requires(T* p) { delete p; new T; new T[2]; T(); }; }
+    template <class T> static constexpr bool variable = requires(T* p) { delete p; new T; };
+};
+struct Friend {
+    template <class T> static bool in_template() { return requires(T* p) { delete p; T(); }; }
+    template <class T> static constexpr bool variable = requires(T* p) { delete p; new T; };
+};
+struct Stranger {
+    template <class T> static bool deletes() { return requires(T* p) { delete p; }; }
+    template <class T> static bool makes() { return requires { new T; }; }
+    template <class T> static constexpr bool variable = requires(T* p) { delete p; };
+};
+template <class T> struct Every {
+    template <class U> static constexpr bool variable = requires(U* p) { delete p; };
+};
+template <class T> struct One {
+    template <class U> static bool in_template() { return requires(U* p) { delete p; }; }
+};
+
+// The implicit destructor and move of a class use those of a member.
+struct Holder;
+using HolderAlias = Holder;
+class Member {
+    ~Member() {}
+    Member(Member&& o) : v(o.v + 1) {}
+    friend HolderAlias;
+public:
+    int v = 1;
+    Member() {}
+    Member(const Member& o) : v(o.v + 10) {}
+};
+struct Holder { Member m; };
+template <class T> concept Destroyed = requires { T(); };
+
+int main() {
+    if (!W::concepts()) return 50;
+    if (!W::plain(nullptr)) return 51;
+    if (!W::in_template<W>()) return 52;
+    if (!W::variable<W>) return 53;
+    if (!Friend::in_template<W>()) return 54;
+    if (!Friend::variable<W>) return 55;
+    if (Stranger::deletes<W>()) return 56;
+    if (Stranger::makes<W>()) return 57;
+    if (Stranger::variable<W>) return 58;
+    if (!Every<int>::variable<W>) return 59;
+    if (!One<int>::in_template<W>()) return 60;
+    if (!Destroyed<Holder>) return 61;
+    Holder a;
+    Holder b(static_cast<Holder&&>(a));
+    if (b.m.v != 2) return 62;
+    return 42;
+}

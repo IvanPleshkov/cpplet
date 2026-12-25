@@ -2516,7 +2516,7 @@ ConstraintResult eval_requires_expr(const Node& re,
         }
         if (assignment_provably_ill_formed(st, e, eval_scope)) return false;
         waits = false;
-        if (operands_provably_refused(e, st, eval_scope, definition_scope ? &e : nullptr, waits)) return false;
+        if (operands_provably_refused(e, st, eval_scope, access_scope, definition_scope ? &e : nullptr, waits)) return false;
         req_undecided |= waits;
         if (e.kind == NodeKind::BinaryOp && e.children.size() == 2
             && e.children[0] && e.children[1]) {

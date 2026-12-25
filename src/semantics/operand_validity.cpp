@@ -58,9 +58,10 @@ struct Operand {
 
 class OperandChecks {
 public:
-    OperandChecks(SymbolTable& st, const Scope* scope, const Node* definition_point, bool& waits)
-        : st_(st), registry_(st.instance_registry()), scope_(scope), definition_point_(definition_point),
-          waits_(waits) {}
+    OperandChecks(SymbolTable& st, const Scope* scope, const Node* definition_point, bool& waits,
+                  const Scope* access_scope = nullptr)
+        : st_(st), registry_(st.instance_registry()), scope_(scope), access_scope_(access_scope ? access_scope : scope),
+          definition_point_(definition_point), waits_(waits) {}
 
     // [class.virtual]/2: one name, parameter-type-list, cv- and ref-qualifier.
     bool overrides(const Node& by, const Scope* scope, const Node& virtual_fn, const Scope* virtual_scope) {
@@ -319,6 +320,7 @@ private:
     SymbolTable& st_;
     const InstanceRegistry* const registry_;
     const Scope* const scope_;
+    const Scope* const access_scope_;
     const Node* const definition_point_;
     bool& waits_;
     std::vector<NodePtr> kept_;   // the types that views point into
@@ -523,17 +525,21 @@ private:
         return ref;
     }
 
-    // Every declaration of the class whose name begins with one of `names` is public or cannot be
-    // used from here: a friend or a member may use another one too.
+    // Every declaration of the class whose name begins with one of `names`, "~" for the destructor, is
+    // public or cannot be used from here: a friend or a member may use another one too.
     bool access_known(const Declaration& cls, std::initializer_list<std::string_view> names) {
         if (!cls.introduced_scope) return false;
         for (const auto& bucket : cls.introduced_scope->by_name) {
             const std::string_view name = bucket.first;
-            if (std::none_of(names.begin(), names.end(), [&](std::string_view n) {
-                    return name.substr(0, n.size()) == n; })) continue;
+            const auto asked = [&](const Declaration& d) {   // the scope has a destructor by the name of the class
+                const bool destructor = d.ast_node
+                    && (d.ast_node->kind == NodeKind::DtorDef || d.ast_node->kind == NodeKind::DtorDecl);
+                return std::any_of(names.begin(), names.end(), [&](std::string_view n) {
+                    return destructor ? n == "~" : name.substr(0, n.size()) == n; });
+            };
             for (const Declaration* d : bucket.second)
-                if (d && (d->access == Declaration::Access::Private || d->access == Declaration::Access::Protected)
-                    && !(scope_ && selected_conversion_provably_inaccessible(*d, scope_))) return false;
+                if (d && asked(*d) && (d->access == Declaration::Access::Private || d->access == Declaration::Access::Protected)
+                    && !(access_scope_ && selected_conversion_provably_inaccessible(*d, access_scope_))) return false;
         }
         return true;
     }
@@ -966,7 +972,8 @@ private:
         if (!init || init->children.empty()) {
             if (element.kind == Kind::Class)   // `const` counts without an initializer
                 return default_refused(element, braced)
-                    || (!init && semantics::class_lacks_default_init(target, st_, scope_, waits_));
+                    || (!init && construction_access_known(*element.named)
+                        && semantics::class_lacks_default_init(target, st_, scope_, waits_));
             return !init && (to.is_const || element.is_const);   // [dcl.init.general]/7.4
         }
         if (init->children.size() != 1 || !init->children[0]
@@ -1673,7 +1680,7 @@ bool names_no_one_function(const Node& e, SymbolTable& st, const Scope* scope) {
     return scope && OperandChecks(st, scope, nullptr, waits).names_no_one_function(e, /*alone=*/true);
 }
 
-bool operands_provably_refused(const Node& e, SymbolTable& st, const Scope* scope,
+bool operands_provably_refused(const Node& e, SymbolTable& st, const Scope* scope, const Scope* access_scope,
                                const Node* definition_point, bool& waits) {
-    return scope && OperandChecks(st, scope, definition_point, waits).refused(e);
+    return scope && OperandChecks(st, scope, definition_point, waits, access_scope).refused(e);
 }

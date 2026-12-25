@@ -936,18 +936,40 @@ bool may_be_a_friend(const Node& cls, const Scope* from) {
             return true;
         }
     }
+    // `friend HA;` names what the alias stands for.
+    const auto may_name_one = [&](const Node* who) {
+        for (int hops = 0; ; ++hops) {
+            if (!who || hops > 16 || std::any_of(names.begin(), names.end(), [&](std::string_view name) {
+                    return mentions_name(*who, name); })) return true;
+            const Declaration* const named = who->resolved_decl;
+            if (!named) return false;
+            const Node* const target = named->ast_node ? ast_helpers::alias_target_of(*named->ast_node) : nullptr;
+            if (!target)
+                return named->kind != DeclKind::Type
+                    || std::find(names.begin(), names.end(), declared_class_name(*named)) != names.end();
+            who = target;
+        }
+    };
     for (const auto& body : cls.children) {
         if (!body || body->kind != NodeKind::ClassBody) continue;
-        for (const auto& member : body->children) {
+        for (std::size_t i = 0; i < body->children.size(); ++i) {
+            const Node* const member = body->children[i].get();
             if (!member) continue;
-            if (member->kind == NodeKind::TokenKw && member->keyword_id == KeywordId::Friend) return true;
-            const Node* d = member->kind == NodeKind::TemplateDecl ? child_at(*member, 1) : member.get();
+            if (member->kind == NodeKind::TokenKw && member->keyword_id == KeywordId::Friend) {
+                // `friend X;` is no declaration to the parser: the tokens stand in the class body.
+                const Node* const who = child_at(*body, i + 1);
+                const Node* const end = child_at(*body, i + 2);
+                if (!who || (who->kind != NodeKind::TemplateId && !who->resolved_decl)
+                    || !end || end->kind != NodeKind::TokenPunct || end->punct_id != PunctuatorId::Semicolon
+                    || may_name_one(who)) return true;
+                continue;
+            }
+            const Node* const d = member->kind == NodeKind::TemplateDecl ? child_at(*member, 1) : member;
             if (!d || d->kind != NodeKind::DeclModifierList
                 || std::none_of(d->children.begin(), d->children.end(), [](const NodePtr& c) {
                        return c && c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Friend;
                    })) continue;
-            for (std::string_view name : names)
-                if (mentions_name(*member, name)) return true;
+            if (may_name_one(member) || may_name_one(child_at(*d, d->children.size() - 1))) return true;
         }
     }
     return false;

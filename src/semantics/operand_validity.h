@@ -13,9 +13,9 @@ class SymbolTable;
 // declared, but for `!`, `,` and most of `=`; subscripts, `? :`, casts, `T()`, `T(x)` and `T{x}`,
 // `new`, `delete`, `throw`, `x.m` and `x->m`. The operands themselves are not judged, and a
 // call is not. One-sided: `false` is "valid or not known". `definition_point`: as in
-// `operator_candidates` (overload.h). `waits` is set when the answer needs a class that has
-// just been asked for.
-bool operands_provably_refused(const Node& e, SymbolTable& st, const Scope* scope,
+// `operator_candidates` (overload.h). `access_scope`: the place whose access counts, `scope` when null.
+// `waits` is set when the answer needs a class that has just been asked for.
+bool operands_provably_refused(const Node& e, SymbolTable& st, const Scope* scope, const Scope* access_scope,
                                const Node* definition_point, bool& waits);
 
 // Is `e` no expression on its own because it names functions of which none is chosen, `f` or `&f`
