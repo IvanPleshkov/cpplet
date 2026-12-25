@@ -1,0 +1,44 @@
+// [stmt.switch]/2: a constant of a class in a case label is converted to the type of the condition.
+struct Four { constexpr operator int() const { return 4; } };
+template <class T, T V> struct ic {
+    static constexpr T value = V;
+    constexpr operator T() const { return V; }
+};
+template <int N> struct Next : ic<int, N + 1> {};
+constexpr Four four;
+enum class E { a, b };
+struct B { constexpr operator E() const { return E::b; } };
+int f(int x) {
+    switch (x) {
+    case Four(): return 1;
+    case ic<int, 5>{}: return 2;
+    case Next<5>(): return 3;
+    default: return 0;
+    }
+}
+int g(long x) {
+    switch (x) {
+    case four: return 1;
+    default: return 0;
+    }
+}
+int h(E e) {
+    switch (e) {
+    case B(): return 1;
+    default: return 0;
+    }
+}
+template <class T, int N> int k(int x) {
+    switch (x) {
+    case T(): return 1;
+    case Next<N>(): return 2;
+    default: return 0;
+    }
+}
+int main() {
+    if (f(4) != 1 || f(5) != 2 || f(6) != 3 || f(1) != 0) return 50;
+    if (g(4) != 1 || g(1) != 0) return 51;
+    if (h(E::b) != 1 || h(E::a) != 0) return 52;
+    if (k<Four, 6>(4) != 1 || k<Four, 6>(7) != 2 || k<Four, 6>(1) != 0) return 53;
+    return 42;
+}

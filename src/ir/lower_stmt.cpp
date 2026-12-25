@@ -1957,9 +1957,11 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
         // a bool) needs the same payload conversion an assignment
         // would apply, else the interpreter compares an int payload
         // against a bool one and never matches.
+        // An object of a class is converted to it too ([stmt.switch]/2).
+        IrNodePtr constant = apply_user_conversion(lower_expr(case_expr), subj_t, case_expr,
+                                                   ConvInit::Copy, &case_expr);
         cmp->children.push_back(promote_integral_if_needed(
-            subj_t, decay(lower_expr(case_expr), "case constant", case_expr),
-            case_expr));
+            subj_t, decay(std::move(constant), "case constant", case_expr), case_expr));
         mark_constant_evaluated(*cmp->children.back());
         auto ifn = make_node(IrKind::If, *c);
         ifn->children.push_back(std::move(cmp));
