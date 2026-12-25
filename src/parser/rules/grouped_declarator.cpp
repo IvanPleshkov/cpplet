@@ -153,6 +153,8 @@ bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth,
     return true;
 }
 
+NodePtr derive(const Node& base, const Declarator& d, bool type_id_only = false);
+
 NodePtr parameters(const Node& source, bool sole_param_declares) {
     auto pg = deep_copy(source);
     pg->is_pack = true;
@@ -166,18 +168,26 @@ NodePtr parameters(const Node& source, bool sole_param_declares) {
         return take_param_list_from(*pg);
     // #2925 — a lone `Name& p` / `Name&& p` / `Name* p` parameter: the
     // composers refuse it without a comma to its right (the #713
-    // vexing silhouette). In an alias-declaration's type-id it can only
-    // be that parameter; decode it as func-param-rescue does. #3081 —
+    // vexing silhouette), as they do `Name[2]` and `Name(Name)`. In an
+    // alias-declaration's type-id it can only be that parameter. #3081 —
     // so it can where `derive` proves the group a parameter clause
     // (`sole_param_declares`).
-    if (sole_param_declares && pg->children.size() == 3
-        && is_type_kind(pg->children[0]->kind) && ptr_op(pg->children[1].get())
-        && pg->children[2]->kind == NodeKind::NameRef) {
-        auto binop = fresh(NodeKind::BinaryOp, *pg->children[0], *pg->children[2]);
-        binop->punct_id = pg->children[1]->punct_id;
-        binop->children.push_back(std::move(pg->children[0]));
-        binop->children.push_back(std::move(pg->children[2]));
-        return make_vexing_param_list(*binop);
+    if (sole_param_declares && pg->children.size() > 1
+        && is_type_kind(pg->children[0]->kind)) {
+        Nodes ns;
+        for (std::size_t k = 1; k < pg->children.size(); ++k) ns.push_back(pg->children[k].get());
+        std::size_t at = 0;
+        Declarator d;
+        if (decode(ns, at, d, 0, /*conditional_noexcept=*/false) && at == ns.size() && !d.steps.empty()) {
+            NodePtr type = derive(*pg->children[0], d, /*type_id_only=*/true);
+            if (!type) return nullptr;
+            auto pd = fresh(NodeKind::ParamDecl, *pg->children[0], *ns[at - 1]);
+            pd->children.push_back(std::move(type));
+            if (d.name) pd->children.push_back(deep_copy(*d.name));
+            auto pl = fresh(NodeKind::ParamList, *pd, *pd);
+            pl->children.push_back(std::move(pd));
+            return pl;
+        }
     }
     static const RulePtr rule = make_param_list_rule();
     auto result = rule->apply(*pg, 0);
@@ -212,7 +222,7 @@ NodePtr noexcept_spec_of(const Node& group) {
     return spec;
 }
 
-NodePtr derive(const Node& base, const Declarator& d, bool type_id_only = false) {
+NodePtr derive(const Node& base, const Declarator& d, bool type_id_only) {
     NodePtr type = deep_copy(base);
     for (std::size_t at = 0; at < d.steps.size(); ++at) {
         const Step& s = d.steps[at];
@@ -342,16 +352,15 @@ public:
         if (!decode(ns, count, d, 0, /*conditional_noexcept=*/true) || d.steps.empty())
             return {};
         // #3004 — a conditional exception specification is composed only
-        // for an alias-declaration's type-id (`using F = int(int)
-        // noexcept(true);`, where nothing else composes the type). Every
+        // for a bare function type: an alias-declaration's type-id (`using F =
+        // int(int) noexcept(true);`) or a template argument, which the proofs
+        // below tell apart from the rest. Every
         // other declarator is decoded as before, leaving `noexcept ( … )`
         // to the existing exception-spec parsers.
         bool has_condition = false;
         for (const Step& step : d.steps)
             if (step.noexcept_cond) has_condition = true;
-        if (has_condition && (d.grouped || d.name
-                              || !is_alias_function_type_id(
-                                     p, i, count < ns.size() ? ns[count] : nullptr, d))) {
+        if (has_condition && (d.grouped || d.name)) {
             d = Declarator{};
             count = 0;
             if (!decode(ns, count, d, 0, /*conditional_noexcept=*/false) || d.steps.empty())
@@ -376,6 +385,7 @@ public:
         const Node* prev = peek_prev_alive(p, i);
         const bool alias_type_id =
             !d.grouped && !d.name && is_alias_function_type_id(p, i, term, d);
+        bool only_a_type = alias_type_id;
         if (alias_type_id) {
             // #2925 — the defining-type-id of an alias-declaration,
             // `using F = int(int);` / `using Fn = void();` /
@@ -415,8 +425,16 @@ public:
                 || base->kind == NodeKind::PointerType
                 || base->kind == NodeKind::ReferenceType
                 || base->kind == NodeKind::MemberPointerType;
-            bool type_evidence = args.empty()
-                && (has_pointer || head_is_unambiguous_type);
+            // Whatever the names in the list are, a ptr-operator behind such a
+            // type, a compound type and a qualifier behind the list leave no
+            // expression: `F<const char*(A, B)>`, `F<const A(B)>`,
+            // `F<R(A...) const>`, `F<R(A) &&>`. (`int(a)` is a cast.)
+            only_a_type = (head_is_unambiguous_type
+                           && (has_pointer || base->kind != NodeKind::BuiltinType))
+                || fn.is_const || fn.is_volatile || fn.is_noexcept || fn.noexcept_cond
+                || fn.ref != PunctuatorId::Invalid;
+            bool type_evidence = only_a_type
+                || (args.empty() && (has_pointer || head_is_unambiguous_type));
             for (const Node* arg : args)
                 if ((is_type_kind(arg->kind) && !is_expr_kind(arg->kind))
                     || arg->kind == NodeKind::ParamList
@@ -430,6 +448,9 @@ public:
             // pointer- / reference-returning function type. Without it
             // the whole member declaration stayed loose tokens.
             if (!type_evidence && has_pointer && args.empty()) type_evidence = true;
+            // `F<R(A, ...)>`: a fold has parentheses of its own, `f((a, ...))`.
+            if (args.size() > 1 && is_punct(args.back(), PunctuatorId::Ellipsis)
+                && is_punct(args[args.size() - 2], PunctuatorId::Comma)) type_evidence = true;
             if (!type_evidence) return {}; // g(M, K) is also an NTTP call.
         }
         const bool template_parameter = angle::starts_template_parameter(p, i);
@@ -481,7 +502,7 @@ public:
                            || term->kind == NodeKind::AttributeList
                            || term->kind == NodeKind::TryStmt)) return {};
         }
-        auto type = derive(*base, d, alias_type_id);
+        auto type = derive(*base, d, only_a_type);
         if (!type) return {};
         RuleResult r;
         r.consumed = indices[count - 1] + 1 - i;

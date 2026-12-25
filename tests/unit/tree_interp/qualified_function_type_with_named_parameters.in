@@ -1,0 +1,61 @@
+// `F<R(A...) const>`, `F<int(T) &&>`, `F<T(T, U) noexcept>`: a qualifier behind the
+// parentheses leaves only the function type ([dcl.fct]/1, /8), so parameters that
+// are plain names need no lookup.
+template<class T, class U> constexpr bool same = false;
+template<class T> constexpr bool same<T, T> = true;
+
+struct V { int v; };
+using I = int;
+
+template<class F> struct Traits { static constexpr int kind = 0; };
+template<class R, class... A> struct Traits<R(A...)> { using type = R(A...); static constexpr int kind = 1; };
+template<class R, class... A> struct Traits<R(A...) const> { using type = R(A...); static constexpr int kind = 2; };
+template<class R, class... A> struct Traits<R(A...) volatile> { using type = R(A...); static constexpr int kind = 3; };
+template<class R, class... A> struct Traits<R(A...) &> { using type = R(A...); static constexpr int kind = 4; };
+template<class R, class... A> struct Traits<R(A...) const&> { using type = R(A...); static constexpr int kind = 5; };
+template<class R, class... A> struct Traits<R(A...) &&> { using type = R(A...); static constexpr int kind = 6; };
+template<class R, class... A> struct Traits<R(A..., ...) const> { using type = R(A...); static constexpr int kind = 7; };
+template<class R, class... A> struct Traits<R(A...) noexcept> { using type = R(A...); static constexpr int kind = 8; };
+template<class R, class... A> struct Traits<R(A...) const noexcept> { using type = R(A...); static constexpr int kind = 9; };
+
+template<class M> struct Member;
+template<class F, class C> struct Member<F C::*> : Traits<F> {};
+template<class M> int kind(M) { return Member<M>::kind; }
+
+struct S {
+    I plain(V) { return 1; }
+    I fixed(V) const { return 2; }
+    V* left(V, I) & { return nullptr; }
+    I right(V) && { return 3; }
+    const V& quiet(V&) const noexcept { return value; }
+    V value;
+};
+
+// A holder that calls through a const object.
+template<class F> struct Call;
+template<class R, class... A> struct Call<R(A...) const> {
+    R (*f)(A...);
+    R operator()(A... a) const { return f(a...); }
+};
+int twice(V a, V b) { return a.v * 10 + b.v; }
+V* pass(V* p) { return p; }
+int run(Call<int(V, V) const> c, V a, V b) { return c(a, b); }
+struct Holder { Call<int(V, V) const> c{twice}; Call<V*(V*) const> d{pass}; };
+
+int main() {
+    if (Traits<I(V)>::kind != 1 || Traits<I(V) const>::kind != 2 || Traits<I(V) volatile>::kind != 3) return 50;
+    if (Traits<I(V, I) &>::kind != 4 || Traits<V(V) const&>::kind != 5 || Traits<V*(V) &&>::kind != 6) return 51;
+    if (Traits<I(V, ...) const>::kind != 7 || Traits<I() const>::kind != 2) return 52;
+    if (Traits<I(V) noexcept>::kind != 8 || Traits<const V&(V&) const noexcept>::kind != 9) return 53;
+    if (Traits<I(V) noexcept(true)>::kind != 8 || Traits<I(V) const noexcept(false)>::kind != 2) return 54;
+    if (!same<Traits<V*(V, I) const>::type, V*(V, I)> || same<I(V) const, I(V)>) return 55;
+    if (kind(&S::plain) != 1 || kind(&S::fixed) != 2 || kind(&S::left) != 4) return 56;
+    if (kind(&S::right) != 6 || kind(&S::quiet) != 9) return 57;
+    if (!same<Member<const V& (S::*)(V&) const noexcept>::type, const V&(V&)>) return 58;
+    Call<int(V, V) const> c{twice};
+    if (c(V{1}, V{2}) != 12 || run(c, V{3}, V{4}) != 34 || run({twice}, V{5}, V{6}) != 56) return 59;
+    Holder h;
+    V x{7};
+    if (h.c(x, x) != 77 || h.d(&x) != &x) return 60;
+    return 42;
+}

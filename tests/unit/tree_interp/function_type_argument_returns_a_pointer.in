@@ -1,0 +1,93 @@
+// `F<int*(T)>`, `F<const char&(T, U)>`: a function type as a template argument
+// whose return type ends in a ptr-operator and whose parameters are plain names
+// ([dcl.fct]/1, [temp.arg]/2). A `*` behind a type that no expression can be is
+// never a multiplication.
+template<class T, class U> constexpr bool same = false;
+template<class T> constexpr bool same<T, T> = true;
+
+struct Node { int v; Node* next; };
+using I = int;
+namespace n { struct Q { int w; }; }
+
+int cell = 5;
+int other = 9;
+Node first{1, nullptr};
+Node second{2, &first};
+Node* top = &second;
+
+int* pick(Node a) { return a.v == 1 ? &cell : &other; }
+int** pick2(Node) { static int* p = &cell; return &p; }
+int& ref(Node a, Node b) { return a.v < b.v ? cell : other; }
+const char* name(Node a, n::Q q) { return a.v == q.w ? "same" : "differ"; }
+Node* link(Node a, Node b) { return a.next ? a.next : b.next; }
+Node** head(I) { return &top; }
+Node& deref(Node* p, I) { return *p; }
+const Node& cdef(Node* p) { return *p; }
+
+template<class F> struct Fn;
+template<class R, class... A> struct Fn<R(A...)> {
+    R (*f)(A...);
+    Fn(R (*g)(A...)) : f(g) {}
+    R operator()(A... a) const { return f(a...); }
+    static constexpr int arity = sizeof...(A);
+};
+
+// In every place of a declaration.
+int* call(Fn<int*(Node)> f, Node a) { return f(a); }
+int& call(const Fn<int&(Node, Node)>& f, Node a, Node b) { return f(a, b); }
+Node* call(Fn<Node*(Node, Node)> f) { return f(second, first); }
+const char* call(Fn<const char*(Node, n::Q)> f, int w) { return f(first, n::Q{w}); }
+struct Table {
+    Fn<int*(Node)> a;
+    Fn<Node**(I)> b, c;
+    Fn<const Node&(Node*)> d;
+    Fn<Node&(Node*, I)> e() const { return deref; }
+};
+using Name = Fn<const char*(Node, n::Q)>;
+
+// Matched by a partial specialization, and with template parameters.
+template<class F> struct Result;
+template<class R, class A> struct Result<R*(A)> { using type = R; static constexpr int k = 1; };
+template<class R, class A, class B> struct Result<const R&(A, B)> { using type = R; static constexpr int k = 2; };
+template<class R> struct Result<int**(R)> { using type = R; static constexpr int k = 3; };
+template<class T, class U> int count(Fn<T*(U)>, Fn<T&(U, U)>) { return sizeof(T) == sizeof(int) ? 6 : 7; }
+template<class T, class U> T* through(Fn<T*(U)> f, U u) { return f(u); }
+
+int main() {
+    Fn<int*(Node)> p = pick;
+    if (*p(first) != 5 || *p(second) != 9) return 50;
+    Fn<int**(Node)> pp = pick2;
+    if (**pp(first) != 5) return 51;
+    Fn<int&(Node, Node)> r = ref;
+    r(first, second) = 6;
+    if (cell != 6) return 52;
+    cell = 5;
+    if (*call(pick, first) != 5) return 53;
+    if (call(ref, second, first) != 9) return 54;
+    if (call(link)->v != 1) return 55;
+    if (call(name, 1)[0] != 's' || call(name, 2)[0] != 'd') return 56;
+
+    Table t{pick, head, head, cdef};
+    if (*t.a(first) != 5 || (*t.b(0))->v != 2 || (*t.c(0))->v != 2) return 57;
+    if (t.d(&first).v != 1 || &t.e()(&second, 1) != &second) return 58;
+    Name nm = name;
+    if (nm(first, {1})[1] != 'a') return 59;
+
+    if (!same<Result<int*(Node)>::type, int> || Result<int*(Node)>::k != 1) return 60;
+    if (!same<Result<const int&(Node, Node)>::type, int> || Result<const int&(Node, Node)>::k != 2) return 61;
+    if (!same<Result<int**(Node)>::type, Node> || Result<int**(Node)>::k != 3) return 62;
+    if (count(Fn<int*(Node)>(pick), Fn<int&(Node, Node)>(ref)) != 6) return 63;
+    if (*through(Fn<int*(Node)>(pick), second) != 9) return 64;
+
+    // An array and a function as the one parameter.
+    if (!same<Fn<int*(I[2])>, Fn<int*(int*)>>) return 65;
+    if (!same<Fn<int*(I(I))>, Fn<int*(int (*)(int))>>) return 66;
+    if (Fn<int*(I, I)>::arity != 2 || Fn<const char*(I, Node, I)>::arity != 3) return 67;
+    if (Fn<int*(I) noexcept(false)>::arity != 1) return 68;
+
+    // The products and comparisons stay what they are.
+    int k = 3, m = 4;
+    bool b = k < int(m) * (k);
+    if (!b || !(k < m * (k, m))) return 69;
+    return 42;
+}

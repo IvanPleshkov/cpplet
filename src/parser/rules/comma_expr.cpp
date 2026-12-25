@@ -67,10 +67,17 @@ public:
         const bool default_arg = in_paren && i >= 2
             && is_punct(peek(p, i, -1), PunctuatorId::Assign)
             && !is_kw(peek(p, i, -2), KeywordId::Operator);
-        if (in_paren && !default_arg
-            && !angle::in_expression_paren(p)) return {};
-        if (in_paren && !default_arg && p.children.size() != 1
-            && !angle::in_argument_slot(p, i)) return {};
+        // `void g(F<T*(A, B)> f)` — nor are they one behind the `*` of a
+        // template argument, which reads as a product until lookup has seen
+        // `T`: what `F<T*(A, B)> f;` gets in a block.
+        const Node* op = in_paren ? peek(p, i, -1) : nullptr;
+        const bool operand_in_angle = op && op->kind == NodeKind::TokenPunct
+            && (op->punct_id == PunctuatorId::Star || op->punct_id == PunctuatorId::Amp
+                || op->punct_id == PunctuatorId::LogicalAnd)
+            && angle::find_enclosing_angle(p, i, angle::kBackPointerTypeInTemplate).found;
+        const bool in_list = in_paren && !default_arg && !operand_in_angle;
+        if (in_list && !angle::in_expression_paren(p)) return {};
+        if (in_list && p.children.size() != 1 && !angle::in_argument_slot(p, i)) return {};
         const Node* pg = peek(p, i);
         if (!pg || pg->kind != NodeKind::ParenGroup) return {};
         if (pg->children.size() != 1) return {};
