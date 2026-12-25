@@ -6410,6 +6410,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                             ? KeywordId::Int : KeywordId::Char,
                         expr);
             }
+        case NodeKind::RequiresExpr:   // [expr.prim.req]/1
+            return make_builtin(KeywordId::Bool, expr);
         case NodeKind::SizeofExpr:
         case NodeKind::SizeofType:
         case NodeKind::SizeofPack:
