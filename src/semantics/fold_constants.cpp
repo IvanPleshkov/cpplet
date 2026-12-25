@@ -4588,18 +4588,18 @@ bool fold_noexcept_operator_rec(Node& n, const NoexceptIndex& index, SymbolTable
                                 const Scope* scope, bool settle, const DependentNames* dep);
 bool holds_noexcept_expr(const Node& n);
 
-// Does `n` ask a type trait of the compiler (`__is_constructible(T)`)?
+// Whether the noexcept operators are folded once more after the present fold.
+bool g_a_later_fold_answers = false;
+
+}  // namespace
+
+// Contract in fold_constants.h.
 bool holds_type_trait(const Node& n) {
     if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]
         && n.children[0]->kind == NodeKind::NameRef && n.children[0]->text.substr(0, 5) == "__is_") return true;
     return std::any_of(n.children.begin(), n.children.end(),
                        [](const NodePtr& c) { return c && holds_type_trait(*c); });
 }
-
-// Whether the noexcept operators are folded once more after the present fold.
-bool g_a_later_fold_answers = false;
-
-}  // namespace
 
 // Contract in fold_constants.h.
 bool request_classes_of_objects(const Node& n, SymbolTable& st) {
@@ -4663,11 +4663,12 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
             return std::nullopt;
         }
     }
-    const std::optional<bool> value = evaluate_exception_condition(*condition, st, in);
+    bool trait_waits = holds_type_trait(*condition);
+    const std::optional<bool> value = evaluate_exception_condition(*condition, st, in, &trait_waits);
     // `noexcept(__is_nothrow_constructible(D))` with a base of `D` that has no
     // instance yet: the trait waits for it, and so does who asks.
     if (!value && settle && later
-        && (holds_type_trait(*condition) || (g_a_later_fold_answers && request_classes_of_objects(*condition, st)))) *later = true;
+        && (trait_waits || (g_a_later_fold_answers && request_classes_of_objects(*condition, st)))) *later = true;
     return value;
 }
 
@@ -6117,7 +6118,7 @@ static NodePtr with_called_conversion(const Node& condition, SymbolTable& st, co
 
 std::optional<bool> evaluate_exception_condition(const Node& condition,
                                                  SymbolTable& st,
-                                                 const Scope* scope) {
+                                                 const Scope* scope, bool* trait_waits) {
     if (holds_noexcept_expr(condition) || tree_has_dependent_name_ref(condition)
         || names_parameter_of_dependent_type(condition)) {
         return std::nullopt;
@@ -6131,7 +6132,7 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
         if (const auto v = folded ? literal_truth(*folded) : std::nullopt) return v;
     }
     const ConstraintResult r = evaluate_constraint(condition, {}, {}, st, scope);
-    if (r.undecided) return condition_with_all_templates(condition, st, scope);
+    if (r.undecided) return condition_with_all_templates(condition, st, scope, trait_waits);
     return r.satisfied;
 }
 

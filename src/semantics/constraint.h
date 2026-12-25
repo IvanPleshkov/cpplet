@@ -342,5 +342,7 @@ bool member_more_constrained(const Node& a, const Node& b, SymbolTable& st,
 void read_constants_of_specializations(Node& tree, SymbolTable& st, const Scope* scope);
 
 // The value of `expr`, which names no template parameter, converted to `bool`, read with every
-// template of the translation unit at hand. None where it cannot be computed.
-std::optional<bool> condition_with_all_templates(const Node& expr, SymbolTable& st, const Scope* scope);
+// template of the translation unit at hand. None where it cannot be computed; `trait_waits`
+// says that a trait of the compiler has no answer yet.
+std::optional<bool> condition_with_all_templates(const Node& expr, SymbolTable& st, const Scope* scope,
+                                                 bool* trait_waits = nullptr);

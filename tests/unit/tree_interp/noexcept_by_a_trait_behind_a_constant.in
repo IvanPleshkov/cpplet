@@ -1,0 +1,28 @@
+// `noexcept(R<F>::v)` with `v = is_x_v<F>`: the trait of the compiler is found behind two names,
+// of the class and of the variable template. The operator said false for every `F`.
+template <class F> inline constexpr bool lref = __is_lvalue_reference(F);
+template <class F> inline constexpr bool nothrow_move = __is_nothrow_constructible(F, F&&);
+template <class F> struct R { static constexpr bool v = lref<F>; };
+template <class F> struct Q { static constexpr bool v = R<F>::v; };
+template <class F> struct M { static constexpr bool v = nothrow_move<F>; void m() noexcept(v); };
+struct Throws { Throws(Throws&&); };
+
+template <class F> void one(F&&) noexcept(R<F>::v);
+template <class F> void two(F&&) noexcept(Q<F>::v);
+template <class F> void both(F&&) noexcept(R<F>::v && true);
+template <class F> void moved(F&) noexcept(M<F>::v);
+template <class T> constexpr bool in_variable = noexcept(one(static_cast<T&&>(*static_cast<T*>(nullptr))));
+struct S { template <class F> void m(F&&) noexcept(R<F>::v); };
+
+int main() {
+    int i = 0;
+    Throws* t = nullptr;
+    if (!noexcept(one(i)) || noexcept(one(1))) return 50;
+    if (!noexcept(two(i)) || noexcept(two(1))) return 51;
+    if (!noexcept(both(i)) || noexcept(both(1))) return 52;
+    if (!noexcept(moved(i)) || noexcept(moved(*t))) return 53;
+    if (!noexcept(M<int>().m()) || noexcept(M<Throws>().m())) return 54;
+    if (!noexcept(S().m(i)) || noexcept(S().m(1))) return 55;
+    if (in_variable<int>) return 56;
+    return 42;
+}

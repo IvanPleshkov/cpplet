@@ -509,6 +509,9 @@ void validate_noexcept_conditions(const Node& root, Diagnostics& diag,
 // (`T::value` with T = int).
 void validate_selected_exception_specs(const Node& root, Diagnostics& diag, SymbolTable& st);
 
+// Does `n` ask a type trait of the compiler (`__is_constructible(T)`)?
+bool holds_type_trait(const Node& n);
+
 // The NoexceptSpec child of a function-like node, or null.
 const Node* exception_spec_of(const Node& fn);
 
@@ -518,10 +521,12 @@ const Node* exception_spec_of(const Node& fn);
 // static constexpr members, one-return constexpr functions, sizeof of
 // builtins), then the constraint evaluator (traits, `Trait<T>::value`,
 // concept-ids). nullopt when it cannot be decided, when it still names
-// a template parameter, or when it holds an unfolded `noexcept(e)`.
+// a template parameter, or when it holds an unfolded `noexcept(e)`;
+// `trait_waits` as in `condition_with_all_templates` (constraint.h).
 std::optional<bool> evaluate_exception_condition(const Node& condition,
                                                  SymbolTable& st,
-                                                 const Scope* scope);
+                                                 const Scope* scope,
+                                                 bool* trait_waits = nullptr);
 
 // Files requests for the classes of the objects `C<int>{}` and `C<int>(1)` in `n`: true while one has
 // no instance, which has the member function that gives an exception specification its value.

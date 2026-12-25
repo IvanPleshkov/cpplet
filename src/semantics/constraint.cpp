@@ -5514,20 +5514,34 @@ bool holds_name_with_a_value(const Node& n, const Scope* scope) {
 // The value of `expr`, which names no template parameter, with every template of the
 // translation unit at hand: `C<int>::v` of a base of the class, `C<int>{}` converted to an
 // arithmetic type, `C<int>{}.v`.
-NodePtr constant_with_all_templates(const Node& expr, SymbolTable& st, const Scope* scope) {
+// `trait_waits`: it has none, and rests on a trait of the compiler that has no answer yet.
+NodePtr constant_with_all_templates(const Node& expr, SymbolTable& st, const Scope* scope, bool* trait_waits = nullptr) {
     if (!st.tu_root() || tree_has_dependent_name_ref(expr) || !holds_name_with_a_value(expr, scope)) return nullptr;
     Node wrapper;
     wrapper.kind = NodeKind::ExprStmt;
     wrapper.children.push_back(deep_copy(expr));
     name_members_of_objects(wrapper);
-    semantics::fold_variable_templates_in(wrapper, {st.tu_root()}, &st);
-    inline_static_member_constants(wrapper, st, scope, 0);
-    return semantics::try_fold_constant(*wrapper.children[0], st, scope, /*enumerators=*/true);
+    std::string before;
+    for (;;) {
+        semantics::fold_variable_templates_in(wrapper, {st.tu_root()}, &st);
+        inline_static_member_constants(wrapper, st, scope, 0);
+        if (NodePtr value = semantics::try_fold_constant(*wrapper.children[0], st, scope, /*enumerators=*/true)) return value;
+        // `v = is_same_v<T, U>` is a trait of the compiler once the names are gone,
+        // and its answer may name the next template (`conditional_t<…>::value`).
+        if (!semantics::holds_type_trait(wrapper)) return nullptr;
+        std::string shape;
+        append_node_shape(wrapper, shape);
+        if (shape == before) break;
+        before = std::move(shape);
+        semantics::fold_intrinsics(wrapper, st);
+    }
+    if (trait_waits) *trait_waits = true;
+    return nullptr;
 }
 }  // namespace
 
 // Contract in constraint.h.
-std::optional<bool> condition_with_all_templates(const Node& expr, SymbolTable& st, const Scope* scope) {
+std::optional<bool> condition_with_all_templates(const Node& expr, SymbolTable& st, const Scope* scope, bool* trait_waits) {
     Node cast;
     cast.kind = NodeKind::CastExpr;
     cast.start_loc = expr.start_loc;
@@ -5536,7 +5550,7 @@ std::optional<bool> condition_with_all_templates(const Node& expr, SymbolTable& 
     cast.children[0]->kind = NodeKind::BuiltinType;
     cast.children[0]->keyword_id = KeywordId::Bool;
     cast.children.push_back(deep_copy(expr));
-    const NodePtr value = constant_with_all_templates(cast, st, scope);
+    const NodePtr value = constant_with_all_templates(cast, st, scope, trait_waits);
     if (!value || value->kind != NodeKind::BoolLit) return std::nullopt;
     return value->keyword_id == KeywordId::True;
 }
