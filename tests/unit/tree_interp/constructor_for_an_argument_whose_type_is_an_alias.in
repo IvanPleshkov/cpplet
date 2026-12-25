@@ -1,0 +1,88 @@
+// An alias is the type it names ([dcl.typedef]/1): with `using A = int;` an lvalue
+// `A v` binds no `A&&` and an rvalue no `A&` ([dcl.init.ref]/5), whoever spells the
+// alias, the argument or the parameter. The binding check knew neither, and the
+// constructor that comes first in the class or takes an rvalue was called.
+template <class T> using Pointer = T*;
+template <class T> struct Traits { using value_type = T; using pointer = T*; };
+enum Color { red, green };
+int twice(int x) { return x * 2; }
+struct Record { int m; };
+
+template <class A> struct ConstOrRvalue { int k; ConstOrRvalue(const A&) : k(1) {} ConstOrRvalue(A&&) : k(2) {} };
+template <class A> struct LvalueOrRvalue { int k; LvalueOrRvalue(A&&) : k(2) {} LvalueOrRvalue(A&) : k(1) {} };
+template <class A> struct LvalueOrConst { int k; LvalueOrConst(A&) : k(1) {} LvalueOrConst(const A&) : k(2) {} };
+template <class A> struct LvalueOrAny { int k; LvalueOrAny(A&) : k(1) {} LvalueOrAny(...) : k(2) {} };
+
+using Int = int;
+typedef Int Count;
+struct Buffer {
+    int k;
+    Buffer(const Count&) : k(1) {}
+    Buffer(Count&&) : k(2) {}
+};
+struct Sink {
+    int k;
+    Sink(Count&) : k(1) {}
+    Sink(const Count&) : k(2) {}
+};
+struct Greedy {
+    int k;
+    Greedy(Count&) : k(1) {}
+    Greedy(...) : k(2) {}
+};
+struct Holder {
+    Buffer named, moved;
+    Sink sink;
+    Holder(Count& n) : named(n), moved(static_cast<Count&&>(n)), sink(n + 1) {}
+};
+Count seven() { return 7; }
+
+template <class A> int each(A v, int from) {
+    const A c = v;
+    if (ConstOrRvalue<A>(v).k != 1 || ConstOrRvalue<A>(c).k != 1) return from;
+    if (ConstOrRvalue<A>(static_cast<A&&>(v)).k != 2) return from + 1;
+    if (LvalueOrRvalue<A>(v).k != 1 || LvalueOrRvalue<A>(static_cast<A&&>(v)).k != 2) return from + 2;
+    if (LvalueOrConst<A>(v).k != 1 || LvalueOrConst<A>(c).k != 2) return from + 3;
+    if (LvalueOrAny<A>(v).k != 1 || LvalueOrAny<A>(static_cast<A&&>(v)).k != 2) return from + 4;
+    return 0;
+}
+
+int main() {
+    Count n = 3;
+    const Count c = 4;
+    Buffer from_name(n), from_const(c), from_call(seven()), from_sum(n + 1), from_brace{n};
+    if (from_name.k != 1 || from_const.k != 1 || from_brace.k != 1) return 50;
+    if (from_call.k != 2 || from_sum.k != 2) return 51;
+    Buffer* made = new Buffer(n);
+    if (made->k != 1 || Buffer(n).k != 1) return 52;
+    delete made;
+    Holder h(n);
+    if (h.named.k != 1 || h.moved.k != 2 || h.sink.k != 2) return 53;
+    if (Sink(n).k != 1 || Sink(c).k != 2 || Sink(seven()).k != 2 || Sink(static_cast<Count&&>(n)).k != 2) return 54;
+    if (Greedy(n).k != 1 || Greedy(n + 1).k != 2) return 55;
+
+    using Function = int (*)(int);
+    using Member = int Record::*;
+    using Paint = Color;
+    using Real = Traits<double>::value_type;
+    using Text = Traits<const char>::pointer;
+    using Cell = Pointer<int>;
+    if (int r = each<Function>(twice, 60)) return r;
+    if (int r = each<Member>(&Record::m, 65)) return r;
+    if (int r = each<Paint>(green, 70)) return r;
+    if (int r = each<Real>(1.5, 75)) return r;
+    if (int r = each<Text>("a", 80)) return r;
+    if (int r = each<Cell>(&n, 85)) return r;
+
+    Function f = twice;
+    struct ByFunction { int k; ByFunction(const Function&) : k(1) {} ByFunction(Function&&) : k(2) {} };
+    if (ByFunction(f).k != 1 || ByFunction(twice).k != 2) return 90;
+    Cell cell = &n;
+    const Cell fixed = &n;
+    struct ByCell { int k; ByCell(Cell&&) : k(2) {} ByCell(Cell&) : k(1) {} ByCell(const Cell&) : k(3) {} };
+    if (ByCell(cell).k != 1 || ByCell(fixed).k != 3 || ByCell(&n).k != 2) return 91;
+    using Null = decltype(nullptr);
+    if (int r = each<Null>(nullptr, 92)) return r;
+    if (LvalueOrConst<Member>(&Record::m).k != 2 || LvalueOrConst<Function>(&twice).k != 2) return 97;
+    return 42;
+}

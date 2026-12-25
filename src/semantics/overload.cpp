@@ -1893,18 +1893,18 @@ bool is_concrete_referent(const Node& t) {
     // `&&` overload won. The pointee's own cv is the pointer's
     // VALUE's, not the referent's top level, so it is peeled by the
     // recursive call exactly like the referent's.
+    const auto concrete_pointee = [](const Node& t) {
+        const Node* const p = ast_helpers::peel_cv(&t);
+        return p->kind == NodeKind::FunctionType || p->kind == NodeKind::ArrayType
+            ? !tree_has_dependent_name_ref(*p) : is_concrete_referent(*p);
+    };
     if (x->kind == NodeKind::PointerType && !x->children.empty()
         && x->children[0]) {
-        return is_concrete_referent(*x->children[0]);
+        return concrete_pointee(*x->children[0]);
     }
     if (x->kind == NodeKind::MemberPointerType && x->children.size() == 2
         && x->children[0] && x->children[1]) {
-        const Node* member = ast_helpers::peel_cv(x->children[0].get());
-        const bool compound = member->kind == NodeKind::FunctionType
-            || member->kind == NodeKind::ArrayType;
-        return is_concrete_referent(*x->children[1])
-            && (compound ? !tree_has_dependent_name_ref(*member)
-                         : is_concrete_referent(*member));
+        return is_concrete_referent(*x->children[1]) && concrete_pointee(*x->children[0]);
     }
     // #1385 — a class-template SPECIALISATION is as concrete a referent
     // as a plain class once its arguments are, and [dcl.init.ref]/5
@@ -4610,17 +4610,20 @@ NodePtr alias_cv_exposed_type(const Node& arg_type, SymbolTable& st,
     return add_cv_wrappers(deep_copy(*cur), q);
 }
 
+NodePtr reference_to(NodePtr referent, PunctuatorId form, const Node& at) {
+    auto out = std::make_unique<Node>();
+    out->kind = NodeKind::ReferenceType;
+    out->punct_id = form;
+    out->start_loc = at.start_loc;
+    out->end_loc = at.end_loc;
+    out->children.push_back(std::move(referent));
+    return out;
+}
+
 // `const S&` for a parameter `CS&`; null as above.
 NodePtr alias_cv_exposed_reference(const Node& p, SymbolTable& st, const Scope* scope) {
     NodePtr referent = alias_cv_exposed_type(*p.children[0], st, scope, false);
-    if (!referent) return nullptr;
-    auto out = std::make_unique<Node>();
-    out->kind = NodeKind::ReferenceType;
-    out->punct_id = p.punct_id;
-    out->start_loc = p.start_loc;
-    out->end_loc = p.end_loc;
-    out->children.push_back(std::move(referent));
-    return out;
+    return referent ? reference_to(std::move(referent), p.punct_id, p) : nullptr;
 }
 
 // [expr.type]/2 — "If a prvalue initially has the type cv T, where T is
@@ -6633,7 +6636,7 @@ refbind::Category proven_rvalue_category(const Node& arg,
     }
     if (e->kind == NodeKind::UnaryOp && e->punct_id == PunctuatorId::Amp
         && e->children.size() == 1 && inferred
-        && inferred->kind == NodeKind::PointerType) {
+        && (inferred->kind == NodeKind::PointerType || inferred->kind == NodeKind::MemberPointerType)) {
         return refbind::Category::PRValue;
     }
     // #2283 — a BUILT-IN arithmetic, comparison, logical, bitwise or
@@ -18831,6 +18834,47 @@ bool class_provably_converts_to_no_object_pointer(const Declaration& cls, Symbol
     return class_has_no_conversion_function(cls, 0, &st, st.instance_registry(), &target);
 }
 
+// The type that `t` stands for, with the cv written around and inside each alias;
+// a reference stays one, `decltype(nullptr)` is `nullptr_t`. Null: `t` itself.
+static NodePtr type_behind_aliases(const Node& t, SymbolTable& st, const Scope* scope) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    unsigned cv = 0;
+    bool alias = false;
+    NodePtr made;
+    std::optional<PunctuatorId> reference;
+    const Node* cur = &t;
+    for (int hop = 0; cur && hop < 32; ++hop) {
+        if (cur->kind == NodeKind::ReferenceType && !cur->children.empty()) {
+            if (reference) return nullptr;
+            reference = cur->punct_id;
+            cv = 0;
+            cur = cur->children[0].get();
+        } else if (cur->kind == NodeKind::QualifiedType && !cur->children.empty()) {
+            if (cur->keyword_id != KeywordId::Const && cur->keyword_id != KeywordId::Volatile) return nullptr;
+            cv |= cur->keyword_id == KeywordId::Const ? kCvConst : kCvVolatile;
+            cur = cur->children[0].get();
+        } else if (cur->kind == NodeKind::TemplateId && operand_type_spells_alias_template(*cur)) {
+            NodePtr reduced = deep_copy(*cur);
+            reduce_inferred_operand_type(reduced, st);
+            if (reduced->kind == NodeKind::TemplateId) return nullptr;
+            made = std::move(reduced);
+            cur = made.get();
+            alias = true;
+        } else if (cur->kind == NodeKind::DecltypeExpr && names_nullptr_type(*cur, st, scope)) {
+            cur = nullptr_t_builtin_node();
+            alias = true;
+        } else {
+            const Node* const next = peel_type_alias_chain(cur, st, scope, registry);
+            if (next == cur) break;
+            cur = next;
+            alias = true;
+        }
+    }
+    if (!cur || !alias) return nullptr;
+    NodePtr out = add_cv_wrappers(deep_copy(*cur), cv);
+    return reference ? reference_to(std::move(out), *reference, t) : std::move(out);
+}
+
 // refbind S5 (#2275) — see overload.h.
 NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
                               SymbolTable& st, const Scope* scope,
@@ -18851,6 +18895,11 @@ NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
     if (tree_has_dependent_name_ref(arg)) return nullptr;
     NodePtr at = infer_operand_type(arg, st, scope, registry);
     if (!at || tree_has_dependent_name_ref(*at)) return nullptr;
+    // `const size_t n = 1; T t(n);` — an alias may stand for any of the types below.
+    // The class of an operand is compared by its declaration.
+    if (operand.kind != IrOperandShape::Kind::Class) {
+        if (NodePtr spelled = type_behind_aliases(*at, st, scope)) at = std::move(spelled);
+    }
     // The caller's operand must BE this expression: a site that hands
     // the converted node with a different AST (a cast whose subject was
     // lowered, a statement node) would otherwise be judged by the
@@ -18914,9 +18963,7 @@ NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
         agrees = x->kind == NodeKind::PointerType || kw == KeywordId::Nullptr;
         break;
     case IrOperandShape::Kind::Array:
-        x = peel_type_alias_chain(x, st, scope, registry);
-        while (x && x->kind == NodeKind::QualifiedType && !x->children.empty()) x = x->children[0].get();
-        agrees = x && x->kind == NodeKind::ArrayType;
+        agrees = x->kind == NodeKind::ArrayType;
         break;
     case IrOperandShape::Kind::MemberPointer:
         agrees = x->kind == NodeKind::MemberPointerType;
@@ -18972,8 +19019,16 @@ ReferenceParamAnswer reference_param_binding(const Node& param_ref,
         return ReferenceParamAnswer::Unknown;
     }
     const NodePtr exposed_arg = alias_cv_exposed_type(arg_type, st, scope, true);
-    const NodePtr exposed_param =
+    NodePtr exposed_param =
         alias_cv_exposed_reference(param_ref, st, param_scope ? param_scope : scope);
+    // `ref_binding` refuses for good only what is written without an alias:
+    // `A&` with `using A = int;` is `int&`.
+    if (!exposed_param) {
+        NodePtr referent = type_behind_aliases(*param_ref.children[0], st,
+                                               param_scope ? param_scope : scope);
+        if (referent && referent->kind != NodeKind::ReferenceType && is_concrete_referent(*referent))
+            exposed_param = reference_to(std::move(referent), param_ref.punct_id, param_ref);
+    }
     const Node& bind_arg = exposed_arg ? *exposed_arg : arg_type;
     const refbind::Result r = refbind::ref_binding(
         bind_arg, top_cv_quals(bind_arg), category, exposed_param ? *exposed_param : param_ref,
