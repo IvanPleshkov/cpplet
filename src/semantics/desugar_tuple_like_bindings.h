@@ -1,9 +1,13 @@
 #pragma once
 
+#include <memory>
+
+struct Declaration;
 struct Node;
 struct Scope;
 class SymbolTable;
 class InstanceRegistry;
+using NodePtr = std::unique_ptr<Node>;
 
 // AST pass — desugars tuple-like `auto [a, b] = expr;` into the
 // canonical `auto __sb_K = expr; auto& a = get<0>(__sb_K);
@@ -104,3 +108,8 @@ void structured_binding_written_cv(const Node& type_spec, bool& is_const,
 // data members, as [dcl.struct.bind]/4 and [stmt.expand] order them.
 int tuple_like_binding_arity(SymbolTable& st, const Scope* scope,
                              const Node& source_type);
+
+// The type T_i of a structured binding that the rewrite above made a variable `auto& a = get<i>(e)`:
+// `std::tuple_element<i, E>::type` ([dcl.struct.bind]/4), a reference where T_i is one, which the
+// type of the variable does not tell. Null when `binding` is no such variable, or T_i is not known yet.
+NodePtr tuple_like_binding_type(const Declaration& binding, SymbolTable& st, const InstanceRegistry* registry);

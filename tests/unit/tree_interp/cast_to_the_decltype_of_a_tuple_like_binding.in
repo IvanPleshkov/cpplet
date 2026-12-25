@@ -1,0 +1,73 @@
+// `static_cast<decltype(a)>(a)`, `(decltype(a))a` and `decltype(a)(a)` for a structured binding `a` of a
+// tuple-like class: `decltype(a)` is the element type of the class ([dcl.struct.bind]/4), so the cast is
+// an lvalue for `T&`, an xvalue for `T&&` and a prvalue for a type that is no reference.
+#include <tuple>
+#include <utility>
+
+int hi(int&) { return 1; }
+int hi(int&&) { return 3; }
+int which(const int&) { return 2; }
+int which(int&) { return 1; }
+int which(int&&) { return 3; }
+
+struct Own { int kept; };
+int shared = 7;
+template <int I> int& get(Own&) { return shared; }
+namespace std {
+template <> struct tuple_size<Own> { static constexpr size_t value = 2; };
+template <> struct tuple_element<0, Own> { using type = int&; };
+template <> struct tuple_element<1, Own> { using type = int; };
+}
+
+template <class T> int forwarded(T& t) {
+    auto& [a, b] = t;
+    return hi(static_cast<decltype(a)>(a)) * 10 + hi(static_cast<decltype(b)>(b));
+}
+
+int main() {
+    int i = 1, j = 2;
+    std::tuple<int&, int&&> refs(i, static_cast<int&&>(j));
+    std::tuple<int, int> values(1, 2);
+    std::pair<const int, int&> pair(1, i);
+
+    auto& [ra, rb] = refs;
+    if (hi(static_cast<decltype(ra)>(ra)) != 1) return 50;
+    if (hi((decltype(ra))ra) != 1) return 51;
+    if (hi(decltype(ra)(ra)) != 1) return 52;
+    if (hi(static_cast<decltype(rb)>(rb)) != 3) return 53;
+    if (hi((decltype(rb))rb) != 3) return 54;
+    if (hi(decltype(rb)(rb)) != 3) return 55;
+    if (hi(static_cast<decltype(rb)&>(rb)) != 1) return 56;
+
+    auto& [va, vb] = values;
+    if (hi(static_cast<decltype(va)>(va)) != 3) return 57;
+    if (hi((decltype(vb))vb) != 3) return 58;
+    if (hi(decltype(va)(va)) != 3) return 59;
+    if (hi(static_cast<decltype(va)&>(va)) != 1) return 60;
+    if (hi(static_cast<decltype((va))>(va)) != 1) return 61;
+
+    auto& [pa, pb] = pair;
+    if (which(static_cast<decltype((pa))>(pa)) != 2) return 62;
+    if (which(static_cast<decltype(pb)>(pb)) != 1) return 63;
+
+    Own own{1};
+    auto& [oa, ob] = own;
+    if (hi(static_cast<decltype(oa)>(oa)) != 1) return 64;
+    if (hi(static_cast<decltype(ob)>(ob)) != 3) return 65;
+
+    // In a lambda, a generic lambda and a template.
+    auto in_lambda = [&] { return hi(static_cast<decltype(ra)>(ra)) * 10 + hi(static_cast<decltype(rb)>(rb)); };
+    if (in_lambda() != 13) return 66;
+    auto in_generic = [&](auto) { return hi((decltype(ra))ra) * 10 + hi((decltype(rb))rb); };
+    if (in_generic(0) != 13) return 67;
+    if (forwarded(refs) != 13) return 68;
+    if (forwarded(values) != 33) return 69;
+
+    // The lvalue that comes out is the object.
+    static_cast<decltype(ra)>(ra) = 5;
+    if (i != 5) return 70;
+    decltype(ra) again = i;
+    again = 6;
+    if (ra != 6) return 71;
+    return 42;
+}

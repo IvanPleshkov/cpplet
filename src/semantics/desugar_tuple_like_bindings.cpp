@@ -1,6 +1,7 @@
 #include "semantics/desugar_tuple_like_bindings.h"
 
 #include "parser/ast.h"
+#include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/expand_structured_binding_packs.h"
@@ -14,6 +15,7 @@
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
 
+#include <algorithm>
 #include <string>
 
 namespace {
@@ -508,6 +510,49 @@ void structured_binding_written_cv(const Node& type_spec, bool& is_const,
     is_const = type_spec_has_cv(type_spec, KeywordId::Const);
     is_volatile = type_spec_has_cv(type_spec, KeywordId::Volatile);
     is_reference = type_spec_has_reference(type_spec);
+}
+
+NodePtr tuple_like_binding_type(const Declaration& binding, SymbolTable& st, const InstanceRegistry* registry) {
+    const Node* const var = binding.ast_node;
+    if (!var || !var->is_tuple_like_binding || var->children.size() < 3 || !var->children[2]) return nullptr;
+    // `get<i>(e)`, `e.get<i>()`, with `static_cast<E&&>(e)` for an xvalue `e`.
+    const Node* index = nullptr;
+    const Node* object = nullptr;
+    const auto walk = [&](const auto& self, const Node& n) -> void {
+        if (n.kind == NodeKind::TemplateArgList && !index && !n.children.empty()) {
+            index = n.children[0].get();
+            return;
+        }
+        if (n.kind == NodeKind::NameRef && n.text.substr(0, 8) == "__sb_tl_") object = &n;
+        for (const auto& c : n.children)
+            if (c) self(self, *c);
+    };
+    walk(walk, *var->children[2]);
+    if (!index || index->kind != NodeKind::IntegerLit || !object) return nullptr;
+    NodePtr e = infer_type(*object, st, binding.owning_scope, registry);
+    if (e && e->kind == NodeKind::ReferenceType && !e->children.empty()) e = deep_copy(*e->children[0]);
+    if (!e || tree_has_dependent_name_ref(*e) || type_contains_auto_anchor(*e)) return nullptr;
+    LookupRequest req;
+    req.path = {std::string_view{"std"}, std::string_view{"tuple_element"}};
+    req.from_scope = binding.owning_scope;
+    req.kind = LookupKind::Ordinary;
+    const LookupResult found = lookup(st, req);
+    const auto primary = std::find_if(found.candidates.begin(), found.candidates.end(), [](const Declaration* d) {
+        return d && d->kind == DeclKind::Type && d->is_template && !d->is_specialization;
+    });
+    if (found.is_ambiguous || primary == found.candidates.end()) return nullptr;
+    auto head = make_name_ref("tuple_element", *var);
+    head->resolved_decl = const_cast<Declaration*>(static_cast<const Declaration*>(*primary));
+    auto id = make_node(NodeKind::TemplateId, *var);
+    auto args = make_node(NodeKind::TemplateArgList, *var);
+    args->children.push_back(deep_copy(*index));
+    args->children.push_back(std::move(e));
+    id->children.push_back(std::move(head));
+    id->children.push_back(std::move(args));
+    auto element = make_node(NodeKind::QualifiedName, *var);
+    element->children.push_back(std::move(id));
+    element->children.push_back(make_name_ref("type", *var));
+    return reduce_member_alias_for_key(*element, st);
 }
 
 int tuple_like_binding_arity(SymbolTable& st, const Scope* scope,

@@ -877,7 +877,10 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& operand,
         // alias reduction the caller already applied to the answer. A
         // by-value binding's type is the referenced type already — a
         // reference MEMBER's `int&` included.
-        if (d && structured_binding_declares_reference(*d)
+        NodePtr element = names_binding && ctx.st ? tuple_like_binding_type(*d, *ctx.st, ctx.registry) : nullptr;
+        if (element) {
+            inferred = std::move(element);
+        } else if (d && structured_binding_declares_reference(*d)
             && inferred->kind == NodeKind::ReferenceType
             && inferred->children.size() == 1 && inferred->children[0]) {
             hoist_child(inferred, 0);
