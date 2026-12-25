@@ -711,6 +711,54 @@ void record_lambda_static_copies(const Node& orig, const Node& copy,
     }
 }
 
+// See lower_lambdas.h.
+NodePtr take_explicit_object(Node& params, std::string_view closure, const Node& lambda, bool& const_object) {
+    const_object = false;
+    if (params.kind != NodeKind::ParamList || params.children.empty()
+        || params.children.front()->kind != NodeKind::ParamDecl
+        || params.children.front()->keyword_id != KeywordId::This) return nullptr;
+    NodePtr self = std::move(params.children.front());
+    params.children.erase(params.children.begin());
+    if (self->children.size() < 2) return nullptr;
+    // `this auto&& self`: the closure in place of `auto`. Another type
+    // (`this Foo& self`) stays as written.
+    Node& type_slot = *self->children[0];
+    if (type_slot.kind == NodeKind::BuiltinType
+        && type_slot.keyword_id == KeywordId::Auto) {
+        self->children[0] = make_name_ref(closure, lambda);
+    } else {
+        splice_closure_into_auto(type_slot, closure, lambda);
+    }
+    // `self = *this`: the closure that is called is an lvalue in its body, which
+    // `auto&&` takes as `auto&`.
+    // (The captures named in the body are those of the closure itself, so for a copy the
+    // operator is const: a change of the copy's captures is refused.)
+    Node& declared = *self->children[0];
+    const Node* object = &declared;
+    if (declared.kind == NodeKind::ReferenceType) {
+        declared.punct_id = PunctuatorId::Amp;
+        object = ast_helpers::child_at(declared, 0);
+    }
+    const_object = object == &declared
+        || (object && object->kind == NodeKind::QualifiedType && object->keyword_id == KeywordId::Const);
+    auto star = std::make_unique<Node>();
+    star->kind = NodeKind::UnaryOp;
+    star->punct_id = PunctuatorId::Star;
+    star->start_loc = lambda.start_loc;
+    star->end_loc = lambda.end_loc;
+    auto pointer = std::make_unique<Node>();
+    pointer->kind = NodeKind::ThisExpr;
+    pointer->keyword_id = KeywordId::This;
+    pointer->int_value = 2;   // (not the enclosing object that `[this]` captures)
+    pointer->start_loc = lambda.start_loc;
+    pointer->end_loc = lambda.end_loc;
+    star->children.push_back(std::move(pointer));
+    if (self->children.size() == 2) self->children.push_back(std::move(star));
+    self->kind = NodeKind::VarDecl;
+    self->keyword_id = KeywordId::Invalid;
+    return self;
+}
+
 namespace {
 
 NodePtr build_closure_class(Node& le, std::string_view class_name,
@@ -721,65 +769,9 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
     LambdaParts parts = inspect_lambda(le);
     if (!parts.param_list || !parts.body) return nullptr;
 
-    // C++23 P0847 deducing-this on a lambda: the first param may be
-    // an explicit object parameter (`this auto&& self`). Strip it
-    // from the synth `operator()`'s ParamList — the lambda call
-    // dispatch never passes an explicit arg for it — and prepend a
-    // synth `self` VarDecl to the body so references like `self(…)`
-    // inside the lambda resolve to a closure-class instance and
-    // can recurse through the callable-object path. The `auto`
-    // anchor in the declared type is replaced with the closure
-    // class so `self` has a concrete type from the start.
     NodePtr cloned_params = deep_copy(*parts.param_list);
-    NodePtr self_decl;
     bool takes_const_closure = false;
-    if (cloned_params->kind == NodeKind::ParamList
-        && !cloned_params->children.empty()
-        && cloned_params->children.front()->kind == NodeKind::ParamDecl
-        && cloned_params->children.front()->keyword_id == KeywordId::This) {
-        NodePtr this_pd = std::move(cloned_params->children.front());
-        cloned_params->children.erase(cloned_params->children.begin());
-        if (this_pd->children.size() >= 2) {
-            // Build a VarDecl: (type-with-closure-class, name [, init]).
-            // The type slot's `auto` anchor is replaced; a non-auto
-            // declared type (`this Foo& self`) stays as written.
-            Node& type_slot = *this_pd->children[0];
-            if (type_slot.kind == NodeKind::BuiltinType
-                && type_slot.keyword_id == KeywordId::Auto) {
-                this_pd->children[0] = make_name_ref(class_name, le);
-            } else {
-                splice_closure_into_auto(type_slot, class_name, le);
-            }
-            // `self = *this`: the closure that is called is an lvalue in its body, which
-            // `auto&&` takes as `auto&`.
-            // (The captures named in the body are those of the closure itself, so for a copy the
-            // operator is const: a change of the copy's captures is refused.)
-            Node& declared = *this_pd->children[0];
-            const Node* object = &declared;
-            if (declared.kind == NodeKind::ReferenceType) {
-                declared.punct_id = PunctuatorId::Amp;
-                object = ast_helpers::child_at(declared, 0);
-            }
-            takes_const_closure = object == &declared
-                || (object && object->kind == NodeKind::QualifiedType && object->keyword_id == KeywordId::Const);
-            auto closure = std::make_unique<Node>();
-            closure->kind = NodeKind::UnaryOp;
-            closure->punct_id = PunctuatorId::Star;
-            closure->start_loc = le.start_loc;
-            closure->end_loc = le.end_loc;
-            auto pointer = std::make_unique<Node>();
-            pointer->kind = NodeKind::ThisExpr;
-            pointer->keyword_id = KeywordId::This;
-            pointer->int_value = 2;   // (not the enclosing object that `[this]` captures)
-            pointer->start_loc = le.start_loc;
-            pointer->end_loc = le.end_loc;
-            closure->children.push_back(std::move(pointer));
-            if (this_pd->children.size() == 2) this_pd->children.push_back(std::move(closure));
-            this_pd->kind = NodeKind::VarDecl;
-            this_pd->keyword_id = KeywordId::Invalid;
-            self_decl = std::move(this_pd);
-        }
-    }
+    NodePtr self_decl = take_explicit_object(*cloned_params, class_name, le, takes_const_closure);
 
     // operator() FuncDef: (return-type, OperatorName, ParamList, Body).
     auto fd = std::make_unique<Node>();
@@ -845,38 +837,7 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
             }
         }
     }
-    // C++23 `static` call operator (P1169): wrap operator() in a
-    // DeclModifierList carrying `static` so scope-builder registers it
-    // as a static member. The modifier list sits INSIDE any template
-    // head — TemplateDecl(DeclModifierList(static, FuncDef)), the shape
-    // the parser gives a spelled-out `template<class T> static R
-    // operator()(T)` and the abbreviation pass gives `(auto) static`:
-    // the scope builder stamps `static` only on the modifier list's
-    // direct child, so the old DeclModifierList(static, TemplateDecl)
-    // order left a generic static call operator with a `this`
-    // parameter (wave d08).
-    NodePtr op_node = std::move(fd);
-    if (le.keyword_id == KeywordId::Static) {
-        auto mod_list = std::make_unique<Node>();
-        mod_list->kind = NodeKind::DeclModifierList;
-        mod_list->start_loc = le.start_loc;
-        mod_list->end_loc = le.end_loc;
-        auto kw = std::make_unique<Node>();
-        kw->kind = NodeKind::TokenKw;
-        kw->keyword_id = KeywordId::Static;
-        kw->start_loc = le.start_loc;
-        kw->end_loc = le.end_loc;
-        mod_list->children.push_back(std::move(kw));
-        mod_list->children.push_back(std::move(op_node));
-        op_node = std::move(mod_list);
-    }
-    // C++20 explicit template-parameter list on a lambda
-    // (`[]<typename T>(…){}`) — wrap the synth `operator()` in a
-    // TemplateDecl so the existing template machinery handles
-    // deduction at the call site. The original LambdaExpr's
-    // TemplateParamList is deep-copied so the AST stays consistent.
-    body->children.push_back(
-        wrap_call_operator_template(std::move(op_node), parts.tparams, le));
+    body->children.push_back(wrap_call_operator(std::move(fd), parts.tparams, le));
 
     // ClassDecl with synthesised name.
     auto cd = std::make_unique<Node>();
@@ -1594,8 +1555,31 @@ void lower_lambdas(SymbolTable& st, Node& root) {
     }
 }
 
-NodePtr wrap_call_operator_template(NodePtr op, const Node* tparams,
-                                    const Node& le) {
+NodePtr wrap_call_operator(NodePtr op, const Node* tparams, const Node& le) {
+    // C++23 `static` call operator (P1169): wrap operator() in a
+    // DeclModifierList carrying `static` so scope-builder registers it
+    // as a static member. The modifier list sits INSIDE any template
+    // head — TemplateDecl(DeclModifierList(static, FuncDef)), the shape
+    // the parser gives a spelled-out `template<class T> static R
+    // operator()(T)` and the abbreviation pass gives `(auto) static`:
+    // the scope builder stamps `static` only on the modifier list's
+    // direct child, so the old DeclModifierList(static, TemplateDecl)
+    // order left a generic static call operator with a `this`
+    // parameter (wave d08).
+    if (le.keyword_id == KeywordId::Static) {
+        auto mod_list = std::make_unique<Node>();
+        mod_list->kind = NodeKind::DeclModifierList;
+        mod_list->start_loc = le.start_loc;
+        mod_list->end_loc = le.end_loc;
+        auto kw = std::make_unique<Node>();
+        kw->kind = NodeKind::TokenKw;
+        kw->keyword_id = KeywordId::Static;
+        kw->start_loc = le.start_loc;
+        kw->end_loc = le.end_loc;
+        mod_list->children.push_back(std::move(kw));
+        mod_list->children.push_back(std::move(op));
+        op = std::move(mod_list);
+    }
     if (!tparams) return op;
     auto td = std::make_unique<Node>();
     td->kind = NodeKind::TemplateDecl;

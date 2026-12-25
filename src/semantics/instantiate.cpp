@@ -10194,14 +10194,7 @@ bool params_name_function_local_class(const Node& le) {
 // copies — the independent case stays one class, by design).
 //
 // Why not (b) "every LambdaExpr of an instance gets its own closure":
-// the per-instance synthesis is a SUBSET of `build_closure_class` —
-// it does not rebuild a `static` call operator or an explicit object
-// parameter (a generic `operator()` it does rebuild since #1606: the
-// written template-parameter list and the `auto` parameters take the
-// primary's member-template shape) — so routing every independent
-// lambda through it would regress shapes the primary closure runs
-// correctly today, and it multiplies closure classes by the instance
-// count for no gain.
+// it multiplies closure classes by the instance count for no gain.
 const Node* find_primary_lambda(const Node& pattern,
                                  std::string_view tag) {
     if (pattern.kind == NodeKind::LambdaExpr && pattern.text == tag) {
@@ -10220,32 +10213,6 @@ void collect_subtree_nodes(const Node& n,
     for (const auto& c : n.children) {
         if (c) collect_subtree_nodes(*c, out);
     }
-}
-
-// The capability limits of `synthesize_for_lambda` (see above): a
-// lambda it cannot rebuild keeps the primary closure — unchanged
-// behaviour, not a silent new one. Still refused: a P1169 `static`
-// call operator (the copy has no `DeclModifierList(static)` wrap, so
-// it would become a non-static member called without an object) and
-// a P0847 explicit object parameter (the copy does not strip `this
-// auto&& self` into the body's `self` VarDecl the way
-// `build_closure_class` does). An explicit template-parameter list
-// (`[]<class U>`) is no longer refused (#1606): the copy wraps its
-// `operator()` through the same `wrap_call_operator_template`.
-bool synthesis_can_rebuild(const Node& le) {
-    if (le.keyword_id == KeywordId::Static) return false;
-    for (const auto& c : le.children) {
-        if (!c) continue;
-        if (c->kind == NodeKind::ParamList) {
-            if (!c->children.empty() && c->children.front()
-                && c->children.front()->kind == NodeKind::ParamDecl
-                && c->children.front()->keyword_id == KeywordId::This) {
-                return false;
-            }
-            break;
-        }
-    }
-    return true;
 }
 
 // The names the enclosing template declares in the scopes that ENCLOSE
@@ -10529,6 +10496,15 @@ Scope* instance_enclosing_scope(SymbolTable& st, const Node& root,
     };
     walk(root, nullptr);
     return found;
+}
+
+// The names in `n` of the explicit object parameter `param` of a lambda, `this auto&& self`, name
+// `self`, the declaration that stands for it in the body of the call operator.
+void name_explicit_object(Node& n, const Node& param, const Declaration& self) {
+    if (n.kind == NodeKind::NameRef && n.resolved_decl && n.resolved_decl->ast_node == &param)
+        n.resolved_decl = &self;
+    for (auto& c : n.children)
+        if (c) name_explicit_object(*c, param, self);
 }
 
 // The member-template `operator()` of a per-instance closure: the
@@ -11813,6 +11789,10 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         pl->start_loc = le.start_loc;
         pl->end_loc = le.end_loc;
     }
+    // `this auto&& self` is a declaration of the body, as in the primary closure.
+    bool takes_const_closure = false;
+    NodePtr self = take_explicit_object(*pl, class_name, le, takes_const_closure);
+    if (takes_const_closure) op_fd->keyword_id = KeywordId::Const;
     op_fd->children.push_back(std::move(pl));
     op_fd->children.push_back(std::move(op_body));
     if (noexcept_spec) op_fd->children.push_back(deep_copy(*noexcept_spec));
@@ -11835,20 +11815,14 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         if (c->kind == NodeKind::TemplateParamList) le_tparams = c.get();
         if (c->kind == NodeKind::ParamList) break;
     }
-    NodePtr op_node =
-        wrap_call_operator_template(std::move(op_fd), le_tparams, le);
+    NodePtr op_node = wrap_call_operator(std::move(op_fd), le_tparams, le);
     abbreviate_function_template(st, op_node);
     Node* op_template =
         op_node->kind == NodeKind::TemplateDecl ? op_node.get() : nullptr;
+    // Below a template head and a `static`.
+    Node* op_fd_for_decl = op_node.get();
+    while (op_fd_for_decl->kind != NodeKind::FuncDef) op_fd_for_decl = op_fd_for_decl->children.back().get();
     body->children.push_back(std::move(op_node));
-
-    // Grab the operator() pointer BEFORE moving `body` into the
-    // class decl — `body` is invalidated by the move.
-    Node* op_fd_for_decl = nullptr;
-    for (auto& c : body->children) {
-        if (c && c->kind == NodeKind::FuncDef) op_fd_for_decl = c.get();
-    }
-    if (op_template) op_fd_for_decl = op_template->children.back().get();
 
     class_decl->children.push_back(std::move(body));
 
@@ -11868,11 +11842,26 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // into the instance's copy of the lambda body then move onto the
     // copy's twins (`repin_copied_body`).
     if (op_template) {
+        ChildList& statements = op_fd_for_decl->children[3]->children;
+        const Node* const declared = self.get();
+        if (self) statements.insert(statements.begin(), std::move(self));
         register_declaration(st, *op_template, class_scope);
+        // The copy is the original node for node without it.
+        if (declared) {
+            self = std::move(statements.front());
+            statements.erase(statements.begin());
+        }
         if (orig_body) {
             repin_copied_body(st, *orig_body, *op_fd_for_decl);
         }
-    } else if (op_fd_for_decl) {
+        if (declared) {
+            const Scope* const in = st.scope_for(op_fd_for_decl->children[3].get());
+            const auto* const found = in ? in->find_direct(declared->children[1]->text) : nullptr;
+            if (found && found->size() == 1)
+                name_explicit_object(*op_fd_for_decl->children[3], *le_params->children.front(), *found->front());
+            statements.insert(statements.begin(), std::move(self));
+        }
+    } else {
     // Register an operator() Declaration in the class scope. The
     // body uses unqualified `f(...)` which resolves to `f`'s class
     // `operator()` via the callable-object dispatch — that path
@@ -11882,6 +11871,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                              DeclKind::Function,
                              class_scope, op_fd_for_decl);
         op_decl->is_const_method = op_fd_for_decl->keyword_id == KeywordId::Const;
+        op_decl->is_static_member = le.keyword_id == KeywordId::Static;
         op_decl->is_noexcept = op_fd_for_decl->is_noexcept;
         for (const auto& c : op_fd_for_decl->children)
             if (c && c->kind == NodeKind::RequiresClause) op_decl->trailing_constraint_holder = c.get();
@@ -11934,6 +11924,10 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                     nm_n.text, DeclKind::Variable, fn_scope, pd.get());
             }
         }
+        Scope* const in_body = self ? st.scope_for(op_fd_for_decl->children[3].get()) : nullptr;
+        if (in_body && self->children[1]->kind == NodeKind::NameRef)
+            param_map[self->children[1]->text] = st.make_declaration(
+                self->children[1]->text, DeclKind::Variable, in_body, self.get());
         if (!param_map.empty()) {
             std::function<void(Node&)> repin = [&](Node& n) {
                 if (n.kind == NodeKind::LambdaExpr) {
@@ -11968,6 +11962,10 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             for (std::size_t i = 3; i < op_fd_for_decl->children.size(); ++i)
                 if (op_fd_for_decl->children[i]) repin(*op_fd_for_decl->children[i]);
         }
+        if (in_body) {
+            ChildList& statements = op_fd_for_decl->children[3]->children;
+            statements.insert(statements.begin(), std::move(self));
+        }
     }
 
     // The name of a capture stands for the member in the initializer of a nested
@@ -11995,7 +11993,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         }
     // A `decltype` in the copy is written in this class: `decltype((v))` is
     // const for a by-copy `v` unless the lambda is mutable.
-    if (op_fd_for_decl) rescope_decltypes(st, *op_fd_for_decl, class_scope);
+    rescope_decltypes(st, *op_fd_for_decl, class_scope);
 
     // Move the ClassDecl into root so the IR collector visits it.
     root.children.push_back(std::move(class_decl));
@@ -12152,8 +12150,7 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                 if (!own_closure && pattern
                     && inner_template_depth == 0
                     && n.children[0]->children.empty()
-                    && !n.text.empty()
-                    && synthesis_can_rebuild(n)) {
+                    && !n.text.empty()) {
                     if (in_member_specialization         // a body of this instance alone
                         || st.closures_of_instances.count(std::string(n.text))) {
                         own_closure = true;

@@ -1,0 +1,45 @@
+// [expr.prim.lambda.closure]/5: the call operator of `[] static {...}` is a static member of the
+// closure. A lambda in a template that names what depends on it has a closure of its own in each
+// instance; a static one did not, so that `T` had no type in it, and a member of the class was the
+// one of the class template, or of the scope around a specialization.
+constexpr int k = 70;
+struct Base { static constexpr int k = 5; static int f() { return 5; } };
+int f() { return 70; }
+
+template <class T> int size() { return [] static { return int(sizeof(T)); }(); }
+template <class T> int parameter() { return [](int i) static { T x = 300; return int(x) + i; }(1); }
+template <class T> int generic() { return [](auto i) static { T x = 300; return int(x) + int(i); }(1L); }
+template <class T> int with_a_list() { return []<class U>(U i) static { T x = 300; return int(x) + int(i); }(1); }
+template <class T> int pointer() { int (*q)(int) = [](int i) static { return i * int(sizeof(T)); }; return q(2); }
+template <class T> int result() { return int([](T i) static -> T { return i + 1; }(T(300))); }
+template <class T> int nested() { return [] static { return [](int i) static { return i + int(sizeof(T)); }(1); }(); }
+template <class T> int local() { struct L { T t; }; return [](L l) static { return int(l.t) + int(sizeof(L)); }(L{T(1)}); }
+template <class T> int named() { auto g = [](int i) static noexcept { return i + int(sizeof(T)); }; return noexcept(g(1)) ? g(1) + g.operator()(2) : 0; }
+
+template <class T> struct C {
+    static constexpr int n = sizeof(T);
+    int m = [] static { return n; }();
+    int member() { return [] static { return n; }(); }
+};
+template <class T> struct S;
+template <> struct S<int> : Base {
+    int constant() { return [] static { return k; }(); }
+    int function() { return [](auto i) static { return i + f(); }(1); }
+};
+
+int main() {
+    if (size<char>() != 1 || size<int>() != 4) return 50;
+    if (parameter<unsigned char>() != 45 || parameter<int>() != 301) return 51;
+    if (generic<unsigned char>() != 45 || generic<int>() != 301) return 52;
+    if (with_a_list<unsigned char>() != 45 || with_a_list<int>() != 301) return 53;
+    if (pointer<char>() != 2 || pointer<int>() != 8) return 54;
+    if (result<unsigned char>() != 45 || result<int>() != 301) return 55;
+    if (nested<char>() != 2 || nested<int>() != 5) return 56;
+    if (local<char>() != 2 || local<int>() != 5) return 57;
+    if (named<char>() != 5 || named<int>() != 11) return 58;
+    if (C<char>().m != 1 || C<int>().m != 4) return 59;
+    if (C<char>().member() != 1 || C<int>().member() != 4) return 60;
+    if (S<int>().constant() != 5) return 61;
+    if (S<int>().function() != 6) return 62;
+    return 42;
+}

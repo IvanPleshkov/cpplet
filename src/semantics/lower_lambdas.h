@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <cstdint>
+#include <string_view>
 
 struct Node;
 class SymbolTable;
@@ -52,17 +53,23 @@ void record_lambda_static_copies(const Node& orig, const Node& copy,
 // The call operator of a lambda with an explicit template-parameter
 // list (`[]<class U>(U u)`) is a member TEMPLATE of the closure
 // ([expr.prim.lambda.closure]/4): wrap the synthesised `operator()` in
-// a TemplateDecl over a deep copy of `tparams`; a null `tparams` hands
-// `op` back unchanged. ONE shape for both closure builders — the
+// a TemplateDecl over a deep copy of `tparams`, if there is one. A
+// `static` lambda has a static call operator (/5), inside of the
+// template head. ONE shape for both closure builders — the
 // primary closure (`build_closure_class` here) and the per-instance
 // closure of a lambda inside a template instance (instantiate.cpp
 // `synthesize_for_lambda`). `auto` parameters are not this helper's:
 // they become template parameters through
 // `abbreviate_function_templates` (the pass, for the primary) /
 // `abbreviate_function_template` (one declaration, for the copy).
-std::unique_ptr<Node> wrap_call_operator_template(std::unique_ptr<Node> op,
-                                                  const Node* tparams,
-                                                  const Node& le);
+std::unique_ptr<Node> wrap_call_operator(std::unique_ptr<Node> op, const Node* tparams, const Node& le);
+
+// The explicit object parameter of a lambda, `this auto&& self` ([dcl.fct]/6), if `params` begins
+// with one: it is taken out, since a call gives no argument for it, and comes back as the
+// declaration `closure& self = *this;` that the body of the call operator begins with.
+// `const_object`: the operator is const for it. Both closure builders ask.
+std::unique_ptr<Node> take_explicit_object(Node& params, std::string_view closure,
+                                           const Node& lambda, bool& const_object);
 
 // [expr.prim.lambda.closure]: no lambda-capture and no explicit object
 // parameter. Asked by both primary and per-instance closure builders.
