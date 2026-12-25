@@ -570,11 +570,14 @@ public:
     constexpr basic_const_iterator(I i) : current_(static_cast<I&&>(i)) {}
     template<class U>
         requires convertible_to<U, I>
-    constexpr basic_const_iterator(basic_const_iterator<U> u) { throw 0; }
+    constexpr basic_const_iterator(basic_const_iterator<U> u) : current_(static_cast<basic_const_iterator<U>&&>(u).base()) {}
     constexpr const I& base() const& noexcept { return current_; }
     constexpr I base() && { return static_cast<I&&>(current_); }
-    constexpr iter_const_reference_t<I> operator*() const { throw 0; }
-    constexpr const auto* operator->() const requires is_lvalue_reference_v<iter_reference_t<I>> { throw 0; }
+    constexpr iter_const_reference_t<I> operator*() const { return static_cast<iter_const_reference_t<I>>(*current_); }
+    constexpr const auto* operator->() const requires is_lvalue_reference_v<iter_reference_t<I>> {
+        if constexpr (is_pointer_v<I>) return static_cast<const value_type*>(current_);
+        else return static_cast<const value_type*>(addressof(*current_));
+    }
     constexpr basic_const_iterator& operator++() { ++current_; return *this; }
     constexpr void operator++(int) { ++*this; }
     constexpr basic_const_iterator operator++(int) requires forward_iterator<I> { auto t = *this; ++*this; return t; }
@@ -582,24 +585,24 @@ public:
     constexpr basic_const_iterator operator--(int) requires bidirectional_iterator<I> { auto t = *this; --*this; return t; }
     constexpr basic_const_iterator& operator+=(difference_type n) requires random_access_iterator<I> { current_ += n; return *this; }
     constexpr basic_const_iterator& operator-=(difference_type n) requires random_access_iterator<I> { current_ -= n; return *this; }
-    constexpr iter_const_reference_t<I> operator[](difference_type) const requires random_access_iterator<I> { throw 0; }
+    constexpr iter_const_reference_t<I> operator[](difference_type n) const requires random_access_iterator<I> { return static_cast<iter_const_reference_t<I>>(current_[n]); }
     template<sentinel_for<I> S>
-    friend constexpr bool operator==(const basic_const_iterator&, const S&) { throw 0; }
-    friend constexpr auto operator<=>(const basic_const_iterator&, const basic_const_iterator&) requires random_access_iterator<I> { throw 0; }
+    friend constexpr bool operator==(const basic_const_iterator& x, const S& s) { return x.current_ == s; }
+    friend constexpr auto operator<=>(const basic_const_iterator& x, const basic_const_iterator& y) requires random_access_iterator<I> { return x.current_ <=> y.current_; }
     friend constexpr basic_const_iterator operator+(basic_const_iterator i, difference_type n) requires random_access_iterator<I> { i += n; return i; }
     friend constexpr basic_const_iterator operator+(difference_type n, basic_const_iterator i) requires random_access_iterator<I> { i += n; return i; }
     friend constexpr basic_const_iterator operator-(basic_const_iterator i, difference_type n) requires random_access_iterator<I> { i -= n; return i; }
-    friend constexpr difference_type operator-(const basic_const_iterator&, const basic_const_iterator&) { throw 0; }
+    friend constexpr difference_type operator-(const basic_const_iterator& x, const basic_const_iterator& y) { return x.current_ - y.current_; }
 };
 
 // https://en.cppreference.com/w/cpp/iterator/const_iterator (C++23)
 template<input_iterator I>
-using const_iterator = conditional_t<requires { typename iter_reference_t<I>; } && false, I, basic_const_iterator<I>>;
+using const_iterator = conditional_t<is_same_v<iter_const_reference_t<I>, iter_reference_t<I>>, I, basic_const_iterator<I>>;
 template<class S>
 using const_sentinel = S;
 // https://en.cppreference.com/w/cpp/iterator/make_const_iterator (C++23)
 template<input_iterator I>
-constexpr basic_const_iterator<I> make_const_iterator(I i) { return basic_const_iterator<I>{static_cast<I&&>(i)}; }
+constexpr const_iterator<I> make_const_iterator(I i) { return static_cast<I&&>(i); }
 template<class S>
 constexpr S make_const_sentinel(S s) { return s; }
 

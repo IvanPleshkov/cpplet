@@ -1,0 +1,54 @@
+// [temp.local]/1, [class.pre]/2: in a member of a class template the bare name of the
+// class is the instance, for a template with a requires-clause, too.
+template <class T> concept Inc = requires(T t) { ++t; };
+namespace n {
+template <Inc I> class A {                      // a type-constraint
+    I cur{};
+public:
+    constexpr A(I i) : cur(i) {}
+    constexpr A& operator+=(int k) { cur += k; return *this; }
+    constexpr A& set(const A& o) { cur = o.cur; return *this; }
+    constexpr A next() const { A r = *this; r += 1; return r; }
+    constexpr I base() const { return cur; }
+    friend constexpr A operator+(A a, int k) requires Inc<I> { a += k; return a; }
+    A* self() { return this; }
+    A* link = nullptr;
+};
+template <class T> requires (sizeof(T) > 1) struct B {   // a requires-clause
+    T v;
+    B& add(T x) { v += x; return *this; }
+    static B make(T x) { return B{x}; }
+    template <class U> B& from(const B<U>& o) { v = T(o.v); return *this; }
+    using Self = B;
+};
+template <class T> struct P { static constexpr int k = 1; };
+template <class T> requires Inc<T> struct P<T*> {        // a constrained partial specialization
+    static constexpr int k = 2;
+    T* p;
+    P& step() { ++p; return *this; }
+    P copy() const { return *this; }
+};
+namespace in { template <class T, int N> requires (N > 0) struct D { T a[N]{}; D& put(int i, T x) { a[i] = x; return *this; } }; }
+}
+int main() {
+    int a[3] = {1, 42, 7};
+    n::A<int*> i(a);
+    i += 1;
+    if (*i.base() != 42) return 50;
+    if (*(i + 1).base() != 7) return 51;
+    if (*n::A<int*>(a).next().base() != 42) return 52;
+    n::A<int*> j(a);
+    if (*j.set(i).base() != 42 || j.self() != &j) return 53;
+    j.link = &i;
+    if (*j.link->base() != 42) return 54;
+    n::B<int> b{1};
+    if (b.add(2).add(3).v != 6 || n::B<long long>::make(5).add(1).v != 6) return 55;
+    if (b.from(n::B<short>{9}).v != 9) return 56;
+    n::B<int>::Self s = b;
+    if (s.add(1).v != 10 || b.v != 9) return 57;
+    n::P<int*> p{a};
+    if (p.k != 2 || *p.step().p != 42 || *p.copy().step().p != 7 || *p.p != 42) return 58;
+    n::in::D<int, 2> d;
+    if (d.put(0, 3).put(1, 4).a[1] != 4) return 59;
+    return 42;
+}

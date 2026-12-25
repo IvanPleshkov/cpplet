@@ -1,0 +1,51 @@
+// [const.iterators]: std::const_iterator<I> is `I` for a constant iterator and
+// basic_const_iterator<I> otherwise, whose elements are const.
+#include <iterator>
+#include <type_traits>
+#include <vector>
+#include <compare>
+
+struct P { int x; int y; };
+
+int main() {
+    using CI = std::const_iterator<int*>;
+    static_assert(std::is_same_v<CI, std::basic_const_iterator<int*>>);
+    static_assert(std::is_same_v<std::const_iterator<const int*>, const int*>);
+    static_assert(std::is_same_v<std::const_iterator<std::vector<int>::const_iterator>, std::vector<int>::const_iterator>);
+    static_assert(std::is_same_v<decltype(*std::declval<CI&>()), const int&>);
+    static_assert(std::is_same_v<decltype(std::declval<CI&>()[0]), const int&>);
+
+    int a[4] = {1, 42, 7, 9};
+    CI i(a);
+    if (*i != 1) return 50;
+    if (*(i + 1) != 42 || *(1 + i) != 42) return 51;
+    i += 2;
+    if (*i != 7 || i[1] != 9) return 52;
+    i -= 1;
+    if (*i != 42 || *(i - 1) != 1) return 53;
+    ++i;
+    if (*i-- != 7 || *i != 42) return 54;
+    if (*i++ != 42 || i.base() != a + 2) return 55;
+    a[2] = 70;                                  // the element, not a copy
+    if (*i != 70 || &*i != a + 2) return 56;
+
+    CI b(a), e(a + 4);
+    if (e - b != 4 || b == e || !(b == CI(a))) return 57;
+    if (!(b < e) || !(e > b) || !(b <= b) || (b <=> e) >= 0) return 58;
+    if (b == a + 1 || !(b == a + 0)) return 59;     // against a sentinel of I
+    int sum = 0;
+    for (; b != e; ++b) sum += *b;
+    if (sum != 1 + 42 + 70 + 9) return 60;
+
+    P p[2] = {{1, 2}, {3, 4}};
+    std::basic_const_iterator<P*> q(p);
+    if (q->x != 1 || (q + 1)->y != 4) return 61;
+    static_assert(std::is_same_v<decltype(q.operator->()), const P*>);
+
+    std::vector<int> v{5, 6, 7};
+    auto c = std::make_const_iterator(v.begin());
+    static_assert(std::is_same_v<decltype(c), std::basic_const_iterator<std::vector<int>::iterator>>);
+    if (*c != 5 || c[2] != 7) return 62;
+    static_assert(std::is_same_v<decltype(std::make_const_iterator(v.cbegin())), std::vector<int>::const_iterator>);
+    return 42;
+}

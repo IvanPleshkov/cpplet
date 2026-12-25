@@ -13560,9 +13560,10 @@ Instance* materialize_one(const Node& template_decl,
     // and lowers reference / value types of the bare name as
     // null-pointee.
     InjectedClassNameMap injected;
+    // A requires-clause may stand between the parameters and the class.
     if (template_decl.children.size() >= 2
-        && template_decl.children[1]
-        && template_decl.children[1]->kind == NodeKind::ClassDecl) {
+        && template_decl.children.back()
+        && template_decl.children.back()->kind == NodeKind::ClassDecl) {
         if (Declaration* primary =
                 st.primary_for_template_decl(&template_decl)) {
             if (primary->kind == DeclKind::Type && synth) {
