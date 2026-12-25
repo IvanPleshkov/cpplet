@@ -1,0 +1,26 @@
+// A constructor with two parameters and `int&` for the first: a conversion function of the
+// argument may return the lvalue ([dcl.init.ref]/5.1.2).
+template <class T> T&& dv() noexcept;
+int cell = 7;
+struct Other { int k = 1; };
+Other other;
+struct ToRef { operator int&() const { return cell; } operator Other&() const { return other; } };
+struct ToValue { operator int() const { return 1; } operator Other() const { return other; } };
+struct ToConst { operator const int&() const { return cell; } };
+struct K { int& r; K(int& x, int) : r(x) {} };
+struct O { Other& r; O(int, Other& x) : r(x) {} };
+template <class T, class... U> concept Paren = requires { T(dv<U>()...); };
+template <class T, class... U> concept Brace = requires { T{dv<U>()...}; };
+template <class T, class... U> concept New = requires { new T(dv<U>()...); };
+template <class T, class... U> concept All = Paren<T, U...> && Brace<T, U...> && New<T, U...> && __is_constructible(T, U...);
+template <class T, class... U> concept Some = Paren<T, U...> || Brace<T, U...> || New<T, U...> || __is_constructible(T, U...);
+
+int main() {
+    if (!All<K, ToRef, int> || !All<K, const ToRef&, int> || !All<O, int, ToRef> || !All<K, int&, int>) return 50;
+    if (Some<K, ToValue, int> || Some<K, ToConst, int> || Some<O, int, ToValue> || Some<K, int, int>) return 51;
+    if (Some<K, Other, int> || Some<K, Other&, int> || !All<O, int, Other&> || Some<O, int, const Other&>) return 52;
+    K k(ToRef(), 0);
+    k.r = 9;
+    if (cell != 9) return 53;
+    return 42;
+}

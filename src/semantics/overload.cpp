@@ -28294,6 +28294,17 @@ bool probe_construct(const Node& target_type,
                 if (p.is_ref && !p.unread && !a.unread) {
                     const bool cv_drop = (a.is_const && !p.is_const)
                                          || (a.is_volatile && !p.is_volatile);
+                    // A conversion function of another class may return the lvalue (5.1.2).
+                    if (arg_types.size() > 1 && !p.is_rvalue_ref && !p.is_const) {
+                        const Declaration* const sc = probe_resolve_class_decl(*src, st, scope);
+                        const Declaration* const dc = probe_resolve_class_decl(*dst, st, ctor->owning_scope);
+                        if (sc && sc != dc && sc->ast_node && sc->ast_node->kind == NodeKind::ClassDecl
+                            && !(dc && converts_to_base(sc, dc, st))
+                            && !class_has_no_conversion_function(*sc, 0, &st, st.instance_registry())) {
+                            converts = true;
+                            continue;
+                        }
+                    }
                     // ... nor (5.2) an lvalue of another fundamental type,
                     // which would need a temporary: `L(long&)` from `int&`.
                     if (!p.is_rvalue_ref && !p.is_const
