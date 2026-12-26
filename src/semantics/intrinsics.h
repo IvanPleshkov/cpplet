@@ -279,4 +279,13 @@ struct ConstructorFacts {
 };
 ConstructorFacts constructor_facts(const Declaration* cls, SymbolTable& st);
 
+// The destructor of the class ([class.dtor]).
+struct DestructorFacts {
+    bool known = false;
+    bool deleted = false;            // `= delete`, or defaulted and defined as deleted (/7)
+    bool declared_deleted = false;   // the former
+    KeywordId access = KeywordId::Public;
+};
+DestructorFacts destructor_facts(const Declaration* cls, SymbolTable& st);
+
 }  // namespace semantics

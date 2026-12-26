@@ -1235,6 +1235,11 @@ bool declares_constructor(const Declaration& member) {
 }
 }  // namespace
 
+bool destructor_provably_inaccessible(const Declaration& cls, KeywordId access, const Scope* from) {
+    return from && (access == KeywordId::Private || access == KeywordId::Protected)
+        && ctor_context_unprivileged(&cls, from);
+}
+
 bool selected_conversion_provably_inaccessible(const Declaration& member, const Scope* from) {
     const Scope* owner = member.owning_scope;
     while (owner && owner->kind == ScopeKind::TemplateParams) owner = owner->parent;

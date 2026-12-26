@@ -1,0 +1,57 @@
+// [class.dtor]/15: what destroys nothing is well-formed for a class whose destructor is deleted, and a destructor that is
+// not public is called by members, friends and, for a base class, by the class derived from it.
+#include <new>
+struct D { int v; D(int i) : v(i) {} ~D() = delete; };
+int ended = 0;
+class P {
+    ~P() { ++ended; }
+    friend struct Friend;
+    friend void of_a_friend();
+public:
+    int v;
+    P(int i) : v(i) {}
+    static P& one() { static P p(7); return p; }
+    static void end(P* p) { delete p; }
+    static int local() { P p(3); return p.v + P(4).v; }
+    void end() { delete this; }
+};
+struct Friend { P p; Friend() : p(1) {} ~Friend() {} };
+struct FriendOf { Friend f; };
+void of_a_friend() { P p(2); P(3); }
+
+class G { protected: ~G() { ++ended; } public: int g = 5; };
+struct Below : G { int b = 6; };
+struct Last final : private G { using G::g; ~Last() {} };
+
+union U { D d; int i; U() : i(9) {} ~U() {} };
+struct Within { union { D d; int i; }; Within() : i(8) {} ~Within() {} };
+
+template <class T> void never(T* p) { delete p; T t(1); }
+template <class T> struct Maybe { T* p; void end() { delete p; } ~Maybe() {} };
+template <bool B, class T> int chosen(T* p) {
+    if constexpr (B) { delete p; return 1; } else { return p->v; }
+}
+struct Refers { D& d; D* p; static D made; };
+unsigned long size() { return sizeof(D); }
+
+int main() {
+    D* const d = new D(4);
+    if (d->v != 4) return 50;
+    alignas(D) unsigned char room[sizeof(D)];
+    D* const at = new (room) D(5);
+    const D& r = *at;
+    if (r.v != 5 || size() != sizeof(int)) return 51;
+    if (P::one().v != 7 || P::local() != 7 || ended != 2) return 52;
+    P::end(new P(1));
+    (new P(1))->end();
+    if (ended != 4) return 53;
+    { FriendOf f; of_a_friend(); }
+    if (ended != 7) return 54;
+    { Below b; Last l; if (b.g + b.b + l.g != 16) return 55; }
+    if (ended != 9) return 56;
+    { U u; Within w; if (u.i + w.i != 17) return 57; }
+    { Maybe<D> m{d}; if (chosen<false>(m.p) != 4) return 58; }
+    Refers all{*d, at};
+    if (all.d.v + all.p->v != 9) return 59;
+    return 42;
+}

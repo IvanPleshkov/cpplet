@@ -390,6 +390,10 @@ bool class_is_lambda_closure(const Class* c);
 // (class_slot_check.cpp).
 void record_unrelated_class_slots(
     Module& m, const std::function<bool(const Class*)>& origin_unproven);
+// #1181 -- and for each destruction of an object whose destructor is deleted or not accessible
+// there (destructor_check.cpp). `declaration_of`: that of a variable.
+void record_invalid_destructions(
+    Module& m, SymbolTable& st, const std::function<const Declaration*(const ::Node&)>& declaration_of);
 // #3141 — [class.temporary]/6 and /4: of the temporaries a reference
 // declaration's initialiser materialises, only the one the reference
 // BINDS (or whose subobject it binds) is extended; every other one —
@@ -1218,6 +1222,8 @@ public:
         // (class_slot_check.cpp).
         record_unrelated_class_slots(
             *module_, [this](const Class* c) { return origin_unproven(c); });
+        record_invalid_destructions(
+            *module_, st_, [this](const Node& n) { return access_declaration_of(n); });
         verify_class_into_scalar_stores();     // always on — a class
                                                // object stored into a
                                                // non-class slot is an

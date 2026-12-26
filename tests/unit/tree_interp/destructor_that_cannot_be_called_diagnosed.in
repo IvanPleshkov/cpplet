@@ -1,0 +1,37 @@
+// [class.dtor]/15: a program that destroys an object is ill-formed if the destructor is deleted or not accessible there.
+struct D { D() {} D(int) {} D(const D&) {} ~D() = delete; int v = 0; };
+class P { ~P() {} public: P() {} P(int) {} };
+class G { protected: ~G() {} public: G() {} };
+struct M { M() {} D* p; private: ~M() = default; };
+struct Has { D d; };
+union Either { D d; int i; Either() : i(0) {} };
+struct Below : G { void f(G* g) { delete g; } void f(Below* b) { delete b; } };
+template <class T> struct Holds { T t; ~Holds() {} };
+template <class T> void drop(T* p) { delete p; }
+
+D global;
+static P stat[2];
+void variable() { D x; }
+void variables() { P x[2]; }
+void in_a_block() { { static M x; } }
+void of_a_member() { Has x; }
+void of_a_union() { Either x; }
+void a_temporary() { D(1); }
+int a_member_of_one() { return D(1).v; }
+void bound() { const P& r = P(1); }
+void deleted(D* p) { delete p; }
+void deleted(G* p) { delete p; }
+void deleted(Has* p) { delete[] p; }
+void called(P& p) { p.~P(); }
+D returned() { return 1; }
+void thrown() { throw D(1); }
+void caught() { try { } catch (D d) { } }
+D* several() { return new D[2]; }
+struct Whole { D d; Whole() {} };
+struct Part : D { ~Part() {} };
+struct Outside { P p; ~Outside(); };
+Outside::~Outside() {}
+void in_a_template(int* i, P* p) { drop(i); drop(p); }
+void in_a_class(Holds<D>* p) { delete p; }
+
+int main() { return 42; }

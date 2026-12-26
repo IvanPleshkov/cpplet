@@ -3494,6 +3494,7 @@ void Lowerer::collect_out_of_line_destructor(const Node& n) {
     }
     if (!dtor) return;
     fn_ast_to_ir_.emplace(NodeKey{&n}, dtor);
+    dtor->out_of_line_definition = &n;
     pending_bodies_.push_back({dtor, &n, cls});
 }
 
@@ -10810,7 +10811,7 @@ bool is_defined_on_use(const Function* f) {
     if (!f) return false;
     if (f->implicitly_declared) return true;
     // `~Q();` without a definition here: the body, made of the members of `Q`, is for those that call it.
-    if (f->is_destructor && f->ast_back && f->ast_back->kind == NodeKind::DtorDecl) return true;
+    if (f->is_destructor && f->ast_back && f->ast_back->kind == NodeKind::DtorDecl && !f->out_of_line_definition) return true;
     if (f->owning_class && f->ast_back
         && f->ast_back == f->owning_class->ast_back) {
         return true;                       // synthesised (implicit dtor)
@@ -11205,6 +11206,13 @@ void detail::ReachWalker::tree(const IrNode& n) {
             const TypePtr t = n.children[0]->type;
             live_type(n.int_value == 1 && t ? t->pointee : t);
         }
+        break;
+    case IrKind::Delete:        // the destructor of the static type, whatever runs ([class.dtor]/15)
+        if (n.int_value != 2 && !n.children.empty() && n.children[0] && n.children[0]->type
+            && n.children[0]->type->kind == TypeKind::Pointer && n.children[0]->type->pointee
+            && n.children[0]->type->pointee->kind == TypeKind::Struct && n.children[0]->type->pointee->class_def)
+            for (Function* fn : n.children[0]->type->pointee->class_def->methods)
+                if (fn && fn->is_destructor) root(fn);
         break;
     case IrKind::NsdmiInit:     // a ctor prologue evaluates the member's NSDMI
         reach_nsdmi(n.class_ref, n.field_index);

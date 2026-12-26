@@ -2006,7 +2006,7 @@ std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTab
         if (fn->is_deleted) return false;
         if ((access == KeywordId::Private
              || (access == KeywordId::Protected && accessible_from == KeywordId::Public))
-            && !(user && may_be_a_friend(*cls->ast_node, class_scope_of(*user)))) {
+            && user != cls && !(user && may_be_a_friend(*cls->ast_node, class_scope_of(*user)))) {
             return false;
         }
         if (!nothrow && !fn->is_defaulted) return true;   // #3012
@@ -8110,6 +8110,29 @@ ConstructorFacts constructor_facts(const Declaration* cls, SymbolTable& st) {
         if (op.declared && op.viable && op.defaulted && !op.eligible) result.defaulted_move_deleted = true;
         if (op.viable && op.defaulted && !op.trivial) result.move_trivial = false;
     }
+    return result;
+}
+
+DestructorFacts destructor_facts(const Declaration* cls, SymbolTable& st) {
+    DestructorFacts result;
+    const Node* const body = class_body_of(cls);
+    if (!body || cls->is_template || cls->is_dependent) return result;
+    const std::optional<bool> callable = class_nothrow_destructible(cls, st, 0, KeywordId::Public, false, cls);
+    if (!callable) return result;
+    result.known = true;
+    result.deleted = !*callable;
+    KeywordId access = default_member_access(*body);
+    std::size_t declared = 0;
+    for (const auto& child : body->children) {
+        if (child && child->kind == NodeKind::AccessSpec) access = child->keyword_id;
+        const Node* const fn = child ? peel_member(child.get()) : nullptr;
+        if (!fn || !is_dtor_node(*fn)) continue;
+        result.access = access;
+        result.declared_deleted = fn->is_deleted;
+        ++declared;
+    }
+    // Which of several prospective ones it is ([class.dtor]/4) is not asked here.
+    if (declared > 1) result.access = KeywordId::Public;
     return result;
 }
 

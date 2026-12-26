@@ -2,6 +2,7 @@
 
 #include <string_view>
 
+enum class KeywordId;
 struct Declaration;
 struct Node;
 struct Scope;
@@ -73,6 +74,8 @@ bool base_access_provably_invalid(const Declaration* derived,
     const Declaration* base, const Scope* from);
 
 bool selected_conversion_provably_inaccessible(const Declaration& member, const Scope* from);
+// The destructor of `cls`, which has this access, of a complete object of that class.
+bool destructor_provably_inaccessible(const Declaration& cls, KeywordId access, const Scope* from);
 
 // #2240 review — does class declaration `cls` declare a friend of ANY
 // shape (function, class, template, or an unfolded `friend …` token)?
