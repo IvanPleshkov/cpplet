@@ -1,0 +1,34 @@
+// [expr.static.cast]/1, [expr.const.cast]/1, [expr.comma]: the operand of a named cast is an expression, a comma
+// expression among them, also where the cast is an argument of a call.
+struct M {
+    int n;
+    M(int k) : n(k) {}
+    M(long, long) : n(9) {}
+};
+int count = 0;
+int step() { return ++count; }
+int one(int n) { return n; }
+int two(int a, int b) { return a * 10 + b; }
+
+int main() {
+    int x = 5;
+    const int c = 6;
+    int a[2] = {1, 2};
+    if (one(static_cast<int>(x, 1)) != 1) return 50;
+    if (one(static_cast<M>(x, 2).n) != 2) return 51;
+    if (one(static_cast<M>(step(), 3).n) != 3 || count != 1) return 52;
+    if (two(static_cast<int>(x, 1), static_cast<int>(a[0], a[1])) != 12) return 53;
+    if (one(static_cast<int>(step(), step(), count)) != 3) return 54;
+    if (one(const_cast<int&>(x, c)) != 6) return 55;
+    if (one(*reinterpret_cast<int*>(x, &a[1])) != 2) return 56;
+    if (two(1, static_cast<int>((x, 4))) != 14) return 57;
+    if (one(static_cast<M>(static_cast<int&&>(x), 8).n) != 8) return 58;
+    int n = static_cast<int>(x, 7);
+    if (n != 7) return 59;
+    M m = static_cast<M>(x, 3);
+    if (m.n != 3) return 60;
+    if (one(two(static_cast<int>(1, 2), 3)) != 23) return 61;
+    static_cast<int&>(a[1], x) = 11;
+    if (x != 11) return 62;
+    return 42;
+}

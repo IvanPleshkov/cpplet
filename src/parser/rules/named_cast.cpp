@@ -12,7 +12,9 @@ namespace {
 //
 // The arg wrapper may arrive as a `ParenGroup{single Expr}` (before
 // `paren-expr` runs at this level) or as a `ParenExpr` (after). We
-// accept both and extract the inner Expr.
+// accept both and extract the inner Expr. A `ParenGroup{ArgList}` is a
+// comma expression, `static_cast<T>(a, b)`: no call can take it, and
+// `comma-expr` leaves it alone among the arguments of an outer call.
 class NamedCastRule : public Rule {
 public:
     std::string_view name() const override { return "named-cast"; }
@@ -51,12 +53,23 @@ public:
                    && is_expr_kind(arg_wrap->children[0]->kind)) {
             ok = true;
         }
+        NodePtr comma;
+        if (!ok && arg_wrap->kind == NodeKind::ParenGroup && arg_wrap->children.size() == 1
+            && arg_wrap->children[0]->kind == NodeKind::ArgList && arg_wrap->children[0]->children.size() > 1) {
+            Node& list = *p.children[index_alive_offset(p, i, 4)]->children[0];
+            for (const auto& c : list.children)
+                if (!c || !is_expr_kind(c->kind)) return {};
+            comma = fresh(NodeKind::CommaExpr, list, list);
+            comma->children = std::move(list.children);
+            ok = true;
+        }
         if (!ok) return {};
 
         auto rep = fresh(NodeKind::NamedCast, *kw, *arg_wrap);
         rep->keyword_id = kw->keyword_id;
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
-        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 4)]->children[0]));
+        rep->children.push_back(comma ? std::move(comma)
+                                      : std::move(p.children[index_alive_offset(p, i, 4)]->children[0]));
         return {index_alive_offset(p, i, 4) + 1 - i, std::move(rep)};
     }
 };
