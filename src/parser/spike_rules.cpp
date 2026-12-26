@@ -280,6 +280,7 @@ RuleSet build_rules() {
     // expression-bearing template arguments). Reuse the skeleton's
     // pointer/reference composers under a shared type/parameter gate.
     // They must precede param-list and unary/binary expression rules.
+    rs.add(make_late_member_pointer_type_rule());
     rs.add(make_late_pointer_type_rule());
     rs.add(make_late_reference_type_rule());
     rs.add(make_param_list_rule());

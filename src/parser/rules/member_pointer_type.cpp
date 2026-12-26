@@ -96,8 +96,18 @@ public:
     }
 };
 
+// The same for a type that the main fixpoint composes, `In<1 + 2> C::*`.
+class LateMemberPointerTypeRule : public MemberPointerTypeRule {
+public:
+    std::string_view name() const override { return "late-member-pointer-type"; }
+};
+
 }  // namespace
 
 RulePtr make_member_pointer_type_rule() {
     return std::make_unique<MemberPointerTypeRule>();
+}
+
+RulePtr make_late_member_pointer_type_rule() {
+    return std::make_unique<LateMemberPointerTypeRule>();
 }

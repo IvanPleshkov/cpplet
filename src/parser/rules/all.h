@@ -114,6 +114,7 @@ RulePtr make_structured_binding_decl_rule();
 RulePtr make_designated_init_rule();
 RulePtr make_attribute_list_rule(bool gnu_only = false);
 RulePtr make_member_pointer_type_rule();
+RulePtr make_late_member_pointer_type_rule();
 RulePtr make_mem_init_list_rule();
 RulePtr make_func_call_rule();
 RulePtr make_binary_op_rule();

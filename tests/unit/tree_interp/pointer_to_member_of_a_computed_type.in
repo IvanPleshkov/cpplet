@@ -1,0 +1,24 @@
+// `In<1 + 2> C::* p`: the argument is an expression, so the type is there after its `C::*`.
+template <int N> struct In { int v = N; };
+struct C { In<3> a; const In<3> b; In<3>* c = &a; In<-1> d; };
+In<1 + 2> C::* p = &C::a;
+const In<1 + 2> C::* q = &C::b;
+In<1 + 2>* C::* r = &C::c;
+In<-1> C::* s = &C::d;
+using Alias = In<1 + 2> C::*;
+int read(In<1 + 2> C::* m, const C& c) { return (c.*m).v; }
+int unnamed(In<1 + 2> C::*) { return 7; }
+template <class T> struct Of { static constexpr int v = 1; };
+template <class T, class U> struct Of<T U::*> { static constexpr int v = sizeof(T) == sizeof(In<3>) ? 2 : 3; };
+template <int N> int in_a_template(const C& c) { In<N + 1> C::* m = &C::a; return (c.*m).v; }
+
+int main() {
+    C c;
+    if ((c.*p).v != 3 || (c.*q).v != 3 || (c.*r)->v != 3 || (c.*s).v != -1) return 50;
+    In<2 + 1> C::* local = &C::a;
+    Alias alias = local;
+    if ((c.*alias).v != 3 || read(local, c) != 3 || unnamed(local) != 7) return 51;
+    if (Of<In<1 + 2> C::*>::v != 2 || sizeof(In<1 + 2> C::*) != sizeof(local)) return 52;
+    if (in_a_template<2>(c) != 3) return 53;
+    return 42;
+}

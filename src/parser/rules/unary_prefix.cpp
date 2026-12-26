@@ -69,6 +69,8 @@ public:
         if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Ellipsis)) {
             return {};
         }
+        // `B<1 + 2> C::* p;`: the `*` of a pointer to member.
+        if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::ScopeResolution)) return {};
         // The list of a template-id that is not folded yet (angle_roles.h):
         // `vt<1 | 2> * n`, `B<1 | 2>& r`.
         if (follows_operand_with_raw_list(p, i)) return {};
