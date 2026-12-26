@@ -1,0 +1,47 @@
+// [over.match.oper]/3.4: `m < c` calls `operator<=>` itself, so a parameter
+// taken by value is initialized once. A class with a deleted copy
+// constructor is a valid parameter of an `operator<=>` that is declared.
+#include <compare>
+struct C {
+    static inline int copies = 0;
+    int a = 1;
+    C() {}
+    C(const C& o) : a(o.a) { ++copies; }
+};
+struct M { int operator<=>(C) const { return -1; } } m;
+struct F { friend int operator<=>(const F&, C) { return -1; } } f;
+template <class T> struct G { int operator<=>(T) const { return -1; } };
+struct H : M {} h;
+struct S {
+    std::strong_ordering operator<=>(C) const { return std::strong_ordering::less; }
+} s;
+struct Pinned {
+    Pinned() {}
+    Pinned(int, int) {}
+    Pinned(const Pinned&) = delete;
+};
+struct N {
+    int operator<=>(const short&) const { return 1; }
+    int operator<=>(Pinned) const { return 2; }
+} n;
+int counted(bool value) {
+    const int copies = C::copies;
+    C::copies = 0;
+    return value ? copies : -1;
+}
+
+int main() {
+    C c;
+    G<C> g;
+    if (counted(m < c) != 1) return 50;
+    if (counted(c > m) != 1) return 51;
+    if (counted(f < c) != 1) return 52;
+    if (counted(g < c) != 1) return 53;
+    if (counted(h < c) != 1) return 54;
+    if (counted(m <= c) != 1) return 55;
+    if (counted(!(m >= c)) != 1) return 56;
+    if (counted(s < c && s <= c && !(s > c) && !(s >= c)) != 4) return 57;
+    if ((n <=> short(1)) != 1 || !(n > short(1))) return 58;
+    if ((n <=> Pinned()) != 2 || !(n > Pinned())) return 59;
+    return 42;
+}

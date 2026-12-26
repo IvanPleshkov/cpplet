@@ -5,6 +5,7 @@
 #include "semantics/ast_helpers.h"
 #include "parser/ast.h"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <string>
@@ -55,6 +56,20 @@ bool is_user_spaceship_decl(const Node& outer) {
     const Node& name = *n.children[1];
     return name.kind == NodeKind::OperatorName
         && name.punct_id == PunctuatorId::Spaceship;
+}
+
+// Does the `<=>` take an object by value? A function that passes its own parameter on would copy the
+// operand twice, and `a < b` is `(a <=> b) < 0` with one ([over.match.oper]/8): the comparison itself
+// is rewritten where it is written.
+bool takes_an_object_by_value(const Node& outer) {
+    const Node& n = *unwrap_modifier_list(outer);
+    const Node* const params = n.children.size() > 2 ? n.children[2].get() : nullptr;
+    return params && std::any_of(params->children.begin(), params->children.end(), [](const NodePtr& p) {
+        const Node* const type = p && p->kind == NodeKind::ParamDecl && !p->children.empty()
+            ? ast_helpers::peel_cv(p->children[0].get()) : nullptr;
+        return type && type->kind != NodeKind::ReferenceType && type->kind != NodeKind::BuiltinType
+            && type->kind != NodeKind::PointerType;
+    });
 }
 
 // `friend bool operator== = default;` (or member form) without a
@@ -1290,7 +1305,7 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
         if (!c) continue;
         if (is_spaceship_decl(*c)) {
             spaceship_positions.push_back(k);
-        } else if (is_user_spaceship_decl(*c)) {
+        } else if (is_user_spaceship_decl(*c) && !takes_an_object_by_value(*c)) {
             user_spaceship_positions.push_back(k);
         } else if (is_equality_default_decl(*c)) {
             equality_only_positions.push_back(k);
