@@ -1,0 +1,63 @@
+// [dcl.init.general]/9, [class.default.ctor]/2: `T()`, `new T` and `T x{}` call the default constructor, which is deleted
+// where a member or a base has none that can be called, whether it is implicit or defaulted.
+struct K { K() = delete; K(int); };
+class P { P(); public: P(int); };
+struct Holds { K k; };
+struct Defaulted { K k; Defaulted() = default; Defaulted(const Defaulted&) = default; };
+struct Base : K {};
+struct Virtual : virtual K {};
+struct Elements { K k[2]; };
+struct OfPrivate { P p; };
+struct DerivedOfPrivate : P {};
+struct Constant { const int c; Constant() = default; Constant(int n) : c(n) {} };
+struct Refers { int& r; Refers() = default; Refers(int& n) : r(n) {} };
+union Either { K k; int i; };
+struct WithUnion { union { K k; int i; }; };
+struct NotUsed { ~NotUsed() = delete; };
+struct Needs { Needs(int); };
+template <class T> void made() { T(); }
+template <class T> void not_called() { T(); }
+template <class T> struct In { K k; T t; };
+using Reference = int&;
+
+struct Member {
+    Holds h;
+    Defaulted d;
+    Member() : h(),
+        d() {}
+};
+
+int main() {
+    K();
+    Needs();
+    Holds();
+    Defaulted();
+    Base();
+    Virtual();
+    Elements();
+    OfPrivate();
+    DerivedOfPrivate();
+    Constant();
+    Refers();
+    Either();
+    WithUnion();
+    In<int>();
+    Reference();
+    Defaulted a;
+    Defaulted b{};
+    static Defaulted c;
+    Defaulted d[2];
+    OfPrivate e[2];
+    Virtual f;
+    new Defaulted;
+    new Defaulted();
+    new Defaulted{};
+    new Base;
+    new Base();
+    new DerivedOfPrivate();
+    new Virtual();
+    new Constant;
+    new Defaulted[2];
+    made<Holds>();
+    return 42;
+}

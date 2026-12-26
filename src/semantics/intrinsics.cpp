@@ -2115,10 +2115,11 @@ bool type_lacks_default_init(const Node& type, SymbolTable& st, const Scope* sco
 // `constant`: a const object, which a class without a user-provided default constructor
 // initializes only when it leaves no member without a value ([dcl.init.general]/8). `waits` is
 // set where the answer false may change: a specialization is not materialized yet. `initialized`: the base
-// whose constructor `cls` inherits and calls; it asks for the other parts of the object.
+// whose constructor `cls` inherits and calls; it asks for the other parts of the object. `missing`: each constructor
+// takes an argument.
 bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth, bool constant,
                               const Declaration* user, bool is_base, bool* waits,
-                              const Declaration* initialized = nullptr) {
+                              const Declaration* initialized = nullptr, bool* missing = nullptr) {
     const Node* const body = class_body_of(cls);
     if (!body || depth > 32 || cls->is_template || cls->template_decl_node) return false;
     if (is_closure_class_decl(*cls->ast_node)) {   // [expr.prim.lambda.closure]/15
@@ -2176,12 +2177,13 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
     }
     if (declared && !chosen) {
         initialized = base_of_inherited_default_constructor(*cls, st);
+        if (missing) *missing = !initialized;
         if (!initialized) return true;
     }
     if (chosen) {
         if (chosen->is_deleted) return true;
         if ((chosen_access == KeywordId::Private || (chosen_access == KeywordId::Protected && !is_base))
-            && !(user && may_be_a_friend(*cls->ast_node, class_scope_of(*user)))) return true;
+            && user != cls && !(user && may_be_a_friend(*cls->ast_node, class_scope_of(*user)))) return true;
         // `X<T>::X() = default;` outside the class is user-provided ([dcl.fct.def.default]/5); the instance
         // has it as a definition.
         if (!chosen->is_defaulted || chosen->kind == NodeKind::CtorDef) return false;
@@ -2893,12 +2895,17 @@ const char* default_initialization_error(const Node& type, bool const_rule, Symb
     const Declaration* const cls = any ? class_instance_for_type(*t, st, scope, st.instance_registry()) : nullptr;
     if (!cls || waits) return nullptr;
     const Node* const body = class_body_of(cls);
-    const bool declares = !body || std::any_of(body->children.begin(), body->children.end(), [](const NodePtr& m) {
+    if (!body) return nullptr;
+    const bool declares = std::any_of(body->children.begin(), body->children.end(), [](const NodePtr& m) {
         const Node* const fn = m ? peel_member(m.get()) : nullptr;
         const Node* const plain = fn && fn->kind == NodeKind::TemplateDecl ? template_wrapped_decl(*fn) : fn;
         return plain && is_ctor_node(*plain);
     });
-    return declares ? nullptr : "default-initialization calls an implicitly deleted default constructor";
+    if (!declares) return "default-initialization calls an implicitly deleted default constructor";
+    // One that is private is judged where it is called.
+    bool missing = false;
+    if (!class_lacks_default_init(cls, st, 0, false, /*user=*/cls, false, &waits, nullptr, &missing) || waits) return nullptr;
+    return missing ? kNoDefaultConstructor : kDeletedDefaultConstructor;
 }
 
 std::optional<bool> destructor_callable(const Node& type, SymbolTable& st, const Scope* scope,

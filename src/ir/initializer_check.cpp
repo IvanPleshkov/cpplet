@@ -8,10 +8,12 @@
 #include "ir/lower.h"
 #include "ir/lower_internal.h"
 #include "parser/ast.h"
+#include "semantics/aggregate.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
+#include "semantics/operand_validity.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -62,9 +64,11 @@ struct InitializerCheck {
         const bool braced = init->kind == NodeKind::InitList;
         const ::Node* const bare = ast_helpers::peel_cv(peel_type_alias_chain(
             ast_helpers::peel_cv(written), st, s, st.instance_registry()));
-        if (!bare || bare->kind == NodeKind::ReferenceType || (!braced && init->children.empty())) return;
+        if (!bare) return;
         const Declaration* const cls = class_decl_for_type(*bare, st, s, st.instance_registry());
         const bool aggregate = bare->kind == NodeKind::ArrayType || semantics::is_aggregate_class(cls);
+        if (init->children.empty() && !(braced && aggregate)) return value_initialized(*at, *bare, s, braced);
+        if (bare->kind == NodeKind::ReferenceType) return;
         // Where a constructor makes the object, the call of it has been resolved.
         if (!aggregate && !is_initializer_list(*bare, st, s)) return;
         ::Node made;
@@ -82,6 +86,16 @@ struct InitializerCheck {
                             + " from this initializer");
         else if (error)
             report(*at, error);
+    }
+
+    // `T()`, `new T`, `T x{}`: only a default constructor makes the object ([dcl.init.general]/7, /9), and nothing a
+    // reference. A class without one takes `{}` for an empty std::initializer_list ([dcl.init.list]/3.6).
+    void value_initialized(const ::Node& at, const ::Node& type, const Scope* s, bool braced = false) {
+        if (type.kind == NodeKind::ReferenceType)
+            return braced ? void() : report(at, "a reference is initialized without a value");
+        if (type.kind == NodeKind::NameRef && type.text.substr(0, 12) == "__CoroFrame_") return;
+        const char* const error = semantics::default_initialization_error(type, /*const_rule=*/false, st, s);
+        if (error && !(braced && error == semantics::kNoDefaultConstructor)) report(at, error);
     }
 
     // `returned`: what the function around `n` returns, null where that is not written.
@@ -104,6 +118,7 @@ struct InitializerCheck {
         case NodeKind::NewExpr: {
             const std::size_t at = n.is_pack ? 1 : 0;   // behind the arguments of a placement
             if (n.children.size() == at + 2) judge(child_at(n, at), child_at(n, at + 1), s);
+            else if (n.children.size() == at + 1 && child_at(n, at)) value_initialized(n, *child_at(n, at), s);
             break;
         }
         case NodeKind::ParamDecl:   // that of an instance is made where a call uses it

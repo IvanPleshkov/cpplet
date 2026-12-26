@@ -1,0 +1,48 @@
+// [dcl.init.general]/9, [dcl.init.list]/3: what makes an object without an argument.
+#include <initializer_list>
+struct K { K() = delete; K(int n) : v(n) {} int v; };
+struct Given { K k = 5; };
+struct GivenByOwn { K k; GivenByOwn() : k(6) {} };
+struct FromList { int n; FromList(std::initializer_list<int> l) : n(int(l.size())) {} };
+struct ListAndDeleted { int n; ListAndDeleted(int); ListAndDeleted(std::initializer_list<long> l) : n(7) {} };
+struct WithDefault { int n; WithDefault(int m = 8) : n(m) {} };
+struct Pack { int n; template <class... A> Pack(A...) : n(sizeof...(A)) {} };
+struct Inherits : WithDefault { using WithDefault::WithDefault; };
+class Own {
+    int n = 9;
+    Own() {}
+    friend struct Friend;
+public:
+    static int made() { return Own().n + (new Own)->n; }
+};
+struct Friend { static int made() { return Own().n; } };
+union FirstGiven { int i = 3; double d; };
+struct Constant { const int c = 4; };
+struct ConstantByOwn { const int c; ConstantByOwn() : c(2) {} };
+struct Plain { int a, b; };
+struct Abstract { virtual int f() = 0; };
+struct Concrete : Abstract { int f() override { return 11; } };
+struct NoCopy { NoCopy() {} NoCopy(const NoCopy&) = delete; int n = 12; };
+template <class T> T made() { return T(); }
+template <class T> int unused() { return T().v; }
+template <class T> int chosen() {
+    if constexpr (sizeof(T) == 1) return T().v;
+    else return 13;
+}
+using Array = int[2];
+enum class E { a, b };
+
+int main() {
+    if (Given().k.v != 5 || Given{}.k.v != 5 || (new Given)->k.v != 5 || (new Given())->k.v != 5) return 50;
+    if (GivenByOwn().k.v != 6 || (new GivenByOwn)->k.v != 6) return 51;
+    if (FromList{}.n != 0 || (new FromList{})->n != 0 || ListAndDeleted{}.n != 7) return 52;
+    if (WithDefault().n != 8 || Inherits().n != 8 || Pack().n != 0 || (new WithDefault)->n != 8) return 53;
+    if (Own::made() != 18 || Friend::made() != 9) return 54;
+    if (FirstGiven().i != 3 || Constant().c != 4 || ConstantByOwn().c != 2 || (new Constant)->c != 4) return 55;
+    if (Plain().b != 0 || (new Plain())->a != 0 || made<int>() != 0 || made<int*>() != nullptr) return 56;
+    if (Concrete().f() != 11 || NoCopy().n != 12 || chosen<K>() != 13) return 57;
+    if (Array{}[1] != 0 || int() != 0 || E() != E::a || made<const int>() != 0) return 58;
+    Given many[2];
+    GivenByOwn* more = new GivenByOwn[2];
+    return many[1].k.v == 5 && more[1].k.v == 6 ? 42 : 59;
+}

@@ -1,0 +1,33 @@
+<unknown>:38:14: error: calling a private constructor of class 'P'
+<unknown>:39:21: error: calling a private constructor of class 'P'
+<unknown>:60:5: error: an array new-expression of 'Defaulted' default-initializes elements its initializer does not cover, but 'Defaulted' has no default constructor ([expr.new]/24, [class.default.ctor])
+<unknown>:46:5: error: default-initialization calls a deleted default constructor
+<unknown>:48:12: error: default-initialization calls a deleted default constructor
+<unknown>:49:5: error: default-initialization calls a deleted default constructor
+<unknown>:50:5: error: no matching constructor for default-initialization of 'OfPrivate': it has no default constructor
+<unknown>:51:5: error: no matching constructor for default-initialization of 'Virtual': it has no default constructor
+<unknown>:52:5: error: default-initialization calls a deleted default constructor
+<unknown>:55:5: error: no matching constructor for default-initialization of 'Base': it has no default constructor
+<unknown>:59:5: error: default-initialization calls a deleted default constructor
+<unknown>:26:17: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:27:10: error: default-initialization calls a deleted default constructor
+<unknown>:31:6: error: default-initialization calls a deleted default constructor
+<unknown>:32:10: error: default-initialization of a class without a default constructor
+<unknown>:33:10: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:34:14: error: default-initialization calls a deleted default constructor
+<unknown>:35:9: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:36:12: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:37:13: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:40:13: error: default-initialization calls a deleted default constructor
+<unknown>:41:11: error: default-initialization calls a deleted default constructor
+<unknown>:42:11: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:43:14: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:44:12: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:45:14: error: a reference is initialized without a value
+<unknown>:47:16: error: default-initialization calls a deleted default constructor
+<unknown>:53:18: error: default-initialization calls a deleted default constructor
+<unknown>:54:18: error: default-initialization calls a deleted default constructor
+<unknown>:56:13: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:57:25: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:58:16: error: default-initialization calls an implicitly deleted default constructor
+<unknown>:18:35: error: default-initialization calls an implicitly deleted default constructor

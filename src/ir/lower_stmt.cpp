@@ -2848,8 +2848,12 @@ void Lowerer::report_invalid_default_init(const Node& var, const Node& written, 
     if (type->kind == TypeKind::Struct && (!cls || cls->incomplete || class_is_lambda_closure(cls)
                                            || cls->leaf.substr(0, 12) == "__CoroFrame_")) return;
     std::string text;
-    if (cls && callable_select::class_lacks_default_ctor(cls)) {
-        if (const_rule) return;
+    const char* const error = semantics::default_initialization_error(written, const_rule, st_, current_scope_);
+    const bool deleted = error == semantics::kDeletedDefaultConstructor;
+    bool unless_reported = deleted;   // where it is called there may be an error too
+    if (cls && !deleted && callable_select::class_lacks_default_ctor(cls)) {
+        if (const_rule && !error) return;
+        unless_reported = const_rule;
         text = "no matching constructor for default-initialization of '"
             + std::string(cls->name) + "': it has no default constructor";
     } else if (cls && const_rule
@@ -2859,13 +2863,13 @@ void Lowerer::report_invalid_default_init(const Node& var, const Node& written, 
         text = "default-initialization of an object of const type 'const "
             + std::string(cls->name)
             + "' without a user-provided default constructor";
-    } else if (const char* const error =
-                   semantics::default_initialization_error(written, const_rule, st_, current_scope_)) {
+    } else if (error) {
         text = error;
     } else {
         return;
     }
-    if (!deleted_call_reported_.insert(NodeKey{&var}).second) return;
+    if (deleted_call_reported_.count(NodeKey{&var})) return;
+    if (!unless_reported) deleted_call_reported_.insert(NodeKey{&var});
     Module::UntypedSite s;
     const DiagnosticLocation loc = diag_loc(var);
     s.line = loc.line;
@@ -2873,6 +2877,7 @@ void Lowerer::report_invalid_default_init(const Node& var, const Node& written, 
     s.tu_index = loc.tu_index;
     s.fn = fn;
     s.needs_use_proof = true;
+    s.unless_reported = unless_reported;
     s.text = std::move(text);
     module_->deferred_error_sites.push_back(std::move(s));
 }
