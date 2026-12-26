@@ -1,0 +1,16 @@
+// [dcl.init.list]/3.9, /3.10: a list of two makes no scalar, and what a list makes binds to no `int&` or `C&`.
+template <class T, class... A> constexpr bool list = requires(A... a) { T{static_cast<A&&>(a)...}; };
+template <class T, class... A> concept made_of = requires(A... a) { T{static_cast<A&&>(a)...}; };
+struct C { int a = 0; int b = 0; };
+using I = int;
+using K = const C;
+int main() {
+    if (list<int&, int&, int&> || list<const int&, int, int> || list<int&&, int, int> || list<I&, int, int>) return 50;
+    if (made_of<const I&, int, int> || made_of<int*&&, int*, int*> || made_of<int&, int>) return 51;
+    if (list<C&, int, int> || made_of<C&, int, int, int>) return 52;
+    if (!list<const C&, int, int> || !list<C&&, int, int> || !made_of<K&, int, int> || !made_of<C&&, int, int>) return 53;
+    if (!list<const int&, int> || !list<int&&, int> || !made_of<const int&> || !list<const C&, C&>) return 54;
+    if (list<const C&, int, int, int> || list<C&&, int*, int>) return 55;
+    const C& c = C{1, 2};
+    return c.b + 40;
+}

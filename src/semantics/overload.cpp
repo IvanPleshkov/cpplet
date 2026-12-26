@@ -37214,6 +37214,17 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
         && args.children[0]->kind == NodeKind::InitList;   // `T({…})`
     // `C&(x)` is the cast `(C&)x`, which operands_provably_refused judges.
     if (!braced && t->kind == NodeKind::ReferenceType) return of_list;
+    // `int&{1, 2}`, `C&{1, 2}`: a list of two makes no such object, or one that the reference does not bind ([dcl.init.list]/3).
+    if (t->kind == NodeKind::ReferenceType && args.children.size() > 1
+        && std::none_of(args.children.begin(), args.children.end(), [](const NodePtr& a) {
+               return !a || a->is_pack || a->kind == NodeKind::PackExpansion; })) {
+        const Node* const object = peel_type_alias_chain(ast_helpers::child_at(*t, 0), st, scope, registry);
+        const Node* const core = object ? peel_type_alias_chain(&strip_cv_ref(*object), st, scope, registry) : nullptr;
+        if (core && (core->kind == NodeKind::BuiltinType || core->kind == NodeKind::PointerType || core->kind == NodeKind::MemberPointerType
+                     || (t->punct_id == PunctuatorId::Amp && !value_category::is_const_qualified_type(object)
+                         && !value_category::is_const_qualified_type(core))))
+            return true;
+    }
     bool scalar = t->kind == NodeKind::PointerType || t->kind == NodeKind::MemberPointerType
         || (t->kind == NodeKind::BuiltinType && t->keyword_id != KeywordId::Void
             && t->keyword_id != KeywordId::Auto);
