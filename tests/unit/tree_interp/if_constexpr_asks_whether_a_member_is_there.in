@@ -1,0 +1,32 @@
+// Whether a class has a member is asked with a `requires` expression, a
+// concept or a partial specialization; the answer "no" stays a value of the
+// condition of an `if constexpr`. A discarded condition is not looked at.
+template <class A> struct Tr { using type = A; static constexpr bool yes = true; };
+struct Full { using gone = Full; static constexpr bool value = true; };
+template <> struct Tr<Full> { using gone = Full; static constexpr bool yes = false; };
+
+template <class T> concept has_gone = requires { typename T::gone; };
+template <class T> concept gone_value = T::gone::value;
+template <class T, class = void> struct with_gone { static constexpr bool value = false; };
+template <class T> struct with_gone<T, decltype(void(sizeof(typename T::gone)))> { static constexpr bool value = true; };
+
+template <class A> int by_requires() { if constexpr (requires { Tr<A>::gone::value; }) return 1; else return 2; }
+template <class A> int by_concept() { if constexpr (has_gone<Tr<A>>) return 1; else return 2; }
+template <class A> int by_atom() { if constexpr (gone_value<Tr<A>>) return 1; else return 2; }
+template <class A> int by_trait() { if constexpr (with_gone<Tr<A>>::value) return 1; else return 2; }
+template <class A> int discarded() {
+    if constexpr (Tr<A>::yes) return 2;
+    else if constexpr (Tr<A>::gone::value) return 1;
+    else return 3;
+}
+template <class A> int not_first() { if constexpr (!has_gone<Tr<A>>) return 2; else return 1; }
+
+int main() {
+    if (by_requires<int>() != 2 || by_requires<Full>() != 1) return 50;
+    if (by_concept<int>() != 2 || by_concept<Full>() != 1) return 51;
+    if (by_atom<int>() != 2 || by_atom<Full>() != 1) return 52;
+    if (by_trait<int>() != 2 || by_trait<Full>() != 1) return 53;
+    if (discarded<int>() != 2 || discarded<Full>() != 1) return 54;
+    if (not_first<int>() != 2 || not_first<Full>() != 1) return 55;
+    return 42;
+}

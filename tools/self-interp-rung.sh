@@ -318,6 +318,7 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/semantics/validate_narrowing.cpp
              src/semantics/validate_member_access.cpp
              src/semantics/validate_placeholders.cpp
+             src/semantics/validate_member_types.cpp
              src/target/target.cpp
              src/target/itanium_cxx_abi.cpp
              src/target/itanium_vtable.cpp
@@ -379,6 +380,7 @@ execute) probe=$probes/execute_program.cpp
              src/semantics/validate_narrowing.cpp
              src/semantics/validate_member_access.cpp
              src/semantics/validate_placeholders.cpp
+             src/semantics/validate_member_types.cpp
              src/target/target.cpp
              src/target/itanium_cxx_abi.cpp
              src/target/itanium_vtable.cpp

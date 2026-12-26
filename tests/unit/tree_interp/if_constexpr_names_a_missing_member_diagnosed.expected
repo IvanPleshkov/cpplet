@@ -1,0 +1,6 @@
+<unknown>:8:51: error: no type named 'gone' in 'Tr<int>'
+<unknown>:9:51: error: no member named 'gone' in 'Tr<int>'
+<unknown>:10:52: error: no member named 'gone' in 'Tr<int>'
+<unknown>:11:69: error: no member named 'gone' in 'Tr<int>'
+<unknown>:12:65: error: no member named 'gone' in 'Tr<int>'
+<unknown>:13:62: error: no member named 'gone' in 'Tr<int>'

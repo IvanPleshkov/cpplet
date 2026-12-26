@@ -50,6 +50,9 @@ struct ConstraintResult {
     bool satisfied = true;
     const Node* failed_at = nullptr;
     bool undecided = false;
+    // An atom that cannot be formed (`T::m` without such a member) is not satisfied
+    // ([temp.constr.atomic]/3). Outside a constraint it has no value at all.
+    bool ill_formed = false;
 };
 
 // Is `typename` written before `name`? The mark is on the first node of the name that was complete

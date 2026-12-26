@@ -7,6 +7,7 @@
 #include "ir/arith_conv.h"
 #include "ir/callable_select.h"
 #include "semantics/canonical_name.h"
+#include "semantics/validate_member_types.h"
 
 #include <algorithm>
 
@@ -5531,8 +5532,13 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
             return fa;
         }
     }
-    if (!d) return mark_overload_set(placeholder(n, "qualified-name: unresolved"),
-                                     qualified_function_candidates(n, nullptr));
+    if (!d) {
+        // `C<int>::m` in an instance, of a class without a member `m`.
+        if (auto missing = missing_member(n, MemberWanted::Any, st_, nullptr, reg_))
+            report_lowering_error(missing->at, std::move(missing->message));
+        return mark_overload_set(placeholder(n, "qualified-name: unresolved"),
+                                 qualified_function_candidates(n, nullptr));
+    }
     if (d->kind == DeclKind::Enumerator) {
         // `VI::e` with `using VI = V<int>;`: the pin set before there was `V<int>` is the enumerator
         // of the template, whose value may depend on its parameters.

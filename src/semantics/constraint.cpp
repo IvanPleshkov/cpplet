@@ -6044,7 +6044,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
         && has_decltype(expr)) {
         NodePtr named = deep_copy(expr);
         bool changed = false;
-        if (!name_parameter_types(named, mapping, pack_mapping, st, scope, changed)) return {false, &expr, false};
+        if (!name_parameter_types(named, mapping, pack_mapping, st, scope, changed)) return {false, &expr, false, true};
         if (changed) {
             ConstraintResult r = evaluate_constraint(*named, mapping, pack_mapping, st, scope);
             if (r.failed_at) r.failed_at = &expr;
@@ -6084,23 +6084,26 @@ ConstraintResult evaluate_constraint(const Node& expr,
     // also behind a `!`.
     if (expr.kind != NodeKind::RequiresExpr
         && !(expr.kind == NodeKind::TemplateId && is_concept_id_node(expr, scope))
-        && (names_missing_argument(expr, mapping, pack_mapping, st, scope)
-            || expression_names_ill_formed_type(expr, mapping, pack_mapping, st, scope)))
+        && names_missing_argument(expr, mapping, pack_mapping, st, scope))
         return {false, &expr, false};
+    if (expr.kind != NodeKind::RequiresExpr
+        && !(expr.kind == NodeKind::TemplateId && is_concept_id_node(expr, scope))
+        && expression_names_ill_formed_type(expr, mapping, pack_mapping, st, scope))
+        return {false, &expr, false, true};
     if (expr.kind == NodeKind::UnaryOp
         && expr.punct_id == PunctuatorId::LogicalNot
         && expr.children.size() == 1) {
         // `!E` is one atom: without a value of `E` it is not satisfied
         // ([temp.constr.atomic]/3).
-        if (names_member_of_scalar(expr, mapping)) return {false, &expr, false};
+        if (names_member_of_scalar(expr, mapping)) return {false, &expr, false, true};
         SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
         const bool known = sub.ok && sub.tree && !tree_has_dependent_name_ref(*sub.tree);
-        if (known && names_missing_member(*sub.tree, st, scope)) return {false, &expr, false};
+        if (known && names_missing_member(*sub.tree, st, scope)) return {false, &expr, false, true};
         // Nor is it where a `sizeof` in it has no value.
         if (known) {
             const NodePtr sizes = deep_copy(*sub.tree);
             if (!fold_sizeof_in_place(*sizes, st, parameter_scope_of_atom(expr, mapping, pack_mapping, st, scope),
-                                      mapping, pack_mapping)) return {false, &expr, false};
+                                      mapping, pack_mapping)) return {false, &expr, false, true};
         }
         auto r = evaluate_constraint(*expr.children[0], mapping,
                                        pack_mapping, st, scope);
@@ -6173,12 +6176,12 @@ ConstraintResult evaluate_constraint(const Node& expr,
         }
         // `T::template v<int>` where the class has no `v`: not satisfied
         // ([temp.constr.atomic]/3).
-        if (names_member_of_scalar(expr, mapping)) return {false, &expr, false};
+        if (names_member_of_scalar(expr, mapping)) return {false, &expr, false, true};
         if (expr.children[0] && expr.children[0]->kind == NodeKind::QualifiedName) {
             const SubstitutionResult sub =
                 substitute(*expr.children[0], mapping, pack_mapping, st.target_info());
             if (sub.ok && sub.tree && names_missing_member(*sub.tree, st, scope))
-                return {false, &expr, false};
+                return {false, &expr, false, true};
         }
         return eval_concept_id(expr, mapping, pack_mapping, st, scope);
     }
@@ -6267,7 +6270,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
         || (expr.kind == NodeKind::NamedCast && expr.keyword_id == KeywordId::StaticCast)
         || (expr.kind == NodeKind::CallExpr && !expr.children.empty() && expr.children[0]
             && expr.children[0]->kind == NodeKind::BuiltinType)) {
-        if (names_member_of_scalar(expr, mapping)) return {false, &expr, false};
+        if (names_member_of_scalar(expr, mapping)) return {false, &expr, false, true};
         // `sizeof(x)` over a function parameter: see
         // `replace_pinned_variable_sizeof`.
         NodePtr typed;
@@ -6281,7 +6284,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
             if (!fold_sizeof_in_place(*sub.tree, st,
                                       parameter_scope_of_atom(expr, mapping, pack_mapping, st, scope),
                                       mapping, pack_mapping))
-                return {false, &expr, false};
+                return {false, &expr, false, true};
             // `T::template v<int> == 2`, `v<T> == 2` where `v` is specialised.
             std::vector<const Node*> used;
             variable_templates_used(*sub.tree, st, scope, used);
@@ -6343,7 +6346,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
             }
             // `P::den` where the class has no such member: the atom is not
             // satisfied ([temp.constr.atomic]/3).
-            if (names_missing_member(*sub.tree, st, scope)) return {false, &expr, false};
+            if (names_missing_member(*sub.tree, st, scope)) return {false, &expr, false, true};
             if (!tree_has_dependent_name_ref(*sub.tree))
                 (void)request_qualifying_classes(*sub.tree, st);
         }

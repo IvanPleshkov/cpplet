@@ -7401,7 +7401,7 @@ bool constraint_condition_verdict(const Node& n, SymbolTable& st,
             // concept-ids. Reuse the constraint folder's three-valued
             // result; an unread member must not discard either arm.
             const ConstraintResult result = evaluate_constraint(n, {}, {}, st, scope);
-            if (result.undecided) return false;
+            if (result.undecided || result.ill_formed) return false;
             taken = result.satisfied;
             return true;
         }

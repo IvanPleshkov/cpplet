@@ -1,0 +1,17 @@
+// The condition of an `if constexpr` is no constraint: a name of a member that
+// the class does not have makes the program ill-formed ([class.qual],
+// [temp.res.general]), it does not make the condition false. The second branch
+// was taken in silence.
+template <class A> struct Tr { using type = A; static constexpr bool yes = true; };
+template <class T> struct is_large { static constexpr bool value = sizeof(T) > 4; };
+
+template <class A> int a() { if constexpr (Tr<A>::gone::value) return 1; else return 2; }
+template <class A> int b() { if constexpr (Tr<A>::gone) return 1; else return 2; }
+template <class A> int c() { if constexpr (!Tr<A>::gone) return 1; else return 2; }
+template <class A> int d() { if constexpr (is_large<typename Tr<A>::gone>::value) return 1; else return 2; }
+template <class A> int e() { if constexpr (Tr<A>::yes && Tr<A>::gone) return 1; else return 2; }
+template <class A> struct V { int f() { if constexpr (Tr<A>::gone) return 1; else return 2; } };
+// Never called: its body is not instantiated.
+template <class A> int never() { if constexpr (Tr<A>::gone) return 1; else return 2; }
+
+int main() { return a<int>() + b<int>() + c<int>() + d<int>() + e<int>() + V<int>().f(); }

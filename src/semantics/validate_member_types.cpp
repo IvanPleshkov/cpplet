@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -26,6 +27,20 @@ namespace {
 
 using ast_helpers::child_at;
 using ast_helpers::peel_cv;
+
+// `C::m`, or `C::m<int>`, a template-id with a qualified head.
+bool is_name(const Node& n) {
+    const Node* const head = n.kind == NodeKind::TemplateId ? child_at(n, 0) : &n;
+    return head && head->kind == NodeKind::QualifiedName && head->children.size() >= 2;
+}
+
+// Of a class that is only declared, `template <class T> struct Bad;`, others speak.
+bool is_defined(const Node& t, SymbolTable& st, const Scope* s, const InstanceRegistry& registry) {
+    const Declaration* const cls = class_instance_for_type(t, st, s, &registry);
+    return !cls || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl
+        || std::any_of(cls->ast_node->children.begin(), cls->ast_node->children.end(),
+                       [](const NodePtr& c) { return c && c->kind == NodeKind::ClassBody; });
+}
 
 class MemberTypes {
 public:
@@ -172,57 +187,9 @@ private:
                 if (c && c->kind == NodeKind::TemplateId) arguments(*c, s);
     }
 
-    // `C::m`, or `C::m<int>`, a template-id with a qualified head.
-    static bool is_name(const Node& n) {
-        const Node* const head = n.kind == NodeKind::TemplateId ? child_at(n, 0) : &n;
-        return head && head->kind == NodeKind::QualifiedName && head->children.size() >= 2;
-    }
-
     void name(const Node& written, MemberWanted wanted, const Scope* s) {
-        if (!is_name(written) || tree_has_dependent_name_ref(written)
-            || member_named(written, wanted, st_, s, nullptr, /*make_classes=*/false) != MemberAnswer::No) return;
-        const NodePtr copy = deep_copy(written.kind == NodeKind::TemplateId ? *written.children[0] : written);
-        if (written.kind == NodeKind::TemplateId) {
-            const NodePtr id = deep_copy(written);
-            id->children[0] = std::move(copy->children.back());
-            copy->children.back() = deep_copy(*id);
-        }
-        const Node& q = *copy;
-        // Which of the components is the first that names nothing?
-        auto path = std::make_unique<Node>();
-        path->kind = NodeKind::QualifiedName;
-        path->children.push_back(deep_copy(*q.children[0]));
-        for (std::size_t i = 1; i < q.children.size(); ++i) {
-            const Node& leaf = *q.children[i];
-            const NodePtr around = path->children.size() == 1 ? deep_copy(*path->children[0]) : deep_copy(*path);
-            path->children.push_back(deep_copy(leaf));
-            const bool last = i + 1 == q.children.size();
-            if (!last && member_named(*path, MemberWanted::Type, st_, s, nullptr, false) != MemberAnswer::No) continue;
-            if (!is_defined(*around, s)) return;
-            DiagnosticLocation loc;
-            loc.line = static_cast<std::uint32_t>(leaf.start_loc.line);
-            loc.column = static_cast<std::uint32_t>(leaf.start_loc.column);
-            loc.tu_index = leaf.tu_index;
-            if (diag_.has_error_at(loc)) return;
-            std::string in, what;
-            if (!canonical::spell(*around, in, st_.target_info())) in = "the class before it";
-            else in = "'" + in + "'";
-            const Node& id = leaf.kind == NodeKind::TemplateId && !leaf.children.empty() ? *leaf.children[0] : leaf;
-            what = "'" + std::string(id.text) + "'";
-            const bool other = member_named(*path, MemberWanted::Any, st_, s, nullptr, false) == MemberAnswer::Yes;
-            diag_.error(loc, other ? what + " in " + in + " is not a type"
-                                   : (wanted == MemberWanted::Any && last ? "no member named " : "no type named ")
-                                         + what + " in " + in);
-            return;
-        }
-    }
-
-    // Of a class that is only declared, `template <class T> struct Bad;`, others speak.
-    bool is_defined(const Node& t, const Scope* s) const {
-        const Declaration* const cls = class_instance_for_type(t, st_, s, &registry_);
-        return !cls || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl
-            || std::any_of(cls->ast_node->children.begin(), cls->ast_node->children.end(),
-                           [](const NodePtr& c) { return c && c->kind == NodeKind::ClassBody; });
+        if (auto missing = missing_member(written, wanted, st_, s, registry_); missing && !diag_.has_error_at(missing->at))
+            diag_.error(missing->at, std::move(missing->message));
     }
 
     // An object of the type `t` is made: the members of its class are declared.
@@ -262,6 +229,50 @@ private:
 };
 
 }  // namespace
+
+std::optional<MissingMember> missing_member(const Node& written, MemberWanted wanted, SymbolTable& st, const Scope* s,
+                                            const InstanceRegistry& registry) {
+    // `B::operator=(o)` may name the implicit one ([class.copy.assign]/2), and `B::operator==(o)` the
+    // one that comes with a defaulted `<=>` ([class.compare.default]/5).
+    const std::string_view leaf_name = ast_helpers::member_function_name(written).leaf->text;
+    if (leaf_name == "operator=" || leaf_name == "operator==") return std::nullopt;
+    if (!is_name(written) || tree_has_dependent_name_ref(written)
+        || member_named(written, wanted, st, s, nullptr, /*make_classes=*/false) != MemberAnswer::No) return std::nullopt;
+    const NodePtr copy = deep_copy(written.kind == NodeKind::TemplateId ? *written.children[0] : written);
+    if (written.kind == NodeKind::TemplateId) {
+        const NodePtr id = deep_copy(written);
+        id->children[0] = std::move(copy->children.back());
+        copy->children.back() = deep_copy(*id);
+    }
+    const Node& q = *copy;
+    // Which of the components is the first that names nothing?
+    auto path = std::make_unique<Node>();
+    path->kind = NodeKind::QualifiedName;
+    path->children.push_back(deep_copy(*q.children[0]));
+    for (std::size_t i = 1; i < q.children.size(); ++i) {
+        const Node& leaf = *q.children[i];
+        const NodePtr around = path->children.size() == 1 ? deep_copy(*path->children[0]) : deep_copy(*path);
+        path->children.push_back(deep_copy(leaf));
+        const bool last = i + 1 == q.children.size();
+        if (!last && member_named(*path, MemberWanted::Type, st, s, nullptr, false) != MemberAnswer::No) continue;
+        if (!is_defined(*around, st, s, registry)) return std::nullopt;
+        MissingMember missing;
+        missing.at.line = static_cast<std::uint32_t>(leaf.start_loc.line);
+        missing.at.column = static_cast<std::uint32_t>(leaf.start_loc.column);
+        missing.at.tu_index = leaf.tu_index;
+        std::string in;
+        if (!canonical::spell(*around, in, st.target_info())) in = "the class before it";
+        else in = "'" + in + "'";
+        const Node& id = leaf.kind == NodeKind::TemplateId && !leaf.children.empty() ? *leaf.children[0] : leaf;
+        const std::string what = "'" + std::string(id.text) + "'";
+        const bool other = member_named(*path, MemberWanted::Any, st, s, nullptr, false) == MemberAnswer::Yes;
+        missing.message = other ? what + " in " + in + " is not a type"
+                                : (wanted == MemberWanted::Any && last ? "no member named " : "no type named ")
+                                      + what + " in " + in;
+        return missing;
+    }
+    return std::nullopt;
+}
 
 void validate_member_types(SymbolTable& st, const InstanceRegistry& registry, Diagnostics& diag, const Node& root) {
     if (diag.has_errors()) return;
