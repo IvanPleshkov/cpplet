@@ -4,6 +4,7 @@
 #include "semantics/adl.h"
 #include "semantics/aggregate.h"
 #include "semantics/canonical_name.h"
+#include "semantics/apply_ctad.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/builtin_operand_conversion.h"
@@ -7471,6 +7472,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 && tgt->children[0]) {
                 tgt = tgt->children[0].get();
             }
+            // `new C(1)` before the class is deduced has no type yet.
+            if (semantics::is_undeduced_class(*tgt, scope)) return nullptr;
             auto ptr = std::make_unique<Node>();
             ptr->kind = NodeKind::PointerType;
             ptr->start_loc = expr.start_loc;

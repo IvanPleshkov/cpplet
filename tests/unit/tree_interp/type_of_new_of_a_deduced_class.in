@@ -1,0 +1,34 @@
+// [expr.new]/2, [dcl.type.class.deduct]/2: `new C(1)` has the type `C<int>*`; before the class is deduced it has none,
+// and `__is_same(decltype(new C(1)), C<int>*)` waits for it.
+template <class T, class U> constexpr bool same = __is_same(T, U);
+template <class T, class U> struct Same { static constexpr bool value = __is_same(T, U); };
+template <class T> struct C { T v; C(T a) : v(a) {} };
+template <class T> C(T*) -> C<T>;
+template <class T> struct A { T a, b; };
+template <class T> char size(C<T>*) { return sizeof(T); }
+
+template <class T> int in_a_template(T t) {
+    auto p = new C(t);
+    auto* q = new C{t};
+    int r = same<decltype(p), C<T>*> && same<decltype(q), C<T>*> && same<decltype(new C(t)), C<T>*> && p->v == t;
+    delete p;
+    delete q;
+    return r;
+}
+
+int main() {
+    auto p = new C(1L);
+    auto q = new C{'a'};
+    const auto* r = new C(2);
+    auto s = new const C(3);
+    auto t = new A{1, 2};
+    if (!same<decltype(p), C<long>*> || !same<decltype(q), C<char>*> || p->v != 1 || q->v != 'a') return 50;
+    if (!same<decltype(r), const C<int>*> || !same<decltype(s), const C<int>*> || r->v + s->v != 5) return 51;
+    if (!same<decltype(t), A<int>*> || t->b != 2) return 52;
+    if (!__is_same(decltype(new C(1L)), C<long>*) || __is_same(decltype(new C(1L)), C<int>*)) return 53;
+    if (!Same<decltype(new C{'a'}), C<char>*>::value || Same<decltype(new C{'a'}), C<int>*>::value) return 54;
+    if (!same<decltype(*new C(1)), C<int>&> || size(new C('a')) != 1 || size(new C(1)) != sizeof(int)) return 55;
+    if (!in_a_template(1L) || !in_a_template('c')) return 56;
+    delete p; delete q; delete r; delete s; delete t;
+    return 42;
+}
