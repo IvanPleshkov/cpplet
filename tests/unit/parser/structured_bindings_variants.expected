@@ -15391,10 +15391,27 @@
         (TemplateParamList
           (TemplateTypeParam class
             (NameRef T)))
+        (ClassDecl struct
+          (NameRef is_nothrow_swappable)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
         (DeclModifierList
           (TokenKw constexpr)
           (FuncDef
-            (BuiltinType void)
+            (TemplateId
+              (NameRef enable_if_t)
+              (TemplateArgList
+                (BinaryOp &&
+                  (TemplateId
+                    (NameRef is_move_constructible_v)
+                    (TemplateArgList
+                      (NameRef T)))
+                  (TemplateId
+                    (NameRef is_move_assignable_v)
+                    (TemplateArgList
+                      (NameRef T))))))
             (NameRef swap)
             (ParamList
               (ParamDecl
@@ -15447,7 +15464,15 @@
         (DeclModifierList
           (TokenKw constexpr)
           (FuncDef
-            (BuiltinType void)
+            (TemplateId
+              (NameRef enable_if_t)
+              (TemplateArgList
+                (QualifiedName
+                  (TemplateId
+                    (NameRef is_swappable)
+                    (TemplateArgList
+                      (NameRef T)))
+                  (NameRef value))))
             (NameRef swap)
             (ParamList
               (ParamDecl
@@ -15485,10 +15510,12 @@
                         (NameRef b)
                         (NameRef i)))))))
             (NoexceptSpec
-              (TemplateId
-                (NameRef is_nothrow_swappable_v)
-                (TemplateArgList
-                  (NameRef T)))))))
+              (QualifiedName
+                (TemplateId
+                  (NameRef is_nothrow_swappable)
+                  (TemplateArgList
+                    (NameRef T)))
+                (NameRef value))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -15605,11 +15632,113 @@
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U)))
+        (ConceptDecl
+          (NameRef __swaps_with)
+          (RequiresExpr
+            (Block
+              (ExprStmt
+                (CallExpr
+                  (NameRef swap)
+                  (ArgList
+                    (CallExpr
+                      (TemplateId
+                        (NameRef declval)
+                        (TemplateArgList
+                          (NameRef T)))
+                      (ArgList))
+                    (CallExpr
+                      (TemplateId
+                        (NameRef declval)
+                        (TemplateArgList
+                          (NameRef U)))
+                      (ArgList)))))
+              (ExprStmt
+                (CallExpr
+                  (NameRef swap)
+                  (ArgList
+                    (CallExpr
+                      (TemplateId
+                        (NameRef declval)
+                        (TemplateArgList
+                          (NameRef U)))
+                      (ArgList))
+                    (CallExpr
+                      (TemplateId
+                        (NameRef declval)
+                        (TemplateArgList
+                          (NameRef T)))
+                      (ArgList)))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U)))
+        (ConceptDecl
+          (NameRef __swaps_with_nothrow)
+          (BinaryOp &&
+            (BinaryOp &&
+              (TemplateId
+                (NameRef __swaps_with)
+                (TemplateArgList
+                  (NameRef T)
+                  (NameRef U)))
+              (NoexceptExpr
+                (CallExpr
+                  (NameRef swap)
+                  (ArgList
+                    (CallExpr
+                      (TemplateId
+                        (NameRef declval)
+                        (TemplateArgList
+                          (NameRef T)))
+                      (ArgList))
+                    (CallExpr
+                      (TemplateId
+                        (NameRef declval)
+                        (TemplateArgList
+                          (NameRef U)))
+                      (ArgList))))))
+            (NoexceptExpr
+              (CallExpr
+                (NameRef swap)
+                (ArgList
+                  (CallExpr
+                    (TemplateId
+                      (NameRef declval)
+                      (TemplateArgList
+                        (NameRef U)))
+                    (ArgList))
+                  (CallExpr
+                    (TemplateId
+                      (NameRef declval)
+                      (TemplateArgList
+                        (NameRef T)))
+                    (ArgList))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
             (NameRef T)))
         (ClassDecl struct
           (NameRef is_swappable)
           (BaseSpec
-            (NameRef true_type))
+            (TemplateId
+              (NameRef bool_constant)
+              (TemplateArgList
+                (TemplateId
+                  (NameRef __swaps_with)
+                  (TemplateArgList
+                    (TemplateId
+                      (NameRef add_lvalue_reference_t)
+                      (TemplateArgList
+                        (NameRef T)))
+                    (TemplateId
+                      (NameRef add_lvalue_reference_t)
+                      (TemplateArgList
+                        (NameRef T))))))))
           (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
@@ -15618,7 +15747,20 @@
         (ClassDecl struct
           (NameRef is_nothrow_swappable)
           (BaseSpec
-            (NameRef true_type))
+            (TemplateId
+              (NameRef bool_constant)
+              (TemplateArgList
+                (TemplateId
+                  (NameRef __swaps_with_nothrow)
+                  (TemplateArgList
+                    (TemplateId
+                      (NameRef add_lvalue_reference_t)
+                      (TemplateArgList
+                        (NameRef T)))
+                    (TemplateId
+                      (NameRef add_lvalue_reference_t)
+                      (TemplateArgList
+                        (NameRef T))))))))
           (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
@@ -15659,7 +15801,14 @@
         (ClassDecl struct
           (NameRef is_swappable_with)
           (BaseSpec
-            (NameRef true_type))
+            (TemplateId
+              (NameRef bool_constant)
+              (TemplateArgList
+                (TemplateId
+                  (NameRef __swaps_with)
+                  (TemplateArgList
+                    (NameRef T)
+                    (NameRef U))))))
           (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
@@ -15670,7 +15819,14 @@
         (ClassDecl struct
           (NameRef is_nothrow_swappable_with)
           (BaseSpec
-            (NameRef true_type))
+            (TemplateId
+              (NameRef bool_constant)
+              (TemplateArgList
+                (TemplateId
+                  (NameRef __swaps_with_nothrow)
+                  (TemplateArgList
+                    (NameRef T)
+                    (NameRef U))))))
           (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
@@ -16886,11 +17042,13 @@
                       (NameRef pair))
                     (NameRef p)))
                 (Block
+                  (UsingDecl
+                    (QualifiedName
+                      (NameRef std)
+                      (NameRef swap)))
                   (ExprStmt
                     (CallExpr
-                      (QualifiedName
-                        (NameRef std)
-                        (NameRef swap))
+                      (NameRef swap)
                       (ArgList
                         (NameRef first)
                         (MemberAccess .
@@ -16898,14 +17056,22 @@
                           (NameRef first)))))
                   (ExprStmt
                     (CallExpr
-                      (QualifiedName
-                        (NameRef std)
-                        (NameRef swap))
+                      (NameRef swap)
                       (ArgList
                         (NameRef second)
                         (MemberAccess .
                           (NameRef p)
-                          (NameRef second))))))))
+                          (NameRef second))))))
+                (NoexceptSpec
+                  (BinaryOp &&
+                    (TemplateId
+                      (NameRef is_nothrow_swappable_v)
+                      (TemplateArgList
+                        (NameRef T1)))
+                    (TemplateId
+                      (NameRef is_nothrow_swappable_v)
+                      (TemplateArgList
+                        (NameRef T2)))))))
             (AccessSpec private)
             (TemplateDecl
               (TemplateParamList
@@ -17146,7 +17312,18 @@
         (DeclModifierList
           (TokenKw constexpr)
           (FuncDef
-            (BuiltinType void)
+            (TemplateId
+              (NameRef enable_if_t)
+              (TemplateArgList
+                (BinaryOp &&
+                  (TemplateId
+                    (NameRef is_swappable_v)
+                    (TemplateArgList
+                      (NameRef T1)))
+                  (TemplateId
+                    (NameRef is_swappable_v)
+                    (TemplateArgList
+                      (NameRef T2))))))
             (NameRef swap)
             (ParamList
               (ParamDecl
@@ -17167,6 +17344,14 @@
                 (NameRef y)))
             (Block
               (ExprStmt
+                (CallExpr
+                  (MemberAccess .
+                    (NameRef x)
+                    (NameRef swap))
+                  (ArgList
+                    (NameRef y)))))
+            (NoexceptSpec
+              (NoexceptExpr
                 (CallExpr
                   (MemberAccess .
                     (NameRef x)
