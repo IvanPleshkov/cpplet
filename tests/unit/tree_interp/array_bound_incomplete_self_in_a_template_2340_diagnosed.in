@@ -1,0 +1,6 @@
+// #2340: an array member of a class template whose bound is `sizeof` of
+// that class, incomplete inside its member list ([class.mem.general]/7), is
+// a loud error at the bound (g++ and clang++ reject it). The same in a class
+// that is no template: array_bound_incomplete_self_2340_diagnosed.
+template<class T> struct ST { char c; char buf[sizeof(ST)]; };
+int main() { ST<int> t; return sizeof(t); }

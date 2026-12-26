@@ -1,2 +1,1 @@
-<unknown>:8:29: error: array bound is not an integral constant expression cpplet can evaluate
-<unknown>:9:48: error: array bound is not an integral constant expression cpplet can evaluate
+<unknown>:5:29: error: 'S' is not complete here: its '}' is still to come

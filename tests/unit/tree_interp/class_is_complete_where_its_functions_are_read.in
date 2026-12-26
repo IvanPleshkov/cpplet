@@ -1,0 +1,59 @@
+// Function bodies, default arguments, `noexcept` and default member
+// initializers of a class are read when it is complete ([class.mem.general]/6);
+// everything after the class, a base, a finished nested class and pointers to
+// the open class are free to be used inside it as well.
+struct R {
+    int k;
+    static constexpr int f() { return 3; }
+    static constexpr int not_called = true ? 3 : f();
+    static constexpr int by_type = sizeof(f());
+    static constexpr int (*address)() = f;
+    static constexpr int (*other)() = &R::f;
+    static inline R* none = nullptr;
+    static inline int R::* member = &R::k;
+    static const R later;
+    static R* make();
+    static inline R* made = make();
+    int m = f() + 1;
+    int in_body() { static_assert(f() == 3); constexpr int v = f(); return v + sizeof(R); }
+    static int by_default(R r = R(5)) { return r.k; }
+    void quiet() noexcept(sizeof(R) > 1) {}
+    R(int a) : k(a) {}
+};
+const R R::later(42);
+R* R::make() { static R r(7); return &r; }
+constexpr int outside = R::f();
+struct Next { int v; Next* p = v ? new Next(0) : nullptr; Next(int a) : v(a) {} ~Next() { delete p; } };
+struct Base { static constexpr int g() { return 1; } };
+struct Derived : Base { static constexpr int v = g(); int a[g() + 1]; };
+struct Outer {
+    struct Inner { static constexpr int n = 4; int v; };
+    static constexpr int k = Inner::n;
+    static constexpr Inner i{3};
+    static constexpr int by_lambda = [] { return 6; }();
+    static constexpr int f() { return 3; }
+    int in_function() { struct Local { int a[f()]; enum { e = f() }; }; return Local::e + sizeof(Local); }
+};
+// A class template waits for its arguments: what depends on them is looked at
+// when the class is instantiated.
+template <class T> struct Made {
+    T k;
+    static inline Made* p = new Made{42};
+    static constexpr int size = sizeof(Made);
+    template <class U> static constexpr bool probe(int) { return sizeof(U) == 4; }
+    static constexpr bool answer = Made::template probe<T>(0);
+};
+int main() {
+    if (R::not_called != 3 || R::by_type != sizeof(int) || R::address() != 3 || R::other() != 3) return 50;
+    if (R::none || R::later.k != 42 || R::made->k != 7 || R::made->*R::member != 7) return 51;
+    R r(1);
+    if (r.m != 4 || r.in_body() != 3 + int(sizeof(R)) || R::by_default() != 5 || !noexcept(r.quiet())) return 52;
+    if (outside != 3) return 53;
+    Next n(1);
+    if (!n.p || n.p->p) return 54;
+    if (Derived::v != 1 || sizeof(Derived) != 2 * sizeof(int)) return 55;
+    if (Outer::k != 4 || Outer::i.v != 3 || Outer::by_lambda != 6) return 56;
+    if (Outer().in_function() != 3 + 3 * int(sizeof(int))) return 57;
+    if (Made<int>::size != sizeof(int) || !Made<int>::answer) return 58;
+    return Made<int>::p->k;
+}

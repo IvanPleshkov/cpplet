@@ -47,6 +47,7 @@
 #include "semantics/type_listed_enumerators.h"
 #include "semantics/validate_aggregate_init.h"
 #include "semantics/validate_ambiguous_calls.h"
+#include "semantics/validate_class_completeness.h"
 #include "semantics/validate_scalar_conversions.h"
 #include "semantics/validate_const_correctness.h"
 #include "semantics/validate_designated_inits.h"
@@ -1571,6 +1572,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("validate_subscript_arity", validate_subscript_arity(st, diagnostics_, *root));
     STEP("validate_fallthrough", validate_fallthrough(st, diagnostics_, *root));
     STEP("validate_aggregate_init", validate_aggregate_init(st, diagnostics_, *root));
+    STEP("validate_class_completeness", validate_class_completeness(st, diagnostics_, *root));
 
     // --dump-symbols: snapshot the symbol table after scope build. It runs an
     // early `resolve_coroutine_promise_types` (the CORO head) so coroutine

@@ -1,0 +1,17 @@
+<unknown>:6:83: error: a call of 'f' is not a constant expression here: the bodies of member functions are read behind the '}' of the class
+<unknown>:7:80: error: a call of 'f' is not a constant expression here: the bodies of member functions are read behind the '}' of the class
+<unknown>:8:63: error: a call of 'f' is not a constant expression here: the bodies of member functions are read behind the '}' of the class
+<unknown>:9:71: error: a call of 'f' is not a constant expression here: the bodies of member functions are read behind the '}' of the class
+<unknown>:10:72: error: a call of 'f' is not a constant expression here: the bodies of member functions are read behind the '}' of the class
+<unknown>:11:61: error: a call of 'f' is not a constant expression here: the bodies of member functions are read behind the '}' of the class
+<unknown>:12:69: error: a call of 'f' is not a constant expression here: the bodies of member functions are read behind the '}' of the class
+<unknown>:13:62: error: a call of 'f' is not a constant expression here: the bodies of member functions are read behind the '}' of the class
+<unknown>:14:95: error: a call of 'g' is not a constant expression here: the bodies of member functions are read behind the '}' of the class
+<unknown>:15:47: error: 'Size' is not complete here: its '}' is still to come
+<unknown>:16:38: error: 'Object' is not complete here: its '}' is still to come
+<unknown>:17:81: error: 'Of_itself' is not complete here: its '}' is still to come
+<unknown>:17:95: error: 'Of_itself' is not complete here: its '}' is still to come
+<unknown>:18:65: error: 'New' is not complete here: its '}' is still to come
+<unknown>:19:49: error: 'Temporary' is not complete here: its '}' is still to come
+<unknown>:23:30: error: 'Other' is not complete here: its '}' is still to come
+<unknown>:28:65: error: a call of 'f' is not a constant expression here: the bodies of member functions are read behind the '}' of the class

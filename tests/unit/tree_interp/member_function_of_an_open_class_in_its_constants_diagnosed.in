@@ -1,0 +1,30 @@
+// The body of a member function is read when its class is complete
+// ([class.mem.general]/7), so inside the class no constant can call it
+// ([expr.const]/5.3), and no object of the class can be made there
+// ([class.mem.general]/6, [expr.sizeof]/1). Every one of these had a value.
+template <int N> struct Num { static constexpr int v = N; };
+struct Constant { static constexpr int f() { return 3; } static constexpr int v = f(); };
+struct Qualified { static constexpr int f() { return 3; } static const int v = Qualified::f() + 1; };
+struct Width { static constexpr int f() { return 3; } int b : f(); };
+struct Enumerator { static constexpr int f() { return 3; } enum { e = f() }; };
+struct Asserted { static constexpr int f() { return 3; } static_assert(f() == 3); };
+struct Bound { static constexpr int f() { return 3; } int a[f()]; };
+struct Alias { static constexpr int f() { return 3; } using A = int[f()]; };
+struct Argument { static constexpr int f() { return 3; } Num<f()> n; };
+struct Outer { static constexpr int g() { return 1; } struct Inner { static constexpr int z = g(); }; };
+struct Size { int k; static constexpr int v = sizeof(Size); };
+struct Object { int k; static inline Object r{3}; };
+struct Of_itself { int k; constexpr Of_itself(int a) : k(a) {} static constexpr Of_itself r = Of_itself(3); };
+struct New { int k; New(int a) : k(a) {} static inline New* p = new New(3); };
+struct Temporary { int k; static inline int v = Temporary{3}.k; };
+// The instance `Other<long>` is asked for while `Other<int>` is still open.
+template <class T> struct Other {
+    static constexpr int a = 7;
+    static constexpr int w = Other<long>::a;
+    static constexpr int f() { return 3; }
+    static constexpr int v = f();
+};
+int main() {
+    struct Local { static constexpr int f() { return 3; } int a[f()]; };
+    return Constant::v + Other<int>::v;
+}
