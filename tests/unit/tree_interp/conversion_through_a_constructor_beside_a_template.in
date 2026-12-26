@@ -1,0 +1,78 @@
+// [over.match.best.general]/2.5-2.6, [over.ics.rank]/3.3: an argument is converted by a constructor that is no
+// template before a constructor template that takes it as well, and by the more specialized of two templates.
+// Then the two conversions of `const X&` and `X&&` parameters are one, and `&&` is the better reference.
+#include <type_traits>
+
+struct Src { int a = 1; };
+struct Plain {
+    Plain(const Src&) : by(1) {}
+    template <class T> Plain(T&) : by(2) {}
+    int by;
+};
+struct Ordered {
+    template <class T> Ordered(const T&) : by(1) {}
+    template <class T> Ordered(T&) : by(2) {}
+    int by;
+};
+struct Gone {
+    template <class T> Gone(T&) {}
+    Gone(const Src&) = delete;
+};
+struct ByValue {
+    ByValue(Src) : by(1) {}
+    template <class T> ByValue(T&&) : by(2) {}
+    int by;
+};
+struct Two {
+    Two(Src) {}
+    Two(Src&&) {}
+};
+struct Wide {
+    Wide(const long&) : by(1) {}
+    Wide(long&&) : by(2) {}
+    int by;
+};
+template <class C> struct Taker {
+    int n;
+    Taker(const C& c) : n(10 + c.by) {}
+    Taker(C&& c) : n(20 + c.by) {}
+};
+int f(const Plain& p) { return 10 + p.by; }
+int f(Plain&& p) { return 20 + p.by; }
+int g(const Ordered& p) { return 10 + p.by; }
+int g(Ordered&& p) { return 20 + p.by; }
+int h(const ByValue& p) { return 10 + p.by; }
+int h(ByValue&& p) { return 20 + p.by; }
+int w(const Wide& p) { return 10 + p.by; }
+int w(Wide&& p) { return 20 + p.by; }
+template <class C> struct NoRvalue {
+    NoRvalue(const C&) {}
+    NoRvalue(C&&) = delete;
+};
+template <class T> concept Sent = requires(T t) { f(t); };
+
+int main() {
+    Src s;
+    const Src c;
+    if (f(c) != 21) return 50;
+    if (f(s) != 22) return 51;
+    if (f(Src()) != 21) return 52;
+    if (Taker<Plain>(c).n != 21 || Taker<Plain>(s).n != 22) return 53;
+    Taker<Plain> t(c);
+    Taker<Plain> u{c};
+    if (t.n != 21 || u.n != 21) return 54;
+    if (static_cast<Taker<Plain>>(c).n != 21) return 55;
+    if (g(c) != 21) return 56;
+    if (g(s) != 22) return 57;
+    if (Taker<Ordered>(c).n != 21) return 58;
+    if (h(Src()) != 21) return 59;
+    if (w(1) != 22) return 60;
+    if (std::is_constructible_v<NoRvalue<Plain>, const Src&>) return 61;
+    if (std::is_constructible_v<NoRvalue<Ordered>, const Src&>) return 62;
+    if (!std::is_convertible_v<const Src&, Plain> || !std::is_convertible_v<const Src&, Ordered>) return 63;
+    if (std::is_convertible_v<const Src&, Gone> || !std::is_convertible_v<Src&, Gone>) return 64;
+    if (std::is_convertible_v<Src, Two>) return 65;
+    if (!std::is_convertible_v<Src, ByValue> || !std::is_convertible_v<int, Wide>) return 66;
+    if (!Sent<Src> || !Sent<const Src>) return 67;
+    return 42;
+}

@@ -2521,11 +2521,10 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                              bool* undecided = nullptr,
                              const Declaration** refused = nullptr) {
     if (selected) *selected = nullptr;
-    const Declaration* winner = nullptr;
-    const Declaration* deleted = nullptr;   // the best one, null for two
+    // A constructor that takes the argument: the rank of the conversion, and which reference binds it better.
+    struct Taker { const Declaration* decl; int rank; int bind; bool by_reference; };
+    std::vector<Taker> takers;
     const Declaration* target_cls = &target_cls_ref;
-    int best_usable = kRankIncompat, n_best_usable = 0;
-    int best_deleted = kRankIncompat;
     const Declaration* src_cls =
         source ? resolve_class_decl(arg_type, st, scope) : nullptr;
     const bool src_is_class = src_cls && src_cls->kind == DeclKind::Type
@@ -2660,7 +2659,7 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
             // The binding of the source EXPRESSION to the parameter.
             const ProbeRefShape ps = probe_ref_shape(ctor_param_type);
             int bind = 0;
-            if (ps.is_ref) {
+            if (ps.is_ref && !to_ellipsis) {
                 // Reference-related ([dcl.init.ref]/4): the same type up
                 // to cv (a rank no worse than a cv adjustment), or a
                 // class source reaching the referent by derived → base
@@ -2683,7 +2682,7 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                     bind = probe_bind_score(ps, *source);
                 } else {
                     // A temporary of the referent type: an rvalue.
-                    bind = (ps.is_rvalue_ref || ps.is_const) ? 1 : -1;
+                    bind = ps.is_rvalue_ref ? 0 : ps.is_const ? 1 : -1;
                 }
                 if (bind < 0) continue;
             }
@@ -2694,30 +2693,30 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
             // reference-binding tiebreak ([over.ics.rank]/3.2.3) is
             // the bind score.
             if (ranking) return true;
-            const int score = to_ellipsis ? kRankUserConversion * 4 : (inner / 10) * 4 + bind;
-            if (d->is_deleted) {
-                if (best_deleted == kRankIncompat || score < best_deleted) {
-                    best_deleted = score;
-                    deleted = d;
-                } else if (score == best_deleted) {
-                    deleted = nullptr;
-                }
-            } else if (best_usable == kRankIncompat || score < best_usable) {
-                best_usable = score;
-                n_best_usable = 1;
-                winner = d;
-            } else if (score == best_usable) {
-                ++n_best_usable;
-            }
+            takers.push_back({d, to_ellipsis ? kRankUserConversion : inner / 10, bind, ps.is_ref && !to_ellipsis});
         }
     }
     if (!source) return false;
-    const bool usable = best_usable != kRankIncompat && n_best_usable == 1
-        && (best_deleted == kRankIncompat || best_usable < best_deleted);
+    // [over.match.best.general]/2: the conversion of the argument, then no template before a template, then
+    // the more specialized template.
+    const auto better = [&](const Taker& a, const Taker& b) {
+        if (a.rank != b.rank) return a.rank < b.rank;
+        if (a.by_reference && b.by_reference && a.bind != b.bind) return a.bind < b.bind;
+        if (a.decl->is_template != b.decl->is_template) return b.decl->is_template;
+        return a.decl->is_template && a.decl->template_decl_node && b.decl->template_decl_node
+            && is_more_specialized(*a.decl->template_decl_node, *b.decl->template_decl_node, st.target_info(), 1);
+    };
+    const Declaration* winner = nullptr;
+    for (const Taker& t : takers) {
+        bool best = true;
+        for (const Taker& other : takers) best = best && (&t == &other || better(t, other));
+        if (best) winner = t.decl;
+    }
+    const bool usable = winner && !winner->is_deleted;
     // Constructor access belongs to the primary too; callers which compare
     // specializations must also retain their deduced arguments.
-    if (usable && selected && winner) *selected = winner;
-    if (refused && deleted && (best_usable == kRankIncompat || best_deleted < best_usable)) *refused = deleted;
+    if (usable && selected) *selected = winner;
+    if (refused && winner && winner->is_deleted) *refused = winner;
     return usable;
 }
 
