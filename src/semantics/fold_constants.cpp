@@ -7656,7 +7656,7 @@ NodePtr fold_concept_id_argument(const Node& arg, SymbolTable& st) {
             g_if_constexpr_final = final;
         }
     } decided_now;
-    const Scope& from = at ? *at : st.root();
+    const Scope& from = *scope_of_locals_in(arg, at ? at : &st.root());
     if (!constraint_condition_verdict(arg, st, &from, value)
         && !(make_classes_named_in(arg, st) && constraint_condition_verdict(arg, st, &from, value))) {
         if (holds_an_operand(arg)) note_argument_without_a_type();

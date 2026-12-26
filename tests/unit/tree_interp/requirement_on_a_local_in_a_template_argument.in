@@ -1,0 +1,38 @@
+// `Bo<requires { v.a; }>` in a function template: `v` is the variable of the
+// instance ([temp.inst]/5), also where its type is deduced only later, from a
+// function with a deduced return type, and in a closure.
+template <bool B> struct Bo { static constexpr int k = B ? 7 : 3; };
+struct A { int a; void g(); };
+struct N { int b; };
+template <class T> auto same(T t) { return t; }
+template <class T> concept Ha = requires(T t) { t.a; };
+
+template <class T> int local(T t) { auto v = same(t); return Bo<requires { v.a; }>::k; }
+template <class T> int pointer(T t) { auto v = same(t); auto p = &v; return Bo<(requires { p->a; }) && sizeof(v) == 4>::k; }
+template <class T> int closure(T t) {
+    auto v = same(t);
+    auto l = [&] { auto w = v; return Bo<requires { w.g(); }>::k; };
+    return l();
+}
+template <class T> int alias(T t) { auto v = same(t); using B = Bo<!requires { v.g(); }>; B b; return b.k; }
+template <class T> int both(T t) { auto v = same(t); return Bo<Ha<decltype(v)>>::k + Bo<requires(T x) { x.a; v.a; }>::k; }
+template <class T> struct S {
+    T m;
+    int blocks() {
+        auto v = same(m);
+        {
+            auto w = v;
+            return Bo<requires { v.a; w.a; }>::k;
+        }
+    }
+};
+
+int main() {
+    if (local(A()) != 7 || local(N()) != 3) return 50;
+    if (pointer(A()) != 7 || pointer(N()) != 3) return 51;
+    if (closure(A()) != 7 || closure(N()) != 3) return 52;
+    if (alias(A()) != 3 || alias(N()) != 7) return 53;
+    if (both(A()) != 14 || both(N()) != 6) return 54;
+    if (S<A>().blocks() != 7 || S<N>().blocks() != 3) return 55;
+    return 42;
+}
