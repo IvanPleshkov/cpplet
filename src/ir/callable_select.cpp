@@ -105,6 +105,10 @@ static bool forwards_ellipsis_only(const Function& ctor) {
     return ctor.is_constructor && ctor.inherited_from && ctor.params.size() == 1;
 }
 
+bool ctor_ellipsis_takes_one_of(const Function* ctor, std::size_t count) {
+    return ctor && count + 1 > ctor->params.size() && ctor_has_c_ellipsis(*ctor);
+}
+
 bool ctor_has_c_ellipsis(const Function& ctor) {
     if (forwards_ellipsis_only(ctor)) return true;
     const Node* ast = ctor.ast_back;

@@ -1661,6 +1661,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     return placement_store(std::move(init_rv));
                 }
             }
+            // An ellipsis ranks below a template and every conversion ([over.ics.rank]/2.1): they are asked.
+            if (callable_select::ctor_ellipsis_takes_one_of(ctor, arg_types.size())) ctor = nullptr;
             // #493 — constructor-TEMPLATE fallback. `pick_constructor`
             // only ranks ctors already materialised as Functions, so a
             // class whose only viable ctor is a member template
@@ -2514,6 +2516,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 return hard_placeholder(
                     n, callable_select::declared_only_ctor_reason(cls, ctor));
             }
+            // An ellipsis ranks below a template and every conversion ([over.ics.rank]/2.1): they are asked.
+            if (callable_select::ctor_ellipsis_takes_one_of(ctor, arg_types.size())) ctor = nullptr;
             if (!ctor && ok && cls->ast_back) {
                 ctor = try_instantiate_ctor_template(
                     cls, *args_holder, n);

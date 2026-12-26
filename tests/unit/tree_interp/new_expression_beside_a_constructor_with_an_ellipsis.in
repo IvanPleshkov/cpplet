@@ -1,0 +1,38 @@
+#include <new>
+// [over.ics.rank]/2: a user-defined conversion is better than the ellipsis,
+// in `new M(x)` as in `M m(x)`.
+struct From { int a = 1; };
+struct To {
+    int a;
+    To(const From) : a(4) {}
+    To(const To&) = delete;
+    To() {}
+};
+struct M { int n; explicit M(...) : n(3) {} M(const To&) : n(4) {} };
+struct N { int n; explicit N(...) : n(3) {} N(To&&) : n(4) {} };
+struct K { int n; K(int, ...) : n(3) {} K(int, const To&) : n(4) {} };
+
+int main() {
+    M* a = new M(From{});
+    if (a->n != 4) return 50;
+    delete a;
+    N* b = new N(From{});
+    if (b->n != 4) return 51;
+    delete b;
+    K* c = new K(1, From{});
+    if (c->n != 4) return 52;
+    delete c;
+    alignas(M) unsigned char room[sizeof(M)];
+    From from;
+    if ((new (room) M(from))->n != 4) return 53;
+    // The other forms, and the ellipsis when nothing else fits.
+    M d(From{});
+    if (d.n != 4) return 54;
+    M e{From{}};
+    if (e.n != 4) return 55;
+    if (static_cast<M>(From{}).n != 4) return 56;
+    M* g = new M(1);
+    if (g->n != 3) return 57;
+    delete g;
+    return 42;
+}

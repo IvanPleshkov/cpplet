@@ -283,6 +283,8 @@ std::optional<ArityWindow> arity_window(const Node* fn_ast);
 // `= default` ctors require exact arity ([P1] EXACT_ARITY).
 std::size_t ctor_trailing_defaults(const Function& ctor);
 bool ctor_has_c_ellipsis(const Function& ctor);
+// Does an ellipsis of `ctor` take one of `count` arguments? Null → false.
+bool ctor_ellipsis_takes_one_of(const Function* ctor, std::size_t count);
 bool ctor_accepts_arity(const Function& ctor, std::size_t count);
 // [class.copy.ctor]/1-2 (#3319) — is `ctor` a copy or move constructor of
 // `cls`: its own, no template's instance, the first parameter a reference to
