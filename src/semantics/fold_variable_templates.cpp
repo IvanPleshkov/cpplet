@@ -3568,17 +3568,6 @@ void add_binding_names(const Node& slot, ShadowSet& shadow) {
         if (b && b->kind == NodeKind::NameRef) shadow.push_back(b->text);
 }
 
-// `(O<long>::In)::x`, a qualified name whose qualifier is one, as `O<long>::In::x`.
-void flatten_qualified_names(Node& n) {
-    for (auto& c : n.children)
-        if (c) flatten_qualified_names(*c);
-    if (n.kind != NodeKind::QualifiedName || n.children.empty() || !n.children[0]
-        || n.children[0]->kind != NodeKind::QualifiedName) return;
-    auto parts = std::move(n.children[0]->children);
-    for (std::size_t i = 1; i < n.children.size(); ++i) parts.push_back(std::move(n.children[i]));
-    n.children = std::move(parts);
-}
-
 // Rewrites the CHILDREN of `n` (the caller wraps a lone tree in a
 // holder node so the root slot can be replaced too). `limit` is the
 // declaration ordinal below which a class member is visible: the
@@ -3732,7 +3721,7 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
                     qn->children.push_back(std::move(leaf));
                     slot = std::move(qn);
                     // `N::s` is the path `Al<int>::N::s`.
-                    if (n.kind == NodeKind::QualifiedName) flatten_qualified_names(n);
+                    if (n.kind == NodeKind::QualifiedName) ast_helpers::flatten_qualified_names(n);
                     continue;
                 }
             }
@@ -5972,7 +5961,7 @@ NodePtr try_inline_class_member(
                                                 inner, mapping, pack_map, *maps.ti, maps.st);
         sub.tree = requalify_lifted_initializer(std::move(sub.tree), *outer_cd, nullptr,
                                                 head, mapping, pack_map, *maps.ti, maps.st);
-        flatten_qualified_names(*sub.tree);
+        ast_helpers::flatten_qualified_names(*sub.tree);
     }
     // The name of a class around it that this pass cannot tell: the instance has the value.
     if (holds_class_pattern(*sub.tree)) return nullptr;

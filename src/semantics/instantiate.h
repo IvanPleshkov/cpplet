@@ -569,6 +569,9 @@ void reduce_alias_types_deep(NodePtr& n, SymbolTable& st);
 // Unlike `reduce_alias_types_deep` above it never guesses: that one
 // takes a partially reduced qualified-name member too.
 void reduce_inferred_alias_ids(NodePtr& slot, SymbolTable& st);
+// What `t` stands for where it names an alias with arguments (`remove_reference_t<D>::pointer`),
+// `t` itself otherwise; `hold` keeps it alive.
+const Node& reduced_alias_with_arguments(const Node& t, SymbolTable& st, NodePtr& hold);
 
 // w62 — the same reduction for an OPERAND's inferred type, applied ONCE
 // by its one producer `infer_operand_type` (deduce.h), which every

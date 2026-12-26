@@ -1,0 +1,37 @@
+// The associated namespaces of an argument whose type is written `remove_reference_t<D>::pointer`
+// are those of the type it stands for ([basic.lookup.argdep]/3).
+template <class T> struct remove_ref { using type = T; };
+template <class T> struct remove_ref<T&> { using type = T; };
+template <class T> using remove_ref_t = typename remove_ref<T>::type;
+
+namespace lib {
+struct Ptr {
+    int v;
+    explicit operator bool() const { return v != 0; }
+    friend bool operator==(Ptr a, Ptr b) { return a.v == b.v; }
+    friend int value(Ptr p) { return p.v; }
+};
+struct Deleter { using pointer = Ptr; };
+}
+
+template <class D> struct Holder {
+    using pointer = typename remove_ref_t<D>::pointer;
+    pointer p;
+    bool same(pointer q) const { return p == q; }
+    int get() const { return value(p); }
+};
+
+template <class D> int free_function(typename remove_ref_t<D>::pointer p) {
+    typename remove_ref_t<D>::pointer q = p;
+    return value(q);
+}
+
+int main() {
+    Holder<lib::Deleter&> h{lib::Ptr{40}};
+    if (!h.same(lib::Ptr{40})) return 50;
+    if (h.same(lib::Ptr{41})) return 51;
+    if (h.get() != 40) return 52;
+    if (free_function<lib::Deleter&>(lib::Ptr{7}) != 7) return 53;
+    if (free_function<lib::Deleter>(lib::Ptr{8}) != 8) return 54;
+    return 42;
+}

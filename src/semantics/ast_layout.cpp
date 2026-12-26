@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "parser/layout_attributes.h"
+#include "semantics/adl.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/constraint.h"
@@ -256,6 +257,12 @@ bool type_shape(const Node& t, const Scope* scope, Ctx& c, int depth,
                     }
                 }
             }
+            // A specialization chosen while an argument has no value yet is a guess.
+            const long guesses = undecided_alias_pick_count();
+            NodePtr hold;
+            if (const Node& denoted = reduced_alias_with_arguments(t, c.st, hold);
+                hold && undecided_alias_pick_count() == guesses && !names_alias_with_arguments(denoted))
+                return type_shape(denoted, scope, c, depth + 1, out, rec_out);
             if (names_placeholder_nttp_template(t)) return false;
             const Declaration* cls = canonical_class_decl(
                 class_decl_for_type(t, c.st, scope, /*registry=*/nullptr));

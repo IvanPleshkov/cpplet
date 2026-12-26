@@ -1,0 +1,37 @@
+// `alignof(E)` and `sizeof(E)` as template arguments, `E` an alias of an alias template.
+template <class T> struct Rm { using type = T; };
+template <class T> struct Rm<const T> { using type = T; };
+template <class T> using rm = typename Rm<T>::type;
+template <class T> using same = T;
+template <unsigned long A> struct alignas(A) Unit { unsigned char b[A]; };
+template <int N> int number() { return N; }
+struct Q { short a, b, c; };
+
+template <class T> struct Array {
+    using E = rm<T>;
+    using U = Unit<(alignof(E) > 2 ? alignof(E) : 2)>;
+    U first;
+    static unsigned long units(unsigned long n) { return (n * sizeof(E) + sizeof(U) - 1) / sizeof(U); }
+};
+using E = rm<const int>;
+using F = E;
+using G = same<Q>;
+Unit<alignof(F)> unit;
+char array[sizeof(G) + 1];
+
+template <class T> int local() {
+    using L = rm<T>;
+    using U = Unit<sizeof(L) * 2>;
+    return sizeof(U);
+}
+
+int main() {
+    if (sizeof(unit) != 4 || alignof(decltype(unit)) != 4) return 50;
+    if (sizeof(array) != 7) return 51;
+    if (Array<const int>::units(3) != 3 || sizeof(Array<const int>) != 4) return 52;
+    if (Array<char>::units(3) != 2 || sizeof(Array<const char>) != 2) return 53;
+    if (Array<Q>::units(2) != 6) return 54;
+    if (number<sizeof(E)>() != 4 || number<alignof(G)>() != 2) return 55;
+    if (local<const short>() != 4 || local<char>() != 2) return 56;
+    return 42;
+}

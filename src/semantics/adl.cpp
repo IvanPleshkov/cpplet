@@ -227,7 +227,8 @@ void collect_from_type(const Node& t,
         // namespace/class does not participate ([basic.lookup.argdep]).
         // Share the target accessor for `using` and `typedef` (#2256).
         if (alias_target) {
-            collect_from_type(*alias_target, st, d->owning_scope,
+            NodePtr reduced;
+            collect_from_type(reduced_alias_with_arguments(*alias_target, st, reduced), st, d->owning_scope,
                               out, out_classes, seen_decls);
             continue;
         }
@@ -358,12 +359,7 @@ AdlAssociated associated_entities(
                                          hold);
         if (!ty) continue;
         NodePtr reduced;
-        if (names_alias_with_arguments(*ty)) {
-            reduced = deep_copy(*ty);
-            reduce_inferred_alias_ids(reduced, st);
-            if (reduced) ty = reduced.get();
-        }
-        collect_from_type(*ty, st, call_scope,
+        collect_from_type(reduced_alias_with_arguments(*ty, st, reduced), st, call_scope,
                            out.namespaces, out.classes, seen_decls);
     }
     return out;

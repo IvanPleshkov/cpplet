@@ -92,6 +92,17 @@ inline NodePtr member_function_qualifier(const MemberFunctionName& name) {
     return prefix;
 }
 
+// `(O<long>::In)::x`, a qualified name whose qualifier is one, as `O<long>::In::x`.
+inline void flatten_qualified_names(Node& n) {
+    for (auto& c : n.children)
+        if (c) flatten_qualified_names(*c);
+    if (n.kind != NodeKind::QualifiedName || n.children.empty() || !n.children[0]
+        || n.children[0]->kind != NodeKind::QualifiedName) return;
+    auto parts = std::move(n.children[0]->children);
+    for (std::size_t i = 1; i < n.children.size(); ++i) parts.push_back(std::move(n.children[i]));
+    n.children = std::move(parts);
+}
+
 // The type an alias declaration names: `children[0]` for
 // `typedef T N;` (the name is children[1]), `children[1]` for
 // `using N = T;` (the name is children[0]). Null for anything else or

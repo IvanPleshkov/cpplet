@@ -1,0 +1,69 @@
+// `typename Idt<D>::pointer`, a member of the class that an alias template names, read where it is
+// itself the type of a member alias: `Up<D>::type` was no type that anything else named.
+template <class T> struct Id { using type = T; };
+template <class T> using Idt = typename Id<T>::type;
+template <class A, class B> struct Same { static constexpr bool v = false; };
+template <class A> struct Same<A, A> { static constexpr bool v = true; };
+template <class T> struct Box { static inline int n = 0; };
+
+namespace t {
+struct P { int v; friend int get(P a) { return a.v; } };
+struct D { using pointer = P; };
+struct E {
+    struct pointer { int v; friend int get(pointer a) { return a.v + 1; } };
+    struct In { using type = P; };
+};
+}
+
+template <class D> struct Up { using type = typename Idt<D>::pointer; };
+template <class D> struct Up2 { using type = typename Up<D>::type; };
+template <class D> struct Ptr { using type = typename Idt<D>::pointer*; };
+template <class D> struct Ref { using type = const typename Idt<D>::pointer&; };
+template <class D> struct Arg { using type = Box<typename Idt<D>::pointer>; };
+template <class D> struct Deep { using type = typename Idt<D>::In::type; };
+
+template <class T> int kind(T) { return 1; }
+int kind(t::P) { return 2; }
+
+template <class T>
+struct H {
+    using ptr = typename Up<T>::type;
+    ptr p;
+    int friend_of() const { return get(p); }
+    int chosen() { return kind(p); }
+    static void count(int n) { Box<ptr>::n = n; }
+};
+
+template <class T>
+int local() {
+    using ptr = typename Up<T>::type;
+    ptr p{7};
+    return get(p);
+}
+
+int main() {
+    if (!Same<Up<t::D>::type, t::P>::v) return 50;
+    if (!Same<Up<t::E>::type, t::E::pointer>::v) return 51;
+    if (Same<Up<t::E>::type, Up<t::D>::type>::v) return 52;
+    if (!Same<Up2<t::D>::type, t::P>::v) return 53;
+    if (!Same<Ptr<t::D>::type, t::P*>::v) return 54;
+    if (!Same<Ref<t::D>::type, const t::P&>::v) return 55;
+    if (!Same<Deep<t::E>::type, t::P>::v) return 56;
+    // One class template instance, however its argument is written.
+    H<t::D>::count(3);
+    H<t::E>::count(4);
+    if (Box<t::P>::n != 3) return 57;
+    if (Box<t::E::pointer>::n != 4) return 58;
+    Arg<t::D>::type::n = 5;
+    if (Box<t::P>::n != 5) return 59;
+    // Lookup by arguments, and the choice among overloads.
+    H<t::D> a{t::P{10}};
+    H<t::E> b{t::E::pointer{20}};
+    if (a.friend_of() != 10) return 60;
+    if (b.friend_of() != 21) return 61;
+    if (a.chosen() != 2) return 62;
+    if (b.chosen() != 1) return 63;
+    if (local<t::D>() != 7) return 64;
+    if (local<t::E>() != 8) return 65;
+    return 42;
+}

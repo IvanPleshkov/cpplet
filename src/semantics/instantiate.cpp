@@ -7,6 +7,7 @@
 #include <cstdlib>
 
 #include "diagnostics/diagnostics.h"
+#include "semantics/adl.h"
 #include "semantics/abbreviated_templates.h"
 #include "semantics/apply_ctad.h"
 #include "semantics/ast_helpers.h"
@@ -3551,6 +3552,33 @@ NodePtr with_flat_member_template_head(const Node& qname) {
     return flat;
 }
 
+// The type `C::leaf` for a class `C`: what the alias `leaf` names, or `C::leaf` itself where
+// that is a class or an enumeration.
+NodePtr member_type_of_named_class(NodePtr c, const Node& leaf, SymbolTable& st) {
+    const Declaration* cls = c->resolved_decl;
+    if (!cls && c->kind == NodeKind::QualifiedName && !c->children.empty() && c->children.back())
+        cls = c->children.back()->resolved_decl;
+    NodePtr path = std::make_unique<Node>();
+    path->kind = NodeKind::QualifiedName;
+    path->start_loc = leaf.start_loc;
+    path->end_loc = leaf.end_loc;
+    path->tu_index = leaf.tu_index;
+    path->children.push_back(std::move(c));
+    path->children.push_back(deep_copy(leaf));
+    path->children.back()->resolved_decl = nullptr;
+    ast_helpers::flatten_qualified_names(*path);
+    if (NodePtr named = try_reduce_qname_member(*path, st)) return named;
+    std::vector<const Declaration*> found;
+    if (!cls || !names_plain_class(*cls)) return nullptr;
+    class_declares_member(*cls, leaf.text, &found);
+    if (found.size() != 1 || found[0]->is_template || !found[0]->ast_node
+        || (found[0]->ast_node->kind != NodeKind::ClassDecl && found[0]->ast_node->kind != NodeKind::EnumDecl))
+        return nullptr;
+    path->children.back()->resolved_decl = const_cast<Declaration*>(found[0]);
+    path->children[path->children.size() - 2]->resolved_decl = const_cast<Declaration*>(cls);
+    return path;
+}
+
 NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
     struct Level {
         Level() { ++g_member_chain; }
@@ -4016,6 +4044,10 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
             joined->children.push_back(deep_copy(leaf));
             return try_reduce_qname_member(*joined, st);
         }
+        // `typename remove_reference_t<D&>::pointer`: a member of the class `D`.
+        if (nested_path.empty() && leaf.kind == NodeKind::NameRef
+            && (reduced_head->kind == NodeKind::NameRef || reduced_head->kind == NodeKind::QualifiedName))
+            return member_type_of_named_class(std::move(reduced_head), leaf, st);
         head_p = reduced_head.get();
     }
     if (!head_p) return nullptr;
@@ -9118,6 +9150,12 @@ bool reduced_leaf_is_unspellable(const Node& n) {
         d = t->children.back()->resolved_decl;
     }
     if (!d) return true;
+    // `N::D::It` that names its class `D` is spelled in full.
+    if (t->kind == NodeKind::QualifiedName && t->children.size() > 1) {
+        const Node* const around = t->children[t->children.size() - 2].get();
+        if (around && around->kind == NodeKind::NameRef && around->resolved_decl
+            && names_plain_class(*around->resolved_decl)) return false;
+    }
     return d->owning_scope
         && d->owning_scope->kind == ScopeKind::Class;
 }
@@ -9245,6 +9283,13 @@ void reduce_inferred_alias_ids(NodePtr& slot, SymbolTable& st) {
     reduce_inferred_alias_ids_walk(slot, st, 0);
 }
 
+const Node& reduced_alias_with_arguments(const Node& t, SymbolTable& st, NodePtr& hold) {
+    if (!names_alias_with_arguments(t)) return t;
+    hold = deep_copy(t);
+    reduce_inferred_alias_ids(hold, st);
+    return hold ? *hold : t;
+}
+
 namespace {
 // w62 — the leaf of an inferred OPERAND type under its cv / reference /
 // pointer wrappers, and the alias-template id that leaf denotes: the
@@ -9270,6 +9315,13 @@ const Node* operand_alias_template_leaf(const Node& t, const Node** leaf_out) {
         const Node* next = value_category::alias_hop_through_pin(tid);
         if (!next || next == tid) break;
         tid = next;
+    }
+    // `using pointer = typename remove_reference_t<D>::pointer;` is a member of what the id names.
+    if (tid->kind == NodeKind::QualifiedName) {
+        const bool of_alias = std::any_of(tid->children.begin(), tid->children.end(), [](const NodePtr& c) {
+            return c && c->kind == NodeKind::TemplateId && template_id_names_alias_template(*c);
+        });
+        return of_alias ? tid : nullptr;
     }
     if (tid->kind != NodeKind::TemplateId
         || !template_id_names_alias_template(*tid)) {
@@ -9352,7 +9404,19 @@ void reduce_inferred_operand_type(NodePtr& slot, SymbolTable& st) {
         if ((*leaf)->kind == NodeKind::NameRef) {
             if (const Node* tid = operand_alias_template_leaf(**leaf, nullptr)) {
                 if (args_are_concrete(*tid)) {
-                    if (NodePtr r = try_reduce_alias_template_id(*tid, st)) {
+                    NodePtr r;
+                    if (tid->kind == NodeKind::TemplateId) {
+                        r = try_reduce_alias_template_id(*tid, st);
+                    } else {
+                        r = deep_copy(*tid);
+                        reduce_inferred_alias_ids(r, st);
+                        // `D::pointer` of a class in `D` keeps its name, with `D` for the id.
+                        if (r && r->kind == NodeKind::QualifiedName) {
+                            if (operand_alias_template_leaf(*r, nullptr)) r = nullptr;
+                            else ast_helpers::flatten_qualified_names(*r);
+                        }
+                    }
+                    if (r) {
                         r->start_loc = (*leaf)->start_loc;
                         r->end_loc = (*leaf)->end_loc;
                         *leaf = std::move(r);
