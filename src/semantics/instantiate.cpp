@@ -846,10 +846,16 @@ void complete_default_arguments(const Node& n, SymbolTable& st) {
     for (const auto& c : n.children) if (c) complete_default_arguments(*c, st);
     if (n.kind != NodeKind::TemplateId || n.children.size() < 2 || !n.children[0] || !n.children[1]
         || n.children[1]->kind != NodeKind::TemplateArgList || has_dependent(n)) return;
-    const Node* head = n.children[0].get();
-    if (head->kind == NodeKind::QualifiedName && !head->children.empty()) head = head->children.back().get();
-    const Declaration* const d = head ? head->resolved_decl : nullptr;
-    if (!d || !d->is_template || d->kind != DeclKind::Type || !d->template_decl_node) return;
+    const Node* const head = n.children[0].get();
+    const Declaration* d = head->resolved_decl;
+    if (!d && head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
+        d = head->children.back()->resolved_decl;
+    if (!d || !d->is_template || d->kind != DeclKind::Type || !d->template_decl_node
+        || d->template_decl_node->children.empty() || !d->template_decl_node->children[0]) return;
+    const auto& params = d->template_decl_node->children[0]->children;
+    const auto& args = n.children[1]->children;
+    if (args.size() >= params.size()
+        || std::any_of(params.begin(), params.end(), [](const NodePtr& p) { return !p || p->is_pack; })) return;
     SubstitutionMap mapping;
     SubstitutionPackMap packs;
     build_mapping(*d->template_decl_node, n, mapping, packs, st);
@@ -9782,6 +9788,7 @@ void request_decltype_operand_classes(const Node& tree, SymbolTable& st) {
                 && wrapped->kind == NodeKind::ClassDecl) {
                 SubstitutionMap mapping;
                 SubstitutionPackMap pack_mapping;
+                complete_default_arguments(*n.children[1], st);
                 if (build_mapping(*td, n, mapping, pack_mapping, st)) {
                     defer_object_call_request(st, *td, mapping,
                                               pack_mapping, nullptr);
@@ -9897,7 +9904,10 @@ bool request_class_instance(const Node& tid, SymbolTable& st) {
         || wrapped->kind != NodeKind::ClassDecl) {
         return false;
     }
-    const NodePtr filled = deep_copy(tid);   // build_mapping fills defaults in place
+    // build_mapping fills defaults in place. The arguments may be as the program writes them:
+    // `pair<unique_ptr<V>, int>` is `pair<unique_ptr<V, default_delete<V>>, int>` and has no instance of its own.
+    const NodePtr filled = deep_copy(tid);
+    complete_default_arguments(*filled, st);
     SubstitutionMap mapping;
     SubstitutionPackMap packs;
     if (!build_mapping(*td, *filled, mapping, packs, st)

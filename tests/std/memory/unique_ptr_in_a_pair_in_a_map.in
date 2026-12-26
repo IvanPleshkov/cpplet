@@ -1,0 +1,41 @@
+// [temp.arg]/4, [temp.type]/1 — `pair<unique_ptr<V>, int>` is the class
+// `pair<unique_ptr<V, default_delete<V>>, int>`. A trait that needs the class
+// before the program's own use of it was read asked for it under the shorter
+// name, and `*p.first` found no `operator*` in the second instance. All three
+// headers are needed for that.
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <tuple>
+#include <vector>
+struct V { int a = 42; };
+struct Layout { std::vector<int> slots; };
+int read(const V& v) { return v.a; }
+int read(const Layout& l) { return l.slots[0]; }
+struct Groups {
+    std::map<std::tuple<const V*, int>, std::pair<std::unique_ptr<::Layout>, std::vector<std::uint64_t>>> of;
+    int group(const V* v) {
+        auto key = std::make_tuple(v, 1);
+        auto it = of.find(key);
+        if (it != of.end()) return 1;
+        auto& slot = of[key];
+        slot.first = std::make_unique<::Layout>(::Layout{{42}});
+        slot.second.push_back(7);
+        return read(*slot.first);
+    }
+};
+int main() {
+    std::map<int, std::pair<std::unique_ptr<V>, int>> m;
+    auto& s = m[1];
+    s.first = std::make_unique<V>();
+    if (read(*s.first) != 42) return 50;
+    if ((*m[1].first).a != 42) return 51;
+    m[1].first->a = 5;
+    std::pair<std::unique_ptr<V>, int>& same = m[1];
+    if (read(*same.first) != 5) return 52;
+    Groups g;
+    V v;
+    if (g.group(&v) != 42) return 53;
+    if (g.of.begin()->second.second[0] != 7) return 54;
+    return 42;
+}
