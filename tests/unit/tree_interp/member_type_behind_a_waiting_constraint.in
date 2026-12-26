@@ -1,0 +1,49 @@
+// The type `el<FP<int>>::type` waits for the class `FP<int>` that the constraints of `el` ask for: a comparison
+// took the specialization of the negated one. `PT::rebind<char>` waits for the class `PT` names.
+template <class A, class B> struct Is { static constexpr bool value = __is_same(A, B); };
+template <class T> struct FP { using element_type = char; };
+template <class T, class A> struct FQ { T* p; template <class U> using rebind = FQ<U, short>; };
+template <class T> struct Plain { T* p; };
+
+template <class P> struct el {};
+template <class P> requires requires { typename P::element_type; }
+struct el<P> { using type = typename P::element_type; static constexpr int k = 42; };
+template <template <class...> class P, class... T> requires (!requires { typename P<T...>::element_type; })
+struct el<P<T...>> { using type = long; static constexpr int k = 1; };
+
+template <class P, class U> struct rb {};
+template <class P, class U> requires requires { typename P::template rebind<U>; }
+struct rb<P, U> { using type = typename P::template rebind<U>; };
+template <template <class, class...> class P, class T, class... A, class U>
+    requires (!requires { typename P<T, A...>::template rebind<U>; })
+struct rb<P<T, A...>, U> { using type = P<U, A...>; };
+
+template <class P> struct members {};
+template <class P> requires requires { typename el<P>::type; }
+struct members<P> {
+    using element_type = typename el<P>::type;
+    template <class U> using rebind = typename rb<P, U>::type;
+};
+template <class P> struct traits : members<P> {};
+
+using PT = traits<Plain<int>>;
+using PQ = traits<FQ<int, long>>;
+using PM = members<FP<long>>;
+
+template <class T> int in_a_template() {
+    using Tr = traits<Plain<T>>;
+    return __is_same(typename Tr::template rebind<char>, Plain<char>) && __is_same(typename el<FP<T>>::type, char) ? 42 : 1;
+}
+
+int main() {
+    if (!__is_same(el<FP<int>>::type, char) || el<FP<int>>::k != 42) return 50;
+    if (!Is<el<FP<short>>::type, char>::value) return 51;
+    if (!__is_same(el<Plain<short>>::type, long) || el<Plain<short>>::k != 1) return 52;
+    if (!__is_same(PT::rebind<char>, Plain<char>) || !Is<PT::rebind<long>, Plain<long>>::value) return 53;
+    if (!__is_same(PQ::rebind<int>, FQ<int, short>) || !Is<PQ::rebind<char>, FQ<char, short>>::value) return 54;
+    if (!__is_same(PM::element_type, char) || __is_same(PM::element_type, long)) return 55;
+    if (!__is_same(PQ::element_type, long)) return 56;
+    PT::rebind<char> x{nullptr};
+    if (!__is_same(decltype(x), Plain<char>)) return 57;
+    return in_a_template<int>();
+}

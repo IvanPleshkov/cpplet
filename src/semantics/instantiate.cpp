@@ -9718,7 +9718,12 @@ bool request_qualifying_classes(const Node& n, SymbolTable& st) {
     bool waiting = false;
     if (n.kind == NodeKind::QualifiedName) {
         for (std::size_t i = 0; i + 1 < n.children.size(); ++i) {
-            const Node* const q = n.children[i].get();
+            const Node* q = n.children[i].get();
+            // `PT::rebind<char>` with `using PT = Traits<P>;`.
+            for (int hop = 0; q && q->kind == NodeKind::NameRef && hop < 8; ++hop) {
+                const Declaration* const d = q->resolved_decl;
+                q = d && !d->is_template && d->ast_node ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+            }
             if (q && q->kind == NodeKind::TemplateId && !class_instance_for_layout(*q, st))
                 waiting |= request_class_instance(*q, st);
         }

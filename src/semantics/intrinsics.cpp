@@ -4399,9 +4399,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (a->kind == NodeKind::QualifiedName && !a->children.empty()
                 && a->children.back() && !a->children.back()->resolved_decl
                 && !any_dependent(*a)) {
-                if (NodePtr m = reduce_member_alias_for_key(*a, st)) {
-                    stage(std::move(m));
-                }
+                // A specialization picked before its constraint has an answer is a guess: a later pass answers.
+                const long guesses = undecided_alias_pick_count();
+                NodePtr m = reduce_member_alias_for_key(*a, st);
+                if (!t_final_fold && undecided_alias_pick_count() != guesses) return nullptr;
+                if (m) stage(std::move(m));
             }
             // `const F` and `const decltype(f)` for a function or a reference have no cv.
             if ((a->kind == NodeKind::QualifiedType || a->kind == NodeKind::NameRef
