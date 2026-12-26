@@ -1,0 +1,26 @@
+// #3083, [conv.func], [conv.fctptr]: a function converts to a pointer to its own type only, and loses
+// its noexcept; no other function type is reached.
+struct N { int v; };
+struct O { int w; };
+struct S { long m(int) { return 1; } };
+int ro(O* p) { return p->w; }
+long g(int) { return 1; }
+int two(int, int) { return 1; }
+int plain() { return 1; }
+int right(const int) noexcept { return 1; }
+using F = int (*)(int);
+
+F give() { return g; }                      // error
+
+int main() {
+    int (*a)(N*) = ro;                      // error
+    int (*b)(N* p) = ro;                    // error
+    int (*c)(int) = g;                      // error
+    int (*d)(int) = right;                  // right
+    int (&e)(int) = right;                  // right
+    d = g;                                  // error
+    int (*h)(int) = two;                    // error
+    int (*i)() noexcept = plain;            // error
+    int (S::*j)(int) = &S::m;               // error
+    return e(1) + d(1);
+}

@@ -1,0 +1,40 @@
+// #3219: `decltype(p(1, 2))` with `template <class T, class U> auto operator()(T&&, U&&) const -> decltype(t + u)`.
+#include <functional>
+#include <type_traits>
+
+namespace p0 {   // the program of the issue
+template<class A, class B> inline constexpr bool same = false;
+template<class A> inline constexpr bool same<A, A> = true;
+struct P { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const -> decltype(t + u) { return t + u; } };
+int run() {
+    P p;
+    if (!same<decltype(p(1, 2)), int>) return 50;
+    if (!same<decltype(P{}(1, 2)), int>) return 51;
+    if (sizeof(P{}(1, 2.5)) != sizeof(double)) return 52;
+    return 42;
+}
+}
+
+namespace p1 {   // the program
+template<class A, class B> inline constexpr bool same = false;
+template<class A> inline constexpr bool same<A, A> = true;
+struct P { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const -> decltype(t + u) { return t + u; } };
+int run() {
+    P p;
+    if (!same<decltype(p(1, 2)), int>) return 50;
+    if (!same<decltype(P{}(1, 2)), int>) return 51;
+    if (sizeof(P{}(1, 2.5)) != sizeof(double)) return 52;
+    return 42;
+}
+}
+
+namespace p2 {   // std functors
+int run() { std::plus<> p; if (!std::is_same_v<decltype(p(1, 2.0)), double>) return 50; if (!std::is_same_v<decltype(std::less<>{}(1, 2)), bool>) return 51; if (!std::is_same_v<std::invoke_result_t<std::multiplies<>, long, int>, long>) return 52; if (!std::is_same_v<decltype(std::negate<>()('a')), int>) return 53; return 42; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

@@ -1,0 +1,8 @@
+<unknown>:13:19: error: no viable conversion from 'long int(int)' to 'int(int)*'
+<unknown>:16:20: error: no viable conversion from 'int(O*)' to 'int(N*)*'
+<unknown>:17:22: error: no viable conversion from 'int(O*)' to 'int(N*)*'
+<unknown>:18:21: error: no viable conversion from 'long int(int)' to 'int(int)*'
+<unknown>:21:9: error: no viable conversion from 'long int(int)' to 'int(int)*'
+<unknown>:22:21: error: no viable conversion from 'int(int, int)' to 'int(int)*'
+<unknown>:23:27: error: no viable conversion from 'int()' to 'int() noexcept*'
+<unknown>:24:24: error: no viable conversion from 'long int(int)S::*' to 'int(int)S::*'

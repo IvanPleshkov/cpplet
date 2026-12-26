@@ -1,0 +1,49 @@
+// #3210: [expr.mptr.oper]/6: `s.*pm` is an lvalue and `S{}.*pm` an xvalue; [expr.unary.op]/7: `+u` converts u
+// through its conversion function and promotes.
+#include <type_traits>
+
+namespace p0 {   // the program of the issue
+struct S { int m = 1; };
+unsigned char gc = 250;
+struct U8 { operator unsigned char&() { return gc; } };
+int run() { S s; S* ps = &s; int S::* pm = &S::m; U8 u;
+  if (!std::is_same_v<decltype(s.*pm), int&>) return 50;      // [expr.mptr.oper]/6: lvalue
+  if (!std::is_same_v<decltype(ps->*pm), int&>) return 51;
+  if (!std::is_same_v<decltype(S{}.*pm), int&&>) return 52;   // xvalue
+  if (!std::is_same_v<decltype(+u), int>) return 53;          // conversion then promotion
+  return 42; }
+}
+
+namespace p1 {   // the program
+struct S { int m = 1; };
+unsigned char gc = 250;
+struct U8 { operator unsigned char&() { return gc; } };
+int run() { S s; S* ps = &s; int S::* pm = &S::m; U8 u;
+  if (!std::is_same_v<decltype(s.*pm), int&>) return 50;      // [expr.mptr.oper]/6: lvalue
+  if (!std::is_same_v<decltype(ps->*pm), int&>) return 51;
+  if (!std::is_same_v<decltype(S{}.*pm), int&&>) return 52;   // xvalue
+  if (!std::is_same_v<decltype(+u), int>) return 53;          // conversion then promotion
+  return 42; }
+}
+
+namespace p2 {   // const, member functions
+struct S { int m = 1; const long c = 2; int f() { return 1; } int& g() { return m; } };
+int run() { S s; const S k{}; const S* pk = &k; int S::* pm = &S::m; const long S::* pc = &S::c; int (S::*pf)() = &S::f; int& (S::*pg)() = &S::g; if (!std::is_same_v<decltype(k.*pm), const int&>) return 50; if (!std::is_same_v<decltype(pk->*pm), const int&>) return 51; if (!std::is_same_v<decltype(s.*pc), const long&>) return 52; if (!std::is_same_v<decltype((s.*pf)()), int>) return 53; if (!std::is_same_v<decltype((s.*pg)()), int&>) return 54; if (!std::is_same_v<decltype(static_cast<const S&&>(k).*pm), const int&&>) return 55; return 42; }
+}
+
+namespace p3 {   // unary operators
+unsigned char gc = 250;
+struct U { operator unsigned char&() { return gc; } };
+struct B { operator bool() const { return true; } };
+struct L { operator long() const { return 1; } };
+struct P { operator int*() const { return nullptr; } };
+int run() { U u; B b; L l; P p; if (!std::is_same_v<decltype(-u), int> || !std::is_same_v<decltype(~u), int> || !std::is_same_v<decltype(!u), bool>) return 50; if (!std::is_same_v<decltype(+b), int> || !std::is_same_v<decltype(-l), long>) return 51; if (!std::is_same_v<decltype(*p), int&> || !std::is_same_v<decltype(+p), int*>) return 52; return 42; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    return 42;
+}
