@@ -1,0 +1,22 @@
+// The default argument `In<sizeof(T)>` asks for the size of `Bx<decltype(f<C>)>`.
+// `f<C>` in it is a function, no class whose size is to be waited for.
+struct C {};
+template <class T> struct Id { static constexpr int v = 42; };
+template <class T> struct Bx { T* t; };
+template <int N> struct In { static constexpr int n = N; };
+template <class T> T f();
+template <class T> T* var = nullptr;
+template <class T, class U = In<sizeof(T)>> struct S { using size = U; };
+
+template <class T> int read(T) { return T::v; }
+
+int main() {
+    if ([](auto x) { return decltype(x)::v; }(Id<S<Bx<decltype(f<C>)>>>()) != 42) return 50;
+    if (Id<S<Bx<decltype(f<C>)>>>::v != 42) return 51;
+    if (read(Id<S<Bx<decltype(f<C>)>>>()) != 42) return 52;
+    if ([](auto x) { return decltype(x)::v; }(Id<S<Bx<decltype(f<C>())>>>()) != 42) return 53;
+    if ([](auto x) { return decltype(x)::v; }(Id<S<Bx<decltype(var<C>)>>>()) != 42) return 54;
+    if (S<Bx<decltype(f<C>)>>::size::n != sizeof(void*)) return 55;
+    if (S<Bx<decltype(var<C>)>>::size::n != sizeof(void*)) return 56;
+    return 42;
+}

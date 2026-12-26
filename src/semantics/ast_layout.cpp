@@ -100,11 +100,16 @@ bool names_placeholder_nttp_template(const Node& n, int depth) {
         const Declaration* prim = head ? class_template_primary(*head)
                                        : nullptr;
         const Node* td = prim ? prim->template_decl_node : nullptr;
-        if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()
-            || !td->children[0]) {
+        // `decltype(f<int>())`: no class is named.
+        const Node* const last = head && head->kind == NodeKind::QualifiedName && !head->children.empty()
+            ? head->children.back().get() : head;
+        const Declaration* const other = !prim && last ? last->resolved_decl : nullptr;
+        const bool no_class = other && (other->kind == DeclKind::Function || other->kind == DeclKind::Variable);
+        if (!no_class && (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()
+            || !td->children[0])) {
             return true;
         }
-        for (const auto& param : td->children[0]->children) {
+        if (!no_class) for (const auto& param : td->children[0]->children) {
             if (param && nttp_identity_of_param(*param)
                              == NttpIdentity::TypedValue) {
                 return true;
