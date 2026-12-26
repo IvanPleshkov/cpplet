@@ -2622,23 +2622,36 @@ struct __max_fn {
     }
 };
 struct __minmax_fn {
-    template<class T>
-    constexpr pair<const T&, const T&> operator()(const T& a, const T& b) const {
-        return a < b ? pair<const T&, const T&>(a, b) : pair<const T&, const T&>(b, a);
+    template<class T, class Compare = ranges::less, class Proj = identity>
+    constexpr minmax_result<const T&> operator()(const T& a, const T& b, Compare comp = {}, Proj proj = {}) const {
+        if (std::invoke(comp, std::invoke(proj, b), std::invoke(proj, a))) return {b, a};
+        return {a, b};
     }
-    // BLOCKED: the range form `minmax(R&&)` must return
-    // `minmax_result<range_value_t<R>>` ([alg.min.max]), and that
-    // spelling — a class template whose argument is itself an alias
-    // template specialisation — lowers to Placeholder in a dependent
-    // function's return type or in the type of a local it returns.
-    // Repro (no niebloid involved), see #495:
-    //     template<class R>
-    //     std::ranges::minmax_result<std::ranges::range_value_t<R>>
-    //     f(R&& r) { … }
-    // Left unimplemented rather than papered over with a body-local
-    // `using`, per the std/ no-half-measures rule; `min` and `max`
-    // above need no such dance because they return `range_value_t<R>`
-    // directly.
+    template<class T, class Compare = ranges::less, class Proj = identity>
+    constexpr minmax_result<T> operator()(initializer_list<T> r, Compare comp = {}, Proj proj = {}) const {
+        return __of<T>(r.begin(), r.end(), comp, proj);
+    }
+    template<class R, class Compare = ranges::less, class Proj = identity>
+        requires (__cpo_rangeish<R> && !__cpo_rangeish<Compare>)
+    constexpr minmax_result<range_value_t<R>> operator()(R&& r, Compare comp = {}, Proj proj = {}) const {
+        return __of<range_value_t<R>>(std::ranges::begin(r), std::ranges::end(r), comp, proj);
+    }
+
+private:
+    // The leftmost smallest and the rightmost largest element, in one pass.
+    template<class T, class I, class S, class Comp, class Proj>
+    static constexpr minmax_result<T> __of(I first, S last, Comp& comp, Proj& proj) {
+        T value = *first;
+        minmax_result<T> result{value, value};
+        while (++first != last) {
+            T next = *first;
+            if (std::invoke(comp, std::invoke(proj, next), std::invoke(proj, result.min)))
+                result.min = static_cast<T&&>(next);
+            else if (!std::invoke(comp, std::invoke(proj, next), std::invoke(proj, result.max)))
+                result.max = static_cast<T&&>(next);
+        }
+        return result;
+    }
 };
 struct __min_element_fn {
     template<class It, class S>

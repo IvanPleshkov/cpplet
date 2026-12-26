@@ -1,0 +1,40 @@
+// [alg.min.max]: ranges::minmax gives `min` and `max`, for two objects, a list and a range.
+#include <algorithm>
+#include <functional>
+#include <list>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+struct P { int key; int id; };
+
+int main() {
+    int a = 5, b = 3;
+    auto r = std::ranges::minmax(a, b);
+    static_assert(std::is_same_v<decltype(r), std::ranges::minmax_result<const int&>>);
+    if (&r.min != &b || &r.max != &a) return 50;
+    auto same = std::ranges::minmax(a, a);
+    if (&same.min != &a || &same.max != &a) return 51;
+
+    auto [lo, hi] = std::ranges::minmax({4, 9, 2, 7});
+    if (lo != 2 || hi != 9) return 52;
+
+    std::vector<int> v{4, 1, 8, 1, 8};
+    auto m = std::ranges::minmax(v);
+    static_assert(std::is_same_v<decltype(m), std::ranges::minmax_result<int>>);
+    if (m.min != 1 || m.max != 8) return 53;
+
+    std::vector<P> ps{{2, 0}, {1, 1}, {3, 2}, {1, 3}, {3, 4}};
+    auto k = std::ranges::minmax(ps, {}, &P::key);
+    if (k.min.id != 1 || k.max.id != 4) return 54;          // the first smallest, the last largest
+    auto g = std::ranges::minmax(ps, std::ranges::greater{}, &P::key);
+    if (g.min.id != 2 || g.max.id != 3) return 55;
+
+    std::list<std::string> l{"pear", "fig", "banana"};
+    auto s = std::ranges::minmax(l, {}, [](const std::string& x) { return x.size(); });
+    if (s.min != "fig" || s.max != "banana") return 56;
+    P x{1, 1}, y{0, 2};
+    if (std::ranges::minmax(x, y, {}, &P::key).min.id != 2) return 57;
+    static_assert(std::ranges::minmax({3, 1, 2}).max == 3);
+    return 42;
+}
