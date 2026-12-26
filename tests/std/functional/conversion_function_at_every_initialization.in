@@ -1,0 +1,84 @@
+// #2474: a conversion function initializes an element, a member, an object by new, and binds a reference.
+#include <functional>
+#include <vector>
+
+namespace p0 {   // the program of the issue
+struct A { int v = 1; };
+struct BaseConv { operator A() const { A a; a.v = 9; return a; } };
+int run() { A arr[2] = {BaseConv{}, A{}}; return arr[0].v == 9 ? 42 : 50; }
+// cpplet: "internal: a BaseConv value stored into an object of type A"
+}
+
+namespace p1 {   // the program of the issue
+struct A { int v = 1; };
+struct Der2 : A { };
+struct ToDerRef { Der2* p; operator Der2&() const { return *p; } };
+int run() { Der2 d; d.v = 13; ToDerRef t{&d}; A a = t; return a.v == 13 ? 42 : 50; }
+// cpplet: "internal: a ToDerRef value stored into an object of type A"
+}
+
+namespace p2 {   // the program of the issue
+int run() { int x = 3; std::reference_wrapper<int> rw = std::ref(x); int& xr = rw; xr = 4; return x == 4 ? 42 : 50; }
+// cpplet: 50, silently — the reference is not bound to x through `operator int&()`
+}
+
+namespace p3 {   // the program 0
+struct A { int v = 1; };
+struct BaseConv { operator A() const { A a; a.v = 9; return a; } };
+int run() { A arr[2] = {BaseConv{}, A{}}; return arr[0].v == 9 ? 42 : 50; }
+// cpplet: "internal: a BaseConv value stored into an object of type A"
+}
+
+namespace p4 {   // the program 1
+struct A { int v = 1; };
+struct Der2 : A { };
+struct ToDerRef { Der2* p; operator Der2&() const { return *p; } };
+int run() { Der2 d; d.v = 13; ToDerRef t{&d}; A a = t; return a.v == 13 ? 42 : 50; }
+// cpplet: "internal: a ToDerRef value stored into an object of type A"
+}
+
+namespace p5 {   // the program 2
+int run() { int x = 3; std::reference_wrapper<int> rw = std::ref(x); int& xr = rw; xr = 4; return x == 4 ? 42 : 50; }
+// cpplet: 50, silently — the reference is not bound to x through `operator int&()`
+}
+
+namespace p6 {   // member, new, return
+struct A { int v = 1; };
+struct K { int n; operator A() const { A a; a.v = n; return a; } };
+struct H { A a; A b[2]; };
+A f(K k) { return k; }
+int run() { H h{K{3}, {K{4}, A{}}}; A* p = new A(K{5}); A* q = new A[2]{K{6}, K{7}}; int r = h.a.v + h.b[0].v + p->v + q[0].v + q[1].v + f(K{8}).v; delete p; delete[] q; return r == 33 ? 42 : 50; }
+}
+
+namespace p7 {   // const&, rvalue ref to derived
+struct A { int v = 1; A() {} A(const A& o) : v(o.v + 1) {} A(A&& o) : v(o.v + 10) {} };
+struct D : A {};
+struct R { D* p; operator D&() const { return *p; } };
+struct X { D* p; operator D&&() const { return static_cast<D&&>(*p); } };
+int run() { D d; A a = R{&d}; A b = X{&d}; const A& c = R{&d}; return a.v == 2 && b.v == 11 && &c == &d ? 42 : 50; }
+}
+
+namespace p8 {   // vector
+struct A { int v = 1; };
+struct K { operator A() const { A a; a.v = 42; return a; } };
+int run() { std::vector<A> v; v.push_back(K{}); std::vector<A> w{K{}, A{}}; return v[0].v == 42 ? w[0].v : 50; }
+}
+
+namespace p9 {   // reference_wrapper
+int f(int& r) { return ++r; }
+int run() { int x = 40; auto rw = std::ref(x); int& r = rw; const int& c = rw; f(rw); r += 1; return &c == &x && rw == 42 ? x : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    if (p7::run() != 42) return 57;
+    if (p8::run() != 42) return 58;
+    if (p9::run() != 42) return 59;
+    return 42;
+}

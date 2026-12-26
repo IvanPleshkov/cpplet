@@ -1,0 +1,77 @@
+// #2666, [over.ics.rank]/3.2.1: an array at `const int (&)[4]` is an identity, at `const int*` a qualification
+// conversion follows.
+
+namespace p0 {   // the program of the issue
+int s(const int (&)[4]) { return 1; }
+int s(const int*) { return 2; }
+int run() { int a[4] = {}; return s(a) == 1 ? 42 : 50; }
+}
+
+namespace p1 {   // the program of the issue
+template <int K> int s(const int (&)[K], const int (&)[K]) { return 1; }
+int s(const int*, const int*) { return 2; }
+int run() { int a[4] = {}, b[4] = {}; return s(a, b) == 1 ? 42 : 50; }
+}
+
+namespace p2 {   // the program of the issue
+template <int K> int s(const int (&)[K], const int (&)[K]) { return 1; }
+template <int K, int J> int s(const int (&)[K], const int (&)[J]) { return 2; }
+int run() { int a[4] = {}, b[4] = {}; return s(a, b) == 1 ? 42 : 50; }
+}
+
+namespace p3 {   // the program 0
+int s(const int (&)[4]) { return 1; }
+int s(const int*) { return 2; }
+int run() { int a[4] = {}; return s(a) == 1 ? 42 : 50; }
+}
+
+namespace p4 {   // the program 1
+template <int K> int s(const int (&)[K], const int (&)[K]) { return 1; }
+int s(const int*, const int*) { return 2; }
+int run() { int a[4] = {}, b[4] = {}; return s(a, b) == 1 ? 42 : 50; }
+}
+
+namespace p5 {   // the program 2
+template <int K> int s(const int (&)[K], const int (&)[K]) { return 1; }
+template <int K, int J> int s(const int (&)[K], const int (&)[J]) { return 2; }
+int run() { int a[4] = {}, b[4] = {}; return s(a, b) == 1 ? 42 : 50; }
+}
+
+namespace p6 {   // template and pointer
+template <int K> int s(const int (&)[K]) { return 1; }
+int s(const int*) { return 2; }
+int run() { int a[4] = {}; const int b[2] = {}; return s(a) == 1 && s(b) == 2 ? 42 : 50; }
+}
+
+namespace p7 {   // members, constructor
+struct S { int v; template <int K> S(const char (&)[K]) : v(1) {} S(const char*) : v(2) {} int f(const int (&)[4]) { return 1; } int f(const int*) { return 2; } };
+int run() { char c[3] = {}; int a[4] = {}; S s(c); S t("ab"); return s.v == 1 && t.v == 2 && s.f(a) == 1 ? 42 : 50; }
+}
+
+namespace p8 {   // rvalue array, bound
+int f(const int (&)[2]) { return 1; }
+int f(int (&&)[2]) { return 2; }
+using A = int[2];
+int run() { A a{}; return f(a) == 1 && f(A{}) == 2 && f({1, 2}) == 2 ? 42 : 50; }
+}
+
+namespace p9 {   // non-const
+int f(int (&)[4]) { return 1; }
+int f(const int (&)[4]) { return 2; }
+int f(void*) { return 3; }
+int run() { int a[4] = {}; const int b[4] = {}; return f(a) == 1 && f(b) == 2 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    if (p7::run() != 42) return 57;
+    if (p8::run() != 42) return 58;
+    if (p9::run() != 42) return 59;
+    return 42;
+}

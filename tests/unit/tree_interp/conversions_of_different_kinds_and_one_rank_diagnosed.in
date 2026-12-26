@@ -1,0 +1,17 @@
+// #2651, [over.ics.rank]: conversions of one rank and different kinds are not ordered.
+struct B { B(int) {} };
+struct C { C(int) {} };
+struct S { int f(long) { return 1; } int f(int*) { return 2; } };
+int f(long) { return 1; }
+int f(int*) { return 2; }
+int g(double) { return 1; }
+int g(char*) { return 2; }
+int k(C) { return 1; }
+int k(B) { return 2; }
+int plain() { return 1; }
+int l(int (&)()) { return 1; }
+int l(int (*)()) { return 2; }
+int main() {
+    S s;
+    return f(0) + g(0) + k(1) + l(plain) + s.f(0);
+}

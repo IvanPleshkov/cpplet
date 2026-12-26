@@ -1,0 +1,56 @@
+// #2494: `[p = b.get()]` where `auto b = mk(&c);` is typed by a function template.
+#include <memory>
+#include <vector>
+
+namespace p0 {   // the program of the issue
+struct Ctr { int n = 0; void bump() { ++n; } };
+template <class T> struct Box { T* q; T* get() const { return q; } };
+template <class T> Box<T> mk(T* t) { return Box<T>{t}; }
+int run() {
+    Ctr c;
+    auto b = mk(&c);
+    auto l = [p = b.get()] { p->bump(); };
+    l(); l();
+    return c.n == 2 ? 42 : 50;
+}
+}
+
+namespace p1 {   // the program 0
+struct Ctr { int n = 0; void bump() { ++n; } };
+template <class T> struct Box { T* q; T* get() const { return q; } };
+template <class T> Box<T> mk(T* t) { return Box<T>{t}; }
+int run() {
+    Ctr c;
+    auto b = mk(&c);
+    auto l = [p = b.get()] { p->bump(); };
+    l(); l();
+    return c.n == 2 ? 42 : 50;
+}
+}
+
+namespace p2 {   // reference, member template
+struct Ctr { int n = 0; void bump() { ++n; } };
+template <class T> struct Box { T* q; T* get() const { return q; } T& ref() const { return *q; } template <class U> U as() const { return U(q->n); } };
+template <class T> Box<T> mk(T* t) { return Box<T>{t}; }
+int run() { Ctr c; auto b = mk(&c); auto l = [p = b.get(), &r = b.ref(), k = b.template as<long>()] { p->bump(); r.bump(); return sizeof(k); }; auto m = [q = mk(&c)] { q.get()->bump(); }; m(); return l() == sizeof(long) && c.n == 3 ? 42 : 50; }
+}
+
+namespace p3 {   // unique_ptr
+int run() { auto u = std::make_unique<int>(40); auto v = std::vector(3, 1); auto l = [p = u.get(), n = v.size()] { return *p + int(n) - 1; }; auto m = [w = std::move(u)] { return *w; }; return l() == 42 && m() == 40 ? 42 : 50; }
+}
+
+namespace p4 {   // in a template
+template <class T> struct Box { T* q; T* get() const { return q; } };
+template <class T> Box<T> mk(T* t) { return Box<T>{t}; }
+template <class T> int f(T t) { auto b = mk(&t); auto l = [p = b.get()] { return *p; }; return l(); }
+int run() { return f(42); }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    return 42;
+}

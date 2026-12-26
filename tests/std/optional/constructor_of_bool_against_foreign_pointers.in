@@ -1,0 +1,111 @@
+// #2035: `int*` does not convert to std::nullptr_t or `double*`, so B(bool) is taken.
+#include <vector>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <cstddef>
+#include <string>
+
+namespace p0 {   // the program of the issue
+// B(bool) vs non-viable alternatives (nullptr_t, long, const B&) -> bool, all routes
+static int nb = 0, nn = 0;
+struct B { int k; B(bool x) : k(x ? 1 : 0) { ++nb; } B(std::nullptr_t) : k(7) { ++nn; } B(long) : k(9) {} };
+int take(B b) { return b.k; }
+B ret(int* p) { return p; }
+int run() {
+    int i = 0; int* ip = &i; int* z = nullptr;
+    B b1(ip); if (b1.k != 1) return 50;
+    return 42;
+}
+}
+
+namespace p1 {   // the program of the issue
+// B(bool) + B(double*) with int*: only bool viable (clang); function overloads with a B parameter
+struct B { int k; B(bool) : k(1) {} B(double*) : k(3) {} };
+struct C { int k; C(bool x) : k(x ? 1 : 0) {} };
+int f(bool) { return 1; }
+int f(C) { return 2; }
+int g(const void*) { return 1; }
+int g(C) { return 2; }
+int h(C c) { return 10 + c.k; }
+int h(long) { return 5; }
+int run() {
+    int i = 0; int* ip = &i;
+    B b = ip; if (b.k != 1) return 50;
+    if (f(ip) != 1) return 51;
+    if (g(ip) != 1) return 52;
+    if (h(ip) != 11) return 53;
+    return 42;
+}
+}
+
+namespace p2 {   // the program 0
+// B(bool) vs non-viable alternatives (nullptr_t, long, const B&) -> bool, all routes
+static int nb = 0, nn = 0;
+struct B { int k; B(bool x) : k(x ? 1 : 0) { ++nb; } B(std::nullptr_t) : k(7) { ++nn; } B(long) : k(9) {} };
+int take(B b) { return b.k; }
+B ret(int* p) { return p; }
+int run() {
+    int i = 0; int* ip = &i; int* z = nullptr;
+    B b1(ip); if (b1.k != 1) return 50;
+    return 42;
+}
+}
+
+namespace p3 {   // the program 1
+// B(bool) + B(double*) with int*: only bool viable (clang); function overloads with a B parameter
+struct B { int k; B(bool) : k(1) {} B(double*) : k(3) {} };
+struct C { int k; C(bool x) : k(x ? 1 : 0) {} };
+int f(bool) { return 1; }
+int f(C) { return 2; }
+int g(const void*) { return 1; }
+int g(C) { return 2; }
+int h(C c) { return 10 + c.k; }
+int h(long) { return 5; }
+int run() {
+    int i = 0; int* ip = &i;
+    B b = ip; if (b.k != 1) return 50;
+    if (f(ip) != 1) return 51;
+    if (g(ip) != 1) return 52;
+    if (h(ip) != 11) return 53;
+    return 42;
+}
+}
+
+namespace p4 {   // foreign pointer
+struct B { int k; B(bool) : k(1) {} B(double*) : k(2) {} };
+B f(int* p) { return p; }
+int g(B b) { return b.k; }
+int run() { int i = 0; int* p = &i; B a(p); B b = p; B c{B(p)}; return a.k == 1 && b.k == 1 && c.k == 1 && f(p).k == 1 && g(p) == 1 ? 42 : 50; }
+}
+
+namespace p5 {   // void*, const, base
+struct A {};
+struct D : A {};
+struct B { int k; B(bool) : k(1) {} B(const void*) : k(2) {} B(const A*) : k(3) {} };
+int run() { int i = 0; D d; A a; return B(&i).k == 2 && B(&d).k == 3 && B(&a).k == 3 ? 42 : 50; }
+}
+
+namespace p6 {   // containers
+struct B { int k; B(bool) : k(1) {} B(std::nullptr_t) : k(7) {} B(long) : k(9) {} };
+int run() { int i = 0; int* p = &i; std::vector<B> v; v.emplace_back(p); v.push_back(p); std::optional<B> o(p); B b = nullptr; std::vector<B> w{p, p}; return v[0].k == 1 && v[1].k == 1 && o->k == 1 && b.k == 7 && w[1].k == 1 ? 42 : 50; }
+}
+
+namespace p7 {   // function pointer, member pointer
+struct S { int m; };
+struct B { int k; B(bool) : k(1) {} B(void*) : k(2) {} B(long*) : k(3) {} };
+int g() { return 1; }
+int run() { return B(g).k == 1 && B(&S::m).k == 1 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    if (p7::run() != 42) return 57;
+    return 42;
+}

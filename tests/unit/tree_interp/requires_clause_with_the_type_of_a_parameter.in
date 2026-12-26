@@ -1,0 +1,32 @@
+// #2683, [dcl.decl]/4: a trailing requires-clause may name a parameter: `requires is_ptr<decltype(x)>`.
+
+namespace p0 {   // the program of the issue
+template <class T> constexpr bool is_signed = T(-1) < T(0);
+template <class T> int h(T x) requires is_signed<decltype(x)> { return 1; }
+template <class T> int h(T) { return 2; }
+int run() { return 40 + h(1u); }
+}
+
+namespace p1 {   // the program 0
+template <class T> constexpr bool is_signed = T(-1) < T(0);
+template <class T> int h(T x) requires is_signed<decltype(x)> { return 1; }
+template <class T> int h(T) { return 2; }
+int run() { return 40 + h(1u); }
+}
+
+namespace p2 {   // an expression
+template <class T> int h(T x) requires requires { x.f(); } { return 1; }
+template <class T> int h(T) { return 2; }
+struct A { void f(); };
+template <class T> int k(T x) requires (sizeof(x) == 4) { return 1; }
+template <class T> int k(T) { return 2; }
+struct S { template <class T> int m(T x) const requires (sizeof(decltype(x)) == 1) { return 1; } template <class T> int m(T x) const { return 2; } };
+int run() { return h(A{}) == 1 && h(1) == 2 && k(1) == 1 && k('a') == 2 && S().m('a') == 1 && S().m(1) == 2 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

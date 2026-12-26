@@ -1,0 +1,39 @@
+// #2649, [expr.cond]/4: a conditional whose one arm converts to the class of the other is a prvalue of it.
+#include <functional>
+#include <type_traits>
+
+namespace p0 {   // the program 0
+template <class R> struct Fn { R k; Fn(int x) : k(x) {} };
+struct G { int k; G(int x) : k(x) {} };
+int run() { int argc = 1;
+  bool f = argc > 5;
+  Fn<int> fn = 1;
+  G g = 1;
+  static_assert(__is_same(decltype(f ? g : 7), G));          // passes
+  static_assert(__is_same(decltype(f ? fn : fn), Fn<int>&)); // passes
+  static_assert(__is_same(decltype(f ? fn : 7), Fn<int>));   // fails under cpplet
+  return 42;
+}
+}
+
+namespace p1 {   // the program 1
+int run() { int argc = 1;
+  bool f = argc > 5;
+  std::function<int()> fn = [] { return 1; };
+  auto l = [] { return 7; };
+  static_assert(std::is_same_v<decltype(f ? fn : l), std::function<int()>>);
+  return 42;
+}
+}
+
+namespace p2 {   // is_same, other order
+template <class R> struct Fn { R k; Fn(int x) : k(x) {} };
+int run() { Fn<int> fn = 1; const Fn<int> cf = 2; bool f = true; static_assert(std::is_same_v<decltype(f ? 7 : fn), Fn<int>>); static_assert(std::is_same_v<decltype(f ? cf : fn), const Fn<int>&>); static_assert(std::is_same_v<decltype(f ? Fn<int>(1) : fn), Fn<int>>); static_assert(!std::is_same_v<decltype(f ? 7 : fn), Fn<long>>); return 42; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

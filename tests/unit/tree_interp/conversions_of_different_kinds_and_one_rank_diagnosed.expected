@@ -1,0 +1,5 @@
+<unknown>:16:12: error: call to function 'f' is ambiguous (no candidate has the best argument conversions)
+<unknown>:16:19: error: call to function 'g' is ambiguous (no candidate has the best argument conversions)
+<unknown>:16:26: error: call to function 'k' is ambiguous (no candidate has the best argument conversions)
+<unknown>:16:33: error: call to function 'l' is ambiguous (no candidate has the best argument conversions)
+<unknown>:16:46: error: call to member function 'f' is ambiguous (the implicit object argument and the arguments rank no candidate best)

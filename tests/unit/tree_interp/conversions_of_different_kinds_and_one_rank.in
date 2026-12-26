@@ -1,0 +1,19 @@
+// #2651, [over.ics.rank]/4: a conversion of a pointer to bool is worse than one that is no such conversion.
+
+namespace p0 {   // nullptr: bool or pointer
+int f(bool) { return 1; }
+int f(int*) { return 42; }
+int run() { return f(nullptr); }
+}
+
+namespace p1 {   // bool or pointer
+int f(bool) { return 1; }
+int f(const void*) { return 42; }
+int run() { int a = 1; return f(&a); }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}

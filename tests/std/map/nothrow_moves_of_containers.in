@@ -1,0 +1,41 @@
+// #2425: the containers move without exceptions, for the traits and for `noexcept(a = std::move(b))`.
+#include <map>
+#include <set>
+#include <type_traits>
+#include <utility>
+#include <unordered_map>
+#include <vector>
+#include <string>
+#include <list>
+#include <deque>
+#include <memory>
+
+namespace p0 {   // the program of the issue
+int run(){ int bad=0; if(!std::is_nothrow_move_constructible_v<std::map<int,int>>) ++bad; if(!std::is_nothrow_move_assignable_v<std::map<int,int>>) ++bad; if(!std::is_nothrow_move_constructible_v<std::set<int>>) ++bad; if(!std::is_nothrow_move_assignable_v<std::set<int>>) ++bad; if(!std::is_nothrow_move_constructible_v<std::multimap<int,int>>) ++bad; if(!std::is_nothrow_move_constructible_v<std::multiset<int>>) ++bad; return 42+bad;}
+}
+
+namespace p1 {   // the program of the issue
+int run(){std::map<int,int> a;std::set<int>b; int bad=0; if(!noexcept(std::map<int,int>(static_cast<std::map<int,int>&&>(a))))++bad; if(!noexcept(a=static_cast<std::map<int,int>&&>(a)))++bad; if(!noexcept(a.swap(a)))++bad; if(!noexcept(std::set<int>(static_cast<std::set<int>&&>(b))))++bad; return 42+bad;}
+}
+
+namespace p2 {   // the program 0
+int run(){ int bad=0; if(!std::is_nothrow_move_constructible_v<std::map<int,int>>) ++bad; if(!std::is_nothrow_move_assignable_v<std::map<int,int>>) ++bad; if(!std::is_nothrow_move_constructible_v<std::set<int>>) ++bad; if(!std::is_nothrow_move_assignable_v<std::set<int>>) ++bad; if(!std::is_nothrow_move_constructible_v<std::multimap<int,int>>) ++bad; if(!std::is_nothrow_move_constructible_v<std::multiset<int>>) ++bad; return 42+bad;}
+}
+
+namespace p3 {   // the program 1
+int run(){std::map<int,int> a;std::set<int>b; int bad=0; if(!noexcept(std::map<int,int>(static_cast<std::map<int,int>&&>(a))))++bad; if(!noexcept(a=static_cast<std::map<int,int>&&>(a)))++bad; if(!noexcept(a.swap(a)))++bad; if(!noexcept(std::set<int>(static_cast<std::set<int>&&>(b))))++bad; return 42+bad;}
+}
+
+namespace p4 {   // other containers
+template <class T> int q() { T a, b; return std::is_nothrow_move_constructible_v<T> * 1 + std::is_nothrow_move_assignable_v<T> * 2 + std::is_nothrow_swappable_v<T> * 4 + noexcept(a = static_cast<T&&>(b)) * 8 + noexcept(a.swap(b)) * 16; }
+int run() { if (q<std::vector<int>>() != 31 || q<std::string>() != 31) return 50; if (q<std::map<int, int>>() != 31 || q<std::set<int>>() != 31) return 51; if (q<std::list<int>>() != 31) return 52; if ((q<std::deque<int>>() & 30) != 30) return 53; if (q<std::unique_ptr<int>>() != 31 || q<std::shared_ptr<int>>() != 31) return 54; return 42; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    return 42;
+}
