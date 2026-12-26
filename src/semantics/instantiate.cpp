@@ -8964,6 +8964,31 @@ NodePtr try_reduce_alias_template_id_decided(const Node& tid,
     return r;
 }
 
+const Node* type_behind_alias_template(const Node& t, SymbolTable& st) {
+    if (t.kind != NodeKind::TemplateId || !template_id_names_alias_template(t) || tree_has_dependent_name_ref(t)
+        || !args_are_concrete(t)) return nullptr;
+    // Each candidate asks this of the same parameter types; what waits for an instance is asked again with the next one.
+    const InstanceRegistry* const registry = st.instance_registry();
+    const std::size_t known_so_far = registry ? registry->entries().size() : 0;
+    if (st.types_of_alias_ids_instances != known_so_far) {
+        st.types_of_alias_ids.clear();
+        st.types_of_alias_ids_instances = known_so_far;
+    }
+    std::string id = std::to_string(t.tu_index) + ':';
+    semantics::append_structural_key(t, id);
+    if (const auto known = st.types_of_alias_ids.find(id); known != st.types_of_alias_ids.end()) return known->second;
+    const UndecidedAliasPicksApart apart;
+    NodePtr type = try_reduce_alias_template_id_decided(t, st);
+    const Node* kept = nullptr;
+    if (type && type->kind != NodeKind::DecltypeExpr && !tree_has_dependent_name_ref(*type)) {
+        std::string key;
+        semantics::append_structural_key(*type, key);
+        kept = st.types_behind_alias_templates.try_emplace(std::move(key), std::move(type)).first->second.get();
+    }
+    if (st.types_of_alias_ids_instances == known_so_far) st.types_of_alias_ids.emplace(std::move(id), kept);
+    return kept;
+}
+
 // #1618 — see instantiate.h. Every question asked here is one the
 // lowerer asks of the same node later (lower_type's decltype arm and
 // its alias-template expansion); asking it BEFORE lowering is what

@@ -1,0 +1,73 @@
+// `Id<T>` with `template <class T> using Id = T;` is the type `T` itself ([temp.alias]/2): a parameter
+// written that way, or through a member alias of it, takes what a `T` takes, in a requirement too.
+template <class T> T&& dv() noexcept;
+template <class T> using Id = T;
+template <class T> struct Keep { using type = T; };
+template <class T> using Keep_t = typename Keep<T>::type;
+template <class T> using Ref = const T&;
+
+struct X { int a = 1; };
+struct Dx : X {};
+struct Other {};
+struct From { int v; From(int i) : v(i) {} From(const X&) : v(2) {} };
+struct MoveOnly { MoveOnly() {} MoveOnly(MoveOnly&&) {} };
+
+template <class T> struct Value { Value(Id<T>) {} };
+template <class T> struct Kept { Kept(int, Keep_t<T>) {} };
+template <class T> struct Member { using U = T; Member(U) {} };
+template <class T> struct Alias { using V = Id<T>; Alias(V) {} };
+template <class T> struct Const { int v; Const(const Id<T>& t) : v(t.v) {} };
+template <class T> struct Calls {
+    using V = Id<T>;
+    static int st(Id<T>) { return 1; }
+    int me(Keep_t<T>) { return 2; }
+    int cr(const V&) { return 3; }
+    int re(Ref<T>) { return 4; }
+    int operator()(const Id<T>&) { return 5; }
+    int operator[](V) { return 6; }
+    Calls& operator=(const Id<T>&) { return *this; }
+};
+struct Plain { using V = Id<X>; Plain(V) {} };
+template <class T> struct Derived : Calls<T> {};
+template <class T> struct Binds {
+    int operator[](Id<T>&) { return 1; }
+    friend int operator+(Binds, Id<T>&) { return 2; }
+};
+template <class T> struct Part { Id<T> m; };
+template <class T> struct Refers { using U = Id<T>; U m; };
+namespace other { struct X {}; template <class T> using L = X; template <class T> struct Q { Q(L<T>) {} }; }
+
+template <class C, class... A> concept Makes = requires { C(dv<A>()...); };
+template <class C, class A> concept Static = requires { C::st(dv<A>()); };
+template <class C, class A> concept Mem = requires { dv<C&>().me(dv<A>()); };
+template <class C, class A> concept ConstRef = requires { dv<C&>().cr(dv<A>()); };
+template <class C, class A> concept ByRef = requires { dv<C&>().re(dv<A>()); };
+template <class C, class A> concept Call = requires { dv<C&>()(dv<A>()); };
+template <class C, class A> concept Index = requires { dv<C&>()[dv<A>()]; };
+template <class C, class A> concept Plus = requires { dv<C>() + dv<A>(); };
+template <class C, class A> concept Assign = requires { dv<C&>() = dv<A>(); };
+
+template <template <class> class C, class T, class A> constexpr int all() {
+    return Static<C<T>, A> + 2 * Mem<C<T>, A> + 4 * ConstRef<C<T>, A> + 8 * ByRef<C<T>, A> + 16 * Call<C<T>, A> + 32 * Index<C<T>, A>;
+}
+
+int main() {
+    if (!Makes<Value<X>, X> || !Makes<Value<X>, X&> || !Makes<Value<X>, const Dx&>) return 50;
+    if (Makes<Value<X>, Other> || Makes<Value<X>, int> || Makes<Value<X>, X*>) return 51;
+    if (!Makes<Kept<X>, int, X&> || Makes<Kept<X>, int, Other>) return 52;
+    if (!Makes<Member<X>, X> || !Makes<Alias<X>, X> || !Makes<Plain, X&> || Makes<Alias<X>, int> || Makes<Plain, Other>) return 53;
+    if (!Makes<Const<From>, int> || !Makes<Const<From>, X&> || Makes<Const<From>, int*>) return 54;
+    if (all<Calls, X, X>() != 63 || all<Calls, X, Dx&>() != 63 || all<Calls, X, Other>() != 0) return 55;
+    if (all<Calls, From, int>() != 63 || all<Calls, From, X&>() != 63 || all<Calls, From, int*>() != 0) return 56;
+    if (all<Calls, int, double>() != 63 || all<Calls, int, X>() != 0) return 57;
+    if (all<Calls, MoveOnly, MoveOnly>() != 63 || (all<Calls, MoveOnly, MoveOnly&>() & 31) != 28) return 58;
+    if (all<Derived, X, X&>() != 63 || all<Derived, X, Other>() != 0) return 59;
+    if (!Assign<Calls<From>, int> || !Assign<Calls<int>, double> || Assign<Calls<X>, Other>) return 60;
+    if (!Index<Binds<X>, X&> || Index<Binds<X>, X> || !Plus<Binds<X>, Dx&> || Plus<Binds<X>, X> || Plus<Binds<int>, int>) return 62;
+    if (!Makes<Part<MoveOnly>, MoveOnly> || Makes<Part<MoveOnly>, MoveOnly&> || !Makes<Part<int>, int>) return 63;
+    if (!Makes<Refers<X&>, X&> || Makes<Refers<X&>, X> || !Makes<Refers<const X&>, X>) return 64;
+    if (!Makes<other::Q<int>, other::X> || Makes<other::Q<int>, X> || Makes<Value<X>, other::X> || !Makes<Value<other::X>, other::X>) return 65;
+    Calls<From> c;
+    if (Const<From>(7).v != 7 || c(3) != 5 || c.cr(4) != 3 || c[5] != 6) return 61;
+    return 42;
+}

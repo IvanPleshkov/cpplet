@@ -3910,6 +3910,33 @@ static bool names_pointer_or_array(const Node& t, SymbolTable& st, const Scope* 
     return core && (core->kind == NodeKind::PointerType || core->kind == NodeKind::ArrayType);
 }
 
+// `const X&` for `const Id<X>&` and for `Cr<X>&&` with `template <class T> using Cr = const T&;`, `const int&` for
+// `const N&` with `using N = int;` ([temp.alias]/2, [dcl.typedef]/2, [dcl.ref]/6). Null where the reference `p` names
+// no alias, or one of a class.
+static NodePtr reference_behind_alias(const Node& p, SymbolTable& st) {
+    const Node* const written = ast_helpers::peel_cv(p.children[0].get());
+    const Node* named = written;
+    for (int hop = 0; named && named->kind == NodeKind::NameRef && hop < 16; ++hop) {
+        const Node* const target = canonical::peel_alias_target(*named);
+        if (!target || target == named) break;
+        named = target;
+    }
+    const Node* meant = named ? type_behind_alias_template(*named, st) : nullptr;
+    if (!meant && named != written && named->kind == NodeKind::BuiltinType) meant = named;
+    if (!meant) return nullptr;
+    NodePtr out;
+    if (meant->kind == NodeKind::ReferenceType) {
+        out = deep_copy(*meant);
+        if (p.punct_id != PunctuatorId::LogicalAnd) out->punct_id = PunctuatorId::Amp;
+        return out;
+    }
+    out = deep_copy(p);
+    NodePtr* slot = &out->children[0];
+    while ((*slot)->kind == NodeKind::QualifiedType && !(*slot)->children.empty()) slot = &(*slot)->children[0];
+    *slot = deep_copy(*meant);
+    return out;
+}
+
 // S6 review — a verdict that asserts a reference-RELATED binding (Direct,
 // or a temporary of a related-but-not-compatible type) is only as sound
 // as the cv guard behind it. When the argument is more cv-qualified than
@@ -3920,6 +3947,8 @@ static bool names_pointer_or_array(const Node& t, SymbolTable& st, const Scope* 
 Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
                    const Node& p, SymbolTable& st, const Scope* scope,
                    const Scope* param_scope, bool allow_udc) {
+    if (const NodePtr meant = reference_behind_alias(p, st))
+        return ref_binding(arg_type, arg_cv, category, *meant, st, scope, param_scope, allow_udc);
     Result r = ref_binding_unguarded(arg_type, arg_cv, category, p, st, scope,
                                      param_scope, allow_udc);
     if (r.verdict != Verdict::Direct
@@ -4507,6 +4536,10 @@ AliasedRefShape aliased_reference_shape(const Node& t, SymbolTable& st,
             cur = cur->children.empty() ? nullptr : cur->children[0].get();
             continue;
         }
+        if (const Node* const meant = type_behind_alias_template(*cur, st)) {   // `Id<X&>`
+            cur = meant;
+            continue;
+        }
         if (cur->kind != NodeKind::NameRef && cur->kind != NodeKind::QualifiedName) {
             break;
         }
@@ -4546,7 +4579,7 @@ NodePtr collapsed_reference(const Node& t, SymbolTable& st, const Scope* scope) 
         cur = ast_helpers::peel_cv(cur);
         const Node* next = cur->kind == NodeKind::ReferenceType
             ? (cur->children.empty() ? nullptr : cur->children[0].get())
-            : alias_target_type(*cur, st, scope);
+            : cur->kind == NodeKind::TemplateId ? type_behind_alias_template(*cur, st) : alias_target_type(*cur, st, scope);
         if (cur->kind == NodeKind::ReferenceType) {
             rvalue = rvalue && cur->punct_id == PunctuatorId::LogicalAnd;
             if (!next || aliased_reference_shape(*next, st, scope).is_ref) { cur = next; continue; }
@@ -21984,7 +22017,11 @@ static bool operator_candidate_may_be_viable(SymbolTable& st,
         && param_count(*d) >= 0
         && args.size() - (member ? 1 : 0) > static_cast<std::size_t>(param_count(*d))) return false;
     for (std::size_t i = 0; i + (member ? 1 : 0) < args.size(); ++i)
-        if (!type_fully_read(param_type_at(*d, static_cast<int>(i)))) return reached();
+        if (const Node* const pt = param_type_at(*d, static_cast<int>(i)); !type_fully_read(pt)) {
+            NodePtr type = pt ? deep_copy(*pt) : nullptr;   // `Id<T>&` is `T&`
+            if (type) reduce_inferred_alias_ids(type, st);
+            if (!type_fully_read(type.get())) return reached();
+        }
     return !rs || (rank_args_vec(*d, ranked, st, rs) != kRankIncompat && reached());
 }
 
@@ -27848,10 +27885,11 @@ bool probe_construct(const Node& target_type,
                                                         st.instance_registry());
             if (element && ast_helpers::peel_cv(element)->kind == NodeKind::ArrayType)
                 return false;
+            const Node& et = element ? *element : ft;   // `Id<T>` names no class of its own
             const ProbeRefShape shape = probe_ref_shape(*arg_types[a]);
             const refbind::Category category = shape.is_ref && !shape.is_rvalue_ref
                 ? refbind::Category::LValue : refbind::Category::XValue;
-            if (conversion_rank(*arg_types[a], ft, st, scope,
+            if (conversion_rank(*arg_types[a], et, st, scope,
                                 fields[i]->owning_scope, true, category)
                     == kRankIncompat) return false;
             // #2991 — [dcl.init.aggr]/4.2: the element is COPY-initialised
@@ -27868,8 +27906,8 @@ bool probe_construct(const Node& target_type,
             // already decides and `probe_construct` does not model for
             // copy-initialisation, so it keeps the rank's answer; a
             // reference element keeps it too.
-            if (!probe_ref_shape(ft).is_ref) {
-                const Node* fu = unwrap_type_for_probe(&ft);
+            if (!probe_ref_shape(et).is_ref) {
+                const Node* fu = unwrap_type_for_probe(&et);
                 const Declaration* fcls =
                     fu ? probe_resolve_class_decl(*fu, st, fields[i]->owning_scope)
                        : nullptr;
@@ -27880,7 +27918,7 @@ bool probe_construct(const Node& target_type,
                     && !(fcls->ast_node
                          && fcls->ast_node->kind == NodeKind::EnumDecl)
                     && scls && (scls == fcls || is_derived_from(scls, fcls))
-                    && !probe_construct(ft, {arg_types[a]}, st,
+                    && !probe_construct(et, {arg_types[a]}, st,
                                         fields[i]->owning_scope,
                                         require_trivial, require_nothrow,
                                         /*copy_init=*/true, nullptr, undecided))
@@ -27892,15 +27930,15 @@ bool probe_construct(const Node& target_type,
             const Declaration* const by_class = given ? probe_resolve_class_decl(*given, st, scope) : nullptr;
             if (by_class && by_class->introduced_scope && by_class->ast_node
                 && by_class->ast_node->kind == NodeKind::ClassDecl && !verdict_is_closure_class(by_class)
-                && names_scalar_type(&ft, st, fields[i]->owning_scope, /*enums=*/true)
-                && !probe_construct(ft, {arg_types[a]}, st, fields[i]->owning_scope, false, false, true, nullptr, &unread)
+                && names_scalar_type(&et, st, fields[i]->owning_scope, /*enums=*/true)
+                && !probe_construct(et, {arg_types[a]}, st, fields[i]->owning_scope, false, false, true, nullptr, &unread)
                 && !unread) return false;
             // The constructor or the conversion function that makes the element may throw.
             unread = false;
             if (require_nothrow
-                && probe_construct(ft, {arg_types[a]}, st, fields[i]->owning_scope, false, false, true, nullptr, &unread)
+                && probe_construct(et, {arg_types[a]}, st, fields[i]->owning_scope, false, false, true, nullptr, &unread)
                 && !unread
-                && !probe_construct(ft, {arg_types[a]}, st, fields[i]->owning_scope, false, true, true, nullptr, &unread)
+                && !probe_construct(et, {arg_types[a]}, st, fields[i]->owning_scope, false, true, true, nullptr, &unread)
                 && !unread) return false;
         }
         return true;
@@ -31291,7 +31329,8 @@ bool takes_a_deleted_copy(const Declaration& d, const std::vector<const Node*>& 
         if (static_cast<int>(i) >= fixed && (!d.is_template || param_count(d) != fixed + 1)) break;
         const Node* const p = param_type_at(d, std::min(static_cast<int>(i), fixed));
         const Node* const pt = p ? ast_helpers::peel_cv(p) : nullptr;
-        if (!pt || !args[i] || !arg_types[i] || pt->kind == NodeKind::ReferenceType) continue;
+        if (!pt || !args[i] || !arg_types[i] || pt->kind == NodeKind::ReferenceType
+            || (!tree_has_dependent_name_ref(*pt) && named_shape(*pt, st, d.owning_scope).is_ref)) continue;   // `Cr<X>`
         if (static_cast<int>(i) < fixed) {
             const SubstitutionResult made = d.is_template && pick
                 ? substitute(*pt, pick->template_mapping, pick->template_pack_mapping, st.target_info())
@@ -33231,12 +33270,12 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
         const RefCvShape s = peel_ref_cv(t);
         const Node* core = s.core;
         if (!core) return false;
-        if (core->kind == NodeKind::NameRef
-            || core->kind == NodeKind::QualifiedName) {
+        if (core->kind == NodeKind::NameRef || core->kind == NodeKind::QualifiedName || core->kind == NodeKind::TemplateId) {
             core = peel_type_alias_chain(core, st, in, registry);
             if (!core) return false;
             core = peel_ref_cv(*core).core;
-            if (!core || tree_has_dependent_name_ref(*core)) return false;
+            if (!core || tree_has_dependent_name_ref(*core)
+                || (core->kind == NodeKind::TemplateId && template_id_names_alias_template(*core))) return false;   // not read
         }
         if (!from_class) {
             // Only a null pointer constant becomes a `std::nullptr_t`, or a pointer from a number.
@@ -33275,7 +33314,7 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
             return false;
         }
     };
-    const RefCvShape p = peel_ref_cv(pt);
+    const RefCvShape p = named_shape(pt, st, d.owning_scope);
     if (!p.core) return false;
     // Only a braced list makes one ([dcl.init.list]/5).
     const bool list = initializer_list_element(*p.core, st, d.owning_scope, registry) != nullptr;

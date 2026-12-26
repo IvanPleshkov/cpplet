@@ -1165,6 +1165,10 @@ const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
             t = target;
             continue;
         }
+        if (const Node* const meant = type_behind_alias_template(*t, st)) {   // `Id<X>`
+            t = meant;
+            continue;
+        }
         return t;
     }
     return t;

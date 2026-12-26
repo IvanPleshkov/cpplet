@@ -345,6 +345,10 @@ NodePtr path_behind_alias(const Node& qname, SymbolTable& st);
 NodePtr try_reduce_alias_template_id_decided(const Node& tid,
                                              SymbolTable& st);
 
+// The type that the id of an alias template stands for ([temp.alias]/2), a node that `st` keeps:
+// `X` for `Id<X>`. Null for any other type, a dependent id and where the reduction above is null.
+const Node* type_behind_alias_template(const Node& t, SymbolTable& st);
+
 // H3 root 1 — the count of undecided picks the walker above has made so
 // far (monotonic). A reader that must not take a guess for a verdict
 // reads it before and after a walk it does not drive itself (the

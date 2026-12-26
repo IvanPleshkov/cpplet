@@ -495,6 +495,11 @@ public:
     // while the number of instances stays the same.
     std::unordered_map<std::string, NodePtr> reduced_alias_ids;
     std::size_t reduced_alias_ids_instances = 0;
+    // The types that `type_behind_alias_template` has given out, by their structure.
+    std::unordered_map<std::string, NodePtr> types_behind_alias_templates;
+    // Which of them an id of an alias template stands for, or null, while there are so many instances.
+    std::unordered_map<std::string, const Node*> types_of_alias_ids;
+    std::size_t types_of_alias_ids_instances = 0;
     // The same for `class_for_access` (constraint.cpp), by the scope and the structure of the type.
     std::unordered_map<std::string, const Declaration*> classes_for_access;
     std::size_t classes_for_access_instances = 0;
