@@ -1,0 +1,114 @@
+// The class whose members are called is the one that a type denotes, where the
+// type is written with an alias of the class template (`using reference = Ref;`)
+// for an argument that is an alias itself, of the same name or of another one
+// that means something else where the call is ([temp.arg.type]).
+struct Proxy {
+    int* p;
+    int set(int n) { *p = n; return 1; }
+    int set(const Proxy& other) { *p = *other.p; return 2; }
+    int set(int n) const { *p = -n; return 3; }
+    Proxy& operator=(int n) { *p = n; return *this; }
+    Proxy& operator=(const Proxy& other) { *p = *other.p; return *this; }
+    const Proxy& operator=(int n) const { *p = -n; return *this; }
+    int operator+(int n) { return *p + n; }
+    int operator+(const Proxy& other) { return *p * *other.p; }
+    int operator+(int) const { return -1; }
+};
+template <class T, class Ref> struct Iterator {
+    T* p;
+    using reference = Ref;
+    using plain = const Ref;
+    reference operator*() const { return Ref{p}; }
+    reference operator[](int n) const { return Ref{p + n}; }
+    reference get() const { return **this; }
+    plain read() const { return **this; }
+    Iterator& operator++() { ++p; return *this; }
+    int own() const { return get().set(5) + (**this + 1); }
+};
+struct Row {
+    int a[3] = {1, 2, 3};
+    using reference = Proxy;
+    using iterator = Iterator<int, reference>;
+    iterator begin() { return {a}; }
+};
+template <class T> struct Rows;
+template <> struct Rows<int> {
+    int a[3] = {1, 2, 3};
+    using plain = Proxy;
+    using iterator = Iterator<int, plain>;
+    iterator begin() { return {a}; }
+};
+
+// Two aliases of one name.
+namespace inner {
+    struct A {
+        int operator+(bool) { return 1; }
+        int operator+(const A&) { return 2; }
+        int is(bool) { return 1; }
+        int is(const A&) { return 2; }
+    };
+    typedef A First;
+    using Second = First;
+}
+struct B {
+    int operator+(bool) { return 11; }
+    int is(bool) { return 11; }
+};
+using First = B;
+typedef First Second;
+template <class Second> struct Holder {
+    using First = Second;
+    First a;
+    First get() { return a; }
+};
+
+// Every instance has a class of its own.
+template <class T> struct List {
+    using reference = T&;
+    T head;
+    reference front() { return head; }
+};
+template <class T> struct User {
+    using reference = typename List<T>::reference;
+    List<T> list;
+    reference first() { return list.front(); }
+    int all(int n) { return first().set(n) + (list.front() + 1); }
+};
+struct Other {
+    int set(int) { return 100; }
+    int operator+(int) { return 200; }
+};
+
+int main() {
+    Row row;
+    Row::iterator i = row.begin();
+    if (i.get().set(7) != 1 || row.a[0] != 7) return 50;
+    if ((*i).set(i[1]) != 2 || row.a[0] != 2) return 51;
+    if (i.read().set(4) != 3 || row.a[0] != -4) return 52;
+    *i = 8;
+    if (row.a[0] != 8) return 53;
+    i[2] = *i;
+    if (row.a[2] != 8) return 54;
+    if (*i + 2 != 10 || *i + i[1] != 16 || i.read() + 2 != -1) return 55;
+    if (i.own() != 7 || row.a[0] != 5) return 56;
+    ++i;
+    i.get() = 6;
+    if (row.a[1] != 6) return 57;
+
+    Rows<int> rows;
+    auto j = rows.begin();
+    *j = 3;
+    if (rows.a[0] != 3 || j.get().set(9) != 1 || j.read() + 1 != -1 || *j + 1 != 10) return 58;
+
+    Holder<inner::Second> a;
+    Holder<Second> b;
+    if (a.get() + true != 1 || a.get().is(true) != 1 || a.get() + a.a != 2 || a.a.is(a.get()) != 2) return 59;
+    if (b.get() + true != 11 || b.get().is(true) != 11) return 60;
+
+    int n = 0;
+    User<Proxy> of_proxy{{{&n}}};
+    if (of_proxy.all(20) != 22 || n != 20) return 61;
+    User<Other> of_other{};
+    if (of_other.all(20) != 300 || of_other.first() + 1 != 200) return 62;
+    return 42;
+}

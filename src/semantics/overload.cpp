@@ -18408,6 +18408,35 @@ const Declaration* block_local_class_pin(const Node& type) {
     return nullptr;
 }
 
+// The ALIAS that a receiver type node names by identity (w41): the node can be
+// a copy, carried out of the scope it was written in, to a place where the
+// same text names something else or nothing.
+const Declaration* alias_pin(const Node& type) {
+    if (type.kind != NodeKind::NameRef && type.kind != NodeKind::QualifiedName)
+        return nullptr;
+    const Declaration* pin = type.resolved_decl;
+    if (!pin && type.kind == NodeKind::QualifiedName && !type.children.empty()
+        && type.children.back()) {
+        pin = type.children.back()->resolved_decl;
+    }
+    return pin && pin->kind == DeclKind::Type && !pin->introduced_scope && pin->owning_scope
+        && pin->ast_node && ast_helpers::alias_target_of(*pin->ast_node) ? pin : nullptr;
+}
+
+// Whether a type means the same in every instance of the class template whose
+// pattern it is written in: `using reference = R;` does, `using reference = T&;`
+// does not, and the by-name lookup reaches the instance's.
+bool means_one_type(const Node& type, int depth = 0) {
+    if (depth > 8 || type.is_dependent) return false;
+    if (const Declaration* pin = type.resolved_decl; pin && StructuralTypeIdentity::decl_in_template(*pin)) {
+        const Declaration* alias = alias_pin(type);
+        if (!alias || !means_one_type(*ast_helpers::alias_target_of(*alias->ast_node), depth + 1)) return false;
+    }
+    for (const auto& c : type.children)
+        if (c && !means_one_type(*c, depth)) return false;
+    return true;
+}
+
 bool has_nested_template_head(const Node& type) {
     return type.kind == NodeKind::TemplateId && !type.children.empty()
         && type.children[0] && type.children[0]->kind == NodeKind::QualifiedName
@@ -18728,24 +18757,20 @@ void resolve_member_call(SymbolTable& st,
     // TEMPLATE `ch::time_point` instead: `t.since()` pinned the
     // PRIMARY's member, whose return type is the dependent `Dur`, so
     // `auto d = t.since()` stayed untyped (std::chrono's
-    // `system_clock::now().time_since_epoch()`). Take the FIRST hop
-    // from the pin — the same retarget the loop performs for an alias
-    // it found by name — and let the loop continue from the alias's
-    // own scope. A Type pin is left to the by-name lookup (#1367's
-    // note: it also reaches a template INSTANCE's grafted scope).
-    if (!class_d) {
-        const Declaration* pin = base_p->resolved_decl;
-        if (!pin && base_p->kind == NodeKind::QualifiedName
-            && !base_p->children.empty() && base_p->children.back()) {
-            pin = base_p->children.back()->resolved_decl;
+    // `system_clock::now().time_since_epoch()`). Take the hop from the
+    // pin — the same retarget the loop performs for an alias it found by
+    // name — and let the loop continue from the alias's own scope; a
+    // target can be such a copy again (`using reference = Rf;` in a class
+    // template, with an alias of its user for `Rf`). A Type pin is left to
+    // the by-name lookup (#1367's note: it also reaches a template
+    // INSTANCE's grafted scope).
+    const auto follow_pinned_aliases = [&] {
+        for (int hop = 0; hop < 8; ++hop) {
+            const Declaration* pin = alias_pin(*base_p);
+            if (!pin || (hop > 0 && !means_one_type(*base_p)) || !hop_alias(*pin)) return;
         }
-        // An alias Declaration is a `DeclKind::Type` with no member
-        // scope; `hop_alias` reads which kind of alias from its node.
-        if (pin && pin->kind == DeclKind::Type && !pin->introduced_scope
-            && pin->owning_scope) {
-            hop_alias(*pin);
-        }
-    }
+    };
+    if (!class_d) follow_pinned_aliases();
     for (int hop = 0; !class_d && hop < 4; ++hop) {
         if (has_nested_template_head(*base_p)) {
             const Declaration* nested = class_decl_for_type(*base_p, st, lookup_from, &registry);
@@ -18822,6 +18847,7 @@ void resolve_member_call(SymbolTable& st,
         // receivers stay NameRef-shaped here; a TemplateId target
         // also feeds the CB-106 instance lookup below.
         if (!hop_alias(*class_d)) return;
+        follow_pinned_aliases();
         class_d = nullptr;
     }
     if (!class_d || !class_d->introduced_scope) return;
@@ -20825,6 +20851,37 @@ const Declaration* try_member_operator(SymbolTable& st,
     // function's scope ran only on a MISS.
     if (!class_d) class_d = concrete_member_class_pin(*probe);
     if (!class_d) class_d = block_local_class_pin(*probe);
+    // An alias Declaration — retarget `probe` at what it names and
+    // go around. A TemplateId target also feeds the instance
+    // lookup below, which is what lets `NodePtr` reach
+    // `unique_ptr<Node>::operator*` rather than the primary's.
+    const auto hop_alias = [&](const Declaration& d) -> bool {
+        const Node* tgt = d.ast_node ? ast_helpers::alias_target_of(*d.ast_node) : nullptr;
+        if (!tgt) return false;
+        // Keep the cv-qualification the alias itself adds (`using CP =
+        // const P;`) so the const/non-const member narrowing below
+        // still sees a const receiver.
+        for (const Node* q = tgt;
+             q && (q->kind == NodeKind::ReferenceType
+                    || q->kind == NodeKind::QualifiedType);
+             q = q->children.empty() ? nullptr : q->children[0].get()) {
+            if (q->kind == NodeKind::QualifiedType
+                && q->keyword_id == KeywordId::Const) {
+                lhs_is_const = true;
+            }
+        }
+        probe = &strip_cv_ref(*tgt);
+        if (d.owning_scope) lookup_from = const_cast<Scope*>(d.owning_scope);
+        return true;
+    };
+    // Identity beats the name for an alias, at every hop (`alias_pin`).
+    const auto follow_pinned_aliases = [&] {
+        for (int hop = 0; hop < 8; ++hop) {
+            const Declaration* pin = alias_pin(*probe);
+            if (!pin || !means_one_type(*probe) || !hop_alias(*pin)) return;
+        }
+    };
+    if (!class_d) follow_pinned_aliases();
     for (int hop = 0; !class_d && hop < 4; ++hop) {
         class_path.clear();
         if (probe->kind == NodeKind::NameRef) {
@@ -20935,37 +20992,8 @@ const Declaration* try_member_operator(SymbolTable& st,
         if (!class_d) return nullptr;
         class_d = template_id_identity(*probe, class_d);
         if (class_d->introduced_scope) break;
-        // An alias Declaration — retarget `probe` at what it names and
-        // go around. A TemplateId target also feeds the instance
-        // lookup below, which is what lets `NodePtr` reach
-        // `unique_ptr<Node>::operator*` rather than the primary's.
-        if (!class_d->ast_node) return nullptr;
-        const Node& ad = *class_d->ast_node;
-        const Node* tgt = nullptr;
-        if (ad.kind == NodeKind::UsingAliasDecl
-            && ad.children.size() >= 2) {
-            tgt = ad.children[1].get();
-        } else if (ad.kind == NodeKind::TypedefDecl
-                   && !ad.children.empty()) {
-            tgt = ad.children[0].get();
-        }
-        if (!tgt) return nullptr;
-        // Keep the cv-qualification the alias itself adds (`using CP =
-        // const P;`) so the const/non-const member narrowing below
-        // still sees a const receiver.
-        for (const Node* q = tgt;
-             q && (q->kind == NodeKind::ReferenceType
-                    || q->kind == NodeKind::QualifiedType);
-             q = q->children.empty() ? nullptr : q->children[0].get()) {
-            if (q->kind == NodeKind::QualifiedType
-                && q->keyword_id == KeywordId::Const) {
-                lhs_is_const = true;
-            }
-        }
-        probe = &strip_cv_ref(*tgt);
-        if (class_d->owning_scope) {
-            lookup_from = const_cast<Scope*>(class_d->owning_scope);
-        }
+        if (!hop_alias(*class_d)) return nullptr;
+        follow_pinned_aliases();
         class_d = nullptr;
     }
     if (!class_d || !class_d->introduced_scope) return nullptr;
