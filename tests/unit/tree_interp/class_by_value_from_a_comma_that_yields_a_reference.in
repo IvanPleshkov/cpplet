@@ -1,0 +1,55 @@
+// [expr.comma]/1: `(a, b)` is `b`. A trivially copyable class by value reads
+// the object that the reference `b` names.
+struct C { int a = 5; };
+struct D { int z = 1; int y = 2; };
+struct E : D, C { int b = 7; };
+C o;
+E d;
+int n = 0;
+int f(C c) { c.a += 1; return c.a + 10 * o.a; }
+C& id(C& c) { ++n; return c; }
+C&& mv(C& c) { return static_cast<C&&>(c); }
+C made() { return (++n, static_cast<C&&>(o)); }
+C made_from_derived() { return (++n, (++n, static_cast<C&&>(d))); }
+template <class T> int g(T t) { return sizeof(t) + t.a; }
+struct Taker {
+    int m = 0;
+    Taker() = default;
+    Taker(C c) : m(c.a) {}
+    int operator()(C c) const { return c.a; }
+    virtual int v(C c) { return c.a + 1; }
+};
+
+struct MoveOnly { int k; MoveOnly(int i) : k(i) {} MoveOnly(MoveOnly&&) = default; };
+MoveOnly x(6), y(7);
+MoveOnly&& mv(MoveOnly& m) { return static_cast<MoveOnly&&>(m); }
+int take(MoveOnly m) { return m.k; }
+MoveOnly chosen(bool c) { return c ? mv(x) : mv(y); }
+
+union U { int i; char c; };
+U u{65};
+U& id(U& c) { return c; }
+int take(U c) { return c.i; }
+
+int main() {
+    if (f((1, id(o))) != 56 || o.a != 5) return 50;
+    if (f((1, static_cast<C&&>(o))) != 56) return 51;
+    if (f((1, static_cast<C&&>(d))) != 56) return 52;
+    if (f((1, (2, mv(o)))) != 56) return 53;
+    if (made().a != 5) return 54;
+    if (made_from_derived().a != 5) return 55;
+    if (g((1, mv(o))) != 9) return 56;
+    Taker t((1, id(o))), *p = &t;
+    if (t.m != 5) return 57;
+    if (t((1, id(o))) != 5) return 58;
+    if (p->v((1, mv(o))) != 6) return 59;
+    if (take((1, static_cast<MoveOnly&&>(x))) != 6) return 60;
+    if (take(n >= 0 ? mv(x) : mv(y)) != 6) return 61;
+    if (take((1, n >= 0 ? mv(x) : mv(y))) != 6) return 62;
+    if (chosen(false).k != 7) return 63;
+    if (take((1, id(u))) != 65) return 64;
+    n = 0;
+    f((++n, id(o)));
+    if (n != 2) return 65;
+    return 42;
+}

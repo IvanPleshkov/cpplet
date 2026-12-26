@@ -1979,6 +1979,38 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& written,
         return OwnedValue(std::move(built), target, nullptr,
                           OwnDecision::Refused, policy, kind);
     };
+    // `Declined` for such a class: the node is the value.
+    const auto declined_by_value = [&]() -> OwnedValue {
+        // #1893 — a GLVALUE conditional of the class ([expr.cond]/4:
+        // `c ? bx.get() : b`, a `N&`-returning call against an `N`
+        // lvalue) names one of its operands, and the trivial copy reads
+        // that operand's object ([conv.lval]) through the conditional's
+        // PLACE. Evaluated as a bare value it yielded each arm's own
+        // VALUE form — the bound address for the reference-returning arm
+        // — and the slot stored an address as the object ("a N value
+        // (not an object) stored into an object of type N").
+        if (raw->kind == IrKind::Ternary && is_glvalue_ternary(*raw)) {
+            TypePtr vt = raw->type;
+            if (vt && vt->kind == TypeKind::Reference) vt = vt->pointee;
+            if (vt && vt->kind == TypeKind::Struct) {
+                auto load = make_node(IrKind::LValueToRValue, src);
+                load->type = vt;
+                load->children.push_back(std::move(raw));
+                raw = std::move(load);
+            }
+        }
+        // Likewise a comma whose right operand is a reference cast or a call that returns a reference,
+        // `take((n++, static_cast<N&&>(o)))` ([expr.comma]/1): the block yielded the bound address.
+        for (IrNode* e = raw.get(); e->kind == IrKind::ExprBlock && !e->children.empty() && e->children.back()
+                 && e->type && e->type->kind == TypeKind::Reference && e->type->pointee
+                 && e->type->pointee->kind == TypeKind::Struct; e = e->children.back().get()) {
+            e->type = e->type->pointee;
+            IrNodePtr& tail = e->children.back();
+            if (tail->kind != IrKind::ExprBlock) tail = referent_value(std::move(tail));
+        }
+        return OwnedValue(std::move(raw), target, nullptr,
+                          OwnDecision::Declined, policy, kind);
+    };
     if (by_value_class && !class_has_deleted_copy_or_move_ctor(cls)) {
         // Trivial copy, trivial destructor: the bitwise `Value` copy IS
         // the semantics and the consumer's slot is its own object.
@@ -2077,26 +2109,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& written,
             return OwnedValue(std::move(raw), target, slot,
                               OwnDecision::Elided, policy, kind);
         }
-        // #1893 — a GLVALUE conditional of the class ([expr.cond]/4:
-        // `c ? bx.get() : b`, a `N&`-returning call against an `N`
-        // lvalue) names one of its operands, and the trivial copy reads
-        // that operand's object ([conv.lval]) through the conditional's
-        // PLACE. Evaluated as a bare value it yielded each arm's own
-        // VALUE form — the bound address for the reference-returning arm
-        // — and the slot stored an address as the object ("a N value
-        // (not an object) stored into an object of type N").
-        if (raw->kind == IrKind::Ternary && is_glvalue_ternary(*raw)) {
-            TypePtr vt = raw->type;
-            if (vt && vt->kind == TypeKind::Reference) vt = vt->pointee;
-            if (vt && vt->kind == TypeKind::Struct) {
-                auto load = make_node(IrKind::LValueToRValue, src);
-                load->type = vt;
-                load->children.push_back(std::move(raw));
-                raw = std::move(load);
-            }
-        }
-        return OwnedValue(std::move(raw), target, nullptr,
-                          OwnDecision::Declined, policy, kind);
+        return declined_by_value();
     }
     if (!tr.peel_early && !names_temporary) peel_forwarded_addrof(raw, &peeled_ref_t);
     // #1050 B5 — under a NAMED slot, an untyped value that elided
@@ -2316,8 +2329,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& written,
                 return build_by_value(/*materialise=*/false, vt, peeled_ref_t);
             }
         }
-        return OwnedValue(std::move(raw), target, nullptr,
-                          OwnDecision::Declined, policy, kind);
+        return declined_by_value();
     }
     if (shape == ArgShape::Prvalue) {
         // #1050 B5 — a prvalue that names no slot of its own under a
