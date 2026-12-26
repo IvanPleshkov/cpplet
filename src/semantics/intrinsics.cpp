@@ -7095,6 +7095,15 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 value = false;
             }
             if (!value && !undecided && fd && base_awaits_instance(fd)) undecided = true;
+            // The `noexcept` of a constructor template can rest on its own
+            // parameters: the specialization that is selected says it.
+            if (value && !undecided && nothrow && td && selected && selected->is_template
+                && selected->owning_scope && selected->owning_scope->owning_decl == td) {
+                const std::vector<const Node*> one{from_written};
+                value = can_construct_type(*to_written, one, st, scope, /*require_trivial=*/false,
+                                           /*require_nothrow=*/true, /*copy_init=*/true, &undecided);
+                return undecided ? nullptr : make_bool_lit(value, call);
+            }
             return undecided ? nullptr : selected_nothrow(value, selected);
         };
         if (!fd || !td) {

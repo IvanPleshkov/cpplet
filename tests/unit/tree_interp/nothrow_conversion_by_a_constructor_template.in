@@ -1,0 +1,21 @@
+// [meta.rel], is_nothrow_convertible: the constructor that converts can be a
+// template whose `noexcept` rests on its own parameter ([except.spec]/13); the
+// specialization that is selected says whether it throws.
+struct X { template <class T> X(T) noexcept(sizeof(T) == 4) {} };
+struct Both { template <class T> Both(T) noexcept(sizeof(T) == 4) {} Both(int) noexcept(false) {} };
+struct Explicit { template <class T> explicit Explicit(T) noexcept(sizeof(T) == 4) {} };
+template <class V> struct Box { template <class T> Box(T) noexcept(sizeof(T) == sizeof(V)) {} };
+
+template <class A, class B> struct Nothrow { static constexpr bool value = __is_nothrow_convertible(A, B); };
+template <class A> constexpr bool to_x(A) { return Nothrow<A, X>::value; }
+
+int main() {
+    if (!__is_nothrow_convertible(int, X)) return 50;
+    if (__is_nothrow_convertible(char, X) || !__is_convertible(char, X)) return 51;
+    if (__is_nothrow_convertible(int, Both) || !__is_nothrow_convertible(float, Both)) return 52;
+    if (__is_nothrow_convertible(int, Explicit) || __is_convertible(int, Explicit)) return 53;
+    if (!__is_nothrow_convertible(int, const X&) || __is_nothrow_convertible(char, X&&)) return 54;
+    if (!to_x(1) || to_x('a') || !to_x(1.5f) || to_x(1.5)) return 55;
+    if (!Nothrow<short, Box<short>>::value || Nothrow<short, Box<int>>::value) return 56;
+    return 42;
+}
