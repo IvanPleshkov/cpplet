@@ -10056,8 +10056,10 @@ int rank_template_candidate(const Declaration& cand,
     Node synth_args;
     synth_args.kind = NodeKind::ArgList;
     synth_args.children.reserve(args.size());
+    OperandCopies copies;
     for (const Node* a : args) {
         synth_args.children.push_back(deep_copy(*a));
+        copies.add(*synth_args.children.back(), *a);
     }
 
     // #549-review: remember how many pack slots the EXPLICIT template

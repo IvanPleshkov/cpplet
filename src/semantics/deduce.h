@@ -367,6 +367,17 @@ public:
     DecltypeAnswersKept& operator=(const DecltypeAnswersKept&) = delete;
     static unsigned long question();   // a number of the outermost one alive; 0 without one
 };
+// While one is alive a copy of an operand has the type that is known of the operand itself.
+class OperandCopies {
+public:
+    OperandCopies();
+    ~OperandCopies();
+    OperandCopies(const OperandCopies&) = delete;
+    OperandCopies& operator=(const OperandCopies&) = delete;
+    void add(const Node& copy, const Node& of);
+private:
+    std::size_t before_;
+};
 // Are the aliases in the answer of a `decltype` being replaced? One asked for within keeps its own.
 bool decltype_answer_being_reduced();
 

@@ -3791,6 +3791,16 @@ private:
     static void add(const Node& node, const Node* same_as) { known_operands().push_back({&node, same_as, {}}); }
     std::size_t before_;
 };
+// See deduce.h.
+OperandCopies::OperandCopies() : before_(known_operands().size()) {}
+OperandCopies::~OperandCopies() { known_operands().resize(before_); }
+void OperandCopies::add(const Node& copy, const Node& of) {
+    std::vector<KnownOperand>& operands = known_operands();
+    const auto known = std::find_if(operands.begin(), operands.end(), [&](const KnownOperand& o) { return o.node == &of; });
+    if (known == operands.end()) return;
+    const Node* const operand = known->same_as;
+    operands.push_back({&copy, operand, {}});
+}
 // What a part of the evaluation left open, counted.
 static long open_questions() {
     return cut_evaluation_count() + undecided_alias_pick_count() + class_requests_waited_for();
@@ -6903,7 +6913,15 @@ NodePtr infer_type(const Node& expr,
     };
     if (is_operand) {
         const auto& types = operands[at].types;
-        const auto known = std::find_if(types.begin(), types.end(), [&](const auto& t) { return t.first == question(); });
+        KnownOperand::Question asked = question();
+        const auto answer = [&] {
+            return std::find_if(types.begin(), types.end(), [&](const auto& t) { return t.first == asked; });
+        };
+        auto known = answer();
+        if (known == types.end() && !registry) {   // what is known with the instances does without them
+            asked.registry = st.instance_registry();
+            known = answer();
+        }
         if (known != types.end()) {
             NodePtr ty = known->second ? deep_copy(*known->second) : nullptr;
             if (operand_type_memo_verify()) check_known_operand(expr, st, scope, registry, ty.get());
@@ -7539,6 +7557,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // initialiser as nothing, and a tuple-like `m` was
                 // decomposed member-wise.
                 if (expr.children.size() < 2) return nullptr;
+                const KnownOperands operands_of_this(expr);   // asked once each: a list nests as deep as it is long
                 bool user_operator_possible = false;
                 NodePtr last;   // read once: `(a, (b, (c, ...)))` nests as deep as its pack
                 for (const auto& op : expr.children) {
