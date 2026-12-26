@@ -1986,6 +1986,24 @@ inline constexpr int kSecondHalfCompares = 2;
 inline constexpr int kSecondHalfClosesHead = 3;
 inline constexpr int kClosesHead = 4;
 
+// Does the `,` on the left of `p.children[i]` separate the arguments of a template, `D<int, T{1}> d;`?
+inline bool follows_comma_of_open_list(const Node& p, std::size_t i) {
+    if (!is_punct(peek(p, i, -1), PunctuatorId::Comma)) return false;
+    int closed = 0;
+    for (std::size_t k = i; k-- > 0;) {
+        const Node* const c = p.children[k].get();
+        if (is_punct(c, PunctuatorId::Semicolon)) return false;
+        if (closes_list(c)) {
+            const bool both = is_punct(c, PunctuatorId::RightShift)
+                && (c->int_value == kSecondHalfCloses || c->int_value == kSecondHalfClosesHead);
+            closed += both ? 2 : 1;
+        } else if (opens_list(c) && closed-- == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The `>` that is left of a `>>` when its first half has closed a list.
 inline NodePtr second_half_of(const Node& shift) {
     auto gt = std::make_unique<Node>();
@@ -4407,7 +4425,7 @@ inline bool is_declaration_container(const Node& p) {
 // (a post-comma `(*q)[3]`).
 inline bool comma_continues_declaration(const Node& p, std::size_t i) {
     if (i < 3 || !is_punct(peek(p, i, -1), PunctuatorId::Comma)) return false;
-    if (!is_declaration_container(p)) return false;
+    if (!is_declaration_container(p) || follows_comma_of_open_list(p, i)) return false;
     if (comma_in_conditional_operand(p, index_alive_offset(p, i, -1))) return false;
     // The node we last stepped over, i.e. the one immediately RIGHT of
     // `c`. Seeded with the comma, which is alive by the test above.

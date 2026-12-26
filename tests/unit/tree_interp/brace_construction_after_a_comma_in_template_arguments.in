@@ -1,0 +1,74 @@
+// `D<int, int{5}> d;`: the `,` separates template arguments and no declarators ([temp.names]/1),
+// so `int{5}` is an expression ([expr.type.conv]/1), in a declaration, too.
+struct P { int a, b; };
+enum class E { x = 3, y = 5 };
+template <class T, int N> struct D { static constexpr int v = N; int w = N; };
+template <class T, int N, class U = char> struct D3 { static constexpr int v = N; int w = N; U u{}; };
+template <class T, E e> struct H { static constexpr int v = static_cast<int>(e); };
+namespace M { template <class T, int N> struct D { int w = N + 1; }; }
+
+template <> struct D<char, int{5}> { static constexpr int v = 50; int w = 51; };          // was dropped
+template <class T> struct D<T*, int{5}> { static constexpr int v = 60; int w = 61; };
+
+D<int, int{5}> global;
+D3<int, int{5}, long> middle;
+D<D<int, int{3}>, int{4}> nested;
+D3<int, 6, D<int, int{3}>> closed_twice;
+M::D<int, int{5}> qualified;
+D<int, int{2} + int{3}> sum;
+D<int, P{4, 5}.b> of_member;
+D<int, int{5}> several[2], *pointer = &several[1];
+using Alias = D<int, int{7}>;
+
+struct Base : D<int, int{8}> { };
+struct Holder {
+    D<int, int{5}> d;
+    D3<int, int{5}, long> d3;
+    static constexpr int k = D<int, int{9}>::v;
+    using A = D<int, int{4}>;
+    P p{1, 2}, q{3, 4};                          // and declarators as before
+};
+template <class T> struct Inside { D<T, int{sizeof(T)}> d; };
+
+D<int, int{5}> result() { return {}; }
+int parameter(D<int, int{5}> d) { return d.w; }
+template <class T, int N> int call() { return N; }
+template <class T> int local_of_template() { D<T, int{sizeof(T)}> d; return d.w; }
+
+// These commas separate declarators.
+int one = 1, five = 5;
+bool less = one < 3, braced{true}, greater = five > 2;
+D<int, 1> first{1}, second{2};
+
+int main() {
+    if (global.w != 5) return 50;
+    if (middle.w != 5 || sizeof(middle.u) != sizeof(long)) return 51;
+    if (nested.w != 4) return 52;
+    if (closed_twice.w != 6 || closed_twice.u.w != 3) return 53;
+    if (qualified.w != 6) return 54;
+    if (sum.w != 5) return 55;
+    if (of_member.w != 5) return 56;
+    if (several[0].w != 5 || pointer->w != 5) return 57;
+    if (D<char, 5>::v != 50 || D<char, 5>().w != 51) return 58;
+    if (D<int*, 5>::v != 60 || D<int*, 5>().w != 61) return 59;
+    if (Alias::v != 7 || Base().w != 8) return 60;
+    Holder h;
+    if (h.d.w != 5 || h.d3.w != 5 || Holder::k != 9 || Holder::A::v != 4) return 61;
+    if (h.p.a != 1 || h.p.b != 2 || h.q.a != 3 || h.q.b != 4) return 62;
+    if (Inside<int>().d.w != 4) return 63;
+    if (result().w != 5 || parameter({}) != 5) return 64;
+    if (call<int, int{5}>() != 5 || local_of_template<int>() != 4) return 65;
+    if (H<int, E{5}>::v != 5) return 66;
+    D<int, int{5}> local;
+    D3<int, int{5}, D<int, int{6}>> local_nested;
+    if (local.w != 5 || local_nested.w != 5 || local_nested.u.w != 6) return 67;
+    if (!less || !braced || !greater || first.w != 1 || second.w != 2) return 68;
+    int x = 1, y = 5;
+    bool a = x < 3, b{true}, c{y > 2};
+    P r{1, 2}, s{3, 4};
+    if (!a || !b || !c || r.b != 2 || s.a != 3) return 69;
+    int sum_of_loop = 0;
+    for (D<int, int{5}> d; sum_of_loop < 9;) sum_of_loop += d.w;
+    if (sum_of_loop != 10) return 70;
+    return 42;
+}

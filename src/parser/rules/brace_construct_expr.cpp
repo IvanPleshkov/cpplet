@@ -90,7 +90,7 @@ public:
             if (!prev || (prev->kind != NodeKind::TokenPunct && !cast)
                 || prev->punct_id == PunctuatorId::Semicolon
                 || prev->punct_id == PunctuatorId::LeftBrace
-                || (prev->punct_id == PunctuatorId::Comma
+                || (prev->punct_id == PunctuatorId::Comma && !follows_comma_of_open_list(p, i)
                     && !comma_in_conditional_operand(
                            p, index_alive_offset(p, i, -1)))) {
                 return {};
@@ -164,6 +164,7 @@ public:
                 || (prev->kind == NodeKind::TokenPunct && is_assign_punct(prev->punct_id))
                 || (is_punct(prev, PunctuatorId::Comma)
                     && (!comma_is_decl_sep
+                        || follows_comma_of_open_list(p, i)
                         || comma_in_conditional_operand(
                                p, index_alive_offset(p, i, -1))
                         // `f(1), W{2};` — an expression statement; also
