@@ -14261,6 +14261,8 @@ void drop_forward_redeclarations(
             ? ti : nullptr;
     };
     auto same_parameters = [&identity_target](const Declaration* a, const Declaration* b) {
+        // `hook(X)` with an `X` of its own in two files: two functions.
+        if (a->tu_local_index && b->tu_local_index && a->tu_local_index != b->tu_local_index) return false;
         // [over.load]/2.3: members that differ in the cv or the reference
         // qualifier of `*this` are two functions.
         if (a->is_const_method != b->is_const_method || member_ref_qual(a) != member_ref_qual(b)

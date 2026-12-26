@@ -4,8 +4,8 @@ void walk(Tab& t, Nod&, const Nod*) { t.n = 1; }
 void operator<<(Tab& t, int) { t.n = 1; }
 int in_template(Tab&) { return 1; }
 template <class T> int same_text(T& t) { return in_template(t); }
-struct First { int v; };
-int hook(First f) { return f.v; }
+struct Own { int v; };
+int hook(Own f) { return f.v; }
 }
 static int better(Tab&, int) { return 1; }
 static int operator+(Tab&, int) { return 1; }
@@ -29,7 +29,7 @@ int first(int form) {
         case 6: for (Tab& x : t) x.n += 1; return t.n;
         case 7: return at_start;
         case 8: return call([&](auto) { return better(t, 1); });
-        case 9: return hooked(First{1});
+        case 9: return hooked(Own{1});
         case 10: return twice(Tab{1}) - 1;
         default: return 1;
     }
