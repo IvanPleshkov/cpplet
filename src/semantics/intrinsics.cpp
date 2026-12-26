@@ -1266,6 +1266,11 @@ struct CopyOperationState {
     // prospective destructors are ordered by their clauses (#3005).
     const Node* decl = nullptr;
 };
+// A copy or move of a subobject that its operand can call, for `copyability_state`.
+struct ViableCopyOperation {
+    const CopyOperationState* op;
+    bool rvalue_ref;
+};
 struct CopyabilityState {
     // Eligibility model below does not rank constrained/ref-qualified or
     // non-public special members with their full access context. Those
@@ -1647,50 +1652,39 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
                 const bool copy = i == index(CopyOperation::CopyCtor) || i == index(CopyOperation::CopyAssign);
                 const bool assign = i == index(CopyOperation::CopyAssign) || i == index(CopyOperation::MoveAssign);
                 const unsigned source_cv = i == index(CopyOperation::Dtor) ? 0u : current.parameter_cv | member_cv;
-                const CopyOperationState* selected = nullptr;
-                bool ambiguous = false;
-                int viable = 0;
-                bool by_value_viable = false;
-                const bool by_value_ties = sub.assignment_proof_known && !sub.has_member_templates;
-                auto consider = [&](const CopyOperationState& candidate, bool rvalue) {
-                    if (!candidate.viable) return;
-                    if (!candidate.by_value && (source_cv & ~candidate.parameter_cv)) return;
-                    if (assign && (member_cv & ~candidate.object_cv)) return;
-                    if (rvalue && !candidate.by_value && (candidate.parameter_cv != 1u)) return;
-                    // D3 (#1406, #1446) — a by-value `M` parameter is an
-                    // identity conversion for an `M` source of either
-                    // category ([over.best.ics]/6); /3.2.3 and /3.2.6
-                    // order two REFERENCE bindings only, so it ties with
-                    // every other viable candidate: `operator=(M)` beside
-                    // `operator=(const M&)` (or `operator=(M&&)` for an
-                    // rvalue) is ambiguous, not "the less cv-qualified".
-                    // Only for a subobject whose operators carry no
-                    // object cv, ref-qualifier, requires-clause or
-                    // template (`assignment_proof_known`): those rank in
-                    // the implicit object argument too (D3 round 2).
-                    ++viable;
-                    if (candidate.by_value) by_value_viable = true;
-                    if (!selected) { selected = &candidate; ambiguous = false; return; }
-                    if (by_value_ties && candidate.by_value) return;
-                    if (by_value_ties && selected->by_value) { selected = &candidate; return; }
-                    const unsigned a = candidate.parameter_cv, b = selected->parameter_cv;
-                    if (a != b && (a & b) == a) { selected = &candidate; ambiguous = false; }
-                    else if (a == b || (a & b) != b) ambiguous = true;
+                std::vector<ViableCopyOperation> candidates;
+                const auto consider = [&](const CopyOperationState& op, bool rvalue_ref) {
+                    if (!op.viable) return;
+                    if (!op.by_value && (source_cv & ~op.parameter_cv)) return;
+                    // The object is an lvalue ([over.match.funcs.general]/5).
+                    if (assign && ((member_cv & ~op.object_cv)
+                                   || (op.decl && op.decl->punct_id == PunctuatorId::LogicalAnd))) return;
+                    // No rvalue binds to `M&` or `volatile M&`.
+                    if (move && !rvalue_ref && !op.by_value && op.parameter_cv != 1u) return;
+                    candidates.push_back({&op, rvalue_ref});
                 };
-                for (const auto& candidate : sub.operations[i]) {
+                for (const auto& op : sub.operations[i]) {
                     // Defaulted-deleted moves are ignored, explicitly deleted
                     // moves remain candidates and block the copy fallback.
-                    if (move && !candidate.eligible && (!candidate.declared || candidate.defaulted)) continue;
-                    consider(candidate, false);
+                    if (move && !op.eligible && (!op.declared || op.defaulted)) continue;
+                    consider(op, move);
                 }
-                // The copy list's by-value `M` competes with a move
-                // candidate too (it holds no reference to lose to).
-                if (move) {
-                    const bool fallback = !selected;
-                    for (const auto& candidate : sub.operations[i - 1])
-                        if (fallback || (by_value_ties && candidate.by_value)) consider(candidate, true);
-                }
-                if (by_value_ties && by_value_viable && viable > 1) ambiguous = true;
+                if (move) for (const auto& op : sub.operations[i - 1]) consider(op, false);
+                // [over.match.best]/2: better for the operand or for the object, and worse for neither. A by-value `M`
+                // is an identity conversion as every binding is ([over.best.ics.general]/6): only two references are
+                // ordered (#1406, #1446). Beside a member template, which is no candidate here, the fewer qualifiers win.
+                const auto fewer = [](unsigned a, unsigned b) { return a == b ? 0 : (a & b) == a ? 1 : (a & b) == b ? -1 : 2; };
+                const auto better = [&](const ViableCopyOperation& a, const ViableCopyOperation& b) {
+                    const int operand = (a.op->by_value || b.op->by_value) && !sub.has_member_templates ? 0
+                        : a.rvalue_ref != b.rvalue_ref ? (a.rvalue_ref ? 1 : -1)
+                        : fewer(a.op->parameter_cv, b.op->parameter_cv);
+                    const int object = assign ? fewer(a.op->object_cv, b.op->object_cv) : 0;
+                    return operand >= 0 && operand != 2 && object >= 0 && object != 2 && operand + object > 0;
+                };
+                const CopyOperationState* selected = nullptr;
+                for (const ViableCopyOperation& a : candidates)
+                    if (std::all_of(candidates.begin(), candidates.end(), [&](const ViableCopyOperation& b) { return a.op == b.op || better(a, b); }))
+                        selected = a.op;
                 // `template <class U> M(U&&)` beside `M(const M&)`: the template moves (#2905).
                 if (move && sub_class && !(source_cv & 2u) && !(assign && member_cv)) {
                     if (const auto chosen = moving_template_of(*sub_class, sub, assign, source_cv, st)) {
@@ -1700,7 +1694,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
                         continue;
                     }
                 }
-                if (!selected || ambiguous || !selected->eligible || !accessible(*selected)
+                if (!selected || !selected->eligible || !accessible(*selected)
                     || (variant && !selected->trivial)) current.eligible = false;
                 if (selected) current.trivial &= selected->trivial;
                 if (i == index(CopyOperation::CopyCtor) || i == index(CopyOperation::MoveCtor))

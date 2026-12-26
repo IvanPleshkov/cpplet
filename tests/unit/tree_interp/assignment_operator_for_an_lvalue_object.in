@@ -1,0 +1,55 @@
+// [class.copy.assign]/7: an implicit assignment is deleted if overload resolution finds none for a member, whose object is
+// an lvalue: `operator=(const M&) &&` is no candidate, and of two for one operand the less cv-qualified object wins.
+template <class T> struct Of { T m; };
+template <class T> struct From : T {};
+template <class T> struct Const { const T m; };
+template <class T> constexpr int from_const = __is_assignable(T&, const T&);
+template <class T> constexpr int from_rvalue = __is_assignable(T&, T);
+template <class T> constexpr int all = from_const<T> + 10 * from_rvalue<T>;
+
+struct NotToRvalues {
+    int v = 0;
+    NotToRvalues& operator=(const NotToRvalues& o) & { v = o.v; return *this; }
+    NotToRvalues& operator=(const NotToRvalues&) && = delete;
+};
+struct OnlyToRvalues { OnlyToRvalues& operator=(const OnlyToRvalues&) && { return *this; } };
+struct Proxy {
+    int v = 0, *to = nullptr;
+    Proxy& operator=(const Proxy& o) { v = o.v; return *this; }
+    const Proxy& operator=(const Proxy& o) const { *to = o.v; return *this; }
+};
+struct Worse {   // one is better for the operand, the other for the object
+    Worse& operator=(Worse&) const;
+    Worse& operator=(const Worse&);
+};
+struct Two { Worse w; int n; };
+struct ByValue {   // no better for the operand than a reference, so the object decides
+    ByValue& operator=(const ByValue&);
+    ByValue& operator=(ByValue) const;
+};
+struct ByValueOfOneObject {
+    ByValueOfOneObject& operator=(const ByValueOfOneObject&) const;
+    ByValueOfOneObject& operator=(ByValueOfOneObject) const;
+};
+struct MovesConst {   // the deleted copy is better for the object
+    MovesConst();
+    MovesConst(const MovesConst&);
+    MovesConst& operator=(MovesConst&&) const;
+};
+
+int main() {
+    if (all<Of<NotToRvalues>> != 11 || all<From<NotToRvalues>> != 11) return 50;
+    if (all<Of<OnlyToRvalues>> != 0 || all<From<OnlyToRvalues>> != 0) return 51;
+    if (all<Of<Proxy>> != 11 || all<Const<Proxy>> != 11 || all<Const<NotToRvalues>> != 0) return 52;
+    if (all<Of<Worse>> != 11 || __is_trivially_assignable(Two&, const Two&)) return 53;
+    if (all<Of<ByValue>> != 11 || all<From<ByValue>> != 11 || all<Of<ByValueOfOneObject>> != 0) return 56;
+    if (all<Of<MovesConst>> != 0 || !__is_assignable(const MovesConst&, MovesConst)) return 57;
+    Of<NotToRvalues> a, b;
+    b.m.v = 7;
+    a = b;
+    if (a.m.v != 7) return 54;
+    Of<Proxy> p, q;
+    q.m.v = 8;
+    p = static_cast<Of<Proxy>&&>(q);
+    return p.m.v == 8 ? 42 : 55;
+}
