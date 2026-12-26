@@ -1,0 +1,130 @@
+// `vector<bool>` ([vector.bool]): an element is reached through a proxy, also in
+// a range-for over `auto`, and it has the members of the other vectors.
+#include <algorithm>
+#include <memory>
+#include <numeric>
+#include <unordered_set>
+#include <vector>
+
+using V = std::vector<bool>;
+bool is(const V& v, const char* want) {
+    std::size_t n = 0;
+    for (bool b : v) {
+        if (want[n] != (b ? '1' : '0')) return false;
+        ++n;
+    }
+    return want[n] == 0 && n == v.size();
+}
+int allocated = 0;
+template <class X> struct Al {
+    using value_type = X;
+    int id;
+    Al(int i) : id(i) {}
+    template <class U> Al(const Al<U>& o) : id(o.id) {}
+    X* allocate(std::size_t n) { ++allocated; return std::allocator<X>().allocate(n); }
+    void deallocate(X* p, std::size_t n) { --allocated; std::allocator<X>().deallocate(p, n); }
+    friend bool operator==(Al, Al) { return true; }
+};
+struct Yes { operator bool() const { return true; } };
+
+constexpr int constant() {
+    V v{true, false};
+    v.push_back(true);
+    v.insert(v.begin(), 2, false);
+    for (auto x : v) x.flip();
+    int n = 0;
+    for (bool b : v) n = n * 2 + b;
+    return n;                                               // 11010
+}
+static_assert(constant() == 26);
+
+int main() {
+    V v(4);
+    for (auto x : v) x = true;
+    if (!is(v, "1111")) return 50;
+    auto first = v[0];                                      // a proxy, no copy
+    first = false;
+    auto at = v.begin();
+    *++at = false;
+    at[2] = false;
+    if (!is(v, "0010")) return 51;
+    const auto kept = v[2];
+    if (!kept) return 52;
+    v[2] = v[3];
+    if (kept) return 53;
+    kept = true;                                            // assigns through a const proxy (C++23)
+    if (!v[2]) return 81;
+    static_assert(noexcept(kept = true) && std::is_same_v<decltype(kept = true), const V::reference&>);
+    kept = false;
+    v[3].flip();
+    swap(v[0], v[3]);
+    V::swap(v[1], v[0]);
+    if (!is(v, "0100")) return 54;
+    bool b = true;
+    swap(v[2], b);
+    if (b || !v[2]) return 55;
+
+    auto it = v.insert(v.begin() + 1, true);
+    if (it - v.begin() != 1 || !*it || !is(v, "01110")) return 56;
+    it = v.insert(v.end(), 2, false);
+    if (it != v.begin() + 5 || !is(v, "0111000")) return 57;
+    int ints[] = {0, 2, 256};
+    v.insert(v.begin() + 1, ints, ints + 3);
+    if (!is(v, "0011111000")) return 58;
+    v.insert(v.cbegin(), {true, false});
+    it = v.erase(v.begin() + 2);
+    if (*it || !is(v, "10011111000")) return 59;
+    it = v.erase(v.begin() + 1, v.begin() + 7);
+    if (!*it || !is(v, "11000")) return 60;
+    v.emplace(v.begin(), 0);
+    v.emplace_back() = true;
+    if (v.emplace_back(Yes()) != true || !is(v, "01100011")) return 61;
+    v.insert(v.begin(), v.back());
+    v.resize(10);
+    v.resize(12, true);
+    if (!is(v, "101100011011")) return 62;
+
+    V r(v.rbegin(), v.rend());
+    if (!is(r, "110110001101") || !*r.crbegin() || r.rend()[-1] != true) return 63;
+    r.assign(v.begin(), v.begin() + 3);
+    if (!is(r, "101")) return 64;
+    r = {false, true};
+    r.assign({true, true, false});
+    r.shrink_to_fit();
+    if (!is(r, "110") || r.capacity() < 3 || r.max_size() < 1000) return 65;
+    if (!(r < V{true, true, true}) || (r <=> r) != 0 || r == v || r != V{true, true, false}) return 66;
+
+    std::reverse(v.begin(), v.end());
+    if (!is(v, "110110001101")) return 67;
+    std::sort(v.begin(), v.end());
+    if (!is(v, "000001111111")) return 68;
+    std::rotate(v.begin(), v.begin() + 5, v.end() - 2);
+    if (!is(v, "111110000011")) return 69;
+    if (std::count(v.begin(), v.end(), true) != 7 || std::find(v.begin(), v.end(), false) - v.begin() != 5) return 70;
+    if (std::accumulate(v.begin(), v.end(), 0) != 7) return 71;
+    std::fill(v.begin(), v.begin() + 3, false);
+    std::copy(r.begin(), r.end(), v.end() - 3);
+    if (!is(v, "000110000110")) return 72;
+    std::erase(v, false);
+    if (!is(v, "1111")) return 73;
+    V other(3);
+    std::swap_ranges(v.begin(), v.begin() + 2, other.begin() + 1);
+    std::iter_swap(v.begin(), v.end() - 1);
+    if (!is(v, "1010") || !is(other, "011")) return 74;
+    std::transform(v.begin(), v.end(), v.begin(), [](bool x) { return !x; });
+    std::vector<bool>::const_iterator c = v.begin();
+    if (!is(v, "0101") || c != v.cbegin() || c[1] != true || v.begin() + 1 <= c) return 75;
+    if (std::next_permutation(v.begin(), v.end()) != true || !is(v, "0110")) return 76;
+
+    std::unordered_set<V> set{V{true}, V{true, false}, V{true}};
+    if (set.size() != 2 || !set.count(V{true, false})) return 77;
+    {
+        std::vector<bool, Al<bool>> a(3, true, Al<bool>(7)), copy(a), moved(std::move(a));
+        if (allocated != 2 || moved.get_allocator().id != 7 || !a.empty() || copy.size() != 3) return 78;
+        a = copy;
+        a.swap(moved);
+        a.push_back(false);
+        if (a.size() != 4 || a.back() || !(moved == copy)) return 79;
+    }
+    return allocated == 0 ? 42 : 80;
+}

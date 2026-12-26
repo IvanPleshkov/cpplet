@@ -662,263 +662,222 @@ constexpr typename vector<T, Allocator>::size_type erase_if(vector<T, Allocator>
 
 // https://en.cppreference.com/w/cpp/container/vector_bool
 //
-// Non-bit-packed implementation: one `bool` per element in raw
-// storage. The standard permits bit-packing but doesn't require it
-// (the "as if by bitset" wording is non-normative); a flat layout is
-// simpler and keeps `reference` a thin proxy. Trade-off is ~8x memory
-// vs a packed impl — acceptable for cpplet's footprint goals since
-// we're not targeting bitset-heavy workloads.
+// Each element has a cell of its own: the standard permits packing and does not
+// ask for it ([vector.bool]). What differs from `vector<T>` is that an element is
+// reached through a proxy, also through an iterator, so `auto x = v[0];` and the
+// `x` of `for (auto x : v)` are not copies. The storage is a `vector` of cells.
+struct __vector_bool_cell {
+    bool on;
+    constexpr __vector_bool_cell() noexcept : on(false) {}
+    // From whatever converts to `bool`, the proxy among it.
+    template<class U>
+    requires is_convertible_v<const U&, bool>
+    constexpr __vector_bool_cell(const U& x) : on(x) {}
+};
+class __vector_bool_reference {
+public:
+    constexpr explicit __vector_bool_reference(__vector_bool_cell& cell) noexcept : _on(&cell.on) {}
+    constexpr __vector_bool_reference(const __vector_bool_reference&) = default;
+    constexpr operator bool() const noexcept { return *_on; }
+    constexpr __vector_bool_reference& operator=(bool x) noexcept { *_on = x; return *this; }
+    constexpr __vector_bool_reference& operator=(const __vector_bool_reference& x) noexcept { *_on = *x._on; return *this; }
+    constexpr const __vector_bool_reference& operator=(bool x) const noexcept { *_on = x; return *this; }
+    constexpr void flip() noexcept { *_on = !*_on; }
+
+    friend constexpr void swap(__vector_bool_reference x, __vector_bool_reference y) noexcept {
+        const bool kept = x;
+        x = bool(y);
+        y = kept;
+    }
+    friend constexpr void swap(__vector_bool_reference x, bool& y) noexcept {
+        const bool kept = x;
+        x = y;
+        y = kept;
+    }
+    friend constexpr void swap(bool& x, __vector_bool_reference y) noexcept { swap(y, x); }
+
+private:
+    bool* _on;
+};
+template<class Cell, class Reference>
+class __vector_bool_iterator {
+public:
+    using iterator_category = random_access_iterator_tag;
+    using value_type = bool;
+    using difference_type = ptrdiff_t;
+    using pointer = Reference*;
+    using reference = Reference;
+
+    constexpr __vector_bool_iterator() noexcept : _at(nullptr) {}
+    constexpr explicit __vector_bool_iterator(Cell* at) noexcept : _at(at) {}
+    template<class C, class R>
+    requires (is_const_v<Cell> && !is_const_v<C>)
+    constexpr __vector_bool_iterator(const __vector_bool_iterator<C, R>& it) noexcept : _at(it._at) {}
+
+    constexpr reference operator*() const { return (*this)[0]; }
+    constexpr reference operator[](difference_type n) const {
+        if constexpr (is_const_v<Cell>) return _at[n].on;
+        else return Reference(_at[n]);
+    }
+    constexpr __vector_bool_iterator& operator++() { ++_at; return *this; }
+    constexpr __vector_bool_iterator operator++(int) { return __vector_bool_iterator(_at++); }
+    constexpr __vector_bool_iterator& operator--() { --_at; return *this; }
+    constexpr __vector_bool_iterator operator--(int) { return __vector_bool_iterator(_at--); }
+    constexpr __vector_bool_iterator& operator+=(difference_type n) { _at += n; return *this; }
+    constexpr __vector_bool_iterator& operator-=(difference_type n) { _at -= n; return *this; }
+    constexpr __vector_bool_iterator operator+(difference_type n) const { return __vector_bool_iterator(_at + n); }
+    constexpr __vector_bool_iterator operator-(difference_type n) const { return __vector_bool_iterator(_at - n); }
+    friend constexpr __vector_bool_iterator operator+(difference_type n, const __vector_bool_iterator& it) { return it + n; }
+
+    // The place in the storage, of `vector<bool>` and of the operators below.
+    Cell* _at;
+};
+template<class C, class R, class D, class S>
+constexpr bool operator==(const __vector_bool_iterator<C, R>& a, const __vector_bool_iterator<D, S>& b) { return a._at == b._at; }
+template<class C, class R, class D, class S>
+constexpr strong_ordering operator<=>(const __vector_bool_iterator<C, R>& a, const __vector_bool_iterator<D, S>& b) { return a._at <=> b._at; }
+template<class C, class R, class D, class S>
+constexpr ptrdiff_t operator-(const __vector_bool_iterator<C, R>& a, const __vector_bool_iterator<D, S>& b) { return a._at - b._at; }
+
 template<class Allocator>
 class vector<bool, Allocator> {
-    bool* _data;
-    size_t _size;
-    size_t _cap;
-    Allocator _alloc;
+    using _storage = vector<__vector_bool_cell, typename allocator_traits<Allocator>::template rebind_alloc<__vector_bool_cell>>;
+    using _cell = typename _storage::value_type;
 
-    void _grow(size_t new_cap) {
-        bool* nd = new bool[new_cap];
-        for (size_t i = 0; i < _size; ++i) nd[i] = _data[i];
-        if (_data) delete[] _data;
-        _data = nd;
-        _cap = new_cap;
-    }
 public:
     using value_type = bool;
     using allocator_type = Allocator;
     using size_type = size_t;
     using difference_type = ptrdiff_t;
+    using reference = __vector_bool_reference;
     using const_reference = bool;
-    using pointer = bool*;
-    using const_pointer = const bool*;
+    using iterator = __vector_bool_iterator<_cell, reference>;
+    using const_iterator = __vector_bool_iterator<const _cell, bool>;
+    using pointer = typename iterator::pointer;
+    using const_pointer = typename const_iterator::pointer;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
-    // https://en.cppreference.com/w/cpp/container/vector_bool/reference
-    // Proxy class — refers back to a slot in the owning vector.
-    class reference {
-        friend class vector;
-        bool* p_;
-        constexpr reference(bool* p) noexcept : p_(p) {}
-    public:
-        reference(const reference&) = default;
-        ~reference() = default;
-        constexpr operator bool() const noexcept { return *p_; }
-        constexpr reference& operator=(bool x) noexcept { *p_ = x; return *this; }
-        constexpr reference& operator=(const reference& x) noexcept { *p_ = *x.p_; return *this; }
-        constexpr void flip() noexcept { *p_ = !*p_; }
-    };
-
-    using iterator = bool*;
-    using const_iterator = const bool*;
-
-    constexpr vector() noexcept(noexcept(Allocator()))
-        : _data(nullptr), _size(0), _cap(0), _alloc() {}
-    constexpr explicit vector(const Allocator& a) noexcept
-        : _data(nullptr), _size(0), _cap(0), _alloc(a) {}
-    constexpr explicit vector(size_type n, const Allocator& a = Allocator())
-        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
-        if (n > 0) {
-            _data = new bool[n];
-            _cap = n;
-            for (size_type i = 0; i < n; ++i) _data[i] = false;
-            _size = n;
-        }
-    }
-    constexpr vector(size_type n, const bool& value, const Allocator& a = Allocator())
-        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
-        if (n > 0) {
-            _data = new bool[n];
-            _cap = n;
-            for (size_type i = 0; i < n; ++i) _data[i] = value;
-            _size = n;
-        }
-    }
-    // The same `!is_integral_v` guard the iterator-pair `assign` below
-    // carries, so `vector<bool>(3, true)` is never an iterator range.
+    constexpr vector() noexcept(noexcept(Allocator())) : _cells() {}
+    constexpr explicit vector(const Allocator& a) noexcept : _cells(a) {}
+    constexpr explicit vector(size_type n, const Allocator& a = Allocator()) : _cells(n, a) {}
+    constexpr vector(size_type n, const bool& value, const Allocator& a = Allocator()) : _cells(n, value, a) {}
     template<class InputIt>
     requires __iterator_argument<InputIt>
-    constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator())
-        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
-        while (first != last) {
-            push_back(*first);
-            ++first;
-        }
-    }
-    // #1906 — the specialisation owns `_data`: a copy is a deep copy and
-    // a move transfers the buffer, leaving the source empty (the
-    // implicit member-wise copy shared the pointer and the destructor
-    // freed it twice).
-    constexpr vector(const vector& x)
-        : _data(nullptr), _size(0), _cap(0),
-          _alloc(allocator_traits<Allocator>::
-                 select_on_container_copy_construction(x._alloc)) {
-        if (x._size > 0) {
-            _data = new bool[x._size];
-            _cap = x._size;
-            for (size_type i = 0; i < x._size; ++i) _data[i] = x._data[i];
-            _size = x._size;
-        }
-    }
-    // Spelled `vector<bool, Allocator>&&`, as the primary spells its move
-    // constructor (the bare `vector && x` reads as a binary `&&`).
-    constexpr vector(vector<bool, Allocator>&& x) noexcept
-        : _data(x._data), _size(x._size), _cap(x._cap), _alloc(x._alloc) {
-        x._data = nullptr;
-        x._size = 0;
-        x._cap = 0;
-    }
-    constexpr vector& operator=(const vector& x) {
-        if (this == &x) return *this;
-        if (x._size > _cap) {
-            bool* nd = new bool[x._size];
-            if (_data) delete[] _data;
-            _data = nd;
-            _cap = x._size;
-        }
-        for (size_type i = 0; i < x._size; ++i) _data[i] = x._data[i];
-        _size = x._size;
-        return *this;
-    }
-    constexpr vector& operator=(vector<bool, Allocator>&& x) noexcept {
-        if (this == &x) return *this;
-        if (_data) delete[] _data;
-        _data = x._data;
-        _size = x._size;
-        _cap = x._cap;
-        x._data = nullptr;
-        x._size = 0;
-        x._cap = 0;
-        return *this;
-    }
-    constexpr vector(initializer_list<bool> il, const Allocator& a = Allocator())
-        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
-        const size_type n = il.size();
-        if (n > 0) {
-            _data = new bool[n];
-            _cap = n;
-            const bool* src = il.begin();
-            for (size_type i = 0; i < n; ++i) _data[i] = src[i];
-            _size = n;
-        }
-    }
-    constexpr ~vector() { if (_data) delete[] _data; }
+    constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator()) : _cells(first, last, a) {}
+    template<class R> constexpr vector(from_range_t, R&& rg, const Allocator& a = Allocator())
+        : _cells(from_range, static_cast<R&&>(rg), a) {}
+    constexpr vector(const vector& x) = default;
+    constexpr vector(vector&& x) = default;
+    constexpr vector(const vector& x, const type_identity_t<Allocator>& a) : _cells(x._cells, a) {}
+    constexpr vector(vector&& x, const type_identity_t<Allocator>& a) : _cells(static_cast<_storage&&>(x._cells), a) {}
+    constexpr vector(initializer_list<bool> il, const Allocator& a = Allocator()) : _cells(il.begin(), il.end(), a) {}
 
-    constexpr void swap(vector& x) noexcept {
-        bool* td = _data;  _data = x._data;  x._data = td;
-        size_t ts = _size; _size = x._size;  x._size = ts;
-        size_t tc = _cap;  _cap = x._cap;    x._cap = tc;
+    constexpr vector& operator=(const vector& x) = default;
+    constexpr vector& operator=(vector&& x) = default;
+    constexpr vector& operator=(initializer_list<bool> il) { _cells.assign(il.begin(), il.end()); return *this; }
+    template<class InputIt>
+    requires __iterator_argument<InputIt>
+    constexpr void assign(InputIt first, InputIt last) { _cells.assign(first, last); }
+    constexpr void assign(size_type n, const bool& value) { _cells.assign(n, value); }
+    constexpr void assign(initializer_list<bool> il) { _cells.assign(il.begin(), il.end()); }
+    template<class R> constexpr void assign_range(R&& rg) { _cells.assign_range(static_cast<R&&>(rg)); }
+    constexpr allocator_type get_allocator() const noexcept { return allocator_type(_cells.get_allocator()); }
+
+    constexpr iterator begin() noexcept { return iterator(_cells.data()); }
+    constexpr const_iterator begin() const noexcept { return const_iterator(_cells.data()); }
+    constexpr iterator end() noexcept { return iterator(_cells.data() + _cells.size()); }
+    constexpr const_iterator end() const noexcept { return const_iterator(_cells.data() + _cells.size()); }
+    constexpr reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    constexpr const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    constexpr reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    constexpr const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    constexpr const_iterator cbegin() const noexcept { return begin(); }
+    constexpr const_iterator cend() const noexcept { return end(); }
+    constexpr const_reverse_iterator crbegin() const noexcept { return rbegin(); }
+    constexpr const_reverse_iterator crend() const noexcept { return rend(); }
+
+    [[nodiscard]] constexpr bool empty() const noexcept { return _cells.empty(); }
+    constexpr size_type size() const noexcept { return _cells.size(); }
+    constexpr size_type max_size() const noexcept { return _cells.max_size(); }
+    constexpr size_type capacity() const noexcept { return _cells.capacity(); }
+    constexpr void resize(size_type n, bool value = false) { _cells.resize(n, value); }
+    constexpr void reserve(size_type n) { _cells.reserve(n); }
+    constexpr void shrink_to_fit() { _cells.shrink_to_fit(); }
+
+    constexpr reference operator[](size_type i) { return reference(_cells[i]); }
+    constexpr const_reference operator[](size_type i) const { return _cells[i].on; }
+    constexpr reference at(size_type i) {
+        if (i >= size()) throw out_of_range("vector<bool>::at");
+        return reference(_cells[i]);
     }
+    constexpr const_reference at(size_type i) const {
+        if (i >= size()) throw out_of_range("vector<bool>::at");
+        return _cells[i].on;
+    }
+    constexpr reference front() { return (*this)[0]; }
+    constexpr const_reference front() const { return (*this)[0]; }
+    constexpr reference back() { return (*this)[size() - 1]; }
+    constexpr const_reference back() const { return (*this)[size() - 1]; }
+
+    template<class... Args> constexpr reference emplace_back(Args&&... args) {
+        return reference(_cells.emplace_back(static_cast<Args&&>(args)...));
+    }
+    constexpr void push_back(const bool& x) { _cells.emplace_back(x); }
+    template<class R> constexpr void append_range(R&& rg) { _cells.append_range(static_cast<R&&>(rg)); }
+    constexpr void pop_back() { _cells.pop_back(); }
+    template<class... Args> constexpr iterator emplace(const_iterator pos, Args&&... args) {
+        return iterator(_cells.emplace(pos._at, static_cast<Args&&>(args)...));
+    }
+    constexpr iterator insert(const_iterator pos, const bool& x) { return iterator(_cells.emplace(pos._at, x)); }
+    constexpr iterator insert(const_iterator pos, size_type n, const bool& x) { return iterator(_cells.insert(pos._at, n, x)); }
+    template<class InputIt>
+    requires __iterator_argument<InputIt>
+    constexpr iterator insert(const_iterator pos, InputIt first, InputIt last) {
+        return iterator(_cells.insert(pos._at, first, last));
+    }
+    template<class R> constexpr iterator insert_range(const_iterator pos, R&& rg) {
+        return iterator(_cells.insert_range(pos._at, static_cast<R&&>(rg)));
+    }
+    constexpr iterator insert(const_iterator pos, initializer_list<bool> il) {
+        return iterator(_cells.insert(pos._at, il.begin(), il.end()));
+    }
+    constexpr iterator erase(const_iterator pos) { return iterator(_cells.erase(pos._at)); }
+    constexpr iterator erase(const_iterator first, const_iterator last) { return iterator(_cells.erase(first._at, last._at)); }
+    constexpr void clear() noexcept { _cells.clear(); }
+    constexpr void swap(vector& x) noexcept { _cells.swap(x._cells); }
     static constexpr void swap(reference x, reference y) noexcept {
-        bool t = *x.p_; *x.p_ = *y.p_; *y.p_ = t;
+        const bool kept = x;
+        x = bool(y);
+        y = kept;
     }
     // https://en.cppreference.com/w/cpp/container/vector_bool/flip
     constexpr void flip() noexcept {
-        for (size_type i = 0; i < _size; ++i) _data[i] = !_data[i];
+        for (size_type i = 0; i < size(); ++i) _cells[i].on = !_cells[i].on;
     }
 
-    constexpr size_type size() const noexcept { return _size; }
-    constexpr size_type capacity() const noexcept { return _cap; }
-    constexpr bool empty() const noexcept { return _size == 0; }
-    constexpr reference operator[](size_type i) { return reference(_data + i); }
-    constexpr const_reference operator[](size_type i) const { return _data[i]; }
-    // [vector.bool] `at`: bounds-checked like the primary's.
-    constexpr reference at(size_type i) {
-        if (i >= _size) throw out_of_range("vector<bool>::at");
-        return reference(_data + i);
-    }
-    constexpr const_reference at(size_type i) const {
-        if (i >= _size) throw out_of_range("vector<bool>::at");
-        return _data[i];
-    }
-    constexpr reference front() { return reference(_data); }
-    constexpr const_reference front() const { return _data[0]; }
-    constexpr reference back() { return reference(_data + _size - 1); }
-    constexpr const_reference back() const { return _data[_size - 1]; }
-    constexpr void push_back(const bool& v) {
-        if (_size == _cap) _grow(_cap == 0 ? 1 : _cap * 2);
-        _data[_size] = v;
-        ++_size;
-    }
-    constexpr void pop_back() { --_size; }
-    constexpr void clear() noexcept { _size = 0; }
-    // [vector.bool] `resize(size_type sz, bool c = false)`: shrink by
-    // dropping the tail, grow by appending copies of `c`. Capacity
-    // grows geometrically like `push_back` (at least to `sz`).
-    constexpr void resize(size_type sz, bool c = false) {
-        if (sz > _cap) {
-            size_type nc = _cap * 2;
-            if (nc < sz) nc = sz;
-            _grow(nc);
-        }
-        for (size_type i = _size; i < sz; ++i) _data[i] = c;
-        _size = sz;
-    }
-
-    // [vector.bool] — the `assign` family, which this specialization
-    // did not have at all. Every call that reached it lowered to a
-    // `Placeholder "method not found"` and the interpreter turned
-    // that into "expression kind not yet supported" at run time;
-    // cpplet's own `Preprocessor::process_define`
-    // (`param_uses_paste_or_stringify.assign(n, false)`,
-    // src/preprocessor/preprocessor.cpp:799) is one such caller, and
-    // it only ever resolved because the picker happened to reach the
-    // PRIMARY `vector<T>` there — a coin-toss the #1368 header change
-    // flipped. `bool` has no lifetime to manage, so these are plain
-    // stores into the grown buffer, exactly like the ctors above.
-    constexpr void assign(size_type n, const bool& value) {
-        if (n > _cap) _grow(n);
-        for (size_type i = 0; i < n; ++i) _data[i] = value;
-        _size = n;
-    }
-    constexpr void assign(initializer_list<bool> il) {
-        const size_type n = il.size();
-        if (n > _cap) _grow(n);
-        const bool* src = il.begin();
-        for (size_type i = 0; i < n; ++i) _data[i] = src[i];
-        _size = n;
-    }
-    // Same `!is_integral_v` guard the primary template's iterator-pair
-    // `assign` carries, so `assign(3, false)` is never a candidate here.
-    template<class InputIt>
-    requires __iterator_argument<InputIt>
-    constexpr void assign(InputIt first, InputIt last) {
-        _size = 0;
-        while (first != last) {
-            push_back(*first);
-            ++first;
-        }
-    }
-
-    constexpr iterator begin() noexcept { return _data; }
-    constexpr const_iterator begin() const noexcept { return _data; }
-    constexpr iterator end() noexcept { return _data + _size; }
-    constexpr const_iterator end() const noexcept { return _data + _size; }
-
-    constexpr void reserve(size_type n) {
-        if (n > _cap) _grow(n);
-    }
+private:
+    _storage _cells;
 };
 
-// [vector.bool] has no `data()`, which the primary's `operator==` reads:
-// compare element-wise through the const `operator[]`. More specialised
-// than the primary's template, so it is the one taken for vector<bool>.
+// There is no `data()`, which the `operator==` of the primary template reads.
 template<class Allocator>
 constexpr bool operator==(const vector<bool, Allocator>& x, const vector<bool, Allocator>& y) {
     if (x.size() != y.size()) return false;
-    for (size_t i = 0; i < x.size(); ++i) {
+    for (size_t i = 0; i < x.size(); ++i)
         if (x[i] != y[i]) return false;
-    }
     return true;
 }
 
-// [vector.bool.fwd] — `hash<vector<bool, Allocator>>` is a partial
-// specialization of THE `std::hash`, whose primary has one parameter
-// ([functional.syn]). This used to redeclare the primary with two
-// (`template<class T, class Allocator> struct hash;`, ill-formed), and
-// under `--program` that second primary captured the instance key of
-// `hash<string_view>` in every later TU: the explicit specialization of
-// std/string_view lost to the primary's `throw 0`. The vector<bool>
-// specialization itself is not provided yet. The compiler accepting the
-// two-parameter redeclaration silently is #2363.
+// https://en.cppreference.com/w/cpp/container/vector_bool/hash
 template<class T> struct hash;
+template<class Allocator> struct hash<vector<bool, Allocator>> {
+    constexpr size_t operator()(const vector<bool, Allocator>& v) const noexcept {
+        size_t h = v.size();
+        for (size_t i = 0; i < v.size(); ++i) h = h * 31 + (v[i] ? 2 : 1);
+        return h;
+    }
+};
 
 namespace pmr {
 template<class T> using vector = std::vector<T, polymorphic_allocator<T>>;
