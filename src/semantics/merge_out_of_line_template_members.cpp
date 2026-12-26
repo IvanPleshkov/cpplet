@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <deque>
 #include <map>
 #include <set>
 #include <string>
@@ -1950,6 +1951,95 @@ void process_decl_list(ChildList& decls,
     }
 }
 
+bool names_any(const Node& n, std::string_view name) {
+    if (n.kind == NodeKind::NameRef && n.text == name) return true;
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_any(*c, name); });
+}
+
+// Every declaration of a function template has the default arguments of the ones before it, of the
+// template's parameters and of the function's ([temp.param], [dcl.fct.default]): they are written
+// under its names into each one that has none. `lists`: the declarations of one namespace.
+void inherit_default_arguments(const std::vector<ChildList*>& lists) {
+    struct Declared {
+        Node* tpl;
+        Node* fn;
+        std::vector<std::string_view> names;   // of the template's parameters, then of the function's
+        bool has_default;
+    };
+    std::map<std::string_view, std::vector<Declared>> by_name;
+    for (ChildList* const list : lists) for (const NodePtr& d : *list) {
+        Slot slot;
+        if (!d || d->kind != NodeKind::TemplateDecl || d->children.size() < 2 || !d->children[0]
+            || d->children[0]->kind != NodeKind::TemplateParamList || d->children[0]->children.empty()
+            || !inner_decl_slot(d->children, d->children.size() - 1, slot)) continue;
+        Node* const fn = slot.node();
+        if (!fn || (fn->kind != NodeKind::FuncDecl && fn->kind != NodeKind::FuncDef) || fn->children.size() < 3
+            || !fn->children[0] || !fn->children[1] || !param_list_of(*fn)
+            || (fn->children[1]->kind != NodeKind::NameRef && fn->children[1]->kind != NodeKind::OperatorName)) continue;
+        Declared one{d.get(), fn, {}, false};
+        for (const NodePtr& p : d->children[0]->children) {
+            one.names.push_back(p ? template_param_name(*p) : std::string_view{});
+            one.has_default |= p && ast_helpers::template_param_default(*p);
+        }
+        for (const Node* const p : param_decls(*fn)) {
+            const Node* const name = p->children.size() > 1 ? p->children[1].get() : nullptr;
+            one.names.push_back(name && name->kind == NodeKind::NameRef ? name->text : std::string_view{});
+            one.has_default |= p->children.size() > 2 && p->children[2];
+        }
+        by_name[fn->children[1]->text].push_back(std::move(one));
+    }
+    const auto same_function = [](const Declared& a, const Declared& b) {
+        const ChildList& pa = a.tpl->children[0]->children;
+        const ChildList& pb = b.tpl->children[0]->children;
+        if (a.tpl->tu_index != b.tpl->tu_index || a.names.size() != b.names.size() || pa.size() != pb.size()
+            || !same_member_name(*a.fn->children[1], *b.fn->children[1])) return false;
+        for (std::size_t i = 0; i < pa.size(); ++i) {
+            if (!pa[i] || !pb[i] || pa[i]->kind != pb[i]->kind || pa[i]->is_pack != pb[i]->is_pack) return false;
+            if (pa[i]->kind != NodeKind::TemplateTemplateParam) continue;
+            std::string ha, hb;
+            for (const NodePtr& p : pa[i]->children[0]->children) if (p) ha += std::to_string(static_cast<int>(p->kind)) + (p->is_pack ? "." : ";");
+            for (const NodePtr& p : pb[i]->children[0]->children) if (p) hb += std::to_string(static_cast<int>(p->kind)) + (p->is_pack ? "." : ";");
+            if (ha != hb) return false;
+        }
+        std::string ra, rb;
+        spell_type(*a.fn->children[0], a.names, b.names, ra);
+        spell_type(*b.fn->children[0], {}, {}, rb);
+        return ra == rb && spell_params(*a.fn, a.names, b.names) == spell_params(*b.fn, {}, {})
+               && spell_clause(*a.fn, a.names, b.names) == spell_clause(*b.fn, {}, {})
+               && spell_head_constraints(*a.tpl, a.names, b.names) == spell_head_constraints(*b.tpl, {}, {});
+    };
+    for (auto& [name, all] : by_name) {
+        if (all.size() < 2 || std::none_of(all.begin(), all.end(), [](const Declared& d) { return d.has_default; })) continue;
+        std::stable_sort(all.begin(), all.end(), [](const Declared& a, const Declared& b) { return a.fn->tu_order < b.fn->tu_order; });
+        for (std::size_t i = 1; i < all.size(); ++i) for (std::size_t k = i; k-- > 0;) {
+            Declared& to = all[i];
+            const Declared& from = all[k];
+            if (!same_function(from, to)) continue;
+            // A default that names a parameter without a name in the later declaration stays.
+            const auto renamed = [&](const Node& value) -> NodePtr {
+                NodePtr copy = deep_copy(value);
+                for (std::size_t n = 0; n < to.names.size(); ++n) if (to.names[n].empty() && !from.names[n].empty()
+                    && names_any(*copy, from.names[n])) return nullptr;
+                rename_template_params(*copy, from.names, to.names);
+                return copy;
+            };
+            const ChildList& theirs = from.tpl->children[0]->children;
+            for (std::size_t n = 0; n < theirs.size(); ++n) {
+                const Node* const value = ast_helpers::template_param_default(*theirs[n]);
+                Node& mine = *to.tpl->children[0]->children[n];
+                if (!value || ast_helpers::template_param_default(mine)) continue;
+                if (NodePtr copy = renamed(*value)) take_template_argument_default(mine, std::move(copy), n);
+            }
+            const std::vector<Node*> given = param_decls(*from.fn), own = param_decls(*to.fn);
+            for (std::size_t n = 0; n < given.size() && n < own.size(); ++n) {
+                if (given[n]->children.size() < 3 || !given[n]->children[2] || own[n]->children.size() != 2) continue;
+                if (NodePtr copy = renamed(*given[n]->children[2])) own[n]->children.push_back(std::move(copy));
+            }
+            break;
+        }
+    }
+}
+
 // `scope` is every declaration list of the namespace `n` belongs to
 // (all reopenings, found from the root by name); a namespace the walk
 // cannot name (an anonymous one) keeps just its own list.
@@ -1974,6 +2064,8 @@ void walk(Node& n, Node& root, std::vector<std::string_view>& ns_path,
         };
         std::vector<ChildList*> own{&n.children};
         const std::vector<ChildList*>* scope = ns_named || ns_path.empty() ? &lists_of_path() : &own;
+        // Of a namespace without a name, for `inherit_default_arguments`.
+        if (scope == &own) scopes[ns_path].push_back(&n.children);
         if (scope->empty()) scope = &own;
         process_decl_list(n.children, *scope, spec_leaves);
     }
@@ -2533,6 +2625,26 @@ void merge_out_of_line_template_members(Node& root) {
     std::vector<std::string_view> ns_path;
     NamespaceLists scopes;
     walk(root, root, ns_path, true, spec_leaves, scopes);
+    for (const auto& [path, lists] : scopes) inherit_default_arguments(lists);
+}
+
+// See the header.
+void take_template_argument_default(Node& param, NodePtr value, std::size_t index) {
+    const bool is_type = param.kind == NodeKind::TemplateTypeParam || param.kind == NodeKind::TemplateTemplateParam;
+    if (is_type && value->kind == NodeKind::NameRef && !ast_helpers::template_param_name_node(param)) {
+        // `class = D` has a name in the tree (rules/template_decl.cpp).
+        static std::deque<std::string> names;
+        while (names.size() <= index) names.push_back("__tparam" + std::to_string(names.size()));
+        auto name = std::make_unique<Node>();
+        name->kind = NodeKind::NameRef;
+        name->start_loc = param.start_loc;
+        name->end_loc = param.end_loc;
+        name->tu_index = param.tu_index;
+        name->text = names[index];
+        param.children.push_back(std::move(name));
+    }
+    if (!is_type) while (param.children.size() < 2) param.children.push_back(nullptr);
+    param.children.push_back(std::move(value));
 }
 
 void collect_member_specializations(const Node& root,

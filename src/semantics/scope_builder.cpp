@@ -11,6 +11,7 @@
 #include "semantics/canonical_name.h"
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
+#include "semantics/merge_out_of_line_template_members.h"
 #include "semantics/overload.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
@@ -6018,18 +6019,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                 continue;
             }
             if (!odef) continue;
-            // The default is the LAST child of every shape
-            // (ast_helpers.h), so appending it to a default-less
-            // parameter — named or not — yields that shape.
-            if (np.kind == NodeKind::TemplateTypeParam
-                || np.kind == NodeKind::TemplateTemplateParam) {
-                np.children.push_back(deep_copy(*odef));
-            } else if (np.kind == NodeKind::TemplateNonTypeParam) {
-                while (np.children.size() < 2) {
-                    np.children.push_back(nullptr);
-                }
-                np.children.push_back(deep_copy(*odef));
-            }
+            semantics::take_template_argument_default(np, deep_copy(*odef), i);
         }
     }
     d->template_decl_node = &td;

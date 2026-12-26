@@ -1,0 +1,90 @@
+// [temp.param]/13, [dcl.fct.default]/4: a declaration of a function template has the default
+// arguments of the declarations before it, for its template parameters and for its function
+// parameters. Returns 42; a failing check returns its number (50...).
+template <class T = int> T type();
+template <class T> T type() { return T(5); }
+
+template <class T = int> int both(int = 3);
+template <class T> int both(int a) { return a * 10 + static_cast<int>(sizeof(T)); }
+
+template <class T, int N = 4> int value(T);
+template <class T, int N> int value(T) { return N; }
+
+template <auto V = 7> int deduced();
+template <auto V> int deduced() { return static_cast<int>(V); }
+
+template <class T> struct Two { T t[2]; };
+template <class T> struct Three { T t[3]; };
+template <template <class> class C = Two> int of_template();
+template <template <class> class C> int of_template() { return sizeof(C<char>); }
+
+// Under other names, also exchanged, and one after the other.
+template <class A, class B = A> int renamed(A*);
+template <class X, class Y> int renamed(X*) { return sizeof(Y); }
+template <class A, class B = A> B exchanged(A*);
+template <class B, class A> A exchanged(B*) { return A(9); }
+template <class T> int argument(T a, int b = sizeof(a), int c = sizeof(T));
+template <class U> int argument(U x, int y, int z) { return y * 10 + z; }
+template <class T, class U> int merged();
+template <class T, class U = char> int merged();
+template <class T = int, class U> int merged();
+template <class T, class U> int merged() { return static_cast<int>(sizeof(T) * 10 + sizeof(U)); }
+
+// A parameter without a name gets the default too.
+struct D { static constexpr int v = 3; };
+template <class T, class = D> int unnamed(T);
+template <class T, class> int unnamed(T) { return 4; }
+template <class T, class = D> struct Unnamed;
+template <class T, class> struct Unnamed { static constexpr int v = sizeof(T); };
+
+// It takes part in the overload resolution.
+struct X { int x; };
+template <class T, class = decltype(T().x)> int member(T);
+template <class T, class> int member(T) { return 4; }
+int member(...) { return 2; }
+
+// Each of the overloads has its own.
+template <class T = int> int overloaded();
+template <class T = short, int N = 1> int overloaded(int);
+template <class T> int overloaded() { return sizeof(T); }
+template <class T, int N> int overloaded(int) { return static_cast<int>(sizeof(T)) * 10 + N; }
+
+template <class T> concept Word = sizeof(T) == sizeof(int);
+template <Word T = int> int constrained();
+template <Word U> int constrained() { return 7; }
+template <class T = int> requires Word<T> int required();
+template <class U> requires Word<U> int required() { return 8; }
+
+namespace a { template <class T = int> int homonym(); }
+template <class T> int homonym() { return 1; }
+namespace a { template <class T> int homonym() { return sizeof(T); } }
+namespace { template <class T = short> int hidden(); }
+namespace { template <class T> int hidden() { return sizeof(T); } }
+
+// A call between the declaration and the definition.
+template <class T = int> int later();
+int before() { return later(); }
+template <class U> struct Caller { int call() { return later(); } };
+template <class T> int later() { return sizeof(T); }
+
+int main() {
+    if (type() != 5 || sizeof(type()) != sizeof(int) || sizeof(type<char>()) != 1) return 50;
+    if (both() != 34 || both(1) != 14 || both<char>(2) != 21) return 51;
+    if (value(1) != 4 || value<int, 1>(1) != 1) return 52;
+    if (deduced() != 7 || deduced<'a'>() != 'a') return 53;
+    if (of_template() != 2 || of_template<Three>() != 3) return 54;
+    short s = 0;
+    if (renamed(&s) != 2 || renamed<short, char>(&s) != 1) return 55;
+    if (exchanged(&s) != 9 || sizeof(exchanged(&s)) != 2) return 56;
+    if (argument('a') != 11 || argument(1, 2) != 24) return 57;
+    if (merged() != 41 || merged<char>() != 11 || merged<char, int>() != 14) return 58;
+    if (unnamed(1) != 4 || Unnamed<char>::v != 1) return 59;
+    if (member(X()) != 4 || member(1) != 2) return 60;
+    if (overloaded() != 4 || overloaded(1) != 21) return 61;
+    if (constrained() != 7 || required() != 8) return 62;
+    if (a::homonym() != 4 || homonym<char>() != 1 || hidden() != 2) return 63;
+    if (before() != 4 || Caller<char>().call() != 4) return 64;
+    int (*p)() = later;
+    if (p() != 4) return 65;
+    return 42;
+}

@@ -1,10 +1,10 @@
 #pragma once
 
+#include "parser/ast.h"
+
 #include <functional>
 #include <string>
 #include <vector>
-
-struct Node;
 
 namespace semantics {
 
@@ -99,5 +99,8 @@ using ParamTypeSpeller = std::function<bool(const Node& type, std::string& out)>
 Node* splice_member_specialization(Node& class_decl, const Node& def,
                                    bool member_template_only = false,
                                    const ParamTypeSpeller* speller = nullptr);
+
+// The default argument `value` for the parameter `param` that has none, the `index`th of its head.
+void take_template_argument_default(Node& param, NodePtr value, std::size_t index);
 
 }  // namespace semantics
