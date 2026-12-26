@@ -1,0 +1,57 @@
+// [pointer.traits.types]: what a pointer class says of itself, else what its spelling `P<T, Args...>` does (#1753).
+#include <memory>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+template <class T> struct Plain {
+    T* p;
+    static Plain pointer_to(T& r) { return Plain{&r}; }
+    T* operator->() const { return p; }
+    T& operator*() const { return *p; }
+};
+template <class T, class A> struct Told {
+    T* p;
+    using element_type = char;
+    using difference_type = int;
+    template <class U> using rebind = Told<U, short>;
+};
+template <class T> struct Twice { Plain<T> q; Plain<T> operator->() const { return q; } };
+template <class T, int N> struct Counted { T* p; };
+template <class T> struct Bare { T* p; };
+struct None {};
+struct Own { int* p; };
+template <> struct std::pointer_traits<Own> {
+    using pointer = Own;
+    using element_type = int;
+    using difference_type = long;
+    static int* to_address(const Own& o) noexcept { return o.p; }
+};
+template <class P> concept Points = requires { typename std::pointer_traits<P>::element_type; };
+
+constexpr int second() { int a[2] = {1, 42}; return *std::to_address(a + 1); }
+
+int main() {
+    using P = std::pointer_traits<Plain<int>>;
+    if (!std::is_same_v<P::pointer, Plain<int>> || !std::is_same_v<P::element_type, int>) return 50;
+    if (!std::is_same_v<P::difference_type, std::ptrdiff_t> || !std::is_same_v<P::rebind<char>, Plain<char>>) return 51;
+    using T = std::pointer_traits<Told<int, long>>;
+    if (!std::is_same_v<T::element_type, char> || !std::is_same_v<T::difference_type, int>) return 52;
+    if (!std::is_same_v<T::rebind<int>, Told<int, short>>) return 53;
+    using C = std::pointer_traits<const int*>;
+    if (!std::is_same_v<C::element_type, const int> || !std::is_same_v<C::rebind<char>, char*>) return 54;
+    if (Points<None> || Points<int> || Points<Counted<int, 3>> || !Points<int*> || !Points<Plain<int>>) return 55;
+    if (!std::is_void_v<std::pointer_traits<Bare<void>>::element_type>) return 56;
+
+    int i = 42;
+    if (C::pointer_to(i) != &i || std::to_address(P::pointer_to(i)) != &i) return 57;
+    if (std::to_address(Twice<int>{{&i}}) != &i || std::to_address(Own{&i}) != &i || std::to_address(&i) != &i) return 58;
+    auto s = std::make_shared<int>(42);
+    auto u = std::make_unique<int>(1);
+    if (std::to_address(s) != s.get() || std::to_address(u) != u.get()) return 59;
+    std::vector<int> v{1, 42};
+    std::string t = "ab";
+    if (std::to_address(v.begin() + 1) != v.data() + 1 || std::to_address(t.begin()) != t.data()) return 60;
+    constexpr int k = second();
+    return k;
+}
