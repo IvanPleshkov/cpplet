@@ -7108,6 +7108,14 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     break;
                 }
             }
+            // The parameter of the constructor is initialized from the source: `To(T)` copies it.
+            if (value && !undecided && by_value_class_init && td && td->ast_node
+                && td->ast_node->kind == NodeKind::ClassDecl) {
+                bool waits = false;
+                const std::vector<const Node*> one{from_written ? from_written : args.children[0].get()};
+                if (!can_construct_type(*to_written, one, st, nullptr, false, false, /*copy_init=*/true,
+                                        t_final_fold ? nullptr : &waits) && !waits) value = false;
+            }
             // #2959 — [meta.rel]/5: `To test() { return declval<From>(); }`
             // is checked in a context unrelated to both types, so a
             // selected non-public converting constructor (an inherited one

@@ -12521,6 +12521,11 @@ ConstructorChoice choose_constructor(const Node& type, const Declaration& cls,
                                      const std::vector<const Node*>& arg_types, SymbolTable& st,
                                      const Scope* scope, bool copy_init, bool* undecided,
                                      const std::vector<bool>* prvalues = nullptr);
+std::optional<bool> parameter_initialised(const Node& type, const Scope* type_scope, const Node& arg,
+                                          SymbolTable& st, const Scope* scope);
+bool takes_a_deleted_copy(const Declaration& d, const std::vector<const Node*>& args,
+                          const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope,
+                          const PickResult* pick = nullptr);
 
 ListConversion list_conversion(const Node& list, const Node& target,
                                SymbolTable& st, const Scope* scope,
@@ -29050,6 +29055,16 @@ bool probe_assign(const Node& target_type,
     auto selected_ok = [&](const Node& a, const Declaration& op,
                            const SubstitutionMap* mapping,
                            const SubstitutionPackMap* packs, bool& op_undecided) {
+        // `operator=(T)` copies the operand, by a constructor that may be deleted.
+        const Node* const param = assign_param(&op);
+        if (param && !probe_ref_shape(*param).is_ref) {
+            if (!source_expression) source_expression = probe_argument_expression(source_type);
+            const SubstitutionResult made = mapping && packs ? substitute(*param, *mapping, *packs, st.target_info())
+                                                             : SubstitutionResult{};
+            const Node* const type = !mapping ? param : made.ok ? made.tree.get() : nullptr;
+            if (type && parameter_initialised(*type, mapping ? scope : op.owning_scope, *source_expression, st,
+                                              scope) == false) return false;
+        }
         if (require_trivial && !trivial_operator(op)) return false;
         if (require_nothrow && !op.is_deleted
             && !function_is_nothrow(a, st, op.owning_scope, &op_undecided,
@@ -31506,7 +31521,8 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
         return out;
     }
     if (winner->is_deleted || probe_inaccessible(*winner)
-        || (!out.pick.template_decl && uses_a_barred_conversion(*winner, arguments, st, &st.root()))) {
+        || (out.pick.template_decl ? takes_a_deleted_copy(*winner, arguments, types, st, &st.root(), &out.pick)
+                                   : uses_a_barred_conversion(*winner, arguments, st, &st.root()))) {
         // GCC lets `C(...)` take the argument where Clang calls the deleted copy of what it would make.
         const bool gcc_takes_it = takes_all && !winner->is_template && ctor_param_count(*winner) != 0
             && class_of(*ctor_param_type_at(*winner, 0), winner->owning_scope) == &cls;
@@ -31701,7 +31717,7 @@ bool uses_a_barred_conversion(const Declaration& d, const std::vector<const Node
 // ([dcl.init.general]/16.6.2, /16.6.3). `pick`: the arguments of the template `d`.
 bool takes_a_deleted_copy(const Declaration& d, const std::vector<const Node*>& args,
                           const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope,
-                          const PickResult* pick = nullptr) {
+                          const PickResult* pick) {
     const int fixed = parameters_before_a_pack(d);
     for (std::size_t i = 0; i < args.size() && i < arg_types.size(); ++i) {
         // Past them the pattern of a pack, `X... x`; nothing for `...`.

@@ -1051,6 +1051,15 @@ private:
         return false;
     }
 
+    // Is `type` the name of a template parameter of the function template `d`?
+    static bool names_type_parameter_of(const Declaration& d, const Node& type) {
+        const Node* const heading = d.template_decl_node && !d.template_decl_node->children.empty()
+            ? d.template_decl_node->children[0].get() : nullptr;
+        return heading && type.kind == NodeKind::NameRef
+            && std::any_of(heading->children.begin(), heading->children.end(), [&](const NodePtr& p) {
+                   return p && !p->is_pack && ast_helpers::template_param_name(*p) == type.text; });
+    }
+
     // Does copy-initialization make no parameter of the type `type`, written in the scope `at`, from `arg`?
     bool parameter_refuses(const Node& type, const Scope* at, const Node& arg) {
         const Operand from = operand(arg);
@@ -1820,11 +1829,19 @@ private:
         const auto takes_no_operand = [&](const Declaration* d, std::size_t object) {
             if (!d || !d->ast_node || ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
             if (object && refuses_object(*d, first)) return true;
-            if (d->is_template) return false;
             const std::vector<const Node*> types = parameter_types(*d);
-            for (std::size_t i = 0; i < types.size() && i + object < args.size(); ++i)
-                if (types[i] && args[i + object]->kind != NodeKind::InitList
-                    && parameter_refuses(*types[i], d->owning_scope, *args[i + object])) return true;
+            for (std::size_t i = 0; i < types.size() && i + object < args.size(); ++i) {
+                const Node& arg = *args[i + object];
+                if (!types[i] || arg.kind == NodeKind::InitList) continue;
+                if (!d->is_template || !tree_has_dependent_name_ref(*types[i])) {
+                    if (parameter_refuses(*types[i], d->owning_scope, arg)) return true;
+                    continue;
+                }
+                // `operator+(T)` copies an operand that is an object of a class.
+                const Operand given = operand(arg);
+                if (given.view.kind == Kind::Class && names_type_parameter_of(*d, *types[i])
+                    && parameter_refuses(*given.view.core, scope_, arg)) return true;
+            }
             return false;
         };
         if (c.any()

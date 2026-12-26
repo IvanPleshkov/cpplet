@@ -1,0 +1,61 @@
+// A parameter `T` of a class type is made from the operand: `a + b` with `template <class T> void operator+(T)`,
+// `Wrap(b)` with `template <class T> Wrap(T)`, `a = b` with `operator=(T)` and the conversion to a class with
+// `A(MoveOnly)` need the constructor that copies `b` ([dcl.init.general]/16.6, [over.best.ics.general]/6).
+template <class T> T&& dv() noexcept;
+
+struct MoveOnly { MoveOnly(); MoveOnly(MoveOnly&&); MoveOnly& operator=(MoveOnly&&); };
+struct Pinned { Pinned(); Pinned(const Pinned&) = delete; };
+struct NonConst { NonConst(); NonConst(NonConst&); };
+struct Explicit { Explicit(); explicit Explicit(const Explicit&); };
+struct Plain {};
+
+struct Wrap { template <class T> Wrap(T); };
+struct Takes { Takes(MoveOnly); };
+struct Assigned { template <class T> Assigned& operator=(T); };
+struct AssignedOne { AssignedOne& operator=(MoveOnly); };
+struct Adds {
+    template <class T> void operator+(T);
+    template <class T> void operator+=(T);
+    template <class T> void operator<<(T) const;
+    template <class T> void operator[](T);
+};
+struct Other {};
+template <class T> void operator*(Other, T);
+template <class T> void operator*(T, Other);
+template <class T> void operator-(Other, const T&);
+
+template <class T> concept Sum = requires (Adds a) { a + dv<T>(); };
+template <class T> concept Increment = requires (Adds a) { a += dv<T>(); };
+template <class T> concept Shift = requires (const Adds a) { a << dv<T>(); };
+template <class T> concept Index = requires (Adds a) { a[dv<T>()]; };
+template <class T> concept Left = requires (Other o) { o * dv<T>(); };
+template <class T> concept Right = requires (Other o) { dv<T>() * o; };
+template <class T> concept Bound = requires (Other o) { o - dv<T>(); };
+template <class T> concept Named = requires (Adds a, T b) { a + b; };
+template <class T> concept All = Sum<T> && Increment<T> && Shift<T> && Index<T> && Left<T> && Right<T>;
+template <class T> concept Any = Sum<T> || Increment<T> || Shift<T> || Index<T> || Left<T> || Right<T>;
+
+int main() {
+    if (!All<MoveOnly> || Any<MoveOnly&> || Any<const MoveOnly&> || Any<const MoveOnly>) return 50;
+    if (Any<Pinned&> || Any<const Pinned&> || Any<Pinned>) return 51;
+    if (!All<NonConst&> || Any<const NonConst&> || Any<NonConst>) return 52;
+    if (!All<Plain&> || !All<const Plain> || !All<int&> || !All<const int>) return 53;
+    if (Any<Explicit&> || Any<Explicit>) return 54;
+    if (!Bound<MoveOnly&> || !Bound<const Pinned&> || !Bound<Explicit>) return 55;
+    if (!Named<Plain> || Named<MoveOnly> || Named<Pinned> || !Named<NonConst> || !Named<int>) return 56;
+
+    if (!__is_constructible(Wrap, MoveOnly) || __is_constructible(Wrap, MoveOnly&)) return 57;
+    if (__is_constructible(Wrap, Pinned&) || __is_constructible(Wrap, const Pinned&)) return 58;
+    if (!__is_constructible(Wrap, NonConst&) || __is_constructible(Wrap, const NonConst&)) return 59;
+    if (!__is_constructible(Wrap, int&) || !__is_constructible(Wrap, const Plain&)) return 60;
+    if (!__is_convertible(MoveOnly, Wrap) || __is_convertible(MoveOnly&, Wrap)) return 61;
+
+    if (!__is_assignable(Assigned&, MoveOnly) || __is_assignable(Assigned&, MoveOnly&)) return 62;
+    if (__is_assignable(Assigned&, Pinned&) || !__is_assignable(Assigned&, Plain&)) return 63;
+    if (!__is_assignable(Assigned&, int) || !__is_assignable(Assigned&, Assigned&)) return 64;
+    if (!__is_assignable(AssignedOne&, MoveOnly) || __is_assignable(AssignedOne&, MoveOnly&)) return 65;
+
+    if (!__is_convertible(MoveOnly, Takes) || __is_convertible(MoveOnly&, Takes)) return 66;
+    if (!__is_constructible(Takes, MoveOnly) || __is_constructible(Takes, MoveOnly&)) return 67;
+    return 42;
+}
