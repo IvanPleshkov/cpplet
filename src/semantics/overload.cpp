@@ -31627,6 +31627,10 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
     std::vector<const Node*> arguments;
     for (const Node* a : arg_types) {
         if (!a || tree_has_dependent_name_ref(*a)) return {};
+        if (request_associated_classes(*a, st, scope)) {   // It may turn out to be of a derived class.
+            if (undecided) *undecided = true;
+            return {};
+        }
         expressions.push_back(probe_argument_expression(*a));
         types.push_back(deep_copy(*expressions.back()->children[0]));
         // `zero`: the one argument is this `0`, a null pointer constant too ([conv.ptr]/1).
@@ -37748,6 +37752,7 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     // `x = 0` makes an object for the implicit operator, or for the parameter of the declared one.
     if (!throwing && !list && !probe.undecided && !probe.ambiguous
         && !class_decl_for_type(strip_cv_ref(*rhs), st, scope, st.instance_registry())
+        && !request_associated_classes(*rhs, st, scope)   // a specialization that is not there yet
         && (!selected ? parameter_initialised(strip_cv_ref(*lhs), scope, *expr.children[1], st, scope) == false
                       : !selected->is_template
                             && uses_a_barred_conversion(*selected, {expr.children[1].get()}, st, scope))) return true;
