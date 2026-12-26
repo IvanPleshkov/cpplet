@@ -354,14 +354,14 @@ Scope* alias_target_scope_hop(SymbolTable& st, const Declaration* d, int hops) {
     // TemplateParams wrapper, not the class body). Spell the
     // TemplateId canonically and re-look-up the instance under
     // the primary's owning namespace.
-    if (target->kind == NodeKind::TemplateId && tgt_decl->owning_scope) {
+    const auto instance_scope = [&](const Node& id) -> Scope* {
         // #1049 A5 — the shared `bare head + '<' + args + '>'` frame.
         // Both legs are on the REGISTRY-KEY contract here:
         // `spell_type_canonical` is the thin `canonical::spell`
         // wrapper at the top of this file, on the head leaf and on
         // every arg alike.
         NodePtr bound_leaf = deep_copy(
-            canonical::template_id_head_leaf(*target->children[0]));
+            canonical::template_id_head_leaf(*id.children[0]));
         // Step 1 may have resolved an unpinned qualified head. Give
         // the shared speller that declaration too, so the instance key
         // retains its namespace even when reached through an alias.
@@ -375,8 +375,7 @@ Scope* alias_target_scope_hop(SymbolTable& st, const Declaration* d, int hops) {
         {
             const bool ok = canonical::spell_template_id(
                 leaf,
-                target->children.size() >= 2 ? target->children[1].get()
-                                             : nullptr,
+                id.children.size() >= 2 ? id.children[1].get() : nullptr,
                 spell_one, spell_one, canon, ti);
             if (ok) {
                 auto enter_instance = [](Scope* s) -> Scope* {
@@ -419,9 +418,9 @@ Scope* alias_target_scope_hop(SymbolTable& st, const Declaration* d, int hops) {
                         const std::size_t n_params =
                             tparams.children.size();
                         const std::size_t n_args =
-                            target->children.size() >= 2
-                            && target->children[1]
-                            ? target->children[1]->children.size()
+                            id.children.size() >= 2
+                            && id.children[1]
+                            ? id.children[1]->children.size()
                             : 0;
                         bool ok2 = n_args <= n_params;
                         std::vector<const Node*> filled;
@@ -429,10 +428,9 @@ Scope* alias_target_scope_hop(SymbolTable& st, const Declaration* d, int hops) {
                         for (std::size_t i = 0; ok2 && i < n_params; ++i) {
                             const Node* arg_n = nullptr;
                             if (i < n_args
-                                && target->children[1]
-                                && target->children[1]->children[i]) {
-                                arg_n = target->children[1]
-                                        ->children[i].get();
+                                && id.children[1]
+                                && id.children[1]->children[i]) {
+                                arg_n = id.children[1]->children[i].get();
                             } else if (const Node* p =
                                            tparams.children[i].get()) {
                                 arg_n = ast_helpers::template_param_default(*p);
@@ -473,6 +471,23 @@ Scope* alias_target_scope_hop(SymbolTable& st, const Declaration* d, int hops) {
                 }
             }
         }
+        return nullptr;
+    };
+    if (target->kind == NodeKind::TemplateId && tgt_decl->owning_scope) {
+        if (Scope* s = instance_scope(*target)) return s;
+        // An argument may be written with an alias template of a class,
+        // `using NA = typename Tr<A>::template rebind<T*>; using Ts = Tr<NA>;`:
+        // the instance is filed under the type that it names.
+        NodePtr reduced = deep_copy(*target);
+        bool any = false;
+        if (reduced->children.size() >= 2 && reduced->children[1])
+            for (NodePtr& arg : reduced->children[1]->children)
+                if (NodePtr named = arg ? canonical::reduce_arg_in_environment(*arg) : nullptr) {
+                    arg = std::move(named);
+                    any = true;
+                }
+        if (any)
+            if (Scope* s = instance_scope(*reduced)) return s;
     }
     // An alias OF AN ALIAS (`using A = ns::SC; using B = A; B::now()`,
     // [dcl.typedef]/2: `B` names the same type `A` does): the pinned

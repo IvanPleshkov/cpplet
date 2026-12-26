@@ -1,0 +1,68 @@
+// `using NA = typename Tr<A>::template rebind<T*>; using Ts = Tr<NA>;` — the
+// members of `Ts` are those of the instance (or of the partial specialization)
+// for what the member alias template names.
+template <class T> struct Al {
+    T v[5];
+    static int id(int x) { return sizeof(T) + x; }
+};
+template <class A> struct Tr {
+    template <class U> using rebind = Al<U>;
+    static constexpr int n = sizeof(A);
+    using pointer = A*;
+    static int g(int x) { return sizeof(A) + x; }
+    template <class T> static int f(T* p) { return *p + sizeof(A); }
+    template <class T> struct In { static int h() { return sizeof(T) + sizeof(A); } };
+};
+template <class A> struct Tr<Al<A*>> {
+    template <class U> using rebind = Al<U>;
+    static constexpr int n = 1;
+    using pointer = char*;
+    static int g(int x) { return x; }
+    template <class T> static int f(T* p) { return *p + 3; }
+    template <class T> struct In { static int h() { return 4; } };
+};
+
+template <class T, class A = Al<T>> struct L {
+    using Pointers = typename Tr<A>::template rebind<T*>;
+    using P = Tr<Pointers>;
+    using Shorts = typename Tr<A>::template rebind<short>;
+    using S = Tr<Shorts>;
+    int in[P::n + 1];
+    int call(int* p) { return P::f(p) * 100 + S::f(p); }
+    int value() { return P::n * 100 + S::n; }
+    int plain() { return P::g(1) * 100 + S::g(1); }
+    int type() { return sizeof(*typename P::pointer()) * 100 + sizeof(*typename S::pointer()); }
+    int nested() { return P::template In<int>::h() * 100 + S::template In<char>::h(); }
+    int local() {
+        using X = typename Tr<A>::template rebind<T>;
+        using Y = Tr<X>;
+        int z = 1;
+        return Y::f(&z) + Y::n;
+    }
+    int direct() { return Tr<typename Tr<A>::template rebind<T*>>::g(5) * 100 + Tr<typename Tr<A>::template rebind<T>>::g(0); }
+    int own() { return (Pointers::id(0) == sizeof(T*)) * 100 + Shorts::id(0); }
+    template <class U> int member(U* p) { return P::f(p) * 100 + S::f(p); }
+};
+template <class T> int function() {
+    using NA = typename Tr<Al<T>>::template rebind<T*>;
+    using Ts = Tr<NA>;
+    T z = 7;
+    return Ts::f(&z) + Ts::n;
+}
+
+int main() {
+    int z = 2;
+    L<int> l;
+    if (l.call(&z) != 512) return 50;
+    if (l.value() != 110) return 51;
+    if (l.plain() != 111) return 52;
+    if (l.type() != 110) return 53;
+    if (l.nested() != 411) return 54;
+    if (l.local() != 41) return 55;
+    if (l.direct() != 520) return 56;
+    if (l.own() != 102) return 57;
+    if (l.member(&z) != 512) return 58;
+    if (sizeof(l.in) != 2 * sizeof(int)) return 59;
+    if (function<int>() != 11) return 60;
+    return 42;
+}
