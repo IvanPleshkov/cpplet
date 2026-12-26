@@ -1892,10 +1892,13 @@ private:
             }
             return false;
         };
+        const auto refuses = [&](const Declaration* d, bool member) {
+            return d && operator_template_refuses(st_, *d, member, args, scope_); };
         if (c.any()
-            && std::all_of(c.members.begin(), c.members.end(), [&](const Declaration* d) { return takes_no_operand(d, 1); })
+            && std::all_of(c.members.begin(), c.members.end(),
+                           [&](const Declaration* d) { return takes_no_operand(d, 1) || refuses(d, true); })
             && std::all_of(c.non_members.begin(), c.non_members.end(),
-                           [&](const Declaration* d) { return takes_no_operand(d, 0); })) return true;
+                           [&](const Declaration* d) { return takes_no_operand(d, 0) || refuses(d, false); })) return true;
         // A constructor template of a parameter's class could convert an operand;
         // the ranking does not deduce it from the operand's cv and value category.
         const auto converts_by_template = [&](const Declaration* d) {
@@ -1915,8 +1918,6 @@ private:
         if (std::any_of(c.members.begin(), c.members.end(), converts_by_template)
             || std::any_of(c.non_members.begin(), c.non_members.end(), converts_by_template)) return false;
         if (!c.any_viable) return true;
-        const auto refuses = [&](const Declaration* d, bool member) {
-            return d && operator_template_refuses(st_, *d, member, args, scope_); };
         if (c.any_non_member_viable && !operator_non_members_provably_unviable(st_, c, args, scope_, registry_)
             && !std::all_of(c.non_members.begin(), c.non_members.end(), [&](const Declaration* d) {
                    return refuses(d, false) || !operator_candidate_may_be_viable(st_, d, false, args, scope_); }))

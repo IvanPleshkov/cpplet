@@ -1,0 +1,30 @@
+// `a == b` is ill-formed where one candidate has a parameter of another class, whose constructor template takes
+// nothing, and the arguments of the others cannot be deduced.
+template <bool, class T = void> struct EnableIf {};
+template <class T> struct EnableIf<true, T> { using type = T; };
+template <class> constexpr bool is_code = false;
+namespace lib {
+template <class> class Function;
+template <class R> class Function<R*> { public: explicit operator bool() const; };
+template <class R> bool operator==(const Function<R*>&, decltype(nullptr)) noexcept;
+struct Code { Code(); template <class E, class = typename EnableIf<is_code<E>>::type> Code(E); };
+bool operator==(const Code&, const Code&) noexcept;
+template <class A, class B> struct Pair { A a; B b; };
+template <class A, class B> bool operator==(const Pair<A, B>&, const Pair<A, B>&);
+struct Plain {};
+struct ToCode { operator Code() const; };
+struct Derived : Pair<int, int> {};
+}
+template <class A, class B = A> concept Equal = requires(const A& a, const B& b) { a == b; };
+template <class A, class B = A> concept Unequal = requires(const A& a, const B& b) { a != b; };
+
+int main() {
+    if (Equal<lib::Plain> || Unequal<lib::Plain>) return 50;
+    if (Equal<lib::Function<int*>> || Unequal<lib::Function<int*>>) return 51;
+    if (Equal<lib::Plain, decltype(nullptr)> || Equal<lib::Plain, int> || Equal<lib::Code, lib::Plain>) return 52;
+    if (Equal<lib::Pair<int, int>, lib::Pair<int, long>>) return 53;
+    if (!Equal<lib::Function<int*>, decltype(nullptr)> || !Unequal<decltype(nullptr), lib::Function<int*>>) return 54;
+    if (!Equal<lib::Code> || !Equal<lib::Pair<int, int>> || !Equal<lib::Derived>) return 55;
+    if (!Equal<lib::ToCode> || !Equal<lib::ToCode, lib::Code>) return 56;
+    return 42;
+}
