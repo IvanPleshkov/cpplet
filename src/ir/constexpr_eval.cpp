@@ -179,6 +179,10 @@ private:
         if (n.kind == IrKind::LValueToRValue && n.children.size() == 1 && n.children[0]
             && n.children[0]->kind == IrKind::VarRef && n.children[0]->var_ref && changes(*n.children[0]->var_ref))
             return "`" + std::string(n.children[0]->var_ref->name) + "` is not constexpr";
+        if (n.kind == IrKind::LValueToRValue && n.children.size() == 1 && n.children[0]
+            && n.children[0]->kind == IrKind::GlobalRef && n.children[0]->global_ref
+            && n.children[0]->global_ref->never_constant && n.type && n.type->kind != TypeKind::Struct)
+            return "`" + std::string(n.children[0]->global_ref->name) + "` is not constexpr";
         const bool logical = n.kind == IrKind::BinaryOp
             && (n.bin_op == BinOp::LogicalAnd || n.bin_op == BinOp::LogicalOr);
         const std::size_t certain = logical || n.kind == IrKind::Ternary ? 1 : n.children.size();

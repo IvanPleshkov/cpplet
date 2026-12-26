@@ -8914,6 +8914,37 @@ bool is_not_constexpr(const Declaration& d) {
         && !(d.ast_node && is_implicitly_constexpr(*d.ast_node));
 }
 
+bool is_run_time_variable(const Node& var) {
+    const Node* t = var.kind == NodeKind::VarDecl ? ast_helpers::child_at(var, 0) : nullptr;
+    bool is_const = false;
+    for (int hop = 0; t && hop < 64; ++hop) {
+        if (t->kind == NodeKind::QualifiedType) {
+            if (t->keyword_id == KeywordId::Volatile) return true;
+            is_const = is_const || t->keyword_id == KeywordId::Const;
+            t = ast_helpers::child_at(*t, 0);
+            continue;
+        }
+        const Declaration* d = t->resolved_decl;
+        for (const Node* n = t; !d && n && (n->kind == NodeKind::QualifiedName || n->kind == NodeKind::TemplateId)
+             && !n->children.empty();) {
+            n = n->kind == NodeKind::QualifiedName ? n->children.back().get() : n->children[0].get();
+            if (n) d = n->resolved_decl;
+        }
+        if (!d || !d->ast_node) break;
+        const Node* const target = ast_helpers::alias_target_of(*d->ast_node);
+        if (!target) {
+            const Node* const def = d->ast_node->kind == NodeKind::TemplateDecl && !d->ast_node->children.empty()
+                ? d->ast_node->children.back().get() : d->ast_node;
+            return def && (def->kind == NodeKind::ClassDecl || (def->kind == NodeKind::EnumDecl && !is_const));
+        }
+        t = target;
+    }
+    if (!t) return false;
+    if (t->kind == NodeKind::PointerType || t->kind == NodeKind::ArrayType) return true;
+    if (t->kind != NodeKind::BuiltinType) return false;
+    return !is_const || t->keyword_id == KeywordId::Double || t->keyword_id == KeywordId::Float;
+}
+
 const Node* never_constant_in(const Node& expr) {
     if (expr.kind == NodeKind::DecltypeExpr || expr.kind == NodeKind::SizeofExpr || expr.kind == NodeKind::SizeofType
         || expr.kind == NodeKind::NoexceptExpr || expr.kind == NodeKind::LambdaExpr || expr.kind == NodeKind::RequiresExpr)

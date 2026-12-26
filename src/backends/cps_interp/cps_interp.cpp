@@ -2249,6 +2249,8 @@ private:
                 g->is_constexpr || g->is_constinit
                 || const_evaluable_init(*g->init, true);
             if (constant) sub.set_constant_evaluation(true);
+            // `constexpr int* p = &k;` with `int k = f();`: nothing of `k` is asked but its place.
+            if (g->never_constant) sub.judges_constant_ = false;
             // #2300 T7c-2c review r1 F2 — a global in bytes is the result
             // object of its initializer's producers.
             Place gpl;
@@ -6121,6 +6123,7 @@ private:
         if (is_function_place(p))
             return function_value(p, p.btype());
         CPPLET_REJECT_ONE_PAST(p, "read");
+        refuse_run_time_variable(p, "a read of");
         if (p.bit_width) {   // #2300 T7c — a bit-field
             return gmem().load_bits(p.btype(), p.gaddr(), p.bit_shift,
                                     p.bit_width, boom_fail());
@@ -6186,13 +6189,21 @@ private:
         if (a.is_null() != b.is_null()) return true;
         if (a.is_null() || !a.prov || !b.prov) return false;
         if (a.prov != b.prov) return true;
-        const GuestAddr& all = shared_->global_block;
-        if (a.prov != all.prov || shared_->global_at.empty()) return false;
-        const auto variable = [&](const GuestAddr& p) -> const GlobalVar* {
-            const auto it = shared_->global_at.upper_bound(p.addr - all.addr);
-            return it == shared_->global_at.begin() ? nullptr : std::prev(it)->second;
-        };
-        return variable(a) != variable(b);
+        return variable_at(a) != variable_at(b);
+    }
+    // The variable of namespace scope or static member at `p`, in a machine that judges constants.
+    const GlobalVar* variable_at(const GuestAddr& p) const {
+        if (!p.prov || p.prov != shared_->global_block.prov || shared_->global_at.empty()) return nullptr;
+        const auto it = shared_->global_at.upper_bound(p.addr - shared_->global_block.addr);
+        return it == shared_->global_at.begin() ? nullptr : std::prev(it)->second;
+    }
+    // [expr.const]/5.9, /5.17
+    void refuse_run_time_variable(const Place& p, const char* what) {
+        if (!judges_constant_ || is_function_place(p)) return;
+        if (p.btype() && is_empty_class(p.btype())) return;   // its copy reads nothing
+        const GlobalVar* const g = variable_at(p.gaddr());
+        if (g && g->never_constant)
+            boom(what + (" `" + std::string(g->name)) + "`, which is not constexpr, in a constant expression");
     }
     // A binary operation with a byte-address operand ([expr.add],
     // [expr.rel], [expr.eq]): `p ± n` steps whole elements of the static
@@ -7676,6 +7687,7 @@ private:
                 }
                 case Ctrl::KLToR: {
                     CPPLET_REJECT_ONE_PAST(reg_place_, "read");
+                    refuse_run_time_variable(reg_place_, "a read of");
                     if (reg_place_.bit_width   // #2300 T7c — a bit-field
                         || !gmem().load_scalar_fast(reg_place_.btype(),
                                                     reg_place_.gaddr(), reg_)) {
@@ -8644,6 +8656,7 @@ private:
                     break;
                 case Ctrl::KIncDec:
                     CPPLET_REJECT_ONE_PAST(reg_place_, "increment/decrement");
+                    refuse_run_time_variable(reg_place_, "a change of");
                     reg_ = inc_dec(c.unop, reg_place_, c.type);
                     break;
                 case Ctrl::KAssignLhs: {
@@ -8720,6 +8733,7 @@ private:
                 }
                 case Ctrl::KAssignStore: {
                     CPPLET_REJECT_ONE_PAST(reg_place_, "assignment");
+                    refuse_run_time_variable(reg_place_, "a change of");
                     // The destination place arrives in reg_place_ (the lhs
                     // was evaluated last). A store into bytes (every place
                     // is, #2300 T7e): converted to the destination's static

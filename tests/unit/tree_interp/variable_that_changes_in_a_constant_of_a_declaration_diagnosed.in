@@ -1,0 +1,13 @@
+// [expr.const]/5.9: a case label, an enumerator, the width of a bit-field and
+// a template argument read no variable that is not constexpr, in the function
+// that they call neither.
+int k = 5;
+constexpr int plus_k(int x) { return x + k; }
+enum { enumerator = plus_k(1) };
+struct S { int bits : plus_k(2); };
+template <int N> int f() { return N; }
+consteval int now(int x) { return x + k; }
+int main() {
+    switch (7) { case plus_k(2): return 1; }
+    return f<plus_k(3)>() + now(1);
+}

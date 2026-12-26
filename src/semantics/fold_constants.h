@@ -733,6 +733,9 @@ bool is_implicitly_constexpr(const Node& function);
 // A function without `constexpr` and `consteval`, that is not implicitly constexpr as the call
 // operator of a lambda ([expr.prim.lambda.closure]/5) or a defaulted comparison.
 bool is_not_constexpr(const Declaration& d);
+// A variable that is not usable in constant expressions ([expr.const]/4), as its declaration `var`
+// tells: neither constexpr nor a reference nor a `const` of an integral or enumeration type.
+bool is_run_time_variable(const Node& var);
 
 // The same with the functions of `module` for the constant expressions in declarations and
 // statements that are not evaluated when they are read: a case label, the width of a bit-field,

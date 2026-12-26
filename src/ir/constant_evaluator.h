@@ -56,12 +56,13 @@ inline std::string not_a_constant(std::string_view what) {
 }
 
 // Is there in an expression, or in a function that it may call, what only its evaluation can judge
-// ([expr.const]/5): a call of a function that is not constexpr, a `throw`, an operation on two
-// pointers whose order may be unspecified?
+// ([expr.const]/5): a call of a function that is not constexpr, the name of a variable that is not,
+// a `throw`, an operation on two pointers whose order may be unspecified?
 class Doubtful {
 public:
     bool operator()(const IrNode& n) {
         if (n.kind == IrKind::Throw || (n.callee && (*this)(*n.callee))) return true;
+        if (n.kind == IrKind::GlobalRef && n.global_ref && (*this)(*n.global_ref)) return true;
         if (n.kind == IrKind::BinaryOp && n.children.size() == 2 && n.bin_op != BinOp::Eq && n.bin_op != BinOp::Ne
             && is_pointer(n.children[0].get()) && is_pointer(n.children[1].get())) return true;
         for (const auto& c : n.children)
@@ -76,6 +77,15 @@ public:
     }
 
 private:
+    // A variable that is not constexpr, or a constexpr pointer or reference to one: `*p`.
+    bool operator()(const GlobalVar& g) {
+        const auto [it, fresh] = through_.try_emplace(&g, g.never_constant);
+        if (!fresh || g.never_constant || !g.init) return it->second;
+        const bool found = (*this)(*g.init);   // may insert into `through_`
+        return through_[&g] = found;
+    }
+
+    std::unordered_map<const GlobalVar*, bool> through_;
     std::unordered_map<const Function*, bool> of_;
     static bool is_pointer(const IrNode* n) { return n && n->type && n->type->kind == TypeKind::Pointer; }
 };

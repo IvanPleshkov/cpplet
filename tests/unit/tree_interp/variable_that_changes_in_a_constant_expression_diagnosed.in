@@ -1,0 +1,39 @@
+// [expr.const]/5.9: a constant expression reads no variable that is not
+// constexpr, except a const of an integral or enumeration type and a
+// reference: directly, in a function that it calls, through a pointer or a
+// reference; and it changes none (/5.17).
+int k = 5;
+const double real = 2.5;
+const int elements[] = {1, 2};
+struct S { int v = 1; static int s; constexpr int get() const { return v; } };
+S s;
+const S cs;
+int S::s = 3;
+constexpr int plus_k(int x) { return x + k; }
+constexpr int next(int& r) { return ++r; }
+constexpr int* at = &k;
+constexpr int& ref = k;
+constexpr auto closure = [](int x) { return x + k; };
+template <class T> struct Counted { static constexpr int v = plus_k(sizeof(T)); static inline int n = 1; };
+
+constexpr int a1 = k + 1;
+constexpr int a2 = plus_k(1);
+constexpr int a3 = *at;
+constexpr int a4 = ref;
+constexpr int a5 = static_cast<int>(real);
+constexpr int a6 = elements[1];
+constexpr int a7 = s.v + cs.v;
+constexpr int a8 = s.get();
+constexpr int a9 = S::s;
+constexpr int b1 = next(k);
+constexpr int b2 = (k = 3);
+constexpr int b3 = closure(1);
+constexpr int b4 = Counted<int>::n;
+static_assert(plus_k(1) == 6);
+int main() {
+    constexpr int c1 = plus_k(2);
+    static int local = 1;
+    constexpr int c2 = local;
+    if constexpr (k == 5) return 1;
+    return Counted<char>::v + c1 + c2;
+}

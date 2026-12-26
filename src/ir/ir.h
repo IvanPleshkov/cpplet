@@ -2208,6 +2208,9 @@ struct GlobalVar {
     bool is_constexpr = false;
     // constinit requires constant initialization without making the object const.
     bool is_constinit = false;
+    // No constant expression reads or changes it (`semantics::is_run_time_variable`). Not for a
+    // variable of std/. `Lowerer::stamp_run_time_functions`.
+    bool never_constant = false;
     // [basic.start.dynamic]/2 — a non-inline, non-templated namespace-
     // scope definition (`Lowerer::collect_globals_inner`): its dynamic
     // initialisation, if any, is ORDERED by definition position.

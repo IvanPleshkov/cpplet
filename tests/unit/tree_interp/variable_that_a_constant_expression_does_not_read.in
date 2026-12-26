@@ -1,0 +1,77 @@
+// What a constant expression may do with a variable that is not constexpr
+// ([expr.const]/5.9): take its address or its size, bind a reference to it,
+// call a function that does not read it, copy an object of an empty class,
+// leave it in the branch that is not taken. And a const of an integral or
+// enumeration type is a constant (/4), under any name of its type.
+int run_time() { return 40; }
+int k = 5;
+int initialized_later = run_time();
+int array[3];
+
+constexpr int* at = &k;
+constexpr int& ref = k;
+constexpr int* second = array + 1;
+constexpr int* not_yet = &initialized_later;
+static_assert(at == &k && &ref == at && second == &array[1] && not_yet == &initialized_later);
+constexpr int size = sizeof(array) / sizeof(array[0]) + sizeof(k);
+static_assert(size == 7);
+static_assert(noexcept(k) && (true || k) && !(false && k));
+
+template <int N> constexpr int length(const int (&)[N]) { return N; }
+static_assert(length(array) == 3);
+constexpr int k_or(bool b, int x) { return b ? k : x; }
+static_assert(k_or(false, 42) == 42);
+constexpr int at_run_time() { if consteval { return 1; } else { return k; } }
+static_assert(at_run_time() == 1);
+
+struct S { int v; static constexpr int c = 7; constexpr int seven() const { return 7; } };
+S s{1};
+static_assert(s.c == 7 && s.seven() == 7);
+struct Holder { int& r; constexpr int* where() const { return &r; } };
+constexpr Holder holder{k};
+static_assert(holder.where() == &k);
+
+struct Empty { constexpr int v() const { return 3; } };
+Empty empty;
+constexpr Empty copy = empty;
+constexpr int by_value(Empty e) { return e.v(); }
+static_assert(by_value(empty) == 3);
+auto closure = [](int x) { return x + 1; };
+static_assert(closure(1) == 2);
+
+using Int = int;
+template <class T> using Const = const T;
+template <class T> struct Of { static const T c; static inline Const<T> d = 9; };
+template <class T> const T Of<T>::c = 8;
+enum class E { x = 6 };
+const Int i1 = 1;
+Const<int> i2 = 2;
+int const i3{3};
+const auto i4 = 4;
+const unsigned long i5(i4 + 1);
+const E i6 = E::x;
+static_assert(i1 + i2 + i3 + i4 + i5 == 15 && static_cast<int>(i6) == 6);
+static_assert(Of<int>::c == 8 && Of<long>::d == 9);
+
+template <int* P> struct Through { static void set(int x) { *P = x; } static_assert(P != nullptr); };
+
+int changes() {
+    int local = 1;
+    constexpr int n = sizeof(local);
+    local += n;
+    return local;
+}
+
+int main() {
+    if (at_run_time() != 5 || k_or(true, 1) != 5) return 50;
+    *at = 6;
+    if (ref != 6 || k_or(true, 1) != 6) return 51;
+    Through<&k>::set(7);
+    if (*holder.where() != 7) return 52;
+    if (*not_yet != 40 || initialized_later != 40) return 53;
+    *second = 2;
+    if (array[1] != 2) return 54;
+    if (changes() != 5) return 55;
+    if (copy.v() != 3) return 56;
+    return 42;
+}

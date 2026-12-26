@@ -1,0 +1,5 @@
+<unknown>:12:14: error: template argument is not a constant expression: a read of `k`, which is not constexpr
+<unknown>:12:29: error: consteval function call could not be evaluated at compile time
+<unknown>:6:21: error: the value of an enumerator is not a constant expression: a read of `k`, which is not constexpr
+<unknown>:7:23: error: the width of a bit-field is not a constant expression: a read of `k`, which is not constexpr
+<unknown>:11:23: error: a case label is not a constant expression: a read of `k`, which is not constexpr

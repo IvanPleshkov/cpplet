@@ -1,0 +1,19 @@
+<unknown>:32:1: error: static_assert: condition is not a constant expression — a read of `k`, which is not constexpr, in a constant expression (near 12:42)
+  #0 plus_k called from 32:15
+<unknown>:19:11: error: the initializer of the constexpr variable 'a1' is not a constant expression: `k` is not constexpr
+<unknown>:20:11: error: the initializer of the constexpr variable 'a2' is not a constant expression: a read of `k`, which is not constexpr
+<unknown>:21:11: error: the initializer of the constexpr variable 'a3' is not a constant expression: a read of `k`, which is not constexpr
+<unknown>:22:11: error: the initializer of the constexpr variable 'a4' is not a constant expression: a read of `k`, which is not constexpr
+<unknown>:23:11: error: the initializer of the constexpr variable 'a5' is not a constant expression: `real` is not constexpr
+<unknown>:24:11: error: the initializer of the constexpr variable 'a6' is not a constant expression: a read of `elements`, which is not constexpr
+<unknown>:25:11: error: the initializer of the constexpr variable 'a7' is not a constant expression: a read of `s`, which is not constexpr
+<unknown>:26:11: error: the initializer of the constexpr variable 'a8' is not a constant expression: a read of `s`, which is not constexpr
+<unknown>:27:11: error: the initializer of the constexpr variable 'a9' is not a constant expression: `s` is not constexpr
+<unknown>:28:11: error: the initializer of the constexpr variable 'b1' is not a constant expression: a change of `k`, which is not constexpr
+<unknown>:29:11: error: the initializer of the constexpr variable 'b2' is not a constant expression: a change of `k`, which is not constexpr
+<unknown>:30:11: error: the initializer of the constexpr variable 'b3' is not a constant expression: a read of `k`, which is not constexpr
+<unknown>:31:11: error: the initializer of the constexpr variable 'b4' is not a constant expression: `Counted<int>::n` is not constexpr
+<unknown>:17:54: error: the initializer of the constexpr variable 'Counted<char>::v' is not a constant expression: a read of `k`, which is not constexpr
+<unknown>:34:15: error: the initializer of the constexpr variable 'c1' is not a constant expression: a read of `k`, which is not constexpr
+<unknown>:36:15: error: the initializer of the constexpr variable 'c2' is not a constant expression: `local` is not constexpr
+<unknown>:37:19: error: the condition of `if constexpr` is not a constant expression: `k` is not constexpr

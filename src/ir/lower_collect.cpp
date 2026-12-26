@@ -5432,7 +5432,7 @@ void Lowerer::stamp_run_time_functions(const Node& root) {
     std::unordered_set<const Node*> library;
     const std::function<void(const Node&)> collect = [&](const Node& n) {
         if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl
-            || n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl) library.insert(&n);
+            || n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl || n.kind == NodeKind::VarDecl) library.insert(&n);
         for (const auto& c : n.children)
             if (c) collect(*c);
     };
@@ -5453,6 +5453,10 @@ void Lowerer::stamp_run_time_functions(const Node& root) {
     for (const auto& f : module_->functions)
         f->never_constant = callee_proven_non_constexpr(*f, instance_roots) && !library.count(f->ast_back)
                             && !allocates(*f);
+    for (const auto& g : module_->globals)
+        g->never_constant = !g->is_constexpr && !g->part_of_initializer && g->ast_back
+                            && semantics::is_run_time_variable(*g->ast_back) && !library.count(g->ast_back)
+                            && g->name.substr(0, 2) != "__";
 }
 
 void Lowerer::synthesize_implicit_destructors() {
