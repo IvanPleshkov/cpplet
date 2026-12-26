@@ -1,0 +1,28 @@
+// [lex.string]/10: a string literal is an lvalue of an array type, in a requirement too: it is no `int*`, binds
+// `const char(&)[2]`, and initializes an array of characters ([dcl.init.string]).
+template <class T> concept Called = requires { T("a"); };
+template <class T> concept Listed = requires { T{"a"}; };
+template <class T> concept Made = requires { new T("a"); };
+template <class T> void take(T);
+template <class T> concept Taken = requires { take<T>("a"); };
+template <class T> concept Assigned = requires (T& t) { t = "a"; };
+template <class T> constexpr int all = Called<T> + 2 * Listed<T> + 4 * Made<T> + 8 * Taken<T> + 16 * Assigned<T>;
+
+struct Number { int n; };
+struct Letters { char s[2]; int n = 1; };
+struct Pointer { const char* p; };
+struct OfInt { OfInt(int*); };
+struct OfString { OfString(const char*); };
+struct OfArray { template <unsigned N> OfArray(const char (&)[N]) requires (N == 2); };
+struct OfLonger { OfLonger(const char (&)[3]); };
+struct NoString { NoString(const char*) = delete; NoString(const void*); };
+struct Explicit { explicit Explicit(const char*); };
+
+int main() {
+    if (all<Number> != 0 || all<OfInt> != 0 || all<OfLonger> != 0 || all<NoString> != 0) return 50;
+    if (all<OfString> != 31 || all<OfArray> != 31) return 51;
+    if (all<Pointer> != 7 || all<Explicit> != 7) return 52;
+    if (!Listed<Letters> || !Called<Letters> || Taken<Letters> || Assigned<Letters>) return 53;
+    if (!Assigned<const char*> || Assigned<const char[2]> || Assigned<int>) return 54;
+    return 42;
+}

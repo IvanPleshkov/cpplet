@@ -36325,6 +36325,8 @@ bool class_may_take_a_list(const Declaration& cls, SymbolTable& st) {
     return false;
 }
 
+static NodePtr lvalue_reference_to(NodePtr type);
+
 // The type a trait would be asked about for the operand `e`: its type under
 // `&` or `&&` for its value category. Null when either is not known, or when
 // `e` is more than its type — a braced list, a null pointer constant.
@@ -36333,6 +36335,11 @@ NodePtr probed_operand_type(const Node& e, SymbolTable& st, const Scope* scope, 
     if (e.is_pack || bare.kind == NodeKind::PackExpansion || bare.kind == NodeKind::InitList) return nullptr;
     // `0` is a null pointer too, which its type does not say.
     if (bare.kind == NodeKind::IntegerLit && bare.int_value == 0) return nullptr;
+    // An lvalue of an array type ([lex.string]/10); inferred is the pointer.
+    if (bare.kind == NodeKind::StringLit && bare.ud_suffix.empty()) {
+        if (prvalue) *prvalue = false;
+        return lvalue_reference_to(string_literal_array_type(bare));
+    }
     UnevaluatedOperandScope unevaluated(scope);
     NodePtr t = infer_operand_type(e, st, scope, st.instance_registry());
     if (!t || tree_has_dependent_name_ref(*t) || type_contains_auto_anchor(*t)) return nullptr;
@@ -37147,6 +37154,16 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
         prvalues.push_back(prvalue);
         owned.push_back(std::move(at));
     }
+    // A literal initializes an element that is an array of characters ([dcl.init.string]), which its type does not say.
+    if (!scalar && !braced && semantics::is_aggregate_class(cls)
+        && std::any_of(args.children.begin(), args.children.end(), [](const NodePtr& a) {
+               return ast_helpers::peel_parens(a.get())->kind == NodeKind::StringLit; })) {
+        const auto members = semantics::own_data_members(cls, st);
+        if (!cls->bases.empty() || std::any_of(members.begin(), members.end(), [&](const Declaration* m) {
+                const Node* const of = ast_helpers::child_at(*m->ast_node, 0);
+                const Node* const core = of ? list_type_core(of, st, m->owning_scope, registry) : nullptr;
+                return !core || core->kind == NodeKind::ArrayType; })) return false;
+    }
     // `X(X())` is the object that `X()` makes ([dcl.init.general]/16.6.1).
     if (!scalar && prvalue && types.size() == 1
         && class_decl_for_type(*unwrap_type_for_probe(types[0]), st, scope, registry) == cls) return false;
@@ -37938,7 +37955,6 @@ static NodePtr closure_function_pointer(const Node& from, const Declaration& cls
     return result;
 }
 
-static NodePtr lvalue_reference_to(NodePtr type);
 
 static bool select_user_conversion(const Node& from_type,
                             const Declaration* from_cls,
