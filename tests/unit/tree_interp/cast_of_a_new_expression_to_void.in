@@ -1,0 +1,32 @@
+// `(void)new K(a)` makes the object: the cast discards the pointer, its type is not that of the `new`.
+#include <new>
+int made = 0;
+int destroyed = 0;
+struct K {
+    int v = 1;
+    K() { ++made; }
+    K(const K& o) : v(o.v + 1) { made += 10; }
+    ~K() { ++destroyed; }
+};
+template <class T> void in_a_template() { (void)new T(); static_cast<void>(new T[2]); }
+
+int main() {
+    K a;
+    made = 0;
+    (void)new K;
+    (void)new K(a);
+    (void)new K{a};
+    if (made != 21) return 50;
+    static_cast<void>(new K[3]);
+    void(new K());
+    if (made != 25) return 51;
+    (void)new int(3);
+    (void)(new K, new int[2]);
+    if (made != 26) return 52;
+    alignas(K) unsigned char room[sizeof(K)];
+    (void)new (room) K(a);
+    if (made != 36 || reinterpret_cast<K*>(room)->v != 2) return 53;
+    in_a_template<K>();
+    if (made != 39 || destroyed != 0) return 54;
+    return 42;
+}
