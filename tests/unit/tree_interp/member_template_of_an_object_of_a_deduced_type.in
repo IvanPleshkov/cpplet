@@ -1,0 +1,47 @@
+// The class of an object is what its type names, not what the same words name at the call:
+// `auto o = n::made(1);` has the type `Box<int>`, and no `Box` is in sight here.
+namespace n {
+template <class T> struct Box {
+    T v;
+    template <class U> T or_else(U u) const { return v ? v : static_cast<T>(u); }
+    template <class U> bool before(const Box<U>& b) const { return v < b.v; }
+    template <class F> auto then(F f) const { return Box<decltype(f(v))>{f(v)}; }
+    template <int N> int plus() const { return static_cast<int>(v) + N; }
+    template <class U> static int width(U) { return static_cast<int>(sizeof(T) + sizeof(U)); }
+};
+template <class T> Box<T> made(T t) { return Box<T>{t}; }
+Box<char> letter() { return {'a'}; }
+namespace deep {
+template <class T> struct In { template <class U> int f(U u) { return static_cast<int>(u) + 1; } };
+template <class T> In<T> in() { return {}; }
+}
+}
+namespace m { template <class T> struct Box { template <class U> int or_else(U) const { return 1; } }; }
+using m::Box;
+
+struct Holds {
+    decltype(n::made(1)) b = n::made(40);
+    int get() const { return b.or_else(1) + b.plus<2>(); }
+};
+
+int main() {
+    auto a = n::made(0);
+    if (a.or_else(5L) != 5) return 50;
+    const auto& r = n::made(3);
+    if (!a.before(r) || r.before(a)) return 51;
+    if (n::made(4).or_else(1) != 4) return 52;
+    if (a.then([](int k) { return k + 6L; }).or_else(1) != 6) return 53;
+    if (r.plus<4>() != 7) return 54;
+    if (n::letter().or_else(1) != 'a') return 55;
+    auto i = n::deep::in<int>();
+    if (i.f(2.5) != 3) return 56;
+    auto* p = &a;
+    p->v = 8;
+    if (p->or_else(1) != 8) return 57;
+    if (a.width('x') != static_cast<int>(sizeof(int)) + 1) return 58;
+    Box<int> other;
+    if (other.or_else(9) != 1) return 59;
+    auto c = a;
+    if (c.or_else(1) != 8) return 60;
+    return Holds().get() == 82 ? 42 : 61;
+}

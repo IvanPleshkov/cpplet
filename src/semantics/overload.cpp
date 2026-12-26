@@ -18652,7 +18652,10 @@ void resolve_member_call(SymbolTable& st,
         && base_p->children[0]->kind == NodeKind::NameRef) {
         const Declaration* primary =
             class_template_primary(*base_p->children[0]);
-        if (primary && scope_pred::is_class(primary->owning_scope)) {
+        // A template of a namespace alike: `auto o = std::make_optional(1);` has the type
+        // `optional<int>`, a name that means nothing where `o.value_or(2)` is written.
+        const Scope* const of = primary ? primary->owning_scope : nullptr;
+        if (of && (scope_pred::is_class(of) || of->kind == ScopeKind::Namespace || of->kind == ScopeKind::Global)) {
             // The instance BY IDENTITY of `primary` only — never the
             // by-name fallback of `class_decl_for_type`, which can hand
             // back a same-named class of another owner (a namespace
