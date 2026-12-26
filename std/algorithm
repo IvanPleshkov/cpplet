@@ -2164,6 +2164,7 @@ constexpr auto __cpo_equal(const T& value, Proj& proj) {
 // https://en.cppreference.com/w/cpp/algorithm/ranges/find
 struct __find_fn {
     template<class It, class S, class T>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, const T& v) const {
         return std::find(first, last, v);
     }
@@ -2172,6 +2173,7 @@ struct __find_fn {
         return std::find(std::ranges::begin(r), std::ranges::end(r), v);
     }
     template<class It, class S, class T, class Proj>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, const T& v, Proj proj) const {
         return std::find_if(first, last, __cpo_equal(v, proj));
     }
@@ -2210,18 +2212,21 @@ struct __find_if_not_fn {
 };
 struct __find_last_fn {
     template<class It, class S, class T>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, const T& v) const {
         return std::find_last(first, last, v);
     }
 };
 struct __find_last_if_fn {
     template<class It, class S, class Pred>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, Pred pred) const {
         return std::find_last_if(first, last, pred);
     }
 };
 struct __find_last_if_not_fn {
     template<class It, class S, class Pred>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, Pred pred) const {
         return std::find_last_if_not(first, last, pred);
     }
@@ -2387,6 +2392,7 @@ struct __is_sorted_fn {
 };
 struct __is_sorted_until_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last) const {
         return std::is_sorted_until(first, last);
     }
@@ -2415,6 +2421,7 @@ struct __nth_element_fn {
 };
 struct __for_each_fn {
     template<class It, class S, class F>
+        requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, F f) const {
         return std::for_each(first, last, f);
     }
@@ -2431,6 +2438,7 @@ struct __for_each_n_fn {
 };
 struct __copy_fn {
     template<class It, class S, class Out>
+        requires __cpo_common_pair<S, It>
     constexpr Out operator()(It first, S last, Out out) const {
         return std::copy(first, last, out);
     }
@@ -2441,6 +2449,7 @@ struct __copy_fn {
 };
 struct __copy_if_fn {
     template<class It, class S, class Out, class Pred>
+        requires __cpo_common_pair<S, It>
     constexpr Out operator()(It first, S last, Out out, Pred pred) const {
         return std::copy_if(first, last, out, pred);
     }
@@ -2457,24 +2466,28 @@ struct __copy_n_fn {
 };
 struct __copy_backward_fn {
     template<class It, class S, class Out>
+        requires __cpo_common_pair<S, It>
     constexpr Out operator()(It first, S last, Out out) const {
         return std::copy_backward(first, last, out);
     }
 };
 struct __move_fn {
     template<class It, class S, class Out>
+        requires __cpo_common_pair<S, It>
     constexpr Out operator()(It first, S last, Out out) const {
         return std::move(first, last, out);
     }
 };
 struct __move_backward_fn {
     template<class It, class S, class Out>
+        requires __cpo_common_pair<S, It>
     constexpr Out operator()(It first, S last, Out out) const {
         return std::move_backward(first, last, out);
     }
 };
 struct __count_fn {
     template<class It, class S, class T>
+        requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, const T& v) const {
         return std::count(first, last, v);
     }
@@ -2483,6 +2496,7 @@ struct __count_fn {
         return std::count(std::ranges::begin(r), std::ranges::end(r), v);
     }
     template<class It, class S, class T, class Proj>
+        requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, const T& v, Proj proj) const {
         return std::count_if(first, last, __cpo_equal(v, proj));
     }
@@ -2508,6 +2522,7 @@ struct __count_if_fn {
 };
 struct __fill_fn {
     template<class It, class S, class T>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, S last, const T& v) const {
         std::fill(first, last, v);
     }
@@ -2524,6 +2539,7 @@ struct __fill_n_fn {
 };
 struct __generate_fn {
     template<class It, class S, class F>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, S last, F gen) const {
         std::generate(first, last, gen);
     }
@@ -2664,6 +2680,7 @@ private:
 };
 struct __min_element_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last) const {
         return std::min_element(first, last);
     }
@@ -2674,6 +2691,7 @@ struct __min_element_fn {
 };
 struct __max_element_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last) const {
         return std::max_element(first, last);
     }
@@ -2684,6 +2702,7 @@ struct __max_element_fn {
 };
 struct __minmax_element_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last) const {
         return std::minmax_element(first, last);
     }
@@ -2750,6 +2769,7 @@ struct __none_of_fn {
 };
 struct __contains_fn {
     template<class It, class S, class T>
+        requires __cpo_common_pair<S, It>
     constexpr bool operator()(It first, S last, const T& v) const {
         return std::contains(first, last, v);
     }
@@ -2758,6 +2778,7 @@ struct __contains_fn {
         return std::contains(std::ranges::begin(r), std::ranges::end(r), v);
     }
     template<class It, class S, class T, class Proj>
+        requires __cpo_common_pair<S, It>
     constexpr bool operator()(It first, S last, const T& v, Proj proj) const {
         return std::any_of(first, last, __cpo_equal(v, proj));
     }
@@ -2776,12 +2797,14 @@ struct __contains_subrange_fn {
 };
 struct __transform_fn {
     template<class It, class S, class Out, class F>
+        requires __cpo_common_pair<S, It>
     constexpr Out operator()(It first, S last, Out out, F f) const {
         return std::transform(first, last, out, f);
     }
 };
 struct __reverse_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, S last) const {
         std::reverse(first, last);
     }
@@ -2792,24 +2815,28 @@ struct __reverse_fn {
 };
 struct __reverse_copy_fn {
     template<class It, class S, class Out>
+        requires __cpo_common_pair<S, It>
     constexpr Out operator()(It first, S last, Out out) const {
         return std::reverse_copy(first, last, out);
     }
 };
 struct __rotate_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, It middle, S last) const {
         return std::rotate(first, middle, last);
     }
 };
 struct __rotate_copy_fn {
     template<class It, class S, class Out>
+        requires __cpo_common_pair<S, It>
     constexpr Out operator()(It first, It middle, S last, Out out) const {
         return std::rotate_copy(first, middle, last, out);
     }
 };
 struct __remove_fn {
     template<class It, class S, class T>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, const T& v) const {
         return std::remove(first, last, v);
     }
@@ -2820,6 +2847,7 @@ struct __remove_fn {
 };
 struct __remove_if_fn {
     template<class It, class S, class Pred>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, Pred pred) const {
         return std::remove_if(first, last, pred);
     }
@@ -2830,18 +2858,21 @@ struct __remove_if_fn {
 };
 struct __remove_copy_fn {
     template<class It, class S, class Out, class T>
+        requires __cpo_common_pair<S, It>
     constexpr Out operator()(It first, S last, Out out, const T& v) const {
         return std::remove_copy(first, last, out, v);
     }
 };
 struct __remove_copy_if_fn {
     template<class It, class S, class Out, class Pred>
+        requires __cpo_common_pair<S, It>
     constexpr Out operator()(It first, S last, Out out, Pred pred) const {
         return std::remove_copy_if(first, last, out, pred);
     }
 };
 struct __replace_fn {
     template<class It, class S, class T>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, S last, const T& old, const T& neu) const {
         std::replace(first, last, old, neu);
     }
@@ -2852,6 +2883,7 @@ struct __replace_fn {
 };
 struct __replace_if_fn {
     template<class It, class S, class Pred, class T>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, S last, Pred pred, const T& neu) const {
         std::replace_if(first, last, pred, neu);
     }
@@ -2862,18 +2894,21 @@ struct __replace_if_fn {
 };
 struct __replace_copy_fn {
     template<class It, class S, class Out, class T>
+        requires __cpo_common_pair<S, It>
     constexpr Out operator()(It first, S last, Out out, const T& old, const T& neu) const {
         return std::replace_copy(first, last, out, old, neu);
     }
 };
 struct __replace_copy_if_fn {
     template<class It, class S, class Out, class Pred, class T>
+        requires __cpo_common_pair<S, It>
     constexpr Out operator()(It first, S last, Out out, Pred pred, const T& neu) const {
         return std::replace_copy_if(first, last, out, pred, neu);
     }
 };
 struct __unique_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last) const {
         return std::unique(first, last);
     }
@@ -2884,12 +2919,14 @@ struct __unique_fn {
 };
 struct __unique_copy_fn {
     template<class It, class S, class Out>
+        requires __cpo_common_pair<S, It>
     constexpr Out operator()(It first, S last, Out out) const {
         return std::unique_copy(first, last, out);
     }
 };
 struct __lower_bound_fn {
     template<class It, class S, class T>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, const T& v) const {
         return std::lower_bound(first, last, v);
     }
@@ -2900,6 +2937,7 @@ struct __lower_bound_fn {
 };
 struct __upper_bound_fn {
     template<class It, class S, class T>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, const T& v) const {
         return std::upper_bound(first, last, v);
     }
@@ -2910,6 +2948,7 @@ struct __upper_bound_fn {
 };
 struct __equal_range_fn {
     template<class It, class S, class T>
+        requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, const T& v) const {
         return std::equal_range(first, last, v);
     }
@@ -2920,6 +2959,7 @@ struct __equal_range_fn {
 };
 struct __binary_search_fn {
     template<class It, class S, class T>
+        requires __cpo_common_pair<S, It>
     constexpr bool operator()(It first, S last, const T& v) const {
         return std::binary_search(first, last, v);
     }
@@ -2936,6 +2976,7 @@ struct __merge_fn {
 };
 struct __inplace_merge_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, It middle, S last) const {
         std::inplace_merge(first, middle, last);
     }
@@ -2992,6 +3033,7 @@ struct __search_fn {
 };
 struct __search_n_fn {
     template<class It, class S, class Size, class T>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, Size n, const T& v) const {
         return std::search_n(first, last, n, v);
     }
@@ -3010,78 +3052,91 @@ struct __ends_with_fn {
 };
 struct __partition_fn {
     template<class It, class S, class Pred>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, Pred pred) const {
         return std::partition(first, last, pred);
     }
 };
 struct __stable_partition_fn {
     template<class It, class S, class Pred>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, Pred pred) const {
         return std::stable_partition(first, last, pred);
     }
 };
 struct __is_partitioned_fn {
     template<class It, class S, class Pred>
+        requires __cpo_common_pair<S, It>
     constexpr bool operator()(It first, S last, Pred pred) const {
         return std::is_partitioned(first, last, pred);
     }
 };
 struct __partition_copy_fn {
     template<class It, class S, class O1, class O2, class Pred>
+        requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, O1 d_true, O2 d_false, Pred pred) const {
         return std::partition_copy(first, last, d_true, d_false, pred);
     }
 };
 struct __partition_point_fn {
     template<class It, class S, class Pred>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, Pred pred) const {
         return std::partition_point(first, last, pred);
     }
 };
 struct __push_heap_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, S last) const {
         std::push_heap(first, last);
     }
 };
 struct __pop_heap_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, S last) const {
         std::pop_heap(first, last);
     }
 };
 struct __make_heap_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, S last) const {
         std::make_heap(first, last);
     }
 };
 struct __sort_heap_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, S last) const {
         std::sort_heap(first, last);
     }
 };
 struct __is_heap_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr bool operator()(It first, S last) const {
         return std::is_heap(first, last);
     }
 };
 struct __is_heap_until_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last) const {
         return std::is_heap_until(first, last);
     }
 };
 struct __next_permutation_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr bool operator()(It first, S last) const {
         return std::next_permutation(first, last);
     }
 };
 struct __prev_permutation_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr bool operator()(It first, S last) const {
         return std::prev_permutation(first, last);
     }
@@ -3130,12 +3185,14 @@ struct __sample_fn {
 };
 struct __shift_left_fn {
     template<class It, class S, class D>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, D n) const {
         return std::shift_left(first, last, n);
     }
 };
 struct __shift_right_fn {
     template<class It, class S, class D>
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, D n) const {
         return std::shift_right(first, last, n);
     }
@@ -3164,24 +3221,28 @@ struct __lexicographical_compare_fn {
 };
 struct __fold_left_fn {
     template<class It, class S, class T, class F>
+        requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, T init, F f) const {
         return std::fold_left(first, last, init, f);
     }
 };
 struct __fold_right_fn {
     template<class It, class S, class T, class F>
+        requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, T init, F f) const {
         return std::fold_right(first, last, init, f);
     }
 };
 struct __fold_left_first_fn {
     template<class It, class S, class F>
+        requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, F f) const {
         return std::fold_left_first(first, last, f);
     }
 };
 struct __fold_right_last_fn {
     template<class It, class S, class F>
+        requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, F f) const {
         return std::fold_right_last(first, last, f);
     }
@@ -3192,6 +3253,7 @@ struct __fold_right_last_fn {
 // observable in `std::ranges::fold_left_with_iter` per [alg.fold].
 struct __fold_left_with_iter_fn {
     template<class It, class S, class T, class F>
+        requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, T init, F f) const {
         T acc = init;
         while (first != last) {
@@ -3223,6 +3285,7 @@ constexpr auto __fold_left_first_with_iter_pack(It final, T value) {
 }
 struct __fold_left_first_with_iter_fn {
     template<class It, class S, class F>
+        requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, F f) const {
         if (first == last) throw 0;
         typename iterator_traits<It>::value_type acc = *first;
