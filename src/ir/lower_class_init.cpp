@@ -3986,8 +3986,12 @@ Function* Lowerer::instantiate_member_template_late(
             // above has only now pinned — instantiate.cpp
             // `local_decltype_alias_state`) is asked once more; what it
             // files is resolved by the next round. Progress-gated: no new
-            // entry, no further round.
-            if (!reg_.deferred_requests().empty()) {
+            // entry, no further round. So is a body that named the variables of its
+            // pattern while it was scanned: `C<decltype(l)>` with `auto l = [] {};`.
+            const auto& born = reg_.entries();
+            const bool waits = std::any_of(born.begin() + static_cast<std::ptrdiff_t>(pre_inst_entries), born.end(),
+                                           [](const auto& i) { return i && i->scan_waits_for_locals; });
+            if (waits || !reg_.deferred_requests().empty()) {
                 const std::size_t pre_retry = reg_.entries().size();
                 drain_pending_instances(st_, reg_, diag_);
                 if (reg_.entries().size() != pre_retry) continue;

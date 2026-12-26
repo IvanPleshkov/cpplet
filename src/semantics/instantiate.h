@@ -86,6 +86,10 @@ struct Instance {
     // instantiate.cpp): a later request for this instance from a
     // shallower depth scans it again, in full.
     bool scan_deferred_pointees = false;
+    // The scan above met a template-id whose argument depends on the type of a local
+    // variable that is not known yet: `C<decltype(l)>` with `auto l = T(1);`. The next
+    // `instantiate_all` scans the body again.
+    bool scan_waits_for_locals = false;
     // Synthesised TemplateArgList from the instantiation mapping
     // (`<P, allocator<P>>` for `vector<P, allocator<P>>`). Kept so
     // downstream member-template instantiations under this class can

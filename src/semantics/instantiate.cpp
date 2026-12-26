@@ -5985,6 +5985,24 @@ bool names_variable_of_dependent_type(const Node& args, int depth = 0, const Nod
     });
 }
 
+// Does an argument in the list `args` name a variable or a parameter of a function, or a type
+// `using X = decltype(v);` of one?
+bool names_local_variable(const Node& args, int hops = 0) {
+    const Declaration* const d = args.kind == NodeKind::NameRef ? args.resolved_decl : nullptr;
+    const Scope* const in = d && !d->is_template ? d->owning_scope : nullptr;
+    if (in && (in->kind == ScopeKind::Block || in->kind == ScopeKind::Function)) {
+        if (d->kind == DeclKind::Variable) return true;
+        const Node* const target = hops < 8 && d->ast_node ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        if (target && names_local_variable(*target, hops + 1)) return true;
+    }
+    return std::any_of(args.children.begin(), args.children.end(),
+                       [&](const NodePtr& c) { return c && names_local_variable(*c, hops); });
+}
+
+// Set by a scan that met a template-id which waits for the type of a local variable
+// (`Instance::scan_waits_for_locals`).
+thread_local bool g_scan_waits_for_locals = false;
+
 void scan_for_requests(const Node& n,
                        const std::unordered_map<std::string_view, const Node*>& templates,
                        int depth,
@@ -6160,7 +6178,12 @@ void scan_for_requests(const Node& n,
             // materialise alongside the outer instance.
             const bool cached_dep = has_dependent(*n.children[1]);
             // `C<t>` in `template <class T> int f(T t)` is one of each instance.
-            const bool ok = (!cached_dep || args_are_concrete(*n.children[1]))
+            // `C<decltype(l)>` with `auto l = T(1);`: the names in the body of a new instance are
+            // still those of the pattern.
+            const bool waits = depth > 1 && names_local_variable(*n.children[1])
+                && !args_are_concrete(*n.children[1]);
+            if (waits) g_scan_waits_for_locals = true;
+            const bool ok = !waits && (!cached_dep || args_are_concrete(*n.children[1]))
                 && !(depth == 1 && names_variable_of_dependent_type(*n.children[1]));
             if (ok) {
                 // CB-214 step 3: extract outer use site when the
@@ -15797,13 +15820,16 @@ int instantiate_all(SymbolTable& st,
     // is added (`ClassInstancesForLayout`), to be scanned in turn.
     const ClassInstancesForLayout sizes(registry, diagnostics);
     std::size_t scanned_entries = 0;
+    const std::size_t entries_before = registry.entries().size();
     const auto scan_new_instances = [&] {
     for (std::size_t& entry = scanned_entries; entry < registry.entries().size(); ++entry) {
         Instance* const inst = registry.entries()[entry].get();
-        if (!inst || inst->pruned || inst->scan_done || !inst->tree) {
+        if (!inst || inst->pruned || !inst->tree
+            || (inst->scan_done && !(inst->scan_waits_for_locals && entry < entries_before))) {
             continue;
         }
         inst->scan_done = true;
+        g_scan_waits_for_locals = false;
         drop_discarded_arms(*inst, st);
         // CB-206: collect class-template declarations LOCAL to the
         // instance's substituted body. A nested `template<int N>
@@ -15821,6 +15847,7 @@ int instantiate_all(SymbolTable& st,
                           &alias_templates, &alias_expanded_storage,
                           /*alias_depth=*/0,
                           &inst_local_templates);
+        inst->scan_waits_for_locals = g_scan_waits_for_locals;
     }
     };
     scan_new_instances();
@@ -16127,10 +16154,12 @@ int instantiate_all(SymbolTable& st,
             g_deferred_pointee_ids;
         if (!deferred_pointees.empty())
             g_deferred_pointee_ids = &deferred_pointees;
+        g_scan_waits_for_locals = false;
         scan_for_requests(*inst->tree, templates, req.depth + 1, queue, st,
                           &alias_templates, &alias_expanded_storage,
                           /*alias_depth=*/0,
                           &inst_local_templates);
+        inst->scan_waits_for_locals = g_scan_waits_for_locals;
         g_deferred_pointee_ids = saved_deferred;
     }
 
@@ -16188,7 +16217,8 @@ void drain_pending_instances(SymbolTable& st,
     // (`std::queue<int>` default-container shorthand regressed
     // when class trees went through this).
     for (const auto& entry : registry.entries()) {
-        if (!entry || entry->pruned || entry->scan_done || !entry->tree) {
+        if (!entry || entry->pruned || !entry->tree
+            || (entry->scan_done && !entry->scan_waits_for_locals)) {
             continue;
         }
         const NodeKind k = entry->tree->kind;
@@ -16202,8 +16232,10 @@ void drain_pending_instances(SymbolTable& st,
         if (!is_fn_shape) continue;
         entry->scan_done = true;
         drop_discarded_arms(*entry, st);
+        g_scan_waits_for_locals = false;
         scan_for_requests(*entry->tree, templates, depth + 1, queue, st,
                           &no_alias_index, &alias_expanded_storage);
+        entry->scan_waits_for_locals = g_scan_waits_for_locals;
     }
     // #2141 — requests a previous pass could not key yet.
     for (auto& d : registry.deferred_requests()) {
@@ -16299,8 +16331,10 @@ void drain_pending_instances(SymbolTable& st,
         if (sub->scan_done) continue;
         sub->scan_done = true;
         drop_discarded_arms(*sub, st);
+        g_scan_waits_for_locals = false;
         scan_for_requests(*sub->tree, templates, req.depth + 1, queue, st,
                           &no_alias_index, &alias_expanded_storage);
+        sub->scan_waits_for_locals = g_scan_waits_for_locals;
     }
 }
 

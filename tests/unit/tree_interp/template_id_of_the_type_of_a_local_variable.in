@@ -1,0 +1,55 @@
+// `Tag<decltype(x)>` with `auto x = t;` in a template: which specialization it is, is known in the
+// instance, once the type of `x` is.
+template <class T> struct Tag {
+    static inline int uses = 0;
+    static int size() { return sizeof(T); }
+    T value;
+};
+template <class T> int size_of() { return sizeof(T); }
+template <class T> int size_in_variable = sizeof(T);
+template <class T, class U> struct Two { static int sizes() { return sizeof(T) * 10 + sizeof(U); } };
+
+template <class T> int in_an_initializer(T t) { auto x = t; return Tag<decltype(x)>::size(); }
+template <class T> int of_an_object(T t) { auto x = t; Tag<decltype(x)> h{x}; Tag<decltype(x)>* p = &h; return sizeof(p->value); }
+template <class T> int of_an_alias() { auto x = T(1); using X = decltype(x); return Tag<X>::size(); }
+template <class T> int behind_an_alias() { auto x = T(1); using H = Tag<decltype(x)>; H h{x}; return h.size(); }
+template <class T> int of_two_names() { auto x = T(1); auto y = &x; return Two<decltype(x), decltype(*y)>::sizes(); }
+template <class T> int of_a_second_variable() { auto x = T(1); auto y = x; return Tag<decltype(y)>::size(); }
+template <class T> int of_a_function() { auto x = T(1); return size_of<decltype(x)>(); }
+template <class T> int of_a_variable_template() { auto x = T(1); return size_in_variable<decltype(x)>; }
+template <class T> int of_a_base() { auto x = T(1); struct L : Tag<decltype(x)> {}; return L::size(); }
+template <class T> int of_a_loop() { T a[2] = {}; for (auto x : a) return Tag<decltype(x)>::size(); return 0; }
+template <class T> int of_a_condition() { if (auto x = T(1)) return Tag<decltype(x)>::size(); return 0; }
+template <class T> auto returned() { auto x = T(1); return Tag<decltype(x)>{x}; }
+template <class... T> int of_a_fold(T... t) { auto x = (t + ...); return Tag<decltype(x)>::size(); }
+
+struct Late {
+    int n;
+    template <class T> Late(T t) { auto x = t; n = Tag<decltype(x)>::size(); }
+};
+template <class T> struct Class {
+    int n;
+    Class() { auto x = T(1); n = Tag<decltype(x)>::size(); }
+    template <class U> int member() { auto x = U(1); return Tag<decltype(x)>::size(); }
+};
+
+int main() {
+    if (in_an_initializer(1) != 4 || in_an_initializer(short(1)) != 2) return 50;
+    if (of_an_object(1) != 4 || of_an_object('a') != 1) return 51;
+    if (of_an_alias<int>() != 4 || of_an_alias<short>() != 2) return 52;
+    if (behind_an_alias<int>() != 4 || behind_an_alias<short>() != 2) return 53;
+    if (of_two_names<int>() != 44 || of_two_names<short>() != 22) return 54;
+    if (of_a_second_variable<int>() != 4 || of_a_second_variable<short>() != 2) return 55;
+    if (of_a_function<int>() != 4 || of_a_function<short>() != 2) return 56;
+    if (of_a_variable_template<int>() != 4 || of_a_variable_template<short>() != 2) return 57;
+    if (of_a_base<int>() != 4 || of_a_base<short>() != 2) return 58;
+    if (of_a_loop<int>() != 4 || of_a_loop<short>() != 2) return 59;
+    if (of_a_condition<int>() != 4 || of_a_condition<short>() != 2) return 60;
+    if (sizeof(returned<int>().value) != 4 || returned<short>().size() != 2) return 61;
+    if (of_a_fold(1, 'a') != 4 || of_a_fold(1LL, 2) != 8) return 62;
+    if (Late(1).n != 4 || Late(short(1)).n != 2) return 63;
+    if (Class<int>().n != 4 || Class<short>().n != 2) return 64;
+    if (Class<int>().member<short>() != 2) return 65;
+    if ([](auto a) { auto x = a; return Tag<decltype(x)>::size(); }('a') != 1) return 66;
+    return 42;
+}
