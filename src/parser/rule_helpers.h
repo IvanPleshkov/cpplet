@@ -3200,6 +3200,12 @@ inline bool match_member_ptr_declarator(const Node& declarator,
     return name_n && name_n->kind == NodeKind::NameRef;
 }
 
+// The name a declarator declares: `x`, or `S::x` for a member defined
+// outside its class or namespace ([dcl.meaning.general]/1).
+inline bool is_declarator_name(const Node* n) {
+    return n && (n->kind == NodeKind::NameRef || n->kind == NodeKind::QualifiedName);
+}
+
 // Shared by `multi-decl` and the fn-ptr / array-pointer splitters of
 // func_pointer.cpp (#2733), which meet the same folded silhouette
 // right after their own comma.
@@ -3246,7 +3252,7 @@ inline void rebuild_declarator(const Node& base, NodePtr decl,
                         NodePtr& out_type, NodePtr& out_name) {
     std::vector<NodePtr> layers;  // outside-in
     NodePtr cur = std::move(decl);
-    while (cur && cur->kind != NodeKind::NameRef) {
+    while (cur && !is_declarator_name(cur.get())) {
         NodePtr inner = std::move(cur->children[0]);
         layers.push_back(std::move(cur));
         cur = std::move(inner);
@@ -3336,6 +3342,7 @@ struct LaterDeclarator {
     bool assigned = false;  // carries `= init`
     bool direct = false;    // carries `(init)` / `{init}`
     bool plain = false;     // a bare name and nothing else
+    bool qualified = false; // the name is `S::m`
 };
 
 inline LaterDeclarator match_later_declarator(const Node* n) {
@@ -3351,12 +3358,14 @@ inline LaterDeclarator match_later_declarator(const Node* n) {
         m.assigned = true;
         n = n->children[0].get();
     }
-    m.plain = !m.wrapped && !m.assigned && n->kind == NodeKind::NameRef;
+    m.plain = !m.wrapped && !m.assigned && is_declarator_name(n);
     bool paren_args = false;
     while (n) {
         switch (n->kind) {
             case NodeKind::NameRef:
+            case NodeKind::QualifiedName:
                 m.matched = true;
+                m.qualified = n->kind == NodeKind::QualifiedName;
                 return m;
             case NodeKind::ParenExpr:
                 if (n->children.size() != 1) return m;
@@ -3415,7 +3424,7 @@ inline void rebuild_later_declarator(const Node& base, NodePtr node,
     }
     // Splice the parentheses and the direct-initializer call out of the
     // chain; what is left is the `is_folded_declarator` silhouette.
-    for (NodePtr* slot = &node; (*slot)->kind != NodeKind::NameRef;) {
+    for (NodePtr* slot = &node; !is_declarator_name(slot->get());) {
         Node& cur = **slot;
         if (cur.kind == NodeKind::ParenExpr) {
             hoist_child(*slot, 0);
@@ -4447,7 +4456,7 @@ inline bool comma_continues_declaration(const Node& p, std::size_t i) {
             return false;                           // previous statement
         }
         if (is_type_kind(c->kind)) {
-            if (right->kind == NodeKind::NameRef) return true;
+            if (is_declarator_name(right)) return true;
             if (is_parenthesised_declarator(right)) {
                 if (type_starts_statement(p, index_alive_offset(p, i, -off))) {
                     return true;

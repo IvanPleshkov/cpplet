@@ -1,0 +1,45 @@
+// [dcl.meaning.general]/1: a declarator may be qualified, and a declaration has
+// a list of them: `int S::a = 1, S::b = 2;` defines two members. Both were
+// dropped, the program read zeros or was refused.
+struct C { int v; C(int k) : v(k) {} C(int k, int l) : v(k * l) {} };
+struct S {
+    static int a, b;
+    static int* p;
+    static int m[2];
+    static const long c, d;
+    static C x, y, z;
+    int k;
+    static int S::* q;
+    static int g(int);
+};
+int S::a, S::b;
+int own = 3, S::m[2] = {4, 5}, *S::p = &own, last = 6;
+const long S::c = 7, S::d = S::c + 1;
+C S::x(9), S::y{10}, S::z(2, 6);
+int S::* S::q = &S::k;
+namespace n {
+extern int e, f;
+extern int* h;
+struct T { static int t, u; struct In { static char i, j; }; };
+namespace deep { extern int r; }
+int T::t = 11, T::u = 12;
+}
+int n::e = 13, n::f = 14, *n::h = &n::e, n::deep::r = 15;
+char n::T::In::i = 'i', n::T::In::j = 'j';
+template <class X> struct U { static X v, w; };
+template <> int U<int>::v = 16;
+template <> int U<int>::w = 17;
+template <int L, class A = C> struct Header { A value{L}; };   // no declaration of `L` and `A`
+int main() {
+    if (S::a || S::b) return 50;
+    S::a = 1; S::b = 2;
+    if (S::a + S::b != 3 || own != 3 || last != 6) return 51;
+    if (S::m[0] != 4 || S::m[1] != 5 || sizeof(S::m) != 2 * sizeof(int) || *S::p != 3) return 52;
+    if (S::c != 7 || S::d != 8) return 53;
+    if (S::x.v != 9 || S::y.v != 10 || S::z.v != 12) return 54;
+    S s{20};
+    if (s.*S::q != 20) return 55;
+    if (n::T::t != 11 || n::T::u != 12 || n::e != 13 || n::f != 14 || *n::h != 13 || n::deep::r != 15) return 56;
+    if (n::T::In::i != 'i' || n::T::In::j != 'j' || U<int>::v + U<int>::w != 33) return 57;
+    return Header<42>().value.v;
+}

@@ -28,6 +28,18 @@ bool is_paren_declarator_head(const Node* d) {
     return inner && inner->kind == NodeKind::NameRef;
 }
 
+// A definition of a member of a class or namespace, `int S::a, S::b;`,
+// stands in a namespace. The header of a template that has not folded yet
+// lies there flat (`template < int L , N::T A >`), and it is no declaration.
+bool may_define_members(const Node& p, std::size_t i) {
+    if (p.kind != NodeKind::Root && p.kind != NodeKind::NamespaceBody) return false;
+    for (long off = -1;; --off) {
+        const Node* const n = peek(p, i, off);
+        if (!n || is_punct(n, PunctuatorId::Semicolon) || n->kind == NodeKind::FuncDef) return true;
+        if (is_punct(n, PunctuatorId::Less)) return false;
+    }
+}
+
 // `Type Name1 [= Init1] , Name2 [= Init2] , ... ;` — multi-declarator
 // declaration. We split off the LEADING `Type Name [= Init]` into a
 // VarDecl and re-emit `Type, Name2, ...` for the next iteration to
@@ -41,7 +53,7 @@ class MultiDeclRule : public Rule {
 public:
     std::string_view name() const override { return "multi-decl"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
-    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef; }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef || k == NodeKind::QualifiedName; }
     // #809 — the third slot this rule really matches is `,` / `=` /
     // an InitList / a direct-init paren. The Expr kinds below are NOT
     // shapes `apply()` accepts; they are here to put this rule into the
@@ -90,7 +102,9 @@ public:
                 return {};
         }
         const Node* name = peek(p, i, 1);
-        if (!name || name->kind != NodeKind::NameRef) return {};
+        // `int S::a = 1, S::b = 2;`: members defined outside their class.
+        if (!name || !(name->kind == NodeKind::NameRef
+                       || (name->kind == NodeKind::QualifiedName && may_define_members(p, i)))) return {};
 
         // Locate the comma that ends the first declarator. Two shapes:
         //   `Type Name , …`
@@ -165,8 +179,9 @@ public:
         // (#489: `int n, **pp, *np;` takes two `unary-prefix` firings to
         // build `**pp`, and in that gap `*np ;` becomes an ExprStmt).
         // `match_later_declarator` (rule_helpers.h) owns the silhouette.
-        const LaterDeclarator later =
+        LaterDeclarator later =
             decl_scope ? match_later_declarator(next_name) : LaterDeclarator{};
+        if (later.qualified && !may_define_members(p, i)) later = {};
         // `(b) [2]`, `(d) (5)`, `(e) {1}` with the suffix still raw: once
         // the base type stands in front, `paren-declarator` unwraps the
         // name ([dcl.meaning.general]/5). A `(*p)` head stays with the
@@ -318,7 +333,7 @@ public:
         // already scanned past this position — so collect the
         // dimensions here and fold them in the same firing. #489.
         std::vector<std::size_t> next_dims;
-        if (decl_scope && next_name->kind == NodeKind::NameRef) {
+        if (decl_scope && is_declarator_name(next_name)) {
             for (long off = 2;; ++off) {
                 const std::size_t at = index_alive_offset(p, comma_idx, off);
                 if (at == static_cast<std::size_t>(-1)) break;
