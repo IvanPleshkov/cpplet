@@ -1,0 +1,35 @@
+// [meta.unary.prop]: `is_nothrow_assignable` holds where no call of the assignment may throw. The
+// constructor that makes the operand of `operator=(T&&)` is one of them, and may promise it.
+#include <type_traits>
+
+struct Quiet { Quiet() = default; Quiet(int) noexcept {} };
+struct Loud { Loud(int) {} };
+struct LoudEnd { LoudEnd(int) noexcept {} LoudEnd& operator=(const LoudEnd&) = default; ~LoudEnd() noexcept(false) {} };
+struct QuietDeclared {
+    QuietDeclared(int) noexcept {}
+    QuietDeclared& operator=(const QuietDeclared&) noexcept { return *this; }
+};
+struct LoudDeclared {
+    LoudDeclared(int) noexcept {}
+    LoudDeclared& operator=(const LoudDeclared&) { return *this; }
+};
+struct LoudConversion {
+    LoudConversion(int) {}
+    LoudConversion& operator=(const LoudConversion&) noexcept { return *this; }
+};
+template <class T> struct Box { Box(T) noexcept(sizeof(T) == 4) {} };
+
+template <class T, class U> constexpr bool A = std::is_assignable_v<T, U>;
+template <class T, class U> constexpr bool N = std::is_nothrow_assignable_v<T, U>;
+
+int main() {
+    if (!A<Quiet&, int> || !N<Quiet&, int> || !N<Quiet&, char>) return 50;
+    if (!A<Loud&, int> || N<Loud&, int>) return 51;
+    if (!A<LoudEnd&, int> || N<LoudEnd&, int>) return 52;
+    if (!N<QuietDeclared&, int>) return 53;
+    if (!A<LoudDeclared&, int> || N<LoudDeclared&, int>) return 54;
+    if (!A<LoudConversion&, int> || N<LoudConversion&, int>) return 55;
+    if (!N<Box<int>&, int> || !A<Box<char>&, char> || N<Box<char>&, char>) return 56;
+    if (A<const Quiet&, int> || N<const Quiet&, int>) return 57;
+    return 42;
+}

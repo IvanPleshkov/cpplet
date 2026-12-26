@@ -28855,15 +28855,15 @@ bool probe_assign(const Node& target_type,
     // Add the implicit copy / move assignment candidates, given the
     // score of binding each one's parameter (-1: does not bind).
     auto add_implicit = [&](ProbeCandidates& cands, int copy_score,
-                            int move_score) {
+                            int move_score, bool converted_ok = true, bool waits = false) {
         if (user_copy_assign || !implicit_viable) return;
         if (copy_score < 0 && move_score < 0) return;
         const auto& f = assign_facts();
         // #2955 — the implicit copy / move assignment is potentially-
         // throwing exactly when a subobject's is ([except.spec]/7).
         auto add_one = [&](int score, bool deleted, bool move) {
-            bool u = false;
-            const bool ok = deleted || ((!require_nothrow || implicit_copy_nothrow(cls_decl, true, move, st, &u))
+            bool u = waits;
+            const bool ok = deleted || (converted_ok && (!require_nothrow || implicit_copy_nothrow(cls_decl, true, move, st, &u))
                                         && (!require_trivial || (move ? f.move_trivial : f.copy_trivial)));
             cands.add(score, deleted, ok, u);
         };
@@ -28883,7 +28883,7 @@ bool probe_assign(const Node& target_type,
     // conversion the parameter of a copy / move assignment takes
     // (explicit constructors excluded). Its result is a prvalue.
     auto implicitly_converts_to_class = [&]() {
-        if (require_trivial || require_nothrow) return false;
+        if (require_trivial) return false;
         const Scope* at = scope ? scope : &st.root();
         const Declaration* to_cls =
             class_decl_for_type(*t, st, at, st.instance_registry());
@@ -29098,6 +29098,18 @@ bool probe_assign(const Node& target_type,
         if (converts < 0) converts = implicitly_converts_to_class() ? 1 : 0;
         return converts == 1;
     };
+    // The conversion, and the end of the object it makes, are part of the assignment expression.
+    std::optional<bool> quiet_conversion;
+    auto conversion_ok = [&](bool& waits) {
+        if (!require_nothrow) return true;
+        if (!quiet_conversion) {
+            bool open = false;
+            quiet_conversion = can_construct_type(*t, {&source_type}, st, scope ? scope : &st.root(), false, true,
+                                                  /*copy_init=*/true, &open);
+            if (open) { quiet_conversion.reset(); waits = true; return false; }
+        }
+        return *quiet_conversion;
+    };
     ProbeCandidates cands;
     // #2425 — trivial / nothrow is asked of the operator the ranking
     // SELECTS, after it (see `ProbeCandidates::best_ok`): asked first, a
@@ -29153,7 +29165,7 @@ bool probe_assign(const Node& target_type,
                 continue;
             }
             bool op_undecided = false;
-            const bool ok = selected_ok(a, *op, nullptr, nullptr, op_undecided);
+            bool ok = selected_ok(a, *op, nullptr, nullptr, op_undecided);
             // A copy / move assignment's parameter is the class itself:
             // its argument is copy-initialised from the source, through
             // a converting constructor too ([over.best.ics]/4 forbids no
@@ -29170,6 +29182,7 @@ bool probe_assign(const Node& target_type,
                     if (b >= 0) score = kRankConversion + b;
                 } else if (takes_prvalue(ps) && converts_to_class()) {
                     score = kRankUserConversion + (ps.is_rvalue_ref ? 0 : 1);
+                    ok = ok && conversion_ok(op_undecided);
                 }
                 if (score < 0) continue;
                 cands.add(score, state == 1 || probe_inaccessible(*op), ok, op_undecided, /*is_template=*/false, op);
@@ -29230,9 +29243,11 @@ bool probe_assign(const Node& target_type,
             add_implicit(cands, bc < 0 ? -1 : kRankConversion + bc,
                          bm < 0 ? -1 : kRankConversion + bm);
         } else if (converts_to_class()) {
+            bool waits = false;
+            const bool ok = conversion_ok(waits);
             add_implicit(cands,
                          implicit_copy_param().is_const ? kRankUserConversion + 1 : -1,
-                         kRankUserConversion);
+                         kRankUserConversion, ok, waits);
         }
     }
     if (!settle(cands)) {
