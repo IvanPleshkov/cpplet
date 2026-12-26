@@ -2268,6 +2268,81 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
     stack.back().children.push_back(std::move(group));
 }
 
+// The name of a type or the keyword of one, `P`, `n::P`, `P<int>`, `const P`, `struct P`,
+// without the cv-qualifiers and the class-key; empty for another content.
+std::vector<NodePtr*> named_type_in_parentheses(Node& group) {
+    std::vector<NodePtr*> words;
+    for (auto& c : group.children)
+        if (c) words.push_back(&c);
+    const auto is_cv = [](const NodePtr* n) {
+        return rules::is_kw(n->get(), KeywordId::Const) || rules::is_kw(n->get(), KeywordId::Volatile);
+    };
+    while (!words.empty() && is_cv(words.front())) words.erase(words.begin());
+    while (!words.empty() && is_cv(words.back())) words.pop_back();
+    if (words.size() > 1)
+        for (const KeywordId key : {KeywordId::Struct, KeywordId::Class, KeywordId::Union, KeywordId::Enum})
+            if (rules::is_kw(words.front()->get(), key)) {
+                words.erase(words.begin());
+                break;
+            }
+    const auto at = [&](std::size_t i) { return i < words.size() ? words[i]->get() : nullptr; };
+    if (words.size() == 1 && at(0)->kind == NodeKind::TokenKw && rules::is_type_kw(at(0)->keyword_id)
+        && at(0)->keyword_id != KeywordId::Auto && at(0)->keyword_id != KeywordId::Void) return words;
+    std::size_t i = rules::is_kw(at(0), KeywordId::Typename) ? 1 : 0;
+    if (rules::is_punct(at(i), PunctuatorId::ScopeResolution)) ++i;
+    while (at(i) && at(i)->kind == NodeKind::TokenId && rules::is_punct(at(i + 1), PunctuatorId::ScopeResolution)) i += 2;
+    if (!at(i) || at(i)->kind != NodeKind::TokenId) return {};
+    ++i;
+    const Node* const last = words.back()->get();
+    if (rules::is_punct(at(i), PunctuatorId::Less)
+        && (rules::is_punct(last, PunctuatorId::Greater) || rules::is_punct(last, PunctuatorId::RightShift))) return words;
+    return at(i) ? std::vector<NodePtr*>{} : words;
+}
+
+// GNU: `(P){40, 2}` where an operand begins is the object `P{40, 2}`. Asked at the `{`.
+void read_compound_literal(PrefoldFrame& frame) {
+    auto& sibs = frame.children;
+    if (sibs.empty() || !sibs.back() || sibs.back()->kind != NodeKind::ParenGroup) return;
+    const Node* before = nullptr;
+    const Node* second = nullptr;
+    for (std::size_t k = sibs.size() - 1; k-- > 0 && !second;) {
+        if (!sibs[k]) continue;
+        (before ? second : before) = sibs[k].get();
+    }
+    if (!before) {
+        if (!frame.opener || frame.is_decl_body || frame.is_stmt_body) return;
+    } else if (before->kind == NodeKind::TokenKw) {
+        if (before->keyword_id != KeywordId::Return && before->keyword_id != KeywordId::CoReturn
+            && before->keyword_id != KeywordId::CoYield) return;
+    } else {
+        // `S& operator=(P) {` is a function.
+        static constexpr PunctuatorId introducers[] = {
+            PunctuatorId::Comma, PunctuatorId::Equal, PunctuatorId::NotEqual, PunctuatorId::Plus,
+            PunctuatorId::Minus, PunctuatorId::Slash, PunctuatorId::LeftShift, PunctuatorId::Question,
+            PunctuatorId::Colon, PunctuatorId::LogicalAnd, PunctuatorId::LogicalOr,
+        };
+        if (before->kind != NodeKind::TokenPunct || rules::is_kw(second, KeywordId::Operator)
+            || (!rules::is_assign_punct(before->punct_id)
+                && std::find(std::begin(introducers), std::end(introducers), before->punct_id) == std::end(introducers)))
+            return;
+        // `requires A && (B) {` stands in front of a body.
+        if (before->punct_id == PunctuatorId::LogicalAnd || before->punct_id == PunctuatorId::LogicalOr)
+            for (std::size_t k = sibs.size() - 1; k-- > 0;) {
+                if (!sibs[k]) continue;
+                if (rules::is_kw(sibs[k].get(), KeywordId::Requires)) return;
+                if (rules::is_punct(sibs[k].get(), PunctuatorId::Semicolon) || sibs[k]->kind == NodeKind::Block) break;
+            }
+    }
+    NodePtr group = std::move(sibs.back());
+    const std::vector<NodePtr*> words = named_type_in_parentheses(*group);
+    if (words.empty()) {
+        sibs.back() = std::move(group);
+        return;
+    }
+    sibs.pop_back();
+    for (NodePtr* const w : words) sibs.push_back(std::move(*w));
+}
+
 void prefold_groups(Node& root) {
     std::vector<PrefoldFrame> stack;
     stack.emplace_back();  // root frame, opener = null
@@ -2295,6 +2370,7 @@ void prefold_groups(Node& root) {
                 continue;
             }
             if (pid == PunctuatorId::LeftBrace) {
+                read_compound_literal(stack.back());
                 PrefoldFrame f;
                 f.opener = std::move(cur);
                 f.close_kind = NodeKind::Block;
