@@ -1,0 +1,40 @@
+// The template parameter `T` of a candidate is no alias `T` of the program:
+// [temp.local]/6. The parameter `T&&` was taken for the `decltype` behind the alias, the argument
+// had no way to that type and `begin` was no candidate: `ranged<T>` was false, silently.
+template <class T> T&& declval();
+struct Begin {
+    template <class T, unsigned long N> constexpr T* operator()(T (&a)[N]) const { return a; }
+    template <class T> requires requires(T& t) { t.begin(); }
+    constexpr auto operator()(T&& t) const { return t.begin(); }
+};
+inline constexpr Begin first{};
+template <class T> auto last(T&& t) { return t.end(); }
+template <class T> struct Outer {
+    template <class U> static auto size(U&& u) -> decltype(u.end() - u.begin()) { return u.end() - u.begin(); }
+    static int both(T& a, T& b) { return *a.begin() + *b.begin(); }
+};
+struct Box { int a[3] = {1, 2, 3}; int* begin() { return a; } int* end() { return a + 3; } };
+template <class R> struct View { R* r; int* begin() const { return r->begin(); } int* end() const { return r->end(); } };
+template <class R> View<R> view(R& r) { return {&r}; }
+
+Box box;
+using T = decltype(view(box));
+using U = decltype(&box);
+template <class X> concept ranged = requires(X& x) { first(x); };
+template <class X> concept ended = requires(X& x) { last(x); };
+template <class X> concept sized = requires(X& x) { Outer<X>::size(x); };
+template <class X> concept added = requires(X& x) { Outer<X>::both(x, x); };
+
+int main() {
+    if (!ranged<T>) return 50;
+    if (!ended<T>) return 51;
+    if (!sized<T>) return 52;
+    if (!added<T>) return 53;
+    T t = view(box);
+    if (*first(t) != 1) return 54;
+    if (last(t) - first(t) != 3) return 55;
+    if (Outer<T>::size(t) != 3) return 56;
+    if (Outer<T>::both(t, t) != 2) return 57;
+    if (ranged<U>) return 58;
+    return 42;
+}

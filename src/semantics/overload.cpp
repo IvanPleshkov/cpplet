@@ -33052,6 +33052,7 @@ int parameters_before_a_pack(const Declaration& d) {
 // The type `t` of a parameter with what a `decltype(e)` denotes in the place of it, also behind the
 // names of aliases: `using diff_t = decltype(p - q);`. Null without one, or where it has no value yet.
 NodePtr parameter_type_of_decltype(const Node& t, SymbolTable& st, const Scope* scope) {
+    if (tree_has_dependent_name_ref(t)) return nullptr;   // the `T` of a template is no alias `T` around it
     const auto wraps = [](const Node& n) {
         return (n.kind == NodeKind::ReferenceType || n.kind == NodeKind::QualifiedType || n.kind == NodeKind::PointerType)
             && !n.children.empty() && n.children[0];
