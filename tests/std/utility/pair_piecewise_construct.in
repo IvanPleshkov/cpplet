@@ -1,0 +1,49 @@
+// `pair(piecewise_construct, tuple, tuple)` makes each member in place from the elements of its tuple
+// ([pairs.pair]/13-17), and so does `emplace` of the maps with these arguments.
+#include <map>
+#include <tuple>
+#include <unordered_map>
+#include <utility>
+
+struct Fixed {
+    int a, b;
+    Fixed(int x, int y) : a(x), b(y) {}
+    Fixed(const Fixed&) = delete;
+};
+struct Kept {
+    static inline int copies = 0, moves = 0;
+    int v;
+    Kept(int x) : v(x) {}
+    Kept(const Kept& o) : v(o.v) { ++copies; }
+    Kept(Kept&& o) noexcept : v(o.v) { ++moves; o.v = -1; }
+};
+
+constexpr std::pair<int, long> made(std::piecewise_construct, std::tuple<int>(3), std::tuple<short>(4));
+static_assert(made.first == 3 && made.second == 4);
+
+int main() {
+    std::pair<int, Fixed> p(std::piecewise_construct, std::forward_as_tuple(4), std::forward_as_tuple(1, 2));
+    if (p.first != 4 || p.second.a != 1 || p.second.b != 2) return 50;
+    std::pair<Fixed, Fixed> two(std::piecewise_construct, std::make_tuple(3, 4), std::tuple<long, short>(5, 6));
+    if (two.first.a != 3 || two.first.b != 4 || two.second.a != 5 || two.second.b != 6) return 51;
+    std::pair<int, int> none(std::piecewise_construct, std::tuple<>(), std::tuple<>());
+    if (none.first != 0 || none.second != 0) return 52;
+
+    Kept k(7), l(8);
+    std::pair<Kept, Kept> kept(std::piecewise_construct, std::forward_as_tuple(k), std::forward_as_tuple(std::move(l)));
+    if (Kept::copies != 1 || Kept::moves != 1 || kept.first.v != 7 || kept.second.v != 8 || k.v != 7 || l.v != -1) return 53;
+    int i = 1;
+    std::pair<int&, int> bound(std::piecewise_construct, std::tie(i), std::make_tuple(2));
+    bound.first = 9;
+    if (i != 9) return 54;
+
+    std::map<int, Fixed> m;
+    if (!m.emplace(std::piecewise_construct, std::forward_as_tuple(4), std::forward_as_tuple(1, 2)).second) return 55;
+    if (m.emplace(std::piecewise_construct, std::forward_as_tuple(4), std::forward_as_tuple(1, 3)).second) return 56;
+    if (m.at(4).b != 2) return 57;
+    std::unordered_map<int, Fixed> u;
+    if (!u.emplace(std::piecewise_construct, std::forward_as_tuple(4), std::forward_as_tuple(1, 2)).second) return 58;
+    if (u.emplace(std::piecewise_construct, std::forward_as_tuple(4), std::forward_as_tuple(1, 3)).second) return 59;
+    if (u.at(4).b != 2) return 60;
+    return 42;
+}

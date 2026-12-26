@@ -372,6 +372,17 @@ constexpr const T&& get(const tuple<Types...>&& t) noexcept {
         __tuple_detail::tget<T, Types...>::cat(t.__elems_));
 }
 
+// https://en.cppreference.com/w/cpp/utility/pair/pair
+// The piecewise constructor: each member is made in place from the elements of its tuple.
+template<class T1, class T2>
+template<class... A1, class... A2>
+constexpr pair<T1, T2>::pair(piecewise_construct_t, tuple<A1...> a, tuple<A2...> b)
+    : pair(a, b, index_sequence_for<A1...>{}, index_sequence_for<A2...>{}) {}
+template<class T1, class T2>
+template<class... A1, class... A2, size_t... I1, size_t... I2>
+constexpr pair<T1, T2>::pair(tuple<A1...>& a, tuple<A2...>& b, index_sequence<I1...>, index_sequence<I2...>)
+    : first(static_cast<A1&&>(get<I1>(a))...), second(static_cast<A2&&>(get<I2>(b))...) {}
+
 // https://en.cppreference.com/w/cpp/utility/tuple/operator_cmp
 // [tuple.rel]: `==` is the element-wise conjunction over two tuples of
 // the same length and possibly different element types. The walk

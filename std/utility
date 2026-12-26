@@ -153,6 +153,22 @@ template<size_t I> inline constexpr in_place_index_t<I> in_place_index{};
 struct nontype_t {};
 template<auto V> struct nontype_t_impl {};
 
+// https://en.cppreference.com/w/cpp/utility/integer_sequence
+template<class T, T... I> struct integer_sequence { using value_type = T; static constexpr size_t size() noexcept { return sizeof...(I); } };
+// [utility.syn]: index_sequence<I...> IS integer_sequence<size_t,
+// I...>. It used to be a standalone struct, so a parameter written
+// `index_sequence<I...>` could never deduce from what
+// make_index_sequence<N> actually produces (an integer_sequence) —
+// the canonical pack-expansion idiom failed everywhere (#352).
+template<size_t... I> using index_sequence = integer_sequence<size_t, I...>;
+// Retired with the alias fix (kept per the std/ house rule):
+// template<size_t... I> struct index_sequence {};
+// template<size_t N> struct __make_index_sequence_impl;
+// template<size_t... I> using __index_sequence = index_sequence<I...>;
+template<class T, T N> using make_integer_sequence = __make_integer_seq<integer_sequence, T, N>;
+template<size_t N> using make_index_sequence = make_integer_sequence<size_t, N>;
+template<class... T> using index_sequence_for = make_index_sequence<sizeof...(T)>;
+
 template<class... T> class tuple;
 
 // The tag of `pair`'s constructor for the maps: the mapped object is made in
@@ -200,10 +216,9 @@ struct pair {
     template<class K, class... Args>
     constexpr pair(__mapped_in_place_t, K&& k, Args&&... args)
         : first(static_cast<K&&>(k)), second(static_cast<Args&&>(args)...) {}
-    // [pairs.pair]/17 `pair(piecewise_construct_t, tuple<A1...>,
-    // tuple<A2...>)` is not declared yet (#1310): its delegation
-    // `pair(a, b, index_sequence_for<A1...>{}, index_sequence_for<A2...>{})`
-    // is left unresolved in an instance, and the object unwritten.
+    // [pairs.pair]/13-17, defined in <tuple>.
+    template<class... A1, class... A2>
+    constexpr pair(piecewise_construct_t, tuple<A1...> a, tuple<A2...> b);
     // [pairs.pair] spells the two same-type constructors `= default`,
     // not by hand. #1338: the hand-written bodies were
     // UNCONDITIONAL, so `pair<int, unique_ptr<int>>` got a copy
@@ -258,6 +273,10 @@ struct pair {
 
     // https://en.cppreference.com/w/cpp/utility/pair/swap
     constexpr void swap(pair& p) noexcept { std::swap(first, p.first); std::swap(second, p.second); }
+
+private:
+    template<class... A1, class... A2, size_t... I1, size_t... I2>
+    constexpr pair(tuple<A1...>& a, tuple<A2...>& b, index_sequence<I1...>, index_sequence<I2...>);
 };
 
 template<class T1, class T2>
@@ -346,22 +365,6 @@ constexpr const T&& get(const pair<U, V>&& p) noexcept {
     if constexpr (is_same_v<T, U>) return static_cast<const T&&>(p.first);
     else return static_cast<const T&&>(p.second);
 }
-
-// https://en.cppreference.com/w/cpp/utility/integer_sequence
-template<class T, T... I> struct integer_sequence { using value_type = T; static constexpr size_t size() noexcept { return sizeof...(I); } };
-// [utility.syn]: index_sequence<I...> IS integer_sequence<size_t,
-// I...>. It used to be a standalone struct, so a parameter written
-// `index_sequence<I...>` could never deduce from what
-// make_index_sequence<N> actually produces (an integer_sequence) —
-// the canonical pack-expansion idiom failed everywhere (#352).
-template<size_t... I> using index_sequence = integer_sequence<size_t, I...>;
-// Retired with the alias fix (kept per the std/ house rule):
-// template<size_t... I> struct index_sequence {};
-// template<size_t N> struct __make_index_sequence_impl;
-// template<size_t... I> using __index_sequence = index_sequence<I...>;
-template<class T, T N> using make_integer_sequence = __make_integer_seq<integer_sequence, T, N>;
-template<size_t N> using make_index_sequence = make_integer_sequence<size_t, N>;
-template<class... T> using index_sequence_for = make_index_sequence<sizeof...(T)>;
 
 // https://en.cppreference.com/w/cpp/utility/unreachable
 [[noreturn]] inline void unreachable() { __builtin_unreachable(); }
