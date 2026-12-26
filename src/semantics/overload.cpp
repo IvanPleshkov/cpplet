@@ -37951,7 +37951,8 @@ static bool arguments_proven_throwing(const Node& e, SymbolTable& st, const Scop
 }
 
 // Does the built-in operator `e` provably convert an operand of class type by a function that
-// may throw? Only for a class all of whose conversion functions may.
+// may throw? `!x`, `x && y`, `x || y` and `x ? 1 : 2` convert to `bool` ([conv]/4); any other operator
+// is read only for a class all of whose conversion functions may.
 static bool operands_proven_throwing(const Node& e, SymbolTable& st, const Scope* scope) {
     const bool condition = e.kind == NodeKind::TernaryExpr;
     if (!condition && e.kind != NodeKind::BinaryOp && e.kind != NodeKind::UnaryOp && e.kind != NodeKind::SubscriptExpr)
@@ -37971,10 +37972,18 @@ static bool operands_proven_throwing(const Node& e, SymbolTable& st, const Scope
         const NodePtr type = o ? infer_operand_type(*o, st, scope, registry) : nullptr;
         if (!type || tree_has_dependent_name_ref(*type)
             || !class_instance_for_type(strip_cv_ref(*type), st, scope, registry)) continue;
+        if (condition || e.punct_id == PunctuatorId::LogicalNot || e.punct_id == PunctuatorId::LogicalAnd
+            || e.punct_id == PunctuatorId::LogicalOr) {
+            Node truth;
+            truth.kind = NodeKind::BuiltinType;
+            truth.keyword_id = KeywordId::Bool;
+            if (initialization_nothrow(truth, scope, {o}, st, scope, /*copy_init=*/false) == false) return true;
+            continue;
+        }
         // The conversions of an object that is not called: no class declares this operator.
         const auto conversions = pick_call_operator_of_type(*type, {}, st, scope, "operator()").conversions;
-        if (!conversions.empty() && std::none_of(conversions.begin(), conversions.end(), [](const auto& c) {
-                return c.nothrow || c.is_template; })) return true;
+        if (!conversions.empty() && std::all_of(conversions.begin(), conversions.end(), [&](const auto& c) {
+                return c.is_template ? c.function && declared_throwing(*c.function, st, nullptr) : !c.nothrow; })) return true;
     }
     return false;
 }
