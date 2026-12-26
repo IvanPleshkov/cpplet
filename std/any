@@ -6,6 +6,7 @@
 #include "utility"
 #include "exception"
 #include "typeinfo"
+#include "initializer_list"
 
 namespace std {
 
@@ -16,84 +17,83 @@ public:
     const char* what() const noexcept override { return "bad_any_cast"; }
 };
 
-// Type-erased payload backing std::any. Holder template lives at
-// namespace scope (nested template classes don't lower inside a
-// `new Holder<T>(...)` expr). Per-T identity via the address of the
-// per-T `__any_tag<T>::run` static fn (CB-145 stable per-T tag).
+// The value of a std::any, made in place from the arguments.
 class __any_base {
 public:
     virtual ~__any_base() = default;
-    virtual const void* __tag() const noexcept = 0;
+    virtual const type_info& __type() const noexcept = 0;
     virtual __any_base* __clone() const = 0;
 };
-template<class T> struct __any_tag { static void run() {} };
 template<class T> class __any_holder : public __any_base {
 public:
     T val;
-    __any_holder(const T& v) : val(v) {}
-    const void* __tag() const noexcept override {
-        return reinterpret_cast<const void*>(&__any_tag<T>::run);
-    }
-    __any_base* __clone() const override { return new __any_holder<T>(val); }
+    template<class... Args>
+    explicit __any_holder(in_place_t, Args&&... args) : val(static_cast<Args&&>(args)...) {}
+    const type_info& __type() const noexcept override { return typeid(T); }
+    __any_base* __clone() const override { return new __any_holder<T>(in_place, val); }
 };
+template<class T> struct __any_is_in_place_type : false_type {};
+template<class T> struct __any_is_in_place_type<in_place_type_t<T>> : true_type {};
 
 // https://en.cppreference.com/w/cpp/utility/any
-//
-// Full type-erased layout unblocked by CB-149/CB-170 (templated
-// `new __any_holder<T>` inside the templated ctor body) and CB-145
-// (stable per-T tag). Payload on `__any_holder<T>` derived from
-// `__any_base`; `any_cast<T>` checks the per-T tag before
-// unpacking. `type()` stays `throw 0` (no runtime RTTI table).
 class any {
     __any_base* p_;
 public:
     constexpr any() noexcept : p_(nullptr) {}
     any(const any& other) : p_(other.p_ ? other.p_->__clone() : nullptr) {}
     any(any&& other) noexcept : p_(other.p_) { other.p_ = nullptr; }
-    template<class T> any(T v) : p_(new __any_holder<T>(v)) {}
-    template<class T, class... Args> explicit any(in_place_type_t<T>, Args&&... args)
-        : p_(new __any_holder<T>(T(static_cast<Args&&>(args)...))) {}
-    template<class T, class U, class... Args> explicit any(in_place_type_t<T>, initializer_list<U> il, Args&&... args)
-        : p_(new __any_holder<T>(T(il, static_cast<Args&&>(args)...))) {}
+    // [any.cons]/3-7.
+    template<class T>
+        requires (!is_same_v<decay_t<T>, any>) && (!__any_is_in_place_type<decay_t<T>>::value)
+              && is_copy_constructible_v<decay_t<T>>
+    any(T&& v) : p_(new __any_holder<decay_t<T>>(in_place, static_cast<T&&>(v))) {}
+    template<class T, class... Args>
+        requires is_copy_constructible_v<decay_t<T>> && is_constructible_v<decay_t<T>, Args...>
+    explicit any(in_place_type_t<T>, Args&&... args)
+        : p_(new __any_holder<decay_t<T>>(in_place, static_cast<Args&&>(args)...)) {}
+    template<class T, class U, class... Args>
+        requires is_copy_constructible_v<decay_t<T>> && is_constructible_v<decay_t<T>, initializer_list<U>&, Args...>
+    explicit any(in_place_type_t<T>, initializer_list<U> il, Args&&... args)
+        : p_(new __any_holder<decay_t<T>>(in_place, il, static_cast<Args&&>(args)...)) {}
     ~any() { delete p_; }
 
     // https://en.cppreference.com/w/cpp/utility/any/operator%3D
-    any& operator=(const any& rhs) {
-        if (this != &rhs) { delete p_; p_ = rhs.p_ ? rhs.p_->__clone() : nullptr; }
-        return *this;
-    }
-    any& operator=(any&& rhs) noexcept {
-        if (this != &rhs) { delete p_; p_ = rhs.p_; rhs.p_ = nullptr; }
-        return *this;
-    }
-    template<class T> any& operator=(T v) {
-        delete p_; p_ = new __any_holder<T>(v); return *this;
-    }
+    // The new value is made before the old one is destroyed ([any.assign]).
+    any& operator=(const any& rhs) { any(rhs).swap(*this); return *this; }
+    any& operator=(any&& rhs) noexcept { any(static_cast<any&&>(rhs)).swap(*this); return *this; }
+    template<class T>
+        requires (!is_same_v<decay_t<T>, any>) && is_copy_constructible_v<decay_t<T>>
+    any& operator=(T&& v) { any(static_cast<T&&>(v)).swap(*this); return *this; }
 
     // https://en.cppreference.com/w/cpp/utility/any/emplace
-    template<class T, class... Args> decay_t<T>& emplace(Args&&... args) {
-        delete p_;
-        auto* h = new __any_holder<T>(T(static_cast<Args&&>(args)...));
+    // The old value is destroyed first ([any.modifiers]/2).
+    template<class T, class... Args>
+        requires is_copy_constructible_v<decay_t<T>> && is_constructible_v<decay_t<T>, Args...>
+    decay_t<T>& emplace(Args&&... args) {
+        reset();
+        auto* h = new __any_holder<decay_t<T>>(in_place, static_cast<Args&&>(args)...);
         p_ = h;
         return h->val;
     }
-    template<class T, class U, class... Args> decay_t<T>& emplace(initializer_list<U> il, Args&&... args) {
-        delete p_;
-        auto* h = new __any_holder<T>(T(il, static_cast<Args&&>(args)...));
+    template<class T, class U, class... Args>
+        requires is_copy_constructible_v<decay_t<T>> && is_constructible_v<decay_t<T>, initializer_list<U>&, Args...>
+    decay_t<T>& emplace(initializer_list<U> il, Args&&... args) {
+        reset();
+        auto* h = new __any_holder<decay_t<T>>(in_place, il, static_cast<Args&&>(args)...);
         p_ = h;
         return h->val;
     }
     // https://en.cppreference.com/w/cpp/utility/any/reset
-    void reset() noexcept { delete p_; p_ = nullptr; }
+    void reset() noexcept { __any_base* p = p_; p_ = nullptr; delete p; }
     // https://en.cppreference.com/w/cpp/utility/any/swap
     void swap(any& other) noexcept { __any_base* t = p_; p_ = other.p_; other.p_ = t; }
 
     // https://en.cppreference.com/w/cpp/utility/any/has_value
     bool has_value() const noexcept { return p_ != nullptr; }
     // https://en.cppreference.com/w/cpp/utility/any/type
-    const type_info& type() const noexcept { throw 0; }
+    const type_info& type() const noexcept { return p_ ? p_->__type() : typeid(void); }
 
-    // Internal — free-fn any_cast reads the tag and unpacks.
+    // Internal — for the free `any_cast`.
     __any_base* __ptr() const noexcept { return p_; }
 };
 
@@ -107,24 +107,20 @@ any make_any(initializer_list<U> il, Args&&... args) { return any(in_place_type<
 
 // https://en.cppreference.com/w/cpp/utility/any/any_cast
 //
-// Type-checked via the per-T tag. Pointer variants return nullptr
-// on mismatch; value variants throw bad_any_cast.
+// Pointer variants return nullptr on mismatch; value variants throw
+// bad_any_cast.
 //
 // [any.nonmembers]/9: the pointer forms compare `typeid(T)`, which ignores
-// top-level cv, so `any_cast<const int>(&a)` finds an `int` holder — the tag
-// and the holder are named through `remove_cv_t<T>`.
+// top-level cv, so `any_cast<const int>(&a)` finds an `int` holder, which is
+// named through `remove_cv_t<T>`.
 template<class T> const T* any_cast(const any* operand) noexcept {
     static_assert(!is_void_v<T>, "std::any_cast: T must not be void");
-    if (!operand || !operand->__ptr()) return nullptr;
-    const void* want = reinterpret_cast<const void*>(&__any_tag<remove_cv_t<T>>::run);
-    if (operand->__ptr()->__tag() != want) return nullptr;
+    if (!operand || operand->type() != typeid(T)) return nullptr;
     return __builtin_addressof(static_cast<const __any_holder<remove_cv_t<T>>*>(operand->__ptr())->val);  // #2765
 }
 template<class T> T* any_cast(any* operand) noexcept {
     static_assert(!is_void_v<T>, "std::any_cast: T must not be void");
-    if (!operand || !operand->__ptr()) return nullptr;
-    const void* want = reinterpret_cast<const void*>(&__any_tag<remove_cv_t<T>>::run);
-    if (operand->__ptr()->__tag() != want) return nullptr;
+    if (!operand || operand->type() != typeid(T)) return nullptr;
     return __builtin_addressof(static_cast<__any_holder<remove_cv_t<T>>*>(operand->__ptr())->val);  // #2765
 }
 // [any.nonmembers]/5-7: with `U = remove_cvref_t<T>`, the value forms return

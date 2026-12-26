@@ -1,0 +1,84 @@
+// The value of a `std::any` is made once, in place, from the arguments ([any.cons], [any.modifiers]),
+// and an assignment makes the new value before it destroys the old one ([any.assign]).
+#include <any>
+#include <typeinfo>
+#include <vector>
+
+struct T {
+    static inline int copies = 0, moves = 0, live = 0, fail = 0;
+    int v;
+    T(int x) : v(x) { ++live; }
+    T(int x, int y) : v(x * 10 + y) { if (fail) throw 7; ++live; }
+    T(std::initializer_list<int> l, int y) : v((int)l.size() * 10 + y) { ++live; }
+    T(const T& o) : v(o.v) { if (fail) throw 7; ++copies; ++live; }
+    T(T&& o) noexcept : v(o.v) { o.v = -1; ++moves; ++live; }
+    ~T() { --live; }
+};
+bool did(int copies, int moves) {
+    const bool r = T::copies == copies && T::moves == moves;
+    T::copies = T::moves = 0;
+    return r;
+}
+struct NoCopy {
+    NoCopy() {}
+    NoCopy(NoCopy&&) {}
+};
+int f(int x) { return x + 1; }
+
+int main() {
+    {
+        std::any a = T(5);
+        if (!did(0, 1) || std::any_cast<T&>(a).v != 5) return 50;
+        T t(6);
+        std::any b = t;
+        if (!did(1, 0) || t.v != 6) return 51;
+        std::any c(std::in_place_type<T>, 3, 4);
+        if (!did(0, 0) || std::any_cast<const T&>(c).v != 34) return 52;
+        std::any d(std::in_place_type<T>, {1, 2, 3}, 4);
+        if (!did(0, 0) || std::any_cast<T>(&d)->v != 34) return 53;
+        if (T::live != 5) return 54;
+        if (a.emplace<T>(7, 8).v != 78 || !did(0, 0) || T::live != 5) return 55;
+        std::any e = static_cast<std::any&&>(b);
+        if (b.has_value() || T::copies || T::live != 5) return 56;   // a small one may be moved
+        T::moves = 0;
+        b = e;
+        if (T::copies != 1 || T::live != 6) return 57;
+        e = 5;
+        if (T::live != 5 || std::any_cast<int>(e) != 5) return 58;
+
+        // The old value stays where making the new one throws; `emplace` destroys it first.
+        T::fail = 1;
+        bool caught = false;
+        try { e = t; } catch (int x) { caught = x == 7; }
+        if (!caught || std::any_cast<int>(e) != 5) return 59;
+        caught = false;
+        try { e.emplace<T>(1, 2); } catch (int x) { caught = x == 7; }
+        if (!caught || e.has_value() || e.type() != typeid(void)) return 60;
+        T::fail = 0;
+
+        did(0, 0);
+        std::any m = std::make_any<T>(1, 2);
+        if (!did(0, 0) || std::any_cast<T&&>(static_cast<std::any&&>(m)).v != 12) return 61;
+        swap(m, e);
+        if (m.has_value() || std::any_cast<T&>(e).v != 12) return 62;
+        a = static_cast<std::any&&>(a);
+        e.reset();
+    }
+    if (T::live != 0) return 63;
+
+    // The decayed type is stored ([any.cons]/3).
+    std::any text = "abc", fun = f;
+    if (std::any_cast<const char*>(text)[1] != 'b' || std::any_cast<int (*)(int)>(fun)(4) != 5) return 64;
+    if (std::any_cast<int>(&text) || std::any_cast<char*>(&text)) return 65;
+    const std::any k = 3;
+    if (*std::any_cast<int>(&k) != 3 || *std::any_cast<const int>(&k) != 3) return 66;
+    static_assert(!std::is_constructible_v<std::any, NoCopy> && std::is_constructible_v<std::any, NoCopy*>);
+    std::vector<std::any> v;
+    v.push_back(1);
+    v.push_back(v[0]);
+    v.emplace_back(T(9));
+    std::any copy = v;                                        // holds a vector of `any`
+    if (std::any_cast<std::vector<std::any>&>(copy).size() != 3 || T::live != 2) return 67;
+    try { (void)std::any_cast<long>(v[0]); } catch (const std::bad_any_cast&) { return 42; }
+    return 68;
+}
