@@ -1,0 +1,37 @@
+// A typedef of function type declares a function in a namespace and in a block too ([dcl.fct]/16):
+// `F f;` was a variable without a layout.
+struct A { int v; };
+using F = int(int);
+typedef int (G)(A);
+typedef int N(int) noexcept;
+
+F f, g;
+extern F h;
+static F s;
+G by_class;
+N quiet;
+decltype(f) like_f;
+namespace n { F inner; }
+
+int main() {
+    if (f(40) + g(1) != 42) return 50;
+    if (h(3) != 4 || s(3) != 5) return 51;
+    if (by_class({6}) != 6) return 52;
+    if (!noexcept(quiet(1)) || noexcept(f(1)) || quiet(7) != 7) return 53;
+    if (like_f(8) != 9 || n::inner(9) != 10) return 54;
+    F local;
+    if (local(10) != 11) return 55;
+    int (*p)(int) = f;
+    if (p(12) != 12) return 56;
+    return 42;
+}
+
+int f(int a) { return a; }
+int g(int a) { return a + 1; }
+int h(int a) { return a + 1; }
+static int s(int a) { return a + 2; }
+int by_class(A a) { return a.v; }
+int quiet(int a) noexcept { return a; }
+int like_f(int a) { return a + 1; }
+int n::inner(int a) { return a + 1; }
+int local(int a) { return a + 1; }

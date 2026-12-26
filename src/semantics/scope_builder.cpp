@@ -1915,8 +1915,9 @@ bool copied_names_mean_the_same(SymbolTable& st, const Node& t,
 // member reading, as does anything else (an overload set — ill-formed
 // under `decltype` —, a deduced return type, a pack, a cv- or ref-
 // qualified function type).
-void reread_function_typed_member(SymbolTable& st, const Node& member,
-                                  Scope* class_scope) {
+// So does `F f;` in a namespace or a block, `scope`.
+void reread_function_typed_declaration(SymbolTable& st, const Node& member,
+                                       Scope* scope) {
     const Node* decl = &member;
     while (decl && decl->kind == NodeKind::DeclModifierList) {
         decl = decl->children.empty() ? nullptr : decl->children.back().get();
@@ -1955,7 +1956,7 @@ void reread_function_typed_member(SymbolTable& st, const Node& member,
     Scope* spelled_in = nullptr;
     if (written.kind == NodeKind::DecltypeExpr) {
         if (written.children.size() != 1 || !written.children[0]) return;
-        const LookupResult res = find(*written.children[0], class_scope);
+        const LookupResult res = find(*written.children[0], scope);
         if (res.is_ambiguous || res.candidates.empty()) return;
         const Declaration* fn = res.candidates.front();
         auto params_of = [](const Declaration* d) -> const Node* {
@@ -2012,7 +2013,7 @@ void reread_function_typed_member(SymbolTable& st, const Node& member,
     } else if (written.kind == NodeKind::NameRef
                || written.kind == NodeKind::QualifiedName) {
         const Node* name = &written;
-        Scope* from = class_scope;
+        Scope* from = scope;
         for (int hop = 0; hop < 4 && name; ++hop) {
             const LookupResult res = find(*name, from);
             if (res.is_ambiguous || res.candidates.size() != 1) return;
@@ -2067,7 +2068,7 @@ void reread_function_typed_member(SymbolTable& st, const Node& member,
         return false;
     };
     if (has_placeholder(*ret, has_placeholder)) return;
-    if (!copied_names_mean_the_same(st, *ret, spelled_in, class_scope, tu)) {
+    if (!copied_names_mean_the_same(st, *ret, spelled_in, scope, tu)) {
         return;
     }
     auto copy = std::make_unique<Node>();
@@ -2082,7 +2083,7 @@ void reread_function_typed_member(SymbolTable& st, const Node& member,
             return;
         }
         const Node& pt = *pd->children[0];
-        if (!copied_names_mean_the_same(st, pt, spelled_in, class_scope, tu)) {
+        if (!copied_names_mean_the_same(st, pt, spelled_in, scope, tu)) {
             return;
         }
         auto p = std::make_unique<Node>();
@@ -2118,6 +2119,7 @@ void visit_children(SymbolTable& st, const Node& node, Scope* current) {
             reread_value_paren_declarator(st, node, i, current);
             reread_cast_as_function_parameter(st, node, i, current);
             reread_call_as_declaration(st, node, i, current);
+            if (node.children[i]) reread_function_typed_declaration(st, *node.children[i], current);
             const std::size_t before = node.children.size();
             declare_elaborated_classes(st, node, i, current);
             // Each synthesized forward declaration was inserted AT `i`
@@ -2874,7 +2876,7 @@ void visit_class_body(SymbolTable& st, const Node& sd, const Declaration& decl, 
             // inner registers the Declaration; we find it via
             // member's ast_node by chasing through wrappers.
             // #2919 — a member of function type is a member function.
-            reread_function_typed_member(st, *member, class_scope);
+            reread_function_typed_declaration(st, *member, class_scope);
             const Node* registration_target = member.get();
             // Strip DeclModifierList wrappers — the inner declaration
             // is what carries the Declaration's `ast_node`. Stop at
