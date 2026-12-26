@@ -37329,11 +37329,26 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     NodePtr lhs = infer_type(*expr.children[0], st, scope, st.instance_registry());
     NodePtr rhs = infer_type(*expr.children[1], st, scope, st.instance_registry());
     const Declaration* target = lhs ? class_decl_for_type(*lhs, st, scope, st.instance_registry()) : nullptr;
-    if (!target || !rhs) return false;
+    const bool list = expr.children[1]->kind == NodeKind::InitList;
+    if (!target || (!rhs && !(throwing && list))) return false;
     const Declaration* selected = nullptr;
     PickProbe probe;
     (void)try_member_operator(st, {expr.children[0].get(), expr.children[1].get()},
         scope, "operator=", nullptr, nullptr, &probe, &selected, st.instance_registry());
+    if (throwing && list) {
+        // `x = {1}` makes an object for the implicit operator, and for one that takes the class; an `int` is
+        // the better conversion ([over.ics.list]).
+        const Node* const p = selected ? param_type_at(*selected, 0) : nullptr;
+        if (probe.undecided || probe.ambiguous || (selected && (selected->is_template || !p))) return false;
+        const Declaration* const taken = p ? class_decl_for_type(strip_cv_ref(*p), st, selected->owning_scope,
+                                                                st.instance_registry()) : target;
+        if (selected && (!taken || taken == target) && declared_throwing(*selected, st, nullptr)) return true;
+        bool waits = false;
+        const bool made = taken == target
+            && construction_nothrow(strip_cv_ref(*lhs), *expr.children[1], st, scope, &waits) == false;
+        if (waits) note_class_request_waited_for();
+        return made && !waits;
+    }
     // A class that declares no operator has the implicit ones alone, the copy
     // deleted by a declared move constructor or by a member ([class.copy.assign]/4,7).
     const auto implicit = selected || probe.undecided || probe.ambiguous

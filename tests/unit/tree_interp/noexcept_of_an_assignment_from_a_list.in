@@ -1,0 +1,39 @@
+// `x = {1}` copy-initializes the parameter of the operator ([expr.assign]/8): an object for the implicit
+// one, whose constructor may throw, and an `int` for a declared `operator=(int)`.
+struct Loud {
+    Loud() {}
+    Loud(int) {}
+    Loud(const Loud&) noexcept {}
+    Loud& operator=(const Loud&) noexcept { return *this; }
+};
+struct Quiet { Quiet() noexcept {} Quiet(int) noexcept {} };
+struct Holds { int a; Loud b; };
+struct QuietHolds { int a; Quiet b; };
+struct Takes { Takes& operator=(int) { return *this; } };
+struct QuietTakes { QuietTakes& operator=(int) noexcept { return *this; } };
+struct LoudMove { LoudMove() noexcept {} LoudMove& operator=(LoudMove&&) { return *this; } };
+template <class T> struct Box { Box(T) noexcept(sizeof(T) == 4) {} };
+
+Loud loud;
+Quiet quiet;
+Holds holds;
+QuietHolds quiet_holds;
+Takes takes;
+QuietTakes quiet_takes;
+LoudMove loud_move;
+Box<int> box(1);
+Box<char> char_box('a');
+int number;
+
+int main() {
+    if (noexcept(loud = {}) || noexcept(loud = {1})) return 50;
+    if (!noexcept(quiet = {}) || !noexcept(quiet = {1})) return 51;
+    if (noexcept(holds = {}) || noexcept(holds = {1, 2}) || !noexcept(holds = {1, loud})) return 52;
+    if (!noexcept(quiet_holds = {}) || !noexcept(quiet_holds = {1, 2})) return 53;
+    if (noexcept(takes = {}) || noexcept(takes = {1})) return 54;
+    if (!noexcept(quiet_takes = {}) || !noexcept(quiet_takes = {1})) return 55;
+    if (noexcept(loud_move = {})) return 56;
+    if (!noexcept(box = {1}) || noexcept(char_box = {'a'})) return 57;
+    if (!noexcept(number = {}) || !noexcept(number = {1})) return 58;
+    return 42;
+}
