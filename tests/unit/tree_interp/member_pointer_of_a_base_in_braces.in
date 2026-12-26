@@ -1,0 +1,29 @@
+// [conv.mem]/2, [over.ics.list]/9.1, [over.ics.rank]/3.2.5, /4.1, /4.4.5 — a
+// pointer to a member of a base becomes one to a member of the derived class,
+// in braces as without them, and the overloads are compared by that.
+struct A { int m = 1; };
+struct B : A {};
+struct D : B {};
+int q(int D::*) { return 1; }
+int q(const int D::* const&) { return 2; }
+int b(bool) { return 1; }
+int b(int D::*) { return 2; }
+int c(const int D::*) { return 1; }
+int c(int D::* const) { return 2; }
+int r(int D::*) { return 1; }
+int r(const int D::*&&) { return 2; }
+int n(int B::*) { return 1; }
+int n(int D::*) { return 2; }
+int only(const int D::*) { return 3; }
+int main() {
+    int A::* pm = &A::m;
+    if (q(&B::m) != 1 || q({&B::m}) != 1 || q({pm}) != 1) return 50;
+    if (b(&B::m) != 2 || b({&B::m}) != 2 || b({pm}) != 2) return 51;
+    if (c(&B::m) != 2 || c({&B::m}) != 2 || c({pm}) != 2) return 52;
+    if (r({&B::m}) != 1 || r({pm}) != 1) return 53;
+    if (n(&A::m) != 1 || n({&A::m}) != 1 || n({pm}) != 1) return 54;
+    if (only({pm}) != 3) return 55;
+    int D::* pd = &D::m;
+    if (n(pd) != 2 || n({pd}) != 2) return 56;
+    return 42;
+}

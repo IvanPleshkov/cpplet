@@ -7341,6 +7341,7 @@ struct StandardSequence {
     bool from_null = false;      // from a null pointer constant
     const Declaration* from_class = nullptr;   // derived-to-base, of the object
     const Declaration* to_class = nullptr;     // or of what the pointer points to
+    const Declaration* to_member_of = nullptr; // base-to-derived, of a pointer to member
     int reference = 0;           // 1 an lvalue reference, 2 an rvalue reference
     bool binds_rvalue = false;   // a temporary included
     bool binds_function = false;
@@ -7409,7 +7410,16 @@ StandardSequence convert_shapes(const TypeShape& from, const TypeShape& to, Symb
     }
     // (A literal `0` does not come here: `standard_sequence`.)
     if (from.pointer_to_member() && to.pointer_to_member()) {
-        if (!similar_shapes(from, to, st)) return s;   // [conv.mem], [conv.fctptr], or none
+        if (!similar_shapes(from, to, st)) {
+            // [conv.mem]/2: from a member of `B` to one of `D`, then the qualification.
+            const Declaration* const of = to.levels[0].of;
+            TypeShape same = from;
+            same.levels[0].of = of;
+            if (!class_derives(of, from.levels[0].of, st) || !similar_shapes(same, to, st)
+                || !qualification_converts(same, to, 1)) return s;   // [conv.fctptr], or none
+            s.to_member_of = of;
+            return viable(kRankConversion, false);
+        }
         if (!qualification_converts(from, to, 1)) return refused();
         return viable(same_inner_cv(from, to, 1) ? kRankExact : kRankCvAdjust,
                       same_inner_cv(from, to, 1));
@@ -7638,6 +7648,9 @@ int compare_standard_sequences(const StandardSequence& a, const StandardSequence
     if (a.to_class && b.to_class && a.to_class != b.to_class) {
         if (class_derives(a.to_class, b.to_class, st)) return -1;
         if (class_derives(b.to_class, a.to_class, st)) return 1;
+    } else if (a.to_member_of && b.to_member_of && a.to_member_of != b.to_member_of) {   // /4.4.5
+        if (class_derives(b.to_member_of, a.to_member_of, st)) return -1;
+        if (class_derives(a.to_member_of, b.to_member_of, st)) return 1;
     } else if (!a.to_class && !b.to_class && !a.to_void && band_a != 0 && a.rank != b.rank) {
         return a.rank < b.rank ? -1 : 1;                       // /4.2, /4.3
     }
