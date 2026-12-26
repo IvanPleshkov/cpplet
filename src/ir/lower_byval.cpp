@@ -865,7 +865,10 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
     if (param_t && param_t->kind == TypeKind::Struct && param_t->class_def) {
         return init_by_value_param(std::move(arg), param_t, src, cat);
     }
-    if (IrNodePtr fp = closure_to_fn_ptr_arg(arg, param_t, src)) return fp;
+    // An argument for `...` stays the closure it is.
+    if (param_t) {
+        if (IrNodePtr fp = closure_to_fn_ptr_arg(arg, param_t, src)) return fp;
+    }
     peel_forwarded_addrof(arg);
     return promote_integral_if_needed(param_t, to_rvalue(std::move(arg)), src);
 }

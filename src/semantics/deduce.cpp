@@ -2915,6 +2915,8 @@ static NodePtr member_operator_call(const Node& e, std::string_view name) {
     return call;
 }
 
+}  // namespace
+
 // A non-generic captureless closure has one concrete function-pointer
 // conversion. Unary + and * need that type before auto deduction.
 NodePtr closure_pointer_type(const Node& type, const Node& src,
@@ -2943,6 +2945,8 @@ NodePtr closure_pointer_type(const Node& type, const Node& src,
     ptr->children.push_back(std::move(ft));
     return ptr;
 }
+
+namespace {
 
 // #1983 r2 — copy a non-static member function's own cv / ref
 // qualifiers (FuncDef / FuncDecl: `keyword_id` = Const,

@@ -7610,6 +7610,7 @@ bool object_has_no_conversion_function(const Declaration& cls, bool is_const, Sy
                                        const Node* param = nullptr, const Scope* param_scope = nullptr,
                                        int depth = 0);
 bool verdict_is_closure_class(const Declaration* cls);
+const Declaration* closure_call_operator(const Declaration& cls);
 bool function_pointer_reaches_not(const Node& param, SymbolTable& st, const Scope* scope);
 int decided_standard_rank(int rank, const Node& arg, const Node& arg_type,
                           refbind::Category category, const Node& param, SymbolTable& st,
@@ -10811,6 +10812,15 @@ UserSequence user_sequence_of(const Node& arg, const Node& at, const Node& pt, S
     (void)user_conversion_exists(at, from, pt, to, st, scope,
         cat == refbind::Category::LValue, src_const, to_lref, false,
         &seq.conversion, false, &seq.second_rank, &seq.result_type, &seq.specialization);
+    // A closure has one conversion, known by its `operator()`.
+    if (!seq.conversion && from && !to && verdict_is_closure_class(from)) {
+        if (!user_conversion_exists(at, from, pt, to, st, scope, false, src_const, to_lref, false, nullptr, false,
+                                    &seq.second_rank, &seq.result_type)) return {};
+        seq.conversion = closure_call_operator(*from);
+        seq.target_reference = ps.is_ref;
+        if (seq.conversion && seq.result_type) seq.second = sequence_from_result(*seq.result_type, pt, st, scope, param_scope);
+        return seq;
+    }
     if (cat == refbind::Category::Unknown) {
         // #3041 — [over.ics.rank]/3.3 compares two
         // user-defined sequences through the conversion each one
@@ -14512,6 +14522,13 @@ bool verdict_is_closure_class(const Declaration* cls) {
     return cls->ast_node && cls->ast_node->kind == NodeKind::ClassDecl
         && cls->ast_node->lambda_pointer_conversion
                != LambdaPointerConversion::NotClosure;
+}
+
+// The `operator()` of a closure class.
+const Declaration* closure_call_operator(const Declaration& cls) {
+    const Scope* const body = cls.introduced_scope;
+    const auto* const hit = body ? body->find_direct(std::string_view("operator()")) : nullptr;
+    return hit && hit->size() == 1 ? (*hit)[0] : nullptr;
 }
 
 // `to`: one that yields what no standard conversion takes there is none either
@@ -35262,6 +35279,53 @@ static bool one_type_in_two_scopes(const Node& a, const Scope* sa, const Node& b
     }
 }
 
+// The pointer to function a captureless closure gives where a `to` is wanted. A generic one makes it
+// from the parameters of `to` ([expr.prim.lambda.closure]/9); a return type it has yet to deduce is
+// taken to be the wanted one.
+static NodePtr closure_function_pointer(const Node& from, const Declaration& cls, const Node& to, SymbolTable& st,
+                                        const Scope* scope) {
+    if (NodePtr plain = closure_pointer_type(from, from, st, scope, st.instance_registry())) return plain;
+    const Declaration* const op = closure_call_operator(cls);
+    if (!op || !op->is_template || !op->template_decl_node || !cls.ast_node
+        || cls.ast_node->lambda_pointer_conversion != LambdaPointerConversion::Available) return nullptr;
+    const Node* wanted = refbind::peel_ref_and_cv(&to);
+    if (wanted) wanted = ast_helpers::peel_cv(peel_type_alias_chain(wanted, st, scope, st.instance_registry()));
+    if (!wanted || wanted->kind != NodeKind::PointerType || wanted->children.empty() || !wanted->children[0])
+        return nullptr;
+    const Node* const signature = peel_type_alias_chain(wanted->children[0].get(), st, scope, st.instance_registry());
+    NodePtr made = function_type_of(*op, from);
+    if (!signature || signature->kind != NodeKind::FunctionType || signature->children.size() < 2 || !made) return nullptr;
+    std::unordered_set<std::string_view> names;
+    for (const auto& p : op->template_decl_node->children[0]->children)
+        if (p) names.insert(ast_helpers::template_param_name(*p));
+    const auto types_of = [](const Node& list, std::vector<Node*>& out) {
+        for (const auto& p : list.children) {
+            if (!p || p->kind != NodeKind::ParamDecl || p->children.empty() || !p->children[0]) return false;
+            out.push_back(p.get());
+        }
+        return true;
+    };
+    std::vector<Node*> parameters, given;
+    if (!types_of(*made->children[1], parameters) || !types_of(*signature->children[1], given)) return nullptr;
+    const bool pack = !parameters.empty() && parameters.back()->is_pack;
+    if (pack ? given.size() + 1 < parameters.size() : given.size() != parameters.size()) return nullptr;
+    SubstitutionMap mapping;
+    SubstitutionPackMap packs;
+    std::vector<NodePtr> storage;
+    for (std::size_t i = 0; i < given.size(); ++i) {
+        if (pack && i + 1 >= parameters.size()) break;   // each element is deduced from its own
+        if (!deduce_pattern_public(*parameters[i]->children[0], *given[i]->children[0], names, mapping, storage,
+                                   st.target_info(), false, &packs)) return nullptr;
+    }
+    NodePtr result = deep_copy(*wanted);
+    result->children[0] = deep_copy(*signature);
+    if (!pack && !type_contains_auto_anchor(*made->children[0])) {
+        SubstitutionResult returned = substitute(*made->children[0], mapping, packs, st.target_info());
+        if (returned.ok && returned.tree) result->children[0]->children[0] = std::move(returned.tree);
+    }
+    return result;
+}
+
 static bool select_user_conversion(const Node& from_type,
                             const Declaration* from_cls,
                             const Node& to_type,
@@ -35289,6 +35353,18 @@ static bool select_user_conversion(const Node& from_type,
         if (class_has_unfolded_operator_member(*from_cls)) return false;
         const Scope& cs = *from_cls->introduced_scope;
         const Scope* from_scope = scope ? scope : from_cls->owning_scope;
+        // The conversion of a closure to a pointer to function ([expr.prim.lambda.closure]/8), which
+        // the lowered class does not declare: a caller that asks for the function gets no answer here.
+        if (!to_cls && !selected_conversion && verdict_is_closure_class(from_cls)) {
+            if (NodePtr function = closure_function_pointer(from_type, *from_cls, to_type, st, from_scope)) {
+                const int second = to_lvalue_ref ? kRankIncompat
+                    : argument_standard_rank(*function, to_type, refbind::Category::PRValue, st, from_scope, from_scope);
+                if (second < 0) return false;
+                if (second_standard_rank) *second_standard_rank = second;
+                if (selected_result) *selected_result = std::move(function);
+                return true;
+            }
+        }
         struct Choice {
             const Declaration* decl = nullptr;
             NodePtr result;

@@ -1,0 +1,47 @@
+// A captureless closure converts to a pointer to function ([expr.prim.lambda.closure]/8): one
+// user-defined conversion, better than an ellipsis, and compared by what follows it when two
+// parameters are reached by it ([over.ics.rank]/3.3).
+int one(int (*f)(int)) { return f(1); }
+int one(...) { return 100; }
+int two(int (*f)(int)) { return f(2); }
+int two(int (*f)(int, int)) { return f(2, 2); }
+int three(bool) { return 100; }
+int three(int (*f)(int)) { return f(3); }
+template <class D> int with(int (*f)(int), D* d) { return f(*d); }
+template <class D> int of_two(int (*f)(int), D d) { return f(d); }
+template <class D> int of_two(int (*f)(int, int), D d) { return f(d, d); }
+template <class D> int beside_bool(bool, D) { return 100; }
+template <class D> int beside_bool(int (*f)(int), D d) { return f(d); }
+template <class D> int by_reference(int (*const& f)(int), D d) { return f(d); }
+
+struct Taker {
+    int got = 0;
+    Taker(const char*) : got(100) {}
+    Taker(int (*f)(int)) : got(f(4)) {}
+    Taker& operator=(long) { got = 100; return *this; }
+    Taker& operator=(int (*f)(int)) { got = f(5); return *this; }
+    template <class D> int apply(int (*f)(int), D* d) { return f(*d) + got; }
+    int operator()(int (*f)(int)) const { return f(got); }
+    int operator()(...) const { return 100; }
+};
+
+int main() {
+    const auto plus = [](int k) { return k + 1; };
+    if (one(plus) != 2 || one([](int k) { return k + 1; }) != 2) return 50;
+    if (two(plus) != 3 || two([](int a, int b) { return a * b; }) != 4) return 51;
+    if (three([](int k) { return k + 1; }) != 4) return 52;
+    int n = 41;
+    if (with([](int k) { return k + 1; }, &n) != 42 || with(plus, &n) != 42) return 53;
+    if (of_two(plus, 1) != 2 || of_two([](int a, int b) { return a + b; }, 4) != 8) return 54;
+    if (beside_bool([](int k) { return k + 1; }, 5) != 6) return 55;
+    if (by_reference([](int k) { return k + 1; }, 6) != 7) return 56;
+    Taker t([](int k) { return k + 1; });
+    if (t.got != 5) return 57;
+    t = [](int k) { return k + 1; };
+    if (t.got != 6) return 58;
+    if (t.apply([](int k) { return k + 1; }, &n) != 48) return 59;
+    if (t([](int k) { return k * 7; }) != 42) return 60;
+    int c = 1;
+    if (one([&c](int k) { return k + c; }) != 100) return 61;
+    return 42;
+}
