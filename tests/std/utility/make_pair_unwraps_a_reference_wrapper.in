@@ -1,0 +1,16 @@
+// [pairs.spec]/1: `make_pair(std::ref(i), 'c')` is a `pair<int&, char>`.
+#include <functional>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
+int main() {
+    int i = 5;
+    auto s = std::make_pair(std::ref(i), 'c');
+    static_assert(std::is_same_v<decltype(s), std::pair<int&, char>>);
+    s.first = 11;
+    if (i != 11) return 50;
+    static_assert(std::is_same_v<decltype(std::make_pair("ab", std::cref(i))), std::pair<const char*, const int&>>);
+    static_assert(std::is_same_v<decltype(std::make_tuple(std::ref(i), i)), std::tuple<int&, int>>);
+    return 42;
+}

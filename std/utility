@@ -266,8 +266,8 @@ operator<=>(const pair<T1, T2>& x, const pair<T1, T2>& y) {
 
 // https://en.cppreference.com/w/cpp/utility/pair/make_pair
 template<class T1, class T2>
-constexpr pair<decay_t<T1>, decay_t<T2>> make_pair(T1&& t, T2&& u) {
-    return pair<decay_t<T1>, decay_t<T2>>(static_cast<T1&&>(t), static_cast<T2&&>(u));
+constexpr pair<unwrap_ref_decay_t<T1>, unwrap_ref_decay_t<T2>> make_pair(T1&& t, T2&& u) {
+    return pair<unwrap_ref_decay_t<T1>, unwrap_ref_decay_t<T2>>(static_cast<T1&&>(t), static_cast<T2&&>(u));
 }
 
 template<class T1, class T2>
