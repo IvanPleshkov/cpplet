@@ -26599,14 +26599,14 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
         && node.children[0]) {
         const Node& ret_t = *node.children[0];
         if (ret_t.kind == NodeKind::BuiltinType) return;
-        const Scope* body_scope = here;
-        std::vector<Node*> work;
+        std::vector<std::pair<Node*, const Scope*>> work;   // with the innermost block around it
         for (std::size_t i = 3; i < node.children.size(); ++i) {
-            if (node.children[i]) work.push_back(node.children[i].get());
+            if (node.children[i]) work.push_back({node.children[i].get(), here});
         }
         while (!work.empty()) {
-            Node* n = work.back();
+            auto [n, at] = work.back();
             work.pop_back();
+            if (const Scope* const own = st.scope_for(n)) at = own;
             if (n->kind == NodeKind::LambdaExpr
                 || n->kind == NodeKind::ClassDecl
                 || n->kind == NodeKind::FuncDef) {
@@ -26614,12 +26614,11 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
             }
             if (n->kind == NodeKind::ReturnStmt && !n->children.empty()
                 && n->children[0]) {
-                if (const Scope* s = st.scope_for(n)) body_scope = s;
-                NamesInInitializer{st, registry, diagnostics, body_scope}.select(*n->children[0], ret_t, here);
+                NamesInInitializer{st, registry, diagnostics, at}.select(*n->children[0], ret_t, here);
                 continue;
             }
             for (auto& c : n->children) {
-                if (c) work.push_back(c.get());
+                if (c) work.push_back({c.get(), at});
             }
         }
         return;

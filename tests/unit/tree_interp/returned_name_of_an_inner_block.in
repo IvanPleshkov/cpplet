@@ -1,0 +1,56 @@
+// [basic.scope.block], [stmt.return]/2: `return r;` in an inner block returns what `r` is there, also where
+// a function outside has the same name.
+using F = int (*)(int);
+int other(int n) { return n + 1; }
+int next(int n) { return n + 2; }
+int r(int n) { return n + 100; }
+template <class T> T r(T* p) { return *p; }
+
+F in_an_if(bool b) { if (b) { F r = other; return r; } return r; }
+F in_a_loop() { for (int i = 0; i < 3; ++i) { F r = i ? next : other; if (i == 1) return r; } return nullptr; }
+F of_a_header(int n) {
+    if (F r = other; n == 0) return r;
+    else if (n == 1) { return r; }
+    for (F r = next; n == 2;) return r;
+    while (F r = other) { if (n == 3) return r; break; }
+    switch (F r = next; n) { case 4: return r; }
+    return r;
+}
+F of_a_handler() { try { throw static_cast<F>(other); } catch (F r) { return r; } }
+F behind_an_inner_block() { { F r = other; if (!r) return r; } return r; }
+F in_a_lambda() { return [](bool b) -> F { if (b) { F r = next; return r; } return r; }(true); }
+template <class T> T in_a_template(bool b) { if (b) { T r = other; return r; } return r; }
+
+struct Text {
+    int k;
+    Text(const int* p) : k(*p) {}
+    Text(F f) : k(f(0)) {}
+    Text(const Text& o) : k(o.k) {}
+};
+Text object(bool b) { int n = 42; if (b) { Text r(&n); return r; } return other; }
+
+template <class C> struct S {
+    C* p;
+    S(C* p, int = 0) : p(p) {}
+    S(const S& o) : p(o.p) {}
+};
+char star[2] = {'*', 0};
+S<char> of_an_instance(bool b) { if (b) { S<char> r(star); return r; } return star + 1; }
+
+int main() {
+    if (in_an_if(true)(1) != 2 || in_an_if(false)(1) != 101) return 50;
+    if (in_a_loop()(1) != 3) return 51;
+    if (of_a_header(0)(1) != 2) return 52;
+    if (of_a_header(1)(1) != 2) return 53;
+    if (of_a_header(2)(1) != 3) return 54;
+    if (of_a_header(3)(1) != 2) return 55;
+    if (of_a_header(4)(1) != 3) return 56;
+    if (of_a_header(5)(1) != 101) return 57;
+    if (of_a_handler()(1) != 2) return 58;
+    if (behind_an_inner_block()(1) != 101) return 59;
+    if (in_a_lambda()(1) != 3) return 60;
+    if (in_a_template<F>(true)(1) != 2 || in_a_template<F>(false)(1) != 101) return 61;
+    if (object(true).k != 42 || object(false).k != 1) return 62;
+    if (*of_an_instance(true).p != '*' || *of_an_instance(false).p != 0) return 63;
+    return 42;
+}
