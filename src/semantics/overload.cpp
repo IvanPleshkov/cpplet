@@ -32690,7 +32690,13 @@ struct ArgumentSequence {
     bool to_list = false;        // a list converts to a `std::initializer_list`
     bool ellipsis = false;       // `...` takes it
     bool ambiguous = false;      // by two conversion functions ([over.best.ics.general]/10)
+    bool deleted = false;        // `conversion` is a deleted constructor
 };
+
+// The deleted constructor that the implicit conversion of `arg`, of the type `at`, to a parameter
+// of the type `pt` selects ([over.best.ics.general]/2), or null.
+const Declaration* deleted_converting_constructor(const Node& arg, const Node& at, const Node& pt, SymbolTable& st,
+                                                  const Scope* scope, const Scope* param_scope);
 
 ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& pt, SymbolTable& st,
                                    const Scope* scope, const Scope* param_scope);
@@ -32774,10 +32780,12 @@ ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& 
         out.standard.state = StandardSequence::State::Viable;
         return out;
     }
-    if (!user.conversion || !user.conversion->ast_node) return out;
-    const NodeKind kind = user.conversion->ast_node->kind;
+    const Declaration* const conversion = user.conversion
+        ? user.conversion : deleted_converting_constructor(arg, at, *param, st, scope, param_scope);
+    if (!conversion || !conversion->ast_node) return out;
+    const NodeKind kind = conversion->ast_node->kind;
     const bool constructor = kind == NodeKind::CtorDef || kind == NodeKind::CtorDecl;
-    if (user.conversion->is_template && !constructor && user.specialization.empty()) return out;
+    if (conversion->is_template && !constructor && user.specialization.empty()) return out;
     if (constructor) {
         const Node* const made = refbind::peel_ref_and_cv(param);
         if (made) out.standard = sequence_from_result(*made, *param, st, param_scope, param_scope);
@@ -32788,8 +32796,9 @@ ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& 
         out.standard = {};
         return out;
     }
-    out.conversion = user.conversion;
+    out.conversion = conversion;
     out.specialization = user.specialization;
+    out.deleted = !user.conversion;
     return out;
 }
 
@@ -32999,14 +33008,33 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
         NodePtr signature;
         if (d->is_template) {
             bool undecided = false, constraint_undecided = false, fails = false;
-            const bool deduced = (receiver || callee || ranked) && !decl_has_c_ellipsis(*d)
-                && rank_template_candidate(*d, given, st, scope, nullptr, made.template_mapping,
-                                           made.template_pack_mapping, made.mapping_storage, nullptr, nullptr,
-                                           &undecided, nullptr, &constraint_undecided, nullptr,
-                                           &fails) != kRankIncompat
-                && !undecided && !constraint_undecided;
-            if (fails && !undecided && !constraint_undecided) continue;
+            bool deduced = false;
+            const bool asked = (receiver || callee || ranked) && !decl_has_c_ellipsis(*d);
+            if (asked)
+                deduced = rank_template_candidate(*d, given, st, scope, nullptr, made.template_mapping,
+                                                  made.template_pack_mapping, made.mapping_storage, nullptr, nullptr,
+                                                  &undecided, nullptr, &constraint_undecided, nullptr,
+                                                  &fails) != kRankIncompat;
+            if (undecided || constraint_undecided) deduced = false;
+            else if (fails) continue;
             made.template_decl = d;
+            // `f(W<T>&&)` deduces `T` from a const object, which it does not bind.
+            if (asked && !deduced && !undecided && !constraint_undecided) {
+                bool refuses = false;
+                NodePtr type;
+                for (std::size_t i = 0; !refuses && i < given.size(); ++i) {
+                    const std::size_t written = i + (c.of_object ? 1 : 0);
+                    const NodePtr& from = arg_types[c.reversed ? args.size() - 1 - written : written];
+                    const Node* const pt = from && given[i]->kind != NodeKind::InitList
+                        ? chosen_param_type(made, i, st, type) : nullptr;
+                    refuses = pt && pt->kind == NodeKind::ReferenceType
+                        && reference_param_refuses_argument(
+                               *pt, *from,
+                               known_argument_category(*given[i], *from, view_deduced_type(*from, st, scope), st, scope),
+                               st, scope, d->owning_scope);
+                }
+                if (refuses) continue;
+            }
             const bool read = deduced && !given.empty() && chosen_param_type(made, given.size() - 1, st, signature);
             if (signature) signatures.push_back(std::move(signature));
             if (!read) {
@@ -33109,10 +33137,11 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
         if (viable[x].rewritten != viable[y].rewritten) return viable[y].rewritten;   // /2.8, /2.9
         return viable[y].reversed && !viable[x].reversed;
     };
-    // Nor is one called with an ambiguous conversion of an argument.
+    // Nor is one called with an ambiguous conversion of an argument, or by a deleted constructor.
     const auto refused_as_best = [&](std::size_t x) {
         return (barred && barred(viable[x].decl))
-            || std::any_of(sequences[x].begin(), sequences[x].end(), [](const ArgumentSequence& a) { return a.ambiguous; });
+            || std::any_of(sequences[x].begin(), sequences[x].end(), [](const ArgumentSequence& a) {
+                   return a.ambiguous || a.deleted; });
     };
     for (std::size_t x = 0; x < viable.size(); ++x) {
         bool best = true;
@@ -36451,6 +36480,27 @@ bool user_conversion_exists(const Node& from_type, const Declaration* from_cls, 
                                   allow_explicit, selected_conversion, ranking, second_standard_rank, selected_result,
                                   specialization_identity, undecided, nullptr);
 }
+
+namespace {
+
+const Declaration* deleted_converting_constructor(const Node& arg, const Node& at, const Node& pt, SymbolTable& st,
+                                                  const Scope* scope, const Scope* param_scope) {
+    const Declaration* const from = class_decl_for_type(at, st, scope, st.instance_registry());
+    const Declaration* const to = class_decl_for_type(pt, st, param_scope, st.instance_registry());
+    const refbind::Category category = arg_category(arg, &at, st, scope);
+    if (!to || category == refbind::Category::Unknown) return nullptr;
+    const ProbeRefShape shape = probe_ref_shape(pt);
+    const Declaration *selected = nullptr, *refused = nullptr;
+    (void)select_user_conversion(at, from, pt, to, st, scope, category == refbind::Category::LValue,
+                                 (top_cv_quals(at) & kCvConst) != 0,
+                                 shape.is_ref && !shape.is_const && !shape.is_rvalue_ref, /*allow_explicit=*/false,
+                                 &selected, /*ranking=*/false, nullptr, nullptr, nullptr, nullptr, &refused);
+    const Node* const made = refused ? refused->ast_node : nullptr;
+    return !selected && decl_is_deleted(refused) && made
+            && (made->kind == NodeKind::CtorDef || made->kind == NodeKind::CtorDecl) ? refused : nullptr;
+}
+
+}  // namespace
 
 ConstructorRival converting_ctor_rival(const Declaration& fn, const Node& from_type,
                                        const Declaration& from_cls, const Declaration& to_cls,

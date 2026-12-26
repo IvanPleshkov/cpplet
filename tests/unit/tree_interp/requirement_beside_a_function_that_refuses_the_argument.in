@@ -1,0 +1,43 @@
+// [expr.prim.req]: a call with two equally good functions, or with a best
+// function whose argument needs a deleted constructor, is refused. A
+// function that does not take the argument changes neither.
+struct FromChar { FromChar() {} FromChar(char) = delete; };
+struct FromPointer {
+    int a = 1;
+    FromPointer() {}
+    template <class T> FromPointer(T*) : a(3) {}
+    FromPointer(char) = delete;
+};
+template <class T> struct Box { Box() {} };
+struct FromBox { FromBox(Box<char>) {} };
+struct FromAll { template <class T> FromAll(T&&) {} };
+
+int f(FromChar&&) { return 1; }
+int f(const FromChar&, int = 0) { return 2; }
+int g(FromPointer&&) { return 1; }
+int g(const FromPointer&) { return 2; }
+int h(FromBox) { return 1; }
+int h(const FromBox&) { return 2; }
+template <class T> int h(Box<T>&&) { return 3; }
+int k(FromAll) { return 1; }
+int k(const FromAll&) { return 2; }
+template <class T> int k(Box<T>&&) { return 3; }
+
+template <class T> concept F = requires(T&& t) { f(static_cast<T&&>(t)); };
+template <class T> concept G = requires(T&& t) { g(static_cast<T&&>(t)); };
+template <class T> concept H = requires(T&& t) { h(static_cast<T&&>(t)); };
+template <class T> concept K = requires(T&& t) { k(static_cast<T&&>(t)); };
+
+int main() {
+    if (F<double>) return 50;
+    if (F<char>) return 51;
+    if (G<double>) return 52;
+    if (H<const Box<char>>) return 53;
+    if (K<const Box<char>>) return 54;
+    if (!F<FromChar>) return 55;
+    if (!G<int*>) return 56;
+    if (!H<Box<char>>) return 57;
+    if (!K<Box<char>>) return 58;
+    if (h(Box<char>()) != 3) return 59;
+    return 42;
+}
