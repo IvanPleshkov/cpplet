@@ -1,0 +1,14 @@
+// [over.ics.rank]: no conversion of `nullptr` to a pointer is better than another, and
+// `0` to `bool` is a conversion like the one to a pointer.
+int f(int*) { return 1; }
+int f(char* const&) { return 2; }
+int g(int*) { return 1; }
+int g(const int*) { return 2; }
+int h(int*) { return 1; }
+int h(bool) { return 2; }
+int main() {
+    int a = f(nullptr);
+    int b = g(nullptr);
+    int c = h(0);
+    return a + b + c;
+}

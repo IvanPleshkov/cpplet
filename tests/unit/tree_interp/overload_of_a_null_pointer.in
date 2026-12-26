@@ -1,0 +1,46 @@
+// [conv.ptr]/1, [over.ics.rank]: `nullptr` and `0` convert to each pointer type equally well,
+// to a reference to a const pointer too, so another argument or the object decides.
+struct W {};
+struct C { int m; };
+struct Q {
+    int operator,(int*) const { return 1; }
+    int operator,(W* const&) { return 2; }
+    int operator==(int*) const { return 1; }
+    int operator==(const char* const&) { return 2; }
+    int f(int*) const { return 1; }
+    int f(void* const&) { return 2; }
+    int member(int*) const { return 1; }
+    int member(int C::* const&) { return 2; }
+    int function(int*) const { return 1; }
+    int function(int (*const&)()) { return 2; }
+    int number(char*) const { return 1; }
+    int number(bool) { return 2; }
+};
+int second(int*, long) { return 1; }
+int second(char* const&, int) { return 2; }
+int first(int*, int*) { return 1; }
+int first(const int*, long*) { return 2; }
+int binds(int* const&) { return 1; }
+int binds(int*&&) { return 2; }
+int binds_const(int* const&) { return 1; }
+int binds_const(const int*&&) { return 2; }
+int lvalue(int*&) { return 1; }
+int lvalue(...) { return 2; }
+struct Null { operator decltype(nullptr)() const { return nullptr; } };
+int result(int* const&) { return 1; }
+int result(...) { return 2; }
+
+int main() {
+    Q q;
+    const Q c;
+    int i = 0;
+    int by_comma = i == 0 ? q, nullptr : 0;
+    if (by_comma != 2 || (c, nullptr) != 1 || (q == nullptr) != 2) return 50;
+    if (q.f(nullptr) != 2 || q.f(0) != 2 || c.f(nullptr) != 1) return 51;
+    if (q.member(nullptr) != 2 || q.function(nullptr) != 2) return 52;
+    if (q.number(0) != 2 || c.number(0) != 1) return 53;
+    if (second(nullptr, 1) != 2 || second(0, 1L) != 1 || first(&i, nullptr) != 1) return 54;
+    if (binds(nullptr) != 2 || binds(0) != 2 || binds_const(nullptr) != 2) return 55;
+    if (lvalue(nullptr) != 2 || result(Null()) != 1) return 56;
+    return 42;
+}

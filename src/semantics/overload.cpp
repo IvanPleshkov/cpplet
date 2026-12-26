@@ -7254,6 +7254,7 @@ struct StandardSequence {
     bool identity = true;        // but for an lvalue transformation
     bool to_bool = false;        // from a pointer
     bool to_void = false;
+    bool from_null = false;      // from a null pointer constant
     const Declaration* from_class = nullptr;   // derived-to-base, of the object
     const Declaration* to_class = nullptr;     // or of what the pointer points to
     int reference = 0;           // 1 an lvalue reference, 2 an rvalue reference
@@ -7297,8 +7298,10 @@ StandardSequence convert_shapes(const TypeShape& from, const TypeShape& to, Symb
     };
     if (to.array() || to.function()) return refused();
     if (from.builtin(KeywordId::Nullptr) || to.builtin(KeywordId::Nullptr)) {
-        return from.builtin(KeywordId::Nullptr) && to.builtin(KeywordId::Nullptr)
-            ? viable(kRankExact, true) : s;   // a null pointer constant
+        if (from.builtin(KeywordId::Nullptr) && to.builtin(KeywordId::Nullptr)) return viable(kRankExact, true);
+        if (!to.pointer() && !to.pointer_to_member()) return s;
+        s.from_null = true;   // one conversion, to a pointer to const too ([conv.ptr]/1)
+        return viable(kRankConversion, false);
     }
     if (from.builtin(KeywordId::Void) || to.builtin(KeywordId::Void)) return s;
     if (from.levels.size() == 1 && from.is_class) {
@@ -7455,16 +7458,18 @@ StandardSequence standard_sequence_of(const TypeShape& source, refbind::Category
 }
 
 // `arg_type` is the type of the expression `arg`.
+bool null_pointer_constant_for(const Node& arg, const Node& param, SymbolTable& st,
+                               const Scope* param_scope, const InstanceRegistry* registry);
 StandardSequence standard_sequence(const Node& arg, const Node& arg_type,
                                    refbind::Category category, const Node& param,
                                    SymbolTable& st, const Scope* scope,
                                    const Scope* param_scope) {
     const Node* e = ast_helpers::peel_parens(&arg);
     if (!e || e->kind == NodeKind::InitList) return {};
-    if (ast_helpers::is_zero_literal(*e)) {
-        // A null pointer constant where the parameter is no `int` ([conv.ptr]/1).
-        const Node* const to = refbind::peel_ref_and_cv(&param);
-        if (!to || to->kind != NodeKind::BuiltinType || to->keyword_id != KeywordId::Int) return {};
+    if (null_pointer_constant_for(*e, param, st, param_scope ? param_scope : scope, st.instance_registry())) {
+        const std::optional<TypeShape> null = type_shape(*nullptr_t_builtin_node(), st, scope);
+        return null ? standard_sequence_of(*null, refbind::Category::PRValue, param, st, scope,
+                                           param_scope ? param_scope : scope) : StandardSequence{};
     }
     NodePtr literal;
     const Node* at = &arg_type;
@@ -7519,10 +7524,7 @@ StandardSequence sequence_from_result(const Node& result, const Node& param, Sym
     // converts to a pointer and to no number ([conv.ptr]/1), nor implicitly to `bool`
     // ([conv.bool]/1).
     const bool from_null = from->builtin(KeywordId::Nullptr), to_null = to->builtin(KeywordId::Nullptr);
-    if (from_null && to->pointer()) {
-        s.state = StandardSequence::State::Viable;
-        s.rank = kRankConversion;
-    } else if ((from_null && to->scalar_core() && !to_null)
+    if ((from_null && to->scalar_core() && !to_null)
                || (!from_null && !from_class && !from->builtin(KeywordId::Void)
                    && (to_null || (from->scalar_core() && to->pointer())))) {
         s.state = StandardSequence::State::NotViable;
@@ -7552,7 +7554,7 @@ int compare_standard_sequences(const StandardSequence& a, const StandardSequence
     }
     if (band_a == 0 && a.identity != b.identity) return a.identity ? -1 : 1;   // /3.2.1
     const bool similar = similar_shapes(a.yields, b.yields, st);
-    if (similar) {                                             // /3.2.5
+    if (similar && !a.from_null) {                             // /3.2.5
         const std::size_t first = a.yields.inner();
         if (!same_inner_cv(a.yields, b.yields, first)) {
             if (qualification_converts(a.yields, b.yields, first)) return -1;

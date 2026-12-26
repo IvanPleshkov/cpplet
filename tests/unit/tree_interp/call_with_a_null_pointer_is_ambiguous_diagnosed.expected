@@ -1,0 +1,3 @@
+<unknown>:10:13: error: call to function 'f' is ambiguous (no candidate has the best argument conversions)
+<unknown>:11:13: error: call to function 'g' is ambiguous (no candidate has the best argument conversions)
+<unknown>:12:13: error: call to function 'h' is ambiguous (no candidate has the best argument conversions)
