@@ -27562,10 +27562,13 @@ bool probe_construct(const Node& target_type,
             // same predicate's lvalue-reference arm ([over.match.ref],
             // 5.1.2); a reference to const the converted value, directly
             // or through a temporary (5.3, 5.4.1); an rvalue reference
-            // never an lvalue result (5.4.4). A volatile-qualified
-            // reference does not bind a temporary (5.2) — not read here.
+            // never an lvalue result (5.4.4). A volatile-qualified lvalue
+            // reference does not bind a temporary (5.3) — not read here.
             const ProbeRefShape to_shape = probe_ref_shape(target_type);
-            if (require_trivial || (to_shape.is_ref && to_shape.is_volatile)) {
+            // Direct-initialization alone makes a `bool` of a null pointer ([dcl.init.general]/16.8).
+            if (t->kind == NodeKind::BuiltinType && t->keyword_id == KeywordId::Bool && !to_shape.is_ref && !copy_init
+                && src->kind == NodeKind::BuiltinType && src->keyword_id == KeywordId::Nullptr) return true;
+            if (require_trivial || (to_shape.is_ref && !to_shape.is_rvalue_ref && to_shape.is_volatile)) {
                 return false;
             }
             const Declaration* conversion = nullptr;
@@ -27584,6 +27587,11 @@ bool probe_construct(const Node& target_type,
                     if (!result) return false;
                     const ProbeRefShape returned = probe_ref_shape(*result);
                     if (returned.is_ref && !returned.is_rvalue_ref) return false;
+                    // An object of the type itself is not bound with fewer qualifiers.
+                    const Node* const of = unwrap_type_for_probe(result.get());
+                    if (returned.is_ref && of && ((returned.is_volatile && !to_shape.is_volatile)
+                                                  || (returned.is_const && !to_shape.is_const))
+                        && same_canonical_type(*of, *t, st.target_info())) return false;
                 }
             }
             // The built-in copy of the converted value never throws.

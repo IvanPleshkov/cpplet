@@ -1,0 +1,19 @@
+// `bool(nullptr)` is a direct initialization alone ([conv.bool]/1, [dcl.init.general]/16.8), and a
+// `volatile int&&` binds the `int` that a class converts to ([dcl.init.ref]/5.3).
+using N = decltype(nullptr);
+template <class T> T&& dv() noexcept;
+struct Value { operator int(); };
+struct Moved { operator volatile int&&(); };
+template <class T, class U> concept Makes = requires { T(dv<U>()); };
+template <class T, class U> concept Casts = requires { static_cast<T>(dv<U>()); };
+
+int main() {
+    if (!__is_constructible(bool, N) || !__is_constructible(bool, N&) || !__is_constructible(const bool, const N&)) return 50;
+    if (__is_convertible(N, bool) || __is_constructible(int, N) || __is_assignable(bool&, N)) return 51;
+    if (!Makes<bool, N> || !Casts<bool, N> || Makes<char, N>) return 52;
+    if (!__is_constructible(volatile int&&, Value) || !__is_convertible(Value, volatile int&&)) return 53;
+    if (__is_constructible(volatile int&, Value) || !__is_constructible(int&&, Value)) return 54;
+    if (!__is_constructible(volatile int&&, Moved) || __is_constructible(int&&, Moved)) return 55;
+    if (!__is_constructible(const volatile int&&, Moved) || !__is_constructible(int, Moved)) return 56;
+    return 42;
+}
