@@ -12071,6 +12071,32 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             }
         }
     }
+    // The better of two conversions is no order: `f(const X&)` loses to `template <class T> f(T&)`, this
+    // to `template <class T> f(Bx<T>)`, and this, a template, to the first. The best function is better than
+    // each of the others ([over.match.best.general]/3), those that lost to a third one included.
+    std::vector<char> loses_to_a_dropped_one;
+    for (std::size_t i : maximal) {
+        const auto beats = [&](std::size_t j) {
+            const Declaration &d = *survivors[j].decl, &m = *survivors[i].decl;
+            if (survivors[j].ranks.size() != survivors[i].ranks.size() || d.is_specialization
+                || (!survivors[i].is_template && !m.is_specialization)) return false;
+            for (std::size_t pos = 0; pos < survivors[i].ranks.size(); ++pos)
+                if (compare_ics(j, i, pos) != 0) return false;
+            if (!survivors[j].is_template) return true;
+            if (!survivors[i].is_template || !d.template_decl_node || !m.template_decl_node) return false;
+            const auto more_specialized = [&](const Declaration& x, const Declaration& y) {
+                return is_more_specialized(*x.template_decl_node, *y.template_decl_node, st.target_info(),
+                                           static_cast<std::size_t>(n_args),
+                                           survivors[i].pack_elements_ranked && survivors[j].pack_elements_ranked);
+            };
+            return more_specialized(d, m)
+                || (!more_specialized(m, d) && templates_have_other_parameters(m, d, st.target_info()));
+        };
+        bool loses = false;
+        for (std::size_t j = 0; maximal.size() < survivors.size() && !loses && j < survivors.size(); ++j)
+            loses = std::find(maximal.begin(), maximal.end(), j) == maximal.end() && beats(j);
+        loses_to_a_dropped_one.push_back(loses);
+    }
     std::vector<Candidate> maximal_candidates;
     for (std::size_t k : maximal) maximal_candidates.push_back(std::move(survivors[k]));
     survivors = std::move(maximal_candidates);
@@ -12205,11 +12231,17 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         }
         specializations = std::move(kept);
     }
+    const auto is_beaten = [&](std::size_t i) {
+        if (loses_to_a_dropped_one[i] && probe) probe->ambiguous = true;
+        return loses_to_a_dropped_one[i] != 0;
+    };
     if (user_written.empty() && specializations.size() == 1) {
+        if (is_beaten(specializations.front())) return none;
         return make_concrete(survivors[specializations.front()]);
     }
     if (user_written.empty() && specializations.empty()) {
         if (templates.size() == 1) {
+            if (is_beaten(templates.front())) return none;
             return make_template(survivors[templates.front()]);
         }
         if (templates.size() > 1) {
@@ -12250,6 +12282,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                 }
             }
             if (winner != SIZE_MAX) {
+                if (is_beaten(winner)) return none;
                 return make_template(survivors[winner]);
             }
             // Tier 5 — constraint-based tie-break. Patterns are
@@ -12297,6 +12330,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                 }
             }
             if (cwinner != SIZE_MAX) {
+                if (is_beaten(cwinner)) return none;
                 return make_template(survivors[cwinner]);
             }
             // refbind S2 — no tie-break decided and partial ordering

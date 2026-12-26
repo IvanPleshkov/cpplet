@@ -1,0 +1,45 @@
+// [over.match.best.general]/3: the best viable function is better than every other one, also than one that
+// lost to a third. `f(const Bx&)` loses to `f(T&, U&)` by the conversion, this to `f(Bx<T>, Bx<U>)` as less
+// specialized, and this, a template, to the first: the call is ambiguous.
+template <class T> T&& dv() noexcept;
+namespace y {
+template <class T> struct Bx { friend int a(const Bx&, const Bx&) { return 1; } T t; };
+template <class T, class U> void a(Bx<T>, Bx<U>) {}
+
+template <class T> void b(T&) = delete;
+template <class T> void b(Bx<T>) {}
+int b(const Bx<int>&) { return 1; }
+}
+using y::Bx;
+template <class T, class U> void a(T&, U&) = delete;
+
+template <class T> int c(const Bx<T>&, const Bx<T>&) { return 1; }
+template <class T, class U> void c(T&&, U&&) {}
+template <class T> void c(T, T) {}
+
+// Without the first the third is the best.
+template <class T> int d(Bx<T>) { return 42; }
+template <class T> void d(T&) {}
+// Nor is there a circle where the first takes the object as well as the second.
+int e(Bx<int>&) { return 42; }
+template <class T> void e(Bx<T>) {}
+template <class T> void e(T&) {}
+
+template <class T> concept A = requires { a(dv<T>(), dv<T>()); };
+template <class T> concept B = requires { b(dv<T>()); };
+template <class T> concept C = requires { c(dv<T>(), dv<T>()); };
+template <class T> concept D = requires { d(dv<T>()); };
+template <class T> concept E = requires { e(dv<T>()); };
+
+int main() {
+    using X = Bx<int>;
+    if (A<X&> || !A<const X&> || A<int&>) return 50;
+    if (B<X&> || !B<const X&> || B<int*&>) return 51;
+    if (C<X&> || !C<const X&> || !C<int&>) return 52;
+    if (!D<X&> || !E<X&>) return 53;
+    X x{1};
+    const X k{1};
+    if (a(k, k) != 1 || b(k) != 1) return 54;
+    if (d(x) != 42) return 55;
+    return e(x);
+}
