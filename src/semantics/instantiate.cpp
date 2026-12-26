@@ -14355,8 +14355,15 @@ Instance* materialize_one(const Node& template_decl,
     // body using effective_pack_mapping; the per-method PackExpansion
     // references in bodies have been pre-substituted inline by
     // walking each method with its own combined map.
-    // The members of a nested class (`struct N { void f(A... a); };`) the same.
-    const std::function<void(Node&)> expand_members = [&](Node& cls) {
+    // The members of a nested class (`struct N { void f(A... a); };`) and of a class within a function the same.
+    std::function<void(Node&)> expand_members;
+    const std::function<void(Node&)> expand_local_classes = [&](Node& n) {
+        for (auto& c : n.children) {
+            if (c && c->kind == NodeKind::ClassDecl) expand_members(*c);
+            else if (c) expand_local_classes(*c);
+        }
+    };
+    expand_members = [&](Node& cls) {
         Node* class_body = nullptr;
         for (auto& c : cls.children) {
             if (c && c->kind == NodeKind::ClassBody) {
@@ -14405,6 +14412,7 @@ Instance* materialize_one(const Node& template_decl,
                     params_idx = 1;
                 }
                 if (params_idx == SIZE_MAX) continue;
+                expand_local_classes(*fn_node);
                 // Per-method local pack mapping starts from the
                 // outer class's mapping. Mutates `fn_node` in place
                 // (expanding its pack ParamDecls) and records the
@@ -14435,6 +14443,7 @@ Instance* materialize_one(const Node& template_decl,
         }
     };
     if (local_body->kind == NodeKind::ClassDecl) expand_members(*local_body);
+    else if (!effective_pack_mapping.empty()) expand_local_classes(*local_body);
 
     // Injected-class-name expansion: when materialising a class
     // template, bare NameRef references to the class itself inside

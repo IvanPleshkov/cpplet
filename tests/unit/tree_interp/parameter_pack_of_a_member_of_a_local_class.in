@@ -1,0 +1,24 @@
+// [temp.variadic]/5: a member function of a class within a function template has a parameter for
+// each element of the pack too.
+template <class... A> int member(A... a) { struct L { static int f(A... b) { return (b + ... + 0); } }; return L::f(a...); }
+template <class... A> int same_name(A... a) { struct L { static int f(A... a) { return (a + ... + 0) + sizeof...(a); } }; return L::f(a...) * 10 + sizeof...(a); }
+template <class... A> int constructor(A... a) { struct L { int r; L(A... b) : r((b + ... + 0)) {} }; return L(a...).r; }
+template <class... A> int call_operator(A... a) { struct L { int k; int operator()(const A&... b) const { return (b + ... + k); } }; return L{10}(a...); }
+template <class... A> int nested(A... a) { struct L { struct M { static int f(A... b) { return (b + ... + 0); } }; }; return L::M::f(a...); }
+template <class... A> int in_a_lambda(A... a) { return [&] { struct L { static int f(A... b) { return (b + ... + 0); } }; return L::f(a...); }(); }
+template <class... A> int sizes(A...) { struct L { int n = sizeof...(A); int m = (sizeof(A) + ... + 0); }; return L().n * 10 + L().m; }
+template <class... A> struct Class {
+    static int g(A... a) { struct L { int k; int f(A... b) { return (b + ... + k); } }; return L{10}.f(a...); }
+};
+
+int main() {
+    if (member(2, 3) != 5 || member('a') != 97 || member() != 0) return 50;
+    if (same_name(2, 3) != 72) return 51;
+    if (constructor(2, 3) != 5) return 52;
+    if (call_operator(2, 3) != 15 || call_operator() != 10) return 53;
+    if (nested(2, 3) != 5) return 54;
+    if (in_a_lambda(2, 3) != 5) return 55;
+    if (sizes(1, 'a') != 25) return 56;
+    if (Class<int, int>::g(2, 3) != 15 || Class<>::g() != 10) return 57;
+    return 42;
+}
