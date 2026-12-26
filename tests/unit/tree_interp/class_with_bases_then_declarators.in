@@ -1,0 +1,54 @@
+// [class.pre]/1, [dcl.pre]/1: a class with bases, named or not, may be followed by
+// declarators of any form (#2782).
+struct B { int k = 40; };
+template <class T, int I = 0> struct C { T c = T(7); };
+
+struct : B { int v = 2; } d;
+typedef struct : B { int v = 3; } D, *PD;
+struct N1 : B { int v = 4; } *p1;
+static struct N2 final : public B, private virtual C<int> { int v = 5; int sum() { return k + c + v; } } n2, *p2 = &n2;
+struct N3 : C<int, (3 > 2) ? 1 : 0> { } *const p3 = new N3, &r3 = *p3;
+const struct [[maybe_unused]] : B { int v = 6; } a4[2], (*p4)[2] = &a4;
+typedef struct N5 : B { int v = 8; } *P5;
+
+struct Holder {
+    struct : B { int v = 9; } m, *pm = &m;
+    struct N6 : B { int v = 10; } arr[2];
+};
+
+template <class T> int in_template() {
+    struct : T { int v = 11; } x, *px = &x;
+    struct L : C<T> { } y, *py = &y;
+    return px->k + px->v + py->c.k;
+}
+
+struct V { virtual int f() { return 1; } virtual ~V() {} };
+
+int main() {
+    if (d.k != 40 || d.v != 2) return 50;
+    D dd;
+    PD pd = &dd;
+    if (pd->k + pd->v != 43) return 51;
+    N1 n1;
+    p1 = &n1;
+    if (p1->k + p1->v != 44) return 52;
+    if (p2->sum() != 52) return 53;
+    if (r3.c != 7) return 54;
+    if ((*p4)[1].k + a4[0].v != 46) return 55;
+    P5 p5 = new N5;
+    if (p5->k + p5->v != 48) return 56;
+    delete p5;
+    Holder h;
+    if (h.pm->k + h.m.v != 49 || h.arr[1].v != 10) return 57;
+
+    struct : B { int v = 12; } l, *pl = &l, &rl = l;
+    if (pl->k + rl.v != 52) return 58;
+    struct L1 : B { int v; } l1[2] = {{{1}, 2}, {{3}, 4}}, *q1 = l1 + 1;
+    if (q1->k * 10 + q1->v != 34) return 59;
+    struct : V { int f() override { return 42; } } over;
+    V& v = over;
+    if (v.f() != 42) return 60;
+    if (in_template<B>() != 58) return 61;
+    delete p3;
+    return 42;
+}

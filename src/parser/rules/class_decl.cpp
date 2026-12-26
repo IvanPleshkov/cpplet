@@ -169,10 +169,10 @@ bool starts_declarator_before_compose(const Node* n) {
 }  // namespace
 
 std::optional<Match> try_match_impl(Node& p, std::size_t i,
-                                    bool before_compose);
+                                    bool before_compose, bool* deferred);
 
 std::optional<Match> try_match(Node& p, std::size_t i) {
-    return try_match_impl(p, i, /*before_compose=*/false);
+    return try_match_impl(p, i, /*before_compose=*/false, nullptr);
 }
 
 // #2173 — the class-specifier-WITH-DECLARATOR form only, split before
@@ -184,11 +184,21 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
 // declaration stayed loose tokens. Plain definitions / forward
 // declarations are left to the existing paths (nullopt here).
 std::optional<Match> try_match_before_compose(Node& p, std::size_t i) {
-    return try_match_impl(p, i, /*before_compose=*/true);
+    return try_match_impl(p, i, /*before_compose=*/true, nullptr);
+}
+
+// The same split for a class with a base-clause, still raw tokens then: the
+// declaration is rewritten in place into the two it stands for,
+//     struct NAME : B<int> { … } ;   lead… NAME *p, q ;
+// as enum-decl does for a raw enumerator value (#2777). True when it did.
+bool defer_raw_bases_before_compose(Node& p, std::size_t i) {
+    bool deferred = false;
+    (void)try_match_impl(p, i, /*before_compose=*/true, &deferred);
+    return deferred;
 }
 
 std::optional<Match> try_match_impl(Node& p, std::size_t i,
-                                    bool before_compose) {
+                                    bool before_compose, bool* deferred) {
     const Node* k = peek(p, i);
     if (!k || k->kind != NodeKind::TokenKw) return std::nullopt;
     if (k->keyword_id != KeywordId::Class
@@ -272,6 +282,15 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
         body_idx = index_alive_offset(p, body_idx, 1);
         if (body_idx == static_cast<std::size_t>(-1)) return std::nullopt;
     }
+    const std::size_t raw_colon = body_idx;
+    if (deferred) {
+        if (!is_punct(maybe_base, PunctuatorId::Colon)) return std::nullopt;
+        do {
+            body_idx = index_alive_offset(p, body_idx, 1);
+            if (body_idx == static_cast<std::size_t>(-1)
+                || is_punct(p.children[body_idx].get(), PunctuatorId::Semicolon)) return std::nullopt;
+        } while (p.children[body_idx]->kind != NodeKind::ClassBody);
+    }
     const Node* b = p.children[body_idx].get();
     std::size_t specifier_end = body_idx;
     std::size_t s_idx = index_alive_offset(p, body_idx, 1);
@@ -328,6 +347,32 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     // `struct S { … } const;` declares nothing with the `const`; keep the
     // pre-#1858 answer (no fold) rather than drop the keyword silently.
     if (!declarator_form && !post_specs.empty()) return std::nullopt;
+
+    if (deferred) {
+        const std::string_view name = name_idx != SIZE_MAX ? p.children[name_idx]->text
+                                                           : anon_class_name(*k);
+        auto type_name = fresh(NodeKind::NameRef, *k, *b);
+        type_name->text = name;
+        auto semi = fresh(NodeKind::TokenPunct, *b, *b);
+        semi->punct_id = PunctuatorId::Semicolon;
+        semi->text = ";";
+        auto insert = [&](std::size_t at, NodePtr n) {
+            p.children.insert(p.children.begin() + static_cast<std::ptrdiff_t>(at), std::move(n));
+        };
+        // Back to front: `at` and what lies before it keep their places.
+        std::vector<NodePtr> lead = take_leading_declarator_specifiers(p, i);
+        insert(post_specs.empty() ? specifier_end + 1 : post_specs.back() + 1, std::move(type_name));
+        for (auto it = lead.rbegin(); it != lead.rend(); ++it) insert(specifier_end + 1, std::move(*it));
+        insert(specifier_end + 1, std::move(semi));
+        if (name_idx == SIZE_MAX) {
+            auto head_name = fresh(NodeKind::NameRef, *k, *k);
+            head_name->text = name;
+            // `struct [[a]] NAME : B`: before the colon.
+            insert(raw_colon, std::move(head_name));
+        }
+        *deferred = true;
+        return std::nullopt;
+    }
 
     if (declarator_form && is_assign_declarator(s)) {
         // Unfold the pre-folded `s = Init` back into raw `s`, `=`,

@@ -6,7 +6,7 @@ using namespace rules;
 namespace {
 
 // `[:, [access]? BaseName (, [access]? BaseName)*]` directly after a
-// `class/struct NameRef [final]?` head → BaseSpec (single) or
+// `class/struct NameRef? [final]?` head → BaseSpec (single) or
 // BaseSpecList (multi-base). Each base becomes a BaseSpec node whose
 // `keyword_id` holds the access keyword (Invalid = unspecified) and
 // whose single child is the base name (NameRef / QualifiedName).
@@ -17,7 +17,6 @@ public:
     bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Colon; }
     std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (i < 2) return {};
         const Node* colon = peek(p, i);
         if (!is_punct(colon, PunctuatorId::Colon)) return {};
         // Look back over an optional contextual `final` between the
@@ -31,9 +30,11 @@ public:
         }
         if (back == static_cast<std::size_t>(-1)) return {};
         const Node* head_name = peek(p, back);
+        // `struct : B { … } d;`: the name may be omitted ([class.pre]/1).
+        const bool unnamed = head_name->kind == NodeKind::TokenKw || head_name->kind == NodeKind::AttributeList;
         // Attributes belong to the class head between its key and name.
         // Read alive indices so prior prefix folds can leave tombstones.
-        std::size_t key = index_alive_offset(p, back, -1);
+        std::size_t key = unnamed ? back : index_alive_offset(p, back, -1);
         while (key != static_cast<std::size_t>(-1)
                && peek(p, key)->kind == NodeKind::AttributeList)
             key = index_alive_offset(p, key, -1);
@@ -46,8 +47,7 @@ public:
         // for the out-of-line definition of a forward-declared nested
         // class with a base (`struct W::D : Base { … };`, #844) it is a
         // `QualifiedName` — accept all three shapes.
-        if (!head_name) return {};
-        if (head_name->kind != NodeKind::NameRef
+        if (!unnamed && head_name->kind != NodeKind::NameRef
             && head_name->kind != NodeKind::TemplateId
             && head_name->kind != NodeKind::QualifiedName) return {};
 

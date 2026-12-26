@@ -22,7 +22,7 @@ namespace func_decl_logic          { struct Match { NodePtr node; std::size_t co
 // with-declarator form (`struct { int x; } s;`) folds only the class and
 // hands the type name back for the declarator (#566). Keep this layout
 // identical to the definition in rules/class_decl.cpp.
-namespace class_decl_logic         { struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; std::vector<NodePtr> trailing_lead; }; std::optional<Match> try_match(Node& p, std::size_t i); std::optional<Match> try_match_before_compose(Node& p, std::size_t i); }
+namespace class_decl_logic         { struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; std::vector<NodePtr> trailing_lead; }; std::optional<Match> try_match(Node& p, std::size_t i); std::optional<Match> try_match_before_compose(Node& p, std::size_t i); bool defer_raw_bases_before_compose(Node& p, std::size_t i); }
 namespace ctor_def_logic           { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace ctor_decl_logic          { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace namespace_decl_logic     { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
@@ -125,9 +125,8 @@ const TypeLedDeclRules& type_led_decl_rules() {
 // After the split the scope holds `ClassDecl, Q, <declarators> ;`, the
 // same shape the written `struct Q { … }; Q qs[2], *p;` produces, and
 // the existing var-decl / multi-decl / typedef-decl fold it. A shape the
-// before-compose matcher cannot read (a base-clause or an enumerator
-// value still raw, a template-id or qualified head) answers nullopt and
-// keeps today's path.
+// before-compose matcher cannot read (a template-id or qualified head)
+// answers nullopt and keeps today's path.
 void split_specifiers_with_declarators(Node& parent) {
     for (std::size_t i = 0; i < parent.children.size(); ++i) {
         const Node* c = parent.children[i].get();
@@ -147,6 +146,8 @@ void split_specifiers_with_declarators(Node& parent) {
                 commit_match(parent, i, *m, "class_decl_logic");
                 commit_trailing_seq(parent, i, consumed, std::move(lead),
                                     std::move(trailing));
+            } else {
+                class_decl_logic::defer_raw_bases_before_compose(parent, i);
             }
         } else if (c->keyword_id == KeywordId::Enum) {
             if (auto m = enum_decl_logic::try_match_before_compose(parent, i)) {
