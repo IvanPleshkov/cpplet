@@ -1,0 +1,51 @@
+// A parameter written through an alias template or a member type is of the class that these name, and
+// its object is made from the argument by the constructors of that class ([temp.alias]/2,
+// [dcl.init.general]/16.6): `f(const T&, Id<T>)`, which keeps `T` out of the deduction, takes an `X`.
+template <class T> T&& dv() noexcept;
+template <class T> struct Keep { using type = T; };
+template <class T> using Keep_t = typename Keep<T>::type;
+template <class T> using Id = T;
+
+struct X { int v = 1; };
+struct Dx : X {};
+struct MoveOnly { MoveOnly() {} MoveOnly(MoveOnly&&) {} };
+struct M {
+    M() {}
+    M(Keep_t<X>) {}
+    int m(Keep_t<X> x) { return x.v; }
+};
+
+template <class T> int f(const T&, Keep_t<T>) { return 1; }
+template <class T> int g(const T&, typename Keep<T>::type) { return 2; }
+template <class T> int h(const T&, Id<T>) { return 3; }
+template <class T> int k(const T&, Keep_t<Keep<T>>) { return 4; }
+int p(Keep_t<X> x) { return x.v; }
+int q(const Id<X> x) { return x.v; }
+
+template <class A, class B> concept F = requires { f(dv<A>(), dv<B>()); };
+template <class A, class B> concept G = requires { g(dv<A>(), dv<B>()); };
+template <class A, class B> concept H = requires { h(dv<A>(), dv<B>()); };
+template <class A, class B> concept K = requires { k(dv<A>(), dv<B>()); };
+template <class A> concept P = requires { p(dv<A>()); };
+template <class A> concept Q = requires { q(dv<A>()); };
+template <class A> concept Make = requires { M(dv<A>()); };
+template <class A> concept Member = requires { dv<M>().m(dv<A>()); };
+
+template <class A> constexpr int answers() {
+    return F<X, A> + 2 * G<X, A> + 4 * P<A> + 8 * Q<A> + 16 * Make<A> + 32 * Member<A> + 64 * K<X, Keep<A>>;
+}
+
+int main() {
+    if (answers<X>() != 127) return 50;
+    if ((answers<X&>() & 63) != 63) return 51;
+    if ((answers<const X&>() & 63) != 63) return 52;
+    if ((answers<Dx>() & 63) != 63) return 53;
+    if ((answers<int>() & 60) != 0) return 54;        // (the templates are parameter_out_of_deduction_refuses)
+    if (!H<X, X&> || H<X, Dx>) return 55;              // `Id<T>` is `T`, which is deduced twice
+    if (F<MoveOnly, MoveOnly&> || !F<MoveOnly, MoveOnly>) return 56;
+    if (!G<MoveOnly, MoveOnly>) return 57;
+    X x;
+    if (f(x, x) != 1 || g(x, x) != 2 || h(x, x) != 3 || k(x, Keep<X>{}) != 4) return 58;
+    if (p(x) != 1 || q(x) != 1 || M(x).m(x) != 1) return 59;
+    return 42;
+}

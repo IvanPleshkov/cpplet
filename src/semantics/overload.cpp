@@ -31942,7 +31942,9 @@ std::optional<bool> parameter_initialised(const Node& type, const Scope* type_sc
     drop_inherited_ctors_hidden_by_own(constructors, *cls, st, 1,
                                        class_decl_for_type(strip_cv_ref(*source), st, scope, registry));
     const std::vector<bool> prvalues{prvalue};
-    const ConstructorChoice made = choose_constructor(type, *cls, constructors, {source.get()}, st, scope,
+    NodePtr named = deep_copy(type);
+    reduce_inferred_alias_ids(named, st);   // `Id<C>` names the class `C`
+    const ConstructorChoice made = choose_constructor(*named, *cls, constructors, {source.get()}, st, scope,
                                                       /*copy_init=*/true, &waits, &prvalues);
     if (waits || made.result == ConstructorChoice::Result::Unknown) return std::nullopt;
     if (made.result != ConstructorChoice::Result::Found) return false;
@@ -32029,10 +32031,10 @@ bool takes_a_deleted_copy(const Declaration& d, const std::vector<const Node*>& 
         const Node* const pt = p ? ast_helpers::peel_cv(p) : nullptr;
         if (!pt || !args[i] || !arg_types[i] || pt->kind == NodeKind::ReferenceType
             || (!tree_has_dependent_name_ref(*pt) && named_shape(*pt, st, d.owning_scope).is_ref)) continue;   // `Cr<X>`
+        SubstitutionResult made;
         if (static_cast<int>(i) < fixed) {
-            const SubstitutionResult made = d.is_template && pick
-                ? substitute(*pt, pick->template_mapping, pick->template_pack_mapping, st.target_info())
-                : SubstitutionResult{};
+            if (d.is_template && pick)
+                made = substitute(*pt, pick->template_mapping, pick->template_pack_mapping, st.target_info());
             const std::optional<bool> initialised = !d.is_template
                 ? parameter_initialised(*pt, d.owning_scope, *args[i], st, scope)
                 : made.ok && made.tree ? parameter_initialised(*made.tree, scope, *args[i], st, scope) : std::nullopt;
@@ -32048,8 +32050,10 @@ bool takes_a_deleted_copy(const Declaration& d, const std::vector<const Node*>& 
             && at.kind != NodeKind::TemplateId) continue;
         const Declaration* const from = class_decl_for_type(at, st, scope, st.instance_registry());
         const bool deduced = pt->kind == NodeKind::NameRef && is_template_parameter_of(d, pt->text);
+        // `Id<T>` is the type that the deduced `T` makes of it.
+        const Node& type = deduced ? at : made.ok && made.tree ? *made.tree : *pt;
         const Declaration* const to = deduced ? from
-            : class_decl_for_type(*pt, st, d.owning_scope, st.instance_registry());
+            : class_decl_for_type(type, st, &type == pt ? d.owning_scope : scope, st.instance_registry());
         const auto complete = [](const Declaration* c) {
             return c && c->kind == DeclKind::Type && !c->is_template && c->ast_node
                 && c->ast_node->kind == NodeKind::ClassDecl && semantics::class_body_of(c);
@@ -32064,7 +32068,7 @@ bool takes_a_deleted_copy(const Declaration& d, const std::vector<const Node*>& 
         const NodePtr source = probed_operand_type(*args[i], st, scope, &prvalue);
         if (prvalue && from == to) continue;   // `f(X())` makes the parameter ([dcl.init.general]/16.6.1)
         bool undecided = false;
-        if (source && !can_construct_type(deduced ? at : *pt, {source.get()}, st, scope, false, false,
+        if (source && !can_construct_type(type, {source.get()}, st, scope, false, false,
                                           false, &undecided) && !undecided) return true;
     }
     return false;
