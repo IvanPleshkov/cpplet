@@ -1609,7 +1609,7 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
     //     `InputIt = int, Allocator = int`. Run the whole first phase —
     //     explicit initializer-list guides, then the initializer-list
     //     CTORS — ahead of every second-phase candidate. #1225.
-    if (is_brace) {
+    if (is_brace && !args_holder.children.empty()) {
         for (const Node* guide : d->deduction_guides) {
             if (!guide || !guide_is_init_list_candidate(*guide)) continue;
             if (NodePtr deduced = try_apply_guide(st, scope, *guide,
@@ -1634,6 +1634,26 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
             rebind_head(deduced);
             return deduced;
         }
+    }
+
+    // `S s;`, `S{}`, `new S`: nothing is deduced, by the guide of the default constructor or of
+    // one with default arguments, so each parameter takes its default, and a pack nothing.
+    if (args_holder.children.empty()) {
+        const Node* const params = d->template_decl_node ? first_child_of_kind(*d->template_decl_node, NodeKind::TemplateParamList) : nullptr;
+        if (!params || std::any_of(params->children.begin(), params->children.end(), [](const NodePtr& p) {
+                return !p || (!p->is_pack && !ast_helpers::template_param_default(*p)); })) return nullptr;
+        auto args = std::make_unique<Node>();
+        args->kind = NodeKind::TemplateArgList;
+        args->start_loc = type_n.start_loc;
+        args->end_loc = type_n.end_loc;
+        if (template_constraints_fail(*d, *args, st, scope)) return nullptr;
+        auto tid = std::make_unique<Node>();
+        tid->kind = NodeKind::TemplateId;
+        tid->start_loc = type_n.start_loc;
+        tid->end_loc = type_n.end_loc;
+        tid->children.push_back(deep_copy(type_n));
+        tid->children.push_back(std::move(args));
+        return tid;
     }
 
     // 2) Constructor-derived implicit guides per
@@ -1708,10 +1728,24 @@ NodePtr& cv_peeled_type_slot(NodePtr& type_slot) {
 
 bool any_deduced = false;   // in this walk
 
-void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
-    if (var_decl.children.size() < 3) return;
-    if (!var_decl.children[0] || !var_decl.children[2]) return;
+// The class of an object without an initializer, or with an empty one.
+void apply_without_arguments(SymbolTable& st, NodePtr& slot, const Scope* scope) {
+    if (!slot || !names_undeduced_class(*slot, scope)) return;
+    Node none;
+    none.kind = NodeKind::ArgList;
+    NodePtr deduced = deduce_class_template_id(st, scope, *slot, none, /*is_brace=*/false);
+    if (!deduced) return;
+    slot = std::move(deduced);
+    any_deduced = true;
+}
+
+void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope, bool of_class) {
+    if (var_decl.children.empty() || !var_decl.children[0]) return;
     NodePtr& slot = cv_peeled_type_slot(var_decl.children[0]);
+    if (var_decl.children.size() < 3 || !var_decl.children[2]) {
+        if (!of_class) apply_without_arguments(st, slot, scope);
+        return;
+    }
     const Node& type_n = *slot;
     const Node& init_n = *var_decl.children[2];
     bool is_brace = false;
@@ -1733,7 +1767,10 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
         }
         return;
     }
-    if (args_holder->children.empty()) return;
+    if (args_holder->children.empty()) {
+        if (!of_class) apply_without_arguments(st, slot, scope);
+        return;
+    }
     if (NodePtr deduced = deduce_class_template_id(st, scope, type_n,
                                                    *args_holder, is_brace)) {
         slot = std::move(deduced);
@@ -1754,8 +1791,11 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
 void apply_functional_cast(SymbolTable& st, Node& call, const Scope* scope) {
     const bool is_new = call.kind == NodeKind::NewExpr;
     const std::size_t at = is_new && call.is_pack ? 1 : 0;
-    if (call.children.size() < at + 2) return;
-    if (!call.children[at] || !call.children[at + 1]) return;
+    if (call.children.size() <= at || !call.children[at]) return;
+    if (call.children.size() == at + 1 || !call.children[at + 1]) {
+        if (is_new) apply_without_arguments(st, cv_peeled_type_slot(call.children[at]), scope);
+        return;
+    }
     NodePtr& slot = is_new ? cv_peeled_type_slot(call.children[at])
                            : call.children[at];
     const Node& callee = *slot;
@@ -1766,8 +1806,10 @@ void apply_functional_cast(SymbolTable& st, Node& call, const Scope* scope) {
         args_holder = call_args_of_init(*args_holder, is_brace);
         if (!args_holder) return;
     } else if (args_holder->kind != NodeKind::ArgList) return;
-    // `W()` / `W{}` give nothing to deduce from; leave them alone.
-    if (args_holder->children.empty()) return;
+    if (args_holder->children.empty()) {
+        apply_without_arguments(st, slot, scope);
+        return;
+    }
     if (NodePtr deduced = deduce_class_template_id(st, scope, callee,
                                                    *args_holder, is_brace)) {
         slot = std::move(deduced);
@@ -1783,7 +1825,15 @@ void walk(SymbolTable& st, Node& n, const Scope* scope) {
         if (c) walk(st, *c, here);
     }
     if (n.kind == NodeKind::VarDecl) {
-        apply_one(st, n, here);
+        // A member is initialized here only when it is static and inline.
+        apply_one(st, n, here, here && here->kind == ScopeKind::Class);
+    } else if (n.kind == NodeKind::DeclModifierList && here && here->kind == ScopeKind::Class) {
+        const auto has = [&](KeywordId k) {
+            return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+                return c && c->kind == NodeKind::TokenKw && c->keyword_id == k; });
+        };
+        if (has(KeywordId::Static) && has(KeywordId::Inline))
+            for (auto& c : n.children) if (c && c->kind == NodeKind::VarDecl) apply_one(st, *c, here, false);
     } else if (n.kind == NodeKind::CallExpr || n.kind == NodeKind::NewExpr) {
         apply_functional_cast(st, n, here);
     }

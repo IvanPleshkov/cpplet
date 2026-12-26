@@ -1,0 +1,107 @@
+// [over.match.class.deduct]/1, [dcl.type.class.deduct]: `S s;`, `S{}`, `S()` and `new S` name
+// the specialization by the default arguments of the class template, unless a deduction guide
+// says another. Returns 42; a failing check returns its number (50...).
+template <class T = long long> struct S { T t = 5; };
+S global;
+const S braces{};
+
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+
+template <class T = int, class U = T, int N = 3> struct Several { T t[N] = {1, 2, 3}; U u = 6; };
+template <class... T> struct Pack { int n = sizeof...(T); };
+template <class T = char, class... U> struct DefaultAndPack { int n = sizeof(T) + sizeof...(U); };
+template <class T> struct Box { T t = 4; };
+template <template <class> class C = Box, class T = int> struct OfTemplate { C<T> c; };
+
+template <class T = int> struct Constructor { T t; int n; Constructor(int i = 7) : t(), n(i) {} };
+template <class T = int> struct Redeclared;
+template <class T> struct Redeclared { T t = 5; };
+template <class T = int*> struct Partial { int n = 1; };
+template <class U> struct Partial<U*> { int n = 2; };
+template <class T = void> struct plus { constexpr int operator()(int a, int b) const { return a + b; } };
+template <class T> concept Big = sizeof(T) > 1;
+template <Big T = short> struct Constrained { T t = 5; };
+
+template <class T = int> struct Guided { T t = 5; };
+Guided() -> Guided<char>;
+template <class T = int> struct GuidedForOne { T t = 5; GuidedForOne(int = 1) {} };
+GuidedForOne(int) -> GuidedForOne<char>;
+
+template <class T = int> struct Injected {
+    T t = 5;
+    int size() { Injected i; return sizeof(i) + sizeof(Injected{}); }
+};
+struct Derived : Box<char> {};
+template <class T = int> struct Base { T t = 5; int size() { return sizeof(T); } };
+struct OfBase : Base<char> {
+    int named() { Base b; return sizeof(b); }
+    int qualified() { ::Base b; return sizeof(b); }
+};
+struct Outer {
+    template <class T = short> struct In { T t = 5; };
+    static inline S s{};
+    int f() { In i; return sizeof(i) + sizeof(In{}); }
+};
+namespace n { template <class T = short> struct S { T t = 9; }; }
+
+template <class T> int in_a_template(T) { S s; return static_cast<int>(s.t) + static_cast<int>(sizeof(T)); }
+template <class T> int argument(T t) { return static_cast<int>(sizeof(T)) + static_cast<int>(t.t); }
+auto returned() { return S{}; }
+int defaulted(int a = static_cast<int>(S{}.t)) { return a; }
+
+template <class T = int> struct Counted { static inline int n = 0; ~Counted() { ++n; } };
+
+int main() {
+    S s;
+    static_assert(same<decltype(s), S<long long>>);
+    if (s.t != 5 || global.t != 5 || braces.t != 5) return 50;
+    S a = {}, b{}, c;
+    if (a.t + b.t + c.t != 15) return 51;
+    if (S().t != 5 || S{}.t != 5 || sizeof(S{}) != 8) return 52;
+    Several m;
+    static_assert(same<decltype(m), Several<int, int, 3>>);
+    if (m.t[2] != 3 || m.u != 6) return 53;
+    Pack p;
+    if (p.n != 0 || Pack{}.n != 0 || DefaultAndPack{}.n != 1) return 54;
+    OfTemplate o;
+    if (o.c.t != 4) return 55;
+    Constructor k;
+    if (k.n != 7 || Constructor{}.n != 7) return 56;
+    Redeclared r;
+    Partial q;
+    if (r.t != 5 || q.n != 2) return 57;
+    plus sum;
+    if (sum(1, 2) != 3 || plus{}(3, 4) != 7) return 58;
+    Constrained x;
+    static_assert(same<decltype(x), Constrained<short>>);
+    if (x.t != 5) return 59;
+    Guided g;
+    if (sizeof(g) != 1 || sizeof(Guided{}) != 1) return 60;
+    GuidedForOne g0;
+    GuidedForOne g1(1);
+    static_assert(!same<decltype(g0), decltype(g1)>);
+    if (sizeof(g0) != 4 || sizeof(g1) != 1) return 61;
+    if (Injected<char>().size() != 2) return 62;
+    if (OfBase().named() != 1 || OfBase().qualified() != 4) return 63;
+    if (Outer().f() != 4 || Outer::s.t != 5) return 64;
+    n::S u;
+    using n::S;
+    if (u.t != 9 || sizeof(u) != 2 || n::S{}.t != 9) return 65;
+    if (in_a_template('a') != 6 || argument(::S{}) != 13) return 66;
+    if (returned().t != 5 || defaulted() != 5) return 67;
+    auto* h = new ::S;
+    auto* i = new const ::S{};
+    auto* j = new ::S();
+    static_assert(same<decltype(i), const ::S<long long>*>);
+    const long long all = h->t + i->t + j->t;
+    delete h;
+    delete i;
+    delete j;
+    if (all != 15) return 68;
+    { Counted d; Counted{}; }
+    if (Counted<>::n != 2) return 69;
+    auto l = [](auto v) { ::S w; return static_cast<int>(w.t) + v; };
+    if (l(1) != 6) return 70;
+    return 42;
+}
