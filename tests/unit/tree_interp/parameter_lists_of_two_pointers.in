@@ -1,0 +1,59 @@
+// `T(T* a, T* b)` is no call where a declaration or a type stands.
+struct T { int v; };
+template <class F> struct Shape { static constexpr int v = 1; };
+template <class R, class A, class B> struct Shape<R(A, B)> { static constexpr int v = 2; };
+template <class F = T(T* a, T* b)> struct Defaulted { static constexpr int v = Shape<F>::v; };
+using Alias = T(T* a, T* b);
+typedef T Named(T* a, T* b);
+typedef T (*Pointer)(T* a, T* b);
+int pick(int, int x) { return x; }
+T sum(T* a, T* b) { return {a->v + b->v}; }
+struct S {
+    int v;
+    S(T* a, T* b);
+    T outside(T* a, T* b), second(T* a, T* b);
+    T* pointer(T* a, T* b);
+    T operator()(T* a, T* b) const { return {a->v + b->v}; }
+    friend T hidden(S, T* a, T* b) { return {a->v * b->v}; }
+};
+S::S(T* a, T* b) : v(a->v + b->v) { }
+T S::outside(T* a, T* b) { return {a->v + b->v}; }
+T S::second(T* a, T* b) { return {a->v - b->v}; }
+T* S::pointer(T* a, T* b) { return a->v < b->v ? b : a; }
+struct Base { Base() : v(1) { } public: virtual T f(T* a, T* b) = 0; int v; };
+struct Derived : Base { T f(T* a, T* b) override { return {a->v + b->v}; } };
+int calls(T (*p)(T* a, T* b), T* x, T* y) { return p(x, y).v; }
+int calls_second(int, T p(T* a, T* b), T* x, T* y) { return p(x, y).v; }
+auto trailing() -> T (*)(T* a, T* b) { return sum; }
+template <class U> concept Added = requires (U* a, U* b) { a->v + b->v; };
+
+int main() {
+    T x{20}, y{22};
+    if (Shape<T(T* a, T* b)>::v != 2 || pick(1, Shape<T(T* a, T* b)>::v) != 2 || Defaulted<>::v != 2) return 50;
+    Alias* alias = sum;
+    Named* named = sum;
+    Pointer pointer = sum;
+    if (alias(&x, &y).v != 42 || named(&x, &y).v != 42 || pointer(&x, &y).v != 42) return 51;
+    S s(&x, &y);
+    if (s.v != 42 || s.outside(&x, &y).v != 42 || s.second(&y, &x).v != 2 || s.pointer(&x, &y)->v != 22) return 52;
+    if (s(&x, &y).v != 42 || hidden(s, &x, &y).v != 440) return 53;
+    T (*local)(T* a, T* b) = sum;
+    T (&reference)(T* a, T* b) = sum;
+    T (S::*member)(T* a, T* b) = &S::outside;
+    if (local(&x, &y).v != 42 || reference(&x, &y).v != 42 || (s.*member)(&x, &y).v != 42) return 54;
+    if (static_cast<T (*)(T* a, T* b)>(sum)(&x, &y).v != 42 || ((T (*)(T* a, T* b))sum)(&x, &y).v != 42) return 55;
+    if (sizeof(T (*)(T* a, T* b)) != sizeof(void*)) return 56;
+    T sum(T* a, T* b), declared_here(T* a, T* b);
+    if (sum(&x, &y).v != 42 || declared_here(&x, &y).v != 1) return 57;
+    using Local = T(T* a, T* b);
+    Local* in_block = [](T* a, T* b) { return T{b->v}; };
+    if (in_block(&x, &y).v != 22) return 58;
+    if ([](T* a, T* b) { return a->v + b->v; }(&x, &y) != 42) return 59;
+    if (calls(sum, &x, &y) != 42 || calls_second(1, sum, &x, &y) != 42 || trailing()(&x, &y).v != 42) return 60;
+    Derived d;
+    Base& base = d;
+    if (base.f(&x, &y).v != 42) return 61;
+    if (!Added<T> || Added<int>) return 62;
+    return 42;
+}
+T declared_here(T* a, T* b) { return {1}; }

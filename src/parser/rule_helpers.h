@@ -2168,6 +2168,7 @@ inline bool paren_group_shows_call_argument_proof(const Node& p) {
     // CB-194 `Type Name (`, #484 ctor head, #763 lambda declarator)
     // already proved a parameter list. Never contradict them.
     if (p.is_pack) return false;
+    if (p.call_arguments) return true;
     // A lone slot child that cannot stand in type position: any
     // expression kind that is not also a type spelling. `TemplateId`
     // is both, so it is not proof; `NameRef` / `QualifiedName` are

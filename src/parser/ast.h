@@ -1341,6 +1341,9 @@ struct NodePayload {
     // On a `Block`: the body of a requires-expression, where `int(x);` is
     // an expression and never a declaration ([expr.prim.req.simple]).
     bool paren_decl_ambiguous = false;
+    // Parser-only marker on a `ParenGroup`: what stands before the callee proves that these are the
+    // arguments of a call (`return f(a * b, c * d);`), no parameters.
+    bool call_arguments = false;
     // S12 marker: set on `FuncDecl` / `FuncDef` when the source spelled
     // a trailing `= default` (or for ctors/dtors, the `= default` after
     // the param list). Used by `derive_comparison_ops` to find defaulted

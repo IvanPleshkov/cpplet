@@ -858,6 +858,204 @@ bool holds_one_id(const Node& group) {
     return !name_next && !angles;
 }
 
+// ---- Is a `( … )` the argument list of a call? What stands before the callee tells: `return f(`,
+// `x = f(`, `1 + f(`, `f(` at the start of a statement. A declarator has a type there. `f(a * b, c * d)`
+// has no other proof: its commas are those of `f(T* b, U* d)`.
+
+// Where the callee that ends at `end` begins, `n::f`, `this->f`, `f<int>`, `v[1]`, `(*p)`; `end` where
+// none is read. `accessed`: a `.` or `->` is in it, so it is an expression.
+std::size_t callee_begins(const std::vector<NodePtr>& sibs, std::size_t end, bool& accessed) {
+    std::size_t begin = end, k = end;
+    bool primary = false;
+    while (const Node* t = prefold_live_before(sibs, k)) {
+        if (t->kind == NodeKind::BracketGroup && !primary) {
+            begin = k;
+            continue;
+        }
+        if (rules::is_punct(t, PunctuatorId::Greater) && !primary) {
+            int depth = 1;
+            while (depth > 0 && (t = prefold_live_before(sibs, k))) {
+                if (rules::is_punct(t, PunctuatorId::Greater)) ++depth;
+                else if (rules::is_punct(t, PunctuatorId::RightShift)) depth += 2;
+                else if (rules::is_punct(t, PunctuatorId::Less)) --depth;
+                else if (rules::is_punct(t, PunctuatorId::Semicolon) || t->kind == NodeKind::Block) return end;
+            }
+            if (depth != 0) return end;
+            continue;   // the name before the `<`
+        }
+        if (t->kind == NodeKind::TokenId || t->kind == NodeKind::NameRef || rules::is_kw(t, KeywordId::This)) {
+            if (primary) return begin;
+            primary = true;
+            begin = k;
+            continue;
+        }
+        if (t->kind == NodeKind::ParenGroup && !primary) {   // `(*p)`, but `T (*p)(T* a)`
+            std::size_t before = k;
+            const Node* const b = prefold_live_before(sibs, before);
+            const bool name = b && (b->kind == NodeKind::TokenId || b->kind == NodeKind::NameRef
+                                    || rules::is_punct(b, PunctuatorId::Greater) || rules::is_punct(b, PunctuatorId::Star)
+                                    || rules::is_punct(b, PunctuatorId::Amp) || rules::is_punct(b, PunctuatorId::LogicalAnd));
+            return name ? end : k;
+        }
+        if (!primary) return end;
+        if (rules::is_punct(t, PunctuatorId::Dot)) {
+            accessed = true;
+            return k;
+        }
+        if (rules::is_punct(t, PunctuatorId::Arrow)) {   // `p->f(`, but `auto g() -> R(`
+            std::size_t before = k;
+            const Node* const b = prefold_live_before(sibs, before);
+            if (!b || b->kind == NodeKind::ParenGroup) return end;
+            accessed = true;
+            return k;
+        }
+        if (rules::is_punct(t, PunctuatorId::ScopeResolution) || rules::is_kw(t, KeywordId::Template)) {
+            begin = k;
+            primary = false;
+            continue;
+        }
+        return begin;
+    }
+    return begin;
+}
+
+bool parenthesis_holds_operand(const std::vector<PrefoldFrame>& stack, std::size_t f);
+
+// Is the `,` at `comma` in the initializers of a constructor, `S() : a(1), b(`? In `int f(int), g(` it is not.
+bool follows_member_initializer(const std::vector<NodePtr>& sibs, std::size_t comma) {
+    int depth = 0;   // `: B<int>(1), b(`
+    for (std::size_t k = comma; const Node* t = prefold_live_before(sibs, k);) {
+        if (rules::is_punct(t, PunctuatorId::Greater)) ++depth;
+        if (rules::is_punct(t, PunctuatorId::RightShift)) depth += 2;
+        if (rules::is_punct(t, PunctuatorId::Less)) --depth;
+        if (rules::is_punct(t, PunctuatorId::Colon)) {
+            t = prefold_live_before(sibs, k);
+            return t && (t->kind == NodeKind::ParenGroup || rules::is_kw(t, KeywordId::Noexcept));
+        }
+        if (rules::is_punct(t, PunctuatorId::Semicolon) || (t->kind == NodeKind::TokenKw && depth <= 0)) return false;
+    }
+    return false;
+}
+
+// Does an operand of an expression begin behind the siblings `[0, end)` of the frame `f`? The start of
+// a statement counts where `statement` says so: a declaration begins there with its type.
+bool operand_begins(const std::vector<PrefoldFrame>& stack, std::size_t f, std::size_t end, bool statement) {
+    const PrefoldFrame& frame = stack[f];
+    const std::vector<NodePtr>& sibs = frame.children;
+    const bool declarations = frame.opener == nullptr || frame.is_decl_body || frame.is_linkage_body;
+    std::size_t k = end;
+    const Node* const t = prefold_live_before(sibs, k);
+    if (!t) {
+        if (declarations) return false;
+        if (frame.close_kind == NodeKind::BracketGroup) return true;
+        if (frame.close_kind == NodeKind::Block) return statement || !frame.is_stmt_body;
+        return parenthesis_holds_operand(stack, f);
+    }
+    if (t->kind == NodeKind::TokenKw) {
+        switch (t->keyword_id) {
+            case KeywordId::Return: case KeywordId::CoReturn: case KeywordId::CoYield: case KeywordId::CoAwait:
+            case KeywordId::Throw: case KeywordId::Case: case KeywordId::New: case KeywordId::Delete:
+            case KeywordId::Sizeof:
+                return true;
+            case KeywordId::Else: case KeywordId::Do:
+                return statement;
+            default:
+                return false;
+        }
+    }
+    if (t->kind == NodeKind::Block) return statement && frame.is_stmt_body;
+    if (t->kind == NodeKind::ParenGroup) {   // `if (c) f(`, `(int)f(`, but `decltype(x) f(`
+        if (declarations) return false;
+        const Node* const b = prefold_live_before(sibs, k);
+        if (!b) return statement;
+        if (b->kind == NodeKind::TokenPunct) return b->punct_id != PunctuatorId::Greater;
+        if (rules::is_kw(b, KeywordId::Return)) return true;
+        return statement && (rules::is_kw(b, KeywordId::If) || rules::is_kw(b, KeywordId::Constexpr)
+            || rules::is_kw(b, KeywordId::While) || rules::is_kw(b, KeywordId::For) || rules::is_kw(b, KeywordId::Switch));
+    }
+    if (t->kind != NodeKind::TokenPunct) return false;
+    switch (t->punct_id) {
+        case PunctuatorId::Semicolon:
+            return frame.close_kind == NodeKind::ParenGroup ? !declarations : statement && frame.is_stmt_body;
+        case PunctuatorId::Assign: {   // not `using F = R(`, `class F = R(`
+            const Node* b = prefold_live_before(sibs, k);
+            if (rules::is_kw(b, KeywordId::Class) || rules::is_kw(b, KeywordId::Typename)) return false;
+            if (b && b->kind == NodeKind::TokenId) b = prefold_live_before(sibs, k);
+            return !(rules::is_kw(b, KeywordId::Using) || rules::is_kw(b, KeywordId::Class)
+                     || rules::is_kw(b, KeywordId::Typename));
+        }
+        case PunctuatorId::Question: case PunctuatorId::Plus: case PunctuatorId::Minus:
+        case PunctuatorId::Slash: case PunctuatorId::Percent: case PunctuatorId::PlusPlus:
+        case PunctuatorId::MinusMinus: case PunctuatorId::PlusAssign: case PunctuatorId::MinusAssign:
+        case PunctuatorId::StarAssign: case PunctuatorId::SlashAssign: case PunctuatorId::PercentAssign:
+        case PunctuatorId::AmpAssign: case PunctuatorId::PipeAssign: case PunctuatorId::CaretAssign:
+        case PunctuatorId::LeftShiftAssign: case PunctuatorId::RightShiftAssign: case PunctuatorId::Pipe:
+        case PunctuatorId::Caret: case PunctuatorId::LeftShift: case PunctuatorId::Equal:
+        case PunctuatorId::NotEqual: case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
+        case PunctuatorId::Spaceship: case PunctuatorId::LogicalNot: case PunctuatorId::LogicalOr:
+        case PunctuatorId::LessOperator: case PunctuatorId::GreaterOperator: case PunctuatorId::RightShiftOperator:
+            return true;
+        case PunctuatorId::Star: case PunctuatorId::Amp: case PunctuatorId::LogicalAnd: {
+            std::size_t left = k;
+            const Node* const b = prefold_live_before(sibs, left);
+            if (b && (b->kind == NodeKind::TokenIntLit || b->kind == NodeKind::TokenFloatLit
+                      || b->kind == NodeKind::TokenCharLit || b->call_arguments)) return true;
+            bool accessed = false;
+            const std::size_t begin = callee_begins(sibs, k, accessed);
+            // `return a * f(`; `*f(` at the start of a statement, but `T* f(`.
+            return accessed || operand_begins(stack, f, begin, statement && begin == k);
+        }
+        case PunctuatorId::Comma: {
+            if (declarations) return follows_member_initializer(sibs, k);
+            if (frame.is_stmt_body) return false;
+            int depth = 0;   // `g(W<int, R(T* a)>())`
+            while (const Node* b = prefold_live_before(sibs, k)) {
+                if (rules::is_punct(b, PunctuatorId::Greater)) ++depth;
+                else if (rules::is_punct(b, PunctuatorId::RightShift)) depth += 2;
+                else if (rules::is_punct(b, PunctuatorId::Less) && --depth < 0) return false;
+            }
+            return frame.close_kind != NodeKind::ParenGroup || parenthesis_holds_operand(stack, f);
+        }
+        case PunctuatorId::Colon: {
+            if (!declarations) return true;
+            const Node* const b = prefold_live_before(sibs, k);   // `S() : m(`, `int k : f(`, `c ? a : f(`
+            return b && !rules::is_kw(b, KeywordId::Public) && !rules::is_kw(b, KeywordId::Protected)
+                && !rules::is_kw(b, KeywordId::Private);
+        }
+        default:
+            return false;
+    }
+}
+
+// Is the parenthesis that is the open frame `f` one of an expression or of a call?
+bool parenthesis_holds_operand(const std::vector<PrefoldFrame>& stack, std::size_t f) {
+    if (f == 0) return false;
+    const std::vector<NodePtr>& sibs = stack[f - 1].children;
+    std::size_t k = sibs.size();
+    const Node* const t = prefold_live_before(sibs, k);
+    if (t && t->kind == NodeKind::TokenKw) {
+        switch (t->keyword_id) {
+            case KeywordId::If: case KeywordId::While: case KeywordId::Switch: case KeywordId::For:
+            case KeywordId::Constexpr: case KeywordId::Noexcept: case KeywordId::StaticAssert:
+            case KeywordId::Decltype: case KeywordId::Explicit:
+                return true;
+            default:
+                break;
+        }
+    }
+    bool accessed = false;
+    const std::size_t begin = callee_begins(sibs, sibs.size(), accessed);
+    return accessed || operand_begins(stack, f - 1, begin, true);
+}
+
+// The same for the group that was closed last, whose left siblings end `stack.back()`.
+bool closes_call_arguments(const std::vector<PrefoldFrame>& stack) {
+    const std::vector<NodePtr>& sibs = stack.back().children;
+    bool accessed = false;
+    const std::size_t begin = callee_begins(sibs, sibs.size(), accessed);
+    return accessed || (begin != sibs.size() && operand_begins(stack, stack.size() - 1, begin, true));
+}
+
 void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                  const Node* next) {
     PrefoldFrame top = std::move(stack.back());
@@ -1931,6 +2129,7 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
         if (decl_context && rules::is_punct(next, PunctuatorId::LeftParen) && holds_one_id(*group))
             decl_context = false;
         if (decl_context) group->is_pack = true;
+        else group->call_arguments = closes_call_arguments(stack);
         // #2699 — an UNMARKED group right after `<decl-specifier>
         // <identifier>` (`T n(`, `int g(`, `A* g(`, `V<int> v(`) is the
         // [dcl.ambig.res] shape: at block scope no silhouette above

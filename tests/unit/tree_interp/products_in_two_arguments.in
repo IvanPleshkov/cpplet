@@ -1,0 +1,77 @@
+// `f(a * b, c * d)` has the tokens of `f(T* b, U* d)`: what stands before the callee tells.
+constexpr int sum(int x, int y) { return x + y; }
+constexpr int a = 2, b = 10, c = 2, d = 11;
+int written = 0;
+void put(int x, int y) { written = x + y; }
+namespace n {
+int k = 2;
+template <class U> U sum(U x, U y) { return x + y; }
+}
+struct Pair { int k; Pair(int x, int y) : k(x + y) { } int f(int x, int y) { return k + x + y; } };
+struct Based : Pair { Based(int e, int g) : Pair(e * g, c * d) { } };
+template <class U> struct Generic { U v; Generic(U x, U y) : v(x + y) { } };
+struct Members : Generic<int> {
+    int first;
+    Pair second;
+    Members(int e, int g) : Generic<int>(e * g, c * d), first(sum(e * g, c * d)), second(e * g, c * d) { }
+    int again(int e, int g) { return this->sum2(e * g, c * d) + sum2(e * g, c * d); }
+    int sum2(int x, int y) { return x + y; }
+    int in_class = sum(a * b, c * d);
+    unsigned field : sum(a & b, c & d);
+};
+int at_namespace_scope = 1, second_declarator = sum(a * b, c * d);
+enum { enumerator = sum(a * b, c * d) };
+int defaulted(int x = sum(a * b, c * d)) { return x; }
+int throws_nothing() noexcept(sum(a * b, c * d) == 42) { return 1; }
+static_assert(sum(a * b, c * d) == 42);
+template <int A, int B> int in_a_template() { return sum(A * B, c * d); }
+int returned(int e, int g) { return sum(e * g, c * d); }
+int address(int e, int g) { return sum(e & g, c & d); }
+
+int main() {
+    int e = 2, g = 10, one = 1;
+    if (returned(e, g) != 42 || address(6, 3) != 4) return 50;
+    int assigned = 0;
+    assigned = sum(e * g, c * d);
+    assigned += sum(e * g, c * d);
+    if (assigned != 84) return 51;
+    put(e * g, c * d);
+    if (written != 42) return 52;
+    if (e) put(e * e, g * g); else put(e * g, c * d);
+    if (written != 104) return 53;
+    if (!e) put(e * e, g * g); else put(e * g, c * d);
+    if (written != 42) return 54;
+    if (sum(e * g, c * d) != 42) return 55;
+    for (int i = sum(e * g, c * d); i == sum(e * g, c * d); i += sum(e * g, c * d)) written = i + 1;
+    if (written != 43) return 56;
+    switch (sum(e * g, c * d)) { case 42: put(e * g, g * d); break; default: return 57; }
+    if (written != 130) return 58;
+    int list[] = {1, sum(e * g, c * d)};
+    int braced{sum(e * g, c * d)};
+    if (list[1] != 42 || braced != 42) return 59;
+    Pair object(e * g, c * d);
+    Pair* p = new Pair(e * g, c * d);
+    const int made = p->k + p->f(e * g, c * d) + object.f(e * g, c * d) + Pair(e * g, c * d).k;
+    delete p;
+    if (made != 252) return 60;
+    if (Based(e, g).k != 42) return 61;
+    Members m(e, g);
+    if (m.v != 42 || m.first != 42 || m.second.k != 42 || m.in_class != 42 || m.again(e, g) != 84) return 62;
+    m.field = 15;
+    if (m.field != 15) return 63;
+    if (n::sum(n::k * g, n::k * d) != 42 || n::sum<int>(e * g, c * d) != 42) return 64;
+    int (*through)(int, int) = sum;
+    if ((*through)(e * g, c * d) != 42 || (through)(e * g, c * d) != 42) return 65;
+    auto lambda = [r = sum(e * g, c * d), e, g] { return r + sum(e * g, c * d); };
+    if (lambda() != 84) return 66;
+    if (one * sum(e * g, c * d) != 42 || (sum(e * g, c * d) & sum(e * g, c * d)) != 42) return 67;
+    if (!(e && sum(e * g, c * d))) return 68;
+    if (defaulted() != 42 || enumerator != 42 || at_namespace_scope + second_declarator != 43) return 69;
+    if (in_a_template<2, 10>() != 42 || !noexcept(throws_nothing())) return 70;
+    char bound[sum(a * b, c * d)];
+    if (sizeof(bound) != 42) return 71;
+    int values[] = {2, 3};
+    if (sum(values[0] * g, values[1] * d) != 53) return 72;
+    if ((n::k * g) != 20 || (n::k & 3) != 2) return 73;
+    return 42;
+}
