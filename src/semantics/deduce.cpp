@@ -11367,7 +11367,14 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // ambiguous member.
             for (int hop = 0; !arrow_consumed && hop < 4; ++hop) {
                 const auto* arrows = class_scope->find_direct("operator->");
+                std::vector<Declaration*> inherited;
+                if ((!arrows || arrows->empty()) && cls) {
+                    bool ambiguous = false, undecided = false;
+                    collect_class_base_members(cls, "operator->", inherited, ambiguous, &undecided);
+                    if (!ambiguous && !undecided) arrows = &inherited;
+                }
                 if (!arrows || arrows->empty()) return nullptr;
+                const Scope* arrow_scope = class_scope;
                 const Node* op_ret = nullptr;
                 for (const Declaration* d : *arrows) {
                     if (!d || !d->ast_node || d->is_template) continue;
@@ -11375,6 +11382,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                          || d->ast_node->kind == NodeKind::FuncDecl)
                         && !d->ast_node->children.empty()) {
                         op_ret = d->ast_node->children[0].get();
+                        if (arrows == &inherited && d->owning_scope) arrow_scope = d->owning_scope;
                         break;
                     }
                 }
@@ -11397,7 +11405,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                             t = u;
                             continue;
                         }
-                        const auto* ali = class_scope->find_direct(t->text);
+                        const auto* ali = arrow_scope->find_direct(t->text);
                         const Node* target = nullptr;
                         if (ali) {
                             for (const Declaration* d : *ali) {
@@ -11526,10 +11534,10 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                                 r = try_lookup(std::move(qpath));
                             }
                         }
-                        if (!r.found_any() && class_scope) {
+                        if (!r.found_any() && arrow_scope) {
                             LookupRequest lr;
                             lr.path = {st.intern(k)};
-                            lr.from_scope = const_cast<Scope*>(class_scope);
+                            lr.from_scope = const_cast<Scope*>(arrow_scope);
                             lr.kind = LookupKind::Ordinary;
                             r = lookup(st, lr);
                         }

@@ -1,0 +1,38 @@
+// The `operator->` of a base is followed as the one of the class itself, and it can be ambiguous,
+// deleted or inaccessible.
+template <class, class> constexpr bool Same = false;
+template <class T> constexpr bool Same<T, T> = true;
+template <class A, class B> concept Is = Same<A, B>;
+struct Self { int a = 1; Self* operator->() { return this; } };
+struct Inherits : Self {};
+struct Twice : Inherits { int c; };
+struct Other { int b = 2; Other* operator->() { return this; } };
+template <class T> struct Pointer { T* p; using pointer = T*; pointer operator->() const { return p; } };
+struct Named : Pointer<Other> {};
+template <class T> struct Instance : Pointer<T> {};
+struct Two : Inherits, Pointer<Other> {};
+struct Chosen : Inherits, Pointer<Other> { using Pointer<Other>::operator->; };
+struct Private : private Self {};
+struct Hidden : Self { private: Self* operator->(); };
+struct Deleted : Self { Self* operator->() = delete; };
+
+template <class T> concept TypeOfA = requires(T x) { { x->a } -> Is<int&>; };
+template <class T> concept TypeOfB = requires(T x) { { x->b } -> Is<int&>; };
+template <class T> concept HasA = requires(T x) { x->a; };
+template <class T> concept HasB = requires(T x) { x->b; };
+
+int main() {
+    if (!TypeOfA<Self> || !TypeOfA<Inherits> || !TypeOfA<Twice>) return 50;
+    if (!TypeOfB<Named> || !TypeOfB<Instance<Other>> || !TypeOfB<const Named>) return 51;
+    if (TypeOfA<Named> || TypeOfB<Inherits>) return 52;
+    if (HasA<Two> || HasB<Two>) return 53;
+    if (!HasB<Chosen> || HasA<Chosen>) return 54;
+    if (HasA<Private> || HasA<Hidden> || HasA<Deleted>) return 55;
+    Other other;
+    other.b = 7;
+    Instance<Other> i;
+    i.p = &other;
+    auto copy = i->b;
+    if (copy != 7) return 56;
+    return 42;
+}

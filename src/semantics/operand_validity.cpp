@@ -1300,13 +1300,21 @@ private:
         return (t.ref == TypeView::RValue || refuses(false)) && (t.ref == TypeView::LValue || refuses(true));
     }
 
-    // Is every `operator->` of the class a function that cannot be called for the object, or one whose
-    // constraints are not satisfied?
+    // Is every `operator->` of the class a function that cannot be called for the object or from here, or one
+    // whose constraints are not satisfied? Or does each of two bases have one ([class.member.lookup]/6)?
     bool arrow_refused(const TypeView& cls, const Node& arrow) {
         const ClassMembers members = class_member_lookup(*cls.named, arrow, st_);
-        return members.found && std::all_of(members.found->begin(), members.found->end(), [&](const Declaration* d) {
+        if (!members.found) return false;
+        if (members.holder != cls.named) {
+            std::vector<Declaration*> inherited;
+            bool ambiguous = false, undecided = false;
+            collect_class_base_members(cls.named, arrow.text, inherited, ambiguous, &undecided);
+            if (ambiguous && !undecided) return true;
+        }
+        return std::all_of(members.found->begin(), members.found->end(), [&](const Declaration* d) {
             return d && d->kind == DeclKind::Function && !d->is_template && d->ast_node
-                && (refuses_object(*d, cls) || constraints_refuse(*d, {}, st_, scope_));
+                && (d->is_deleted || refuses_object(*d, cls) || constraints_refuse(*d, {}, st_, scope_)
+                    || class_member_provably_inaccessible(*cls.named, members, *d, access_scope_));
         });
     }
 
