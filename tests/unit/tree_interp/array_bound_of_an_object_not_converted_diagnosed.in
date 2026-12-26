@@ -1,0 +1,10 @@
+// No conversion function that an array bound may call ([expr.const]/10).
+struct Explicit { constexpr explicit operator int() const { return 3; } };
+struct Two { constexpr operator int() const { return 3; } constexpr operator char() const { return 3; } };
+struct Real { constexpr operator double() const { return 3; } };
+int main() {
+    int a[Explicit{}];
+    int b[Two{}];
+    int c[Real{}];
+    return 0;
+}

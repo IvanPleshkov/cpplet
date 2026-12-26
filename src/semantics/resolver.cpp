@@ -1922,6 +1922,19 @@ thread_local int g_template_argument_depth = 0;
 // Depth of `ast_helpers::requires_constant` around it; reset like the above.
 thread_local int g_constant_expression_depth = 0;
 
+// `C<t>`, `int[t]` in `template <class T> int f(T t)`: `t` depends on `T` ([temp.dep.expr]/3).
+// Decided anew when this walk is made on an instance, as for `decltype(t)`.
+void mark_variables_of_dependent_type(Node& e) {
+    if (e.kind == NodeKind::LambdaExpr || e.kind == NodeKind::DecltypeExpr) return;
+    if (e.kind == NodeKind::NameRef && e.resolved_decl && e.resolved_decl->kind == DeclKind::Variable
+        && !e.resolved_decl->is_template) {
+        e.is_dependent = false;
+        e.is_dependent = expr_is_dependent_in_pattern(e);
+    }
+    for (const auto& c : e.children)
+        if (c) mark_variables_of_dependent_type(*c);
+}
+
 // Is `d` a member of a template that `here` is not in?
 bool in_another_template(const Declaration& d, const Scope* here) {
     if (!scope_pred::is_class(d.owning_scope) || !scope_inside_template(d.owning_scope)) return false;
@@ -2832,6 +2845,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             mark_walk(st, *node.children[i], child_scope, node.kind, i, &node,
                       child_declaration_head);
             g_constant_expression_depth -= constant;
+            if (node.kind == NodeKind::TemplateArgList || (node.kind == NodeKind::ArrayType && i == 1))
+                mark_variables_of_dependent_type(*node.children[i]);
             if (&node == g_requires_parameters.list && node.children[i]->kind == NodeKind::ParamDecl
                 && node.children[i]->children.size() > 1 && node.children[i]->children[1]) {
                 g_requires_parameters.names.push_back(node.children[i]->children[1]->text);

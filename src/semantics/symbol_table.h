@@ -484,6 +484,9 @@ public:
     // how many reads of one through an object the resolver has re-spelled.
     std::unordered_set<std::string_view> member_variable_template_names;
     std::size_t member_variable_template_reads = 0;
+    // `C<n>` with `std::integral_constant<int, 3> n;`: the constant is a member of a class that was
+    // not made yet when `fold_template_arg_constants` asked. `instantiate_all` asks again.
+    bool constants_wait_for_classes = false;
     // The names of the enumerators that are members of classes.
     std::unordered_set<std::string_view> member_enumerator_names;
     // The names of the members declared with an array type.

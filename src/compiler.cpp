@@ -1658,6 +1658,8 @@ int Compiler::run_pipeline(Stage stop) {
         // the underlying type BEFORE the var-template fold below matches
         // specializations against the arg nodes — the symbolic form always
         // fell through to the primary (#494).
+        // Before any two types are compared: `C<n>` is `C<3>` with `std::integral_constant<int, 3> n;`.
+        STEP("convert_objects_to_constants", convert_objects_to_constants(st, registry, diagnostics_, *root));
         STEP("fold_concept_id_args", semantics::fold_concept_id_args(*root, st));
         STEP("reduce_member_alias_args", reduce_member_alias_args(*root, st));
         STEP("validate_volatile_template_args", semantics::validate_volatile_template_args(*root, diagnostics_, st.target_info()));

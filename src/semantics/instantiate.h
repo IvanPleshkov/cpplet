@@ -444,6 +444,9 @@ NodePtr fold_deduced_nttp_default(const Node& value, const Node& params,
                                   const SubstitutionMap& bound,
                                   SymbolTable& st);
 
+// `semantics::convert_objects_to_constants` over the program, making the classes it asks for.
+void convert_objects_to_constants(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics, Node& root);
+
 // Drive instantiation across an entire (resolved + dependent-name-
 // marked) AST. Walks `root`, finds every `TemplateId` whose head
 // resolves to a `is_template` Declaration, queues an instantiation

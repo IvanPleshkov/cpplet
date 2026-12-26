@@ -1,0 +1,53 @@
+// [expr.const]/10: an object of a class where an integral constant is wanted is converted by its
+// conversion function, so `C<v>` is `C<4>`. It was a class of its own, and `int a[v]` an error.
+struct V { int n; constexpr operator int() const { return n + 1; } };
+constexpr V v{3};
+template <int N> struct C { static constexpr int n = N; char c[N]; };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class T, T N> struct IC {
+    static constexpr T value = N;
+    constexpr operator T() const { return N; }
+    constexpr T operator()() const { return N; }
+};
+template <class T> struct Size { constexpr operator unsigned long() const { return sizeof(T); } };
+struct Uc { constexpr operator unsigned char() const { return 200; } };
+struct Flag { bool on; constexpr explicit operator bool() const { return on; } };
+constexpr Flag yes{true}, no{false};
+constexpr IC<int, 3> three;
+
+int of_namespace[v];
+struct Holder { char c[v]; };
+enum E { e = v, after };
+constexpr int k = v;
+constexpr int k1 = v + 1;
+static_assert(yes);
+static_assert(!no);
+
+template <int N> int number() { return N; }
+
+int main() {
+    int a[v];
+    if (sizeof(a) != 4 * sizeof(int)) return 50;
+    if (sizeof(of_namespace) != 4 * sizeof(int) || sizeof(Holder) != 4) return 51;
+    int b[V{3}], c[V{1} + 1], d[v * 2];
+    if (sizeof(b) != 4 * sizeof(int) || sizeof(c) != 3 * sizeof(int) || sizeof(d) != 8 * sizeof(int)) return 52;
+    if (e != 4 || after != 5) return 53;
+    int f[e];
+    if (sizeof(f) != 4 * sizeof(int)) return 54;
+    if (C<v>::n != 4 || sizeof(C<v>) != 4) return 55;
+    if (!same<C<v>, C<4>> || same<C<v>, C<3>>) return 56;
+    if (sizeof(C<k>) != 4 || sizeof(C<k1>) != 5) return 57;
+    int g[Size<int>{}], h[Uc{}];
+    if (sizeof(g) != 4 * sizeof(int) || sizeof(h) != 200 * sizeof(int)) return 58;
+    int i[IC<int, 3>{}], j[IC<int, 4>()()], l[IC<int, 2>::value];
+    if (sizeof(i) != 3 * sizeof(int) || sizeof(j) != 4 * sizeof(int) || sizeof(l) != 2 * sizeof(int)) return 59;
+    if (sizeof(C<IC<int, 3>{}>) != 3 || sizeof(C<IC<int, 3>{} + 1>) != 4) return 60;
+    if (!same<C<three>, C<3>> || number<three>() != 3 || number<v>() != 4) return 61;
+    if constexpr (no) return 62;
+    else if constexpr (!yes) return 63;
+    switch (4) {
+    case v: return 42;
+    }
+    return 64;
+}

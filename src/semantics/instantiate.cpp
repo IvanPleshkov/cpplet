@@ -5796,6 +5796,19 @@ void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
     }
 }
 
+// Is an argument in the list `args` a variable, or an expression of one, whose type is written with a
+// template parameter?
+bool names_variable_of_dependent_type(const Node& args) {
+    return std::any_of(args.children.begin(), args.children.end(), [](const NodePtr& c) {
+        if (!c) return false;
+        const Declaration* const d = c->kind == NodeKind::NameRef ? c->resolved_decl : nullptr;
+        const Node* const v = d && d->kind == DeclKind::Variable ? d->ast_node : nullptr;
+        return (v && !d->is_template && (v->kind == NodeKind::ParamDecl || v->kind == NodeKind::VarDecl) && !v->children.empty()
+                && v->children[0] && has_dependent(*v->children[0]))
+            || names_variable_of_dependent_type(*c);
+    });
+}
+
 void scan_for_requests(const Node& n,
                        const std::unordered_map<std::string_view, const Node*>& templates,
                        int depth,
@@ -5960,7 +5973,9 @@ void scan_for_requests(const Node& n,
             // `__detail::alloc_size_type<allocator<int>>::type`)
             // materialise alongside the outer instance.
             const bool cached_dep = has_dependent(*n.children[1]);
-            const bool ok = !cached_dep || args_are_concrete(*n.children[1]);
+            // `C<t>` in `template <class T> int f(T t)` is one of each instance.
+            const bool ok = (!cached_dep || args_are_concrete(*n.children[1]))
+                && !(depth == 1 && names_variable_of_dependent_type(*n.children[1]));
             if (ok) {
                 // CB-214 step 3: extract outer use site when the
                 // TID is qualified by another TID (`Outer<int,
@@ -14002,6 +14017,7 @@ Instance* materialize_one(const Node& template_decl,
         reduce_sibling_alias_template_args(*sub_result.tree, *local_body);
         // …and its non-type arguments folded to their values, #2033.
         const ClassInstancesForLayout sizes(registry, diagnostics);
+        semantics::convert_objects_to_constants(*sub_result.tree, st);
         if (registry.root_ast()) {
             fold_nttp_args_in_instance_body(*sub_result.tree, st,
                                             registry.root_ast());
@@ -15008,6 +15024,18 @@ void name_bases_of_instances(SymbolTable& st, const InstanceRegistry& registry) 
 }
 }  // namespace
 
+void convert_objects_to_constants(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics, Node& root) {
+    // For the classes made here alone: a fold before the instantiator tells by the root that it is one.
+    const Node* const outside = registry.root_ast();
+    registry.set_root_ast(&root);
+    g_member_specs.clear();
+    semantics::collect_member_specializations(root, g_member_specs);
+    const ClassInstancesForLayout classes(registry, diagnostics);
+    semantics::convert_objects_to_constants(root, st);
+    registry.set_root_ast(outside);
+    st.constants_wait_for_classes = false;
+}
+
 int instantiate_all(SymbolTable& st,
                     InstanceRegistry& registry,
                     Diagnostics& diagnostics,
@@ -15071,6 +15099,10 @@ int instantiate_all(SymbolTable& st,
     // ordering tie-breaks across overloaded function templates work
     // uniformly (an earlier batch-pass version pre-picked one template
     // by name and hid the rest from the picker).
+    if (std::exchange(st.constants_wait_for_classes, false)) {
+        const ClassInstancesForLayout classes(registry, diagnostics);
+        semantics::fold_template_arg_constants(root, st);
+    }
     scan_for_requests(root, templates, /*depth=*/1, queue, st,
                        &alias_templates, &alias_expanded_storage);
 

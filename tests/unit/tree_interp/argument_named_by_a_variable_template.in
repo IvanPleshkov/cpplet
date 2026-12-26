@@ -1,0 +1,28 @@
+// `decltype(var<C>)` as a template argument: `var` is declared `T* var`, which is no
+// variable of a function template whose type changes with each instance.
+struct C {};
+template <class T> struct Id { static constexpr int v = 42; };
+template <class T> struct Bx { T t; int m = 42; };
+template <class T> T* var = nullptr;
+template <> int var<int> = 3;
+template <class T> const T fixed = T();
+namespace n { template <class T> T* var = nullptr; }
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+template <class T> int in_a_template() { return Id<decltype(var<T>)>().v; }
+int member(Bx<C*> b) { return b.m; }
+
+int main() {
+    if (Id<decltype(var<C>)>().v != 42) return 50;
+    Id<decltype(fixed<int>)> x;
+    if (x.v != 42) return 51;
+    if (Bx<decltype(var<C>)>{}.m != 42) return 52;
+    if (sizeof(Bx<decltype(var<C>)>) != 2 * sizeof(void*)) return 53;
+    if (member(Bx<decltype(var<C>)>()) != 42) return 54;
+    if (Id<decltype(n::var<int>)>().v != 42) return 55;
+    if (Id<decltype(var<int>)>().v != 42 || !same<decltype(var<int>), int>) return 56;
+    if (in_a_template<C>() != 42) return 57;
+    if (!same<decltype(fixed<int>), const int>) return 58;
+    return 42;
+}
