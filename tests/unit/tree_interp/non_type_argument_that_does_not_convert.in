@@ -1,0 +1,79 @@
+// A template argument, given or the default, that is no converted constant expression of the type of
+// its parameter ([temp.arg.nontype]/1, [expr.const]) removes the function template ([temp.deduct]/2):
+// no conversion between integers and floating types or pointers, none that narrows, none from an
+// enumeration without its promotion, and a null pointer from `nullptr` alone.
+enum Small { small = 3 };
+enum class Scoped { one = 1 };
+using Null = decltype(nullptr);
+struct Has { using type = int; using pointer = int*; int m; };
+int object;
+int numbers[2];
+int increment(int x) { return x + 1; }
+constexpr int three = 3;
+constexpr Null null = nullptr;
+
+template <class T, T = 0> int zero(T) { return 1; }
+int zero(...) { return 2; }
+template <class T, T = nullptr> int none(T) { return 1; }
+int none(...) { return 2; }
+template <class T, T = null> int named(T) { return 1; }
+int named(...) { return 2; }
+template <class T, T = 2.5> int half(T) { return 1; }
+int half(...) { return 2; }
+template <class T, T N = 300> int large(T) { return N == 300 ? 1 : 3; }
+int large(...) { return 2; }
+template <class T, T N = -1> int negative(T) { return N < 0 ? 1 : 3; }
+int negative(...) { return 2; }
+template <class T, T N = small> int enumerator(T) { return N == 3 ? 1 : 3; }
+int enumerator(...) { return 2; }
+template <class T, T N = Scoped::one> int scoped(T) { return N == Scoped::one ? 1 : 3; }
+int scoped(...) { return 2; }
+template <class T, T P = &object> int address(T) { return P == &object ? 1 : 3; }
+int address(...) { return 2; }
+template <class T, T P = numbers> int decayed(T) { return P == numbers ? 1 : 3; }
+int decayed(...) { return 2; }
+template <class T, T F = increment> int function(T) { return F(1) == 2 ? 1 : 3; }
+int function(...) { return 2; }
+template <class T, T M = &Has::m> int member(T) { return 1; }
+int member(...) { return 2; }
+template <class T, T N = three + 1> int sum(T) { return N == 4 ? 1 : 3; }
+int sum(...) { return 2; }
+template <class T, int* = 0> int fixed(T) { return 1; }
+int fixed(...) { return 2; }
+template <class T, typename T::pointer = 0> int nested(T) { return 1; }
+int nested(...) { return 2; }
+template <class T, typename T::pointer = nullptr> int nested_null(T) { return 1; }
+int nested_null(...) { return 2; }
+
+template <class T, T N> int given(int) { return 1; }
+template <class T, auto N> int given(...) { return 2; }
+
+int main() {
+    char c = 'c';
+    if (zero(1) != 1 || zero(false) != 1 || zero(small) != 2 || zero(1.0) != 2) return 50;
+    if (zero(&object) != 2 || zero(nullptr) != 2 || zero(&Has::m) != 2) return 51;
+    if (none(&object) != 1 || none(nullptr) != 1 || none(&Has::m) != 1 || none(&increment) != 1) return 52;
+    if (none(1) != 2 || none(true) != 2 || none(1.0) != 2 || none(small) != 2) return 53;
+    if (named(&object) != 1 || named(1) != 2) return 54;
+    if (half(1.0) != 1 || half(1) != 2 || half(c) != 2 || half(&object) != 2) return 55;
+    if (large(1) != 1 || large(1ull) != 1 || large(c) != 2 || large(true) != 2) return 56;
+    if (negative(1) != 1 || negative(1ll) != 1 || negative(1u) != 2 || negative(false) != 2) return 57;
+    if (enumerator(1) != 1 || enumerator(small) != 1 || enumerator(true) != 2 || enumerator(&object) != 2) return 58;
+    if (scoped(Scoped::one) != 1 || scoped(1) != 2 || scoped(small) != 2) return 59;
+    const int* pc = &object;
+    void* pv = &object;
+    if (address(&object) != 1 || address(pc) != 1 || address(pv) != 2 || address(true) != 2 || address(1) != 2) return 60;
+    if (decayed(&object) != 1 || decayed(pc) != 1 || decayed(pv) != 2) return 61;
+    if (function(&increment) != 1 || function(&object) != 2 || function(1) != 2) return 62;
+    if (member(&Has::m) != 1 || member(&object) != 2 || member(1) != 2) return 63;
+    if (sum(1) != 1 || sum(c) != 1 || sum(true) != 2) return 64;
+    if (fixed(1) != 2 || nested(Has()) != 2 || nested(1) != 2 || nested_null(Has()) != 1) return 65;
+    if (given<int, 5>(0) != 1 || given<char, 300>(0) != 2 || given<unsigned, -1>(0) != 2) return 66;
+    if (given<int, 2.0>(0) != 2 || given<double, 2.0>(0) != 1 || given<double, 2>(0) != 2) return 67;
+    if (given<float, 0.1>(0) != 2 || given<float, 0.1f>(0) != 1) return 72;
+    if (given<int*, nullptr>(0) != 1 || given<int*, 0>(0) != 2 || given<int, nullptr>(0) != 2) return 68;
+    if (given<bool, 1>(0) != 1 || given<bool, 2>(0) != 2 || given<int, true>(0) != 1) return 69;
+    if (given<Small, small>(0) != 1 || given<Small, 3>(0) != 2 || given<int, small>(0) != 1) return 70;
+    if (given<void*, &object>(0) != 2 || given<const int*, &object>(0) != 1) return 71;
+    return 42;
+}

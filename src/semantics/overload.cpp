@@ -9300,6 +9300,11 @@ static bool default_still_dependent(const Node& n, const Node& tparams) {
     return false;
 }
 
+namespace {
+bool constant_does_not_convert(const Node& value, const Node& type, SymbolTable& st, const Scope* scope,
+                               const Scope* type_scope);
+}
+
 bool used_template_default_prunes(const Node& template_decl,
                                   const SubstitutionMap& mapping,
                                   const SubstitutionPackMap& pack_mapping,
@@ -9327,15 +9332,23 @@ bool used_template_default_prunes(const Node& template_decl,
     std::size_t index = 0;
     for (const auto& tp : template_decl.children[0]->children) {
         const std::size_t this_index = index++;
-        if (tp && tp->kind == NodeKind::TemplateNonTypeParam && !tp->is_pack && this_index >= explicit_count) {
+        if (tp && tp->kind == NodeKind::TemplateNonTypeParam && !tp->is_pack) {
             // `int = vt<T>`: a template-id there names something for `T`.
-            const Node* const value = ast_helpers::template_param_default(*tp);
+            const bool given = this_index < explicit_count;
+            const Node* const value = given ? explicit_template_args->children[this_index].get()
+                                            : ast_helpers::template_param_default(*tp);
             const std::string_view name = ast_helpers::template_param_name(*tp);
-            if (!value || (!name.empty() && (!pl || subtree_mentions_name(*pl, name)))) continue;
+            if (!value || value->kind == NodeKind::PackExpansion
+                || (!given && !name.empty() && (!pl || subtree_mentions_name(*pl, name)))) continue;
             const SubstitutionResult sub = substitute(*value, mapping, pack_mapping, st.target_info());
-            if (sub.tree && !default_still_dependent(*sub.tree, *template_decl.children[0])
-                && expression_argument_type_prunes(*sub.tree, SubstitutionMap{}, SubstitutionPackMap{}, st, scope,
-                                                   pl, /*top=*/false)) return true;
+            if (!sub.tree || default_still_dependent(*sub.tree, *template_decl.children[0])) continue;
+            if (!given && expression_argument_type_prunes(*sub.tree, SubstitutionMap{}, SubstitutionPackMap{}, st, scope,
+                                                          pl, /*top=*/false)) return true;
+            const SubstitutionResult type = substitute(*tp->children[0], mapping, pack_mapping, st.target_info());
+            const Scope* const written = st.scope_for(&template_decl);
+            if (type.ok && type.tree && !default_still_dependent(*type.tree, *template_decl.children[0])
+                && constant_does_not_convert(*sub.tree, *type.tree, st, given || !written ? scope : written,
+                                             written ? written : scope)) return true;
             continue;
         }
         if (!tp || tp->kind != NodeKind::TemplateTypeParam) continue;
@@ -30686,6 +30699,45 @@ bool may_name_a_function(const Node& t, SymbolTable& st, const Scope* scope) {
     return f.kind == ScalarFamily::Function || (f.kind == ScalarFamily::Pointer && f.function != 0)
         || (f.kind == ScalarFamily::None && !names_nullptr_type(t, st, scope)
             && !class_decl_for_type(*peel_ref_cv(t).core, st, scope, st.instance_registry()));
+}
+
+// The template argument `value` is no converted constant expression of the type `type` of its parameter
+// ([temp.arg.nontype]/1, [expr.const]/18): `0` for a pointer, `nullptr` or `2.5` for an `int`, `300` for a `char`.
+bool constant_does_not_convert(const Node& value, const Node& type, SymbolTable& st, const Scope* scope,
+                               const Scope* type_scope) {
+    if (tree_has_dependent_name_ref(type) || tree_has_dependent_name_ref(value) || type_contains_auto_anchor(type))
+        return false;
+    const NodePtr of = infer_operand_type(*ast_helpers::peel_parens(&value), st, scope, st.instance_registry());
+    if (!of || tree_has_dependent_name_ref(*of) || type_contains_auto_anchor(*of)) return false;
+    const ScalarFamily to = scalar_family(&type, st, type_scope), from = scalar_family(of.get(), st, scope);
+    const bool from_null = names_nullptr_type(*peel_ref_cv(*of).core, st, scope);
+    if (ast_helpers::peel_cv(&type)->kind == NodeKind::ReferenceType
+        || (to.kind == ScalarFamily::None && !names_nullptr_type(type, st, type_scope))
+        || (from.kind == ScalarFamily::None && !from_null && of->kind != NodeKind::ArrayType)) return false;
+    if (to.kind == ScalarFamily::Member) return from.kind != ScalarFamily::Member && !from_null;
+    if (from.kind == ScalarFamily::Member) return true;
+    if (to.kind == ScalarFamily::Pointer && !from_null && of->kind != NodeKind::ArrayType
+        && from.kind != ScalarFamily::Pointer && from.kind != ScalarFamily::Function) return true;
+    const StandardSequence s = sequence_from_result(*of, type, st, scope, type_scope);
+    if (s.state != StandardSequence::State::Viable) return s.state == StandardSequence::State::NotViable;
+    if (s.to_bool || s.to_void || s.from_class) return true;
+    if (to.kind != ScalarFamily::Arithmetic && to.kind != ScalarFamily::Bool) return false;
+    const target::TargetInfo& ti = st.target_info();
+    const Node& source = *peel_ref_cv(*of).core;
+    const bool floating = semantics::is_floating_nttp_type(type, ti);
+    if (floating != semantics::is_floating_nttp_type(source, ti)) return true;
+    if (floating) {   // the value has to be one of the type (P1467)
+        const NodePtr is = semantics::fold_floating_constant_as(value, source, ti);
+        const NodePtr made = is ? semantics::fold_floating_constant_as(value, type, ti) : nullptr;
+        const NodePtr back = made ? semantics::fold_floating_constant_as(*made, source, ti) : nullptr;
+        return is && (!back || !semantics::same_float_literal_value(*back, *is));
+    }
+    if (from.kind == ScalarFamily::Enum) {   // a value above that of the type; one below may be one of 64 bits
+        const std::optional<target::IntKind> kind = semantics::integral_type_kind(type);
+        const std::optional<std::int64_t> is = kind ? semantics::nttp_value(value, ti) : std::nullopt;
+        return is && *is >= 0 && !semantics::int_kind_holds_value(*kind, *is, /*is_u64=*/false, ti);
+    }
+    return list_conversion_provably_narrows(value, *of, type, st, scope);
 }
 
 // No standard conversion takes a pointer to a function to the type `param`, whichever it is.
