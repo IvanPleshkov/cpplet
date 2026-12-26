@@ -2284,6 +2284,14 @@ inline bool paren_group_shows_call_argument_proof(const Node& p) {
     return false;
 }
 
+// May the name `t` at `i` be a value: in `(a * b)` and `(n::v * b)`, but not in `(typename T::t * p)`
+// and not in a group that is proven a parameter list?
+inline bool may_name_a_value(const Node& p, std::size_t i, const Node& t) {
+    return t.kind == NodeKind::NameRef
+        || (t.kind == NodeKind::QualifiedName && !(p.kind == NodeKind::ParenGroup && p.is_pack)
+            && !is_kw(peek(p, i, -1), KeywordId::Typename));
+}
+
 // A braced group that PROVES it declares nothing — the brace-level
 // twin of `paren_group_shows_call_argument_proof` above.
 //

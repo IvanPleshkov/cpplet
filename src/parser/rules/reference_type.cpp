@@ -261,7 +261,7 @@ public:
         // slot is not evidence of a parameter list on its own.
         const bool paren_arg_ambiguity =
             p.kind == NodeKind::ParenGroup
-            && t->kind == NodeKind::NameRef
+            && may_name_a_value(p, i, *t)
             && paren_group_shows_call_argument_proof(p);
 
         const Node* term = peek(p, i, 3);
@@ -323,7 +323,7 @@ public:
             // very rarely a function-typed parameter with a class-
             // typed return. Defer unless a later comma confirms a
             // multi-param shape.
-            if (t->kind == NodeKind::NameRef
+            if (may_name_a_value(p, i, *t)
                 && p.kind == NodeKind::ParenGroup) {
                 bool has_later_comma = false;
                 for (std::size_t k = i + 4; k < p.children.size(); ++k) {
@@ -348,7 +348,7 @@ public:
             // multi-param list whose head is already a Type) marks a
             // new param slot, so user-typed names like `IntArray& out`
             // are legitimate references.
-            if (t->kind != NodeKind::NameRef) {
+            if (!may_name_a_value(p, i, *t)) {
                 right_ok = true;
             } else if (paren_arg_ambiguity) {
                 // #813 — the group shows no sign of declaring

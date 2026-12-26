@@ -657,7 +657,7 @@ public:
         // the proof and for why the wrong fold is lossy, not late.
         const bool paren_arg_ambiguity =
             p.kind == NodeKind::ParenGroup
-            && t->kind == NodeKind::NameRef
+            && may_name_a_value(p, i, *t)
             && paren_group_shows_call_argument_proof(p);
 
         const Node* term = peek(p, i, 3);
@@ -738,7 +738,7 @@ public:
             // practice, very rarely a function-typed parameter with a
             // class-typed return. Defer unless a later comma confirms
             // a multi-param shape.
-            if (t->kind == NodeKind::NameRef
+            if (may_name_a_value(p, i, *t)
                 && p.kind == NodeKind::ParenGroup) {
                 bool has_later_comma = false;
                 for (std::size_t k = i + 4; k < p.children.size(); ++k) {
@@ -757,13 +757,13 @@ public:
             // `int* aop[N];` — array of pointers. Fold pointer-type
             // first so the trailing brackets pair with the resulting
             // PointerType element via array-type next pass.
-            // `f(n * a[1])`: with a bound, and in a group that nothing
+            // `f(n * a[1])`, `f(S::n * a[1])`: with a bound, and in a group that nothing
             // proves a parameter list (`is_pack`), the name before the
             // `*` is a factor, unless an initializer or the `;` of a
             // header's first part follows.
             const Node* tail = peek(p, i, 4);
-            const bool factor = t->kind == NodeKind::NameRef
-                && p.kind == NodeKind::ParenGroup && !p.is_pack && !term->children.empty()
+            const bool factor = may_name_a_value(p, i, *t) && p.kind == NodeKind::ParenGroup && !p.is_pack
+                && !term->children.empty()
                 && !is_punct(tail, PunctuatorId::Assign)
                 && !(is_punct(tail, PunctuatorId::Semicolon) && !peek_prev_alive(p, i));
             right_ok = !factor && !operand_follows_declarator_shape(p, i);
@@ -776,7 +776,7 @@ public:
             // the left context: a leading `,` (or position 0) marks a
             // fresh param slot, so user-typed pointer params like
             // `IntArray* p` are legitimate.
-            if (t->kind != NodeKind::NameRef) {
+            if (!may_name_a_value(p, i, *t)) {
                 right_ok = true;
             } else if (paren_arg_ambiguity) {
                 // #813 — neither comma below is evidence: this group

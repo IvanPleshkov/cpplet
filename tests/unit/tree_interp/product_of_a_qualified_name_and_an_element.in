@@ -1,0 +1,41 @@
+// `f(n::v * c[1])` has a product, `int f(n::T* c[2])` a parameter.
+namespace n { int v = 3; struct T { int a; }; template <class U> constexpr int vt = 4; }
+struct S { static int k; };
+int S::k = 2;
+enum E { three = 3 };
+int g = 5;
+template <class U> struct V { static constexpr int v = 3; };
+struct Direct { int v; Direct(int x) : v(x) { } };
+
+int id(int x) { return x; }
+int two(int a, int b) { return a * 100 + b; }
+int parameter(n::T* c[2]) { return c[1]->a; }
+int second_parameter(int, n::T* c[2]) { return c[0]->a; }
+template <class U> int dependent_parameter(typename U::T* c[2]) { return c[1]->a; }
+struct Names { using T = n::T; };
+struct Constructed { int r; Constructed(n::T* c[2]) : r(c[1]->a) { } };
+template <class U> int in_a_template(U* c) { return id(V<U>::v * c[1]); }
+
+int main() {
+    int c[2] = {3, 7};
+    int m[2][2] = {{1, 2}, {3, 4}};
+    if (id(n::v * c[1]) != 21) return 50;
+    if (id(V<int>::v * c[1]) != 21 || in_a_template(c) != 21) return 51;
+    if (two(S::k * c[0], S::k * c[1]) != 614) return 52;
+    if (two(c[0] < 2 & c[1], V<int>::v * c[1] > V<int>::v) != 1) return 53;
+    if (id(E::three * c[1]) != 21 || id(::g * c[1]) != 35) return 54;
+    if (id(n::vt<int> * c[1]) != 28) return 55;
+    if (id(n::v * m[1][0]) != 9) return 56;
+    if (n::v * c[0] != 9) return 57;
+    if (!(n::v * c[1])) return 58;
+    int direct(S::k * c[1]);
+    Direct object(S::k * c[1]);
+    if (direct != 14 || object.v != 14) return 59;
+    switch (S::k * c[1]) { case 14: break; default: return 60; }
+    n::T a{8}, b{9};
+    n::T* list[2] = {&a, &b};
+    if (parameter(list) != 9 || second_parameter(1, list) != 8) return 61;
+    if (dependent_parameter<Names>(list) != 9 || Constructed(list).r != 9) return 62;
+    if ([](n::T* l[2]) { return l[0]->a; }(list) != 8) return 63;
+    return 42;
+}
