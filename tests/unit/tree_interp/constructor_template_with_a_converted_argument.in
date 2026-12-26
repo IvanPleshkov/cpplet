@@ -1,0 +1,63 @@
+// [temp.deduct.call]/4, [over.match.best.general]/2.1: a parameter of a constructor template that deduces
+// nothing takes whatever converts to it, `nullptr` and a class with a conversion function among it; and such a
+// template is the best constructor where a sibling needs a user-defined conversion of another argument.
+struct A { };
+struct P {
+    operator int*() const { return nullptr; }
+};
+struct Alone {
+    int n;
+    template <class T> Alone(int*, const T&) : n(3) {}
+};
+struct Last {
+    int n;
+    template <class T> Last(const T&, int*) : n(3) {}
+};
+struct Beside {
+    int n;
+    Beside(int*, int*) : n(2) {}
+    template <class T> Beside(int*, const T&) : n(3) {}
+};
+struct Explicit {
+    int n;
+    Explicit(const A* const, int* const&) : n(2) {}
+    template <class T> explicit Explicit(int* const&, const T&) : n(3) {}
+};
+struct Counted {
+    int n;
+    Counted(int, int*) : n(2) {}
+    template <class T> Counted(int, const T&) : n(3) {}
+};
+struct Holder {
+    Beside b;
+    Holder(P p) : b(nullptr, p) {}
+};
+
+int main() {
+    A a;
+    P p;
+    int* q = nullptr;
+    if (Alone(nullptr, a).n != 3) return 50;
+    if (Alone(p, a).n != 3) return 51;
+    if (Alone(0, a).n != 3) return 52;
+    if (Last(a, nullptr).n != 3 || Last(a, p).n != 3) return 53;
+    if (Beside(nullptr, p).n != 3) return 54;
+    if (Beside{nullptr, p}.n != 3) return 55;
+    if (Beside(nullptr, P()).n != 3) return 56;
+    if (Beside(0, p).n != 3) return 57;
+    if (Beside(q, p).n != 3) return 58;
+    if (Beside(nullptr, nullptr).n != 3 || Beside(nullptr, q).n != 2) return 59;
+    Beside b(nullptr, p);
+    Beside c{nullptr, p};
+    Beside d = {nullptr, p};
+    if (b.n != 3 || c.n != 3 || d.n != 3) return 60;
+    Beside* e = new Beside(nullptr, p);
+    const int made = e->n;
+    delete e;
+    if (made != 3) return 61;
+    if (Explicit{nullptr, p}.n != 3 || Explicit(nullptr, p).n != 3) return 62;
+    if (Counted(1, p).n != 3) return 63;
+    if (Holder(p).b.n != 3) return 64;
+    if (static_cast<Alone*>(nullptr) != nullptr) return 65;
+    return 42;
+}

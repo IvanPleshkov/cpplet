@@ -5749,6 +5749,37 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         return false;
     };
 
+    // The ctor-template Declaration scope_builder filed for `member`
+    // in this class's scope (null when there is none).
+    const Scope* class_scope_for_pick = st_.scope_for(cls->ast_back);
+    auto ctor_template_decl = [&](const Node* member) -> const ::Declaration* {
+        if (!class_scope_for_pick) return nullptr;
+        for (const auto& entry : class_scope_for_pick->by_name) {
+            for (const ::Declaration* d : entry.second) {
+                if (d && d->template_decl_node == member) return d;
+            }
+        }
+        return nullptr;
+    };
+    // Of a parameter that deduces nothing the deduction knows a few conversions, the ranking all of them:
+    // `template <class T> N(int*, const T&)` takes `(nullptr, a)`.
+    const auto deduce = [&](const Node& member, SubstitutionMap& mapping, SubstitutionPackMap& packs,
+                            std::vector<NodePtr>& storage) {
+        if (deduce_template_args(member, synth_args, st_, enclosing_scope, mapping, packs, storage)) return true;
+        const ::Declaration* const decl = ctor_template_decl(&member);
+        std::vector<const Node*> given;
+        for (const auto& c : synth_args.children) {
+            // An argument of no known type (a `co_yield` that is moved out of the list) proves nothing.
+            if (c->kind != NodeKind::InitList && !infer_type(*c, st_, enclosing_scope, &reg_)) return false;
+            given.push_back(c.get());
+        }
+        if (!decl || !pick_ctor_template({decl}, given, st_, enclosing_scope, &reg_)) return false;
+        mapping.clear();
+        packs.clear();
+        storage.clear();
+        return deduce_template_args(member, synth_args, st_, enclosing_scope, mapping, packs, storage,
+                                    /*ignore_non_deduced_params=*/true);
+    };
     auto instantiate_member = [&](const Node& member) -> Function* {
         if (rvalue_ref_param_refuses_lvalue_arg(member)) return nullptr;
         // Mark inner-template param uses dependent so `substitute`
@@ -5759,11 +5790,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         SubstitutionMap mapping;
         SubstitutionPackMap pack_mapping;
         std::vector<NodePtr> owned_storage;
-        if (!deduce_template_args(member, synth_args, st_,
-                                   enclosing_scope, mapping,
-                                   pack_mapping, owned_storage)) {
-            return nullptr;
-        }
+        if (!deduce(member, mapping, pack_mapping, owned_storage)) return nullptr;
         // Before `instantiate_member_template_late`, never after: an
         // excluded template's body may be ill-formed for this very
         // argument, and instantiating it would emit the Placeholder
@@ -6049,18 +6076,6 @@ Function* Lowerer::try_instantiate_own_ctor_template(
                      [](const Pass1Candidate& a, const Pass1Candidate& b) {
                          return a.score > b.score;
                      });
-    // The ctor-template Declaration scope_builder filed for `member`
-    // in this class's scope (null when there is none).
-    const Scope* class_scope_for_pick = st_.scope_for(cls->ast_back);
-    auto ctor_template_decl = [&](const Node* member) -> const ::Declaration* {
-        if (!class_scope_for_pick) return nullptr;
-        for (const auto& entry : class_scope_for_pick->by_name) {
-            for (const ::Declaration* d : entry.second) {
-                if (d && d->template_decl_node == member) return d;
-            }
-        }
-        return nullptr;
-    };
     auto pick_by_ranking = [&](const std::vector<const Node*>& members) -> Function* {
         std::vector<const ::Declaration*> group;
         for (const Node* member : members) {
@@ -6130,10 +6145,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         SubstitutionMap m;
         SubstitutionPackMap pm;
         std::vector<NodePtr> os;
-        if (!deduce_template_args(*member, synth_args, st_,
-                                   enclosing_scope, m, pm, os)) {
-            continue;
-        }
+        if (!deduce(*member, m, pm, os)) continue;
         // #1128 — same gate in the partial-ordering pass, so an
         // excluded template cannot dominate a satisfied sibling and
         // then hand back nothing.
@@ -6902,8 +6914,9 @@ Function* Lowerer::prefer_ranked_ctor_template(
     if (args.size() != arg_types.size()) return crowned;
     for (std::size_t i = 0; i < args.size(); ++i) {
         // A braced list has no type; the semantic picker ranks it by the
-        // parameter it initializes ([over.ics.list]).
-        if (args[i]->kind == NodeKind::InitList) continue;
+        // parameter it initializes ([over.ics.list]). Nor has `nullptr` one here.
+        if (args[i]->kind == NodeKind::InitList || ast_helpers::peel_parens(args[i])->kind == NodeKind::NullPtrLit)
+            continue;
         TypePtr t = arg_types[i];
         if (t && t->kind == TypeKind::Reference) t = t->pointee;
         if (!t || (t->kind == TypeKind::Struct
