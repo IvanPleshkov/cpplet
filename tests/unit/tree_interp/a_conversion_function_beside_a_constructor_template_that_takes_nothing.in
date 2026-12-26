@@ -1,0 +1,33 @@
+// [over.match.copy]/1: the constructor template of `Code` is no candidate for an operand that its condition
+// refuses, so the conversion function of the operand is the only way to a `Code`.
+template <bool, class T = void> struct EnableIf {};
+template <class T> struct EnableIf<true, T> { using type = T; };
+enum Kind { kind };
+template <class> constexpr bool is_code = false;
+template <> constexpr bool is_code<Kind> = true;
+struct Code { int v = 1; Code() {} template <class E, class = typename EnableIf<is_code<E>>::type> Code(E) : v(2) {} };
+struct Constrained { int v = 1; Constrained() {} template <class E> requires is_code<E> Constrained(E) : v(2) {} };
+struct Any { int v = 1; Any() {} template <class E> Any(const E&) : v(2) {} };
+template <class T> struct Value { operator T() const { T t; t.v = 7; return t; } };
+template <class T> struct Reference { T t; operator const T&() const { return t; } };
+
+Code operator-(Code c) { return c; }
+Constrained operator-(Constrained c) { return c; }
+template <class T, class From> concept Casts = requires(const From& f) { static_cast<T>(f); T(f); };
+template <class From> concept Negates = requires(const From& f) { -f; };
+template <class T, class From> constexpr bool made = __is_constructible(T, From) && __is_constructible(T, const From&)
+    && __is_convertible(From, T) && __is_convertible(const From&, T);
+struct None {};
+
+int main() {
+    if (!made<Code, Value<Code>> || !made<Constrained, Value<Constrained>>) return 50;
+    if (!made<Code, Reference<Code>> || !made<Constrained, Reference<Constrained>>) return 51;
+    if (!Casts<Code, Value<Code>> || !Casts<Constrained, Value<Constrained>>) return 52;
+    if (!Negates<Value<Code>> || !Negates<Value<Constrained>>) return 53;
+    if (made<Code, None> || Casts<Constrained, None> || Negates<None>) return 54;
+    if (!made<Code, Kind> || !made<Constrained, Kind> || !made<Any, None>) return 55;
+    Value<Code> v;
+    Code c = v;
+    if (c.v != 7 || (-v).v != 7) return 56;
+    return 42;
+}
