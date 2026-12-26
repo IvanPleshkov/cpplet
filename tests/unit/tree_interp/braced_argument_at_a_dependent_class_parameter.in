@@ -1,0 +1,34 @@
+// #2656, [temp.deduct.call]/1: a list deduces nothing, then it initializes the `Tu<U>` that another argument
+// gave, whether or not anything has named that class before.
+
+namespace p0 {   // the program of the issue
+template <class T> struct Tu { T v; Tu(T x) : v(x) {} };
+template <class U> int g(U u, const Tu<U>& t) { return u + t.v; }
+int run() { return g(1, {41}) == 42 ? 42 : 50; }
+}
+
+namespace p1 {   // aggregate
+template <class T> struct Tu { T v; };
+template <class U> int g(U u, const Tu<U>& t) { return u + t.v; }
+int run() { return g(1, {41}) == 42 ? 42 : 50; }
+}
+
+namespace p2 {   // by value, two
+template <class T> struct Tu { T v; T w; };
+template <class U> int g(U u, Tu<U> t) { return u + t.v + t.w; }
+int run() { return g(1, {40, 1}) == 42 ? 42 : 50; }
+}
+
+namespace p3 {   // empty list
+template <class T> struct Tu { T v = 41; };
+template <class U> int g(U u, const Tu<U>& t) { return u + t.v; }
+int run() { return g(1, {}) == 42 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    return 42;
+}

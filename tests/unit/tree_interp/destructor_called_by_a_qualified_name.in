@@ -1,0 +1,29 @@
+// #2480, [class.dtor]/16: `p->A::~A()` calls the destructor of A, without the virtual dispatch.
+#include <new>
+
+namespace p0 {   // the program of the issue
+int d = 0;
+struct A { ~A() { ++d; } };
+int run() { A x; x.A::~A(); A* p = &x; new (p) A; p->A::~A(); new (p) A; return d == 2 ? 42 : 50; }
+}
+
+namespace p1 {   // virtual
+int a = 0, b = 0;
+struct A { virtual ~A() { ++a; } };
+struct B : A { ~B() { ++b; } };
+int run() { alignas(B) unsigned char m[sizeof(B)]; B* p = new (m) B; A* q = p; q->A::~A(); return a == 1 && b == 0 ? 42 : 50; }
+}
+
+namespace p2 {   // template, alias
+int d = 0;
+template <class T> struct A { ~A() { ++d; } };
+template <class T> void end(A<T>* p) { p->A<T>::~A(); }
+int run() { alignas(A<int>) unsigned char m[8]; end(new (m) A<int>); return d == 1 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

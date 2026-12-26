@@ -1,0 +1,53 @@
+// #3382, [expr.prim.lambda.capture]/11: `decltype` of a captured entity names the entity itself, a
+// forwarding reference too, and in a lambda within a lambda.
+
+namespace p0 {   // the program of the issue
+int g(int&) { return 1; }
+int g(int&&) { return 2; }
+template <class T> int f(T&& t) { auto l = [&] { return g(static_cast<decltype(t)>(t)); }; return l(); }
+int run() { int k = 1; return f(k) == 1 && f(3) == 2 ? 42 : 50; }
+}
+
+namespace p1 {   // mutable, T&&
+int g(int&) { return 1; }
+int g(int&&) { return 2; }
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class T> int f(T&& t) { auto l = [&]() mutable { return g(static_cast<decltype(t)&&>(t)); }; return l(); }
+int run() { int k = 1; return f(k) == 1 && f(3) == 2 ? 42 : 50; }
+}
+
+namespace p2 {   // two deep
+int g(int&) { return 1; }
+int g(int&&) { return 2; }
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+int run() { int k = 2; auto l = [=] { return [&] { return same<decltype(k), int>; }(); }; return l() ? 42 : 50; }
+}
+
+namespace p3 {   // two deep, forwarding
+int g(int&) { return 1; }
+int g(int&&) { return 2; }
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class T> int f(T&& t) { return [&] { return [&] { return g(static_cast<decltype(t)>(t)); }(); }(); }
+int run() { int k = 1; return f(k) == 1 && f(3) == 2 ? 42 : 50; }
+}
+
+namespace p4 {   // by copy
+int g(int&) { return 1; }
+int g(int&&) { return 2; }
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class T> int f(T&& t) { return [=]() mutable { return same<decltype(t), T&&> ? 42 : 50; }(); }
+int run() { return f(3); }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    return 42;
+}

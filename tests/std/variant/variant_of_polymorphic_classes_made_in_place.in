@@ -1,0 +1,29 @@
+// #2467: `std::variant<D, E>(std::in_place_type<E>)` with polymorphic classes.
+#include <variant>
+
+namespace p0 {   // the program of the issue
+struct B { virtual int f() const { return 1; } virtual ~B() {} };
+struct D : B { int k = 4; int f() const override { return k; } };
+struct E : B { int f() const override { return 7; } };
+int run() {
+  std::variant<D, E> v;
+  if (std::get<D>(v).f() != 4) return 50;
+  std::variant<D, E> w(std::in_place_type<E>);
+  if (std::get<E>(w).f() != 7) return 51;
+  v.emplace<E>(); if (std::get<E>(v).f() != 7) return 52;
+  return 42;
+}
+}
+
+namespace p1 {   // get and visit
+struct B { virtual int f() const { return 1; } virtual ~B() {} };
+struct D : B { int k = 4; int f() const override { return k; } };
+struct E : B { int f() const override { return 7; } };
+int run() { std::variant<D, E> w(std::in_place_type<E>); std::variant<D, E> x(std::in_place_index<1>); const B& b = std::visit([](auto& r) -> const B& { return r; }, x); return std::get<1>(w).f() == 7 && b.f() == 7 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}

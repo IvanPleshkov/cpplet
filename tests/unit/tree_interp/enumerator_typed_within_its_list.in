@@ -1,0 +1,58 @@
+// #2893, [dcl.enum]/5: before the closing brace an enumerator has the type of its value, unless the
+// underlying type is fixed; `sizeof` of an enumeration is a constant there.
+
+namespace p0 {   // the program of the issue
+enum E { a = 3 };
+enum G { x = sizeof(E) };          // also sizeof(a), sizeof(+a), sizeof(E{})
+int run() { return x == sizeof(int) ? 42 : 50; }
+}
+
+namespace p1 {   // the program of the issue
+enum E { a = 3L, b = __is_same(decltype(a), long) };
+int run() { return b ? 42 : 50; }
+}
+
+namespace p2 {   // decltype in the body
+enum E { a = 3L, b = __is_same(decltype(a), long) };
+int run() { return b ? 42 : 50; }
+}
+
+namespace p3 {   // decltype after the body
+enum E { a = 3L, b = __is_same(decltype(a), long) };
+int run() { return __is_same(decltype(a), E) && b ? 42 : 50; }
+}
+
+namespace p4 {   // char, unsigned, bool
+enum E { a = 'c', b = __is_same(decltype(a), char), c = 3u, d = __is_same(decltype(c), unsigned), e = true, f = __is_same(decltype(e), bool), h = 5ull, i = sizeof(h) };
+int run() { return b && d && f && i == 8 ? 42 : 50; }
+}
+
+namespace p5 {   // the next one
+enum E { a = 3L, b, c = __is_same(decltype(b), long) };
+int run() { return c ? 42 : 50; }
+}
+
+namespace p6 {   // a fixed type
+enum E : short { a = 3L, b = __is_same(decltype(a), short) };
+enum class F { a = 3, b = __is_same(decltype(a), int) };
+int run() { return b && int(F::b) ? 42 : 50; }
+}
+
+namespace p7 {   // overload in the body
+constexpr int f(long) { return 1; }
+constexpr int f(int) { return 2; }
+enum E { a = 3L, b = f(a), c = 4, d = f(c) };
+int run() { return b == 1 && d == 2 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    if (p7::run() != 42) return 57;
+    return 42;
+}

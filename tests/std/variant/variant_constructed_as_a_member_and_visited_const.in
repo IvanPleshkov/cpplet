@@ -1,0 +1,40 @@
+// #1560: a variant is made by the converting constructor as a member of an aggregate and of a tuple, by index,
+// and is visited through a const object.
+#include <variant>
+#include <utility>
+#include <tuple>
+
+namespace p0 {   // the program of the issue
+struct M { int v; M(int x) : v(x) {} M(M&& o) : v(o.v) { o.v = -1; } ~M() {} };
+int run() { std::variant<M, int> va(std::in_place_index<0>, 3);
+  return std::get<0>(va).v == 3 ? 42 : 50; }
+}
+
+namespace p1 {   // the program of the issue
+int run() { struct P { int a; std::variant<int, long> b; } t{3, 7};
+  return std::get<int>(t.b) == 7 ? 42 : 50; }
+}
+
+namespace p2 {   // aggregate member
+int run() { struct P { int a; std::variant<int, long> b; } t{3, 7}; return std::get<int>(t.b) == 7 ? 42 : 50; }
+}
+
+namespace p3 {   // tuple
+int run() { std::tuple<int, std::variant<int, long>> t{3, 7}; return std::get<int>(std::get<1>(t)) == 7 ? 42 : 50; }
+}
+
+namespace p4 {   // visit through const&
+struct Tok { std::variant<int, long> v; };
+struct F { int operator()(int&) const { return 1; } int operator()(const int&) const { return 2; } int operator()(long&) const { return 3; } int operator()(const long&) const { return 4; } };
+int f(const Tok& t) { return std::visit(F{}, t.v); }
+int run() { Tok t{3}; return f(t) == 2 && std::visit(F{}, t.v) == 1 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    return 42;
+}

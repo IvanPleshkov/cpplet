@@ -1,0 +1,37 @@
+// #3204: an array is trivially destructible as its element is; a defaulted move takes the constructor template
+// that binds the member better; a variant destroys what it held once.
+#include <utility>
+#include <variant>
+#include <type_traits>
+#include <expected>
+
+namespace p0 {   // the program of the issue
+struct NT { ~NT() {} };
+static int tmpl = 0, cpy = 0, ctors = 0, dtors = 0;
+struct M { int v; M(int x) : v(x) {} M(const M& o) : v(o.v) { ++cpy; } template<class U> M(U&& o) : v(o.v + 1000) { ++tmpl; } };
+struct XK { const M m{4}; };                       // implicit move: template M(const M&&)
+struct MD { int v; MD(int x) : v(x) {} ~MD() {} template<class U> MD(U&& o) : v(o.v + 1000) { ++tmpl; } };
+struct XD { MD m; };                               // no implicit move ctor in MD; XD's move picks the template
+struct C { int v; C(int x) : v(x) { ++ctors; } C(const C& o) : v(o.v) { ++ctors; } C(C&& o) : v(o.v) { ++ctors; } ~C() { ++dtors; } };
+int run() {
+  if (__is_trivially_destructible(NT[3])) return 50;
+  if (std::is_trivially_destructible_v<NT[3]>) return 51;
+  { XK a; tmpl = cpy = 0; XK b(std::move(a)); if (b.m.v != 1004 || tmpl != 1 || cpy != 0) return 52; }
+  { XD a{MD(1)}; tmpl = 0; XD b(std::move(a)); if (b.m.v != 1001 || tmpl != 1) return 53; }
+  { std::variant<int, C> vc = C(9); vc = 3; }
+  if (ctors != dtors || ctors != 2) return 54;
+  return 42;
+}
+}
+
+namespace p1 {   // variant, expected not trivially destructible
+struct V { int k; };
+struct N { ~N() {} };
+int run() { if (!std::is_trivially_destructible_v<std::variant<int, V>>) return 50; if (!std::is_trivially_destructible_v<std::expected<V, int>>) return 51; if (std::is_trivially_destructible_v<std::variant<int, N>>) return 52; if (std::is_trivially_destructible_v<std::expected<N, int>>) return 53; return 42; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}

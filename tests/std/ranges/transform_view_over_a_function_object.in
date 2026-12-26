@@ -1,0 +1,67 @@
+// #2738: `*it` of a transform_view has the type that the function object returns, also where that has a
+// conversion function.
+#include <ranges>
+#include <vector>
+#include <functional>
+
+namespace p0 {   // the program of the issue
+struct Fn {
+    int operator()(int v) const { return v * 10; }
+    explicit operator bool() const { return true; }
+};
+int run() {
+    std::vector<int> a = {1, 2, 3};
+    auto view = std::ranges::transform_view(a, Fn{});
+    int sum = 0;
+    for (auto x : view) sum += x;
+    if (sum != 60) return 50;
+    return 42;
+}
+}
+
+namespace p1 {   // the program of the issue
+template <bool B, class T, class U> struct cond { using type = T; };
+template <class T, class U> struct cond<false, T, U> { using type = U; };
+struct Fn { int operator()(int v) const { return v * 10; } };
+template <class F> struct TV {
+    F fun_;
+    template <bool Const> struct It {
+        typename cond<Const, const TV, TV>::type* parent_;
+        int* cur_;
+        decltype(auto) operator*() const { return parent_->fun_(*cur_); }
+    };
+    It<false> begin(int* p) { return It<false>{this, p}; }
+};
+int run() {
+    int a[1] = {4};
+    TV<Fn> v{Fn{}};
+    auto x = *v.begin(a);
+    if (x != 40) return 50;
+    return 42;
+}
+}
+
+namespace p2 {   // std::function
+int run() { std::vector<int> v{1, 2, 3}; std::function<int(int)> f = [](int x) { return x * 10; }; int s = 0; for (auto x : std::ranges::transform_view(v, f)) s += x; return s == 60 ? 42 : 50; }
+}
+
+namespace p3 {   // auto y = *it
+int run() { std::vector<int> v{1, 2, 3}; std::function<int(int)> f = [](int x) { return x * 10; }; auto view = std::ranges::transform_view(v, f); auto it = view.begin(); auto y = *it; return y == 10 ? 42 : 50; }
+}
+
+namespace p4 {   // without std
+template <bool B, class T, class U> struct cond { using type = T; };
+template <class T, class U> struct cond<false, T, U> { using type = U; };
+struct Fn { int operator()(int v) const { return v * 10; } };
+template <class F> struct TV { F fun_; template <bool Const> struct It { typename cond<Const, const TV, TV>::type* parent_; int* cur_; decltype(auto) operator*() const { return parent_->fun_(*cur_); } }; It<false> begin(int* p) { return It<false>{this, p}; } };
+int run() { int a[1] = {4}; TV<Fn> v{Fn{}}; auto x = *v.begin(a); return x == 40 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    return 42;
+}

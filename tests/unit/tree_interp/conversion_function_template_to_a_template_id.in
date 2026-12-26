@@ -1,0 +1,38 @@
+// #3060, [temp.deduct.conv]: `template <class T> operator Box<T*>() const`, called by its name and by a
+// conversion.
+
+namespace p0 {   // the program of the issue
+template <class T> struct Box { T v; };
+struct C {
+    template <class T> operator Box<T*>() const { return Box<T*>{nullptr}; }
+};
+int run() {
+    C c;
+    if (c.operator Box<char*>().v != nullptr) return 50;
+    Box<int*> b = c;
+    if (b.v != nullptr) return 51;
+    return 42;
+}
+}
+
+namespace p1 {   // a value, not null
+template <class T> struct Box { T v; };
+int q = 5;
+struct C { template <class T> operator Box<T*>() const { return Box<T*>{(T*)&q}; } };
+int run() { C c; if (*c.operator Box<int*>().v != 5) return 50; Box<int*> b = c; if (b.v != &q) return 51; Box<int*> d(c); if (d.v != &q) return 52; auto e = static_cast<Box<int*>>(c); return e.v == &q ? 42 : 53; }
+}
+
+namespace p2 {   // an argument
+template <class T> struct Box { T v; };
+int q = 5;
+struct C { template <class T> operator Box<T*>() const { return Box<T*>{(T*)&q}; } };
+int f(Box<int*> b) { return *b.v; }
+int run() { C c; return f(c) == 5 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

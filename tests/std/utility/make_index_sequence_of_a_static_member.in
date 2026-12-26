@@ -1,0 +1,29 @@
+// #3357: `std::make_index_sequence<K>` with a static constexpr member K of the class template around
+// gives `std::index_sequence<I...>` its pack.
+#include <utility>
+
+namespace p0 {   // the program of the issue
+template<class... T> struct S { static constexpr std::size_t K = sizeof...(T);
+    int n = 0;
+    void go() { release(std::make_index_sequence<K>()); }
+    template<std::size_t... I> void release(std::index_sequence<I...>) { ((n += I + 1), ...); }
+};
+int run() { S<int, int, long> s; s.go(); return s.n == 6 ? 42 : 50; }
+}
+
+namespace p1 {   // index_sequence_for
+template<class... T> struct S { int n = 0; void go() { release(std::index_sequence_for<T...>()); } template<std::size_t... I> void release(std::index_sequence<I...>) { ((n += I + 1), ...); } };
+int run() { S<int, int, long> s; s.go(); return s.n == 6 ? 42 : 50; }
+}
+
+namespace p2 {   // braces, K + 1
+template<class... T> struct S { static constexpr std::size_t K = sizeof...(T); int n = 0; void go() { release(std::make_index_sequence<K + 1>{}); } template<std::size_t... I> void release(std::index_sequence<I...>) { ((n += I + 1), ...); } };
+int run() { S<int, int, long> s; s.go(); return s.n == 10 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

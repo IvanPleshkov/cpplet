@@ -1,0 +1,40 @@
+// #2491: a lambda that a generic lambda returns has a class of its own in each instance, with `this`, an
+// init-capture and a capture default.
+
+namespace p0 {   // the program of the issue
+struct S {
+    int v;
+    int generic_nested() {
+        auto g = [this](auto k) { return [this, k](auto j) { return v + int(j) - int(k); }; };
+        return g(1)(1) + g(2L)(2.0) - v;
+    }
+};
+int run() { S s{42}; return s.generic_nested(); }
+}
+
+namespace p1 {   // init-capture
+int run() { auto make = [](auto x) { return [y = x] { return y + 2; }; }; return make(40)(); }
+}
+
+namespace p2 {   // captures
+int run() { auto a = [](auto x) { return [x] { return x + 2; }; }; auto b = [](auto x) { return [=] { return x + 2; }; }; auto c = [](auto&& x) { return [x] { return x + 2; }; }; return a(40)() == 42 && b(40L)() == 42 && c(40)() == 42 ? 42 : 50; }
+}
+
+namespace p3 {   // this and default
+struct S { int v; int f() { auto g = [this](auto k) { return [=, this](auto j) { return v + int(j) - int(k); }; }; return g(1)(1) + g(2L)(2.0) - v; } int h() { auto g = [&](auto k) { return [&, k] { return v + int(k); }; }; return g(1)() + g(2L)(); } };
+int run() { S s{42}; return s.f() == 42 && s.h() == 87 ? 42 : 50; }
+}
+
+namespace p4 {   // three deep
+struct S { int v; int f() { auto g = [this](auto k) { return [this, k](auto j) { return [this, k, j](auto i) { return v + int(j) - int(k) + int(i); }; }; }; return g(1)(1)(0) + g(2L)(2.0)(0L) - v; } };
+int run() { S s{42}; return s.f(); }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    return 42;
+}

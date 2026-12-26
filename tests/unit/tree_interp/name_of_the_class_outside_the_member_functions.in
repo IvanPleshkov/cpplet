@@ -1,0 +1,44 @@
+// #1580: the injected class name of a template is the instance in a default member initializer, in a static
+// member, in a requires-clause and among template arguments.
+
+namespace p0 {   // the program of the issue
+template<class C> concept Wide = sizeof(typename C::char_type) >= 4;
+template<class A, class B> constexpr bool same_v = false;
+template<class A> constexpr bool same_v<A, A> = true;
+template<class T> struct Ctx {
+  using char_type = T;
+  int pick() const requires Wide<Ctx> { return 10; }
+  int pick() const requires (!Wide<Ctx>) { return 20; }
+  static constexpr bool self = same_v<Ctx, Ctx<T>>;
+};
+int run() { Ctx<int> c; Ctx<char> d;
+  if (c.pick() != 10) return 54; if (d.pick() != 20) return 55;
+  if (!Ctx<int>::self) return 56; return 42; }
+}
+
+namespace p1 {   // NSDMI
+template<class C> struct Arg { int n() const { return (int)sizeof(typename C::char_type); } };
+template<class T> struct Ctx { using char_type = T; Arg<Ctx> a = Arg<Ctx>{}; };
+int run() { Ctx<int> c; Ctx<char> d; return c.a.n() == 4 && d.a.n() == 1 ? 42 : 50; }
+}
+
+namespace p2 {   // static member
+template<class C> struct Arg { static constexpr int n = sizeof(typename C::char_type); };
+template<class T> struct Ctx { using char_type = T; static int w() { return Arg<Ctx>::n; } static constexpr int k = Arg<Ctx*>::m; };
+template<class C> struct Arg<C*> { static constexpr int m = 3; };
+int run() { return Ctx<char>::w() == 1 && Ctx<int>::k == 3 ? 42 : 50; }
+}
+
+namespace p3 {   // static constexpr w
+template<class C> struct Arg { static constexpr int n = sizeof(C*); };
+template<class T> struct Ctx { using char_type = T; static constexpr int w = Arg<Ctx>::n; };
+int run() { return Ctx<char>::w == sizeof(void*) ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    return 42;
+}

@@ -1,0 +1,18 @@
+// #973: `a.operator int()` calls the conversion function template for `int`.
+
+namespace p0 {   // the program of the issue
+struct Any { int v = 42; template <class T> operator T() const { return (T)v; } };
+int run() { Any a; return a.operator int() % 100; }
+}
+
+namespace p1 {   // template, reference
+struct Any { int v = 42; template <class T> operator T() const { return (T)v; } };
+template <class U> long f(const Any& a) { return a.operator U(); }
+int run() { Any a; Any* p = &a; return a.operator long() == 42 && p->operator short() == 42 && f<char>(a) == 42 && a.operator double() == 42.0 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}

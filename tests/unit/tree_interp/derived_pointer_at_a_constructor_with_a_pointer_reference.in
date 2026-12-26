@@ -1,0 +1,51 @@
+// #2773, [dcl.init.ref]/5.4.2, [conv.ptr]/3: `D*` reaches `R(B* const&)` in copy-initialization too.
+
+namespace p0 {   // the program of the issue
+struct B { int v = 42; };
+struct D : B {};
+struct R { int v; R(B* const& p) : v(p->v) {} };
+int get(R r) { return r.v; }
+int run() { D d; return get(&d); }
+}
+
+namespace p1 {   // copy-initialization
+struct B { int v = 42; };
+struct D : B {};
+struct R { int v; R(B* const& p) : v(p->v) {} };
+int run() { D d; R r = &d; return r.v; }
+}
+
+namespace p2 {   // const B* const&
+struct B { int v = 42; };
+struct D : B {};
+struct R { int v; R(const B* const& p) : v(p->v) {} };
+int get(R r) { return r.v; }
+int run() { D d; return get(&d); }
+}
+
+namespace p3 {   // direct, by value
+struct B { int v = 42; };
+struct D : B {};
+struct R { int v; R(B* const& p) : v(p->v) {} };
+int get(B* const& p) { return p->v; }
+int run() { D d; R r(&d); D* p = &d; R s = p; return r.v == 42 && s.v == 42 ? get(&d) : 50; }
+}
+
+namespace p4 {   // return, member
+struct B { int v = 42; };
+struct D : B {};
+struct R { int v; R(B* const& p) : v(p->v) {} };
+D d;
+R f() { return &d; }
+struct M { R r = &d; };
+int run() { return f().v == 42 && M().r.v == 42 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    return 42;
+}
