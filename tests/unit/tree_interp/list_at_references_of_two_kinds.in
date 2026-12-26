@@ -1,0 +1,70 @@
+// [over.ics.list]/10, [over.ics.rank]/3.2.3, /3.2.6: what a braced list makes is an rvalue of the type the
+// reference names; of two references to one type the rvalue reference is the better one, then the one that
+// adds less const.
+struct Agg { int a = 1; };
+struct Con {
+    Con() {}
+    Con(int) {}
+};
+int f(const char&&) { return 1; }
+int f(char&&) { return 2; }
+int g(const Con&&) { return 1; }
+int g(Con&&) { return 2; }
+int h(const Con&) { return 1; }
+int h(Con&&) { return 2; }
+int k(const Agg&&) { return 1; }
+int k(Agg&&) { return 2; }
+int p(int* const&&) { return 1; }
+int p(int*&&) { return 2; }
+int q(const char&) { return 1; }
+int q(const char&&) { return 2; }
+template <class T> int t(const T&&, T) { return 1; }
+template <class T> int t(T&&, int) { return 2; }
+struct Members {
+    int f(char, const char&&) const { return 1; }
+    int f(char&&, char&&) const { return 2; }
+    int g(const Con&&) { return 1; }
+    int g(Con&&) { return 2; }
+    static int p(int* const&&) { return 1; }
+    static int p(int*&&) { return 2; }
+};
+struct Made {
+    int n;
+    Made(const Con&&) : n(1) {}
+    Made(Con&&) : n(2) {}
+};
+template <class T> concept Taken = requires(T t) { t.g({}); t.g({1}); };
+struct Tied {
+    int g(const Con&, Con&&) { return 1; }
+    int g(Con&&, const Con&) { return 2; }
+};
+template <class T> concept Crossed = requires(T t) { t.g({}, {}); };
+struct Value {
+    int f(Con, const int* const) { return 1; }
+    int f(Agg* const&&, const int* const&) { return 2; }
+};
+
+int main() {
+    Members m;
+    long l = 0;
+    char c = 'c';
+    if (f({}) != 2) return 50;
+    if (f({'a'}) != 2) return 51;
+    if (g({}) != 2) return 52;
+    if (g({1}) != 2) return 53;
+    if (h({}) != 2 || h({1}) != 2) return 54;
+    if (k({}) != 2 || k({1}) != 2) return 55;
+    if (p({}) != 2 || p({nullptr}) != 2) return 56;
+    if (q({}) != 2 || q({'a'}) != 2) return 57;
+    if (m.f(l, {}) != 2) return 58;
+    if (m.f(l, {'a'}) != 2) return 59;
+    if (m.g({}) != 2 || m.g({1}) != 2) return 60;
+    if (m.p({}) != 2 || Members::p({nullptr}) != 2) return 61;
+    if (!Taken<Members>) return 62;
+    if (Crossed<Tied>) return 63;
+    if (q({c}) != 1) return 64;
+    auto call = [&] { return m.f(l, {}) * 10 + g({}); };
+    if (call() != 22) return 65;
+    if (Value().f({}, {nullptr}) != 2) return 66;
+    return 42;
+}

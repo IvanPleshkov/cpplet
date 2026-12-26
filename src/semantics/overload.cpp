@@ -9614,6 +9614,8 @@ static thread_local long g_operator_classes_waited_for = 0;
 // Is the class of a parameter of the type `t` a specialization without an instance yet? It is requested.
 static bool request_parameter_class(const Node& t, const Scope* scope, SymbolTable& st);
 
+static bool one_type_in_two_scopes(const Node& a, const Scope* sa, const Node& b, const Scope* sb, SymbolTable& st);
+
 namespace {
 
 // [class.copy.ctor]/5: a constructor template of `X` is never instantiated to make `X(X)`.
@@ -11631,6 +11633,46 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         }
     }
 
+    // Of two references to one type that a list initializes: what the list makes is one, and the reference
+    // decides ([over.ics.rank]/3.2.3, /3.2.6). 0 where nothing does, or a type is not read.
+    const auto list_reference_order = [&](std::size_t a, std::size_t b, std::size_t i) {
+        struct Referent { const Node* type = nullptr; unsigned cv = 0; bool rvalue = false; };
+        const auto referent = [&](std::size_t k) {
+            Referent r;
+            const Candidate& c = survivors[k];
+            const Scope* const home = c.decl->owning_scope;
+            const Node* t = c.decl->ast_node && pack_position(*c.decl) == SIZE_MAX
+                ? param_type_at_node(*c.decl->ast_node, static_cast<int>(i)) : nullptr;
+            if (t && c.is_template) {
+                SubstitutionResult sub = substitute(*t, c.mapping, c.pack_mapping, st.target_info());
+                t = sub.ok ? sub.tree.get() : nullptr;
+                substituted_params.push_back(std::move(sub.tree));
+            }
+            t = t ? peel_type_alias_chain(t, st, home, registry) : nullptr;
+            if (!t || t->kind != NodeKind::ReferenceType || t->children.empty()) return r;
+            r.rvalue = t->punct_id == PunctuatorId::LogicalAnd;
+            t = t->children[0].get();
+            for (int hop = 0; t && hop < 16; ++hop) {
+                r.cv |= top_cv_quals(*t);
+                const Node* const next = peel_type_alias_chain(ast_helpers::peel_cv(t), st, home, registry);
+                if (next == t) break;
+                t = next;
+            }
+            r.type = t;
+            return r;
+        };
+        const Referent x = referent(a), y = referent(b);
+        if (!x.type || !y.type || !one_type_in_two_scopes(*x.type, survivors[a].decl->owning_scope, *y.type,
+                                                          survivors[b].decl->owning_scope, st)) return 0;
+        if (x.rvalue != y.rvalue) {
+            const auto& of = args[i]->children;
+            const bool rvalue = of.size() != 1 || !of[0] || of[0]->kind == NodeKind::InitList
+                || value_category::is_rvalue_expr_shape_proven(*of[0]);
+            return !rvalue ? 0 : x.rvalue ? -1 : 1;
+        }
+        return x.cv == y.cv ? 0 : (x.cv & ~y.cv) == 0 ? -1 : (y.cv & ~x.cv) == 0 ? 1 : 0;
+    };
+
     // Compare each argument once, including qualification and reference
     // binding tie-breaks. A benefit at one position cannot cancel a loss
     // at another; only undominated candidates reach template tie-breaks.
@@ -11646,6 +11688,16 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             y -= y % kRankCvAdjust;
         }
         const int old_order = x == y ? 0 : (x < y ? -1 : 1);
+        if (pos >= object_offset && args[pos - object_offset]
+            && args[pos - object_offset]->kind == NodeKind::InitList) {
+            if (const int order = list_reference_order(a, b, pos - object_offset)) {
+                if (order != old_order) reference_comparison_refined = true;
+                return order;
+            }
+            // Otherwise that a parameter is a reference decides nothing.
+            x -= x % kRankCvAdjust;
+            y -= y % kRankCvAdjust;
+        }
         if (pos >= object_offset && !sequences[a].empty() && !sequences[b].empty()) {
             const StandardSequence& sa = sequences[a][pos - object_offset];
             const StandardSequence& sb = sequences[b][pos - object_offset];
