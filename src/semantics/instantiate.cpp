@@ -4181,6 +4181,7 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
         }
     }
     if (!st.specializations_of(primary).empty()) {
+        const long waited_for = class_requests_waited_for();
         SpecMatch sm = select_specialization(st, *primary, spec_requested);
         // #2172 — no specialisation matched only because a non-type
         // argument is not a value yet (SpecMatch::undecided): the
@@ -4194,7 +4195,9 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
         if (sm.undecided)
             for (const Node* a : spec_requested) if (a) request_measured_classes(*a, st);
         if (sm.undecided && value_waits) return nullptr;
-        if (sm.undecided || (sm.ambiguous && sm.constraint_undecided)) ++g_undecided_alias_picks;
+        // So does the size of a class in a constraint, which is known once the class is made.
+        if (sm.undecided || (sm.constraint_undecided && (sm.ambiguous || class_requests_waited_for() != waited_for)))
+            ++g_undecided_alias_picks;
         // Several match while the constraints of one wait for a class: none is chosen yet.
         if (sm.ambiguous && sm.constraint_undecided) return nullptr;
         // `Tr<I>::type` where the body of a new instance declares `I`: the name has its

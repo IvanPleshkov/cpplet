@@ -1,0 +1,21 @@
+// `sizeof(T)` in the constraint of a partial specialization waits for the class `In<1>`: until then
+// `S<In<1>*>::t` is not decided.
+template <int N> struct In {};
+template <class T> struct Bg { T a[3]; };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+template <class T> struct S { using t = S; };
+template <class T> requires (sizeof(T) > 1) struct S<T*> { using t = int; };
+
+template <class T> constexpr int kind = 1;
+template <> constexpr int kind<int> = 2;
+
+int main() {
+    if (same<typename S<In<1>*>::t, int>) return 50;
+    if (same<typename S<In<'a' - 95>*>::t, int>) return 51;
+    if (!same<typename S<Bg<char>*>::t, int>) return 52;
+    if (kind<typename S<In<3>*>::t> != 1) return 53;
+    if (kind<typename S<Bg<short>*>::t> != 2) return 54;
+    return 42;
+}
