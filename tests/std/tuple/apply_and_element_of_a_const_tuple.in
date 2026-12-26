@@ -1,0 +1,19 @@
+// #1413: the type of `std::apply(f, t)`, of `std::get<1>(v)` for a variant and of an element of a
+// `const` tuple.
+#include <tuple>
+#include <type_traits>
+#include <variant>
+
+int add(int a, int b, int c) { return a + b + c; }
+int take(std::tuple_element_t<0, const std::tuple<int>> x) { return x; }
+
+int main() {
+    if (std::apply(add, std::make_tuple(10, 12, 20)) != 42) return 50;
+    std::variant<int, long> v(42L);
+    if (std::get<1>(v) != 42) return 51;
+    if (!std::is_same_v<decltype(std::get<1>(v)), long&>) return 52;
+    if (!std::is_same_v<std::tuple_element_t<0, const std::tuple<int>>, const int>) return 53;
+    if (sizeof(std::tuple_element_t<0, const std::tuple<int>>) != sizeof(int)) return 54;
+    if (take(7) != 7) return 55;
+    return 42;
+}

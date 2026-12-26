@@ -1,0 +1,25 @@
+// #1020: constructors defined outside of their class whose parameter is a pointer to a function or
+// has parentheses around its name; a derived object returned as its base.
+int same(bool b) { return b ? 42 : 1; }
+struct A { int (*f)(bool); A(int (*p)(bool)); };
+A::A(int (*p)(bool)) : f(p) {}
+
+struct B { int v; B(int y); };
+B::B(int (y)) : v(y) {}
+
+int destroyed = 0;
+struct Base { int v; Base(int x) : v(x) {} Base(const Base& o) : v(o.v + 1) {} };
+struct Derived : Base { Derived(int x) : Base(x) {} ~Derived() { ++destroyed; } };
+Base from_a_name(Derived& d) { return d; }
+Base from_a_temporary() { return Derived(1); }
+
+int main() {
+    A a(same);
+    if (a.f(true) != 42) return 50;
+    B b(7);
+    if (b.v != 7) return 51;
+    Derived d(4);
+    if (from_a_name(d).v != 5 || destroyed != 0) return 52;
+    if (from_a_temporary().v != 2 || destroyed != 1) return 53;
+    return 42;
+}

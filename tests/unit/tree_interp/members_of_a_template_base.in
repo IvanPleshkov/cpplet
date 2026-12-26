@@ -1,0 +1,34 @@
+// #1450: what a derived class finds in a base that is an instance of a class template.
+template <class T> struct Set { int f(int) { return 1; } int f(T) { return 2; } int f() { return 3; } };
+struct One : Set<double> { using Set<double>::f; int f(char*) { return 5; } };
+
+template <class U> struct Friend { friend int who(const Friend&) { return 7; } };
+struct Two : Friend<double> {};
+
+namespace outer { template <class T> struct Same { T t; int no() { return 1; } }; }
+namespace inner {
+template <class T> struct Same { T t; int who() { return 8; } };
+struct Three : Same<double> {};
+}
+using Outer = outer::Same<double>;
+
+template <class T> struct Held { T held[2]; };
+struct Four : Held<double> { int own; };
+
+int main() {
+    One one;
+    char c = 'c';
+    if (one.f() != 3 || one.f(1) != 1 || one.f(1.5) != 2 || one.f(&c) != 5) return 50;
+    Two two;
+    if (who(two) != 7) return 51;
+    Outer o;
+    inner::Three three;
+    if (o.no() != 1 || three.who() != 8) return 52;
+    Four four;
+    four.held[1] = 1.5;
+    four.own = 7;
+    if (four.held[1] != 1.5 || four.own != 7) return 53;
+    if (__builtin_offsetof(Four, own) != 2 * sizeof(double)) return 54;
+    if (sizeof(Four) < 2 * sizeof(double) + sizeof(int)) return 55;
+    return 42;
+}
