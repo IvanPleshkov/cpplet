@@ -1,0 +1,46 @@
+// [class.dtor]/8, [class.prop]/2: whether a class is trivially destructible, or trivial, is what
+// the specialization that was selected says, also when the primary template is only declared.
+#include <type_traits>
+template <class> struct F;
+template <class R, class... A> struct F<R(A...)> {
+    int* p = nullptr;
+    ~F() { delete p; }
+};
+template <class R, class... A> struct F<R (*)(A...)> { int* p; };
+template <class T> struct H;
+template <class T> struct H<T*> { ~H() {} };
+template <> struct H<int> { int a; ~H() {} };
+template <> struct H<char> { int a; };
+template <class T, class U> struct P;
+template <class T> struct P<T, T> { P() {} int a; };
+template <class T> struct P<T, int> { int a; };
+template <int N> struct V;
+template <> struct V<3> { virtual void f() {} };
+template <> struct V<4> { V() = default; ~V() = default; };
+
+template <class T> constexpr bool destroyed = std::is_trivially_destructible<T>::value;
+template <class T> constexpr bool trivial = __is_trivial(T);
+struct Holds { F<int(int)> f; };
+
+int main() {
+    if (std::is_trivially_destructible_v<F<int(int)>>) return 50;
+    if (destroyed<F<void()>>) return 51;
+    if (!destroyed<F<int (*)(int)>>) return 52;
+    if (std::is_trivially_destructible_v<H<int*>>) return 53;
+    if (destroyed<H<int**>>) return 54;
+    if (destroyed<H<int>>) return 55;
+    if (!destroyed<H<char>>) return 56;
+    if (destroyed<Holds>) return 57;
+    if (!destroyed<P<char, char>>) return 58;
+
+    if (__is_trivial(F<int(int)>)) return 60;
+    if (!trivial<F<int (*)(int)>>) return 61;
+    if (__is_trivial(H<char*>)) return 62;
+    if (trivial<H<int>>) return 63;
+    if (!trivial<H<char>>) return 64;
+    if (__is_trivial(P<char, char>)) return 65;
+    if (!__is_trivial(P<char, int>)) return 66;
+    if (__is_trivial(V<3>)) return 67;
+    if (!__is_trivial(V<4>)) return 68;
+    return 42;
+}

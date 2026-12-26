@@ -5611,7 +5611,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                                            registry, diagnostics, enclosing_class, local_aliases,
                                            enclosing_scope);
         }
-        ClassFlavour cf = classify_arg0();
+        ClassFlavour cf = classify_made_arg0();
+        if (awaits_class && !t_final_fold) return nullptr;
         if (cf.kind == ClassFlavour::None
             || cf.kind == ClassFlavour::Enum) {
             // Builtin / pointer / reference / array: all are trivially-X
