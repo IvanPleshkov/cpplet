@@ -1,0 +1,70 @@
+// [over.match.best.general]/2, [basic.lookup.argdep] - two functions with the
+// same parameter list in two namespaces are two candidates: found together (one
+// by its scope, one by the argument's namespace) neither is better, and the
+// call is ambiguous - unless a third one is better than both.
+namespace a {
+struct Z { int z = 0; operator int() const { return z; } };
+struct Y : Z {};
+Y y;
+int f(long long) { return 3; }
+int f(int&&) { return 4; }
+int g(int&&) { return 4; }
+int h(int) { return 4; }
+int j(int) { return 4; }
+int j(long long) { return 5; }
+int k(int) { return 4; }
+int k(const Z&) { return 6; }
+}
+namespace b {
+struct Z { int z = 0; operator int() const { return z; } };
+Z z;
+}
+namespace c {
+int m(int) { return 7; }
+namespace d { using c::m; }
+}
+int f(int&&) { return 90; }
+int g(int&&) { return 1; }
+int h(int) { return 1; }
+int j(int) { return 1; }
+int k(int) { return 1; }
+extern "C" int linked(int);
+namespace a { extern "C" int linked(int); }
+int linked(int) { return 8; }
+
+template <class T> concept Cf = requires(T&& t) { f(static_cast<T&&>(t)); };
+template <class T> concept Cg = requires(T&& t) { g(static_cast<T&&>(t)); };
+template <class T> concept Ch = requires(T&& t) { h(static_cast<T&&>(t)); };
+template <class T> concept Cj = requires(T&& t) { j(static_cast<T&&>(t)); };
+template <class T> concept Ck = requires(T&& t) { k(static_cast<T&&>(t)); };
+template <class T> concept Cl = requires(T&& t) { linked(static_cast<T&&>(t)); };
+template <class T> auto df(int, T&& t) -> decltype(f(static_cast<T&&>(t))) { return f(static_cast<T&&>(t)); }
+template <class T> int df(long, T&&) { return -1; }
+template <class T> auto dh(int, T&& t) -> decltype(h(static_cast<T&&>(t))) { return h(static_cast<T&&>(t)); }
+template <class T> int dh(long, T&&) { return -1; }
+template <class T> auto dk(int, T&& t) -> decltype(k(static_cast<T&&>(t))) { return k(static_cast<T&&>(t)); }
+template <class T> int dk(long, T&&) { return -1; }
+template <class T> auto dl(int, T&& t) -> decltype(linked(static_cast<T&&>(t))) { return linked(static_cast<T&&>(t)); }
+template <class T> int dl(long, T&&) { return -1; }
+
+using c::m;
+using c::d::m;
+
+int main() {
+    if (Cf<a::Y&> || Cf<a::Z&>) return 50;
+    if (Cg<a::Y&> || Cg<a::Z&>) return 51;
+    if (Ch<a::Y&> || Ch<a::Z&>) return 52;
+    if (Cj<a::Y&> || Cj<a::Z&>) return 53;
+    if (df(0, a::y) != -1) return 54;
+    if (dh(0, a::y) != -1) return 55;
+    // The namespace of the argument is another one: one candidate.
+    if (!Cf<b::Z&> || !Cg<b::Z&> || !Ch<b::Z&> || !Cj<b::Z&>) return 56;
+    if (df(0, b::z) != 90 || dh(0, b::z) != 1) return 57;
+    // A third function is better than both.
+    if (!Ck<a::Y&> || dk(0, a::y) != 6) return 58;
+    // Two declarations with C linkage are one function, and so is one that is
+    // found through two using-declarations.
+    if (!Cl<a::Y&> || dl(0, a::y) != 8) return 59;
+    if (m(1) != 7) return 60;
+    return 42;
+}

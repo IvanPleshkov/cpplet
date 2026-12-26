@@ -32887,7 +32887,12 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
                 || !function_param_lists_equal(d, x, &st.target_info())) continue;
             if (x->owning_scope != d->owning_scope) {
                 if (ranked) continue;
-                return false;
+                // Those of two namespaces are two functions, but for one with C linkage ([dcl.link]/7).
+                const auto of_a_namespace = [](const Declaration& f) {
+                    return f.owning_scope && !f.has_c_language_linkage
+                        && (f.owning_scope->kind == ScopeKind::Namespace || f.owning_scope->kind == ScopeKind::Global); };
+                if (receiver || !of_a_namespace(*x) || !of_a_namespace(*d)) return false;
+                continue;
             }
             twice = true;
         }
