@@ -2140,8 +2140,9 @@ bool spelled_parameter_type(const Variable& p, const target::TargetInfo& ti,
 }
 
 // Do two constructors have the same parameter types? `Unknown`: the IR
-// types are the same and nothing more can be said — a constructor template's
-// specialisation, a spelling that cannot be read, or one with an ellipsis.
+// types are the same and nothing more can be said — a spelling that cannot be
+// read, one with an ellipsis, or a constructor template's specialisation whose
+// parameter types are spelled the same.
 enum class SameParams { No, Unknown, Yes };
 
 SameParams same_ctor_parameters(const Function& a, const Function& b,
@@ -2157,11 +2158,11 @@ SameParams same_ctor_parameters(const Function& a, const Function& b,
     if (a.params.size() == 1
         && callable_select::ctor_has_c_ellipsis(da) != callable_select::ctor_has_c_ellipsis(db))
         return SameParams::No;   // `B()` and `B(...)`
-    if (da.is_template_instance || db.is_template_instance
-        || callable_select::ctor_has_c_ellipsis(da)
+    if (callable_select::ctor_has_c_ellipsis(da)
         || callable_select::ctor_has_c_ellipsis(db))
         return SameParams::Unknown;
-    SameParams out = SameParams::Yes;
+    SameParams out = da.is_template_instance || db.is_template_instance
+        ? SameParams::Unknown : SameParams::Yes;
     for (std::size_t i = 1; i < a.params.size(); ++i) {
         std::string sa, sb;
         if (!a.params[i]->type

@@ -1,0 +1,49 @@
+// [namespace.udecl]/16, [over.match.best]/2.1: a constructor template that a class inherits is a candidate
+// beside the inherited constructors, `T&&` [T = int] and `const int&&` included, which differ in `const` alone.
+#include <initializer_list>
+struct C {
+    int k;
+};
+int f0(int i) { return i; }
+struct V0 {
+  int w;
+  explicit V0(const int&&) : w(1) {}
+  template <class T> V0(T&&) : w(2) {}
+};
+struct V1 {
+  int w;
+  explicit V1(const int&&) : w(1) {}
+  template <class T> V1(T&&) : w(2) {}
+  V1(std::initializer_list<C*>) : w(3) {}
+};
+struct M : V0 { using V0::V0; };
+struct N : V1 { using V1::V1; };
+int main() {
+    int i = 3; const int c = 4; long l = 5;
+    M a{l};
+    if (a.w != 2) return 50;
+    M b{f0(1)};
+    if (b.w != 2) return 51;
+    M d(i);
+    if (d.w != 2) return 52;
+    M e(7);
+    if (e.w != 2) return 53;
+    M g(static_cast<const int&&>(c));
+    if (g.w != 1) return 54;
+    M h{3L};
+    if (h.w != 2) return 55;
+    V0 q{7};
+    if (q.w != 2) return 56;
+    N r{f0(1)};
+    if (r.w != 2) return 57;
+    N s(f0(1));
+    if (s.w != 2) return 58;
+    V1 t{f0(1)};
+    if (t.w != 2) return 59;
+    V1 u(f0(1));
+    if (u.w != 2) return 60;
+    struct L : V0 { using V0::V0; };
+    L v{f0(1)};
+    if (v.w != 2) return 61;
+    return 42;
+}

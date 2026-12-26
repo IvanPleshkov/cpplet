@@ -5416,6 +5416,9 @@ Function* Lowerer::try_instantiate_inherited_ctor_template(
         if (!bc) continue;
         if (excluded_for_one_argument(base, *bc)) continue;
         synthesize_implicit_constructors();
+        for (Function* m : cls->methods)
+            if (m && m->owning_class == cls && m->inherited_from == bc) return m;
+        // (One with the same parameter types stands for it otherwise.)
         for (Function* m : cls->methods) {
             if (!m || m->owning_class != cls || !m->is_constructor) continue;
             if (m->params.size() != bc->params.size()) continue;
