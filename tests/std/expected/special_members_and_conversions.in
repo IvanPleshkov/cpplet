@@ -1,0 +1,81 @@
+// The special member functions of an `expected` are those of its two types, trivial where they are and
+// deleted where they are; it converts from an `expected` of other types, from a value and from an
+// `unexpected` ([expected.object.cons], [expected.object.assign], [expected.void]).
+#include <expected>
+#include <string>
+#include <type_traits>
+
+struct Only {
+    int k;
+    Only(int k) : k(k) {}
+    Only(Only&&) = default;
+    Only& operator=(Only&&) = default;
+};
+struct Destroyed { int k = 0; ~Destroyed() {} };
+struct Explicit { int k; explicit Explicit(int k) : k(k) {} };
+template <class T, class E> using Ex = std::expected<T, E>;
+
+static_assert(std::is_trivially_copy_constructible_v<Ex<int, char>>);
+static_assert(std::is_trivially_destructible_v<Ex<int, char>> && std::is_trivially_destructible_v<Ex<void, char>>);
+static_assert(!std::is_trivially_destructible_v<Ex<Destroyed, int>> && !std::is_trivially_destructible_v<Ex<void, Destroyed>>);
+static_assert(!std::is_default_constructible_v<Ex<Only, int>> && std::is_default_constructible_v<Ex<void, Only>>);
+static_assert(!std::is_copy_constructible_v<Ex<Only, int>> && std::is_move_constructible_v<Ex<Only, int>>);
+static_assert(!std::is_copy_assignable_v<Ex<Only, int>> && std::is_move_assignable_v<Ex<Only, int>>);
+static_assert(!std::is_copy_constructible_v<Ex<int, Only>> && !std::is_copy_constructible_v<Ex<void, Only>>);
+static_assert(std::is_convertible_v<int, Ex<long, int>> && !std::is_convertible_v<int, Ex<Explicit, int>>);
+static_assert(std::is_constructible_v<Ex<Explicit, int>, int> && !std::is_constructible_v<Ex<int, int>, std::string>);
+static_assert(std::is_convertible_v<Ex<int, int>, Ex<long, long>> && !std::is_convertible_v<Ex<int, int>, Ex<Explicit, long>>);
+
+constexpr Ex<int, char> e(3), f(std::unexpect, 'x');
+static_assert(*e == 3 && f.error() == 'x' && e != f && e == 3 && f == std::unexpected('x'));
+static_assert(e.value_or(7) == 3 && f.value_or(7) == 7);
+constexpr Ex<int, char> copy = f;
+static_assert(!copy && copy.error() == 'x');
+constexpr int assigned() {
+    Ex<int, long> a(1), b(std::unexpect, 2);
+    a = b;
+    b = 5;
+    Ex<int, long> c = b;
+    c.swap(a);
+    return !c && c.error() == 2 && *a == 5 && *b == 5 ? *a : 0;
+}
+static_assert(assigned() == 5);
+
+int main() {
+    Ex<int, long> a(3);
+    Ex<long, long> b(a), c = Ex<int, long>(std::unexpect, 4);
+    if (*b != 3 || c.error() != 4) return 50;
+    b = 7;
+    c = b;
+    if (*c != 7) return 51;
+    b = std::unexpected(8);
+    if (b || b.error() != 8) return 52;
+    Ex<std::string, int> s("ab");
+    if (*s != "ab" || s->size() != 2) return 53;
+    s = "cd";
+    if (*s != "cd") return 54;
+    s = std::unexpected(4);
+    if (s || s.error() != 4) return 55;
+    s = std::string("a string that is longer than its buffer");
+    Ex<std::string, int> t = std::move(s);
+    if (t->size() != 39 || !s || !s->empty()) return 56;
+    Ex<bool, int> yes(true), again = yes;       // not the `bool` of an `expected`
+    Ex<bool, int> no = Ex<bool, int>(false);
+    if (!*again || *no) return 57;
+    Ex<Only, std::string> o(3), p = std::move(o);
+    o = std::unexpected<std::string>("gone");
+    if (p->k != 3 || o.error() != "gone") return 58;
+    p = std::move(o);
+    if (p || p.error() != "gone") return 59;
+    Ex<void, int> v;
+    v = std::unexpected(3);
+    Ex<void, long> w = v;
+    if (v || w.error() != 3 || v == Ex<void, long>() || !(v == std::unexpected(3L))) return 60;
+    v.emplace();
+    *v;
+    v.value();
+    w = {};
+    if (!v || !w || !(v == w)) return 61;
+    try { b.value(); } catch (const std::bad_expected_access<long>& x) { return x.error() == 8 ? 42 : 62; }
+    return 63;
+}

@@ -1,0 +1,82 @@
+// `and_then`, `or_else`, `transform` and `transform_error` take the value or the error with the
+// category and the cv of the object, make the result in place and may change either type
+// ([expected.object.monadic], [expected.void.monadic]).
+#include <expected>
+#include <string>
+#include <type_traits>
+#include <utility>
+
+struct S {
+    static inline int copies = 0, moves = 0;
+    int k;
+    S(int k) : k(k) {}
+    S(const S& o) : k(o.k) { ++copies; }
+    S(S&& o) noexcept : k(o.k) { o.k = -1; ++moves; }
+};
+bool did(int copies, int moves) {
+    const bool r = S::copies == copies && S::moves == moves;
+    S::copies = S::moves = 0;
+    return r;
+}
+struct Pinned {
+    int k;
+    explicit Pinned(int k) : k(k) {}
+    Pinned(const Pinned&) = delete;
+};
+// Which of the four calls it was.
+struct Kind {
+    int operator()(S&) { return 1; }
+    int operator()(const S&) { return 2; }
+    int operator()(S&&) { return 3; }
+    int operator()(const S&&) { return 4; }
+};
+template <class T, class E> using Ex = std::expected<T, E>;
+
+int main() {
+    Ex<S, int> e(5);
+    const Ex<S, int> ce(6);
+    if (*e.transform(Kind{}) != 1 || *ce.transform(Kind{}) != 2) return 50;
+    if (*std::move(e).transform(Kind{}) != 3 || *std::move(ce).transform(Kind{}) != 4) return 51;
+    Ex<int, S> f(std::unexpect, 7);
+    const Ex<int, S> cf(std::unexpect, 8);
+    if (f.transform_error(Kind{}).error() != 1 || cf.transform_error(Kind{}).error() != 2) return 52;
+    if (std::move(f).transform_error(Kind{}).error() != 3 || std::move(cf).transform_error(Kind{}).error() != 4) return 53;
+    if (!did(0, 0)) return 54;
+
+    auto pinned = e.transform([](S& s) { return Pinned(s.k); });     // not moved: made in place
+    static_assert(std::is_same_v<decltype(pinned), Ex<Pinned, int>>);
+    if (pinned->k != 5 || !did(0, 0)) return 55;
+    auto text = e.transform([](const S& s) { return std::to_string(s.k); });
+    auto length = std::move(text).transform([](std::string&& s) { return s.size(); });
+    static_assert(std::is_same_v<decltype(length), Ex<std::size_t, int>>);
+    if (*length != 1) return 56;
+    auto nothing = e.transform([](S& s) { ++s.k; });
+    static_assert(std::is_same_v<decltype(nothing), Ex<void, int>>);
+    if (!nothing || e->k != 6) return 57;
+
+    auto next = [](auto&& s) { return s.k > 6 ? Ex<long, int>(s.k) : Ex<long, int>(std::unexpect, s.k); };
+    if (e.and_then(next).error() != 6 || !did(0, 0)) return 58;
+    e->k = 9;
+    if (*e.and_then(next) != 9) return 59;
+    Ex<S, int> bad(std::unexpect, 3);
+    if (bad.and_then(next).error() != 3) return 60;
+    auto other = [](int x) { return Ex<S, long>(x + 1); };
+    if (bad.or_else(other)->k != 4 || !did(0, 0)) return 61;
+    static_assert(std::is_same_v<decltype(bad.or_else(other)), Ex<S, long>>);
+    if (e.or_else(other)->k != 9 || !did(1, 0)) return 62;
+    if (std::move(e).or_else(other)->k != 9 || !did(0, 1)) return 63;
+
+    Ex<void, int> v;
+    int calls = 0;
+    auto one = v.transform([&] { ++calls; return 1; });
+    static_assert(std::is_same_v<decltype(one), Ex<int, int>>);
+    if (*one != 1 || !v.and_then([&] { ++calls; return Ex<void, int>(); }) || calls != 2) return 64;
+    v = std::unexpected(4);
+    if (v.transform([&] { ++calls; }).error() != 4 || calls != 2) return 65;
+    auto told = v.or_else([](int x) -> Ex<void, std::string> { return std::unexpected(std::to_string(x)); });
+    if (told.error() != "4") return 66;
+    if (v.transform_error([](int x) { return x * 2L; }).error() != 8) return 67;
+    constexpr auto k = Ex<int, char>(3).transform([](int i) { return i + 1L; });
+    static_assert(*k == 4 && std::is_same_v<decltype(k), const Ex<long, char>>);
+    return 42;
+}

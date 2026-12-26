@@ -1,0 +1,80 @@
+// An `expected` holds its value or its error, in one storage: the other one does not exist
+// ([expected.object]). An assignment or a swap that changes the kind destroys the old object and makes
+// the new one, and keeps the old one where that throws ([expected.object.assign]).
+#include <expected>
+#include <utility>
+
+int trace = 0, live = 0;
+void note(int d) { trace = trace * 10 + d; }
+bool traced(int want) { const bool r = trace == want; trace = 0; return r; }
+// 1 made, 2 copied, 3 moved, 4 copy-assigned, 5 move-assigned, 6 destroyed.
+template <int Tag> struct V {
+    int k;
+    V(int k) noexcept : k(k) { note(1); ++live; }
+    V(int a, int b) noexcept : k(a * 10 + b) { note(1); ++live; }
+    V(const V& o) : k(o.k) { note(2); ++live; }
+    V(V&& o) noexcept(Tag == 0) : k(o.k) { if (k == 66) throw 7; o.k = -1; note(3); ++live; }
+    V& operator=(const V& o) { k = o.k; note(4); return *this; }
+    V& operator=(V&& o) noexcept { k = o.k; o.k = -1; note(5); return *this; }
+    ~V() { note(6); --live; }
+};
+using S = V<0>;
+using R = V<1>;   // its move may throw
+
+int main() {
+    static_assert(sizeof(std::expected<long, long>) == 2 * sizeof(long));
+    {
+        std::expected<S, S> e(1);
+        if (!traced(1) || !e || e->k != 1 || live != 1) return 50;
+        std::expected<S, S> f(std::unexpect, 2, 3);
+        if (!traced(1) || f || f.error().k != 23 || live != 2) return 51;
+        std::expected<S, S> g = std::unexpected<S>(std::in_place, 4);
+        if (!traced(136) || g.error().k != 4 || live != 3) return 52;
+        e = f;                             // the value goes, then a copy of the error
+        if (e || e.error().k != 23 || live != 3) return 53;
+        traced(0);
+        e = f;                             // error to error
+        if (!traced(4)) return 54;
+        e = S(5);                          // error to value
+        if (!e || e->k != 5 || live != 3) return 55;
+        traced(0);
+        S five(5);
+        traced(0);
+        e = five;
+        if (!traced(4)) return 56;
+        if (e.emplace(6, 7).k != 67 || !traced(61)) return 57;
+        f.emplace(8);
+        if (!traced(61) || f->k != 8 || live != 4) return 58;
+        g.swap(e);
+        if (g->k != 67 || e.error().k != 4 || live != 4) return 59;
+    }
+    if (live) return 60;
+    {
+        std::expected<S, R> e(1), f(std::unexpect, 2);
+        e.swap(f);
+        if (e || e.error().k != 2 || f->k != 1 || live != 2) return 61;
+        std::expected<S, R> g(3), h(std::unexpect, 66);
+        bool caught = false;
+        try { g.swap(h); } catch (int x) { caught = x == 7; }
+        if (!caught || !g || g->k != 3 || h || h.error().k != 66 || live != 4) return 62;
+        caught = false;
+        try { g = std::move(h); } catch (int x) { caught = x == 7; }
+        if (!caught || !g || g->k != 3 || live != 4) return 63;
+    }
+    if (live) return 64;
+    {
+        std::expected<void, S> v;
+        if (live || !v) return 65;
+        v = std::unexpected<S>(3);
+        if (v || v.error().k != 3 || live != 1) return 66;
+        std::expected<void, S> w = v;
+        if (w || live != 2) return 67;
+        v.emplace();
+        if (!v || live != 1) return 68;
+        swap(v, w);
+        if (v || !w || v.error().k != 3 || live != 1) return 69;
+        v = std::expected<void, S>();
+        if (!v || live) return 70;
+    }
+    return live == 0 ? 42 : 71;
+}

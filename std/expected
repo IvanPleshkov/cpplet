@@ -6,6 +6,8 @@
 #include "utility"
 #include "exception"
 #include "initializer_list"
+#include "functional"
+#include "new"
 
 namespace std {
 
@@ -14,11 +16,21 @@ template<class E>
 class unexpected {
     E value_;
 public:
-    constexpr unexpected(const unexpected& other) : value_(other.value_) {}
-    constexpr unexpected(unexpected&& other) : value_(static_cast<E&&>(other.value_)) {}
-    template<class Err = E> constexpr explicit unexpected(Err&& e) : value_(static_cast<Err&&>(e)) {}
-    template<class... Args> constexpr explicit unexpected(in_place_t, Args&&... args) : value_(static_cast<Args&&>(args)...) {}
-    template<class U, class... Args> constexpr explicit unexpected(in_place_t, initializer_list<U> il, Args&&... args) : value_(il, static_cast<Args&&>(args)...) {}
+    constexpr unexpected(const unexpected&) = default;
+    constexpr unexpected(unexpected&&) = default;
+    template<class Err = E>
+        requires (!is_same_v<remove_cvref_t<Err>, unexpected>) && (!is_same_v<remove_cvref_t<Err>, in_place_t>)
+              && is_constructible_v<E, Err>
+    constexpr explicit unexpected(Err&& e) noexcept(is_nothrow_constructible_v<E, Err>)
+        : value_(static_cast<Err&&>(e)) {}
+    template<class... Args> requires is_constructible_v<E, Args...>
+    constexpr explicit unexpected(in_place_t, Args&&... args) noexcept(is_nothrow_constructible_v<E, Args...>)
+        : value_(static_cast<Args&&>(args)...) {}
+    template<class U, class... Args> requires is_constructible_v<E, initializer_list<U>&, Args...>
+    constexpr explicit unexpected(in_place_t, initializer_list<U> il, Args&&... args)
+        : value_(il, static_cast<Args&&>(args)...) {}
+    constexpr unexpected& operator=(const unexpected&) = default;
+    constexpr unexpected& operator=(unexpected&&) = default;
 
     constexpr E& error() & noexcept { return value_; }
     constexpr const E& error() const& noexcept { return value_; }
@@ -26,11 +38,14 @@ public:
     constexpr const E&& error() const&& noexcept { return static_cast<const E&&>(value_); }
 
     // https://en.cppreference.com/w/cpp/utility/expected/unexpected/swap
-    constexpr void swap(unexpected& other) noexcept { auto t = value_; value_ = other.value_; other.value_ = t; }
+    constexpr void swap(unexpected& other) noexcept(is_nothrow_swappable_v<E>) {
+        using std::swap;
+        swap(value_, other.value_);
+    }
 
     template<class E2>
     friend constexpr bool operator==(const unexpected& x, const unexpected<E2>& y) { return x.error() == y.error(); }
-    friend constexpr void swap(unexpected& x, unexpected& y) noexcept { x.swap(y); }
+    friend constexpr void swap(unexpected& x, unexpected& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 };
 
 template<class E> unexpected(E) -> unexpected<E>;
@@ -67,79 +82,281 @@ public:
 };
 
 // https://en.cppreference.com/w/cpp/utility/expected
-//
-// cpplet V1 layout: keep both `T value_` and `E error_` resident
-// (no discriminated-union storage), with `has_value_` as the
-// active-arm tag. Standard wording requires variant-like storage
-// (only the active alternative is alive at a time); the
-// observable behaviour for the supported subset — value / error
-// access, has_value, value_or, error_or — matches because the
-// tag gates which slot is read. Costs `sizeof(T) + sizeof(E) +
-// 1` for the typical case; revisit if a heavy `T` / `E` shape
-// motivates the variant-storage refactor.
+template<class T, class E> class expected;
+
+namespace __expected_detail {
+
+template<class T> struct is_expected : false_type {};
+template<class T, class E> struct is_expected<expected<T, E>> : true_type {};
+template<class T> struct is_unexpected : false_type {};
+template<class E> struct is_unexpected<unexpected<E>> : true_type {};
+// [expected.object.cons]/17: `converts-from-any-cvref<T, W>`.
+template<class T, class W> inline constexpr bool converts_from_any =
+    is_constructible_v<T, W&> || is_convertible_v<W&, T>
+    || is_constructible_v<T, W> || is_convertible_v<W, T>
+    || is_constructible_v<T, const W&> || is_convertible_v<const W&, T>
+    || is_constructible_v<T, const W> || is_convertible_v<const W, T>;
+template<class E, class W> inline constexpr bool makes_unexpected =
+    is_constructible_v<unexpected<E>, W&> || is_constructible_v<unexpected<E>, W>
+    || is_constructible_v<unexpected<E>, const W&> || is_constructible_v<unexpected<E>, const W>;
+
+// Whether `expected<T, E>` is made from an `expected<U, G>`, whose value is given as
+// `UF` and whose error as `GF`.
+template<class T, class E, class U, class G, class UF, class GF> inline constexpr bool converts_from =
+    is_constructible_v<T, UF> && is_constructible_v<E, GF>
+    && (is_same_v<remove_cv_t<T>, bool> || !converts_from_any<T, expected<U, G>>)
+    && !makes_unexpected<E, expected<U, G>>;
+
+struct value_of_call { explicit value_of_call() = default; };
+struct error_of_call { explicit error_of_call() = default; };
+
+template<class T, class... Args> constexpr void construct(T& at, Args&&... args) {
+    ::new ((void*)__builtin_addressof(at)) T(static_cast<Args&&>(args)...);
+}
+template<class T> constexpr void destroy(T& t) noexcept { t.~T(); }
+
+// [expected.object.assign]/1: `at` is made and `old` destroyed; an exception leaves `old`.
+template<class T, class U, class... Args>
+constexpr void replace(T& at, U& old, Args&&... args) {
+    if constexpr (is_nothrow_constructible_v<T, Args...>) {
+        __expected_detail::destroy(old);
+        __expected_detail::construct(at, static_cast<Args&&>(args)...);
+    } else if constexpr (is_nothrow_move_constructible_v<T>) {
+        T made(static_cast<Args&&>(args)...);
+        __expected_detail::destroy(old);
+        __expected_detail::construct(at, static_cast<T&&>(made));
+    } else {
+        U kept(static_cast<U&&>(old));
+        __expected_detail::destroy(old);
+        try {
+            __expected_detail::construct(at, static_cast<Args&&>(args)...);
+        } catch (...) {
+            __expected_detail::construct(old, static_cast<U&&>(kept));
+            throw;
+        }
+    }
+}
+
+}  // namespace __expected_detail
+
+// The value or the error is alive, which of them `has_value_` says.
 template<class T, class E>
 class expected {
-    T value_;
-    E error_;
+    template<class, class> friend class expected;
+    union { char none_; remove_cv_t<T> value_; E error_; };
     bool has_value_;
+
+    template<class F, class... Args>
+    constexpr expected(__expected_detail::value_of_call, F&& f, Args&&... args)
+        : value_(std::invoke(static_cast<F&&>(f), static_cast<Args&&>(args)...)), has_value_(true) {}
+    template<class F, class... Args>
+    constexpr expected(__expected_detail::error_of_call, F&& f, Args&&... args)
+        : error_(std::invoke(static_cast<F&&>(f), static_cast<Args&&>(args)...)), has_value_(false) {}
 public:
     using value_type = T;
     using error_type = E;
     using unexpected_type = unexpected<E>;
     template<class U> using rebind = expected<U, error_type>;
 
-    constexpr expected() : value_(), error_(), has_value_(true) {}
-    constexpr expected(const expected& o) : value_(o.value_), error_(o.error_), has_value_(o.has_value_) {}
-    constexpr expected(expected&& o) noexcept : value_(static_cast<T&&>(o.value_)), error_(static_cast<E&&>(o.error_)), has_value_(o.has_value_) {}
-    template<class U, class G> constexpr expected(const expected<U, G>&) { throw 0; }
-    template<class U, class G> constexpr expected(expected<U, G>&&) { throw 0; }
-    // Standard wording: `template<class U = T> expected(U&& v)`. cpplet's
-    // member-template ctor deduction trips on the class-template's
-    // second param when paired with `U = T` defaults, so we use the
-    // concrete-T pair (const T&/T&&) like `optional` does. Same
-    // observable behaviour for the supported subset.
-    constexpr expected(const T& v) : value_(v), error_(), has_value_(true) {}
-    constexpr expected(T&& v) : value_(static_cast<T&&>(v)), error_(), has_value_(true) {}
-    template<class G> constexpr expected(const unexpected<G>& u) : value_(), error_(u.error()), has_value_(false) {}
-    template<class G> constexpr expected(unexpected<G>&& u) : value_(), error_(static_cast<G&&>(u.error())), has_value_(false) {}
-    template<class... Args> constexpr explicit expected(in_place_t, Args&&... args) : value_(static_cast<Args&&>(args)...), error_(), has_value_(true) {}
-    // Init_list ctors: cpplet picker struggles to disambiguate from
-    // the plain pack ctor when called with non-init_list args.
-    // Kept `throw 0` until overload resolution improves.
-    template<class U, class... Args> constexpr explicit expected(in_place_t, initializer_list<U>, Args&&...) { throw 0; }
-    template<class... Args> constexpr explicit expected(unexpect_t, Args&&... args) : value_(), error_(static_cast<Args&&>(args)...), has_value_(false) {}
-    template<class U, class... Args> constexpr explicit expected(unexpect_t, initializer_list<U>, Args&&...) { throw 0; }
-    ~expected() {}
+    // https://en.cppreference.com/w/cpp/utility/expected/expected
+    constexpr expected() noexcept(is_nothrow_default_constructible_v<T>)
+        requires is_default_constructible_v<T>
+        : value_(), has_value_(true) {}
+    constexpr expected(const expected&)
+        requires (is_trivially_copy_constructible_v<T> && is_trivially_copy_constructible_v<E>) = default;
+    constexpr expected(const expected& o)
+        requires (is_copy_constructible_v<T> && is_copy_constructible_v<E>
+                  && !(is_trivially_copy_constructible_v<T> && is_trivially_copy_constructible_v<E>))
+        : none_(), has_value_(o.has_value_) {
+        if (o.has_value_) __expected_detail::construct(value_, o.value_);
+        else __expected_detail::construct(error_, o.error_);
+    }
+    constexpr expected(const expected&)
+        requires (!(is_copy_constructible_v<T> && is_copy_constructible_v<E>)) = delete;
+    constexpr expected(expected&&)
+        requires (is_trivially_move_constructible_v<T> && is_trivially_move_constructible_v<E>) = default;
+    constexpr expected(expected&& o)
+        noexcept(is_nothrow_move_constructible_v<T> && is_nothrow_move_constructible_v<E>)
+        requires (is_move_constructible_v<T> && is_move_constructible_v<E>
+                  && !(is_trivially_move_constructible_v<T> && is_trivially_move_constructible_v<E>))
+        : none_(), has_value_(o.has_value_) {
+        if (o.has_value_) __expected_detail::construct(value_, static_cast<T&&>(o.value_));
+        else __expected_detail::construct(error_, static_cast<E&&>(o.error_));
+    }
+    template<class U, class G>
+        requires (!is_void_v<U>) && __expected_detail::converts_from<T, E, U, G, const U&, const G&>
+    constexpr explicit(!is_convertible_v<const U&, T> || !is_convertible_v<const G&, E>)
+    expected(const expected<U, G>& o) : none_(), has_value_(o.has_value()) {
+        if (o.has_value()) __expected_detail::construct(value_, *o);
+        else __expected_detail::construct(error_, o.error());
+    }
+    template<class U, class G>
+        requires (!is_void_v<U>) && __expected_detail::converts_from<T, E, U, G, U, G>
+    constexpr explicit(!is_convertible_v<U, T> || !is_convertible_v<G, E>)
+    expected(expected<U, G>&& o) : none_(), has_value_(o.has_value()) {
+        if (o.has_value()) __expected_detail::construct(value_, static_cast<U&&>(*o));
+        else __expected_detail::construct(error_, static_cast<G&&>(o.error()));
+    }
+    template<class U = remove_cv_t<T>>
+        requires (!is_same_v<remove_cvref_t<U>, in_place_t>) && (!is_same_v<remove_cvref_t<U>, unexpect_t>)
+              && (!is_same_v<remove_cvref_t<U>, expected>)
+              && (!__expected_detail::is_unexpected<remove_cvref_t<U>>::value) && is_constructible_v<T, U>
+              && (!is_same_v<remove_cv_t<T>, bool> || !__expected_detail::is_expected<remove_cvref_t<U>>::value)
+    constexpr explicit(!is_convertible_v<U, T>) expected(U&& v) noexcept(is_nothrow_constructible_v<T, U>)
+        : value_(static_cast<U&&>(v)), has_value_(true) {}
+    template<class G> requires is_constructible_v<E, const G&>
+    constexpr explicit(!is_convertible_v<const G&, E>)
+    expected(const unexpected<G>& u) noexcept(is_nothrow_constructible_v<E, const G&>)
+        : error_(u.error()), has_value_(false) {}
+    template<class G> requires is_constructible_v<E, G>
+    constexpr explicit(!is_convertible_v<G, E>)
+    expected(unexpected<G>&& u) noexcept(is_nothrow_constructible_v<E, G>)
+        : error_(static_cast<G&&>(u.error())), has_value_(false) {}
+    template<class... Args> requires is_constructible_v<T, Args...>
+    constexpr explicit expected(in_place_t, Args&&... args) noexcept(is_nothrow_constructible_v<T, Args...>)
+        : value_(static_cast<Args&&>(args)...), has_value_(true) {}
+    template<class U, class... Args> requires is_constructible_v<T, initializer_list<U>&, Args...>
+    constexpr explicit expected(in_place_t, initializer_list<U> il, Args&&... args)
+        : value_(il, static_cast<Args&&>(args)...), has_value_(true) {}
+    template<class... Args> requires is_constructible_v<E, Args...>
+    constexpr explicit expected(unexpect_t, Args&&... args) noexcept(is_nothrow_constructible_v<E, Args...>)
+        : error_(static_cast<Args&&>(args)...), has_value_(false) {}
+    template<class U, class... Args> requires is_constructible_v<E, initializer_list<U>&, Args...>
+    constexpr explicit expected(unexpect_t, initializer_list<U> il, Args&&... args)
+        : error_(il, static_cast<Args&&>(args)...), has_value_(false) {}
+
+    // https://en.cppreference.com/w/cpp/utility/expected/%7Eexpected
+    constexpr ~expected() requires (is_trivially_destructible_v<T> && is_trivially_destructible_v<E>) = default;
+    constexpr ~expected() {
+        if (has_value_) __expected_detail::destroy(value_);
+        else __expected_detail::destroy(error_);
+    }
 
     // https://en.cppreference.com/w/cpp/utility/expected/operator%3D
-    constexpr expected& operator=(const expected& o) {
-        value_ = o.value_; error_ = o.error_; has_value_ = o.has_value_; return *this;
+    constexpr expected& operator=(const expected& o)
+        requires (is_copy_assignable_v<T> && is_copy_constructible_v<T>
+                  && is_copy_assignable_v<E> && is_copy_constructible_v<E>
+                  && (is_nothrow_move_constructible_v<T> || is_nothrow_move_constructible_v<E>)) {
+        if (has_value_ && o.has_value_) value_ = o.value_;
+        else if (has_value_) __expected_detail::replace(error_, value_, o.error_);
+        else if (o.has_value_) __expected_detail::replace(value_, error_, o.value_);
+        else error_ = o.error_;
+        has_value_ = o.has_value_;
+        return *this;
     }
-    constexpr expected& operator=(expected&& o) noexcept {
-        value_ = static_cast<T&&>(o.value_); error_ = static_cast<E&&>(o.error_); has_value_ = o.has_value_; return *this;
+    constexpr expected& operator=(const expected&)
+        requires (!(is_copy_assignable_v<T> && is_copy_constructible_v<T>
+                    && is_copy_assignable_v<E> && is_copy_constructible_v<E>
+                    && (is_nothrow_move_constructible_v<T> || is_nothrow_move_constructible_v<E>))) = delete;
+    constexpr expected& operator=(expected&& o)
+        noexcept(is_nothrow_move_assignable_v<T> && is_nothrow_move_constructible_v<T>
+                 && is_nothrow_move_assignable_v<E> && is_nothrow_move_constructible_v<E>)
+        requires (is_move_assignable_v<T> && is_move_constructible_v<T>
+                  && is_move_assignable_v<E> && is_move_constructible_v<E>
+                  && (is_nothrow_move_constructible_v<T> || is_nothrow_move_constructible_v<E>)) {
+        if (has_value_ && o.has_value_) value_ = static_cast<T&&>(o.value_);
+        else if (has_value_) __expected_detail::replace(error_, value_, static_cast<E&&>(o.error_));
+        else if (o.has_value_) __expected_detail::replace(value_, error_, static_cast<T&&>(o.value_));
+        else error_ = static_cast<E&&>(o.error_);
+        has_value_ = o.has_value_;
+        return *this;
     }
-    template<class U = T> constexpr expected& operator=(U&& v) {
-        value_ = static_cast<U&&>(v); has_value_ = true; return *this;
+    template<class U = remove_cv_t<T>>
+        requires (!is_same_v<remove_cvref_t<U>, expected>)
+              && (!__expected_detail::is_unexpected<remove_cvref_t<U>>::value)
+              && is_constructible_v<T, U> && is_assignable_v<T&, U>
+              && (is_nothrow_constructible_v<T, U> || is_nothrow_move_constructible_v<T>
+                  || is_nothrow_move_constructible_v<E>)
+    constexpr expected& operator=(U&& v) {
+        if (has_value_) {
+            value_ = static_cast<U&&>(v);
+        } else {
+            __expected_detail::replace(value_, error_, static_cast<U&&>(v));
+            has_value_ = true;
+        }
+        return *this;
     }
-    template<class G> constexpr expected& operator=(const unexpected<G>& u) {
-        error_ = u.error(); has_value_ = false; return *this;
+    template<class G>
+        requires is_constructible_v<E, const G&> && is_assignable_v<E&, const G&>
+              && (is_nothrow_constructible_v<E, const G&> || is_nothrow_move_constructible_v<T>
+                  || is_nothrow_move_constructible_v<E>)
+    constexpr expected& operator=(const unexpected<G>& u) {
+        if (has_value_) {
+            __expected_detail::replace(error_, value_, u.error());
+            has_value_ = false;
+        } else {
+            error_ = u.error();
+        }
+        return *this;
     }
-    template<class G> constexpr expected& operator=(unexpected<G>&& u) {
-        error_ = static_cast<G&&>(u.error()); has_value_ = false; return *this;
+    template<class G>
+        requires is_constructible_v<E, G> && is_assignable_v<E&, G>
+              && (is_nothrow_constructible_v<E, G> || is_nothrow_move_constructible_v<T>
+                  || is_nothrow_move_constructible_v<E>)
+    constexpr expected& operator=(unexpected<G>&& u) {
+        if (has_value_) {
+            __expected_detail::replace(error_, value_, static_cast<G&&>(u.error()));
+            has_value_ = false;
+        } else {
+            error_ = static_cast<G&&>(u.error());
+        }
+        return *this;
     }
 
     // https://en.cppreference.com/w/cpp/utility/expected/emplace
-    template<class... Args> constexpr T& emplace(Args&&... args) noexcept {
-        value_ = T(static_cast<Args&&>(args)...);
-        has_value_ = true;
+    // The old value or error is destroyed first: the construction cannot throw.
+    template<class... Args> requires is_nothrow_constructible_v<T, Args...>
+    constexpr T& emplace(Args&&... args) noexcept {
+        end();
+        __expected_detail::construct(value_, static_cast<Args&&>(args)...);
         return value_;
     }
-    template<class U, class... Args> constexpr T& emplace(initializer_list<U>, Args&&...) noexcept { throw 0; }
+    template<class U, class... Args> requires is_nothrow_constructible_v<T, initializer_list<U>&, Args...>
+    constexpr T& emplace(initializer_list<U> il, Args&&... args) noexcept {
+        end();
+        __expected_detail::construct(value_, il, static_cast<Args&&>(args)...);
+        return value_;
+    }
     // https://en.cppreference.com/w/cpp/utility/expected/swap
-    constexpr void swap(expected& other) noexcept {
-        T tv = value_; value_ = other.value_; other.value_ = tv;
-        E te = error_; error_ = other.error_; other.error_ = te;
-        bool tb = has_value_; has_value_ = other.has_value_; other.has_value_ = tb;
+    constexpr void swap(expected& o)
+        noexcept(is_nothrow_move_constructible_v<T> && is_nothrow_swappable_v<T>
+                 && is_nothrow_move_constructible_v<E> && is_nothrow_swappable_v<E>)
+        requires (is_swappable_v<T> && is_swappable_v<E> && is_move_constructible_v<T> && is_move_constructible_v<E>
+                  && (is_nothrow_move_constructible_v<T> || is_nothrow_move_constructible_v<E>)) {
+        using std::swap;
+        if (has_value_ && o.has_value_) {
+            swap(value_, o.value_);
+        } else if (!has_value_ && !o.has_value_) {
+            swap(error_, o.error_);
+        } else if (!has_value_) {
+            o.swap(*this);
+        } else if constexpr (is_nothrow_move_constructible_v<E>) {
+            E kept(static_cast<E&&>(o.error_));
+            __expected_detail::destroy(o.error_);
+            try {
+                __expected_detail::construct(o.value_, static_cast<T&&>(value_));
+                __expected_detail::destroy(value_);
+                __expected_detail::construct(error_, static_cast<E&&>(kept));
+            } catch (...) {
+                __expected_detail::construct(o.error_, static_cast<E&&>(kept));
+                throw;
+            }
+            has_value_ = false;
+            o.has_value_ = true;
+        } else {
+            T kept(static_cast<T&&>(value_));
+            __expected_detail::destroy(value_);
+            try {
+                __expected_detail::construct(error_, static_cast<E&&>(o.error_));
+                __expected_detail::destroy(o.error_);
+                __expected_detail::construct(o.value_, static_cast<T&&>(kept));
+            } catch (...) {
+                __expected_detail::construct(value_, static_cast<T&&>(kept));
+                throw;
+            }
+            has_value_ = false;
+            o.has_value_ = true;
+        }
     }
 
     // https://en.cppreference.com/w/cpp/utility/expected/operator*
@@ -177,41 +394,81 @@ public:
     constexpr E&& error() && noexcept { return static_cast<E&&>(error_); }
     constexpr const E&& error() const&& noexcept { return static_cast<const E&&>(error_); }
     // https://en.cppreference.com/w/cpp/utility/expected/value_or
-    template<class U> constexpr T value_or(U&& v) const& { return has_value_ ? value_ : T(static_cast<U&&>(v)); }
-    template<class U> constexpr T value_or(U&& v) && { return has_value_ ? static_cast<T&&>(value_) : T(static_cast<U&&>(v)); }
+    template<class U = remove_cv_t<T>> constexpr T value_or(U&& v) const& {
+        if (has_value_) return value_;
+        return static_cast<T>(static_cast<U&&>(v));
+    }
+    template<class U = remove_cv_t<T>> constexpr T value_or(U&& v) && {
+        if (has_value_) return static_cast<T&&>(value_);
+        return static_cast<T>(static_cast<U&&>(v));
+    }
     // https://en.cppreference.com/w/cpp/utility/expected/error_or
-    template<class G = E> constexpr E error_or(G&& g) const& { return has_value_ ? E(static_cast<G&&>(g)) : error_; }
-    template<class G = E> constexpr E error_or(G&& g) && { return has_value_ ? E(static_cast<G&&>(g)) : static_cast<E&&>(error_); }
+    template<class G = E> constexpr E error_or(G&& g) const& {
+        if (has_value_) return static_cast<E>(static_cast<G&&>(g));
+        return error_;
+    }
+    template<class G = E> constexpr E error_or(G&& g) && {
+        if (has_value_) return static_cast<E>(static_cast<G&&>(g));
+        return static_cast<E&&>(error_);
+    }
 
-    // Monadic ops — V1 spec departure:
-    //   1. Only one overload (cpplet picker fails on 4 ref-qual'd ones).
-    //   2. and_then's F must return `expected<T, E>` (same T) —
-    //      decltype(f(v)) deduction blocked (CB-152).
-    //   3. or_else's F must return `expected<T, E>` (same type).
-    //   4. transform's F must return T (same as input). Loses the
-    //      spec's ability to chain `T → U` (return type would be
-    //      `expected<decltype(f(*this)), E>`).
-    //   5. transform_error's F must return E (same as error).
-    // For chained value transformations, users can construct
-    // intermediate `expected<T, E>` manually.
-    template<class F> constexpr expected and_then(F&& f) {
-        if (has_value_) return f(value_);
-        return *this;
+    // [expected.object.monadic]: the four forms of each differ in how the value and
+    // the error are given on.
+    // https://en.cppreference.com/w/cpp/utility/expected/and_then
+    template<class F> requires is_constructible_v<E, E&>
+    constexpr auto and_then(F&& f) & { return then<T&>(static_cast<F&&>(f), value_, error_); }
+    template<class F> requires is_constructible_v<E, const E&>
+    constexpr auto and_then(F&& f) const& { return then<const T&>(static_cast<F&&>(f), value_, error_); }
+    template<class F> requires is_constructible_v<E, E>
+    constexpr auto and_then(F&& f) && {
+        return then<T&&>(static_cast<F&&>(f), static_cast<T&&>(value_), static_cast<E&&>(error_));
     }
-    template<class F> constexpr expected or_else(F&& f) {
-        if (has_value_) return *this;
-        return f(error_);
+    template<class F> requires is_constructible_v<E, const E>
+    constexpr auto and_then(F&& f) const&& {
+        return then<const T&&>(static_cast<F&&>(f), static_cast<const T&&>(value_), static_cast<const E&&>(error_));
     }
-    template<class F> constexpr expected transform(F&& f) {
-        if (has_value_) return expected(f(value_));
-        return *this;
+    // https://en.cppreference.com/w/cpp/utility/expected/or_else
+    template<class F> requires is_constructible_v<T, T&>
+    constexpr auto or_else(F&& f) & { return otherwise<E&>(static_cast<F&&>(f), value_, error_); }
+    template<class F> requires is_constructible_v<T, const T&>
+    constexpr auto or_else(F&& f) const& { return otherwise<const E&>(static_cast<F&&>(f), value_, error_); }
+    template<class F> requires is_constructible_v<T, T>
+    constexpr auto or_else(F&& f) && {
+        return otherwise<E&&>(static_cast<F&&>(f), static_cast<T&&>(value_), static_cast<E&&>(error_));
     }
-    template<class F> constexpr expected transform_error(F&& f) {
-        if (has_value_) return *this;
-        return expected(std::unexpected<E>(f(error_)));
+    template<class F> requires is_constructible_v<T, const T>
+    constexpr auto or_else(F&& f) const&& {
+        return otherwise<const E&&>(static_cast<F&&>(f), static_cast<const T&&>(value_), static_cast<const E&&>(error_));
+    }
+    // https://en.cppreference.com/w/cpp/utility/expected/transform
+    template<class F> requires is_constructible_v<E, E&>
+    constexpr auto transform(F&& f) & { return mapped<T&>(static_cast<F&&>(f), value_, error_); }
+    template<class F> requires is_constructible_v<E, const E&>
+    constexpr auto transform(F&& f) const& { return mapped<const T&>(static_cast<F&&>(f), value_, error_); }
+    template<class F> requires is_constructible_v<E, E>
+    constexpr auto transform(F&& f) && {
+        return mapped<T&&>(static_cast<F&&>(f), static_cast<T&&>(value_), static_cast<E&&>(error_));
+    }
+    template<class F> requires is_constructible_v<E, const E>
+    constexpr auto transform(F&& f) const&& {
+        return mapped<const T&&>(static_cast<F&&>(f), static_cast<const T&&>(value_), static_cast<const E&&>(error_));
+    }
+    // https://en.cppreference.com/w/cpp/utility/expected/transform_error
+    template<class F> requires is_constructible_v<T, T&>
+    constexpr auto transform_error(F&& f) & { return error_mapped<E&>(static_cast<F&&>(f), value_, error_); }
+    template<class F> requires is_constructible_v<T, const T&>
+    constexpr auto transform_error(F&& f) const& { return error_mapped<const E&>(static_cast<F&&>(f), value_, error_); }
+    template<class F> requires is_constructible_v<T, T>
+    constexpr auto transform_error(F&& f) && {
+        return error_mapped<E&&>(static_cast<F&&>(f), static_cast<T&&>(value_), static_cast<E&&>(error_));
+    }
+    template<class F> requires is_constructible_v<T, const T>
+    constexpr auto transform_error(F&& f) const&& {
+        return error_mapped<const E&&>(static_cast<F&&>(f), static_cast<const T&&>(value_), static_cast<const E&&>(error_));
     }
 
     template<class T2, class E2>
+        requires (!is_void_v<T2>)
     friend constexpr bool operator==(const expected& x, const expected<T2, E2>& y) {
         if (x.has_value() != y.has_value()) return false;
         return x.has_value() ? (*x == *y) : (x.error() == y.error());
@@ -224,43 +481,151 @@ public:
     friend constexpr bool operator==(const expected& x, const unexpected<E2>& e) {
         return !x.has_value() && (x.error() == e.error());
     }
-    friend constexpr void swap(expected& x, expected& y) noexcept { x.swap(y); }
+    friend constexpr void swap(expected& x, expected& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+
+private:
+    // Ends what is alive; a value is constructed next.
+    constexpr void end() noexcept {
+        if (has_value_) {
+            __expected_detail::destroy(value_);
+        } else {
+            __expected_detail::destroy(error_);
+            has_value_ = true;
+        }
+    }
+
+    template<class A, class F, class V, class R> constexpr auto then(F&& f, V&& v, R&& e) const {
+        using U = remove_cvref_t<invoke_result_t<F, A>>;
+        static_assert(__expected_detail::is_expected<U>::value, "and_then: the function returns an expected");
+        static_assert(is_same_v<typename U::error_type, E>, "and_then: with the same error type");
+        if (has_value_) return U(std::invoke(static_cast<F&&>(f), static_cast<V&&>(v)));
+        return U(unexpect, static_cast<R&&>(e));
+    }
+    template<class A, class F, class V, class R> constexpr auto otherwise(F&& f, V&& v, R&& e) const {
+        using G = remove_cvref_t<invoke_result_t<F, A>>;
+        static_assert(__expected_detail::is_expected<G>::value, "or_else: the function returns an expected");
+        static_assert(is_same_v<typename G::value_type, T>, "or_else: with the same value type");
+        if (has_value_) return G(in_place, static_cast<V&&>(v));
+        return G(std::invoke(static_cast<F&&>(f), static_cast<R&&>(e)));
+    }
+    template<class A, class F, class V, class R> constexpr auto mapped(F&& f, V&& v, R&& e) const {
+        using U = remove_cv_t<invoke_result_t<F, A>>;
+        if (!has_value_) return expected<U, E>(unexpect, static_cast<R&&>(e));
+        if constexpr (is_void_v<U>) {
+            std::invoke(static_cast<F&&>(f), static_cast<V&&>(v));
+            return expected<U, E>();
+        } else {
+            return expected<U, E>(__expected_detail::value_of_call(), static_cast<F&&>(f), static_cast<V&&>(v));
+        }
+    }
+    template<class A, class F, class V, class R> constexpr auto error_mapped(F&& f, V&& v, R&& e) const {
+        using G = remove_cv_t<invoke_result_t<F, A>>;
+        if (has_value_) return expected<T, G>(in_place, static_cast<V&&>(v));
+        return expected<T, G>(__expected_detail::error_of_call(), static_cast<F&&>(f), static_cast<R&&>(e));
+    }
 };
 
-template<class E>
-class expected<void, E> {
-    E error_;
+// [expected.void]: `expected<void, E>`.
+template<class T, class E> requires is_void_v<T>
+class expected<T, E> {
+    template<class, class> friend class expected;
+    union { char none_; E error_; };
     bool has_value_;
+
+    template<class F, class... Args>
+    constexpr expected(__expected_detail::error_of_call, F&& f, Args&&... args)
+        : error_(std::invoke(static_cast<F&&>(f), static_cast<Args&&>(args)...)), has_value_(false) {}
 public:
-    using value_type = void;
+    using value_type = T;
     using error_type = E;
     using unexpected_type = unexpected<E>;
-    constexpr expected() noexcept : error_(), has_value_(true) {}
-    constexpr expected(const expected& o) : error_(o.error_), has_value_(o.has_value_) {}
-    constexpr expected(expected&& o) noexcept : error_(static_cast<E&&>(o.error_)), has_value_(o.has_value_) {}
-    template<class G> constexpr expected(const unexpected<G>& u) : error_(u.error()), has_value_(false) {}
-    template<class G> constexpr expected(unexpected<G>&& u) : error_(static_cast<G&&>(u.error())), has_value_(false) {}
-    constexpr explicit expected(in_place_t) noexcept : error_(), has_value_(true) {}
-    template<class... Args> constexpr explicit expected(unexpect_t, Args&&... args) : error_(static_cast<Args&&>(args)...), has_value_(false) {}
-    template<class U, class... Args> constexpr explicit expected(unexpect_t, initializer_list<U>, Args&&...) { throw 0; }
-    ~expected() {}
+    template<class U> using rebind = expected<U, error_type>;
 
-    constexpr expected& operator=(const expected& o) {
-        error_ = o.error_; has_value_ = o.has_value_; return *this;
+    constexpr expected() noexcept : none_(), has_value_(true) {}
+    constexpr expected(const expected&) requires (is_trivially_copy_constructible_v<E>) = default;
+    constexpr expected(const expected& o)
+        requires (is_copy_constructible_v<E> && !is_trivially_copy_constructible_v<E>)
+        : none_(), has_value_(o.has_value_) {
+        if (!o.has_value_) __expected_detail::construct(error_, o.error_);
     }
-    constexpr expected& operator=(expected&& o) noexcept {
-        error_ = static_cast<E&&>(o.error_); has_value_ = o.has_value_; return *this;
+    constexpr expected(const expected&) requires (!is_copy_constructible_v<E>) = delete;
+    constexpr expected(expected&&) requires (is_trivially_move_constructible_v<E>) = default;
+    constexpr expected(expected&& o) noexcept(is_nothrow_move_constructible_v<E>)
+        requires (is_move_constructible_v<E> && !is_trivially_move_constructible_v<E>)
+        : none_(), has_value_(o.has_value_) {
+        if (!o.has_value_) __expected_detail::construct(error_, static_cast<E&&>(o.error_));
     }
-    template<class G> constexpr expected& operator=(const unexpected<G>& u) {
-        error_ = u.error(); has_value_ = false; return *this;
+    template<class U, class G>
+        requires is_void_v<U> && is_constructible_v<E, const G&>
+              && (!__expected_detail::makes_unexpected<E, expected<U, G>>)
+    constexpr explicit(!is_convertible_v<const G&, E>)
+    expected(const expected<U, G>& o) : none_(), has_value_(o.has_value()) {
+        if (!o.has_value()) __expected_detail::construct(error_, o.error());
     }
-    template<class G> constexpr expected& operator=(unexpected<G>&& u) {
-        error_ = static_cast<G&&>(u.error()); has_value_ = false; return *this;
+    template<class U, class G>
+        requires is_void_v<U> && is_constructible_v<E, G>
+              && (!__expected_detail::makes_unexpected<E, expected<U, G>>)
+    constexpr explicit(!is_convertible_v<G, E>)
+    expected(expected<U, G>&& o) : none_(), has_value_(o.has_value()) {
+        if (!o.has_value()) __expected_detail::construct(error_, static_cast<G&&>(o.error()));
     }
-    constexpr void emplace() noexcept { has_value_ = true; }
-    constexpr void swap(expected& o) noexcept {
-        E te = error_; error_ = o.error_; o.error_ = te;
-        bool tb = has_value_; has_value_ = o.has_value_; o.has_value_ = tb;
+    template<class G> requires is_constructible_v<E, const G&>
+    constexpr explicit(!is_convertible_v<const G&, E>)
+    expected(const unexpected<G>& u) noexcept(is_nothrow_constructible_v<E, const G&>)
+        : error_(u.error()), has_value_(false) {}
+    template<class G> requires is_constructible_v<E, G>
+    constexpr explicit(!is_convertible_v<G, E>)
+    expected(unexpected<G>&& u) noexcept(is_nothrow_constructible_v<E, G>)
+        : error_(static_cast<G&&>(u.error())), has_value_(false) {}
+    constexpr explicit expected(in_place_t) noexcept : none_(), has_value_(true) {}
+    template<class... Args> requires is_constructible_v<E, Args...>
+    constexpr explicit expected(unexpect_t, Args&&... args) noexcept(is_nothrow_constructible_v<E, Args...>)
+        : error_(static_cast<Args&&>(args)...), has_value_(false) {}
+    template<class U, class... Args> requires is_constructible_v<E, initializer_list<U>&, Args...>
+    constexpr explicit expected(unexpect_t, initializer_list<U> il, Args&&... args)
+        : error_(il, static_cast<Args&&>(args)...), has_value_(false) {}
+
+    constexpr ~expected() requires (is_trivially_destructible_v<E>) = default;
+    constexpr ~expected() { if (!has_value_) __expected_detail::destroy(error_); }
+
+    constexpr expected& operator=(const expected& o)
+        requires (is_copy_assignable_v<E> && is_copy_constructible_v<E>) {
+        if (o.has_value_) emplace();
+        else set_error(o.error_);
+        return *this;
+    }
+    constexpr expected& operator=(const expected&)
+        requires (!(is_copy_assignable_v<E> && is_copy_constructible_v<E>)) = delete;
+    constexpr expected& operator=(expected&& o)
+        noexcept(is_nothrow_move_constructible_v<E> && is_nothrow_move_assignable_v<E>)
+        requires (is_move_assignable_v<E> && is_move_constructible_v<E>) {
+        if (o.has_value_) emplace();
+        else set_error(static_cast<E&&>(o.error_));
+        return *this;
+    }
+    template<class G> requires is_constructible_v<E, const G&> && is_assignable_v<E&, const G&>
+    constexpr expected& operator=(const unexpected<G>& u) { set_error(u.error()); return *this; }
+    template<class G> requires is_constructible_v<E, G> && is_assignable_v<E&, G>
+    constexpr expected& operator=(unexpected<G>&& u) { set_error(static_cast<G&&>(u.error())); return *this; }
+
+    constexpr void emplace() noexcept {
+        if (has_value_) return;
+        __expected_detail::destroy(error_);
+        has_value_ = true;
+    }
+    constexpr void swap(expected& o) noexcept(is_nothrow_move_constructible_v<E> && is_nothrow_swappable_v<E>)
+        requires (is_swappable_v<E> && is_move_constructible_v<E>) {
+        using std::swap;
+        if (has_value_ && o.has_value_) return;
+        if (!has_value_ && !o.has_value_) {
+            swap(error_, o.error_);
+        } else if (!has_value_) {
+            o.swap(*this);
+        } else {
+            __expected_detail::construct(error_, static_cast<E&&>(o.error_));
+            has_value_ = false;
+            o.emplace();
+        }
     }
 
     constexpr explicit operator bool() const noexcept { return has_value_; }
@@ -276,30 +641,100 @@ public:
     constexpr const E& error() const& noexcept { return error_; }
     constexpr E&& error() && noexcept { return static_cast<E&&>(error_); }
     constexpr const E&& error() const&& noexcept { return static_cast<const E&&>(error_); }
-    template<class G = E> constexpr E error_or(G&& g) const& { return has_value_ ? E(static_cast<G&&>(g)) : error_; }
-    template<class G = E> constexpr E error_or(G&& g) && { return has_value_ ? E(static_cast<G&&>(g)) : static_cast<E&&>(error_); }
-
-    // Monadic ops — V1 single-overload (cpplet picker bug on 4-way
-    // ref qualifiers). Same-type constraint: F must return
-    // `expected<void, E>` for and_then/or_else.
-    template<class F> constexpr expected and_then(F&& f) {
-        if (has_value_) return f();
-        return *this;
+    template<class G = E> constexpr E error_or(G&& g) const& {
+        if (has_value_) return static_cast<E>(static_cast<G&&>(g));
+        return error_;
     }
-    template<class F> constexpr expected or_else(F&& f) {
-        if (has_value_) return *this;
-        return f(error_);
-    }
-    template<class F> constexpr expected transform(F&& f) {
-        if (has_value_) { f(); return expected(); }
-        return *this;
-    }
-    template<class F> constexpr expected transform_error(F&& f) {
-        if (has_value_) return *this;
-        return expected(std::unexpected<E>(f(error_)));
+    template<class G = E> constexpr E error_or(G&& g) && {
+        if (has_value_) return static_cast<E>(static_cast<G&&>(g));
+        return static_cast<E&&>(error_);
     }
 
-    friend constexpr void swap(expected& x, expected& y) noexcept { x.swap(y); }
+    template<class F> requires is_constructible_v<E, E&>
+    constexpr auto and_then(F&& f) & { return then(static_cast<F&&>(f), error_); }
+    template<class F> requires is_constructible_v<E, const E&>
+    constexpr auto and_then(F&& f) const& { return then(static_cast<F&&>(f), error_); }
+    template<class F> requires is_constructible_v<E, E>
+    constexpr auto and_then(F&& f) && { return then(static_cast<F&&>(f), static_cast<E&&>(error_)); }
+    template<class F> requires is_constructible_v<E, const E>
+    constexpr auto and_then(F&& f) const&& { return then(static_cast<F&&>(f), static_cast<const E&&>(error_)); }
+    template<class F> constexpr auto or_else(F&& f) & { return otherwise<E&>(static_cast<F&&>(f), error_); }
+    template<class F> constexpr auto or_else(F&& f) const& { return otherwise<const E&>(static_cast<F&&>(f), error_); }
+    template<class F> constexpr auto or_else(F&& f) && {
+        return otherwise<E&&>(static_cast<F&&>(f), static_cast<E&&>(error_));
+    }
+    template<class F> constexpr auto or_else(F&& f) const&& {
+        return otherwise<const E&&>(static_cast<F&&>(f), static_cast<const E&&>(error_));
+    }
+    template<class F> requires is_constructible_v<E, E&>
+    constexpr auto transform(F&& f) & { return mapped(static_cast<F&&>(f), error_); }
+    template<class F> requires is_constructible_v<E, const E&>
+    constexpr auto transform(F&& f) const& { return mapped(static_cast<F&&>(f), error_); }
+    template<class F> requires is_constructible_v<E, E>
+    constexpr auto transform(F&& f) && { return mapped(static_cast<F&&>(f), static_cast<E&&>(error_)); }
+    template<class F> requires is_constructible_v<E, const E>
+    constexpr auto transform(F&& f) const&& { return mapped(static_cast<F&&>(f), static_cast<const E&&>(error_)); }
+    template<class F> constexpr auto transform_error(F&& f) & { return error_mapped<E&>(static_cast<F&&>(f), error_); }
+    template<class F> constexpr auto transform_error(F&& f) const& {
+        return error_mapped<const E&>(static_cast<F&&>(f), error_);
+    }
+    template<class F> constexpr auto transform_error(F&& f) && {
+        return error_mapped<E&&>(static_cast<F&&>(f), static_cast<E&&>(error_));
+    }
+    template<class F> constexpr auto transform_error(F&& f) const&& {
+        return error_mapped<const E&&>(static_cast<F&&>(f), static_cast<const E&&>(error_));
+    }
+
+    template<class T2, class E2> requires is_void_v<T2>
+    friend constexpr bool operator==(const expected& x, const expected<T2, E2>& y) {
+        if (x.has_value() != y.has_value()) return false;
+        return x.has_value() || x.error() == y.error();
+    }
+    template<class E2>
+    friend constexpr bool operator==(const expected& x, const unexpected<E2>& e) {
+        return !x.has_value() && x.error() == e.error();
+    }
+    friend constexpr void swap(expected& x, expected& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+
+private:
+    template<class G> constexpr void set_error(G&& e) {
+        if (has_value_) {
+            __expected_detail::construct(error_, static_cast<G&&>(e));
+            has_value_ = false;
+        } else {
+            error_ = static_cast<G&&>(e);
+        }
+    }
+
+    template<class F, class R> constexpr auto then(F&& f, R&& e) const {
+        using U = remove_cvref_t<invoke_result_t<F>>;
+        static_assert(__expected_detail::is_expected<U>::value, "and_then: the function returns an expected");
+        static_assert(is_same_v<typename U::error_type, E>, "and_then: with the same error type");
+        if (has_value_) return U(std::invoke(static_cast<F&&>(f)));
+        return U(unexpect, static_cast<R&&>(e));
+    }
+    template<class A, class F, class R> constexpr auto otherwise(F&& f, R&& e) const {
+        using G = remove_cvref_t<invoke_result_t<F, A>>;
+        static_assert(__expected_detail::is_expected<G>::value, "or_else: the function returns an expected");
+        static_assert(is_same_v<typename G::value_type, T>, "or_else: with the same value type");
+        if (has_value_) return G();
+        return G(std::invoke(static_cast<F&&>(f), static_cast<R&&>(e)));
+    }
+    template<class F, class R> constexpr auto mapped(F&& f, R&& e) const {
+        using U = remove_cv_t<invoke_result_t<F>>;
+        if (!has_value_) return expected<U, E>(unexpect, static_cast<R&&>(e));
+        if constexpr (is_void_v<U>) {
+            std::invoke(static_cast<F&&>(f));
+            return expected<U, E>();
+        } else {
+            return expected<U, E>(__expected_detail::value_of_call(), static_cast<F&&>(f));
+        }
+    }
+    template<class A, class F, class R> constexpr auto error_mapped(F&& f, R&& e) const {
+        using G = remove_cv_t<invoke_result_t<F, A>>;
+        if (has_value_) return expected<T, G>();
+        return expected<T, G>(__expected_detail::error_of_call(), static_cast<F&&>(f), static_cast<R&&>(e));
+    }
 };
 
 }  // namespace std
