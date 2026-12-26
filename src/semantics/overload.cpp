@@ -13791,10 +13791,13 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b,
     // code (that would be a redefinition), so there the difference is
     // decisive.
     {
-        auto is_definition = [](const Node& n) {
-            return n.kind == NodeKind::FuncDef && !n.children.empty()
-                && n.children.back()
-                && n.children.back()->kind == NodeKind::Block;
+        // `= delete` is on the first declaration of a function ([dcl.fct.def.delete]/4).
+        auto is_definition = [](const Declaration& d) {
+            const Node& n = *d.ast_node;
+            return (n.kind == NodeKind::FuncDef && !n.children.empty()
+                    && n.children.back()
+                    && n.children.back()->kind == NodeKind::Block)
+                || (d.is_deleted && d.is_template);
         };
         // A const / non-const method pair (`iterator begin()` /
         // `const_iterator begin() const`) is exempt: the picker has
@@ -13803,10 +13806,12 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b,
         // member — splitting it turned every `begin()` in a
         // range-for into an ambiguous call. Pre-existing, out of
         // scope here.
+        const Node* const ra = a->ast_node->children[0].get();
+        const Node* const rb = b->ast_node->children[0].get();
+        if (returns_too && ti && a->is_template && a->is_const_method == b->is_const_method
+            && never_the_same_pattern(ra, rb, ma, mb, *ti)) return false;
         if (returns_too && a->is_const_method == b->is_const_method
-            && is_definition(*a->ast_node) && is_definition(*b->ast_node)) {
-            const Node* ra = a->ast_node->children[0].get();
-            const Node* rb = b->ast_node->children[0].get();
+            && is_definition(*a) && is_definition(*b)) {
             if ((ra == nullptr) != (rb == nullptr)) return false;
             if (ra && rb && !types_equal_modulo_tparams(*ra, *rb, ma, mb)) {
                 if (std::getenv("CPPLET_DBG_SFINAE")) {

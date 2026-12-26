@@ -1,0 +1,63 @@
+// The return type is part of the signature of a function template ([temp.over.link]/4), so
+// `template <class T> void f(P<T>)` and `template <class T> int f(P<T>)` are two templates. Nothing orders
+// them, and a call is ambiguous, whether the second is defined, only declared or deleted.
+template <class T> T&& dv() noexcept;
+struct X {};
+template <class T> struct Bx { T t; };
+
+template <class T> void f1(const Bx<T>&) noexcept {}
+template <class T> int f1(const Bx<T>&) = delete;
+template <class T> void f2(const Bx<T>&) {}
+template <class T> int f2(const Bx<T>&);
+template <class T> void f3(T*) {}
+template <class T> T f3(T*);
+template <class T> int f4(Bx<T>&) = delete;
+template <class T> long f4(Bx<T>&) { return 1; }
+template <class T> const T& f5(const T& a) { return a; }
+template <class T> Bx<T> f5(const T&) = delete;
+
+// Another list of parameters is better than both.
+template <class T> int f6(const T&) = delete;
+template <class T> void f6(const T&) {}
+template <class T> int f6(const Bx<T>&) { return 6; }
+
+// One template each: declared twice, defined, with other names for the parameters and for the types.
+template <class T> int f7(const Bx<T>&);
+template <class U> int f7(const Bx<U>& b) { return b.t; }
+template <class T> struct Of { using type = T; };
+template <class T> Bx<typename Of<T>::type> f8(T);
+template <class T> Bx<typename Of<T>::type> f8(T t) { return {t}; }
+using Int = int;
+template <class T> Int f9(T);
+template <class T> int f9(T t) { return t + 1; }
+struct S {
+    using Size = unsigned long;
+    template <class T> Size m(T) const;
+    template <class T> S* n(T*);
+};
+template <class T> S::Size S::m(T) const { return sizeof(T); }
+template <class T> S* S::n(T*) { return this; }
+
+template <class T> constexpr bool c1 = requires { f1(dv<T>()); };
+template <class T> constexpr bool c2 = requires { f2(dv<T>()); };
+template <class T> constexpr bool c3 = requires { f3(dv<T>()); };
+template <class T> constexpr bool c4 = requires { f4(dv<T>()); };
+template <class T> constexpr bool c5 = requires { f5(dv<T>()); };
+template <class T> constexpr bool c6 = requires { f6(dv<T>()); };
+template <class T> constexpr bool c7 = requires { f7(dv<T>()); f8(dv<T>()); f9(1); };
+
+int main() {
+    if (c1<const Bx<X>&> || c1<Bx<int>>) return 50;
+    if (c2<const Bx<X>&> || c2<Bx<int>>) return 51;
+    if (c3<X*> || c3<const int*>) return 52;
+    if (c4<Bx<int>&>) return 53;
+    if (c5<int> || c5<const X&>) return 54;
+    if (c6<int> || !c6<Bx<int>>) return 55;
+    if (!c7<Bx<int>>) return 56;
+    if (f6(Bx<int>{1}) != 6) return 57;
+    if (f7(Bx<int>{4}) != 4 || f8(5).t != 5 || f9(6) != 7) return 58;
+    S s;
+    int i = 0;
+    if (s.m('a') != 1 || s.n(&i) != &s) return 59;
+    return 42;
+}
