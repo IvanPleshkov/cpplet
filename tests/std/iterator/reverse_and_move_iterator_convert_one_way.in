@@ -1,0 +1,44 @@
+// [reverse.iter.cons], [move.iter.cons], [move.sent.ops]: the converting
+// constructor and assignment of an iterator adaptor take part when the base
+// converts. `reverse_iterator` of a mutable iterator was made from one of a
+// const iterator, and `is_convertible` said yes to both directions.
+#include <iterator>
+#include <list>
+#include <type_traits>
+#include <vector>
+template <class From, class To> constexpr bool one_way =
+    std::is_convertible_v<From, To> && std::is_assignable_v<To&, From>
+    && !std::is_constructible_v<From, To> && !std::is_convertible_v<To, From> && !std::is_assignable_v<From&, To>;
+using V = std::vector<int>;
+static_assert(one_way<V::reverse_iterator, V::const_reverse_iterator>);
+static_assert(one_way<std::list<int>::reverse_iterator, std::list<int>::const_reverse_iterator>);
+static_assert(one_way<std::reverse_iterator<int*>, std::reverse_iterator<const int*>>);
+static_assert(one_way<std::move_iterator<int*>, std::move_iterator<const int*>>);
+static_assert(one_way<std::move_sentinel<int*>, std::move_sentinel<const int*>>);
+struct D : V {};
+// Pointers to a derived class convert to those to a base as well.
+struct B1 { int v; };
+struct D1 : B1 {};
+static_assert(one_way<std::reverse_iterator<D1*>, std::reverse_iterator<B1*>>);
+static_assert(!std::is_constructible_v<std::reverse_iterator<int*>, std::reverse_iterator<long*>>);
+static_assert(std::is_constructible_v<std::reverse_iterator<int*>, int*>
+              && !std::is_convertible_v<int*, std::reverse_iterator<int*>>);
+int main() {
+    V v{1, 2, 3};
+    V::const_reverse_iterator c = v.rbegin();
+    if (*c != 3) return 50;
+    c = v.rend() - 1;
+    if (*c != 1) return 51;
+    V::const_reverse_iterator d(v.rbegin() + 1);
+    if (*d != 2 || d == c || !(d < c) || c - d != 1) return 52;
+    if (v.rbegin() != v.crbegin() || !(v.rbegin() < v.crend()) || v.crend() - v.rbegin() != 3) return 53;
+    std::move_iterator<const int*> m = std::move_iterator<int*>(v.data());
+    if (*m != 1) return 54;
+    m = std::make_move_iterator(v.data() + 2);
+    if (*m != 3 || m.base() != v.data() + 2) return 55;
+    std::list<int> l{4, 5};
+    std::list<int>::const_reverse_iterator lc;
+    lc = l.rbegin();
+    if (*lc != 5 || *++lc != 4) return 56;
+    return 42;
+}
