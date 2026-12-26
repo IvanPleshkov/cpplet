@@ -289,6 +289,15 @@ public:
     const std::vector<std::pair<const Node*, const Node*>>&
     closure_blocks() const { return closure_blocks_; }
 
+    // The scope that the lambda with the closure class `closure` is written in, as `build_scopes` met
+    // it; null when that is not known. A lambda in a member initializer or a default argument is in no
+    // block.
+    void note_lambda_site(std::string_view closure, Scope* scope) { lambda_sites_[closure] = scope; }
+    Scope* lambda_site(std::string_view closure) const {
+        const auto site = lambda_sites_.find(closure);
+        return site == lambda_sites_.end() ? nullptr : site->second;
+    }
+
     // Make a Declaration for a template specialisation. Like
     // `make_declaration` but does NOT add the Decl to the owning
     // scope's name map — specialisations are looked up only through
@@ -552,6 +561,7 @@ private:
     // #1397 — (hoisted closure ClassDecl, enclosing Block) pairs; see
     // `note_closure_block`.
     std::vector<std::pair<const Node*, const Node*>> closure_blocks_;
+    std::unordered_map<std::string_view, Scope*> lambda_sites_;
     // Monotonic counter for `Declaration::creation_order`. Provides a
     // deterministic tie-break for dump output when two decls share
     // the same source location (instances synthesised at the same

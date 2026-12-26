@@ -15519,18 +15519,20 @@ void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
     // ([temp.res.general]/6, [temp.inst]/2). It is only a CANDIDATE:
     // the fixpoint below keeps it live wherever lowered code still
     // builds it (an instance that kept the shared tag).
-    // Only a lambda in a pattern's BODY (a Block): one in a default
-    // template argument, a signature or a member initializer may name
-    // its closure TYPE from an instance that builds no lambda of it.
+    // One outside of a pattern's BODY, in a default template argument or a
+    // signature, may name its closure TYPE in an instance that builds no
+    // lambda of it: the name keeps it too.
     std::unordered_set<std::string_view> pattern_tags;
+    std::unordered_set<std::string_view> named_tags;
     {
         std::function<void(const Node&, bool, bool)> walk =
             [&](const Node& n, bool in_pattern, bool in_body) {
                 if (n.kind == NodeKind::TemplateDecl) in_pattern = true;
                 if (in_pattern && n.kind == NodeKind::Block) in_body = true;
-                if (in_body && n.kind == NodeKind::LambdaExpr
+                if (in_pattern && n.kind == NodeKind::LambdaExpr
                     && !n.text.empty()) {
                     pattern_tags.insert(n.text);
+                    if (!in_body) named_tags.insert(n.text);
                 }
                 for (const auto& c : n.children) {
                     if (c) walk(*c, in_pattern, in_body);
@@ -15599,6 +15601,7 @@ void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
             auto it = cand.find(n.children[0]->text);
             if (it != cand.end() && it->second->ast_node == &n) return;
         }
+        if (n.kind == NodeKind::NameRef && named_tags.count(n.text)) seen.insert(n.text);
         if (n.kind == NodeKind::LambdaExpr) {
             if (!n.text.empty()) seen.insert(n.text);
             // A lambda-expression lowers to the CONSTRUCTION of its

@@ -68,7 +68,15 @@ struct Checker {
         // 3): an alias declared AFTER the lambda stays undeclared.
         req.lambda_template_stop = false;
         LookupResult res = lookup(st, req);
-        return res.found_any() || res.is_ambiguous;
+        if (res.found_any() || res.is_ambiguous) return true;
+        // The closure of a lambda in a member initializer or a default argument has no such edge.
+        for (const Scope* s = from; s; s = s->parent) {
+            if (s->kind != ScopeKind::Class || s->lambda_enclosing || !s->owning_decl
+                || s->owning_decl->name.substr(0, 8) != "__lambda") continue;
+            Scope* const site = st.lambda_site(s->owning_decl->name);
+            return !site || declared(name, site);   // of a template parameter's default no place is known
+        }
+        return false;
     }
 
     // #1787 — [class.member.lookup]/6: an unqualified name that the

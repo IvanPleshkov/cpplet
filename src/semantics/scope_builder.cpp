@@ -962,25 +962,20 @@ struct CallRereads {
         bool substatement = false;
     };
     std::vector<Pending> pending;
-    // Where each lambda is written, by its closure's name: a closure from a
-    // member initializer has no `lambda_enclosing` block to reach the class.
-    std::vector<std::pair<std::string_view, Scope*>> lambda_sites;
     bool complete = false;
 };
 CallRereads* g_call_rereads = nullptr;     // set while `build_scopes` runs
 
 // For a closure around `current` that no `lambda_enclosing` edge links to
 // its block: the scope it was written in, into `site`. False when that is not
-// known (a lambda in a default argument or a mem-initializer is not walked).
-bool unlinked_lambda_site(const Scope* current, Scope*& site) {
+// known.
+bool unlinked_lambda_site(const SymbolTable& st, const Scope* current, Scope*& site) {
     for (const Scope* s = current; s;
          s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
         if (s->kind != ScopeKind::Class || s->lambda_enclosing
             || !s->owning_decl
             || s->owning_decl->name.rfind("__lambda_", 0) != 0) continue;
-        for (const auto& [name, scope] : g_call_rereads->lambda_sites) {
-            if (name == s->owning_decl->name) site = scope;
-        }
+        site = st.lambda_site(s->owning_decl->name);
         return site != nullptr;
     }
     return true;
@@ -1174,7 +1169,7 @@ bool names_a_type_only(SymbolTable& st, const Node& spelled, Scope* current) {
     };
     if (!type_only()) return false;
     Scope* site = nullptr;
-    if (!unlinked_lambda_site(current, site)) return false;
+    if (!unlinked_lambda_site(st, current, site)) return false;
     req.from_scope = site;
     return !site || type_only();
 }
@@ -2221,6 +2216,20 @@ bool body_has_co_construct(const Node& body) {
 // give the body its own Block scope. `parent` is the enclosing
 // namespace/class scope for an in-line definition and the OWNER's
 // scope for an out-of-line one.
+// The scopes of the lambdas in `n`, a part of a function outside of its body: a default argument or
+// the list of the member initializers.
+void visit_lambdas(SymbolTable& st, const Node& n, Scope* scope) {
+    if (n.kind == NodeKind::LambdaExpr) return visit(st, n, scope);
+    for (const NodePtr& c : n.children)
+        if (c) visit_lambdas(st, *c, scope);
+}
+
+void visit_lambdas_of_default_arguments(SymbolTable& st, const Node& params, Scope* scope) {
+    for (const NodePtr& p : params.children)
+        if (p && p->kind == NodeKind::ParamDecl && p->children.size() > 2 && p->children[2])
+            visit_lambdas(st, *p->children[2], scope);
+}
+
 Scope* register_func_scope(SymbolTable& st, const Node& fd, Scope* parent) {
     Scope* func_scope = st.make_scope(ScopeKind::Function, parent, &fd);
     st.bind_node_scope(&fd, func_scope);
@@ -2236,6 +2245,7 @@ Scope* register_func_scope(SymbolTable& st, const Node& fd, Scope* parent) {
                                                  func_scope, pd.get());
             p->location = pd->start_loc;
         }
+        visit_lambdas_of_default_arguments(st, *fd.children[2], func_scope);
     }
 
     // Body — either a Block or a TryStmt for the function-try-block
@@ -2604,6 +2614,7 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
     if (ast_helpers::has_explicit_object_parameter(fd)) st.note_explicit_object_function();
     decl->trailing_constraint_holder = trailing_requires_clause_of(fd);   // #1124, as above
     if (fd.children.size() > 2 && fd.children[2]) {
+        visit_lambdas_of_default_arguments(st, *fd.children[2], parent);
         scope_clause_of_declaration(st, decl->trailing_constraint_holder, *fd.children[2], parent, decl->trailing_constraint_holder);
         scope_clause_of_declaration(st, semantics::exception_spec_of(fd), *fd.children[2], parent, &fd);
     }
@@ -2664,6 +2675,7 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
         decl->location = cd.start_loc;
         decl->trailing_constraint_holder = trailing_requires_clause_of(cd);
         if (cd.kind == NodeKind::CtorDecl && cd.children.size() > 1 && cd.children[1]) {
+            visit_lambdas_of_default_arguments(st, *cd.children[1], parent);
             scope_clause_of_declaration(st, decl->trailing_constraint_holder, *cd.children[1], parent, decl->trailing_constraint_holder);
             scope_clause_of_declaration(st, semantics::exception_spec_of(cd), *cd.children[1], parent, &cd);
         }
@@ -2690,7 +2702,10 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
                                                      func_scope, pd.get());
                 p->location = pd->start_loc;
             }
+            visit_lambdas_of_default_arguments(st, *cd.children[1], func_scope);
         }
+        for (const NodePtr& c : cd.children)
+            if (c && c->kind == NodeKind::MemInitList) visit_lambdas(st, *c, func_scope);
         // Body block — last child of a constructor, children[1] of a
         // destructor, whose written `noexcept(cond)` follows the body
         // (#3205). A ctor function-try-block
@@ -3437,7 +3452,7 @@ void register_lambda_expr(SymbolTable& st, const Node& le, Scope* parent) {
         }
     }
     if (g_call_rereads && !le.text.empty()) {
-        g_call_rereads->lambda_sites.emplace_back(le.text, parent);
+        st.note_lambda_site(le.text, parent);
     }
 
     // Captures — name binds in the inner scope; the init expression
@@ -3473,6 +3488,7 @@ void register_lambda_expr(SymbolTable& st, const Node& le, Scope* parent) {
                                                   inner, pd.get());
             p->location = pd->start_loc;
         }
+        visit_lambdas_of_default_arguments(st, params, inner);
     }
 
     // Body — Block (or TryStmt for the function-try-block variant)
