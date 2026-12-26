@@ -470,23 +470,25 @@ constexpr const T&& get(const variant<Types...>&& v) {
 }
 
 // https://en.cppreference.com/w/cpp/utility/variant/get_if
-// Deduces the whole variant type as one parameter: deducing the
-// alternative PACK through a pointer parameter mis-keys every nested
-// walker instance in the body (same bug family as the constructor
-// note above), so the body re-deduces from `*pv` instead.
-template<class T, class V>
-constexpr T* get_if(V* pv) noexcept {
-    if (!pv) return nullptr;
-    if (!holds_alternative<T>(*pv)) return nullptr;
-    T& r = get<T>(*pv);
-    return __builtin_addressof(r);  // [variant.get]: addressof (#2765)
+template<size_t I, class... Types>
+constexpr add_pointer_t<variant_alternative_t<I, variant<Types...>>> get_if(variant<Types...>* pv) noexcept {
+    if (!pv || pv->index() != I) return nullptr;
+    return __builtin_addressof(get<I>(*pv));  // [variant.get]: addressof (#2765)
 }
-template<class T, class V>
-constexpr const T* get_if(const V* pv) noexcept {
-    if (!pv) return nullptr;
-    if (!holds_alternative<T>(*pv)) return nullptr;
-    const T& r = get<T>(*pv);
-    return __builtin_addressof(r);  // [variant.get]: addressof (#2765)
+template<size_t I, class... Types>
+constexpr add_pointer_t<const variant_alternative_t<I, variant<Types...>>> get_if(const variant<Types...>* pv) noexcept {
+    if (!pv || pv->index() != I) return nullptr;
+    return __builtin_addressof(get<I>(*pv));
+}
+template<class T, class... Types>
+constexpr add_pointer_t<T> get_if(variant<Types...>* pv) noexcept {
+    if (!pv || !holds_alternative<T>(*pv)) return nullptr;
+    return __builtin_addressof(get<T>(*pv));
+}
+template<class T, class... Types>
+constexpr add_pointer_t<const T> get_if(const variant<Types...>* pv) noexcept {
+    if (!pv || !holds_alternative<T>(*pv)) return nullptr;
+    return __builtin_addressof(get<T>(*pv));
 }
 
 // https://en.cppreference.com/w/cpp/utility/variant/visit

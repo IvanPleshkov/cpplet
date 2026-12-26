@@ -1,0 +1,32 @@
+// [variant.get]/9-12: `get_if<I>` and `get_if<T>` of a variant, a const one and null.
+#include <variant>
+#include <type_traits>
+
+struct Z { int z; };
+template <class V> auto* first(V* v) { return std::get_if<0>(v); }
+
+int main() {
+    std::variant<char, int, Z> v = 42;
+    if (std::get_if<0>(&v) != nullptr || std::get_if<2>(&v)) return 50;
+    int* p = std::get_if<1>(&v);
+    if (!p || *p != 42) return 51;
+    *p = 7;
+    if (*std::get_if<int>(&v) != 7 || std::get_if<char>(&v)) return 52;
+
+    const auto& c = v;
+    static_assert(std::is_same_v<decltype(std::get_if<1>(&c)), const int*>);
+    static_assert(std::is_same_v<decltype(std::get_if<Z>(&c)), const Z*>);
+    static_assert(std::is_same_v<decltype(std::get_if<2>(&v)), Z*>);
+    static_assert(noexcept(std::get_if<2>(&v)));
+    if (std::get_if<1>(&c) != p || std::get_if<int>(&c) != p) return 53;
+
+    v = Z{9};
+    if (std::get_if<2>(&v)->z != 9 || std::get_if<Z>(&c)->z != 9) return 54;
+    v = 'x';
+    if (*first(&v) != 'x' || *first(&c) != 'x') return 55;
+
+    std::variant<char, int, Z>* none = nullptr;
+    if (std::get_if<0>(none) || std::get_if<int>(none)) return 56;
+    if (auto* q = std::get_if<0>(&v); !q || *q != std::get<0>(v)) return 57;
+    return 42;
+}
