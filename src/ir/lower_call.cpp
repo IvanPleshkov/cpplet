@@ -7772,12 +7772,15 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         // pointer to an unambiguous base, and that standard conversion
         // may precede the converting constructor ([over.ics.user]/1):
         // `H(B*)` IS the converting constructor of `get(&d)` at an `H`
-        // parameter when `D : B`, and of `H h = &d;`. Only a BY-VALUE
-        // pointer parameter (`pass_arg` below emits the base
+        // parameter when `D : B`, and of `H h = &d;`. The parameter is
+        // the pointer or a reference to a temporary made of it, `B*&&` or
+        // `B* const&` (`pass_arg` below emits the base
         // adjustment, a non-zero offset included); an ambiguous base
         // stays refused.
         bool derived_to_base = false;
-        if (ctor_param_t && ctor_param_t->kind == TypeKind::Pointer
+        if (pp && pp->kind == TypeKind::Pointer
+            && (ctor_param_t->kind != TypeKind::Reference || ctor_param_t->ref_is_rvalue
+                || callable_select::declared_referent_cv(*cand, 0) == 1)
             && pp->pointee && pp->pointee->kind == TypeKind::Struct
             && pp->pointee->class_def && probe_t->pointee
             && probe_t->pointee->kind == TypeKind::Struct

@@ -1,0 +1,60 @@
+// [over.ics.user]/1, [conv.ptr]/3, [dcl.init.ref]/5.4: the conversion `D*` -> `B*` comes before a converting
+// constructor whose parameter is `B* const&` or `B*&&` as well, which takes the pointer made.
+#include <initializer_list>
+struct X { int x = 1; };
+struct C0 { int z = 5; };
+struct C1 : X, C0 { int a = 1; };
+struct C2 { int b; C2(const C0* const& p) : b(p->z) {} };
+struct C3 { int b; C3(C0*&& p) : b(p->z) {} };
+struct C4 { int b; C4(C0*& p) : b(p->z) {} C4(...) : b(9) {} };
+struct C5 { int b; C5(const C1* const& p) : b(p->a) {} C5(const C0* const&) : b(8) {} };
+C1 c;
+C1* p = &c;
+int f(C2 x) { return x.b; }
+int g(const C2& x) { return x.b; }
+int k(C3 x) { return x.b; }
+struct A { C2 m; C3 n; };
+C2 h() { return &c; }
+C3 h3() { return p; }
+struct V { virtual ~V() {} };
+struct Derived : virtual V {};
+struct Element : Derived {
+    int b;
+    Element(int&&) : b(2) {}
+    Element(const V* const&) : b(3) {}
+};
+struct List {
+    int n;
+    List(std::initializer_list<Element> l) : n(l.begin()->b + 10 * (int)l.size()) {}
+};
+int main() {
+    C2 e = &c;
+    if (e.b != 5) return 50;
+    C2 i = p;
+    if (i.b != 5) return 51;
+    C3 j = p;
+    if (j.b != 5) return 52;
+    if (f(&c) != 5) return 53;
+    if (g(p) != 5) return 54;
+    if (k(p) != 5) return 55;
+    if (h().b != 5) return 56;
+    if (h3().b != 5) return 57;
+    A l = {&c, p};
+    if (l.m.b != 5 || l.n.b != 5) return 58;
+    C2 m[2] = {&c, p};
+    if (m[0].b != 5 || m[1].b != 5) return 59;
+    C4 n = p;
+    if (n.b != 9) return 60;
+    C5 o = p;
+    if (o.b != 1) return 61;
+    e = p;
+    if (e.b != 5) return 62;
+    C2 q(p);
+    if (q.b != 5) return 63;
+    Derived d;
+    List r = {&d};
+    if (r.n != 13) return 64;
+    List s{7, &d};
+    if (s.n != 22) return 65;
+    return 42;
+}
