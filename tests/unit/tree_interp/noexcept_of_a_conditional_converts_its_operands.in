@@ -1,0 +1,47 @@
+// [expr.cond]/4-7: `c ? x : y` converts an operand of another type, and copies a glvalue where the
+// result is an object. Both count for `noexcept` ([except.spec]/6): `c ? x : 1` calls a constructor.
+template <class T> T&& dv() noexcept;
+
+struct FromInt { FromInt(int) {} FromInt(const FromInt&) noexcept {} FromInt(FromInt&&) noexcept {} };
+struct Quiet { Quiet(int) noexcept {} Quiet(const Quiet&) noexcept {} };
+struct ToInt { operator int() const { return 1; } };
+struct QuietToInt { operator int() const noexcept { return 1; } };
+struct Copied { Copied() {} Copied(const Copied&) {} int k = 0; };
+struct Derived : Copied {};
+struct Gives { operator Copied&() const; };
+struct QuietGives { operator Copied&() const noexcept; };
+template <class X> struct Any { Any() {} template <class U> Any(U&&) {} };
+
+template <class T, class U> constexpr bool H = noexcept(true ? dv<T>() : dv<U>());
+template <class T, class U> concept Compound = requires(T& a, U& b) { { true ? a : b } noexcept; };
+template <class T, class U> struct Holder {
+    static constexpr bool value = noexcept(true ? dv<T>() : dv<U>());
+};
+
+int flag = 1;
+Copied first, second;
+Copied make() noexcept;
+
+int main() {
+    // An operand is converted, on either side.
+    if (H<FromInt, int> || H<int, FromInt>) return 50;
+    if (!H<Quiet, int> || !H<int, Quiet>) return 51;
+    if (noexcept(flag ? dv<ToInt>() : 1)) return 52;
+    if (!noexcept(flag ? dv<QuietToInt>() : 1)) return 53;
+    // The result is one of the two objects: nothing is copied.
+    if (!noexcept(flag ? first : second)) return 54;
+    if (!H<Copied&, Copied&> || !H<const Copied&, Copied&> || !H<Copied&, Derived&>) return 55;
+    // An object of the class is made from an lvalue beside a prvalue or an xvalue.
+    if (noexcept(flag ? first : make())) return 56;
+    if (H<Copied&, Copied>) return 57;
+    if (!noexcept(flag ? make() : make())) return 58;
+    // A conversion function that gives the object itself.
+    if (H<Copied&, Gives&> || H<Gives&, Copied&>) return 59;
+    if (!H<Copied&, QuietGives&>) return 60;
+    // In a requirement and in a member of a template.
+    if (Compound<decltype(nullptr), Any<int>> || Compound<Any<int>, decltype(nullptr)>) return 61;
+    if (!Compound<Copied, const Copied> || !Compound<int, long>) return 62;
+    if (Holder<Any<char>, int>::value || Holder<Copied&, Copied>::value) return 63;
+    if (!Holder<Any<char>&, Any<char>&>::value) return 64;
+    return 42;
+}

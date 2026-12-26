@@ -37540,6 +37540,51 @@ static bool operands_proven_throwing(const Node& e, SymbolTable& st, const Scope
     return false;
 }
 
+// `c ? x : y` converts an operand of another type, and copies one that is no prvalue where the result
+// is an object ([expr.cond]/4-7). Does that provably call a function that may throw?
+static bool conditional_proven_throwing(const Node& e, SymbolTable& st, const Scope* scope) {
+    using refbind::Category;
+    if (e.kind != NodeKind::TernaryExpr || e.children.size() != 3 || !e.children[1] || !e.children[2]) return false;
+    const InstanceRegistry* const registry = st.instance_registry();
+    NodePtr type = infer_operand_type(e, st, scope, registry);
+    if (!type || tree_has_dependent_name_ref(*type)
+        || (type->kind == NodeKind::BuiltinType && type->keyword_id == KeywordId::Void)) return false;
+    struct Arm { const Node* value; NodePtr type; Category category; const Declaration* cls; };
+    const auto arm = [&](const Node& x) {
+        NodePtr t = infer_operand_type(x, st, scope, registry);
+        const Category category = t ? arg_category(x, t.get(), st, scope) : Category::Unknown;
+        const Declaration* const cls = t ? class_instance_for_type(strip_cv_ref(*t), st, scope, registry) : nullptr;
+        return Arm{&x, std::move(t), category, cls};
+    };
+    const Arm arms[2] = {arm(*e.children[1]), arm(*e.children[2])};
+    if (!arms[0].type || !arms[1].type) return false;
+    const bool glvalues = arms[0].category == arms[1].category
+        && (arms[0].category == Category::LValue || arms[0].category == Category::XValue);
+    // Of one class, or of a class and its base: the result is one of the two objects (/4.1, /4.2).
+    if (glvalues && (same_canonical_type(strip_cv_ref(*arms[0].type), strip_cv_ref(*arms[1].type), st.target_info())
+                     || (arms[0].cls && arms[1].cls
+                         && (concrete_base_relation(arms[0].cls, arms[1].cls, st) != BaseRelation::None
+                             || concrete_base_relation(arms[1].cls, arms[0].cls, st) != BaseRelation::None)))) return false;
+    // A conversion function that returns a reference gives the object itself.
+    for (int i = 0; i < 2; ++i) {
+        const Arm &from = arms[i], &to = arms[1 - i];
+        const bool lvalue = to.category == Category::LValue;
+        if (!from.cls || !to.cls || (!lvalue && to.category != Category::XValue)) continue;
+        NodePtr given;
+        const Declaration* function = nullptr;
+        const PunctuatorId as = lvalue ? PunctuatorId::Amp : PunctuatorId::LogicalAnd;
+        const Node& object = from.type->kind == NodeKind::ReferenceType ? *from.type->children[0] : *from.type;
+        if (!user_conversion_exists(object, from.cls, strip_cv_ref(*to.type), to.cls, st, scope, from.category == Category::LValue,
+                                    value_category::is_cv_qualified_type(&object, KeywordId::Const, {}), false, false,
+                                    &function, false, nullptr, &given)
+            || !function || !given || given->kind != NodeKind::ReferenceType || given->punct_id != as) continue;
+        type = lvalue_reference_to(deep_copy(*given->children[0]));
+        type->punct_id = as;
+        return passing_throws(*type, scope, *from.value, st, scope);
+    }
+    return passing_throws(*type, scope, *arms[0].value, st, scope) || passing_throws(*type, scope, *arms[1].value, st, scope);
+}
+
 std::optional<bool> construction_nothrow(const Node& type, const Node& list, SymbolTable& st,
                                          const Scope* scope, bool* waits, bool temporary) {
     const InstanceRegistry* const registry = st.instance_registry();
@@ -37881,6 +37926,7 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
         if (waits) note_class_request_waited_for();
     }
     if (operands_proven_throwing(e, st, scope)) return true;
+    if (conditional_proven_throwing(e, st, scope)) return true;
     if (semantics::new_or_delete_may_throw(e, st, scope)
         || assignment_provably_deleted(e, st, scope, nullptr, /*throwing=*/true)
         || expression_provably_selects_deleted(e, st, scope, nullptr, /*throwing=*/true)) return true;

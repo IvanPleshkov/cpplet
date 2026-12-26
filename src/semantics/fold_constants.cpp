@@ -5807,7 +5807,7 @@ bool calls_by_type(const Node& n, const NoexceptIndex& index) {
             && n.children[0]->kind != NodeKind::ThisExpr) return true;
         break;
     case NodeKind::BinaryOp: case NodeKind::UnaryOp: case NodeKind::PostfixUnaryOp: case NodeKind::SubscriptExpr:
-    case NodeKind::CastExpr: case NodeKind::NamedCast: case NodeKind::CommaExpr:
+    case NodeKind::CastExpr: case NodeKind::NamedCast: case NodeKind::CommaExpr: case NodeKind::TernaryExpr:
     case NodeKind::ArgList: case NodeKind::InitList:
         // `(const X&)1` makes an object.
         if (n.kind == NodeKind::CastExpr || n.kind == NodeKind::NamedCast) {
