@@ -1,0 +1,50 @@
+// [basic.lookup.qual], [temp.variadic]/5: `a` after `.`, `->` and `::` and
+// in `.a = v` is looked up in the class. It is not the pack `a`, whose
+// elements the expansion puts for the other `a`.
+struct Q {
+    int a;
+    int g() const { return a; }
+    template <class T> int h() const { return a + sizeof(T); }
+    static int s() { return 9; }
+};
+struct Pair { int a, b; };
+int two(int x, int y) { return 10 * x + y; }
+
+template <class... A> int sum(A... a) { return (a.a + ...); }
+template <class... A> int data(A... a) { return two(a.a...); }
+template <class... A> int arrow(A*... a) { return two(a->a...); }
+template <class... A> int call(A... g) { return two(g.g()...); }
+template <class... A> int call_template(A... h) { return two(h.template h<char>()...); }
+template <class... A> int of_the_class(A... s) { return two(A::s()...) + sizeof...(s); }
+template <class... A> int designated(A... a) {
+    Pair p[] = {Pair{.a = a}...};
+    return two(p[0].a, p[1].a);
+}
+template <class... A> int in_a_lambda(A... a) { return ([&] { return a.a; }() + ...); }
+template <int... a> int values(Q q) { return ((q.a + a) + ...); }
+template <class... A> auto trailing(A... a) -> decltype(two(a.a...)) { return two(a.a...); }
+template <class... A> bool required(A... a) { return requires { (a.a + ...); }; }
+template <int... a, class... B> int other_length(B... b) { return (b.a + ...) + sizeof...(a); }
+struct Holder {
+    Pair a;
+    template <class... A> Holder(A... a) : a{a...} {}
+};
+
+int main() {
+    Q x{3}, y{4};
+    if (sum(x, y) != 7) return 50;
+    if (data(x, y) != 34) return 51;
+    if (arrow(&x, &y) != 34) return 52;
+    if (call(x, y) != 34) return 53;
+    if (call_template(x, y) != 45) return 54;
+    if (of_the_class(x, y) != 101) return 55;
+    if (designated(3, 4) != 34) return 56;
+    if (in_a_lambda(x, y) != 7) return 57;
+    if (values<1, 2>(x) != 9) return 58;
+    if (trailing(x, y) != 34) return 59;
+    if (!required(x, y)) return 60;
+    if (other_length<1, 2, 5>(x, y) != 10) return 61;
+    Holder h(3, 4);
+    if (h.a.a != 3 || h.a.b != 4) return 62;
+    return 42;
+}

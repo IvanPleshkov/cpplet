@@ -42,6 +42,17 @@ const Node* find_pack_name_in_pattern(
     return nullptr;
 }
 
+// The name of a member that the child `i` of `n` is or begins with, `x.a`, `x.template a<T>`, `T::a`,
+// `.a = v`, where a pack has the same name. It is looked up in the class ([basic.lookup.qual]): it is not
+// the pack. Null where the child is something else.
+const Node* member_named_as_a_pack(const Node& n, std::size_t i, const SubstitutionPackMap& packs) {
+    const bool member = (n.kind == NodeKind::MemberAccess && i == 1 && !n.is_destructor_name)
+        || (n.kind == NodeKind::QualifiedName && i > 0) || (n.kind == NodeKind::DesignatedInit && i == 0);
+    const Node* name = member ? n.children[i].get() : nullptr;
+    if (name && name->kind == NodeKind::TemplateId && !name->children.empty()) name = name->children[0].get();
+    return name && name->kind == NodeKind::NameRef && !name->is_destructor_name && packs.count(name->text) ? name : nullptr;
+}
+
 // Gather every distinct pack name referenced in the pattern. Used
 // to drive parallel-expansion of patterns like
 // `static_cast<Args&&>(args)...` where Args and args are sibling
@@ -64,10 +75,16 @@ void collect_pack_names_in_pattern(
         || pattern.kind == NodeKind::SizeofPack) {
         return;
     }
-    for (const auto& c : pattern.children) {
-        if (c) {
+    for (std::size_t i = 0; i < pattern.children.size(); ++i) {
+        const Node* const c = pattern.children[i].get();
+        if (!c) continue;
+        const Node* const member = member_named_as_a_pack(pattern, i, pack_mapping);
+        if (!member) {
             collect_pack_names_in_pattern(*c, pack_mapping, out);
+            continue;
         }
+        for (const auto& argument : c->children)   // of `a<T>`
+            if (argument && argument.get() != member) collect_pack_names_in_pattern(*argument, pack_mapping, out);
     }
 }
 
@@ -827,6 +844,20 @@ NodePtr walk(const Node& subtree,
             continue;
         }
         const Node& c = *subtree.children[i];
+        if (const Node* const member = member_named_as_a_pack(subtree, i, pack_mapping)) {
+            SubstitutionMap single = mapping;
+            SubstitutionPackMap packs = pack_mapping;
+            single.erase(member->text);
+            packs.erase(member->text);
+            NodePtr name = walk(*member, single, packs, injected, ti, member != &c, false, ok);
+            if (member != &c) {
+                NodePtr id = walk(c, mapping, pack_mapping, injected, ti, false, false, ok);
+                if (id && id->kind == NodeKind::TemplateId && !id->children.empty()) id->children[0] = std::move(name);
+                name = std::move(id);
+            }
+            out->children.push_back(std::move(name));
+            continue;
+        }
         // The parameter list of a function TYPE (`R(*)(As...)`,
         // `R(*)(As..., ...)`): a parameter whose type is a pack
         // pattern expands into ONE ParamDecl per pack element
