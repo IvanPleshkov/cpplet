@@ -1,0 +1,27 @@
+// [expr.cond]/4: where each operand can be converted to the type of the other, the conditional is
+// ill-formed, so a requirement of it is not satisfied; where one way is closed, it is the other.
+template <class T> T&& dv();
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> concept Has = requires { false ? dv<A>() : dv<B>(); };
+template <class A, class B, class C> concept Is = same<decltype(false ? dv<A>() : dv<B>()), C>;
+
+struct Both { Both(int); operator int(); };
+struct Explicit { explicit Explicit(int); operator int() const; };
+struct Lvalue { Lvalue(int); operator int() &; };
+struct Pointer { Pointer(const char*); operator const char*() const; };
+struct Y;
+struct X { X(); X(const Y&); };
+struct Y { Y(); Y(const X&); };
+struct Z { Z(const X&); };
+
+int main() {
+    if (Has<Both, int> || Has<int, Both> || Has<Both&, int&> || Has<Both, const int&>) return 50;
+    if (!Is<const Both&, const int&, const Both> || !Is<const int&, const Both&, const Both>) return 51;
+    if (!Is<Explicit, int, int> || !Is<int&, const Explicit&, int>) return 52;
+    if (Has<Lvalue&, int> || !Is<Lvalue, int, Lvalue>) return 53;
+    if (Has<Pointer, const char*> || Has<const char* const&, const Pointer&>) return 54;
+    if (Has<X, Y> || Has<const Y&, X&> || !Is<X, Z, Z> || !Is<Z&, const X&, Z>) return 55;
+    if (!Has<X, X> || !Has<const X&, X> || !Is<int, long, long> || !Has<Both, Both>) return 56;
+    return 42;
+}

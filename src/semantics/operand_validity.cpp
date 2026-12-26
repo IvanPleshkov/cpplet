@@ -1843,6 +1843,13 @@ private:
             const bool drops = (of.is_const && !to.is_const) || (of.is_volatile && !to.is_volatile);
             return base_refused(of, to) || (drops && initialises(*of.core, of, base, /*copy=*/true) == false);
         }
+        // One is converted to the type of the other, if either is a class; not each to that of the other (/4).
+        const auto converts = [&](const Operand& from, const TypeView& to) -> std::optional<bool> {
+            return to.kind == Kind::Array ? std::optional<bool>(false)
+                : initialises(*to.core, view(*to.core), from, /*copy=*/true);
+        };
+        const bool class_operand = l.kind == Kind::Class || r.kind == Kind::Class;
+        if (class_operand && converts(a, r) == true && converts(b, l) == true) return true;
         std::vector<TypeView> left, right;
         if (!offers(l, false, left) || !offers(r, false, right)) return false;
         // A conversion function template is asked for the type of the other operand, or for one that
@@ -1859,11 +1866,7 @@ private:
                     || (x.kind == Kind::Array && y.kind == Kind::Array && similar(x, y) != false)
                     || (number(x) ? a.zero && !number(y) && y.kind != Kind::Enum
                                   : number(y) ? b.zero && x.kind != Kind::Enum : !no_composite(x, y))) return false;
-        // Or one is converted to the type of the other, if either is a class (/4).
-        const auto converts = [&](const Operand& from, const TypeView& to) {
-            return to.kind != Kind::Array && initialises(*to.core, view(*to.core), from, /*copy=*/true) != false;
-        };
-        return (l.kind != Kind::Class && r.kind != Kind::Class) || (!converts(a, r) && !converts(b, l));
+        return !class_operand || (converts(a, r) == false && converts(b, l) == false);
     }
 
     // [expr.mptr.oper]
