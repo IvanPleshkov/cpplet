@@ -25041,7 +25041,8 @@ const Declaration* deduce_from_target(const Declaration& cand,
                                       InstanceRegistry* registry,
                                       Diagnostics* diagnostics,
                                       bool allow_deducible_pack = false,
-                                      NodePtr* signature = nullptr) {
+                                      NodePtr* signature = nullptr,
+                                      bool* waits = nullptr) {
     const Node* td = cand.template_decl_node;
     if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()
         || !td->children[0]
@@ -25073,13 +25074,13 @@ const Declaration* deduce_from_target(const Declaration& cand,
     std::vector<std::string_view> order;
     for (const auto& p : tps.children) {
         if (!p) continue;
-        const Node* nm = nullptr;
-        if (p->kind == NodeKind::TemplateTypeParam && !p->children.empty())
-            nm = p->children[0].get();
-        else if (p->kind == NodeKind::TemplateNonTypeParam
-                 && p->children.size() >= 2)
-            nm = p->children[1].get();
-        if (!nm || nm->kind != NodeKind::NameRef) return nullptr;
+        if (p->kind == NodeKind::TemplateTemplateParam) return nullptr;
+        const Node* const nm = ast_helpers::template_param_name_node(*p);
+        if (!nm && !p->is_pack && ast_helpers::template_param_default(*p)) {   // `class = R`
+            order.push_back({});
+            continue;
+        }
+        if (!nm) return nullptr;
         names.insert(nm->text);
         order.push_back(nm->text);
         if (p->is_pack) pack_names.insert(nm->text);
@@ -25095,6 +25096,7 @@ const Declaration* deduce_from_target(const Declaration& cand,
         std::size_t k = 0;
         for (std::string_view nm : order) {
             if (k >= explicit_args->children.size()) break;
+            if (nm.empty()) return nullptr;
             if (pack_names.count(nm)) {
                 auto& v = pack_mapping[nm];
                 for (; k < explicit_args->children.size(); ++k)
@@ -25186,6 +25188,7 @@ const Declaration* deduce_from_target(const Declaration& cand,
     for (const auto& p : tps.children) {
         if (!p) continue;
         const std::string_view nm = order[tp_idx++];
+        if (nm.empty()) continue;   // its default was substituted, or is, for the key
         if (pack_names.count(nm)) {
             // No target and a pack a later call could still extend:
             // not identified yet (#992).
@@ -25208,6 +25211,19 @@ const Declaration* deduce_from_target(const Declaration& cand,
     // Pack names never live in the scalar map.
     for (std::string_view pn : pack_names) mapping.erase(pn);
     if (request_key_is_dependent(mapping, pack_mapping)) return nullptr;
+    // [temp.deduct.general]/8, [over.over]/3: with these arguments the signature is well-formed and
+    // the constraints hold.
+    {
+        const SubstitutionContext written_in(written_scope(cand, st));
+        if (used_template_default_prunes(*td, mapping, pack_mapping, st, cand.owning_scope, explicit_args)
+            || function_template_signature_prunes(*td, mapping, pack_mapping, st, cand.owning_scope)) return nullptr;
+        const long waited_before = class_requests_waited_for();
+        const ConstraintResult holds = cand.associated_constraints()
+            ? evaluate_associated_constraints(cand.associated_constraints(), mapping, pack_mapping, st, cand.owning_scope)
+            : ConstraintResult{};
+        if (holds.undecided && waits && class_requests_waited_for() != waited_before) *waits = true;
+        if (!holds.satisfied && !holds.undecided) return nullptr;
+    }
     // A PROBE (overload resolution ranking an argument, no registry)
     // stops at "deduction succeeds": it must not file instances for
     // candidates that may lose.
@@ -25433,6 +25449,7 @@ const Declaration* select_by_target_core(SymbolTable& st,
     }
     if (applies) *applies = true;
     std::vector<const Declaration*> plain, specs, spec_tpl;
+    bool waits = false;   // for the instance of a class that a constraint names
     for (const Declaration* d : cands) {
         if (!d->template_decl_node) {
             if (explicit_args) continue;  // f<…> names templates only
@@ -25449,7 +25466,7 @@ const Declaration* select_by_target_core(SymbolTable& st,
             continue;
         }
         if (const Declaration* inst = deduce_from_target(
-                *d, explicit_args, ft, st, registry, diagnostics)) {
+                *d, explicit_args, ft, st, registry, diagnostics, false, nullptr, &waits)) {
             // The probe (no registry) gets the TEMPLATE back; it is
             // ordered below exactly like the pick, so a set that is
             // ambiguous for THIS target is not viable here (w73 r2,
@@ -25461,6 +25478,7 @@ const Declaration* select_by_target_core(SymbolTable& st,
         }
     }
     const Declaration* pick = nullptr;
+    if (registry && waits && plain.empty()) return nullptr;
     if (!registry && !plain.empty()) {
         // The same [over.over]/4 as the pick below: two distinct
         // entities of one signature tie.
@@ -25488,17 +25506,23 @@ const Declaration* select_by_target_core(SymbolTable& st,
     } else if (specs.size() == 1) {
         pick = specs.front();
     } else if (specs.size() > 1) {
-        // [temp.func.order]: a unique most specialised template.
-        for (std::size_t i = 0; i < specs.size(); ++i) {
+        // [temp.func.order]: a unique most specialised template; of equally specialised ones the
+        // more constrained (/6.2.2).
+        const auto more_specialized = [&](const Declaration& a, const Declaration& b) {
+            return is_more_specialized(*a.template_decl_node, *b.template_decl_node, st.target_info());
+        };
+        const auto wins = [&](const Declaration& a, const Declaration& b) {
+            if (more_specialized(a, b)) return true;
+            const Node& ta = *a.template_decl_node;
+            const Node& tb = *b.template_decl_node;
+            return !more_specialized(b, a) && constraints_may_order(ta, tb)
+                && is_more_constrained(a.associated_constraints(), {}, {}, b.associated_constraints(), {}, {},
+                                       st, a.owning_scope, ta.children[0].get(), tb.children[0].get());
+        };
+        for (std::size_t i = 0; i < specs.size() && !pick; ++i) {
             bool best = true;
-            for (std::size_t j = 0; j < specs.size() && best; ++j) {
-                if (i == j) continue;
-                if (!is_more_specialized(*spec_tpl[i]->template_decl_node,
-                                         *spec_tpl[j]->template_decl_node, st.target_info())) {
-                    best = false;
-                }
-            }
-            if (best) { pick = specs[i]; break; }
+            for (std::size_t j = 0; j < specs.size() && best; ++j) best = i == j || wins(*spec_tpl[i], *spec_tpl[j]);
+            if (best) pick = specs[i];
         }
         if (!pick && ambiguous) *ambiguous = true;
     }
@@ -25805,7 +25829,7 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
     }
     // [over.over]/1 — the target of an explicit type conversion
     // (`static_cast<T>(e)` and the cast notation `(T)e`, one kind).
-    if (node.kind == NodeKind::NamedCast && node.children.size() >= 2
+    if ((node.kind == NodeKind::NamedCast || node.kind == NodeKind::CastExpr) && node.children.size() >= 2
         && node.children[0]
         && node.children[1]) {
         select_function_by_target(st, registry, diagnostics,
