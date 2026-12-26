@@ -1546,11 +1546,13 @@ private:
 
     // Is no operator function `name` callable as `args[0] @ args[1]`, operands of the types
     // `first` and `second`? The member functions of `first` take part.
+    // `rewritten`: it is asked for another expression, `y == x` or `x != y`.
     bool no_operator_function(const std::vector<const Node*>& args, const TypeView& first, const TypeView* second,
-                              const std::string& name) {
+                              const std::string& name, bool rewritten = false) {
         if (!user_type(first) && !(second && user_type(*second))) return true;   // [over.match.oper]/1
-        const OperatorCandidates c = operator_candidates(st_, args, scope_, name, registry_, definition_point_);
+        OperatorCandidates c = operator_candidates(st_, args, scope_, name, registry_, definition_point_);
         if (!c.complete) return false;
+        if (rewritten && name == "operator==") keep_rewrite_targets(c, *args[0], st_, scope_, registry_);
         // A constructor template of a parameter's class could convert an operand;
         // the ranking does not deduce it from the operand's cv and value category.
         const auto converts_by_template = [&](const Declaration* d) {
@@ -1666,16 +1668,17 @@ private:
         } else if (!built_in_binary_refused(e, t[0], t[1])) {
             return false;
         }
+        const std::string written = "operator" + std::string(punct_spelling(e.punct_id));
         const auto none = [&](bool reversed, const std::string& name) {
-            return no_operator_function({operands[reversed], operands[!reversed]}, t[reversed], &t[!reversed], name);
+            return no_operator_function({operands[reversed], operands[!reversed]}, t[reversed], &t[!reversed], name,
+                                        reversed || name != written);
         };
-        const std::string name = "operator" + std::string(punct_spelling(e.punct_id));
-        if (!none(false, name)) return false;
+        if (!none(false, written)) return false;
         // The rewritten candidates ([over.match.oper]/3.4).
         switch (e.punct_id) {
-        case P::Equal: return none(true, name);
+        case P::Equal: return none(true, written);
         case P::NotEqual: return none(false, "operator==") && none(true, "operator==");
-        case P::Spaceship: return none(true, name);
+        case P::Spaceship: return none(true, written);
         case P::Less: case P::Greater: case P::LessEqual: case P::GreaterEqual:
             return none(false, "operator<=>") && none(true, "operator<=>");
         default: return true;

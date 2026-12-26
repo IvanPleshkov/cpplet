@@ -1231,6 +1231,13 @@ OperatorCandidates operator_candidates(SymbolTable& st,
                                        std::string_view name,
                                        const InstanceRegistry* registry,
                                        const Node* definition_point = nullptr);
+// `y == x` and `!(x == y)` are made of the `operator==` `eq` ([over.match.oper]/4): not where its
+// namespace, or for a member the class `object` of the first operand, declares the `operator!=`
+// that has its parameters.
+bool is_rewrite_target(const Declaration& eq, const Declaration* object, SymbolTable& st);
+// The candidates of `c`, asked for `operator==` with `first` as the first operand, that are.
+void keep_rewrite_targets(OperatorCandidates& c, const Node& first, SymbolTable& st,
+                          const Scope* scope, const InstanceRegistry* registry);
 // No non-member of `c` (`operator_candidates` over the same `args`) can be
 // called with them: a template's deduction and constraints are asked too.
 // One-sided: false is "not proven".

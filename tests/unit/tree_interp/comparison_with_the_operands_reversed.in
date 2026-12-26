@@ -1,0 +1,76 @@
+// `b == 4` calls `operator==(int, const B&)` with the operands reversed, and `b != 4` its negation
+// ([over.match.oper]/3.4). An `operator!=` with the same parameters in the same scope forbids that (/4).
+struct B { int v; };
+bool operator==(int x, const B& b) { return x == b.v; }
+
+namespace n {
+struct P { int v; };
+struct Q { int v; friend bool operator==(const char* s, const Q& q) { return s[0] == q.v; } };
+template <class T> bool operator==(T x, const P& p) { return x == p.v; }
+}
+
+struct Better { int v; };
+bool operator==(int x, const Better& b) { return x == b.v; }
+bool operator==(const Better&, long) { return false; }
+
+struct Written { int v; };
+bool operator==(int, const Written&) { return false; }
+bool operator==(const Written& w, int x) { return w.v == x; }
+
+template <class X, class Y> concept Equal = requires(X x, Y y) { x == y; };
+
+struct Old { int v; };
+bool operator==(const Old& o, int x) { return o.v == x; }
+bool operator!=(const Old& o, int x) { return o.v != x; }
+struct OldMember {
+    int v;
+    bool operator==(int x) const { return v == x; }
+    int operator!=(int x) const { return v != x; }
+};
+struct Other {
+    int v;
+    bool operator==(int x) const { return v == x; }
+    bool operator!=(long x) const { return v != x; }
+};
+struct A {};
+template <class T> bool operator==(A, T) { return true; }
+struct C {};
+template <class T> bool operator==(C, T) { return true; }
+template <class T> bool operator!=(C, T) { return false; }
+struct Base { bool operator==(const Base&) { return true; } };
+struct Derived : Base {
+    Derived() {}
+    Derived(Base) {}
+    bool operator!=(const Base&) { return false; }
+};
+struct Barred { int v; };
+bool operator==(int, const Barred&) = delete;
+
+struct S { int v; bool operator==(const S&) const = default; };
+struct D : S {};
+struct T { int v; operator S() const { return S{v}; } };
+
+template <class X> bool in_a_template(X x) { return x == 4 && x != 5; }
+
+int main() {
+    B b{4};
+    if (!(b == 4) || b == 5 || !(b != 5) || b != 4) return 50;
+    if (!in_a_template(b)) return 51;
+    n::P p{4};
+    if (!(p == 4) || !(p == 4L) || !(p != 5)) return 52;
+    n::Q q{'a'};
+    if (!(q == "abc") || !(q != "b")) return 53;
+    if (!(Better{4} == 4)) return 54;
+    if (!(Written{4} == 4) || 4 == Written{4}) return 55;
+    if (!Equal<B, int> || !Equal<int, B>) return 56;
+    if (!Equal<Old, int> || Equal<int, Old>) return 57;
+    if (!Equal<OldMember, int> || Equal<int, OldMember>) return 58;
+    if (!Equal<Other, int> || !Equal<int, Other> || !(4 == Other{4})) return 59;
+    if (!(0 == A()) || !Equal<C, int> || Equal<int, C>) return 60;
+    if (!(Base() == Derived())) return 61;
+    if (Equal<Barred, int> || Equal<int, Barred>) return 62;
+    // A defaulted `operator==` brings no `operator!=` that was written.
+    if (!(T{4} == S{4}) || !(T{5} != S{4}) || !(S{4} == T{4})) return 63;
+    if (!(T{4} == D{4}) || !(T{5} != D{4})) return 64;
+    return 42;
+}

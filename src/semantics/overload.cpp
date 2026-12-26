@@ -21736,6 +21736,54 @@ static bool enum_only_operator_excludes(const Declaration* fn, const std::vector
                                         const std::vector<const Declaration*>& operand_enums,
                                         SymbolTable& st, const InstanceRegistry* registry);
 
+// Is `d` made beside a defaulted comparison (derive_comparison_ops.cpp)? Its name begins where
+// the function does: no return type is written before it.
+static bool is_derived_comparison(const Declaration& d) {
+    const Node* const f = d.ast_node;
+    return f && f->children.size() > 1 && f->children[1] && f->children[1]->kind == NodeKind::OperatorName
+        && f->children[1]->start_loc.offset == f->start_loc.offset;
+}
+
+bool is_rewrite_target(const Declaration& eq, const Declaration* object, SymbolTable& st) {
+    const Scope* home = eq.owning_scope;
+    while (home && home->kind == ScopeKind::TemplateParams) home = home->parent;
+    if (!home) return true;
+    const auto corresponds = [&](const Scope& s) {
+        const auto* const found = s.find_direct("operator!=");
+        return found && std::any_of(found->begin(), found->end(), [&](const Declaration* ne) {
+            return ne && ne->kind == DeclKind::Function && !is_derived_comparison(*ne) && ne->is_template == eq.is_template
+                && function_param_lists_equal(&eq, ne, &st.target_info(), /*returns_too=*/false)
+                && function_constraints_equivalent(&eq, ne);
+        });
+    };
+    if (home->kind != ScopeKind::Class) return !corresponds(*home);
+    std::vector<const Declaration*> work{object ? object : home->owning_decl};
+    for (std::size_t i = 0; i < work.size() && i < 64; ++i) {
+        const Scope* const body = work[i] ? class_scope_of(*work[i]) : nullptr;
+        if (!body) continue;
+        if (corresponds(*body)) return false;
+        if (const auto* const own = body->find_direct("operator!=");   // hides those of the bases
+            own && std::any_of(own->begin(), own->end(), [](const Declaration* d) {
+                return d && !is_derived_comparison(*d); })) continue;
+        for (const Declaration* b : concrete_member_bases(work[i], st, st.instance_registry())) work.push_back(b);
+    }
+    return true;
+}
+
+void keep_rewrite_targets(OperatorCandidates& c, const Node& first, SymbolTable& st,
+                          const Scope* scope, const InstanceRegistry* registry) {
+    const NodePtr type = c.any() ? infer_operand_type(first, st, scope, registry) : nullptr;
+    const Declaration* const object = type ? class_decl_for_type(*type, st, scope, registry) : nullptr;
+    const auto drop = [&](std::vector<const Declaration*>& from) {
+        from.erase(std::remove_if(from.begin(), from.end(), [&](const Declaration* d) {
+            return d && !is_rewrite_target(*d, object, st); }), from.end());
+    };
+    drop(c.members);
+    drop(c.non_members);
+    if (c.non_members.empty()) c.any_non_member_viable = false;
+    if (!c.any()) c.any_viable = false;
+}
+
 // #2509 — every user-declared candidate of `@x` / `x @ y`
 // ([over.match.oper]/3.1-3.2): the members named `operator@` of the first
 // operand's class and its bases, and `operator_non_member_candidates`.
@@ -22483,13 +22531,13 @@ void resolve_operator(SymbolTable& st,
     // cost, so `d == x` with `bool operator==(const B&, const P&)` (D →
     // B a derived-to-base conversion) beat the reversed member
     // `x.operator==(const D&)` (two exact matches). The reversed set is
-    // read only for `==` with a class-typed RIGHT operand (the #404
-    // gate `try_rewritten` keeps) and only when the in-order winner is
-    // not already an exact match on both operands.
+    // read only when the in-order winner is not already an exact match on
+    // both operands.
     const bool eq_reversible = ((op_node.punct_id == PunctuatorId::Equal && name == "operator==")
         || (op_node.punct_id == PunctuatorId::Spaceship && name == "operator<=>"))
         && args.size() == 2 && args[0] && args[1]
-        && operand_is_class_typed(*args[1], st, scope, &registry);
+        && (operand_is_class_typed(*args[0], st, scope, &registry)
+            || operand_is_class_typed(*args[1], st, scope, &registry));
     const Declaration* member_in_order = nullptr;
     bool member_in_order_is_free = false;
     PickProbe member_probe;
@@ -22774,7 +22822,14 @@ void resolve_operator(SymbolTable& st,
         // this order; the non-member candidates are.
         const int mem_obj = mem && !cand_args.empty() && cand_args[0]
             ? receiver_object_rank(*mem, *cand_args[0]) : kRankExact;
-        if (mem && mem_obj != kRankIncompat) {
+        // The class of the first operand, for an `operator==` that is a member.
+        const Declaration* object = nullptr;
+        if (mem && target == "operator==" && !cand_args.empty() && cand_args[0]) {
+            const NodePtr type = infer_operand_type(*cand_args[0], st, scope, &registry);
+            object = type ? class_decl_for_type(*type, st, scope, &registry) : nullptr;
+        }
+        if (mem && mem_obj != kRankIncompat
+            && (target != "operator==" || is_rewrite_target(*mem, object, st))) {
             rc.found = true;
             rc.member = mem;
             if (!mem->is_template && cand_args.size() >= 1) {
@@ -22816,6 +22871,9 @@ void resolve_operator(SymbolTable& st,
                                 t_exempt.empty() ? nullptr : &t_exempt);
         for (const Declaration* d : explicit_object_operators(*cand_args[0], target, st, scope, &registry)) t_fns.push_back(d);
         drop_forward_redeclarations(t_fns, &st.target_info());
+        if (target == "operator==")
+            t_fns.erase(std::remove_if(t_fns.begin(), t_fns.end(), [&](const Declaration* d) {
+                return d && !is_rewrite_target(*d, nullptr, st); }), t_fns.end());
         if (t_fns.empty()) return rc;
         rc.pick = pick_best(t_fns, cand_args, st, scope, nullptr, &registry);
         operand_type_memo_invalidate();
@@ -23188,18 +23246,13 @@ void resolve_operator(SymbolTable& st,
         // The in-order rewritten candidate (`==` has none: its in-order
         // candidates are the non-rewritten set). A member form needs a
         // class receiver; `try_member_operator` declines otherwise.
-        // The equality rewrites keep their established operand gates:
-        // `!(x == y)` in order needs a class-typed LEFT operand (CB-109),
-        // the reversed `y == x` a class-typed RIGHT one (#404).
+        // `!(x == y)` in order needs a class-typed LEFT operand (CB-109).
         RewriteCand in_order;
         if (relational || (ne && l_cls)) {
             in_order = find_rewrite_candidate(target, args);
         }
         const std::vector<const Node*> rev_args = {args[1], args[0]};
-        RewriteCand reversed;
-        if (relational || r_cls) {
-            reversed = find_rewrite_candidate(target, rev_args);
-        }
+        RewriteCand reversed = find_rewrite_candidate(target, rev_args);
         // Ranks of the reversed candidate in the WRITTEN operand order.
         std::vector<int> rev_ranks;
         if (reversed.ranks.size() == 2) {
@@ -33420,9 +33473,10 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
     std::vector<const Declaration*> deleted_non_members;
     // True when every candidate that is neither deleted nor inaccessible is refused.
     const auto refused = [&](const std::string& op, const std::vector<const Node*>& operands,
-                             const std::vector<NodePtr>& types) {
-        const OperatorCandidates cands = operator_candidates(st, operands, scope, op, registry);
+                             const std::vector<NodePtr>& types, bool rewritten_one = false) {
+        OperatorCandidates cands = operator_candidates(st, operands, scope, op, registry);
         if (!cands.complete) return false;
+        if (rewritten_one && op == "operator==") keep_rewrite_targets(cands, *operands[0], st, scope, registry);
         std::vector<const Node*> explicit_args(operands.begin() + 1, operands.end());
         std::vector<NodePtr> explicit_types;
         if (!typed(explicit_args, explicit_types)) return false;
@@ -33445,7 +33499,8 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
             if (!candidate_provably_not_viable(st, d, operands, types,
                                                cands.non_members, scope)
                 && operator_candidate_may_be_viable(st, d, false, operands, args_read,
-                                                    scope))
+                                                    scope)
+                && !operator_template_refuses(st, *d, false, operands, scope))
                 return false;
         }
         return true;
@@ -33454,8 +33509,8 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
     if (comparison) {
         if (name == "operator==" || name == "operator<=>") rewritten.push_back(name);
         for (const std::string& op : rewritten)
-            if ((op != name && !refused(op, operands, types))
-                || !refused(op, reversed, reversed_types)) return false;
+            if ((op != name && !refused(op, operands, types, true))
+                || !refused(op, reversed, reversed_types, true)) return false;
     }
     if (!any_deleted) return false;
     if (!builtin_fallback) return true;
