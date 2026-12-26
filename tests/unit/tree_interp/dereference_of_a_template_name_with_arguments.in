@@ -1,0 +1,44 @@
+// [temp.names]/3: the `<` after the name of a template opens its arguments,
+// also behind an operator `*`. `*q<&k>()`, `*f<1 + 2>()` and `*Q<n, &k>::get()`
+// were read as `(*q) < …`, and the statement around them as loose tokens; `-` and
+// `&` in front of the same names were read right.
+int k = 7;
+template <int* V> int* q() { return V; }
+template <int* V> int* var = V;
+template <int N> int* f() { static int v = N; return &v; }
+template <bool B> int* g() { static int v = B; return &v; }
+template <int N, int* V> struct Q { static int* get() { return V; } };
+template <class T, T* V> struct T2 { static T* get() { return V; } };
+template <int* V> struct I { int operator*() const { return *V; } };
+namespace ns { template <int* V> int* q = V; int x = 1, *p = &x; }
+bool both(bool a, bool b) { return a && b; }
+struct C { static int d[2]; };
+int C::d[2] = {13, 14};
+
+int main() {
+    const int n = 3;
+    if (*q<&k>() != 7 || 2 * *q<&k>() != 14 || *q<&k>() * 2 != 14) return 50;
+    if (*f<1 + 2>() * k != 21 || *f<-1>() != -1 || *f<~n>() != ~3 || *f<n * 2>() != 6 || *g<!false>() != 1) return 51;
+    if (*Q<n, &k>::get() != 7 || *Q<n + 1, &k>::get() != 7 || *T2<int, &k>::get() != 7) return 52;
+    if (*var<&k> != 7 || !(*var<&k> > 6 && *var<&k> < 8) || *ns::q<&k> != 7) return 53;
+    if (*I<&k>() + *I<&k>{} != 14 || *q<&C::d[1]>() != 14) return 54;
+    *q<&k>() = 8;
+    if (k != 8) return 55;
+    ++*Q<n, &k>::get();
+    *var<&k> += 1;
+    if (k != 10) return 56;
+    int s = 0;
+    for (int i = 0; i < *Q<n, &k>::get(); ++i) ++s;
+    if (s != 10) return 57;
+
+    // A comparison stays one, with a `>` further on too.
+    int x = 1, *p = &x, a = 2, b = 5, *c = &a, **pp = &p;
+    if (!(*p < a && b > (n)) || !(*p < *c && *c > *p) || !(*p < (a) && (b) > -n)) return 58;
+    if (!both(*p < a, b > (x)) || !both(*p < *c, *c > (**pp)) || !(*ns::p < a && b > (3))) return 59;
+    bool r = *p < *c, t = *c > (*p), u = **pp < b;
+    if (!r || !t || !u) return 60;
+    int v[4] = {1, 2, 3, 9};
+    for (p = v; *p < 9; ++p) s += *p;
+    while (*c < b && *p > (a)) ++*c;
+    return s == 16 && a == 5 ? 42 : 61;
+}

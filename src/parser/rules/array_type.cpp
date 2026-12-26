@@ -270,6 +270,12 @@ public:
             const bool decl_context_paren =
                 p.kind == NodeKind::ParenGroup && p.is_pack;
             if (!in_template_args && !decl_context_paren) anon = false;
+            // `P<&C::d[1]>`: no type-id follows an operator `&`.
+            if (is_punct(peek(p, i, -1), PunctuatorId::Amp)
+                && (is_punct(peek(p, i, -2), PunctuatorId::Less)
+                    || is_punct(peek(p, i, -2), PunctuatorId::Comma))) {
+                anon = false;
+            }
         }
         // The out-of-line DEFINITION of a static data member array,
         // `int S::a[3] = {…};` / `template<class T> int X<T>::a[3];`:

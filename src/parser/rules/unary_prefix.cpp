@@ -28,12 +28,12 @@ public:
         // of type bool, which has no address, so this `&` is the
         // ref-qualifier of a declarator that folds later.
         if (operand->kind == NodeKind::NoexceptExpr) return {};
-        // `&Name<...>` must wait for the template choice, but an
-        // unmatched `<` is a comparison. Let address-of bind first in
-        // that case (#905), so binary-op never receives a bare Name.
-        if ((operand->kind == NodeKind::NameRef
-             || operand->kind == NodeKind::QualifiedName)
-            && op->punct_id == PunctuatorId::Amp) {
+        // `&Name<...>`, `*Name<&x>::get()` must wait for the template
+        // choice, but an unmatched `<` is a comparison. Let the operator
+        // bind first in that case (#905), so binary-op never receives a
+        // bare Name.
+        if (operand->kind == NodeKind::NameRef
+            || operand->kind == NodeKind::QualifiedName) {
             const Node* maybe_lt = peek(p, i, 2);
             if (is_punct(maybe_lt, PunctuatorId::Less)
                 && angle::prefix_operand_is_template_id(
