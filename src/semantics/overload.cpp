@@ -4058,6 +4058,13 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
                     && yc->ast_node->kind == NodeKind::ClassDecl) {
                     return Rel::Unrelated;
                 }
+                // Two instances, `W<long>` and `W<int>`.
+                const auto instance = [&](const Node& t, const Declaration* d, const Scope* at) {
+                    return t.kind == NodeKind::TemplateId && !d->is_template
+                        && class_instance_for_type(t, st, at, st.instance_registry()) == d;
+                };
+                if (instance(*x, xc, scope) && instance(*y, yc, param_scope ? param_scope : scope)
+                    && class_bases_fully_read(xc)) return Rel::Unrelated;
             }
             // Nor is `W<int>` related to a class that is no `W` and has no base that is one.
             if (xc && xc != yc && y->kind == NodeKind::TemplateId && xc->ast_node

@@ -1,0 +1,52 @@
+// [dcl.init.ref]/4: `W<long>` and `W<int>` are not reference-related: `W<int>&&` takes an lvalue or a const
+// object of `W<long>` through the object that a constructor or a conversion function makes (/5.4).
+struct A { int a = 1; };
+template <class T> struct W {
+    T t = T();
+    W() {}
+    template <class U> W(const W<U>&) {}
+};
+template <class T> struct X {
+    X() {}
+    template <class U> X(X<U>&) {}
+    template <class U> X(const X<U>&&) {}
+};
+template <class T> struct Y {
+    Y() {}
+    template <class U> Y(X<U>) {}
+};
+int f(W<int>&&) { return 2; }
+int f(...) { return 1; }
+int g(int) { return 1; }
+int g(W<A>&&) { return 2; }
+int x(X<int>&&) { return 2; }
+int x(...) { return 1; }
+int y(Y<int>&&) { return 2; }
+int y(...) { return 1; }
+int s(W<int>&&) { return 1; }
+int s(const W<int>&) { return 2; }
+template <class T> int through(T&& t) { return g(static_cast<T&&>(t)); }
+template <class T> concept Taken = requires(T&& t) { g(static_cast<T&&>(t)); };
+
+int main() {
+    W<long> w;
+    const W<long> c;
+    X<long> o;
+    const X<long> p;
+    const W<int> same;
+    if (f(w) != 2) return 50;
+    if (f(c) != 2) return 51;
+    if (f(W<long>()) != 2) return 52;
+    if (f(static_cast<const W<long>&&>(c)) != 2) return 53;
+    if (g(w) != 2 || g(c) != 2) return 54;
+    if (through(w) != 2 || through(c) != 2) return 55;
+    if (!Taken<W<long>&> || !Taken<const W<long>&>) return 56;
+    if (x(o) != 2) return 57;
+    if (x(static_cast<const X<long>&&>(p)) != 2) return 58;
+    if (y(o) != 2) return 59;
+    if (s(w) != 1 || s(c) != 1) return 60;
+    if (s(same) != 2) return 61;
+    if (!__is_convertible(const W<long>&, W<int>&&)) return 62;
+    if (__is_convertible(const W<int>&, W<int>&&)) return 63;
+    return 42;
+}
