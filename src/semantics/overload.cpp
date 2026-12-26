@@ -35620,6 +35620,8 @@ int drain_object_call_requests(SymbolTable& st,
     std::vector<ObjectCallRequestQueue::Request> batch;
     batch.swap(q->pending);
     q->pending_keys.clear();
+    // One collection of what the root declares serves the whole batch.
+    const semantics::FoldMapWindow fold_maps(st, "drain_object_call_requests");
     const std::size_t before = registry.entries().size();
     for (const auto& r : batch) {
         SubstitutionMap mapping;

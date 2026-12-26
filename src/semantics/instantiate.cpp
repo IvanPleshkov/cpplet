@@ -15850,6 +15850,7 @@ static long operands_in(const Node& n) {
 bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics, bool* decided) {
     if (!registry.root_ast()) return false;
     const ClassInstancesForLayout sizes(registry, diagnostics);
+    const semantics::FoldMapWindow fold_maps(st, "refold_waiting_instances");
     bool waiting = false;
     for (std::size_t i = 0; i < registry.entries().size(); ++i) {
         Instance* const inst = registry.entries()[i].get();

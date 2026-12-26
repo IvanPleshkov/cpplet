@@ -8752,6 +8752,14 @@ bool append_backend_folded_defaults(Node& call, ir::Module& module,
     return changed;
 }
 
+// `get<index_of<T, Ts...>::value>(v)` that is bound to its instance: the value of
+// the argument was known when the instance was chosen, so its spelling is nothing
+// that the instances or the lowering would have to be made anew for.
+bool names_a_made_function(const Node& template_id) {
+    const Declaration* d = template_id.resolved_decl;
+    return d && d->kind == DeclKind::Function && d->is_specialization;
+}
+
 // `owner` — as in `fold_template_arg_constants_q` (#2698).
 bool fold_template_arg_constants_with_backend_rec(Node& n,
                                                   ir::Module& module,
@@ -8818,7 +8826,7 @@ bool fold_instance_args_rec(Node& n, ir::Module& module,
                                  InstanceRegistry& registry,
                                  const Node* owner = nullptr) {
     bool changed = false;
-    if (n.kind == NodeKind::TemplateArgList) {
+    if (n.kind == NodeKind::TemplateArgList && !(owner && names_a_made_function(*owner))) {
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             NodePtr& slot = n.children[i];
             if (!slot || is_template_arg_literal(*slot)) {
