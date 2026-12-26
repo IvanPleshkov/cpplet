@@ -1081,8 +1081,8 @@ bool try_static_member_through_object(Node& ma, Scope* current, SymbolTable& st)
             if (declares(s)) return false;
     }
     NodePtr head;
-    // An enumerator of a base is not found by its bare name where the base is dependent.
-    if (own && enumerator && !declares(cls->introduced_scope)) {
+    // `N::vt`, with both names bound: the name of `N` alone does not lead to it from here.
+    const auto bound_through_class = [&] {
         head = std::make_unique<Node>();
         head->kind = NodeKind::QualifiedName;
         head->start_loc = named_here->start_loc;
@@ -1098,6 +1098,10 @@ bool try_static_member_through_object(Node& ma, Scope* current, SymbolTable& st)
         named_here->resolved_decl = v;
         head->children.push_back(std::move(of));
         head->children.push_back(std::move(named_here));
+    };
+    // An enumerator of a base is not found by its bare name where the base is dependent.
+    if (own && enumerator && !declares(cls->introduced_scope)) {
+        bound_through_class();
     } else if (own && look(current) == v) {
         head = std::move(named_here);
         head->resolved_decl = v;
@@ -1111,6 +1115,8 @@ bool try_static_member_through_object(Node& ma, Scope* current, SymbolTable& st)
         head->tu_index = named_here->tu_index;
         head->children.push_back(deep_copy(*t));
         head->children.push_back(std::move(named_here));
+    } else if (!enumerator) {
+        bound_through_class();   // `s.n.vt<int>`, a class in an instance of `S`
     } else {
         // A class with no name outside its block, named as it is from here.
         if (!t || t->kind != NodeKind::NameRef || !current) return false;

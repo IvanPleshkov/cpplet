@@ -1891,6 +1891,92 @@ bool try_merge_member_class(const std::vector<ChildList*>& scope, NodePtr& slot,
     return true;
 }
 
+std::size_t member_variable_template_position(const ChildList& members, std::string_view name);
+
+// `template <class U> template <class T> int S<U>::v = 1;` for `template <class T> static int v;` in
+// the class template `S`, or in an explicit specialization `S<int>` of it: it takes the place of the
+// declaration. A partial specialization, `… int S<U>::v<T*> = 2;`, stands in the class after the
+// templates `v` that are there. A member class template has a head of its own between the two. (The
+// variable template of a plain class is found by its name.)
+bool try_merge_member_variable_template(ChildList& decls, std::size_t i,
+                                        const std::vector<ChildList*>& scope,
+                                        const std::set<std::string>& spec_leaves) {
+    HeadParams heads[3];                // outermost first; the last one read is the variable's own
+    std::size_t n = 0;
+    Node* own = nullptr;
+    for (Node* t = decls[i].get(); t->kind == NodeKind::TemplateDecl; t = t->children.back().get()) {
+        if (n == 3 || t->children.size() < 2 || !t->children[0] || !t->children.back()
+            || !head_params(*t, heads[n]) || heads[n].names.empty()) return false;
+        own = t;
+        ++n;
+    }
+    NodePtr* const slot = own ? definition_slot(own->children.back()) : nullptr;
+    if (!slot || (*slot)->kind != NodeKind::VarDecl || (*slot)->children.size() < 2
+        || !(*slot)->children[0] || !(*slot)->children[1]) return false;
+    Node& def = **slot;
+    const bool partial = def.children[1]->kind == NodeKind::TemplateId && def.children[1]->children.size() == 2;
+    NodePtr& name = partial ? def.children[1]->children[0] : def.children[1];
+    if (!name || name->kind != NodeKind::QualifiedName || name->children.size() < 2
+        || !name->children.back() || name->children.back()->kind != NodeKind::NameRef) return false;
+    const std::string_view leaf = name->children.back()->text;
+    std::vector<QualComp> comps;
+    for (std::size_t k = 0; k + 1 < name->children.size(); ++k)
+        if (!name->children[k] || !flatten_qualifier(*name->children[k], comps)) return false;
+    Owner owner;
+    if (!find_owner_body(scope, comps, n > 1 ? &heads[0] : nullptr, /*need_template=*/true, owner,
+                         n > 2 ? &heads[1] : nullptr)) return false;
+    // As for a static data member: a specialization for one instance of the class would lose to it.
+    if ((!comps.back().args || n > 2) && spec_leaves.count(std::string(leaf)) != 0) return false;
+
+    ChildList& members = owner.body->children;
+    if (partial) {
+        const std::size_t at = member_variable_template_position(members, leaf);
+        if (at == SIZE_MAX) return false;
+        // Its own `T`, where the class has the name `T` for what is `U` here, takes the name `U`.
+        std::vector<std::string_view> from = owner.from, to = owner.to;
+        std::size_t next_free = 0;
+        for (const std::string_view mine : heads[n - 1].names) {
+            if (std::find(owner.to.begin(), owner.to.end(), mine) == owner.to.end()
+                || std::find(owner.from.begin(), owner.from.end(), mine) != owner.from.end()) continue;
+            while (std::find(owner.to.begin(), owner.to.end(), owner.from[next_free]) != owner.to.end()) ++next_free;
+            from.push_back(mine);
+            to.push_back(owner.from[next_free++]);
+        }
+        if (renaming_captures(*own, from, to)) return false;
+        NodePtr bare = std::move(name->children.back());
+        name = std::move(bare);
+        if (from != to) rename_template_params(*own, from, to);
+        NodePtr moved = std::move(decls[i]);
+        while (moved.get() != own) {
+            NodePtr next = std::move(moved->children.back());
+            moved = std::move(next);
+        }
+        members.insert(members.begin() + static_cast<std::ptrdiff_t>(at), std::move(moved));
+        return true;
+    }
+    for (const NodePtr& m : members) {
+        HeadParams declared;
+        if (!m || m->kind != NodeKind::TemplateDecl || m->children.size() < 2 || !m->children[0]
+            || !m->children.back() || !head_params(*m, declared) || !same_head_shape(heads[n - 1], declared)) continue;
+        NodePtr* const at = definition_slot(m->children.back());
+        if (!at || (*at)->kind != NodeKind::VarDecl || (*at)->children.size() < 2 || !(*at)->children[1]
+            || !same_member_name(*(*at)->children[1], *name->children.back())) continue;
+        if ((*at)->children.size() > 2 && (*at)->children[2]) return false;      // defined in the class
+        std::vector<std::string_view> from = owner.from, to = owner.to;
+        from.insert(from.end(), heads[n - 1].names.begin(), heads[n - 1].names.end());
+        to.insert(to.end(), declared.names.begin(), declared.names.end());
+        if (from != to && renaming_captures(def, from, to)) return false;
+        NodePtr bare = std::move(name->children.back());
+        name = std::move(bare);
+        if (from != to) rename_template_params(def, from, to);
+        def.is_out_of_line_static_def = true;
+        NodePtr moved = std::move(*slot);
+        *at = std::move(moved);
+        return true;
+    }
+    return false;
+}
+
 // One declaration list (Root or a NamespaceBody).
 void process_decl_list(ChildList& decls,
                        const std::vector<ChildList*>& scope,
@@ -1931,6 +2017,7 @@ void process_decl_list(ChildList& decls,
         // definition, which the class-template path below would read as
         // a malformed one.
         if (try_merge_member_template(decls, i, scope, spec_leaves)
+            || try_merge_member_variable_template(decls, i, scope, spec_leaves)
             || try_merge_variable_template(decls, i, scope)) {
             merged.push_back(i);
             continue;

@@ -1,0 +1,78 @@
+// [temp.static], [temp.mem]/1: `template <class U> template <class T> int S<U>::v = …;` defines the
+// variable template that the class template declares. It has an object for each instance of the class.
+struct L {
+    int k;
+    L() : k(7) {}
+    L(int k) : k(k) {}
+};
+
+int one = 1;
+
+template <class U> struct S {
+    template <class T> static int v;
+    template <class T> static const int c;
+    template <class T> static T t;
+    template <class T, int N> static T n;
+    template <class T> static T a[2];
+    template <class T> static L l;
+    template <class T> static L plain;
+    template <class T> static int zero;
+    template <class... T> static int count;
+    template <class T> static constexpr int k = 1;
+    static constexpr int own = 40;
+    int twice() { return v<char> + v<char>; }
+    template <class T> static int& ref() { return v<T>; }
+};
+template <class U> template <class T> int S<U>::v = one + sizeof(T) + 10 * sizeof(U);
+template <class U> template <class T> const int S<U>::c = own + sizeof(T);
+template <class A> template <class B> B S<A>::t = B(sizeof(A));       // other names of the parameters
+template <class U> template <class T, int N> T S<U>::n{N};
+template <class U> template <class T> T S<U>::a[2] = {T(1), T(2)};
+template <class U> template <class T> L S<U>::l(sizeof(T));
+template <class U> template <class T> L S<U>::plain;
+template <class U> template <class T> int S<U>::zero;
+template <class U> template <class... T> int S<U>::count = sizeof...(T);
+template <class U> template <class T> constexpr int S<U>::k<T*> = 2;
+template <class U> template <class R, class A> constexpr int S<U>::k<R(A)> = 3 + sizeof(U);
+
+// The definition has the name `T` for its own parameter, the class for `U`.
+template <class T> struct Q { template <class X> static int v; };
+template <class U> template <class T> int Q<U>::v = 100 * sizeof(U) + sizeof(T);
+template <class U> template <class T> int Q<U>::v<T*> = 1000 * sizeof(U) + sizeof(T);
+
+// A partial and an explicit specialization of the class, and one of the member.
+template <class U> struct S<U*> { template <class T> static int v; };
+template <class U> template <class T> int S<U*>::v = 500 + sizeof(U) + sizeof(T);
+template <> struct S<bool> { template <class T> static int v; };
+template <class T> int S<bool>::v = 600 + sizeof(T);
+template <> template <> int S<short>::v<short> = 700;
+
+// Classes in between.
+namespace n {
+template <class U> struct O {
+    struct I { template <class T> static int v; };
+    template <class V> struct J { template <class T> static int v; };
+    I i;
+};
+}
+template <class U> template <class T> int n::O<U>::I::v = sizeof(U) + sizeof(T);
+template <class U> template <class V> template <class T> int n::O<U>::J<V>::v = 100 * sizeof(U) + 10 * sizeof(V) + sizeof(T);
+
+int main() {
+    if (S<char>::v<char> != 12 || S<int>::v<short> != 43) return 50;
+    S<char>::v<char> = 20;
+    S<char>::ref<char>() += 1;
+    if (S<char>().twice() != 42 || S<int>::v<char> != 42) return 51;
+    if (&S<char>::ref<char>() != &S<char>::v<char> || &S<char>::v<char> == &S<int>::v<char>) return 52;
+    if (S<int>::c<short> != 42 || S<int>::t<long long> != 4 || S<int>::n<char, 5> != 5) return 53;
+    if (S<int>::a<int>[0] != 1 || S<int>::a<int>[1] != 2 || sizeof(S<int>::a<short>) != 4) return 54;
+    if (S<int>::l<short>.k != 2 || S<int>::plain<short>.k != 7 || S<int>::zero<int> != 0) return 55;
+    if (S<int>::count<> != 0 || S<int>::count<int, char> != 2) return 56;
+    if (S<int>::k<int> != 1 || S<int>::k<int*> != 2 || S<int>::k<int(char)> != 7) return 57;
+    if (Q<char>::v<int> != 104 || Q<short>::v<int*> != 2004) return 58;
+    if (S<int*>::v<char> != 505 || S<bool>::v<char> != 601 || S<short>::v<short> != 700 || S<short>::v<char> != 22) return 59;
+    if (n::O<int>::I::v<char> != 5 || n::O<int>::J<char>::v<short> != 412) return 60;
+    n::O<int> o;
+    if (++o.i.v<char> != 6 || n::O<int>::I::v<char> != 6 || n::O<char>::I::v<char> != 2) return 61;
+    return 42;
+}

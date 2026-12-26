@@ -2943,11 +2943,11 @@ bool is_member_of_class_pattern(const Declaration& d) {
 }
 
 // Is `d` a member of the substituted class of an instance (rather than of
-// the class template it was made from)?
+// the class template it was made from), or of a class nested in it?
 bool is_member_of_instance(const Declaration& d) {
-    const Scope* s = d.owning_scope;
-    return s && s->kind == ScopeKind::Class && s->owning_decl
-        && s->owning_decl->specialization_of;
+    for (const Scope* s = d.owning_scope; s && s->kind == ScopeKind::Class; s = s->parent)
+        if (s->owning_decl && s->owning_decl->specialization_of) return true;
+    return false;
 }
 
 }  // namespace
@@ -7223,11 +7223,11 @@ bool mentions_injected_class_name(const Node& n, const Node* param,
     return false;
 }
 
-// Is this `template<class V> int H::b = sizeof(V);`?
+// Is this `template<class V> int H::b = sizeof(V);`, moved into its class or not?
 bool defines_member_outside(const Node& tdecl) {
     const Node* vd = var_decl_from_template(tdecl);
     return vd && vd->children.size() >= 2 && vd->children[1]
-        && vd->children[1]->kind == NodeKind::QualifiedName;
+        && (vd->is_out_of_line_static_def || vd->children[1]->kind == NodeKind::QualifiedName);
 }
 
 const Node* pinned_var_template_of(const Node& tid);
