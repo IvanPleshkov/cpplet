@@ -4260,6 +4260,15 @@ std::size_t nttp_param_type_index(const Node* param, const Node* params) {
     return SIZE_MAX;
 }
 
+ArgumentParameter parameter_of_argument(const Node& head, const Node& args, std::size_t i) {
+    const Node* const params = fill_param_list(head, Contract{});
+    ArgumentParameter out;
+    out.param = template_param_at(params, i);
+    const std::size_t type = nttp_param_type_index(out.param, params);
+    if (type < args.children.size()) out.type_binding = args.children[type].get();
+    return out;
+}
+
 bool spell_template_id(const Node& head_leaf,
                        const std::vector<const Node*>& args,
                        SpellRef spell_head, SpellRef spell_arg,

@@ -1,0 +1,84 @@
+// [temp.arg.nontype]/1: the argument is converted to the type of the parameter.
+// In the body `V` of `g<nullptr>` with `template <int* V>` is an `int*`, not a
+// `nullptr_t`.
+#include <type_traits>
+
+int f(int*) { return 1; }
+int f(decltype(nullptr)) { return 2; }
+template <class T> int h(T) { return 1; }
+template <class T> int h(T*) { return 2; }
+template <class T> struct Kind { static constexpr int v = 1; };
+template <> struct Kind<int*> { static constexpr int v = 2; };
+
+template <int* V> int chosen() { return f(V); }
+template <class T, T* V> int chosen_for() { return f(V); }
+template <class T, T V> int chosen_as() { return f(V); }
+template <auto V> int chosen_auto() { return f(V); }
+template <int* V> struct InClass { static int g() { return f(V); } };
+template <int* V> int deduced() { return h(V) * 10 + Kind<decltype(V)>::v; }
+
+template <int* V> int copied() {
+    auto p = V;
+    decltype(V) q = nullptr;
+    decltype(auto) r = V;
+    int k = 7;
+    p = q = r = &k;
+    return *p + *q + *r;
+}
+
+template <int (*V)(int)> int call(int k) { return V ? V(k) : k; }
+int twice(int k) { return 2 * k; }
+
+struct S {
+    int k;
+    int get() { return k; }
+};
+template <int S::*V> int member() { S s{5}; auto p = V; p = p ? p : &S::k; return s.*p; }
+template <int (S::*V)()> int function() { S s{6}; auto p = V; p = p ? p : &S::get; return (s.*p)(); }
+
+template <int* V> int thrown() {
+    try { throw V; }
+    catch (int* p) { return p ? 1 : 2; }
+    catch (...) { return 3; }
+}
+
+// The argument handed on to another template is the same argument.
+template <int* V> struct Box {
+    static int count;
+    int* held = V;
+    Box<V>* self() { return this; }
+};
+template <int* V> int Box<V>::count = 0;
+template <int* V> int counted() { Box<V> b; b.self()->count++; return b.held == nullptr ? 1 : 0; }
+template <int* V> int of(Box<V>) { return V ? 1 : 2; }
+
+template <class T, T V> struct Constant { static constexpr T value = V; constexpr T get() const { return value; } };
+template <class T, T V> int constant() { Constant<T, V> c; return c.get() == nullptr ? 1 : 2; }
+template <int* V> int constant_of() { Constant<int*, V> c; return c.get() == nullptr ? 1 : 2; }
+
+template <int* V> int standard() {
+    std::integral_constant<int*, V> c;
+    return c() == nullptr && std::is_same_v<decltype(c()), int*> ? 1 : 2;
+}
+
+int main() {
+    if (chosen<nullptr>() != 1) return 50;
+    if (chosen_for<int, nullptr>() != 1) return 51;
+    if (chosen_as<int*, nullptr>() != 1) return 52;
+    if (chosen_auto<nullptr>() != 2) return 53;
+    if (chosen_as<decltype(nullptr), nullptr>() != 2) return 54;
+    if (InClass<nullptr>::g() != 1) return 55;
+    if (deduced<nullptr>() != 22) return 56;
+    if (copied<nullptr>() != 21) return 57;
+    if (call<nullptr>(4) != 4 || call<twice>(4) != 8) return 58;
+    if (member<nullptr>() != 5 || function<nullptr>() != 6) return 59;
+    if (thrown<nullptr>() != 2) return 60;
+    if (counted<nullptr>() != 1 || Box<nullptr>::count != 1) return 61;
+    if (counted<static_cast<int*>(nullptr)>() != 1 || Box<(int*)nullptr>::count != 2) return 62;
+    if (of(Box<nullptr>()) != 2) return 63;
+    if (constant<int*, nullptr>() != 1 || constant_of<nullptr>() != 1) return 64;
+    Constant<int*, (int*)nullptr> c;
+    if (c.get()) return 65;
+    if (standard<nullptr>() != 1) return 66;
+    return 42;
+}

@@ -929,6 +929,14 @@ bool spell_nttp_argument(const Node& arg, const Node& param,
 // non-type parameter's type names (`T` of `T V`); SIZE_MAX for any
 // other parameter.
 std::size_t nttp_param_type_index(const Node* param, const Node* params);
+// The parameter that the argument `i` of `head<args>` is for, with the argument
+// its type is bound to; null when `head` is not known as a template.
+struct ArgumentParameter {
+    const Node* param = nullptr;
+    const Node* type_binding = nullptr;
+};
+ArgumentParameter parameter_of_argument(const Node& head, const Node& args, std::size_t i);
+
 
 // Whether `x` and `y` are one argument of `param` ([temp.type]/1.3), `3u` and
 // `3` of `short N`: each is converted to the parameter's type

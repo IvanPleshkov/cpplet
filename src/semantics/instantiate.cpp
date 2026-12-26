@@ -7846,7 +7846,7 @@ namespace {
 // for a pointer (`int (*V)(int)`, `int* V`, `auto V`) are the values `&f` and
 // `&a[0]`, so `decltype(V)` is a pointer type and `sizeof(V)` its size.
 // Given for a reference they are the objects themselves, and `decltype(V)`
-// is a reference type: `(x)`. Null for any other argument or parameter.
+// is a reference type: `(x)`. No node for any other argument or parameter.
 NodePtr stamp_designating_argument(const Node& arg, const Node& type) {
     const auto declaration = [](const Node& n) -> const Declaration* {
         const Node* leaf = n.kind == NodeKind::QualifiedName && !n.children.empty() ? n.children.back().get() : &n;
@@ -7854,10 +7854,6 @@ NodePtr stamp_designating_argument(const Node& arg, const Node& type) {
         return leaf && leaf->resolved_decl ? leaf->resolved_decl : n.resolved_decl;
     };
     const Node* const name = ast_helpers::peel_parens(&arg);
-    if (!name || (name->kind != NodeKind::NameRef && name->kind != NodeKind::QualifiedName
-                  && name->kind != NodeKind::TemplateId)) return nullptr;
-    const Declaration* const of = declaration(*name);
-    if (!of || (of->kind != DeclKind::Function && (of->kind != DeclKind::Variable || of->is_template))) return nullptr;
     const auto designated = [&](const Node* t) {
         for (int hop = 0; t && hop < 64; ++hop) {
             t = ast_helpers::peel_cv(t);
@@ -7869,7 +7865,7 @@ NodePtr stamp_designating_argument(const Node& arg, const Node& type) {
         return t;
     };
     const Node* const to = designated(&type);
-    if (!to) return nullptr;
+    if (!to || !name) return nullptr;
     const auto wrap = [&](NodeKind kind, NodePtr inner) {
         auto n = std::make_unique<Node>();
         n->kind = kind;
@@ -7878,6 +7874,18 @@ NodePtr stamp_designating_argument(const Node& arg, const Node& type) {
         n->children.push_back(std::move(inner));
         return n;
     };
+    // `nullptr` for `int* V` is the null pointer of that type ([conv.ptr]/1, [conv.mem]/1).
+    if (name->kind == NodeKind::NullPtrLit
+        && (to->kind == NodeKind::PointerType || to->kind == NodeKind::MemberPointerType)) {
+        auto null = wrap(NodeKind::NamedCast, deep_copy(type));
+        null->keyword_id = KeywordId::StaticCast;
+        null->children.push_back(deep_copy(*name));
+        return null;
+    }
+    if (name->kind != NodeKind::NameRef && name->kind != NodeKind::QualifiedName
+        && name->kind != NodeKind::TemplateId) return nullptr;
+    const Declaration* const of = declaration(*name);
+    if (!of || (of->kind != DeclKind::Function && (of->kind != DeclKind::Variable || of->is_template))) return nullptr;
     // `f`, a template, for `int (*V)(int)`: the function of that type ([over.over]/1).
     if (of->is_template && name->kind != NodeKind::TemplateId) {
         if (to->kind != NodeKind::PointerType || tree_has_dependent_name_ref(type)) return nullptr;
@@ -8010,7 +8018,7 @@ void stamp_nttp_arguments(const std::vector<const Node*>& param_lists,
             }
             if (!type) continue;
             NodePtr concrete_type;
-            if (type->kind == NodeKind::MemberPointerType) {
+            if (type->kind == NodeKind::MemberPointerType || type->kind == NodeKind::PointerType) {
                 SubstitutionResult sub = substitute(*type, mapping, ti);
                 if (sub.ok && sub.tree) {
                     concrete_type = std::move(sub.tree);

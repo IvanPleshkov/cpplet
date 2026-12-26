@@ -3345,12 +3345,20 @@ bool Lowerer::canonicalize_template_id(const Node& tid, std::string& out,
     } else {
         return false;
     }
-    out.push_back('<');
     const Node& args = *tid.children[1];
     if (args.kind != NodeKind::TemplateArgList) return false;
+    const target::TargetInfo& ti = module_->target.info;
+    out.push_back('<');
     for (std::size_t i = 0; i < args.children.size(); ++i) {
         if (i > 0) out.append(", ");
+        // As the registry spells it: `W<(int*)nullptr>` is `W<nullptr>`
+        // where the parameter is a pointer.
+        const auto of = canonical::parameter_of_argument(head, args, i);
+        if (of.param && canonical::spell_nttp_argument(*args.children[i], *of.param, out, ti, of.type_binding))
+            continue;
+        const std::size_t pre = out.size();
         if (!spell_arg(*args.children[i], out)) return false;
+        canonical::respell_enumerator_by_value(out, pre, of.param, of.type_binding, ti);
     }
     out.push_back('>');
     return true;
