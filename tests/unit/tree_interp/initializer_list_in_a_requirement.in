@@ -1,0 +1,23 @@
+// [dcl.init.list]/3.6: `std::initializer_list<T>{a, b}` is made of its elements, in a requirement and in a declaration.
+#include <initializer_list>
+struct OfInt { OfInt(int) {} };
+struct OfPointer { OfPointer(int*); };
+struct Pair { int a, b; };
+template <class T> concept OfTwo = requires { std::initializer_list<T>{1, 2}; };
+template <class T> concept OfNone = requires { std::initializer_list<T>{}; };
+template <class T> concept Narrow = requires { std::initializer_list<T>{2.5}; };
+template <class T> concept Copied = requires(std::initializer_list<T> l) { std::initializer_list<T>{l}; };
+template <class T> concept New = requires { new std::initializer_list<T>{1, 2}; };
+template <class T> concept OfLists = requires { std::initializer_list<T>{{1, 2}, {3, 4}}; };
+template <class T> constexpr int all
+    = OfTwo<T> + 2 * OfNone<T> + 4 * Narrow<T> + 8 * Copied<T> + 16 * New<T> + 32 * OfLists<T>;
+
+int main() {
+    if (all<int> != 27 || all<long> != 27 || all<double> != 31) return 50;
+    if ((all<OfInt> & ~4) != 27 || all<OfPointer> != 10 || (all<Pair> & ~17) != 42) return 51;   // clang++ elides braces
+    std::initializer_list<int> three{1, 2, 3};
+    std::initializer_list<Pair> pairs{{1, 2}, {3, 4}};
+    const std::initializer_list<OfInt> made = {1, 2};
+    auto* one = new std::initializer_list<long>{7};
+    return three.size() == 3 && pairs.begin()[1].b == 4 && made.size() == 2 && one->size() == 1 ? 42 : 52;
+}

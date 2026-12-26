@@ -37119,6 +37119,12 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
         return false;
     } else if (constructor_may_be_accessible(*cls, st, scope)) {
         return false;
+    } else if (braced && initializer_list_element(*t, st, scope, registry)) {
+        // It has the array of its elements ([dcl.init.list]/6), or is a copy of another one.
+        UnevaluatedOperandScope unevaluated(scope);
+        const ListConversion made = list_conversion(args, type, st, scope, scope, registry, /*direct=*/true);
+        if (!made.known || made.error || made.rank != kRankIncompat) return false;
+        if (args.children.size() > 1) return true;
     } else if (braced && semantics::is_aggregate_class(cls)) {
         UnevaluatedOperandScope unevaluated(scope);
         const ListConversion made = list_conversion(args, type, st, scope, scope, registry, /*direct=*/true);
