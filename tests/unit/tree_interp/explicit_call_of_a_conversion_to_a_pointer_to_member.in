@@ -1,0 +1,29 @@
+// `c.operator int V::*()`: the conversion-function-id of a call takes every ptr-operator as the declaration does
+// ([class.conv.fct]/1, [dcl.decl.general]/5), `nested-name-specifier *` among them.
+namespace n { struct V { int m; int k; }; template <class T> struct W { T t; }; }
+using n::V;
+struct C {
+    int V::* p;
+    operator int V::*() const { return p; }
+    operator int V::* const*() const { return &p; }
+    operator int n::W<int>::*() const { return &n::W<int>::t; }
+    int own(V v) const { return v.*operator int V::*(); }
+};
+template <class T, class O> int read(const T& c, O o) { return o.*(c.operator int O::*()); }
+template <class T> concept Gives = requires (T t) { t.operator int V::*(); };
+
+int main() {
+    C c{&V::k};
+    const C* q = &c;
+    V v{3, 7};
+    if (v.*(c.operator int V::*()) != 7) return 50;
+    if (v.*(q->operator int n::V::*()) != 7) return 51;
+    if (v.**c.operator int V::* const*() != 7) return 52;
+    n::W<int> w{9};
+    if (w.*(c.operator int n::W<int>::*()) != 9) return 53;
+    if (c.own(v) != 7) return 54;
+    if (read(c, v) != 7) return 55;
+    if (!Gives<C> || Gives<V> || Gives<int>) return 56;
+    auto p = c.operator int V::*();
+    return p == &V::k ? 42 : 57;
+}

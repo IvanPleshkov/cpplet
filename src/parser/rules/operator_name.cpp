@@ -129,7 +129,8 @@ bool conversion_call_pin(const Node& p, std::size_t i, const Node* call) {
     if (prev->kind == NodeKind::ParenGroup) return explicit_call_pin(p, i);   // `(int)operator long()`
     if (prev->kind != NodeKind::TokenPunct) return false;
     if (prev->punct_id == PunctuatorId::Semicolon) return false;
-    if (punct_pins_operator_call(prev->punct_id)) return true;
+    if (punct_pins_operator_call(prev->punct_id) || prev->punct_id == PunctuatorId::DotStar
+        || prev->punct_id == PunctuatorId::ArrowStar) return true;
     if (p.kind == NodeKind::ClassBody || p.kind == NodeKind::NamespaceBody
         || p.kind == NodeKind::Root) return false;
     return expression_frame_call_pin(p, i, call);
@@ -444,6 +445,21 @@ public:
         if (!rep->children.empty()) {
             while (const Node* tail = peek(p, i, alive)) {
                 NodeKind kind;
+                // `s.operator int V::*()`: the class of a pointer to member, whose name folds first.
+                const bool named = tail->kind == NodeKind::NameRef || tail->kind == NodeKind::QualifiedName
+                    || tail->kind == NodeKind::TemplateId;
+                if (named && is_punct(peek(p, i, alive + 1), PunctuatorId::Less)) return {};
+                if (named && is_punct(peek(p, i, alive + 1), PunctuatorId::ScopeResolution)) {
+                    const Node* const star = peek(p, i, alive + 2);
+                    if (!is_punct(star, PunctuatorId::Star)) return {};
+                    auto wrapped = fresh(NodeKind::MemberPointerType, *rep->children[0], *star);
+                    wrapped->children.push_back(std::move(rep->children[0]));
+                    wrapped->children.push_back(deep_copy(*tail));
+                    rep->children[0] = std::move(wrapped);
+                    rep->end_loc = star->end_loc;
+                    alive += 3;
+                    continue;
+                }
                 if (is_punct(tail, PunctuatorId::Star)) kind = NodeKind::PointerType;
                 else if (is_punct(tail, PunctuatorId::Amp)
                          || is_punct(tail, PunctuatorId::LogicalAnd))
