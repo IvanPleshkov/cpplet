@@ -5390,7 +5390,10 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     // call below still uses the DeclModifierList so modifier-
     // dispatch (explicit, …) runs as usual.
     const Node* inner_p = &wrapped;
+    bool of_friend = false;
     if (inner_p->kind == NodeKind::DeclModifierList) {
+        for (const auto& c : inner_p->children)
+            of_friend |= c && c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Friend;
         for (std::size_t i = inner_p->children.size(); i > 0; --i) {
             const Node* c = inner_p->children[i - 1].get();
             if (!c) continue;
@@ -5930,42 +5933,33 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             break;
     }
     if (nm.empty()) return;
+    // The declaration that was made for this one. A friend's is not in the
+    // class: the visit of the `DeclModifierList` moved it to the enclosing
+    // namespace and left it on the class's `hidden_friends` for ADL (CB-114).
+    const auto of_this = [&](const Declaration* c) { return c && c->name == nm && c->ast_node == &inner_decl; };
+    const auto* hit = parent->find_direct(nm);
     Declaration* d = nullptr;
-    if (const auto* hit = parent->find_direct(nm); hit && !hit->empty()) {
-        // #798: the last declaration of this name in `parent` may belong
-        // to a DIFFERENT TU's unnamed namespace — pinning the template
-        // flags on it would describe the wrong entity. Take the last one
-        // this TU can actually see.
-        for (auto it = hit->rbegin(); it != hit->rend(); ++it) {
-            // `template <class U> friend class S;` within `S` is none of its constructors.
-            if (inner_decl.kind == NodeKind::ClassDecl && *it && (*it)->kind != DeclKind::Type) continue;
-            if (decl_visible_in_tu(*it, inner_decl.tu_index)) {
-                d = *it;
-                break;
-            }
-        }
+    if (hit) {
+        const auto it = std::find_if(hit->rbegin(), hit->rend(), of_this);
+        if (it != hit->rend()) d = *it;
     }
-    if (!d) {
-        // Templated friend in a class body: the `DeclModifierList`
-        // visit rerouted the inner Declaration out of `parent` (the
-        // class scope) into the enclosing namespace AND pulled it
-        // out of `by_name`, leaving it on the class's
-        // `hidden_friends` list for ADL routing. Without this
-        // search, `is_template` / `template_decl_node` would never
-        // get pinned on the friend's Declaration — the picker
-        // treats it as a concrete function, fails to deduce U for
-        // `template<U> friend bool operator==(const C&, const
-        // C<U>&)`, and `a == b` falls back to the default
-        // field-wise compare. CB-114.
-        if (parent->owning_decl) {
-            for (Declaration* hf : parent->owning_decl->hidden_friends) {
-                if (hf && hf->name == nm
-                    && hf->ast_node == &inner_decl) {
-                    d = hf;
-                    break;
-                }
-            }
-        }
+    const bool in_class = parent->kind == ScopeKind::Class && parent->owning_decl;
+    if (!d && in_class) {
+        const auto& friends = parent->owning_decl->hidden_friends;
+        const auto it = std::find_if(friends.begin(), friends.end(), of_this);
+        if (it != friends.end()) d = *it;
+    }
+    // Otherwise it declares again what the scope has: the last one that this
+    // TU can see (#798: another TU's unnamed namespace may have the name, too).
+    // A friend declares nothing of the class, whatever member has its name:
+    // `template <class U, class A, class B> friend long operator-(const I<U, A>&,
+    // const I<U, B>&);` beside `I operator-(long) const`, `template <class>
+    // friend class P;` beside a constructor template of `P`.
+    if (!d && hit && !(in_class && of_friend)) {
+        const auto it = std::find_if(hit->rbegin(), hit->rend(), [&](const Declaration* c) {
+            return decl_visible_in_tu(c, inner_decl.tu_index);
+        });
+        if (it != hit->rend()) d = *it;
     }
     if (!d) return;
     // #1229 — a qualified definition only completes a TEMPLATE its owner

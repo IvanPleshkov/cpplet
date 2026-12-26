@@ -1,0 +1,89 @@
+// A template that a class declares a friend is no member: what the class has
+// under its name keeps its own description.  A friend class template beside
+// a constructor template, a friend operator template beside a member one.
+template <class T> class Early {
+    T v;
+    template <class> friend class Early;
+public:
+    explicit Early(T x) : v(x) {}
+    template <class F> Early(const Early<F>& o) : v(o.v + 1) {}
+    T get() const { return v; }
+};
+namespace n {
+template <class T, class E> class Late {
+    T v;
+public:
+    explicit Late(T x) : v(x) {}
+    template <class F> constexpr Late(const Late<F, E>& o) : v(o.v + 1) {}
+    template <class F> int take(const Late<F, E>& o) const { return o.v; }
+    template <class, class> friend class Late;
+    T get() const { return v; }
+};
+}
+template <class T, int N> class Row {
+    int v = N;
+    template <class, int> friend class Row;
+public:
+    template <int K> Row<T, N + K> plus(const Row<T, K>& o) const {
+        Row<T, N + K> r;
+        r.v = v + o.v;
+        return r;
+    }
+    int get() const { return v; }
+};
+
+template <class T> class It {
+    T* p;
+public:
+    explicit It(T* q) : p(q) {}
+    template <class U> It(const It<U>& o) : p(o.p) {}
+    T& operator*() const { return *p; }
+    It operator+(long k) const { return It(p + k); }
+    It operator-(long k) const { return It(p - k); }
+    template <class U> friend It<U> operator+(long k, const It<U>& i);
+    template <class A, class B> friend long operator-(const It<A>& a, const It<B>& b);
+    template <class U> friend class It;
+};
+template <class U> It<U> operator+(long k, const It<U>& i) { return It<U>(i.p + k); }
+template <class A, class B> long operator-(const It<A>& a, const It<B>& b) { return a.p - b.p; }
+
+template <class T> struct Num {
+    int n;
+    bool operator==(int k) const { return n == k; }
+    template <class U> friend bool operator==(const Num<U>& a, const Num<U>& b) { return a.n == b.n; }
+    Num operator+() const { return {n * 2}; }
+    template <class U> friend Num operator+(Num a, U k) { a.n += k; return a; }
+    template <class U> Num add(U k) const { return {n + int(k)}; }
+    template <class U> friend int add(const Num& a, U k) { return a.n - int(k); }
+};
+struct One {
+    int n;
+    int get() const { return n; }
+    template <class U> friend int get(const One& a, U k) { return a.n * k; }
+    int twice(int a) const { return n + a; }
+    template <class U> friend int twice(U, One);
+};
+template <class U> int twice(U u, One a) { return 2 * (u + a.n); }
+
+int main() {
+    Early<short> es(40);
+    Early<long> el(es);
+    if (el.get() != 41) return 50;
+    n::Late<short, int> ls(40);
+    n::Late<int, int> li = ls;
+    if (li.get() != 41 || li.take(ls) != 40) return 51;
+    if (Row<int, 20>().plus(Row<int, 22>()).get() != 42) return 52;
+
+    int a[] = {1, 2, 9, 31};
+    It<int> i(a);
+    It<const int> c = i + 3;
+    if (*(2 + i) != 9 || *c != 31 || *(c - 2) != 2) return 53;
+    if (c - i != 3 || (c - 1) - i != 2) return 54;
+
+    Num<int> x{5}, y{6};
+    if (!(x == 5) || x == y || !(x + 1 == y)) return 55;
+    if ((+y).n != 12 || x.add(5L).n != 10 || add(x, 3L) != 2) return 56;
+    One o{4};
+    if (o.get() != 4 || get(o, 5) != 20 || o.twice(3) != 7 || twice(3, o) != 14) return 57;
+    return 42;
+}
