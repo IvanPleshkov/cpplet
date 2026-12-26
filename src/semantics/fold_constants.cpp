@@ -6664,16 +6664,21 @@ void fold_noexcept_operator_in_instances(InstanceRegistry& registry, SymbolTable
     const Node* root = st.tu_root();
     if (!root) return;
     std::optional<NoexceptIndex> index;
+    // The instances are written, the declarations of the root are not: a function whose own condition
+    // is asked for on the way needs the same index.
+    std::optional<FoldMapWindow> fold_maps;
     for (std::size_t i = from; i < registry.entries().size(); ++i) {
         const auto& inst = registry.entries()[i];
         if (!inst || inst->pruned || !inst->tree) continue;
         Node& tree = *inst->tree;
         if (!holds_instance_noexcept_expr(tree)) continue;
+        if (!fold_maps) fold_maps.emplace(st, "fold_noexcept_operator_in_instances");
         if (!index) index.emplace(*root, &st);
         // Null scope, as `evaluate_if_constexpr_in_registry_tail` reads
         // an instance: nothing inside a substituted copy is bound.
         fold_pending_noexcept(tree, *index, st, nullptr);
     }
+    fold_maps.reset();
     // The translation unit's own tree: a static member's initializer
     // that `fold_intrinsics` inlined from a specialisation
     // (`S<Thr>::v` with `v = noexcept(T())`) arrives substituted. After the
