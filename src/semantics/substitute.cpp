@@ -53,6 +53,20 @@ const Node* member_named_as_a_pack(const Node& n, std::size_t i, const Substitut
     return name && name->kind == NodeKind::NameRef && !name->is_destructor_name && packs.count(name->text) ? name : nullptr;
 }
 
+// Calls `f` with each name that the lambda `le` declares for its body, the parameters and the captures with an
+// initializer: `[](auto... a) { return sizeof...(a); }` in a function with a pack `a` has its own ([basic.scope.param]).
+template <class F>
+void for_each_name_of_lambda(const Node& le, const F& f) {
+    for (const auto& list : le.children) {
+        if (!list || (list->kind != NodeKind::CaptureList && list->kind != NodeKind::ParamList)) continue;
+        for (const auto& n : list->children) {
+            if (!n || n->children.size() < 2) continue;
+            const Node* const name = n->children[list->kind == NodeKind::CaptureList ? 0 : 1].get();
+            if (name && name->kind == NodeKind::NameRef && !name->text.empty()) f(name->text);
+        }
+    }
+}
+
 // Gather every distinct pack name referenced in the pattern. Used
 // to drive parallel-expansion of patterns like
 // `static_cast<Args&&>(args)...` where Args and args are sibling
@@ -72,7 +86,14 @@ void collect_pack_names_in_pattern(
         return;
     }
     if (pattern.kind == NodeKind::PackExpansion || pattern.kind == NodeKind::FoldExpr
-        || pattern.kind == NodeKind::SizeofPack) {
+        || pattern.kind == NodeKind::SizeofPack || (pattern.kind == NodeKind::ParamDecl && pattern.is_pack)) {
+        return;
+    }
+    if (pattern.kind == NodeKind::LambdaExpr) {
+        SubstitutionPackMap in_body = pack_mapping;
+        for_each_name_of_lambda(pattern, [&](std::string_view name) { in_body.erase(name); });
+        for (const auto& c : pattern.children)
+            if (c) collect_pack_names_in_pattern(*c, c->kind == NodeKind::CaptureList ? pack_mapping : in_body, out);
         return;
     }
     for (std::size_t i = 0; i < pattern.children.size(); ++i) {
@@ -420,6 +441,46 @@ std::string_view element_name(std::string_view name, std::size_t i) {
     return *spelled.insert(std::string(name) + '#' + std::to_string(i)).first;
 }
 
+// The pattern of the pack that the parameter `p` declares, `A&&` of `A&&... a`.
+const Node* pattern_of_parameter(const Node& p) {
+    if (p.kind != NodeKind::ParamDecl || p.children.empty() || !p.children[0]) return nullptr;
+    const Node& type = *p.children[0];
+    if (type.kind == NodeKind::PackExpansion) return type.children.empty() ? nullptr : type.children[0].get();
+    return p.is_pack ? &type : nullptr;
+}
+
+// Appends to `list` a parameter for each element of the pack that `p` declares, `int a#0, char a#1` for `A... a` with
+// `int, char` for `A` ([temp.variadic]/5), and maps the name to them in `named`. `names` keeps the names alive.
+// False where the elements are not known.
+bool expand_parameter_pack(const Node& p, Node& list, const SubstitutionMap& mapping, SubstitutionPackMap& named,
+                           std::vector<NodePtr>& names, const InjectedClassNameMap& injected,
+                           const target::TargetInfo& ti, bool& ok) {
+    Node expansion;
+    expansion.kind = NodeKind::PackExpansion;
+    expansion.start_loc = p.start_loc;
+    expansion.end_loc = p.end_loc;
+    expansion.children.push_back(deep_copy(*pattern_of_parameter(p)));
+    const Node* const name = p.children.size() > 1 && p.children[1] && p.children[1]->kind == NodeKind::NameRef
+        && !p.children[1]->text.empty() ? p.children[1].get() : nullptr;
+    std::vector<const Node*> elements;
+    for (NodePtr& type : expand_pack(expansion, mapping, named, injected, ti, ok)) {
+        if (!type || type->kind == NodeKind::PackExpansion) return false;
+        NodePtr element = copy_without_children(p);
+        element->is_pack = false;
+        element->children.push_back(std::move(type));
+        if (name) {
+            NodePtr own = copy_without_children(*name);
+            own->text = element_name(name->text, elements.size());
+            names.push_back(deep_copy(*own));
+            elements.push_back(names.back().get());
+            element->children.push_back(std::move(own));
+        }
+        list.children.push_back(std::move(element));
+    }
+    if (name) named[name->text] = std::move(elements);
+    return true;
+}
+
 // `requires(A... a) { f(a...); }` with `int, char` for `A` is `requires(int a#0, char a#1) { f(a#0, a#1); }`
 // ([temp.variadic]/5). Null without a parameter pack, or where its elements are not known.
 NodePtr walk_requires_with_packs(const Node& re, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
@@ -427,111 +488,109 @@ NodePtr walk_requires_with_packs(const Node& re, const SubstitutionMap& mapping,
     if (re.children.size() != 2 || !re.children[0] || !re.children[1] || re.children[0]->kind != NodeKind::ParenGroup
         || re.children[0]->children.size() != 1 || !re.children[0]->children[0]
         || re.children[0]->children[0]->kind != NodeKind::ParamList) return nullptr;
-    const auto pattern_of = [](const Node& p) -> const Node* {
-        if (p.kind != NodeKind::ParamDecl || p.children.empty() || !p.children[0]) return nullptr;
-        const Node& type = *p.children[0];
-        if (type.kind == NodeKind::PackExpansion) return type.children.empty() ? nullptr : type.children[0].get();
-        return p.is_pack ? &type : nullptr;
-    };
     const Node& written = *re.children[0]->children[0];
     if (std::none_of(written.children.begin(), written.children.end(),
-                     [&](const NodePtr& p) { return p && pattern_of(*p); })) return nullptr;
+                     [&](const NodePtr& p) { return p && pattern_of_parameter(*p); })) return nullptr;
     SubstitutionPackMap named = packs;
     std::vector<NodePtr> names;
-    const auto copy = copy_without_children;
-    NodePtr list = copy(written);
+    NodePtr list = copy_without_children(written);
     for (const NodePtr& p : written.children) {
-        const Node* const pattern = p ? pattern_of(*p) : nullptr;
-        if (!pattern) {
+        if (!p || !pattern_of_parameter(*p))
             list->children.push_back(p ? walk(*p, mapping, named, injected, ti, false, false, ok) : nullptr);
-            continue;
-        }
-        Node expansion;
-        expansion.kind = NodeKind::PackExpansion;
-        expansion.start_loc = p->start_loc;
-        expansion.end_loc = p->end_loc;
-        expansion.children.push_back(deep_copy(*pattern));
-        const Node* const name = p->children.size() > 1 && p->children[1] && p->children[1]->kind == NodeKind::NameRef
-            && !p->children[1]->text.empty() ? p->children[1].get() : nullptr;
-        std::vector<const Node*> elements;
-        for (NodePtr& type : expand_pack(expansion, mapping, named, injected, ti, ok)) {
-            if (!type || type->kind == NodeKind::PackExpansion) return nullptr;
-            NodePtr element = copy(*p);
-            element->is_pack = false;
-            element->children.push_back(std::move(type));
-            if (name) {
-                NodePtr own = copy(*name);
-                own->text = element_name(name->text, elements.size());
-                names.push_back(deep_copy(*own));
-                elements.push_back(names.back().get());
-                element->children.push_back(std::move(own));
-            }
-            list->children.push_back(std::move(element));
-        }
-        if (name) named[name->text] = std::move(elements);
+        else if (!expand_parameter_pack(*p, *list, mapping, named, names, injected, ti, ok)) return nullptr;
     }
-    NodePtr out = copy(re);
-    out->children.push_back(copy(*re.children[0]));
+    NodePtr out = copy_without_children(re);
+    out->children.push_back(copy_without_children(*re.children[0]));
     out->children[0]->children.push_back(std::move(list));
     out->children.push_back(walk(*re.children[1], mapping, named, injected, ti, false, false, ok));
     return out;
 }
 
-// `[&a..., ... b = f(a)] { g(b...); }` with two elements in `a` is
-// `[&a_0, &a_1, b#0 = f(a_0), b#1 = f(a_1)] { g(b#0, b#1); }`: a capture that is a
-// pack expansion is one capture per element ([expr.prim.lambda.capture]/17). Null without such
-// a capture, or where no pack in it is bound.
+// `[&a..., ... b = f(a)](A... c) { g(b..., c...); }` with two elements in `a` and `A` is
+// `[&a_0, &a_1, b#0 = f(a_0), b#1 = f(a_1)](int c#0, char c#1) { g(b#0, b#1, c#0, c#1); }`: a capture that is a
+// pack expansion is one capture per element ([expr.prim.lambda.capture]/17), and so is a parameter. A name that
+// the lambda declares hides a pack of the function. Null where the lambda has nothing of that.
 NodePtr walk_lambda_with_packs(const Node& le, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
                                const InjectedClassNameMap& injected, const target::TargetInfo& ti, bool& ok) {
-    if (le.children.empty() || !le.children[0] || le.children[0]->kind != NodeKind::CaptureList) return nullptr;
+    const auto bound = [&](const Node& pattern) {
+        std::vector<std::string_view> names;
+        collect_pack_names_in_pattern(pattern, packs, names);
+        return !names.empty() && !has_unbound_pack(pattern, mapping, packs, false);
+    };
     const auto expansion_of = [&](const NodePtr& cap) -> const Node* {
         if (!cap || cap->punct_id != PunctuatorId::Ellipsis || cap->children.empty()) return nullptr;
         const Node* const last = cap->children.back().get();
         if (!last || last->kind != NodeKind::PackExpansion || last->children.empty()) return nullptr;
-        std::vector<std::string_view> bound;
-        collect_pack_names_in_pattern(*last->children[0], packs, bound);
-        return bound.empty() ? nullptr : last;
+        std::vector<std::string_view> names;
+        collect_pack_names_in_pattern(*last->children[0], packs, names);
+        return names.empty() ? nullptr : last;
     };
-    const Node& written = *le.children[0];
-    if (std::none_of(written.children.begin(), written.children.end(), expansion_of)) return nullptr;
+    const auto pack_parameter = [&](const NodePtr& p) {
+        const Node* const pattern = p ? pattern_of_parameter(*p) : nullptr;
+        return pattern && bound(*pattern);
+    };
+    bool any = false;
+    for (const NodePtr& list : le.children) {
+        if (!list || (list->kind != NodeKind::CaptureList && list->kind != NodeKind::ParamList)) continue;
+        for (const NodePtr& n : list->children)
+            any = any || (list->kind == NodeKind::CaptureList ? expansion_of(n) != nullptr : pack_parameter(n));
+    }
+    SubstitutionMap own = mapping;
     SubstitutionPackMap named = packs;
+    for_each_name_of_lambda(le, [&](std::string_view name) { any = own.erase(name) + named.erase(name) != 0 || any; });
+    if (!any) return nullptr;
     std::vector<NodePtr> names;
-    NodePtr list = copy_without_children(written);
-    for (const NodePtr& cap : written.children) {
-        const Node* const expansion = expansion_of(cap);
-        if (!expansion) {
-            list->children.push_back(cap ? walk(*cap, mapping, packs, injected, ti, false, false, ok) : nullptr);
+    NodePtr out = copy_without_children(le);
+    for (const NodePtr& part : le.children) {
+        if (part && part->kind == NodeKind::ParamList) {
+            NodePtr list = copy_without_children(*part);
+            for (const NodePtr& p : part->children) {
+                if (!pack_parameter(p))
+                    list->children.push_back(p ? walk(*p, own, named, injected, ti, false, false, ok) : nullptr);
+                else if (!expand_parameter_pack(*p, *list, own, named, names, injected, ti, ok)) return nullptr;
+            }
+            out->children.push_back(std::move(list));
             continue;
         }
-        const Node* const name = cap->children.size() > 1 ? cap->children[0].get() : nullptr;
-        std::vector<const Node*> elements;
-        std::vector<NodePtr> values = expand_pack(*expansion, mapping, packs, injected, ti, ok);
-        if (values.size() == 1 && values[0] && values[0]->kind == NodeKind::PackExpansion) return nullptr;
-        for (NodePtr& value : values) {
-            NodePtr element = copy_without_children(*cap);
-            element->punct_id = PunctuatorId::Invalid;
-            element->text = {};
-            if (name) {
-                NodePtr own = copy_without_children(*name);
-                own->text = element_name(name->text, elements.size());
-                names.push_back(deep_copy(*own));
-                elements.push_back(names.back().get());
-                element->children.push_back(std::move(own));
+        if (!part || part->kind != NodeKind::CaptureList) {
+            out->children.push_back(part ? walk(*part, own, named, injected, ti, false, false, ok) : nullptr);
+            continue;
+        }
+        NodePtr list = copy_without_children(*part);
+        for (const NodePtr& cap : part->children) {
+            const Node* const expansion = expansion_of(cap);
+            if (!expansion) {
+                list->children.push_back(cap ? walk(*cap, mapping, packs, injected, ti, false, false, ok) : nullptr);
+                if (cap && cap->children.size() > 1 && list->children.back()->children.size() > 1)
+                    list->children.back()->children[0] = deep_copy(*cap->children[0]);   // `[a = a + 1]`
+                continue;
             }
-            element->children.push_back(std::move(value));
-            list->children.push_back(std::move(element));
+            const Node* const name = cap->children.size() > 1 ? cap->children[0].get() : nullptr;
+            std::vector<const Node*> elements;
+            std::vector<NodePtr> values = expand_pack(*expansion, mapping, packs, injected, ti, ok);
+            if (values.size() == 1 && values[0] && values[0]->kind == NodeKind::PackExpansion) return nullptr;
+            for (NodePtr& value : values) {
+                NodePtr element = copy_without_children(*cap);
+                element->punct_id = PunctuatorId::Invalid;
+                element->text = {};
+                if (name) {
+                    NodePtr element_own = copy_without_children(*name);
+                    element_own->text = element_name(name->text, elements.size());
+                    names.push_back(deep_copy(*element_own));
+                    elements.push_back(names.back().get());
+                    element->children.push_back(std::move(element_own));
+                }
+                element->children.push_back(std::move(value));
+                list->children.push_back(std::move(element));
+            }
+            if (values.empty()) {   // It says still that the closure of the template is not this one.
+                list->children.push_back(copy_without_children(*cap));
+                list->children.back()->text = {};
+            }
+            if (name) named[name->text] = std::move(elements);
         }
-        if (values.empty()) {   // It says still that the closure of the template is not this one.
-            list->children.push_back(copy_without_children(*cap));
-            list->children.back()->text = {};
-        }
-        if (name) named[name->text] = std::move(elements);
+        out->children.push_back(std::move(list));
     }
-    NodePtr out = copy_without_children(le);
-    out->children.push_back(std::move(list));
-    for (std::size_t i = 1; i < le.children.size(); ++i)
-        out->children.push_back(le.children[i] ? walk(*le.children[i], mapping, named, injected, ti, false, false, ok)
-                                               : nullptr);
     return out;
 }
 

@@ -1,0 +1,48 @@
+// [temp.variadic]/5: `[](A... b) { … }` in a template with the pack `A` has a parameter for each
+// element, in every instance.
+template <class... A> int sum(A... a) { return [](A... b) { return (b + ... + 0) * 10 + (int)sizeof...(b); }(a...); }
+template <class... A> int by_reference(A... a) { auto l = [](A&... b) { ((b += 1), ...); }; l(a...); return (a + ... + 0); }
+template <class... A> int by_const_reference(A... a) { return [](const A&... b) { return (b * ... * 1); }(a...); }
+template <class... A> int forwarded(A&&... a) { return [](A&&... b) { ((b += 1), ...); return (b + ... + 0); }(static_cast<A&&>(a)...); }
+template <class... A> int between(A... a) { return [](int x, A... b, int y) { return x * 100 + (b + ... + 0) * 10 + y; }(1, a..., 2); }
+template <class... A> int without_a_name(A...) { return [](A...) { return sizeof...(A); }(A()...); }
+template <class... A> auto returned() { return [](A*... b) { return (*b + ... + 0); }; }
+template <class... A> int converted() { int (*p)(A...) = [](A... b) { return (b + ... + 0); }; return p(A(1)...); }
+template <class... A> int with_captures(A... a) { return [&, ...c = a + 1](A... b) { return ((a * b) + ... + 0) * 10 + (c + ... + 0); }(a...); }
+template <class... A> int nested(A... a) { return [](A... b) { return [=](A... c) { return ((b - c) + ... + 1); }(b...); }(a...); }
+template <int... I> int of_values() { return [](decltype(I)... b) { return ((b * I) + ... + 0); }(I...); }
+template <class R, class... A> R call(R (*f)(A...), A... a) { return [f](A... b) -> decltype(f(b...)) { return f(b...); }(a...); }
+template <class A, class... B> int recursive(A a, B... b) {
+    return [](A x, B... y) { if constexpr (sizeof...(y) == 0) return x; else return x + recursive(y...); }(a, b...);
+}
+template <class... A> struct Class {
+    int n;
+    Class(A... a) : n([](A... b) { return (b + ... + 0); }(a...)) {}
+    static int member(A... a) { return [](A... b) { return (b + ... + 0); }(a...); }
+    template <class... B> static int both(A... a, B... b) {
+        return [](A... c, B... d) { return (c + ... + 0) * 10 + (d + ... + 0); }(a..., b...);
+    }
+};
+int minus(int a, int b) { return a - b; }
+
+int main() {
+    if (sum(2, 3) != 52 || sum(2) != 21 || sum() != 0) return 50;
+    if (by_reference(2, 3) != 7 || by_reference() != 0) return 51;
+    if (by_const_reference(2, 3L) != 6) return 52;
+    int x = 2;
+    if (forwarded(x, 3) != 7 || x != 3) return 53;
+    if (between(2, 3) != 152 || between() != 102) return 54;
+    if (without_a_name(1, 'a') != 2 || without_a_name() != 0) return 55;
+    int y = 4;
+    if (returned<int, int>()(&x, &y) != 7) return 56;
+    if (converted<int, int>() != 2) return 57;
+    if (with_captures(2, 3) != 137) return 58;
+    if (nested(2, 3) != 1) return 59;
+    if (of_values<2, 3>() != 13) return 60;
+    if (call(minus, 5, 3) != 2) return 61;
+    if (recursive(1, 2, 3) != 6) return 62;
+    if (Class<int, int>(2, 3).n != 5 || Class<>().n != 0) return 63;
+    if (Class<int, int>::member(2, 3) != 5) return 64;
+    if (Class<int, int>::both<int>(2, 3, 4) != 54) return 65;
+    return 42;
+}

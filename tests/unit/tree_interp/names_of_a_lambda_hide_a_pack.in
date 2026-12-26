@@ -1,0 +1,33 @@
+// [basic.scope.block]: a parameter or an init-capture of a lambda hides a pack of the function around it.
+template <class... A> int own_pack(A... a) { auto l = [](auto... a) { return sizeof...(a); }; return l(1, 2, 3) * 10 + l(a...); }
+template <class... A> int own_fold(A... a) { auto l = [](auto... a) { return (a + ... + 0); }; return l(1, 2, 3) * 10 + (a + ... + 0); }
+template <class... A> int same_types(A... a) { return [](A... a) { return (a + ... + 0) * 10 + sizeof...(a); }(a...); }
+template <class... A> int twice(A... a) {
+    return [](auto... a) { auto m = [](auto... a) { return sizeof...(a); }; return m(1) * 10 + sizeof...(a); }(1, 2, a...);
+}
+template <class... A> int no_pack(A... a) { return ([](auto a) { return a + 1; }(a) + ...); }
+template <class... A> int its_type(A... a) { return ([](A a) { return a + 1; }(a) + ...); }
+template <class... A> int captured(A... a) { return ([a = a * 2] { return a + 1; }() + ...); }
+template <class... A> int captured_twice(A... a) { return ([a = a * 2] { return [a = a + 1] { return a; }(); }() + ...); }
+template <class... A> int by_reference(A... a) { return ([&a = a] { return ++a; }() + ...) * 10 + (a + ...); }
+template <class... A> int one(A... a) { auto l = [a = 5] { return a; }; return l() + (a + ... + 0); }
+template <class... A> struct Class {
+    static int f(A... a) { return [](auto... a) { return sizeof...(a); }(1, 2, 3) * 10 + sizeof...(a); }
+    template <class X> static int g(X x, A... a) { return [](auto... a) { return sizeof...(a); }(x, a..., a...); }
+};
+
+int main() {
+    if (own_pack(2, 3) != 32) return 50;
+    if (own_fold(2, 3) != 65) return 51;
+    if (same_types(2, 3) != 52) return 52;
+    if (twice(2, 3) != 14) return 53;
+    if (no_pack(2, 3) != 7) return 54;
+    if (its_type(2, 3) != 7) return 55;
+    if (captured(2, 3) != 12) return 56;
+    if (captured_twice(2, 3) != 12) return 57;
+    if (by_reference(2, 3) != 77) return 58;
+    if (one(2, 3) != 10) return 59;
+    if (Class<int, int>::f(2, 3) != 32) return 60;
+    if (Class<int, int>::g(1, 2, 3) != 5) return 61;
+    return 42;
+}
