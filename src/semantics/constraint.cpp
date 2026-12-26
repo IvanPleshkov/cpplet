@@ -4715,14 +4715,15 @@ bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
         }
     }
     if (!inferred && !tree_has_dependent_name_ref(*operand)) {
+        // The type of a call is that of a function of the name, which may not take these operands.
+        const Node& expression = *ast_helpers::peel_parens(operand);
         inferred = semantics::sizeof_expression_type(*operand, st, scope);
-        if (inferred) operand = inferred.get();
-        else if (operand->kind == NodeKind::CallExpr || operand->kind == NodeKind::BinaryOp
-                 || operand->kind == NodeKind::UnaryOp || operand->kind == NodeKind::MemberAccess
-                 || operand->kind == NodeKind::PostfixUnaryOp
-                 || operand->kind == NodeKind::SubscriptExpr) {
-            if (!expression_well_formed(*operand, st, scope)) return false;
+        if (is_an_operation(expression) || (!inferred && expression.kind == NodeKind::SubscriptExpr)) {
+            const long waited_before = class_requests_waited_for();
+            if (!expression_well_formed(expression, st, scope)) return false;
+            if (class_requests_waited_for() != waited_before) return true;   // not known yet
         }
+        if (inferred) operand = inferred.get();
     }
     // `sizeof(member_t<T>)` with `template <class T> using member_t = decltype(dv<W<T>&>().f());`
     if (!inferred && (operand->kind == NodeKind::DecltypeExpr || operand->kind == NodeKind::TemplateId)
@@ -5824,6 +5825,12 @@ ConstraintResult evaluate_constraint(const Node& expr,
         SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
         const bool known = sub.ok && sub.tree && !tree_has_dependent_name_ref(*sub.tree);
         if (known && names_missing_member(*sub.tree, st, scope)) return {false, &expr, false};
+        // Nor is it where a `sizeof` in it has no value.
+        if (known) {
+            const NodePtr sizes = deep_copy(*sub.tree);
+            if (!fold_sizeof_in_place(*sizes, st, parameter_scope_of_atom(expr, mapping, pack_mapping, st, scope),
+                                      mapping, pack_mapping)) return {false, &expr, false};
+        }
         auto r = evaluate_constraint(*expr.children[0], mapping,
                                        pack_mapping, st, scope);
         // `!V::k` with an `int k`: the operand is no constraint, `!` makes it a `bool`. For an

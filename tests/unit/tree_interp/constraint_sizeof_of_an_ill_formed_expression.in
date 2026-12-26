@@ -1,0 +1,62 @@
+// `sizeof(dv<T>().f(1)) == 4` as a constraint is one atom: where the operand is ill-formed for `T` the atom is not
+// satisfied, whatever stands around the `sizeof` in it ([temp.constr.atomic]/3), `!` included.
+template <class T> T&& dv() noexcept;
+
+struct One { int f(int); int operator+(int); int operator!(); int k; };
+struct Several { int f(int) &; short f(int) &&; int operator+(int) &; int operator+(int) &&; int operator!() &; };
+struct Volatile { int f(int) volatile; int operator+(int) volatile; int operator!() volatile; };
+struct Nothing {};
+struct Void { void f(int); void operator+(int); void operator!(); };
+template <class T> struct Late { int f(T); int operator+(T); int operator!(); };   // nobody else asks for an instance
+
+template <class T> concept Call = sizeof(dv<T>().f(1)) == 4;
+template <class T> concept Sum = sizeof(dv<T>() + 1) == 4;
+template <class T> concept Not = sizeof(!dv<T>()) == 4;
+template <class T> concept All = Call<T> && Sum<T> && Not<T>;
+template <class T> concept Any = Call<T> || Sum<T> || Not<T>;
+template <class T> concept Unequal = !(sizeof(dv<T>().f(1)) == 1);
+template <class T> concept UnequalSum = !(sizeof(dv<T>() + 1) == 1);
+template <class T> concept NotBoth = !(sizeof(dv<T>().f(1)) == 1 && sizeof(T) > 100);
+template <class T> concept NotOne = !(sizeof(T) > 100 || sizeof(!dv<T>()) == 1);
+template <class T> concept Conjunction = (sizeof(dv<T>().f(1)) > 0) && sizeof(T) >= 1;
+template <class T> concept Disjunction = (sizeof(dv<T>().f(1)) > 0) || sizeof(T) >= 1;
+template <class T> concept Nested = requires { requires sizeof(dv<T>().f(1)) >= 1; };
+template <class T> concept NestedNot = requires (T t) { requires !(sizeof(dv<T>() + 1) == sizeof(char)); };
+template <class T> concept Outer = Call<T>;
+template <class T> concept NotOuter = !Call<T>;   // `Call<T>` has a value, false
+template <class T> concept Later = sizeof(dv<T>().f(1)) == 4 && sizeof(dv<T>() + 1) == 4;
+
+template <class T> int pick(T&&) { return 1; }
+template <class T> requires (sizeof(dv<T>().f(1)) >= 2) int pick(T&&) { return 2; }
+template <class T> int unlike(T&&) { return 1; }
+template <class T> requires (!(sizeof(dv<T>() + 1) == 1)) int unlike(T&&) { return 2; }
+
+// Of a class that is named by the constraint alone.
+template <class T> int made(T) requires (sizeof(dv<const Late<T>&>().f(1)) == 4) { return 1; }
+template <class T> int made(T) requires (sizeof(dv<Late<T>&>().f(1)) == 4) { return 2; }
+template <class T> int unmade(T) requires (!(sizeof(dv<const Late<T>&>() + 1) == 4)) { return 1; }
+int unmade(...) { return 2; }
+template <class T> concept OfLate = requires { requires sizeof(!dv<const Late<T>&>()) == 4; };
+template <class T> concept Cast = sizeof((int)dv<T>()) == 4;
+template <class T> concept Element = sizeof(dv<T>()[1]) >= 1;
+
+int main() {
+    if (!All<One> || !All<One&> || Any<const One> || Any<const One&> || Any<volatile One&>) return 50;
+    if (!Call<Several&> || Call<Several> || Any<const Several&> || Any<const Several>) return 51;
+    if (!All<Volatile&> || !All<volatile Volatile&> || Any<const Volatile&>) return 52;
+    if (Any<Nothing> || Call<int> || Call<Void> || !Sum<int> || Not<Void>) return 53;
+    if (!Unequal<One&> || Unequal<const One&> || Unequal<Nothing> || Unequal<int> || Unequal<Void&>) return 54;
+    if (!UnequalSum<One&> || UnequalSum<const One&> || UnequalSum<volatile One&> || !UnequalSum<int>) return 55;
+    if (!NotBoth<One> || NotBoth<const One> || !NotOne<One> || NotOne<const One> || NotOne<Nothing>) return 56;
+    if (!Conjunction<One> || Conjunction<const One> || !Disjunction<One> || !Disjunction<const One>) return 57;
+    if (!Nested<One&> || Nested<const One&> || !NestedNot<One&> || NestedNot<const One&> || NestedNot<Nothing>) return 58;
+    if (!Outer<One> || Outer<const One> || NotOuter<One> || !NotOuter<const One> || !NotOuter<Nothing>) return 59;
+    if (!Later<Late<int>&> || Later<const Late<long>&> || !Unequal<Late<char>&> || Unequal<const Late<short>&>) return 60;
+    One one;
+    const One fixed{};
+    if (pick(one) != 2 || pick(fixed) != 1 || pick(Nothing()) != 1) return 61;
+    if (unlike(one) != 2 || unlike(fixed) != 1 || unlike(3) != 2) return 62;
+    if (made(1.5) != 2 || unmade(2.5f) != 2 || OfLate<int*> || OfLate<unsigned>) return 63;
+    if (Cast<One> || !Cast<char&> || Element<One> || !Element<int*> || Element<int>) return 64;
+    return 42;
+}

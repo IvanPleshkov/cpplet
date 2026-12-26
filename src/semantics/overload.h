@@ -1088,6 +1088,8 @@ bool type_provably_ill_formed(const Node& type, SymbolTable& st,
 // `A::B::m` provably names nothing that is wanted there. Asks for an instance only when what
 // the class template declares does not settle it.
 bool names_no_member(const Node& name, MemberWanted wanted, SymbolTable& st, const Scope* scope);
+// Is `e` a call, an operator, a member access or a cast, and so neither a name nor what may be read as a type?
+bool is_an_operation(const Node& e);
 // #2135 — the same oracle on a PATTERN under bindings (a partial
 // specialisation's argument with its matched mapping): only what the
 // pattern itself writes is judged, never a bound argument.

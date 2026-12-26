@@ -9193,6 +9193,21 @@ bool type_provably_ill_formed(const Node& type, SymbolTable& st, const Scope* sc
                                  SubstitutionPackMap{}, st, scope, nullptr, wanted);
 }
 
+bool is_an_operation(const Node& e) {
+    const Node& bare = *ast_helpers::peel_parens(&e);
+    switch (bare.kind) {
+        case NodeKind::CallExpr: case NodeKind::BinaryOp: case NodeKind::UnaryOp: case NodeKind::PostfixUnaryOp:
+        case NodeKind::MemberAccess: case NodeKind::CommaExpr: case NodeKind::TernaryExpr: case NodeKind::NamedCast:
+        case NodeKind::CastExpr: case NodeKind::NewExpr:
+            return true;
+        case NodeKind::SubscriptExpr:   // `T[2]` is one too
+            return !bare.children.empty() && bare.children[0]
+                && (is_an_operation(*bare.children[0]) || semantics::names_a_variable(*bare.children[0]));
+        default:
+            return false;
+    }
+}
+
 bool names_no_member(const Node& name, MemberWanted wanted, SymbolTable& st, const Scope* scope) {
     return qualified_member_provably_missing(name, {}, {}, st, scope, nullptr, wanted);
 }
