@@ -209,6 +209,30 @@ public:
 };
 template<class T> single_view(T) -> single_view<T>;
 
+// [range.iota.view]/1: the difference of two integers is of a wider type.
+template<class W> struct __iota_diff { using type = iter_difference_t<W>; };
+template<class W> requires is_integral_v<W> && (sizeof(iter_difference_t<W>) <= sizeof(W))
+struct __iota_diff<W> {
+    using type = conditional_t<(sizeof(W) < sizeof(int)), int, conditional_t<(sizeof(W) < sizeof(long)), long, long long>>;
+};
+template<class W> using __iota_diff_t = typename __iota_diff<W>::type;
+template<class I>
+concept __decrementable = incrementable<I> && requires(I i) {
+    { --i } -> same_as<I&>;
+    { i-- } -> same_as<I>;
+};
+template<class I>
+concept __advanceable = __decrementable<I> && totally_ordered<I> && requires(I i, const I j, const __iota_diff_t<I> n) {
+    { i += n } -> same_as<I&>;
+    { i -= n } -> same_as<I&>;
+    I(j + n);
+    I(n + j);
+    I(j - n);
+    { j - j } -> convertible_to<__iota_diff_t<I>>;
+};
+template<class W> struct __iota_category {};
+template<class W> requires incrementable<W> struct __iota_category<W> { using iterator_category = input_iterator_tag; };
+
 // https://en.cppreference.com/w/cpp/ranges/iota_view
 template<class W, class Bound = unreachable_sentinel_t>
 class iota_view : public view_interface<iota_view<W, Bound>> {
@@ -218,20 +242,45 @@ public:
     iota_view() = default;
     constexpr explicit iota_view(W v) : value_(v), bound_() {}
     constexpr iota_view(W v, Bound b) : value_(v), bound_(b) {}
-    class iterator {
+    class iterator : public __iota_category<W> {
         W cur_;
     public:
-        using iterator_concept = random_access_iterator_tag;
+        using iterator_concept = conditional_t<__advanceable<W>, random_access_iterator_tag,
+            conditional_t<__decrementable<W>, bidirectional_iterator_tag,
+                conditional_t<incrementable<W>, forward_iterator_tag, input_iterator_tag>>>;
         using value_type = W;
-        using difference_type = iter_difference_t<W>;
-        constexpr iterator() = default;
+        using difference_type = __iota_diff_t<W>;
+        constexpr iterator() requires default_initializable<W> = default;
         constexpr explicit iterator(W v) : cur_(v) {}
-        constexpr W operator*() const noexcept { return cur_; }
+        constexpr W operator*() const noexcept(is_nothrow_copy_constructible_v<W>) { return cur_; }
+        constexpr W operator[](difference_type n) const requires __advanceable<W> { return W(cur_ + n); }
         constexpr iterator& operator++() { ++cur_; return *this; }
-        constexpr iterator operator++(int) { auto t = *this; ++cur_; return t; }
-        constexpr iterator& operator--() { --cur_; return *this; }
-        constexpr iterator operator--(int) { auto t = *this; --cur_; return t; }
-        friend constexpr bool operator==(const iterator&, const iterator&) = default;
+        constexpr void operator++(int) { ++cur_; }
+        constexpr iterator operator++(int) requires incrementable<W> { auto t = *this; ++cur_; return t; }
+        constexpr iterator& operator--() requires __decrementable<W> { --cur_; return *this; }
+        constexpr iterator operator--(int) requires __decrementable<W> { auto t = *this; --cur_; return t; }
+        constexpr iterator& operator+=(difference_type n) requires __advanceable<W> { cur_ = W(cur_ + n); return *this; }
+        constexpr iterator& operator-=(difference_type n) requires __advanceable<W> { cur_ = W(cur_ - n); return *this; }
+        friend constexpr bool operator==(const iterator& x, const iterator& y) requires equality_comparable<W> {
+            return x.cur_ == y.cur_;
+        }
+        friend constexpr bool operator<(const iterator& x, const iterator& y) requires totally_ordered<W> {
+            return x.cur_ < y.cur_;
+        }
+        friend constexpr bool operator>(const iterator& x, const iterator& y) requires totally_ordered<W> { return y < x; }
+        friend constexpr bool operator<=(const iterator& x, const iterator& y) requires totally_ordered<W> { return !(y < x); }
+        friend constexpr bool operator>=(const iterator& x, const iterator& y) requires totally_ordered<W> { return !(x < y); }
+        friend constexpr auto operator<=>(const iterator& x, const iterator& y)
+            requires totally_ordered<W> && three_way_comparable<W> { return x.cur_ <=> y.cur_; }
+        friend constexpr iterator operator+(iterator i, difference_type n) requires __advanceable<W> { i += n; return i; }
+        friend constexpr iterator operator+(difference_type n, iterator i) requires __advanceable<W> { i += n; return i; }
+        friend constexpr iterator operator-(iterator i, difference_type n) requires __advanceable<W> { i -= n; return i; }
+        friend constexpr difference_type operator-(const iterator& x, const iterator& y) requires __advanceable<W> {
+            if constexpr (is_integral_v<W>)
+                return static_cast<difference_type>(static_cast<difference_type>(x.cur_) - static_cast<difference_type>(y.cur_));
+            else
+                return x.cur_ - y.cur_;
+        }
     };
     class sentinel { Bound bound_; public: sentinel() = default; constexpr explicit sentinel(Bound b) : bound_(b) {} };
     constexpr iterator begin() const { return iterator{value_}; }

@@ -1,0 +1,58 @@
+// [range.iota.iterator]: the category follows what the type can do, and a random access iterator has all
+// its operations. [move.iterator]: so does the one of a random access iterator.
+#include <ranges>
+#include <iterator>
+#include <vector>
+#include <list>
+#include <type_traits>
+
+struct Step {   // incrementable only
+    int at = 0;
+    using difference_type = int;
+    Step& operator++() { ++at; return *this; }
+    Step operator++(int) { Step s = *this; ++at; return s; }
+    bool operator==(const Step&) const = default;
+};
+
+int main() {
+    auto r = std::views::iota(3, 10);
+    using R = decltype(r);
+    using I = decltype(r.begin());
+    static_assert(std::random_access_iterator<I>);
+    static_assert(!std::contiguous_iterator<I>);
+    static_assert(std::ranges::random_access_range<R>);
+    static_assert(std::random_access_iterator<decltype(std::views::iota(0L).begin())>);
+    static_assert(std::is_signed_v<std::iter_difference_t<I>> && sizeof(std::iter_difference_t<I>) > sizeof(int));
+    using S = std::ranges::iterator_t<std::ranges::iota_view<Step>>;
+    static_assert(std::forward_iterator<S>);
+    static_assert(!std::bidirectional_iterator<S>);
+
+    I i = r.begin();
+    if (*i != 3) return 50;
+    if (i[4] != 7) return 51;
+    if (*(i + 2) != 5 || *(2 + i) != 5) return 52;
+    i += 5;
+    if (*i != 8) return 53;
+    i -= 2;
+    if (*i != 6) return 54;
+    if (*(i - 1) != 5) return 55;
+    if (i - r.begin() != 3 || r.begin() - i != -3) return 56;
+    if (!(r.begin() < i) || i < r.begin() || !(i > r.begin()) || !(i >= i) || !(i <= i)) return 57;
+    if ((r.begin() <=> i) >= 0) return 58;
+    if (*i-- != 6 || *i != 5 || *--i != 4 || *i++ != 4 || *++i != 6) return 59;
+
+    std::vector<int> v{1, 2, 3, 4};
+    using M = std::move_iterator<std::vector<int>::iterator>;
+    static_assert(std::random_access_iterator<M>);
+    static_assert(!std::contiguous_iterator<M>);
+    static_assert(std::is_same_v<std::iter_reference_t<M>, int&&>);
+    static_assert(std::bidirectional_iterator<std::move_iterator<std::list<int>::iterator>>);
+    static_assert(!std::random_access_iterator<std::move_iterator<std::list<int>::iterator>>);
+    M m = std::make_move_iterator(v.begin());
+    if (m[2] != 3 || *(m + 3) != 4 || *(1 + m) != 2) return 60;
+    m += 3;
+    if (*m != 4 || *(m - 2) != 2) return 61;
+    m -= 1;
+    if (*m != 3 || m - std::make_move_iterator(v.begin()) != 2) return 62;
+    return 42;
+}

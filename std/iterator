@@ -559,27 +559,43 @@ template<class Container, class Iter>
 constexpr insert_iterator<Container> inserter(Container& x, Iter i) { return insert_iterator<Container>(x, typename Container::iterator(i)); }
 
 // https://en.cppreference.com/w/cpp/iterator/move_iterator
+// [move.iterator]: what the iterator below is, but never contiguous.
+template<class Iterator> struct __move_iterator_concept { using type = input_iterator_tag; };
+template<class Iterator> requires forward_iterator<Iterator> && (!bidirectional_iterator<Iterator>)
+struct __move_iterator_concept<Iterator> { using type = forward_iterator_tag; };
+template<class Iterator> requires bidirectional_iterator<Iterator> && (!random_access_iterator<Iterator>)
+struct __move_iterator_concept<Iterator> { using type = bidirectional_iterator_tag; };
+template<class Iterator> requires random_access_iterator<Iterator>
+struct __move_iterator_concept<Iterator> { using type = random_access_iterator_tag; };
 template<class Iterator>
 class move_iterator {
     Iterator current;
 public:
     using iterator_type = Iterator;
+    using iterator_concept = typename __move_iterator_concept<Iterator>::type;
     using value_type = typename iterator_traits<Iterator>::value_type;
     using difference_type = typename iterator_traits<Iterator>::difference_type;
     using pointer = Iterator;
-    using reference = value_type&&;
-    using iterator_category = typename iterator_traits<Iterator>::iterator_category;
+    using reference = iter_rvalue_reference_t<Iterator>;
+    using iterator_category = conditional_t<
+        is_convertible_v<typename iterator_traits<Iterator>::iterator_category, random_access_iterator_tag>,
+        random_access_iterator_tag, typename iterator_traits<Iterator>::iterator_category>;
 
     constexpr move_iterator() : current() {}
     constexpr explicit move_iterator(Iterator i) : current(i) {}
     template<class U> constexpr move_iterator(const move_iterator<U>& u) : current(u.base()) {}
 
     constexpr Iterator base() const { return current; }
-    constexpr reference operator*() const { return static_cast<reference>(*current); }
+    constexpr reference operator*() const { return ranges::iter_move(current); }
+    constexpr reference operator[](difference_type n) const { return ranges::iter_move(current + n); }
     constexpr move_iterator& operator++() { ++current; return *this; }
     constexpr move_iterator operator++(int) { auto t = *this; ++current; return t; }
     constexpr move_iterator& operator--() { --current; return *this; }
     constexpr move_iterator operator--(int) { auto t = *this; --current; return t; }
+    constexpr move_iterator operator+(difference_type n) const { return move_iterator(current + n); }
+    constexpr move_iterator operator-(difference_type n) const { return move_iterator(current - n); }
+    constexpr move_iterator& operator+=(difference_type n) { current += n; return *this; }
+    constexpr move_iterator& operator-=(difference_type n) { current -= n; return *this; }
 };
 // https://en.cppreference.com/w/cpp/iterator/make_move_iterator
 template<class Iter> constexpr move_iterator<Iter> make_move_iterator(Iter i) { return move_iterator<Iter>(i); }
