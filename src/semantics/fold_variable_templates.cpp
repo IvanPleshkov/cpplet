@@ -2451,15 +2451,12 @@ void name_types_given_to_called_templates(Node& n, SymbolTable& st) {
     for (const NodePtr& c : n.children) if (c) name_types_given_to_called_templates(*c, st);
 }
 
-// Has the template, beside its partial specialization `picked`, one without parameters?
-bool explicit_specialization_beside(const SymbolTable& st, const Declaration& primary, const Declaration& picked) {
-    const auto without_parameters = [](const Declaration& d) {
-        const Node* const td = d.template_decl_node;
-        return td && !td->children.empty() && td->children[0] && td->children[0]->children.empty();
-    };
+// Has the template a specialization beside `picked`, a partial one?
+bool specialization_beside(const SymbolTable& st, const Declaration& primary, const Declaration& picked) {
+    const Node* const td = picked.template_decl_node;
     const auto& specs = st.specializations_of(&primary);
-    return !without_parameters(picked)
-        && std::any_of(specs.begin(), specs.end(), [&](const Declaration* d) { return d && without_parameters(*d); });
+    return !(td && !td->children.empty() && td->children[0] && td->children[0]->children.empty())
+        && std::any_of(specs.begin(), specs.end(), [&](const Declaration* d) { return d && d != &picked; });
 }
 
 // Is there a call in `n` of a function that no lookup has found yet in an instance:
@@ -2642,8 +2639,8 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     if (spec_match.spec && spec_match.spec->ast_node
         && !first_match_guessed) {
         // `S<Id<int>::type>` with `U = In<sizeof(T)>`: `S<T, In<N>>` matches the arguments as
-        // written, `template <> struct S<int>` only their values.
-        if (values_exposed || !explicit_specialization_beside(*maps.st, *primary, *spec_match.spec)
+        // written, `template <> struct S<int>` and `S<T, In<4>>` only their values.
+        if (values_exposed || !specialization_beside(*maps.st, *primary, *spec_match.spec)
             || std::none_of(requested.begin(), requested.end(), [&](const Node* r) {
                    return r && !any_dependent_name_ref(*r) && nested_nttp_arg_wants_evaluation(*r, *maps.ti, 0);
                }))
@@ -2816,6 +2813,15 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         select_specialization(*maps.st, *primary, evaluated, enclosing);
     guessed = undecided_alias_pick_count() != undecided_again;
     values_exposed = false;
+    // `S<T, In<N>>` matches `In<(P<W<int>> ? 3 : 4)>`, and `S<T, In<4>>` may once there is a `W<int>`.
+    if (again.spec && again.spec->ast_node && !guessed && !(maps.st->instance_registry() && maps.st->instance_registry()->root_ast())
+        && specialization_beside(*maps.st, *primary, *again.spec)
+        && std::any_of(evaluated.begin(), evaluated.end(), [&](const Node* r) {
+               return r && !any_dependent_name_ref(*r) && nested_nttp_arg_wants_evaluation(*r, *maps.ti); })) {
+        maps.settled_picks[fingerprint] = TargetMaps::Settled::Undecided;
+        if (decided) *decided = false;
+        return FoldSpecPick::Undecided;
+    }
     if (again.spec && again.spec->ast_node && !guessed) {
         maps.settled_picks.erase(fingerprint);
         spec_match = std::move(again);

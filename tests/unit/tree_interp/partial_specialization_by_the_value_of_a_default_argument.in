@@ -1,0 +1,27 @@
+// A partial specialization that matches the arguments as they are written, `S<T, In<N>>`, is not the
+// one to take where another one matches their values, `S<T, In<4>>` ([temp.spec.partial.match]).
+struct D {}; template <class T> struct Bx { T t; }; template <int N> struct In {};
+template <class T> concept Ptr = requires(T t) { *t; };
+template <class T, class U = In<Ptr<T> ? 3 : 4>> struct S0 { static constexpr int v = 1; };
+template <class T> struct S0<T, In<4>> { static constexpr int v = 2; };
+template <class T, class U = In<Ptr<T> ? 3 : 4>> struct S1 { static constexpr int v = 1; };
+template <class T> struct S1<T, In<4>> { static constexpr int v = 2; };
+template <class T, int N> struct S1<T, In<N>> { static constexpr int v = 4; };
+template <class T, class U = In<sizeof(T) == 4 ? 3 : 4>> struct S2 { static constexpr int v = 1; };
+template <class T> struct S2<T, In<4>> { static constexpr int v = 2; };
+template <class T, int N> struct S2<T, In<N>> { static constexpr int v = 4; };
+int main() {
+    if (S0<Bx<D>>::v != 2) return 50;
+    if (S0<Bx<int>>::v != 2) return 51;
+    if (S0<D>::v != 2) return 52;
+    if (S1<D>::v != 2) return 53;
+    if (S1<Bx<D>>::v != 2) return 54;
+    if (S1<Bx<int>>::v != 2) return 55;
+    if (S1<char>::v != 2) return 56;
+    if (S1<int*>::v != 4) return 57;
+    if (S2<char>::v != 2) return 58;
+    if (S2<int>::v != 4) return 59;
+    if (S2<Bx<D>>::v != 2) return 60;
+    if (S2<Bx<int>>::v != 4) return 61;
+    return 42;
+}
