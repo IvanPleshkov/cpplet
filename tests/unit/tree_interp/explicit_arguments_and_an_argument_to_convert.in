@@ -1,0 +1,91 @@
+// `b::f<int>(1)` for `template <class T> int f(E<T>)`: the function is the one of `b`, and the
+// class `E<int>`, which nothing else names, says that the argument converts.
+namespace a {
+template <class T> struct F { F(T) {} };
+template <class T> int one(F<T>) { return 2; }
+template <class T> int f(F<T>) { return 2; }
+template <class T> int f(...) { return 4; }
+}  // namespace a
+namespace b {
+template <class T> struct E {
+    T v;
+    E(T n) : v(n) {}
+};
+template <class T> int one(E<T> e) { return 10 + e.v; }
+template <class T> int f(E<T> e) { return 20 + e.v; }
+template <class T> int f(...) { return 5; }
+template <class T> int g(const E<T>& e) { return 30 + e.v; }
+template <class T> int g(...) { return 5; }
+template <class T> int h(E<T>* p) { return p ? 6 : 7; }
+template <class T> int h(...) { return 5; }
+int inside() { return f<short>(1); }
+inline namespace c {
+template <class T> int k(E<T> e) { return 40 + e.v; }
+template <class T> int k(...) { return 5; }
+}  // namespace c
+}  // namespace b
+namespace d = b;
+template <class T> struct G { explicit G(T) {} };
+template <class T> int e(G<T>) { return 3; }
+template <class T> int e(...) { return 5; }
+template <class T> struct U;   // never defined
+template <class T> int u(U<T>*) { return 3; }
+template <class T> int u(...) { return 5; }
+struct A {
+    template <class T> static int f(a::F<T>) { return 2; }
+    template <class T> static int f(...) { return 4; }
+};
+struct B {
+    template <class T> static int f(b::E<T> e) { return 50 + e.v; }
+    template <class T> static int f(...) { return 5; }
+    template <class T> int m(b::E<T> e) { return 60 + e.v; }
+    template <class T> int m(...) { return 5; }
+};
+// A class and functions of the same names in the global namespace.
+template <class T> struct W { W(T) {} };
+template <class T> int w(W<T>) { return 2; }
+template <class T> int w(...) { return 4; }
+namespace p {
+template <class T> struct W {
+    T v;
+    W(T n) : v(n) {}
+};
+template <class T> int w(W<T> e) { return 70 + e.v; }
+template <class T> int w(...) { return 5; }
+template <class T> int in_a_template(T n) { return p::w<T>(n); }
+}  // namespace p
+template <class V> int in_a_template(V n) { return b::f<V>(n) + b::one<V>(n); }
+
+int main() {
+    if (b::one<int>(1) != 11) return 50;
+    if (a::one<int>(1) != 2) return 51;
+    if (b::f<int>(2) != 22) return 52;
+    if (a::f<int>(2) != 2) return 53;
+    if (b::g<int>(3) != 33) return 54;
+    if (b::h<int>(nullptr) != 7) return 55;
+    if (b::h<int>(1) != 5) return 56;
+    if (b::inside() != 21) return 57;
+    if (b::k<int>(4) != 44) return 58;
+    if (d::f<long>(5) != 25) return 59;
+    // A constructor that is explicit converts nothing.
+    if (e<int>(1) != 5) return 60;
+    if (e<int>(G<int>(1)) != 3) return 61;
+    if (u<int>(1) != 5) return 62;
+    if (A::f<int>(1) != 2 || B::f<int>(6) != 56) return 63;
+    if (B().m<int>(7) != 67) return 64;
+    if (in_a_template(8) != 46) return 65;
+    {
+        using b::f;
+        if (f<unsigned>(9u) != 29) return 66;
+    }
+    {
+        using namespace b;
+        if (f<unsigned char>(9) != 29 || g<char>('\1') != 31) return 67;
+    }
+    // An argument that nothing converts.
+    if (b::f<int>("a") != 5) return 68;
+    if (p::w<int>(1) != 71) return 69;
+    if (w<int>(1) != 2) return 70;
+    if (w<long>(1) != 2 || p::in_a_template<long>(2) != 72) return 71;
+    return 42;
+}

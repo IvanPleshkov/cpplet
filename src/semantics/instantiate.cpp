@@ -6038,6 +6038,31 @@ void scan_for_requests(const Node& n,
                 // site carries a pin to a DIFFERENT function template
                 // of the same name, follow the pin.
                 bool pinned_arm = false;
+                // `b::f<int>`: the overloads that `b` declares, by one of them. (The path has no
+                // declaration while several are possible.)
+                if (const Node& path = *n.children[0]; path.kind == NodeKind::QualifiedName) {
+                    const auto of_function = [&](const Declaration* d) {
+                        const Node* const declared = d && d->is_template ? d->template_decl_node : nullptr;
+                        const Node* const f = declared ? template_wrapped_decl(*declared) : nullptr;
+                        if (!f || (f->kind != NodeKind::FuncDef && f->kind != NodeKind::FuncDecl)
+                            || template_decl_name(*f) != nm) return false;
+                        chosen = declared;
+                        return true;
+                    };
+                    const Declaration* const first = path.children.empty() ? nullptr : path.children[0]->resolved_decl;
+                    if (!of_function(path.resolved_decl) && first && first->owning_scope) {
+                        LookupRequest req;
+                        for (const NodePtr& c : path.children) {
+                            if (c->kind == NodeKind::NameRef)
+                                req.path.push_back(req.path.empty() ? std::string_view(first->name) : c->text);
+                        }
+                        req.from_scope = first->owning_scope;
+                        if (req.path.size() == path.children.size()) {
+                            const LookupResult found = lookup(st, req);
+                            std::any_of(found.candidates.begin(), found.candidates.end(), of_function);
+                        }
+                    }
+                }
                 if (const Node* pinned = pinned_function_template(n)) {
                     if (template_decl_name(
                             *template_wrapped_decl(*pinned)) == nm) {

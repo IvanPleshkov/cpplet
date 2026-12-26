@@ -9556,6 +9556,8 @@ bool literal_at_bare_parameter(const Node& arg, const Node& pattern,
 
 // How often the value of an operator expression waited for the instance of an operand's class.
 static thread_local long g_operator_classes_waited_for = 0;
+// Is the class of a parameter of the type `t` a specialization without an instance yet? It is requested.
+static bool request_parameter_class(const Node& t, const Scope* scope, SymbolTable& st);
 
 namespace {
 
@@ -10303,6 +10305,10 @@ int rank_template_candidate(const Declaration& cand,
                 }
             }
         }
+        // `f<int>(1)` for `f(E<T>)`: whether `E<int>` takes the argument is known when the class
+        // is made ([temp.inst]/2).
+        if (r == kRankIncompat && undecided && !semantics::in_final_fold()
+            && request_parameter_class(*sub.tree, param_scope, st)) *undecided = true;
         out_storage.push_back(std::move(sub.tree));
         return r;
     };
@@ -29569,12 +29575,19 @@ bool member_object_is_const(const Node& member_access, const Scope* scope, Symbo
 static std::optional<bool> declared_nothrow(const Declaration& d, SymbolTable& st, const PickResult* picked,
                                             std::optional<std::size_t> given = std::nullopt);
 
-// Is the class of a parameter of the type `t` a specialization without an instance yet? It is requested.
 static bool request_parameter_class(const Node& t, const Scope* scope, SymbolTable& st) {
     const Node* const written = peel_type_alias_chain(&strip_cv_ref(t), st, scope, st.instance_registry());
     const Node* const cls = written ? &strip_cv_ref(*written) : nullptr;
-    return cls && cls->kind == NodeKind::TemplateId && !class_instance_for_type(*cls, st, scope, st.instance_registry())
-        && request_class_instance(*cls, st);
+    if (!cls || cls->kind != NodeKind::TemplateId) return false;
+    // While the `E<int>` of a namespace is not made, the lookup finds one of a namespace around it.
+    const auto in_namespace = [](const Declaration* d) {
+        const Scope* const s = d ? d->owning_scope : nullptr;
+        return s && (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global) ? s : nullptr;
+    };
+    const Declaration* const made = class_instance_for_type(*cls, st, scope, st.instance_registry());
+    const Scope* const at = in_namespace(made);
+    const Scope* const of = at && !made->is_specialization ? in_namespace(class_template_primary(*cls->children[0])) : nullptr;
+    return (!made || (of && of != at)) && request_class_instance(*cls, st);
 }
 
 // #2031 — the member-call half, over the SAME set `resolve_member_call`
