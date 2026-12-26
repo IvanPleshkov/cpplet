@@ -26462,9 +26462,12 @@ bool declares_placeholder_type(const Node& type) {
         || (t->kind == NodeKind::BuiltinType && t->keyword_id == KeywordId::Auto);
 }
 
+PickResult best_constructor(
+        const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
+        const Scope* scope, const InstanceRegistry* registry, bool allow_explicit = true);
+
 // The function names in an initializer, each by the type of what it initializes ([over.over]/1.1,
-// [dcl.init.list], [dcl.init.aggr]). A name initializes no object of a class here: which of the
-// constructors takes it is not asked.
+// [dcl.init.list], [dcl.init.aggr]), or by the parameter of the constructor that takes it (/1.3).
 struct NamesInInitializer {
     SymbolTable& st;
     InstanceRegistry& registry;
@@ -26476,9 +26479,12 @@ struct NamesInInitializer {
     }
 
     void select(Node& init, const Node& type, const Scope* scope) const {
+        if (init.kind == NodeKind::ParenGroup && init.children.size() == 1 && init.children[0]
+            && init.children[0]->kind == NodeKind::ArgList) return select(*init.children[0], type, scope);   // `S s(f, 1);`
         const bool list = init.kind == NodeKind::InitList;
         if (!list && init.kind != NodeKind::ArgList) {
-            if (w73_over_over::function_name_operand(init))
+            if (w73_over_over::function_name_operand(init)
+                && !for_constructor({&init}, nullptr, type, scope, /*direct=*/init.kind == NodeKind::ParenExpr))   // `S s(f);`
                 select_function_by_target(st, registry, diagnostics, init, type, scope, here);
             return;
         }
@@ -26487,7 +26493,9 @@ struct NamesInInitializer {
             if (init.children.size() == 1) select(*init.children[0], type, scope);
             return;
         }
-        if (!list) return;
+        std::vector<Node*> clauses;
+        for (const NodePtr& c : init.children) if (c) clauses.push_back(c.get());
+        if (for_constructor(clauses, &init, type, scope, /*direct=*/true)) return;
         if (init.children[0]->kind == NodeKind::DesignatedInit) {
             const Node* const core = list_type_core(&type, st, scope, &registry);
             const Declaration* const cls = core ? class_instance_for_type(*core, st, scope, &registry) : nullptr;
@@ -26500,6 +26508,44 @@ struct NamesInInitializer {
         }
         std::size_t pos = 0;
         (void)parts(init, pos, type, scope, true);
+    }
+
+    // `S(f)`, `S{f}`, or `S s = f` without a `list`, for a class with constructors: the best one
+    // says what its arguments are. False: `type` is no such class, or no clause names a function.
+    // `direct`: an explicit constructor counts.
+    bool for_constructor(const std::vector<Node*>& clauses, const Node* list, const Node& type, const Scope* scope,
+                         bool direct) const {
+        if (std::none_of(clauses.begin(), clauses.end(),
+                         [&](const Node* c) { return names_overload_set(*c, st, here); })) return false;
+        const Node* const core = list_type_core(&type, st, scope, &registry);
+        if (!core || core->kind == NodeKind::ArrayType || core->kind == NodeKind::BuiltinType
+            || core->kind == NodeKind::PointerType) return false;
+        const Declaration* const cls = class_instance_for_type(*core, st, scope, &registry);
+        if (!cls || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl || !cls->introduced_scope
+            || semantics::is_aggregate_class(cls)) return false;
+        const auto written_in = [&](const PickResult& pick) -> const Scope* {   // an inherited one: in the base
+            const Declaration* const d = pick.template_decl ? pick.template_decl : pick.concrete;
+            return d && d->owning_scope ? d->owning_scope : cls->introduced_scope;
+        };
+        NodePtr signature;
+        if (list && list->kind == NodeKind::InitList) {   // [over.match.list]/1.1
+            const PickResult pick = best_constructor(*cls, {list}, st, here, &registry);
+            const Node* const whole = chosen_param_type(pick, 0, st, signature);
+            if (const Node* const element = whole ? initializer_list_element(*whole, st, written_in(pick), &registry)
+                                                  : nullptr) {
+                for (Node* const c : clauses) select(*c, *element, written_in(pick));
+                return true;
+            }
+            signature.reset();
+        }
+        const PickResult pick = best_constructor(*cls, {clauses.begin(), clauses.end()}, st, here, &registry,
+                                                 /*allow_explicit=*/direct);
+        for (std::size_t i = 0; i < clauses.size(); ++i) {
+            const Node* const p = chosen_param_type(pick, i, st, signature);
+            // A constructor that converts its argument is the one user-defined conversion ([over.best.ics]/4).
+            if (p && (direct || takes_function(*p, written_in(pick)))) select(*clauses[i], *p, written_in(pick));
+        }
+        return true;
     }
 
     // The clauses from `pos` on for the parts of an array or of an aggregate, `whole` when the
@@ -26541,11 +26587,16 @@ struct NamesInInitializer {
     bool part(Node& list, std::size_t& pos, const Node& type, const Scope* scope) const {
         Node* const clause = list.children[pos].get();
         if (!clause || clause->kind == NodeKind::PackExpansion || clause->kind == NodeKind::DesignatedInit) return false;
-        if (clause->kind != NodeKind::InitList && !takes_function(type, scope)) {
+        // Between parentheses the braces of a part are not left out ([dcl.init.general]/16.6.2.2).
+        if (clause->kind != NodeKind::InitList && list.kind != NodeKind::ArgList && !takes_function(type, scope)) {
             const Node* const core = list_type_core(&type, st, scope, &registry);
             if (!core) return false;
             const bool array = core->kind == NodeKind::ArrayType;
             const Declaration* const cls = array ? nullptr : class_instance_for_type(*core, st, scope, &registry);
+            if (cls && for_constructor({clause}, nullptr, type, scope, /*direct=*/false)) {
+                ++pos;
+                return true;
+            }
             if ((array && clause->kind != NodeKind::StringLit) || (cls && cls->introduced_scope)) {
                 // An object of a class for the whole part, or the first of its parts
                 // ([dcl.init.aggr]/14).
@@ -26584,6 +26635,8 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
         if (node.kind == NodeKind::MemInit) {
             if (d && d->kind == DeclKind::Variable && d->ast_node && !d->ast_node->children.empty() && d->ast_node->children[0])
                 names.select(*node.children[1], *d->ast_node->children[0], d->owning_scope);
+            else if (d && d->kind == DeclKind::Type)   // a base, or the class itself
+                names.select(*node.children[1], *node.children[0], here);
             return;
         }
         if (node.kind == NodeKind::NewExpr || (d && d->kind == DeclKind::Type)) {
@@ -26634,9 +26687,10 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
     if ((node.kind == NodeKind::NamedCast || node.kind == NodeKind::CastExpr) && node.children.size() >= 2
         && node.children[0]
         && node.children[1]) {
-        select_function_by_target(st, registry, diagnostics,
-                                  *node.children[1], *node.children[0],
-                                  here, here);
+        if (!names.for_constructor({node.children[1].get()}, nullptr, *node.children[0], here, /*direct=*/true))
+            select_function_by_target(st, registry, diagnostics,
+                                      *node.children[1], *node.children[0],
+                                      here, here);
         return;
     }
     if (node.kind == NodeKind::BinaryOp && node.children.size() == 2
@@ -37439,9 +37493,11 @@ const Declaration* pick_ctor_template(
     return pick.template_decl;
 }
 
-static PickResult best_constructor(
+namespace {
+
+PickResult best_constructor(
         const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
-        const Scope* scope, const InstanceRegistry* registry, bool allow_explicit = true) {
+        const Scope* scope, const InstanceRegistry* registry, bool allow_explicit) {
     auto constructors = class_constructor_candidates(cls, &st);
     const NodePtr sole = args.size() == 1 && args[0] && args[0]->kind != NodeKind::InitList
         ? infer_operand_type(*args[0], st, scope, registry) : nullptr;
@@ -37454,6 +37510,8 @@ static PickResult best_constructor(
     if (probe.undecided || probe.ambiguous) return {};
     return pick;
 }
+
+}  // namespace
 
 const Declaration* constructor_with_objects(const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
                                             const Scope* scope) {

@@ -7345,6 +7345,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // the pin is strictly more information than the null the
             // old code returned.
             if (!d && !scope) d = expr.resolved_decl;
+            // Of several functions the one that was selected ([over.over]/1).
+            if (!d && expr.resolved_decl && expr.resolved_decl->kind == DeclKind::Function
+                && !expr.resolved_decl->is_template) d = expr.resolved_decl;
             // A name of an alias template's or default argument's type-id was
             // looked up where that is written: `f` of `namespace v { long f;
             // template<class X> using t = decltype(f); }` is no other `f`
