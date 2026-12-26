@@ -1,0 +1,67 @@
+// `p->operator=(y)` is `(*p).operator=(y)`: the class's own operators, also those
+// that are only declared implicitly.
+struct P { int x; };
+struct B { int x; B& operator=(const B& v) { x = v.x + 100; return *this; } };
+struct D : B { int y; };
+struct Hidden { int x; Hidden& operator=(int v) { x = v; return *this; } };
+struct H : Hidden { int y; H(int a, int b) : y(b) { x = a; } H(int a) : H(a, 7) {} };
+struct Both {
+    int x;
+    Both& operator=(const Both& v) { x = v.x + 100; return *this; }
+    Both& operator=(Both&& v) { x = v.x + 200; return *this; }
+    Both& operator=(int v) { x = v; return *this; }
+};
+struct Handle { P* p; P* operator->() { return p; } P& operator*() { throw 1; } };
+struct Twice { Handle h; Handle& operator->() { return h; } };
+struct Owner {
+    P m;
+    void set(P v) {
+        this->m.operator=(P{v.x + 1});
+        (&m)->operator=(P{m.x + 1});
+        this->operator=(Owner{{m.x + 1}});
+    }
+};
+template <class T, class V> void put(T p, V&& v) { p->operator=(static_cast<V&&>(v)); }
+template <class T> concept Assigns = requires(T p, P v) { p->operator=(v); };
+
+int main() {
+    P o{1}, q{4};
+    P* p = &o;
+    P& r = p->operator=(q);
+    if (o.x != 4 || &r != &o) return 50;
+    D d{{1}, 2}, e{{4}, 5};
+    D* dp = &d;
+    dp->operator=(e);
+    if (d.x != 104 || d.y != 5) return 51;
+    H h(1, 2);
+    H* hp = &h;
+    hp->operator=(5);   // `H(5)`: the operator of the base is hidden
+    if (h.x != 5 || h.y != 7) return 52;
+    Both b{1}, c{2};
+    Both* bp = &b;
+    bp->operator=(c);
+    if (b.x != 102) return 53;
+    bp->operator=(Both{3});
+    if (b.x != 203) return 54;
+    bp->operator=(9);
+    if (b.x != 9) return 55;
+    Handle w{&o};
+    w->operator=(P{11});
+    if (o.x != 11) return 56;
+    Twice t{{&o}};
+    t->operator=(P{12});
+    if (o.x != 12) return 57;
+    p->operator=({13});
+    if (o.x != 13) return 58;
+    Owner own{{0}};
+    own.set(P{20});
+    if (own.m.x != 23) return 59;
+    put(&o, P{30});
+    if (o.x != 30) return 60;
+    put(w, q);
+    if (o.x != 4) return 61;
+    put(&b, 8);
+    if (b.x != 8) return 62;
+    if (!Assigns<P*> || !Assigns<Handle> || Assigns<const P*> || Assigns<int*>) return 63;
+    return 42;
+}

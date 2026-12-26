@@ -1500,6 +1500,8 @@ struct NodePayload {
     bool is_init_assign = false;
     // On a `BinaryOp =` that was written `x.operator=(y)`: `x` is evaluated
     // before `y`, as in any call.
+    // On the `UnaryOp *` of the `*p = y` that was written `p->operator=(y)`: a
+    // class `p` is asked for its `operator->`.
     bool is_named_assign = false;
     // #2095 — set on an `ExprStmt` lower_coroutines.cpp synthesizes where a
     // coroutine local's LIFETIME ENDS (the end of its block, a `break` /

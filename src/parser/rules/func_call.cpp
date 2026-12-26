@@ -61,8 +61,8 @@ void spell_qualified_operator_callee(Node& callee) {
     leaf = std::move(name);
 }
 
-// #2939 — `x.operator=(y)` and `this->operator=(y)` with one argument
-// ARE the assignment expression `x = y` / `*this = y`: `operator=` is
+// #2939 — `x.operator=(y)` and `p->operator=(y)` with one argument
+// ARE the assignment expression `x = y` / `*p = y`: `operator=` is
 // only ever a non-static member function ([over.ass]/1) and a class
 // type has no built-in assignment candidate ([over.built]), so
 // [over.match.oper]/2-3 make the two spellings one overload resolution
@@ -73,8 +73,9 @@ void spell_qualified_operator_callee(Node& callee) {
 // (int)` instead of `D(3)`'s move assignment) and found no
 // implicitly-declared operator at all ("method not found" for a class
 // whose pair is trivial); the operator form answers both (#2935).
-// Another `->` receiver is left alone: a class with an `operator->`
-// would read `*p` as a call of its `operator*`.
+// `p->operator=(y)` is `*p = y`. The `*` carries `is_named_assign`: where `p`
+// has a class type, its `operator->` gives the pointer and not its `operator*`
+// (`resolve_arrow_receiver`, overload.cpp).
 NodePtr assignment_of_named_assign_call(NodePtr& callee, NodePtr& args) {
     if (!callee || callee->kind != NodeKind::MemberAccess
         || callee->children.size() != 2 || !callee->children[0]
@@ -88,10 +89,10 @@ NodePtr assignment_of_named_assign_call(NodePtr& callee, NodePtr& args) {
     NodePtr lhs;
     if (callee->punct_id == PunctuatorId::Dot) {
         lhs = std::move(callee->children[0]);
-    } else if (callee->punct_id == PunctuatorId::Arrow
-               && callee->children[0]->kind == NodeKind::ThisExpr) {
+    } else if (callee->punct_id == PunctuatorId::Arrow) {
         lhs = fresh(NodeKind::UnaryOp, *callee->children[0], *callee->children[0]);
         lhs->punct_id = PunctuatorId::Star;
+        lhs->is_named_assign = true;
         lhs->children.push_back(std::move(callee->children[0]));
     } else {
         return nullptr;

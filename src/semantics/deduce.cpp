@@ -8887,6 +8887,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 && expr.children.size() == 1) {
                 NodePtr o = infer_type(*expr.children[0], st, scope, registry);
                 if (!o) return nullptr;
+                // The object of `w->operator=(y)`, with the `operator->` of a class `w`.
+                if (expr.is_named_assign)
+                    if (NodePtr p = arrow_pointer_type(*expr.children[0], st, scope)) o = std::move(p);
                 // `!declval<T>()`, which returns `add_rvalue_reference_t<T>`: the type that an alias
                 // template names, when that is no class.
                 if (expr.punct_id == PunctuatorId::LogicalNot || expr.punct_id == PunctuatorId::Plus

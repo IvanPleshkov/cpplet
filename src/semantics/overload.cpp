@@ -25546,11 +25546,14 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
 void resolve_arrow_receiver(SymbolTable& st, InstanceRegistry& registry,
                             Diagnostics& diagnostics, Node& access, Scope* scope) {
     if (g_template_body_depth || g_requirement_depth
-        || access.arrow_chain_error != ArrowChainError::None
-        || access.kind != NodeKind::MemberAccess
-        || access.punct_id != PunctuatorId::Arrow
-        || access.children.size() != 2 || !access.children[0]
-        || !access.children[1]) return;
+        || access.arrow_chain_error != ArrowChainError::None) return;
+    // `w->operator=(y)` is written `*w = y`.
+    const bool of_named_assign = access.kind == NodeKind::UnaryOp && access.is_named_assign;
+    if (of_named_assign ? access.children.size() != 1 || !access.children[0]
+                        : access.kind != NodeKind::MemberAccess
+                            || access.punct_id != PunctuatorId::Arrow
+                            || access.children.size() != 2 || !access.children[0]
+                            || !access.children[1]) return;
     std::unordered_set<const Declaration*> selected;
     std::size_t hops = 0;
     const Node* previous = access.children[0].get();
@@ -25601,7 +25604,7 @@ void resolve_arrow_receiver(SymbolTable& st, InstanceRegistry& registry,
         call->children.push_back(make(NodeKind::ArgList));
         access.children[0] = std::move(call);
         access.resolved_decl = nullptr;
-        access.children[1]->resolved_decl = nullptr;
+        if (!of_named_assign) access.children[1]->resolved_decl = nullptr;
         Node& hop = *access.children[0];
         resolve_member_call(st, registry, diagnostics, *hop.children[0], scope,
                             *hop.children[1]);
