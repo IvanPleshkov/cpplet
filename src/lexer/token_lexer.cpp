@@ -478,6 +478,9 @@ const std::unordered_map<std::string_view, KeywordId>& keyword_table() {
         // rule handles both spellings uniformly.
         {"_Static_assert", KeywordId::StaticAssert},
         {"asm",           KeywordId::Asm},
+        {"__asm__",       KeywordId::Asm},
+        {"__asm",         KeywordId::Asm},
+        {"__volatile__",  KeywordId::Volatile},
 
         // C++20 modules / concepts / coroutines
         {"concept",   KeywordId::Concept},

@@ -537,6 +537,13 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             out = std::move(lbl);
             break;
         }
+        case NodeKind::AsmStmt:
+            if (n.children.size() == 1 && n.children[0] && n.children[0]->kind == NodeKind::StringLit
+                && n.children[0]->text.empty()) {
+                out = make_node(IrKind::Block, n);
+                break;
+            }
+            [[fallthrough]];
         default:
             // #979 — name the AST NodeKind instead of a bare bucket.
             out = placeholder(n, "unsupported statement kind: "

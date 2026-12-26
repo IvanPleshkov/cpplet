@@ -1,6 +1,8 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
 
+#include <algorithm>
+
 using namespace rules;
 
 namespace {
@@ -200,32 +202,72 @@ private:
     }
 };
 
-// `[asm, ParenExpr/ParenGroup{string}, ;]` → AsmStmt(StringLit).
-// Body content is recorded for visibility; we don't interpret it.
+// Does the operand `n` of an asm declaration name an object or an address, with nothing to do for it?
+bool only_names(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::ThisExpr:
+        case NodeKind::IntegerLit: case NodeKind::MemberAccess: case NodeKind::SubscriptExpr:
+        case NodeKind::ParenExpr: case NodeKind::ParenGroup: case NodeKind::ArgList:
+            break;
+        case NodeKind::UnaryOp:
+            if (n.punct_id != PunctuatorId::Amp && n.punct_id != PunctuatorId::Star) return false;
+            break;
+        default:
+            return false;
+    }
+    return std::all_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return !c || only_names(*c); });
+}
+
+// Is `"" : "+r"(x) : "r"(y) : "memory"` an asm declaration that changes nothing: no
+// instruction, and no output that it alone would write?
+bool asm_changes_nothing(const Node& group) {
+    int section = 0;                       // the instructions, the outputs, the rest
+    for (const auto& c : group.children) {
+        if (!c || is_punct(c.get(), PunctuatorId::Comma)) continue;
+        if (is_punct(c.get(), PunctuatorId::Colon) || is_punct(c.get(), PunctuatorId::ScopeResolution)) {
+            section += is_punct(c.get(), PunctuatorId::Colon) ? 1 : 2;
+            continue;
+        }
+        // `"+r"(x)` may have become a call.
+        const bool called = c->kind == NodeKind::CallExpr && c->children.size() == 2 && c->children[1];
+        const Node* const text = called ? c->children[0].get() : c.get();
+        if (!text || text->kind != NodeKind::StringLit) {
+            if (section == 0 || !only_names(*c)) return false;
+            continue;
+        }
+        if (section == 0 ? called || !text->text.empty() : section == 1 && text->text.rfind("+", 0) != 0) return false;
+        if (called && !only_names(*c->children[1])) return false;
+    }
+    return true;
+}
+
+// `[asm, volatile, ParenExpr/ParenGroup{string}, ;]` → AsmStmt(StringLit).
+// Body content is recorded for visibility; we don't interpret it. An empty string
+// stands for a barrier like `asm volatile("" : : : "memory")`, whose operands are dropped.
 class AsmStmtRule : public Rule {
 public:
     std::string_view name() const override { return "asm-stmt"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Asm; }
-    std::size_t lookforward() const override { return 4; }
+    std::size_t lookforward() const override { return 5; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
-        const Node* arg = peek(p, i, 1);
-        const Node* sc = peek(p, i, 2);
+        const int qualified = is_kw(peek(p, i, 1), KeywordId::Volatile) || is_kw(peek(p, i, 1), KeywordId::Inline);
+        const Node* arg = peek(p, i, 1 + qualified);
+        const Node* sc = peek(p, i, 2 + qualified);
         if (!is_kw(k, KeywordId::Asm)) return {};
         if (!arg) return {};
         if (!is_punct(sc, PunctuatorId::Semicolon)) return {};
         auto rep = fresh(NodeKind::AsmStmt, *k, *sc);
         // Pull out the string content if present; otherwise just
         // emit an empty AsmStmt.
-        if (arg->kind == NodeKind::ParenExpr && !arg->children.empty()) {
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
-        } else if (arg->kind == NodeKind::ParenGroup
-                    && arg->children.size() == 1) {
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
-        }
-        return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
+        Node& group = *p.children[index_alive_offset(p, i, 1 + qualified)];
+        if ((group.kind == NodeKind::ParenExpr && !group.children.empty())
+            || (group.kind == NodeKind::ParenGroup && (group.children.size() == 1 || asm_changes_nothing(group))))
+            rep->children.push_back(std::move(group.children[0]));
+        return {index_alive_offset(p, i, 2 + qualified) + 1 - i, std::move(rep)};
     }
 };
 

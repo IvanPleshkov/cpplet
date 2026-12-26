@@ -1,0 +1,50 @@
+// asm-declaration ([dcl.asm]) with an empty string and operands that it only reads or keeps: the
+// barrier that benchmarks and lock-free code write. Nothing is to be done for it.
+int count = 0;
+
+template <class T>
+void keep(const T& v) {
+    asm volatile("" : : "g"(&v) : "memory");
+}
+
+template <class T>
+void clobber(T& v) {
+    asm volatile("" : "+r,m"(v) : : "memory");
+}
+
+int branches(int n) {
+    if (n) asm("");
+    else asm volatile("");
+    for (int i = 0; i < 3; ++i) asm("" ::: "memory");
+    if (n > 1)
+        __asm__ __volatile__("" : : : "memory");
+    else
+        ++count;
+    return n;
+}
+
+struct P { int a, b; int m[2]; };
+
+int main() {
+    asm("");
+    asm volatile("");
+    __asm__("");
+    __asm__ volatile("" : : : "memory");
+    __asm__ __volatile__("" ::: "memory");
+
+    int x = 40;
+    asm volatile("" : "+r"(x));
+    asm volatile("" : : "r"(x));
+    asm volatile("" :: "r,m"(x) : "memory");
+    keep(x);
+    clobber(x);
+    if (x != 40) return 50;
+
+    P p{1, 2, {3, 4}};
+    int* q = &x;
+    asm volatile("" : "+m"(p.a), "+m"(p.m[1]), "+r"(*q) : "r"(&p), "r"(q) : "memory", "cc");
+    if (p.a != 1 || p.b != 2 || p.m[0] != 3 || p.m[1] != 4 || x != 40) return 51;
+
+    if (branches(1) != 1 || branches(2) != 2 || count != 1) return 52;
+    return 42;
+}
