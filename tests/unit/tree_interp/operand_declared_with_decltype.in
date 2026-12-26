@@ -1,0 +1,52 @@
+// A variable or a member declared `decltype(v)` has the type of `v` wherever an operator reads it.
+struct S {
+    int v;
+    int f() { return v; }
+    int operator+(int x) const { return v + x; }
+};
+struct M {
+    int k = 41;
+    decltype(k) f = 41;
+};
+int pick(int&) { return 42; }
+int pick(const int&) { return 1; }
+template <class T> T same(T a) { return a; }
+int same(char) { return 1; }
+
+int main() {
+    auto id = [](auto a) { return a; };
+    int v = 41;
+    int two[2] = {41, 42};
+    int* p = two;
+    S s{41};
+    if ([=]() { decltype(v) w = v; return id([=]() mutable { return ++w; }()); }() != 42) return 50;
+    if ([=]() { decltype(v) w = v; return id([=]() mutable { return w++ + 1; }()); }() != 42) return 51;
+    if ([=]() { decltype(v) w = v; return id([=]() mutable { return -w + 83; }()); }() != 42) return 52;
+    if ([=]() { decltype(p) w = p; return id([=]() mutable { return *++w; }()); }() != 42) return 53;
+    if ([=]() { decltype(p) w = p; return id([=]() mutable { return w[1]; }()); }() != 42) return 54;
+    if ([=]() { decltype(s) w = s; return id([=]() mutable { return ++w.v; }()); }() != 42) return 55;
+    if ([=]() { decltype(s) w = s; return id([=]() mutable { return (w = S{42}).v; }()); }() != 42) return 56;
+    if ([=]() { decltype(s) w = s; return id([=]() mutable { return w + 1; }()); }() != 42) return 57;
+    if ([=]() { decltype(s) w = s; return id([=]() mutable { return w.f() + 1; }()); }() != 42) return 58;
+    if ([&]() { decltype(v)* w = &v; return id([=]() { return *w + 1; }()); }() != 42) return 59;
+    if ([&]() { decltype(v) w[2] = {v, v}; return id([=]() mutable { return ++w[1]; }()); }() != 42) return 60;
+
+    M m;
+    if (id([=]() mutable { return ++m.f; }()) != 42) return 61;
+    struct L { decltype(v) f; };
+    L l{41};
+    if (id([=]() mutable { return ++l.f; }()) != 42) return 62;
+
+    const int c = 41;
+    decltype(c) d = c;
+    auto x = d;
+    if (++x != 42) return 63;
+    if (pick(d) != 1) return 64;
+    decltype(v) e = v;
+    if (pick(e) != 42) return 65;
+    if (same(++e) != 42) return 66;
+
+    if ([&]() { decltype((v)) w = v; return id([&]() { return ++w; }()); }() != 42 || v != 42) return 67;
+    if ([&]() { decltype((v))&& w = v; return id([&]() { return ++w; }()); }() != 43 || v != 43) return 68;
+    return 42;
+}

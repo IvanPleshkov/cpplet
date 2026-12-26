@@ -1831,6 +1831,13 @@ bool splice_auto_anchor_copy(Node& t, NodePtr inferred) {
 // Asked under a `ReadThroughCaptures` only: in the tree of an instance the body
 // of a lambda is still to be copied into its closure, whose member answers there.
 thread_local int t_read_through_captures = 0;
+// The declared type of `d`, `decltype(v)` or `const decltype(v)*`, as the type it denotes.
+void name_types_of_decltypes(NodePtr& type, const Declaration& d, SymbolTable& st, const Scope* scope,
+                             const InstanceRegistry* registry) {
+    if (NodePtr denoted = answer_operand_decltype_leaf(*type, st, d.owning_scope ? d.owning_scope : scope, registry))
+        type = std::move(denoted);
+}
+
 NodePtr captured_name_type(const Declaration& d, SymbolTable& st, const InstanceRegistry* registry) {
     const Node* cap = d.ast_node;
     if (!t_read_through_captures || !cap || cap->kind != NodeKind::Capture || cap->punct_id == PunctuatorId::Ellipsis
@@ -7113,7 +7120,10 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     // placeholder when we run ahead of
                     // `resolve_auto_types` (#667).
                     NodePtr ty = infer_through_auto_init(*d, st, scope);
-                    if (!ty) ty = deep_copy(*t);
+                    if (!ty) {
+                        ty = deep_copy(*t);
+                        name_types_of_decltypes(ty, *d, st, scope, registry);
+                    }
                     drop_cv_over_reference(ty, *d, st, scope, registry);
                     // [dcl.fct]/5: a PARAMETER declared `T a[N]` /
                     // `T a[]` (directly or through an alias, `A10 a`)
@@ -11756,6 +11766,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             if (!fd) fd = hit->front();
             if (const Node* t = type_slot_of(*fd)) {
                 NodePtr ret = deep_copy(*t);
+                name_types_of_decltypes(ret, *fd, st, scope, registry);
                 drop_cv_over_reference(ret, *fd, st, scope, registry);
                 // CB-205: same gate as the picked_fn path — only
                 // repoint when the original Decl is a nested CLASS,
@@ -12075,8 +12086,8 @@ NodePtr answer_operand_decltype_leaf(const Node& t, SymbolTable& st,
                                      const InstanceRegistry* registry,
                                      int depth) {
     if (depth > 16) return nullptr;
-    if (t.kind == NodeKind::ReferenceType
-        || t.kind == NodeKind::QualifiedType) {
+    if (t.kind == NodeKind::ReferenceType || t.kind == NodeKind::QualifiedType
+        || t.kind == NodeKind::PointerType || t.kind == NodeKind::ArrayType) {
         if (t.children.empty() || !t.children[0]) return nullptr;
         NodePtr inner = answer_operand_decltype_leaf(*t.children[0], st,
                                                      scope, registry,
@@ -12084,6 +12095,7 @@ NodePtr answer_operand_decltype_leaf(const Node& t, SymbolTable& st,
         if (!inner) return nullptr;
         if (inner->kind == NodeKind::ReferenceType) {
             if (t.kind == NodeKind::QualifiedType) return inner;
+            if (t.kind != NodeKind::ReferenceType) return nullptr;
             const bool rvalue = t.punct_id == PunctuatorId::LogicalAnd
                                 && inner->punct_id == PunctuatorId::LogicalAnd;
             inner->punct_id = rvalue ? PunctuatorId::LogicalAnd
