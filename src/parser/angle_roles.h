@@ -14,6 +14,9 @@
 //   * a name the stream declares in template-declarations only denotes a
 //     template everywhere: every `<` after it opens a list.
 //
+// `T::k < 3` of a template parameter `T` compares wherever an expression stands:
+// a template would be `T::template k<3>`.
+//
 // Behind `.` and `->` only members count, and the class of a dependent
 // object may stand further down: `a.at < b.at` is decided only when no class
 // of the whole file has another member `at`.

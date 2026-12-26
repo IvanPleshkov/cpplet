@@ -858,6 +858,29 @@ private:
                     || is_kw(before(i, 2), KeywordId::Protected)));
     }
 
+    // [temp.names]/3: `T::k < 3` compares when `T` is a template parameter, for
+    // a template would be `T::template k<3>`, except where only a type can
+    // stand. Is the operand at `i`, the last name of `T::k`, no such place?
+    bool compares_member_of_parameter(std::size_t i) const {
+        std::size_t root = i;
+        while (root >= 2 && is_punct(at(root - 1), PunctuatorId::ScopeResolution)
+               && is_id(at(root - 2))) root -= 2;
+        if (root == i) return false;
+        const auto declared = others_.find(at(root)->text);
+        if (declared == others_.end()
+            || std::none_of(declared->second.begin(), declared->second.end(), [&](const Declared& d) {
+                   return template_parameters_.count(d.at) && d.from < i && i < d.to;
+               })) return false;
+        const Node* prev = before(root);
+        if (is_punct(prev, PunctuatorId::Assign)) {         // not `using U =`, `class U =`
+            const Node* key = before(root, 3);
+            return is_id(before(root, 2)) && !is_kw(key, KeywordId::Using)
+                && !is_kw(key, KeywordId::Typename) && !is_class_key(key);
+        }
+        return is_kw(prev, KeywordId::Return) || is_punct(prev, PunctuatorId::LogicalAnd)
+            || is_punct(prev, PunctuatorId::LogicalOr) || is_punct(prev, PunctuatorId::LogicalNot);
+    }
+
     // Would the list that the `<` at `i` opens stand in front of a `::`?
     bool qualifies(std::size_t i) const {
         int depth = 1;
@@ -926,6 +949,7 @@ private:
             if (is_kw(left, KeywordId::Struct) || is_kw(left, KeywordId::Class)
                 || is_kw(left, KeywordId::Union)) return Role::Opener;
             if (left && left->kind == NodeKind::TokenStringLit) return Role::Unknown;
+            if (compares_member_of_parameter(i - 1)) return Role::Operator;
             const bool other = something_else_declared(i - 1);
             // After `.` and `->` only a member counts: `s.size < 2`. Not so
             // behind the `->` of a trailing return type, a deduction guide

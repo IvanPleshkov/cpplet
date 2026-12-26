@@ -1,0 +1,34 @@
+// [temp.names]/3: the `<` behind `T::k` compares, a template would be `T::template k<3>` — also where
+// nothing declares `k` before. A type stands behind `typename`, `using U =` and `class U =`. 42 = passed.
+template <class T, int N = T::k < 3, class U = int> struct Second {
+    static constexpr int v = N;
+    static constexpr int size = sizeof(U);
+};
+template <class T, bool N = T::k < 3, int M = 5> int third() { return N * 10 + M; }
+template <class T, class = int, bool N = !T::k || T::k < 3 && T::k < 2, class... U> int packed() { return N * 10 + sizeof...(U); }
+template <class T, bool N = T::Inner::k < 3, bool M = (T::k > 1)> int nested() { return N * 10 + M; }
+template <class T> bool returned(int w) {
+    bool below = T::k < 3, above = w > T::k;
+    return below && T::k < w == above;
+}
+template <class T, class V = typename T::template Of<char>, class W = T::template Of<long>> int types() {
+    using X = typename T::template Of<short>;
+    return sizeof(V) * 100 + sizeof(W) * 10 + sizeof(X);
+}
+
+struct Two {
+    static constexpr int k = 2;
+    struct Inner { static constexpr int k = 3; };
+    template <class T> struct Of { T t; };
+};
+struct Four { static constexpr int k = 4; };
+
+int main() {
+    if (Second<Two>::v != 1 || Second<Four>::v != 0 || Second<Two, 7, char>::size != 1) return 50;
+    if (third<Two>() != 15 || third<Four>() != 5) return 51;
+    if (packed<Two>() != 0 || packed<Two, int, true, char, char>() != 12) return 52;
+    if (nested<Two>() != 1) return 53;
+    if (!returned<Two>(3) || returned<Four>(5)) return 54;
+    if (types<Two>() != 102 + 10 * (int)sizeof(long)) return 55;
+    return 42;
+}
