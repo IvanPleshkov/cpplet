@@ -18422,35 +18422,6 @@ const Declaration* block_local_class_pin(const Node& type) {
     return nullptr;
 }
 
-// The ALIAS that a receiver type node names by identity (w41): the node can be
-// a copy, carried out of the scope it was written in, to a place where the
-// same text names something else or nothing.
-const Declaration* alias_pin(const Node& type) {
-    if (type.kind != NodeKind::NameRef && type.kind != NodeKind::QualifiedName)
-        return nullptr;
-    const Declaration* pin = type.resolved_decl;
-    if (!pin && type.kind == NodeKind::QualifiedName && !type.children.empty()
-        && type.children.back()) {
-        pin = type.children.back()->resolved_decl;
-    }
-    return pin && pin->kind == DeclKind::Type && !pin->introduced_scope && pin->owning_scope
-        && pin->ast_node && ast_helpers::alias_target_of(*pin->ast_node) ? pin : nullptr;
-}
-
-// Whether a type means the same in every instance of the class template whose
-// pattern it is written in: `using reference = R;` does, `using reference = T&;`
-// does not, and the by-name lookup reaches the instance's.
-bool means_one_type(const Node& type, int depth = 0) {
-    if (depth > 8 || type.is_dependent) return false;
-    if (const Declaration* pin = type.resolved_decl; pin && StructuralTypeIdentity::decl_in_template(*pin)) {
-        const Declaration* alias = alias_pin(type);
-        if (!alias || !means_one_type(*ast_helpers::alias_target_of(*alias->ast_node), depth + 1)) return false;
-    }
-    for (const auto& c : type.children)
-        if (c && !means_one_type(*c, depth)) return false;
-    return true;
-}
-
 bool has_nested_template_head(const Node& type) {
     return type.kind == NodeKind::TemplateId && !type.children.empty()
         && type.children[0] && type.children[0]->kind == NodeKind::QualifiedName

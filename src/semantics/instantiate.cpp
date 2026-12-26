@@ -9227,6 +9227,12 @@ bool reduced_leaf_is_unspellable(const Node& n) {
 NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st,
                                 const Scope* scope = nullptr);
 
+// The reduced type can end in a member alias of the class that wrote the
+// argument: `It<Cell, reference>::reference` with `using reference = Ref;` is
+// that class's `reference`. No use site spells it, but its declaration says
+// what it is; false when that is no type of its own (`reduced_leaf_is_unspellable`).
+bool read_alias_leaf(NodePtr& type, SymbolTable& st, int depth);
+
 void reduce_inferred_alias_ids_walk(NodePtr& slot, SymbolTable& st, int depth) {
     if (!slot || depth > 8) return;
     for (auto& c : slot->children) {
@@ -9306,11 +9312,51 @@ void reduce_inferred_alias_ids_walk(NodePtr& slot, SymbolTable& st, int depth) {
     // which may drop a qualification this slot still needs.
     if (slot->kind == NodeKind::QualifiedName) {
         if (NodePtr reduced = reduce_member_alias_for_key(*slot, st)) {
-            if (!reduced_leaf_is_unspellable(*reduced)) {
-                slot = std::move(reduced);
-            }
+            if (reduced_leaf_is_unspellable(*reduced)
+                && !read_alias_leaf(reduced, st, depth)) return;
+            slot = std::move(reduced);
         }
     }
+}
+
+// `V<int>::Ref` for the member `Ref` of the class `V<int>`; null for a class
+// that is no member, or is one of a template's pattern.
+NodePtr path_to_member_class(const Node& name) {
+    const Declaration* cls = name.kind == NodeKind::NameRef ? name.resolved_decl : nullptr;
+    if (!cls || cls->kind != DeclKind::Type || !cls->ast_node || cls->is_template
+        || cls->ast_node->kind != NodeKind::ClassDecl || declared_in_template(*cls)) return nullptr;
+    auto path = std::make_unique<Node>();
+    path->kind = NodeKind::QualifiedName;
+    path->start_loc = name.start_loc;
+    path->end_loc = name.end_loc;
+    for (; cls; cls = cls->owning_scope && cls->owning_scope->kind == ScopeKind::Class
+                ? cls->owning_scope->owning_decl : nullptr) {
+        path->children.insert(path->children.begin(), named_class(*cls, name));
+    }
+    return path->children.size() > 1 ? std::move(path) : nullptr;
+}
+
+bool read_alias_leaf(NodePtr& type, SymbolTable& st, int depth) {
+    NodePtr* leaf = &type;
+    while (((*leaf)->kind == NodeKind::ReferenceType || (*leaf)->kind == NodeKind::QualifiedType
+            || (*leaf)->kind == NodeKind::PointerType)
+           && !(*leaf)->children.empty() && (*leaf)->children[0]) {
+        leaf = &(*leaf)->children[0];
+    }
+    if (NodePtr path = path_to_member_class(**leaf)) {
+        *leaf = std::move(path);
+        return true;
+    }
+    const Declaration* const alias = alias_pin(**leaf);
+    if (!alias || !means_one_type(**leaf)) return false;
+    NodePtr named = deep_copy(*ast_helpers::alias_target_of(*alias->ast_node));
+    if (!args_are_concrete(*named)) return false;
+    reduce_inferred_alias_ids_walk(named, st, depth + 1);
+    if (reduced_leaf_is_unspellable(*named)
+        && (depth > 8 || !read_alias_leaf(named, st, depth + 1))) return false;
+    *leaf = std::move(named);
+    if (NodePtr collapsed = collapsed_reference_argument(*type, st)) type = std::move(collapsed);
+    return true;
 }
 
 }  // namespace

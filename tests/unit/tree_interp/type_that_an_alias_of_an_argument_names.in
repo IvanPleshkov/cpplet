@@ -1,0 +1,117 @@
+// `It<Cell, reference>::reference`, with `using reference = Ref;` in `It`, is
+// the `reference` of the class that wrote the argument. No other place can
+// spell it by that name, but its declaration says the type: an alias of this
+// class ([dcl.typedef]/2), or a class that is its member ([class.nest]/1). A
+// constraint that asks about the type (`__is_convertible(const U&, bool)`)
+// did not get it, so the constructor template of `Cell` was no candidate and
+// `c = *i` stored the proxy into the cell without a conversion.
+template <class...> using ignored = void;
+template <class T> struct Same { using type = T; };
+
+struct Proxy {
+    bool* p;
+    explicit Proxy(bool& b) : p(&b) {}
+    operator bool() const { return *p; }
+};
+struct Other {
+    bool* p;
+    explicit Other(bool& b) : p(&b) {}
+    operator bool() const { return !*p; }
+};
+template <class T> struct Of {
+    T* p;
+    explicit Of(T& b) : p(&b) {}
+    operator T() const { return *p; }
+};
+
+struct Cell {
+    bool on;
+    Cell() : on(false) {}
+    template <class U> requires (__is_convertible(const U&, bool)) Cell(const U& x) : on(x) {}
+};
+
+template <class C, class Ref> struct It {
+    using reference = Ref;
+    C* p;
+    reference operator*() const { return Ref(p->on); }
+    It& operator--() { --p; return *this; }
+};
+// The library's `iterator_traits`: a partial specialization behind a default argument.
+template <class I, class = void> struct Traits {};
+template <class I> struct Traits<I, ignored<typename I::reference>> { using reference = typename I::reference; };
+template <class I> struct Reverse {
+    using reference = typename Traits<I>::reference;
+    I i;
+    reference operator*() const { I t = i; return *--t; }
+};
+
+#define CELLS(name, written)                                                             \
+    template <class A> struct name {                                                     \
+        written;                                                                         \
+        using iterator = It<Cell, reference>;                                            \
+        using reverse_iterator = Reverse<iterator>;                                      \
+        Cell s[2];                                                                       \
+        reverse_iterator rend() { return reverse_iterator{iterator{s + 1}}; }            \
+    }
+CELLS(VWritten, using reference = Proxy);
+CELLS(VTwo, using ref = Proxy; using reference = ref);
+CELLS(VParam, using reference = A);
+CELLS(VTypename, using reference = typename Same<A>::type);
+CELLS(VLvalue, using reference = bool&);
+CELLS(VCollapsed, using ref = A&; using reference = ref&&);
+CELLS(VConst, using ref = A&; using reference = const ref);
+CELLS(VInstance, using reference = Of<A>);
+CELLS(VMember, struct reference {
+    bool& b;
+    explicit reference(bool& x) : b(x) {}
+    operator bool() const { return b; }
+});
+
+template <class V> int through() {
+    V v;
+    v.s[0].on = true;
+    Cell c;
+    auto i = v.rend();
+    c = *i;
+    Cell d = *i;
+    Cell e(*i);
+    return c.on + d.on + e.on;
+}
+
+template <class T> requires (__is_constructible(bool, const T&)) int ask(const T&) { return 1; }
+int ask(...) { return 2; }
+template <class T> struct Is { static constexpr int v = 0; };
+template <> struct Is<Proxy> { static constexpr int v = 1; };
+template <class T> int is(T) { return Is<T>::v; }
+
+int main() {
+    if (through<VWritten<int>>() != 3) return 50;
+    if (through<VTwo<int>>() != 3) return 51;
+    if (through<VParam<Proxy>>() != 3) return 52;
+    if (through<VParam<Other>>() != 0) return 53;
+    if (through<VTypename<Proxy>>() != 3) return 54;
+    if (through<VLvalue<int>>() != 3) return 55;
+    if (through<VCollapsed<bool>>() != 3) return 56;
+    if (through<VConst<bool>>() != 3) return 57;
+    if (through<VInstance<bool>>() != 3) return 58;
+    if (through<VMember<int>>() != 3) return 59;
+    if (through<VMember<long>>() != 3) return 60;
+
+    // Outside of a template.
+    VWritten<char> v;
+    v.s[0].on = true;
+    auto i = v.rend();
+    Cell c;
+    c = *i;
+    if (!c.on) return 61;
+    if (is(*i) != 1 || !__is_same(decltype(*i), Proxy)) return 62;
+    VMember<char> m;
+    m.s[0].on = true;
+    auto k = m.rend();
+    c = false;
+    if (c.on) return 63;
+    c = *k;
+    if (!c.on) return 64;
+    if (ask(*k) != 1 || !__is_same(decltype(*k), VMember<char>::reference)) return 65;
+    return 42;
+}

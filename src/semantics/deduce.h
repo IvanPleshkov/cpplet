@@ -491,6 +491,16 @@ bool decltype_is_type_dependent(const Node& decltype_expr,
 // `[]<class A>(A) {}` does. True when nothing is known.
 bool declared_in_template(const Declaration& d);
 
+// The ALIAS that a type node names by identity (w41): the node can be a copy,
+// carried out of the scope it was written in, to a place where the same text
+// names something else or nothing.
+const Declaration* alias_pin(const Node& type);
+
+// Whether a type means the same in every instance of the class template whose
+// pattern it is written in: `using reference = R;` does, `using reference = T&;`
+// does not, and the by-name lookup reaches the instance's.
+bool means_one_type(const Node& type, int depth = 0);
+
 // #2729 — is `decltype_expr` type-dependent through a VARIABLE it names
 // (a declared type, or an `auto` initializer, that is dependent) rather
 // than only through a dependent name? Substitution replaces the names;

@@ -3489,6 +3489,29 @@ bool declared_in_template(const Declaration& d) {
     return false;
 }
 
+const Declaration* alias_pin(const Node& type) {
+    if (type.kind != NodeKind::NameRef && type.kind != NodeKind::QualifiedName)
+        return nullptr;
+    const Declaration* pin = type.resolved_decl;
+    if (!pin && type.kind == NodeKind::QualifiedName && !type.children.empty()
+        && type.children.back()) {
+        pin = type.children.back()->resolved_decl;
+    }
+    return pin && pin->kind == DeclKind::Type && !pin->introduced_scope && pin->owning_scope
+        && pin->ast_node && ast_helpers::alias_target_of(*pin->ast_node) ? pin : nullptr;
+}
+
+bool means_one_type(const Node& type, int depth) {
+    if (depth > 8 || type.is_dependent) return false;
+    if (const Declaration* pin = type.resolved_decl; pin && declared_in_template(*pin)) {
+        const Declaration* alias = alias_pin(type);
+        if (!alias || !means_one_type(*ast_helpers::alias_target_of(*alias->ast_node), depth + 1)) return false;
+    }
+    for (const auto& c : type.children)
+        if (c && !means_one_type(*c, depth)) return false;
+    return true;
+}
+
 namespace {
 
 // `st` / `scope` (#2729): the symbol table and the scope `n` was
