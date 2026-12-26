@@ -9184,6 +9184,9 @@ void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
 void sweep_declared_type_object_calls(SymbolTable& st, const Node& root,
                                       const InstanceRegistry& registry,
                                       DeclaredTypeSweepState& state) {
+    // The sweep reads the program and files requests; a requirement `{ e } noexcept` of each concept
+    // asks for the exception specifications of all its functions.
+    const semantics::FoldMapWindow fold_maps(st, "sweep_declared_type_object_calls");
     const std::vector<NodePtr> again = std::move(state.waiting);
     state.waiting.clear();
     for (const NodePtr& id : again)
