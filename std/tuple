@@ -130,7 +130,9 @@ class tuple {
 public:
     __tuple_detail::storage<Types...> __elems_;
 
-    constexpr tuple() = default;
+    // [tuple.cnstr]/6: takes part only when every element has a default constructor
+    // (a reference has none).
+    constexpr tuple() requires (is_default_constructible_v<Types> && ...) = default;
     constexpr tuple(const Types&... args)
         requires (is_copy_constructible_v<Types> && ...)
         : __elems_(args...) {}

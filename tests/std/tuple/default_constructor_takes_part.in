@@ -1,0 +1,26 @@
+// [tuple.cnstr]/6: a tuple has a default constructor when every element has one.
+#include <string>
+#include <tuple>
+#include <type_traits>
+struct NoDefault { NoDefault(int x) : v(x) {} int v; };
+struct Throws { Throws() noexcept(false) {} };
+struct Quiet { Quiet() noexcept {} int v = 3; };
+int main() {
+    if (std::is_default_constructible_v<std::tuple<int&>>) return 50;
+    if (std::is_default_constructible_v<std::tuple<int, const long&>>) return 51;
+    if (std::is_default_constructible_v<std::tuple<NoDefault>>) return 52;
+    if (std::is_default_constructible_v<std::tuple<int, NoDefault, int>>) return 53;
+    if (!std::is_default_constructible_v<std::tuple<int, std::string>>) return 54;
+    if (!std::is_default_constructible_v<std::tuple<>>) return 55;
+    if (std::is_nothrow_default_constructible_v<std::tuple<int&>>) return 56;
+    if (std::is_nothrow_default_constructible_v<std::tuple<int, Throws>>) return 57;
+    if (!std::is_default_constructible_v<std::tuple<int, Throws>>) return 58;
+
+    std::tuple<int, Quiet, std::string> t;
+    if (std::get<0>(t) != 0 || std::get<1>(t).v != 3 || !std::get<2>(t).empty()) return 60;
+    int x = 1;
+    std::tuple<int&, NoDefault> r(x, 4);
+    std::get<0>(r) = 8;
+    if (x != 8 || std::get<1>(r).v != 4) return 61;
+    return 42;
+}
