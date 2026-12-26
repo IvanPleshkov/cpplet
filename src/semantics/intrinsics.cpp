@@ -3110,7 +3110,13 @@ static std::optional<bool> reference_binds_related(const Node& to_type,
         }
         return false;
     };
-    if (holds_alias_name(t0) || holds_alias_name(u0)) return std::nullopt;
+    // `N::It` with `using N = Range<int>;` where the instance has a class `It`.
+    const auto member_class = [&](const Node* n) {
+        const Declaration* const d = n->kind == NodeKind::QualifiedName ? member_in_instance(*n, st, scope) : nullptr;
+        return d && d->kind == DeclKind::Type && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl;
+    };
+    const bool members = member_class(t0) || member_class(u0);
+    if ((holds_alias_name(t0) && !member_class(t0)) || (holds_alias_name(u0) && !member_class(u0))) return std::nullopt;
     // Reference-related ([dcl.init.ref]/4) is a question of TYPE
     // IDENTITY, never of spelling: two local `struct L` (or `Box<L>` of
     // each) are spelled alike and are different types, so the
@@ -3133,7 +3139,7 @@ static std::optional<bool> reference_binds_related(const Node& to_type,
             // One declaration; the spellings must still agree by
             // identity (a decoy instance shared by two keys is not one
             // type).
-            if (!types_equal_with_identity(*t0, *u0, ti)
+            if (!members && !types_equal_with_identity(*t0, *u0, ti)
                 && !same_canonical_type(*t0, *u0, ti)) {
                 return std::nullopt;
             }
@@ -6822,6 +6828,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 src_const = (cv_mask(from_written) & kCvConst) != 0;
             }
         }
+        // `T&&` takes no `const T` ([dcl.init.ref]/5.4.4).
+        if (from_written && to_written
+            && reference_binds_related(*to_written, *from_written, st, scope, st.instance_registry()) == false)
+            return make_bool_lit(false, call);
         // To was a reference and From was not: whatever `to` names
         // below is BOUND, never copy-initialised by a constructor.
         bool to_ref_single = false;

@@ -1,0 +1,21 @@
+// [dcl.init.ref]/5.4.4: `T&&` is not bound to an object of the type `const T`, nor to a copy of it.
+#include <type_traits>
+struct A { int a; };
+struct D : A {};
+struct FromConst { FromConst(const A&) {} FromConst(int) {} };
+template <class T> struct Range { struct It { T* p; }; };
+using N = Range<int>;
+enum E { e0 };
+template <class From, class To> inline constexpr bool converts = std::is_convertible_v<From, To>;
+
+int main() {
+    if (converts<const A, A&&> || converts<const A&&, A&&> || converts<volatile A, A&&> || converts<A&, A&&>) return 50;
+    if (!converts<A, A&&> || !converts<A&&, const A&&> || !converts<const A, const A&&> || !converts<const A, const A&>) return 51;
+    if (converts<const D, A&&> || !converts<D, A&&> || !converts<D, const A&&>) return 52;
+    if (converts<const N::It, N::It&&> || converts<const Range<int>::It, N::It&&> || !converts<Range<int>::It, N::It&&>) return 53;
+    if (!converts<const A, FromConst&&> || !converts<const int, FromConst&&> || !converts<const int, int> || !converts<const int, long&&>) return 54;
+    if (converts<const E, E&&> || !converts<E, E&&> || !converts<const E, int&&>) return 55;
+    if (std::is_nothrow_convertible_v<const A, A&&> || !std::is_nothrow_convertible_v<A, A&&>) return 56;
+    if (converts<int* const, int*&&> || !converts<int*, int*&&> || converts<int (&)[2], int (&&)[2]>) return 57;
+    return 42;
+}
