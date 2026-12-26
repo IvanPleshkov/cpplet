@@ -1,0 +1,52 @@
+// [temp.deduct.call], [dcl.type.decltype]: the type of a call in an unevaluated operand has the
+// packs that the call deduces in it, and the parameters deduced beside a pack.
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+template <class T> T&& of();
+template <class... T> struct List { int k; };
+template <int... N> struct Row { int k; };
+
+template <class A, class... T> A head(List<A, T...>&& l) { return static_cast<A>(l.k); }
+template <class A, class... T> List<T...> tail(const List<A, T...>& l) { return {l.k + 1}; }
+template <class... T> List<List<T>...> each(const List<T...>& l) { return {l.k + 2}; }
+template <class... T> List<T&&...> packed(T&&... v) { return {static_cast<int>(sizeof...(v))}; }
+template <int A, int... N> Row<N..., A> turn(Row<A, N...> r) { return {r.k * 2}; }
+template <int I, class A, class... T> A& at(List<A, T...>& l) { static A a = 6; return a; }
+template <class R, class... T> R fixed(T... v) { return R{(v + ... + 0)}; }
+
+template <class V> using head_t = decltype(head(of<V>()));
+template <class V> using tail_t = decltype(tail(of<V>()));
+template <class V> using each_t = decltype(each(of<V>()));
+template <class... V> using packed_t = decltype(packed(of<V>()...));
+template <class V> using turn_t = decltype(turn(of<V>()));
+template <class V> using at_t = decltype(at<0>(of<V&>()));
+template <class V> using fixed_t = decltype(fixed<List<V>>(1, of<V>()));
+
+template <class V> head_t<V> call_head(V&& v) { return head(static_cast<V&&>(v)); }
+template <class V> auto call_tail(V&& v) -> tail_t<V> { return tail(static_cast<V&&>(v)); }
+template <class V> auto call_each(const V& v) -> each_t<V> { return each(v); }
+template <class... V> auto call_packed(V&&... v) -> packed_t<V...> { return packed(static_cast<V&&>(v)...); }
+template <class V> turn_t<V> call_turn(V v) { return turn(v); }
+template <class V> auto call_at(V& v) -> at_t<V> { return at<0>(v); }
+template <class V> auto call_fixed(V v) -> fixed_t<V> { return fixed<List<V>>(1, v); }
+
+using L = List<int, double, char>;
+static_assert(same<head_t<L>, int> && same<tail_t<L>, List<double, char>> && same<tail_t<List<int>>, List<>>);
+static_assert(same<each_t<L>, List<List<int>, List<double>, List<char>>>);
+static_assert(same<packed_t<int&, char>, List<int&, char&&>> && same<packed_t<>, List<>>);
+static_assert(same<turn_t<Row<1, 2, 3>>, Row<2, 3, 1>> && same<at_t<L>, int&> && same<fixed_t<long>, List<long>>);
+
+int main() {
+    if (call_head(L{7}) != 7) return 50;
+    if (call_tail(L{7}).k != 8 || call_tail(call_tail(L{7})).k != 9) return 51;
+    if (call_each(L{7}).k != 9) return 52;
+    int n = 3;
+    if (call_packed(n, 'a', 2.5).k != 3 || call_packed().k != 0) return 53;
+    if (call_turn(Row<4, 5>{6}).k != 12) return 54;
+    L l{1};
+    call_at(l) = 8;
+    if (at<0>(l) != 8) return 55;
+    if (call_fixed(5).k != 6) return 56;
+    auto [k] = call_turn(call_turn(Row<4, 5>{6}));
+    return k == 24 ? 42 : 57;
+}
