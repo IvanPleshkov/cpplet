@@ -1,0 +1,51 @@
+// `template <> int w<In<In<3>::v>>` specialises `w<In<3>>`: the arguments are compared by their values.
+template <int N> struct In { static constexpr int v = N; };
+template <> struct In<9> { static constexpr int v = 3; };
+template <bool B> struct Is { static constexpr bool v = B; };
+template <class T> struct Size { static constexpr int v = sizeof(T); };
+template <class T> constexpr int size = sizeof(T);
+template <class A, class B> struct Two { };
+constexpr int next(int x) { return x + 1; }
+template <int N> using Same = In<In<N>::v>;
+
+template <class T> constexpr int a = 1;
+template <> constexpr int a<In<In<3>::v>> = 2;
+template <> constexpr int a<In<In<next(3)>::v>> = 3;
+template <> constexpr int a<In<In<2 + 3>::v>> = 4;
+template <> constexpr int a<int[In<3>::v]> = 5;
+template <> constexpr int a<In<In<3>::v>*> = 6;
+template <> constexpr int a<In<In<3>::v>(int)> = 7;
+template <> constexpr int a<Is<Is<true>::v>> = 8;
+template <> constexpr int a<Two<int, In<In<3>::v>>> = 9;
+
+template <class T> constexpr int b = 1;
+template <> constexpr int b<In<In<9>::v>> = 2;
+template <> constexpr int b<In<Size<char[4]>::v>> = 3;
+template <> constexpr int b<In<size<char[5]>>> = 4;
+template <> constexpr int b<Same<6>> = 5;
+
+template <class T, class U> constexpr int c = 1;
+template <class U> constexpr int c<In<In<3>::v>, U*> = 2;
+template <class T, class U> struct C { static constexpr int v = 1; };
+template <class U> struct C<In<In<3>::v>, U*> { static constexpr int v = 2; };
+template <> struct C<In<In<4>::v>, int> { static constexpr int v = 3; };
+template <class T> int f() { return 1; }
+template <> int f<In<In<3>::v>>() { return 2; }
+
+template <int N> int by_number() { return a<In<N>>; }
+template <class T> int by_type() { return c<In<3>, T*>; }
+static_assert(a<In<3>> == 2);
+
+int main() {
+    if (a<In<3>> != 2 || a<In<4>> != 3 || a<In<5>> != 4 || a<In<6>> != 1) return 50;
+    if (a<int[3]> != 5 || a<In<3>*> != 6 || a<In<3>(int)> != 7) return 51;
+    if (a<Is<true>> != 8 || a<Is<false>> != 1 || a<Two<int, In<3>>> != 9 || a<Two<int, In<4>>> != 1) return 52;
+    if (b<In<3>> != 2 || b<In<4>> != 3 || b<In<5>> != 4 || b<In<6>> != 5) return 53;
+    if (c<In<3>, char*> != 2 || c<In<3>, char> != 1 || c<In<4>, char*> != 1) return 54;
+    if (C<In<3>, char*>::v != 2 || C<In<4>, int>::v != 3 || C<In<3>, int>::v != 1) return 55;
+    if (f<In<3>>() != 2 || f<In<4>>() != 1) return 56;
+    if (by_number<3>() != 2 || by_number<7>() != 1 || by_type<char>() != 2) return 57;
+    char bound[a<In<3>>];
+    if (sizeof(bound) != 2) return 58;
+    return 42;
+}

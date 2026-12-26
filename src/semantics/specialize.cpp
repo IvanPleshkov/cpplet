@@ -2875,6 +2875,48 @@ bool is_explicit_specialization(const Declaration& spec) {
         && td->children[0]->children.empty();
 }
 
+// Is there a value in the argument `n` that is no literal yet, `In<In<3>::v>`, `int[sizeof(C)]`?
+// `value`: it is given to a non-type parameter.
+bool holds_value_to_compute(const Node& n, bool value) {
+    if (value) {
+        const Node& v = *ast_helpers::peel_parens(&n);
+        return v.kind != NodeKind::IntegerLit && v.kind != NodeKind::BoolLit && v.kind != NodeKind::CharLit
+            && v.kind != NodeKind::NameRef;
+    }
+    if (n.kind == NodeKind::DecltypeExpr || n.kind == NodeKind::PackExpansion) return false;
+    const Declaration* const head = n.kind == NodeKind::TemplateId && n.children.size() > 1 && n.children[0]
+        ? class_template_primary_of(*n.children[0]) : nullptr;
+    const Node& list = head && n.children[1] ? *n.children[1] : n;
+    for (std::size_t i = 0; i < list.children.size(); ++i)
+        if (list.children[i] && holds_value_to_compute(*list.children[i],
+                head ? binds_non_type_parameter(head->template_decl_node, i) : n.kind == NodeKind::ArrayType && i == 1))
+            return true;
+    return false;
+}
+
+// `template <class U> struct S<In<In<3>::v>, U>` is `S<In<3>, U>`: such an argument of `list`, the list of
+// `spec`, is compared by its value with an argument that has none left to compute.
+void compute_written_values(SymbolTable& st, const Declaration& primary, const Declaration& spec,
+                            std::vector<const Node*>& list, const std::vector<const Node*>& requested_args,
+                            std::vector<NodePtr>& storage) {
+    for (std::size_t i = 0; i < list.size() && i < requested_args.size(); ++i) {
+        if (!list[i] || !requested_args[i] || list[i]->kind == NodeKind::PackExpansion) return;
+        const bool alias = holds_alias_template_id(*list[i]);
+        if ((!alias && !holds_value_to_compute(*list[i], binds_non_type_parameter(primary.template_decl_node, i)))
+            || mentions_any_name(*list[i], spec_type_params(spec))) continue;
+        NodePtr read = alias ? deep_copy(*list[i]) : nullptr;
+        expand_alias_template_ids(read);   // `S<A<3>>` for `template <int N> using A = In<In<N>::v>;`
+        const Node& arg = read ? *read : *list[i];
+        const bool value = binds_non_type_parameter(primary.template_decl_node, i);
+        if (!holds_value_to_compute(arg, value) || holds_value_to_compute(*requested_args[i], value)
+            || tree_has_dependent_name_ref(*requested_args[i])) continue;
+        NodePtr computed = argument_with_values(st, primary, requested_args, arg, i, nullptr);
+        if (!computed) continue;
+        list[i] = computed.get();
+        storage.push_back(std::move(computed));
+    }
+}
+
 // `template <> struct S<int>` of `template <class T, class U = In<sizeof(T)>> struct S` is
 // `S<int, In<4>>`: the default argument is compared by the value of its expression. Asked for an
 // explicit specialization, whose completed list names no parameter.
@@ -2912,17 +2954,16 @@ bool try_match_spec(SymbolTable& st,
         return false;
     }
     std::vector<NodePtr> storage;
-    if (try_match_spec_list(
-            st, spec,
-            completed_spec_args(primary, spec, requested_args.size(), storage,
-                                st.target_info()),
-            requested_args, out, primary)) {
+    std::vector<const Node*> list = completed_spec_args(primary, spec, requested_args.size(), storage, st.target_info());
+    compute_written_values(st, primary, spec, list, requested_args, storage);
+    if (try_match_spec_list(st, spec, list, requested_args, out, primary)) {
         for (NodePtr& n : storage) out.mapping_storage.push_back(std::move(n));
         return true;
     }
     storage.clear();
-    const std::vector<const Node*> full = completed_spec_patterns(
+    std::vector<const Node*> full = completed_spec_patterns(
         primary, spec, requested_args.size(), storage, st.target_info());
+    compute_written_values(st, primary, spec, full, requested_args, storage);
     SpecMatch retry;
     if ((storage.empty() || !try_match_spec_list(st, spec, full, requested_args, retry, primary))
         && !matches_by_the_values_of_its_defaults(st, primary, spec, full, requested_args, storage, retry)) {
@@ -4678,6 +4719,20 @@ SpecMatch select_specialization(SymbolTable& st,
         }
     }
     kept_undecided = kept_undecided || waits_for_a_class;
+    // `S<T, In<N>>` takes `In<sizeof(C)>` as it is written, `S<T, In<4>>` by its value.
+    if (!matches.empty() && matches.size() < specs.size()) {
+        bool computes = false;
+        for (std::size_t i = 0; i < requested_args.size(); ++i) {
+            const Node* const a = requested_args[i];
+            if (a && tree_has_dependent_name_ref(*a)) { computes = false; break; }
+            computes = computes || (a && holds_value_to_compute(*a, binds_non_type_parameter(primary.template_decl_node, i)));
+        }
+        SpecMatch by_value;
+        bool undecided = false;
+        if (computes && semantics::pick_specialization_evaluating_args(st, primary, requested_args, by_value,
+                                                                       &undecided, &enclosing)) return by_value;
+        kept_undecided = kept_undecided || undecided;
+    }
     if (g_member_alias_proofs_on && kept_wildcard && g_member_alias_proof_cuts != cuts_before) {
         struct ArmOff {
             ArmOff() { g_member_alias_proofs_on = false; }

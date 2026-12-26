@@ -1,0 +1,36 @@
+// `S<T, In<N>>` takes `In<sizeof(D)>` as it is written, `S<T, In<8>>` by its value: the second is
+// more specialized.
+template <int N> struct In { static constexpr int v = N; };
+struct D { int a; char b; };
+template <class T> struct Bx { T t; };
+constexpr int twice(int a) { return a * 2; }
+
+template <class T, class U = In<sizeof(T)>> struct S { static constexpr int v = 1; };
+template <class T> struct S<T, In<8>> { static constexpr int v = 2; };
+template <class T, int N> struct S<T, In<N>> { static constexpr int v = 3; };
+
+template <class T, class U = In<sizeof(T)>> constexpr int var = 1;
+template <class T> constexpr int var<T, In<8>> = 2;
+template <class T, int N> constexpr int var<T, In<N>> = 3;
+
+template <class T> struct One { static constexpr int v = 1; };
+template <> struct One<In<8>> { static constexpr int v = 2; };
+template <int N> struct One<In<N>> { static constexpr int v = 3; };
+
+template <class T> struct Ar { static constexpr int v = 1; };
+template <class T> struct Ar<T[8]> { static constexpr int v = 2; };
+template <class T, int N> struct Ar<T[N]> { static constexpr int v = 3; };
+
+template <class T> int in_a_template() { return One<In<sizeof(T)>>::v; }
+
+int main() {
+    if (S<D>::v != 2 || S<D&>::v != 2 || S<const D&&>::v != 2) return 50;
+    if (S<int>::v != 3 || S<int(&)[3]>::v != 3) return 51;
+    if (S<int(&)[2]>::v != 2 || S<Bx<long long>&>::v != 2) return 52;
+    if (var<D> != 2 || var<D&> != 2 || var<char> != 3) return 53;
+    if (One<In<sizeof(D)>>::v != 2 || One<In<sizeof(D) + 1>>::v != 3) return 54;
+    if (One<In<twice(4)>>::v != 2 || One<In<In<8>::v>>::v != 2) return 55;
+    if (in_a_template<D>() != 2 || in_a_template<int>() != 3) return 56;
+    if (Ar<int[sizeof(D)]>::v != 2 || Ar<int[sizeof(Bx<int>)]>::v != 3) return 57;
+    return 42;
+}
