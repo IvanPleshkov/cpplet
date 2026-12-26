@@ -22341,7 +22341,7 @@ EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
 
 static std::optional<bool> initialization_nothrow(const Node& to, const Scope* to_scope,
                                                   const std::vector<const Node*>& values, SymbolTable& st,
-                                                  const Scope* scope, bool copy_init);
+                                                  const Scope* scope, bool copy_init, bool* waits = nullptr);
 
 namespace {
 
@@ -28934,7 +28934,7 @@ struct ListInitialization {
         if (init.kind != NodeKind::InitList) {
             if (core->kind == NodeKind::ArrayType)
                 return init.kind == NodeKind::StringLit ? Answer(true) : std::nullopt;
-            return initialization_nothrow(type, at, {&init}, st, scope, copy);
+            return initialization_nothrow(type, at, {&init}, st, scope, copy, waits);
         }
         const Clauses& clauses = init.children;
         if (std::any_of(clauses.begin(), clauses.end(),
@@ -28952,7 +28952,7 @@ struct ListInitialization {
         if (!cls) return std::nullopt;
         if (semantics::is_aggregate_class(cls)) {
             if (only && takes_whole(*core, *cls, at, *only))
-                return initialization_nothrow(type, at, {only}, st, scope, copy);
+                return initialization_nothrow(type, at, {only}, st, scope, copy, waits);
             std::size_t pos = 0;
             return parts(*cls, clauses, pos);
         }
@@ -28988,7 +28988,7 @@ struct ListInitialization {
             if (c->kind == NodeKind::InitList || c->kind == NodeKind::DesignatedInit) return std::nullopt;
             values.push_back(c.get());
         }
-        return initialization_nothrow(*core, at, values, st, scope, false);
+        return initialization_nothrow(*core, at, values, st, scope, false, waits);
     }
 
     // Is the clause `c` an object of the aggregate `cls`, or does it convert to one
@@ -36526,7 +36526,7 @@ static NodePtr lvalue_reference_to(NodePtr type) {
 // where `to` is written.
 static std::optional<bool> initialization_nothrow(const Node& to, const Scope* to_scope,
                                                   const std::vector<const Node*>& values, SymbolTable& st,
-                                                  const Scope* scope, bool copy_init) {
+                                                  const Scope* scope, bool copy_init, bool* waits) {
     const InstanceRegistry* const registry = st.instance_registry();
     NodePtr target = deep_copy(to);
     // The peel reads through `const X&`, whose reference is what counts here.
@@ -36571,9 +36571,11 @@ static std::optional<bool> initialization_nothrow(const Node& to, const Scope* t
     if (values.size() == 1 && names_scalar_type(target.get(), st, to_scope, /*enums=*/true)
         && names_scalar_type(types[0], st, scope, /*enums=*/true)) return true;
     bool undecided = false;
-    if (!can_construct_type(*target, types, st, to_scope, false, false, copy_init, &undecided) || undecided)
-        return std::nullopt;
-    const bool nothrow = can_construct_type(*target, types, st, to_scope, false, true, copy_init, &undecided);
+    const bool constructible = can_construct_type(*target, types, st, to_scope, false, false, copy_init, &undecided);
+    const bool nothrow = constructible && !undecided
+        && can_construct_type(*target, types, st, to_scope, false, true, copy_init, &undecided);
+    if (undecided && waits && !semantics::in_final_fold()) *waits = true;   // for the instance of a class template
+    if (!constructible) return std::nullopt;
     return undecided ? std::nullopt : std::optional<bool>(nothrow);
 }
 
@@ -36749,7 +36751,7 @@ std::optional<bool> construction_nothrow(const Node& type, const Node& list, Sym
     } else {
         std::vector<const Node*> values;
         for (const NodePtr& a : list.children) values.push_back(a.get());
-        const std::optional<bool> nothrow = initialization_nothrow(*named, scope, values, st, scope, false);
+        const std::optional<bool> nothrow = initialization_nothrow(*named, scope, values, st, scope, false, waits);
         if (nothrow) return nothrow;
         if (given == 1) {
             // The implicit copy and move constructors take an object of the class.

@@ -1,0 +1,38 @@
+// The implicit copy or move constructor that `D(x)` calls throws nothing where those of the bases and
+// members throw nothing ([except.spec]/8), also when a base is an instance that does not exist yet.
+struct Ct { operator int() const { return 1; } };
+struct Cp {};
+struct N0 { N0() {} Ct t; };
+struct N1 { N1() {} Cp t; };
+struct N2 { N2() {} int t; };
+template <class T> struct Bn { Bn() {} T t; };
+template <class T> struct Bp { T t; };
+template <class T> T&& dv() noexcept;
+struct D1 : N0 { D1(int) {} };
+struct D2 : N1 { D2(int) {} };
+struct D3 : N2 { D3(int) {} };
+struct D4 : Bn<Cp> { D4(int) {} };
+struct D5 : Bn<int> { D5(int) {} };
+struct D6 : Bp<Cp> { D6(int) {} };
+struct D7 : Bp<Ct> { D7(int) {} };
+struct D8 : Bn<Ct> { };
+struct D9 { Bn<Ct> b; D9(int) {} };
+struct D10 : Bn<Ct> { D10(int) {} D10(D10&&) = default; };
+int main() {
+    if (!noexcept(D1(dv<D1>()))) return 51;
+    if (!noexcept(D2(dv<D2>()))) return 52;
+    if (!noexcept(D3(dv<D3>()))) return 53;
+    if (!noexcept(D4(dv<D4>()))) return 54;
+    if (!noexcept(D5(dv<D5>()))) return 55;
+    if (!noexcept(D6(dv<D6>()))) return 56;
+    if (!noexcept(D7(dv<D7>()))) return 57;
+    if (!noexcept(D8(dv<D8>()))) return 58;
+    if (!noexcept(D9(dv<D9>()))) return 59;
+    if (!noexcept(D10(dv<D10>()))) return 60;
+    if (!noexcept(Bn<Ct>(dv<Bn<Ct>>()))) return 61;
+    if (!noexcept(D1(dv<const D1&>()))) return 62;
+    if (!__is_nothrow_constructible(D4, D4&&)) return 63;
+    if (!__is_nothrow_constructible(D4, D4)) return 64;
+    if (!__is_constructible(D4, D4)) return 65;
+    return 42;
+}
