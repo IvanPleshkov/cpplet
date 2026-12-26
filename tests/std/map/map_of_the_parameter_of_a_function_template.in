@@ -1,0 +1,27 @@
+// `m[x] = x` of a `std::map<T, T>` in a function template: the position in `operator[]` is an `auto`
+// of the type `iterator` of the tree within.
+#include <map>
+#include <set>
+
+template <class T> int by_subscript(T x) { std::map<T, T> m; m[x] = x; m[x] = m[x] + 1; return m.begin()->second; }
+template <class T> int by_try_emplace(T x) { std::map<T, int> m; m.try_emplace(x, 5); m.try_emplace(x, 6); return m.at(x); }
+template <class T> int assigned(T x) { std::map<int, T> m; m.insert_or_assign(1, x); m.insert_or_assign(1, x + 1); return m.find(1)->second; }
+template <class T> int of_a_multimap(T x) { std::multimap<T, T> m; m.emplace(x, x); m.emplace(x, x); return m.count(x); }
+template <class T> int of_a_set(T x) { std::set<T> s{x, x + 1}; s.erase(x); return s.size() * 10 + *s.begin(); }
+template <class T> struct Counter {
+    std::map<T, int> m;
+    template <class U> int add(U x) { ++m[x]; return m[x]; }
+};
+
+int main() {
+    if (by_subscript(41) != 42) return 50;
+    if (by_try_emplace(7L) != 5) return 51;
+    if (assigned(8) != 9) return 52;
+    if (of_a_multimap('a') != 2) return 53;
+    if (of_a_set(3) != 14) return 54;
+    Counter<int> c;
+    c.add(1);
+    if (c.add(short(1)) != 2 || c.add(2) != 1) return 55;
+    if ([](auto x) { std::map<decltype(x), int> m; m[x] = 3; return m.at(x); }(1) != 3) return 56;
+    return 42;
+}

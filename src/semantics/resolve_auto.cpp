@@ -1386,6 +1386,24 @@ bool mentions_dependent_name(const Node& n) {
     return false;
 }
 
+// Does `type` name a member type of a class template, `L` of `Tree<K>` as `L lower(const K&)` in it
+// says, outside of that template? What it is there, an instance says.
+bool names_type_of_other_class_template(const Node& type, const Scope* scope) {
+    const Declaration* const d = type.kind == NodeKind::NameRef ? type.resolved_decl : nullptr;
+    const Scope* const in = d && d->kind == DeclKind::Type ? d->owning_scope : nullptr;
+    if (scope && in && in->kind == ScopeKind::Class && scope_inside_template(in)) {
+        const Scope* s = scope;
+        while (s && s != in) s = s->parent;
+        if (!s) return true;
+    }
+    // Of `Tree<int>::L` only the arguments.
+    const bool path = type.kind == NodeKind::QualifiedName;
+    return std::any_of(type.children.begin(), type.children.end(), [&](const NodePtr& c) {
+        return c && !(path && c->kind == NodeKind::NameRef && c != type.children[0])
+            && names_type_of_other_class_template(*c, scope);
+    });
+}
+
 // Does the type `t`, seen through aliases, have a pointer at its top, under its cv? Then `t` is written
 // with it. `auto* b = std::begin(v);` infers `iterator`, a member alias of `T*` (c6f4 of #1496).
 static bool expose_pointer(NodePtr& t, SymbolTable& st, const Scope* scope, const InstanceRegistry* reg) {
@@ -1518,7 +1536,7 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
         inferred = qualify_member_expression_type(std::move(inferred), init,
             DecltypeCategoryContext{&st, scope, reg});
     if (!inferred) return false;
-    if (mentions_dependent_name(*inferred)) return false;
+    if (mentions_dependent_name(*inferred) || names_type_of_other_class_template(*inferred, scope)) return false;
     // #1122 — the inferred spelling may still name an alias template
     // (`remove_reference_t<vector<P>&>&&` from `std::move`). Reduce it
     // here, before the deduction rules read the shape.
@@ -2121,6 +2139,7 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
     // as `mk`'s own `R<I>` while its argument has no type yet. That `I` is
     // `mk`'s parameter, not this template's: each instance deduces instead.
     if (names_foreign_parameter(*inferred, returns[ref].scope)
+        || names_type_of_other_class_template(*inferred, returns[ref].scope)
         || names_callee_parameter(*inferred, *returns[ref].expr)) return nullptr;
     // Consistency: every additional return statement must infer to the
     // same type. If one disagrees we leave the `auto` unresolved —
