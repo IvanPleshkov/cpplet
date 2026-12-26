@@ -1,0 +1,26 @@
+// [temp.over.link]/7: `template <class T> char f(T);` and `template <class T> requires C<T> int f(T)` are two
+// functions. The first, without a body, was taken for a declaration of the second.
+template <class T> concept One = sizeof(T) == 1;
+
+template <class T> char a(T, T); template <class T> requires One<T> int a(T, T) { return 1; }
+template <class T> char b(T); template <class T> int b(T) requires (sizeof(T) == 1) { return 1; }
+template <class T> char c(T); template <One T> int c(T) { return 1; }
+template <class T> void d(T*, T*) = delete; template <class T> requires One<T> int d(T*, T*) { return 42; }
+template <class T> int e(T, T); template <class T> requires One<T> int e(T, T) { return 1; }
+template <class T> int e(T, T) { return 42; }
+struct S {
+    template <class T> char m(T); template <class T> requires One<T> int m(T) { return 1; }
+};
+
+template <class T> concept D = requires(T* p) { d(p, p); };
+
+int main() {
+    if (sizeof(a(1, 2)) != 1 || sizeof(a('a', 'b')) != 4) return 50;
+    if (sizeof(b(1)) != 1 || sizeof(b('a')) != 4) return 51;
+    if (sizeof(c(1)) != 1 || sizeof(c('a')) != 4) return 52;
+    if (sizeof(S().m(1)) != 1 || sizeof(S().m('a')) != 4) return 53;
+    if (D<int> || !D<char>) return 54;
+    char k = 0;
+    if (d(&k, &k) != 42 || e('a', 'b') != 1) return 55;
+    return e(1, 2);
+}

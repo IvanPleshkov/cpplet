@@ -14246,6 +14246,16 @@ void drop_forward_redeclarations(
                 && a->ast_node->is_volatile_method != b->ast_node->is_volatile_method)) return false;
         return function_param_lists_equal(a, b, identity_target(a, b));
     };
+    // [temp.over.link]/7: `f(T)` and `template <class T> requires C<T> f(T)` are two functions. (A member
+    // defined outside of its class has the constraints of this one as well.)
+    auto constrained_alone = [](const Declaration* a, const Declaration* b) {
+        const auto qualified = [](const Declaration* d) {
+            const Node* const name = d->ast_node ? ast_helpers::child_at(*d->ast_node, 1) : nullptr;
+            return !name || name->kind == NodeKind::QualifiedName;
+        };
+        return static_cast<bool>(a->associated_constraints()) != static_cast<bool>(b->associated_constraints())
+            && !qualified(a) && !qualified(b);
+    };
     // For each candidate, find a sibling that:
     //   - has the same name (already true by lookup)
     //   - is also a function template (or both non-template)
@@ -14262,6 +14272,7 @@ void drop_forward_redeclarations(
                 != functions[j]->is_template) continue;
             if (functions[i]->name != functions[j]->name) continue;
             if (distinct_function_namespaces(functions[i], functions[j], ti)
+                || constrained_alone(functions[i], functions[j])
                 || !same_parameters(functions[i], functions[j])) {
                 continue;
             }
@@ -33784,7 +33795,8 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
                 if (receiver || !of_a_namespace(*x) || !of_a_namespace(*d)) return false;
                 continue;
             }
-            twice = true;
+            // With a constraint and without one they are two functions ([temp.over.link]/7).
+            twice = twice || static_cast<bool>(x->associated_constraints()) == static_cast<bool>(d->associated_constraints());
         }
         if (twice) continue;
         if (!receiver && !ranked && !viable.empty() && !takes_the_object_as(*viable[0].decl, *d)) return false;
