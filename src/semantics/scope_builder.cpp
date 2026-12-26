@@ -7503,11 +7503,10 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
 //     using reverse_iterator = std::reverse_iterator<iterator>;
 //     using iterator         = T*;
 //
-// Instances are untouched: this runs once, at the end of `build_scopes`,
-// while a grafted instance alias is registered later by
-// `register_declaration` (instantiate.cpp:4341) with its target already
-// substituted — so it stays concrete and the instance's own requests
-// still fire.
+// An instance is no template: `register_declaration` puts it into a scope that
+// is not inside a TemplateParams scope, so its aliases stay concrete and its own
+// requests still fire. What stands in a member template of it is dependent, as in
+// any other template.
 
 // "Is this declaration part of a template?" now lives in scope.h as
 // `scope_inside_template` — C-2 asks the SAME question in `substitute`
@@ -7567,10 +7566,10 @@ struct DerivedDependence {
 // registered — an alias may name a class declared further down the
 // file, and every template parameter is registered by the time its
 // template's body has been walked.
-void collect_dependent_aliases(SymbolTable& st,
+void collect_dependent_aliases(SymbolTable& st, std::size_t from,
                                std::vector<DerivedDependence>& out) {
-    for (const std::unique_ptr<Declaration>& owned : st.all_decls()) {
-        Declaration* d = owned.get();
+    for (std::size_t i = from; i < st.all_decls().size(); ++i) {
+        Declaration* d = st.all_decls()[i].get();
         if (!d || d->is_dependent) continue;
         if (d->kind != DeclKind::Type && d->kind != DeclKind::TypeAlias) {
             continue;
@@ -7651,14 +7650,13 @@ void collect_dependent_aliases(SymbolTable& st,
 // expression in every template body, which §5.2 of the design puts
 // outside this step.
 //
-// Instances stay concrete for the same reason C-1a's aliases do: this
-// runs once, at the end of `build_scopes`, while a grafted instance's
-// nested class / members are registered later (instantiate.cpp:4341)
-// into a scope that is NOT inside a TemplateParams scope, so
+// Instances stay concrete for the same reason C-1a's aliases do: a grafted
+// instance's nested class / members are registered into a scope that is NOT
+// inside a TemplateParams scope, so
 // `list<int>::node` and `list<int>::n` never reach either rule.
-void mark_dependent_nested_types(SymbolTable& st) {
-    for (const std::unique_ptr<Declaration>& owned : st.all_decls()) {
-        Declaration* d = owned.get();
+void mark_dependent_nested_types(SymbolTable& st, std::size_t from) {
+    for (std::size_t i = from; i < st.all_decls().size(); ++i) {
+        Declaration* d = st.all_decls()[i].get();
         if (!d || d->is_dependent) continue;
         if (!d->ast_node || !d->owning_scope) continue;
         if (!scope_inside_template(d->owning_scope)) continue;
@@ -7677,10 +7675,10 @@ void mark_dependent_nested_types(SymbolTable& st) {
 // skipped on purpose, since looking a member's own name up from its own
 // class scope finds the very Declaration being decided and the fixpoint
 // would feed on itself.
-void collect_dependent_members(SymbolTable& st,
+void collect_dependent_members(SymbolTable& st, std::size_t from,
                                std::vector<DerivedDependence>& out) {
-    for (const std::unique_ptr<Declaration>& owned : st.all_decls()) {
-        Declaration* d = owned.get();
+    for (std::size_t i = from; i < st.all_decls().size(); ++i) {
+        Declaration* d = st.all_decls()[i].get();
         if (!d || d->is_dependent) continue;
         if (!d->ast_node || !d->owning_scope) continue;
         if (d->owning_scope->kind != ScopeKind::Class) continue;
@@ -7723,11 +7721,12 @@ void collect_dependent_members(SymbolTable& st,
 // may name an alias — or a member's type — declared later in the same
 // class, so one source-order sweep is not enough. Bounded by the
 // candidate count (each round marks at least one more, or stops).
-void mark_dependent_declarations(SymbolTable& st) {
-    mark_dependent_nested_types(st);
+// Only the declarations from number `from` on are asked.
+void mark_dependent_declarations(SymbolTable& st, std::size_t from) {
+    mark_dependent_nested_types(st, from);
     std::vector<DerivedDependence> derived;
-    collect_dependent_aliases(st, derived);
-    collect_dependent_members(st, derived);
+    collect_dependent_aliases(st, from, derived);
+    collect_dependent_members(st, from, derived);
     for (std::size_t rounds = derived.size(); rounds > 0; --rounds) {
         bool changed = false;
         for (DerivedDependence& c : derived) {
@@ -8208,7 +8207,7 @@ void build_scopes(SymbolTable& st, const Node& root) {
     // a template parameter is itself dependent. Runs last: the fixpoint
     // reads the whole registered scope tree, and the using-directives
     // above can add the scope a target name is found through.
-    mark_dependent_declarations(st);
+    mark_dependent_declarations(st, 0);
     // #2240 — every requires-expression remembers the scope it is WRITTEN
     // in (a concept's, a template's, a class's): its definition context,
     // which an access check during constraint evaluation needs — the
@@ -8217,6 +8216,10 @@ void build_scopes(SymbolTable& st, const Node& root) {
 }
 
 void register_declaration(SymbolTable& st, const Node& decl, Scope* parent) {
+    const std::size_t before = st.all_decls().size();
     visit(st, decl, parent);
+    // A member template of the instance of a class template is a pattern still:
+    // `using U = Y<F>;` in it depends on its `F`.
+    mark_dependent_declarations(st, before);
 }
 

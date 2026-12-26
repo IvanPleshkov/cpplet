@@ -126,7 +126,7 @@
         (ClassBody struct
           (VarDecl
             (NameRef It dependent)
-            (NameRef cur_))
+            (NameRef cur_ dependent))
           (VarDecl
             (BuiltinType int)
             (NameRef tag_))
@@ -138,7 +138,7 @@
                 (NameRef c)))
             (MemInitList
               (MemInit
-                (NameRef cur_ -> cur_@8:9)
+                (NameRef cur_ dependent)
                 (ArgList
                   (NameRef c -> c@10:13)))
               (MemInit
@@ -170,7 +170,7 @@
         (ClassBody struct
           (VarDecl
             (NameRef It dependent)
-            (NameRef cur_))
+            (NameRef cur_ dependent))
           (VarDecl
             (BuiltinType char)
             (NameRef tag_))
@@ -182,7 +182,7 @@
                 (NameRef c)))
             (MemInitList
               (MemInit
-                (NameRef cur_ -> cur_@8:9)
+                (NameRef cur_ dependent)
                 (ArgList
                   (NameRef c -> c@10:13)))
               (MemInit
