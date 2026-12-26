@@ -7408,10 +7408,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // Of `a, b, c` each operand is asked with the one before it,
                 // the pairs `resolve_comma_operators` splits the list by.
                 for (std::size_t i = 1; user_operator_possible && i < expr.children.size(); ++i) {
-                    const OperatorCandidates cands = operator_candidates(
-                        st, std::vector<const Node*>{expr.children[i - 1].get(),
-                                                     expr.children[i].get()},
-                        scope, "operator,", registry);
+                    const std::vector<const Node*> pair{expr.children[i - 1].get(), expr.children[i].get()};
                     // #2741 r2 — scope-less (the key hook typing a
                     // decltype early), `operator_candidates` ranks a LOCAL
                     // operand in the candidate's own scope, where it is
@@ -7419,9 +7416,12 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     // y)), int>` with a viable `operator,(const X&, const
                     // Y&)` was typed as `y`. Its "nothing viable" is a
                     // proof there only when nothing was ranked.
-                    if ((!cands.complete || cands.any_viable || (!scope && cands.any()))
-                        && !(expr.children.size() == 2 && choose_operator(expr, st, scope).built_in))
-                        return nullptr;
+                    // A template is asked for its deduction too: `T*` takes no `short`.
+                    if (scope && operator_order_provably_unviable(st, pair, scope, "operator,", registry)) continue;
+                    if (expr.children.size() == 2 && choose_operator(expr, st, scope).built_in) continue;
+                    if (scope) return nullptr;
+                    const OperatorCandidates cands = operator_candidates(st, pair, scope, "operator,", registry);
+                    if (!cands.complete || cands.any()) return nullptr;
                 }
                 return qualify_member_expression_type(
                     std::move(last), *expr.children.back(), DecltypeCategoryContext{&st, scope, registry});

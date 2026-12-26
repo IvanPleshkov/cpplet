@@ -1,0 +1,31 @@
+// [over.match.oper]/9, [expr.comma]: where no user-declared `operator,` is
+// viable, the comma is the built-in one, and its type is that of the right
+// operand. `T*` and `T(&)[3]` deduce nothing from a `short`.
+struct M { int a = 1; };
+struct N { int a = 6; N() {} N(const N& o) : a(o.a) {} };
+template <class T> int operator,(const M&, T (&)[3]) { return 2; }
+template <class T> int operator,(M, T* const&) requires requires(T t) { t.a; } { return 3; }
+int operator,(M&&, const N) { return 4; }
+const M m{};
+short s = 8;
+N n;
+template <class T> int size_of(const T&) { return sizeof(T); }
+template <class... A> int sum(A... x) { return (x + ...); }
+template <class T> int member(T x) { return x.a; }
+
+int main() {
+    if (size_of((m, s)) != sizeof(short)) return 50;
+    if (size_of((m, static_cast<short&&>(s))) != sizeof(short)) return 51;
+    if (sum((m, s), 1) != 9) return 52;
+    static_assert(__is_same(decltype((m, s)), short&));
+    auto x = (m, s);
+    if (x != 8) return 53;
+    if (member((m, n)) != 6) return 54;
+    if (size_of((m, &s)) != sizeof(short*)) return 55;
+    // The templates that are viable, and the function.
+    int a[3] = {1, 2, 3};
+    if ((m, a) != 2) return 56;
+    if ((m, &n) != 3) return 57;
+    if (sum((M(), n), 1) != 5) return 58;
+    return 42;
+}
