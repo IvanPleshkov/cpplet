@@ -1,0 +1,56 @@
+// `!N` is a `bool`, whatever arithmetic type `N` has, and so is `!!N`;
+// `N ? a : b` asks whether `N` is zero.
+template <int N> requires (!N) int zero() { return 1; }
+template <int N> int zero() { return 2; }
+
+template <int N> requires (!!N) int set() { return 1; }
+template <int N> int set() { return 2; }
+
+template <double D> requires (!D) int no_part() { return 1; }
+template <double D> int no_part() { return 2; }
+
+template <class T, T N> requires (!N) int of_type() { return 1; }
+template <class T, T N> int of_type() { return 2; }
+
+template <int N, int M> requires (!N && !M) int neither() { return 1; }
+template <int N, int M> requires (!N != !M) int neither() { return 2; }
+template <int N, int M> int neither() { return 3; }
+
+template <int... N> requires (!N && ...) int all_zero() { return 1; }
+template <int... N> int all_zero() { return 2; }
+
+template <int N> requires (N ? N > 3 : true) int by_value() { return 1; }
+template <int N> int by_value() { return 2; }
+
+template <int N> concept Zero = !N;
+template <int N> requires Zero<N> int by_concept() { return 1; }
+template <int N> int by_concept() { return 2; }
+
+template <int N> struct Size { static constexpr int value = 1; };
+template <int N> requires (!N) struct Size<N> { static constexpr int value = 2; };
+
+template <int N> struct Holder {
+    int which;
+    Holder(int) requires (!N) : which(1) {}
+    Holder(int) : which(2) {}
+    int get() requires (!N) { return 3; }
+    int get() { return 4; }
+};
+
+template <int N> constexpr bool nested = requires { requires !N; };
+
+int main() {
+    if (zero<0>() != 1 || zero<1>() != 2 || zero<-5>() != 2) return 50;
+    if (set<0>() != 2 || set<1>() != 1) return 51;
+    if (no_part<0.0>() != 1 || no_part<0.5>() != 2) return 52;
+    if (of_type<bool, false>() != 1 || of_type<char, 'a'>() != 2 || of_type<unsigned long, 0>() != 1) return 53;
+    if (neither<0, 0>() != 1 || neither<1, 0>() != 2 || neither<0, 1>() != 2 || neither<1, 1>() != 3) return 54;
+    if (all_zero<0, 0>() != 1 || all_zero<0, 1>() != 2 || all_zero<>() != 1) return 55;
+    if (by_value<0>() != 1 || by_value<1>() != 2 || by_value<4>() != 1) return 56;
+    if (by_concept<0>() != 1 || by_concept<7>() != 2) return 57;
+    if (Size<0>::value != 2 || Size<3>::value != 1) return 58;
+    if (Holder<0>(0).which != 1 || Holder<9>(0).which != 2) return 59;
+    if (Holder<0>(0).get() != 3 || Holder<9>(0).get() != 4) return 60;
+    if (!nested<0> || nested<2>) return 61;
+    return 42;
+}

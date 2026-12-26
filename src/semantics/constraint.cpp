@@ -5921,12 +5921,21 @@ bool holds_name_with_a_value(const Node& n, const Scope* scope) {
                        [&](const NodePtr& c) { return c && holds_name_with_a_value(*c, scope); });
 }
 
+bool holds_constraint(const Node& n, const Scope* scope) {
+    return n.kind == NodeKind::RequiresExpr || (n.kind == NodeKind::TemplateId && is_concept_id_node(n, scope))
+        || std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && holds_constraint(*c, scope); });
+}
+
 // The value of `expr`, which names no template parameter, with every template of the
 // translation unit at hand: `C<int>::v` of a base of the class, `C<int>{}` converted to an
 // arithmetic type, `C<int>{}.v`.
 // `trait_waits`: it has none, and rests on a trait of the compiler that has no answer yet.
 NodePtr constant_with_all_templates(const Node& expr, SymbolTable& st, const Scope* scope, bool* trait_waits = nullptr) {
-    if (!st.tu_root() || tree_has_dependent_name_ref(expr) || !holds_name_with_a_value(expr, scope)) return nullptr;
+    if (!st.tu_root() || tree_has_dependent_name_ref(expr)) return nullptr;
+    // `!N` with 0 for `N` names nothing any more.
+    if (!holds_name_with_a_value(expr, scope))
+        return holds_constraint(expr, scope) ? nullptr : semantics::try_fold_constant(expr, st, scope, /*enumerators=*/true);
     Node wrapper;
     wrapper.kind = NodeKind::ExprStmt;
     wrapper.children.push_back(deep_copy(expr));
