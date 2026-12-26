@@ -3364,6 +3364,7 @@ public:
     EnclosingPatternBinder(SymbolTable& st, const Declaration& primary,
                            const EnclosingInstance& enclosing)
         : st_(st),
+          primary_(primary),
           levels_(enclosing.instance
                       ? enclosing_levels(primary, enclosing.instance)
                       : enclosing_levels(primary, *enclosing.written)) {}
@@ -3453,6 +3454,9 @@ private:
             : l.pattern->template_decl_node ? l.pattern : nullptr;
     }
 
+    // `M::k` within the member template `M`: its injected-class-name, an instance of it.
+    bool is_primary(const Node& n) const { return n.kind == NodeKind::NameRef && n.text == primary_.name; }
+
     // The member or the class itself that the name `n` stands for.
     NodePtr enclosing_name(const Node& n) {
         for (const EnclosingLevel& l : levels_) {
@@ -3516,6 +3520,7 @@ private:
             for (std::size_t i = 0; i < n.children.size(); ++i) {
                 Node* c = n.children[i].get();
                 if (!c) continue;
+                if (i == 0 && n.children.size() > 1 && is_primary(*c)) continue;
                 if (i == 0) {
                     NodePtr first = std::move(n.children[0]);
                     rewrite(first, own);
@@ -3575,6 +3580,7 @@ private:
     }
 
     SymbolTable& st_;
+    const Declaration& primary_;
     std::vector<EnclosingLevel> levels_;
     SubstitutionMap map_;
     SubstitutionPackMap packs_;

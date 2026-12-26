@@ -1,0 +1,149 @@
+// [temp.local]/1, [temp.dep.type]/1: in a class template its own name is that of an instance.
+// `S<U::k + 1>`, `Q<U*>`, `S<f() + 1>` with a member function `f` have a meaning in an
+// instance only; the fold of static members chose the primary template for them.
+template <int N> struct S { static constexpr int v = 7; };
+template <> struct S<5> { static constexpr int v = 9; };
+template <int N> constexpr int variable = 7;
+template <> constexpr int variable<5> = 9;
+template <int N> using Alias = S<N>;
+template <class T> struct Q { static constexpr int v = 7; };
+template <class T> struct Wrap { T t; };
+template <template <class> class C> struct Of { static constexpr int v = 7; };
+
+template <class T> struct U;
+template <> struct Q<int> { static constexpr int v = 9; };
+template <> struct Q<U<int>*> { static constexpr int v = 9; };
+template <> struct Q<const U<int>&> { static constexpr int v = 9; };
+template <> struct Q<U<int>[2]> { static constexpr int v = 9; };
+template <> struct Q<U<int>(U<int>)> { static constexpr int v = 9; };
+template <> struct Q<int U<int>::*> { static constexpr int v = 9; };
+template <> struct Q<Wrap<U<int>>> { static constexpr int v = 9; };
+template <> struct Of<U> { static constexpr int v = 9; };
+
+template <class T> struct U {
+    using self = U;
+    using type = T;
+    static constexpr int k = sizeof(T);
+    static constexpr int one = sizeof(T) + 1;
+    static constexpr int f() { return sizeof(T); }
+    static constexpr int g(int n) { return n; }
+    static constexpr int g(char) { return 1; }
+    template <class X> static constexpr int h() { return sizeof(T); }
+    template <class X> static constexpr int var = sizeof(T);
+
+    static constexpr int own = S<U::k + 1>::v;
+    template <int N> struct In {
+        static constexpr int sum = S<U::k + 1>::v;
+        static constexpr int alone = S<U::one>::v;
+        static constexpr int through_alias = S<self::k + 1>::v;
+        static constexpr int alias_template = Alias<U::k + N>::v;
+        static constexpr int variable_template = variable<U::k + 1>;
+        static constexpr int call = S<f() + 1>::v;
+        static constexpr int qualified_call = S<U::f() + 1>::v;
+        static constexpr int overloaded = S<g(T(5))>::v;
+        static constexpr int member_template = S<h<char>() + 1>::v;
+        static constexpr int member_variable = S<U::template var<char> + 1>::v;
+
+        static constexpr int type_member = Q<typename U::type>::v;
+        static constexpr int aliased_member = Q<typename self::type>::v;
+        static constexpr int pointer = Q<U*>::v;
+        static constexpr int reference = Q<const U&>::v;
+        static constexpr int array = Q<U[2]>::v;
+        static constexpr int function = Q<U(U)>::v;
+        static constexpr int member_pointer = Q<int U::*>::v;
+        static constexpr int nested = Q<Wrap<U>>::v;
+        static constexpr int as_template = Of<U>::v;
+    };
+    template <int N> struct Named {
+        static constexpr int n = N;
+        static constexpr int inner = S<Named::n + 1>::v;
+        static constexpr int both = S<Named::n - 4 + U::k + 1>::v;
+        template <int M> struct Deep { static constexpr int middle = S<Named::n + 1>::v; };
+    };
+    template <int N> static constexpr int member = S<U::k + 1>::v;
+    template <int N> static constexpr int function() { return S<U::k + 1>::v; }
+    template <int N, int V = S<U::k + 1>::v> struct Default { static constexpr int v = V; };
+    int bound[S<U::k + 1>::v];
+
+    U() {}
+    explicit(S<U::k + 1>::v == 9) U(int) {}
+    void throws() const noexcept(S<U::k + 1>::v == 9) {}
+    static int constrained() requires (S<U::k + 1>::v == 9) { return 9; }
+    static int constrained() { return 7; }
+    static int argument(int n = S<U::k + 1>::v) { return n; }
+    int statement() const {
+        if constexpr (S<U::k + 1>::v == 9) return 9;
+        else return 7;
+    }
+    int closure() const {
+        return [](auto) { return S<U::k + 1>::v; }(1);
+    }
+    static const int outside;
+};
+template <class T> const int U<T>::outside = S<U::k + 1>::v;
+template <class To> void take(To);
+template <class From, class To> concept converts = requires(From f) { take<To>(f); };
+
+template <class T> struct Partial;
+template <class T> struct Partial<T*> {
+    static constexpr int k = sizeof(T);
+    static constexpr int own = S<Partial::k + 1>::v;
+    template <int N> struct In { static constexpr int v = S<Partial::k + 1>::v; };
+};
+template <> struct Partial<int> {
+    static constexpr int k = 4;
+    template <int N> struct In { static constexpr int v = S<Partial::k + 1>::v; };
+};
+template <class T> struct Derived : U<T> {
+    using Base = U<T>;
+    static constexpr int v = Base::template In<1>::sum;
+};
+
+int main() {
+    using I = U<int>;
+    using In = I::In<1>;
+    if (I::own != 9) return 50;
+    if (In::sum != 9) return 51;
+    if (In::alone != 9) return 52;
+    if (In::through_alias != 9) return 53;
+    if (In::alias_template != 9) return 54;
+    if (In::variable_template != 9) return 55;
+    if (In::call != 9) return 56;
+    if (In::qualified_call != 9) return 57;
+    if (In::overloaded != 9) return 58;
+    if (In::member_template != 9) return 59;
+    if (In::member_variable != 9) return 60;
+    if (In::type_member != 9) return 61;
+    if (In::aliased_member != 9) return 62;
+    if (In::pointer != 9) return 63;
+    if (In::reference != 9) return 64;
+    if (In::array != 9) return 65;
+    if (In::function != 9) return 66;
+    if (In::member_pointer != 9) return 67;
+    if (In::nested != 9) return 68;
+    if (In::as_template != 9) return 69;
+    if (I::Named<4>::inner != 9) return 70;
+    if (I::Named<4>::both != 9) return 71;
+    if (I::Named<4>::Deep<2>::middle != 9) return 72;
+    if (I::member<1> != 9) return 73;
+    if (I::function<1>() != 9) return 74;
+    if (I::Default<1>::v != 9) return 75;
+    if (sizeof(I::bound) != 9 * sizeof(int)) return 76;
+    if (Partial<int*>::own != 9) return 77;
+    if (Partial<int*>::In<1>::v != 9) return 78;
+    if (Partial<int>::In<1>::v != 9) return 79;
+    if (Derived<int>::v != 9) return 80;
+    I u;
+    if (converts<int, I> || !noexcept(u.throws())) return 81;
+    if (I::constrained() != 9 || I::argument() != 9 || I::outside != 9) return 82;
+    if (u.statement() != 9 || u.closure() != 9) return 83;
+    // Another instance has other values.
+    using C = U<char>::In<1>;
+    if (C::sum + C::alone + C::call + C::pointer + C::nested != 5 * 7) return 84;
+    if (C::member_template + C::type_member + C::aliased_member + U<char>::own != 4 * 7) return 85;
+    if (C::as_template != 9 || U<char>::Named<4>::inner != 9 || U<char>::Named<4>::both != 7) return 86;
+    U<char> c;
+    if (!converts<int, U<char>> || noexcept(c.throws())) return 87;
+    if (U<char>::constrained() + U<char>::argument() + U<char>::outside + c.statement() + c.closure() != 5 * 7) return 88;
+    return 42;
+}

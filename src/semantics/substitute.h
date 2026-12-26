@@ -53,6 +53,9 @@ struct InjectedClassName {
     std::unordered_map<const Declaration*, const Node*> decls;
     std::string_view name;
     const Node* synth_template_id = nullptr;
+    // The tree is a part of the class: its name at the head of `U::k` is this one, whatever
+    // declaration (of the class template, or of its copy in an instance) it is pinned to.
+    bool heads_by_name = false;
     // CB-75's `primary_class_scope` is GONE (C-2): the pin-drop rule no
     // longer needs an anchor scope handed in from the caller, because it
     // asks `scope_inside_template(decl->owning_scope)` — the same

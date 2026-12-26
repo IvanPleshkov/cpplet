@@ -318,6 +318,7 @@ bool args_are_concrete_at(const Node& subtree,
     // 2789 / 2833), not only `request_key_is_dependent` — right in
     // each: an `auto` placeholder is not a type in either question.
     if (ast_helpers::is_auto_builtin(subtree)) return false;
+    if (semantics::names_class_pattern(subtree)) return false;
     if (subtree.kind == NodeKind::NameRef) {
         // `is_dependent` on a leaf NameRef is the reliable signal:
         // the resolver sets it at template-DEFINITION scope for
@@ -12924,6 +12925,27 @@ void take_default_arguments(Node& specialisation, const Node& primary, const Sub
     }
 }
 
+thread_local int g_layout_instances_deep = 0;
+
+// The instances whose bodies are written now, the innermost last.
+class InstanceBeingMade {
+public:
+    InstanceBeingMade(const Node& of, const std::string& key) { active().emplace_back(&of, key); }
+    ~InstanceBeingMade() { active().pop_back(); }
+    InstanceBeingMade(const InstanceBeingMade&) = delete;
+    InstanceBeingMade& operator=(const InstanceBeingMade&) = delete;
+    static bool has(const Node& of, const std::string& key) {
+        return std::any_of(active().begin(), active().end(),
+                           [&](const auto& a) { return a.first == &of && a.second == key; });
+    }
+
+private:
+    static std::vector<std::pair<const Node*, std::string>>& active() {
+        static thread_local std::vector<std::pair<const Node*, std::string>> list;
+        return list;
+    }
+};
+
 // Single-instance materialisation: substitute, register, alias. Does
 // NOT scan the new instance body for nested instantiations — that's
 // the caller's job. Returns the materialised Instance (which the
@@ -13322,6 +13344,12 @@ Instance* materialize_one(const Node& template_decl,
     // rather than filing (the #854 rule: an inference never raises a
     // request).
     if (find_only) return nullptr;
+    // `U<int>` asked for by a constant in the body of `U<int>`: it is made already.
+    if (g_layout_instances_deep && InstanceBeingMade::has(template_decl, canonical)) {
+        note_class_request_waited_for();
+        return nullptr;
+    }
+    const InstanceBeingMade being_made(template_decl, canonical);
 
     // Cache miss — now we genuinely need the `synth` TemplateId
     // tree (used by `substitute` as the self-reference for
@@ -15550,7 +15578,6 @@ void drain_pending_instances(SymbolTable& st,
 namespace {
 thread_local InstanceRegistry* g_layout_registry = nullptr;
 thread_local Diagnostics* g_layout_diagnostics = nullptr;
-thread_local int g_layout_instances_deep = 0;
 }  // namespace
 
 static long operands_in(const Node& n) {

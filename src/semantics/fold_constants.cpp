@@ -6334,7 +6334,7 @@ static NodePtr with_called_conversion(const Node& condition, SymbolTable& st, co
 std::optional<bool> evaluate_exception_condition(const Node& condition,
                                                  SymbolTable& st,
                                                  const Scope* scope, bool* trait_waits) {
-    if (holds_noexcept_expr(condition) || tree_has_dependent_name_ref(condition)
+    if (holds_noexcept_expr(condition) || tree_has_dependent_name_ref(condition) || holds_class_pattern(condition)
         || names_parameter_of_dependent_type(condition)) {
         return std::nullopt;
     }

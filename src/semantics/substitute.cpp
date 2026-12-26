@@ -604,7 +604,7 @@ NodePtr walk(const Node& subtree,
             // so VarDecl / ParamDecl name slots, member-access
             // member-names, ctor name slots, etc. don't get
             // accidentally rewritten.
-            if (!subtree.resolved_decl
+            if ((!subtree.resolved_decl || injected.heads_by_name)
                 && parent_is_type_shape
                 && !injected.name.empty()
                 && subtree.text == injected.name) {
@@ -934,7 +934,8 @@ NodePtr walk(const Node& subtree,
         }
         const bool child_parent_is_type_shape =
             subtree_is_type_shape
-            || (subtree_is_decl_type_slot && i == 0);
+            || (subtree_is_decl_type_slot && i == 0)
+            || (injected.heads_by_name && subtree.kind == NodeKind::QualifiedName && i == 0);
         // Route a function body through a throwaway `ok` so its
         // shape detectors can't SFINAE-prune the whole entity —
         // see `is_function_body_slot`.

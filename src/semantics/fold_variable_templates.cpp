@@ -2354,6 +2354,25 @@ NodePtr in_class_of_head(const Node& tree, const Node& head,
                    : nullptr;
 }
 
+// What the injected-class-name stands for in `body_tdecl`, the template of the class `head`
+// ([temp.local]/1): `U::k` in `U<int>` is `U<int>::k`.
+InjectedClassNameMap injected_name_of(const Node& head, const Node& primary_tdecl,
+                                      const Node& body_tdecl, const TargetMaps& maps) {
+    InjectedClassNameMap out;
+    const Declaration* const primary =
+        maps.st ? maps.st->primary_for_template_decl(&primary_tdecl) : nullptr;
+    if (!primary || primary->kind != DeclKind::Type) return out;
+    out.synth_template_id = &head;
+    out.name = primary->name;
+    out.heads_by_name = true;
+    out.decls[primary] = &head;
+    const Node* const cd = class_decl_from_spec_or_template(body_tdecl);
+    const Scope* const body = cd ? maps.st->scope_for(cd) : nullptr;
+    if (body && body->owning_decl && body->owning_decl->name == primary->name)
+        out.decls[body->owning_decl] = &head;
+    return out;
+}
+
 // The part of a pick's memo key that names the enclosing class.
 std::string enclosing_fingerprint(const EnclosingInstance& e, SymbolTable& st) {
     if (!e) return {};
@@ -2441,6 +2460,20 @@ bool explicit_specialization_beside(const SymbolTable& st, const Declaration& pr
     const auto& specs = st.specializations_of(&primary);
     return !without_parameters(picked)
         && std::any_of(specs.begin(), specs.end(), [&](const Declaration* d) { return d && without_parameters(*d); });
+}
+
+// Is there a call in `n` of a function that no lookup has found yet in an instance:
+// `U<int>::f(4)`? What it returns decides, and the instance is there later.
+bool calls_member_of_template_id(const Node& n) {
+    const Node* callee = n.kind == NodeKind::CallExpr && !n.resolved_decl && !n.children.empty() ? n.children[0].get()
+                                                                                                 : nullptr;
+    if (callee && callee->kind == NodeKind::TemplateId && !callee->children.empty()) callee = callee->children[0].get();
+    if (callee && callee->kind == NodeKind::QualifiedName && !callee->resolved_decl && callee->children.size() > 1
+        && callee->children.back() && !callee->children.back()->resolved_decl
+        && std::any_of(callee->children.begin(), callee->children.end() - 1,
+                       [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; })) return true;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && calls_member_of_template_id(*c); });
 }
 
 FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
@@ -2541,6 +2574,10 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
             fold_template_arg_constants(*holder, *maps.st);
             requested[i] = holder->children[0].get();
             pad_storage.push_back(std::move(holder));
+            if (calls_member_of_template_id(*requested[i])) {
+                if (decided) *decided = false;
+                return FoldSpecPick::Undecided;
+            }
         }
     }
     const long undecided_type_picks = undecided_alias_pick_count();
@@ -3551,6 +3588,18 @@ void flatten_qualified_names(Node& n) {
 // class member here at all.
 enum class LiftedNameRole { Ordinary, OffsetofArguments, MemberDesignator };
 
+// The injected-class-name in the class that `head` names, `U<int>` or `U<int>::I`.
+InjectedClassNameMap injected_name_in(const Node& head) {
+    InjectedClassNameMap out;
+    const Node* name = head.kind == NodeKind::TemplateId && !head.children.empty() ? head.children[0].get() : &head;
+    if (name && name->kind == NodeKind::QualifiedName && !name->children.empty()) name = name->children.back().get();
+    if (!name || name->kind != NodeKind::NameRef) return out;
+    out.name = name->text;
+    out.synth_template_id = &head;
+    out.heads_by_name = true;
+    return out;
+}
+
 void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
                                  const Node& head,
                                  const SubstitutionMap& mapping,
@@ -3640,8 +3689,12 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
                 auto ait = names.aliases.find(slot->text);
                 if (ait != names.aliases.end()
                     && ait->second.ordinal < limit) {
-                    SubstitutionResult sa =
-                        substitute(*ait->second.target, mapping, pack_map, ti);
+                    const InjectedClassNameMap injected = injected_name_in(head);
+                    SubstitutionResult sa;
+                    if (ait->second.target->kind == NodeKind::NameRef && ait->second.target->text == injected.name)
+                        sa.tree = deep_copy(head), sa.ok = true;   // `using A = U;` within `U`
+                    else
+                        sa = substitute(*ait->second.target, mapping, pack_map, injected, ti);
                     if (sa.ok && sa.tree) {
                         // The target may itself name EARLIER members
                         // (`using c = a;`, `using b = C<a>;`), judged
@@ -4543,7 +4596,8 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     const NodePtr in_class = in_class_of_head(*expr, head, *primary_tdecl,
                                               *body_tdecl, maps);
     SubstitutionResult sub =
-        substitute(in_class ? *in_class : *expr, mapping, pack_map, *maps.ti);
+        substitute(in_class ? *in_class : *expr, mapping, pack_map,
+                   injected_name_of(head, *primary_tdecl, *body_tdecl, maps), *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
     if (is_member_initializer_of(*cd, expr)) {
         sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd,
@@ -5846,7 +5900,9 @@ NodePtr try_inline_class_member(
         if (bound != mapping.end() && bound->second && maps.st)
             *member_type_out = maps.st->adopt_synth_node(deep_copy(*bound->second));
     }
-    SubstitutionResult sub = substitute(*init, mapping, pack_map, *maps.ti);
+    const NodePtr in_class = in_class_of_head(*init, head, *primary_tdecl, *body_tdecl, maps);
+    SubstitutionResult sub = substitute(in_class ? *in_class : *init, mapping, pack_map,
+                                        injected_name_of(head, *primary_tdecl, *body_tdecl, maps), *maps.ti);
     if (!sub.ok || !sub.tree || runs(sub.tree.get())) return nullptr;
     // #2359: nullptr_t -> member pointer needs contextual initialization.
     // A lifted call would instead expose nullptr_t to its consumers. Prove
@@ -5918,6 +5974,8 @@ NodePtr try_inline_class_member(
                                                 head, mapping, pack_map, *maps.ti, maps.st);
         flatten_qualified_names(*sub.tree);
     }
+    // The name of a class around it that this pass cannot tell: the instance has the value.
+    if (holds_class_pattern(*sub.tree)) return nullptr;
     sub.tree->start_loc = qname.start_loc;
     sub.tree->end_loc = qname.end_loc;
     // Post-substitute literal-init unwrap. `static constexpr T name
@@ -6041,6 +6099,76 @@ bool constant_of_dependent_value(const Node& n) {
 
 namespace {
 
+// Is `n` the name of a class template, or of a partial specialization, that stands for a class?
+bool is_class_pattern(const Node* n) {
+    const Declaration* const d = n && n->kind == NodeKind::NameRef ? n->resolved_decl : nullptr;
+    if (!d || d->kind != DeclKind::Type) return false;
+    if (d->is_template) return !d->ast_node || !ast_helpers::alias_target_of(*d->ast_node);
+    // A partial specialization has parameters, an explicit one has none.
+    const Node* const td = d->specialization_args ? d->template_decl_node : nullptr;
+    return td && !td->children.empty() && td->children[0] && !td->children[0]->children.empty();
+}
+
+}  // namespace
+
+bool names_class_pattern(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::QualifiedName:
+            return n.children.size() > 1 && is_class_pattern(n.children[0].get());
+        case NodeKind::PointerType:
+        case NodeKind::ReferenceType:
+        case NodeKind::QualifiedType:
+        case NodeKind::ArrayType:
+        case NodeKind::MemberPointerType:
+        case NodeKind::FunctionType:
+        case NodeKind::ParamDecl:
+            return !n.children.empty() && (is_class_pattern(n.children[0].get())
+                || (n.kind == NodeKind::MemberPointerType && n.children.size() > 1 && is_class_pattern(n.children[1].get())));
+        case NodeKind::TemplateId: {
+            // `R<U>` with `template <template <class> class> struct R` has the template.
+            const Node* const params = n.children.size() > 1 && n.children[1] ? template_param_list_of(n) : nullptr;
+            if (!params || params->children.empty()) return false;
+            for (std::size_t i = 0; i < n.children[1]->children.size(); ++i) {
+                const Node* const p = params->children[std::min(i, params->children.size() - 1)].get();
+                if (p && p->kind == NodeKind::TemplateTypeParam && is_class_pattern(n.children[1]->children[i].get()))
+                    return true;
+            }
+            return false;
+        }
+        default:
+            return false;
+    }
+}
+
+bool holds_class_pattern(const Node& n) {
+    const Node* const head = n.kind == NodeKind::QualifiedName && !n.children.empty() ? n.children[0].get() : nullptr;
+    return names_class_pattern(n) || (head && head->kind == NodeKind::NameRef && head->is_dependent)
+        || std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && holds_class_pattern(*c); });
+}
+
+namespace {
+
+// `f()` in the class template that has the member `f`: what it returns is known in an instance.
+bool function_of_class_pattern(const Node& n) {
+    const Declaration* const d = n.resolved_decl;
+    return d && d->kind == DeclKind::Function
+        && is_member_of_class_pattern(d->specialization_of ? *d->specialization_of : *d);
+}
+
+// `using A = U;` in the class template `U`: a type of an instance.
+bool alias_of_class_pattern(const Node& n) {
+    static thread_local int depth = 0;
+    const Declaration* const d = n.resolved_decl;
+    if (!d || d->kind != DeclKind::Type || d->is_template || !d->ast_node || depth > 16
+        || !is_member_of_class_pattern(*d)) return false;
+    const Node* const target = ast_helpers::alias_target_of(*d->ast_node);
+    ++depth;
+    const bool answer = target && (is_class_pattern(target) || any_dependent_name_ref(*target));
+    --depth;
+    return answer;
+}
+
 // Sibling of `inline_value_alias_expr` for the `Cls<args>::type` shape.
 // Consults `select_specialization` (when a SymbolTable is available)
 // to pick a partial/explicit spec, then substitutes the spec's
@@ -6054,7 +6182,9 @@ namespace {
 // outer `Cls<T>::type` shape with a bare `T` and destroying the
 // alias body for any later use-site fold.
 bool any_dependent_name_ref(const Node& n) {
-    if (n.kind == NodeKind::NameRef && (n.is_dependent || constant_of_dependent_value(n))) return true;
+    if (n.kind == NodeKind::NameRef && (n.is_dependent || constant_of_dependent_value(n) || function_of_class_pattern(n)
+                                         || alias_of_class_pattern(n))) return true;
+    if (names_class_pattern(n)) return true;
     // #1493 — `decltype(value)` for `const U& value` is TYPE-dependent
     // ([temp.dep.expr]/3) while no NameRef under it carries the flag:
     // `value` names a variable, not a parameter. Its declared type is

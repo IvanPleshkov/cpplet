@@ -79,6 +79,12 @@ void fold_variable_templates_in(Node& subtree,
 // `constexpr int n = sizeof(T);`?
 bool constant_of_dependent_value(const Node& name);
 
+// `U::k`, `U*`, `W<U>` in `template <class T> struct U`: the injected-class-name is that of an
+// instance, which has `U<int>` for it ([temp.local]/1). Asks for the node around the name.
+bool names_class_pattern(const Node& n);
+// Is there a class in `n` that only an instance names: `S<U::k + 1>`?
+bool holds_class_pattern(const Node& n);
+
 // The ids left in the tree and in the instances whose argument is the type of an expression:
 // `same<decltype(f(a)), int>` has a value only when overload resolution has chosen `f`.
 // true = some name an object, now in `root` with an initializer that no pass has seen.
