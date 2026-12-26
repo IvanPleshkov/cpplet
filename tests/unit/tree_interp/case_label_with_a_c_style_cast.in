@@ -1,0 +1,122 @@
+// #3386: a case label may be a C-style cast of any constant expression.
+
+namespace p0 {   // the program of the issue
+constexpr int cv[3] = {300, 301, 302};
+using C8 = unsigned char;
+int run() { int b = 0; switch (45) { case (C8)cv[1]: b += 1; } return b ? 42 : 50; }
+}
+
+namespace p1 {   // case (C8)cv[1]
+constexpr int cv[3] = {300, 301, 302};
+constexpr int c = 301;
+struct S { int a[2]; };
+constexpr S s{{1, 301}};
+constexpr const int* f(int i) { return cv + i; }
+using C8 = unsigned char;
+int run() { int b = 0; switch (45) { case (C8)cv[1]: b += 1; } return b ? 42 : 50; }
+}
+
+namespace p2 {   // case cv[1]
+constexpr int cv[3] = {300, 301, 302};
+constexpr int c = 301;
+struct S { int a[2]; };
+constexpr S s{{1, 301}};
+constexpr const int* f(int i) { return cv + i; }
+using C8 = unsigned char;
+int run() { int b = 0; switch (301) { case cv[1]: b += 1; } return b ? 42 : 50; }
+}
+
+namespace p3 {   // case (C8)c
+constexpr int cv[3] = {300, 301, 302};
+constexpr int c = 301;
+struct S { int a[2]; };
+constexpr S s{{1, 301}};
+constexpr const int* f(int i) { return cv + i; }
+using C8 = unsigned char;
+int run() { int b = 0; switch (45) { case (C8)c: b += 1; } return b ? 42 : 50; }
+}
+
+namespace p4 {   // case static_cast<C8>(c)
+constexpr int cv[3] = {300, 301, 302};
+constexpr int c = 301;
+struct S { int a[2]; };
+constexpr S s{{1, 301}};
+constexpr const int* f(int i) { return cv + i; }
+using C8 = unsigned char;
+int run() { int b = 0; switch (45) { case static_cast<C8>(c): b += 1; } return b ? 42 : 50; }
+}
+
+namespace p5 {   // case (C8)(cv[1])
+constexpr int cv[3] = {300, 301, 302};
+constexpr int c = 301;
+struct S { int a[2]; };
+constexpr S s{{1, 301}};
+constexpr const int* f(int i) { return cv + i; }
+using C8 = unsigned char;
+int run() { int b = 0; switch (45) { case (C8)(cv[1]): b += 1; } return b ? 42 : 50; }
+}
+
+namespace p6 {   // case (unsigned char)cv[1]
+constexpr int cv[3] = {300, 301, 302};
+constexpr int c = 301;
+struct S { int a[2]; };
+constexpr S s{{1, 301}};
+constexpr const int* f(int i) { return cv + i; }
+using C8 = unsigned char;
+int run() { int b = 0; switch (45) { case (unsigned char)cv[1]: b += 1; } return b ? 42 : 50; }
+}
+
+namespace p7 {   // case C8(cv[1])
+constexpr int cv[3] = {300, 301, 302};
+constexpr int c = 301;
+struct S { int a[2]; };
+constexpr S s{{1, 301}};
+constexpr const int* f(int i) { return cv + i; }
+using C8 = unsigned char;
+int run() { int b = 0; switch (45) { case C8(cv[1]): b += 1; } return b ? 42 : 50; }
+}
+
+namespace p8 {   // case (C8)s.a[1]
+constexpr int cv[3] = {300, 301, 302};
+constexpr int c = 301;
+struct S { int a[2]; };
+constexpr S s{{1, 301}};
+constexpr const int* f(int i) { return cv + i; }
+using C8 = unsigned char;
+int run() { int b = 0; switch (45) { case (C8)s.a[1]: b += 1; } return b ? 42 : 50; }
+}
+
+namespace p9 {   // case (C8)-cv[1]
+constexpr int cv[3] = {300, 301, 302};
+constexpr int c = 301;
+struct S { int a[2]; };
+constexpr S s{{1, 301}};
+constexpr const int* f(int i) { return cv + i; }
+using C8 = unsigned char;
+int run() { int b = 0; switch (211) { case (C8)-cv[1]: b += 1; } return b ? 42 : 50; }
+}
+
+namespace p10 {   // case (C8)f(1)[0]
+constexpr int cv[3] = {300, 301, 302};
+constexpr int c = 301;
+struct S { int a[2]; };
+constexpr S s{{1, 301}};
+constexpr const int* f(int i) { return cv + i; }
+using C8 = unsigned char;
+int run() { int b = 0; switch (45) { case (C8)f(1)[0]: b += 1; } return b ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    if (p7::run() != 42) return 57;
+    if (p8::run() != 42) return 58;
+    if (p9::run() != 42) return 59;
+    if (p10::run() != 42) return 60;
+    return 42;
+}

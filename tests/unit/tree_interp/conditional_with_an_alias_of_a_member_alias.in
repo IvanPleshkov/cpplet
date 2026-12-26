@@ -1,0 +1,26 @@
+// #3372: `q ? e : PM::const_iterator{}` where const_iterator is an alias of the member alias iterator.
+#include <unordered_map>
+
+namespace p0 {   // the program of the issue
+template<class K> struct M { struct It { const int* p; It(const int* q = nullptr) : p(q) {} const int& operator*() const { return *p; } };
+  using iterator = It; using const_iterator = iterator; int v = 5;
+  const_iterator find(const K&) const { return It{&v}; } };
+using PM = M<int>;
+int run() { PM m{}; const auto e = m.find(1); int q = 1; const auto g = q ? e : PM::const_iterator{}; return *g; }
+}
+
+namespace p1 {   // unordered_map
+int run() { using Map = std::unordered_map<int, int>; Map m{{1, 5}}; const Map* q = &m; const Map* z = nullptr; const auto g = q ? q->find(1) : Map::const_iterator{}; const auto h = z ? z->find(1) : Map::const_iterator{}; return g->second == 5 && h == Map::const_iterator{} ? 42 : 50; }
+}
+
+namespace p2 {   // right first, iterator
+template<class K> struct M { struct It { const int* p; It(const int* q = nullptr) : p(q) {} const int& operator*() const { return *p; } }; using iterator = It; using const_iterator = iterator; using third = const_iterator; int v = 5; const_iterator find(const K&) const { return It{&v}; } };
+int run() { using PM = M<int>; PM m{}; int q = 0; const auto g = q ? PM::const_iterator{} : m.find(1); auto h = !q ? m.find(1) : PM::third{}; auto i = PM::third{&m.v}; return *g == 5 && *h == 5 && *i == 5 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 5) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

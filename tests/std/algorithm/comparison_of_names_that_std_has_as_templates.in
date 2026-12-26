@@ -1,0 +1,35 @@
+// #3376: `size < data, count > (2)` compares variables, although <algorithm> has templates of these names.
+#include <algorithm>
+#include <vector>
+
+namespace p0 {   // the program of the issue
+struct S {
+    static constexpr int size = 4, count = 5;
+    bool h(int data) { int r[] = {size < data, count > (2)}; return sizeof(r) == 8 && r[1]; }
+};
+int run() { S s; return s.h(1) ? 42 : 50; }
+}
+
+namespace p1 {   // std::count, data
+struct S { int count = 5, data = 2, begin = 1; bool f(int find) { bool r[] = {begin < data, find > (2)}; return sizeof(r) == 2 && r[0] && r[1]; } };
+int run() { S s; return s.f(3) ? 42 : 50; }
+}
+
+namespace p2 {   // locals, a call
+int two(bool a, bool b) { return a * 10 + b; }
+int run() { int size = 4, count = 5, data = 1; return two(size < data, count > (2)) == 1 && two(data < size, size > (7)) == 10 ? 42 : 50; }
+}
+
+namespace p3 {   // using namespace std
+using namespace std;
+struct S { static constexpr int size = 4, count = 5; int h(int data) { int r[] = {size < data, count > (2)}; return sizeof(r) / sizeof(int); } };
+int run() { return S{}.h(1) == 2 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    return 42;
+}

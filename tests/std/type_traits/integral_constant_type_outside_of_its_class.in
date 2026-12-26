@@ -1,0 +1,30 @@
+// #3380: `std::true_type::type` names the class again, by `using type = integral_constant;` within it.
+#include <type_traits>
+
+namespace p0 {   // the program of the issue
+int run() { std::true_type::type t; return t.value ? 42 : 51; }
+}
+
+namespace p1 {   // type()()
+int run() { return std::integral_constant<int, 42>::type()(); }
+}
+
+namespace p2 {   // as a base, alias, argument
+template <class T> int f(T) { return T::value; }
+struct D : std::integral_constant<int, 42>::type {};
+using A = std::true_type::type::type;
+int run() { A a; if (!a || !A{}()) return 50; if (f(std::integral_constant<int, 7>::type{}) != 7) return 51; return D::value; }
+}
+
+namespace p3 {   // in a template
+template <class T> int f() { typename std::is_same<T, int>::type t; return t.value ? 1 : 2; }
+int run() { return f<int>() == 1 && f<long>() == 2 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    return 42;
+}

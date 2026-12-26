@@ -1,0 +1,62 @@
+// #3324, [expr.ref]/6, [dcl.type.auto.deduct]: `auto& f(const H& h) { return h.a; }` returns `const C&`.
+
+namespace p0 {   // the program of the issue
+// The return type deduced for `auto&` loses the const a member takes from
+// its const object: the result reads as `C&`. `decltype(auto)` (52) is right.
+struct C { int v = 0; };
+struct H {
+    C a;
+    auto& g() const { return a; }
+    decltype(auto) d() const { return (a); }
+};
+auto& an(const H& h) { return h.a; }
+int pick(C&) { return 1; }
+int pick(const C&) { return 2; }
+template <class T> int is_const(T&) { return 1; }
+template <class T> int is_const(const T&) { return 2; }
+int run() {
+    H h;
+    if (pick(an(h)) != 2) return 50;
+    if (pick(h.g()) != 2) return 51;
+    if (pick(h.d()) != 2) return 52;
+    auto& r = an(h);
+    if (pick(r) != 2) return 53;
+    if (is_const(an(h)) != 2) return 54;
+    return 42;
+}
+}
+
+namespace p1 {   // a copy
+struct C { int v = 0; C() {} C(C&) : v(1) {} C(const C&) : v(2) {} };
+struct H { C a; };
+auto& f(const H& h) { return h.a; }
+template <class T> int g(T& t) { T u = t; return u.v; }
+int run() { H h; C c = f(h); return c.v == 2 ? 42 : 50; }
+}
+
+namespace p2 {   // mutable, a reference member, array
+struct C {};
+struct H { mutable C a; C& r; C b[2]; };
+int pick(C&) { return 1; }
+int pick(const C&) { return 2; }
+auto& f(const H& h) { return h.a; }
+auto& g(const H& h) { return h.r; }
+auto& i(const H& h) { return h.b[1]; }
+auto* p(const H& h) { return &h.b[1]; }
+int run() { C c; H h{{}, c, {}}; return pick(f(h)) == 1 && pick(g(h)) == 1 && pick(i(h)) == 2 && pick(*p(h)) == 2 ? 42 : 50; }
+}
+
+namespace p3 {   // in a class template
+template <class T> struct H { T a; auto& g() const { return a; } auto& g() { return a; } const auto& k() { return a; } auto&& u() const { return a; } };
+int pick(int&) { return 1; }
+int pick(const int&) { return 2; }
+int run() { H<int> h{}; const H<int>& c = h; return pick(h.g()) == 1 && pick(c.g()) == 2 && pick(h.k()) == 2 && pick(c.u()) == 2 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    return 42;
+}

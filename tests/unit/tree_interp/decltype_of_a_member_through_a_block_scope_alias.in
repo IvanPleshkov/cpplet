@@ -1,0 +1,26 @@
+// #3360: `decltype(X::a)` with `using X = S<int, char>;` in a block.
+
+namespace p0 {   // the program of the issue
+template<class... T> struct list {};
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+template<class... T> struct S { list<T...> a; };
+int run() { using X = S<int, char>; if (!same<decltype(X::a), list<int, char>>::v) return 50; return 42; }
+}
+
+namespace p1 {   // aliases in three places
+template<class... T> struct list {};
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+template<class T> struct S1 { T a; const T* b; T f(int); };
+using G = S1<long>;
+struct C { using X = S1<char>; decltype(X::a) q; };
+template <class T> int f() { using X = S1<T>; return same<decltype(X::a), T>::v && same<decltype(X::b), const T*>::v ? 1 : 0; }
+int run() { using X = S1<int>; if (!same<decltype(X::b), const int*>::v) return 50; if (!same<decltype(&X::a), int S1<int>::*>::v) return 51; if (!same<decltype(G::a), long>::v) return 52; if (!same<decltype(C::q), char>::v) return 53; if (!f<short>()) return 54; { using X = S1<double>; if (!same<decltype(X::a), double>::v) return 55; } return 42; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}

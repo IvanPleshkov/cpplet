@@ -1,0 +1,29 @@
+// #3379: in a class nested in a class template, an alias of that class or of one around it is the same type.
+
+namespace p0 {   // the program of the issue
+template<class A, class B> struct sm { static constexpr bool v = false; }; template<class A> struct sm<A, A> { static constexpr bool v = true; };
+template<class T> struct O { struct It { using self = It; T t; }; };
+int run() { return sm<O<long>::It::self, O<long>::It>::v ? 42 : 51; }
+}
+
+namespace p1 {   // outer
+template<class A, class B> struct sm { static constexpr bool v = false; };
+template<class A> struct sm<A, A> { static constexpr bool v = true; };
+template<class T> struct Li { struct I { using outer = Li; T t; }; };
+int run() { return sm<Li<int>::I::outer, Li<int>>::v ? 42 : 51; }
+}
+
+namespace p3 {   // in a template
+template<class A, class B> struct sm { static constexpr bool v = false; };
+template<class A> struct sm<A, A> { static constexpr bool v = true; };
+template<class T> struct O { struct It { using self = It; using P = It*; T t; }; };
+template <class T> int f() { return sm<typename O<T>::It::self, typename O<T>::It>::v && sm<typename O<T>::It::P, typename O<T>::It*>::v ? 42 : 50; }
+int run() { return f<char>(); }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p3::run() != 42) return 53;
+    return 42;
+}

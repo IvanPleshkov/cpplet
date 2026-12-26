@@ -1,0 +1,37 @@
+// #3258, [expr.prim.lambda.capture]/17: `[...ys = -xs]` captures one variable for each element.
+#include <utility>
+
+namespace p0 {   // the program of the issue
+template<class... T> int sum(T... a) { return (a + ... + 0); }
+template<class... T> int lam2(T... xs) { auto f = [...ys = -xs] { return sum(ys...); }; return f(); }
+template<class... T> int lam3(T... xs) { auto f = [...ys = xs] { return sum(ys...); }; return f(); }
+template<class... T> int lam4(T... xs) { auto f = [...ys = xs * 10] { return sum(ys...); }; return f(); }
+int run() {
+  if (lam2(1, 2, 3) != -6) return 50;
+  if (lam3(1, 2, 3) != 6) return 51;
+  if (lam4(1, 2) != 30) return 52;
+  return 42;
+}
+}
+
+namespace p1 {   // calls, conversions, by reference
+template<class... T> long sum(T... a) { return (a + ... + 0); }
+int d(int x) { return 2 * x; }
+template<class... T> long a(T... xs) { return [...ys = d(xs)] { return sum(ys...); }(); }
+template<class... T> long c(T... xs) { return [...ys = std::move(xs)] { return sum(ys...); }(); }
+template<class... T> long e(T... xs) { [&...ys = xs] { ((ys += 1), ...); }(); return sum(xs...); }
+template<class... T> long f(T... xs) { return [k = 3, ...ys = xs + 1, z = 4] { return sum(k, ys..., z); }(); }
+int run() { if (a(1, 2, 3) != 12) return 50; if (c(1, 2, 3) != 6) return 52; if (e(1, 2, 3) != 9) return 53; if (f(1, 2) != 12) return 54; return 42; }
+}
+
+namespace p2 {   // a cast, empty pack, sizeof...
+template<class... T> int n(T... xs) { return [...ys = (long)xs] { return (int)(sizeof(ys) + ... + sizeof...(ys)); }(); }
+int run() { return n(1, 'a') == 18 && n() == 0 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

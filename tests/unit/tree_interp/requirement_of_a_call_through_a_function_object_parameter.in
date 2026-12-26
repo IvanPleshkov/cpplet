@@ -1,0 +1,37 @@
+// #3377, [expr.prim.req.simple]: a call through a parameter of a requires-expression is judged like any call:
+// an rvalue does not bind `int&`.
+#include <utility>
+
+namespace p0 {   // the program of the issue
+template<class T> T&& dv();
+template<class F, class T> constexpr bool calls = requires(F f) { f(dv<T>()); };
+struct Fo { void operator()(int&) const; };
+int run() {
+    if (!calls<Fo, int&> || !calls<void (*)(int&), int&>) return 50;
+    if (calls<Fo, int>) return 51;
+    if (calls<void (*)(int&), int>) return 52;
+    return 42;
+}
+}
+
+namespace p1 {   // const&, &&, by value
+template<class T> T&& dv();
+template<class F, class... T> constexpr bool calls = requires(F f) { f(dv<T>()...); };
+struct Fo { void operator()(int&&) const; void operator()(long*) const; };
+int run() { if (calls<Fo, int&>) return 50; if (!calls<Fo, int>) return 51; if (calls<Fo, int*>) return 52; if (!calls<void (*)(const int&), int>) return 53; if (calls<void (*)(int&&), int&>) return 54; if (calls<void (&)(int&), int>) return 55; if (calls<void (*)(int&), const int&>) return 56; if (calls<void (*)(int), int, int>) return 57; return 42; }
+}
+
+namespace p2 {   // declval in the requirement
+template<class F> constexpr bool r = requires(F f) { f(std::declval<int>()); };
+struct A { void operator()(int&); };
+struct B { void operator()(int); };
+struct C { template <class T> void operator()(T&); };
+int run() { if (r<A>) return 50; if (!r<B>) return 51; if (r<C>) return 52; auto l = [](int&) {}; auto m = [](auto&) {}; if (r<decltype(l)>) return 53; if (r<decltype(m)>) return 54; return 42; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}
