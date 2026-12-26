@@ -733,7 +733,8 @@ IrNodePtr Lowerer::convert_argument_via_user_function(
                 ? callee->params[param_index].get() : nullptr;
             if (Function* fn = conversion_to_reference(
                     at->class_def, param_t,
-                    p ? conversion_binding.parameter_type(*callee, *p) : declared_type, src, ConvInit::Copy)) {
+                    p ? conversion_binding.parameter_type(*callee, *p) : declared_type, src, ConvInit::Copy,
+                    arg.get())) {
                 if (selected_conversion) *selected_conversion = fn;
                 return call_conversion_to_reference(std::move(arg), fn, at->class_def, src);
             }

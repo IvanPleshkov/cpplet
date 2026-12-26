@@ -2682,9 +2682,9 @@ private:
                                bool* ambiguous = nullptr);
     // The reference that `decl` declares, `ref_t`, binds what a conversion function of the class
     // of `init` returns, if one gives such an lvalue ([dcl.init.ref]/5.1.2,
-    // `conversion_to_reference`): the call of it, or `init`.
+    // `conversion_to_reference`): the call of it, or `init`. `written`: the type, not from `decl`.
     IrNodePtr convert_to_lvalue_of(IrNodePtr init, TypePtr ref_t, const Node& decl,
-                                   ConvInit init_ctx, const Node& init_ast);
+                                   ConvInit init_ctx, const Node& init_ast, const Node* written = nullptr);
     // wave-d10 — a declared reference to a CLASS `T1` (`ref_t`, the
     // variable's type) initialised from an object of a class `T2` that is
     // not reference-related to it (neither `T1` nor a base or a derived
@@ -5630,7 +5630,7 @@ private:
     // reference, and no `T&` binds what an `operator const T&` returns. Null: none, two
     // that are as good (an error when that is proven), or not known.
     Function* conversion_to_reference(const Class* from, TypePtr to, const Node* declared,
-                                      const Node& e, ConvInit init);
+                                      const Node& e, ConvInit init, const IrNode* object);
     IrNodePtr call_conversion_to_reference(IrNodePtr object, Function* fn, Class* cls, const Node& src);
     // Conversion functions that give one type, cv aside, `scalar` when it is given: none of them is
     // better by what it returns, a constraint or a ref-qualifier. False when it is not known.
@@ -6455,7 +6455,7 @@ private:
                 && !callable_select::class_is_base_of(from, referent->class_def);
             if (scalar || unrelated_class) {
                 if (Function* fn = conversion_to_reference(from, ref_type, dest_type_ast,
-                                                           operand ? *operand : src, init_ctx))
+                                                           operand ? *operand : src, init_ctx, expr.get()))
                     return call_conversion_to_reference(std::move(expr), fn, from, src);
                 // wave-d10 — the spelled destination decides between
                 // conversion functions to pointers that differ only in
@@ -7148,13 +7148,26 @@ private:
     // (`viable_on_object` filtered them at the producer), so for a
     // const source every one is `const` and no pick here can hand a
     // const object to a non-const member.
+    // An rvalue (`src_category` 2) binds `&&` better than `const &` (/3.2.3).
     static Function* pick_by_implicit_object(
-            const std::vector<Function*>& cands, bool src_const) {
-        if (cands.empty()) return nullptr;
-        for (Function* m : cands) {
-            if (m->is_const_method == src_const) return m;
-        }
-        return cands.front();
+            const std::vector<Function*>& cands, bool src_const, int src_category) {
+        Function* best = nullptr;
+        for (Function* m : cands)
+            if (!best || compare_object_bindings(object_binding(*m, src_const, src_category),
+                                                 object_binding(*best, src_const, src_category), src_category == 2) > 0)
+                best = m;
+        return best;
+    }
+    static ObjectBinding object_binding(const Function& m, bool src_const, int src_category) {
+        using Ref = Function::RefQualifier;
+        return {m.is_const_method && !src_const,
+                src_category == 0 || m.ref_qualifier == Ref::None ? ObjectBinding::Ref::None
+                    : m.ref_qualifier == Ref::Rvalue ? ObjectBinding::Ref::Rvalue : ObjectBinding::Ref::Lvalue,
+                false};
+    }
+    static bool same_implicit_object(const Function& a, const Function& b, bool src_const, int src_category) {
+        return compare_object_bindings(object_binding(a, src_const, src_category),
+                                       object_binding(b, src_const, src_category), src_category == 2) == 0;
     }
 
     // #1223 r3 / #1488 r2 — the LOUD half of `viable_on_object`: a
@@ -7899,13 +7912,13 @@ private:
                     }
                     derived.push_back(m);
                 }
-                if (Function* dfn = pick_by_implicit_object(derived, src_const)) {
+                if (Function* dfn = pick_by_implicit_object(derived, src_const, src_category)) {
                     if (selected_conversion) *selected_conversion = dfn;
                     return init_class_from_derived_conversion(
                         std::move(expr), cls, dfn, dst, src, operand ? *operand : src);
                 }
             }
-            op_fn = pick_by_implicit_object(yielding, src_const);
+            op_fn = pick_by_implicit_object(yielding, src_const, src_category);
         } else if (dst->kind == TypeKind::Reference && dst->pointee
                    && dst->pointee->kind == TypeKind::Struct
                    && dst->pointee->class_def
@@ -7929,6 +7942,8 @@ private:
                 return expr;
             }
             std::vector<Function*> same_kind, other_kind;
+            // One yielding an object competes with one yielding an rvalue ([over.match.ref]/1).
+            std::vector<Function*> by_value;
             // One yielding a reference to a class derived from the target
             // is a candidate too, below those yielding the target itself.
             std::vector<Function*> derived_same, derived_other;
@@ -7960,6 +7975,8 @@ private:
                 if (!is_conversion_op(m)) continue;
                 if (!allow_explicit && m->is_explicit) continue;
                 const TypePtr& rt = m->return_type;
+                if (rt && rt->kind == TypeKind::Struct && rt->class_def == dst_cls
+                    && viable_on_object(m, src_const) && ref_viable(m)) by_value.push_back(m);
                 if (!rt || rt->kind != TypeKind::Reference) continue;
                 const bool derived = refers_to_derived(rt);
                 if (!derived && !returns_class_or_ref_to(rt, dst_cls)) continue;
@@ -7979,11 +7996,19 @@ private:
                 return callable_select::declared_cv_levels(a->ret_type_ast).front()
                     < callable_select::declared_cv_levels(b->ret_type_ast).front();
             });
-            op_fn = pick_by_implicit_object(same_kind, src_const);
-            if (!op_fn) op_fn = pick_by_implicit_object(other_kind, src_const);
+            op_fn = pick_by_implicit_object(same_kind, src_const, src_category);
+            if (!op_fn) op_fn = pick_by_implicit_object(other_kind, src_const, src_category);
+            // The caller makes the object that such a function yields.
+            const bool of_rvalues = op_fn && op_fn->return_type->ref_is_rvalue;
+            if (!by_value.empty() && (!op_fn || of_rvalues)) {
+                Function* const object = pick_by_implicit_object(by_value, src_const, src_category);
+                if (!op_fn || compare_object_bindings(object_binding(*object, src_const, src_category),
+                                                      object_binding(*op_fn, src_const, src_category),
+                                                      src_category == 2) > 0) return expr;
+            }
             if (!op_fn && same_kind.empty() && other_kind.empty()) {
-                op_fn = pick_by_implicit_object(derived_same, src_const);
-                if (!op_fn) op_fn = pick_by_implicit_object(derived_other, src_const);
+                op_fn = pick_by_implicit_object(derived_same, src_const, src_category);
+                if (!op_fn) op_fn = pick_by_implicit_object(derived_other, src_const, src_category);
             }
             // `template <class T> operator T&()`, as in the class arm.
             if (!op_fn && same_kind.empty() && other_kind.empty()

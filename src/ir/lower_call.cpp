@@ -6862,35 +6862,39 @@ bool Lowerer::yield_one_type(const std::vector<Function*>& fns, const Node* scal
 
 // Contract in lower_internal.h.
 Function* Lowerer::conversion_to_reference(const Class* from, TypePtr to, const Node* declared,
-                                           const Node& e, ConvInit init) {
+                                           const Node& e, ConvInit init, const IrNode* object) {
     if (!from || !to || to->kind != TypeKind::Reference || !to->pointee || source_is_volatile(e)
         || callable_select::class_declares_conversion_template(from)) return nullptr;
+    const auto is_const = [](const Node* t) { return (callable_select::declared_cv_levels(t).front() & 1u) != 0; };
     const auto is_volatile = [](const Node* t) {
         return (callable_select::declared_cv_levels(t).front() & 2u) != 0;
     };
+    using Ref = Function::RefQualifier;
     const bool const_operand = ast_receiver_is_const(e);
+    const int category = conversion_source_category(object, e);
     const bool to_const = declared_reference_constness(declared) == RefConst::Const;
     const bool to_volatile = is_volatile(declared);
-    Function* best = nullptr;
-    Function* tied = nullptr;
+    // Those that yield an lvalue for `T&` come first, those that yield an object or an rvalue
+    // for `T&&` and next for `const T&` ([dcl.init.ref]/5.1.2, /5.3.2).
+    std::vector<Function*> lvalues, rvalues;
     for (Function* m : callable_select::conversion_functions_in_hierarchy(from)) {
         if (!m || !m->return_type || (m->is_explicit && init != ConvInit::Direct)) continue;
         const bool reference = m->return_type->kind == TypeKind::Reference;
         if ((reference ? m->return_type->pointee : m->return_type) != to->pointee) continue;
-        if (m->ref_qualifier != Function::RefQualifier::None) return nullptr;
-        if (const_operand && !m->is_const_method) continue;
-        if (!reference && to->ref_is_rvalue) return nullptr;
-        if (!reference || m->return_type->ref_is_rvalue != to->ref_is_rvalue
-            || (!to_const && value_category::is_const_qualified_type(m->ret_type_ast))
-            || (!to_volatile && is_volatile(m->ret_type_ast))) continue;
-        if (!best || (best->is_const_method && !m->is_const_method)) {
-            best = m;
-            tied = nullptr;
-        } else if (best->is_const_method == m->is_const_method) {
-            tied = m;
-        }
+        if (m->ref_qualifier != Ref::None && category == 0) return nullptr;
+        if ((const_operand && !m->is_const_method)
+            || (m->ref_qualifier == Ref::Rvalue && category == 1)
+            || (m->ref_qualifier == Ref::Lvalue && category == 2 && !m->is_const_method)) continue;
+        if (reference && ((!to_const && is_const(m->ret_type_ast))
+                          || (!to_volatile && is_volatile(m->ret_type_ast)))) continue;
+        (reference && !m->return_type->ref_is_rvalue ? lvalues : rvalues).push_back(m);
     }
-    if (!tied) return best;
+    const std::vector<Function*>& candidates = !to->ref_is_rvalue && (!lvalues.empty() || !to_const) ? lvalues : rvalues;
+    Function* const best = pick_by_implicit_object(candidates, const_operand, category);
+    Function* tied = nullptr;
+    for (Function* m : candidates)
+        if (m != best && same_implicit_object(*m, *best, const_operand, category)) tied = m;
+    if (!tied) return best && best->return_type->kind == TypeKind::Reference ? best : nullptr;
     // [over.match.best]/2: the object does not order the two, and `to` binds what either returns
     // alike.
     if (yield_one_type({best, tied}) && deleted_call_reported_.insert(NodeKey{&e}).second)
@@ -8646,6 +8650,13 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                     std::move(lowered), pt, *a, nullptr, 0, nullptr,
                     param_decl->children[0].get());
             } else {
+                // The IR type of an `M&` is the one of a `const M&`, the declared types are not.
+                if (callee && pidx < callee->params.size() && callee->params[pidx]) {
+                    SemanticBindingVeto declared;
+                    declared.st = &st_;
+                    if (const Node* const t = declared.parameter_type(*callee, *callee->params[pidx]))
+                        lowered = convert_to_lvalue_of(std::move(lowered), pt, *a, ConvInit::Copy, *a, t);
+                }
                 lowered = apply_user_conversion(std::move(lowered), pt, *a);
             }
         }

@@ -6270,7 +6270,7 @@ const std::string* Lowerer::undefined_template_member_head(const Node& type_node
 
 // Contract in lower_internal.h.
 IrNodePtr Lowerer::convert_to_lvalue_of(IrNodePtr init, TypePtr ref_t, const Node& decl,
-                                        ConvInit init_ctx, const Node& init_ast) {
+                                        ConvInit init_ctx, const Node& init_ast, const Node* written) {
     TypePtr it = init ? init->type : nullptr;
     if (it && it->kind == TypeKind::Reference) it = it->pointee;
     if (!it || it->kind != TypeKind::Struct || !it->class_def || init->kind == IrKind::Placeholder
@@ -6281,7 +6281,8 @@ IrNodePtr Lowerer::convert_to_lvalue_of(IrNodePtr init, TypePtr ref_t, const Nod
                  || callable_select::class_is_base_of(it->class_def, to)
            : !is_scalar_kind(ref_t->pointee)) return init;
     Function* const fn = conversion_to_reference(
-        it->class_def, ref_t, to ? class_reference_decl_type(decl) : declared_type_node(&decl), init_ast, init_ctx);
+        it->class_def, ref_t, written ? written : to ? class_reference_decl_type(decl) : declared_type_node(&decl),
+        init_ast, init_ctx, init.get());
     return fn ? call_conversion_to_reference(std::move(init), fn, it->class_def, decl) : std::move(init);
 }
 

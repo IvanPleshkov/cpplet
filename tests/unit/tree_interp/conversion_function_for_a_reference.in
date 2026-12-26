@@ -1,0 +1,48 @@
+// [over.match.ref]/1, [dcl.init.ref]/5.1.2, 5.3.2, [over.ics.rank]/3.2.3 - of
+// several conversion functions a `T&` or `const T&` asks those first that yield an
+// lvalue it binds, a `T&&` those that yield an object or an rvalue; and an rvalue
+// of the class binds a function with `&&` better than one with `const &`.
+struct M { int n; };
+M o1{1}, o2{2};
+struct Lvalues { operator M&() const& { return o1; } operator M&() const&& { return o2; } };
+struct Objects { operator M() const& { return {1}; } operator M() const&& { return {2}; } };
+struct Rvalues { operator M&&() & { return static_cast<M&&>(o1); } operator M&&() && { return static_cast<M&&>(o2); } };
+struct ObjectOrRvalue { operator M() { return {1}; } operator M&&() const&& { return static_cast<M&&>(o2); } };
+struct OfAConst { operator M&() const { return o1; } operator const M&() { return o2; } };
+struct ConstOfRvalue { operator M&() const& { return o1; } operator const M&() const&& { return o2; } };
+struct LvalueOrRvalue { operator M&() { return o1; } operator M&&() const { return static_cast<M&&>(o2); } };
+struct ConstOrRvalue { operator const M&() const { return o1; } operator M&&() { return static_cast<M&&>(o2); } };
+struct Pointers { int* p; operator int*() const& { return p; } operator int*() const&& { return p + 1; } };
+struct Derived : LvalueOrRvalue {};
+template <class T> struct Box { T a, b; operator T&() const& { return const_cast<T&>(a); } operator T&() const&& { return const_cast<T&>(b); } };
+int of_value(M m) { return m.n; }
+int of_const(const M& m) { return m.n; }
+int of_lvalue(M& m) { return m.n; }
+int of_rvalue(M&& m) { return m.n; }
+template <class F, class A> concept calls = requires(F f, A&& a) { f(static_cast<A&&>(a)); };
+using Const = int (*)(const M&);
+using Lvalue = int (*)(M&);
+using Rvalue = int (*)(M&&);
+struct TwoConst { operator const M&() const { return o1; } operator M&() const&& { return o2; } };
+struct Tied { operator M() const { return {1}; } operator M&&() const { return static_cast<M&&>(o2); } };
+
+int main() {
+    const Lvalues l;
+    if (of_value(l) != 1 || of_value(Lvalues()) != 2 || of_const(Lvalues()) != 2 || of_lvalue(Lvalues()) != 2) return 50;
+    { M m = Lvalues(); const M& r = Lvalues(); M& s = static_cast<const Lvalues&&>(l); if (m.n != 2 || &r != &o2 || &s != &o2) return 51; }
+    if (of_value(Objects()) != 2 || of_const(Objects()) != 2 || of_rvalue(Objects()) != 2) return 52;
+    { Objects o; M m(static_cast<Objects&&>(o)); const M& r = Objects(); if (m.n != 2 || r.n != 2 || of_value(o) != 1) return 53; }
+    { Rvalues v; if (of_rvalue(v) != 1 || of_rvalue(Rvalues()) != 2 || of_const(Rvalues()) != 2) return 54; }
+    { if (of_const(ObjectOrRvalue()) != 1) return 55; const M& r = ObjectOrRvalue(); if (r.n != 1) return 56; }
+    { OfAConst s; if (of_lvalue(s) != 1 || of_const(s) != 2) return 57; M& r = s; if (&r != &o1 || &static_cast<M&>(s) != &o1) return 58; }
+    if (of_lvalue(ConstOfRvalue()) != 1 || of_const(ConstOfRvalue()) != 2) return 59;
+    { LvalueOrRvalue s; if (of_rvalue(s) != 2 || of_lvalue(s) != 1 || of_const(s) != 1 || of_rvalue(LvalueOrRvalue()) != 2) return 60; }
+    { LvalueOrRvalue s; M&& r = s; if (&r != &o2 || of_rvalue(Derived()) != 2) return 61; }
+    { ConstOrRvalue s; if (of_rvalue(s) != 2 || of_const(s) != 1 || of_const(ConstOrRvalue()) != 1) return 62; }
+    { int a[2] = {3, 4}; Pointers p{a}; int* q = p; int* r = static_cast<Pointers&&>(p); if (*q != 3 || *r != 4) return 63; }
+    { Box<int> b{5, 6}; int& r = b; int& s = static_cast<Box<int>&&>(b); if (r != 5 || s != 6) return 64; }
+    if (calls<Const, TwoConst> || !calls<Lvalue, TwoConst> || calls<Lvalue, TwoConst&>) return 65;
+    if (!calls<Rvalue, LvalueOrRvalue&> || !calls<Rvalue, ConstOrRvalue&> || calls<Rvalue, OfAConst&>) return 66;
+    if (!calls<Const, OfAConst&> || calls<Const, Tied&>) return 67;
+    return 42;
+}

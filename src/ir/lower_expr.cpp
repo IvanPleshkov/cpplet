@@ -998,7 +998,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // ([expr.cast]/4).
                 Function* const by_function = src_cls
                     ? conversion_to_reference(src_cls, target_type, n.children[0].get(),
-                                              *n.children[1], ConvInit::Direct)
+                                              *n.children[1], ConvInit::Direct, operand_lv.get())
                     : nullptr;
                 // #2175 — only a cast that IS a reference initialisation
                 // (`static_cast`, and a C-style cast that static_cast

@@ -7604,13 +7604,22 @@ std::optional<bool> converted_object_binds(const Node& arg_type, unsigned arg_cv
     const Declaration* from_cls = from ? class_decl_for_type(*from, st, scope,
                                                              st.instance_registry()) : nullptr;
     if (!from_cls || !to) return std::nullopt;
+    const Declaration* const to_cls = class_decl_for_type(*to, st, param_scope, st.instance_registry());
     const Declaration* chosen = nullptr;
     NodePtr result;
-    if (!user_conversion_exists(*from, from_cls, *to,
-            class_decl_for_type(*to, st, param_scope, st.instance_registry()), st, scope,
-            src_lvalue, (arg_cv & kCvConst) != 0, /*to_lvalue_ref=*/false,
-            /*allow_explicit=*/false, &chosen, /*ranking=*/false, nullptr, &result)
-        || !chosen || !result) return std::nullopt;
+    const auto converts_to = [&](const Node& target) {
+        return user_conversion_exists(*from, from_cls, target, to_cls, st, scope,
+                   src_lvalue, (arg_cv & kCvConst) != 0, /*to_lvalue_ref=*/false,
+                   /*allow_explicit=*/false, &chosen, /*ranking=*/false, nullptr, &result)
+            && chosen && result;
+    };
+    // A reference asks the functions that yield what it binds first. For a reference to a scalar
+    // g++ and clang++ prefer only those that yield a reference: with `operator int&()` and
+    // `operator int() const` an `S()` is no argument for `int&&`.
+    const Node* const reference = ast_helpers::peel_cv(&p);
+    const bool by_reference = reference->kind == NodeKind::ReferenceType && converts_to(*reference)
+        && (to_cls || ast_helpers::peel_cv(result.get())->kind == NodeKind::ReferenceType);
+    if (!by_reference && !converts_to(*to)) return std::nullopt;
     const StandardSequence s =
         sequence_from_result(*result, p, st, chosen->owning_scope, param_scope);
     if (s.state == StandardSequence::State::Unknown) return std::nullopt;
@@ -35807,6 +35816,7 @@ bool concrete_base_convertible(const Declaration* cls, const Declaration* base,
 // class is for another object.
 // `refused`: the conversion function or constructor that is the best one and cannot be used, deleted
 // or not public. The answer is false then.
+// `binds`: a reference `to_type` is bound to what one of the functions of the class yields.
 // Do `a`, written in the scope `sa`, and `b`, written in `sb`, name one type?
 static bool one_type_in_two_scopes(const Node& a, const Scope* sa, const Node& b, const Scope* sb, SymbolTable& st) {
     const Node* const x = peel_type_alias_chain(&a, st, sa, st.instance_registry());
@@ -35894,7 +35904,7 @@ static bool select_user_conversion(const Node& from_type,
                             std::string* specialization_identity,
                             bool* undecided,
                             const Declaration** refused,
-                            bool* tie = nullptr, bool* none = nullptr) {
+                            bool* tie = nullptr, bool* none = nullptr, bool* binds = nullptr) {
     if (selected_result) selected_result->reset();
     if (specialization_identity) specialization_identity->clear();
     if (second_standard_rank) *second_standard_rank = kRankIncompat;
@@ -35924,8 +35934,14 @@ static bool select_user_conversion(const Node& from_type,
             int tail = kRankIncompat;
             int object = kRankExact;
             StandardSequence second;
+            bool binds = false;    // what the function returns is an lvalue or an rvalue `to_type` binds to
         };
         std::vector<Choice> choices;
+        // The functions that a reference asks first ([over.match.ref]/1): those that yield an lvalue for
+        // `const T&`, those that yield an object or an rvalue for `T&&`.
+        const Node* const reference = ast_helpers::peel_cv(&to_type);
+        const Node* const referent = reference->kind == NodeKind::ReferenceType && !reference->children.empty()
+            ? reference->children[0].get() : nullptr;
         bool unread = false, other_object = false;
         ObjectArg object;
         object.is_const = src_const;
@@ -36183,8 +36199,24 @@ static bool select_user_conversion(const Node& from_type,
                 choice.tail = r;
                 choice.object = obj;
                 choice.second = std::move(second);
+                if (referent) {
+                    const ProbeRefShape rs = probe_ref_shape(ret);
+                    const Declaration* const rc = class_instance_for_type(strip_cv_ref(ret), st, &cs, st.instance_registry());
+                    const Declaration* const tc = class_instance_for_type(strip_cv_ref(*referent), st, scope, st.instance_registry());
+                    choice.binds = (rs.is_ref && !rs.is_rvalue_ref) == (reference->punct_id == PunctuatorId::Amp)
+                        && (rc && tc ? (rc == tc || concrete_base_convertible(rc, tc, st))
+                                           && (top_cv_quals(ret) & ~top_cv_quals(*referent)) == 0
+                                     : classify_reference_binding(ret, *referent, st, from_scope, &cs) == RefBinding::Compatible);
+                }
                 choices.push_back(std::move(choice));
             }
+        }
+        if (std::any_of(choices.begin(), choices.end(), [](const Choice& c) { return c.binds; })) {
+            std::vector<Choice> binding;
+            for (Choice& c : choices)
+                if (c.binds) binding.push_back(std::move(c));
+            choices = std::move(binding);
+            if (binds) *binds = true;
         }
         auto better = [&](const Choice& a, const Choice& b) {
             if (a.object == b.object && a.second.state == StandardSequence::State::Viable
@@ -37474,6 +37506,18 @@ static std::optional<bool> probe_construct_reference(
     if (rel != Rel::Unrelated) {
         if ((cv2 & ~cv1) != 0) return false;
         if (rref && src_lvalue) return false;
+    }
+    // /5.1.2, /5.3.2: what a conversion function of the source class yields comes before an object
+    // made for the reference, and two functions of which none is the better one bind nothing.
+    if (rel == Rel::Unrelated && src_class && !require_trivial) {
+        const Declaration *conversion = nullptr, *refused = nullptr;
+        bool binds = false, tie = false;
+        const bool found = select_user_conversion(*u, c2, *ref, nullptr, st, scope ? scope : &st.root(), src_lvalue,
+            (cv2 & kCvConst) != 0, /*to_lvalue_ref=*/false, /*allow_explicit=*/!copy_init, &conversion, false,
+            nullptr, nullptr, nullptr, nullptr, &refused, &tie, nullptr, &binds);
+        if (binds && (tie || refused)) return false;
+        if (binds && found && conversion && conversion->ast_node)
+            return !require_nothrow || function_is_nothrow(*conversion->ast_node, st, conversion->owning_scope, undecided);
     }
     // Bound to the object itself: no constructor is asked (/5.1.1, /5.3.1).
     if (rel == Rel::Compatible && (c1 || c2)) return true;
