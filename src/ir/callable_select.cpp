@@ -858,11 +858,38 @@ static bool conversion_fn_name(std::string_view n) {
            && n.rfind("operator delete", 0) != 0;
 }
 
+// Does the class body declare a conversion function template that yields any type: `operator T()`,
+// `operator const T&()`?
+static bool template_has_plain_explicit(const Node& template_decl);
+static bool class_converts_to_any_type(const Class& cls) {
+    if (!cls.ast_back) return false;
+    const auto yields_a_parameter = [](const Node& member) {
+        const Node* const fn = template_wrapped_decl(member);
+        if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl) || fn->children.size() < 2
+            || !fn->children[1] || fn->children[1]->kind != NodeKind::OperatorName
+            || fn->children[1]->children.empty() || template_has_plain_explicit(member)) return false;
+        const Node* t = fn->children[1]->children[0].get();
+        while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType) && !t->children.empty())
+            t = t->children[0].get();
+        const Node* const params = member.children.empty() ? nullptr : member.children[0].get();
+        return t && t->kind == NodeKind::NameRef && params
+            && std::any_of(params->children.begin(), params->children.end(), [&](const NodePtr& p) {
+                   return p && p->kind == NodeKind::TemplateTypeParam && !p->is_pack && !p->children.empty()
+                       && p->children[0] && p->children[0]->text == t->text; });
+    };
+    for (const NodePtr& c : cls.ast_back->children)
+        if (c && c->kind == NodeKind::ClassBody)
+            for (const NodePtr& m : c->children)
+                if (m && m->kind == NodeKind::TemplateDecl && yields_a_parameter(*m)) return true;
+    return false;
+}
+
 // #2421 — does an object of class `src` (or of a base) convert to class
-// `dst` through a non-explicit, non-template conversion function returning
+// `dst` through a non-explicit conversion function returning
 // `dst` or a reference to it ([over.match.copy]/1.2)?
 bool class_converts_to_class(const Class* src, const Class* dst) {
     if (!src || !dst) return false;
+    if (class_converts_to_any_type(*src)) return true;
     for (const Function* m : src->methods) {
         if (!m || m->is_explicit || !m->return_type || !conversion_fn_name(m->name))
             continue;

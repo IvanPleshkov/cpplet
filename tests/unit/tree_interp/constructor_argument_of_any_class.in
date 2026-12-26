@@ -1,0 +1,65 @@
+// [over.match.copy]/1.2, [temp.deduct.conv]: `template <class T> operator T()` converts an argument of a
+// constructor to the class that its parameter takes.
+struct Any {
+    template <class T> operator T() const { return T(); }
+};
+struct AnyBase : Any {};
+struct W { int v = 7; };
+struct Ref {
+    template <class T> operator const T&() const { static T t; return t; }
+};
+struct Exp {
+    template <class T> explicit operator T() const { return T(); }
+};
+
+struct ByRef { int n; ByRef(const W& w, int k) : n(w.v + k) {} };
+struct ByValue { int n; ByValue(W w, int k) : n(w.v + k) {} };
+struct ByRvalue { int n; ByRvalue(W&& w, int k) : n(w.v + k) {} };
+struct Dots { int n; Dots(const W& w, ...) : n(w.v + 4) {} };
+struct Other { int n; Other(const W& w, int*) : n(w.v) {} Other(const W& w, int k) : n(w.v + 2 * k) {} };
+struct Exact { int n; Exact(const W&, int) : n(1) {} Exact(const Any&, long) : n(2) {} };
+struct Base : ByRef { Base() : ByRef(Any(), 5) {} };
+struct Member { ByValue m; Member() : m(Any(), 6) {} };
+struct Aggregate { ByRef r; int k; };
+
+ByRef make() { return {Any(), 3}; }
+int take(const ByRef& r) { return r.n; }
+
+int main() {
+    ByRef a(Any{}, 1);
+    if (a.n != 8) return 50;
+    ByValue b(Any{}, 1);
+    if (b.n != 8) return 51;
+    ByRvalue c(Any{}, 1);
+    if (c.n != 8) return 52;
+    Dots d(Any{}, 1.5, 2);
+    if (d.n != 11) return 53;
+    ByRef* e = new ByRef(Any{}, 1);
+    if (e->n != 8) return 54;
+    Dots* f = new Dots(Any{}, 1.5, 2);
+    if (f->n != 11) return 55;
+    ByRef g{Any{}, 2};
+    if (g.n != 9) return 56;
+    if (make().n != 10) return 57;
+    if (take({Any{}, 4}) != 11) return 58;
+    Other h(Any{}, 5);
+    if (h.n != 17) return 59;
+    if (Base().n != 12) return 60;
+    if (Member().m.n != 13) return 61;
+    Aggregate i{{Any(), 1}, 2};
+    if (i.r.n != 8 || i.k != 2) return 62;
+    ByRef j(AnyBase{}, 1);
+    if (j.n != 8) return 63;
+    ByRef k(Ref{}, 1);
+    if (k.n != 8) return 64;
+    Exact l(Any{}, 1L);
+    if (l.n != 2) return 65;
+    const Any m{};
+    ByRef n(m, 1);
+    if (n.n != 8) return 66;
+    if (ByRef(m, 2).n != 9) return 67;
+    if (__is_constructible(ByRef, Exp, int)) return 68;
+    delete e;
+    delete f;
+    return 42;
+}
