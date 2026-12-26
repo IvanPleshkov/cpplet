@@ -6991,14 +6991,15 @@ refbind::Category operand_given_category(const Node& e, SymbolTable& st, const S
     if (x.kind == NodeKind::ThrowExpr) return Category::Unknown;
     NodePtr xt = infer_operand_type(x, st, scope, st.instance_registry());
     NodePtr yt = infer_operand_type(y, st, scope, st.instance_registry());
+    if (xt && yt) {
+        const ConditionalConversion to = conditional_conversion(e, *xt, *yt, st, scope, depth);
+        answered = to.arm != 0;
+        if (answered) return to.category();
+    }
     const Category xc = arg_category(x, xt.get(), st, scope, depth + 1);
     const Category yc = arg_category(y, yt.get(), st, scope, depth + 1);
-    if (xc == Category::Unknown || yc == Category::Unknown) return Category::Unknown;
-    if (xc == Category::LValue && yc == Category::LValue) {
-        // A derived and a base class: the base ([expr.cond]/4.1), as the lowering binds it.
-        answered = ternary_arms_cv_free_base_derived_pair(e, st);
-        return answered ? Category::LValue : Category::Unknown;
-    }
+    if (xc == Category::Unknown || yc == Category::Unknown
+        || (xc == Category::LValue && yc == Category::LValue)) return Category::Unknown;
     auto core = [](const Node* t) {
         while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
                && !t->children.empty()) t = t->children[0].get();
@@ -18088,6 +18089,10 @@ RecvCat receiver_value_category(const Node& e, SymbolTable* st,
             if (a == RecvCat::Unknown || b == RecvCat::Unknown) return RecvCat::Unknown;
             NodePtr at = infer_operand_type(*e.children[1], *st, scope, st->instance_registry());
             NodePtr bt = infer_operand_type(*e.children[2], *st, scope, st->instance_registry());
+            if (at && bt) {
+                const ConditionalConversion to = conditional_conversion(e, *at, *bt, *st, scope);
+                if (to.arm) return to.category() == refbind::Category::LValue ? RecvCat::LValue : RecvCat::RValue;
+            }
             const Node* ac = at ? peel_object_type_alias(&strip_cv_ref(*at),
                 *st, scope, st->instance_registry()) : nullptr;
             const Node* bc = bt ? peel_object_type_alias(&strip_cv_ref(*bt),
@@ -19715,6 +19720,83 @@ refbind::Category argument_value_category(const Node& arg,
 
 refbind::Category cast_value_category(const Node& cast, SymbolTable& st, const Scope* scope) {
     return category_of_cast(cast, st, scope);
+}
+
+refbind::Category ConditionalConversion::category() const {
+    if (!type) return refbind::Category::Unknown;
+    if (type->kind != NodeKind::ReferenceType) return refbind::Category::PRValue;
+    return type->punct_id == PunctuatorId::Amp ? refbind::Category::LValue : refbind::Category::XValue;
+}
+
+ConditionalConversion conditional_conversion(const Node& e, const Node& first, const Node& second,
+                                             SymbolTable& st, const Scope* scope, int depth) {
+    using refbind::Category;
+    ConditionalConversion out;
+    if (e.kind != NodeKind::TernaryExpr || e.children.size() != 3 || !e.children[1] || !e.children[2]
+        || e.children[1]->kind == NodeKind::ThrowExpr || e.children[2]->kind == NodeKind::ThrowExpr) return out;
+    struct Arm {
+        const Node* type = nullptr;       // of the object, without cv
+        const Declaration* cls = nullptr;
+        unsigned cv = 0;
+        Category category = Category::Unknown;
+    } arms[2];
+    std::optional<TypeShape> shapes[2];
+    for (int i = 0; i < 2; ++i) {
+        const Node* t = i ? &second : &first;
+        while (t->kind == NodeKind::ReferenceType && !t->children.empty()) t = t->children[0].get();
+        shapes[i] = type_shape(*t, st, scope);
+        if (!shapes[i] || shapes[i]->levels.size() != 1 || shapes[i]->function()) return out;
+        arms[i] = {shapes[i]->core, shapes[i]->is_class ? shapes[i]->named : nullptr, shapes[i]->levels[0].cv,
+                   Category::Unknown};
+    }
+    const bool same = same_shape_core(*shapes[0], *shapes[1], st);
+    const bool classes = arms[0].cls && arms[1].cls;
+    if (same ? arms[0].cv == arms[1].cv : !classes) return out;
+    const auto base_of = [&](const Arm& base, const Arm& derived) {
+        return same || derives_from(derived.cls, base.cls, st);
+    };
+    if (!base_of(arms[1], arms[0]) && !base_of(arms[0], arms[1])) return out;
+    for (int i = 0; i < 2; ++i) {
+        arms[i].category = arg_category(*e.children[i + 1], i ? &second : &first, st, scope, depth + 1);
+        if (arms[i].category == Category::Unknown) return out;
+    }
+    if (!classes && (arms[0].category != arms[1].category || arms[0].category == Category::PRValue)) return out;
+    // The type that `from` is converted to so as to match `to`: a reference that binds it
+    // directly (/4.1, /4.2), or else for classes the type itself (/4.3).
+    const auto target = [&](const Arm& from, const Arm& to) -> NodePtr {
+        if (!base_of(to, from) || (from.cv & ~to.cv)) return nullptr;
+        const bool lvalue = to.category == Category::LValue
+            && (from.category == Category::LValue || (from.category == Category::XValue && to.cv == kCvConst));
+        const bool xvalue = to.category == Category::XValue && from.category == Category::XValue;
+        if (!lvalue && !xvalue && !classes) return nullptr;
+        const auto around = [&](NodeKind kind, NodePtr inner) {
+            auto n = std::make_unique<Node>();
+            n->kind = kind;
+            n->start_loc = e.start_loc;
+            n->end_loc = e.end_loc;
+            n->children.push_back(std::move(inner));
+            return n;
+        };
+        NodePtr type = deep_copy(*to.type);
+        if (type->kind == NodeKind::NameRef && !type->resolved_decl) type->resolved_decl = to.cls;
+        for (const auto& [bit, keyword] : {std::pair{kCvConst, KeywordId::Const}, {kCvVolatile, KeywordId::Volatile}}) {
+            if (!(to.cv & bit)) continue;
+            type = around(NodeKind::QualifiedType, std::move(type));
+            type->keyword_id = keyword;
+        }
+        if (!lvalue && !xvalue) return type;
+        type = around(NodeKind::ReferenceType, std::move(type));
+        type->punct_id = lvalue ? PunctuatorId::Amp : PunctuatorId::LogicalAnd;
+        return type;
+    };
+    NodePtr second_type = target(arms[0], arms[1]);
+    NodePtr first_type = target(arms[1], arms[0]);
+    out.ill_formed = !second_type && !first_type;
+    if (out.ill_formed || (second_type && first_type)) return out;
+    out.to_base = !same;
+    out.arm = second_type ? 1 : 2;
+    out.type = second_type ? std::move(second_type) : std::move(first_type);
+    return out;
 }
 
 // d15 — see overload.h.

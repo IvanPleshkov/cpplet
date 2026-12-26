@@ -5007,11 +5007,15 @@ private:
     // TernaryExpr arm types the same conditional with — and the one
     // formable direction converts that arm (a non-explicit converting
     // constructor, else the source's conversion function); both
-    // formable is diagnosed as ambiguous. Base/derived pairs are 4.3.1
-    // / 4.3.2's and are left alone, as is "neither" (/6).
+    // formable is diagnosed as ambiguous. Base/derived pairs are
+    // `with_converted_arm`'s, and "neither" (/6) is left alone.
     void convert_class_conditional_arms(const Node& n, IrNodePtr& then_arm,
                                         IrNodePtr& else_arm, TypePtr then_t,
                                         TypePtr else_t);
+    // The conditional `n` of a class and a base of it, with a cast around the arm that
+    // [expr.cond]/4 converts: `c ? static_cast<B&>(d) : b`. Null for any other one; an
+    // error where neither arm can be converted.
+    NodePtr with_converted_arm(const Node& n);
     // #1050 B6 — `New` modes 2 / 5 copy `children[0]`'s value into the
     // freshly allocated cell (#1047), so the heap object is that
     // value's one owner: `own_into(.., NewInit, ConsumerOwns)` asked for

@@ -252,6 +252,45 @@ IrNodePtr Lowerer::try_lower_udl(const Node& n) {
     return call;
 }
 
+NodePtr Lowerer::with_converted_arm(const Node& n) {
+    if (n.children.size() != 3 || !n.children[1] || !n.children[2]
+        || n.children[1]->kind == NodeKind::ThrowExpr || n.children[2]->kind == NodeKind::ThrowExpr) return nullptr;
+    const NodePtr a = infer_operand_type(*n.children[1], st_, current_scope_, &reg_);
+    const NodePtr b = infer_operand_type(*n.children[2], st_, current_scope_, &reg_);
+    if (!a || !b) return nullptr;
+    ConditionalConversion to = conditional_conversion(n, *a, *b, st_, current_scope_);
+    if (to.ill_formed) {
+        std::string first, second;
+        if (canonical::spell(*a, first, st_.target_info()) && canonical::spell(*b, second, st_.target_info()))
+            report_lowering_error(diag_loc(n), "operands of '?:' have different types '" + first + "' and '" + second + "'");
+        return nullptr;
+    }
+    if (!to.arm || !to.to_base) return nullptr;
+    const auto class_of = [&](const Node& type) -> Class* {
+        TypePtr t = lower_type(type);
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        return t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
+    };
+    Class* const derived = class_of(to.arm == 1 ? *a : *b);
+    Class* const base = class_of(*to.type);
+    if (derived && base && base_is_repeated(derived, base)) {
+        report_lowering_error(diag_loc(*n.children[to.arm]), "ambiguous conversion from '" + std::string(derived->name)
+            + "' to its base '" + std::string(base->name) + "'");
+        return nullptr;
+    }
+    NodePtr out = deep_copy(n);
+    auto cast = std::make_unique<Node>();
+    cast->kind = NodeKind::NamedCast;
+    cast->keyword_id = KeywordId::StaticCast;
+    cast->start_loc = n.children[to.arm]->start_loc;
+    cast->end_loc = n.children[to.arm]->end_loc;
+    cast->tu_index = n.tu_index;
+    cast->children.push_back(std::move(to.type));
+    cast->children.push_back(std::move(out->children[to.arm]));
+    out->children[to.arm] = std::move(cast);
+    return out;
+}
+
 // #2645 — see lower_internal.h.
 void Lowerer::convert_class_conditional_arms(const Node& n,
                                              IrNodePtr& then_arm,
@@ -2452,6 +2491,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             if (n.children.size() < 3) {
                 return placeholder(n, "ternary missing operand");
             }
+            if (NodePtr converted = with_converted_arm(n)) return lower_expr(own_synth_node(std::move(converted)));
             // [expr.cond]/2: if exactly one arm is a throw-expression,
             // the conditional's type is the OTHER arm's — the throw arm
             // contributes no value and never completes normally. Note
@@ -2834,65 +2874,6 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                            ? t->pointee
                            : t;
             };
-            // wave-d10 — [expr.cond]/4.1: two lvalue arms whose classes
-            // are a base and a class derived from it — `t ? d : other`
-            // with a `D` and a `B` lvalue — make an lvalue of the BASE:
-            // the derived arm binds `B&` directly
-            // (an unambiguous base, [dcl.init.ref]/5.1). Narrow that arm
-            // to its base subobject so the arms agree below; before,
-            // nothing did (`convert_class_conditional_arms` leaves a
-            // base / derived pair alone), the conditional fell to the
-            // prvalue path and was copied into a `D`-typed temporary —
-            // an extra copy, a constructor taking `D` run on what is a
-            // `B`, and a vptr-store trap for a polymorphic `B`.
-            //
-            // LVALUE arms only (/4.1). An xvalue pair (/4.2, `t ?
-            // static_cast<D&&>(d) : std::move(b)`) keeps the prvalue
-            // path: the base subobject's `FieldAccess` is an lvalue
-            // node, so slicing an xvalue arm would turn the pair into
-            // one of mixed category.
-            //
-            // Neither arm cv-qualified: the IR carries no cv, so the
-            // narrowed arm would alias a `const B` as a modifiable `B`
-            // (`f(t ? d : cb)` picking `f(B&)` and writing `cb`). The
-            // classifier asks the same predicate, so the two agree.
-            //
-            // A pair that keeps the prvalue path is narrowed all the same
-            // (`copied`): its value is a `B`, copied from the derived
-            // arm's base subobject ([expr.cond]/4.3), never the first
-            // bytes of the derived object.
-            bool copied = false;
-            if (then_is_lv && else_is_lv && then_lv && else_lv
-                && then_lv->type && else_lv->type) {
-                const bool lvalue_pair =
-                    ternary_arm_category(*then_lv) == TernaryArmCategory::LValue
-                    && ternary_arm_category(*else_lv) == TernaryArmCategory::LValue
-                    && ternary_arms_cv_free_base_derived_pair(n, st_);
-                const TypePtr tt = peel_ref(then_lv->type);
-                const TypePtr et = peel_ref(else_lv->type);
-                if (tt && et && tt != et && tt->kind == TypeKind::Struct
-                    && et->kind == TypeKind::Struct && tt->class_def
-                    && et->class_def) {
-                    std::vector<std::size_t> path;
-                    bool ambig = false;
-                    if (path_to_subobject(tt->class_def, et->class_def, path,
-                                          ambig)
-                        && !ambig && !path.empty()) {
-                        slice_to_base_subobject(then_lv, et, *n.children[1]);
-                        copied = !lvalue_pair;
-                    } else {
-                        path.clear();
-                        ambig = false;
-                        if (path_to_subobject(et->class_def, tt->class_def,
-                                              path, ambig)
-                            && !ambig && !path.empty()) {
-                            slice_to_base_subobject(else_lv, tt,
-                                                    *n.children[2]);
-                            copied = !lvalue_pair;
-                        }
-                    }
-                }
-            }
             const TypePtr common_glvalue_t = then_lv && else_lv
                 ? glvalue_arms_object_type(then_lv->type, else_lv->type)
                 : nullptr;
@@ -2984,7 +2965,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     return out;
                 }
             }
-            if (then_is_lv && else_is_lv && same_type && same_category && one_shape && !copied) {
+            if (then_is_lv && else_is_lv && same_type && same_category && one_shape) {
                 if (address_then) as_address(then_lv);
                 if (address_else) as_address(else_lv);
                 auto out = make_node(IrKind::Ternary, n);

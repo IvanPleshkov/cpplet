@@ -46,18 +46,6 @@ class InstanceRegistry;
 // class on either side answers "not provably different".
 bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st);
 
-// wave-d10 — true iff the conditional's two result arms are of a base
-// class and a class derived from it and NEITHER arm is cv-qualified —
-// PROVABLY: each arm names a variable that is not a class member, with
-// no cv on its declared type or its expression shape. Then the
-// derived arm binds a reference to the base directly ([expr.cond]/4.1)
-// and the result is an lvalue of the cv-free base — the one pair the
-// oracle above calls "not different" and the TernaryExpr lowering
-// narrows to the base subobject; they must agree, so both ask this.
-// A cv-qualified arm (`t ? d : cb`, `t ? cd : cb`, `const B` results)
-// is not modelled: both fall back to the pair's earlier reading.
-bool ternary_arms_cv_free_base_derived_pair(const Node& ternary, SymbolTable& st);
-
 // A name copied out of a template was looked up where it is written: is `n`
 // pinned to a namespace's variable, so that `found`, the answer of lookup from
 // `scope`, the place of the copy, is not what it names?

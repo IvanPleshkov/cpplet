@@ -1,0 +1,107 @@
+// [expr.cond]/4: of an object of a class and one of its base, or of one type with more and with less
+// cv, one arm is converted to match the other: by a reference that binds it where both are lvalues or
+// both xvalues, else to a new object. 42 = passed.
+struct P { int p = 1; };
+struct B {
+    static inline int copies = 0, moves = 0, alive = 0;
+    int v;
+    B(int v) : v(v) { ++alive; }
+    B(const B& o) : v(o.v) { ++copies; ++alive; }
+    B(B&& o) : v(o.v) { ++moves; ++alive; o.v = 0; }
+    ~B() { --alive; }
+    int cat() & { return 1; }
+    int cat() const& { return 2; }
+    int cat() && { return 3; }
+    int cat() const&& { return 4; }
+};
+struct D : P, B { D(int v) : B(v) {} };
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+int cat(B&) { return 1; }
+int cat(const B&) { return 2; }
+int cat(B&&) { return 3; }
+int cat(const B&&) { return 4; }
+int num(int&) { return 1; }
+int num(const int&) { return 2; }
+int num(int&&) { return 3; }
+int num(const int&&) { return 4; }
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+// The type of the conditional, the overload it takes, the object, and what was copied and moved.
+#define REF(e, T, c, object)                                                            \
+    {                                                                                   \
+        B::copies = B::moves = 0;                                                       \
+        auto&& r = (e);                                                                 \
+        if (!same<decltype((e)), T> || !same<decltype(r), T>) return __LINE__;          \
+        if (cat(e) != c || (e).cat() != c || &r != &object) return __LINE__;            \
+        if (B::copies || B::moves) return __LINE__;                                     \
+    }
+#define NEW(e, T, c, made, moved)                                                       \
+    {                                                                                   \
+        B::copies = B::moves = 0;                                                       \
+        const int before = B::alive;                                                    \
+        if (!same<decltype((e)), T>) return __LINE__;                                   \
+        if (cat(e) != c || B::copies != made || B::moves != moved) return __LINE__;     \
+        if (B::alive != before) return __LINE__;                                        \
+    }
+
+template <class X, class Y> int in_a_template(bool yes, X& x, Y& y) {
+    const B& first = x;
+    const B& second = y;
+    REF(yes ? x : y, const B&, 2, (yes ? first : second))
+    REF(yes ? y : x, const B&, 2, (yes ? second : first))
+    return 0;
+}
+
+int main() {
+    D d(1);
+    B b(2);
+    const B cb(3);
+    const D cd(4);
+    for (int i = 0; i < 2; ++i) {
+        const bool yes = i == 0;
+        const B& first = d;
+        const B& second = cd;
+        REF(yes ? d : b, B&, 1, (yes ? static_cast<B&>(d) : b))
+        REF(yes ? d : cb, const B&, 2, (yes ? first : cb))
+        REF(yes ? cd : cb, const B&, 2, (yes ? second : cb))
+        REF(yes ? cb : d, const B&, 2, (yes ? cb : first))
+        REF(yes ? cd : d, const D&, 2, (yes ? cd : static_cast<const D&>(d)))
+        REF(yes ? b : cb, const B&, 2, (yes ? static_cast<const B&>(b) : cb))
+        REF(yes ? mv(d) : mv(b), B&&, 3, (yes ? static_cast<B&>(d) : b))
+        REF(yes ? mv(b) : mv(d), B&&, 3, (yes ? b : static_cast<B&>(d)))
+        REF(yes ? mv(d) : mv(cb), const B&&, 4, (yes ? first : cb))
+        REF(yes ? mv(cb) : mv(cd), const B&&, 4, (yes ? cb : second))
+        REF(yes ? mv(b) : mv(cb), const B&&, 4, (yes ? static_cast<const B&>(b) : cb))
+        if (d.v != 1 || b.v != 2) return 50;
+        NEW(yes ? B(5) : D(6), B, 3, 0, !yes)
+        NEW(yes ? D(5) : B(6), B, 3, 0, yes)
+        NEW(yes ? D(5) : cb, const B, 4, !yes, yes)
+        NEW(yes ? cb : B(5), const B, 4, yes, 0)
+        NEW(yes ? d : B(5), B, 3, yes, 0)
+        NEW(yes ? d : mv(cb), const B, 4, 1, 0)
+        NEW(yes ? b : mv(cb), const B, 4, 1, 0)
+        NEW(yes ? D(5) : b, B, 3, !yes, yes)
+        NEW(yes ? mv(d) : D(6), D, 3, 0, yes)
+        d.v = 1;
+        if (int r = in_a_template(yes, d, cb)) return r;
+        if (int r = in_a_template(yes, cb, cd)) return r;
+
+        int n = 1;
+        const int cn = 2;
+        if (!same<decltype((yes ? n : cn)), const int&> || num(yes ? n : cn) != 2) return 51;
+        if (!same<decltype((yes ? mv(n) : mv(cn))), const int&&> || num(yes ? mv(n) : mv(cn)) != 4) return 52;
+        if (!same<decltype((yes ? mv(cn) : mv(n))), const int&&> || num(yes ? mv(cn) : mv(n)) != 4) return 53;
+        if (!same<decltype((yes ? mv(n) : cn)), int> || num(yes ? mv(n) : cn) != 3) return 54;
+
+        // The arm is a member, an element, a chain.
+        struct { D d{7}; B b{8}; D a[2] = {9, 10}; } s;
+        (yes ? s.d : s.b).v = 11;
+        if (s.d.v != (yes ? 11 : 7) || s.b.v != (yes ? 8 : 11)) return 55;
+        (yes ? s.a[1] : i ? s.b : s.d).v = 12;
+        if ((yes ? s.a[1].v : s.b.v) != 12 || s.a[0].v != 9) return 56;
+        const B& bound = yes ? s.d : i ? cb : s.a[0];
+        if (&bound != (yes ? static_cast<const B*>(&s.d) : &cb)) return 57;
+    }
+    if (B::alive != 4) return 58;
+    return 42;
+}

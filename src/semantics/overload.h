@@ -577,6 +577,18 @@ refbind::Category argument_value_category(const Node& arg,
 // The category of a cast whose target does not show it: `decltype(r)&&`, an alias
 // of a reference. `Unknown` for any other expression.
 refbind::Category cast_value_category(const Node& cast, SymbolTable& st, const Scope* scope);
+// [expr.cond]/4: the arm of the conditional `e` that is converted to match the other one,
+// where the arms are objects of a class and of a base of it, or of one type with more or
+// less cv. `first` and `second` are the types of the arms with the cv of their objects.
+struct ConditionalConversion {
+    int arm = 0;             // the child of `e`; 0 where none is, or it is not known
+    NodePtr type;            // `cv T&`, `cv T&&`, or `cv T` for a prvalue
+    bool to_base = false;
+    bool ill_formed = false; // a class and its base, and neither arm can be converted
+    refbind::Category category() const;
+};
+ConditionalConversion conditional_conversion(const Node& e, const Node& first, const Node& second,
+                                             SymbolTable& st, const Scope* scope, int depth = 0);
 // `non_class_prvalue_type`: [expr.type]/2 — the type a PRVALUE whose
 // type is `t` has: when `t` is cv-qualified (directly or through
 // aliases: `using CI = const int;`) and names a builtin, pointer,

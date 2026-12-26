@@ -279,6 +279,17 @@ value_category::OpCallCategory conditional_arm_category(
 bool ternary_arms_share_glvalue(const Node& e, const DecltypeCategoryContext& ctx,
                                 value_category::OpCallCategory category);
 
+// The category of a conditional one arm of which is converted to match the other one
+// ([expr.cond]/4); `Unknown` where none is.
+refbind::Category converted_conditional_category(const Node& e, const DecltypeCategoryContext& ctx) {
+    if (!ctx.st || e.kind != NodeKind::TernaryExpr || e.children.size() != 3 || !e.children[1] || !e.children[2]
+        || e.children[1]->kind == NodeKind::ThrowExpr || e.children[2]->kind == NodeKind::ThrowExpr)
+        return refbind::Category::Unknown;
+    const NodePtr a = infer_operand_type(*e.children[1], *ctx.st, ctx.scope, ctx.registry);
+    const NodePtr b = infer_operand_type(*e.children[2], *ctx.st, ctx.scope, ctx.registry);
+    return a && b ? conditional_conversion(e, *a, *b, *ctx.st, ctx.scope).category() : refbind::Category::Unknown;
+}
+
 // An rvalue by the overload ranker's reading: an element of an rvalue array (`mv(a)[0]`,
 // `f().arr[1]`, `0[f().arr]`; [expr.sub]/2), a conditional with an arm that is no lvalue.
 bool proven_rvalue(const Node& e, const DecltypeCategoryContext& ctx) {
@@ -409,7 +420,9 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
             // classifier only consults when the pipeline installed it.
             // And, with the context, two lvalue arms the shape
             // classifier cannot read (`declval<T&>()`: a `T&` behind an
-            // alias template) or of a derived and a base class.
+            // alias template).
+            if (const refbind::Category c = converted_conditional_category(e, ctx); c != refbind::Category::Unknown)
+                return c == refbind::Category::LValue;
             if (value_category::is_lvalue_expr_shape(e))
                 return !(ctx.st && (ternary_arm_types_provably_differ(e, *ctx.st)
                                     || proven_rvalue(e, ctx)));
@@ -497,9 +510,10 @@ bool is_xvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
         return type && value_category::return_type_category(type.get())
             == value_category::OpCallCategory::XValue;
     }
-    // #2372 / #3139 — two xvalue arms of one type, or of a derived and
-    // a base class ([expr.cond]/4.1: the derived one binds directly).
+    // #2372 / #3139 — two xvalue arms of one type.
     if (e.kind == NodeKind::TernaryExpr) {
+        if (const refbind::Category c = converted_conditional_category(e, ctx); c != refbind::Category::Unknown)
+            return c == refbind::Category::XValue;
         return ternary_arms_share_glvalue(
             e, ctx, value_category::OpCallCategory::XValue);
     }
@@ -534,52 +548,10 @@ value_category::OpCallCategory conditional_arm_category(
     return C::PRValue;
 }
 
-// [expr.cond]/4.1 — how the types of two glvalue arms `x`, `y` relate:
-// ONE type after the conversion that binds directly (the same type with
-// comparable cv-qualifiers, or a derived class and a base class at least
-// as cv-qualified — [dcl.init.ref]/5.1), or anything else / not known.
-enum class ArmsRelation { Unknown, OneType };
-ArmsRelation conditional_arms_relation(const Node& x, const Node& y,
-                                       const DecltypeCategoryContext& ctx) {
-    NodePtr a = infer_operand_type(x, *ctx.st, ctx.scope, ctx.registry);
-    NodePtr b = infer_operand_type(y, *ctx.st, ctx.scope, ctx.registry);
-    auto core = [](const Node* t) {
-        while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
-               && !t->children.empty()) t = t->children[0].get();
-        return t;
-    };
-    const Node* at = core(a.get());
-    const Node* bt = core(b.get());
-    if (!at || !bt) return ArmsRelation::Unknown;
-    if (same_canonical_type(*at, *bt, ctx.st->target_info())) {
-        return value_category::cv_qualifiers_incomparable(a.get(), b.get())
-            ? ArmsRelation::Unknown : ArmsRelation::OneType;
-    }
-    const Declaration* ac = class_decl_for_type(*at, *ctx.st, ctx.scope, ctx.registry);
-    const Declaration* bc = class_decl_for_type(*bt, *ctx.st, ctx.scope, ctx.registry);
-    auto is_class = [](const Declaration* d) {
-        return d && d->kind == DeclKind::Type && d->ast_node
-            && d->ast_node->kind == NodeKind::ClassDecl;
-    };
-    if (!is_class(ac) || !is_class(bc) || ac == bc) return ArmsRelation::Unknown;
-    const bool a_derived = derives_from(ac, bc, *ctx.st);
-    if (a_derived == derives_from(bc, ac, *ctx.st)) return ArmsRelation::Unknown;
-    auto cv = [](const Node* t) {
-        return (value_category::is_const_qualified_type(t) ? 1u : 0u)
-            | (value_category::is_cv_qualified_type(t, KeywordId::Volatile, {}) ? 2u : 0u);
-    };
-    const unsigned derived_cv = cv(a_derived ? a.get() : b.get());
-    const unsigned base_cv = cv(a_derived ? b.get() : a.get());
-    return (derived_cv & ~base_cv) == 0 ? ArmsRelation::OneType : ArmsRelation::Unknown;
-}
-
-// [expr.cond]/4-5 — the conditional `e` is a glvalue of `category` when
-// both result arms are, and they have ONE type after the /4.1 conversion
-// that binds directly: the same type with comparable cv-qualifiers
-// (`int&` and `const int&` give `const int&`), or a derived class and a
-// base class at least as cv-qualified (`Der&` and `const Base&` give
-// `const Base&`; [dcl.init.ref]/5.1). A throw arm, an untyped arm or
-// any other pair answers false.
+// [expr.cond]/5 — the conditional `e` is a glvalue of `category` when both
+// result arms are, and are of one type. (An arm that is converted first:
+// `converted_conditional_category`.) A throw arm, an untyped arm or any other
+// pair answers false.
 bool ternary_arms_share_glvalue(const Node& e, const DecltypeCategoryContext& ctx,
                                 value_category::OpCallCategory category) {
     if (e.kind != NodeKind::TernaryExpr || e.children.size() != 3
@@ -599,7 +571,17 @@ bool ternary_arms_share_glvalue(const Node& e, const DecltypeCategoryContext& ct
         || conditional_arm_category(y, ctx) != category) {
         return false;
     }
-    return conditional_arms_relation(x, y, ctx) == ArmsRelation::OneType;
+    const NodePtr a = infer_operand_type(x, *ctx.st, ctx.scope, ctx.registry);
+    const NodePtr b = infer_operand_type(y, *ctx.st, ctx.scope, ctx.registry);
+    const auto core = [](const Node* t) {
+        while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+               && !t->children.empty()) t = t->children[0].get();
+        return t;
+    };
+    const Node* const at = core(a.get());
+    const Node* const bt = core(b.get());
+    return at && bt && same_canonical_type(*at, *bt, ctx.st->target_info())
+        && !value_category::cv_qualifiers_incomparable(a.get(), b.get());
 }
 
 // [dcl.type.decltype]/1: an UNPARENTHESIZED id-expression or class

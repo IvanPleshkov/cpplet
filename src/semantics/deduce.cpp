@@ -9679,9 +9679,13 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     st, scope, registry);
             }
             if (then_throws) return nullptr;
-            NodePtr t = type_with_object_cv(*expr.children[1], st, scope, registry);
-            NodePtr e = type_with_object_cv(*expr.children[2], st, scope, registry);
+            NodePtr t = infer_operand_type(*expr.children[1], st, scope, registry);
+            NodePtr e = infer_operand_type(*expr.children[2], st, scope, registry);
             if (!t || !e) return nullptr;
+            // [expr.cond]/4: of a class and its base, or of one type with more and with
+            // less cv, one arm is converted to match the other.
+            if (ConditionalConversion to = conditional_conversion(expr, *t, *e, st, scope); to.arm)
+                (to.arm == 1 ? t : e) = std::move(to.type);
             // #1992 — the arms' CONSTNESS, read before the prvalue peel
             // below drops it: the [expr.cond]/4 class-arm leg further
             // down asks whether a conversion FUNCTION is callable on the
@@ -16408,15 +16412,10 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
     if (!same_canonical_type(*pa, *pb, st.target_info())) {
         const Declaration* ac = class_decl_for_type(*pa, st, scope_of(a), st.instance_registry());
         const Declaration* bc = class_decl_for_type(*pb, st, scope_of(b), st.instance_registry());
-        // wave-d10 — [expr.cond]/4.1: of a base and a class derived from
-        // it, neither cv-qualified, the derived lvalue converts to a
-        // reference to the base binding DIRECTLY, and that is the
-        // conversion /4 forms — `t ? d : other` with a `D` and a `B`
-        // lvalue is a `B` lvalue whether or not `B` also has a
-        // constructor taking `D` (the user conversion below would have
-        // called the pair a prvalue). A cv-qualified arm keeps the
-        // earlier reading (see `ternary_arms_cv_free_base_derived_pair`).
-        if (ternary_arms_cv_free_base_derived_pair(ternary, st)) return false;
+        // A class and its base: the reference binds the derived object ([expr.cond]/4.1),
+        // whatever constructors the base has.
+        if (const ConditionalConversion to = conditional_conversion(ternary, *ta, *tb, st, scope_of(ternary)); to.arm)
+            return to.type->kind != NodeKind::ReferenceType;
         if ((ac && (bc || provably_non_class(*pb))) || (bc && provably_non_class(*pa))) {
             const Declaration* ab = nullptr;
             const Declaration* ba = nullptr;
@@ -16451,79 +16450,6 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
     };
     if (unspellable(sa) || unspellable(sb)) return false;
     return sa != sb;
-}
-
-// wave-d10 — see deduce.h.
-bool ternary_arms_cv_free_base_derived_pair(const Node& ternary, SymbolTable& st) {
-    if (ternary.kind != NodeKind::TernaryExpr || ternary.children.size() < 3
-        || !ternary.children[1] || !ternary.children[2]) {
-        return false;
-    }
-    // A built-in comma is its right operand ([expr.comma]/1).
-    const auto operand = [](const Node* e) {
-        while ((e->kind == NodeKind::ParenExpr && e->children.size() == 1 && e->children[0])
-               || (e->kind == NodeKind::CommaExpr && !e->children.empty() && e->children.back()
-                   && value_category::operator_call_result_category(*e)
-                          == value_category::OpCallCategory::Builtin)) {
-            e = e->children.back().get();
-        }
-        return e;
-    };
-    const Node& a = *operand(ternary.children[1].get());
-    const Node& b = *operand(ternary.children[2].get());
-    auto scope_of = [&](const Node& n) -> const Scope* {
-        if (const Scope* sc = st.scope_for(&n)) return sc;
-        return st.scope_for(&ternary);
-    };
-    // Each arm must be PROVABLY an lvalue that is not const: a name of a
-    // variable, a data member of an lvalue (`s.b`), whose type is read with
-    // the cv of its object below.
-    //
-    // #1033 — or a call returning an lvalue reference ([expr.call]/14:
-    // an lvalue), `c ? d : bx.get()` with `N& get()`: its constness is
-    // the written return type's, which the cv test on the inferred type
-    // below reads (`const N& cget()` is refused there).
-    const auto named_variable = [&](const Node* e) {
-        // Or a cast to an lvalue reference, `c ? static_cast<B&>(i) : n`:
-        // the type it names says whether it is const.
-        if (e && (e->kind == NodeKind::CallExpr || e->kind == NodeKind::NamedCast
-                  || e->kind == NodeKind::CastExpr))
-            return value_category::is_lvalue_expr_shape(*e);
-        if (e && e->kind == NodeKind::MemberAccess)
-            return argument_value_category(*e, nullptr, st, scope_of(*e)) == refbind::Category::LValue
-                && member_access_field_decl(*e, st, scope_of(*e), st.instance_registry());
-        if (!e || e->kind != NodeKind::NameRef) return false;
-        const Declaration* d = e->resolved_decl;
-        return d && d->kind == DeclKind::Variable && d->owning_scope;
-    };
-    if (!named_variable(&a) || !named_variable(&b)) return false;
-    if (value_category::is_const_qualified_expr_shape(a)
-        || value_category::is_const_qualified_expr_shape(b)) {
-        return false;
-    }
-    NodePtr ta = type_with_object_cv(a, st, scope_of(a), st.instance_registry());
-    NodePtr tb = type_with_object_cv(b, st, scope_of(b), st.instance_registry());
-    if (!ta || !tb) return false;
-    const auto cv = [](const Node* t) {
-        return value_category::is_cv_qualified_type(t, KeywordId::Const, {})
-            || value_category::is_cv_qualified_type(t, KeywordId::Volatile, {});
-    };
-    if (cv(ta.get()) || cv(tb.get())) return false;
-    auto peel = [](const Node* t) {
-        while (t && (t->kind == NodeKind::ReferenceType
-                     || t->kind == NodeKind::QualifiedType)
-               && !t->children.empty() && t->children[0]) {
-            t = t->children[0].get();
-        }
-        return t;
-    };
-    const Node* pa = peel(ta.get());
-    const Node* pb = peel(tb.get());
-    if (!pa || !pb) return false;
-    const Declaration* ac = class_decl_for_type(*pa, st, scope_of(a), st.instance_registry());
-    const Declaration* bc = class_decl_for_type(*pb, st, scope_of(b), st.instance_registry());
-    return ac && bc && ac != bc
-        && (derives_from(ac, bc, st) || derives_from(bc, ac, st));
 }
 
 namespace {
