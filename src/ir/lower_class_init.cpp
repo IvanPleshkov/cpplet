@@ -6563,14 +6563,18 @@ callable_select::BindingAnswer SemanticBindingVeto::answer(
     if (fn.owning_class && fn.owning_class->ast_back) {
         param_scope = st->scope_for(fn.owning_class->ast_back);
     }
+    // A function is no pointer, nor is an array or `0`; the pointer it converts to is a new
+    // value, which no `void (*&)()` binds ([conv.func], [conv.ptr]/1, [dcl.init.ref]/5).
+    const auto to_a_pointer_object = [&] {
+        if (pt.punct_id != PunctuatorId::Amp || pt.children.empty()
+            || value_category::is_const_qualified_type(&pt)) return false;
+        const Node* const to = peel_type_alias_chain(pt.children[0].get(), *st, param_scope, reg);
+        return to && to->kind == NodeKind::PointerType;
+    };
+    if (zero_literal(i) && to_a_pointer_object()) return BindingAnswer::Refuses;
     const ArgFacts* f = facts_for(i);
     if (!f) {
-        // A function is no pointer, nor is an array; the pointer it decays to is a new
-        // value, which no `void (*&)()` binds ([conv.func], [dcl.init.ref]/5).
-        if (pt.punct_id != PunctuatorId::Amp || pt.children.empty()
-            || value_category::is_const_qualified_type(&pt)) return BindingAnswer::Unknown;
-        const Node* const to = peel_type_alias_chain(pt.children[0].get(), *st, param_scope, reg);
-        if (!to || to->kind != NodeKind::PointerType) return BindingAnswer::Unknown;
+        if (!to_a_pointer_object()) return BindingAnswer::Unknown;
         const NodePtr from = infer_operand_type(*args[i], *st, scope, reg);
         const Node* of = from.get();
         if (of && of->kind == NodeKind::ReferenceType && !of->children.empty()) of = of->children[0].get();

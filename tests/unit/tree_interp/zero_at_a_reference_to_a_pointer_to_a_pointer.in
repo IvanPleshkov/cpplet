@@ -1,0 +1,26 @@
+// [dcl.init.ref]/5: `0` and `nullptr` at `int**&&` make a pointer. The
+// lvalue reference `int**&` takes neither.
+struct P {
+    int n;
+    P(int**&& p) : n(p ? 7 : 2) {}
+    P(int**& p) : n(p ? 7 : 1) {}
+};
+P zero() { return {0}; }
+P null() { return {nullptr}; }
+int f(P p) { return p.n; }
+
+int main() {
+    if (zero().n != 2) return 50;
+    P a{0};
+    if (a.n != 2) return 51;
+    P b(0);
+    if (b.n != 2) return 52;
+    if (f({0}) != 2) return 53;
+    if (f(0) != 2) return 54;
+    if (null().n != 2) return 55;
+    if (f(nullptr) != 2) return 56;
+    int** p = nullptr;
+    if (f(p) != 1) return 57;
+    if (f({p}) != 1) return 58;
+    return 42;
+}
