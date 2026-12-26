@@ -2563,6 +2563,108 @@ bool spell_designated(const Node& arg, const Node* type, std::string& out,
     return false;
 }
 
+struct PointerConstant {
+    std::string at;            // what it designates, empty for null
+    std::string root;          // the object, the array or the function that is, or is a part of
+    bool one_of_many = false;  // a part that may have the address of another part: of a union
+};
+
+// A member of a union, or of a class with an anonymous one in it.
+bool shares_its_address(const ::Declaration& member) {
+    const Scope* const s = member.owning_scope;
+    const Node* const cls = s && s->kind == ScopeKind::Class && s->owning_decl ? s->owning_decl->ast_node : nullptr;
+    if (!cls || cls->keyword_id == KeywordId::Union) return true;
+    for (const auto& body : cls->children) if (body && body->kind == NodeKind::ClassBody)
+        for (const auto& m : body->children)
+            if (m && ast_helpers::is_anonymous_member(*m) && m->keyword_id == KeywordId::Union) return true;
+    return false;
+}
+
+// May the class, or a base of it, have an `operator&`?
+bool may_have_its_own_address_of(const ::Declaration* cls, int depth = 0) {
+    if (!cls || depth == kMaxBaseDepth || !cls->introduced_scope
+        || cls->introduced_scope->find_direct("operator&")) return true;
+    return std::any_of(cls->bases.begin(), cls->bases.end(), [&](const ::Declaration* b) {
+        return may_have_its_own_address_of(b, depth + 1);
+    });
+}
+
+std::optional<PointerConstant> pointer_constant(const Node& e, const target::TargetInfo& ti, int depth = 0) {
+    const Node* const n = ast_helpers::peel_parens(&e);
+    if (!n || depth == kMaxBaseDepth) return std::nullopt;
+    if (is_null_pointer_value(*n)
+        || (n->kind == NodeKind::IntegerLit && n->int_value == 0 && semantics::integer_literal_kind_of(*n, ti)))
+        return PointerConstant{};
+    static const Node pointer = [] {
+        Node p;
+        p.kind = NodeKind::PointerType;
+        return p;
+    }();
+    const auto initializer = [](const ::Declaration& d) {
+        return d.is_dependent || !d.ast_node || d.ast_node->kind != NodeKind::VarDecl
+            ? nullptr : ast_helpers::child_at(*d.ast_node, 2);
+    };
+    PointerConstant out;
+    const auto known_part = [&](const ::Declaration* member) {
+        if (!member || shares_its_address(*member)) out.one_of_many = true;
+    };
+    const bool address = n->kind == NodeKind::UnaryOp && n->punct_id == PunctuatorId::Amp && n->children.size() == 1;
+    const Node* of = address ? ast_helpers::peel_parens(n->children[0].get()) : n;
+    // A class may have its own `operator&`.
+    const Node* const object_type = address && of ? type_of_designator(*of) : nullptr;
+    const ::Declaration* const cls_of = object_type ? head_decl(*object_type) : nullptr;
+    if (cls_of && cls_of->ast_node && cls_of->ast_node->kind == NodeKind::ClassDecl && may_have_its_own_address_of(cls_of))
+        return std::nullopt;
+    for (; of; of = ast_helpers::peel_parens(of)) {
+        if (of->kind == NodeKind::MemberAccess && of->children.size() == 2 && of->children[0] && of->children[1]) {
+            const Node* const object = type_of_designator(*of->children[0]);
+            const ::Declaration* const cls = object ? head_decl(*object) : nullptr;
+            const auto* const member = cls && cls->introduced_scope
+                ? cls->introduced_scope->find_direct(of->children[1]->text) : nullptr;
+            known_part(member && member->size() == 1 ? member->front() : nullptr);
+            of = of->children[0].get();
+        } else if (of->kind == NodeKind::BinaryOp && of->children.size() == 2 && of->children[0] && of->children[1]) {
+            std::int64_t index = 0;
+            of = of->children[eval_const_nttp(*of->children[0], index, ti) ? 1 : 0].get();
+        } else if ((of->kind == NodeKind::SubscriptExpr || of->kind == NodeKind::UnaryOp) && !of->children.empty()) {
+            of = of->children[0].get();
+        } else break;
+    }
+    if (!of) return std::nullopt;
+    const bool is_name = of->kind == NodeKind::NameRef || of->kind == NodeKind::QualifiedName;
+    const ::Declaration* const d = is_name ? (head_decl(*of) ? head_decl(*of) : of->resolved_decl) : nullptr;
+    if (d && d->kind == DeclKind::Variable) {
+        const Node* const type = type_of_designator(*of);
+        const Node* const init = initializer(*d);
+        if (type && type->kind == NodeKind::ReferenceType) {
+            // `&r` with `int& r = k;` is `&k`.
+            if (!address || of != ast_helpers::peel_parens(n->children[0].get()) || !init) return std::nullopt;
+            Node to;
+            to.kind = NodeKind::UnaryOp;
+            to.punct_id = PunctuatorId::Amp;
+            to.children.push_back(deep_copy(*init));
+            return pointer_constant(to, ti, depth + 1);
+        }
+        if (of == n && (!type || type->kind != NodeKind::ArrayType)) {
+            if (!init || !d->is_constexpr || !type
+                || (type->kind != NodeKind::PointerType && type->kind != NodeKind::MemberPointerType
+                    && !ast_helpers::is_auto_builtin(*type))) return std::nullopt;
+            if (init->kind == NodeKind::InitList && init->children.empty()) return PointerConstant{};
+            const bool listed = init->kind == NodeKind::InitList && init->children.size() == 1 && init->children[0];
+            return pointer_constant(listed ? *init->children[0] : *init, ti, depth + 1);
+        }
+        if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class && !d->is_static_member) known_part(d);
+    }
+    if (!spell_designated(*n, &pointer, out.at, ti) || out.at.empty()) return std::nullopt;
+    Node whole;
+    whole.kind = NodeKind::UnaryOp;
+    whole.punct_id = PunctuatorId::Amp;
+    whole.children.push_back(deep_copy(*of));
+    if (!spell_designated(whole, &pointer, out.root, ti)) return std::nullopt;
+    if (out.at[0] != '&') out.at = out.root + "[0]";   // an array is the address of its first element
+    return out;
+}
+
 // #2266: placeholder NTTP identity includes the deduced type. Fixed
 // integral parameters have already converted their arguments and retain
 // value-only spelling. Both key frames call this one argument policy.
@@ -4258,6 +4360,34 @@ std::size_t nttp_param_type_index(const Node* param, const Node* params) {
         }
     }
     return SIZE_MAX;
+}
+
+std::optional<bool> equal_pointer_constants(const Node& l, const Node& r, const target::TargetInfo& ti) {
+    const auto a = pointer_constant(l, ti);
+    const auto b = a ? pointer_constant(r, ti) : std::nullopt;
+    if (!b) return std::nullopt;
+    if (a->at.empty() || b->at.empty()) return a->at == b->at;
+    if (a->at == b->at) return true;
+    if (a->one_of_many || b->one_of_many) return std::nullopt;
+    if (a->root != b->root) {
+        // The end of one array may be where another object begins; the first element is no end.
+        const auto may_be_end = [](const std::string& at) {
+            return at.back() == ']' && at.compare(at.size() - std::min<std::size_t>(at.size(), 3), 3, "[0]") != 0;
+        };
+        return may_be_end(a->at) || may_be_end(b->at) ? std::nullopt : std::optional<bool>(false);
+    }
+    // `&s.a` and `&s.b`, `&a[1]` and `&a[2]`; `&s` and `&s.a` may be one address.
+    const std::string& shorter = a->at.size() < b->at.size() ? a->at : b->at;
+    const std::string& longer = a->at.size() < b->at.size() ? b->at : a->at;
+    const bool within = longer.compare(0, shorter.size(), shorter) == 0
+        && (longer[shorter.size()] == '.' || longer[shorter.size()] == '[');
+    return within ? std::nullopt : std::optional<bool>(false);
+}
+
+std::optional<bool> pointer_constant_is_set(const Node& e, const target::TargetInfo& ti) {
+    const auto p = pointer_constant(e, ti);
+    if (!p) return std::nullopt;
+    return !p->at.empty();
 }
 
 ArgumentParameter parameter_of_argument(const Node& head, const Node& args, std::size_t i) {

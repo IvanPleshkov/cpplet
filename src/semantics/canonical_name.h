@@ -937,6 +937,12 @@ struct ArgumentParameter {
 };
 ArgumentParameter parameter_of_argument(const Node& head, const Node& args, std::size_t i);
 
+// Whether two constant pointers or pointers to members are equal ([expr.eq]/3,
+// /4), and whether one is no null pointer. Read off the expressions: null, a
+// function, the address of an object, an array, a constexpr pointer that holds
+// one of them. Nothing where these do not decide it.
+std::optional<bool> equal_pointer_constants(const Node& l, const Node& r, const target::TargetInfo& ti);
+std::optional<bool> pointer_constant_is_set(const Node& e, const target::TargetInfo& ti);
 
 // Whether `x` and `y` are one argument of `param` ([temp.type]/1.3), `3u` and
 // `3` of `short N`: each is converted to the parameter's type

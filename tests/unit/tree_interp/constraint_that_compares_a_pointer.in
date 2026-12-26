@@ -1,0 +1,65 @@
+// A constant pointer against null or against another one is a constant where a
+// constraint, an exception specification, an enumerator or a bound of an array
+// asks for it, not only in `if constexpr`.
+int k = 3, m = 4;
+int a[3] = {5, 6, 7};
+constexpr int* to_k = &k;
+constexpr int* none = nullptr;
+int f(int n) { return n; }
+struct S {
+    int x, y;
+    static int z;
+    int get() { return x; }
+};
+int S::z = 8;
+S s{1, 2};
+
+template <int* V> requires (V == nullptr) int null_or_not() { return 1; }
+template <int* V> int null_or_not() { return 2; }
+
+template <int* V> concept Null = V == nullptr;
+template <int* V> requires Null<V> int by_concept() { return 1; }
+template <int* V> int by_concept() { return 2; }
+
+template <int* V> requires (!V) int negated() { return 1; }
+template <int* V> int negated() { return 2; }
+
+template <int* V> requires (V == &k) int is_k() { return 1; }
+template <int* V> requires (V != &k) int is_k() { return 2; }
+
+template <int* V, int* W> requires (V == W) int same() { return 1; }
+template <int* V, int* W> requires (V != W) int same() { return 2; }
+
+template <int (*V)(int)> requires (V != nullptr) int call() { return V(9); }
+template <int (*V)(int)> int call() { return 2; }
+
+template <int S::*V> requires (V == nullptr) int member() { return 1; }
+template <int S::*V> requires (V == &S::x) int member() { return 2; }
+
+template <int (S::*V)()> requires (V != nullptr) int function() { return (s.*V)(); }
+template <int (S::*V)()> int function() { return 3; }
+
+template <int* V> int quiet() noexcept(V == nullptr) { return 1; }
+template <int* V> struct Traits {
+    enum { null = V == nullptr ? 1 : 2 };
+    char bytes[V == nullptr ? 3 : 4];
+    static constexpr bool set = V != nullptr;
+};
+
+int main() {
+    if (null_or_not<nullptr>() != 1 || null_or_not<&k>() != 2 || null_or_not<a>() != 2) return 50;
+    if (null_or_not<to_k>() != 2 || null_or_not<none>() != 1 || null_or_not<&S::z>() != 2) return 51;
+    if (by_concept<nullptr>() != 1 || by_concept<&k>() != 2 || by_concept<&s.x>() != 2) return 52;
+    if (negated<nullptr>() != 1 || negated<&k>() != 2 || negated<&a[1]>() != 2) return 53;
+    if (is_k<&k>() != 1 || is_k<to_k>() != 1 || is_k<&m>() != 2 || is_k<nullptr>() != 2) return 54;
+    if (same<&k, &k>() != 1 || same<&k, &m>() != 2 || same<nullptr, nullptr>() != 1) return 55;
+    if (same<a, &a[0]>() != 1 || same<nullptr, &a[1]>() != 2) return 56;
+    if (call<f>() != 9 || call<&f>() != 9 || call<nullptr>() != 2) return 57;
+    if (member<nullptr>() != 1 || member<&S::x>() != 2) return 58;
+    if (function<&S::get>() != 1 || function<nullptr>() != 3) return 59;
+    if (!noexcept(quiet<nullptr>()) || noexcept(quiet<&k>())) return 60;
+    if (Traits<nullptr>::null != 1 || Traits<&k>::null != 2) return 61;
+    if (sizeof(Traits<nullptr>) != 3 || sizeof(Traits<&k>) != 4) return 62;
+    if (Traits<nullptr>::set || !Traits<&k>::set) return 63;
+    return 42;
+}

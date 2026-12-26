@@ -211,8 +211,16 @@ FoldedValue float_operand_as_integral(const target::TargetInfo& ti, const Node* 
                                       const Node& operand, int depth);
 FoldedValue float_comparison(const target::TargetInfo& ti, const Node& expr, int depth);
 
+// The constant pointer `e` converted to the type `to`, when that is `bool` ([conv.bool]).
+FoldedValue pointer_operand_as_bool(const target::TargetInfo& ti, const Node* to, const Node& e) {
+    const Node* const type = to ? nttp_param_builtin(*to) : nullptr;
+    if (!type || type->keyword_id != KeywordId::Bool) return {};
+    const std::optional<bool> set = canonical::pointer_constant_is_set(e, ti);
+    return set ? FoldedValue{FoldedValue::Bool, 0, *set} : FoldedValue{};
+}
+
 // `e` as a condition or an operand of `!`, `&&`, `||`: converted to `bool`
-// when it is a floating constant ([conv.bool]).
+// when it is a floating constant or a constant pointer ([conv.bool]).
 FoldedValue eval_condition(const Node& e, int depth, const EvalCtx& ctx) {
     const FoldedValue v = eval(e, depth, ctx);
     if (v.kind != FoldedValue::None) return v;
@@ -222,7 +230,8 @@ FoldedValue eval_condition(const Node& e, int depth, const EvalCtx& ctx) {
         n.keyword_id = KeywordId::Bool;
         return n;
     }();
-    return float_operand_as_integral(*ctx.ti, &bool_type, e, depth);
+    const FoldedValue f = float_operand_as_integral(*ctx.ti, &bool_type, e, depth);
+    return f.kind != FoldedValue::None ? f : pointer_operand_as_bool(*ctx.ti, &bool_type, e);
 }
 
 // Defined further down (next to the backend fold, which is its other
@@ -2767,6 +2776,8 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 const FoldedValue f = float_operand_as_integral(
                     ti, expr.children[0].get(), *expr.children[1], depth);
                 if (f.kind != FoldedValue::None) return f;
+                const FoldedValue p = pointer_operand_as_bool(ti, expr.children[0].get(), *expr.children[1]);
+                if (p.kind != FoldedValue::None) return p;
             }
             const Node* to = expr.children[0].get();
             NodePtr denoted;
@@ -2944,8 +2955,10 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             }
             if (args.children.size() != 1 || !args.children[0]) return {};
             const FoldedValue operand = eval(*args.children[0], depth, ctx);
-            if (operand.kind == FoldedValue::None)   // #2578 — `int(2.5)`
-                return float_operand_as_integral(ti, callee, *args.children[0], depth);
+            if (operand.kind == FoldedValue::None) {   // #2578 — `int(2.5)`
+                const FoldedValue f = float_operand_as_integral(ti, callee, *args.children[0], depth);
+                return f.kind != FoldedValue::None ? f : pointer_operand_as_bool(ti, callee, *args.children[0]);
+            }
             return cast_to_builtin(ti, callee, operand);
         }
         case NodeKind::IntegerLit: {
@@ -3042,8 +3055,13 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // #2578 — a built-in comparison of floating operands
             // (`0.5 < 1.0`); a pinned operator is a call, not folded here.
             if (l.kind == FoldedValue::None || r.kind == FoldedValue::None) {
-                const FoldedValue v = expr.resolved_decl ? FoldedValue{} : float_comparison(ti, expr, depth);
-                return v.kind != FoldedValue::None ? v : eval_class_operator(expr, depth, ctx);
+                FoldedValue v = expr.resolved_decl ? FoldedValue{} : float_comparison(ti, expr, depth);
+                if (v.kind == FoldedValue::None) v = eval_class_operator(expr, depth, ctx);
+                if (v.kind != FoldedValue::None || expr.resolved_decl) return v;
+                const bool equal = expr.punct_id == PunctuatorId::Equal;
+                if (!equal && expr.punct_id != PunctuatorId::NotEqual) return v;
+                const auto same = canonical::equal_pointer_constants(*expr.children[0], *expr.children[1], ti);
+                return same ? FoldedValue{FoldedValue::Bool, 0, *same == equal} : v;
             }
             return eval_binary(ti, expr, l, r);
         }
