@@ -1,0 +1,29 @@
+// [conv.bool]/1: `nullptr` converts to `bool` in direct-initialization of
+// the `bool` itself only, so it reaches no parameter `bool`, `const bool&`
+// or `bool&&`.
+struct M { int n; M(...) : n(2) {} M(const bool&) : n(5) {} };
+struct N { int n; N(...) : n(2) {} N(bool&&) : n(5) {} };
+struct B { int n; B(...) : n(2) {} B(bool) : n(5) {} };
+int tm(M m) { return m.n; }
+int tn(const N& m) { return m.n; }
+int tb(B m) { return m.n; }
+
+int main() {
+    if (tm(nullptr) != 2) return 50;
+    if (tn(nullptr) != 2) return 51;
+    M a(nullptr);
+    if (a.n != 2) return 52;
+    N b(nullptr);
+    if (b.n != 2) return 53;
+    M c = nullptr;
+    if (c.n != 2) return 54;
+    M* d = new M(nullptr);
+    if (d->n != 2) return 55;
+    delete d;
+    if (static_cast<N>(nullptr).n != 2) return 56;
+    // The parameter `bool` itself, and what does convert to it.
+    if (tb(nullptr) != 2) return 57;
+    int i = 1;
+    if (tm(&i) != 5 || tm(false) != 5 || tn(i) != 5) return 58;
+    return 42;
+}

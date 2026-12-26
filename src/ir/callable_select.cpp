@@ -3300,7 +3300,9 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             if (veto && m->params[i + 1]
                 && (pointer_like_pair(arg_types[i], m->params[i + 1]->type)
                     || (is_null_arg && m->params[i + 1]->type
-                        && m->params[i + 1]->type->kind == TypeKind::Bool))
+                        && (m->params[i + 1]->type->kind == TypeKind::Bool
+                            || (m->params[i + 1]->type->kind == TypeKind::Reference && m->params[i + 1]->type->pointee
+                                && m->params[i + 1]->type->pointee->kind == TypeKind::Bool))))
                 && proven_unconvertible(*veto, *m, i, arg_types[i])) {
                 reject = true; break;
             }
