@@ -36689,7 +36689,7 @@ static const Declaration* object_call_template_winner(
     // RECORD the request; the resolve fixpoint files it through the
     // ONE request path at a safe point, and the next inference of the
     // same call finds the instance above.
-    defer_object_call_request(st, tdecl, mapping, pack_mapping, outer);
+    if (defer_object_call_request(st, tdecl, mapping, pack_mapping, outer)) note_class_request_waited_for();
     return nullptr;
 }
 

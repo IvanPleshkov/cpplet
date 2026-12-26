@@ -594,7 +594,8 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
                                  SubstitutionMap& inner_out,
                                  SubstitutionPackMap& inner_packs_out,
                                  SymbolTable& st,
-                                 const Scope* scope) {
+                                 const Scope* scope,
+                                 bool* waits = nullptr) {
     if (args.kind != NodeKind::TemplateArgList) return false;
     if (!concept_d.template_decl_node) return false;
     const Node& td = *concept_d.template_decl_node;
@@ -627,6 +628,7 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
         sub = substitute(*args_in, outer_mapping, outer_packs, st.target_info());
     }
     if (!sub.ok || !sub.tree) return false;
+    const long waited_before = class_requests_waited_for();
     // Nested alias spellings survive substitution verbatim
     // (`const remove_reference_t<int&>&`); reduce them so the
     // concept body's atoms see the underlying types (#494).
@@ -637,6 +639,8 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
             return a && has_decltype(*a) && !tree_has_dependent_name_ref(*a)
                 && type_provably_ill_formed(*a, st, scope); })) return false;
     reduce_decltype_types_deep(sub.tree, st, this_typing_scope(args, scope));
+    if (waits && class_requests_waited_for() != waited_before && has_decltype(*sub.tree)
+        && !tree_has_dependent_name_ref(*sub.tree)) return *waits = true, false;
     storage.push_back(std::move(sub.tree));
     const Node& sargs = *storage.back();
 
@@ -1185,10 +1189,11 @@ ConstraintResult eval_concept_id(const Node& tid,
     SubstitutionMap inner_mapping;
     SubstitutionPackMap inner_packs;
     std::vector<NodePtr> storage;   // keeps substituted args alive
+    bool waits = false;
     if (!build_concept_arg_mapping(*cd, *tid.children[1], mapping, pack_mapping,
                                      storage, inner_mapping, inner_packs, st,
-                                     scope)) {
-        return {false, &tid};
+                                     scope, &waits)) {
+        return waits ? ConstraintResult{true, nullptr, true} : ConstraintResult{false, &tid};
     }
     return kept_satisfaction(satisfaction_key(address(cd), inner_mapping, inner_packs, st, scope), tid, st, [&]() -> ConstraintResult {
         // A concept whose satisfaction depends on itself has no value.
