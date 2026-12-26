@@ -1,0 +1,61 @@
+// [over.match.copy]/1 - the conversion functions that a class is made with: those of a base, by the
+// object's qualifiers and category, templates, functions that yield a derived class or a reference.
+// None of these initializations may be refused.
+struct M { int n = 0; M(int*, int k) : n(k) {} };
+struct Agg { int n = 0; };
+struct Dm : M { Dm(int k) : M(nullptr, k) {} };
+struct ToDerived { operator Dm() const { return Dm(3); } };
+struct Base { operator M() const { return M(nullptr, 4); } operator Agg() const { return {4}; } };
+struct Inherits : Base { int z = 0; };
+struct Hides : Base { operator M() const { return M(nullptr, 5); } };
+struct Rv { operator M() && { return M(nullptr, 6); } };
+struct Lv { operator M() & { return M(nullptr, 7); } operator M() const && { return M(nullptr, 8); } };
+struct Both { operator M() { return M(nullptr, 9); } operator M() const { return M(nullptr, 10); } };
+struct Ref { M& r; operator M&() const { return r; } };
+struct CRef { M& r; operator const M&() const { return r; } };
+struct Tm { template <class T> operator T() const { return T(nullptr, 11); } };
+struct Vo { operator M() const volatile { return M(nullptr, 12); } };
+struct Holder { mutable Rv rv; mutable Both both; Both* p; Both& r; };
+struct Exp { explicit operator M() const { return M(nullptr, 13); } };
+struct ViaExp { int n; ViaExp(const Exp& e) : n(M(e).n) {} };
+struct Virt { virtual operator M() const { return M(nullptr, 14); } virtual ~Virt() {} };
+struct Virt2 : Virt { operator M() const override { return M(nullptr, 15); } };
+struct Other { int n; };
+template <class T> struct Box { T t; operator M() const { return M(nullptr, t); } };
+template <class T> struct Ptr { T* p; template <class U> operator Ptr<U>() const { return Ptr<U>{p}; } };
+template <class T> struct Conv { template <class U> requires (sizeof(U) == sizeof(T)) operator U() const { return U{16}; } };
+M from_local() { Rv r; return r; }
+M from_param(Rv r) { return r; }
+M from_ref(Rv&& r) { return static_cast<Rv&&>(r); }
+template <class T> M generic(const T& t) { return t; }
+template <class T> int generic_arg(T t) { M m = t; return m.n; }
+int by_value(M m) { return m.n; }
+int by_ref(const M& m) { return m.n; }
+int by_rref(M&& m) { return m.n; }
+M global = Base();
+const Base cb;
+M global2 = cb;
+int main() {
+    { M m = ToDerived(); if (m.n != 3) return 50; }
+    { const Inherits i; M m = i; Agg a = i; if (m.n != 4 || a.n != 4) return 51; }
+    { const Hides i; M m = i; if (m.n != 5) return 52; }
+    { M m = Rv(); if (m.n != 6 || from_local().n != 6 || from_param(Rv()).n != 6 || from_ref(Rv()).n != 6) return 53; }
+    { Lv l; const Lv c; M m = l; M k = Lv(); M j = static_cast<const Lv&&>(c); if (m.n != 7 || k.n != 8 || j.n != 8) return 54; }
+    { Both b; const Both c; M m = b; M k = c; if (m.n != 9 || k.n != 10) return 55; }
+    { M o(nullptr, 2); const Ref r{o}; const CRef c{o}; M m = r; M k = c; if (m.n != 2 || k.n != 2) return 56; }
+    { const Tm t; M m = t; if (m.n != 11 || by_value(t) != 11 || by_ref(t) != 11 || by_rref(t) != 11) return 57; }
+    { const volatile Vo v; M m = v; if (m.n != 12) return 58; }
+    { Both b; const Holder h{{}, {}, &b, b}; M m = static_cast<Rv&&>(h.rv); M k = h.both; M i = *h.p; M j = h.r; if (m.n != 6 || k.n != 9 || i.n != 9 || j.n != 9) return 59; }
+    { const Exp e; ViaExp v = e; if (v.n != 13) return 60; }
+    { const Virt2 v; const Virt& b = v; M m = b; if (m.n != 15) return 61; }
+    { const Box<int> b{17}; M m = b; if (m.n != 17 || generic(b).n != 17 || generic_arg(b) != 17) return 62; }
+    { Dm d(1); const Ptr<Dm> p{&d}; Ptr<M> q = p; if (q.p != &d) return 63; }
+    { const Conv<int> c; Agg a = c; if (a.n != 16) return 64; }
+    { if (global.n != 4 || global2.n != 4) return 65; }
+    { const Base b; auto l = [&]() -> M { return b; }; auto k = [b]() -> M { return b; }; auto j = [b]() mutable -> M { return b; }; if (l().n != 4 || k().n != 4 || j().n != 4) return 66; }
+    { Both b; auto k = [b]() -> M { return b; }; auto j = [b]() mutable -> M { return b; }; if (k().n != 10 || j().n != 9) return 67; }
+    { struct X { M m; }; const Base b; X x = {b}; X y{b}; M z[2] = {b, Rv()}; if (x.m.n != 4 || y.m.n != 4 || z[0].n != 4 || z[1].n != 6) return 68; }
+    { Both b; M m = true ? b : b; const Both& c = b; M k = (c); M i = (0, b); if (m.n != 9 || k.n != 10 || i.n != 9) return 69; }
+    { Both b[2]; const Both c[2]; M m = b[1]; M k = c[1]; if (m.n != 9 || k.n != 10) return 70; }
+    return 42;
+}

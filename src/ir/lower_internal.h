@@ -3961,6 +3961,11 @@ private:
     bool report_no_viable_copy_init(Class* cls, const IrNode& arg,
                                     const Node& arg_ast, InitCategory cat,
                                     const Node& site);
+    // Does provably no conversion function make a `to` of `object`, of the class `from` and
+    // written `e` ([over.match.copy]/1.2)? Not one that is explicit in a copy-initialization, or not
+    // for a const object, or not for an lvalue.
+    bool no_conversion_to_class(Class* to, Class* from, const IrNode& object, const Node& e,
+                                InitCategory cat, bool allow_explicit);
     bool lowering_template_instance_body() const;
     bool no_ctor_provably_viable(Class* cls,
                                  const std::vector<IrNodePtr>& arg_irs,

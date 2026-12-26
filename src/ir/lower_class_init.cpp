@@ -7945,6 +7945,44 @@ static bool class_may_convert(const Class* c, int depth) {
 }
 
 // Contract in lower_internal.h.
+bool Lowerer::no_conversion_to_class(Class* to, Class* from, const IrNode& object, const Node& e,
+                                     InitCategory cat, bool allow_explicit) {
+    if (!allow_explicit && !class_may_convert(from)) return true;
+    if (class_is_lambda_closure(from) || class_is_lambda_closure(to)) return false;
+    const bool is_const = cat == InitCategory::ConstRvalue || ast_receiver_is_const(e);
+    const bool is_volatile = source_is_volatile(e);
+    int category = conversion_source_category(&object, e);
+    if (init_category_is_xvalue(cat) && category == 1) category = 0;   // `return x;`
+    const auto takes_the_object = [&](const Function* m) {
+        using Ref = Function::RefQualifier;
+        return (allow_explicit || !m->is_explicit) && viable_on_object(m, is_const)
+            && (!is_volatile || (m->ast_back && m->ast_back->is_volatile_method))
+            && !(m->ref_qualifier == Ref::Lvalue && !m->is_const_method && category == 2)
+            && !(m->ref_qualifier == Ref::Rvalue && category == 1);
+    };
+    std::vector<const Class*> classes{from};
+    for (std::size_t i = 0; i < classes.size(); ++i) {
+        for (const Function* m : classes[i]->methods)   // Not lowered yet: any type.
+            if (m && !m->return_type && m->name.rfind("operator ", 0) == 0) return false;
+        for (const Class* b : classes[i]->bases)
+            if (b && std::find(classes.begin(), classes.end(), b) == classes.end()) classes.push_back(b);
+    }
+    for (const Function* m : callable_select::conversion_functions_in_hierarchy(from)) {
+        const TypePtr t = m->return_type->kind == TypeKind::Reference ? m->return_type->pointee : m->return_type;
+        if (!t) return false;
+        if (t->kind != TypeKind::Struct) continue;
+        if (!t->class_def) return false;
+        if ((t->class_def == to || t->class_def->name == to->name
+             || callable_select::class_is_base_of(to, t->class_def)) && takes_the_object(m)) return false;
+    }
+    if (!callable_select::class_declares_conversion_template(from, 0, /*class_yielding_only=*/true, allow_explicit))
+        return true;
+    const Function* const made = instantiate_class_conversion_template(from, module_->types.struct_of(to), e);
+    return made ? !takes_the_object(made)
+                : !callable_select::class_declares_conversion_template(from, 0, /*class_yielding_only=*/true);
+}
+
+// Contract in lower_internal.h.
 Lowerer::ElemConv Lowerer::element_conversion(TypePtr to, const Node& elem,
                                               int depth) {
     if (to && to->kind == TypeKind::Reference) to = to->pointee;
@@ -8273,12 +8311,8 @@ bool Lowerer::no_ctor_provably_viable(Class* cls,
         if (at->kind == TypeKind::Struct
             && (!at->class_def || at->class_def == cls
                 || callable_select::class_is_base_of(cls, at->class_def)
-                || class_may_convert(at->class_def)
-                // An explicit template counts here: direct-initialization asks it.
-                || (callable_select::class_declares_conversion_template(
-                        at->class_def, 0, /*class_yielding_only=*/true, /*explicit_too=*/true)
-                    && instantiate_class_conversion_template(
-                        at->class_def, module_->types.struct_of(cls), *arg_asts[0])))) {
+                || !no_conversion_to_class(cls, at->class_def, *arg_irs[0], *arg_asts[0],
+                                           InitCategory::AsWritten, /*allow_explicit=*/true))) {
             return false;
         }
     }
@@ -8391,7 +8425,7 @@ bool Lowerer::report_no_viable_ctor(Class* cls,
 bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
                                          const Node& arg_ast, InitCategory cat,
                                          const Node& site) {
-    if (!cls || !class_has_declared_ctor(cls) || !ctor_set_complete(cls)
+    if (!cls || !ctor_set_complete(cls, /*or_empty=*/true)
         || !arg.type || deleted_call_reported_.count(NodeKey{&site})) {
         return false;
     }
@@ -8422,14 +8456,15 @@ bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
     // constructor template (deduction is not a refusal this loop can
     // read). `Box b = static_cast<const M&&>(m);` with only `Box(M&&)`.
     const bool class_source = at && at->kind == TypeKind::Struct
-        && at->class_def && at->class_def != cls
+        && at->class_def && at->class_def != cls && at->class_def->name != cls->name
         && !callable_select::class_is_base_of(cls, at->class_def)
-        && !class_may_convert(at->class_def)
         && !class_is_lambda_closure(cls)
-        && !callable_select::class_declares_ctor_template(cls);
+        && !callable_select::class_declares_ctor_template(cls)
+        && no_conversion_to_class(cls, at->class_def, arg, arg_ast, cat, /*allow_explicit=*/false);
     if (!at || (at->kind != TypeKind::Int && at->kind != TypeKind::Float
                 && at->kind != TypeKind::Bool && at->kind != TypeKind::Pointer
-                && !class_source)) {
+                && !class_source)
+        || (!class_has_declared_ctor(cls) && !class_source)) {
         return false;
     }
     const SemanticBindingVeto veto = binding_veto({&arg_ast}, {&arg}, cat);
@@ -8452,13 +8487,20 @@ bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
             && (pt->kind == TypeKind::Int || pt->kind == TypeKind::Float)) {
             continue;
         }
+        // Its parameter would need a user-defined conversion of its own ([over.best.ics]/4).
+        if (class_source && pt
+            && (pt->kind == TypeKind::Int || pt->kind == TypeKind::Float || pt->kind == TypeKind::Bool
+                || pt->kind == TypeKind::Pointer
+                || (pt->kind == TypeKind::Struct && pt->class_def && pt->class_def != at->class_def
+                    && pt->class_def->name != at->class_def->name
+                    && !callable_select::class_is_base_of(pt->class_def, at->class_def)))) continue;
         return false;
     }
     // A class source with NO converting constructor taking its type at all
     // is the always-on unrelated-class store check's (lower_byval.cpp,
     // `unrelated_class_store`); this proof speaks only where a constructor
     // takes the type and [dcl.init.ref]/5 refuses the category.
-    if (class_source && !refused_by_binding) return false;
+    if (class_source && !refused_by_binding && !class_may_convert(at->class_def)) return false;
     deleted_call_reported_.insert(NodeKey{&site});
     std::string msg = "no viable conversion from '";
     if (class_source) {
@@ -8472,7 +8514,9 @@ bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
     msg.append(cls->name.data(), cls->name.size());
     msg += "' in copy-initialization: no converting constructor of '";
     msg.append(cls->name.data(), cls->name.size());
-    msg += "' accepts it ([over.match.copy], [dcl.init.ref]/5)";
+    msg += class_source && class_may_convert(at->class_def)
+        ? "' accepts it, and no conversion function takes it ([over.match.copy])"
+        : "' accepts it ([over.match.copy], [dcl.init.ref]/5)";
     Module::UntypedSite st;
     const DiagnosticLocation loc = diag_loc(site);
     st.line = loc.line;

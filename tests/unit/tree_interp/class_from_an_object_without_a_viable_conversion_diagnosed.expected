@@ -1,0 +1,15 @@
+<unknown>:33:5: error: no viable conversion from 'Number' to 'M' in copy-initialisation: constructor 'M' is reachable only through a second user-defined conversion ([over.best.ics]/4)
+<unknown>:19:33: error: no viable conversion from 'NotConst' to 'M' in copy-initialization: no converting constructor of 'M' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:26:5: error: no viable conversion from 'NotConst' to 'M' in copy-initialization: no converting constructor of 'M' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:27:5: error: no viable conversion from 'NotConst' to 'Aggregate' in copy-initialization: no converting constructor of 'Aggregate' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:28:5: error: no viable conversion from 'Explicit' to 'M' in copy-initialization: no converting constructor of 'M' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:29:5: error: no viable conversion from 'Explicit' to 'Aggregate' in copy-initialization: no converting constructor of 'Aggregate' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:30:5: error: no viable conversion from 'OfRvalue' to 'M' in copy-initialization: no converting constructor of 'M' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:31:5: error: no viable conversion from 'OfLvalue' to 'M' in copy-initialization: no converting constructor of 'M' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:32:5: error: no viable conversion from 'Template' to 'M' in copy-initialization: no converting constructor of 'M' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:34:22: error: no viable conversion from 'NotConst' to 'M' in copy-initialization: no converting constructor of 'M' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:35:23: error: no viable conversion from 'Explicit' to 'M' in copy-initialization: no converting constructor of 'M' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:36:17: error: no viable conversion from 'NotConst' to 'M' in copy-initialization: no converting constructor of 'M' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:37:5: error: no matching constructor for initialization of 'FromRvalue' with argument types (NotConst): no constructor of 'FromRvalue' is viable ([over.match.ctor]), and a class with a user-declared constructor is not an aggregate
+<unknown>:38:10: error: no matching constructor for initialization of 'FromRvalue' with argument types (NotConst): no constructor of 'FromRvalue' is viable ([over.match.ctor]), and a class with a user-declared constructor is not an aggregate
+<unknown>:39:21: error: no matching constructor for initialization of 'FromRvalue' with argument types (NotConst): no constructor of 'FromRvalue' is viable ([over.match.ctor]), and a class with a user-declared constructor is not an aggregate

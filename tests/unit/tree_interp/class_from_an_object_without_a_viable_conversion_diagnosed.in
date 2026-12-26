@@ -1,0 +1,41 @@
+// [over.match.copy]/1, [over.match.funcs.general]/4-5 - a conversion function
+// that is explicit is none for a copy-initialization, and one that does not take
+// the object is none at all: every line with a number is ill-formed.
+struct M { int n = 0; M(int*, int) {} M(const char*) {} };
+struct Aggregate { int n = 0; };
+struct NotConst { operator M() { return M(nullptr, 1); } operator Aggregate() { return {}; } };
+struct Explicit { explicit operator M() const { return M(nullptr, 1); } explicit operator Aggregate() const { return {}; } };
+struct OfRvalue { operator M() && { return M(nullptr, 1); } };
+struct OfLvalue { operator M() & { return M(nullptr, 1); } };
+struct Template { template <class T> operator T() { return T(nullptr); } };
+struct Number { operator int() const { return 1; } operator const char*() const { return ""; } };
+struct FromRvalue { int n = 0; FromRvalue(NotConst&&) {} FromRvalue(int*, int) {} };
+int by_value(M m) { return m.n; }
+int by_reference(const M& m) { return m.n; }
+struct Member { M m; };
+NotConst made() { return {}; }
+OfLvalue lvalue() { return {}; }
+
+M returned(const NotConst& c) { return c; }                    // 1
+int main() {
+    const NotConst c;
+    Explicit e;
+    OfRvalue r;
+    const Template t;
+    Number n;
+    M m1 = c;                                                  // 2
+    Aggregate a1 = c;                                          // 3
+    M m2 = e;                                                  // 4
+    Aggregate a2 = e;                                          // 5
+    M m3 = r;                                                  // 6
+    M m4 = lvalue();                                           // 7
+    M m5 = t;                                                  // 8
+    M m6 = n;                                                  // 9
+    int v = by_value(c);                                       // 10
+    v += by_reference(e);                                      // 11
+    Member x = {c};                                            // 12
+    FromRvalue f(c);                                           // 13
+    v += FromRvalue(c).n;                                      // 14
+    FromRvalue* p = new FromRvalue(c);                         // 15
+    return v + m1.n + m2.n + m3.n + m4.n + m5.n + m6.n + a1.n + a2.n + x.m.n + f.n + p->n;
+}
