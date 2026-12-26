@@ -1,0 +1,23 @@
+// [over.ics.list]/6, [over.ics.rank]/4.4, /3.2.5: of two std::initializer_list parameters the one with the pointer to the
+// nearer base is better, and the one that adds no `const`. (clang++ agrees; g++ 13 compares the ranks alone: ambiguous.)
+#include <initializer_list>
+template <class X> using il = std::initializer_list<X>;
+struct A {}; struct B : A {}; struct D : B {};
+int i; D d;
+int to_base(il<A*>) { return 1; }
+int to_base(il<B*>) { return 2; }
+int to_void(il<void*>) { return 1; }
+int to_void(il<A*>) { return 2; }
+int added_const(il<const int*>) { return 1; }
+int added_const(il<int*>) { return 2; }
+int object(il<A>) { return 1; }
+int object(il<B>) { return 2; }
+template <class V> constexpr bool can = requires(V v) { to_base({v}); };
+int main() {
+    if (to_base({&d}) != 2 || to_base({&d, &d}) != 2) return 50;
+    if (to_void({&d}) != 2) return 51;
+    if (added_const({&i}) != 2) return 52;
+    if (object({d}) != 2) return 53;
+    if (!can<D*>) return 54;
+    return 42;
+}

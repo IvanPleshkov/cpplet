@@ -12002,6 +12002,40 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         return x.cv == y.cv ? 0 : (x.cv & ~y.cv) == 0 ? -1 : (y.cv & ~x.cv) == 0 ? 1 : 0;
     };
 
+    // Of two parameters that are a std::initializer_list, the one whose elements the clauses convert to better: the
+    // conversion of a list is the worst of its elements' ([over.ics.list]/6), so every clause has to say the same.
+    const auto list_element_order = [&](std::size_t a, std::size_t b, std::size_t i) {
+        const auto element_of = [&](std::size_t k) -> const Node* {
+            const Candidate& c = survivors[k];
+            const Node* t = c.decl->ast_node && pack_position(*c.decl) == SIZE_MAX
+                ? param_type_at_node(*c.decl->ast_node, static_cast<int>(i)) : nullptr;
+            if (t && c.is_template) {
+                SubstitutionResult sub = substitute(*t, c.mapping, c.pack_mapping, st.target_info());
+                t = sub.ok ? sub.tree.get() : nullptr;
+                substituted_params.push_back(std::move(sub.tree));
+            }
+            const Node* const core = t ? list_type_core(t, st, c.decl->owning_scope, registry) : nullptr;
+            return core ? initializer_list_element(*core, st, c.decl->owning_scope, registry) : nullptr;
+        };
+        const Node* const x = args[i]->children.empty() ? nullptr : element_of(a);
+        const Node* const y = x ? element_of(b) : nullptr;
+        if (!y) return 0;
+        int order = 0;
+        for (const NodePtr& clause : args[i]->children) {
+            const NodePtr type = clause && clause->kind != NodeKind::InitList && clause->kind != NodeKind::PackExpansion
+                ? infer_operand_type(*clause, st, scope, registry) : nullptr;
+            if (!type) return 0;
+            const refbind::Category category = arg_category(*clause, type.get(), st, scope);
+            const StandardSequence to_x = standard_sequence(*clause, *type, category, *x, st, scope, survivors[a].decl->owning_scope);
+            const StandardSequence to_y = standard_sequence(*clause, *type, category, *y, st, scope, survivors[b].decl->owning_scope);
+            if (to_x.state != StandardSequence::State::Viable || to_y.state != StandardSequence::State::Viable) return 0;
+            const int one = compare_standard_sequences(to_x, to_y, st);
+            if (one == 0 || (order != 0 && one != order)) return 0;
+            order = one;
+        }
+        return order;
+    };
+
     // Compare each argument once, including qualification and reference
     // binding tie-breaks. A benefit at one position cannot cancel a loss
     // at another; only undominated candidates reach template tie-breaks.
@@ -12033,6 +12067,10 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             };
             x = of_the_value(x);
             y = of_the_value(y);
+            if (const int order = x == y ? list_element_order(a, b, pos - object_offset) : 0) {
+                reference_comparison_refined = true;
+                return order;
+            }
         }
         if (read_whole) {
             const StandardSequence& sa = sequences[a][pos - object_offset];

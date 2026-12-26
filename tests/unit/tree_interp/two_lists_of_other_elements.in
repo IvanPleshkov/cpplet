@@ -1,0 +1,26 @@
+// Of two parameters that are a std::initializer_list the better one is that whose elements the list converts to better
+// ([over.ics.list]/6, [over.ics.rank]/4): a pointer converts to `bool` last, and to `void*` after
+// what adds a `const`.
+#include <initializer_list>
+template <class X> using il = std::initializer_list<X>;
+template <class X, class Y> struct K { int n; K(il<X>) : n(1) {} K(il<Y>) : n(2) {} };
+template <class T, class... V> constexpr bool can = requires(V... v) { T{v...}; };
+int i;
+int to_bool(il<bool>) { return 1; }
+int to_bool(il<const void*>) { return 2; }
+int to_void(il<const int*>) { return 1; }
+int to_void(il<const void*>) { return 2; }
+int two(il<bool>, int) { return 1; }
+int two(il<const void*>, int) { return 2; }
+template <class T> int in_a_template(T t) { return to_bool({t, t}); }
+int main() {
+    if (!can<K<bool, const void*>, int*>) return 50;
+    if (!can<K<bool, const void*>, int*, int*>) return 51;
+    if (!can<K<const int*, const void*>, int*>) return 52;
+    if (to_bool({&i}) != 2 || to_bool({&i, &i}) != 2) return 53;
+    if (to_void({&i}) != 1) return 54;
+    if (two({&i}, 1) != 2) return 55;
+    if (in_a_template(&i) != 2) return 56;
+    if (K<bool, const void*>{&i}.n != 2) return 57;
+    return 42;
+}
