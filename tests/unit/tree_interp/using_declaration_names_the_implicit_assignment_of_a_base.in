@@ -1,0 +1,75 @@
+// `using P::operator=;` makes the assignment operators that `P` declares implicitly members of the
+// derived class: `q = p` assigns the subobject ([namespace.udecl], [over.match.oper]). 42 = passed.
+struct P { int x; };
+struct Q : P { using P::operator=; int y; };
+struct A { int a; };
+struct Second : A, P { using P::operator=; int y; };
+struct Chain : Q { using Q::operator=; int z; };
+struct Converts : P {
+    using P::operator=;
+    int y;
+    Converts(int a, int b) : P{a}, y(b) {}
+    Converts(const P& p) : P(p), y(9) {}
+};
+struct D : P { int d; };
+template <class B> struct Of : B { using B::operator=; int y; };
+struct Noted {
+    static inline int copies = 0, moves = 0;
+    struct M {
+        int v = 0;
+        M() = default;
+        M(int v) : v(v) {}
+        M& operator=(const M& o) { v = o.v; ++copies; return *this; }
+        M& operator=(M&& o) { v = o.v; ++moves; return *this; }
+    } m;
+};
+struct Own : P {
+    using P::operator=;
+    int y;
+    Own& operator=(int k) { y = k; return *this; }
+};
+constexpr int in_constant() {
+    Q q{{1}, 2};
+    q = P{5};
+    return q.x * 10 + q.y;
+}
+static_assert(in_constant() == 52);
+
+int main() {
+    P p{5};
+    Q q{{1}, 2};
+    P& r = q = p;
+    if (q.x != 5 || q.y != 2 || &r != &q) return 50;
+    Q* at = &q;
+    at->operator=(P{6});
+    q.operator=(P{7}).x += 1;
+    if (q.x != 8 || q.y != 2) return 51;
+    q = Q{{3}, 4};
+    if (q.x != 3 || q.y != 4) return 52;
+    Second s{{7}, {1}, 2};
+    s = p;
+    if (s.a != 7 || s.x != 5 || s.y != 2) return 53;
+    Chain c{{{1}, 2}, 3};
+    c = p;
+    c = q;
+    if (c.x != 3 || c.y != 4 || c.z != 3) return 54;
+    Converts v(1, 2);
+    v = p;
+    if (v.x != 5 || v.y != 2) return 55;
+    D d{{8}, 9};
+    q = d;
+    if (q.x != 8 || q.y != 4) return 56;
+    Of<P> o{{1}, 2};
+    o = p;
+    if (o.x != 5 || o.y != 2) return 57;
+    Of<Noted> n{{4}, 2};
+    Noted from{6};
+    n = from;
+    if (n.m.v != 6 || n.y != 2 || Noted::copies != 1 || Noted::moves != 0) return 58;
+    n = Noted{7};
+    if (n.m.v != 7 || Noted::copies != 1 || Noted::moves != 1) return 59;
+    Own w;
+    w = p;
+    w = 3;
+    return w.x == 5 && w.y == 3 ? 42 : 60;
+}

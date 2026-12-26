@@ -22537,6 +22537,71 @@ const Declaration* better_free_operator(SymbolTable& st,
     return nullptr;
 }
 
+// The base `B` of a `using B::operator=;` in `cls` whose implicit assignment takes an object of
+// `from`: `from` is `B` or derives from it, or the same holds in `B`. As it is written, or null.
+NodePtr base_whose_assignment_takes(const Declaration& cls, const Declaration& from, SymbolTable& st,
+                                    const InstanceRegistry& registry, bool& directly, int depth = 0) {
+    const Node* const body = cls.ast_node && cls.ast_node->kind == NodeKind::ClassDecl
+            && !cls.ast_node->children.empty() ? cls.ast_node->children.back().get() : nullptr;
+    if (!body || body->kind != NodeKind::ClassBody || depth > 16) return nullptr;
+    for (const auto& member : body->children) {
+        const Node* const named = member && member->kind == NodeKind::UsingDecl && !member->children.empty()
+            ? member->children[0].get() : nullptr;
+        if (!named || named->kind != NodeKind::QualifiedName || named->children.size() < 2
+            || !named->children.back() || named->children.back()->kind != NodeKind::OperatorName
+            || named->children.back()->punct_id != PunctuatorId::Assign) continue;
+        NodePtr base = deep_copy(*named);
+        base->children.pop_back();
+        if (base->children.size() == 1) {
+            NodePtr name = std::move(base->children[0]);
+            base = std::move(name);
+        }
+        const Declaration* const owner = class_decl_for_type(*base, st, cls.introduced_scope, &registry);
+        if (!owner || owner == &cls) continue;
+        directly = &from == owner || class_derives(&from, owner, st);
+        bool further = false;
+        if (directly || base_whose_assignment_takes(*owner, from, st, registry, further, depth + 1)) return base;
+    }
+    return nullptr;
+}
+
+// `using P::operator=;` names the assignment operators that `P` declares implicitly too. They have
+// no declaration, so `q = p` found none; what one of them takes exactly ([namespace.udecl]/14 keeps
+// it, as its parameter is of another class) is written `static_cast<P&>(q) = p`, for an lvalue `q`.
+bool assign_to_the_base_of_a_using_declaration(Node& op_node, SymbolTable& st, Scope* scope,
+                                               const InstanceRegistry& registry) {
+    if (op_node.kind != NodeKind::BinaryOp || op_node.children.size() != 2 || !op_node.children[0]
+        || !op_node.children[1] || op_node.is_init_assign) return false;
+    const auto class_of = [&](const NodePtr& type) {
+        return type ? class_decl_for_type(strip_cv_ref(*type), st, scope, &registry) : nullptr;
+    };
+    const NodePtr to = infer_operand_type(*op_node.children[0], st, scope, &registry);
+    const Declaration* const cls = class_of(to);
+    if (!cls || top_cv_quals(*to)) return false;
+    const Declaration* const from = class_of(infer_operand_type(*op_node.children[1], st, scope, &registry));
+    if (!from || from == cls || class_derives(from, cls, st)) return false;
+    bool directly = false;
+    NodePtr base = base_whose_assignment_takes(*cls, *from, st, registry, directly);
+    if (!base || arg_category(*op_node.children[0], to.get(), st, scope) != refbind::Category::LValue) return false;
+    const auto wrap = [&](NodeKind kind, NodePtr child) {
+        auto n = std::make_unique<Node>();
+        n->kind = kind;
+        n->start_loc = op_node.children[0]->start_loc;
+        n->end_loc = op_node.children[0]->end_loc;
+        n->tu_index = op_node.tu_index;
+        n->tu_order = op_node.tu_order;
+        n->children.push_back(std::move(child));
+        return n;
+    };
+    NodePtr to_base = wrap(NodeKind::ReferenceType, std::move(base));
+    to_base->punct_id = PunctuatorId::Amp;
+    NodePtr cast = wrap(NodeKind::NamedCast, std::move(to_base));
+    cast->keyword_id = KeywordId::StaticCast;
+    cast->children.push_back(std::move(op_node.children[0]));
+    op_node.children[0] = std::move(cast);
+    return directly || assign_to_the_base_of_a_using_declaration(op_node, st, scope, registry);
+}
+
 // Resolve an operator-shaped node (BinaryOp / UnaryOp /
 // PostfixUnaryOp / SubscriptExpr) by looking up the corresponding
 // `operator<X>` function and picking the best overload. Considers
@@ -22585,6 +22650,11 @@ void resolve_operator(SymbolTable& st,
     const Declaration* m = try_member_operator(st, args, scope, name,
                                                &registry, &diagnostics, &member_probe);
     operand_type_memo_invalidate();
+    if (!m && name == "operator=" && op_node.punct_id == PunctuatorId::Assign
+        && assign_to_the_base_of_a_using_declaration(op_node, st, scope, registry)) {
+        operand_type_memo_invalidate();
+        return;
+    }
     // refbind S4 — a class assignment with no viable `operator=`.
     if (!m && name == "operator=" && op_node.punct_id == PunctuatorId::Assign) {
         note_unviable_assignment(op_node, args, st, scope, &registry);
