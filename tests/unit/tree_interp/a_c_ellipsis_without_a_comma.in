@@ -1,0 +1,47 @@
+// [dcl.fct]/4: the comma before the `...` of a variadic function may be left out. `int...`
+// was read as a pack, `A......` and `A... a...` were not read as a parameter list.
+template <class T> struct Kind { static constexpr int v = 0; };
+template <class R, class... A> struct Kind<R(A...)> { static constexpr int v = sizeof...(A); };
+template <class R, class... A> struct Kind<R(A......)> { static constexpr int v = 10 + sizeof...(A); };
+template <class R, class... A> struct Kind<R(A......) const> { static constexpr int v = 20 + sizeof...(A); };
+template <class R, class... A> struct Kind<R (*)(A......)> { static constexpr int v = 30 + sizeof...(A); };
+template <class C, class R, class... A> struct Kind<R (C::*)(A......)> { static constexpr int v = 40 + sizeof...(A); };
+
+struct S {
+    int f(int, char...) { return 1; }
+    int g(int...) { return 2; }
+};
+
+static_assert(Kind<int(char, int)>::v == 2);
+static_assert(Kind<int(char, int, ...)>::v == 12);
+static_assert(Kind<int(char, int...)>::v == 12);
+static_assert(Kind<int(...)>::v == 10);
+static_assert(Kind<int(char...) const>::v == 21);
+static_assert(Kind<int (*)(char, int...)>::v == 32);
+static_assert(Kind<decltype(&S::f)>::v == 42);
+static_assert(Kind<decltype(&S::g)>::v == 41);
+
+int first(int...);
+int through(const char*...);
+int referred(int&...);
+int first(int k, ...) { return k; }
+int through(const char* k, ...) { return k[0]; }
+int referred(int& k, ...) { return ++k; }
+
+template <class... A> int count(A......) { return sizeof...(A); }
+template <class... A> int sum(A... a...) { return (0 + ... + a); }
+template <class... A> int packed(A...) { return sizeof...(A); }
+
+int main() {
+    int k = 4;
+    if (first(3, 1.5) != 3 || first(5) != 5) return 50;
+    if (through("a", 1) != 'a') return 51;
+    if (referred(k, 1) != 5 || k != 5) return 52;
+    if (count(1, 'a', 2.5) != 3 || count() != 0) return 53;
+    if (sum(1, 2, 3) != 6) return 54;
+    if (packed(1, 2) != 2) return 55;
+    int (*p)(int...) = first;
+    if (p(6, 1) != 6) return 56;
+    if (S().f(1, 'a', 2) != 1 || S().g(1, 2) != 2) return 57;
+    return 42;
+}

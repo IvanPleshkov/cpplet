@@ -95,6 +95,9 @@ public:
         bool needs_named_slot = false;
         std::size_t name_expansions = 0;
         std::size_t ellipsis_name = kNoName;
+        // `int...`, `A......`: a type and a C ellipsis without a comma, which no argument is.
+        bool closing_ellipsis = false;
+        bool built_in_and_ellipsis = false;
         std::size_t j = 0;
         while (j < p.children.size()) {
             // Skip leading `[[ … ]]` attributes for this param —
@@ -242,6 +245,14 @@ public:
                 slot.is_pack = true;
                 ++j;
             }
+            if ((slot.is_pack || t->kind == NodeKind::PackExpansion) && names_no_pack(t)
+                && !peek(p, j)) {
+                slot.is_pack = false;
+                slots.push_back(slot);
+                closing_ellipsis = built_in_and_ellipsis = true;
+                break;
+            }
+            if (is_punct(peek(p, j), PunctuatorId::Ellipsis)) closing_ellipsis = true;
             // Optional name slot. Two shapes:
             //   1. Bare `NameRef` — simple `Type Name`.
             //   2. Pre-fused `BinaryOp(=, NameRef, Expr)` — when the
@@ -270,10 +281,10 @@ public:
                        && maybe_name->kind == NodeKind::PackExpansion
                        && maybe_name->children.size() == 1
                        && maybe_name->children[0]
-                       && maybe_name->children[0]->kind == NodeKind::NameRef
-                       && !slot.is_pack) {
+                       && maybe_name->children[0]->kind == NodeKind::NameRef) {
                 // `T name...` is a named parameter followed by a C
-                // ellipsis, not a parameter pack (`T... name`). The
+                // ellipsis, not a parameter pack (`T... name`), and
+                // `T... name...` is a pack and the ellipsis. The
                 // skeleton may already have folded `name...`.
                 slot.name = j;
                 ellipsis_name = j;
@@ -473,7 +484,7 @@ public:
         // so the list must carry at least one declarator NAME somewhere
         // to be read as a parameter list at all.
         // So is a list of nothing but expansions of names: `g(a..., b...);`.
-        if (needs_named_slot || name_expansions == slots.size()) {
+        if (!closing_ellipsis && (needs_named_slot || name_expansions == slots.size())) {
             bool any_named = false;
             for (const ParamSlot& ps : slots) {
                 // A `fuse`d slot that isn't the CB-194 type-position
@@ -499,7 +510,7 @@ public:
         if (slots.size() == 1 && slots[0].name == kNoName
             && slots[0].fuse == kNoFuse
             && p.children[slots[0].type]->kind != NodeKind::ParamDecl
-            && !p.is_pack
+            && !p.is_pack && !closing_ellipsis
             && slots[0].init == kNoInit) {
             // The cast/parenthesised-type ambiguity (`(int)x`) only
             // bites when the surrounding context could be either an
@@ -523,7 +534,7 @@ public:
         // PackExpansion below at ParamDecl construction so the
         // shape matches the named-pack form.
         for (ParamSlot& s : slots) {
-            if (s.is_pack) continue;
+            if (s.is_pack || (built_in_and_ellipsis && &s == &slots.back())) continue;
             const Node* slot_t = p.children[s.type].get();
             if (slot_t
                 && slot_t->kind == NodeKind::PackExpansion) {
@@ -532,7 +543,7 @@ public:
         }
         // Optional trailing variadic `, ...` — after the last named
         // param's comma, the next sibling is the Ellipsis punct.
-        bool variadic = ellipsis_name != kNoName;
+        bool variadic = ellipsis_name != kNoName || built_in_and_ellipsis;
         if (j < p.children.size()
             && is_punct(peek(p, j), PunctuatorId::Ellipsis)) {
             variadic = true;
@@ -626,8 +637,7 @@ public:
             auto type_node = s.fuse_carries_type
                 ? std::move(fused_lhs)
                 : std::move(p.children[s.type]);
-            if (s.is_pack
-                && type_node
+            if (type_node
                 && type_node->kind == NodeKind::PackExpansion
                 && !type_node->children.empty()
                 && type_node->children[0]) {

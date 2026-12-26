@@ -2699,6 +2699,15 @@ inline NodePtr take_type_id(NodePtr e) {
     return fn;
 }
 
+// `int`, `const char*`: the `...` behind such a parameter is a C ellipsis ([dcl.fct]/4).
+inline bool names_no_pack(const Node* type) {
+    while (type && !type->children.empty()
+           && (type->kind == NodeKind::PackExpansion || type->kind == NodeKind::PointerType
+               || type->kind == NodeKind::ReferenceType || type->kind == NodeKind::QualifiedType))
+        type = type->children[0].get();
+    return type && type->kind == NodeKind::BuiltinType && type->keyword_id != KeywordId::Auto;
+}
+
 // Build a ParamList from a ParenGroup that the call-side has confirmed
 // to be in a function-head context. Handles the three shapes accepted
 // by `is_func_param_paren`:
@@ -2785,8 +2794,10 @@ inline NodePtr take_param_list_from(Node& pg_node) {
     }
     if (reads_as_type_id(only.get())) {
         auto pd = fresh(NodeKind::ParamDecl, *only, *only);
-        pd->children.push_back(take_type_id(std::move(only)));
+        const bool variadic = only->kind == NodeKind::PackExpansion && names_no_pack(only.get());
+        pd->children.push_back(variadic ? std::move(only->children[0]) : take_type_id(std::move(only)));
         pl->children.push_back(std::move(pd));
+        if (variadic) pl->children.push_back(fresh(NodeKind::VariadicEllipsis, pg_node, pg_node));
     } else if ((only->kind == NodeKind::NameRef
                  || only->kind == NodeKind::QualifiedName)
                && pg_node.kind == NodeKind::ParenExpr) {
