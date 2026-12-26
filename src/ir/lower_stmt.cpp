@@ -5929,7 +5929,7 @@ void Lowerer::emit_array_assigns(IrNode& block,
         if (list_init_needs_call(elem_type->class_def, elem_ast)) {
             if (emit_member_ctor_call(block, elem_type->class_def,
                                        *lhs_prefix, elem_ast,
-                                       /*check_access=*/true)) {
+                                       /*check_access=*/true, false, array_storage_)) {
                 stamp_slot_progress(*lhs_prefix);
                 return;
             }
@@ -5973,7 +5973,7 @@ void Lowerer::emit_array_assigns(IrNode& block,
             && emit_member_ctor_call(block, elem_type->class_def,
                                      *lhs_prefix,
                                      *elem_ast.children[1],
-                                     /*check_access=*/true)) {
+                                     /*check_access=*/true, false, array_storage_)) {
             stamp_slot_progress(*lhs_prefix);
             return;
         }
@@ -6106,7 +6106,7 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
             SpanFrame element(*this, block, src);
             if (emit_member_ctor_call(block, elem->class_def,
                                       *subscript, empty_init,
-                                      /*check_access=*/true, default_init)) {   // #2956
+                                      /*check_access=*/true, default_init, array_storage_)) {   // #2956
                 any = true;
                 if (!block.children.empty() && block.children.back()) {
                     mark_ctor_progress(*block.children.back(), owner,

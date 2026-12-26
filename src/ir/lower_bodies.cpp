@@ -2168,12 +2168,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 covered = emit_array_elements(*block, args_n, pos, *build_field_lvalue(),
                                               field_type, *c);
             }
+            const bool tail_built = covered >= arr_len
+                || emit_array_default_ctors(*block, *build_field_lvalue(), field_type, covered, *c);
             array_storage_ = outer_storage;
             if (covered < arr_len) {
-                auto lv = build_field_lvalue();
-                if (!emit_array_default_ctors(*block, *lv, field_type,
-                                              covered, *c)
-                    && array_member_tail_needs_deleted_default(field_type)) {
+                if (!tail_built && array_member_tail_needs_deleted_default(field_type)) {
                     // The tail WOULD have to value-initialise an
                     // element whose default constructor is deleted /
                     // absent — ill-formed ([dcl.init.aggr]/5 through
@@ -2227,8 +2226,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             && sole->children.empty()
             && select_il_ctor(field_cls, *sole, /*arg_types=*/nullptr, il_cls);
         // (`: m{{1, 2}}` of an aggregate lists its elements: no constructor
-        // takes the inner list as an object.)
-        if (field_cls && (args_n.kind == NodeKind::InitList || empty_list_arg)) {
+        // takes the inner list as an object.) `: m()` of an aggregate is `: m{}`
+        // where the storage build left its initializers out.
+        if (field_cls && (args_n.kind == NodeKind::InitList || empty_list_arg
+                          || (args_n.children.empty() && field_cls->is_aggregate()
+                              && member_storage == NsdmiMode::None))) {
             auto this_ref = make_node(IrKind::VarRef, *c);
             this_ref->var_ref = this_param;
             this_ref->type = this_param->type;
@@ -2243,7 +2245,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             fa->children.push_back(std::move(deref));
             if (!list_is_aggregate_elements(field_cls, args_n)
                 && emit_member_ctor_call(*block, field_cls, *fa, empty_list_arg ? *sole : args_n,
-                                         /*check_access=*/true)) {
+                                         /*check_access=*/true, false, member_storage)) {
                 continue;
             }
             // An AGGREGATE member (`Agg ag{1, 2}` with no ctor): the

@@ -4139,8 +4139,13 @@ private:
     // constructor's access is checked; false for a base subobject.
     // #2956 — so is an aggregate's member or element and a
     // default-initialised array element.
+    // `storage`: the mode the member's storage was built in. The implicit
+    // default constructor that `{}` runs on an aggregate leaves the default
+    // member initializers inside its members to the storage build, so where
+    // that left them out (`None`) the aggregate is initialised element by element.
     bool emit_member_ctor_call(IrNode& block, Class* member_cls, const IrNode& member_lvalue, const Node& init_list,
-                               bool check_access = false, bool default_init = false);
+                               bool check_access = false, bool default_init = false,
+                               NsdmiMode storage = NsdmiMode::Eager);
 
     // Structural deep-clone of an already-lowered lvalue chain
     // (VarRef / FieldAccess / Subscript / Deref). Tree-IR nodes own

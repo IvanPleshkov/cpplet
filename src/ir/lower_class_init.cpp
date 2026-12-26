@@ -9988,7 +9988,7 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
 bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
                                     const IrNode& member_lvalue,
                                     const Node& init_list,
-                                    bool check_access, bool default_init) {
+                                    bool check_access, bool default_init, NsdmiMode storage) {
     if (!member_cls) return false;
     // Designators name the MEMBER's fields, i.e. aggregate semantics;
     // a class with a user-declared ctor is not an aggregate, so this
@@ -10001,6 +10001,15 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     if (init_list.children.empty() && !default_init && !empty_list_extends_temps(member_cls)
         && empty_list_builds_elements(member_cls))
         return emit_class_aggregate_assigns(block, member_cls, member_lvalue, init_list);
+    // So is one whose storage has none of the default member initializers
+    // inside its members: that constructor applies only those of its class.
+    if (init_list.children.empty() && !default_init && storage == NsdmiMode::None && member_cls->is_aggregate()
+        && !empty_list_extends_temps(member_cls))
+        for (std::size_t i = 0; i < member_cls->fields.size(); ++i)
+            if (!(i < member_cls->field_init_ast.size() && member_cls->field_init_ast[i])
+                && storage_applies_any_initializer(member_cls->fields[i].type))
+                return emit_class_aggregate_assigns(block, member_cls, member_lvalue, init_list,
+                                                    nullptr, false, storage);
     // #932, [over.match.list]/1 phase 1 — a ctor taking
     // `initializer_list<E>` is considered BEFORE the rest of the
     // overload set, so it has to be tried before the arity-ranked
@@ -10988,7 +10997,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                              *el)) {
                         if (!emit_member_ctor_call(
                                 block, arr_elem_type->class_def, *subs, *el,
-                                /*check_access=*/true)) {   // #2956
+                                /*check_access=*/true, false, elem_storage)) {   // #2956
                             return false;
                         }
                         continue;
@@ -11052,8 +11061,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             if (list_init_needs_call(field_type->class_def,
                                      *value_ast)) {
                 if (!emit_member_ctor_call(block, field_type->class_def,
-                                            *fa, *value_ast,
-                                            /*check_access=*/true)) {   // #2956
+                                            *fa, *value_ast, /*check_access=*/true, false,   // #2956
+                                            member_storage_mode(cls, fa->field_index, storage))) {
                     return false;
                 }
                 continue;
@@ -11235,8 +11244,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             array_storage_ = outer_storage;
             continue;
         }
-        if (!emit_member_ctor_call(block, ft->class_def, *fa, synth,
-                                   /*check_access=*/true)) {   // #2956
+        if (!emit_member_ctor_call(block, ft->class_def, *fa, synth, /*check_access=*/true, false,   // #2956
+                                   member_storage_mode(cls, fi, storage))) {
             return false;
         }
     }
