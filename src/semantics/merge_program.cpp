@@ -22,19 +22,40 @@ DiagnosticLocation loc_of(const Node& n) {
 // Deterministic spelling of a parse subtree: node kind plus every
 // parse-time payload field, length-prefixed where content is free-form.
 // Two textually identical header inclusions parse to subtrees that spell
-// identically; any surviving source difference spells differently. Loc
-// fields, tu_order, serials and driver marks are deliberately excluded —
-// they differ between TUs by construction.
-void spell(const Node& n, std::string& out) {
+// identically, up to an ambiguity (below); any surviving source difference
+// spells differently. Loc fields, tu_order, serials and driver marks are
+// deliberately excluded — they differ between TUs by construction.
+//
+// `get<I>(t)` is an `Ambiguous` node with both readings where the unit also
+// has a `get` that is no template, and the call alone where it has none. The
+// tokens are the same, so the definition is ([basic.def.odr]/15). A
+// definition spells all readings, `?reading|reading;`, for `same_definition`;
+// a key can be compared for equality only and spells the first.
+enum class Readings { First, All };
+void spell(const Node& n, std::string& out, Readings readings = Readings::First) {
+    if (n.kind == NodeKind::Ambiguous && !n.children.empty() && n.children[0]) {
+        if (readings == Readings::First) return spell(*n.children[0], out);
+        char mark = '?';
+        for (const NodePtr& c : n.children) {
+            if (!c) continue;
+            out += mark;
+            spell(*c, out, readings);
+            mark = '|';
+        }
+        out += ';';
+        return;
+    }
     out += std::to_string(static_cast<int>(n.kind));
     out += '(';
     if (n.keyword_id != KeywordId::Invalid) {
         out += 'k';
         out += std::to_string(static_cast<int>(n.keyword_id));
+        out += ',';
     }
     if (n.punct_id != PunctuatorId::Invalid) {
         out += 'p';
         out += std::to_string(static_cast<int>(n.punct_id));
+        out += ',';
     }
     if (!n.text.empty()) {
         out += 't';
@@ -45,12 +66,14 @@ void spell(const Node& n, std::string& out) {
     if (n.int_value != 0) {
         out += 'i';
         out += std::to_string(n.int_value);
+        out += ',';
     }
     if (n.float_value != 0.0) {
         std::uint64_t bits = 0;
         std::memcpy(&bits, &n.float_value, sizeof(bits));
         out += 'f';
         out += std::to_string(bits);
+        out += ',';
     }
     if (!n.ud_suffix.empty()) {
         out += 'u';
@@ -61,6 +84,7 @@ void spell(const Node& n, std::string& out) {
     if (n.type_modifiers != 0) {
         out += 'm';
         out += std::to_string(static_cast<int>(n.type_modifiers));
+        out += ',';
     }
     const unsigned flags = (n.is_pack ? 1u : 0u) | (n.is_defaulted ? 2u : 0u)
                            | (n.is_noexcept ? 4u : 0u) | (n.is_final ? 8u : 0u)
@@ -70,6 +94,7 @@ void spell(const Node& n, std::string& out) {
     if (flags != 0) {
         out += 'b';
         out += std::to_string(flags);
+        out += ',';
     }
     if (!n.deleted_reason.empty()) {
         out += 'r';
@@ -79,7 +104,7 @@ void spell(const Node& n, std::string& out) {
     }
     for (const NodePtr& c : n.children) {
         if (c) {
-            spell(*c, out);
+            spell(*c, out, readings);
         } else {
             out += '~';
         }
@@ -87,10 +112,68 @@ void spell(const Node& n, std::string& out) {
     out += ')';
 }
 
-std::string spell(const Node& n) {
+std::string spell(const Node& n, Readings readings = Readings::First) {
     std::string out;
-    spell(n, out);
+    spell(n, out, readings);
     return out;
+}
+
+// The end of the kind and the payload of the node spelled at `i`: its first
+// child, or the `)`.
+std::size_t payload_end(std::string_view s, std::size_t i) {
+    while (s[i] != '(') ++i;
+    ++i;
+    while (s[i] >= 'a' && s[i] <= 'z') {
+        const char field = s[i++];
+        std::size_t n = 0;
+        for (; (s[i] >= '0' && s[i] <= '9') || s[i] == '-'; ++i)
+            if (s[i] != '-') n = n * 10 + static_cast<std::size_t>(s[i] - '0');
+        if (field == 't' || field == 'u' || field == 'r') i += 1 + n;   // `:` and the text
+        // (a comma ends a number: the next child begins with digits)
+        if (s[i] == ',') ++i;
+    }
+    return i;
+}
+
+std::size_t node_end(std::string_view s, std::size_t i) {
+    if (s[i] == '~') return i + 1;
+    if (s[i] == '?') {
+        while (s[i] != ';') i = node_end(s, i + 1);
+        return i + 1;
+    }
+    i = payload_end(s, i);
+    while (s[i] != ')') i = node_end(s, i);
+    return i + 1;
+}
+
+// Do the nodes spelled at `i` and `j` have a reading in common?
+bool same_reading(std::string_view a, std::size_t i, std::string_view b, std::size_t j) {
+    const std::size_t a_end = node_end(a, i), b_end = node_end(b, j);
+    if (a.substr(i, a_end - i) == b.substr(j, b_end - j)) return true;
+    if (a[i] == '?') {
+        for (; a[i] != ';'; i = node_end(a, i + 1))
+            if (same_reading(a, i + 1, b, j)) return true;
+        return false;
+    }
+    if (b[j] == '?') return same_reading(b, j, a, i);
+    if (a[i] == '~' || b[j] == '~') return false;
+    const std::size_t a_child = payload_end(a, i), b_child = payload_end(b, j);
+    if (a.substr(i, a_child - i) != b.substr(j, b_child - j)) return false;
+    i = a_child;
+    j = b_child;
+    while (a[i] != ')' && b[j] != ')') {
+        if (!same_reading(a, i, b, j)) return false;
+        i = node_end(a, i);
+        j = node_end(b, j);
+    }
+    return a[i] == b[j];
+}
+
+// Are two definitions, spelled with all readings, the same tokens?
+bool same_definition(const std::string& a, const std::string& b) {
+    if (a == b) return true;
+    const auto ambiguous = [](const std::string& s) { return s.find('?') != std::string::npos; };
+    return (ambiguous(a) || ambiguous(b)) && same_reading(a, 0, b, 0);
 }
 
 // Last NameRef text in the subtree — the human name for the diagnostic
@@ -207,7 +290,7 @@ Entity classify(const Node& top, const std::string& path,
         e.key += tag;
         e.key += head;
         e.key += identity;
-        if (want_spelling) e.spelling = spell(top);
+        if (want_spelling) e.spelling = spell(top, Readings::All);
         e.diag_node = cur;
     };
 
@@ -463,7 +546,7 @@ void ProgramMerger::walk_scope(Node& scope, const std::string& path,
                 if (rec.occurrences.empty()) rec.first_node = child.get();
                 std::uint32_t idx = 0;
                 while (idx < rec.spellings.size()
-                       && rec.spellings[idx] != e.spelling) {
+                       && !same_definition(rec.spellings[idx], e.spelling)) {
                     ++idx;
                 }
                 if (idx == rec.spellings.size()) {

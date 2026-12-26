@@ -1,0 +1,9 @@
+// Two definitions that differ within `get<…>(p)`, which one of the units reads two ways.
+struct Pair { int a, b; };
+template <int I> constexpr int get(const Pair& p) { return I == 0 ? p.a : p.b; }
+
+template <int I> struct By { static int run(const Pair& p) { return get<I>(p); } };
+template <int I> int by_body(const Pair& p) { return get<I>(p) + 1; }
+
+int elsewhere();
+int main() { return elsewhere() + By<0>::run(Pair{1, 2}) + by_body<0>(Pair{1, 2}); }

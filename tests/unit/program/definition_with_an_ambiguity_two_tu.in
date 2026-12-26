@@ -1,0 +1,15 @@
+// [basic.def.odr]/15: the definitions of a header are one definition in all units, also where a unit
+// that has a `get` that is no template keeps both readings of `get<I>(p)`.
+#include "aux_get_reading.h"
+
+int elsewhere(int, int);
+
+int main() {
+    const Pair p{1, 2};
+    // 1 + (1 + 2 + 1) + 2 + 2 + 4 + 1
+    if (elsewhere(1, 2) != 14) return 50;
+    Of<1> x = 0;
+    if constexpr (First<0>) x = 1;
+    if (By<1>::run(p) + by_body<0>(p) + by_signature<0>(p) + declared<1>(p) + value<0> + plain(p) != 15) return 51;
+    return 41 + x;
+}

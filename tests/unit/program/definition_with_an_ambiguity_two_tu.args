@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_get_reading.cpp
+-I
+tests/unit/program
