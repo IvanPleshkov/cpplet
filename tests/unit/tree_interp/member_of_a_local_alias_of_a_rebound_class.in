@@ -1,0 +1,38 @@
+// `void_t<typename A::pointer>` with a local alias `A` of a member alias template: the class it
+// stands for has no `pointer`, so the partial specialization does not take part.
+template <class> using void_t = void;
+template <class T> struct Alloc {
+    using value_type = T;
+    T* allocate(int n) { return new T[n]; }
+};
+template <class T> struct Fancy {
+    using value_type = T;
+    struct pointer { T* p; T& operator[](int i) const { return p[i]; } };
+    pointer allocate(int n) { return {new T[n]}; }
+};
+template <class, class> struct Rebind;
+template <template <class> class A, class T, class U> struct Rebind<A<T>, U> { using type = A<U>; };
+template <class A, class = void> struct Pointer { using type = typename A::value_type*; enum { own = 0 }; };
+template <class A> struct Pointer<A, void_t<typename A::pointer>> { using type = typename A::pointer; enum { own = 1 }; };
+template <class A> struct Traits {
+    using pointer = typename Pointer<A>::type;
+    template <class U> using rebind = typename Rebind<A, U>::type;
+    static pointer allocate(A& a, int n) { return a.allocate(n); }
+};
+struct Block { int n; };
+
+template <class B, class X> int first(X) {
+    using A = typename Traits<X>::template rebind<B>;
+    A a;
+    auto p = Traits<A>::allocate(a, 2);
+    p[1].n = 42;
+    int r = p[1].n;
+    delete[] &p[0];
+    return r + Pointer<A>::own;
+}
+
+int main() {
+    if (first<Block>(Alloc<int>()) != 42) return 50;
+    if (first<Block>(Fancy<int>()) != 43) return 51;
+    return 42;
+}

@@ -8716,6 +8716,15 @@ static bool member_missing_in_declared_class(const Node& qn, const SubstitutionM
                 && c->children[0]->text == leaf->text; }));
     }
     const Declaration* cls = resolve_class_decl_for_concept(*bound, st, scope);
+    if (!cls || (cls->ast_node && ast_helpers::alias_target_of(*cls->ast_node))) {
+        // `using A = typename Rb<Al<int>, B>::type;` names `Al<B>`, of which there may be no instance yet.
+        const long undecided = undecided_alias_pick_count();
+        const Node* const target = peel_type_alias_chain(bound, st, scope, st.instance_registry());
+        NodePtr named = deep_copy(target ? *target : *bound);
+        reduce_inferred_alias_ids(named, st);
+        if (named && named->kind == NodeKind::TemplateId && undecided_alias_pick_count() == undecided)
+            return verdict("alias", named.get(), template_id_lacks_member(*named));
+    }
     if (!cls || cls->kind != DeclKind::Type || cls->is_template
         || !cls->introduced_scope) {
         return verdict("no-class", bound, false);
