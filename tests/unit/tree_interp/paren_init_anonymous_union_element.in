@@ -1,0 +1,33 @@
+// `T(a, b)` initializes one element of an aggregate from each argument, without brace elision
+// ([dcl.init.general]/16.6.2.2). An anonymous union or struct is one element, and nothing has its type.
+template <class T> T&& dv() noexcept;
+struct No { No() noexcept {} No(int) noexcept {} int k; };
+struct U1 { No a; union { int x; long y; }; No b; };
+struct U2 { union { int x; long y; }; int a; };
+struct U3 { int a; union { int x; long y; }; };
+struct U4 { int a; struct { int x; int y; }; };
+struct U5 : No { union { int x; long y; }; };
+struct U6 { int a; union { int x; } u; };
+struct U7 { int a; static int s; int b; };
+struct X {};
+
+template <class T, class... A> constexpr bool P = requires { T(dv<A>()...); };
+template <class T, class... A> constexpr bool C = __is_constructible(T, A...);
+template <class T, class... A> constexpr bool B = requires { T{dv<A>()...}; };
+
+int main() {
+    if (P<U1, int, int> || C<U1, int, int> || C<U1, int, int, int> || !C<U1, int> || !P<U1, No>) return 50;
+    if (P<U2, int> || C<U2, int> || C<U2, int, int> || !C<U2>) return 51;
+    if (!P<U3, int> || !C<U3, int> || C<U3, int, int> || C<U3, int, int, int>) return 52;
+    if (!C<U4, int> || C<U4, int, int> || C<U4, int, int, int>) return 53;
+    if (!C<U5, int> || C<U5, int, int>) return 54;
+    if (!C<U6, int> || C<U6, int, int> || !C<U7, int, int> || C<U7, int, int, int>) return 55;
+    // Braces initialize the first member of the union.
+    if (!B<U1, int, int, int> || !B<U2, int, int> || !B<U4, int, int, int> || B<U2, int, int, int>) return 56;
+    if (!C<U3, const U3&> || C<U3, X> || B<U3, int, X>) return 57;
+    U3 u(7);
+    if (u.a != 7) return 58;
+    U2 v{1, 2};
+    if (v.x != 1 || v.a != 2) return 59;
+    return 42;
+}

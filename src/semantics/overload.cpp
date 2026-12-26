@@ -28365,6 +28365,16 @@ bool probe_construct(const Node& target_type,
             return true;
         }
         auto fields = semantics::own_data_members(cls_decl, st);
+        // An anonymous union or struct is one element, which no argument is of the type of; null.
+        for (std::size_t c = 0, at = 0; c < body->children.size(); ++c) {
+            const Node* const m = semantics::peel_member(body->children[c].get());
+            if (!m) continue;
+            if (ast_helpers::is_anonymous_member(*m)) {
+                fields.insert(fields.begin() + static_cast<std::ptrdiff_t>(at++), nullptr);
+            } else if (at < fields.size() && fields[at] && fields[at]->ast_node == m) {
+                ++at;
+            }
+        }
         if (body->keyword_id == KeywordId::Union && fields.size() > 1) {
             fields.resize(1);
         }
@@ -28383,11 +28393,17 @@ bool probe_construct(const Node& target_type,
                 return false;
         }
         for (std::size_t i = 0; i < fields.size(); ++i) {
+            const std::size_t a = nb + i;
+            if (!fields[i]) {
+                const Node* const given = a < arg_types.size() ? unwrap_type_for_probe(arg_types[a]) : nullptr;
+                const Declaration* const from = given ? probe_resolve_class_decl(*given, st, scope) : nullptr;
+                if (a < arg_types.size() && !(from && class_may_convert_by_template(*from, st))) return false;
+                continue;
+            }
             const Node* field = fields[i]->ast_node;
             if (!field || field->children.empty() || !field->children[0])
                 return false;
             const Node& ft = *field->children[0];
-            const std::size_t a = nb + i;
             if (a >= arg_types.size()) {
                 if (member_initializer(*field)) {
                     bool waits = false;
