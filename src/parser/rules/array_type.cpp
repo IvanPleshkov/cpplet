@@ -116,6 +116,11 @@ public:
                             || p.kind == NodeKind::TemplateArgList));
         // `auto [m] = s;` — a structured binding with one name (#2554).
         if (anon && is_cv_auto_type(t)) return {};
+        // `int (*vt<int>[2])(int)`: no type begins behind a `*`.
+        if (anon && t->kind == NodeKind::TemplateId) {
+            const Node* before = peek_prev_alive(p, i);
+            if (is_punct(before, PunctuatorId::Star) || is_punct(before, PunctuatorId::Amp)) return {};
+        }
         // Pre-template-id-fold template-arg context check: if the
         // slot immediately before the NameRef is the `<` token of
         // a pending template-arg list, the inner NameRef is

@@ -1,0 +1,52 @@
+// `template <> int (*handler<int>)(int) = f;`: the declarator-id of a specialization stands where that
+// of the variable template does ([temp.spec.partial.general], [dcl.meaning]).
+int same(int k) { return k; }
+int next(int k) { return k + 1; }
+int row[2] = {40, 2};
+int other[2] = {1, 1};
+struct S { int k; int get() { return k; } int twice() const { return 2 * k; } };
+
+template <class T> int (*handler)(int) = nullptr;
+template <> int (*handler<int>)(int) = same;
+template <> int (*handler<char>)(int){next};
+template <class T> int (*handler<T*>)(int) = [](int k) { return k + (int)sizeof(T); };
+
+template <class T> int (*table[2])(int) = {};
+template <> int (*table<int>[2])(int) = {same, next};
+
+template <class T> int (&function)(int) = same;
+template <> int (&function<int>)(int) = next;
+
+template <class T> int (&array)[2] = other;
+template <> int (&array<int>)[2] = row;
+template <class T> int (*to_array)[2] = &other;
+template <class T> int (*to_array<T*>)[2] = &row;
+
+template <class T> int (S::*member)() = nullptr;
+template <> int (S::*member<int>)() = &S::get;
+template <class T> int (S::*const_member)() const = &S::twice;
+template <> int (S::*const_member<int>)() const = nullptr;
+
+template <int N> constexpr int (*numbered)(int) = same;
+template <> constexpr int (*numbered<3>)(int) = nullptr;
+
+struct C {
+    template <class T> static constexpr int (*vt)(int) = nullptr;
+    template <class T> static constexpr int (*vt<T*>)(int) = &same;
+};
+
+int main() {
+    if (handler<short> != nullptr || handler<int>(42) != 42 || handler<char>(41) != 42) return 50;
+    if (handler<short*>(40) != 42) return 51;
+    if (table<char>[1] != nullptr || table<int>[0](5) != 5 || table<int>[1](5) != 6) return 52;
+    if (function<char>(1) != 1 || function<int>(1) != 2) return 53;
+    if (array<char>[0] != 1 || array<int>[0] != 40 || &array<int> != &row) return 54;
+    if ((*to_array<int>)[1] != 1 || (*to_array<int*>)[1] != 2) return 55;
+    S s{21};
+    if (member<char> != nullptr || (s.*member<int>)() != 21) return 56;
+    if ((s.*const_member<char>)() != 42 || const_member<int> != nullptr) return 57;
+    if (numbered<2>(4) != 4 || numbered<3> != nullptr) return 58;
+    if (C::vt<int> != nullptr || C::vt<int*>(6) != 6) return 59;
+    handler<int> = next;
+    return handler<int>(41);
+}

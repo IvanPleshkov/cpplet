@@ -83,7 +83,8 @@ bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth,
     }
     Declarator inner;
     if (at < ns.size() && (ns[at]->kind == NodeKind::NameRef
-                           || ns[at]->kind == NodeKind::QualifiedName)) {
+                           || ns[at]->kind == NodeKind::QualifiedName
+                           || ns[at]->kind == NodeKind::TemplateId)) {
         inner.name = ns[at++];
     } else if (at < ns.size() && ns[at]->kind == NodeKind::ParenGroup) {
         const Nodes children = live_children(*ns[at]);
@@ -459,6 +460,10 @@ public:
         const bool param_context = (p.kind == NodeKind::ParenGroup && p.is_pack)
             || template_parameter;
         if (d.name) {
+            // `template <> int (*v<int>)(int) = f;`: a specialization, which no function has inside.
+            if (d.name->kind == NodeKind::TemplateId
+                && (param_context || p.kind == NodeKind::Block || p.kind == NodeKind::ParenGroup))
+                return {};
             // Decl-specifier boundary AND declaration continuation.
             // A call such as consume(T(*p)(x)) must remain an expression.
             bool boundary = left_is_declaration_boundary(prev)
