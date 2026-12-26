@@ -1,0 +1,71 @@
+// `template <class U> friend class S;` within `S` names the template, not one of the
+// constructors before it: those stay what they were declared, public and no templates.
+template <class T> class Shared {
+    T v;
+    int copies = 0;
+public:
+    Shared() : v() {}
+    Shared(T t) : v(t) {}
+    Shared(const Shared& o) : v(o.v), copies(o.copies + 1) {}
+    template <class U> Shared(const Shared<U>& o) : v(o.v), copies(o.copies + 10) {}
+    T get() const { return v; }
+    int made() const { return copies; }
+private:
+    template <class U> friend class Shared;
+};
+
+template <class T> struct First {
+    First() = default;
+    int read() const { return hidden; }
+    template <class U> int other(const First<U>& o) const { return o.hidden; }
+private:
+    int hidden = 7;
+    template <class U> friend struct First;
+};
+
+template <class T, int N> class Ends {
+    template <class U, int M> friend class Ends;
+    T t;
+protected:
+    constexpr explicit Ends(T a, T b) : t(a + b) {}
+public:
+    constexpr Ends(T a) : t(a) {}
+    template <class U, int M> constexpr T with(const Ends<U, M>& o) const { return t + o.t; }
+};
+
+// A class that befriends another template still means that template by the name.
+template <class T> struct Owner {
+    T* p = nullptr;
+    template <class Y> explicit Owner(Y* y) : p(y) {}
+    int get() const { return *p; }
+};
+template <class T> class Seen {
+    template <class U> friend struct Owner;
+    template <class U> friend struct Later;
+    T own = 21;
+public:
+    Owner<T> owner() { return Owner<T>(&own); }
+    int twice() { Owner<T> o(&own); return o.get() + owner().get(); }
+};
+struct Down : Seen<int> {};
+template <class T> struct Later { int of(const Seen<T>& s) const { return s.own; } };
+
+int main() {
+    Shared<int> none;
+    Shared<int> a(40);
+    Shared<int> b(a);
+    if (none.get() != 0 || b.get() != 40 || b.made() != 1) return 50;
+    Shared<long> c(b);
+    if (c.get() != 40 || c.made() != 11) return 51;
+    First<int> f;
+    First<char> g;
+    if (f.read() != 7 || f.other(g) != 7) return 52;
+    Down d;
+    if (d.twice() != 42) return 53;
+    d.owner();
+    if (Later<int>().of(d) != 21) return 54;
+    constexpr Ends<int, 1> e(40);
+    constexpr Ends<char, 2> h('\2');
+    static_assert(e.with(h) == 42);
+    return e.with(h);
+}

@@ -5937,6 +5937,8 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         // flags on it would describe the wrong entity. Take the last one
         // this TU can actually see.
         for (auto it = hit->rbegin(); it != hit->rend(); ++it) {
+            // `template <class U> friend class S;` within `S` is none of its constructors.
+            if (inner_decl.kind == NodeKind::ClassDecl && *it && (*it)->kind != DeclKind::Type) continue;
             if (decl_visible_in_tu(*it, inner_decl.tu_index)) {
                 d = *it;
                 break;

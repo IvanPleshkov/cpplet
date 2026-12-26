@@ -559,6 +559,17 @@ std::string_view template_decl_name(const Node& wrapped) {
     return {};
 }
 
+// `template <class U> friend class S;`
+bool befriends_class_template(const Node& template_decl) {
+    const Node* const wrapped = template_wrapped_decl(template_decl);
+    if (!wrapped || wrapped->kind != NodeKind::ClassDecl || class_template_has_body(*wrapped)) return false;
+    const Node* const list = template_decl.children[1].get();
+    return list && list->kind == NodeKind::DeclModifierList
+        && std::any_of(list->children.begin(), list->children.end(), [](const NodePtr& c) {
+               return c && c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Friend;
+           });
+}
+
 // #742: every FUNCTION template declaration per bare name. `out` in
 // `collect_templates` keeps ONE declaration per name, which is right
 // for class templates but erases function-template overloads; the
@@ -577,6 +588,9 @@ void collect_templates(const Node& n,
         }
         const Node& wrapped = *wrapped_p;
         std::string_view nm = template_decl_name(wrapped);
+        // `template <class U> friend class S;` declares no template of the class it stands in: an
+        // `S<int>` of that class is one of the `S` around it.
+        if (befriends_class_template(n)) nm = {};
         if (!nm.empty() && (wrapped.kind == NodeKind::FuncDef
                             || wrapped.kind == NodeKind::FuncDecl)) {
             auto& arms = g_fn_overloads[nm];
