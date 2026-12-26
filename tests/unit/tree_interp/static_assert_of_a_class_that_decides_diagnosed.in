@@ -1,0 +1,47 @@
+// [temp.inst]/2: the neighbours of static_assert_of_a_class_behind_the_deciding_one: here the value of the
+// class is asked for, each in its own way, and its `static_assert` fails.
+template <bool B, class T, class F> struct If { using type = T; };
+template <class T, class F> struct If<false, T, F> { using type = F; };
+template <bool B, class T = void> struct EnableIf {};
+template <class T> struct EnableIf<true, T> { using type = T; };
+template <int N> struct Num { static constexpr int value = N; };
+template <class... B> struct And { static constexpr bool value = true; };
+template <class B> struct And<B> : B {};
+template <class B, class... R> struct And<B, R...> : If<bool(B::value), And<R...>, B>::type {};
+template <class... B> struct Or { static constexpr bool value = false; };
+template <class B> struct Or<B> : B {};
+template <class B, class... R> struct Or<B, R...> : If<bool(B::value), B, Or<R...>>::type {};
+
+template <class T> struct Last { static_assert(sizeof(T) == 0, "last"); static constexpr bool value = true; };
+int last() { return And<Num<1>, Num<2>, Last<int>>::value; }
+
+template <class T> struct First { static_assert(sizeof(T) == 0, "first"); static constexpr bool value = true; };
+int first() { return And<First<int>, Num<0>>::value; }
+
+template <class T> struct Middle { static_assert(sizeof(T) == 0, "middle"); static constexpr bool value = true; };
+int middle() { return Or<Num<0>, Middle<int>, Num<1>>::value; }
+
+template <class T> struct Nested { static_assert(sizeof(T) == 0, "nested"); static constexpr bool value = true; };
+int nested() { return And<Num<1>, Or<Num<0>, Nested<int>>, Num<0>>::value; }
+
+template <class T> struct BaseClause { static_assert(sizeof(T) == 0, "base_clause"); static constexpr bool value = true; };
+struct Derived : And<Num<1>, Num<1>, BaseClause<int>> {};
+
+template <class T> struct InTemplate { static_assert(sizeof(T) == 0, "in_template"); static constexpr bool value = true; };
+template <class T> int in_template() { return And<Num<1>, Num<1>, InTemplate<T>>::value; }
+
+template <class T> struct Derives { static_assert(sizeof(T) == 0, "derives"); static constexpr bool value = true; };
+template <class T> struct DerivesFromIt : Derives<T> {};
+int derives() { return And<Num<1>, DerivesFromIt<int>>::value; }
+
+template <class T> struct Condition { static_assert(sizeof(T) == 0, "condition"); static constexpr bool value = true; };
+template <class T> requires (bool(And<Num<1>, Num<1>, Condition<T>>::value)) int condition(T) { return 1; }
+
+template <class T> struct Enables { static_assert(sizeof(T) == 0, "enables"); static constexpr bool value = true; };
+template <class T, class = typename EnableIf<And<Num<1>, Num<1>, Enables<T>>::value>::type> int enables(T) { return 1; }
+
+template <class T> struct ThroughAlias { static_assert(sizeof(T) == 0, "through_alias"); static constexpr bool value = true; };
+template <class T> using Alias = And<Num<1>, Num<2>, ThroughAlias<T>>;
+int through_alias() { return Alias<int>::value; }
+
+int main() { return in_template<int>() + condition(1) + enables(1); }

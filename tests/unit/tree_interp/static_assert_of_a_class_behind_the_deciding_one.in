@@ -1,0 +1,68 @@
+// [temp.inst]/2, [meta.logical]: `And<B1, B2, B3>` derives from the first of its classes with the value
+// false. The ones behind it are named, in the arguments of the bases, and nothing needs them complete.
+template <class T> struct Never { static_assert(sizeof(T) == 0); static constexpr bool value = true; };
+template <class T> struct ReadsIt { static constexpr bool value = Never<T>::value; };
+template <class T> struct DerivesFromIt : Never<T> {};
+
+template <bool B, class T, class F> struct If { using type = T; };
+template <class T, class F> struct If<false, T, F> { using type = F; };
+template <bool B, class T = void> struct EnableIf {};
+template <class T> struct EnableIf<true, T> { using type = T; };
+template <int N> struct Num { static constexpr int value = N; };
+
+template <class... B> struct And { static constexpr bool value = true; };
+template <class B> struct And<B> : B {};
+template <class B, class... R> struct And<B, R...> : If<bool(B::value), And<R...>, B>::type {};
+template <class... B> struct Or { static constexpr bool value = false; };
+template <class B> struct Or<B> : B {};
+template <class B, class... R> struct Or<B, R...> : If<bool(B::value), B, Or<R...>>::type {};
+template <class B> struct Not : If<bool(B::value), Num<0>, Num<1>>::type {};
+template <class... B> inline constexpr bool and_v = And<B...>::value;
+template <class... B> inline constexpr bool or_v = Or<B...>::value;
+
+template <class T> requires (bool(And<Num<1>, Num<0>, Never<T>>::value)) int a(T) { return 1; }
+int a(...) { return 2; }
+template <class T> requires or_v<Num<0>, Num<1>, ReadsIt<T>> int b(T) { return 1; }
+int b(...) { return 2; }
+template <class T> concept C = bool(And<Num<1>, Num<0>, Never<T>>::value);
+template <class T> concept D = static_cast<bool>(Or<Num<0>, Num<2>, DerivesFromIt<T>>::value);
+template <class T, class = typename EnableIf<And<Num<1>, Num<0>, Never<T>>::value>::type> int e(T) { return 1; }
+int e(...) { return 2; }
+template <class T> typename EnableIf<bool(Or<Num<0>, Num<1>, Never<T>>::value), int>::type f(T) { return 1; }
+int f(...) { return 2; }
+
+struct Derived : And<Num<1>, Num<0>, Never<char>> {};
+template <class T> struct DerivedOf : Or<Num<0>, Num<5>, Never<T>> {};
+template <class T, bool = And<Num<1>, Num<0>, Never<T>>::value> struct Chosen { static constexpr int v = 1; };
+template <class T> struct Chosen<T, false> { static constexpr int v = 2; };
+template <class T> struct Member { static constexpr int v = And<Num<1>, Num<0>, Never<T>>::value ? 1 : 2; };
+template <class T> using Alias = And<Num<1>, Num<0>, Never<T>>;
+template <class T> using Named = Never<T>;
+template <class T> int in_template() { return And<Num<1>, Num<0>, Never<T>>::value ? 1 : 2; }
+template <class T> int if_constexpr() { if constexpr (bool(Or<Num<0>, Num<1>, Never<T>>::value)) return 1; else return 2; }
+
+int main() {
+    if (And<Num<3>, Num<0>, Never<int>>::value != 0) return 50;
+    if (Or<Num<0>, Num<3>, Never<int>>::value != 3) return 51;
+    if (and_v<Num<3>, Num<0>, Never<int>> || !or_v<Num<1>, Never<int>>) return 52;
+    if (And<Num<3>, Num<2>, Num<0>, Never<int>, Num<1>>::value != 0) return 53;
+    if (And<Num<1>, Num<0>, ReadsIt<int>, DerivesFromIt<int>>::value != 0) return 54;
+    if (And<Num<1>, Or<Num<0>, Num<0>>, Never<int>>::value != 0) return 55;
+    if (Or<Num<0>, And<Num<1>, Num<0>, Never<int>>, Num<7>, Never<char>>::value != 7) return 56;
+    if (And<Not<Num<0>>, Not<Num<1>>, Not<Never<int>>>::value != 0) return 57;
+    if (a(1) != 2 || b(1) != 1) return 58;
+    if (C<int> || !D<int>) return 59;
+    if (e(1) != 2 || f(1) != 1) return 60;
+    if (Derived::value != 0 || DerivedOf<int>::value != 5) return 61;
+    if (Chosen<int>::v != 2 || Member<int>::v != 2) return 62;
+    if (Alias<int>::value != 0) return 63;
+    if (And<Num<1>, Num<0>, Named<int>>::value != 0) return 64;
+    if (in_template<int>() != 2 || if_constexpr<int>() != 1) return 65;
+    if ([](auto x) { return int(And<Num<1>, Num<0>, Never<decltype(x)>>::value); }(1) != 0) return 66;
+    And<Num<1>, Num<0>, Never<int>> object;
+    And<Never<int>>* pointer = nullptr;
+    if (object.value != 0 || pointer) return 67;
+    static_assert(!And<Num<1>, Num<0>, Never<int>>::value);
+    static_assert(sizeof(And<Num<1>, Num<0>, Never<int>>) == 1);
+    return 42;
+}

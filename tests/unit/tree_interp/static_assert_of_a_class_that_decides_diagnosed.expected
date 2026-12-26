@@ -1,0 +1,10 @@
+<unknown>:15:34: error: static_assert failed: last
+<unknown>:18:35: error: static_assert failed: first
+<unknown>:21:36: error: static_assert failed: middle
+<unknown>:24:36: error: static_assert failed: nested
+<unknown>:27:40: error: static_assert failed: base_clause
+<unknown>:43:42: error: static_assert failed: through_alias
+<unknown>:33:37: error: static_assert failed: derives
+<unknown>:30:40: error: static_assert failed: in_template
+<unknown>:37:39: error: static_assert failed: condition
+<unknown>:40:37: error: static_assert failed: enables

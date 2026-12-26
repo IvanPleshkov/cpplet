@@ -143,6 +143,7 @@ struct Names {
     bool conversions = false;
     std::unordered_map<std::string_view, std::vector<const Node*>> types;   // of variables; null: not known
     std::unordered_set<std::string_view> hides;    // of the function: nothing else is meant by these
+    std::unordered_map<std::string_view, std::vector<const Node*>> values;   // of the parameters of one instance
 };
 
 }  // namespace
@@ -161,6 +162,7 @@ struct NamedOnly::Program {
     std::vector<const Node*> lambdas;
     std::unordered_map<std::string_view, int> opened;    // the parameters of the templates around
     std::unordered_set<const Node*> parameters;          // the names of template parameters
+    std::unordered_map<std::string_view, std::vector<const Node*>> ids;   // `v<int>`, by `v`
     std::unordered_set<std::string> members_with_a_body;   // `H::f` for each instance of `H`
     std::unordered_map<const Node*, const Instance*> classes;
     std::unordered_map<const Node*, bool> answers;   // false while it is computed
@@ -185,6 +187,7 @@ struct NamedOnly::Program {
         if (n.kind == NodeKind::NameRef)
             if (const auto open = opened.find(n.text); open != opened.end() && open->second > 0) parameters.insert(&n);
         if (n.kind == NodeKind::LambdaExpr) lambdas.push_back(&n);
+        if (n.kind == NodeKind::TemplateId) ids[leaf_of(&n)].push_back(&n);
         const Node* const name = name_slot(n);
         const std::string_view leaf = leaf_of(name);
         if (n.kind == NodeKind::ClassDecl) cls = leaf;
@@ -279,7 +282,7 @@ public:
         for (const auto& i : p_.registry.entries())
             if (i && i.get() != &target_ && i->tree && has_cast_to_it(*i->tree)) return true;
         for (const auto& i : p_.registry.entries())
-            if (i && i.get() != &target_ && contains_key(i->name) && instance_needs(*i)) {
+            if (i && i.get() != &target_ && (contains_key(i->name) || is_made_of_it(*i)) && instance_needs(*i)) {
                 if (i->tree && i->tree->kind == NodeKind::ClassDecl && p_.holds(*i->tree)) {
                     asked_.clear();   // `H<Bx<char>>` is only named, too
                     asked_deduced_.clear();
@@ -342,15 +345,64 @@ private:
     bool is_other_instance(const Node& id) const {
         const Node* const args = child_at(id, 1);
         const Node* const own = target_.synth_args_tree.get();
-        if (leaf_of(&id) != head_ || !args || !own) return false;
-        for (std::size_t i = 0; i < args->children.size() && i < own->children.size(); ++i) {
-            const Node* const a = child_at(*args, i);
-            const Node* const b = child_at(*own, i);
-            std::string sa, sb;
-            if (a && b && a->kind == NodeKind::BuiltinType && b->kind == NodeKind::BuiltinType
-                && canonical::spell(*a, sa, p_.target) && canonical::spell(*b, sb, p_.target) && sa != sb) return true;
+        return leaf_of(&id) == head_ && args && own && are_different(*args, *own);
+    }
+
+    // Is every template of this name one of a class?
+    bool is_class_template(std::string_view name) const {
+        const auto found = p_.templates.find(name);
+        return p_.class_templates.count(name) && !p_.types.count(name) && found != p_.templates.end()
+            && std::all_of(found->second.begin(), found->second.end(), [](const Pattern& of) {
+                   const Node* const d = NamedOnly::Program::declared_by(*of.decl);
+                   return d && (d->kind == NodeKind::ClassDecl || (is_function(*d) && name_slot(*d) && name_slot(*d)->kind == NodeKind::QualifiedName)); });
+    }
+
+    // Two lists of arguments of one class template that are not the same, whatever the names in
+    // them stand for. The one that is written may leave out what has a default.
+    bool are_different(const Node& written, const Node& own) const {
+        std::vector<const Node*> args;
+        for (const NodePtr& c : written.children) {
+            const bool is_pack = c && c->kind == NodeKind::PackExpansion;
+            const Node* const name = is_pack ? child_at(*c, 0) : c.get();
+            const std::vector<const Node*>* const values = name && name->kind == NodeKind::NameRef ? values_of(*name) : nullptr;
+            if (values) args.insert(args.end(), values->begin(), values->end());
+            else if (is_pack && name && c == written.children.back()) args.resize(std::max(args.size(), own.children.size()), name);
+            else if (!c || is_pack) return false;
+            else args.push_back(c.get());
         }
+        if (args.size() > own.children.size()) return true;
+        for (std::size_t i = 0; i < args.size(); ++i)
+            if (args[i] && own.children[i] && is_different(*args[i], *own.children[i])) return true;
         return false;
+    }
+
+    // What the parameter `name` stands for in the instance that is read.
+    const std::vector<const Node*>* values_of(const Node& name) const {
+        if (!local_ || !p_.parameters.count(&name)) return nullptr;
+        const auto found = local_->values.find(name.text);
+        return found == local_->values.end() ? nullptr : &found->second;
+    }
+
+    bool is_different(const Node& a, const Node& b) const {
+        const auto is_literal = [](const Node& n) { return n.kind == NodeKind::IntegerLit || n.kind == NodeKind::BoolLit; };
+        if (is_literal(a) && is_literal(b)) return a.kind == b.kind && a.int_value != b.int_value;
+        // `N` in a key is the text of a template-id.
+        const auto head = [&](const Node& n) -> std::string_view {
+            const std::string_view name = n.kind == NodeKind::NameRef && n.text.find('<') != std::string_view::npos
+                ? last_name(n.text) : n.kind == NodeKind::TemplateId || n.kind == NodeKind::QualifiedName ? leaf_of(&n) : std::string_view{};
+            return is_class_template(name) ? name : std::string_view{};
+        };
+        const std::string_view ha = head(a), hb = head(b);
+        if (!ha.empty() && !hb.empty()) {
+            const Node* const x = a.kind == NodeKind::TemplateId ? child_at(a, 1) : nullptr;
+            const Node* const y = b.kind == NodeKind::TemplateId ? child_at(b, 1) : nullptr;
+            return ha != hb || (x && y && are_different(*x, *y));
+        }
+        if (a.kind != NodeKind::BuiltinType && b.kind != NodeKind::BuiltinType) return false;
+        const Node& other = a.kind == NodeKind::BuiltinType ? b : a;
+        if (other.kind != NodeKind::BuiltinType) return other.kind == NodeKind::PointerType || !(ha.empty() && hb.empty());
+        std::string sa, sb;
+        return canonical::spell(a, sa, p_.target) && canonical::spell(b, sb, p_.target) && sa != sb;
     }
 
     bool is_hidden(const Node& n) const {
@@ -392,7 +444,7 @@ private:
     }
 
     bool hot(const Node& n) const {
-        if (n.kind == NodeKind::TemplateId && is_other_instance(n)) return false;
+        if (n.kind == NodeKind::TemplateId && is_other_instance(n)) return hot(*n.children[1]);
         return mentions(n) || std::any_of(n.children.begin(), n.children.end(),
                                           [&](const NodePtr& c) { return c && !names_variable(n, *c) && hot(*c); });
     }
@@ -407,13 +459,24 @@ private:
             return is_direct_name(t->text) || ends_with_key(t->text);
         case NodeKind::TemplateId: {
             const std::string_view head = leaf_of(t);
-            return head == head_ || !p_.class_templates.count(head);
+            return head == head_ ? !is_other_instance(*t) : !p_.class_templates.count(head) && !is_alias_of_another(head);
         }
         case NodeKind::QualifiedName: return is_direct(t->children.back().get());
         case NodeKind::ArrayType: return is_direct(child_at(*t, 0));
         case NodeKind::PointerType: case NodeKind::ReferenceType: case NodeKind::FunctionType: return false;
         default: return true;
         }
+    }
+
+    // `template <class T> using Al = H<Bx<T>>;` for a class template `H`.
+    bool is_alias_of_another(std::string_view name, int depth = 0) const {
+        const auto found = p_.templates.find(name);
+        return depth < 16 && !p_.types.count(name) && found != p_.templates.end()
+            && std::all_of(found->second.begin(), found->second.end(), [&](const Pattern& of) {
+                   const Node* const d = NamedOnly::Program::declared_by(*of.decl);
+                   const Node* const to = d && d->kind == NodeKind::UsingAliasDecl ? child_at(*d, 1) : nullptr;
+                   const std::string_view head = to && to->kind == NodeKind::TemplateId ? leaf_of(to) : std::string_view{};
+                   return !head.empty() && head != head_ && (is_class_template(head) || is_alias_of_another(head, depth + 1)); });
     }
 
     bool ends_with_key(std::string_view text) const {
@@ -436,7 +499,7 @@ private:
     // Adds the names that `n` declares by means of the names known so far. `inside`: of one
     // function or template, else those of namespaces and classes.
     bool spread(const Node& n, Names& into, bool inside, bool is_constexpr = false) {
-        if (n.kind == NodeKind::TemplateId && is_other_instance(n)) return false;
+        if (n.kind == NodeKind::TemplateId && is_other_instance(n)) return spread(*n.children[1], into, inside, is_constexpr);
         bool hit = mentions(n);
         const bool own_names = is_function(n) || n.kind == NodeKind::DtorDef || n.kind == NodeKind::OutOfLineDtorDef
             || n.kind == NodeKind::FunctionType || n.kind == NodeKind::TemplateParamList;
@@ -491,6 +554,14 @@ private:
                    return t && (t->kind == NodeKind::PointerType || (t->kind == NodeKind::BuiltinType && !is_auto(t))); });
     }
 
+    static bool is_scalar_type(const Node* t) { return t && t->kind == NodeKind::BuiltinType && !is_auto(t); }
+
+    // `bool(X::value)`, `static_cast<bool>(X::value)`: no conversion function is looked for.
+    bool is_scalar_operand(const Node& e) const {
+        if (e.kind == NodeKind::ArgList) return e.children.size() == 1 && e.children[0] && is_scalar_operand(*e.children[0]);
+        return names_a_variable(e) && is_scalar(e);
+    }
+
     const std::vector<const Node*>* variable_types(const Node& n) const {
         const auto& types = is_hidden(n) ? local_->types : p_.types;
         const std::string_view name = leaf_of(&n);
@@ -539,7 +610,7 @@ private:
             const std::string_view head = leaf_of(&n);
             const Node* const args = child_at(n, 1);
             if (!args || !hot(*args)) return false;
-            if (head != head_ && template_needs(head)) return true;
+            if (head != head_ && !has_instances(head) && template_needs(head)) return true;
             return any_child(*args, true);
         }
         case NodeKind::QualifiedName:
@@ -625,6 +696,7 @@ private:
             const Node* const callee = child_at(n, 0);
             if (callee && callee->kind == NodeKind::NameRef && callee->text.substr(0, 2) == "__" && !known(callee->text))
                 return !asks_no_members(callee->text) || any_child(n, true);
+            if (is_scalar_type(callee) && child_at(n, 1) && is_scalar_operand(*n.children[1])) return any_child(n, constant);
             return constant || makes_by_deduction(callee) || any_child(n, constant);
         }
         case NodeKind::MemberAccess: {
@@ -662,6 +734,7 @@ private:
             return false;
         case NodeKind::NamedCast: case NodeKind::CastExpr: {
             const Node* const to = child_at(n, 0);
+            if (is_scalar_type(to) && child_at(n, 1) && is_scalar_operand(*n.children[1])) return any_child(n, constant);
             return constant || n.keyword_id == KeywordId::DynamicCast || !to
                 || (!in_template_ && casts_to_it(n)) || any_child(n, constant);
         }
@@ -689,7 +762,7 @@ private:
         case NodeKind::TemplateParamList: case NodeKind::TemplateTypeParam:
         case NodeKind::PointerType: case NodeKind::ReferenceType: case NodeKind::QualifiedType: case NodeKind::FunctionType:
         case NodeKind::ArgList: case NodeKind::TemplateArgList: case NodeKind::ParenExpr: case NodeKind::ParenGroup:
-        case NodeKind::BracketGroup: case NodeKind::TernaryExpr: case NodeKind::CaptureList:
+        case NodeKind::PackExpansion: case NodeKind::BracketGroup: case NodeKind::TernaryExpr: case NodeKind::CaptureList:
         case NodeKind::Capture: case NodeKind::WhileStmt: case NodeKind::ForStmt: case NodeKind::RangeForStmt:
         case NodeKind::DoStmt: case NodeKind::SwitchStmt: case NodeKind::LabelStmt: case NodeKind::ReturnStmt:
         case NodeKind::ExprStmt: case NodeKind::TryStmt:
@@ -798,9 +871,56 @@ private:
         declared_in(n, own);
         const Node* const of = NamedOnly::Program::declared_by(n);
         const bool found = hot(n) && (names_it_without_a_parameter(n, own)
-                                      || (!(of && is_own_template(*of)) && with_parameters({}, n)));
+                                      || (!(of && is_own_template(*of))
+                                          && (of && of->kind == NodeKind::ClassDecl ? instances_need(n, *of)
+                                              : of && (of->kind == NodeKind::VarDecl || of->kind == NodeKind::UsingAliasDecl) ? uses_need(n, *of)
+                                              : with_parameters({}, n))));
         names_ = outer;
         return found;
+    }
+
+    // A class template, `of` with the head `n`, needs what its instances do.
+    bool instances_need(const Node& n, const Node& of) {
+        for (const auto& i : p_.registry.entries()) {
+            if (!i || !i->tree || i->tree->kind != NodeKind::ClassDecl || i.get() == &target_ || !is_same_place(of, *i->tree)) continue;
+            const Node* const args = i->synth_args_tree.get();
+            if (!args) {
+                if (with_parameters({}, n)) return true;
+            } else if (with_parameters({&n}, n, nullptr, args, partial_arguments(of))) {
+                if (!p_.holds(*i->tree)) return true;
+                asked_.clear();
+                asked_deduced_.clear();
+            }
+        }
+        return false;
+    }
+
+    // A variable or alias template is not registered for each use.
+    bool uses_need(const Node& n, const Node& of) {
+        const Node* const name = name_slot(of);
+        if (!name || name->kind != NodeKind::NameRef) return with_parameters({}, n);
+        const auto uses = p_.ids.find(name->text);
+        if (uses == p_.ids.end()) return false;
+        return std::any_of(uses->second.begin(), uses->second.end(), [&](const Node* use) {
+            const Node* const args = child_at(*use, 1);
+            return args ? with_parameters({&n}, n, nullptr, args) : with_parameters({}, n); });
+    }
+
+    bool names_a_parameter(const Node& n) const {
+        return p_.parameters.count(&n)
+            || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_a_parameter(*c); });
+    }
+
+    // Is the argument `a` the class? It may be written with a parameter of the template around:
+    // `T` is anything, `H<T>` an `H`.
+    bool may_be_direct(const Node& a) const {
+        const Node* const t = peel_cv(&a);
+        return is_direct(t) || (t && names_a_parameter(*t) && !(t->kind == NodeKind::TemplateId && is_class_template(leaf_of(t))));
+    }
+
+    static const Node* partial_arguments(const Node& decl) {
+        const Node* const name = name_slot(decl);
+        return decl.kind == NodeKind::ClassDecl && name && name->kind == NodeKind::TemplateId ? child_at(*name, 1) : nullptr;
     }
 
     // `Bx`, or a member of it, `Bx<T>::f`.
@@ -821,7 +941,8 @@ private:
     bool names_it_without_a_parameter(const Node& n, const std::unordered_set<std::string_view>& own) const {
         if (n.kind == NodeKind::TemplateId && child_at(n, 1)) {
             const Node& args = *n.children[1];
-            if (leaf_of(&n) == head_) return !is_other_instance(n) && !names_one_of(args, own);
+            if (leaf_of(&n) == head_ && !is_other_instance(n)) return !names_one_of(args, own);
+            if (leaf_of(&n) == head_) return names_it_without_a_parameter(args, own);
             if (names_one_of(args, own)) return names_it_without_a_parameter(args, own);
         }
         // `Tr<T>::pointer` is what the instance says.
@@ -844,21 +965,75 @@ private:
                            [&](const NodePtr& c) { return c && names_one_of(*c, own); });
     }
 
+    // Is the class `i` one of a template with the class, or one derived from it, for an argument?
+    bool is_made_of_it(const Instance& i) const {
+        return i.tree && i.tree->kind == NodeKind::ClassDecl && i.synth_args_tree && is_class_template(last_name(i.name))
+            && hot(*i.synth_args_tree);
+    }
+
+    // Is there such a class of the class template `name`? Then what it needs is read for each
+    // of these (`anything`).
+    bool has_instances(std::string_view name) {
+        if (!is_class_template(name)) return false;
+        const Names* const outer = std::exchange(names_, &everywhere_);
+        const Names* const local = std::exchange(local_, nullptr);
+        const bool found = std::any_of(p_.registry.entries().begin(), p_.registry.entries().end(), [&](const auto& i) {
+            if (!i || !i->tree || i->tree->kind != NodeKind::ClassDecl) return false;
+            if (last_name(i->name) == name && is_made_of_it(*i)) return true;
+            const std::vector<std::string_view> ids = template_ids_of(i->name);
+            return std::any_of(ids.begin(), ids.end(), [&](std::string_view id) {
+                return id.substr(0, id.find('<')) == name && contains_key(id); }); });
+        names_ = outer;
+        local_ = local;
+        return found;
+    }
+
+    // A type that is compared with an argument as it is written: nothing of it is looked up.
+    bool is_plain_pattern(const Node& n) const {
+        switch (n.kind) {
+        case NodeKind::NameRef: case NodeKind::BuiltinType: case NodeKind::IntegerLit: case NodeKind::BoolLit: return true;
+        case NodeKind::TemplateId:
+            return child_at(n, 1) && is_class_template(leaf_of(&n)) && is_plain_pattern(*n.children[1]);
+        case NodeKind::PointerType: case NodeKind::ReferenceType: case NodeKind::QualifiedType: case NodeKind::ArrayType:
+        case NodeKind::FunctionType: case NodeKind::ParamList: case NodeKind::ParamDecl: case NodeKind::PackExpansion:
+        case NodeKind::TemplateArgList:
+            return std::all_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return !c || is_plain_pattern(*c); });
+        default: return false;
+        }
+    }
+
+    // Is the class template `of`, one of those of a name, chosen or not by the look of the arguments?
+    bool is_plain_choice(const Pattern& of) const {
+        const Node& decl = *NamedOnly::Program::declared_by(*of.decl);
+        const Node* const name = name_slot(decl);
+        if (decl.kind != NodeKind::ClassDecl || !name) return false;
+        for (const Node* const head : of.heads) {
+            const Node* const params = child_at(*head, 0);
+            if (!params) return false;
+            for (const NodePtr& c : head->children)
+                if (c && c->kind == NodeKind::RequiresClause) return false;
+            for (const NodePtr& p : params->children)
+                if (!p || (p->kind == NodeKind::TemplateNonTypeParam && p_.concepts.count(leaf_of(child_at(*p, 0))))) return false;
+        }
+        return name->kind == NodeKind::NameRef
+            || (name->kind == NodeKind::TemplateId && child_at(*name, 1) && is_plain_pattern(*name->children[1]));
+    }
+
     bool instance_needs(const Instance& i) {
         for (const std::string_view id : template_ids_of(i.name)) {
-            if (!contains_key(id) || id == key_) continue;
+            const bool is_last = id.data() + id.size() == i.name.data() + i.name.size();
+            if ((!contains_key(id) && !(is_last && is_made_of_it(i))) || id == key_) continue;
             const std::string_view name = id.substr(0, id.find('<'));
             const auto found = p_.templates.find(name);
             const bool is_lambda = i.name.find("__lambda_") != std::string::npos;
-            const bool is_last = id.data() + id.size() == i.name.data() + i.name.size();
             const Pattern* own = nullptr;
             bool alone = is_last && !is_lambda && i.tree && found != p_.templates.end();
             for (std::size_t k = 0; alone && k < found->second.size(); ++k) {
                 const Node& decl = *NamedOnly::Program::declared_by(*found->second[k].decl);
                 if (is_same_place(decl, *i.tree)) own = &found->second[k];
-                // The other functions of the name are those of a call; a class may be chosen among
-                // the partial specializations, and has members that are defined outside.
-                else if (!is_function(*i.tree)) alone = false;
+                // The other functions of the name are those of a call; of a class some members may
+                // be defined outside.
+                else if (!is_function(*i.tree) && !is_plain_choice(found->second[k])) alone = false;
             }
             if (alone && own ? pattern_needs(*own, false, i.synth_args_tree.get())
                              : template_needs(is_lambda ? std::string_view("__lambda_") : name)) return true;
@@ -913,35 +1088,78 @@ private:
 
     bool pattern_needs(const Pattern& of, bool deduced, const Node* args) {
         const Node& decl = *NamedOnly::Program::declared_by(*of.decl);
-        const Node* const name = name_slot(decl);
-        const Node* const from = decl.kind == NodeKind::ClassDecl && name && name->kind == NodeKind::TemplateId ? child_at(*name, 1)
-            : deduced ? parameters_of(decl) : nullptr;
-        return with_parameters(of.heads.empty() ? std::vector<const Node*>{of.decl} : of.heads, *of.decl, from, args);
+        const Node* const pattern = partial_arguments(decl);
+        const Node* const from = pattern ? pattern : deduced ? parameters_of(decl) : nullptr;
+        return with_parameters(of.heads.empty() ? std::vector<const Node*>{of.decl} : of.heads, *of.decl, from, args, pattern);
     }
 
     // `[](auto p) { }`, `void f(auto p)`: a template without a head.
     static bool is_generic(const Node& n) { return n.kind == NodeKind::LambdaExpr || is_function(n); }
 
+    // What the parameter `name`, the `i`th of `list`, stands for in the instance with the arguments
+    // `args`; `pattern`: those of a partial specialization. False when that is not known.
+    bool arguments_of(std::string_view name, std::size_t i, const Node& list, const Node* pattern, const Node& args,
+                      std::vector<const Node*>& found, bool& whole) const {
+        const auto rest = [&](std::size_t from) {
+            for (std::size_t k = from; k < args.children.size(); ++k) found.push_back(child_at(args, k));
+            return true;
+        };
+        whole = true;
+        if (!pattern) {
+            for (std::size_t k = 0; k <= i; ++k)
+                if (!list.children[k] || (list.children[k]->is_pack && k + 1 != list.children.size())) return false;
+            if (list.children[i]->is_pack) return rest(i);
+            if (i >= args.children.size()) return false;
+            found.push_back(child_at(args, i));
+            return true;
+        }
+        bool known = false;
+        for (std::size_t k = 0; k < pattern->children.size(); ++k) {
+            const Node* const of = child_at(*pattern, k);
+            if (!of) return false;
+            const bool names = names_one_of(*of, {name});
+            if (of->kind == NodeKind::PackExpansion) {
+                if (k + 1 != pattern->children.size()) return false;
+                if (!names) break;
+                known = rest(k);
+            } else if (k >= args.children.size()) {
+                return false;
+            } else if (names) {
+                found.push_back(child_at(args, k));
+                known = true;
+            }
+            const Node* const only = names && of->kind == NodeKind::PackExpansion ? child_at(*of, 0) : of;
+            if (names && (!only || only->kind != NodeKind::NameRef)) whole = false;   // `S<T*>`
+        }
+        return known;
+    }
+
     // `heads`: whose parameters may be the class. `from`: what they are deduced from, the
-    // parameters of a function or the arguments of a partial specialization. `args`: what the
-    // innermost of them are, if it is known.
+    // parameters of a function or the arguments of a partial specialization. `args`: those of the
+    // instance, if it is known.
     bool with_parameters(const std::vector<const Node*>& heads, const Node& decl,
-                         const Node* from = nullptr, const Node* args = nullptr) {
+                         const Node* from = nullptr, const Node* args = nullptr, const Node* pattern = nullptr) {
         Names local;
         for (const Node* h : heads)
             for (const NodePtr& list : h->children) {
                 if (!list || (list->kind != NodeKind::TemplateParamList && (list->kind != NodeKind::ParamList || !is_generic(*h)))) continue;
-                const bool known_args = args && h == heads.back() && args->children.size() == list->children.size()
-                    && std::none_of(list->children.begin(), list->children.end(), [](const NodePtr& c) { return !c || c->is_pack; });
                 for (std::size_t i = 0; i < list->children.size(); ++i) {
                     const Node* const param = list->children[i].get();
-                    const Node* const arg = known_args ? child_at(*args, i) : nullptr;
-                    if (!param || (arg && !hot(*arg))) continue;
+                    if (!param) continue;
                     const std::string_view name = leaf_of(name_slot(*param));
+                    std::vector<const Node*> given;
+                    bool whole = false;
+                    const bool known_args = args && h == heads.back() && list->kind == NodeKind::TemplateParamList
+                        && arguments_of(name, i, *list, pattern, *args, given, whole)
+                        && std::none_of(given.begin(), given.end(), [](const Node* a) { return !a; });
+                    if (known_args && whole && !name.empty()) local.values[name] = given;
+                    if (known_args && std::none_of(given.begin(), given.end(), [&](const Node* a) { return hot(*a) || names_a_parameter(*a); })) continue;
                     bool found = false;
                     if (name.empty() || (from && is_its_argument(name, *from, found) && found)) continue;
                     local.all.insert(name);
-                    if (list->kind == NodeKind::TemplateParamList && (!arg || is_direct(arg))) local.direct.insert(name);
+                    if (list->kind == NodeKind::TemplateParamList
+                        && (!known_args || !whole || std::any_of(given.begin(), given.end(), [&](const Node* a) { return may_be_direct(*a); })))
+                        local.direct.insert(name);
                 }
             }
         const bool outer = std::exchange(in_template_, true);
