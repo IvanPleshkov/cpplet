@@ -1,0 +1,72 @@
+// `and_then` and `transform` take the value with the category and the cv of the object, and the
+// result may have another type; `transform` makes it in place ([optional.monadic]).
+#include <optional>
+#include <string>
+#include <type_traits>
+#include <utility>
+
+struct S {
+    static inline int copies = 0, moves = 0;
+    int k;
+    S(int k) : k(k) {}
+    S(int a, int b) : k(a * 10 + b) {}
+    S(const S& o) : k(o.k) { ++copies; }
+    S(S&& o) noexcept : k(o.k) { o.k = -1; ++moves; }
+    int twice() const { return k * 2; }
+};
+bool did(int copies, int moves) {
+    const bool r = S::copies == copies && S::moves == moves;
+    S::copies = S::moves = 0;
+    return r;
+}
+struct Pinned {
+    int k;
+    explicit Pinned(int k) : k(k) {}
+    Pinned(const Pinned&) = delete;
+};
+struct Kind {
+    int operator()(S&) { return 1; }
+    int operator()(const S&) { return 2; }
+    int operator()(S&&) { return 3; }
+    int operator()(const S&&) { return 4; }
+};
+struct OnlyMoved {
+    int k;
+    OnlyMoved(int k) : k(k) {}
+    OnlyMoved(OnlyMoved&&) = default;
+};
+
+int main() {
+    std::optional<S> o(5);
+    const std::optional<S> c(6);
+    std::optional<S> none;
+    if (*o.transform(Kind{}) != 1 || *c.transform(Kind{}) != 2) return 50;
+    if (*std::move(o).transform(Kind{}) != 3 || *std::move(c).transform(Kind{}) != 4) return 51;
+    auto kind = [](auto&& s) { return std::optional<long>(Kind{}(static_cast<decltype(s)>(s))); };
+    if (*o.and_then(kind) != 1 || *c.and_then(kind) != 2) return 52;
+    if (*std::move(o).and_then(kind) != 3 || *std::move(c).and_then(kind) != 4) return 53;
+    if (!did(0, 0)) return 54;
+
+    auto pinned = o.transform([](S& s) { return Pinned(s.k); });     // not moved: made in place
+    static_assert(std::is_same_v<decltype(pinned), std::optional<Pinned>>);
+    if (pinned->k != 5 || none.transform([](S& s) { return Pinned(s.k); }) || !did(0, 0)) return 55;
+    auto text = o.transform([](const S& s) { return std::to_string(s.k) + "!"; });
+    auto length = std::move(text).transform([](std::string&& s) { return s.size(); });
+    static_assert(std::is_same_v<decltype(length), std::optional<std::size_t>>);
+    if (*length != 2) return 56;
+    if (*o.transform(&S::twice) != 10) return 57;
+    if (none.and_then(kind) || o.and_then([](S&) { return std::optional<char>(); })) return 58;
+
+    auto seven = [] { return std::optional<S>(std::in_place, 7); };
+    if (none.or_else(seven)->k != 7 || !did(0, 0)) return 59;
+    if (o.or_else(seven)->k != 5 || !did(1, 0)) return 60;
+    if (std::move(o).or_else(seven)->k != 5 || !did(0, 1)) return 61;
+    std::optional<OnlyMoved> m(3);
+    if (std::move(m).or_else([] { return std::optional<OnlyMoved>(4); })->k != 3) return 62;
+
+    if (std::make_optional<S>(1, 2)->k != 12 || !did(0, 0)) return 63;
+    constexpr auto k = std::optional<int>(3).transform([](int i) { return i + 1L; });
+    static_assert(*k == 4 && std::is_same_v<decltype(k), const std::optional<long>>);
+    static_assert(!std::optional<int>().and_then([](int i) { return std::optional<char>(i); }));
+    return 42;
+}

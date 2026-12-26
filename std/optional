@@ -41,6 +41,7 @@ template<class T, class W> inline constexpr bool converts_from_any =
 template<class T, class W> inline constexpr bool assigns_from_any =
     is_assignable_v<T&, W&> || is_assignable_v<T&, W>
     || is_assignable_v<T&, const W&> || is_assignable_v<T&, const W>;
+struct value_of_call { explicit value_of_call() = default; };
 template<class T> inline constexpr bool trivial_copy_assign =
     is_trivially_copy_constructible_v<T> && is_trivially_copy_assignable_v<T>
     && is_trivially_destructible_v<T>;
@@ -255,26 +256,61 @@ public:
         return T(static_cast<U&&>(v));
     }
 
-    // Monadic ops — V1 single-overload (cpplet picker fails on 4-way
-    // ref-qual; CB-162) + same-type constraint (CB-152, decltype on
-    // call-expr in template body):
-    //   and_then(F): F must return `optional<T>` (same T).
-    //   transform(F): F must return T (same T) — yields `optional<T>`.
-    //   or_else(F): F must return `optional<T>` (same T).
-    template<class F> constexpr optional and_then(F&& f) {
-        if (has_value_) return f(value_);
-        return optional();
+    // https://en.cppreference.com/w/cpp/utility/optional/and_then
+    template<class F> constexpr auto and_then(F&& f) & { return __then<T&>(static_cast<F&&>(f), value_); }
+    template<class F> constexpr auto and_then(F&& f) const& { return __then<const T&>(static_cast<F&&>(f), value_); }
+    template<class F> constexpr auto and_then(F&& f) && {
+        return __then<T&&>(static_cast<F&&>(f), static_cast<T&&>(value_));
     }
-    template<class F> constexpr optional transform(F&& f) {
-        if (has_value_) return optional(f(value_));
-        return optional();
+    template<class F> constexpr auto and_then(F&& f) const&& {
+        return __then<const T&&>(static_cast<F&&>(f), static_cast<const T&&>(value_));
     }
-    template<class F> constexpr optional or_else(F&& f) {
+    // https://en.cppreference.com/w/cpp/utility/optional/transform
+    template<class F> constexpr auto transform(F&& f) & { return __mapped<T&>(static_cast<F&&>(f), value_); }
+    template<class F> constexpr auto transform(F&& f) const& { return __mapped<const T&>(static_cast<F&&>(f), value_); }
+    template<class F> constexpr auto transform(F&& f) && {
+        return __mapped<T&&>(static_cast<F&&>(f), static_cast<T&&>(value_));
+    }
+    template<class F> constexpr auto transform(F&& f) const&& {
+        return __mapped<const T&&>(static_cast<F&&>(f), static_cast<const T&&>(value_));
+    }
+    // https://en.cppreference.com/w/cpp/utility/optional/or_else
+    template<class F>
+        requires (is_invocable_v<F> && is_copy_constructible_v<T>)
+    constexpr optional or_else(F&& f) const& {
+        static_assert(is_same_v<remove_cvref_t<invoke_result_t<F>>, optional>, "or_else: the function returns this optional");
         if (has_value_) return *this;
-        return f();
+        return static_cast<F&&>(f)();
+    }
+    template<class F>
+        requires (is_invocable_v<F> && is_move_constructible_v<T>)
+    constexpr optional or_else(F&& f) && {
+        static_assert(is_same_v<remove_cvref_t<invoke_result_t<F>>, optional>, "or_else: the function returns this optional");
+        if (has_value_) return static_cast<optional&&>(*this);
+        return static_cast<F&&>(f)();
     }
 
+    // The value is made in place from the result of the call ([optional.monadic]/8).
+    template<class F, class V>
+    constexpr optional(__optional_detail::value_of_call, F&& f, V&& v)
+        : value_(std::invoke(static_cast<F&&>(f), static_cast<V&&>(v))), has_value_(true) {}
+
 private:
+    // The value `v` as an argument of the type `A`.
+    template<class A, class F, class V> constexpr auto __then(F&& f, V&& v) const {
+        using U = remove_cvref_t<invoke_result_t<F, A>>;
+        static_assert(__optional_detail::is_optional<U>::value, "and_then: the function returns an optional");
+        if (has_value_) return U(std::invoke(static_cast<F&&>(f), static_cast<V&&>(v)));
+        return U();
+    }
+    template<class A, class F, class V> constexpr auto __mapped(F&& f, V&& v) const {
+        using U = remove_cv_t<invoke_result_t<F, A>>;
+        static_assert(is_object_v<U> && !is_array_v<U> && !is_same_v<U, in_place_t> && !is_same_v<U, nullopt_t>,
+                      "transform: the function returns a value");
+        if (!has_value_) return optional<U>();
+        return optional<U>(__optional_detail::value_of_call(), static_cast<F&&>(f), static_cast<V&&>(v));
+    }
+
     // Into a disengaged *this only. The slot's address is the real one,
     // never a user `T::operator&` (#2765).
     template<class... Args> constexpr void __construct(Args&&... args) {
@@ -338,9 +374,9 @@ constexpr void swap(optional<T>& lhs, optional<T>& rhs) noexcept(noexcept(lhs.sw
 template<class T>
 constexpr optional<decay_t<T>> make_optional(T&& v) { return optional<decay_t<T>>(static_cast<T&&>(v)); }
 template<class T, class... Args>
-constexpr optional<T> make_optional(Args&&... args) { return optional<T>(T(static_cast<Args&&>(args)...)); }
+constexpr optional<T> make_optional(Args&&... args) { return optional<T>(in_place, static_cast<Args&&>(args)...); }
 template<class T, class U, class... Args>
-constexpr optional<T> make_optional(initializer_list<U> il, Args&&... args) { return optional<T>(T(il, static_cast<Args&&>(args)...)); }
+constexpr optional<T> make_optional(initializer_list<U> il, Args&&... args) { return optional<T>(in_place, il, static_cast<Args&&>(args)...); }
 
 // https://en.cppreference.com/w/cpp/utility/optional/hash
 template<class T> struct hash;

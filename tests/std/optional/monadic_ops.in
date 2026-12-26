@@ -1,7 +1,4 @@
 // `optional::and_then` / `or_else` / `transform`.
-// V1 departure: single non-ref-qualified overload (cpplet picker
-// fails on 4-way ref-qualified set, CB-162). Same-type constraint:
-// F must preserve T (no decltype deduction, CB-152).
 
 #include <optional>
 
