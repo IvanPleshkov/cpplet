@@ -525,8 +525,12 @@ bool assignment_provably_ill_formed(SymbolTable& st, const Node& e, const Scope*
 
 // A selected call's braced argument is provably ill-formed (including
 // narrowing). Null means valid or not yet decidable; shared with SFINAE.
+inline constexpr const char* kNoConstructorForList = "no viable constructor for the initializer list";
 const char* call_braced_initialization_error(SymbolTable& st,
                                              const Node& call, Scope* scope);
+
+// Is `type` a std::initializer_list, through any alias?
+bool is_initializer_list(const Node& type, SymbolTable& st, const Scope* scope);
 
 // `object.operator->()`, placed at `at`: what `object->m` calls first where `object` is of a
 // class type ([over.ref]/1).

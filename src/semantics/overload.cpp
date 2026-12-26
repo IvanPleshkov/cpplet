@@ -2467,9 +2467,9 @@ int probe_bind_score(const ProbeRefShape& p, const ProbeRefShape& a) {
     if (p.is_ref) {
         // `const T&` binds anything, but always loses to an exact
         // `T&&` / `T&` match; plain `T&` needs a modifiable lvalue.
-        if (p.is_const) return 1;
-        if (!arg_is_lvalue || a.is_const) return -1;
-        return 0;
+        if (p.is_const && !p.is_volatile) return 1;
+        if (!arg_is_lvalue || (a.is_const && !p.is_const)) return -1;
+        return p.is_const ? 2 : p.is_volatile ? 1 : 0;
     }
     // By-value parameter — one copy away from any argument.
     return 1;
@@ -12807,6 +12807,33 @@ bool takes_a_deleted_copy(const Declaration& d, const std::vector<const Node*>& 
                           const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope,
                           const PickResult* pick = nullptr);
 
+// [dcl.init.string]: an array of characters from a literal of their kind, which is not longer. A literal without a prefix
+// initializes one of `char`, `signed char` or `unsigned char`, and `u8"a"` one of `char8_t` too.
+ListConversion string_initializes(const Node& literal, const Node& array, SymbolTable& st, const Scope* scope,
+                                  const InstanceRegistry* registry) {
+    ListConversion result;
+    result.known = false;
+    const Node* const of = array.children.empty() || !array.children[0]
+        ? nullptr : list_type_core(array.children[0].get(), st, scope, registry);
+    if (!of || !literal.ud_suffix.empty() || of->kind == NodeKind::ArrayType) return result;   // `char a[2][3]` may elide braces
+    std::int64_t extent = -1;
+    if (array.children.size() > 1 && array.children[1]) {
+        const auto bound = semantics::nttp_value(*array.children[1], st.target_info());
+        if (!bound || *bound < 0) return result;
+        extent = *bound;
+    }
+    const NodePtr type = string_literal_array_type(literal);
+    const Node& unit = *type->children[0]->children[0];
+    const auto from = semantics::int_kind_of(unit), to = semantics::int_kind_of(*of);
+    const bool matches = from == to
+        || (from == target::IntKind::Char && (to == target::IntKind::SChar || to == target::IntKind::UChar))
+        || (from == target::IntKind::Char8 && (to == target::IntKind::Char || to == target::IntKind::UChar));
+    if (of->kind != NodeKind::BuiltinType) return result;
+    result.known = true;
+    if (matches && (extent < 0 || type->children[1]->int_value <= extent)) result.rank = kRankExact;
+    return result;
+}
+
 ListConversion list_conversion(const Node& list, const Node& target,
                                SymbolTable& st, const Scope* scope,
                                const Scope* target_scope,
@@ -12902,24 +12929,35 @@ ListConversion list_conversion(const Node& list, const Node& target,
     const Node* core = list_type_core(t, st, target_scope, registry);
     if (!core) return unknown;
     t = core;
-    auto element = [&](const Node& arg, const Node& declared_type,
+    // `T x{("ab")}` is string initialization as `T x{"ab"}` is.
+    const auto literal_or_self = [](const Node* clause) {
+        const Node* const bare = clause ? ast_helpers::peel_parens(clause) : nullptr;
+        return bare && bare->kind == NodeKind::StringLit ? bare : clause;
+    };
+    auto element = [&](const Node& clause, const Node& declared_type,
                        const Scope* ps) -> ListConversion {
+        const Node& arg = *literal_or_self(&clause);
         // A `const` alias of a decltype may stand for a reference, so nothing
         // below looks through it.
         const Node* spelled = peel_type_alias_chain(&declared_type, st, ps, registry);
-        while (spelled && spelled->kind == NodeKind::QualifiedType && !spelled->children.empty())
+        bool qualified = false;
+        while (spelled && spelled->kind == NodeKind::QualifiedType && !spelled->children.empty()) {
+            qualified = true;
             spelled = peel_type_alias_chain(spelled->children[0].get(), st, ps, registry);
+        }
         const NodePtr denoted = spelled ? type_a_decltype_denotes(*spelled, st, ps) : nullptr;
-        const Node& param = denoted ? *denoted : declared_type;
+        // `const` on an alias of a reference is ignored ([dcl.ref]/1).
+        const Node& param = denoted ? *denoted
+            : qualified && spelled && spelled->kind == NodeKind::ReferenceType ? *spelled : declared_type;
         if (arg.kind == NodeKind::InitList)
             return list_conversion(arg, param, st, scope, ps, registry);
         const Node* parameter_core = list_type_core(&param, st, ps, registry);
-        // `char a[3] = "ab"` is string initialization, not judged here; a
-        // reference to an array binds the literal ([dcl.init.ref]/5).
+        // `char a[3] = "ab"` is string initialization; a reference to an
+        // array binds the literal ([dcl.init.ref]/5).
         const Node* declared = peel_type_alias_chain(&param, st, ps, registry);
         if (arg.kind == NodeKind::StringLit && parameter_core && parameter_core->kind == NodeKind::ArrayType
             && !(declared && declared->kind == NodeKind::ReferenceType))
-            return unknown;
+            return string_initializes(arg, *parameter_core, st, ps, registry);
         // A function template-id or an overloaded name converts to a pointer
         // to function by [over.over], as at a parameter: `{a1, a3<int>}`.
         // Only a match decides here; a mismatch keeps the reading below.
@@ -12936,6 +12974,10 @@ ListConversion list_conversion(const Node& list, const Node& target,
         // `[&] { return a; }()` with a parameter `auto a` has a type in an instance.
         if (!source || type_awaits_arguments(*source, st, scope) || tree_has_dependent_name_ref(*source))
             return unknown;
+        // `typename Bad<T>::type& r` of a class without that member: the error is there.
+        if (const Node* const named = list_type_core(source.get(), st, scope, registry);
+            named && (named->kind == NodeKind::NameRef || named->kind == NodeKind::QualifiedName)
+            && !class_of(*named, scope) && !enum_decl_of_type_node(named, false, st, scope)) return unknown;
         const Node* a = source.get();
         const Node* p = &param;
         by_value_param_views(a, p, st, scope, ps);
@@ -13066,14 +13108,14 @@ ListConversion list_conversion(const Node& list, const Node& target,
         result.rank = kRankExact;
         std::size_t count = 0;
         while (pos < clauses.children.size() && (!extent || count < static_cast<std::size_t>(*extent))) {
-            const Node* arg = clauses.children[pos].get();
+            const Node* arg = literal_or_self(clauses.children[pos].get());
             if (!arg || arg->kind == NodeKind::PackExpansion || arg->kind == NodeKind::DesignatedInit)
                 return unknown;
-            // String initialization and class-aggregate appertainment have
-            // separate rules; an unmodelled clause never proves excess.
-            if (arg->kind == NodeKind::StringLit) return unknown;
+            // `char a[2] = {"a"}`; an unmodelled clause never proves excess.
+            const bool string = arg->kind == NodeKind::StringLit;
+            if (string && elem->kind != NodeKind::ArrayType) return unknown;
             ListConversion next;
-            if (elem->kind == NodeKind::ArrayType && arg->kind != NodeKind::InitList) {
+            if (elem->kind == NodeKind::ArrayType && arg->kind != NodeKind::InitList && !string) {
                 const std::size_t before = pos;
                 next = self(self, *elem, array_scope, clauses, pos);
                 if (pos == before) return unknown;
@@ -13136,7 +13178,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
         ListConversion result;
         result.rank = kRankUserConversion;
         for (const Part& part : elements) {
-            const Node* arg = pos < list.children.size() ? list.children[pos].get() : nullptr;
+            const Node* arg = pos < list.children.size() ? literal_or_self(list.children[pos].get()) : nullptr;
             if (pos < list.children.size() && (!arg || arg->kind == NodeKind::DesignatedInit || arg->kind == NodeKind::PackExpansion))
                 return unknown;
             if (!arg && part.has_initializer) continue;
@@ -13239,7 +13281,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
             }
         }
         if ((designated && !cls->bases.empty())
-            || (body->keyword_id == KeywordId::Union && (designated || list.children.empty()))
+            || (body->keyword_id == KeywordId::Union && (designated ? list.children.size() != 1 : list.children.empty()))
             || has_anonymous(*body))
             return unknown;
         if (list.children.size() == 1 && list.children[0]
@@ -13280,8 +13322,11 @@ ListConversion list_conversion(const Node& list, const Node& target,
             const Node* member = fields[i]->ast_node;
             if (!member || member->children.empty() || !member->children[0])
                 return unknown;
-            if (!clause[i] && member->children.size() >= 3)
-                continue; // default member initializer
+            if (!clause[i] && (member->children.size() >= 3 || body->keyword_id == KeywordId::Union))
+                continue; // default member initializer, or another member of the union
+            if (const Node* const r = clause[i] ? nullptr
+                    : peel_type_alias_chain(member->children[0].get(), st, fields[i]->owning_scope, registry);
+                r && r->kind == NodeKind::ReferenceType) return ListConversion{};   // as in `parts`
             Node empty;
             empty.kind = NodeKind::InitList;
             const Node* arg = clause[i] ? clause[i] : &empty;
@@ -40231,6 +40276,10 @@ const char* explicit_list_constructor_error(const Node& list, const Node& target
         ? "the chosen constructor is explicit in copy-list-initialization" : nullptr;
 }
 
+bool is_initializer_list(const Node& type, SymbolTable& st, const Scope* scope) {
+    return initializer_list_element(type, st, scope, st.instance_registry()) != nullptr;
+}
+
 // List narrowing is checked after overload selection. In an unevaluated
 // immediate context it invalidates the expression, rather than selecting
 // a worse overload which happens to avoid the narrowing conversion.
@@ -40264,7 +40313,7 @@ const char* call_braced_initialization_error(SymbolTable& st,
         if (made.known && made.error && !(type.kind == NodeKind::ReferenceType && made.error == kExplicitListCtor))
             return made.error;
         return construction_provably_ill_formed(st, call, scope)
-            ? "no viable constructor for the initializer list" : nullptr;
+            ? kNoConstructorForList : nullptr;
     }
     bool has_braces = false;
     for (const auto& arg : args.children)

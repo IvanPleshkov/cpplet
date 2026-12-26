@@ -58,3 +58,4 @@
       (IntConst 9)
       (IntConst 8)))
   (Entry main))
+<unknown>:25:17: error: no initialization of 'D' from this initializer

@@ -2729,6 +2729,8 @@ struct Module {
         // (`ReachWalker::instantiated_only`); surviving the drop is no proof,
         // it keeps every body the executor might enter.
         bool needs_use_proof = false;
+        // Not where another error is reported for the line: it says more.
+        bool unless_reported = false;
     };
     std::vector<UntypedSite> strict_untyped_sites;
     // #2300 T7d-2a review r2 — the one-sided internal check

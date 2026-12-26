@@ -1,0 +1,4 @@
+<unknown>:4:40: error: no initialization of 'A' from this initializer
+<unknown>:5:38: error: no initialization of 'A' from this initializer
+<unknown>:6:42: error: no initialization of 'A' from this initializer
+<unknown>:3:41: error: no initialization of 'A' from this initializer

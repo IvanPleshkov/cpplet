@@ -1,0 +1,35 @@
+<unknown>:22:11: error: no initialization of 'One' from this initializer
+<unknown>:24:10: error: no initialization of 'One' from this initializer
+<unknown>:26:16: error: no initialization of 'One' from this initializer
+<unknown>:27:16: error: no initialization of 'One' from this initializer
+<unknown>:29:39: error: no initialization of 'One' from this initializer
+<unknown>:30:25: error: no initialization of 'One' from this initializer
+<unknown>:31:24: error: no initialization of 'One' from this initializer
+<unknown>:34:8: error: narrowing conversion in a braced argument
+<unknown>:35:11: error: narrowing conversion in a braced argument
+<unknown>:36:8: error: narrowing conversion in a braced argument
+<unknown>:37:12: error: narrowing conversion in a braced argument
+<unknown>:38:8: error: narrowing conversion in a braced argument
+<unknown>:39:8: error: narrowing conversion in a braced argument
+<unknown>:40:21: error: deleted constructor in a braced argument
+<unknown>:41:12: error: deleted constructor in a braced argument
+<unknown>:42:13: error: no initialization of 'Refers' from this initializer
+<unknown>:43:13: error: no initialization of 'Refers' from this initializer
+<unknown>:44:10: error: no initialization of 'One' from this initializer
+<unknown>:45:10: error: no initialization of 'One' from this initializer
+<unknown>:46:16: error: no initialization of 'One' from this initializer
+<unknown>:47:21: error: no initialization of 'One' from this initializer
+<unknown>:48:21: error: no initialization of 'One' from this initializer
+<unknown>:49:10: error: no initialization of 'One' from this initializer
+<unknown>:50:10: error: no initialization of 'One' from this initializer
+<unknown>:51:10: error: no initialization of 'One' from this initializer
+<unknown>:52:12: error: narrowing conversion in a braced argument
+<unknown>:53:15: error: narrowing conversion in a braced argument
+<unknown>:57:24: error: no initialization of the array from this initializer
+<unknown>:58:14: error: no initialization of 'Refers' from this initializer
+<unknown>:59:12: error: no initialization of 'Text' from this initializer
+<unknown>:60:12: error: no initialization of 'Text' from this initializer
+<unknown>:61:12: error: no initialization of 'Wide' from this initializer
+<unknown>:62:24: error: no initialization of 'Text' from this initializer
+<unknown>:15:52: error: narrowing conversion in a braced argument
+<unknown>:17:42: error: no initialization of 'One' from this initializer

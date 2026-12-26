@@ -2203,17 +2203,23 @@ int Compiler::run_pipeline(Stage stop) {
         && (!module->class_into_scalar_sites.empty() || !module->deferred_error_sites.empty())) {
         std::unordered_set<const ir::Function*> live;
         for (const auto& f : module->functions) live.insert(f.get());
-        for (const auto* sites : {&module->class_into_scalar_sites,
-                                  &module->deferred_error_sites})
-            for (const auto& site : *sites) {
-                if (site.fn && !live.count(site.fn)) continue;
+        const auto report = [&](const std::vector<ir::Module::UntypedSite>& sites, bool unless_reported) {
+            for (const auto& site : sites) {
+                if (site.unless_reported != unless_reported || (site.fn && !live.count(site.fn))) continue;
                 DiagnosticLocation loc;
                 loc.line = site.line;
                 loc.column = site.column;
                 loc.tu_index = site.tu_index;
+                const auto& said = diagnostics_.entries();
+                if (unless_reported && std::any_of(said.begin(), said.end(), [&](const Diagnostic& d) {
+                        return d.location.line == loc.line && d.location.tu_index == loc.tu_index; })) continue;
                 diagnostics_.error(loc, site.text);
                 body_error_reported = true;
             }
+        };
+        report(module->class_into_scalar_sites, false);
+        report(module->deferred_error_sites, false);
+        report(module->deferred_error_sites, true);
     }
 
     // CPPLET_UNTYPED_STRICT=1 (C6 arming knob, docs/design/

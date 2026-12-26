@@ -1,0 +1,13 @@
+// [class.base.init]/9: the default member initializers that a used constructor of an instance uses are checked.
+struct A { int* p; };
+template <class T> struct Implicit { A a{T()}; };
+template <class T> struct Written { A a{T()}; Written() {} };
+template <class T> struct ByOne { A a{T()}; ByOne() {} ByOne(int) : a{} {} };
+template <class T> struct Defaulted { A a{T()}; Defaulted() = default; };
+int main() {
+    Implicit<double> a;
+    Written<double> b;
+    ByOne<double> c;
+    Defaulted<double> d;
+    return 42;
+}

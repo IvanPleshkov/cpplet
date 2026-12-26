@@ -530,6 +530,10 @@ void validate_selected_exception_specs(const Node& root, Diagnostics& diag, Symb
 // Does `n` ask a type trait of the compiler (`__is_constructible(T)`)?
 bool holds_type_trait(const Node& n);
 
+// Is the call operator of the lambda a template: has it a template parameter list, or a parameter
+// declared with a placeholder?
+bool is_generic_lambda(const Node& lambda);
+
 // The NoexceptSpec child of a function-like node, or null.
 const Node* exception_spec_of(const Node& fn);
 

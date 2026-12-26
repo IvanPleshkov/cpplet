@@ -7,7 +7,7 @@
 // #1051 C5 gate with the same "has a type" question: the `Other` value
 // was elided into `Base::a` and the program returned 50.
 //
-// Exit 1 = the Placeholder was reached.
+// Exit 1 = the program is refused before it runs.
 struct Other { int q; int r; };
 Other g{9, 8};
 struct Base { int a; int b; };

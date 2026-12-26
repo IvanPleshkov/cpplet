@@ -1,0 +1,22 @@
+// [class.base.init]/9, /10, [temp.inst]/3: a constructor of an instance uses the default member initializers of the members
+// that it does not initialize itself; one that no used constructor uses is not looked at.
+struct A { int* p; };
+int n;
+template <class T> struct Implicit { A a{&n}; T t = 1; };
+template <class T> struct Never { A a{T()}; Never() : a{&n} {} };
+template <class T> struct ByOne { A a{T()}; ByOne() {} ByOne(int) : a{&n} {} };
+template <class T> struct Delegates { A a{T()}; Delegates(int) : a{} {} Delegates() : Delegates(1) {} };
+template <class T> struct Copies { A a{T()}; Copies(int*) : a{&n} {} Copies(const Copies&) = default; };
+int main() {
+    Implicit<int> i;
+    if (i.a.p != &n || i.t != 1) return 50;
+    Never<double> never;
+    if (never.a.p != &n) return 51;
+    ByOne<double> one(1);
+    if (one.a.p != &n) return 52;
+    Delegates<double> delegates;
+    if (delegates.a.p) return 53;
+    Copies<double> c(&n), copy(c);
+    if (copy.a.p != &n) return 54;
+    return 42;
+}

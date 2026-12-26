@@ -5979,8 +5979,9 @@ bool mentions_auto(const Node& t) {
     return false;
 }
 
-// A lambda whose call operator is a template: an explicit template
-// parameter list, or a parameter declared with a placeholder.
+}  // namespace
+
+// See fold_constants.h.
 bool is_generic_lambda(const Node& lambda) {
     for (const auto& c : lambda.children) {
         if (!c) continue;
@@ -5995,6 +5996,8 @@ bool is_generic_lambda(const Node& lambda) {
     }
     return false;
 }
+
+namespace {
 
 // Replace each decidable NoexceptExpr under `n` with its BoolLit.
 // Returns true when anything changed. `dep` names what the enclosing

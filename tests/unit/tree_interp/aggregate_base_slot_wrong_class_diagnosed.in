@@ -10,10 +10,9 @@
 // the program RAN and returned 50 where clang rejects it outright
 // ("no viable conversion from 'Other' to 'int'").
 //
-// Exit 1 = the interpreter reached the Placeholder; the program is
-// expected never to return a value of its own. Pinned on the reason
-// text, which names the SLOT's base and the element's class — the two
-// halves of the decision that was being made wrong.
+// Exit 1 = the program is refused before it runs (#2828,
+// src/ir/initializer_check.cpp); it was refused first by a Placeholder
+// that named the SLOT's base and the element's class, when it ran.
 //
 // This is the DECLARATION route (`emit_class_aggregate_assigns`);
 // aggregate_base_slot_wrong_class_prvalue_diagnosed is the prvalue

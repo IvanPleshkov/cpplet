@@ -1,0 +1,78 @@
+// [dcl.init.aggr], [dcl.init.list]/7: the valid neighbours of element_not_made_from_its_clause_diagnosed: constants that
+// fit, elided braces, conversions of a class, an element made in place, a parenthesized list, which may narrow.
+struct P { int i; double d; };
+struct Small { char c; };
+struct Uns { unsigned u; };
+struct Flt { float f; };
+struct One { int tag; };
+struct Above : One { int k; };
+struct Nested { One a; int b[2]; One c; };
+struct Text { char s[4]; const char* p; };
+struct Refers { const int& r; int (&a)[2]; int&& x; };
+struct Member { int n = 3; int k = n + 1; };
+struct NoCopy { int v; NoCopy(int n) : v(n) {} NoCopy(const NoCopy&) = delete; };
+struct InPlace { NoCopy a; int k; };
+struct NoDefault { NoDefault(int) {} };
+struct Has { NoDefault d = 1; int k; };
+struct Number { operator int() const { return 7; } };
+struct ToOne { operator One() const { return {5}; } };
+struct Fn { int (*f)(int); int n; };
+struct Bits { int a : 4; unsigned b : 3; };
+struct Private {
+    int get() const { return v; }
+    static Private make() { return {4}; }
+    static Private one;
+private:
+    int v;
+    Private(int n) : v(n) {}
+};
+Private Private::one{6};
+template <class... T> struct All : T... {};
+template <int N> Small small() { return {N}; }
+template <class T> struct Box { T t; };
+template <class T> Box<T> boxed(double d) { return {static_cast<T>(d)}; }
+template <class T> One never(T* p) { return {p}; }
+template <class T> int chosen(T t) {
+    if constexpr (sizeof(T) == sizeof(int)) { One o{t}; return o.tag; } else { return 9; }
+}
+int twice(int x) { return 2 * x; }
+
+int main() {
+    const int k = 65;
+    constexpr double whole = 1.5;
+    short s = 3;
+    P a{k, 2};
+    Small b{k}, c{'a' + 1}, d = small<66>();
+    Uns e{sizeof(int)}, f{k};
+    Flt g{whole}, h{1};
+    if (a.i + b.c + c.c + d.c != 65 + 65 + 98 + 66 || e.u != 4 || f.u != 65 || g.f + h.f != 2.5f) return 50;
+    One i(2.5), j{s};
+    Above l{1, 2}, m{{1}, 2};
+    Nested n{1, 2, 3, 4}, o{{1}, {2, 3}, {4}}, p{One{1}, {2}, 4};
+    if (i.tag + j.tag != 5 || l.tag + l.k != m.tag + m.k || n.c.tag + o.c.tag + p.c.tag != 12) return 51;
+    Text q{"abc", "de"}, r{{'a', 'b'}, nullptr}, t("ab", 0);
+    if (q.s[2] != 'c' || q.p[1] != 'e' || r.s[1] != t.s[1] || t.p) return 52;
+    int arr[2] = {1, 2};
+    Refers u{3, arr, 4};
+    if (u.r + u.a[1] + u.x != 9) return 53;
+    Member v{}, w{1}, x{.k = 5};
+    if (v.k + w.k + x.n != 9) return 54;
+    InPlace y{1, 2}, z{NoCopy(3), 4};
+    Has has{};
+    if (y.a.v + z.a.v != 4 || has.k != 0) return 55;
+    P aa{Number(), 1};
+    Nested ab{ToOne(), {1}};
+    if (aa.i != 7 || ab.a.tag != 5 || ab.c.tag != 0) return 56;
+    Fn ac{twice, 1}, ad{[](int n) { return n + 1; }, 2};
+    Bits ae{3, 5};
+    if (ac.f(ac.n) + ad.f(ad.n) != 5 || ae.a + ae.b != 8) return 57;
+    if (Private::make().get() + Private::one.get() != 10) return 58;
+    All<One, Small> af{{1}, {'b'}};
+    if (af.tag != 1 || af.c != 'b' || boxed<int>(2.5).t != 2 || chosen(3) + chosen('a') != 12) return 59;
+    One* ag = new One[2]{{1}, {2}};
+    One ah[] = {1, One(2), {3}};
+    One ai = ah[2], aj{ai};
+    if (ag[1].tag + ah[1].tag + aj.tag != 7) return 60;
+    delete[] ag;
+    return 42;
+}

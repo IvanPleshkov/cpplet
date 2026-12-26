@@ -394,6 +394,8 @@ void record_unrelated_class_slots(
 // there (destructor_check.cpp). `declaration_of`: that of a variable.
 void record_invalid_destructions(
     Module& m, SymbolTable& st, const std::function<const Declaration*(const ::Node&)>& declaration_of);
+// #2828 -- and for each initializer that a class or an array is not made from (initializer_check.cpp).
+void record_ill_formed_initializers(Module& m, SymbolTable& st, const ::Node& root);
 // #3141 — [class.temporary]/6 and /4: of the temporaries a reference
 // declaration's initialiser materialises, only the one the reference
 // BINDS (or whose subobject it binds) is extended; every other one —
@@ -1224,6 +1226,7 @@ public:
             *module_, [this](const Class* c) { return origin_unproven(c); });
         record_invalid_destructions(
             *module_, st_, [this](const Node& n) { return access_declaration_of(n); });
+        record_ill_formed_initializers(*module_, st_, root);
         verify_class_into_scalar_stores();     // always on — a class
                                                // object stored into a
                                                // non-class slot is an

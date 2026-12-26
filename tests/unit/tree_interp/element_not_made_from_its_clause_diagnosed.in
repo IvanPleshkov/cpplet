@@ -1,0 +1,64 @@
+// [dcl.init.aggr]/4, /5, [dcl.init.list]/3: each element of an aggregate is copy-initialized from its clause, without a
+// narrowing conversion within braces, or from `{}` where it has none.
+struct P { int i; double d; };
+struct Small { char c; };
+union U { int i; double d; };
+struct NoDefault { int v; NoDefault() = delete; NoDefault(int n) : v(n) {} };
+struct WithoutDefault { int k; NoDefault d; };
+struct TwoOf { NoDefault d[2]; };
+struct Refers { int n; int& r; };
+struct One { int tag; };
+struct Above : One { int k; };
+struct Text { char t[3]; int after; };
+struct Wide { wchar_t t[4]; };
+template <class T> struct Box { T t; };
+template <class T> Box<T> boxed(double d) { return {d}; }
+template <class T> void unused(T* p) { One o{p}; }
+template <class T> void used(T p) { One o{p}; }
+
+double dv = 3.5;
+long long iv = 3;
+int n = 0;
+One global{&n};
+struct Holds {
+    One o{&n};
+    One p, q;
+    Holds() : p{&n},
+              q(&n) {}
+};
+struct Derived : One { Derived() : One{&n} {} };
+One returned() { return {&n}; }
+void defaulted(One o = {&n});
+
+int main() {
+    P a{dv};
+    P b = {1, iv};
+    P c{.d = iv};
+    Small d{1000};
+    U e{.d = iv};
+    U f{dv};
+    WithoutDefault i{1};
+    TwoOf j{{NoDefault(1)}};
+    Refers k{1};
+    Refers l{1, 2};
+    One m(&n);
+    One o{&n};
+    One q = One(&n);
+    One* r = new One(&n);
+    One* s = new One{&n};
+    One t("a");
+    One u(1, 2);
+    One v{1, 2};
+    Above w{{dv}, 2};
+    Box<int> x{dv};
+    boxed<int>(1);
+    used(1);
+    used(&n);
+    One* z = new One[2]{{1}, {&n}};
+    Refers aa{.n = 1};
+    Text ab{"abc", 1};
+    Text ac{L"a", 1};
+    Wide ad{"a"};
+    Text* ae = new Text{"long"};
+    return 42;
+}
