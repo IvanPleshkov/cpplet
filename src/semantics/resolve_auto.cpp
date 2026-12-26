@@ -1810,6 +1810,19 @@ bool names_body_local_type(const Node& n, const LocalTypeSet& types) {
     return false;
 }
 
+// Does `type` name the closure class of a lambda in `body`?
+bool names_closure_of(const Node& type, const Node& body) {
+    if (type.kind == NodeKind::NameRef && !type.text.empty() && type.text.rfind("__lambda", 0) == 0) {
+        const std::function<bool(const Node&)> holds = [&](const Node& n) {
+            return (n.kind == NodeKind::LambdaExpr && n.text == type.text)
+                || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && holds(*c); });
+        };
+        return holds(body);
+    }
+    return std::any_of(type.children.begin(), type.children.end(),
+                       [&](const NodePtr& c) { return c && names_closure_of(*c, body); });
+}
+
 // The body-local alias a NameRef denotes, or null.
 const LocalAlias* body_local_alias_for(const Node& nr,
                                        const LocalAliasSet& s) {
@@ -2351,11 +2364,12 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
     if (!inferred) return false;
     if (in_template) {
         // `auto f() { enum E { a }; return a; }`: every specialization has an
-        // `E` of its own ([temp.spec.general]/2), so each deduces its own.
+        // `E` of its own ([temp.spec.general]/2), so each deduces its own; so has it
+        // a closure ([expr.prim.lambda.closure]/1).
         LocalAliasSet aliases;
         LocalTypeSet types;
         collect_body_local_aliases(*fd.children[3], aliases, types);
-        if (names_body_local_type(*inferred, types)) return false;
+        if (names_body_local_type(*inferred, types) || names_closure_of(*inferred, *fd.children[3])) return false;
     }
     fd.children[0] = std::move(inferred);
     st.deduced_returns.insert(&fd);

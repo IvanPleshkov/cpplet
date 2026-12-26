@@ -2400,6 +2400,7 @@ long g_picks_without_a_verdict = 0;
 // How often a `decltype` in an argument had no type yet: `W<decltype(v)>` of a
 // capture `[v = f(x)]` before the call is resolved.
 long g_arguments_without_a_type = 0;
+thread_local bool g_closures_are_of_the_pattern = false;
 
 // `enclosing` (optional): the class a member template is named through, in
 // which its patterns are read (#3262). A pick that waits for the arguments
@@ -6211,7 +6212,8 @@ bool constant_of_dependent_value(const Node& n) {
     if (!v || v->kind != NodeKind::VarDecl || v->children.size() < 3 || !v->children[2] || depth > 16
         || !declared_in_template(*n.resolved_decl)) return false;
     const std::function<bool(const Node&)> depends = [&](const Node& e) {
-        if (e.kind == NodeKind::SizeofExpr && names_variable_of_dependent_type(e)) return true;
+        // A lambda in a template has another type in each instance ([expr.prim.lambda.closure]/1).
+        if (e.kind == NodeKind::LambdaExpr || (e.kind == NodeKind::SizeofExpr && names_variable_of_dependent_type(e))) return true;
         return std::any_of(e.children.begin(), e.children.end(),
                            [&](const NodePtr& c) { return c && depends(*c); });
     };
@@ -6403,7 +6405,8 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
         const std::function<bool(const Node&)> holds_open_type = [&](const Node& t) {
             if (t.kind == NodeKind::DecltypeExpr)
                 return has_unresolved_decltype_argument(t, st, nested, nullptr);
-            if (t.kind == NodeKind::NameRef && !t.resolved_decl) {
+            if (t.kind == NodeKind::NameRef
+                && (!t.resolved_decl || (g_closures_are_of_the_pattern && t.text.substr(0, 8) == "__lambda"))) {
                 ++g_arguments_without_a_type;
                 return true;
             }
@@ -9338,6 +9341,9 @@ MemberConstant member_constant_of_instance(const Node& expr,
 
 long variable_picks_without_a_verdict() { return g_picks_without_a_verdict; }
 long arguments_without_a_type() { return g_arguments_without_a_type; }
+ClosuresAreOfThePattern::ClosuresAreOfThePattern()
+    : outer_(std::exchange(g_closures_are_of_the_pattern, true)) {}
+ClosuresAreOfThePattern::~ClosuresAreOfThePattern() { g_closures_are_of_the_pattern = outer_; }
 void note_argument_without_a_type() { ++g_arguments_without_a_type; }
 bool holds_an_operand(const Node& n) {
     return n.kind == NodeKind::NoexceptExpr || n.kind == NodeKind::RequiresExpr

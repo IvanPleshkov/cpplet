@@ -1,0 +1,38 @@
+// `std::vector<decltype(x)>` with `auto x = f();` in a template: known in the instance only.
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <utility>
+#include <vector>
+
+template <class T> int vector(T t) { auto x = t + 1; std::vector<decltype(x)> v; v.push_back(x); v.push_back(x); return v.size() * v[0]; }
+template <class T> int element(const T& t) { auto x = t[0]; std::vector<decltype(x)> v(2, x); return v.size() * v[1]; }
+template <class T> int iterator(const T& t) { auto i = t.begin(); std::pair<decltype(i), int> p(i, 21); return *p.first + p.second; }
+template <class T> int map(T t) { auto x = t; std::map<decltype(x), decltype(x)> m; m[x] = x; return m.begin()->second; }
+template <class F> int optional(F f) { auto x = f(); std::optional<decltype(x)> o; o = x; return *o; }
+template <class T> int deleter() {
+    int k = 0;
+    { auto d = [](int* p) { *p = sizeof(T); }; std::unique_ptr<int, decltype(d)> p(&k, d); }
+    return k;
+}
+template <class T> int comparison() {
+    auto more = [](T a, T b) { return a > b; };
+    std::set<T, decltype(more)> s{1, 3, 2};
+    return *s.begin();
+}
+template <class T> int function() { auto l = [](T x) { return x * 2; }; std::function<T(T)> f = l; return f(21); }
+
+int main() {
+    if (vector(20) != 42) return 50;
+    std::vector<int> a{21};
+    if (element(a) != 42) return 51;
+    if (iterator(a) != 42) return 52;
+    if (map(42) != 42) return 53;
+    if (optional([] { return 42; }) != 42) return 54;
+    if (deleter<int>() != 4 || deleter<char>() != 1) return 55;
+    if (comparison<int>() != 3 || comparison<char>() != 3) return 56;
+    if (function<int>() != 42 || function<long>() != 42) return 57;
+    return 42;
+}

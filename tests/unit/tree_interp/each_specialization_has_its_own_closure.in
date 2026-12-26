@@ -1,0 +1,64 @@
+// [expr.prim.lambda.closure]/1: the type of a lambda-expression is unique. Each specialization of a
+// template has its own, also where the lambda does not name the parameter.
+template <class F> int count(F) { static int n = 0; return ++n; }
+template <class F> struct Tag { static inline int n = 0; static int call() { return F()(); } };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+template <class T> int called() { return count([] { return 1; }); }
+template <class T> int generic() { return count([](auto x) { return x; }); }
+template <class T> int with_a_capture() { int k = 0; return count([k] { return k; }); }
+template <int N> int of_a_number() { return count([] { return 1; }); }
+int abbreviated(auto) { return count([] { return 1; }); }
+template <class T> auto returned() { return [] { return 1; }; }
+template <class T> int of_a_local() { auto l = [] { return 1; }; return ++Tag<decltype(l)>::n; }
+template <class T> int behind_an_alias() { auto l = [] { return 1; }; using X = decltype(l); return ++Tag<X>::n; }
+template <class T> int calls_it() { auto l = [] { return (int)sizeof(T); }; return Tag<decltype(l)>::call(); }
+template <class T> int its_static() { static auto l = [] { static int n = 0; return ++n; }; return l(); }
+template <class T> constexpr auto variable = [] { return 1; };
+template <class T> struct Class {
+    int in_an_initializer = count([] { return 1; });
+    static constexpr auto member = [] { return 1; };
+    int function() { return count([] { return 1; }); }
+    auto returned() { return [] { return 1; }; }
+    template <class U> auto of_two() { return [] { return 1; }; }
+};
+struct Plain { template <class U> auto returned() { return [] { return 1; }; } };
+template <class T> int nested() { return [] { return count([] { return 1; }); }(); }
+int in_a_generic_lambda() {
+    auto g = [](auto) { return count([] { return 1; }); };
+    g(1);
+    return g('a') * 10 + g(1);
+}
+
+template <int (*f)()> int often() { f(); f(); return f(); }
+
+int main() {
+    if (often<called<int>>() != 3 || called<char>() != 1) return 50;
+    if (often<generic<int>>() != 3 || generic<char>() != 1) return 51;
+    if (often<with_a_capture<int>>() != 3 || with_a_capture<char>() != 1) return 52;
+    if (often<of_a_number<0>>() != 3 || of_a_number<1>() != 1) return 53;
+    if (abbreviated(1) != 1 || abbreviated(2) != 2 || abbreviated('a') != 1) return 54;
+    static_assert(!same<decltype(returned<int>()), decltype(returned<char>())>);
+    static_assert(same<decltype(returned<int>()), decltype(returned<int>())>);
+    auto a = returned<int>();
+    auto b = returned<char>();
+    if (same<decltype(a), decltype(b)>) return 55;
+    if (often<of_a_local<int>>() != 3 || of_a_local<char>() != 1) return 56;
+    if (often<behind_an_alias<int>>() != 3 || behind_an_alias<char>() != 1) return 57;
+    if (calls_it<int>() != 4 || calls_it<char>() != 1) return 58;
+    if (often<its_static<int>>() != 3 || its_static<char>() != 1) return 59;
+    if (same<decltype(variable<int>), decltype(variable<char>)>) return 60;
+    if (Class<int>().in_an_initializer != 1 || Class<int>().in_an_initializer != 2
+        || Class<char>().in_an_initializer != 1) return 61;
+    if (same<decltype(Class<int>::member), decltype(Class<char>::member)>) return 62;
+    if (Class<int>().function() != 1 || Class<int>().function() != 2 || Class<char>().function() != 1) return 63;
+    if (same<decltype(Class<int>().returned()), decltype(Class<char>().returned())>
+        || !same<decltype(Class<int>().returned()), decltype(Class<int>().returned())>) return 64;
+    if (same<decltype(Class<int>().of_two<int>()), decltype(Class<int>().of_two<char>())>
+        || same<decltype(Class<int>().of_two<int>()), decltype(Class<char>().of_two<int>())>) return 65;
+    if (same<decltype(Plain().returned<int>()), decltype(Plain().returned<char>())>) return 66;
+    if (often<nested<int>>() != 3 || nested<char>() != 1) return 67;
+    if (in_a_generic_lambda() != 12) return 68;
+    return 42;
+}

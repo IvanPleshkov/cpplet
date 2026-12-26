@@ -5141,7 +5141,8 @@ const Declaration* call_operator_of(const Node& callee, SymbolTable& st, const S
     };
     const Declaration* const d = callee.kind == NodeKind::NameRef ? callee.resolved_decl : nullptr;
     if (usable(d)) return d;
-    if (!d || d->kind != DeclKind::Variable) return nullptr;
+    // `l(2)`, and `T()(2)` with a closure type `T`.
+    if (d ? d->kind != DeclKind::Variable : callee.kind != NodeKind::CallExpr) return nullptr;
     const NodePtr type = infer_unevaluated_type(callee, st, scope);
     const Node* t = type.get();
     while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)

@@ -56,6 +56,19 @@ void note_argument_without_a_type();
 // In a template that is for each instance to say, whatever the names in it are.
 bool holds_an_operand(const Node& n);
 
+// While the instance of a template has no closure classes of its own yet
+// (`synthesize_pack_capture_closures`), a `decltype` that names one has no answer: that is the
+// closure of the pattern.
+struct ClosuresAreOfThePattern {
+    ClosuresAreOfThePattern();
+    ~ClosuresAreOfThePattern();
+    ClosuresAreOfThePattern(const ClosuresAreOfThePattern&) = delete;
+    ClosuresAreOfThePattern& operator=(const ClosuresAreOfThePattern&) = delete;
+
+private:
+    bool outer_;
+};
+
 // Same rewrite, but with the target declarations taken from
 // `decl_sources` instead of from `subtree` itself.
 //

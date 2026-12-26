@@ -2124,20 +2124,6 @@ void align_captures_to_fields(Node& le, const Node& classbody) {
 // (see `bind_capture_types`) so that a lambda nested in another
 // lambda's `operator()` is expanded only after the enclosing lambda's
 // capture fields exist.
-// Does the lambda `le`, written at `enclosing`, name a static local declared around it? No capture says so.
-bool names_static_local_around(const Node& le, const Scope* enclosing) {
-    std::unordered_set<std::string_view> names;
-    for (const Scope* s = enclosing; s && s->kind != ScopeKind::Namespace; s = s->parent)
-        for (const auto& [name, declared] : s->by_name)
-            if (std::any_of(declared.begin(), declared.end(), [](const Declaration* d) { return d->is_static_local; }))
-                names.insert(name);
-    const std::function<bool(const Node&)> named = [&](const Node& n) {
-        return (n.kind == NodeKind::NameRef && names.count(n.text))
-            || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && named(*c); });
-    };
-    return !names.empty() && named(le);
-}
-
 void expand_for_lambda(Node& le, Node& root, Scope* enclosing,
                         SymbolTable& st) {
     if (le.text.empty()) return;
@@ -2152,7 +2138,6 @@ void expand_for_lambda(Node& le, Node& root, Scope* enclosing,
     expand_default_captures(le, classbody, st.scope_for(closure),
                              enclosing, st);
     align_captures_to_fields(le, classbody);
-    if (names_static_local_around(le, enclosing)) st.closures_of_instances.insert(std::string(le.text));
 }
 
 // Wave d13 residue — the `this` a lambda written at `scope` captures
@@ -2630,58 +2615,6 @@ void collect_site_scope_names(const Scope* site_scope,
 }
 }  // namespace
 
-namespace {
-// Is `name`, read in `from`, a member of a class around that is in a template or is a
-// specialization? The closure that all instances share is outside of these classes, where no
-// path leads to the member.
-bool is_member_in_template(const Scope* from, std::string_view name, SymbolTable& st) {
-    const auto declares = [&](const Scope& cls) {
-        if (cls.find_direct(name)) return true;
-        if (!cls.owning_decl) return false;
-        std::vector<Declaration*> inherited;
-        bool ambiguous = false;
-        inherited_members(cls.owning_decl, name, inherited, ambiguous);
-        return !inherited.empty() || uninstantiated_base_member(st, cls.owning_decl, name) != nullptr;
-    };
-    const auto written = [](const Scope& cls) {        // `D` in `struct D`, `D<int>` in `struct D<int>`
-        const Node* const decl = cls.ast_node;
-        return decl && decl->kind == NodeKind::ClassDecl && !decl->children.empty() ? decl->children[0].get() : nullptr;
-    };
-    const Scope* s = from;
-    for (; s; s = s->parent) {
-        if (s->kind != ScopeKind::Class) {
-            if (s->find_direct(name)) return false;
-            continue;
-        }
-        const Node* own = written(*s);
-        if (own && own->kind == NodeKind::TemplateId && !own->children.empty()) own = own->children[0].get();
-        std::vector<std::string_view> path;
-        if (own && own->text == name) return !build_class_path(s, path);     // `D::k` begins with it
-        if (declares(*s)) break;
-    }
-    for (; s; s = s->parent) {
-        const Node* const cls = s->kind == ScopeKind::Class ? written(*s) : nullptr;
-        if (scope_pred::is_template_params(s) || (cls && cls->kind == NodeKind::TemplateId)) return true;
-    }
-    return false;
-}
-bool names_member_in_template(const Node& n, const Scope* from, SymbolTable& st,
-                              const std::function<bool(const Node&)>& hidden) {
-    if (n.kind == NodeKind::NameRef)         // A type of the signature is pinned already.
-        return !n.is_global_qualified && !n.resolved_decl && !hidden(n) && is_member_in_template(from, n.text, st);
-    if (n.kind == NodeKind::QualifiedName && is_global_qualified_name(n)) return false;
-    // `o.x`, `N::x` and the name that a declaration gives are not looked up here.
-    const std::size_t own = n.kind == NodeKind::MemberAccess || n.kind == NodeKind::QualifiedName
-        || n.kind == NodeKind::VarDecl || n.kind == NodeKind::ParamDecl ? 1 : n.children.size();
-    for (std::size_t i = 0; i < n.children.size(); ++i) {
-        const Node* const c = n.children[i].get();
-        if (c && !(c->kind == NodeKind::NameRef && (n.kind == NodeKind::QualifiedName ? i >= own : i == own))
-            && names_member_in_template(*c, from, st, hidden)) return true;
-    }
-    return false;
-}
-}  // namespace
-
 void rewrite_closure_member_refs(const Scope* outer_class_scope,
                                  const Node* params,
                                  const Node& classbody, NodePtr& body,
@@ -2731,13 +2664,6 @@ void rewrite_closure_member_refs(const Scope* outer_class_scope,
         rw.shadowed_refs = &shadowed_refs;
         rw.st = &st;
         rw.rewrite(body);
-    }
-
-    if (qualify_statics) {
-        const auto hidden = [&](const Node& ref) { return shadowed.count(ref.text) || shadowed_refs.count(&ref); };
-        const Node* const op = find_operator_def(const_cast<Node&>(classbody));
-        if (op && names_member_in_template(*op, outer_class_scope, st, hidden))
-            st.closures_of_instances.insert(std::string(site.text));
     }
 }
 
