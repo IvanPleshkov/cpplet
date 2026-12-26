@@ -7540,7 +7540,8 @@ private:
                                     ConvInit init_ctx = ConvInit::Copy,
                                     const Node* operand = nullptr,
                                     const Node* dst_decl = nullptr,
-                                    Function** selected_conversion = nullptr) {
+                                    Function** selected_conversion = nullptr,
+                                    InitCategory cat = InitCategory::AsWritten) {
         if (!expr || !expr->type || !dst) return expr;
         // A `const F&` parameter reaches here typed `Reference(Struct)`;
         // the referent's class owns the conversion operator and `AddrOf`
@@ -7597,8 +7598,8 @@ private:
         // CLASS / reference destination too (`Agg c(s);` with `operator
         // Agg() &&` on an lvalue `s` is P0960 aggregate init, not that
         // function — the r1 parser fold made it reachable here).
-        const int src_category =
-            conversion_source_category(expr.get(), operand ? *operand : src);
+        const int src_category = init_category_is_xvalue(cat)
+            ? 2 : conversion_source_category(expr.get(), operand ? *operand : src);
         auto ref_viable = [&](const Function* m) {
             using RQ = Function::RefQualifier;
             if (m->ref_qualifier == RQ::Lvalue && !m->is_const_method

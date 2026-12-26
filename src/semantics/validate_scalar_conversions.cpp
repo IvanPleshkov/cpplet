@@ -76,7 +76,7 @@ public:
                 initialise(child_at(*member->resolved_decl->ast_node, 0), child_at(n, 1), s, /*copy=*/false);
             break;
         case NodeKind::ReturnStmt:
-            if (returned) initialise(returned, child_at(n, 0), s, /*copy=*/true);
+            if (returned) initialise(returned, child_at(n, 0), s, /*copy=*/true, /*cast=*/false, nullptr, /*moves=*/true);
             break;
         case NodeKind::FuncDef:
             returned = child_at(n, 0);
@@ -149,9 +149,10 @@ private:
         return false;
     }
 
-    // `written_in`: where `type` is written, null for `s`.
+    // `written_in`: where `type` is written, null for `s`. `moves`: `return x;` takes an object with a name
+    // as an rvalue ([expr.prim.id.unqual]/4).
     void initialise(const Node* type, const Node* from, const Scope* s, bool copy, bool cast = false,
-                    const Scope* written_in = nullptr) {
+                    const Scope* written_in = nullptr, bool moves = false) {
         if (!type || !from || !is_scalar(type, written_in ? written_in : s)
             || type_awaits_arguments(*type, st_, written_in ? written_in : s)) return;
         // `long n(m);`, `long n{m};`, `new long(m)`
@@ -186,6 +187,10 @@ private:
         bool undecided = false;
         if (can_construct_type(*type, {of.get()}, st_, written_in ? written_in : s, false, false, copy, &undecided)
             || undecided) return;
+        if (moves && object && from->kind == NodeKind::NameRef && of->kind == NodeKind::ReferenceType) {
+            of->punct_id = PunctuatorId::LogicalAnd;
+            if (can_construct_type(*type, {of.get()}, st_, s, false, false, copy, &undecided) || undecided) return;
+        }
         // Not read: a conversion function that is a template, and `float` as a `_Float32`.
         if (object && (class_may_convert_by_template(*cls, st_) || is_extended_float(*bare_type))) return;
         // The judge asks from outside of the class; a member or a friend may use what is private.

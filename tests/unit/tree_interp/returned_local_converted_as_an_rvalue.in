@@ -1,0 +1,61 @@
+// [expr.prim.id.unqual]/4, [class.copy.elision]/3 - a local object or a
+// parameter named in a return statement is an rvalue there, also for the
+// conversion function that makes the returned value of it.
+struct M { int n = 0; M(int*, int k) : n(k) {} M(const M& o) : n(o.n + 100) {} };
+struct Agg { int n = 0; };
+struct Rv {
+    operator M() && { return M(nullptr, 6); }
+    operator int() && { return 16; }
+    operator Agg() && { return {26}; }
+};
+struct Two {
+    operator M() & { return M(nullptr, 7); }
+    operator M() && { return M(nullptr, 8); }
+    operator int() & { return 17; }
+    operator int() && { return 18; }
+    operator const char*() & { return "a"; }
+    operator const char*() && { return "b"; }
+};
+struct OfConst {
+    operator M() const & { return M(nullptr, 9); }
+    operator M() const && { return M(nullptr, 10); }
+};
+struct Derived : Two {};
+Rv one;
+Two two;
+
+M a() { Rv r; return r; }
+M b(Rv r) { return r; }
+M c(Rv&& r) { return r; }
+M d() { Two t; return t; }
+M e() { Two t; return (t); }
+M f() { const OfConst t; return t; }
+M g(Two t) { if (t.operator int() == 17) return t; return M(nullptr, 1); }
+M h(Two& t) { return t; }
+M i() { static Two t; return t; }
+M j() { return two; }
+M k() { Derived t; return t; }
+int l() { Rv r; return r; }
+int m() { Two t; return t; }
+int n(Two& t) { return t; }
+const char* o() { Two t; return t; }
+Agg p() { Rv r; return r; }
+template <class R, class T> R q(T t) { return t; }
+
+int main() {
+    if (a().n != 6 || b(Rv()).n != 6) return 50;
+    if (c(Rv()).n != 6) return 51;
+    if (d().n != 8 || e().n != 8) return 52;
+    if (f().n != 10) return 53;
+    if (g(Two()).n != 8) return 54;
+    if (h(two).n != 7 || i().n != 7 || j().n != 7) return 55;
+    if (k().n != 8) return 56;
+    if (l() != 16) return 57;
+    if (m() != 18 || n(two) != 17) return 58;
+    if (*o() != 'b') return 59;
+    if (p().n != 26) return 60;
+    if (q<M>(Two()).n != 8 || q<int>(Two()) != 18 || q<M>(Rv()).n != 6) return 61;
+    { auto l = [](Two t) -> M { return t; }; if (l(two).n != 8) return 62; }
+    { auto l = [t = Two()]() mutable -> M { return t; }; if (l().n != 7) return 63; }
+    return 42;
+}

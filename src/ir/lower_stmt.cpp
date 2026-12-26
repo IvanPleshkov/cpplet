@@ -3101,6 +3101,15 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             expr = lower_expr(operand);
         }
         if (expr) report_move_eligible_lvalue_ref_return(operand, *expr);
+        // `return s;` takes the local object as an rvalue ([expr.prim.id.unqual]/4): of the conversion
+        // functions with a ref-qualifier those apply that take one.
+        InitCategory converted_cat = InitCategory::AsWritten;
+        if (expr && expr->type) {
+            const TypePtr from = expr->type->kind == TypeKind::Reference ? expr->type->pointee : expr->type;
+            if (from && from->kind == TypeKind::Struct && from->class_def)
+                for (const Function* m : callable_select::conversion_functions_in_hierarchy(from->class_def))
+                    if (m->ref_qualifier != Function::RefQualifier::None) converted_cat = return_operand_category(*expr);
+        }
         // #790 — `return b;` in a function returning a scalar / pointer
         // when `b` is class-typed is a copy-initialisation of the return
         // value ([stmt.return]/2), so a user conversion operator applies
@@ -3121,7 +3130,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                 expr = apply_user_conversion(
                     std::move(expr), ret_t, operand, ConvInit::Copy,
                     nullptr, current_fn_ ? current_fn_->ret_type_ast
-                                         : nullptr);
+                                         : nullptr, nullptr, converted_cat);
             }
         }
         // #1223 r2 — the CLASS destination of the same copy-
@@ -3141,7 +3150,8 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             if (et->kind == TypeKind::Reference) et = et->pointee;
             if (et && et->kind == TypeKind::Struct && et->class_def
                 && et->class_def != ret_t->class_def) {
-                expr = apply_user_conversion(std::move(expr), ret_t, operand);
+                expr = apply_user_conversion(std::move(expr), ret_t, operand, ConvInit::Copy,
+                                             nullptr, nullptr, nullptr, converted_cat);
             }
         }
         // #1635 — the CB-216 arm that used to sit here wrapped an int
