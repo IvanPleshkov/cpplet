@@ -506,6 +506,48 @@ IrNodePtr Lowerer::temporary_of_reference_cast(const Node& n, const IrNode& oper
     return lower_expr(own_synth_node(std::move(cast)));
 }
 
+IrNodePtr Lowerer::object_of_another_type(IrNodePtr& ref, TypePtr ref_type, const Node& n) {
+    const TypePtr named = ref_type->pointee;
+    if (!named || !ref->type || ref->type->kind != TypeKind::Reference) return nullptr;
+    const bool address = ref->kind == IrKind::UnaryOp && ref->un_op == UnOp::AddrOf
+        && !ref->children.empty() && ref->children[0];
+    const TypePtr operand = rvalue_type(address ? ref->children[0]->type : ref->type);
+    if (!operand || operand == named || operand->kind == TypeKind::Function
+        || named->kind == TypeKind::Function) return nullptr;
+    const bool classes = operand->kind == TypeKind::Struct && named->kind == TypeKind::Struct;
+    if (classes && n.keyword_id != KeywordId::ReinterpretCast) {
+        std::vector<std::size_t> path;
+        bool ambig = false;
+        if (path_to_subobject(operand->class_def, named->class_def, path, ambig) || ambig
+            || path_to_subobject(named->class_def, operand->class_def, path, ambig) || ambig) return nullptr;
+    }
+    const auto wrap = [&](IrKind kind, TypePtr type, IrNodePtr child) {
+        auto out = make_node(kind, n);
+        out->type = type;
+        out->children.push_back(std::move(child));
+        return out;
+    };
+    constexpr int kSameAddress = 5;   // no step to a base class
+    if (ref_type->ref_is_rvalue) {
+        if (address && !classes) return nullptr;
+        if (address) ref->type = module_->types.reference_to(operand, RefKind::RValue);
+        auto same = wrap(IrKind::Convert, ref_type, std::move(ref));
+        same->int_value = kSameAddress;
+        return same;
+    }
+    if (!address) {
+        ref = wrap(IrKind::UnaryOp, nullptr, std::move(ref));
+        ref->un_op = UnOp::AddrOf;
+    }
+    ref->type = module_->types.pointer_to(operand);
+    ref->int_value = 0;
+    auto same = wrap(IrKind::Convert, module_->types.pointer_to(named), std::move(ref));
+    same->int_value = kSameAddress;
+    auto object = wrap(IrKind::UnaryOp, named, std::move(same));
+    object->un_op = UnOp::Deref;
+    return object;
+}
+
 IrNodePtr Lowerer::lower_expr(const Node& n) {
     // #2194 — stop before the legacy arrow loops, and use the normal
     // reachability-aware diagnostic funnel for eagerly created bodies.
@@ -960,6 +1002,12 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     && ref->un_op == UnOp::AddrOf) {
                     ref->int_value = 1;
                 }
+                // `reinterpret_cast<T&>(x)` is `*reinterpret_cast<T*>(&x)`
+                // ([expr.reinterpret.cast]/11), also of a class with a base `T`
+                // somewhere else, and so is `(T&)x` of an `x` that is no relative
+                // ([expr.cast]/4).
+                if (same_object && n.keyword_id != KeywordId::ConstCast && ref)
+                    if (IrNodePtr object = object_of_another_type(ref, target_type, n)) return object;
                 // #1264 — the cast's own RESULT TYPE, which decides its
                 // value category. [expr.static.cast]/1: the result of
                 // `static_cast<T&&>(e)` is an XVALUE and of

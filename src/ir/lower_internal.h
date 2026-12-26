@@ -5635,6 +5635,10 @@ private:
     // reference: the temporary `T(e)` that the reference binds ([dcl.init.ref]/5.4.1).
     // Null for every other cast.
     IrNodePtr temporary_of_reference_cast(const Node& n, const IrNode& operand, TypePtr ref_type);
+    // What the cast `n` to `ref_type` names where `ref`, the bound operand, is an
+    // object of another type: `*reinterpret_cast<T*>(&x)`. Null for a conversion
+    // to a base or a derived class, and where the types are the same.
+    IrNodePtr object_of_another_type(IrNodePtr& ref, TypePtr ref_type, const Node& n);
 
     // #1488 — the SOURCE side of a class-to-class initialisation: a
     // conversion function of `arg`'s class whose return type IS
@@ -5898,7 +5902,9 @@ private:
             // ownership funnels, `convert_arg_via_ctor`'s #516 arm) take,
             // and a reference BINDING never calls `to_rvalue` — it goes
             // through `bind_ref`, which passes the carrier on.
-            if (expr->kind == IrKind::UnaryOp && expr->un_op == UnOp::AddrOf
+            // (`reinterpret_cast<unsigned&&>(f())` is a `Convert` of the address.)
+            if (((expr->kind == IrKind::UnaryOp && expr->un_op == UnOp::AddrOf)
+                 || expr->kind == IrKind::Convert)
                 && expr->type && expr->type->kind == TypeKind::Reference
                 && is_scalar_kind(expr->type->pointee)) {
                 return referent_value(std::move(expr));

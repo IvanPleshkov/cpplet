@@ -456,6 +456,34 @@ private:
         n->type = computed;
         adjust_to(n, labelled);
     }
+    // The object that a store changes. `static_cast<B&>(d)` is the address of `d`
+    // with the type of the reference, and the place of an address is its operand,
+    // `d` with its own type. The base at offset zero is `*(B*)&d`; one at another
+    // offset is an adjusted pointer already.
+    void name_object_of_cast(IrNodePtr& n) {
+        if (!n || n->children.empty()) return;
+        if (n->kind == IrKind::Ternary) {
+            for (std::size_t i = 1; i < n->children.size(); ++i) name_object_of_cast(n->children[i]);
+            return;
+        }
+        if (n->kind == IrKind::ExprBlock) return name_object_of_cast(n->children.back());
+        if (n->kind != IrKind::UnaryOp || n->un_op != UnOp::AddrOf || !n->children[0]
+            || !n->type || n->type->kind != TypeKind::Reference) return;
+        const TypePtr named = n->type->pointee;
+        const TypePtr operand = peel_ref(n->children[0]->type);
+        if (!named || !operand || named == operand) return;
+        n->type = m_.types.pointer_to(named);
+        n->int_value = 0;
+        auto object = std::make_unique<IrNode>();
+        object->kind = IrKind::UnaryOp;
+        object->un_op = UnOp::Deref;
+        object->type = named;
+        object->start_loc = n->start_loc;
+        object->tu_index = n->tu_index;
+        object->ast_back = n->ast_back;
+        object->children.push_back(std::move(n));
+        n = std::move(object);
+    }
     void unrelabel_ref_to_pointer(IrNodePtr& n, TypePtr computed) {
         TypePtr labelled = n->type;
         if (!computed || !labelled || computed == labelled) return;
@@ -578,6 +606,9 @@ private:
                              && x.type->pointee != obj)
                         unrelabel_ref_to_pointer(n, retyped(x.type, obj));
                 }
+                if ((x.un_op == UnOp::PreInc || x.un_op == UnOp::PreDec || x.un_op == UnOp::PostInc
+                     || x.un_op == UnOp::PostDec) && !x.children.empty())
+                    name_object_of_cast(x.children[0]);
                 break;
             case IrKind::LValueToRValue:
                 if (x.children.size() == 1 && x.children[0] && x.type
@@ -703,6 +734,7 @@ private:
                         && r && r->type && r->type->kind == TypeKind::Reference
                         && r->kind != IrKind::LValueToRValue && !names_object(*r);
                     adjust_to(x.children[1], binds ? to : peel_ref(to));
+                    if (!binds) name_object_of_cast(x.children[0]);
                 }
                 break;
             case IrKind::Ternary:

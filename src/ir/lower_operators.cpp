@@ -2656,11 +2656,14 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
     // body), which shares this one predicate: it used to peel ANY
     // AddrOf over a Reference-typed operand, the user's `&r`
     // included, and so compared the referents' values.
+    // A cast to a reference to a BASE stays: `static_cast<B&>(d) + 1` asks the
+    // conversion functions of `B`.
     auto peel_cast_addrof = [](IrNodePtr e) -> IrNodePtr {
         if (e && e->kind == IrKind::UnaryOp
             && e->un_op == UnOp::AddrOf
             && e->int_value == 1
-            && e->children.size() == 1 && e->children[0]) {
+            && e->children.size() == 1 && e->children[0]
+            && rvalue_type(e->type) == rvalue_type(e->children[0]->type)) {
             return std::move(e->children[0]);
         }
         return e;
