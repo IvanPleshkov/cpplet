@@ -1,0 +1,87 @@
+// An algorithm that shifts elements within a range moves them ([alg.remove]/7, [alg.unique],
+// [alg.shift], [alg.partitions], [alg.permutation.generators]): none is copied, an element that keeps
+// its place is not assigned, and a type that cannot be copied is good enough.
+#include <algorithm>
+#include <memory>
+#include <vector>
+
+struct M {
+    static inline int moved = 0, to_itself = 0;
+    int v;
+    M(int x) : v(x) {}
+    M(M&& o) : v(o.v) { o.v = -1; ++moved; }
+    M& operator=(M&& o) {
+        to_itself += this == &o;
+        v = o.v;
+        o.v = -1;
+        ++moved;
+        return *this;
+    }
+    bool operator==(const M& o) const { return v == o.v; }
+    bool operator<(const M& o) const { return v < o.v; }
+};
+template <int N> bool are(const M (&a)[N], M* end, std::initializer_list<int> want) {
+    if (end - a != (long)want.size() || M::to_itself) return false;
+    int i = 0;
+    for (int w : want) if (a[i++].v != w) return false;
+    return true;
+}
+bool moves(int n) { const bool r = M::moved == n; M::moved = 0; return r; }
+
+int main() {
+    M gone(2);
+    {
+        M a[] = {1, 2, 3, 2, 4};
+        if (!are(a, std::remove(a, a + 5, gone), {1, 3, 4}) || !moves(2)) return 50;
+    }
+    {
+        M a[] = {1, 3, 4};
+        if (!are(a, std::remove(a, a + 3, gone), {1, 3, 4}) || !moves(0)) return 51;
+    }
+    {
+        M a[] = {1, 2, 3, 4, 5};
+        if (!are(a, std::remove_if(a, a + 5, [](const M& m) { return m.v % 2 == 0; }), {1, 3, 5}) || !moves(2)) return 52;
+    }
+    {
+        M a[] = {1, 1, 2, 3, 3, 3, 4};
+        if (!are(a, std::unique(a, a + 7), {1, 2, 3, 4}) || !moves(3)) return 53;
+    }
+    {
+        M a[] = {1, 11, 2, 3, 13, 4};
+        auto same = [](const M& x, const M& y) { return x.v % 10 == y.v % 10; };
+        if (!are(a, std::unique(a, a + 6, same), {1, 2, 3, 4}) || !moves(3)) return 54;
+    }
+    {
+        M a[] = {1, 2, 3};
+        if (!are(a, std::unique(a, a + 3), {1, 2, 3}) || !moves(0)) return 55;
+    }
+    {
+        M a[] = {1, 2, 3, 4, 5};
+        if (!are(a, std::shift_left(a, a + 5, 2), {3, 4, 5}) || !moves(3)) return 56;
+    }
+    {
+        M a[] = {1, 2, 3, 4, 5};
+        M* first = std::shift_right(a, a + 5, 2);
+        if (first != a + 2 || a[2].v != 1 || a[3].v != 2 || a[4].v != 3 || !moves(3)) return 57;
+    }
+    {
+        M a[] = {1, 2, 3, 4};
+        std::stable_partition(a, a + 4, [](const M& m) { return m.v % 2 == 0; });
+        if (!are(a, a + 4, {2, 4, 1, 3})) return 58;
+    }
+    {
+        M a[] = {1, 2, 3};
+        int n = 1;
+        while (std::next_permutation(a, a + 3)) ++n;
+        if (n != 6 || !are(a, a + 3, {1, 2, 3})) return 59;
+        if (std::prev_permutation(a, a + 3) || !are(a, a + 3, {3, 2, 1})) return 60;
+        auto more = [](const M& x, const M& y) { return y < x; };
+        if (std::next_permutation(a, a + 3, more) == false || !are(a, a + 3, {3, 1, 2})) return 61;
+    }
+    std::vector<std::unique_ptr<int>> v;
+    for (int i = 0; i < 6; ++i) v.push_back(std::make_unique<int>(i));
+    std::erase_if(v, [](const std::unique_ptr<int>& p) { return *p % 3 == 0; });
+    if (v.size() != 4 || *v[0] != 1 || *v[2] != 4) return 62;
+    v.erase(std::remove_if(v.begin(), v.end(), [](auto& p) { return *p == 2; }), v.end());
+    return v.size() == 3 && *v[1] == 4 && *v[2] == 5 ? 42 : 63;
+}

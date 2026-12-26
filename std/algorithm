@@ -494,28 +494,30 @@ constexpr OutputIt replace_copy_if(InputIt first, InputIt last, OutputIt d_first
     return d_first;
 }
 // https://en.cppreference.com/w/cpp/algorithm/remove
-// Erase-by-shift: write surviving elements forward, return the new
-// past-the-end iterator.
+// Erase-by-shift: the surviving elements behind the first removed one are
+// moved forward ([alg.remove]/7); returns the new past-the-end iterator.
 template<class ForwardIt, class T> constexpr ForwardIt remove(ForwardIt first, ForwardIt last, const T& value) {
+    while (first != last && !(*first == value)) ++first;
+    if (first == last) return first;
     ForwardIt write = first;
-    while (first != last) {
+    while (++first != last) {
         if (!(*first == value)) {
-            *write = *first;
+            *write = std::move(*first);
             ++write;
         }
-        ++first;
     }
     return write;
 }
 template<class ForwardIt, class UnaryPredicate>
 constexpr ForwardIt remove_if(ForwardIt first, ForwardIt last, UnaryPredicate p) {
+    while (first != last && !p(*first)) ++first;
+    if (first == last) return first;
     ForwardIt write = first;
-    while (first != last) {
+    while (++first != last) {
         if (!p(*first)) {
-            *write = *first;
+            *write = std::move(*first);
             ++write;
         }
-        ++first;
     }
     return write;
 }
@@ -581,35 +583,34 @@ constexpr auto lexicographical_compare_three_way(InputIt1 first1, InputIt1 last1
 }
 
 // https://en.cppreference.com/w/cpp/algorithm/unique
-// Collapse consecutive equal elements: keep the first of each run.
+// Collapse consecutive equal elements: keep the first of each run. What
+// stands behind the first equal pair is moved forward.
 template<class ForwardIt>
 constexpr ForwardIt unique(ForwardIt first, ForwardIt last) {
+    first = std::adjacent_find(first, last);
     if (first == last) return last;
     ForwardIt write = first;
-    ForwardIt read = first;
-    ++read;
-    while (read != last) {
-        if (!(*write == *read)) {
+    ++first;
+    while (++first != last) {
+        if (!(*write == *first)) {
             ++write;
-            *write = *read;
+            *write = std::move(*first);
         }
-        ++read;
     }
     ++write;
     return write;
 }
 template<class ForwardIt, class BinaryPredicate>
 constexpr ForwardIt unique(ForwardIt first, ForwardIt last, BinaryPredicate eq) {
+    first = std::adjacent_find(first, last, eq);
     if (first == last) return last;
     ForwardIt write = first;
-    ForwardIt read = first;
-    ++read;
-    while (read != last) {
-        if (!eq(*write, *read)) {
+    ++first;
+    while (++first != last) {
+        if (!eq(*write, *first)) {
             ++write;
-            *write = *read;
+            *write = std::move(*first);
         }
-        ++read;
     }
     ++write;
     return write;
@@ -696,7 +697,7 @@ constexpr ForwardIt shift_left(ForwardIt first, ForwardIt last, D n) {
     if (src == last) return first;
     ForwardIt dst = first;
     while (src != last) {
-        *dst = *src;
+        *dst = std::move(*src);
         ++dst;
         ++src;
     }
@@ -713,7 +714,7 @@ constexpr ForwardIt shift_right(ForwardIt first, ForwardIt last, D n) {
     if (n >= size) return last;
     D moves = size - n;
     for (D k = moves; k > 0; --k) {
-        *(first + (n + k - 1)) = *(first + (k - 1));
+        *(first + (n + k - 1)) = std::move(*(first + (k - 1)));
     }
     return first + n;
 }
@@ -798,15 +799,15 @@ constexpr ForwardIt stable_partition(ForwardIt first, ForwardIt last, UnaryPredi
     ++scan;
     while (scan != last) {
         if (p(*scan)) {
-            auto val = *scan;
+            auto val = std::move(*scan);
             ForwardIt back = scan;
             while (back != first) {
                 ForwardIt prev = back;
                 --prev;
-                *back = *prev;
+                *back = std::move(*prev);
                 back = prev;
             }
-            *first = val;
+            *first = std::move(val);
             ++first;
         }
         ++scan;
@@ -1613,7 +1614,7 @@ constexpr bool next_permutation(BidirIt first, BidirIt last) {
             while (p != q) {
                 --q;
                 if (p == q) break;
-                auto t2 = *p; *p = *q; *q = t2;
+                std::iter_swap(p, q);
                 ++p;
             }
             return true;
@@ -1625,7 +1626,7 @@ constexpr bool next_permutation(BidirIt first, BidirIt last) {
             while (p != q) {
                 --q;
                 if (p == q) break;
-                auto t2 = *p; *p = *q; *q = t2;
+                std::iter_swap(p, q);
                 ++p;
             }
             return false;
@@ -1651,7 +1652,7 @@ constexpr bool next_permutation(BidirIt first, BidirIt last, Compare comp) {
             while (p != q) {
                 --q;
                 if (p == q) break;
-                auto t2 = *p; *p = *q; *q = t2;
+                std::iter_swap(p, q);
                 ++p;
             }
             return true;
@@ -1662,7 +1663,7 @@ constexpr bool next_permutation(BidirIt first, BidirIt last, Compare comp) {
             while (p != q) {
                 --q;
                 if (p == q) break;
-                auto t2 = *p; *p = *q; *q = t2;
+                std::iter_swap(p, q);
                 ++p;
             }
             return false;
@@ -1689,7 +1690,7 @@ constexpr bool prev_permutation(BidirIt first, BidirIt last) {
             while (p != q) {
                 --q;
                 if (p == q) break;
-                auto t2 = *p; *p = *q; *q = t2;
+                std::iter_swap(p, q);
                 ++p;
             }
             return true;
@@ -1700,7 +1701,7 @@ constexpr bool prev_permutation(BidirIt first, BidirIt last) {
             while (p != q) {
                 --q;
                 if (p == q) break;
-                auto t2 = *p; *p = *q; *q = t2;
+                std::iter_swap(p, q);
                 ++p;
             }
             return false;
@@ -1726,7 +1727,7 @@ constexpr bool prev_permutation(BidirIt first, BidirIt last, Compare comp) {
             while (p != q) {
                 --q;
                 if (p == q) break;
-                auto t2 = *p; *p = *q; *q = t2;
+                std::iter_swap(p, q);
                 ++p;
             }
             return true;
@@ -1737,7 +1738,7 @@ constexpr bool prev_permutation(BidirIt first, BidirIt last, Compare comp) {
             while (p != q) {
                 --q;
                 if (p == q) break;
-                auto t2 = *p; *p = *q; *q = t2;
+                std::iter_swap(p, q);
                 ++p;
             }
             return false;
