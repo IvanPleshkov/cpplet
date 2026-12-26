@@ -20565,6 +20565,7 @@ static std::vector<const Declaration*> explicit_object_operators(const Node& obj
 // C<X>&)`). The two-arg overload below preserves the caller's
 // concrete-only behaviour for paths that don't (yet) thread the
 // instance registry through.
+static bool names_function_template(const Node* operand);
 const Declaration* try_member_operator(SymbolTable& st,
                                         const std::vector<const Node*>& args,
                                         const Scope* scope,
@@ -20986,6 +20987,10 @@ const Declaration* try_member_operator(SymbolTable& st,
             if (inst) tid_inst = inst;
         }
     }
+    // `o << endl<char>` before `O<char>` has its members: which function that is depends on the type
+    // of the parameter, and here it would be one of the template.
+    if (!tid_inst && !registry_inst && class_d->template_decl_node
+        && std::any_of(args.begin() + 1, args.end(), names_function_template)) return nullptr;
     std::vector<const Declaration*> member_fns;
     collect_member_fns(class_d, member_fns);
     // The lookup path above names the PRIMARY template, but a
@@ -25102,6 +25107,45 @@ bool function_argument_binds(const Node& arg, const Node& param_type, SymbolTabl
 // member for that target, and it is not viable otherwise. Returns
 // kRankExact / kRankIncompat, or kRankNotASet (-2) when the rule does
 // not apply and ordinary ranking decides.
+// `f<int>`, `&n::f`: is the operand a function template that no target has chosen from yet?
+static bool names_function_template(const Node* operand) {
+    const Node* const x = w73_over_over::function_name_operand(const_cast<Node&>(*operand));
+    if (!x) return false;
+    if (x->resolved_decl && !x->resolved_decl->template_decl_node) return false;
+    const Node* const head = x->kind == NodeKind::TemplateId && !x->children.empty() ? x->children[0].get() : x;
+    return head->resolved_decl && head->resolved_decl->template_decl_node && w73_over_over::is_function_like(head->resolved_decl);
+}
+
+// Is `name`, written at `at`, the name of a class template whose template is around it?
+static bool is_current_instantiation(const Node& name, const Scope* at) {
+    if (name.kind != NodeKind::NameRef) return false;
+    for (const Scope* s = at; s; s = s->parent)
+        if (s->kind == ScopeKind::Class && s->owning_decl && s->owning_decl->template_decl_node
+            && s->owning_decl->name == name.text) return true;
+    return false;
+}
+
+// Is `type` the type `param`, written at `at` in the template of a class that has no instance yet,
+// where the name of the class, `named` when it occurs, stands for any `O<...>`?
+static bool same_in_some_instance(const Node& type, const Node& param, const Scope* at, bool& named) {
+    if (is_current_instantiation(param, at)) {
+        named = true;
+        const Node* id = &type;
+        if (id->kind == NodeKind::QualifiedName && !id->children.empty()) id = id->children.back().get();
+        if (id && id->kind == NodeKind::TemplateId && !id->children.empty()) id = id->children[0].get();
+        if (id && id->kind == NodeKind::QualifiedName && !id->children.empty()) id = id->children.back().get();
+        return id && id->text == param.text;
+    }
+    return type.kind == param.kind && type.text == param.text && type.keyword_id == param.keyword_id
+        && type.punct_id == param.punct_id && type.type_modifiers == param.type_modifiers
+        && (type.is_noexcept || !param.is_noexcept)
+        && type.children.size() == param.children.size()
+        && std::equal(type.children.begin(), type.children.end(), param.children.begin(),
+                      [&](const NodePtr& a, const NodePtr& b) {
+                          return a && b ? same_in_some_instance(*a, *b, at, named) : !a && !b;
+                      });
+}
+
 int rank_function_set_argument(const Node& arg, const Node& param_type,
                                SymbolTable& st, const Scope* param_scope,
                                const Scope* call_scope) {
@@ -25111,9 +25155,17 @@ int rank_function_set_argument(const Node& arg, const Node& param_type,
     const Declaration* d = select_by_target_core(
         st, nullptr, nullptr, x, param_type, param_scope, call_scope,
         &applies);
-    if (!applies) return -2;
-    return d && function_argument_binds(arg, param_type, st, param_scope) ? kRankExact
-                                                                          : kRankIncompat;
+    if (d) return function_argument_binds(arg, param_type, st, param_scope) ? kRankExact : kRankIncompat;
+    // `O& operator<<(O& (*)(O&))` of a class template `O`.
+    bool of_template = false;
+    if (const Node* const to = w73_over_over::target_function_type(&param_type, st, param_scope,
+                                                                   st.instance_registry()))
+        if (const NodePtr type = infer_operand_type(arg, st, call_scope))
+            if (type->kind == NodeKind::FunctionType && !tree_has_dependent_name_ref(*type)
+                && !names_function_template(&arg)
+                && same_in_some_instance(*type, *to, param_scope, of_template) && of_template
+                && function_argument_binds(arg, param_type, st, param_scope)) return kRankExact;
+    return applies ? kRankIncompat : -2;
 }
 
 // w73 — [temp.arg.explicit]/4 with NO target: a template-id whose
@@ -25786,9 +25838,10 @@ void walk_node(SymbolTable& st,
                                   here, /*allow_empty_pack=*/true);
     }
     // So is the initialiser of a declaration, `D d(f<long>);`, `D d = f<long>;`,
-    // and a clause of a list or of a mem-initializer; and the operand of
-    // `decltype(f<long>)`.
+    // and a clause of a list or of a mem-initializer; the operand of
+    // `decltype(f<long>)`, and that of an operator, `os << endl<char>`, an argument as well.
     if (node.kind == NodeKind::InitList || node.kind == NodeKind::ArgList || node.kind == NodeKind::DecltypeExpr
+        || node.kind == NodeKind::BinaryOp
         || node.kind == NodeKind::ParenExpr || node.kind == NodeKind::VarDecl) {
         for (std::size_t i = node.kind == NodeKind::VarDecl ? 2 : 0; i < node.children.size(); ++i)
             if (node.children[i] && node.children[i]->kind == NodeKind::TemplateId)

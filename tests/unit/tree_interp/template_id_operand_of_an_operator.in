@@ -1,0 +1,41 @@
+// `os << endl<char>`: the operand names one function of the namespace of the template, and the
+// parameter `O& (*)(O&)` of the class template takes it, not `bool`.
+namespace n {
+template <class C> struct Traits {};
+template <class C, class T = Traits<C>> struct O {
+    using Manipulator = O& (*)(O&);
+    int v = 0;
+    int by_bool = 0;
+    O& operator<<(Manipulator m) { return m(*this); }
+    O& operator<<(bool) { ++by_bool; return *this; }
+    O& operator<<(int a) { v += a; return *this; }
+    int takes(Manipulator) { return 1; }
+    int takes(bool) { return 2; }
+};
+template <class C, class T> O<C, T>& endl(O<C, T>& o) { o.v += 40; return o; }
+O<char>& plain(O<char>& o) { o.v += 100; return o; }
+
+struct Q {};
+using Long = long;
+template <class C> Q made(Long, C) { return {}; }
+}
+struct Q {};
+
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+
+int main() {
+    n::O<char> o;
+    n::O<char>& os = o;
+    os << 1 << n::endl<char, n::Traits<char>> << 1;
+    if (o.v != 42 || o.by_bool != 0) return 50;
+    os << n::plain << n::endl;
+    if (o.v != 182 || o.by_bool != 0) return 51;
+    os << &n::endl<char, n::Traits<char>> << &n::plain;
+    if (o.v != 322 || o.by_bool != 0) return 52;
+    if (o.takes(n::endl<char, n::Traits<char>>) != 1 || o.takes(n::plain) != 1) return 53;
+    if (!same<decltype(n::made<char>), n::Q(long, char)>::v) return 54;
+    if (same<decltype(n::made<char>), Q(long, char)>::v) return 55;
+    if (!same<decltype(n::made<Q>), n::Q(long, Q)>::v) return 56;
+    return 42;
+}
