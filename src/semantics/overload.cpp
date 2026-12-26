@@ -4481,6 +4481,9 @@ const char* reason_name(Reason r) {
 
 }  // namespace refbind
 
+static bool conversion_is_ambiguous(const Node& arg, const Node& type, const Node& param, SymbolTable& st,
+                                    const Scope* scope, const Scope* param_scope);
+
 namespace {
 
 // Is a parameter type a REFERENCE once its aliases are read — `XRR` with
@@ -7643,7 +7646,7 @@ bool same_parameter(const StandardSequence& a, const StandardSequence& b, Symbol
 // is proven not to exist.
 bool object_has_no_conversion_function(const Declaration& cls, bool is_const, SymbolTable& st,
                                        const Node* param = nullptr, const Scope* param_scope = nullptr,
-                                       int depth = 0);
+                                       refbind::Category category = refbind::Category::Unknown, int depth = 0);
 bool verdict_is_closure_class(const Declaration* cls);
 const Declaration* closure_call_operator(const Declaration& cls);
 bool function_pointer_reaches_not(const Node& param, SymbolTable& st, const Scope* scope);
@@ -7687,7 +7690,7 @@ int decided_standard_rank(int rank, const Node& arg, const Node& arg_type,
                        && (verdict_is_closure_class(from)
                                ? function_pointer_reaches_not(*to, st, at)
                                : object_has_no_conversion_function(
-                                     *from, (top_cv_quals(arg_type) & kCvConst) != 0, st, to, at))
+                                     *from, (top_cv_quals(arg_type) & kCvConst) != 0, st, to, at, category))
             ? kRankIncompat : rank;
     }
     const StandardSequence s =
@@ -7716,7 +7719,8 @@ int rank_args_vec(const Declaration& cand,
                    std::vector<int>* out_ranks = nullptr,
                    const std::vector<NodePtr>* pre_arg_types = nullptr,
                    const InstanceRegistry* registry = nullptr,
-                   bool* undecided = nullptr) {
+                   bool* undecided = nullptr,
+                   bool* ambiguous = nullptr) {
     int total = 0;
     // Param types are spelled in the candidate's owning_scope. That's
     // the right scope to resolve them through for the cross-scope
@@ -7813,6 +7817,13 @@ int rank_args_vec(const Declaration& cand,
             r = argument_standard_rank(*nullptr_t_builtin_node(), *param_type, cat, st,
                                        scope, param_scope);
             if (r != kRankIncompat && r < kRankConversion) r = kRankConversion;
+        }
+        // [over.best.ics.general]/10 — two conversion functions of which none is the better
+        // make the sequence ambiguous, not the candidate unviable.
+        if (r == kRankIncompat && ambiguous
+            && conversion_is_ambiguous(*args[i], *inferred_view, *param_type, st, scope, param_scope)) {
+            r = kRankUserConversion;
+            *ambiguous = true;
         }
         if (r == kRankIncompat) return kRankIncompat;
         if (out_ranks) out_ranks->push_back(r);
@@ -10846,6 +10857,7 @@ struct UserSequence {
     const Declaration* target_class = nullptr;
     bool target_reference = false;
     StandardSequence second;
+    bool ambiguous = false;   // [over.best.ics.general]/10
 };
 
 // `pt` is the type of the parameter, no alias; nothing is recorded where the conversion is
@@ -10895,6 +10907,7 @@ UserSequence user_sequence_of(const Node& arg, const Node& at, const Node& pt, S
             || other.second_rank != seq.second_rank
             || other.specialization != seq.specialization) return {};
     }
+    seq.ambiguous = !seq.conversion && conversion_is_ambiguous(arg, at, pt, st, scope, param_scope);
     seq.target_class = to;
     seq.target_reference = ps.is_ref;
     if (seq.conversion && seq.conversion->ast_node && !seq.result_type) {
@@ -10990,6 +11003,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         SubstitutionPackMap pack_mapping;
         std::vector<NodePtr> storage;
         bool pack_elements_ranked = true;   // the conversion to each element of a pack is known
+        bool ambiguous_conversion = false;   // of an argument: refused when it is the best
     };
     std::vector<Candidate> survivors;
     bool undecided = false;
@@ -11145,9 +11159,9 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             // another class's `friend void swap(Box&, Box&) requires
             // swappable<T>` may ask about the very call that is resolved.
             std::vector<int> ranks;
-            bool rank_undecided = false;
+            bool rank_undecided = false, ambiguous_conversion = false;
             int r = rank_args_vec(*d, args, st, scope, &ranks,
-                                   &cached_arg_types, registry, &rank_undecided);
+                                   &cached_arg_types, registry, &rank_undecided, &ambiguous_conversion);
             if (r == kRankIncompat && !rank_undecided
                 && (!probe || !d->associated_constraints()
                     || candidate_refused_by_proof(st, d, args, cached_arg_types,
@@ -11188,6 +11202,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             c.rank = r;
             c.ranks = std::move(ranks);
             c.is_template = false;
+            c.ambiguous_conversion = ambiguous_conversion;
             survivors.push_back(std::move(c));
         }
     }
@@ -11235,6 +11250,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             if (!pt) continue;
             user_sequences[k][i + object_offset] = user_sequence_of(
                 *args[i], *cached_arg_types[i], *pt, st, scope, c.decl->owning_scope, registry);
+            survivors[k].ambiguous_conversion |= user_sequences[k][i + object_offset].ambiguous;
         }
     }
 
@@ -11783,8 +11799,10 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             const UserSequence& bs = user_sequences[b][pos];
             // [over.ics.rank]/3.3: different user conversions cannot be
             // ordered by the reference binding of their result.
-            if (!as.conversion || !bs.conversion) return 0;
+            // An ambiguous one is no better and no worse than another.
+            if ((!as.conversion && !as.ambiguous) || (!bs.conversion && !bs.ambiguous)) return 0;
             reference_comparison_refined = true;
+            if (as.ambiguous || bs.ambiguous) return 0;
             if (as.conversion != bs.conversion || as.specialization != bs.specialization) return 0;
             if (as.second.state == StandardSequence::State::Viable
                 && bs.second.state == StandardSequence::State::Viable)
@@ -11946,13 +11964,19 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         else user_written.push_back(i);
     }
 
-    auto make_concrete = [](const Candidate& c) {
+    // The best one with an ambiguous conversion makes the call ill-formed.
+    auto refused = [&](const Candidate& c) {
+        if (c.ambiguous_conversion && probe) probe->ambiguous = true;
+        return c.ambiguous_conversion;
+    };
+    auto make_concrete = [&](const Candidate& c) {
         PickResult r;
-        r.concrete = c.decl;
+        if (!refused(c)) r.concrete = c.decl;
         return r;
     };
-    auto make_template = [](Candidate& c) {
+    auto make_template = [&](Candidate& c) {
         PickResult r;
+        if (refused(c)) return r;
         r.template_decl = c.decl;
         r.template_mapping = std::move(c.mapping);
         r.template_pack_mapping = std::move(c.pack_mapping);
@@ -14726,7 +14750,8 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth,
 // there for a `const` object ([over.match.funcs]/4); of these none, with a `param` that is
 // no class, whose result converts to it. False where one is not read.
 bool object_has_no_conversion_function(const Declaration& cls, bool is_const, SymbolTable& st,
-                                       const Node* param, const Scope* param_scope, int depth) {
+                                       const Node* param, const Scope* param_scope,
+                                       refbind::Category category, int depth) {
     const auto bases = concrete_member_bases(&cls, st, st.instance_registry());
     const Node* const body = verdict_class_body(cls);
     if (depth > 32 || !body || !cls.introduced_scope || !verdict_bases_known(cls, &bases)
@@ -14741,6 +14766,11 @@ bool object_has_no_conversion_function(const Declaration& cls, bool is_const, Sy
             for (const Declaration* d : kv.second) {
                 if (!d || d->kind != DeclKind::Function || !(d->is_const_method || callable(d->ast_node))
                     || conversion_refused(*d, st)) continue;
+                // `operator int() &&` of an lvalue, `operator int() &` of an rvalue.
+                const MemberRefQual qualifier = member_ref_qual(d);
+                if (category != refbind::Category::Unknown && qualifier != MemberRefQual::None
+                    && (qualifier == MemberRefQual::Rvalue) == (category == refbind::Category::LValue)
+                    && (qualifier == MemberRefQual::Rvalue || !d->is_const_method)) continue;
                 const Node* const result = param && !d->is_template && d->ast_node && !d->ast_node->children.empty()
                     ? d->ast_node->children[0].get() : nullptr;
                 if (!result || sequence_from_result(*result, *param, st, d->owning_scope, param_scope).state
@@ -14761,7 +14791,7 @@ bool object_has_no_conversion_function(const Declaration& cls, bool is_const, Sy
         if (!other && callable(fn)) return false;
     }
     return std::all_of(bases.begin(), bases.end(), [&](const Declaration* b) {
-        return object_has_no_conversion_function(*b, is_const, st, param, param_scope, depth + 1);
+        return object_has_no_conversion_function(*b, is_const, st, param, param_scope, category, depth + 1);
     });
 }
 
@@ -32626,6 +32656,7 @@ struct ArgumentSequence {
     bool null_pointer = false;   // a null pointer conversion, or `{}`
     bool to_list = false;        // a list converts to a `std::initializer_list`
     bool ellipsis = false;       // `...` takes it
+    bool ambiguous = false;      // by two conversion functions ([over.best.ics.general]/10)
 };
 
 ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& pt, SymbolTable& st,
@@ -32705,6 +32736,11 @@ ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& 
     const Node* const param = peel_type_alias_chain(&pt, st, param_scope, registry);
     if (!param) return out;
     const UserSequence user = user_sequence_of(arg, at, *param, st, scope, param_scope, registry);
+    if (user.ambiguous) {
+        out.ambiguous = true;
+        out.standard.state = StandardSequence::State::Viable;
+        return out;
+    }
     if (!user.conversion || !user.conversion->ast_node) return out;
     const NodeKind kind = user.conversion->ast_node->kind;
     const bool constructor = kind == NodeKind::CtorDef || kind == NodeKind::CtorDecl;
@@ -32727,7 +32763,9 @@ ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& 
 // [over.ics.rank]/2, /3.3: -1 where `a` is the better one, 1 where `b` is, 0 where neither.
 int compare_argument_sequences(const ArgumentSequence& a, const ArgumentSequence& b, SymbolTable& st) {
     if (a.ellipsis || b.ellipsis) return static_cast<int>(a.ellipsis) - static_cast<int>(b.ellipsis);
-    if (!a.conversion != !b.conversion) return a.conversion ? 1 : -1;
+    const auto user_defined = [](const ArgumentSequence& s) { return s.conversion || s.ambiguous; };
+    if (user_defined(a) != user_defined(b)) return user_defined(a) ? 1 : -1;
+    if (a.ambiguous || b.ambiguous) return 0;
     if (a.to_list != b.to_list) return a.to_list ? -1 : 1;   // /3.1
     // `int*` and `const int*` for a `nullptr`: there is no qualification conversion ([conv.ptr]/1).
     if (a.null_pointer && b.null_pointer && !(a.standard.reference && b.standard.reference)) return 0;
@@ -33038,10 +33076,15 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
         if (viable[x].rewritten != viable[y].rewritten) return viable[y].rewritten;   // /2.8, /2.9
         return viable[y].reversed && !viable[x].reversed;
     };
+    // Nor is one called with an ambiguous conversion of an argument.
+    const auto refused_as_best = [&](std::size_t x) {
+        return (barred && barred(viable[x].decl))
+            || std::any_of(sequences[x].begin(), sequences[x].end(), [](const ArgumentSequence& a) { return a.ambiguous; });
+    };
     for (std::size_t x = 0; x < viable.size(); ++x) {
         bool best = true;
         for (std::size_t y = 0; best && y < viable.size(); ++y) best = x == y || better(x, y);
-        if (!best || (barred && barred(viable[x].decl))) continue;
+        if (!best || refused_as_best(x)) continue;
         if (ranked && certain) {
             ranked->best = x;
             ranked->viable = std::move(viable);
@@ -33051,7 +33094,8 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
     }
     // No template is better than a function that takes every argument by value as it is (/2.4), nor
     // than such a template if it is no more specialized.
-    if (viable.size() <= (barred ? 0 : 1) || !std::all_of(templates.begin(), templates.end(), [&](const Declaration* d) {
+    if (viable.size() <= (barred || (viable.size() == 1 && refused_as_best(0)) ? 0 : 1)
+        || !std::all_of(templates.begin(), templates.end(), [&](const Declaration* d) {
         if (barred && barred(d)) return true;
         for (std::size_t x = 0; !ranked && x < viable.size(); ++x)
             if (takes_the_object_as(*viable[x].decl, *d)
@@ -35999,15 +36043,17 @@ static bool select_user_conversion(const Node& from_type,
             int object = kRankExact;
             ObjectBinding bound;
             StandardSequence second;
-            bool binds = false;    // what the function returns is an lvalue or an rvalue `to_type` binds to
+            int binds = 0;    // `to_type` binds to what the function returns: 2, or to an rvalue for `const T&`: 1
         };
         std::vector<Choice> choices;
         // The functions that a reference asks first ([over.match.ref]/1): those that yield an lvalue for
-        // `const T&`, those that yield an object or an rvalue for `T&&`.
+        // `const T&`, those that yield an object or an rvalue for `T&&` and next for `const T&`.
         const Node* const reference = ast_helpers::peel_cv(&to_type);
         const Node* const referent = reference->kind == NodeKind::ReferenceType && !reference->children.empty()
             ? reference->children[0].get() : nullptr;
         bool unread = false, other_object = false;
+        const bool to_rvalue = referent && reference->punct_id == PunctuatorId::LogicalAnd;
+        bool unbound = false;   // `operator const int&()` for `int&&` may be the best one, and binds nothing
         ObjectArg object;
         object.is_const = src_const;
         object.is_volatile = value_category::is_cv_qualified_type(
@@ -36242,11 +36288,15 @@ static bool select_user_conversion(const Node& from_type,
                     }
                     r = conversion_rank(ret, to_type, st, from_scope, &cs,
                                         /*allow_udc=*/false, ret_cat);
+                    unbound |= r == kRankIncompat && to_rvalue && ret_cat == refbind::Category::LValue;
                 }
                 if (r == kRankIncompat) continue;
                 StandardSequence second = sequence_from_result(
                     ret, to_type, st, d->owning_scope, scope ? scope : from_cls->owning_scope);
-                if (second.state == StandardSequence::State::NotViable) continue;
+                if (second.state == StandardSequence::State::NotViable) {
+                    unbound |= to_rvalue && probe_ref_shape(ret).is_ref && !probe_ref_shape(ret).is_rvalue_ref;
+                    continue;
+                }
                 // /4.2, /4.3 order conversions from one type.
                 if (second.state == StandardSequence::State::Viable && second.yields.scalar_core())
                     second.rank -= second.rank % 10;
@@ -36271,18 +36321,24 @@ static bool select_user_conversion(const Node& from_type,
                     const ProbeRefShape rs = probe_ref_shape(ret);
                     const Declaration* const rc = class_instance_for_type(strip_cv_ref(ret), st, &cs, st.instance_registry());
                     const Declaration* const tc = class_instance_for_type(strip_cv_ref(*referent), st, scope, st.instance_registry());
-                    choice.binds = (rs.is_ref && !rs.is_rvalue_ref) == (reference->punct_id == PunctuatorId::Amp)
-                        && (rc && tc ? (rc == tc || concrete_base_convertible(rc, tc, st))
-                                           && (top_cv_quals(ret) & ~top_cv_quals(*referent)) == 0
-                                     : classify_reference_binding(ret, *referent, st, from_scope, &cs) == RefBinding::Compatible);
+                    const bool compatible = rc && tc
+                        ? (rc == tc || concrete_base_convertible(rc, tc, st))
+                              && (top_cv_quals(ret) & ~top_cv_quals(*referent)) == 0
+                        : classify_reference_binding(ret, *referent, st, from_scope, &cs) == RefBinding::Compatible;
+                    const bool lvalue = rs.is_ref && !rs.is_rvalue_ref, to_lvalue = reference->punct_id == PunctuatorId::Amp;
+                    // g++ and clang++ do not ask first for a value of no class.
+                    choice.binds = !compatible || !(rc || rs.is_ref) ? 0 : lvalue == to_lvalue ? 2
+                        : to_lvalue && top_cv_quals(*referent) == kCvConst ? 1 : 0;
                 }
                 choices.push_back(std::move(choice));
             }
         }
-        if (std::any_of(choices.begin(), choices.end(), [](const Choice& c) { return c.binds; })) {
+        int asked = 0;
+        for (const Choice& c : choices) asked = std::max(asked, c.binds);
+        if (asked) {
             std::vector<Choice> binding;
             for (Choice& c : choices)
-                if (c.binds) binding.push_back(std::move(c));
+                if (c.binds == asked) binding.push_back(std::move(c));
             choices = std::move(binding);
             if (binds) *binds = true;
         }
@@ -36332,9 +36388,8 @@ static bool select_user_conversion(const Node& from_type,
             return true;
         }
         if (tie)
-            *tie = choices.size() > 1 && std::all_of(choices.begin(), choices.end(), [&](const Choice& c) {
-                return !c.decl->is_template && c.second.state == StandardSequence::State::Viable
-                    && std::none_of(choices.begin(), choices.end(), [&](const Choice& o) { return object_order(o, c) != 0; }); });
+            *tie = choices.size() > 1 && !unbound && std::all_of(choices.begin(), choices.end(), [&](const Choice& c) {
+                return !c.decl->is_template && c.second.state == StandardSequence::State::Viable; });
         if (none) *none = choices.empty() && other_object && !unread && !to_cls;
         if (!choices.empty()) return false;
     }
@@ -38174,6 +38229,24 @@ static bool converting_constructors_tie(const Declaration& cls, const Node& arg,
     return call_ties(st, converting, nullptr, {&arg}, types, scope, [&](const Declaration* c) {
         return candidate_substitution_fails(st, c, {&arg}, scope)
             || candidate_refused_by_proof(st, c, {&arg}, types, converting, scope); });
+}
+
+// Do two conversion functions of the class of `arg`, whose type is `type`, tie for the parameter?
+static bool conversion_is_ambiguous(const Node& arg, const Node& type, const Node& param, SymbolTable& st,
+                                    const Scope* scope, const Scope* param_scope) {
+    const auto cat = arg_category(arg, &type, st, scope);
+    if (arg.kind == NodeKind::InitList || cat == refbind::Category::Unknown) return false;
+    const Declaration* const from = class_decl_for_type(type, st, scope, st.instance_registry());
+    if (!from || !from->introduced_scope) return false;
+    const Node* const to = peel_type_alias_chain(&param, st, param_scope, st.instance_registry());
+    if (!to) return false;
+    const ProbeRefShape shape = probe_ref_shape(*to);
+    bool tie = false;
+    (void)select_user_conversion(type, from, *to, class_decl_for_type(*to, st, param_scope, st.instance_registry()), st,
+        scope, cat == refbind::Category::LValue, (top_cv_quals(type) & kCvConst) != 0,
+        shape.is_ref && !shape.is_const && !shape.is_rvalue_ref, false, nullptr, false, nullptr, nullptr, nullptr,
+        nullptr, nullptr, &tie);
+    return tie;
 }
 
 const char* implicit_conversion_access_error(const Node& argument, const Node& target,

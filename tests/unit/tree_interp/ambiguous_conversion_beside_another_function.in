@@ -1,0 +1,98 @@
+// [over.best.ics.general]/10: two conversion functions of which none is the better make an ambiguous
+// conversion sequence. The function stays viable; a call that would take it is ill-formed.
+struct C {
+    operator long long() && { return 7; }
+    operator int() && { return 8; }
+};
+struct D : C {
+    template <class T> operator T() & { return T(); }
+};
+struct K {
+    operator char() const { return 'a'; }
+    operator unsigned() const { return 5; }
+};
+
+int f(const int&) { return 1; }
+int f(int&) { return 2; }
+int f(const double&) { return 4; }
+template <class T> auto det(int, T&& t) -> decltype(f(static_cast<T&&>(t))) { return f(static_cast<T&&>(t)); }
+template <class T> int det(long, T&&) { return -1; }
+
+int g(double) { return 1; }
+int g(...) { return 2; }
+template <class T> concept G = requires(const T& t) { g(t); };
+
+int h(double) { return 1; }
+int h(const K&) { return 2; }
+
+int u(double, int) { return 1; }
+int u(unsigned, long) { return 2; }
+template <class T> concept U1 = requires(const T& t) { u(t, 1); };
+template <class T> concept U2 = requires(const T& t) { u(t, 1L); };
+
+struct M {
+    int m(char) { return 1; }
+    int m(double) { return 2; }
+    int n(double) { return 3; }
+    int n(int*) { return 4; }
+};
+template <class T> concept Mm = requires(M a, const T& t) { a.m(t); };
+template <class T> concept Mn = requires(M a, const T& t) { a.n(t); };
+
+struct N {
+    int v;
+    N(unsigned) : v(1) {}
+    N(float) : v(2) {}
+};
+template <class T> concept Nc = requires(const T& t) { N(t); };
+
+// A function with `&` takes no rvalue: nothing of `R` converts to a pointer.
+struct R {
+    operator int*() & { return nullptr; }
+    operator char() const { return 'a'; }
+    operator int() const & { return 5; }
+};
+int r(int*) { return 1; }
+int r(const int&) { return 2; }
+template <class T> concept Rr = requires(T&& t) { r(static_cast<T&&>(t)); };
+int q(int*) { return 1; }
+template <class T> concept Qq = requires(T&& t) { q(static_cast<T&&>(t)); };
+
+// Of the functions of `R`, the one that yields an `int` is asked first for both.
+int w(int&&) { return 1; }
+int w(const int&) { return 2; }
+
+int p(bool, ...) { return 1; }
+int p(unsigned, int) { return 2; }
+struct Q {
+    operator bool() const { return true; }
+    operator unsigned() const { return 3; }
+};
+template <class T> concept P = requires(const T& t) { p(t, 1); };
+
+int main() {
+    if (det(0, C{}) != -1) return 50;
+    if (det(0, D{}) != -1) return 51;
+    if (det(0, 5) != 1) return 52;
+    // The ambiguous sequence is better than one by the ellipsis.
+    if (G<K>) return 53;
+    if (!G<double>) return 54;
+    // And worse than the identity.
+    if (h(K{}) != 2) return 55;
+    // No worse than another user-defined conversion: the other argument decides.
+    if (U1<K>) return 56;
+    if (!U2<K>) return 57;
+    if (Mm<K>) return 58;
+    if (Mn<K>) return 59;
+    if (!Mn<float>) return 60;
+    if (Nc<K>) return 61;
+    if (!Nc<unsigned>) return 62;
+    if (Qq<R> || !Qq<R&>) return 63;
+    if (!P<Q>) return 64;
+    if (p(Q{}, 1) != 2) return 65;
+    if (u(K{}, 1L) != 2) return 66;
+    if (!Rr<R>) return 67;
+    if (r(R{}) != 2) return 68;
+    if (w(R{}) != 1) return 69;
+    return 42;
+}
