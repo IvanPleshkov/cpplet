@@ -66,23 +66,13 @@ public:
     basic_istream& operator=(const basic_istream&) = delete;
     virtual ~basic_istream() = default;
 
-    // [istream.extractors]/1-3 — the manipulator extractors. The
-    // standard spells the parameters as named declarators,
-    // `basic_istream& (*pf)(basic_istream&)`; cpplet's parser folds a
-    // NAMED function-pointer declarator whose return type carries `&`
-    // as a bitwise AND (#1138) — `in >> std::hex` bound the wrong one
-    // and trapped — so, as in std/ostream, the three parameter types
-    // are spelled through these aliases, the same types. TEMPORARY:
-    // revert to the standard spelling when #1138 closes.
-    using __manip_is = basic_istream& (*)(basic_istream&);
-    using __manip_ios = basic_ios<CharT, Traits>& (*)(basic_ios<CharT, Traits>&);
-    using __manip_base = ios_base& (*)(ios_base&);
-    basic_istream& operator>>(__manip_is pf) { return pf(*this); }
-    basic_istream& operator>>(__manip_ios pf) {
+    // [istream.extractors]/1-3 — the manipulator extractors.
+    basic_istream& operator>>(basic_istream& (*pf)(basic_istream&)) { return pf(*this); }
+    basic_istream& operator>>(basic_ios<CharT, Traits>& (*pf)(basic_ios<CharT, Traits>&)) {
         pf(*this);
         return *this;
     }
-    basic_istream& operator>>(__manip_base pf) {
+    basic_istream& operator>>(ios_base& (*pf)(ios_base&)) {
         pf(*this);
         return *this;
     }
