@@ -1,0 +1,16 @@
+// A class of a function is a type of its own, whatever others are named like it (#1167).
+#include <typeinfo>
+struct L { int v; };
+template <class T> struct Box { T v; };
+template <class T> const std::type_info& id() { return typeid(T); }
+const std::type_info& first() { struct L { char c; }; return id<L>(); }
+const std::type_info& second() { struct L { char c; }; return id<L>(); }
+const std::type_info& boxed() { struct L { char c; }; return typeid(Box<L>); }
+int main() {
+    struct L { double d; };
+    if (typeid(L) == typeid(::L)) return 50;
+    if (first() == second() || first() == typeid(::L) || first() == typeid(L)) return 51;
+    if (first() != first()) return 52;
+    if (boxed() == typeid(Box<::L>) || boxed() == typeid(Box<L>)) return 53;
+    return 42;
+}

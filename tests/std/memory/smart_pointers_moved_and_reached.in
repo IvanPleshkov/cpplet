@@ -1,0 +1,41 @@
+// #1414: a base from a derived `unique_ptr`; a variant from an alternative that only moves.
+// #1304: `*it->second` of a map of `shared_ptr`. #1508: `decltype(p) d = std::move(p);`.
+#include <map>
+#include <memory>
+#include <utility>
+#include <variant>
+
+struct B { virtual ~B() {} virtual int f() { return 1; } };
+struct D : B { int f() override { return 42; } };
+struct M {
+    int v;
+    M(int a) : v(a) {}
+    M(M&& m) : v(m.v) { m.v = 0; }
+    M& operator=(M&&) = default;
+};
+
+int main() {
+    std::unique_ptr<D> d(new D);
+    std::shared_ptr<B> b = std::move(d);
+    if (d || b->f() != 42) return 50;
+    std::unique_ptr<B> u = std::make_unique<D>();
+    u = std::make_unique<D>();
+    if (u->f() != 42) return 51;
+
+    M m(42);
+    std::variant<M, int> v = std::move(m);
+    if (v.index() != 0 || std::get<0>(v).v != 42 || m.v != 0) return 52;
+
+    std::map<int, std::shared_ptr<int>> held;
+    held[1] = std::make_shared<int>(42);
+    auto it = held.begin();
+    if (*it->second != 42 || *(*it).second != 42 || *it->second.get() != 42) return 53;
+    if (*held.begin()->second != 42) return 54;
+    std::pair<const int, std::shared_ptr<int>>* raw = &*it;
+    if (*raw->second != 42) return 55;
+
+    std::unique_ptr<int> p(new int(42));
+    decltype(p) q = std::move(p);
+    if (p || *q != 42) return 56;
+    return 42;
+}

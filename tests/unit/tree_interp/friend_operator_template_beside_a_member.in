@@ -1,0 +1,43 @@
+// A friend template of a class body is no member: `template <class U> friend bool operator==(const Box&,
+// const U&)` made a template of the member `operator==` beside it, and neither was found.
+template <class T>
+struct Box {
+    T v;
+    bool operator==(const Box& o) const { return v == o.v; }
+    template <class U> friend bool operator==(const Box& a, const U& x) { return a.v == x + 1000; }
+    int operator+(const Box& o) const { return v + o.v; }
+    template <class U> friend int operator+(const Box& a, const U& x) { return a.v + x + 1000; }
+    bool less(int x) const { return v < x; }
+    template <class U> friend bool less(const Box& a, const U& x) { return a.v < x + 1000; }
+};
+
+struct Plain {
+    int v;
+    bool operator<(const Plain& o) const { return v < o.v; }
+    template <class U> friend bool operator<(const Plain& a, const U& x) { return a.v == x + 1000; }
+};
+
+template <class T>
+struct Both {
+    T v;
+    template <class U> bool operator==(const Both<U>& o) const { return v == o.v; }
+    template <class U> friend bool operator==(const Both& a, const U* x) { return a.v == *x; }
+};
+
+template <class T> bool in_a_template(T t) { return t == -996; }
+
+int main() {
+    Box<int> b{4};
+    if (!(b == -996) || b == 4) return 50;
+    if (!(b == b) || b == Box<int>{5}) return 51;
+    if (b + -962 != 42 || b + b != 8) return 52;
+    if (!less(b, -995) || less(b, -996) || b.less(4)) return 53;
+    if (!(b != 4) || !(-996 == b)) return 54;
+    Plain p{4};
+    if (!(p < -996) || !(p < Plain{5}) || p < p) return 55;
+    Both<int> c{4};
+    int i = 4;
+    if (!(c == &i) || !(c == Both<char>{4})) return 56;
+    if (!in_a_template(Box<int>{4}) || !in_a_template(Box<long>{4}) || in_a_template(Box<char>{5})) return 57;
+    return 42;
+}

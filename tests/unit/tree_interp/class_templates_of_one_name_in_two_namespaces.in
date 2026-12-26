@@ -1,0 +1,14 @@
+// `Box<T>` within `namespace b` is the template of that namespace (#1508).
+namespace a { template <class T> struct Box { T* r; int k() const { return 1; } }; }
+namespace b {
+template <class T> struct Box { T* r; int k() const { return 42; } };
+template <class T> Box<T> make(T* r) { return Box<T>{r}; }
+template <class T> Box<T> made(T* r) { Box<T> x{r}; return x; }
+}
+int main() {
+    int i = 0;
+    a::Box<int> x{&i};
+    if (x.k() != 1) return 50;
+    if (b::make(&i).k() != 42 || b::made(&i).k() != 42) return 51;
+    return b::make(&i).r == &i ? 42 : 52;
+}

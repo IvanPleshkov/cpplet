@@ -1,0 +1,26 @@
+// `nullptr` takes `U(nullptr_t)`, which is not explicit, where `U(int*)` is (#1070).
+using nullptr_t = decltype(nullptr);
+struct U {
+    int k;
+    explicit U(int*) : k(1) {}
+    U(nullptr_t) : k(42) {}
+};
+struct H { int a; U u; };
+H braced_member() { return {1, nullptr}; }
+U returned() { return nullptr; }
+U braced() { return {nullptr}; }
+U zero() { return 0; }
+int taken(U u) { return u.k; }
+template <class T> T in_a_template() { return {nullptr}; }
+int main() {
+    if (braced_member().u.k != 42) return 50;
+    if (returned().k != 42 || braced().k != 42 || zero().k != 42) return 51;
+    if (taken(nullptr) != 42 || taken({nullptr}) != 42) return 52;
+    if (in_a_template<U>().k != 42) return 53;
+    int i = 0;
+    U direct(nullptr), pointer(&i);
+    if (direct.k != 42 || pointer.k != 1) return 54;
+    H h{1, nullptr};
+    h.u = nullptr;
+    return h.u.k;
+}
