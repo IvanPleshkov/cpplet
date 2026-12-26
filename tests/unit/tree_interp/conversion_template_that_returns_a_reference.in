@@ -1,0 +1,46 @@
+// A conversion function template that returns a reference to a pointer gives a pointer.
+int one = 42;
+int* g = &one;
+template <class T> struct W { T v; };
+W<int> w{42};
+
+struct A { template <class U> operator U*&() { return g; } };
+struct B { template <class U> operator U&() { return g; } };
+struct C { template <class U> operator U*&() const { return g; } };
+struct D { template <class U> operator U*&&() { return static_cast<int*&&>(g); } };
+struct E { template <class U> operator U*&() { static U* p = &one; return p; } };
+struct F { template <class U> operator W<U>&() { return w; } };
+
+int take(int* p) { return *p; }
+int* give(A a) { return a; }
+
+int main() {
+    A a;
+    int* p = a;
+    if (p != &one) return 50;
+    int*& r = a;
+    if (&r != &g) return 51;
+    if (take(a) != 42) return 52;
+    if (*give(a) != 42) return 53;
+    int* q = nullptr;
+    q = a;
+    if (q != &one) return 54;
+    if (*static_cast<int*>(a) != 42) return 55;
+    B b;
+    int* pb = b;
+    if (pb != &one) return 56;
+    const C c;
+    int* pc(c);
+    if (pc != &one) return 57;
+    D d;
+    int* pd = d;
+    if (pd != &one) return 58;
+    E e;
+    int* pe = e;
+    if (pe != &one) return 59;
+    F f;
+    W<int> wv = f;
+    W<int>& wr = f;
+    if (wv.v != 42 || &wr != &w) return 60;
+    return 42;
+}
