@@ -1,0 +1,39 @@
+// [time.duration]: a duration is copied and assigned as its `Rep` is.
+#include <chrono>
+#include <atomic>
+#include <cstring>
+#include <type_traits>
+using std::chrono::duration;
+using std::chrono::seconds;
+using std::chrono::milliseconds;
+struct Rep {
+    int v = 0;
+    Rep() = default;
+    Rep(int x) noexcept(false) : v(x) {}
+    Rep(const Rep& o) : v(o.v) {}
+    Rep& operator=(const Rep& o) { v = o.v + 1; return *this; }
+};
+int main() {
+    if (!std::is_nothrow_default_constructible_v<seconds>) return 50;
+    if (!std::is_nothrow_copy_assignable_v<seconds>) return 51;
+    if (!std::is_nothrow_move_assignable_v<milliseconds>) return 52;
+    if (!std::is_trivially_copyable_v<seconds>) return 53;
+    if (!std::is_trivially_copyable_v<duration<double>>) return 54;
+    if (!std::is_trivially_copy_assignable_v<seconds>) return 55;
+    if (!std::is_nothrow_swappable_v<seconds>) return 56;
+    if (std::is_nothrow_copy_assignable_v<duration<Rep>>) return 57;
+    if (std::is_trivially_copyable_v<duration<Rep>>) return 58;
+
+    seconds a(3), b(7);
+    a = b;
+    if (a.count() != 7 || b.count() != 7) return 60;
+    seconds zero{};
+    if (zero.count() != 0) return 61;
+    seconds c(9);
+    std::memcpy(&zero, &c, sizeof c);
+    if (zero.count() != 9) return 62;
+    duration<Rep> r(Rep(4)), s(Rep(8));
+    r = s;
+    if (r.count().v != 9) return 63;
+    return 42;
+}
