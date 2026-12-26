@@ -1,0 +1,41 @@
+// `template <class T> T b::v = 4;` defines the variable template that the namespace `b` declares.
+template <class T> struct E { int v = 1; };
+template <class T> T homonym = 9;
+const int k = 4;
+
+namespace b {
+const int k = 3;
+template <class T> struct E { int v = 2; };
+template <class T> extern const T one;
+template <class T> extern const T homonym;
+template <class T> extern const ::E<T> outer;
+template <class T> extern const E<T> inner;
+template <class T, int N> extern const int array[N];
+template <class T> extern const int named;
+template <class T> extern T changed;
+template <class T> T* pointer = &changed<T>;
+}  // namespace b
+namespace a { namespace n { template <class T> extern const T two; } }
+
+template <class U> const U b::one = 4;
+template <> const char b::one<char> = 7;
+template <class T> constexpr T b::homonym = 5;
+template <class U> const E<U> b::outer = {};
+template <class U> const b::E<U> b::inner = {};
+template <class U, int K> const int b::array[K] = {1, 2, K};
+template <class U> const int b::named = k * 10 + sizeof(U);
+template <class U> U b::changed = 6;
+template <class T> const T a::n::two = 2;
+static_assert(b::homonym<int> == 5);
+
+int main() {
+    if (b::one<int> != 4 || b::one<char> != 7) return 50;
+    if (b::homonym<int> != 5 || homonym<int> != 9) return 51;
+    if (b::outer<int>.v != 1 || b::inner<int>.v != 2) return 52;
+    if (b::array<int, 3>[2] != 3 || sizeof(b::array<int, 4>) != 4 * sizeof(int)) return 53;
+    if (b::named<char> != 31) return 54;
+    *b::pointer<int> = 8;
+    if (b::changed<int> != 8 || b::changed<long> != 6) return 55;
+    if (a::n::two<int> != 2) return 56;
+    return 42;
+}

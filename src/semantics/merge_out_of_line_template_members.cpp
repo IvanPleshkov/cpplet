@@ -1092,6 +1092,39 @@ bool try_merge_member_template(ChildList& decls, std::size_t i,
     return true;
 }
 
+// `template <class T> T b::v = 4;` for `template <class T> extern T v;` of the namespace `b`: it
+// takes the place of the declaration, under the names of its parameters.
+bool try_merge_variable_template(ChildList& decls, std::size_t i, const std::vector<ChildList*>& scope) {
+    Node& tpl = *decls[i];
+    NodePtr* const slot = definition_slot(tpl.children.back());
+    if (!slot || (*slot)->kind != NodeKind::VarDecl || (*slot)->children.size() < 2) return false;
+    Node& def = **slot;
+    const Node* const qn = def.children[1].get();
+    if (!def.children[0] || !qn || qn->kind != NodeKind::QualifiedName || qn->children.size() < 2
+        || !qn->children.back() || qn->children.back()->kind != NodeKind::NameRef) return false;
+    std::vector<QualComp> comps;
+    if (!flatten_qualifier(*qn, comps)) return false;
+    comps.pop_back();
+    HeadParams head;
+    if (!head_params(tpl, head)) return false;
+    for (ChildList* const list : namespace_lists(scope, comps)) for (const NodePtr& d : *list) {
+        HeadParams declared;
+        if (!d || d->kind != NodeKind::TemplateDecl || d->children.size() < 2 || !d->children[0]
+            || !d->children.back() || !head_params(*d, declared) || !same_head_shape(head, declared)) continue;
+        NodePtr* const at = definition_slot(d->children.back());
+        if (!at || (*at)->kind != NodeKind::VarDecl || (*at)->children.size() != 2 || !(*at)->children[0]
+            || !(*at)->children[1] || !same_member_name(*(*at)->children[1], *qn->children.back())) continue;
+        NodePtr name = std::move(def.children[1]->children.back());
+        def.children[1] = std::move(name);
+        rename_template_params(def, head.names, declared.names);
+        // Looked up outside of the namespace, and the same as declared.
+        def.children[0] = std::move((*at)->children[0]);
+        d->children.back() = std::move(tpl.children.back());
+        return true;
+    }
+    return false;
+}
+
 // The definition an explicit specialisation `template <> …` wraps:
 // the FuncDef or CtorDef itself, or the one inside the DeclModifierList
 // that `inline` / `constexpr` / `consteval` put around it (#1785).
@@ -1896,7 +1929,8 @@ void process_decl_list(ChildList& decls,
         // first: leg (a) reaches here as a lone head over a `C::f`
         // definition, which the class-template path below would read as
         // a malformed one.
-        if (try_merge_member_template(decls, i, scope, spec_leaves)) {
+        if (try_merge_member_template(decls, i, scope, spec_leaves)
+            || try_merge_variable_template(decls, i, scope)) {
             merged.push_back(i);
             continue;
         }
