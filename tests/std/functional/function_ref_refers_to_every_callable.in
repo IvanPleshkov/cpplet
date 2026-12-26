@@ -1,0 +1,51 @@
+// [func.wrap.ref] (C++26): `function_ref` refers to a callable object, to a
+// function, or to a constant given by `std::nontype<f>`, alone or bound to an
+// object. `nontype` was a type that nothing could be made of, and calling a
+// `function_ref` threw 0.
+#include <functional>
+#include <string>
+#include <type_traits>
+int twice(int x) { return 2 * x; }
+int plain(int x) noexcept { return x + 1; }
+struct S { int k; int add(int x) { k += x; return k; } int get() const noexcept { return k; } int operator()(int x) const { return k + x; } int operator()(int x) { return k - x; } };
+int with(S& s, int x) { return s.k * x; }
+int apply(std::function_ref<int(int)> f, int x) { return f(x); }
+int apply2(std::function_ref<int(int) const> f, int x) { return f(x); }
+struct M { int v; M(int a) : v(a) {} M(M&& o) : v(o.v) { o.v = -1; } };
+int take(M m) { return m.v; }
+int main() {
+    int n = 5;
+    auto add = [&](int x) { n += x; return n; };
+    if (apply(add, 3) != 8 || n != 8) return 50;
+    if (apply(twice, 21) != 42 || apply(&twice, 2) != 4) return 51;
+    S s{10};
+    if (apply(s, 3) != 7) return 52;
+    if (apply2(s, 3) != 13) return 53;
+    std::function_ref<int(int)> r = std::nontype<twice>;
+    if (r(4) != 8) return 54;
+    std::function_ref<int(int)> b(std::nontype<&S::add>, s);
+    if (b(5) != 15 || s.k != 15) return 55;
+    std::function_ref<int(int)> p(std::nontype<with>, s);
+    if (p(2) != 30) return 56;
+    std::function_ref<int()> g(std::nontype<&S::get>, &s);
+    if (g() != 15) return 57;
+    std::function_ref<int()> m(std::nontype<&S::k>, s);
+    if (m() != 15) return 58;
+    r = b; if (r(1) != 16) return 59;
+    r = &twice; if (r(1) != 2) return 60;
+    std::function_ref d1 = &twice; static_assert(std::is_same_v<decltype(d1), std::function_ref<int(int)>>);
+    std::function_ref d2 = plain; static_assert(std::is_same_v<decltype(d2), std::function_ref<int(int) noexcept>>);
+    std::function_ref d3(std::nontype<&S::add>, s); static_assert(std::is_same_v<decltype(d3), std::function_ref<int(int)>>);
+    std::function_ref d4(std::nontype<&S::get>, s); static_assert(std::is_same_v<decltype(d4), std::function_ref<int() noexcept>>);
+    std::function_ref d5(std::nontype<with>, s); static_assert(std::is_same_v<decltype(d5), std::function_ref<int(int)>>);
+    if (d1(2) != 4 || d2(2) != 3 || d3(1) != 17 || d4() != 17 || d5(2) != 34) return 61;
+    std::function_ref<int(M)> t = take; M a(9); if (t(std::move(a)) != 9 || a.v != -1) return 62;
+    std::function_ref<void(int)> v = twice; v(1);
+    static_assert(!std::is_constructible_v<std::function_ref<int(int) noexcept>, int (*)(int)> && std::is_constructible_v<std::function_ref<int(int) noexcept>, int (*)(int) noexcept>);
+    static_assert(!std::is_constructible_v<std::function_ref<int(int)>, int> && !std::is_default_constructible_v<std::function_ref<int(int)>>);
+    static_assert(!std::is_constructible_v<std::function_ref<int(int)>, std::nontype_t<twice>, S&> && std::is_trivially_copyable_v<std::function_ref<int(int)>>);
+    static_assert(!std::is_assignable_v<std::function_ref<int(int)>&, S&> && std::is_assignable_v<std::function_ref<int(int)>&, int (*)(int)>);
+    const S c{1}; if (apply2(c, 1) != 2) return 63;
+    static_assert(!std::is_constructible_v<std::function_ref<std::string(int)>, S&>);
+    return 42;
+}

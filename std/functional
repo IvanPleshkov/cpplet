@@ -443,15 +443,6 @@ public:
     friend bool operator==(const move_only_function& f, nullptr_t) noexcept { return !f; }
 };
 
-// https://en.cppreference.com/w/cpp/utility/functional/function_ref
-template<class> class function_ref;
-template<class R, class... Args>
-class function_ref<R(Args...)> {
-public:
-    template<class F> function_ref(F&&) noexcept { throw 0; }
-    R operator()(Args...) const { throw 0; }
-};
-
 // https://en.cppreference.com/w/cpp/utility/hash
 template<class T> class hash {
 public:
@@ -773,25 +764,129 @@ constexpr __not_fn<decay_t<F>> not_fn(F&& f) {
 
 #ifdef CPPLET26
 // https://en.cppreference.com/w/cpp/utility/functional/function_ref
+//
+// A callable object or function that is not owned: its address and the
+// function that calls what is there ([func.wrap.ref]). The four signatures
+// `R(Args...) const(opt) noexcept(opt)` share `__function_ref`; the
+// `function_ref` of each has its name, its constructors and its copy.
 template<class Signature> class function_ref;
-template<class R, class... Args>
-class function_ref<R(Args...)> {
-    void* obj_ = nullptr;
-    R (*func_)(void*, Args...) = nullptr;
+template<class T> struct __is_nontype : false_type {};
+template<auto V> struct __is_nontype<nontype_t<V>> : true_type {};
+
+template<bool Const, bool Noexcept, class R, class... Args>
+class __function_ref {
+    union _entity {
+        void* object;
+        void (*function)();
+        constexpr _entity() noexcept : object(nullptr) {}
+        constexpr explicit _entity(void* p) noexcept : object(p) {}
+        explicit _entity(void (*f)()) noexcept : function(f) {}
+    };
+    using _caller = R (*)(_entity, Args&&...) noexcept(Noexcept);
+    _entity _at;
+    _caller _call;
+
+    template<class... T>
+    static constexpr bool _invocable_using = Noexcept ? is_nothrow_invocable_r_v<R, T..., Args...>
+                                                      : is_invocable_r_v<R, T..., Args...>;
+    template<class T> using _cv = conditional_t<Const, const T, T>;
+
+    template<class F>
+    static R _call_function(_entity e, Args&&... args) noexcept(Noexcept) {
+        return std::invoke_r<R>(reinterpret_cast<F*>(e.function), static_cast<Args&&>(args)...);
+    }
+    template<class T>
+    static constexpr R _call_object(_entity e, Args&&... args) noexcept(Noexcept) {
+        return std::invoke_r<R>(*static_cast<T*>(e.object), static_cast<Args&&>(args)...);
+    }
+    template<auto f>
+    static constexpr R _call_constant(_entity, Args&&... args) noexcept(Noexcept) {
+        return std::invoke_r<R>(f, static_cast<Args&&>(args)...);
+    }
+    template<auto f, class T>
+    static constexpr R _call_bound(_entity e, Args&&... args) noexcept(Noexcept) {
+        return std::invoke_r<R>(f, *static_cast<T*>(e.object), static_cast<Args&&>(args)...);
+    }
+    template<auto f, class T>
+    static constexpr R _call_bound_pointer(_entity e, Args&&... args) noexcept(Noexcept) {
+        return std::invoke_r<R>(f, static_cast<T*>(e.object), static_cast<Args&&>(args)...);
+    }
+
 public:
-    template<class F> function_ref(F&&) noexcept { throw 0; }
-    template<class F> function_ref(/* nontype_t<F> */ int) noexcept { throw 0; }
-    template<class F, class U> function_ref(/* nontype_t<F> */ int, U&&) noexcept { throw 0; }
-    function_ref(const function_ref&) noexcept = default;
-    function_ref& operator=(const function_ref&) noexcept = default;
-    template<class T> function_ref& operator=(T) = delete;
-    R operator()(Args... args) const { throw 0; }
+    // [func.wrap.ref.ctor]
+    template<class F>
+    requires (is_function_v<F> && _invocable_using<F>)
+    __function_ref(F* f) noexcept
+        : _at(reinterpret_cast<void (*)()>(f)), _call(&_call_function<F>) {}
+    template<class F>
+    requires (!is_base_of_v<__function_ref, remove_cvref_t<F>> && !is_member_pointer_v<remove_reference_t<F>>
+              && !is_function_v<remove_reference_t<F>> && _invocable_using<_cv<remove_reference_t<F>>&>)
+    constexpr __function_ref(F&& f) noexcept
+        : _at(const_cast<void*>(static_cast<const volatile void*>(std::addressof(f)))),
+          _call(&_call_object<_cv<remove_reference_t<F>>>) {}
+    template<auto f>
+    requires _invocable_using<const decltype(f)&>
+    constexpr __function_ref(nontype_t<f>) noexcept : _at(), _call(&_call_constant<f>) {}
+    template<auto f, class U>
+    requires (!is_rvalue_reference_v<U&&> && _invocable_using<const decltype(f)&, _cv<remove_reference_t<U>>&>)
+    constexpr __function_ref(nontype_t<f>, U&& obj) noexcept
+        : _at(const_cast<void*>(static_cast<const volatile void*>(std::addressof(obj)))),
+          _call(&_call_bound<f, _cv<remove_reference_t<U>>>) {}
+    template<auto f, class T>
+    requires _invocable_using<const decltype(f)&, _cv<T>*>
+    constexpr __function_ref(nontype_t<f>, T* obj) noexcept
+        : _at(const_cast<void*>(static_cast<const volatile void*>(obj))),
+          _call(&_call_bound_pointer<f, _cv<T>>) {}
+
+    constexpr R operator()(Args... args) const noexcept(Noexcept) {
+        return _call(_at, static_cast<Args&&>(args)...);
+    }
 };
-template<class R, class... Args> class function_ref<R(Args...) noexcept> {
-public:
-    template<class F> function_ref(F&&) noexcept { throw 0; }
-    R operator()(Args... args) const noexcept { throw 0; }
-};
+
+#define _STD_FUNCTION_REF(CONST, NOEXCEPT, IS_CONST, IS_NOEXCEPT) \
+template<class R, class... Args> \
+class function_ref<R(Args...) CONST NOEXCEPT> : public __function_ref<IS_CONST, IS_NOEXCEPT, R, Args...> { \
+public: \
+    using __function_ref<IS_CONST, IS_NOEXCEPT, R, Args...>::__function_ref; \
+    constexpr function_ref(const function_ref&) noexcept = default; \
+    constexpr function_ref& operator=(const function_ref&) noexcept = default; \
+    template<class T> \
+    requires (!is_same_v<T, function_ref> && !is_pointer_v<T> && !__is_nontype<T>::value) \
+    function_ref& operator=(T) = delete; \
+}
+_STD_FUNCTION_REF(, , false, false);
+_STD_FUNCTION_REF(const, , true, false);
+_STD_FUNCTION_REF(, noexcept, false, true);
+_STD_FUNCTION_REF(const, noexcept, true, true);
+#undef _STD_FUNCTION_REF
+
+template<class F>
+requires is_function_v<F>
+function_ref(F*) -> function_ref<F>;
+template<auto f>
+requires is_function_v<remove_pointer_t<decltype(f)>>
+function_ref(nontype_t<f>) -> function_ref<remove_pointer_t<decltype(f)>>;
+// The signature of `f(obj, args...)` for the `f` of a `nontype` and a bound `obj`.
+template<class F, class T> struct __bound_signature {};
+template<class R, class G, class... Args, class T>
+struct __bound_signature<R (*)(G, Args...), T> { using type = R(Args...); };
+template<class R, class G, class... Args, class T>
+struct __bound_signature<R (*)(G, Args...) noexcept, T> { using type = R(Args...) noexcept; };
+template<class M, class G, class T>
+requires is_object_v<M>
+struct __bound_signature<M G::*, T> { using type = invoke_result_t<M G::*, T&>() noexcept; };
+#define _STD_BOUND_SIGNATURE(QUAL) \
+template<class R, class G, class... Args, class T> \
+struct __bound_signature<R (G::*)(Args...) QUAL, T> { using type = R(Args...); }; \
+template<class R, class G, class... Args, class T> \
+struct __bound_signature<R (G::*)(Args...) QUAL noexcept, T> { using type = R(Args...) noexcept; }
+_STD_BOUND_SIGNATURE();
+_STD_BOUND_SIGNATURE(const);
+_STD_BOUND_SIGNATURE(&);
+_STD_BOUND_SIGNATURE(const &);
+#undef _STD_BOUND_SIGNATURE
+template<auto f, class T>
+function_ref(nontype_t<f>, T&&) -> function_ref<typename __bound_signature<decltype(f), T>::type>;
 
 // https://en.cppreference.com/w/cpp/utility/functional/copyable_function
 template<class Signature> class copyable_function;
@@ -814,11 +909,6 @@ public:
     explicit operator bool() const noexcept { throw 0; }
     R operator()(Args... args) { throw 0; }
 };
-
-// https://en.cppreference.com/w/cpp/utility/functional/nontype
-template<auto V>
-struct nontype_t { explicit nontype_t() = default; };
-template<auto V> inline constexpr nontype_t<V> nontype{};
 #endif
 
 }  // namespace std

@@ -16248,17 +16248,34 @@
                 (NameRef I)))
             (NameRef in_place_index)
             (InitList))))
-      (ClassDecl struct
-        (NameRef nontype_t)
-        (ClassBody struct))
       (TemplateDecl
         (TemplateParamList
           (TemplateNonTypeParam
             (BuiltinType auto)
             (NameRef V)))
         (ClassDecl struct
-          (NameRef nontype_t_impl)
-          (ClassBody struct)))
+          (NameRef nontype_t)
+          (ClassBody struct
+            (DeclModifierList
+              (TokenKw explicit)
+              (CtorDecl
+                (NameRef nontype_t)
+                (ParamList))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (BuiltinType auto)
+            (NameRef V)))
+        (DeclModifierList
+          (TokenKw inline)
+          (TokenKw constexpr)
+          (VarDecl
+            (TemplateId
+              (NameRef nontype_t)
+              (TemplateArgList
+                (NameRef V)))
+            (NameRef nontype)
+            (InitList))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
