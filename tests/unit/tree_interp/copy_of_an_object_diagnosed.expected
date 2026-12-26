@@ -1,0 +1,40 @@
+<unknown>:47:21: error: the constructor that copies the object is private or ambiguous
+<unknown>:14:43: error: the constructor that copies the object is private or ambiguous
+<unknown>:18:17: error: the constructor that copies the object is private or ambiguous
+<unknown>:19:17: error: the constructor that copies the object is private or ambiguous
+<unknown>:20:17: error: no constructor of the class copies this object
+<unknown>:21:17: error: no constructor of the class copies this object
+<unknown>:22:17: error: no constructor of the class copies this object
+<unknown>:23:20: error: the constructor that copies the object is private or ambiguous
+<unknown>:24:24: error: the constructor that copies the object is private or ambiguous
+<unknown>:25:23: error: the constructor that copies the object is private or ambiguous
+<unknown>:26:22: error: the constructor that copies the object is private or ambiguous
+<unknown>:30:12: error: the constructor that copies the object is private or ambiguous
+<unknown>:31:12: error: the constructor that copies the object is private or ambiguous
+<unknown>:32:18: error: no constructor of the class copies this object
+<unknown>:33:12: error: no constructor of the class copies this object
+<unknown>:34:12: error: no constructor of the class copies this object
+<unknown>:35:12: error: no constructor of the class copies this object
+<unknown>:36:15: error: the constructor that copies the object is private or ambiguous
+<unknown>:37:19: error: the constructor that copies the object is private or ambiguous
+<unknown>:38:7: error: no constructor of the class copies this object
+<unknown>:39:7: error: no constructor of the class copies this object
+<unknown>:40:7: error: no constructor of the class copies this object
+<unknown>:42:9: error: no constructor of the class copies this object
+<unknown>:43:7: error: the constructor that copies the object is private or ambiguous
+<unknown>:44:9: error: the constructor that copies the object is private or ambiguous
+<unknown>:45:17: error: the constructor that copies the object is private or ambiguous
+<unknown>:46:17: error: no constructor of the class copies this object
+<unknown>:49:16: error: the constructor that copies the object is private or ambiguous
+<unknown>:50:15: error: the constructor that copies the object is private or ambiguous
+<unknown>:51:21: error: the constructor that copies the object is deleted
+<unknown>:52:27: error: the constructor that copies the object is private or ambiguous
+<unknown>:54:16: error: the constructor that copies the object is private or ambiguous
+<unknown>:56:14: error: the constructor that copies the object is private or ambiguous
+<unknown>:57:14: error: the constructor that copies the object is private or ambiguous
+<unknown>:58:13: error: the constructor that copies the object is private or ambiguous
+<unknown>:59:18: error: the constructor that copies the object is private or ambiguous
+<unknown>:60:16: error: no constructor of the class copies this object
+<unknown>:62:15: error: no constructor of the class copies this object
+<unknown>:63:15: error: no constructor of the class copies this object
+<unknown>:27:53: error: the constructor that copies the object is private or ambiguous

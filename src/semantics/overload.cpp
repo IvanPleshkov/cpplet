@@ -36631,6 +36631,49 @@ bool constructor_may_be_accessible(const Declaration& cls, SymbolTable& st, cons
 }
 }  // namespace
 
+const char* object_copy_error(const Node* type, const Scope* type_scope, const Node& e, std::optional<bool> moved, bool direct,
+                              SymbolTable& st, const Scope* scope) {
+    const InstanceRegistry* const registry = st.instance_registry();
+    if (tree_has_dependent_name_ref(e) || (type && tree_has_dependent_name_ref(*type))) return nullptr;
+    const Node* const declared = type ? peel_type_alias_chain(ast_helpers::peel_cv(type), st, type_scope, registry) : nullptr;
+    if (declared && declared->kind == NodeKind::ReferenceType) return nullptr;
+    const Declaration* made = declared ? class_decl_for_type(*ast_helpers::peel_cv(declared), st, type_scope, registry) : nullptr;
+    if (type && !made) return nullptr;
+    UnevaluatedOperandScope unevaluated(scope);
+    bool prvalue = false;
+    const NodePtr object = probed_operand_type(e, st, scope, &prvalue);
+    if (!object || object->kind != NodeKind::ReferenceType || object->children.empty()) return nullptr;
+    if (moved == true) object->punct_id = PunctuatorId::LogicalAnd;
+    const Declaration* const from = class_decl_for_type(strip_cv_ref(*object), st, scope, registry);
+    if (!made) made = from;
+    if (!from || (from != made && !is_derived_from(from, made)) || (prvalue && from == made) || made->is_template
+        || !made->ast_node || made->ast_node->kind != NodeKind::ClassDecl || verdict_is_closure_class(made)) return nullptr;
+    std::vector<const Declaration*> constructors = class_constructor_candidates(*made, &st);
+    // One that is private is no error in a member or a friend.
+    if (std::any_of(constructors.begin(), constructors.end(), [&](const Declaration* c) {
+            return c && probe_inaccessible(*c) && (!scope || !selected_conversion_provably_inaccessible(*c, scope)); })) return nullptr;
+    drop_inherited_ctors_hidden_by_own(constructors, *made, st, 1, from);
+    const Node& target = declared ? *ast_helpers::peel_cv(declared) : strip_cv_ref(*object);
+    const auto choose = [&](const Node& operand) {
+        bool undecided = false;
+        ConstructorChoice choice = choose_constructor(target, *made, constructors, {&operand}, st, scope, /*copy_init=*/!direct, &undecided);
+        if (undecided) choice.result = ConstructorChoice::Result::Unknown;
+        return choice;
+    };
+    const auto refused = [](const ConstructorChoice& c) {
+        return c.result == ConstructorChoice::Result::None || c.result == ConstructorChoice::Result::Refused;
+    };
+    const ConstructorChoice copy = choose(*object);
+    if (!refused(copy) || (direct && copy.deleted)) return nullptr;
+    if (!moved) {
+        object->punct_id = PunctuatorId::LogicalAnd;
+        if (!refused(choose(*object))) return nullptr;
+    }
+    return copy.result == ConstructorChoice::Result::None ? "no constructor of the class copies this object"
+        : copy.deleted ? "the constructor that copies the object is deleted"
+                       : "the constructor that copies the object is private or ambiguous";
+}
+
 // Declared in overload.h.
 bool constructs_of_prvalues(const Node& type, const Declaration& cls, const std::vector<const Node*>& types,
                             const std::vector<bool>& prvalues, SymbolTable& st, const Scope* scope) {
@@ -37359,6 +37402,25 @@ static PickResult best_constructor(
                                 /*explicit_template_args=*/nullptr, registry, &probe);
     if (probe.undecided || probe.ambiguous) return {};
     return pick;
+}
+
+const Declaration* constructor_with_objects(const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
+                                            const Scope* scope) {
+    if (cls.is_template || verdict_is_closure_class(&cls)
+        || std::any_of(args.begin(), args.end(), [](const Node* a) { return !a || tree_has_dependent_name_ref(*a); })) return nullptr;
+    const auto constructors = class_constructor_candidates(cls, &st);
+    const auto takes_an_object = [&](const Declaration* c) {
+        for (std::size_t i = 0; c && !c->is_template && i < args.size(); ++i) {
+            const Node* const type = ctor_param_type_at(*c, i);
+            const Node* const bare = type ? ast_helpers::peel_cv(type) : nullptr;
+            if (bare && (bare->kind == NodeKind::NameRef || bare->kind == NodeKind::QualifiedName || bare->kind == NodeKind::TemplateId)
+                && class_decl_for_type(*bare, st, c->owning_scope, st.instance_registry())) return true;
+        }
+        return false;
+    };
+    if (std::none_of(constructors.begin(), constructors.end(), takes_an_object)) return nullptr;
+    UnevaluatedOperandScope unevaluated(scope);
+    return best_constructor(cls, args, st, scope, st.instance_registry()).concrete;
 }
 
 const Declaration* best_constructor_if_template(

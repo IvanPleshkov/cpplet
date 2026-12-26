@@ -1,0 +1,65 @@
+// An object of a class is copied by the constructor that overload resolution chooses for it ([dcl.init.general]/16.6.2):
+// that one may be deleted, private, explicit in a copy-initialization, or may not take such an object at all.
+struct P { int v = 1; P() {} private: P(const P& o) : v(o.v) {} };                 // private
+class T { T(const T&) = default; public: int v = 1; T() {} };                      // private and trivial
+struct N { int v = 1; N() {} N(N& o) : v(o.v) {} };                                // only from an lvalue that is not const
+struct X { int v = 1; X() {} explicit X(const X& o) : v(o.v) {} };                 // explicit
+struct V { int v = 1; V() {} V(const V& o) : v(o.v) {} };                          // not from a volatile object
+struct D { int v = 1; D() {} D(const D&) = delete; };
+
+void g(N) {}
+void h(X) {}
+struct M { void m(N) {} int operator[](P) { return 1; } };
+int operator+(M, T) { return 1; }
+struct Holds { P p; Holds(const P& o) : p(o) {} };
+struct Takes { Takes(X) {} Takes(N, int) {} };
+P gp; T gt; N gn; X gx; volatile V gv; D gd; const N cn;
+
+P r1() { return gp; }
+T r2() { return gt; }
+N r3() { return cn; }
+X r4() { return gx; }
+V r5() { return gv; }
+auto r6() { return gp; }
+P at_namespace_scope = gp;
+struct Member { P p = gp; };
+void parameter(T t = gt) {}
+template <class U> U in_a_template(U& u) { U copy = u; return copy.v ? static_cast<U&>(u) : u; }
+
+int main() {
+    P p1 = gp;
+    T t1 = gt;
+    const N n1 = cn;
+    N n2 = static_cast<N&&>(gn);
+    X x1 = gx;
+    V v1 = gv;
+    auto a1 = gp;
+    static T s1 = gt;
+    g(cn);
+    g(static_cast<N&&>(gn));
+    h(gx);
+    M m;
+    m.m(cn);
+    m[gp];
+    m + gt;
+    try { throw gp; } catch (...) {}
+    try { throw cn; } catch (...) {}
+    auto l1 = [gp = gp] { return gp.v; };
+    P local;
+    auto l2 = [local] { return local.v; };
+    auto l3 = [=] { return local.v; };
+    (void)(m[P()] ? gd : D());
+    (void)(m[P()] ? T() : gt);
+    struct Derived : P {} d;
+    P sliced = d;
+    in_a_template(gp);
+    P direct(gp);
+    P braces{gp};
+    (void)P(gp);
+    delete new P(gp);
+    N of_const(cn);
+    Holds holds(P{});
+    Takes one(gx);
+    Takes two{cn, 1};
+    return 0;
+}

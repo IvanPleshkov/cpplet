@@ -1,0 +1,86 @@
+// The neighbours of copy_of_an_object_diagnosed that are right: nothing is copied, the object is moved from, a member or
+// a friend copies, or the constructor takes the object.
+#include <initializer_list>
+struct D { int v = 1; D() {} D(const D&) = delete; };
+struct O { int v = 1; O() {} O(O&& o) : v(o.v) { o.v = 0; } };                       // move-only
+struct N { int v = 1; N() {} N(N& o) : v(o.v + 1) {} };
+struct X { int v = 1; X() {} explicit X(const X& o) : v(o.v + 1) {} };
+struct V { int v = 1; V() {} V(const volatile V& o) : v(o.v + 1) {} };
+struct T { int v = 1; T() {} T(const T&) = delete; template <class U> T(U& u) : v(u.v + 2) {} };
+class P {
+    P(const P& o) : v(o.v + 1) {}
+    friend int by_friend(P& p);
+public:
+    int v = 1;
+    P() {}
+    static int by_member(P& p) { P q = p; auto r = q; auto l = [q] { return q.v; }; return r.v * 10 + l(); }
+    P copy() const { return *this; }
+};
+int by_friend(P& p) { P q = p; const P c(q); return c.v; }
+struct C { P* p; operator P&() const { return *p; } };
+struct Holder { D d; O o; };
+struct Takes { int v; Takes(O o, int n) : v(o.v + n) {} Takes(N n) : v(n.v) {} explicit Takes(const P& p) : v(p.copy().v) {} };
+
+D made() { return D(); }
+O moved(O o) { return o; }
+O moved_reference(O&& o) { return o; }
+O thrown() { try { O o; throw o; } catch (O& e) { return static_cast<O&&>(e); } }
+N lvalue(N& n) { return n; }
+V outside_of_the_block() { V o; try { throw o; } catch (V& e) { return e; } }
+D& same(D& d) { return d; }
+int takes(const D& d) { return d.v; }
+int takes(D&& d) { return d.v + 1; }
+template <class U> int through(U&& u) { U&& r = static_cast<U&&>(u); return r.v; }
+int size_of_a_copy(const D& d) { return sizeof(d) == sizeof(D(static_cast<D (*)()>(nullptr)())); }
+
+int main() {
+    D d;
+    D e = made();
+    D f = D();
+    auto g = D{};
+    D& h = d;
+    auto& i = d;
+    auto&& j = same(d);
+    if (e.v + f.v + g.v + h.v + i.v + j.v != 6) return 50;
+    if (takes(d) != 1 || takes(D()) != 2 || through(d) != 1 || through(D()) != 1) return 51;
+    O a;
+    O b = static_cast<O&&>(a);
+    O c = moved(static_cast<O&&>(b));
+    if (a.v != 0 || b.v != 0 || c.v != 1 || moved_reference(static_cast<O&&>(c)).v != 1 || thrown().v != 1) return 52;
+    N n;
+    N n2 = n;
+    N n3 = lvalue(n2);
+    if (n2.v != 2 || n3.v < 3) return 53;
+    X x;
+    X x2(x);
+    X x3{x2};
+    X x4 = X(x3);
+    auto by_copy = [x2] { return x2.v; };   // is direct initialization, too
+    if (x2.v != 2 || x3.v != 3 || x4.v != 4 || by_copy() < 3) return 54;
+    volatile V v;
+    V v2 = v;
+    if (v2.v != 2 || outside_of_the_block().v != 3) return 55;
+    T t;
+    T t2 = t;
+    if (t2.v != 3) return 56;
+    P p;
+    if (P::by_member(p) != 33 || by_friend(p) != 3 || p.copy().v != 2) return 57;
+    auto by_reference = [&d, &r = d] { return d.v + r.v; };
+    auto this_one = [&] { return d.v; };
+    if (by_reference() != 2 || this_one() != 1) return 58;
+    Holder all{D(), O()};
+    Holder more = {D(), static_cast<O&&>(all.o)};
+    if (all.o.v != 0 || more.o.v != 1) return 59;
+    D& chosen = d.v ? d : e;
+    D from = d.v ? D() : D();
+    if (&chosen != &d || from.v != 1) return 60;
+    for (const D& each : {D(), D()}) if (each.v != 1) return 61;
+    auto unevaluated = [=] { return sizeof(d); };
+    if (unevaluated() != sizeof(D)) return 62;
+    O given;
+    Takes one(static_cast<O&&>(given), 1);
+    Takes two{O(), 2};
+    Takes three(n);
+    if (one.v != 2 || given.v != 0 || two.v != 3 || three.v != 2 || Takes(p).v != 2 || (new Takes{n})->v != 2) return 63;
+    return 42;
+}

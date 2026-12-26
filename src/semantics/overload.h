@@ -518,6 +518,16 @@ struct DeducedClass {
 };
 DeducedClass deduce_class(SymbolTable& st, const Declaration& primary, const Node& args, bool braced, ClassInit init,
                           const Scope* scope);
+// Why `type x = e;`, `return e;` or `throw e;` does not copy the object `e`, a glvalue of the class `type` (null: that of
+// `e`) or of one derived from it: the constructor that overload resolution finds is deleted, not accessible from `scope`,
+// or there is none ([class.copy.ctor]). `moved`: the name `e` is an xvalue there; null: not known. `direct`: an explicit one
+// takes part, and nothing is said of a deleted one, whose call the lowering refuses. Null: not proven, or no such `e`.
+const char* object_copy_error(const Node* type, const Scope* type_scope, const Node& e, std::optional<bool> moved, bool direct,
+                              SymbolTable& st, const Scope* scope);
+// The constructor of `cls` that `args` choose, if a constructor of the class has an object of a class as a parameter. Null:
+// none, or not known.
+const Declaration* constructor_with_objects(const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
+                                            const Scope* scope);
 // `a = b`: no assignment operator, built-in or declared, takes `b`
 // ([expr.assign], [over.assign]); `a += b`, `++a`, `a++`, `&a`: built in,
 // and `a` is an rvalue. False = valid or unknown.

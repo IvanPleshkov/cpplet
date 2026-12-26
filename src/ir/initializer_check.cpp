@@ -13,16 +13,21 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
+#include "semantics/lookup.h"
 #include "semantics/operand_validity.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 #include "semantics/validate_aggregate_init.h"
+#include "semantics/value_category.h"
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace ir {
 namespace detail {
@@ -35,6 +40,7 @@ struct InitializerCheck {
     SymbolTable& st;
     const Function* fn = nullptr;   // the instance that is read; null: the code outside of templates
     std::unordered_set<const ::Node*> read_bodies;
+    const ::Node* tried = nullptr;   // the innermost try block around what is read, in the same function
 
     void report(const ::Node& at, std::string text) {
         Module::UntypedSite site;
@@ -66,6 +72,7 @@ struct InitializerCheck {
             ast_helpers::peel_cv(written), st, s, st.instance_registry()));
         if (!bare) return;
         const Declaration* const cls = class_decl_for_type(*bare, st, s, st.instance_registry());
+        if (made_directly(*bare, cls, *init, s)) return;
         const bool aggregate = bare->kind == NodeKind::ArrayType || semantics::is_aggregate_class(cls);
         if (init->children.empty() && !(braced && aggregate)) return value_initialized(*at, *bare, s, braced);
         if (bare->kind == NodeKind::ReferenceType) return;
@@ -98,10 +105,134 @@ struct InitializerCheck {
         if (error && !(braced && error == semantics::kNoDefaultConstructor)) report(at, error);
     }
 
+    // `type x = e;`, a parameter, the operand of a `return` or a `throw`: an object of the class `written` (null: that of
+    // `e`), copied from the object `e` ([dcl.init.general]/16.6.2). True: refused.
+    enum class By { Copy, Direct, Return, Throw };
+    bool copied(const ::Node* written, const Scope* written_in, const ::Node* e, const Scope* s, By by = By::Copy) {
+        while (e && e->kind == NodeKind::ParenExpr && e->children.size() == 1) e = child_at(*e, 0);
+        if (!e || e->kind == NodeKind::InitList || e->kind == NodeKind::ArgList || e->kind == NodeKind::LambdaExpr
+            || e->kind == NodeKind::PackExpansion) return false;
+        const ::Node* const type = written ? ast_helpers::peel_cv(written) : nullptr;
+        if (type && type->kind == NodeKind::BuiltinType && type->keyword_id == KeywordId::Decltype) return false;
+        const bool deduced = type && type->kind == NodeKind::BuiltinType && type->keyword_id == KeywordId::Auto;
+        const std::optional<bool> moved = (by == By::Return || by == By::Throw) && e->kind == NodeKind::NameRef
+            ? move_eligible(*e, by == By::Throw) : false;
+        const char* const error = object_copy_error(deduced ? nullptr : type, written_in, *e, moved, by == By::Direct, st, s);
+        if (error) report(*e, error);
+        return error != nullptr;
+    }
+
+    // `T x(e)`, `T(e)`, `new T(e)`, `: m(e)`, and with braces where no constructor takes a list: an object of the class
+    // `cls`, copied from an object of it, or made by a constructor that takes others by value.
+    bool made_directly(const ::Node& type, const Declaration* cls, const ::Node& init, const Scope* s) {
+        if (!cls || init.children.empty() || (init.kind == NodeKind::InitList && class_may_take_a_list(*cls, st))) return false;
+        if (init.children.size() == 1 && copied(&type, s, child_at(init, 0), s, By::Direct)) return true;
+        std::vector<const ::Node*> arguments;
+        for (const auto& a : init.children) {
+            if (!a || a->kind == NodeKind::PackExpansion || a->kind == NodeKind::DesignatedInit) return false;
+            arguments.push_back(a.get());
+        }
+        if (!semantics::is_aggregate_class(cls)) passed(constructor_with_objects(*cls, arguments, st, s), arguments, s);
+        return false;
+    }
+
+    // Is the name `e` that a `return` or a `throw` gives an xvalue: that of an automatic object, or an rvalue reference,
+    // of this function, for a `throw` one of the innermost try block ([expr.prim.id.unqual]/4.2)?
+    std::optional<bool> move_eligible(const ::Node& e, bool thrown) const {
+        const Declaration* const d = e.resolved_decl;
+        if (!d || d->kind != DeclKind::Variable || !d->owning_scope) return std::nullopt;
+        if (d->is_static_local || (d->owning_scope->kind != ScopeKind::Function && d->owning_scope->kind != ScopeKind::Block))
+            return false;
+        if (!d->ast_node || (d->ast_node->kind != NodeKind::VarDecl && d->ast_node->kind != NodeKind::ParamDecl)) return std::nullopt;
+        const ::Node* type = child_at(*d->ast_node, 0);
+        if (type) type = peel_type_alias_chain(type, st, d->owning_scope, st.instance_registry());
+        if (!type || type->kind == NodeKind::DecltypeExpr) return std::nullopt;
+        if (type->kind == NodeKind::ReferenceType && type->punct_id != PunctuatorId::LogicalAnd) return false;
+        if (type->kind == NodeKind::ReferenceType) type = child_at(*type, 0);
+        if (value_category::is_cv_qualified_type(type, KeywordId::Volatile, {})) return false;
+        if (!thrown || !tried) return true;
+        const Scope* const block = st.scope_for(tried);
+        if (!block) return std::nullopt;
+        for (const Scope* at = d->owning_scope; at; at = at->parent) if (at == block) return true;
+        return false;
+    }
+
+    static const ::Node* parameters_of(const ::Node& function) {
+        for (const auto& c : function.children) if (c && c->kind == NodeKind::ParamList) return c.get();
+        return nullptr;
+    }
+
+    // The parameters of the function `d` that are objects, from `arguments`.
+    void passed(const Declaration* d, const std::vector<const ::Node*>& arguments, const Scope* s) {
+        const ::Node* const list = d && d->kind == DeclKind::Function && d->ast_node && !d->is_template
+            && !ast_helpers::has_explicit_object_parameter(*d->ast_node) ? parameters_of(*d->ast_node) : nullptr;
+        if (!list) return;
+        for (std::size_t i = 0; i < arguments.size() && i < list->children.size(); ++i) {
+            const ::Node* const p = child_at(*list, i);
+            if (!p || p->kind != NodeKind::ParamDecl || p->is_pack) return;
+            if (const ::Node* const type = child_at(*p, 0)) copied(type, d->owning_scope, arguments[i], s);
+        }
+    }
+
+    void called(const ::Node& n, const Scope* s) {
+        const ::Node* const callee = child_at(n, 0);
+        const ::Node* const list = child_at(n, 1);
+        if (!callee || !list || list->kind != NodeKind::ArgList) return;
+        std::vector<const ::Node*> arguments;
+        for (const auto& a : list->children) {
+            if (!a || a->kind == NodeKind::PackExpansion) return;
+            arguments.push_back(a.get());
+        }
+        passed(n.resolved_decl ? n.resolved_decl : callee->resolved_decl, arguments, s);
+    }
+
+    // `a + b` and `a[b]` of an operator function: a member takes the first operand as its object.
+    void operated(const ::Node& n, const Scope* s) {
+        const Declaration* const d = n.resolved_decl;
+        if (!d || d->kind != DeclKind::Function || !d->owning_scope || n.children.size() != 2) return;
+        std::vector<const ::Node*> operands;
+        if (d->owning_scope->kind != ScopeKind::Class) operands.push_back(child_at(n, 0));
+        operands.push_back(child_at(n, 1));
+        const ::Node* const list = d->ast_node ? parameters_of(*d->ast_node) : nullptr;
+        if (list && list->children.size() == operands.size()) passed(d, operands, s);
+    }
+
+    // `c ? a : K()`: the operand that is a glvalue makes an object too ([expr.cond]/4, /7).
+    void chosen(const ::Node& n, const Scope* s) {
+        if (n.children.size() != 3) return;
+        for (std::size_t i = 1; i < 3; ++i) {
+            const ::Node* const other = child_at(n, 3 - i);
+            bool prvalue = false;
+            const NodePtr type = other ? probed_operand_type(*other, st, s, &prvalue) : nullptr;
+            if (type && prvalue) copied(child_at(*type, 0), s, child_at(n, i), s);
+        }
+    }
+
+    // `[x]`, `[y = x]`: the name `x` of the first is pinned to the member of the closure.
+    void captured(const ::Node& n, const Scope* s) {
+        if (n.children.size() > 1) {   // `[y(x)]` is written like it
+            copied(nullptr, s, child_at(n, 1), s, By::Direct);
+            return;
+        }
+        const ::Node* const name = child_at(n, 0);
+        if (!name || name->kind != NodeKind::NameRef) return;
+        LookupRequest request;
+        request.path.push_back(name->text);
+        request.from_scope = const_cast<Scope*>(s);
+        request.kind = LookupKind::Ordinary;
+        const LookupResult found = lookup_declared_before(st, request, name->tu_order);
+        if (found.is_ambiguous || found.candidates.size() != 1 || !found.candidates[0]
+            || found.candidates[0]->kind != DeclKind::Variable) return;
+        const NodePtr variable = deep_copy(*name);
+        variable->resolved_decl = found.candidates[0];
+        copied(nullptr, s, variable.get(), s, By::Direct);   // [expr.prim.lambda.capture]/15
+    }
+
     // `returned`: what the function around `n` returns, null where that is not written.
     void read(const ::Node& n, const Scope* s, const ::Node* returned) {
         if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::ConceptDecl
             || n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::DecltypeExpr) return;
+        const Scope* const around = s;
         if (const Scope* const own = st.scope_for(&n)) s = own;
         switch (n.kind) {
         case NodeKind::VarDecl: {
@@ -110,11 +241,30 @@ struct InitializerCheck {
             const bool of_class = name && name->kind == NodeKind::QualifiedName;
             const Scope* const at = !of_class ? s : name->resolved_decl ? name->resolved_decl->owning_scope : nullptr;
             if (at) judge(child_at(n, 0), child_at(n, 2), at);
+            const ::Node* const init = child_at(n, 2);   // `T x(e)` has a ParenExpr
+            if (at && child_at(n, 0) && init && init->kind != NodeKind::ParenExpr) copied(child_at(n, 0), at, init, at);
             break;
         }
         case NodeKind::CallExpr:
             if (n.children.size() == 2 && names_type(child_at(n, 0))) judge(child_at(n, 0), child_at(n, 1), s);
+            else called(n, s);
             break;
+                report(n, "no assignment operator of the class takes these operands");
+            operated(n, s);
+            break;
+        case NodeKind::TernaryExpr:
+            chosen(n, s);
+            break;
+        case NodeKind::ThrowExpr:
+            copied(nullptr, s, child_at(n, 0), s, By::Throw);
+            break;
+        case NodeKind::TryStmt:
+            for (std::size_t i = 0; i < n.children.size(); ++i) {
+                const ::Node* const block = i == 0 ? std::exchange(tried, child_at(n, 0)) : tried;
+                if (n.children[i]) read(*n.children[i], s, returned);
+                tried = block;
+            }
+            return;
         case NodeKind::NewExpr: {
             const std::size_t at = n.is_pack ? 1 : 0;   // behind the arguments of a placement
             if (n.children.size() == at + 2) judge(child_at(n, at), child_at(n, at + 1), s);
@@ -122,7 +272,10 @@ struct InitializerCheck {
             break;
         }
         case NodeKind::ParamDecl:   // that of an instance is made where a call uses it
-            if (!fn) judge(child_at(n, 0), child_at(n, 2), s);
+            if (!fn) {
+                judge(child_at(n, 0), child_at(n, 2), s);
+                if (child_at(n, 0)) copied(child_at(n, 0), s, child_at(n, 2), s);
+            }
             break;
         case NodeKind::MemInit: {
             const ::Node* const target = child_at(n, 0);
@@ -136,6 +289,8 @@ struct InitializerCheck {
         case NodeKind::ReturnStmt:
             if (returned && child_at(n, 0) && child_at(n, 0)->kind == NodeKind::InitList)
                 judge(returned, child_at(n, 0), s, /*returned=*/true);
+            else if (returned)
+                copied(returned, s, child_at(n, 0), s, By::Return);
             break;
         case NodeKind::FuncDef:
             returned = child_at(n, 0);
@@ -148,12 +303,19 @@ struct InitializerCheck {
         case NodeKind::LambdaExpr:
             if (semantics::is_generic_lambda(n)) return;   // its types are there with a call
             returned = nullptr;
+            if (const ::Node* const captures = child_at(n, 0))
+                for (const auto& c : captures->children)
+                    if (c && c->kind == NodeKind::Capture && !c->is_pack && c->keyword_id != KeywordId::This) captured(*c, around);
             break;
         default:
             break;
         }
+        const bool body = n.kind == NodeKind::FuncDef || n.kind == NodeKind::LambdaExpr || n.kind == NodeKind::CtorDef
+            || n.kind == NodeKind::DtorDef || n.kind == NodeKind::OutOfLineDtorDef;
+        const ::Node* const block = body ? std::exchange(tried, nullptr) : tried;
         for (const auto& c : n.children)
             if (c) read(*c, s, returned);
+        tried = block;
     }
 
     // The default member initializers of the class `cls` that its constructor `made_by` uses: not that of a member which
