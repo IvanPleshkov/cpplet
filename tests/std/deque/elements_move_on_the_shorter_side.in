@@ -1,0 +1,104 @@
+// An insertion or an erasure moves the elements of the shorter side, once each,
+// and one object is made per new element ([deque.modifiers]); `assign` assigns to
+// the elements that are there ([sequence.reqmts]). An exception while elements are
+// added at an end has no effect.
+#include <deque>
+#include <list>
+
+struct T {
+    static inline int copies = 0, moves = 0, assigned = 0, move_assigned = 0, live = 0, until_throw = -1;
+    int v;
+    static void step() {
+        if (until_throw == 0) { until_throw = -1; throw 1; }
+        if (until_throw > 0) --until_throw;
+    }
+    T() : v(0) { step(); ++live; }
+    T(int x) : v(x) { step(); ++live; }
+    T(const T& o) : v(o.v) { step(); ++copies; ++live; }
+    T(T&& o) noexcept : v(o.v) { o.v = -1; ++moves; ++live; }
+    T& operator=(const T& o) { step(); v = o.v; ++assigned; return *this; }
+    T& operator=(T&& o) noexcept { v = o.v; o.v = -1; ++move_assigned; return *this; }
+    ~T() { --live; }
+};
+bool did(int copies, int moves, int assigned, int move_assigned) {
+    const bool r = T::copies == copies && T::moves == moves && T::assigned == assigned && T::move_assigned == move_assigned;
+    T::copies = T::moves = T::assigned = T::move_assigned = 0;
+    return r;
+}
+using D = std::deque<T>;
+bool is(const D& d, std::initializer_list<int> want) {
+    if (d.size() != want.size()) return false;
+    const int* w = want.begin();
+    for (const T& t : d)
+        if (t.v != *w++) return false;
+    return true;
+}
+template <class F> bool throws_after(int n, F f) {
+    T::until_throw = n;
+    try { f(); } catch (int) { return true; }
+    T::until_throw = -1;
+    return false;
+}
+
+int main() {
+    {
+        std::list<T> l;
+        for (int i = 1; i < 10; ++i) l.emplace_back(i);
+        D d(l.begin(), l.end());
+        if (!did(9, 0, 0, 0) || !is(d, {1, 2, 3, 4, 5, 6, 7, 8, 9})) return 50;
+        const int outside = T::live - 9;
+        T x(20);
+        d.insert(d.begin() + 2, std::move(x));              // two in front move
+        if (T::moves + T::move_assigned > 4 || T::copies + T::assigned != 0) return 51;
+        if (!is(d, {1, 2, 20, 3, 4, 5, 6, 7, 8, 9})) return 52;
+        did(0, 0, 0, 0);
+        d.insert(d.end() - 1, l.front());                   // one behind moves
+        if (T::moves + T::move_assigned > 4 || T::copies + T::assigned != 1 || d[9].v != 1 || d[10].v != 9) return 53;
+        did(0, 0, 0, 0);
+        d.erase(d.begin() + 2);
+        if (!did(0, 0, 0, 2)) return 54;
+        d.erase(d.end() - 2);
+        if (!did(0, 0, 0, 1) || !is(d, {1, 2, 3, 4, 5, 6, 7, 8, 9})) return 55;
+        d.erase(d.begin() + 1, d.begin() + 4);
+        if (!did(0, 0, 0, 1)) return 56;
+        d.erase(d.begin() + 3, d.end());
+        if (!did(0, 0, 0, 0) || !is(d, {1, 5, 6})) return 57;
+        d.insert(d.begin() + 1, d[2]);                      // an element of the deque itself
+        if (!is(d, {1, 6, 5, 6})) return 58;
+        d.insert(d.begin() + 1, 7, d[2]);
+        if (!is(d, {1, 5, 5, 5, 5, 5, 5, 5, 6, 5, 6})) return 59;
+        d.push_front(d.back());
+        d.push_back(d[1]);
+        d.emplace(d.begin() + 3, 77);
+        if (d.front().v != 6 || d.back().v != 1 || d[3].v != 77 || d.size() != 14) return 60;
+        did(0, 0, 0, 0);
+        d.assign(l.begin(), std::next(l.begin(), 3));
+        if (!did(0, 0, 3, 0) || !is(d, {1, 2, 3})) return 61;
+        d = {T(4), T(5), T(6), T(7)};
+        if (!did(1, 0, 3, 0) || !is(d, {4, 5, 6, 7})) return 62;
+        d.insert(d.begin(), l.begin(), l.end());
+        if (!did(9, 0, 0, 0) || d.size() != 13 || d[8].v != 9 || d[9].v != 4) return 63;
+        d.resize(3);
+        d.resize(5);
+        d.resize(6, d[1]);
+        if (!is(d, {1, 2, 3, 0, 0, 2})) return 64;
+        if (T::live != outside + 1 + 6) return 65;
+    }
+    if (T::live != 0) return 66;
+    {
+        D d{1, 2, 3};
+        const D& c = d;
+        const T one(1);
+        T many[] = {4, 5, 6, 7, 8, 9};
+        const int before = T::live;
+        if (!throws_after(0, [&] { d.push_back(one); }) || !throws_after(0, [&] { d.emplace_front(3); })) return 67;
+        if (!throws_after(4, [&] { d.resize(9); }) || !throws_after(4, [&] { d.resize(9, one); })) return 68;
+        if (!throws_after(4, [&] { d.insert(d.end(), many, many + 6); })) return 69;
+        if (!throws_after(4, [&] { d.insert(c.begin(), many, many + 6); })) return 70;
+        if (!is(d, {1, 2, 3}) || T::live != before) return 71;
+        if (!throws_after(4, [&] { D e(many, many + 6); }) || !throws_after(4, [&] { D e(6); })) return 72;
+        if (!throws_after(4, [&] { D e(6, one); }) || !throws_after(2, [&] { D e(d); })) return 73;
+        if (T::live != before) return 74;
+    }
+    return T::live == 0 ? 42 : 75;
+}

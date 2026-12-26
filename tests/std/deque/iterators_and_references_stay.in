@@ -1,0 +1,91 @@
+// Elements taken from an end of a deque leave the iterators and references to
+// the others right ([deque.modifiers]/4), and so do a swap and a move
+// ([container.reqmts]/67). A queue gives its storage back as it walks.
+#include <deque>
+#include <queue>
+#include <utility>
+
+int storage = 0;
+template <class X> struct Al {
+    using value_type = X;
+    Al() = default;
+    template <class U> Al(const Al<U>&) {}
+    X* allocate(std::size_t n) { storage += n * sizeof(X); return std::allocator<X>().allocate(n); }
+    void deallocate(X* p, std::size_t n) { storage -= n * sizeof(X); std::allocator<X>().deallocate(p, n); }
+    friend bool operator==(Al, Al) { return true; }
+};
+using D = std::deque<int, Al<int>>;
+
+int main() {
+    {
+        D d;
+        for (int i = 0; i < 30; ++i) d.push_back(i);
+        auto it = d.begin() + 13;
+        D::const_iterator last = d.end() - 1;
+        int& ref = d[14];
+        for (int i = 0; i < 10; ++i) d.pop_front();
+        if (*it != 13 || *last != 29 || ref != 14 || &ref != &d[4]) return 50;
+        if (it - d.begin() != 3 || d.end() - last != 1) return 51;
+        for (int i = 0; i < 9; ++i) d.pop_back();
+        if (*it != 13 || d.back() != 20 || d.size() != 11) return 52;
+        d.erase(d.begin());
+        d.erase(d.begin(), d.begin() + 2);
+        if (d.begin() != it || *it != 13) return 53;
+        d.erase(d.end() - 2, d.end());
+        if (*it != 13 || *(it + 5) != 18 || it + 6 != d.end()) return 54;
+        for (int i = 0; i < 100; ++i) d.push_front(-i);
+        for (int i = 0; i < 100; ++i) d.push_back(i);
+        if (&ref != &d[101] || ref != 14) return 55;        // references only
+
+        it = d.begin() + 100;
+        D x{70, 71};
+        auto of_x = x.begin();
+        d.swap(x);
+        if (*it != 13 || x.end() - it != 106 || *of_x != 70 || of_x != d.begin()) return 56;
+        D y(std::move(x));
+        if (*it != 13 || y.begin() + 100 != it || !x.empty()) return 57;
+        D z{1, 2, 3};
+        z = std::move(y);
+        if (*it != 13 || z.begin() + 100 != it || &ref != &z[101]) return 58;
+        y.push_back(5);                                     // what was moved from can be used
+        x.push_front(6);
+        if (y.front() + x.back() != 11) return 59;
+
+        int n = 0;
+        for (auto r = z.rbegin(); r != z.rend(); ++r) n += *r == 13;
+        if (n != 2) return 60;
+        auto far = z.begin();
+        far += 205;
+        far -= 105;
+        if (far != it || far - z.begin() != 100 || !(z.begin() < far) || far[-100] != z.front()) return 61;
+        D::const_iterator c = it;
+        if (c != it || !(it == c) || c - it != 0 || c <= z.cbegin()) return 62;
+    }
+    if (storage != 0) return 63;
+    {
+        std::queue<int, D> q;
+        int most = 0;
+        for (int i = 0; i < 3000; ++i) {
+            q.push(i);
+            if (i >= 5) {
+                if (q.front() != i - 5) return 64;
+                q.pop();
+            }
+            if (i == 100) most = storage;
+        }
+        if (storage > 4 * most) return 65;
+        D d;
+        for (int i = 0; i < 1000; ++i) {                    // the other way
+            d.push_front(i);
+            if (d.size() > 5) d.pop_back();
+        }
+        if (d.back() != 995 || d.front() != 999) return 66;
+        d.shrink_to_fit();
+        if (d.size() != 5 || d[2] != 997) return 67;
+        d.clear();
+        d.shrink_to_fit();
+        d.push_back(4);
+        if (d.front() != 4) return 68;
+    }
+    return storage == 0 ? 42 : 69;
+}

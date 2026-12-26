@@ -1,0 +1,100 @@
+// The allocator of a deque: given to every constructor, handed on where its
+// traits say so ([container.alloc.reqmts]), and used for every storage.
+#include <memory>
+#include <deque>
+
+int live[4];     // the storages that each arena has given out
+template <class X, bool Copies, bool Moves, bool Swaps> struct Arena {
+    using value_type = X;
+    using propagate_on_container_copy_assignment = std::bool_constant<Copies>;
+    using propagate_on_container_move_assignment = std::bool_constant<Moves>;
+    using propagate_on_container_swap = std::bool_constant<Swaps>;
+    using is_always_equal = std::false_type;
+    template <class U> struct rebind { using other = Arena<U, Copies, Moves, Swaps>; };
+    int id;
+    Arena(int i) : id(i) {}
+    template <class U> Arena(const Arena<U, Copies, Moves, Swaps>& o) : id(o.id) {}
+    X* allocate(std::size_t n) { ++live[id]; return std::allocator<X>().allocate(n); }
+    void deallocate(X* p, std::size_t n) { --live[id]; std::allocator<X>().deallocate(p, n); }
+    Arena select_on_container_copy_construction() const { return Arena(3); }
+    friend bool operator==(Arena a, Arena b) { return a.id == b.id; }
+};
+struct T {
+    static inline int copies = 0, moves = 0;
+    int v;
+    T(int x) : v(x) {}
+    T(const T& o) : v(o.v) { ++copies; }
+    T(T&& o) noexcept : v(o.v) { o.v = -1; ++moves; }
+    T& operator=(const T& o) { v = o.v; ++copies; return *this; }
+    T& operator=(T&& o) noexcept { v = o.v; o.v = -1; ++moves; return *this; }
+};
+bool did(int copies, int moves) {
+    const bool r = T::copies == copies && T::moves == moves;
+    T::copies = T::moves = 0;
+    return r;
+}
+
+template <bool C, bool M, bool S> int check() {
+    using A = Arena<T, C, M, S>;
+    using V = std::deque<T, A>;
+    T from[] = {1, 2, 3};
+    {
+        V v(from, from + 3, A(1)), n(2, from[0], A(2)), l({T(1), T(2)}, A(1)), e(A(0));
+        if (v.get_allocator().id != 1 || n.get_allocator().id != 2 || l.get_allocator().id != 1) return 1;
+        if (!live[1] || !live[2] || !e.empty()) return 2;
+        V copy(v);
+        if (copy.get_allocator().id != 3 || !live[3]) return 3;
+        V there(v, A(2));
+        if (there.get_allocator().id != 2 || there.size() != 3) return 4;
+        did(0, 0);
+        V moved(static_cast<V&&>(there));
+        if (moved.get_allocator().id != 2 || !did(0, 0) || !there.empty()) return 5;
+        V same(static_cast<V&&>(moved), A(2));              // the storage changes hands
+        if (!did(0, 0) || same.size() != 3 || !moved.empty()) return 6;
+        V other(static_cast<V&&>(same), A(1));              // the elements are moved
+        if (!did(0, 3) || other.get_allocator().id != 1 || other[2].v != 3) return 7;
+
+        n = v;
+        if (n.get_allocator().id != (C ? 1 : 2) || n.size() != 3 || !did(3, 0)) return 8;
+        V a(from, from + 3, A(1)), b(from, from + 1, A(2));
+        did(0, 0);
+        b = static_cast<V&&>(a);
+        if (b.get_allocator().id != (M ? 1 : 2) || b.size() != 3 || b[2].v != 3 || !did(0, M ? 0 : 3)) return 9;
+        V c(from, from + 3, A(1)), d(from, from + 1, A(S ? 2 : 1));
+        did(0, 0);
+        c.swap(d);
+        if (c.size() != 1 || d.size() != 3 || !did(0, 0) || c.get_allocator().id != (S ? 2 : 1)) return 10;
+        c.push_back(from[1]);
+        d.push_back(from[1]);
+    }
+    return live[0] || live[1] || live[2] || live[3] ? 11 : 0;
+}
+
+// An allocator without a member: each can release what another one has given.
+template <class X> struct Free {
+    using value_type = X;
+    Free() = default;
+    template <class U> Free(const Free<U>&) {}
+    X* allocate(std::size_t n) { return std::allocator<X>().allocate(n); }
+    void deallocate(X* p, std::size_t n) { std::allocator<X>().deallocate(p, n); }
+    friend bool operator==(Free, Free) { return true; }
+};
+template <class A> bool storage_changes_hands() {
+    using V = std::deque<T, A>;
+    V v(3, T(4)), u(1, T(5));
+    const T* first = &v[0];
+    did(0, 0);
+    V w(static_cast<V&&>(v), A());
+    if (&w[0] != first || w.size() != 3 || !v.empty()) return false;
+    u = static_cast<V&&>(w);
+    return did(0, 0) && &u[0] == first && u.size() == 3 && noexcept(u = static_cast<V&&>(w));
+}
+
+int main() {
+    if (!storage_changes_hands<std::allocator<T>>()) return 110;
+    if (!storage_changes_hands<Free<T>>()) return 111;
+    if (int r = check<false, false, false>()) return 50 + r;
+    if (int r = check<true, true, true>()) return 70 + r;
+    if (int r = check<true, false, true>()) return 90 + r;
+    return 42;
+}
