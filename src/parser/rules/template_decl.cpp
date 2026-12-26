@@ -318,10 +318,22 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
             continue;
         }
 
-        // Type Name [= default-expr]
+        // Type Name [= default-expr], and `C T = int` with a concept for the type
+        // ([temp.param]/3: a type-constraint; the scope builder knows).
         if (x && is_type_kind(x->kind)) {
             Slot s; s.kind = Kind::NonTypeParam;
             s.type_or_inner_idx = k;
+            const bool may_constrain = x->kind == NodeKind::NameRef || x->kind == NodeKind::QualifiedName
+                || x->kind == NodeKind::TemplateId;
+            const auto is_default = [&](const Node* def) {
+                return def && (is_expr_kind(def->kind) || (may_constrain && reads_as_type_id(def)));
+            };
+            // The default behind the `=` at `at`: `typename Q::N` is two nodes.
+            const auto default_after = [&](std::size_t at) {
+                const Node* const next = peek(p, at + 2);
+                return at + (may_constrain && is_kw(peek(p, at + 1), KeywordId::Typename) && at + 2 < gt_idx
+                             && next && next->kind == NodeKind::QualifiedName ? 2 : 1);
+            };
             std::size_t type_consume = 1;
             if (k + type_consume < gt_idx
                 && is_punct(peek(p, k + type_consume),
@@ -338,8 +350,7 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
                 && name->children.size() == 2
                 && name->children[0]
                 && name->children[0]->kind == NodeKind::NameRef
-                && name->children[1]
-                && is_expr_kind(name->children[1]->kind)) {
+                && is_default(name->children[1].get())) {
                 s.name_idx = k + type_consume;
                 s.binary_assign_slot = true;
                 slots.push_back(s);
@@ -395,11 +406,9 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
                 if (!at_end && !at_default) return nullptr;
                 std::size_t consume = type_consume;
                 if (at_default) {
-                    const Node* def = peek(p, k + consume + 1);
-                    if (k + consume + 1 >= gt_idx || !def
-                        || !is_expr_kind(def->kind)) return nullptr;
-                    s.default_idx = k + consume + 1;
-                    consume += 2;
+                    s.default_idx = default_after(k + consume);
+                    if (s.default_idx >= gt_idx || !is_default(peek(p, s.default_idx))) return nullptr;
+                    consume = s.default_idx + 1 - k;
                 }
                 slots.push_back(s);
                 k += consume;
@@ -410,10 +419,9 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
             std::size_t consume = type_consume + 1;
             if (k + consume < gt_idx
                 && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
-                const Node* def = peek(p, k + consume + 1);
-                if (!def || !is_expr_kind(def->kind)) return nullptr;
-                s.default_idx = k + consume + 1;
-                consume += 2;
+                s.default_idx = default_after(k + consume);
+                if (!is_default(peek(p, s.default_idx))) return nullptr;
+                consume = s.default_idx + 1 - k;
             }
             slots.push_back(s);
             k += consume;

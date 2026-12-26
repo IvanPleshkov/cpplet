@@ -1,0 +1,68 @@
+// [temp.param]/3, /14: `template <C T = int>` with a concept C has a type for its default,
+// written as any type-id is. #1570. Returns 42; a failing check returns its number (50...).
+template <class T> concept Big = sizeof(T) > 1;
+template <class T> concept Floating = __is_same(T, float) || __is_same(T, double);
+template <class T, int N> concept Larger = sizeof(T) > N;
+template <class T> concept Any = true;
+namespace n { template <class T> concept Big = sizeof(T) > 1; using I = int; }
+
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+
+template <class U> struct W { using type = U*; U u; };
+
+template <Floating T = double> struct Number { static constexpr int v = sizeof(T); };
+template <Big T = int> struct Declared;
+template <Big T> struct Declared { static constexpr int v = sizeof(T); };
+
+template <Floating T = float> int function() { return sizeof(T); }
+template <Any T = int*> constexpr bool pointer() { return same<T, int*>; }
+template <Any T = const int&> constexpr bool reference() { return same<T, const int&>; }
+template <Any T = int[3]> constexpr bool array() { return same<T, int[3]>; }
+template <Any T = int(char)> constexpr bool of_function() { return same<T, int(char)>; }
+template <Any T = void()> constexpr bool of_nothing() { return same<T, void()>; }
+template <Any T = unsigned long long> constexpr bool words() { return same<T, unsigned long long>; }
+template <Any T = decltype(1 + 1.0)> constexpr bool of_expression() { return same<T, double>; }
+template <Any T = W<int>> constexpr bool of_template() { return same<T, W<int>>; }
+template <class T, Any U = typename W<T>::type> constexpr bool of_member(T) { return same<U, T*>; }
+template <class T, Any = typename W<T>::type, Any U = typename W<T>::type, int N = 3> int several(T) { return sizeof(U) == sizeof(T*) ? N : 0; }
+template <Any T = typename n::I> constexpr bool of_namespace() { return same<T, int>; }
+
+template <Any = int, Big T = short, int N = 4, class U = char> int others() { return static_cast<int>(sizeof(T)) * 100 + N * 10 + static_cast<int>(sizeof(U)); }
+template <n::Big T = int> int qualified() { return sizeof(T); }
+template <Larger<1> T = short> int with_arguments() { return sizeof(T); }
+template <template <class> class X, Any T = short> int with_a_template() { return sizeof(X<T>); }
+
+template <Any T = int> using Alias = T;
+template <Any T = short> constexpr int variable = sizeof(T);
+struct Members {
+    int k;
+    template <Big T = int> Members(T t = 3) : k(static_cast<int>(t)) {}
+    template <Big T = short> int size() { return sizeof(T); }
+};
+
+// The default has to satisfy the constraint.
+template <Big T = char> int chosen(int) { return 2; }
+int chosen(...) { return 3; }
+
+int main() {
+    if (Number<float>::v != 4 || Number<>::v != 8) return 50;
+    if (Declared<>::v != 4 || Declared<short>::v != 2) return 51;
+    if (function() != 4 || function<double>() != 8) return 52;
+    if (!pointer() || !reference() || !array()) return 53;
+    if (!of_function() || !of_nothing()) return 54;
+    if (!words() || !of_expression() || !of_template()) return 55;
+    if (!of_member(1) || several(1) != 3) return 56;
+    if (!of_namespace()) return 57;
+    if (others() != 241) return 58;
+    if (qualified() != 4 || with_arguments() != 2) return 59;
+    if (with_a_template<W>() != 2) return 60;
+    Alias<> a = 5;
+    if (a != 5 || sizeof(Alias<char>) != 1) return 61;
+    if (variable<> != 2 || variable<int> != 4) return 62;
+    if (Members().k != 3 || Members(7).k != 7 || Members(1).size() != 2) return 63;
+    if (chosen(1) != 3) return 64;
+    auto l = []<Any T = short>(T t = 3) { return static_cast<int>(t) * 10 + static_cast<int>(sizeof(T)); };
+    if (l() != 32 || l(4) != 44) return 65;
+    return 42;
+}
