@@ -3884,6 +3884,72 @@ bool is_scoped_enum(const Node& ed) {
 
 }  // namespace
 
+namespace {
+
+// [dcl.enum]/5: with a fixed type the initializer converts to it without narrowing, and the
+// value behind the last one has to have a place in it as well.
+void enumerators_fit(const Node& decl, const target::TargetInfo& ti, Diagnostics& diag) {
+    const std::vector<const Node*> es = enumerators_of(decl);
+    const std::vector<FoldedValue> vals = folded_enumerator_list(ti, decl, es, EnumLeg::Any);
+    const std::optional<IntKind> fixed = fixed_enum_kind(decl, ti);
+    if (!fixed || vals.size() != es.size()) return;
+    std::string type;
+    NodePtr storage;
+    const Node* const written = enum_underlying_type(decl, storage, ti);
+    if (written && canonical::spell(*written, type, ti)) type = "'" + type + "'";
+    else type = "the underlying type";
+    const auto text = [&](const FoldedValue& v) {
+        return is_u64_pattern(ti, v) ? std::to_string(static_cast<std::uint64_t>(v.int_val)) : std::to_string(v.int_val);
+    };
+    const auto refuse = [&](const Node& at, const std::string& value) {
+        DiagnosticLocation loc;
+        loc.line = static_cast<std::uint32_t>(at.start_loc.line);
+        loc.column = static_cast<std::uint32_t>(at.start_loc.column);
+        loc.tu_index = at.tu_index;
+        if (!diag.has_error_at(loc)) diag.error(loc, "the enumerator value " + value + " has no place in " + type);
+    };
+    const auto fits = [&](const FoldedValue& v) {
+        if (*fixed == IntKind::Bool) return v.int_val == 0 || v.int_val == 1;
+        return int_kind_holds_value(*fixed, v.int_val, is_u64_pattern(ti, v), ti);
+    };
+    for (std::size_t k = 0; k < es.size(); ++k) {
+        if (const Node* const init = enumerator_init(*es[k])) {
+            EvalCtx ctx(ti);
+            ctx.leg = EnumLeg::Any;
+            ctx.sizeof_query = g_enumerator_sizes;
+            ctx.siblings = &es;
+            ctx.sibling_vals = &vals;
+            ctx.declared = k;
+            ctx.enum_decl = &decl;
+            const FoldedValue v = eval(*init, 1, ctx);
+            if (v.kind == FoldedValue::Int && !fits(v)) refuse(*init, text(v));
+        } else if (k > 0 && vals[k - 1].kind == FoldedValue::Int) {
+            FoldedValue v = vals[k - 1];
+            const std::string value = text(v) + " + 1";
+            const bool last = v.int_val == (ity_unsigned(ti, v.ity) ? -1 : std::numeric_limits<std::int64_t>::max());
+            if (!last) v.int_val = static_cast<std::int64_t>(static_cast<std::uint64_t>(v.int_val) + 1);
+            if (last || !fits(v)) refuse(*es[k], value);
+        }
+    }
+}
+
+void enumerations(const Node& n, const target::TargetInfo& ti, Diagnostics& diag) {
+    if (n.kind == NodeKind::TemplateDecl && !n.children.empty() && n.children[0] && !n.children[0]->children.empty())
+        return;   // the instances are asked
+    if (n.kind == NodeKind::EnumDecl) return enumerators_fit(n, ti, diag);
+    for (const auto& c : n.children)
+        if (c) enumerations(*c, ti, diag);
+}
+
+}  // namespace
+
+void validate_enumerators(const Node& root, const InstanceRegistry& registry, const target::TargetInfo& ti,
+                          Diagnostics& diag) {
+    enumerations(root, ti, diag);
+    for (const auto& instance : registry.entries())
+        if (instance && instance->tree && !instance->pruned) enumerations(*instance->tree, ti, diag);
+}
+
 const Node* enum_underlying_type(const Node& ed, NodePtr& storage,
                                  const target::TargetInfo& ti) {
     if (ed.kind != NodeKind::EnumDecl) return nullptr;

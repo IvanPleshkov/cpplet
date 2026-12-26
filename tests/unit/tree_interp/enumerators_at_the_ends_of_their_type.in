@@ -1,0 +1,26 @@
+// The first and the last value of a fixed underlying type, by an initializer whose own type is
+// another one; and what an enumeration without a fixed type may hold.
+#include <type_traits>
+enum A : unsigned { a0 = ~0u, a1 = 0 };
+enum B : unsigned char { b0 = 'a', b1 = 254, b2 };
+enum C : long long { c0 = 9223372036854775806LL, c1 };
+enum D : unsigned long long { d0 = 9223372036854775807LL, d1, d2 = 18446744073709551615ull };
+enum class E : signed char { e0 = -128, e1, e2 = 127 };
+enum F : bool { f0, f1 };
+enum G : bool { g0 = 1, g1 = false };
+enum H { h0 = 2147483647, h1 };
+enum I { i0 = 9223372036854775807LL, i1 };
+enum class J : unsigned short { j0 = static_cast<unsigned short>(-1) };
+enum K : unsigned { k0 = 1u << 31, k1 = k0 - 1 };
+template <class T> struct M { enum : T { m0 = 300 }; };   // M<unsigned char> is not used
+int main() {
+    if (a0 != 4294967295u || a1 != 0) return 50;
+    if (b0 != 97 || b2 != 255) return 51;
+    if (c1 != 9223372036854775807LL) return 52;
+    if (d1 != 9223372036854775808ull || d2 != ~0ull) return 53;
+    if (static_cast<int>(E::e1) != -127) return 54;
+    if (f1 != 1 || g0 != 1 || g1 != 0) return 55;
+    if (h1 != 2147483648u || i1 != 9223372036854775808ull) return 56;
+    if (static_cast<int>(J::j0) != 65535 || k1 != 2147483647u) return 57;
+    return M<int>::m0 == 300 ? 42 : 58;
+}

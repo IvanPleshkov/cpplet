@@ -1,0 +1,21 @@
+// [dcl.enum]/5: with a fixed underlying type the initializer of an enumerator is a converted
+// constant expression of that type, which does not narrow, and the value behind the last one
+// needs a place in the type as well.
+enum A : unsigned char { a0 = 255, a1 };
+enum B : unsigned char { b0 = 256 };
+enum C : unsigned { c0 = -1 };
+enum D : signed char { d0 = 127, d1, d2 };
+enum E : bool { e0, e1, e2 };
+enum F : bool { f0 = 2 };
+enum G : long long { g0 = 9223372036854775807LL, g1 };
+constexpr int three_hundred = 300;
+enum H : char { h0 = three_hundred };
+enum class I : short { i0 = 1 << 15 };
+enum class J { j0 = 2147483647, j1 };
+using byte = unsigned char;
+enum L : byte { l0 = 'a' + 200 };
+template <class T> struct M { enum : T { m0 = 300 }; };
+int main() {
+    enum : unsigned char { n0 = 258 };
+    return M<int>::m0 + M<unsigned char>::m0;
+}

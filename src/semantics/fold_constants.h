@@ -716,6 +716,13 @@ bool fold_instance_template_args_with_backend(InstanceRegistry& registry,
                                                    ir::Module& module,
                                                    ir::ConstantEvaluator& backend);
 
+// [dcl.enum]/5: each enumerator of an enumeration with a fixed underlying type has a value of
+// that type: `enum E : unsigned char { A = 255, B };` is ill-formed. Asked of every enumeration
+// outside of a template and of those in the instances; an initializer that the folder cannot
+// read is left alone.
+void validate_enumerators(const Node& root, const InstanceRegistry& registry, const target::TargetInfo& ti,
+                          Diagnostics& diag);
+
 // Phase N v4 — `consteval` enforcement. Walks the AST and for every
 // CallExpr whose callee resolves to a `consteval` function:
 //   * If foldable via the backend → replaces the CallExpr in its

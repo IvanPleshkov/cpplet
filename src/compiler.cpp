@@ -2092,6 +2092,7 @@ int Compiler::run_pipeline(Stage stop) {
     }
     STEP("validate_array_initializers", validate_array_initializers(st, diagnostics_, *root));
     STEP("validate_member_types", validate_member_types(st, registry, diagnostics_, *root));
+    STEP("validate_enumerators", semantics::validate_enumerators(*root, registry, target_->info, diagnostics_));
     STEP("validate_placeholders", validate_placeholders(st, registry, diagnostics_, *root));
     STEP("validate_deduced_const_mutations",
          validate_deduced_const_mutations(st, diagnostics_, *root));
