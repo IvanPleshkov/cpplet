@@ -1,0 +1,69 @@
+// A `std::string` where a `std::string_view` is wanted converts with its
+// `operator string_view` ([string.view.cons]: the constructor from a range is
+// explicit): as the key of a subscript and as the operand of an operator like
+// as an argument of a named call.
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <variant>
+
+struct Base { virtual ~Base() = default; int n = 1; };
+struct Derived : Base { Derived() { n = 7; } };
+
+int main() {
+    std::string s = "key";
+    const std::string cs = "kez";
+    std::string_view view;
+    view = s;
+    if (view != "key") return 50;
+    view = cs;
+    if (view != "kez" || !(view == cs) || view < s) return 51;
+
+    std::unordered_map<std::string_view, int> u;
+    u[s] = 3;
+    u[cs] = u[s] = 5;
+    if (u.size() != 2 || u[view] != 5) return 52;
+    std::map<std::string_view, int> m;
+    m[s] = 3;
+    m[cs] = m[s] = 5;
+    if (m.size() != 2 || m[view] != 5 || m.at(s) != 5 || !m.count(s)) return 53;
+    std::map<std::string, std::string_view> w;
+    w[s] = cs;
+    w["a"] = s;
+    if (w[s] != "kez" || w["a"] != "key") return 54;
+    std::set<std::string_view> all;
+    all.insert(s);
+    all.insert(cs);
+    if (all.size() != 2 || !all.count(s)) return 55;
+
+    std::optional<std::string_view> o;
+    o = s;
+    if (*o != "key") return 56;
+    std::variant<int, std::string> v;
+    v = s;
+    if (v.index() != 1) return 57;
+    v = "abc";
+    if (std::get<1>(v) != "abc") return 58;
+
+    std::function<int(int)> f;
+    f = [](int i) { return i + 1; };
+    if (f(1) != 2) return 59;
+    auto l = [k = 3](int i) { return i + k; };
+    auto& r = l;
+    f = r;
+    if (f(1) != 4) return 60;
+
+    std::shared_ptr<Base> p;
+    std::shared_ptr<Derived> d = std::make_shared<Derived>();
+    p = d;
+    if (p->n != 7 || d.use_count() != 2) return 61;
+    std::unique_ptr<Base> q;
+    q = std::make_unique<Derived>();
+    if (q->n != 7) return 62;
+    return 42;
+}
