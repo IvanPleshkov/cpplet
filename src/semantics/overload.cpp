@@ -25741,45 +25741,147 @@ bool declares_placeholder_type(const Node& type) {
         || (t->kind == NodeKind::BuiltinType && t->keyword_id == KeywordId::Auto);
 }
 
-// The clauses of a braced list that initialises an array, nested lists of
-// an array of arrays included.
-void select_array_elements_by_target(SymbolTable& st, InstanceRegistry& registry,
-                                     Diagnostics& diagnostics, Node& init,
-                                     const Node& type, const Scope* here) {
-    if (init.kind != NodeKind::InitList) return;
-    const Node* array = list_type_core(&type, st, here, &registry);
-    if (!array || array->kind != NodeKind::ArrayType || array->children.empty()
-        || !array->children[0]) {
-        return;
+// The function names in an initializer, each by the type of what it initializes ([over.over]/1.1,
+// [dcl.init.list], [dcl.init.aggr]). A name initializes no object of a class here: which of the
+// constructors takes it is not asked.
+struct NamesInInitializer {
+    SymbolTable& st;
+    InstanceRegistry& registry;
+    Diagnostics& diagnostics;
+    const Scope* here;
+
+    bool takes_function(const Node& type, const Scope* scope) const {
+        return w73_over_over::target_function_type(&type, st, scope, &registry) != nullptr;
     }
-    const Node& element = *array->children[0];
-    for (auto& c : init.children) {
-        if (!c) continue;
-        if (c->kind == NodeKind::InitList) {
-            select_array_elements_by_target(st, registry, diagnostics, *c,
-                                            element, here);
-        } else {
-            select_function_by_target(st, registry, diagnostics, *c, element,
-                                      here, here);
+
+    bool names_functions(Node& e) const {
+        const Node* const x = w73_over_over::function_name_operand(e);
+        const Node* const name = x && x->kind == NodeKind::TemplateId ? x->children[0].get() : x;
+        LookupRequest req;
+        if (name) req.path = callee_path(*name, st);
+        if (req.path.empty()) return false;
+        req.from_scope = const_cast<Scope*>(here ? here : &st.root());
+        req.kind = LookupKind::Ordinary;
+        req.tu = name->tu_index;
+        apply_global_qualifier(st, *name, req);
+        return lookup_declared_before(st, req, name->tu_order).is_function_only();
+    }
+
+    void select(Node& init, const Node& type, const Scope* scope) const {
+        const bool list = init.kind == NodeKind::InitList;
+        if (!list && init.kind != NodeKind::ArgList) {
+            if (w73_over_over::function_name_operand(init))
+                select_function_by_target(st, registry, diagnostics, init, type, scope, here);
+            return;
         }
+        if (init.children.empty() || !init.children[0]) return;
+        if (takes_function(type, scope)) {
+            if (init.children.size() == 1) select(*init.children[0], type, scope);
+            return;
+        }
+        if (!list) return;
+        if (init.children[0]->kind == NodeKind::DesignatedInit) {
+            const Node* const core = list_type_core(&type, st, scope, &registry);
+            const Declaration* const cls = core ? class_instance_for_type(*core, st, scope, &registry) : nullptr;
+            for (const Declaration* const m : semantics::own_data_members(cls, st)) for (NodePtr& c : init.children) {
+                if (c && c->kind == NodeKind::DesignatedInit && c->children.size() == 2 && c->children[0] && c->children[1]
+                    && c->children[0]->text == m->name && m->ast_node && !m->ast_node->children.empty() && m->ast_node->children[0])
+                    select(*c->children[1], *m->ast_node->children[0], m->owning_scope);
+            }
+            return;
+        }
+        std::size_t pos = 0;
+        (void)parts(init, pos, type, scope, true);
     }
-}
+
+    // The clauses from `pos` on for the parts of an array or of an aggregate, `whole` when the
+    // list is its own. False: which part the next clause initializes is not known.
+    bool parts(Node& list, std::size_t& pos, const Node& type, const Scope* scope, bool whole) const {
+        const Node* const core = list_type_core(&type, st, scope, &registry);
+        if (!core) return false;
+        if (core->kind == NodeKind::ArrayType) {
+            const Node* const bound = core->children.size() > 1 ? core->children[1].get() : nullptr;
+            if (core->children.empty() || !core->children[0] || (!whole && (!bound || bound->kind != NodeKind::IntegerLit)))
+                return false;
+            for (long long i = 0; pos < list.children.size() && (whole || i < bound->int_value); ++i) {
+                const std::size_t before = pos;
+                if (!part(list, pos, *core->children[0], scope)) return false;
+                if (whole && pos == before) return false;   // an element without parts takes no clause
+            }
+            return true;
+        }
+        const Declaration* const cls = class_instance_for_type(*core, st, scope, &registry);
+        if (!cls || !cls->ast_node || !semantics::is_aggregate_class(cls)) return false;
+        const std::vector<const Declaration*> bases = concrete_member_bases(cls, st, &registry);
+        if (!verdict_bases_known(*cls, &bases)) return false;
+        for (const Declaration* const b : bases) {
+            Node name;
+            name.kind = NodeKind::NameRef;
+            name.text = b->name;
+            name.resolved_decl = b;
+            if (pos < list.children.size() && !part(list, pos, name, b->owning_scope)) return false;
+        }
+        for (const Declaration* const m : semantics::own_data_members(cls, st)) {
+            if (pos >= list.children.size()) return true;
+            if (!m->ast_node || m->ast_node->children.empty() || !m->ast_node->children[0]
+                || !part(list, pos, *m->ast_node->children[0], m->owning_scope)) return false;
+            if (cls->ast_node->keyword_id == KeywordId::Union) break;
+        }
+        return true;
+    }
+
+    bool part(Node& list, std::size_t& pos, const Node& type, const Scope* scope) const {
+        Node* const clause = list.children[pos].get();
+        if (!clause || clause->kind == NodeKind::PackExpansion || clause->kind == NodeKind::DesignatedInit) return false;
+        if (clause->kind != NodeKind::InitList && !takes_function(type, scope)) {
+            const Node* const core = list_type_core(&type, st, scope, &registry);
+            if (!core) return false;
+            const bool array = core->kind == NodeKind::ArrayType;
+            const Declaration* const cls = array ? nullptr : class_instance_for_type(*core, st, scope, &registry);
+            if ((array && clause->kind != NodeKind::StringLit) || (cls && cls->introduced_scope)) {
+                // An object of a class for the whole part, or the first of its parts
+                // ([dcl.init.aggr]/14).
+                if (!names_functions(*clause) && !operand_provably_non_class(*clause, st, here, &registry)) {
+                    const NodePtr from = cls ? infer_operand_type(*clause, st, here, &registry) : nullptr;
+                    const Declaration* const object = from
+                        ? class_instance_for_type(strip_cv_ref(*from), st, here, &registry) : nullptr;
+                    if (!object || (object != cls && !is_derived_from(object, cls))) return false;
+                    ++pos;
+                    return true;
+                }
+                return parts(list, pos, type, scope, false);
+            }
+        }
+        select(*clause, type, scope);
+        ++pos;
+        return true;
+    }
+};
 
 // w73 — the contexts that supply an [over.over] target.
 void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
                             Diagnostics& diagnostics, Node& node,
                             const Scope* here) {
+    const NamesInInitializer names{st, registry, diagnostics, here};
     if (node.kind == NodeKind::VarDecl && node.children.size() >= 3
         && node.children[0] && node.children[2]) {
-        select_function_by_target(st, registry, diagnostics,
-                                  *node.children[2], *node.children[0],
-                                  here, here);
-        // Each element of an array initialises from its own clause
-        // ([dcl.init.aggr]/4.2), so the element type is its target.
-        select_array_elements_by_target(st, registry, diagnostics,
-                                        *node.children[2], *node.children[0],
-                                        here);
+        names.select(*node.children[2], *node.children[0], here);
         return;
+    }
+    // `new P(f)`, `P(f)`, `P{f}`, and `p(f)` for the member `p`.
+    if ((node.kind == NodeKind::NewExpr || node.kind == NodeKind::CallExpr || node.kind == NodeKind::MemInit)
+        && node.children.size() == 2 && node.children[0] && node.children[1]
+        && (node.children[1]->kind == NodeKind::ArgList || node.children[1]->kind == NodeKind::InitList)) {
+        const Declaration* const d = node.children[0]->resolved_decl;
+        if (node.kind == NodeKind::MemInit) {
+            if (d && d->kind == DeclKind::Variable && d->ast_node && !d->ast_node->children.empty() && d->ast_node->children[0])
+                names.select(*node.children[1], *d->ast_node->children[0], d->owning_scope);
+            return;
+        }
+        if (node.kind == NodeKind::NewExpr || (d && d->kind == DeclKind::Type)) {
+            names.select(*node.children[1], *node.children[0], here);
+            return;
+        }
     }
     // `return e;` copy-initialises the result object of the function's
     // declared return type ([stmt.return]/2). Visited from the FuncDef
@@ -25788,10 +25890,7 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
     if (node.kind == NodeKind::FuncDef && node.children.size() >= 4
         && node.children[0]) {
         const Node& ret_t = *node.children[0];
-        if (!w73_over_over::target_function_type(&ret_t, st, here,
-                                                 &registry)) {
-            return;
-        }
+        if (ret_t.kind == NodeKind::BuiltinType) return;
         const Scope* body_scope = here;
         std::vector<Node*> work;
         for (std::size_t i = 3; i < node.children.size(); ++i) {
@@ -25808,9 +25907,7 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
             if (n->kind == NodeKind::ReturnStmt && !n->children.empty()
                 && n->children[0]) {
                 if (const Scope* s = st.scope_for(n)) body_scope = s;
-                select_function_by_target(st, registry, diagnostics,
-                                          *n->children[0], ret_t,
-                                          here, body_scope);
+                NamesInInitializer{st, registry, diagnostics, body_scope}.select(*n->children[0], ret_t, here);
                 continue;
             }
             for (auto& c : n->children) {
@@ -25822,9 +25919,7 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
     // A default argument initialises its parameter ([dcl.fct.default]).
     if (node.kind == NodeKind::ParamDecl && node.children.size() >= 3
         && node.children[0] && node.children.back()) {
-        select_function_by_target(st, registry, diagnostics,
-                                  *node.children.back(), *node.children[0],
-                                  here, here);
+        names.select(*node.children.back(), *node.children[0], here);
         return;
     }
     // [over.over]/1 — the target of an explicit type conversion
@@ -25905,11 +26000,7 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
         for (std::size_t i = 0; i < args.children.size() && i < ptypes.size();
              ++i) {
             if (!args.children[i] || !ptypes[i]) continue;
-            if (!w73_over_over::function_name_operand(*args.children[i]))
-                continue;
-            select_function_by_target(st, registry, diagnostics,
-                                      *args.children[i], *ptypes[i],
-                                      callee_scope, here);
+            names.select(*args.children[i], *ptypes[i], callee_scope);
         }
     }
 }

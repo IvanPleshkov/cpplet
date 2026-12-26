@@ -1,0 +1,78 @@
+// The name of a function template is the function that the initialized pointer asks for.
+template <class T> int f(T n) { return 10 * sizeof(T) + n; }
+using L = int (*)(long long);
+using C = int (*)(char);
+
+struct Pair { C c; L l; };
+struct Base { L l; };
+struct Derived : Base { C c; };
+struct Deep { Pair a[2]; int n; L l; };
+struct Rest { L l; C c = f; int n = 3; };
+struct Text { const char s[3]; C c; };
+union U { C c; long n; };
+template <class T> struct Of { int (*p)(T); T n; };
+struct Members {
+    L l;
+    C c;
+    Members() : l(f), c{f} {}
+    explicit Members(int) : l{&f<long long>}, c((f)) {}
+};
+template <class T> struct InTemplate {
+    using P = int (*)(T);
+    P p;
+    InTemplate() : p(f) {}
+    P get() { return P(f); }
+};
+Pair result() { return {f, f}; }
+L braced_result() { return {f}; }
+int defaulted(Pair p = {f, f}) { return p.l(1); }
+int taken(L l) { return l(2); }
+Pair global{f, f};
+
+int main() {
+    L a{f}, b = {f}, c(f), d{&f};
+    if (a(1) != 81 || b(1) != 81 || c(1) != 81 || d(1) != 81) return 50;
+    if (L{f}(1) != 81 || C(f)(1) != 11 || ((C)f)(1) != 11) return 51;
+    Pair p{f, f};
+    if (p.c(1) != 11 || p.l(1) != 81 || global.c(1) != 11 || global.l(1) != 81) return 52;
+    Pair q = {.c = f, .l = f};
+    if (q.c(1) != 11 || q.l(1) != 81) return 53;
+    Derived e{{f}, f};
+    Derived g{f, f};
+    if (e.l(1) != 81 || e.c(1) != 11 || g.l(1) != 81 || g.c(1) != 11) return 54;
+    // With the braces left out.
+    Deep h{f, f, f, f, 1, f};
+    Deep i{{{f, f}, {f, f}}, 1, f};
+    if (h.a[1].c(1) != 11 || h.a[1].l(1) != 81 || h.l(1) != 81) return 55;
+    if (i.a[1].c(1) != 11 || i.a[1].l(1) != 81 || i.l(1) != 81) return 56;
+    // An object for a part.
+    Deep k{{p, {f, f}}, 1, f};
+    if (k.a[0].l(1) != 81 || k.a[1].c(1) != 11 || k.l(1) != 81) return 57;
+    Rest r{f};
+    Rest s{.l = f, .n = 1};
+    if (r.l(1) != 81 || r.c(1) != 11 || r.n != 3 || s.l(1) != 81 || s.c(1) != 11 || s.n != 1) return 58;
+    Text t{"ab", f};
+    Text u{'a', 'b', 0, f};
+    if (t.c(1) != 11 || u.c(1) != 11) return 59;
+    U v{f};
+    if (v.c(1) != 11) return 60;
+    Of<char> w{f, 1};
+    Of<long long> x = {.p = f, .n = 2};
+    if (w.p(w.n) != 11 || x.p(x.n) != 82) return 61;
+    if (Members().l(1) != 81 || Members().c(1) != 11 || Members(1).l(1) != 81 || Members(1).c(1) != 11) return 62;
+    if (InTemplate<char>().p(1) != 11 || InTemplate<long long>().get()(1) != 81) return 63;
+    if (result().c(1) != 11 || result().l(1) != 81 || braced_result()(1) != 81) return 64;
+    if (defaulted() != 81 || defaulted({f, f}) != 81 || taken({f}) != 82) return 65;
+    Pair* y = new Pair{f, f};
+    L* z = new L(f);
+    L* many = new L[2]{f, f};
+    if (y->c(1) != 11 || (*z)(1) != 81 || many[1](1) != 81) return 66;
+    delete y;
+    delete z;
+    delete[] many;
+    L array[2] = {f, f};
+    L nested[2][1] = {{f}, {f}};
+    Pair pairs[] = {{f, f}, {f, f}};
+    if (array[1](1) != 81 || nested[1][0](1) != 81 || pairs[1].l(1) != 81) return 67;
+    return 42;
+}
