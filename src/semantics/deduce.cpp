@@ -1717,6 +1717,17 @@ bool type_awaits_arguments(const Node& type, SymbolTable& st, const Scope* scope
             && type_awaits_arguments(*c, st, scope, depth + 1);
     });
 }
+
+bool names_undeduced_variable(const Node& n) {
+    if (n.kind == NodeKind::NameRef) {
+        const Node* const type = n.resolved_decl && n.resolved_decl->kind == DeclKind::Variable
+            ? type_slot_of(*n.resolved_decl) : nullptr;
+        return type && type_contains_auto_anchor(*type);
+    }
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && names_undeduced_variable(*c); });
+}
+
 namespace {
 
 bool type_mentions_dependent(const Node& n) {

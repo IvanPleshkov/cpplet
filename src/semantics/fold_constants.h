@@ -636,6 +636,12 @@ void evaluate_if_constexpr_literal_conditions(Node& tree, SymbolTable& st);
 std::optional<bool> if_constexpr_condition(const Node& if_stmt, SymbolTable& st,
                                            const Scope* scope);
 
+// The conditions that only the last fold may take for true, `requires { a.size(); }` and `noexcept(f(a))`,
+// decided in the instances of functions whose return type is still to be deduced: a `return` counts for it
+// only when its arm is the selected one. For the caller that has resolved everything else; whether there
+// was one. Of the registry entries at index >= `from`.
+bool settle_if_constexpr_of_undeduced_returns(InstanceRegistry& registry, SymbolTable& st, std::size_t from = 0);
+
 // Same, plus every instance body in `registry`. Instance trees live
 // in the registry, NOT under the root AST, so the root-only walk
 // above leaves their `if constexpr` intact — both branches then
@@ -653,7 +659,7 @@ void evaluate_if_constexpr_with_instances(Node& root,
 // entries at index >= `from`.
 void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
                                             SymbolTable& st,
-                                            std::size_t from);
+                                            std::size_t from, bool final_pass);
 
 // Phase N v2.5 — second-wave NTTP folding that uses a fully-built
 // ir::Module + ConstantEvaluator to evaluate `CallExpr`-bearing template args.

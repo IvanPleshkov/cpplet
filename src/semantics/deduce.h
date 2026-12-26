@@ -97,6 +97,8 @@ const Declaration* class_declaration_of_type(const Node& t, SymbolTable& st,
 // Qualified / Pointer wrapper chain: a type that carries no information
 // yet (an undeduced return read back as an expression's type).
 bool type_contains_auto_anchor(const Node& t);
+// Does `n` name a variable without a type yet: `auto r = f(a);` where the return type of `f` is waited for?
+bool names_undeduced_variable(const Node& n);
 
 // Is a `decltype` or an `auto` in the type that nothing has replaced? In the body of a generic lambda
 // the type of `decltype(a) v` is not there before the call.

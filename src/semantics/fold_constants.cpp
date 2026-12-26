@@ -7348,7 +7348,8 @@ bool constraint_condition_verdict(const Node& n, SymbolTable& st,
             return true;
         }
         case NodeKind::NoexceptExpr: {
-            if (!g_if_constexpr_in_instance || !g_if_constexpr_final || tree_has_dependent_name_ref(n)) return false;
+            if (!g_if_constexpr_in_instance || !g_if_constexpr_final || tree_has_dependent_name_ref(n)
+                || names_undeduced_variable(n)) return false;
             const std::optional<bool> value =
                 evaluate_instance_exception_condition(n, st, scope_of_locals_in(n, scope), /*settle=*/true, /*waits=*/true);
             if (value) taken = *value;
@@ -7792,8 +7793,10 @@ bool rewrite_if_constexpr_child(NodePtr& slot, SymbolTable* st,
     return true;
 }
 
-void evaluate_if_constexpr_rec(Node& n, SymbolTable* st,
+// Whether it folded something.
+bool evaluate_if_constexpr_rec(Node& n, SymbolTable* st,
                                 const Scope* scope, const target::TargetInfo& ti) {
+    bool folded = false;
     const Scope* here = scope;
     if (st) {
         if (Scope* s = st->scope_for(&n)) here = s;
@@ -7807,11 +7810,24 @@ void evaluate_if_constexpr_rec(Node& n, SymbolTable* st,
     for (std::size_t i = 0; i < n.children.size(); ++i) {
         while (n.children[i]
                && rewrite_if_constexpr_child(n.children[i], st, here, ti)) {
+            folded = true;
         }
     }
     for (auto& c : n.children) {
-        if (c) evaluate_if_constexpr_rec(*c, st, here, ti);
+        if (c) folded |= evaluate_if_constexpr_rec(*c, st, here, ti);
     }
+    return folded;
+}
+
+// The same in the functions of an instance whose return type is still to be deduced.
+bool settle_undeduced_functions(Node& n, SymbolTable& st) {
+    if (n.kind == NodeKind::FuncDef && !n.children.empty() && n.children[0]
+        && type_contains_auto_anchor(*n.children[0]))
+        return evaluate_if_constexpr_rec(n, &st, nullptr, st.target_info());
+    bool folded = false;
+    for (auto& c : n.children)
+        if (c) folded |= settle_undeduced_functions(*c, st);
+    return folded;
 }
 
 }  // namespace
@@ -7850,28 +7866,50 @@ void evaluate_if_constexpr_literal_conditions(Node& tree,
 
 static void evaluate_if_constexpr_in_instances(InstanceRegistry& registry, SymbolTable& st_ref, std::size_t from);
 
+// While one is alive, a fold is the last one, or it is not; in the second case a later one may answer.
+struct IfConstexprPass {
+    IfConstexprPass(bool last, bool a_later_one_answers)
+        : final(std::exchange(g_if_constexpr_final, last)), later(a_later_one_answers) {}
+    ~IfConstexprPass() { g_if_constexpr_final = final; }
+    const bool final;
+    const ALaterFoldAnswers later;
+};
+
 void evaluate_if_constexpr_with_instances(Node& root,
                                           InstanceRegistry& registry,
                                           SymbolTable& st, bool final_pass) {
-    const bool saved = g_if_constexpr_final;
-    g_if_constexpr_final = final_pass;
-    const ALaterFoldAnswers later(!final_pass);
+    const IfConstexprPass pass(final_pass, !final_pass);
     fold_noexcept_operator_in_instances(registry, st, 0, &root);
     DiscardedStatements discarded(st);
     evaluate_if_constexpr(root, st);
     evaluate_if_constexpr_in_instances(registry, st, 0);
-    g_if_constexpr_final = saved;
 }
 
 void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
                                             SymbolTable& st_ref,
-                                            std::size_t from) {
+                                            std::size_t from, bool final_pass) {
+    const IfConstexprPass pass(final_pass, false);
     // #2943 — first the `noexcept(e)` operators the patterns left: an
     // `if constexpr (noexcept(T()))` is decided on their value, and
     // every site that completes an instance tree (the pipeline's
     // instance passes, the late instantiation in lowering) runs this.
     fold_noexcept_operator_in_instances(registry, st_ref, from, nullptr);
     evaluate_if_constexpr_in_instances(registry, st_ref, from);
+}
+
+bool settle_if_constexpr_of_undeduced_returns(InstanceRegistry& registry, SymbolTable& st, std::size_t from) {
+    const struct InInstance {
+        const bool saved = std::exchange(g_if_constexpr_in_instance, true);
+        ~InInstance() { g_if_constexpr_in_instance = saved; }
+    } in_instance;
+    const IfConstexprPass last_pass(true, false);
+    DiscardedStatements discarded(st);
+    bool folded = false;
+    for (std::size_t i = from; i < registry.entries().size(); ++i) {
+        const auto& inst = registry.entries()[i];
+        if (inst && !inst->pruned && inst->tree) folded |= settle_undeduced_functions(*inst->tree, st);
+    }
+    return folded;
 }
 
 static void evaluate_if_constexpr_in_instances(InstanceRegistry& registry, SymbolTable& st_ref, std::size_t from) {

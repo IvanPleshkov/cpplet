@@ -1948,6 +1948,16 @@ int Compiler::run_pipeline(Stage stop) {
                     st.set_operator_pins_final(true);
                     continue;
                 }
+                // `if constexpr (requires { a.size(); }) return a.size(); else return a;` with a satisfied
+                // requirement: the type is that of the one `return`, and what uses the call has one now.
+                bool settled = false;
+                timed(("settle_if_constexpr_of_undeduced_returns" + suffix).c_str(), [&] {
+                    settled = semantics::settle_if_constexpr_of_undeduced_returns(registry, st);
+                });
+                if (settled) {
+                    if (request_rounds < max_instantiation_depth_) ++request_rounds;
+                    continue;
+                }
                 break;
             }
             if (has_object_call_requests(st)

@@ -2012,7 +2012,7 @@ ConstraintResult eval_requires_expr(const Node& re,
     // builtin operand, a class with a member / hidden friend / visible
     // free operator) stays a decided `true` — that is this walker's
     // established one-sided rule, not an unknown operand.
-    bool req_undecided = false;
+    bool req_undecided = names_undeduced_variable(re);
     // #2976 — whether member `d` can be called on a CONST object
     // expression. [over.match.funcs]/4-5: the implicit object parameter
     // of a non-static member that is not `const`-qualified is `X&` /

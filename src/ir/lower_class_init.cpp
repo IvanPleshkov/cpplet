@@ -3900,10 +3900,12 @@ Function* Lowerer::instantiate_member_template_late(
     // so exhausting the cap means the loop is not
     // converging, and per #446 that is a HARD ERROR rather than a
     // silent hand-off of a half-resolved tree to the lowerer. The
-    // cap mirrors `--max-resolve-rounds`' default of 8; it is a
-    // constant rather than a flag because nothing can reach it
-    // without a compiler bug.
-    constexpr int kMaxLateInstanceRounds = 8;
+    // cap mirrors `--max-resolve-rounds`' default of 8; it is no
+    // flag because nothing can reach it without a compiler bug.
+    // A round that deduced a type does not count: `f<N>` returning
+    // `f<N - 1>() + 1` has its type a round later than `f<N - 1>`.
+    int max_rounds = 8;
+    constexpr int kMostRounds = 1024;
     // #856 — remember where the registry stood before the loop, so
     // the CB-190 FuncDef-collection gate below can tell whether the
     // loop actually minted anything (see the comment there).
@@ -3937,7 +3939,7 @@ Function* Lowerer::instantiate_member_template_late(
     DeclaredTypeSweepState late_sweep;
     late_sweep.root_done = true;
     late_sweep.instances_done = pre_inst_entries;
-    for (int round = 0; round < kMaxLateInstanceRounds; ++round) {
+    for (int round = 0; round < max_rounds; ++round) {
         const std::size_t round_start = reg_.entries().size();
         if (lower_root_) {
             sweep_declared_type_object_calls(st_, *lower_root_, reg_,
@@ -3950,7 +3952,7 @@ Function* Lowerer::instantiate_member_template_late(
             st_, input_path_, reg_, &diag_, pre_inst_entries,
             /*final_pass=*/false);
         semantics::evaluate_if_constexpr_in_registry_tail(
-            reg_, st_, pre_inst_entries);
+            reg_, st_, pre_inst_entries, /*final_pass=*/false);
         // Over the whole late tail every round as well: a callee whose
         // class was named only by this round's fold
         // (`call<form_v<F, Args...>>::template run<R>(…)` with a
@@ -3968,14 +3970,15 @@ Function* Lowerer::instantiate_member_template_late(
         // per-instance closure synthesized into a constructor-template
         // instance kept its `operator()`'s `auto` return and every
         // call of it (`(*heap)()`) was untyped.
-        resolve_auto_types_in_registry_tail(st_, reg_, pre_inst_entries);
+        const int deduced = resolve_auto_types_in_registry_tail(st_, reg_, pre_inst_entries);
+        if (deduced != 0 && max_rounds < kMostRounds) ++max_rounds;
         const std::size_t after_resolve = reg_.entries().size();
         // The pipeline's own fixpoint test (#2124): a round that filed
         // nothing anywhere — sweep, drain or resolve — and left no
         // object-call request behind. An entry the drain filed this
         // round has not been swept yet, so it earns one more round
         // (a cache hit files nothing and stops at once).
-        if (after_resolve == round_start
+        if (after_resolve == round_start && deduced == 0
             && !has_object_call_requests(st_)) {
             // #2141 — a request this round's drain DEFERRED (a block
             // alias of a `decltype` whose operand call the resolve half
@@ -3988,6 +3991,10 @@ Function* Lowerer::instantiate_member_template_late(
                 drain_pending_instances(st_, reg_, diag_);
                 if (reg_.entries().size() != pre_retry) continue;
             }
+            if (semantics::settle_if_constexpr_of_undeduced_returns(reg_, st_, pre_inst_entries)) {
+                if (max_rounds < kMostRounds) ++max_rounds;
+                continue;
+            }
             converged = true;
             break;
         }
@@ -3999,7 +4006,7 @@ Function* Lowerer::instantiate_member_template_late(
             st_, input_path_, reg_, &diag_, pre_inst_entries,
             /*final_pass=*/true);
         semantics::evaluate_if_constexpr_in_registry_tail(
-            reg_, st_, pre_inst_entries);
+            reg_, st_, pre_inst_entries, /*final_pass=*/true);
     }
     if (!converged) {
         DiagnosticLocation eloc;
@@ -4009,7 +4016,7 @@ Function* Lowerer::instantiate_member_template_late(
             static_cast<std::uint32_t>(loc_src.start_loc.column);
         diag_.error(eloc,
             "late template instantiation did not converge after "
-            + std::to_string(kMaxLateInstanceRounds)
+            + std::to_string(max_rounds)
             + " drain/resolve rounds while instantiating a"
               " constructor template; refusing to lower a"
               " half-resolved instance");
