@@ -9527,6 +9527,21 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st,
     return ty;
 }
 
+// Each `decltype` in `n` becomes the type it denotes, where that is known.
+bool name_nested_decltypes(Node& n, SymbolTable& st) {
+    bool named = false;
+    for (NodePtr& c : n.children) {
+        if (!c || c->kind == NodeKind::LambdaExpr) continue;
+        if (NodePtr type = try_reduce_decltype_arg(*c, st)) {
+            c = std::move(type);
+            named = true;
+        } else if (name_nested_decltypes(*c, st)) {
+            named = true;
+        }
+    }
+    return named;
+}
+
 }  // namespace
 
 NodePtr reduce_decltype_template_arg(const Node& a, SymbolTable& st,
@@ -14049,8 +14064,16 @@ Instance* materialize_one(const Node& template_decl,
     // for the rest of this scope.
     SubstitutionMap reduced_mapping;
     std::vector<NodePtr> mapping_reduced_storage;
+    // `Block<decltype(p), D>`: `p` is a local of whoever wrote the argument.
+    const auto with_named_decltypes = [&](const Node* v) -> const Node* {
+        if (!v || v->kind == NodeKind::DecltypeExpr || !subtree_has_decltype(*v)) return v;
+        NodePtr named = deep_copy(*v);
+        if (!name_nested_decltypes(*named, st)) return v;
+        mapping_reduced_storage.push_back(std::move(named));
+        return mapping_reduced_storage.back().get();
+    };
     for (const auto& kv : effective_mapping) {
-        const Node* v = kv.second;
+        const Node* v = with_named_decltypes(kv.second);
         if (NodePtr collapsed = v ? collapsed_reference_argument(*v, st) : nullptr) {
             mapping_reduced_storage.push_back(std::move(collapsed));
             reduced_mapping[kv.first] = mapping_reduced_storage.back().get();
@@ -14145,6 +14168,7 @@ Instance* materialize_one(const Node& template_decl,
     effective_mapping = std::move(reduced_mapping);
     for (auto& pack : combined_pack) {
         for (const Node*& v : pack.second) {
+            v = with_named_decltypes(v);
             NodePtr collapsed = v ? collapsed_reference_argument(*v, st) : nullptr;
             if (!collapsed) continue;
             mapping_reduced_storage.push_back(std::move(collapsed));

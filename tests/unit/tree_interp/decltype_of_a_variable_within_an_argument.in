@@ -1,0 +1,42 @@
+// `decltype(p)` within an argument of a template names the type of `p` where it is written; the
+// template's own body has no `p`, or another.
+template <class T> struct Al {
+    using value_type = T;
+    int k = 0;
+    Al() = default;
+    explicit Al(int n) : k(n) {}
+    template <class U> Al(const Al<U>& a) : k(a.k) {}
+};
+template <class A, class U> struct Rebound;
+template <template <class...> class A, class T, class U> struct Rebound<A<T>, U> { using type = A<U>; };
+template <class A> struct Traits { template <class U> using rebind = typename Rebound<A, U>::type; };
+
+template <class P, class D> struct Block {
+    P p;
+    D d;
+    int size() const { return static_cast<int>(sizeof(P)); }
+};
+template <class B, class A> int measure(const A& a) {
+    using L = typename Traits<A>::template rebind<B>;
+    L p(a);
+    typename L::value_type* none = nullptr;
+    return p.k + static_cast<int>(sizeof(*none));
+}
+template <class T, class... U> struct Count { static constexpr int value = 1 + static_cast<int>(sizeof...(U)); };
+template <class C> int counted() { char p = 0; return C::value + static_cast<int>(sizeof(p)); }
+
+template <class T> int of(T t) {
+    auto p = &t;
+    char c = 0;
+    return measure<Block<decltype(p), decltype(c)>>(Al<int>(1000)) + counted<Count<decltype(p), decltype(c), T>>();
+}
+
+int main() {
+    const int two = static_cast<int>(sizeof(Block<int*, char>));
+    if (of(1) != 1000 + two + 4) return 50;
+    if (of(2.5) != 1000 + two + 4) return 51;
+    double p = 0;
+    if (measure<Block<decltype(p), char>>(Al<char>(3)) != 3 + static_cast<int>(sizeof(Block<double, char>))) return 52;
+    if (measure<Block<decltype((p)), char>*>(Al<char>(3)) != 3 + static_cast<int>(sizeof(void*))) return 53;
+    return 42;
+}
