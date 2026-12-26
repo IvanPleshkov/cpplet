@@ -1,0 +1,49 @@
+// Two function templates that take the argument as it is and that nothing orders make the call ambiguous
+// ([over.match.best]/2), whatever two other functions reach it by a user-defined conversion: each of
+// those is worse than either template ([over.best.ics]/3, [over.ics.rank]/2).
+template <class T> T&& dv() noexcept;
+
+struct P {};
+struct Q {
+    template <class U> friend void go(U&, Q&) noexcept {}
+    operator P() const { return {}; }
+};
+struct S : P {
+    S(Q) {}
+    S() {}
+};
+
+void go(const P&, const P&) = delete;
+int go(const S&, const S&) noexcept { return 1; }
+template <class T> void go(T&, T&) = delete;
+
+int one(const P&) { return 1; }
+int one(const S&) { return 2; }
+template <class T> int one(T&) { return 3; }
+template <class T, int = 0> int one(T&) { return 4; }
+
+int two(const P&) { return 1; }
+int two(const S&) { return 2; }
+template <class T> int two(T&) { return 4; }
+
+int three(const P&) { return 1; }
+int three(const S&) { return 2; }
+
+template <class A, class B> concept Go = requires { go(dv<A>(), dv<B>()); };
+template <class A> concept One = requires { one(dv<A>()); };
+template <class A> concept Two = requires { two(dv<A>()); };
+template <class A> concept Three = requires { three(dv<A>()); };
+
+int main() {
+    if (Go<Q&, Q&>) return 50;            // both templates
+    if (Go<S&, S&> || !Go<const S&, const S&>) return 51;   // the deleted template; the function beside it
+    if (One<Q&>) return 52;               // both templates
+    if (!Two<Q&>) return 53;              // the one template
+    if (Three<Q&>) return 54;             // both conversions
+    if (!Three<P&> || !Three<S&>) return 55;
+    Q q;
+    if (two(q) != 4) return 56;
+    S s;
+    if (three(s) != 2) return 57;
+    return 42;
+}

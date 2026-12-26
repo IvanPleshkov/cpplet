@@ -32458,7 +32458,18 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
                     && !(from && to && converts_to_base(from, to, st))
                     && !candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope, object_given);
             };
-            if (std::count_if(cc.functions.begin(), cc.functions.end(), converts) >= 2) return true;
+            // Both are worse than a template that deduces the parameter, which no such conversion reaches.
+            const auto deduces = [&](const Declaration* d) {
+                const Node* const p = d && d->is_template && d->template_decl_node ? param_type_at(*d, static_cast<int>(i)) : nullptr;
+                const std::function<bool(const Node&)> names_a_parameter = [&](const Node& n) {
+                    return (n.kind == NodeKind::NameRef && is_template_parameter_of(*d, n.text))
+                        || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+                               return c && names_a_parameter(*c); });
+                };
+                return p && !names_a_parameter_out_of_deduction(*d, *p) && names_a_parameter(*p) && takes_the_arguments(*d);
+            };
+            if (std::count_if(cc.functions.begin(), cc.functions.end(), converts) >= 2
+                && std::none_of(cc.functions.begin(), cc.functions.end(), deduces)) return true;
         }
         return false;
     };
