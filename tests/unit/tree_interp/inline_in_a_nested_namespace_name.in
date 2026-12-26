@@ -1,0 +1,18 @@
+// `namespace a::inline b::c {` ([namespace.def.general]/9, C++20): `b` is an inline namespace of `a`.
+namespace a::inline b::c { int x = 40; }
+namespace a::b::c { int y = x + 1; }
+namespace a::c { inline int z() { return x + y; } }
+
+namespace d::inline e { int x = 2; struct S { int k = 3; }; }
+namespace d::e::inline f { int w = 4; }
+namespace g::inline h::inline i { int x = 5; template <class T> int size() { return sizeof(T); } }
+
+int main() {
+    if (a::c::x != 40 || a::b::c::x != 40 || a::c::y != 41) return 50;
+    if (a::c::z() != 81) return 51;
+    if (d::x != 2 || d::e::x != 2 || d::S().k != 3) return 52;
+    if (d::w != 4 || d::e::w != 4 || d::e::f::w != 4) return 53;
+    if (g::x != 5 || g::h::x != 5 || g::h::i::x != 5 || &g::x != &g::h::i::x) return 54;
+    if (g::size<char>() != 1) return 55;
+    return a::c::x + d::x;
+}

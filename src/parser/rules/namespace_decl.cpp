@@ -111,40 +111,52 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     }
     // Everything below DEFINES a namespace — never legal in a Block.
     if (alias_only) return std::nullopt;
+    // `namespace a::inline b::c {` ([namespace.def.general]/1): the names between two
+    // `inline` stand in one node.
+    struct Part { NodePtr* name; bool is_inline; };
+    std::vector<Part> parts;
+    std::size_t body = cur + 1;
+    for (bool is_inline = inlined;; is_inline = true) {
+        NodePtr& names = p.children[body++];
+        if (names->kind == NodeKind::NameRef) parts.push_back({&names, is_inline});
+        else for (auto& n : names->children) parts.push_back({&n, is_inline && &n == &names->children[0]});
+        if (!is_punct(peek(p, body), PunctuatorId::ScopeResolution) || !is_kw(peek(p, body + 1), KeywordId::Inline)) break;
+        body += 2;
+        const Node* const next = peek(p, body);
+        if (!next || (next->kind != NodeKind::NameRef && next->kind != NodeKind::QualifiedName)) return std::nullopt;
+    }
+    b = peek(p, body);
     if (!b || b->kind != NodeKind::Block) return std::nullopt;
 
     auto inner_body = fresh(NodeKind::NamespaceBody, *b, *b);
-    for (auto& c : p.children[cur + 2]->children) {
+    for (auto& c : p.children[body]->children) {
         inner_body->children.push_back(std::move(c));
     }
 
-    if (nm->kind == NodeKind::NameRef) {
+    if (parts.size() == 1) {
         auto rep = fresh(NodeKind::NamespaceDecl, *k, *b);
         if (inlined) rep->keyword_id = KeywordId::Inline;
         rep->children.push_back(std::move(p.children[cur + 1]));
         rep->children.push_back(std::move(inner_body));
-        return Match{std::move(rep), cur + 3 - i};
+        return Match{std::move(rep), body + 1 - i};
     }
 
-    // QualifiedName desugar: wrap from innermost out.
-    auto& parts = p.children[cur + 1]->children;
+    // Wrap from innermost out.
     NodePtr nest;
     for (std::size_t idx = parts.size(); idx > 0; --idx) {
-        auto& part = parts[idx - 1];
-        auto body = (idx == parts.size())
-            ? std::move(inner_body)
-            : NodePtr{};
-        if (!body) {
-            body = fresh(NodeKind::NamespaceBody, *part, *part);
-            body->children.push_back(std::move(nest));
+        NodePtr& part = *parts[idx - 1].name;
+        NodePtr around = std::move(inner_body);
+        if (!around) {
+            around = fresh(NodeKind::NamespaceBody, *part, *part);
+            around->children.push_back(std::move(nest));
         }
         auto decl = fresh(NodeKind::NamespaceDecl, *part, *b);
+        if (parts[idx - 1].is_inline) decl->keyword_id = KeywordId::Inline;
         decl->children.push_back(std::move(part));
-        decl->children.push_back(std::move(body));
+        decl->children.push_back(std::move(around));
         nest = std::move(decl);
     }
-    if (inlined && nest) nest->keyword_id = KeywordId::Inline;
-    return Match{std::move(nest), cur + 3 - i};
+    return Match{std::move(nest), body + 1 - i};
 }
 
 }  // namespace namespace_decl_logic
@@ -205,7 +217,7 @@ public:
             || k == NodeKind::NamespaceBody
             || k == NodeKind::Block;
     }
-    std::size_t lookforward() const override { return 4; }
+    std::size_t lookforward() const override { return 12; }   // `namespace a::inline b::inline c::inline d {`
     bool produces_raw_container() const override { return true; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (auto m = namespace_decl_logic::try_match(p, i)) {

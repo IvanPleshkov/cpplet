@@ -29,17 +29,18 @@
               (VarDecl
                 (BuiltinType int)
                 (NameRef y))))))))
-  (TokenKw namespace)
-  (QualifiedName
+  (NamespaceDecl
     (NameRef ns)
-    (NameRef a))
-  (TokenPunct ::)
-  (TokenKw inline)
-  (NameRef v1)
-  (Block
-    (VarDecl
-      (BuiltinType int)
-      (NameRef z)))
+    (NamespaceBody
+      (NamespaceDecl
+        (NameRef a)
+        (NamespaceBody
+          (NamespaceDecl inline
+            (NameRef v1)
+            (NamespaceBody
+              (VarDecl
+                (BuiltinType int)
+                (NameRef z))))))))
   (NamespaceDecl inline
     (NameRef v2)
     (NamespaceBody
