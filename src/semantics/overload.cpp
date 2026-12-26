@@ -30518,8 +30518,18 @@ UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope
         return unevaluated_pick_of(pick, st, scope, cc.args_v);
     }
     if (callee->children.size() != 2 || !callee->children[0] || !callee->children[1]) return {};
-    const Node* const member = callee->children[1]->kind == NodeKind::TemplateId && !callee->children[1]->children.empty()
-        ? callee->children[1]->children[0].get() : callee->children[1].get();
+    // `x.B::m(1)` calls the `m` of `B`.
+    const Node* member = callee->children[1].get();
+    NodePtr qualifier;
+    if (member->kind == NodeKind::QualifiedName && member->children.size() >= 2 && member->children[0]) {
+        qualifier = deep_copy(member->children.size() == 2 ? *member->children[0] : *member);
+        if (member->children.size() > 2) {
+            qualifier->children.pop_back();
+            qualifier->resolved_decl = nullptr;
+        }
+        member = member->children.back().get();
+    }
+    if (member && member->kind == NodeKind::TemplateId && !member->children.empty()) member = member->children[0].get();
     if (!member || member->kind != NodeKind::NameRef) return {};
     const NodePtr type = infer_unevaluated_type(*callee->children[0], st, scope);
     const Node* t = type.get();
@@ -30537,6 +30547,12 @@ UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope
     if (!t || (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName
                && t->kind != NodeKind::TemplateId)) return {};
     const Declaration* cls = probe_resolve_class_decl(*t, st, scope);
+    if (qualifier && cls && !cls->is_template) {
+        const Declaration* const object = cls;
+        cls = class_decl_for_type(*qualifier, st, scope, st.instance_registry());
+        if (!cls) cls = class_decl_for_type(*qualifier, st, class_scope_of(*object), st.instance_registry());
+        if (cls != object && !(cls && concrete_base_relation(object, cls, st) != BaseRelation::None)) return {};
+    }
     const Scope* members = cls && !cls->is_template ? class_scope_of(*cls) : nullptr;
     if (!members) return {};
     std::vector<Declaration*> hit;

@@ -1,0 +1,41 @@
+// `x.B::m(1)` calls the `m` of `B` ([class.qual]), and its exception specification is the one that counts.
+struct B {
+    void m(int) {}
+    void q(int) noexcept {}
+    B& operator+=(int) { return *this; }
+    template <class T> void t(T) noexcept(sizeof(T) == 1) {}
+};
+struct D : B {
+    void m(int) noexcept {}
+    void q(int) {}
+};
+struct E : D { void m(int) {} };
+template <class T> struct Z {
+    void m(int) {}
+    void q(T) noexcept(sizeof(T) == 4) {}
+};
+template <class T> struct Y : Z<T> {
+    void m(int) noexcept {}
+    void q(T) {}
+    bool base_q() { return noexcept(this->Z<T>::q(T())); }
+    bool base_m() { return noexcept(this->Z<T>::m(1)); }
+    bool own_m() { return noexcept(this->m(1)); }
+};
+
+D d;
+D* p = &d;
+E e;
+Y<int> y;
+Y<char> z;
+
+int main() {
+    if (noexcept(d.B::m(1)) || !noexcept(d.m(1)) || !noexcept(d.D::m(1))) return 50;
+    if (!noexcept(d.B::q(1)) || noexcept(d.q(1))) return 51;
+    if (noexcept(p->B::m(1)) || !noexcept(p->B::q(1)) || !noexcept(p->D::m(1))) return 52;
+    if (!noexcept(e.D::m(1)) || noexcept(e.B::m(1)) || noexcept(e.m(1)) || !noexcept(e.D::B::q(1))) return 53;
+    if (noexcept(d.B::operator+=(1))) return 54;
+    if (!noexcept(d.B::t('a')) || noexcept(d.B::t(1))) return 55;
+    if (!y.base_q() || z.base_q() || y.base_m() || !y.own_m()) return 56;
+    if (noexcept(y.Z<int>::m(1)) || !noexcept(y.Z<int>::q(1)) || noexcept(z.Z<char>::q('a'))) return 57;
+    return 42;
+}
