@@ -4043,7 +4043,9 @@ Function* Lowerer::instantiate_member_template_late(
         if (instance_of_superseded_closure(*entry)) continue;
         if (class_ast_to_ir_.count(NodeKey{entry->tree.get()})) continue;
         collect_classes(*entry->tree);
-        new_class_trees.push_back(entry->tree.get());
+        // The instance of `template<class A, class B> struct pair;` gets no class of its own (#1499): it is
+        // not new, and would be so at each drain, with all the passes below over the whole module.
+        if (class_ast_to_ir_.count(NodeKey{entry->tree.get()})) new_class_trees.push_back(entry->tree.get());
     }
     // CB-190 — also walk FuncDef/CtorDef instances for
     // per-instance closure ClassDecls that `synthesize_pack_

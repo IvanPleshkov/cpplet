@@ -8155,10 +8155,11 @@ void Lowerer::synthesize_implicit_constructors() {
             // operator. cpplet's operator= binding matches the
             // parameter's ref form first, so the `C&&` shape is spelled
             // out here — deleted too — rather than left to fall back on
-            // the `C&` one.
-            delete_special(new_assign_fn(true), NodeKind::FuncDecl,
-                           "a closure type with captures has a deleted "
-                           "copy assignment operator");
+            // the `C&` one. Once: this pass runs again for each class seen late.
+            if (!has_move_assign)
+                delete_special(new_assign_fn(true), NodeKind::FuncDecl,
+                               "a closure type with captures has a deleted "
+                               "copy assignment operator");
         } else if (!has_move_assign && !has_copy_assign
                    && !has_copy && !has_move && !has_own_dtor) {
             Function* fn = new_assign_fn(true);
