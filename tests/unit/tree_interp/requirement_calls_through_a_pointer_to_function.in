@@ -1,0 +1,41 @@
+// [expr.call]/1, [over.match.copy], [over.match.ref] - a call through a pointer
+// or a reference to a function converts the arguments as a call by name does: no
+// explicit conversion function, none that does not take the object, and an
+// rvalue reference binds no lvalue.
+struct M { int n = 0; M(int*, int) {} };
+struct Explicit { explicit operator M() const { return M(nullptr, 1); } };
+struct NotConst { operator M() { return M(nullptr, 1); } };
+struct OfRvalue { operator M() && { return M(nullptr, 1); } };
+struct Lvalue { M& m; operator M&() const { return m; } };
+struct ConstLvalue { M& m; operator const M&() const { return m; } };
+struct From { From(const NotConst&) {} explicit From(const Explicit&) {} };
+struct Other {};
+struct Derived : M { using M::M; };
+int h(const M& m) { return m.n; }
+int k(M&& m) { return m.n; }
+int g(M m) { return m.n; }
+int l(M& m) { return m.n; }
+int f(const From&) { return 0; }
+using Alias = const M&;
+int a(int, Alias) { return 0; }
+template <class T> struct Box { int b(void (*p)(const T&)) { return requires(Explicit& e) { p(e); } ? 1 : 0; } };
+
+template <class F, class... A> concept ok = requires(F f, A&&... a) { f(static_cast<A&&>(a)...); };
+
+int main() {
+    if (ok<decltype(&h), Explicit&> || ok<decltype(h), Explicit&> || ok<decltype((h)), Explicit>) return 50;
+    if (ok<decltype(&k), Explicit&> || ok<decltype(&g), Explicit&>) return 51;
+    if (ok<decltype(&h), const NotConst&> || ok<decltype(&k), const NotConst&>) return 52;
+    if (ok<decltype(&h), OfRvalue&> || ok<decltype(&k), OfRvalue&>) return 53;
+    if (!ok<decltype(&h), NotConst&> || !ok<decltype(&k), NotConst>) return 54;
+    if (!ok<decltype(&h), OfRvalue> || !ok<decltype(&k), OfRvalue>) return 55;
+    if (!ok<decltype(&l), Lvalue> || !ok<decltype(&h), Lvalue&>) return 56;
+    if (ok<decltype(&l), ConstLvalue> || !ok<decltype(&h), ConstLvalue>) return 57;
+    if (ok<decltype(&l), NotConst&> || ok<decltype(&l), Explicit>) return 58;
+    if (!ok<decltype(&f), NotConst&> || ok<decltype(&f), Explicit&>) return 59;
+    if (ok<decltype(&h), Other> || ok<decltype(&f), Other&>) return 60;
+    if (!ok<decltype(&h), Derived> || !ok<decltype(&l), Derived&> || ok<decltype(&l), Derived>) return 61;
+    if (ok<decltype(&a), int, Explicit&> || !ok<decltype(&a), int, NotConst&>) return 62;
+    if (Box<M>().b(nullptr) != 0) return 63;
+    return 42;
+}

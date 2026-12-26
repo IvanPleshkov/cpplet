@@ -34406,7 +34406,20 @@ bool function_type_refuses(const Node& type, std::vector<const Node*> args, cons
         given.push_back(arg_types[i] ? deep_copy(*arg_types[i]) : nullptr);
     }
     args.resize(params.size());
-    return signature_refused(like, std::move(spelled), args, given, st, scope);
+    if (signature_refused(like, std::move(spelled), args, given, st, scope)) return true;
+    // A reference to a class and an object of another class: is there a conversion ([over.match.copy], [over.match.ref])?
+    for (std::size_t i = 0; i < params.size(); ++i) {
+        const Node* const p = args[i] && given[i] ? peel_type_alias_chain(params[i], st, home, st.instance_registry()) : nullptr;
+        if (!p || p->kind != NodeKind::ReferenceType) continue;
+        const Declaration* const to = class_decl_for_type(strip_cv_ref(*p), st, home, st.instance_registry());
+        const Declaration* const from = class_decl_for_type(strip_cv_ref(*given[i]), st, scope, st.instance_registry());
+        if (!to || !from || to == from) continue;
+        const NodePtr source = probed_operand_type(*args[i], st, scope);
+        bool undecided = false;
+        if (source && !can_construct_type(*params[i], {source.get()}, st, home, false, false, /*copy_init=*/true, &undecided)
+            && !undecided) return true;
+    }
+    return false;
 }
 
 // See overload.h.
