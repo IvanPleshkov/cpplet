@@ -264,10 +264,19 @@ const Node* call_arguments(const Node& init) {
     return nullptr;
 }
 
+enum class Templated { No, Signature, Body };
+
 // `returned`: the declared return type of the enclosing function, null in a
 // lambda.
 void walk(Node& n, Scope* current, SymbolTable& st, Diagnostics& diag,
-          const Node* returned) {
+          const Node* returned, Templated templated = Templated::No) {
+    // An ill-formed requirement of a template is not satisfied ([expr.prim.req.general]/5), and an ill-formed operand
+    // in its signature is a deduction failure ([temp.deduct.general]/8).
+    if (templated != Templated::No && n.kind == NodeKind::RequiresExpr) return;
+    if (templated == Templated::Signature
+        && (n.kind == NodeKind::DecltypeExpr || n.kind == NodeKind::SizeofExpr || n.kind == NodeKind::NoexceptExpr)) return;
+    if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::ConceptDecl) templated = Templated::Signature;
+    else if (n.kind == NodeKind::Block && templated != Templated::No) templated = Templated::Body;
     const Node* type = nullptr;
     const Node* args = nullptr;
     if (n.kind == NodeKind::VarDecl && n.children.size() >= 3
@@ -289,7 +298,7 @@ void walk(Node& n, Scope* current, SymbolTable& st, Diagnostics& diag,
     Scope* child_scope = current;
     if (Scope* s = st.scope_for(&n)) child_scope = s;
     for (auto& c : n.children) {
-        if (c) walk(*c, child_scope, st, diag, returned);
+        if (c) walk(*c, child_scope, st, diag, returned, templated);
     }
 }
 

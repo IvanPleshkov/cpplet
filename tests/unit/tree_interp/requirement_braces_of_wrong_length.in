@@ -1,0 +1,34 @@
+// `S{a, b}` for a class without a constructor for two arguments: in a requirement of a template it is not
+// satisfied ([expr.prim.req.general]/5), in a template's signature it is a deduction failure
+// ([temp.deduct.general]/8), no error in either.
+template <class T> T&& dv() noexcept;
+struct S { S(int) {} };
+struct Two { Two(int, int) {} };
+template <class T> struct Q { Q(T) {} };
+
+template <class C, class A> concept Made = requires { C{dv<A>(), dv<A>()}; };
+template <class A> concept One = requires { S{dv<A>(), dv<A>()}; };
+template <class A> constexpr bool value = requires { S{dv<A>(), 1}; };
+template <class A> requires requires { S{dv<A>(), 1}; } int h(A) { return 1; }
+template <class A> int h(A) { return 2; }
+
+template <class A> auto f(int) -> decltype(S{dv<A>(), dv<A>()}, 1);
+template <class A> char f(long);
+template <class A> auto g(int) -> decltype(Two{dv<A>(), dv<A>()}, 1);
+template <class A> char g(long);
+template <class A, class = void> struct D { static constexpr int v = 1; };
+template <class A> struct D<A, decltype(void(S{dv<A>(), 2}))> { static constexpr int v = 2; };
+
+template <class A> int body(A a) {
+    if constexpr (requires { S{a, a}; }) return 1;
+    else return 2;
+}
+
+int main() {
+    if (Made<S, int> || !Made<Two, int> || One<int> || value<int>) return 50;
+    if (h(1) != 2) return 51;
+    if (sizeof(f<int>(0)) != 1 || sizeof(g<int>(0)) != sizeof(int)) return 52;
+    if (D<int>::v != 1) return 53;
+    if (body(1) != 2) return 54;
+    return 42;
+}
