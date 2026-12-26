@@ -6375,9 +6375,9 @@ bool names_scalar_type(const Node* type, SymbolTable& st, const Scope* scope, bo
 // historical path), and never through an array (cv on an array is the
 // element's, and the decayed pointer keeps it).
 //
-// The argument keeps its cv where its class is neither the parameter's nor one
+// The argument keeps its cv where the parameter is of a class and the argument is not of it nor of one
 // derived from it: a conversion function is called for that object, and a
-// constructor of the parameter's class binds a reference to it.
+// constructor of the parameter's class binds a reference to it (`D(T&)` with `T` = `const short`).
 void by_value_param_views(const Node*& arg, const Node*& param, SymbolTable& st,
                           const Scope* scope, const Scope* param_scope) {
     if (!value_category::type_provably_non_reference(param)) return;
@@ -6423,8 +6423,8 @@ void by_value_param_views(const Node*& arg, const Node*& param, SymbolTable& st,
         return d && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl ? d : nullptr;
     };
     const Declaration* const from = a2 == a ? nullptr : class_at(*a2, scope);
-    const Declaration* const to = from ? class_at(*p2, param_scope) : nullptr;
-    const bool converts = to ? from != to && !is_derived_from(from, to)
+    const Declaration* const to = a2 == a ? nullptr : class_at(*p2, param_scope);
+    const bool converts = to ? from != to && !(from && is_derived_from(from, to))
                              : from && names_scalar_type(p2, st, param_scope, /*enums=*/true);
     arg = converts ? a : a2;
 }

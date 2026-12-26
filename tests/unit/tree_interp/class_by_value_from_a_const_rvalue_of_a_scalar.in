@@ -1,0 +1,33 @@
+// [over.ics.user], [temp.deduct.call]/3: the argument of the converting
+// constructor is the argument of the call. For `const short&&` the
+// template `D(T&)` deduces `T` = `const short` and binds the rvalue.
+struct D {
+    int n;
+    template <class T> D(T&) : n(3) {}
+    D(bool&&, long long) : n(1) {}
+};
+struct S {
+    int f(D d) { return d.n; }
+    int f(...) { return 1; }
+    int g(D d) { return d.n; }
+    int g(int*) { return 1; }
+} s;
+int f(D d) { return d.n; }
+int f(...) { return 1; }
+
+template <class T>
+concept Takes = requires(T&& t) { s.g(static_cast<T&&>(t)); };
+
+int main() {
+    const short v = 1;
+    if (s.f(static_cast<const short&&>(v)) != 3) return 50;
+    if (f(static_cast<const short&&>(v)) != 3) return 51;
+    if (s.g(static_cast<const short&&>(v)) != 3) return 52;
+    if (!requires { s.g(static_cast<const short&&>(v)); }) return 53;
+    if (s.f(v) != 3) return 54;
+    // A prvalue of a scalar type has no `const`.
+    if (s.f(static_cast<short>(v)) != 1) return 55;
+    if (f(1) != 1 || !Takes<const short>) return 56;
+    if (Takes<short>) return 57;
+    return 42;
+}
