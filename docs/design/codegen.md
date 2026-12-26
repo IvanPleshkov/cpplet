@@ -354,6 +354,9 @@ early return.)
 - Division tests for zero, which traps, and for `INT_MIN / -1`, which wraps, as the interpreter does.
 - `-ffp-contract=off`; i386 uses SSE2, because LIR already states where the
   x87 excess format applies.
+- Floating order is `__builtin_isless` and its kin, not `<`: this is a defect of
+  GCC 15, not of the output. After `a < b`, `b < a` and `a == b` were all false
+  (a NaN), it folds a later `a != b` to false (`-O1` and up).
 
 **Function addresses must be even.** The Itanium encoding on x86 uses the low
 bit of a member function pointer to mean "virtual". At `-Os` both compilers

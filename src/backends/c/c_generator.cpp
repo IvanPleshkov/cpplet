@@ -308,13 +308,16 @@ private:
         else if (is_signed) set(i, s(i.ty, i.a) + ' ' + op + ' ' + s(i.ty, i.b));
         else set(i, r(i.a) + ' ' + op + ' ' + r(i.b));
     }
+    // The four that order take the form that does not signal: after `a < b`, `b < a` and
+    // `a == b` were all false, GCC 15 takes a later `a != b` for false as well.
     void float_compare(const Inst& i, const char* op, const char* soft) {
         if (is_soft(i.ty)) {
             // The answer is a bit: 1 less, 2 equal, 4 greater, 8 unordered.
             set(i, "(cpl_soft_compare(" + std::to_string(format_number(i.ty)) + ", " + r(i.a) + ", " + r(i.b) + ") & "
                        + soft + ") != 0");
         } else {
-            set(i, r(i.a) + ' ' + op + ' ' + r(i.b));
+            const std::string a = r(i.a), b = r(i.b);
+            set(i, op[0] == '_' ? std::string(op) + '(' + a + ", " + b + ')' : a + ' ' + op + ' ' + b);
         }
     }
     // The runtime's one shape of any floating value or integer.
@@ -427,10 +430,10 @@ private:
             case Op::ULe: compare(i, "<=", false); break;
             case Op::FEq: float_compare(i, "==", "2"); break;
             case Op::FNe: float_compare(i, "!=", "13"); break;
-            case Op::FLt: float_compare(i, "<", "1"); break;
-            case Op::FLe: float_compare(i, "<=", "3"); break;
-            case Op::FGt: float_compare(i, ">", "4"); break;
-            case Op::FGe: float_compare(i, ">=", "6"); break;
+            case Op::FLt: float_compare(i, "__builtin_isless", "1"); break;
+            case Op::FLe: float_compare(i, "__builtin_islessequal", "3"); break;
+            case Op::FGt: float_compare(i, "__builtin_isgreater", "4"); break;
+            case Op::FGe: float_compare(i, "__builtin_isgreaterequal", "6"); break;
             case Op::Trunc: case Op::SExt: case Op::ZExt: case Op::FpToS: case Op::FpToU:
             case Op::SToFp: case Op::UToFp: case Op::FpConv:
                 conversion(i);

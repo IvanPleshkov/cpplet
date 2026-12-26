@@ -1,0 +1,37 @@
+// A NaN after a chain of comparisons that were all false: `a != b` still
+// holds. GCC 15 folds it to false in C that spells the order with `<`
+// (`-O1` and up), so the C backend asks `__builtin_isless`.
+double zero = 0.0;
+
+template <class T> bool at_most(T a, T b) {
+    if (a < b) return true;
+    if (b < a) return false;
+    if (a != b) return false;
+    return true;
+}
+template <class T> bool at_least(T a, T b) {
+    if (a > b) return true;
+    if (a <= b && !(a >= b)) return false;
+    return a == b;
+}
+template <class T> int judge(T a, T b) {
+    if (at_most(a, b)) return 1;
+    if (a != b) {
+        if (at_least(a, b)) return 2;
+        if (a == b) return 3;
+        return a != b ? 0 : 4;
+    }
+    return 5;
+}
+
+int main() {
+    const double nan = zero / zero;
+    const float fnan = static_cast<float>(nan);
+    if (judge(nan, 1.0) != 0 || judge(1.0, nan) != 0 || judge(nan, nan) != 0) return 50;
+    if (judge(fnan, 1.0f) != 0 || judge(1.0f, fnan) != 0 || judge(fnan, fnan) != 0) return 51;
+    const long double lnan = nan;
+    if (judge(lnan, 1.0L) != 0 || judge(1.0L, lnan) != 0) return 52;
+    if (judge(1.0, 2.0) != 1 || judge(2.0, 1.0) != 2 || judge(1.0, 1.0) != 1) return 53;
+    if (judge(1.0f, 2.0f) != 1 || judge(2.0f, 1.0f) != 2 || judge(zero, -zero) != 1) return 54;
+    return 42;
+}
