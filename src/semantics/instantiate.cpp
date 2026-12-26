@@ -902,11 +902,15 @@ bool names_member_class(const Node& qname) {
     if (n < 2 || !qname.children[n - 2] || !qname.children[n - 1]
         || qname.children[n - 1]->kind != NodeKind::NameRef) return false;
     const Node& tid = *qname.children[n - 2];
-    if (tid.kind != NodeKind::TemplateId || tid.children.empty() || !tid.children[0]
-        || tid.children[0]->kind != NodeKind::NameRef) return false;
+    if (tid.kind != NodeKind::TemplateId || tid.children.empty() || !tid.children[0]) return false;
+    const Node& head = *tid.children[0];   // `Seq` or `ns::Seq`
+    const bool qualified = head.kind == NodeKind::QualifiedName;
+    if (qualified ? head.children.empty() || !head.children.back() || head.children.back()->kind != NodeKind::NameRef
+                  : head.kind != NodeKind::NameRef) return false;
     for (std::size_t i = 0; i + 2 < n; ++i)
         if (qname.children[i] && qname.children[i]->kind == NodeKind::TemplateId) return false;
-    const Declaration* cls = tid.children[0]->resolved_decl;
+    const Declaration* cls = head.resolved_decl || !qualified ? head.resolved_decl : head.children.back()->resolved_decl;
+    if (qualified && cls && cls->owning_scope && cls->owning_scope->kind == ScopeKind::Class) return false;
     if (!cls || !cls->is_template || cls->has_specialization) return false;
     const Scope* const body = class_scope_of(*cls);
     const auto* const found = body ? body->find_direct(qname.children[n - 1]->text) : nullptr;
@@ -3421,6 +3425,13 @@ NodePtr path_behind_alias(const Node& qname, SymbolTable& st) {
             ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
         if (target) target = ast_helpers::peel_cv(target);
         if (!target || (has_dependent(*target) && !args_are_concrete(*target))) break;
+        // `using I = decltype(v.begin());`: the type that the expression has.
+        NodePtr denoted;
+        if (target->kind == NodeKind::DecltypeExpr) {
+            denoted = reduce_decltype_template_arg(*target, st, d->owning_scope);
+            if (!denoted) return nullptr;
+            target = ast_helpers::peel_cv(denoted.get());
+        }
         const NodePtr from = deep_copy(*path);
         path->children.clear();
         path->is_global_qualified =
@@ -8118,10 +8129,28 @@ bool local_decltype_alias_answerable(const SubstitutionMap& mapping,
     return true;
 }
 
-void defer_alias_request(InstanceRegistry& registry, Request& req) {
+// `D<cv<rr<I>>>` with `using I = decltype(v.begin());`, whose arguments could not be read
+// when they were substituted: the body takes the types they stand for.
+void reduce_answered_arguments(SubstitutionMap& mapping, SymbolTable& st, std::vector<NodePtr>& storage) {
+    for (auto& [name, bound] : mapping) {
+        if (!bound || (bound->kind != NodeKind::TemplateId && bound->kind != NodeKind::QualifiedName)
+            || !args_are_concrete(*bound)) continue;
+        const long guesses = undecided_alias_pick_count();
+        NodePtr type = deep_copy(*bound);
+        reduce_inferred_alias_ids(type, st);
+        if (!type || undecided_alias_pick_count() != guesses || tree_has_dependent_name_ref(*type)
+            || types_equal(*type, *bound)) continue;
+        type->start_loc = bound->start_loc;
+        type->end_loc = bound->end_loc;
+        bound = type.get();
+        storage.push_back(std::move(type));
+    }
+}
+
+void defer_alias_request(InstanceRegistry& registry, Request& req, const char* why = "unanswered-local-alias") {
     if (std::getenv("CPPLET_DBG_CHAIN")) {
         std::fprintf(stderr,
-            "[DBG-CHAIN] materialize_one defer unanswered-local-alias %s\n",
+            "[DBG-CHAIN] materialize_one defer %s %s\n", why,
             std::string(template_name_of(*req.template_id)).c_str());
     }
     InstanceRegistry::DeferredRequest d;
@@ -9122,8 +9151,11 @@ void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
         if (hd && hd->kind == DeclKind::Concept && !has_dependent(n)
             && !tree_has_dependent_name_ref(n)) {
             bool satisfied = false;
-            // `decltype(f().begin())` in it may be known in the next round only, and a request that
-            // names it be possible then.
+            // `decltype(f().begin())` in it may be known in the next round only.
+            if (has_untyped_decltype(n, st, &st.root())) {
+                waiting.push_back(deep_copy(n));
+                return;
+            }
             const long nameless = nameless_requests();
             const bool decided = evaluate_concept_id_to_bool(n, st, &st.root(), satisfied);
             if (!decided || nameless_requests() != nameless) waiting.push_back(deep_copy(n));
@@ -13258,6 +13290,8 @@ static void record_dependent_base_specs(const Node& pat_cls,
 // No caller set → the pick is kept, as before (fail-open).
 namespace {
 bool* g_spec_pick_wait_out = nullptr;
+// The last try of the pass: set when the constraint has asked for a class that the next round makes.
+bool* g_spec_pick_asks_out = nullptr;
 }  // namespace
 
 // Does an expansion in the member template `member` run over a pack of its own and
@@ -13384,7 +13418,8 @@ Instance* materialize_one(const Node& template_decl,
                           const Declaration* outer_class_inst = nullptr,
                           bool find_only = false) {
     bool* const spec_pick_wait = g_spec_pick_wait_out;   // #3002
-    g_spec_pick_wait_out = nullptr;
+    bool* const spec_pick_asks = g_spec_pick_asks_out;
+    g_spec_pick_wait_out = g_spec_pick_asks_out = nullptr;
     // #1701 — a request raised while resolving an instance BODY is one
     // level deeper than that instance, whatever depth the raising site
     // passed (the overload picker passes the default 1), and the cap is
@@ -13852,6 +13887,7 @@ Instance* materialize_one(const Node& template_decl,
         }
         EnclosingInstance enclosing;
         enclosing.instance = outer_class_inst;
+        const long asked = class_requests_waited_for();
         spec_match = select_specialization(st, *primary, requested_args,
                                            enclosing);
         if (!spec_match.spec && primary->kind == DeclKind::Function) {
@@ -13864,6 +13900,10 @@ Instance* materialize_one(const Node& template_decl,
         }
         if (spec_match.constraint_undecided && spec_pick_wait) {
             *spec_pick_wait = true;   // #3002 — see g_spec_pick_wait_out
+            return nullptr;
+        }
+        if (spec_match.constraint_undecided && spec_pick_asks && class_requests_waited_for() != asked) {
+            *spec_pick_asks = true;
             return nullptr;
         }
         if (spec_match.ambiguous && std::getenv("CPPLET_DBG_CHAIN")) {
@@ -15765,6 +15805,7 @@ int instantiate_all(SymbolTable& st,
                                      effective_pack_seed)) {
             continue;
         }
+        std::vector<NodePtr> answered_arguments;
         // #2141 — see `local_decltype_alias_state`.
         if (const LocalAliasState las = mapping_local_decltype_alias_state(
                 effective_mapping_seed, effective_pack_seed, st);
@@ -15792,10 +15833,14 @@ int instantiate_all(SymbolTable& st,
                 defer_alias_request(registry, req);
                 continue;
             }
+            reduce_answered_arguments(effective_mapping_seed, st, answered_arguments);
         }
         bool spec_pick_waits = false;   // #3002 — see g_spec_pick_wait_out
+        bool spec_pick_asks = false;
         if (req.spec_waited_at != created && !queue.empty()) {
             g_spec_pick_wait_out = &spec_pick_waits;
+        } else {
+            g_spec_pick_asks_out = &spec_pick_asks;
         }
         Instance* inst = materialize_one(*effective_template_decl,
                                           effective_mapping_seed,
@@ -15803,10 +15848,14 @@ int instantiate_all(SymbolTable& st,
                                           registry, diagnostics,
                                           req.depth, max_depth,
                                           outer_class_inst);
-        g_spec_pick_wait_out = nullptr;
+        g_spec_pick_wait_out = g_spec_pick_asks_out = nullptr;
         if (spec_pick_waits) {
             req.spec_waited_at = created;
             queue.push_back(std::move(req));
+            continue;
+        }
+        if (spec_pick_asks) {
+            defer_alias_request(registry, req, "unanswered-constraint");
             continue;
         }
         if (!inst) continue;
@@ -15990,6 +16039,7 @@ void drain_pending_instances(SymbolTable& st,
         }
         // #1201 — a request root (see the main queue loop above).
         if (request_key_is_dependent(mapping, pack_mapping)) continue;
+        std::vector<NodePtr> answered_arguments;
         // #2141 — the main loop's local-alias wait.
         if (const LocalAliasState las =
                 mapping_local_decltype_alias_state(mapping, pack_mapping, st);
@@ -16004,18 +16054,26 @@ void drain_pending_instances(SymbolTable& st,
                 defer_alias_request(registry, req);
                 continue;
             }
+            reduce_answered_arguments(mapping, st, answered_arguments);
         }
         bool spec_pick_waits = false;   // #3002 — see g_spec_pick_wait_out
+        bool spec_pick_asks = false;
         if (req.spec_waited_at != drained && !queue.empty()) {
             g_spec_pick_wait_out = &spec_pick_waits;
+        } else {
+            g_spec_pick_asks_out = &spec_pick_asks;
         }
         Instance* sub = materialize_one(*req.template_decl, mapping,
                                           pack_mapping, st, registry,
                                           diagnostics, req.depth, max_depth);
-        g_spec_pick_wait_out = nullptr;
+        g_spec_pick_wait_out = g_spec_pick_asks_out = nullptr;
         if (spec_pick_waits) {
             req.spec_waited_at = drained;
             queue.push_back(std::move(req));
+            continue;
+        }
+        if (spec_pick_asks) {
+            defer_alias_request(registry, req, "unanswered-constraint");
             continue;
         }
         if (sub) ++drained;
@@ -16148,11 +16206,14 @@ Declaration* instantiate_on_demand(const Node& template_decl,
                                     InstanceRegistry& registry,
                                     Diagnostics& diagnostics,
                                     int depth,
-                                    int max_depth) {
+                                    int max_depth,
+                                    bool* asks_for_class) {
+    g_spec_pick_asks_out = asks_for_class;
     Instance* inst = materialize_one(template_decl, mapping, pack_mapping, st,
                                       registry, diagnostics,
                                       depth, max_depth,
                                       outer_class_inst);
+    g_spec_pick_asks_out = nullptr;
     if (!inst) return nullptr;
     if (inst->pruned) return nullptr;
     if (inst->bare_name_alias) return inst->bare_name_alias;

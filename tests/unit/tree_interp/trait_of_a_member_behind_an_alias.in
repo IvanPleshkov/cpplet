@@ -1,0 +1,53 @@
+// `D` = `I::diff` with `using I = View<int>::It;`, and `I::diff` or `diff_t<I>` with `using I =
+// decltype(v.begin());`: a trait answers for the type that the member is an alias of.
+template<bool B, class T, class F> struct Choose { using type = T; };
+template<class T, class F> struct Choose<false, T, F> { using type = F; };
+template<bool B, class T, class F> using choose_t = typename Choose<B, T, F>::type;
+template<class W> using wider = choose_t<(sizeof(W) < sizeof(int)), int, long long>;
+
+template<class T> struct Id { using type = T; };
+template<class T> struct Inc { using diff = typename T::diff; };
+template<class T> struct Diff : Inc<T> { };
+template<class T> using diff_t = typename Diff<typename Id<T>::type>::diff;
+
+template<class W> struct View {
+    struct It { using value = W; using diff = wider<W>; using ref = const W&; using ptr = W*; };
+    It begin() const { return {}; }
+};
+
+template<class T> constexpr bool is_signed_v = __is_signed(T);
+template<class T> constexpr bool is_unsigned_v = __is_unsigned(T);
+template<class T> constexpr bool is_integral_v = __is_integral(T);
+template<class T> constexpr bool is_pointer_v = __is_pointer(T);
+template<class T> constexpr bool is_reference_v = __is_reference(T);
+template<class T> struct IsSigned { static constexpr bool value = __is_signed(T); };
+template<class T> constexpr bool signed_class_v = IsSigned<T>::value;
+
+template<class I> int check() {
+    using D = typename I::diff;
+    using V = typename I::value;
+    using R = typename I::ref;
+    using P = typename I::ptr;
+    if (!is_signed_v<D> || is_unsigned_v<D> || !is_integral_v<D>) return 1;
+    if (!is_signed_v<diff_t<I>> || !signed_class_v<diff_t<I>> || !IsSigned<D>::value) return 2;
+    if (is_signed_v<V> || !is_unsigned_v<V>) return 3;
+    if (!is_reference_v<R> || is_pointer_v<R>) return 4;
+    if (!is_pointer_v<P> || is_integral_v<P>) return 5;
+    return 0;
+}
+
+int main() {
+    using A = View<unsigned>::It;
+    using B = decltype(View<unsigned>{}.begin());
+    using DA = A::diff;
+    using DB = B::diff;
+    if (!is_signed_v<DA> || !is_integral_v<DA> || !is_signed_v<A::diff>) return 50;
+    if (!is_signed_v<DB> || !is_integral_v<DB> || !is_signed_v<B::diff>) return 51;
+    if (!is_signed_v<diff_t<A>> || !signed_class_v<diff_t<A>>) return 52;
+    if (!is_signed_v<diff_t<B>> || !signed_class_v<diff_t<B>>) return 53;
+    if (!is_reference_v<B::ref> || !is_pointer_v<B::ptr> || is_pointer_v<B::ref>) return 54;
+    static_assert(is_signed_v<diff_t<B>>);
+    if (int r = check<A>()) return 60 + r;
+    if (int r = check<B>()) return 70 + r;
+    return 42;
+}

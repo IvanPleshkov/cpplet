@@ -1,0 +1,62 @@
+// `using I = decltype(v.begin());` names the class that the expression has: whether `I` has a
+// member type, which partial specialization `Traits<I>` is, and what a base `Inc<cv<rr<I>>>`
+// gives do not depend on how the class was named ([dcl.type.decltype], [temp.deduct]/8).
+template<class...> using void_type = void;
+template<class T> struct CV { using type = T; };
+template<class T> struct CV<const T> { using type = T; };
+template<class T> using cv = typename CV<T>::type;
+template<class T> struct RR { using type = T; };
+template<class T> struct RR<T&> { using type = T; };
+template<class T> using rr = typename RR<T>::type;
+template<class T> struct RC { using type = cv<rr<T>>; };
+template<class T> using rc = typename RC<T>::type;
+
+template<class I, class = void> struct Traits { static constexpr int n = 1; };
+template<class I> struct Traits<I, void_type<typename I::diff, typename I::pointer>> {
+    static constexpr int n = 2;
+    using diff = typename I::diff;
+};
+
+template<class T> struct Inc { };
+template<class T> requires requires { typename T::diff; } struct Inc<T> { using diff = typename T::diff; };
+template<class T> struct Diff : Inc<T> { static constexpr int from = 1; };
+template<class T> requires requires { typename Traits<T>::diff; } struct Diff<T> {
+    static constexpr int from = 2;
+    using diff = typename Traits<T>::diff;
+};
+template<class T> using diff_t = typename Diff<rc<T>>::diff;
+template<class T> constexpr int from = Diff<rc<T>>::from;
+template<class T> constexpr bool names_diff = requires { typename Traits<T>::diff; };
+template<class T> constexpr bool has_diff = requires { typename Traits<rc<T>>::diff; };
+
+template<class W> struct View {
+    struct Weak { using value = W; using diff = long long; };
+    struct Full { using value = W; using diff = short; using pointer = W*; };
+    enum class Mark { one };
+    Weak begin() const { return {}; }
+    Full data() const { return {}; }
+    Mark mark() const { return {}; }
+    W front() const { return {}; }
+};
+
+int main() {
+    using Weak = decltype(View<int>{}.begin());
+    using Full = decltype(View<int>{}.data());
+    using Mark = decltype(View<int>{}.mark());
+    using Value = decltype(View<int>{}.front());
+
+    constexpr bool weak = names_diff<Weak>, full = names_diff<Full>;
+    if (weak || !full) return 50;
+    if (has_diff<Weak> || has_diff<const Weak&> || !has_diff<Full> || !has_diff<Full&>) return 51;
+    if (has_diff<Mark> || has_diff<Value>) return 52;
+
+    if (Traits<Weak>::n != 1 || Traits<Full>::n != 2) return 53;
+    if (Traits<Mark>::n != 1 || Traits<Value>::n != 1) return 54;
+    if (from<Weak> != 1 || from<const Weak&> != 1 || from<Full> != 2) return 55;
+
+    if (sizeof(diff_t<Weak>) != sizeof(long long)) return 56;
+    if (sizeof(diff_t<const Weak&>) != sizeof(long long)) return 57;
+    if (sizeof(diff_t<Full>) != sizeof(short)) return 58;
+    diff_t<Weak> large = 1LL << 40;
+    return large >> 38 == 4 ? 42 : 59;
+}

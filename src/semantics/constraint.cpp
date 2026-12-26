@@ -1132,17 +1132,6 @@ std::string satisfaction_key(std::string constraint, const SubstitutionMap& mapp
     return key;
 }
 
-// Is there a `decltype` in `type`, or behind a name of it, whose expression has no type yet?
-bool has_untyped_decltype(const Node& type, SymbolTable& st, const Scope* scope, int depth = 0) {
-    const bool name = type.kind == NodeKind::NameRef || type.kind == NodeKind::QualifiedName;
-    const Node* const named = name && depth < 16 ? peel_type_alias_chain(&type, st, scope, st.instance_registry()) : nullptr;
-    const Node& t = named ? *named : type;
-    if (t.kind == NodeKind::DecltypeExpr) return !infer_decltype_type(t, st, scope, st.instance_registry());
-    return std::any_of(t.children.begin(), t.children.end(), [&](const NodePtr& c) {
-        return c && !(t.kind == NodeKind::QualifiedName && c->kind == NodeKind::NameRef)
-            && has_untyped_decltype(*c, st, scope, depth + 1); });
-}
-
 bool names_type_not_known_yet(const SubstitutionMap& mapping, const SubstitutionPackMap& packs, SymbolTable& st,
                               const Scope* scope) {
     const auto awaits = [&](const Node* arg) {
@@ -1736,7 +1725,16 @@ Named member_is_named(const Node& name, MemberWanted wanted, SymbolTable& st, co
                 prefix = prefix->children[0].get();
         }
         if (!prefix || !last) return Named::Undecided;
-        const Node* const peeled = peel_type_alias_chain(prefix, st, scope, registry);
+        const Node* peeled = peel_type_alias_chain(prefix, st, scope, registry);
+        // `using I = decltype(v.begin());`: a member of the class that the expression has.
+        if (peeled && peeled->kind == NodeKind::DecltypeExpr) {
+            denoted = reduce_decltype_template_arg(*peeled, st, scope);
+            if (!denoted) return Named::Undecided;
+            prefix = denoted.get();
+            while (prefix->kind == NodeKind::QualifiedType && !prefix->children.empty() && prefix->children[0])
+                prefix = prefix->children[0].get();
+            peeled = peel_type_alias_chain(prefix, st, scope, registry);
+        }
         switch (peeled ? peeled->kind : prefix->kind) {
         case NodeKind::BuiltinType: case NodeKind::PointerType: case NodeKind::ReferenceType:
         case NodeKind::ArrayType: case NodeKind::FunctionType: case NodeKind::MemberPointerType:
@@ -5357,6 +5355,16 @@ const Declaration* resolve_concept_id_decl(const Node& tid,
     // its own, so this helper is never weaker than the evaluator it
     // feeds.
     return lookup_concept(head, scope);
+}
+
+bool has_untyped_decltype(const Node& type, SymbolTable& st, const Scope* scope, int depth) {
+    const bool name = type.kind == NodeKind::NameRef || type.kind == NodeKind::QualifiedName;
+    const Node* const named = name && depth < 16 ? peel_type_alias_chain(&type, st, scope, st.instance_registry()) : nullptr;
+    const Node& t = named ? *named : type;
+    if (t.kind == NodeKind::DecltypeExpr) return !infer_decltype_type(t, st, scope, st.instance_registry());
+    return std::any_of(t.children.begin(), t.children.end(), [&](const NodePtr& c) {
+        return c && !(t.kind == NodeKind::QualifiedName && c->kind == NodeKind::NameRef)
+            && has_untyped_decltype(*c, st, scope, depth + 1); });
 }
 
 bool evaluate_concept_id_to_bool(const Node& tid,

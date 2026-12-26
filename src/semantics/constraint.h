@@ -56,6 +56,9 @@ struct ConstraintResult {
 // when `typename` was read.
 bool stands_after_typename(const Node& name);
 
+// Is there a `decltype` in `type`, or behind a name of it, whose expression has no type yet?
+bool has_untyped_decltype(const Node& type, SymbolTable& st, const Scope* scope, int depth = 0);
+
 // What a name has to be where it stands: a type accessible from the place that asks, an
 // expression, or a constant of a fundamental type.
 enum class MemberWanted { Any, Type, Value, Constant };

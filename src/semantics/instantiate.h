@@ -836,6 +836,8 @@ Declaration* instantiate_on_demand(
 // Declaration (its `specialization_args` carries the outer args
 // to bind into the augmented mapping). Pass `nullptr` to fall
 // back to the primary's class scope (the original behaviour).
+// With `asks_for_class` nothing is made, and it is set, when the choice of the specialization has
+// asked for a class that is still to be made.
 Declaration* instantiate_on_demand(
     const Node& template_decl,
     const SubstitutionMap& mapping,
@@ -845,7 +847,8 @@ Declaration* instantiate_on_demand(
     InstanceRegistry& registry,
     Diagnostics& diagnostics,
     int depth = 1,
-    int max_depth = 1024);
+    int max_depth = 1024,
+    bool* asks_for_class = nullptr);
 
 // [temp.inst]/2 — `sizeof(Hold<long>)` needs the class complete, so it is
 // what instantiates it. The layout (ast_layout.cpp) asks

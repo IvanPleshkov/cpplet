@@ -4637,6 +4637,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     for (std::size_t ai = 0; ai < args.children.size(); ++ai) {
         const Node* a = arg_at(ai);
         if (a && names_unmaterialized_member(*a)) return nullptr;
+        // `diff_t<I>` with `using I = decltype(v.begin());` before the call has a type.
+        if (a && !t_final_fold && (a->kind == NodeKind::TemplateId || a->kind == NodeKind::QualifiedName)
+            && has_untyped_decltype(*a, st, scope)) return nullptr;
     }
 
     // Past every early bail — commit the staged `decltype` rewrites
@@ -4679,6 +4682,23 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                              local_aliases](const Node* t) -> const Node* {
         for (int depth = 0; t && depth < 16; ++depth) {
             const Declaration* d = type_node_decl(t);   // #954
+            // `conditional_t<…>`, which `I::d` has been replaced by.
+            if (t->kind == NodeKind::TemplateId && template_id_names_alias_template(*t)
+                && !contains_dependent_node(*t)) {
+                NodePtr reduced = try_reduce_alias_template_id(*t, st);
+                if (!reduced) return t;
+                peel_owned.push_back(std::move(reduced));
+                t = peel_owned.back().get();
+                continue;
+            }
+            // `I::d` with `using I = V<int>::It;`, a member that no lookup has bound yet.
+            if (!d && t->kind == NodeKind::QualifiedName && !contains_dependent_node(*t)) {
+                if (NodePtr member = reduce_member_alias_for_key(*t, st)) {
+                    peel_owned.push_back(std::move(member));
+                    t = peel_owned.back().get();
+                    continue;
+                }
+            }
             if (!d || !d->ast_node) return t;
             // cpplet registers `using A = …;` aliases under
             // `DeclKind::Type` (alongside class types). Both kinds

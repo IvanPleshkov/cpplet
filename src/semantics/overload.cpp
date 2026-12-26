@@ -14952,6 +14952,10 @@ const Declaration* class_instance_for_type(const Node& type, SymbolTable& st,
     // had been written (the one reducer, instantiate.h).
     NodePtr reduced = deep_copy(type);
     reduce_inferred_alias_ids(reduced, st);
+    // `using I = decltype(v.begin());`: the class that the expression has.
+    if (const Node* const named = reduced ? peel_type_alias_chain(reduced.get(), st, scope, registry) : nullptr;
+        named && named->kind == NodeKind::DecltypeExpr)
+        reduced = reduce_decltype_template_arg(*named, st, scope);
     if (!reduced || types_equal(*reduced, type)) return found;
     const Declaration* again = class_decl_for_type(*reduced, st, scope, registry);
     if (again && !again->template_decl_node) return again;
@@ -36740,6 +36744,7 @@ struct ObjectCallRequestQueue {
         // #2845 — filed one level below the instance whose body raised it
         // (#1701), so a chain of new keys meets the depth cap.
         int depth = 1;
+        std::string key;
     };
     std::vector<Request> pending;
     std::unordered_set<std::string> seen;
@@ -36793,6 +36798,7 @@ bool defer_object_call_request(SymbolTable& st,
     if (!q->seen.insert(key).second) return q->pending_keys.count(key) != 0;
     q->pending_keys.insert(key);
     ObjectCallRequestQueue::Request r;
+    r.key = key;
     r.template_decl = &template_decl;
     r.outer = outer;
     r.depth = enclosing_instance_depth() + 1;
@@ -36824,11 +36830,13 @@ int drain_object_call_requests(SymbolTable& st,
     if (!q || q->pending.empty()) return 0;
     std::vector<ObjectCallRequestQueue::Request> batch;
     batch.swap(q->pending);
-    q->pending_keys.clear();
     // One collection of what the root declares serves the whole batch.
     const semantics::FoldMapWindow fold_maps(st, "drain_object_call_requests");
     const std::size_t before = registry.entries().size();
-    for (const auto& r : batch) {
+    // A class whose specialization is chosen by a constraint that asks for another class waits for
+    // that one, unless nothing else gets on.
+    std::vector<ObjectCallRequestQueue::Request> waiting;
+    const auto serve = [&](const ObjectCallRequestQueue::Request& r, bool* asks) {
         SubstitutionMap mapping;
         for (const auto& [name, node] : r.mapping) {
             mapping[name] = node.get();
@@ -36841,7 +36849,24 @@ int drain_object_call_requests(SymbolTable& st,
         // The ONE request path — the same call the resolver's
         // `materialise_pick_with_outer` makes for an ordinary call.
         instantiate_on_demand(*r.template_decl, mapping, pack_mapping,
-                              r.outer, st, registry, diagnostics, r.depth);
+                              r.outer, st, registry, diagnostics, r.depth,
+                              /*max_depth=*/1024, asks);
+    };
+    for (auto& r : batch) {
+        bool asks = false;
+        q->pending_keys.erase(r.key);
+        serve(r, &asks);
+        if (!asks) continue;
+        q->pending_keys.insert(r.key);
+        waiting.push_back(std::move(r));
+    }
+    if (registry.entries().size() == before && q->pending.empty()) {
+        for (const auto& r : waiting) {
+            q->pending_keys.erase(r.key);
+            serve(r, nullptr);
+        }
+    } else {
+        std::move(waiting.begin(), waiting.end(), std::back_inserter(q->pending));
     }
     return static_cast<int>(registry.entries().size() - before);
 }
