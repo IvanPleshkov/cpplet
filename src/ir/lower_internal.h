@@ -4401,9 +4401,8 @@ private:
     IrNodePtr lower_binary_op(const Node& n);
     IrNodePtr lower_binary_operands(const Node& n);
     // The right operand of the assignment `e`, lowered from `n`, is evaluated
-    // first: marks the call of an overloaded operator, and gives the temporaries
-    // registered since `before` that order.
-    void sequence_right_operand_first(IrNode& e, const Node& n, std::size_t before);
+    // first: marks the call of an overloaded operator.
+    void sequence_right_operand_first(IrNode& e, const Node& n);
     // `a().operator=(b())` of a class that is stored as its bytes, `e`: the object
     // is evaluated before the argument ([expr.call]/8), an `Assign` does the
     // reverse. The place of the object is held in a variable.

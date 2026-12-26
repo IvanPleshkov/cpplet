@@ -211,6 +211,39 @@ std::unordered_map<const Variable*, MadeAt> objects_made_in(const IrNode& n) {
     return made;
 }
 
+std::unordered_map<const Variable*, std::uint32_t> reverse_order_of_completion(IrNode* const* first,
+                                                                               IrNode* const* last) {
+    std::unordered_map<const Variable*, std::uint32_t> built;
+    std::unordered_map<const Variable*, std::uint32_t> named;
+    std::uint32_t rank = 0;
+    std::vector<const IrNode*> todo(first, last);
+    while (!todo.empty()) {
+        const IrNode* at = todo.back();
+        todo.pop_back();
+        if (!at) continue;
+        const Variable* object = nullptr;
+        if (at->kind == IrKind::Materialize || at->kind == IrKind::Construct
+            || (at->kind == IrKind::VarDecl && !at->children.empty() && at->children[0])) {
+            object = at->var_ref;
+        } else if (at->kind == IrKind::VarRef) {
+            named.emplace(at->var_ref, rank++);
+        } else if (at->kind == IrKind::Call && at->callee && at->callee->is_constructor
+                   && !at->children.empty() && at->children[0]) {
+            const IrNode& self = *at->children[0];   // `v.T(args)`
+            if (self.kind == IrKind::UnaryOp && self.un_op == UnOp::AddrOf && !self.children.empty()
+                && self.children[0] && self.children[0]->kind == IrKind::VarRef)
+                object = self.children[0]->var_ref;
+        }
+        if (object) built.emplace(object, rank++);
+        const std::size_t children = todo.size();
+        for (const auto& c : at->children) todo.push_back(c.get());
+        if (evaluates_right_first(*at))
+            std::reverse(todo.begin() + static_cast<std::ptrdiff_t>(children), todo.end());
+    }
+    for (const auto& [v, r] : named) built.emplace(v, r);
+    return built;
+}
+
 bool marks_whole_array(const Variable& array, int index) {
     int elements = 1;
     for (TypePtr t = array.type; t && t->kind == TypeKind::Array; t = t->array.elem)

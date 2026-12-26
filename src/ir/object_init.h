@@ -92,6 +92,11 @@ struct MadeAt {
     std::uint32_t whole = 0;
 };
 std::unordered_map<const Variable*, MadeAt> objects_made_in(const IrNode& n);
+// The place of each variable that the statements from `first` to `last` build in the reverse of the
+// order in which they complete it (0: the last): a storage filled part by part is complete where it
+// is named last.
+std::unordered_map<const Variable*, std::uint32_t> reverse_order_of_completion(IrNode* const* first,
+                                                                               IrNode* const* last);
 // Is the mark `index` of `array` one of those that say it is whole
 // (`IrNode::ctor_progress_whole`)?
 bool marks_whole_array(const Variable& array, int index);

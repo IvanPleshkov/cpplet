@@ -4049,11 +4049,28 @@ void Lowerer::note_ctor_built_temps(IrNode* const* first, IrNode* const* last,
 // reversed when they want destruction order); `roots` is the
 // full-expression the frame closed around, scanned for each temp's
 // construction. `kept` receives the temps that really got a dtor.
+//
+// The temporaries of a full-expression end in the reverse order of the completion
+// of their construction ([class.temporary]), which is not always
+// that of their registration: a braced argument is built for the parameter of the
+// constructor that the other arguments select, a new-placement after the
+// initializer. The full-expression itself says it.
 std::vector<IrNodePtr> Lowerer::emit_frame_temp_dtors(
-        const std::vector<Variable*>& temps,
+        const std::vector<Variable*>& registered,
         IrNode* const* roots_first, IrNode* const* roots_last,
         const Node& src, std::vector<Variable*>* kept) {
     std::vector<IrNodePtr> dtors;
+    std::vector<Variable*> temps = registered;
+    if (temps.size() > 1 && std::all_of(temps.begin(), temps.end(), [](const Variable* v) {
+            return v && v->is_temp && !v->lives_with_declaration; })) {
+        const auto place = ir::reverse_order_of_completion(roots_first, roots_last);
+        std::vector<Variable*> built;
+        for (Variable* v : temps) if (place.count(v)) built.push_back(v);
+        std::stable_sort(built.begin(), built.end(), [&](const Variable* a, const Variable* b) {
+            return place.at(a) < place.at(b); });
+        auto next = built.begin();
+        for (Variable*& v : temps) if (place.count(v)) v = *next++;
+    }
     // The partly built arrays, each behind the last of its elements'
     // temporaries; of two at one place the later begun ends first.
     std::vector<std::pair<const Variable*, IrNodePtr>> partly;

@@ -1,0 +1,74 @@
+// The temporaries of a full-expression end in the reverse order of the
+// completion of their construction ([class.temporary]), whatever the order
+// is in which the compiler comes to build them: a braced argument of a
+// constructor among others, the initializer of a placement new, an operand
+// that is evaluated before the one written to its left.
+#include <initializer_list>
+#include <new>
+
+char text[200];
+int used = 0;
+void put(char c) { text[used++] = c; text[used] = 0; }
+bool logged(const char* want) {
+    bool same = true;
+    for (int i = 0; same; ++i) {
+        same = text[i] == want[i];
+        if (!want[i]) break;
+    }
+    used = 0;
+    text[0] = 0;
+    return same;
+}
+
+struct A {
+    int n;
+    A(int n) : n(n) { put('+'); put(char('0' + n)); }
+    A(const A&) = delete;
+    ~A() { put('-'); put(char('0' + n)); }
+};
+int num(const A& a) { return a.n; }
+
+struct Pair { int a, b; };
+struct List {
+    List(const A&, std::initializer_list<int> l, const A&) { put(char('0' + l.size())); }
+    List(const A&, Pair p, const A&, const A&) { put(char('0' + p.b)); }
+    List(Pair p, const A&) { put(char('0' + p.a)); }
+};
+struct Elements { Elements(const A&, std::initializer_list<A> l, const A&) { put(char('0' + l.size())); } };
+struct Slot {
+    int n = 0;
+    int& operator[](Pair p) { return n; }
+    Slot& operator=(const A& a) { n = a.n; put('='); return *this; }
+};
+Slot slot;
+Slot& at(const A&) { return slot; }
+int cells[10];
+
+int main() {
+    { List l{A(1), {num(A(2)), num(A(3))}, A(4)}; }
+    if (!logged("+1+2+3+42-4-3-2-1")) return 50;
+    { List l{A(1), {num(A(2)), num(A(3))}, A(4), A(5)}; }
+    if (!logged("+1+2+3+4+53-5-4-3-2-1")) return 51;
+    { List l{{num(A(1)), 2}, A(3)}; }
+    if (!logged("+1+31-3-1")) return 52;
+    { Elements l{A(1), {A(2), A(3)}, A(4)}; }
+    if (!logged("+1+2+3+42-4-3-2-1")) return 53;
+    (void)Elements{A(1), {A(2), A(3)}, A(4)};
+    if (!logged("+1+2+3+42-4-3-2-1")) return 54;
+    delete new Elements{A(1), {A(2), A(3)}, A(4)};
+    if (!logged("+1+2+3+42-4-3-2-1")) return 55;
+
+    alignas(int) char room[2 * sizeof(int)];
+    int* p = new (room + sizeof(int) * num(A(1))) int(num(A(2)));
+    if (*p != 2 || !logged("+1+2-2-1")) return 56;
+
+    at(A(1)) = A(2);
+    if (!logged("+2+1=-1-2")) return 57;
+    cells[num(A(1))] = num(A(2));
+    if (cells[1] != 2 || !logged("+2+1-1-2")) return 58;
+    cells[num(A(1))] += num(A(3));
+    if (cells[1] != 5 || !logged("+3+1-1-3")) return 59;
+    at(A(1))[{num(A(2)), num(A(3))}] = num(A(4));
+    if (slot.n != 4 || !logged("+4+1+2+3-3-2-1-4")) return 60;
+    return 42;
+}

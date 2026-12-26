@@ -1486,10 +1486,9 @@ static bool ir_may_have_side_effects(const IrNode& n);
 IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     if (!rules::is_assign_punct(n.punct_id) || n.is_init_assign)
         return lower_binary_operands(n);
-    const std::size_t before = registered_temps();
     IrNodePtr e = lower_binary_operands(n);
     if (e && n.is_named_assign) return store_into_held_object(std::move(e), n);
-    if (e) sequence_right_operand_first(*e, n, before);
+    if (e) sequence_right_operand_first(*e, n);
     return e;
 }
 
@@ -1513,20 +1512,14 @@ IrNodePtr Lowerer::store_into_held_object(IrNodePtr e, const Node& n) {
     return block;
 }
 
-void Lowerer::sequence_right_operand_first(IrNode& e, const Node& n, std::size_t before) {
+void Lowerer::sequence_right_operand_first(IrNode& e, const Node& n) {
     IrNode* at = &e;
     while (at->children.size() == 1 && at->children[0] && at->kind != IrKind::Call
            && at->kind != IrKind::VirtualCall)
         at = at->children[0].get();
-    // A built-in `a += b` is a block that holds `b`, then the place of `a`.
-    if (at->kind == IrKind::ExprBlock) { order_temps_by_element(before, at->children); return; }
-    if (at->children.size() != 2 || !at->children[0] || !at->children[1] || at->ast_back != &n) return;
-    if (at->kind == IrKind::Call || at->kind == IrKind::VirtualCall)
+    if ((at->kind == IrKind::Call || at->kind == IrKind::VirtualCall) && at->children.size() == 2
+        && at->ast_back == &n)
         at->right_operand_first = at->callee && at->callee->name.find("operator") != std::string_view::npos;
-    if (!ir::evaluates_right_first(*at)) return;
-    std::swap(at->children[0], at->children[1]);
-    order_temps_by_element(before, at->children);
-    std::swap(at->children[0], at->children[1]);
 }
 
 IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
