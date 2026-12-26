@@ -5577,7 +5577,8 @@ bool has_template_id_base(const Node& cls) {
 // as a type that is itself a member of another specialisation: the
 // chained trait `nth<I, Ts...>::type = typename nth<I - 1, …>::type`.
 // A member written as a plain type (`remove_cv<const T>::type = T`) is
-// not. #780 — and a class that declares no such member but derives from
+// not. One written as a specialisation itself, `using type = Y<T>;`, is one too:
+// `using U = result_t<double>; U u;` is where `Y<double>` is named. #780 — and a class that declares no such member but derives from
 // a class template specialisation INHERITS it (`template<class F, class...
 // A> struct invoke_result : result<…> {};`): only the instance's own base
 // supplies the member, so the class is needed complete too.
@@ -5618,7 +5619,11 @@ bool member_type_is_chained(const Node& qualifier, const Node& member,
                 if (name && type && name->kind == NodeKind::NameRef
                     && name->text == member.text) {
                     declares = true;
-                    if (type_names_specialisation_member(*type)) return true;
+                    const Node* const named = ast_helpers::peel_cv(type);
+                    if (type_names_specialisation_member(*type) || named->kind == NodeKind::TemplateId
+                        || (named->kind == NodeKind::QualifiedName && !named->children.empty()
+                            && named->children.back() && named->children.back()->kind == NodeKind::TemplateId))
+                        return true;
                 }
             }
         }
@@ -6339,7 +6344,7 @@ void scan_for_requests(const Node& n,
                     // qualifying class template-id is scanned, never the
                     // member chain behind it (CB-29 above), and only when
                     // that member is itself declared as another
-                    // specialisation's member (`member_type_is_chained`):
+                    // specialisation or its member (`member_type_is_chained`):
                     // a member written as a plain type
                     // (`remove_cv_t<const int>`) lowers from the pick
                     // alone, and requesting every class a trait alias

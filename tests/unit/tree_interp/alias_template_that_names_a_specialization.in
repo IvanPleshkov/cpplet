@@ -1,0 +1,48 @@
+// `using type = Y<T>;` in a trait, named through an alias template: the class is asked for where the
+// alias is used ([temp.inst]/2). 42 = passed.
+namespace n { template <class E, int N> struct Array { E e[N]; using et = E; static constexpr int size = N; }; }
+template <class E> struct Y { using et = E; E m; };
+template <class T> struct result { using type = Y<T>; };
+template <class T> struct result<T&> { using type = const Y<T>; };
+template <class T, int N> struct result<T[N]> { using type = n::Array<T, N>; };
+template <class T> using result_t = typename result<T>::type;
+
+using File = result_t<double>;
+typename File::et of_file = 3;
+
+template <class F> int size(F) {
+    using U = result_t<F>;
+    return sizeof(typename U::et);
+}
+template <class F> int object(F f) {
+    using U = result_t<F>;
+    using W = typename U::et;
+    U u{f};
+    auto next = [](typename U::et v) { return v + 1; };
+    return sizeof(W) * 10 + next(u.m);
+}
+template <class F> struct Member {
+    using U = result_t<F>;
+    U u;
+    int size() { return sizeof(typename U::et) + sizeof(u); }
+};
+template <class A> int bound() { return result_t<A>::size + sizeof(typename result_t<A>::et); }
+
+int main() {
+    using U = result_t<long>;
+    typename U::et v = 3;
+    if (sizeof(typename U::et) != sizeof(long) || sizeof(v) != sizeof(long) || sizeof(typename result_t<char>::et) != 1) return 50;
+    U u{4};
+    result_t<short&> c{5};
+    if (u.m != 4 || c.m != 5 || !__is_same(decltype(c), const Y<short>)) return 51;
+    if (sizeof(of_file) != 8 || of_file != 3 || size(1.0) != 8 || size('a') != 1) return 52;
+    if (object('\2') != 13 || object(2.0) != 83) return 53;
+    if (Member<int>().size() != 8 || Member<char>().size() != 2) return 54;
+    if (bound<char[3]>() != 4) return 55;
+    auto generic = [](auto x) {
+        using G = result_t<decltype(x)>;
+        G g{x};
+        return sizeof(typename G::et) + sizeof(g);
+    };
+    return generic(1) == 8 && generic('a') == 2 ? 42 : 56;
+}
