@@ -1,0 +1,60 @@
+// [expr.call]/8: in `a().operator=(b())` the object comes before the argument.
+// [expr.ass]/1: in `a() = b()` the right operand comes before the left one.
+// (g++ 13 takes the first for the second where the assignment is trivial.)
+int trace = 0;
+void note(int k) { trace = trace * 10 + k; }
+int taken() { int t = trace; trace = 0; return t; }
+
+struct P { int x; };
+struct D { int x; ~D() { note(3); } };
+struct U { int x; U(int v) : x(v) {} U(const U&) = default; U& operator=(const U& v) { x = v.x; return *this; } };
+struct B { int x; };
+struct C : B { int y; };
+template <class T> struct Of {
+    T object{1};
+    T& a() { note(1); return object; }
+    T* p() { note(1); return &object; }
+    T b() { note(2); return T{5}; }
+};
+template <class T> int reference_result() {
+    Of<T> o;
+    T& r = o.a().operator=(o.b());
+    return &r == &o.object ? taken() : 0;
+}
+
+int main() {
+    Of<P> o;
+    o.a().operator=(o.b());
+    if (taken() != 12 || o.object.x != 5) return 50;
+    o.a() = o.b();
+    if (taken() != 21) return 51;
+    o.p()->operator=(o.b());
+    if (taken() != 12) return 52;
+    int r = o.a().operator=(o.b()).x;
+    if (taken() != 12 || r != 5) return 53;
+    Of<U> u;
+    u.a().operator=(u.b());
+    if (taken() != 12 || u.object.x != 5) return 54;
+    {
+        Of<D> d;
+        d.a().operator=(d.b());
+        if (taken() != 123 || d.object.x != 5) return 55;
+    }
+    taken();
+    P row[2] = {{1}, {2}};
+    int i = 0;
+    row[i++].operator=(P{i});
+    if (row[0].x != 1 || row[1].x != 2) return 56;
+    P q{4};
+    P* p = &row[0];
+    (p = &q)->operator=(*p);
+    if (q.x != 4) return 57;
+    p = &row[0];
+    p->operator=((p = &row[1], P{8}));
+    if (row[0].x != 8 || row[1].x != 2) return 58;
+    Of<C> c;
+    c.a().B::operator=((note(2), B{6}));
+    if (taken() != 12 || c.object.x != 6) return 59;
+    if (reference_result<P>() != 12 || reference_result<U>() != 12) return 60;
+    return 42;
+}

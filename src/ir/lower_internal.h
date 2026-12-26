@@ -4404,6 +4404,10 @@ private:
     // first: marks the call of an overloaded operator, and gives the temporaries
     // registered since `before` that order.
     void sequence_right_operand_first(IrNode& e, const Node& n, std::size_t before);
+    // `a().operator=(b())` of a class that is stored as its bytes, `e`: the object
+    // is evaluated before the argument ([expr.call]/8), an `Assign` does the
+    // reverse. The place of the object is held in a variable.
+    IrNodePtr store_into_held_object(IrNodePtr e, const Node& n);
     // #2095 / #2505 — a `BinaryOp =` a desugaring synthesized from an
     // INITIALIZATION (ast.h `is_init_assign`: lower_coroutines.cpp's
     // frame stores) is lowered as the initialization it is, never through

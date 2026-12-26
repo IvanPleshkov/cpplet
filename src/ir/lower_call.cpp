@@ -4004,7 +4004,7 @@ IrNodePtr Lowerer::lower_implicit_assign_by_name(const Node& n, IrNodePtr& obj,
     out->children.push_back(to_rvalue(std::move(rhs)));
     out->type = out->children[0]->type;
     own_assign_trivial(*out, cls, cat);
-    return out;
+    return store_into_held_object(std::move(out), n);
 }
 
 IrNodePtr Lowerer::lower_call_expr(const Node& n) {

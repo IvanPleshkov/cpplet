@@ -1583,13 +1583,36 @@ IrNodePtr Lowerer::lower_init_store(const Node& n) {
     return out;
 }
 
+static bool ir_may_have_side_effects(const IrNode& n);
+
 IrNodePtr Lowerer::lower_binary_op(const Node& n) {
-    if (!rules::is_assign_punct(n.punct_id) || n.is_init_assign || n.is_named_assign)
+    if (!rules::is_assign_punct(n.punct_id) || n.is_init_assign)
         return lower_binary_operands(n);
     const std::size_t before = registered_temps();
     IrNodePtr e = lower_binary_operands(n);
+    if (e && n.is_named_assign) return store_into_held_object(std::move(e), n);
     if (e) sequence_right_operand_first(*e, n, before);
     return e;
+}
+
+IrNodePtr Lowerer::store_into_held_object(IrNodePtr e, const Node& n) {
+    if (e->kind != IrKind::Assign || e->ast_back != &n || !ir::evaluates_right_first(*e)
+        || e->children.size() != 2 || !e->children[0] || !e->children[1]) return e;
+    const IrNode* named = e->children[0].get();
+    while (named->kind == IrKind::FieldAccess && named->children.size() == 1 && named->children[0])
+        named = named->children[0].get();
+    const bool variable = named->kind == IrKind::VarRef || named->kind == IrKind::GlobalRef;
+    if (variable || (!ir_may_have_side_effects(*e->children[0]) && !ir_may_have_side_effects(*e->children[1])))
+        return e;
+    auto block = make_node(IrKind::ExprBlock, n);
+    block->type = e->type && e->type->kind == TypeKind::Reference ? e->type->pointee : e->type;
+    std::function<IrNodePtr()> object;
+    auto held = make_node(IrKind::ExprStmt, n);
+    held->children.push_back(hold_selected_place(std::move(e->children[0]), *block, object, n));
+    e->children[0] = object();
+    block->children.push_back(std::move(held));
+    block->children.push_back(std::move(e));
+    return block;
 }
 
 void Lowerer::sequence_right_operand_first(IrNode& e, const Node& n, std::size_t before) {
