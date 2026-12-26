@@ -1,0 +1,22 @@
+// [util.smartptr.shared] and [util.smartptr.weak]: `shared_ptr(unique_ptr<T, D>)`, `shared_ptr(weak_ptr<T>)` and
+// `weak_ptr(shared_ptr<T>)` deduce `T`.
+#include <memory>
+#include <type_traits>
+#include <utility>
+struct Del { void operator()(int* p) const { delete p; } };
+template <class A> concept Shared = requires(A a) { std::shared_ptr(std::move(a)); };
+
+int main() {
+    std::unique_ptr<int> u(new int(5));
+    std::shared_ptr s(std::move(u));
+    static_assert(std::is_same_v<decltype(s), std::shared_ptr<int>>);
+    if (u || !s || *s != 5) return 50;
+    std::weak_ptr w(s);
+    static_assert(std::is_same_v<decltype(w), std::weak_ptr<int>>);
+    std::shared_ptr t(w);
+    static_assert(std::is_same_v<decltype(t), std::shared_ptr<int>>);
+    if (*t != 5 || t.use_count() != 2 || w.use_count() != 2) return 51;
+    static_assert(std::is_same_v<decltype(std::shared_ptr(std::unique_ptr<int, Del>())), std::shared_ptr<int>>);
+    if (!Shared<std::unique_ptr<int>> || !Shared<std::weak_ptr<int>> || !Shared<std::shared_ptr<int>>) return 52;
+    return 42;
+}
