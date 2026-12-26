@@ -213,7 +213,11 @@ struct NormalForm {
     std::vector<Clause> clauses;
 };
 
-constexpr int kSubsumptionDepthLimit = 16;
+// How deep concepts may name each other. The operands of `&&` and `||` do not count: with them
+// `std::contiguous_iterator` went over the limit, its innermost concepts became atoms of their
+// own, and it did not subsume `std::random_access_iterator`. No concept can name itself
+// ([temp.concept]/5), so the limit is only for a tree that should have been refused.
+constexpr int kSubsumptionDepthLimit = 64;
 
 const Declaration* lookup_concept(const Node& name, const Scope* scope) {
     // Fast path — the IR lowerer (and the resolver, when it can) pins
@@ -770,9 +774,9 @@ NormalForm normalize(const Node& expr,
         && (expr.punct_id == PunctuatorId::LogicalAnd
              || expr.punct_id == PunctuatorId::LogicalOr)) {
         NormalForm l = normalize(*expr.children[0], mapping, packs,
-                                   st, scope, mode, depth + 1, in_concept);
+                                   st, scope, mode, depth, in_concept);
         NormalForm r = normalize(*expr.children[1], mapping, packs,
-                                   st, scope, mode, depth + 1, in_concept);
+                                   st, scope, mode, depth, in_concept);
         const bool is_and = (expr.punct_id == PunctuatorId::LogicalAnd);
         // In DNF, `&&` distributes and `||` concatenates.
         // In CNF the roles swap.

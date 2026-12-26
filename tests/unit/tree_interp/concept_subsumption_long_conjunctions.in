@@ -1,0 +1,52 @@
+// [temp.constr.normal], [temp.constr.order]: however many `&&` stand between two concepts, the
+// one that names the other is more constrained. Each `&&` counted as a level of nesting, and from
+// the 17th level on a concept was an atom of its own: the call was unresolved.
+template <class T, int N> constexpr bool v = int(sizeof(T)) > N - 100;
+
+template <class T> concept A = v<T, 1> && v<T, 2> && v<T, 3>;
+template <class T> concept B = A<T> && v<T, 4> && v<T, 5> && v<T, 6> && v<T, 7> && v<T, 8>;
+template <class T> concept C = B<T> && v<T, 9> && v<T, 10> && v<T, 11> && v<T, 12> && v<T, 13>;
+template <class T> concept D = C<T> && v<T, 14> && v<T, 15> && v<T, 16> && v<T, 17> && v<T, 18>;
+template <class T> concept E = D<T> && sizeof(T) == 4;
+
+template <A T> constexpr int f(T) { return 1; }
+template <D T> constexpr int f(T) { return 2; }
+template <E T> constexpr int f(T) { return 3; }
+static_assert(f(1) == 3 && f('a') == 2);
+
+// Twenty concepts, each naming the one before it.
+template <class T> concept N0 = sizeof(T) < 100;
+template <class T> concept N1 = N0<T> && v<T, 1>;
+template <class T> concept N2 = N1<T> && v<T, 1>;
+template <class T> concept N3 = N2<T> && v<T, 1>;
+template <class T> concept N4 = N3<T> && v<T, 1>;
+template <class T> concept N5 = N4<T> && v<T, 1>;
+template <class T> concept N6 = N5<T> && v<T, 1>;
+template <class T> concept N7 = N6<T> && v<T, 1>;
+template <class T> concept N8 = N7<T> && v<T, 1>;
+template <class T> concept N9 = N8<T> && v<T, 1>;
+template <class T> concept N10 = N9<T> && v<T, 1>;
+template <class T> concept N11 = N10<T> && v<T, 1>;
+template <class T> concept N12 = N11<T> && v<T, 1>;
+template <class T> concept N13 = N12<T> && v<T, 1>;
+template <class T> concept N14 = N13<T> && v<T, 1>;
+template <class T> concept N15 = N14<T> && v<T, 1>;
+template <class T> concept N16 = N15<T> && v<T, 1>;
+template <class T> concept N17 = N16<T> && v<T, 1>;
+template <class T> concept N18 = N17<T> && v<T, 1>;
+template <class T> concept N19 = N18<T> && v<T, 1>;
+template <N0 T> int g(T) { return 1; }
+template <N18 T> int g(T) { return 2; }
+template <N19 T> int g(T) { return 3; }
+
+// A class template's partial specializations are ordered the same way.
+template <class T> struct S { static constexpr int n = 0; };
+template <A T> struct S<T> { static constexpr int n = 1; };
+template <E T> struct S<T> { static constexpr int n = 2; };
+
+int main() {
+    if (f(1) != 3 || f('a') != 2) return 50;
+    if (g(1) != 3) return 51;
+    if (S<int>::n != 2 || S<char>::n != 1) return 52;
+    return 42;
+}
