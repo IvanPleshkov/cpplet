@@ -547,7 +547,9 @@ private:
         }
         case Kind::Member: {
             const std::optional<bool> members = similar(under(a), under(b));
-            return members == false || types_equal(*a.core, *b.core) ? members : std::nullopt;
+            const TypeView x = owner(a), y = owner(b);
+            const bool one_class = x.kind == Kind::Class && y.kind == Kind::Class && same_named(x, y);
+            return members == false || one_class || types_equal(*a.core, *b.core) ? members : std::nullopt;
         }
         case Kind::Function: {
             if (types_equal(*a.core, *b.core)) return true;
@@ -726,10 +728,34 @@ private:
         return initialises(*element.core, element, from, /*copy=*/true) == false;
     }
 
+    // [conv.qual]/3 for the pointers to two similar types: no level loses a qualifier, and above one that
+    // gains some every level is `const`.
+    bool gains_qualifiers(const TypeView& from, const TypeView& to) {
+        TypeView f = from, t = to;
+        for (bool all_const = true;; f = under(f), t = under(t)) {
+            if (drops_cv(f, t)) return false;
+            if (!all_const && (f.is_const != t.is_const || f.is_volatile != t.is_volatile)) return false;
+            all_const = all_const && t.is_const;
+            if (f.kind != t.kind || (f.kind != Kind::Pointer && f.kind != Kind::Member)) return true;
+        }
+    }
+
     // [expr.static.cast]
     bool static_cast_refused(const Node& target, const Operand& from) {
         const TypeView to = view(target);
         const TypeView& f = from.view;
+        // A reference to a type similar to that of the operand, which is no class: to the object itself or to
+        // none (/2, /3 and [dcl.init.ref]/5). A value of such a type has no cv ([expr.type]/2).
+        if (to.ref != TypeView::None && (to.kind == Kind::Arithmetic || to.kind == Kind::Enum || to.kind == Kind::Pointer
+                                         || to.kind == Kind::Member) && !from.function_set && !from.zero
+            && similar(to, f) == true) {
+            if (to.ref == TypeView::LValue && f.ref != TypeView::LValue && (!to.is_const || to.is_volatile)) return true;
+            if (!from.prvalue && !from.literal) return !gains_qualifiers(f, to);
+            TypeView value = f, made = to;   // It is converted to the type of a new object.
+            value.is_const = value.is_volatile = made.is_volatile = false;
+            made.is_const = true;
+            return !gains_qualifiers(value, made);
+        }
         // A reference to an array or to a class that is only declared: a conversion function has to give it.
         if (to.ref != TypeView::None && (to.kind == Kind::Array ? f.kind == Kind::Class : to.incomplete)) {
             std::vector<TypeView> given;
@@ -810,7 +836,14 @@ private:
         if (to.kind == Kind::Class && f.kind == Kind::Class && related(to, f))
             return drops_cv(f, to) || (to_lvalue && !lvalue) || class_cast_refused(f, to);
         const std::optional<bool> one = similar(to, f);
-        if (!one) return false;
+        if (!one) {   // No conversion adds `noexcept` ([conv.fctptr]).
+            const auto quiet = [&](const TypeView& v) -> std::optional<bool> {
+                const TypeView p = v.kind == Kind::Pointer || v.kind == Kind::Member ? under(v) : v;
+                if (p.kind != Kind::Function || semantics::exception_spec_of(*p.core)) return std::nullopt;
+                return p.core->is_noexcept;
+            };
+            return quiet(to) == true && quiet(f) == false;
+        }
         if (!*one) return true;
         // A value of a type that is no class has no cv ([expr.type]/2).
         // `const int (&)[3]` binds an xvalue ([dcl.init.ref]/5.3).

@@ -1,0 +1,23 @@
+// [expr.static.cast]/3-4, [conv.qual]/3: a reference to a similar type is bound to the object itself, which
+// loses no qualifier, and to no temporary where the object is an lvalue.
+template <class T> T&& dv() noexcept;
+struct A { int m; };
+using F = int(int);
+using G = int(int) noexcept;
+template <class To, class From> concept Casts = requires { static_cast<To>(dv<From>()); };
+template <class T> concept DropsConst = Casts<T&&, const T&> || Casts<T&, const T&> || Casts<T&&, const T>;
+template <class T> concept DropsVolatile = Casts<T&&, volatile T&> || Casts<T&, volatile T&>;
+template <class T> concept Keeps = Casts<T&&, T&> && Casts<const T&, T&> && Casts<const T&&, T&> && Casts<T&&, T>;
+
+int main() {
+    if (DropsConst<int> || DropsConst<int*> || DropsConst<F*> || DropsConst<int A::*> || DropsConst<F**>) return 50;
+    if (DropsConst<int (A::*)(int)> || DropsConst<A>) return 51;
+    if (DropsVolatile<int> || DropsVolatile<F*> || DropsVolatile<int A::*>) return 52;
+    if (!Keeps<int> || !Keeps<int*> || !Keeps<F*> || !Keeps<int A::*> || !Keeps<A>) return 53;
+    if (Casts<F*&&, F* const&> || !Casts<F* const&&, F*&>) return 54;
+    if (!Casts<F*&&, G*> || Casts<G*&&, F*>) return 55;
+    if (!Casts<long&&, const int&> || !Casts<const long&, volatile int&>) return 56;
+    if (!Casts<int, const int&> || !Casts<F*, F* const&>) return 57;
+    if (!Casts<const int* const&, int*&> || Casts<const int*&, int*&>) return 58;
+    return 42;
+}
