@@ -1054,9 +1054,23 @@ std::size_t requirement_extent(const Node& body, std::size_t i) {
 
 namespace {
 
+// An answer that is not final. Within one question (deduce.h, `DecltypeAnswersKept`) it is the same
+// each time: no class is made and no name is bound meanwhile.
+struct OpenAnswer {
+    bool satisfied = false;
+    bool undecided = false;
+    bool waits = false, guesses = false, nameless = false;   // counted again for whoever asks
+};
+struct OpenAnswers {
+    unsigned long question = 0;
+    std::size_t instances = 0;
+    std::unordered_map<std::string, OpenAnswer> known;
+};
+
 struct SatisfactionCache {
     const SymbolTable* st = nullptr;
     std::unordered_map<std::string, bool> satisfied;
+    OpenAnswers open;
     std::unordered_map<std::string, Scope*> parameter_scopes;   // `one_parameter_scope`
     std::unordered_map<std::string, std::unique_ptr<Node>> questions;   // `expression_well_formed`
 };
@@ -1151,13 +1165,37 @@ ConstraintResult kept_satisfaction(const std::string& key, const Node& atom, con
     const auto& known = satisfaction_cache(st).satisfied;
     if (const auto hit = known.find(key); hit != known.end())
         return {hit->second, hit->second ? nullptr : &atom, false};
-    const long cuts = g_cut_evaluations, undecided = undecided_alias_pick_count(), nameless = nameless_requests();
+    const DecltypeAnswersKept one_question;
+    const auto open_answers = [&]() -> OpenAnswers& {
+        OpenAnswers& open = satisfaction_cache(st).open;
+        const std::size_t instances = st.instance_registry() ? st.instance_registry()->entries().size() : 0;
+        if (open.question != DecltypeAnswersKept::question() || open.instances != instances) {
+            open.known.clear();
+            open.question = DecltypeAnswersKept::question();
+            open.instances = instances;
+        }
+        return open;
+    };
+    if (const auto hit = open_answers().known.find(key); hit != open_answers().known.end()) {
+        const OpenAnswer& a = hit->second;
+        if (a.waits) note_class_request_waited_for();
+        if (a.guesses) note_undecided_alias_pick();
+        if (a.nameless) note_nameless_request();
+        return {a.satisfied, a.satisfied ? nullptr : &atom, a.undecided};
+    }
+    const long cuts = g_cut_evaluations, undecided = undecided_alias_pick_count(), nameless = nameless_requests(),
+        waits = class_requests_waited_for();
     ConstraintResult result = evaluate();
     // Nothing is known about `decltype(f().begin())` before the call has a type.
     if (!result.satisfied && !result.undecided && names_type_not_known_yet(mapping, packs, st, scope)) result.undecided = true;
     if (!result.undecided && cuts == g_cut_evaluations && undecided == undecided_alias_pick_count()
         && nameless == nameless_requests())
         satisfaction_cache(st).satisfied.emplace(key, result.satisfied);
+    else if (cuts == g_cut_evaluations)
+        open_answers().known.emplace(key, OpenAnswer{result.satisfied, result.undecided,
+                                                     waits != class_requests_waited_for(),
+                                                     undecided != undecided_alias_pick_count(),
+                                                     nameless != nameless_requests()});
     return result;
 }
 
