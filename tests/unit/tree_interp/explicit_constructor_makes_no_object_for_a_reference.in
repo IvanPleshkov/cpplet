@@ -1,0 +1,36 @@
+// `const X& r(a);` binds `r` to an object that is COPY-initialized from `a` ([dcl.init.ref]/5.4.1), which no
+// `explicit` constructor does. So say `__is_constructible(const X&, A)` and `static_cast<const X&>(a)`;
+// `const X&{a}` is bound to the object `X{a}` ([dcl.init.list]/3.10).
+template <class T> T&& dv() noexcept;
+
+struct Explicit { explicit Explicit(int); };
+struct Both { Both(int); explicit Both(int*); };
+struct Copies { explicit Copies(const Explicit&); };
+struct Template { template <class T> explicit Template(T); };
+struct Implicit { template <class T> Implicit(T&&); };
+struct Quiet { Quiet(int) noexcept; explicit Quiet(char*) noexcept; };
+struct Gives { operator Explicit(); operator int*(); };
+struct Derived : Explicit { using Explicit::Explicit; };
+
+template <class T, class A> concept Makes = __is_constructible(T, A);
+template <class T, class A> concept Static = requires { static_cast<T>(dv<A>()); };
+template <class T, class A> concept Cast = requires { T(dv<A>()); };
+template <class T, class A> concept List = requires { T{dv<A>()}; };
+template <class T, class A> concept All = Makes<T, A> && Static<T, A> && Cast<T, A> && List<T, A>;
+
+int main() {
+    if (!All<Explicit, int> || !All<Both, int*> || !All<Copies, Explicit>) return 50;
+    if (Makes<const Explicit&, int> || Makes<Explicit&&, int> || Makes<const Explicit&&, int>) return 51;
+    if (Static<const Explicit&, int> || Static<Explicit&&, int> || Static<const Both&, int*>) return 52;
+    if (!List<const Explicit&, int> || !List<Explicit&&, int> || !List<const Both&, decltype(nullptr)>) return 53;
+    if (List<Explicit&, int> || List<const Explicit&, int*>) return 54;
+    if (!Makes<const Both&, int> || Makes<const Both&, int*> || Makes<Both&&, decltype(nullptr)>) return 55;
+    if (Makes<const Copies&, Explicit> || Makes<Copies&&, Explicit&> || Static<const Copies&, const Explicit>) return 56;
+    if (Makes<const Template&, int> || Static<Template&&, int*> || !Makes<const Template&, Template>) return 57;
+    if (!Makes<const Implicit&, int> || !Static<Implicit&&, int*>) return 58;
+    if (!__is_nothrow_constructible(const Quiet&, int) || __is_nothrow_constructible(const Quiet&, char*)) return 59;
+    if (!__is_nothrow_constructible(Quiet, char*)) return 60;
+    if (!Makes<const Explicit&, Gives> || Makes<const Both&, Gives> || Makes<const Copies&, Gives>) return 61;
+    if (!Makes<const Explicit&, Derived> || !Makes<Explicit&&, Derived> || Makes<const Derived&, int>) return 62;
+    return 42;
+}

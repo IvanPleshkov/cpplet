@@ -35845,6 +35845,14 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
     }
     bool undecided = false;
     if (can_construct_type(*t, types, st, scope, false, false, false, &undecided) || undecided) return false;
+    // `const X&{a}` is bound to the object `X{a}` ([dcl.init.list]/3.10), where `a` is no `X` itself.
+    if (braced && cls && t->kind == NodeKind::ReferenceType
+        && (t->punct_id == PunctuatorId::LogicalAnd || value_category::is_const_qualified_type(t->children[0].get()))) {
+        const Declaration* const from = class_decl_for_type(*unwrap_type_for_probe(types[0]), st, scope, registry);
+        if ((!from || (from != cls && !is_derived_from(from, cls)))
+            && (can_construct_type(*t->children[0], types, st, scope, false, false, false, &undecided) || undecided))
+            return false;
+    }
     if (const Declaration* const from = scalar
             ? class_decl_for_type(*unwrap_type_for_probe(types[0]), st, scope, registry) : nullptr;
         from && !context_is_unprivileged(*from, scope) && !class_has_no_conversion_function(*from, 0, &st, registry))
@@ -38299,6 +38307,19 @@ static std::optional<bool> probe_construct_reference(
     }
     // Bound to the object itself: no constructor is asked (/5.1.1, /5.3.1).
     if (rel == Rel::Compatible && (c1 || c2)) return true;
+    // Bound to an object that is copy-initialized, by no `explicit` constructor (/5.4.1). Whether an `explicit`
+    // conversion function makes one is not judged.
+    if (rel == Rel::Unrelated && !copy_init && c1 && c1->ast_node && c1->ast_node->kind == NodeKind::ClassDecl) {
+        bool waits = false;
+        const bool made = probe_construct(target, args, st, scope, require_trivial, require_nothrow, /*copy_init=*/true,
+                                          nullptr, &waits);
+        if (waits && undecided) *undecided = true;
+        if (made || waits || !src_class) return made;
+        const bool by_function = user_conversion_exists(*t2, c2, *referent, nullptr, st, scope ? scope : &st.root(),
+            src_lvalue, (cv2 & kCvConst) != 0, /*to_lvalue_ref=*/false, /*allow_explicit=*/true, nullptr, false, nullptr,
+            nullptr, nullptr, &waits);
+        if (!by_function && !waits) return false;
+    }
     return std::nullopt;
 }
 
