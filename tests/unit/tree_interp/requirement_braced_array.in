@@ -1,0 +1,29 @@
+// `A{x, y}` for an array type `A` initializes each element from one item of the list ([dcl.init.aggr]/4,
+// [expr.type.conv]/2): no more items than elements, no narrowing ([dcl.init.list]/7), no explicit
+// constructor and no deleted copy.
+template <class T> T&& dv() noexcept;
+struct X { int a; };
+struct Ex { explicit Ex(int) {} };
+struct Im { Im(int) {} };
+struct Dl { Dl() = default; Dl(const Dl&) = delete; };
+struct Num { operator double() const { return 1; } };
+
+template <class A, class... U> concept Of = requires { A{dv<U>()...}; };
+template <class A, class U> auto pick(int) -> decltype(A{dv<U>()}, 1);
+template <class A, class U> char pick(long);
+template <class A, class U> constexpr bool Picked = sizeof(pick<A, U>(0)) == sizeof(int);
+template <class A> using Two = A[2];
+using Ints = int[2];
+
+int main() {
+    if (!Of<int[2], int> || !Of<int[2], short, char> || !Of<int[2]>) return 50;
+    if (Of<int[2], unsigned> || Of<int[2], int, long long> || Of<int[1], double>) return 51;
+    if (Of<int[1], int, int> || Of<int[2], int, int, int>) return 52;
+    if (Of<int[2], int*> || Of<int[2], X> || Of<int*[2], int>) return 53;
+    if (Of<Ex[2], int, int> || !Of<Im[2], int, int> || Of<Im[2], int*>) return 54;
+    if (Of<Dl[1], Dl&> || Of<Dl[1], const Dl&> || !Of<X[2], X&, X>) return 55;
+    if (Of<int[1], Num> || !Of<double[1], Num>) return 56;
+    if (!Of<Two<char>, char> || Of<Two<char>, int>) return 57;
+    if (!Picked<Ints, int> || Picked<Ints, unsigned>) return 58;
+    return 42;
+}

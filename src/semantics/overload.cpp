@@ -36180,6 +36180,10 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
         if (args.children.size() > 1 || args.children[0]->kind == NodeKind::InitList) return true;
         // `E{1}` may name a value of the enumeration ([dcl.init.list]/3.8).
         if (cls && braced) return false;
+    } else if (braced && t->kind == NodeKind::ArrayType) {
+        UnevaluatedOperandScope unevaluated(scope);
+        const ListConversion made = list_conversion(args, *t, st, scope, scope, registry, /*direct=*/true);
+        return made.known && (made.error || made.rank == kRankIncompat);
     } else if (!cls || cls->kind != DeclKind::Type || cls->is_template || !cls->ast_node
                || cls->ast_node->kind != NodeKind::ClassDecl) {
         return false;
@@ -39270,7 +39274,8 @@ const char* call_braced_initialization_error(SymbolTable& st,
         const Declaration* named = type.resolved_decl;
         // `const int`, `const double&`, `int*` are what a template parameter stands for.
         const bool spelled = type.kind == NodeKind::QualifiedType || type.kind == NodeKind::ReferenceType
-            || type.kind == NodeKind::PointerType || type.kind == NodeKind::MemberPointerType;
+            || type.kind == NodeKind::PointerType || type.kind == NodeKind::MemberPointerType
+            || type.kind == NodeKind::ArrayType;
         if (type.kind != NodeKind::BuiltinType && type.kind != NodeKind::TemplateId && !spelled
             && !(named && named->kind == DeclKind::Type && !named->is_template)) return nullptr;
         UnevaluatedOperandScope unevaluated(scope);
