@@ -1,0 +1,68 @@
+// What a lambda declares in its body is known in the lambdas inside of it, in a template too.
+template <int N> struct Number { static constexpr int value = N; };
+struct Adder { template <class T> auto add(T a) const { return a + 1; } };
+
+int plain() {
+    return [&] { constexpr int c = 7; int v = 8; return [&v] { return c; }(); }();
+}
+int plain_local_class() {
+    return [&] { struct S { int n = 7; }; return [] { return S{}.n; }(); }();
+}
+template <class T> int constant(T) {
+    return [&] { constexpr int c = 7; int v = 8; return [&v] { return c + 0; }(); }();
+}
+template <class T> int constant_that_depends(T) {
+    return [&] { constexpr int c = sizeof(T); return [] { return c + 0; }(); }();
+}
+template <class T> int constant_for_a_generic_lambda(T) {
+    return [&](auto) { const int c = 7; return [](auto) { return c + 0; }(0); }(0);
+}
+template <class T> int three_deep(T) {
+    return [] { constexpr int c = 7; return [] { return [] { return c + 0; }(); }(); }();
+}
+template <class T> int in_a_block(T) {
+    return [&] { int r = 0; { constexpr int c = 7; r += [] { return c + 0; }(); } return r; }();
+}
+template <class T> int in_a_condition(T t) {
+    return [&] { if (constexpr int c = 7; t) return [] { return c + 0; }(); return 0; }();
+}
+template <class T> int variable_of_static_storage(T) {
+    return [&] { static int c = 7; return [] { return c + 0; }(); }();
+}
+template <class T> int enumerator(T) {
+    return [&] { enum E { c = 7 }; return [] { E e = c; return int(e); }(); }();
+}
+template <class T> struct InClass {
+    int constant() { return [&] { constexpr int c = 7; int v = 8; return [&v] { return c + 0; }(); }(); }
+    int captured_as_an_argument() {
+        constexpr auto c = Number<2>::value;
+        return [&, c] { return [&](int a) { return a + Number<(c > 1)>::value; }(1); }();
+    }
+};
+
+int captured_lambda_two_levels_up() {
+    auto add = [k = 1](auto a) { return a + k; };
+    return [&add] { return [&add] { return [x = add(3)] { return x; }(); }(); }();
+}
+int captured_object_two_levels_up() {
+    Adder adder;
+    return [&adder] { return [&adder] { return [x = adder.add(3)] { return [=] { return x; }(); }(); }(); }();
+}
+
+int main() {
+    if (plain() != 7) return 50;
+    if (plain_local_class() != 7) return 51;
+    if (constant(1) != 7) return 52;
+    if (constant_that_depends('a') != 1 || constant_that_depends((short)1) != 2) return 53;
+    if (constant_for_a_generic_lambda(1) != 7) return 54;
+    if (three_deep(1) != 7) return 55;
+    if (in_a_block(1) != 7) return 56;
+    if (in_a_condition(1) != 7) return 57;
+    if (variable_of_static_storage(1) != 7) return 58;
+    if (enumerator(1) != 7) return 59;
+    if (InClass<int>{}.constant() != 7) return 60;
+    if (InClass<int>{}.captured_as_an_argument() != 2) return 61;
+    if (captured_lambda_two_levels_up() != 4) return 62;
+    if (captured_object_two_levels_up() != 4) return 63;
+    return 42;
+}

@@ -7971,6 +7971,17 @@ static void bind_requires_expression_scopes(SymbolTable& st, const Node& n,
     }
 }
 
+// The innermost block around each lambda of the tree `n`, by the name of its closure. The body of a
+// lambda is not looked into: its own closure has a copy of it.
+static void note_blocks_of_lambdas(const Node& n, const Node* block,
+                                   std::unordered_map<std::string_view, const Node*>& blocks) {
+    const bool lambda = n.kind == NodeKind::LambdaExpr;
+    if (lambda && block && !n.text.empty()) blocks.emplace(n.text, block);
+    if (n.kind == NodeKind::Block) block = &n;
+    for (const auto& c : n.children)
+        if (c && !(lambda && c->kind == NodeKind::Block)) note_blocks_of_lambdas(*c, block, blocks);
+}
+
 // `[v = e]`: the member `v` of the class `closure`, whose scope is `members`, has a copy
 // of `e`, which is written outside of the lambda (`lambda_enclosing`): in `[v = 1.5, w = v]`
 // the second `v` is not the member.
@@ -8106,9 +8117,19 @@ void build_scopes(SymbolTable& st, const Node& root) {
     // local) was invisible from the hoisted `operator()` body. Both
     // scopes exist now, so the pairs recorded during hoisting become the
     // `lambda_enclosing` edge unqualified lookup crosses (lookup.cpp).
+    // For a lambda inside of a lambda that is the block in the closure of the outer one, where the
+    // names have their second declarations: the constants, and the captures as members.
+    std::unordered_map<std::string_view, const Node*> blocks_in_closures;
+    for (const auto& [closure, block] : st.closure_blocks())
+        note_blocks_of_lambdas(*closure, nullptr, blocks_in_closures);
     for (const auto& [closure, block] : st.closure_blocks()) {
         Scope* cs = st.scope_for(closure);
         Scope* bs = st.scope_for(block);
+        if (bs && !closure->children.empty() && closure->children[0]) {
+            const auto copy = blocks_in_closures.find(closure->children[0]->text);
+            Scope* const own = copy == blocks_in_closures.end() ? nullptr : st.scope_for(copy->second);
+            if (own && !scope_inside_template(own)) bs = own;
+        }
         if (cs && bs && cs->kind == ScopeKind::Class) {
             cs->lambda_enclosing = bs;
             place_init_captures(st, *closure, *cs);

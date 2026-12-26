@@ -2882,9 +2882,18 @@ bool names_member_of_const_object(const Node& init, const Scope* enclosing,
         || d->owning_scope->kind != ScopeKind::Class) {
         return false;
     }
-    for (const Scope* s = enclosing; s; s = s->parent) {
+    for (const Scope* s = enclosing; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
         if (s->kind != ScopeKind::Function) continue;
         const Node* fn = s->ast_node;
+        // The call operator of an enclosing lambda, whose closure has the same capture as a member.
+        if (const Scope* const closure = s->parent; closure && closure->lambda_enclosing && fn) {
+            const auto* const self = closure->find_direct("__this");
+            const Node* const held = self && !self->empty() ? self->front()->ast_node : nullptr;
+            if (held && !held->children.empty() && held->children[0]
+                && held->children[0]->kind != NodeKind::PointerType && fn->keyword_id == KeywordId::Const)
+                return true;
+            continue;
+        }
         if (fn && fn->kind == NodeKind::LambdaExpr && !fn->children.empty()
             && fn->children[0]
             && fn->children[0]->kind == NodeKind::CaptureList) {

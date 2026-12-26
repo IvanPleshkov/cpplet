@@ -10490,6 +10490,10 @@ void clone_body_scopes(SymbolTable& st, const Node& orig, Node& copy,
             st.bind_node_scope(c, ns);
             scope_map[s] = ns;
             order.push_back({s, ns});
+        } else if (s && s->ast_node != &o) {
+            // The initializer of a capture belongs to the scope around its lambda.
+            if (const auto around = scope_map.find(s); around != scope_map.end())
+                st.bind_node_scope(node_map[&o], around->second);
         }
         for (const auto& ch : o.children) {
             if (ch) clone_scopes(*ch);
@@ -10542,9 +10546,7 @@ void clone_body_scopes(SymbolTable& st, const Node& orig, Node& copy,
     // the answer, anything else leaves the name unpinned for the later
     // rounds rather than naming a declaration the lambda cannot see.
     std::function<void(Node&, Scope*)> repin = [&](Node& n, Scope* cur) {
-        if (Scope* own = st.scope_for(&n)) {
-            if (own->ast_node == &n) cur = own;
-        }
+        if (Scope* own = st.scope_for(&n)) cur = own;
         if (n.resolved_decl) {
             auto it = decl_map.find(n.resolved_decl);
             if (it != decl_map.end()) {
@@ -10568,6 +10570,30 @@ void clone_body_scopes(SymbolTable& st, const Node& orig, Node& copy,
         }
     };
     repin(copy, outer);
+    // The closures of the lambdas in the body were made before the one around them: they too name
+    // what is declared in the copy, a local class for one.
+    const std::function<void(Node&)> follow = [&](Node& n) {
+        if (n.kind == NodeKind::LambdaExpr && !n.text.empty()) {
+            const auto* const named = st.root().find_direct(n.text);
+            Node* const closure = named && named->size() == 1 && named->front()->ast_node != &n
+                ? const_cast<Node*>(named->front()->ast_node) : nullptr;
+            Scope* const members = closure && closure->kind == NodeKind::ClassDecl ? st.scope_for(closure) : nullptr;
+            if (members) {
+                if (const auto around = scope_map.find(members->lambda_enclosing); around != scope_map.end())
+                    members->lambda_enclosing = around->second;
+                const std::function<void(Node&)> move = [&](Node& m) {
+                    if (const auto twin = decl_map.find(m.resolved_decl); twin != decl_map.end())
+                        m.resolved_decl = twin->second;
+                    for (auto& c : m.children)
+                        if (c) move(*c);
+                };
+                move(*closure);
+            }
+        }
+        for (auto& c : n.children)
+            if (c) follow(*c);
+    };
+    follow(copy);
 }
 
 // Synthesize a per-instance closure class for one pack-capture

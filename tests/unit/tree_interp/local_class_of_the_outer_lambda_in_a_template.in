@@ -1,0 +1,48 @@
+// A class local to a lambda in a template, used in the lambdas inside of it: one class for each instance.
+template <class U> struct Holder { U u; };
+template <class U> int read(U u) { return u.n; }
+
+template <class T> int object(T) {
+    return [&] { struct S { int n = 7; }; return [] { return S{}.n; }(); }();
+}
+template <class T> int variable_four_deep(T) {
+    return [&] { struct S { int n = 7; }; return [] { return [] { return [] { S s; return s.n; }(); }(); }(); }();
+}
+template <class T> int member_function(T) {
+    return [&] { struct S { int n; int g() const { return [this] { return n; }(); } }; return [] { return S{7}.g(); }(); }();
+}
+template <class T> int size(T) {
+    return [&] { struct S { char c[sizeof(T)]; }; return [] { return int(sizeof(S)); }(); }();
+}
+template <class T> int static_member_function(T) {
+    return [&] { struct S { static int g() { return sizeof(T); } }; return [] { return S::g(); }(); }();
+}
+template <class T> int parameter_and_result(T) {
+    return [&] { struct S { int n = 7; }; return [](S s) -> S { return {s.n + 1}; }(S{}).n; }();
+}
+template <class T> int argument_of_templates(T) {
+    return [&] { struct S { int n = 7; }; return [] { return read(S{}) + Holder<S>{}.u.n; }(); }();
+}
+template <class T> int destroyed(T) {
+    static int alive = 0;
+    return [&] {
+        struct S { S() { ++alive; } ~S() { --alive; } };
+        return [] { S* p = new S; int r = alive; delete p; return r * 10 + alive; }();
+    }();
+}
+int in_generic_lambdas() {
+    return [&](auto u) { struct S { decltype(u) n = 7; }; return [](auto) { return S{}.n; }('a'); }(1);
+}
+
+int main() {
+    if (object(1) != 7) return 50;
+    if (variable_four_deep(1) != 7) return 51;
+    if (member_function(1) != 7) return 52;
+    if (size((short)1) != 2 || size('a') != 1) return 53;
+    if (static_member_function((short)1) != 2 || static_member_function('a') != 1) return 54;
+    if (parameter_and_result(1) != 8) return 55;
+    if (argument_of_templates(1) != 14) return 56;
+    if (destroyed(1) != 10) return 57;
+    if (in_generic_lambdas() != 7) return 58;
+    return 42;
+}

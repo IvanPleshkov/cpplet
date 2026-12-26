@@ -766,7 +766,14 @@ NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
                     for (const Scope* s = from; s && s != field->owning_scope; s = s->parent)
                         if (s->kind == ScopeKind::Function && s->ast_node
                             && s->ast_node->kind == NodeKind::LambdaExpr && s->parent) from = s->parent;
-                object = infer_this_type(*inner, from);
+                // A member of any other class is read through the `this` of its member function, which
+                // the lambdas between have captured.
+                Node self;
+                self.kind = NodeKind::ThisExpr;
+                self.start_loc = inner->start_loc;
+                self.end_loc = inner->end_loc;
+                self.tu_index = inner->tu_index;
+                object = infer_this_type(field->owning_scope->lambda_enclosing ? *inner : self, from);
             } else if (!inner->children.empty() && inner->children[0]) {
                 const Node& obj = *inner->children[0];
                 object = qualify_member_expression_type(

@@ -1,0 +1,21 @@
+// `[v, w = pick(v)]`: the second `v` is the variable outside of the lambda, not the constant copy,
+// in the closures of a generic lambda too.
+int pick(int&) { return 1; }
+int pick(const int&) { return 2; }
+
+int main() {
+    int v = 2;
+    auto copy_beside = [=](auto) mutable { return [&] { return [v, w = pick(v)] { return w; }(); }(); };
+    if (copy_beside(0) != 1) return 50;
+    auto parentheses = [=](auto) mutable { return [&] { return [&, v, w = pick((v))] { return w; }(); }(); };
+    if (parentheses(0) != 1) return 51;
+    auto copy_by_default = [=](auto) mutable { return [&] { return [=, w = pick(v)] { return w + v; }(); }(); };
+    if (copy_by_default(0) != 3) return 52;
+    auto pack = [=](int, auto...) mutable { return [&] { return [v, w = pick(v)] { return w; }(); }(); };
+    if (pack(0) != 1 || pack(0, 1) != 1) return 53;
+    auto constant = [=](auto) { return [&] { return [v, w = pick(v)] { return w; }(); }(); };
+    if (constant(0) != 2) return 54;
+    auto not_generic = [=](int) mutable { return [&] { return [v, w = pick(v)] { return w; }(); }(); };
+    if (not_generic(0) != 1) return 55;
+    return 42;
+}
