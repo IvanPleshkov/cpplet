@@ -3113,8 +3113,8 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
         && args.children[0] && args.children[0]->kind == NodeKind::InitList
         && !cls_type->class_def->is_aggregate()) {
         IrNodePtr ir;
-        if (const Node* const x = list_init_whole_object(*args.children[0], cls_type->class_def, ir))
-            return own_class_prvalue(std::move(ir), cls_type, *x);
+        if (list_init_whole_object(*args.children[0], cls_type->class_def, ir))
+            return own_class_prvalue(std::move(ir), cls_type, args);
     }
     // [dcl.init.list]/3.7 — `std::initializer_list<E>{a, b}` is the list's
     // own object over its backing array, the one an argument builds.

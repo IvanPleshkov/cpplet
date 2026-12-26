@@ -6959,7 +6959,8 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // (#1012's shape).
             const IrNode* probe_node = probe.get();
             OwnedValue owned =
-                own_declared_object(std::move(probe), v_ptr, *il.children[0]);
+                own_declared_object(std::move(probe), v_ptr,
+                                    il.children[0]->kind == NodeKind::InitList ? il : *il.children[0]);
             // #2995 — a class not passed by address declines with the
             // node as its VALUE; the funnel's one way to decline with a
             // NEW node is the object a constructor template built (`M

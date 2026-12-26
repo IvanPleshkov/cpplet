@@ -6745,15 +6745,15 @@ callable_select::BindingAnswer SemanticBindingVeto::class_converts_from(const Fu
 }
 
 // Contract in callable_select.h. Only for a call with an argument of a class
-// other than `cls`, where a user-defined conversion can tie, or with a list of
-// several elements, which the scorer does not rank.
+// other than `cls`, where a user-defined conversion can tie, or with a list,
+// which the scorer does not rank.
 Function* SemanticBindingVeto::best_of_tied(
         const Class& cls, const std::vector<Function*>& tied) const {
     if (!st || !cls.ast_back || args.empty()) return nullptr;
     bool converts = false;
     std::vector<const Node*> given = args;
     for (std::size_t i = 0; i < args.size(); ++i) {
-        if (!args[i] && i < lists.size() && lists[i] && lists[i]->children.size() > 1) {
+        if (!args[i] && i < lists.size() && lists[i] && !lists[i]->children.empty()) {
             given[i] = lists[i];
             converts = true;
             continue;

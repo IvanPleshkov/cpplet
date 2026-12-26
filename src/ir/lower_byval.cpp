@@ -1736,6 +1736,11 @@ bool Lowerer::derived_prvalue_slices_to_base(const IrNode& raw,
 // The element of a list with one element, `{x}`; with `all` through lists in it, `{{x}}`.
 static const Node& lone_element(const Node& e, bool all) {
     const Node* n = &e;
+    if ((n->kind == NodeKind::ArgList || n->kind == NodeKind::ParenExpr) && n->children.size() == 1
+        && n->children[0] && n->children[0]->kind == NodeKind::InitList) {
+        n = n->children[0].get();   // `T({x})`: the argument of the constructor is `{x}`
+        if (!all) return *n;
+    }
     while (n->kind == NodeKind::InitList && n->children.size() == 1 && n->children[0]
            && n->children[0]->kind != NodeKind::DesignatedInit) {
         n = n->children[0].get();
