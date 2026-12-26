@@ -137,9 +137,9 @@ tests/unit/tree_interp/t7d3_ub_vbase_member_wrong_type_diagnosed.in undefined: a
 tests/unit/tree_interp/t7d3_ub_vcall_after_explicit_destructor_diagnosed.in undefined: uses an object after its lifetime
 tests/unit/tree_interp/target_t6s5_member_function_pointer_arm_odd_code.in@aarch64-unknown-linux-gnu undefined there: calls through bytes that are no pointer to member function
 
-@passed tests/unit 5695
-@passed tests/std 1264
-@passed tests/unit@i386-unknown-linux-gnu 5695
-@passed tests/std@i386-unknown-linux-gnu 1264
-@passed tests/unit@aarch64-unknown-linux-gnu 5695
-@passed tests/std@aarch64-unknown-linux-gnu 1264
+@passed tests/unit 5831
+@passed tests/std 1271
+@passed tests/unit@i386-unknown-linux-gnu 5831
+@passed tests/std@i386-unknown-linux-gnu 1271
+@passed tests/unit@aarch64-unknown-linux-gnu 5831
+@passed tests/std@aarch64-unknown-linux-gnu 1271
