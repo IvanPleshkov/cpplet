@@ -1,0 +1,38 @@
+// `vt<typename If<(Same<int, char>), int, double>::type>` names the variable `vt<double>`: which type the
+// alias is hangs on a value, and `vt<int>` is another variable ([temp.type]/1).
+template <class A, class B> constexpr bool Same = false;
+template <class A, class B> struct SameC { static constexpr bool value = false; };
+template <bool B, class T, class F> struct If { using type = T; };
+template <class T, class F> struct If<false, T, F> { using type = F; };
+template <bool B, class T, class F> using IfT = typename If<B, T, F>::type;
+constexpr bool no() { return false; }
+template <class T> constexpr int a = sizeof(T);
+template <class T> constexpr int b = sizeof(T);
+template <class T> constexpr int c = sizeof(T);
+template <class T> constexpr int d = sizeof(T);
+template <class T> constexpr int e = sizeof(T);
+template <class T, class U = T> constexpr int w = 1;
+template <> constexpr int w<int> = 30;
+template <class T> T z = sizeof(T);
+template <class T> struct In { template <class U> static constexpr int m = sizeof(U); };
+template <class A> int f(A v) { return v; }
+int main() {
+    if (f(a<typename If<(Same<int, char>), int, double>::type>) != 8) return 50;
+    if (f(a<int>) != 4) return 51;
+    if (f(b<IfT<(SameC<int, char>::value), int, double>>) != 8) return 52;
+    if (f(b<int>) != 4) return 53;
+    if (f(c<typename If<no(), int, double>::type>) != 8) return 54;
+    if (f(c<int>) != 4) return 55;
+    if (f(d<typename If<(sizeof(int) == 1), int, double>::type>) != 8) return 56;
+    if (f(d<int>) != 4) return 57;
+    if (f(e<typename If<!Same<int, char> && Same<int, char>, int, double>::type>) != 8) return 58;
+    if (f(e<int>) != 4) return 59;
+    if (f(w<typename If<(Same<int, char>), int, double>::type>) != 1) return 60;
+    if (f(w<int>) != 30) return 61;
+    z<typename If<(Same<int, char>), int, double>::type> = 5;
+    if (z<int> != 4 || z<double> != 5) return 62;
+    if (f(In<char>::m<typename If<(Same<int, char>), int, double>::type>) != 8) return 63;
+    if (f(In<char>::m<int>) != 4) return 64;
+    if (&a<typename If<(Same<int, char>), int, double>::type> != &a<double>) return 65;
+    return 42;
+}

@@ -7231,6 +7231,22 @@ const Declaration* declare_var_template_object(
                 && primary_tdecl.children[0]->kind
                        == NodeKind::TemplateParamList
             ? primary_tdecl.children[0].get() : nullptr;
+    // `vt<typename If<(same<int, char>), int, double>::type>` is `vt<double>`: the alias is read by a value.
+    Node values;
+    values.kind = NodeKind::TemplateArgList;
+    bool wants = false;
+    for (const Node* r : requested) {
+        if (!r) return nullptr;
+        values.children.push_back(deep_copy(*r));
+        wants |= (mentions_alias_template(*r, *st) && expose_values_behind_aliases(values.children.back(), *st))
+            || nested_nttp_arg_wants_evaluation(*r, *maps.ti);
+    }
+    if (wants) {
+        evaluate_arg_copies(maps, values, params, maps.cur_inline_depth,
+                            [](const std::vector<const Node*>&) { return false; });
+        if (values.children.size() != requested.size()) return nullptr;
+        for (std::size_t i = 0; i < requested.size(); ++i) requested[i] = values.children[i].get();
+    }
     // Each translation unit has its own `static` one, or one of an unnamed
     // namespace; they share the scope under `--program`.
     std::string name = owner + std::string(primary->name);
