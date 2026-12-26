@@ -37016,6 +37016,7 @@ bool resolve_overloads(SymbolTable& st,
     // `bump_named_node_epoch`: a lambda there has declarations in its body).
     semantics::FoldMapWindow fold_maps(st, "resolve_overloads");
     resolve_overloads_change_count = 0;
+    const UntypedObjectCalls untyped_calls(resolve_overloads_change_count);
     g_builtin_binops = 0;
     // #638 — the dedup memo must not survive across passes:
     // instantiation between rounds changes the candidate buckets, and

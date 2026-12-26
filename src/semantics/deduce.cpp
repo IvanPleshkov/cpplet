@@ -1923,7 +1923,7 @@ NodePtr infer_through_auto_init(const Declaration& d,
         : d.owning_scope ? d.owning_scope : scope;
     std::optional<ReadThroughCaptures> around;
     if (of_closure) around.emplace();
-    NodePtr inferred = infer_type(*vd->children[2], st, init_scope);
+    NodePtr inferred = infer_type(*vd->children[2], st, init_scope, st.instance_registry());
     // #2586 — the member-access cv, as resolve_auto.cpp's
     // `resolve_var_decl` adds it: `auto& c = t;` in a const member
     // function deduces `const M&`, here as later.
@@ -3130,6 +3130,30 @@ struct C6f4bObjectCallMemo {
     std::unordered_map<std::string, NodePtr> answers;
 };
 
+// See `UntypedObjectCalls`.
+struct UntypedObjectCallMemo {
+    const int* pins = nullptr;
+    int pins_seen = 0;
+    std::size_t entries_seen = 0;
+    std::unordered_set<std::string> calls;
+};
+static UntypedObjectCallMemo& untyped_object_call_memo() {
+    static thread_local UntypedObjectCallMemo memo;
+    return memo;
+}
+// The calls that are known to have no type as things stand; null when nobody keeps them.
+static std::unordered_set<std::string>* untyped_object_calls(const SymbolTable& st) {
+    UntypedObjectCallMemo& memo = untyped_object_call_memo();
+    if (!memo.pins || !st.instance_registry()) return nullptr;
+    const std::size_t entries = st.instance_registry()->entries().size();
+    if (memo.pins_seen != *memo.pins || memo.entries_seen != entries) {
+        memo.calls.clear();
+        memo.pins_seen = *memo.pins;
+        memo.entries_seen = entries;
+    }
+    return &memo.calls;
+}
+
 static C6f4bObjectCallMemo& c6f4b_object_call_memo_storage() {
     static thread_local C6f4bObjectCallMemo memo;
     return memo;
@@ -3261,6 +3285,15 @@ std::vector<NonmemberOperatorMemo>& nonmember_operator_memos() {
 
 // See deduce.h. The address test above stays as the in-run guard; this
 // is the per-Compiler one (#291: N inputs behave as N processes).
+UntypedObjectCalls::UntypedObjectCalls(const int& pins) : before_(untyped_object_call_memo().pins) {
+    untyped_object_call_memo().pins = &pins;
+    untyped_object_call_memo().calls.clear();
+}
+UntypedObjectCalls::~UntypedObjectCalls() {
+    untyped_object_call_memo().pins = before_;
+    untyped_object_call_memo().calls.clear();
+}
+
 void reset_deduce_process_state() {
     C6f4bObjectCallMemo& memo = c6f4b_object_call_memo_storage();
     memo.answers.clear();
@@ -8532,7 +8565,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     auto hit = memo.find(memo_key);
                     if (hit != memo.end()) return deep_copy(*hit->second);
                 }
-                if (var) {
+                const auto* const untyped = var && memo_ok ? untyped_object_calls(st) : nullptr;
+                if (var && !(untyped && untyped->count(memo_key))) {
+                    const long cuts = cut_evaluation_count();
                     std::vector<const Node*> call_args;
                     for (const auto& c : expr.children[1]->children) {
                         call_args.push_back(c.get());
@@ -8548,6 +8583,10 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                             return ret;
                         }
                     }
+                    // What was asked on the way may have filed an instance.
+                    const std::size_t entries = st.instance_registry() ? st.instance_registry()->entries().size() : 0;
+                    if (untyped && cuts == cut_evaluation_count() && untyped_object_call_memo().entries_seen == entries)
+                        if (auto* const calls = untyped_object_calls(st)) calls->insert(memo_key);
                 }
             }
             // A call through a conversion function of the object ([over.call.object]/2).

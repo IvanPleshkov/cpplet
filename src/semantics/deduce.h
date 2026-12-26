@@ -587,6 +587,20 @@ NodePtr std_comparison_category_type(SymbolTable& st, bool partial,
 // `run_pipeline`, beside the other process-state resets.
 void reset_deduce_process_state();
 
+// While one exists, `infer_type` remembers which calls of an object (`std::ranges::min(v)`) have no
+// type yet, until an instance is filed or `pins`, the calls the walk has bound, changes: each mention
+// of `auto r = std::ranges::min(v);` asks again, several times.
+class UntypedObjectCalls {
+public:
+    explicit UntypedObjectCalls(const int& pins);
+    ~UntypedObjectCalls();
+    UntypedObjectCalls(const UntypedObjectCalls&) = delete;
+    UntypedObjectCalls& operator=(const UntypedObjectCalls&) = delete;
+
+private:
+    const int* before_;
+};
+
 // Appends the structure of `t` to `out`: kinds, names, values and the
 // declarations the names are pinned to. Equal strings, equal trees.
 void append_node_shape(const Node& t, std::string& out);
