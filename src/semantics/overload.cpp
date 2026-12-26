@@ -10505,6 +10505,18 @@ int rank_template_candidate(const Declaration& cand,
     return total;
 }
 
+// Whether a member template is that of the pattern of a class template: it is
+// called through an object whose class is not known before the caller is
+// instantiated, which then picks again, from the class. An instance made of
+// the pattern has no arguments for the parameters of the class.
+bool member_of_class_pattern(const Declaration& tmpl) {
+    const Scope* s = tmpl.owning_scope;
+    while (s && s->kind == ScopeKind::TemplateParams) s = s->parent;
+    const Declaration* const cls = s && s->kind == ScopeKind::Class ? s->owning_decl : nullptr;
+    return cls && (cls->is_template || cls->template_decl_node)
+        && std::find(cls->hidden_friends.begin(), cls->hidden_friends.end(), &tmpl) == cls->hidden_friends.end();
+}
+
 // Materialise a PickResult into a concrete Declaration. If the pick
 // is already concrete, returns it as-is. If it's a template win,
 // triggers on-demand instantiation and returns the resulting
@@ -10529,7 +10541,8 @@ const Declaration* materialise_pick(PickResult& pick,
         // us, so a dependent key reaching `materialize_one` can be the
         // internal-invariant assertion it now is.
         if (request_key_is_dependent(pick.template_mapping,
-                                     pick.template_pack_mapping)) {
+                                     pick.template_pack_mapping)
+            || member_of_class_pattern(*pick.template_decl)) {
             return nullptr;
         }
         return instantiate_on_demand(
@@ -10677,7 +10690,8 @@ const Declaration* materialise_pick_with_outer(
         // it does not make the picked member template's own deduced
         // arguments concrete.
         if (request_key_is_dependent(pick.template_mapping,
-                                     pick.template_pack_mapping)) {
+                                     pick.template_pack_mapping)
+            || (!outer_class_inst && member_of_class_pattern(*pick.template_decl))) {
             return nullptr;
         }
         return instantiate_on_demand(
