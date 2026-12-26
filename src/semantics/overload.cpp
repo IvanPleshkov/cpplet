@@ -12538,12 +12538,15 @@ bool list_exceeds_elements(const Node& list, const Node& body, SymbolTable& st, 
 
 // The constructor of a class that arguments of these types select ([over.match.ctor]), the implicit
 // copy and move constructors among the candidates. `Unknown`: the ranker does not model them all.
+constexpr const char* kDeletedElementCopy = "the constructor that copies a braced argument is deleted";
+
 struct ConstructorChoice {
     enum class Result { Unknown, None, Refused, Found };   // Refused: an ambiguity, a deleted or barred one
     Result result = Result::Unknown;
     const Declaration* constructor = nullptr;   // null for `Found`: an implicit one
     bool implicit_move = false;
     bool converted = false;   // by a conversion function of the argument first
+    bool deleted = false;     // with `Refused`
     PickResult pick;
 };
 // What a conversion function of an argument of another class makes for a new object of the class `cls`:
@@ -12764,7 +12767,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
                                                                   scope, /*copy_init=*/true, nullptr);
                 if (copy.result == ConstructorChoice::Result::None) return ListConversion{};
                 if (copy.result == ConstructorChoice::Result::Refused)
-                    result.error = "the constructor that copies a braced argument is deleted, private or ambiguous";
+                    result.error = copy.deleted ? kDeletedElementCopy
+                        : "the constructor that copies a braced argument is private or ambiguous";
             }
         }
         if (from && result.rank != kRankIncompat && !made && !verdict_is_closure_class(from)) {
@@ -31617,6 +31621,7 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
             && class_of(*ctor_param_type_at(*winner, 0), winner->owning_scope) == &cls;
         out.result = gcc_takes_it ? Result::Found : Result::Refused;
         out.converted = gcc_takes_it;
+        out.deleted = !gcc_takes_it && winner->is_deleted;
         return out;
     }
     // GCC copies the object for `C(...)`, Clang does not.
@@ -38726,6 +38731,8 @@ const char* array_initialization_error(const Node& argument, const Node& target,
         return nullptr;
     const ListConversion seq = list_conversion(argument, target, st, scope, scope, st.instance_registry());
     if (!seq.known) return nullptr;
+    // The copies of an array's elements are judged one by one, each at its own place.
+    if (seq.error == kDeletedElementCopy) return nullptr;
     if (seq.error) return seq.error;
     return seq.rank == kRankIncompat ? "array element cannot be initialized from its initializer list" : nullptr;
 }
