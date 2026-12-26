@@ -3,6 +3,7 @@
 #include "lexer/token.h"
 #include "parser/ast.h"
 #include "semantics/aggregate.h"
+#include "semantics/apply_ctad.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/ast_layout.h"
 #include "semantics/bind_capture_types.h"
@@ -1210,6 +1211,15 @@ private:
         if (e.children.size() <= at || !e.children[at]) return false;
         const Node& target = *e.children[at];
         const Node* const init = e.children.size() > at + 1 ? e.children[at + 1].get() : nullptr;
+        // `new C(x)` for a class template `C` ([expr.new]/2, [dcl.type.class.deduct]/1).
+        if (const Node* const named = ast_helpers::peel_cv(&target);
+            named && (named->kind == NodeKind::NameRef || named->kind == NodeKind::QualifiedName)
+            && semantics::is_undeduced_class(*named, scope_)) {
+            auto args = init ? deep_copy(*init) : std::make_unique<Node>();
+            if (!init) args->kind = NodeKind::ArgList;
+            return (args->kind == NodeKind::ArgList || args->kind == NodeKind::InitList)
+                && construction_refused(*named, std::move(args));
+        }
         const TypeView to = view(target);
         if (to.ref != TypeView::None || to.kind == Kind::Function || to.kind == Kind::Void) return true;
         // The bound is converted to `std::size_t` ([expr.new]/8).

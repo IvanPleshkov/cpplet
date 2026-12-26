@@ -1,0 +1,69 @@
+// `C(x)`, `C{x}` and `new C(x)` for a class template `C` deduce the class from the constructors, the deduction
+// guides, the class itself and the elements of an aggregate ([over.match.class.deduct]/1). Where none of them
+// takes the arguments, or the class that is deduced is not made from them, the expression is ill-formed.
+#include <initializer_list>
+template <class T> T&& dv() noexcept;
+template <class T> struct Keep { using type = T; };
+template <class T> using Keep_t = typename Keep<T>::type;
+struct X {};
+
+template <class T> struct Of { Of(T) {} };
+template <class T> struct Ptr { Ptr() {} explicit Ptr(T*) {} };
+template <class T> struct Held { using pointer = T*; Held() {} explicit Held(Keep_t<pointer>) {} };   // as unique_ptr
+template <class T> struct None { None(int) {} };
+template <class T = X> struct Some { Some(int) {} };
+template <class T> struct Two { Two(T, T) {} Two(int) {} };
+template <class T> struct Agg { T a; int b; };
+template <class T> struct List { List(std::initializer_list<T>) {} List(T, T*) {} };
+template <class T> struct Copy { Copy(T*) {} Copy(const Copy&) = delete; };
+template <class T> requires (sizeof(T) == 1) struct Small { Small(T) {} };
+template <class T, int N> struct Arr { Arr(T (&)[N]) {} };
+template <class... T> struct Pack { Pack(T*...) {} };
+
+template <class T> struct Guided { Guided(T) {} };
+Guided(short) -> Guided<char*>;
+template <class T> struct Led { Led(Keep_t<T>) {} };
+template <class T> Led(T*) -> Led<T*>;
+template <class T> Led(T*, int) -> Led<T>;
+
+template <class... A> concept OfC = requires { Of(dv<A>()...); };
+template <class... A> concept PtrC = requires { Ptr(dv<A>()...); };
+template <class... A> concept PtrL = requires { Ptr{dv<A>()...}; };
+template <class... A> concept PtrN = requires { new Ptr(dv<A>()...); };
+template <class... A> concept HeldC = requires { Held(dv<A>()...); };
+template <class... A> concept NoneC = requires { None(dv<A>()...); };
+template <class... A> concept NoneN = requires { new None(dv<A>()...); };
+template <class... A> concept SomeC = requires { Some(dv<A>()...); };
+template <class... A> concept TwoC = requires { Two(dv<A>()...); };
+template <class... A> concept AggC = requires { Agg(dv<A>()...); };
+template <class... A> concept AggL = requires { Agg{dv<A>()...}; };
+template <class... A> concept ListC = requires { List(dv<A>()...); };
+template <class... A> concept CopyC = requires { Copy(dv<A>()...); };
+template <class... A> concept SmallC = requires { Small(dv<A>()...); };
+template <class... A> concept ArrC = requires { Arr(dv<A>()...); };
+template <class... A> concept PackC = requires { Pack(dv<A>()...); };
+template <class... A> concept GuidedC = requires { Guided(dv<A>()...); };
+template <class... A> concept LedC = requires { Led(dv<A>()...); };
+
+template <class A> auto pick(int) -> decltype(Ptr(dv<A>()), 1);
+template <class A> char pick(long);
+template <class A> constexpr bool Picked = sizeof(pick<A>(0)) == sizeof(int);
+
+int main() {
+    if (!OfC<int> || !OfC<X&> || OfC<int, int> || !OfC<Of<int>&>) return 50;
+    if (PtrC<int> || !PtrC<int*> || PtrC<X&> || PtrC<decltype(nullptr)> || !PtrC<int (&)[2]>) return 51;
+    if (PtrL<int> || !PtrL<int*> || PtrN<int> || !PtrN<const int*>) return 52;
+    if (HeldC<int*> || !HeldC<Held<int>>) return 53;
+    if (NoneC<int> || NoneN<int> || !SomeC<int> || SomeC<X>) return 54;
+    if (TwoC<int> || !TwoC<int, int> || TwoC<int, char>) return 55;
+    if (!AggC<char, int> || !AggC<char> || AggC<char, int, int> || AggC<char, X>) return 56;
+    if (!AggL<char, int> || AggL<char, int, int>) return 57;
+    if (ListC<int> || !ListC<int, int*> || ListC<int, char*>) return 58;
+    if (CopyC<int> || !CopyC<int*> || CopyC<Copy<int>&>) return 59;
+    if (SmallC<int> || !SmallC<char>) return 60;
+    if (ArrC<int*> || !ArrC<int (&)[3]> || !PackC<int*, X*> || PackC<int*, X>) return 61;
+    if (GuidedC<short> || !GuidedC<int> || !GuidedC<char*>) return 62;
+    if (!LedC<int*> || LedC<int> || LedC<int*, int>) return 63;
+    if (Picked<int> || !Picked<int*>) return 64;
+    return 42;
+}
