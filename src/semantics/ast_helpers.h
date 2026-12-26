@@ -333,6 +333,11 @@ inline bool is_anonymous_member(const Node& m) {
     return body;
 }
 
+// `int : 3;`, which is no member of the class ([class.bit]/2).
+inline bool is_unnamed_bit_field(const Node& m) {
+    return m.kind == NodeKind::BitFieldDecl && m.children.size() == 2;
+}
+
 // A member declared under one of these names is static with or without the
 // keyword ([class.free]/1).
 inline bool names_allocation_function(const Node* name) {

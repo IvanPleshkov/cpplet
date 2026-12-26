@@ -1,0 +1,48 @@
+// [class.prop]/3: the members of a standard-layout class have one access, are of standard-layout types, are all
+// of one class of the hierarchy, and none of its bases is of a type that is at the address of the first member.
+// An anonymous union or struct is a member, with the access of its place ([class.union.anon]/1).
+#define SL(...) __is_standard_layout(__VA_ARGS__)
+struct E {};
+struct E2 {};
+struct A { int a; };
+struct Mixed { int a; private: int b; };
+template <class T> struct Bx { T t; };
+
+struct U1 { union { int a; long b; }; };
+struct U2 : E { union { int a; long b; }; };
+struct U3 : A { union { int x; long y; }; };          // members in two classes
+struct U4 : U1 { int z; };
+struct U5 : A { struct { int x; }; };
+struct U6 { union { int x; Mixed y; }; };             // a member of another layout
+struct U7 { struct { int& r; }; };
+struct U8 { union { int x; Mixed* y; }; };
+struct U9 { int a; private: union { int x; long y; }; };
+class Ua { int a; union { int x; long y; }; };
+class Ub { union { int x; long y; }; public: int a; };
+struct Uc : A { static int q; enum { e }; union V { int s; }; };
+template <class T> struct Ud : Bx<A> { Ud() noexcept = default; union { T x = 1; long y; }; };
+template <class T> struct Ue : Bx<T> { union { int x; long y; }; };
+struct Uf : A { union {}; };
+
+struct F1 : E { E e; };
+struct F2 : E { int a; E e; };
+struct F3 : E { E2 a; E e; };
+struct F4 : E { E* e; };
+struct F5 : E { mutable E e; int a; };
+using T = E;
+struct F6 : E { T e; };
+template <class X> struct F7 : Bx<X> { union { int a; Bx<E> e; }; };
+struct F8 : E { static E s; enum { e }; int a; };
+
+int main() {
+    if (!SL(U1) || !SL(U2) || !SL(U8) || !SL(Ua) || !SL(Uc)) return 50;
+    if (SL(U3) || SL(U4) || SL(U5)) return 51;
+    if (SL(U6) || SL(U7)) return 52;
+    if (SL(U9) || SL(Ub)) return 53;
+    if (SL(Ud<int>) || SL(Ue<int>) || SL(Uf)) return 54;
+    if (SL(F1) || SL(F5) || SL(F6)) return 55;
+    if (!SL(F2) || !SL(F3) || !SL(F4) || !SL(F8)) return 56;
+    if (SL(F7<E>)) return 57;
+    if (__is_aggregate(U9) || __is_aggregate(Ub) || !__is_aggregate(U1) || !__is_aggregate(U3)) return 58;
+    return 42;
+}

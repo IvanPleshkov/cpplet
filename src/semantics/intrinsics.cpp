@@ -1111,16 +1111,23 @@ bool hierarchy_is_abstract(const Declaration* d, SymbolTable& st, bool* waits = 
 // without touching triviality. The two properties are independent, so
 // the trait gets its own model below (#403).
 //
-// Deliberately NOT modelled: [class.prop]/3.7, the M(S) rule that
-// forbids a base class of the same type as the first non-static data
-// member (`struct S : B { B b; int x; };` is not standard-layout). It
-// needs a same-type comparison over member/base types that cpplet's
-// name-shaped traits can't spell reliably, and the shape is rare; the
-// trait stays one-sided (answers a too-permissive `true`) there, as it
-// does for any member type it cannot resolve.
+// The trait stays one-sided (answers a too-permissive `true`) for a
+// member type it cannot resolve.
 
 bool class_is_standard_layout(const Declaration* d, SymbolTable& st,
                               int depth, bool* waits);
+
+// `P` of `P`, `const P` and `P[2][3]`.
+const Node* array_element_behind_cv(const Node& type_node) {
+    const Node* t = peel_type_alias_global(&type_node);
+    for (int i = 0; t && i < 16; ++i) {
+        const bool cv = t->kind == NodeKind::QualifiedType
+            && (t->keyword_id == KeywordId::Const || t->keyword_id == KeywordId::Volatile);
+        if ((!cv && t->kind != NodeKind::ArrayType) || t->children.empty()) break;
+        t = peel_type_alias_global(t->children[0].get());
+    }
+    return t;
+}
 
 // Is `type_node` — as spelled in a member declaration — a standard-layout
 // type? Scalars, pointers and enums are; arrays are iff their element is;
@@ -1128,20 +1135,8 @@ bool class_is_standard_layout(const Declaration* d, SymbolTable& st,
 bool type_is_standard_layout(const Node& type_node, SymbolTable& st, const Scope* scope,
                              int depth, bool* waits) {
     if (depth > 16) return true;
-    const Node* t = peel_type_alias_global(&type_node);
-    // Strip cv and descend through array levels: `const P arr[3]` is
-    // standard-layout exactly when `P` is.
-    for (int i = 0; t && i < 16; ++i) {
-        if (t->kind == NodeKind::QualifiedType && !t->children.empty()
-            && (t->keyword_id == KeywordId::Const
-                 || t->keyword_id == KeywordId::Volatile)) {
-            t = peel_type_alias_global(t->children[0].get());
-        } else if (t->kind == NodeKind::ArrayType && !t->children.empty()) {
-            t = peel_type_alias_global(t->children[0].get());
-        } else {
-            break;
-        }
-    }
+    // `const P arr[3]` is standard-layout exactly when `P` is.
+    const Node* const t = array_element_behind_cv(type_node);
     if (!t) return true;
     if (t->kind == NodeKind::ReferenceType) return false;
     ClassFlavour cf = classify_made(*t, st, scope, waits);
@@ -1154,6 +1149,60 @@ bool type_is_standard_layout(const Node& type_node, SymbolTable& st, const Scope
     return true;
 }
 
+// A non-static data member of a class in the order of declaration: `type`, or the body of an anonymous
+// union or struct. An unnamed bit-field is no member ([class.bit]/2).
+struct LayoutMember {
+    const Node* type = nullptr;
+    const Node* anonymous = nullptr;
+    KeywordId access = KeywordId::Public;
+};
+
+std::vector<LayoutMember> layout_members(const Node& class_body) {
+    std::vector<LayoutMember> out;
+    KeywordId access = default_member_access(class_body);
+    for (const auto& c : class_body.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::AccessSpec) {
+            access = c->keyword_id;
+        } else if (ast_helpers::is_anonymous_member(*c)) {
+            for (const auto& body : c->children)
+                if (body && body->kind == NodeKind::ClassBody) out.push_back({nullptr, body.get(), access});
+        } else if (const Node* const m = ast_helpers::nonstatic_data_member(c.get());
+                   m && !ast_helpers::is_unnamed_bit_field(*m)) {
+            out.push_back({m->children.empty() ? nullptr : m->children[0].get(), nullptr, access});
+        }
+    }
+    return out;
+}
+
+// [class.prop]/3.1, /3.3: the members have one access and are of standard-layout types, no references.
+bool members_are_standard_layout(const Node& class_body, SymbolTable& st, const Scope* scope, int depth, bool* waits) {
+    const std::vector<LayoutMember> members = layout_members(class_body);
+    return std::all_of(members.begin(), members.end(), [&](const LayoutMember& m) {
+        return m.access == members.front().access
+            && (m.anonymous ? members_are_standard_layout(*m.anonymous, st, scope, depth, waits)
+                            : !m.type || type_is_standard_layout(*m.type, st, scope, depth, waits)); });
+}
+
+// The classes among the types M(S) of [class.prop]/3.7, which are at the address of an object of the class
+// with this body: the type of the first member, of each member of a union, and what is first in those.
+void collect_types_at_the_start(const Node& class_body, SymbolTable& st, const Scope* scope, int depth, bool* waits,
+                                std::vector<const Declaration*>& out) {
+    if (depth > 16) return;
+    for (const LayoutMember& m : layout_members(class_body)) {
+        const Node* const t = m.type ? array_element_behind_cv(*m.type) : nullptr;
+        if (m.anonymous) {
+            collect_types_at_the_start(*m.anonymous, st, scope, depth + 1, waits, out);
+        } else if (t && t->kind != NodeKind::ReferenceType) {
+            const ClassFlavour cf = classify_made(*t, st, scope, waits);
+            if (cf.decl) out.push_back(cf.decl);
+            if (const Node* const body = class_body_of(cf.decl))
+                collect_types_at_the_start(*body, st, cf.decl->introduced_scope, depth + 1, waits, out);
+        }
+        if (class_body.keyword_id != KeywordId::Union) return;
+    }
+}
+
 // Number of classes in `d`'s hierarchy that declare at least one
 // non-static data member. [class.prop]/3.6 requires all non-static data
 // members to be declared in the SAME class, so more than one carrier
@@ -1163,7 +1212,7 @@ std::size_t count_data_carriers(const Declaration* d, SymbolTable& st, int depth
     if (!d || depth > 16) return 0;
     std::size_t n = 0;
     if (const Node* body = class_body_of(d)) {
-        if (count_own_fields(*body) > 0) n = 1;
+        if (count_own_fields(*body) > 0 || !layout_members(*body).empty()) n = 1;
     }
     for (const Declaration* base : bases_made(*d, st, nullptr)) {
         n += count_data_carriers(base, st, depth + 1);
@@ -2385,18 +2434,14 @@ bool class_is_standard_layout(const Declaration* d, SymbolTable& st,
         }
     }
 
-    // 3.3 — all non-static data members share one access level, and
-    // 3.1 — none of them is a reference or a non-standard-layout type.
-    std::vector<DataMember> members;
-    collect_data_members(*body, members);
-    for (const DataMember& m : members) {
-        if (m.access != members.front().access) return false;
-        if (!m.decl || m.decl->children.empty() || !m.decl->children[0]) {
-            continue;
-        }
-        if (!type_is_standard_layout(*m.decl->children[0], st, d->introduced_scope, depth, waits)) {
-            return false;
-        }
+    if (!members_are_standard_layout(*body, st, d->introduced_scope, depth, waits)) return false;
+
+    // 3.7 — no base is of a type that is at the address of the first member: the two would share it.
+    if (!bases.empty()) {
+        std::vector<const Declaration*> at_start;
+        collect_types_at_the_start(*body, st, d->introduced_scope, depth, waits, at_start);
+        for (const Declaration* const b : bases)
+            if (!b->template_decl_node && std::find(at_start.begin(), at_start.end(), b) != at_start.end()) return false;
     }
 
     // 3.4 — every base class is itself standard-layout, and 3.6 — the
