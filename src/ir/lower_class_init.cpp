@@ -4786,7 +4786,9 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
             const bool same = rt
                 && (dst->kind == TypeKind::Struct
                         ? rt->kind == TypeKind::Struct && rt->class_def == dst->class_def
-                        : rt->kind == TypeKind::Pointer && same_scalar_type(rt, dst));   // `operator U*&()` too
+                        : dst->kind == TypeKind::Pointer   // `operator U*&()` too
+                              ? rt->kind == TypeKind::Pointer && same_scalar_type(rt, dst)
+                              : conversion_yields_exactly(f, dst, dst_bt));
             if (!same) continue;
         }
         if (dbg) std::fprintf(stderr, "[conv-tmpl]   instantiated -> %p\n", (const void*)f);
