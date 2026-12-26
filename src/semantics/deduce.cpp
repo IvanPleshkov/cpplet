@@ -1703,6 +1703,20 @@ bool type_contains_auto_anchor(const Node& t) {
     }
     return false;
 }
+
+bool type_awaits_arguments(const Node& type, SymbolTable& st, const Scope* scope, int depth) {
+    const bool name = type.kind == NodeKind::NameRef || type.kind == NodeKind::QualifiedName;
+    // `using V = Bx<V>;` in a class names the `V` outside, which the lookup from here does not find.
+    const Node* const named = name && depth < 16
+        ? peel_type_alias_chain(&type, st, scope, st.instance_registry()) : nullptr;
+    const Node& t = named ? *named : type;
+    if (t.kind == NodeKind::DecltypeExpr || t.keyword_id == KeywordId::Auto) return true;
+    return std::any_of(t.children.begin(), t.children.end(), [&](const NodePtr& c) {
+        // A part of `n::C<X>` is no name of this scope.
+        return c && !(t.kind == NodeKind::QualifiedName && c->kind == NodeKind::NameRef)
+            && type_awaits_arguments(*c, st, scope, depth + 1);
+    });
+}
 namespace {
 
 bool type_mentions_dependent(const Node& n) {

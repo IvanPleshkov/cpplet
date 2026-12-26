@@ -1,0 +1,31 @@
+// `using path = fs::path;`, `using V = Bx<::V>;`: the name within the alias is another one than the
+// alias, which a lookup in the class finds again.
+namespace fs { struct path { int v; }; }
+template <class T> struct Bx { T t; };
+struct V { int v; };
+struct S {
+    using path = fs::path;
+    using V = Bx<::V>;
+    int one() { path q{42}; path r[1] = {q}; return r[0].v; }
+    int two() { V q{{42}}; V r[1] = {q}; return r[0].t.v; }
+};
+namespace n { template <class T> struct By { T t; }; }
+struct By {
+    using type = n::By<int>;
+    using twice = n::By<n::By<int>>;
+};
+struct P { using type = int; };
+template <class T> struct M { using type = typename T::type; };
+
+int main() {
+    if (S().one() != 42) return 50;
+    if (S().two() != 42) return 51;
+    By::type a{42};
+    By::type b[1] = {a};
+    By::twice c{b[0]};
+    if (c.t.t != 42) return 52;
+    M<P>::type x = 42;
+    M<P>::type y[1] = {x};
+    if (y[0] != 42) return 53;
+    return 42;
+}

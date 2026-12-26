@@ -12381,7 +12381,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
         NodePtr source = literal_to_array ? string_literal_array_type(arg)
                                           : infer_operand_type(arg, st, scope, registry);
         // `[&] { return a; }()` with a parameter `auto a` has a type in an instance.
-        if (!source || type_contains_auto_anchor(*source) || tree_has_dependent_name_ref(*source))
+        if (!source || type_awaits_arguments(*source, st, scope) || tree_has_dependent_name_ref(*source))
             return unknown;
         const Node* a = source.get();
         const Node* p = &param;

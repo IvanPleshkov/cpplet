@@ -152,7 +152,8 @@ private:
     // `written_in`: where `type` is written, null for `s`.
     void initialise(const Node* type, const Node* from, const Scope* s, bool copy, bool cast = false,
                     const Scope* written_in = nullptr) {
-        if (!type || !from || !is_scalar(type, written_in ? written_in : s)) return;
+        if (!type || !from || !is_scalar(type, written_in ? written_in : s)
+            || type_awaits_arguments(*type, st_, written_in ? written_in : s)) return;
         // `long n(m);`, `long n{m};`, `new long(m)`
         bool braced = false;
         while (from->kind == NodeKind::ArgList || from->kind == NodeKind::InitList
@@ -168,7 +169,7 @@ private:
             return report(*from, "a string literal", *type);
         const NodePtr of = probed_operand_type(*from, st_, s);
         const Node* const bare = of ? unwrap(*of) : nullptr;
-        if (!bare || tree_has_dependent_name_ref(*bare)) return;
+        if (!bare || tree_has_dependent_name_ref(*bare) || type_awaits_arguments(*bare, st_, s)) return;
         const Declaration* const cls = class_instance_for_type(*bare, st_, s, st_.instance_registry());
         const bool object = cls && cls->ast_node && cls->ast_node->kind != NodeKind::EnumDecl;
         // A closure's conversion to a pointer to a function is no declared member.

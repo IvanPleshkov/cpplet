@@ -1,0 +1,38 @@
+// The type of `decltype(a) v` in a generic lambda is there with the call: no check may judge it before.
+struct M { int v; operator int() const { return v; } };
+struct Pair { int p, q; };
+struct Sum { int k; Sum(int x, int y) : k(x + y) { } };
+enum class E { a = 7 };
+int read(int x) { return x; }
+int first(int (&&x)[2]) { return x[0]; }
+int whole(Pair x) { return x.p + x.q; }
+template <class T> struct Box { T v; };
+template <class T> int in_a_template(T t) {
+    return [=](auto b) { decltype(t) n = b; int w = n; return w; }(t);
+}
+
+int main() {
+    int k = 5;
+    if ([](auto a) { decltype(a) v = a; int w = v; return w; }(42) != 42) return 50;
+    if ([](auto& a) { decltype(a) v = a; int w = v; v = 6; return w; }(k) != 5 || k != 6) return 51;
+    if ([](auto&& a) { decltype(a) v = a; int w; w = v; return w; }(k) != 6) return 52;
+    if ([](auto* a) { decltype(*a) v = *a; decltype(a) p = &v; int* q = p; return *q; }(&k) != 6) return 53;
+    if ([](auto a) { decltype(a.v + 1) v = a.v; int w = v; return w; }(M{4}) != 4) return 54;
+    if ([](auto a) { decltype(a) v = a; int w = v; return w; }(M{4}) != 4) return 55;
+    if ([](auto a) { using T = decltype(a); T v[2] = {a, a}; int w = v[1]; const T* p = v; const int* q = p; return w + *q; }(4) != 8) return 56;
+    if ([](auto a) -> int { decltype(a) v = a; return v; }(4) != 4) return 57;
+    if ([](auto a) { decltype(a) v = a; return read(v); }(4) != 4) return 58;
+    if ([]<class T>(T a) { decltype(a) v = a; T w = v; int x = w; return x; }(4) != 4) return 59;
+    if ([](auto... a) { decltype((0 + ... + a)) v = (0 + ... + a); int w = v; return w; }(1, 2) != 3) return 60;
+    if ([](auto a) { return [=] { decltype(a) v = a; int w = v; return w; }(); }(4) != 4) return 61;
+    if ([](auto a) { struct L { decltype(a) v; }; L l{a}; int w = l.v; return w; }(4) != 4) return 62;
+    if ([](auto a) { decltype(a) v = a; E e = v; return (int)e; }(E::a) != 7) return 63;
+    if ([](auto f) { decltype(f) g = f; int (*p)(int) = g; return p(4); }(read) != 4) return 64;
+    if ([](auto a) { int n = 4; decltype(a) p = &n; int* q; q = p; return *q; }((int*)nullptr) != 4) return 65;
+    if ([](auto a) { Box<decltype(a)> b{a}; auto c = b; int w = c.v; return w; }(4) != 4) return 66;
+    if (in_a_template(4) != 4) return 67;
+    if ([](auto a) { decltype(a) n = a; int c[2] = {n, 42}; return c[0] + c[1]; }(1) != 43) return 68;
+    if ([](auto a) { decltype(a) n = a; Pair c = {n, 1}; return c.p + whole({n, n}); }(2) != 6) return 69;
+    if ([](auto a) { decltype(a) n = a; Sum c = {n, 1}; return c.k + first({n, n}); }(2) != 5) return 70;
+    return 42;
+}

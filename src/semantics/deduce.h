@@ -98,6 +98,15 @@ const Declaration* class_declaration_of_type(const Node& t, SymbolTable& st,
 // yet (an undeduced return read back as an expression's type).
 bool type_contains_auto_anchor(const Node& t);
 
+// Is a `decltype` or an `auto` in the type that nothing has replaced? In the body of a generic lambda
+// the type of `decltype(a) v` is not there before the call.
+bool type_awaits_arguments(const Node& type, SymbolTable& st, const Scope* scope, int depth = 0);
+
+// The pointer to function a captureless closure of the type `type` converts to; null for any other
+// type, and for a generic closure.
+NodePtr closure_pointer_type(const Node& type, const Node& src, SymbolTable& st, const Scope* scope,
+                             const InstanceRegistry* registry);
+
 // The type of the function `function` declares, or null; `at` gives the locations.
 NodePtr function_type_of(const Declaration& function, const Node& at);
 
