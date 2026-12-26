@@ -15364,9 +15364,10 @@ bool deduce_template_args(const Node& template_decl,
     // conversion function of the argument's, a deleted or ambiguous best
     // refusing), so a candidate whose parameter the argument cannot
     // reach stays out.
-    auto non_deduced_user_conversion = [&](const Node& param_type,
-                                           const Node& arg_type,
-                                           bool arg_is_lvalue) {
+    const Scope* param_scope = st.scope_for(&template_decl);
+    if (!param_scope) param_scope = scope;
+    auto non_deduced_conversion = [&](const Node& param_type, const Node& arg_type, bool arg_is_lvalue,
+                                      const Node& arg) {
         if (mentions_deducible(param_type)) return false;
         const Node* p = &param_type;
         bool p_ref = false, p_rvalue = false, p_const = false;
@@ -15408,7 +15409,16 @@ bool deduce_template_args(const Node& template_decl,
         };
         const Declaration* to_cls = class_decl_of(*p);
         const Declaration* from_cls = class_decl_of(*a);
-        if (!to_cls && !from_cls) return false;
+        // `nullptr` at `int*`, `int*` at `const void*`: a standard conversion.
+        const auto converts = [&](const Node& type, refbind::Category category) {
+            return argument_standard_rank(type, param_type, category, st, scope, param_scope) >= 0;
+        };
+        if (!to_cls && !from_cls) {
+            if (converts(arg_type, arg_is_lvalue ? refbind::Category::LValue : refbind::Category::PRValue)) return true;
+            if (!ast_helpers::is_zero_literal(arg)) return false;
+            const NodePtr null = make_builtin(KeywordId::Nullptr, arg);
+            return converts(*null, refbind::Category::PRValue);
+        }
         // The standard derived-to-base conversion ([over.best.ics]/6) —
         // a `Z2 : Z` argument at a `Z` / `const Z&` parameter — under
         // the reference-binding rules of [dcl.init.ref]/5: an rvalue
@@ -15497,8 +15507,6 @@ bool deduce_template_args(const Node& template_decl,
             names.insert(n.text);
         for (const auto& child : n.children) if (child) self(self, *child, names);
     };
-    const Scope* param_scope = st.scope_for(&template_decl);
-    if (!param_scope) param_scope = scope;
     auto list_element_pattern = [&](const Node& parameter,
                                     const Node** core) -> const Node* {
         *core = nullptr;
@@ -15729,8 +15737,7 @@ bool deduce_template_args(const Node& template_decl,
                              &position_packs)
             || !merge_deductions(position_mapping)
             || !merge_pack_deductions(position_packs)) {
-            if (non_deduced_user_conversion(param_type, *inferred,
-                                            arg_is_lvalue)
+            if (non_deduced_conversion(param_type, *inferred, arg_is_lvalue, *call_args.children[i])
                 || all_given_explicitly(param_type)) {
                 continue;
             }
@@ -15780,10 +15787,10 @@ bool deduce_template_args(const Node& template_decl,
                 || !merge_deductions(position_mapping)
                 || !merge_pack_deductions(position_packs)) {
                 const Node& targ = *call_args.children[tail_arg_base + k];
-                if (non_deduced_user_conversion(
+                if (non_deduced_conversion(
                         param_type, *inferred,
                         arg_is_lvalue_for_deduction(targ, *inferred, st,
-                                                    scope))) {
+                                                    scope), targ)) {
                     continue;
                 }
                 return false;

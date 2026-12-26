@@ -1,0 +1,44 @@
+// A parameter that names no template parameter takes any implicit conversion
+// ([temp.deduct.call]/6), the null pointer constants among them.
+struct Base { int b; };
+struct Derived : Base { int d; };
+enum Small { one = 1 };
+int twice(int n) { return 2 * n; }
+
+struct S {
+    int which = 0, v = 0;
+    template <class D> S(const int* p, D d) : which(1), v(static_cast<int>(d) + (p ? *p : 0)) {}
+    template <class D> S(decltype(nullptr), D d, int) : which(2), v(static_cast<int>(d)) {}
+    template <class D> S(D d, bool flag, long n, double x) : which(3), v(static_cast<int>(d + flag + n + x)) {}
+    template <class D> S(int (*f)(int), D* d) : which(4), v(f(*d)) {}
+    template <class D> S(const Base* p, D d, char) : which(5), v(p->b + static_cast<int>(d)) {}
+    template <class D> S(int Base::* m, D d) : which(6), v(m ? 0 : static_cast<int>(d)) {}
+};
+struct Member { S s; Member(int* p) : s(p, 2) {} };
+S made(int* p) { return {p, 5L}; }
+
+int main() {
+    int n = 40;
+    long l = 2;
+    S a(&n, l);
+    if (a.which != 1 || a.v != 42) return 50;
+    S b(nullptr, 42, 0);
+    if (b.which != 2 || b.v != 42) return 51;
+    S c(1, &n, one, 3);
+    if (c.which != 3 || c.v != 6) return 52;
+    S d(twice, &n);
+    if (d.which != 4 || d.v != 80) return 53;
+    S e([](int k) { return k + 1; }, &n);
+    if (e.which != 4 || e.v != 41) return 54;
+    Derived dd{{30}, 1};
+    S f(&dd, 12.5, 'x');
+    if (f.which != 5 || f.v != 42) return 55;
+    S g(&Base::b, 9);
+    if (g.which != 6 || g.v != 0) return 56;
+    if (Member(&n).s.v != 42) return 57;
+    if (made(&n).v != 45) return 58;
+    S* h = new S(&n, 1);
+    int r = h->v;
+    delete h;
+    return r == 41 ? 42 : 59;
+}
