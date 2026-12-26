@@ -2118,6 +2118,8 @@ static const Declaration* enum_decl_of_type_node(const Node* probe,
                                                  SymbolTable& st,
                                                  const Scope* scope);
 
+bool names_nullptr_type(const Node& t, SymbolTable& st, const Scope* scope);
+
 RefBinding classify_reference_binding(const Node& arg_type,
                                       const Node& referent,
                                       SymbolTable& st,
@@ -2202,6 +2204,9 @@ RefBinding classify_reference_binding(const Node& arg_type,
     if (level == 1 && is_bool_builtin(*y)
         && (x->kind == NodeKind::PointerType || x->kind == NodeKind::MemberPointerType
             || x->kind == NodeKind::ArrayType || x->kind == NodeKind::FunctionType)) return RefBinding::Unrelated;
+    // So is the pointer made of a `std::nullptr_t`.
+    if (level == 1 && (y->kind == NodeKind::PointerType || y->kind == NodeKind::MemberPointerType)
+        && names_nullptr_type(*x, st, scope)) return RefBinding::Unrelated;
     if (x->kind == NodeKind::PointerType || y->kind == NodeKind::PointerType) {
         // An array or a function is no pointer; the pointer it decays to is a new value.
         if (level == 1 && (x->kind == NodeKind::ArrayType || x->kind == NodeKind::FunctionType))
@@ -7307,6 +7312,10 @@ StandardSequence convert_shapes(const TypeShape& from, const TypeShape& to, Symb
         return true;
     };
     if (to.array() || to.function()) return refused();
+    if (from.builtin(KeywordId::Nullptr) && to.pointer()) {   // [conv.ptr]/1
+        s.from_null = true;
+        return viable(kRankConversion, false);
+    }
     if (from.builtin(KeywordId::Nullptr) || to.builtin(KeywordId::Nullptr)) {
         if (from.builtin(KeywordId::Nullptr) && to.builtin(KeywordId::Nullptr)) return viable(kRankExact, true);
         if (!to.pointer() && !to.pointer_to_member()) return s;
@@ -7566,7 +7575,8 @@ int compare_standard_sequences(const StandardSequence& a, const StandardSequence
     const bool similar = similar_shapes(a.yields, b.yields, st);
     if (similar && !a.from_null) {                             // /3.2.5
         const std::size_t first = a.yields.inner();
-        if (!same_inner_cv(a.yields, b.yields, first)) {
+        // From a `std::nullptr_t` there is no qualification conversion ([conv.ptr]/1).
+        if (!(a.from_null && b.from_null) && !same_inner_cv(a.yields, b.yields, first)) {
             if (qualification_converts(a.yields, b.yields, first)) return -1;
             if (qualification_converts(b.yields, a.yields, first)) return 1;
             return 0;

@@ -1,0 +1,53 @@
+// A `std::nullptr_t` converts to a pointer, a new value that a reference to one binds as a temporary:
+// `int*&&` is better than `int* const&` ([over.ics.rank]/3.2.3), `int*` no better than `const int*`
+// ([conv.ptr]/1: no qualification conversion), and `const int*&` is not viable ([dcl.init.ref]/5).
+int a(int*&&) { return 1; }
+int a(int* const&) { return 2; }
+int a(int* const&&) { return 3; }
+int a(const int*&) { return 5; }
+int b(int*&&) { return 1; }
+int b(int* const&) { return 2; }
+int d(int* const&) { return 2; }
+int d(int* const&&) { return 3; }
+int e(int*&&) { return 1; }
+int e(int* const&&) { return 3; }
+int g(int*&&) { return 1; }
+int g(const int* const&) { return 2; }
+int h(const int*&) { return 5; }
+int h(void* const&) { return 6; }
+
+void s(int* const&);
+void s(const int* const&);
+void t(int*&&);
+void t(const int*&&);
+void u(int*);
+void u(const int*);
+template <class T> T declval() noexcept;
+template <class T> concept calls_s = requires { s(declval<T>()); };
+template <class T> concept calls_t = requires { t(declval<T>()); };
+template <class T> concept calls_u = requires { u(declval<T>()); };
+template <class T> concept calls_h = requires { h(declval<T>()); };
+
+using null = decltype(nullptr);
+null made() { return nullptr; }
+template <class T> int via(T&& x) { return a(static_cast<T&&>(x)); }
+
+int main() {
+    null n = nullptr;
+    const null c = nullptr;
+    if (a(nullptr) != 1 || a(made()) != 1) return 50;
+    if (a(n) != 1 || a(c) != 1) return 51;
+    if (a(static_cast<null&&>(n)) != 1) return 52;
+    if (via(nullptr) != 1 || via(n) != 1) return 53;
+    if (b(n) != 1 || b(nullptr) != 1) return 54;
+    if (d(n) != 3 || d(nullptr) != 3) return 55;
+    if (e(n) != 1 || e(static_cast<null&&>(n)) != 1) return 56;
+    if (g(n) != 1 || g(nullptr) != 1) return 57;
+    if (h(n) != 6 || !calls_h<null&>) return 58;
+    if (calls_s<null&> || calls_s<const null&> || calls_s<null>) return 59;
+    if (calls_t<null&> || calls_t<const null&>) return 60;
+    if (calls_u<null&> || calls_u<null>) return 61;
+    int* p = nullptr;
+    if (!requires { s(p); } || !requires { u(p); }) return 62;
+    return 42;
+}
