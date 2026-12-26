@@ -1,0 +1,86 @@
+// [dcl.ambig.res]/1, /3: what can be a parameter-declaration is one, in a block too. The
+// list was read as the arguments of an object when an entry was `int*& q`, `int (&q)[2]`,
+// `int(k)` or `...`.
+struct T { int v; };
+
+int reference_to_pointer(int*& q) { return *q; }
+int array(int (&q)[2]) { return q[0] + q[1]; }
+int function(int q(int)) { return q(40); }
+int two(int k, int l) { return k * 10 + l; }
+int variadic(int k, ...) { return k; }
+int class_array(T (&q)[2], int k) { return q[1].v + k; }
+int class_array_alone(T (&q)[2]) { return q[0].v; }
+int class_rvalue(T (&&q)[2]) { return q[1].v; }
+T made(int k) { return T{k}; }
+int*& same(int*& q) { return q; }
+int plus_two(int k) { return k + 2; }
+
+namespace n {
+int one(int(k));
+T of_class(int(k)), again(int(k), int);
+}
+int n::one(int k) { return k + 1; }
+T n::of_class(int k) { return T{k + 2}; }
+T n::again(int k, int l) { return T{k + l}; }
+
+int main() {
+    int a = 7;
+    int* p = &a;
+    int m[2] = {3, 4};
+    T t[2] = {{5}, {6}};
+    {
+        int reference_to_pointer(int*& q);
+        if (reference_to_pointer(p) != 7) return 50;
+        extern int*& same(int*&);
+        if (&same(p) != &p) return 51;
+    }
+    {
+        int array(int (&q)[2]);
+        if (array(m) != 7) return 52;
+    }
+    {
+        int array(int (&)[2]);
+        int function(int(int));
+        if (array(m) != 7 || function(plus_two) != 42) return 53;
+    }
+    {
+        int plus_two(int(k)), two(int(k), int(l));
+        if (plus_two(1) != 3 || two(1, 2) != 12) return 54;
+    }
+    {
+        int two(int(k), int), variadic(int, ...);
+        if (two(3, 4) != 34 || variadic(8, 9) != 8) return 55;
+    }
+    {
+        int variadic(int k...);
+        int two(int, int(k));
+        if (two(5, 6) != 56 || variadic(9, 1) != 9) return 56;
+    }
+    {
+        int class_array(T (&q)[2], int k), class_array_alone(T (&q)[2]);
+        if (class_array(t, 1) != 7 || class_array_alone(t) != 5) return 57;
+        int class_rvalue(T (&&q)[2]);
+        if (class_rvalue({{1}, {2}}) != 2) return 58;
+    }
+    {
+        double d = 1.5;
+        T made(int(d));
+        if (made(11).v != 11) return 59;
+    }
+    if (n::one(1) != 2 || n::of_class(1).v != 3 || n::again(1, 2).v != 3) return 60;
+
+    // These are objects: an entry is no parameter.
+    struct O {
+        int v;
+        O(int k) : v(k) {}
+        O(int k, int l) : v(k * 10 + l) {}
+    };
+    double d = 4.5;
+    O sum(int(d) + 1), both(int(d), a), literal(int(d), 2), grouped((int(d))), element(int(m[0]) - 1);
+    if (sum.v != 5 || both.v != 47 || literal.v != 42 || grouped.v != 4 || element.v != 2) return 61;
+    O product(a * m[1]), mask(a & m[0]);
+    if (product.v != 28 || mask.v != 3) return 62;
+    int product_of_call = a * plus_two(int(d));
+    if (product_of_call != 42) return 63;
+    return 42;
+}

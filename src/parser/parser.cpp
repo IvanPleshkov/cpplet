@@ -1073,6 +1073,50 @@ bool follows_an_operand(const Node* next) {
     }
 }
 
+// Is one entry of the list `in` a parameter that no expression can be: `int*& q`,
+// `int (&)[2]`, `T (&&q)[2]`, `int`, `...`? Not `int(k)` or `int(&q)[2]`, which are
+// conversions as well. An entry that begins with a name is left to lookup.
+bool holds_a_parameter(const ChildList& in) {
+    using rules::is_punct;
+    std::vector<const Node*> live;
+    for (const auto& c : in)
+        if (c) live.push_back(c.get());
+    const auto at = [&](std::size_t i) { return i < live.size() ? live[i] : nullptr; };
+    const auto is_operator = [](const Node* n) {
+        return is_punct(n, PunctuatorId::Star) || is_punct(n, PunctuatorId::Amp) || is_punct(n, PunctuatorId::LogicalAnd);
+    };
+    const auto is_cv = [](const Node* n) {
+        return rules::is_kw(n, KeywordId::Const) || rules::is_kw(n, KeywordId::Volatile);
+    };
+    const auto is_type_word = [](const Node* n) {
+        return n && n->kind == NodeKind::TokenKw && rules::is_type_kw(n->keyword_id)
+            && n->keyword_id != KeywordId::Auto;       // `auto(x)` copies
+    };
+    for (std::size_t i = 0; i < live.size(); ++i) {
+        const std::size_t begin = i;
+        for (; is_cv(at(i)) || is_type_word(at(i)); ++i) {}
+        const Node* const next = at(i);
+        const bool ends = !next || is_punct(next, PunctuatorId::Comma);
+        if (i == begin) {
+            if (is_punct(next, PunctuatorId::Ellipsis)) return true;
+            const Node* const group = at(i + 1);
+            if (next && next->kind == NodeKind::TokenId && group && group->kind == NodeKind::ParenGroup
+                && !group->children.empty() && is_punct(group->children[0].get(), PunctuatorId::LogicalAnd)) return true;
+        } else if (i - begin > 1 || ends || is_operator(next) || is_punct(next, PunctuatorId::Ellipsis)
+                   || next->kind == NodeKind::TokenId) {
+            return true;
+        } else if (next->kind == NodeKind::ParenGroup) {
+            bool only_operators = !next->children.empty();
+            for (const auto& c : next->children) only_operators = only_operators && (is_operator(c.get()) || is_cv(c.get()));
+            if (only_operators || holds_a_parameter(next->children)) return true;
+        }
+        // The commas of template arguments part no entries.
+        for (; at(i) && !is_punct(at(i), PunctuatorId::Comma); ++i)
+            if (is_punct(at(i), PunctuatorId::Less)) return false;
+    }
+    return false;
+}
+
 void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                  const Node* next) {
     PrefoldFrame top = std::move(stack.back());
@@ -1628,6 +1672,12 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                     && !hopped_head_in_expression) {
                     decl_context = true;
                 }
+                // `int h(int*& q), g(int, ...);` in a block. A type trait takes types too.
+                if (parent.is_stmt_body && prev_is_name && !hopped_head_in_expression
+                    && (is_type_shape(pre_prev)
+                        || (rules::is_punct(pre_prev, PunctuatorId::Comma) && prev->text.rfind("__", 0) != 0))
+                    && holds_a_parameter(group->children))
+                    decl_context = true;
                 // w60 — a template-id return type BEHIND a `*` / `&`
                 // (`B<int>* f(`, `const V<T>& g(`) is refused above
                 // (the angle skip runs only for an immediate `>`,

@@ -892,6 +892,14 @@ bool is_declaring_call(const Node* n) {
         && is_declarator_shape(n->children[1]->children[0].get());
 }
 
+// `int(&a)[2]`, `T(a)[2]`: the `T(D)` under the subscripts of such a parameter.
+bool is_declaring_conversion(const Node* n) {
+    if (is_declaring_call(n)) return true;
+    return is_call_node(n) && n->children[0]->kind == NodeKind::BuiltinType
+        && n->children[0]->keyword_id != KeywordId::Auto && n->children[1]->children.size() == 1
+        && is_declarator_shape(n->children[1]->children[0].get());
+}
+
 // The TemplateParams scopes of the template heads being registered,
 // outermost first. `register_template_decl` splices such a scope above the
 // entity's own scope only after the entity has been visited, so a lookup
@@ -1217,7 +1225,7 @@ ParenList classify_paren_list(SymbolTable& st, const Node& args,
         } else if (const Node* const base = subscripted(*a)) {
             // `T(a)[2]` can be either, `T[2]` is a type.
             if (is_type_operand(st, base, current)) any_type = true;
-            else if (!is_declaring_call(base) || !is_type_operand(st, base->children[0].get(), current))
+            else if (!is_declaring_conversion(base) || !is_type_operand(st, base->children[0].get(), current))
                 only_params = false;
         } else {
             only_params = false;
@@ -1378,7 +1386,7 @@ bool read_declarator(SymbolTable& st, Scope* current, NodePtr d, NodePtr type,
         } else if (d->kind == NodeKind::CallExpr && d->children.size() == 2
                    && d->children[0] && d->children[1]) {
             Node& list = *d->children[1];
-            if (opens && is_name_node(d->children[0].get())) {
+            if (opens && (is_name_node(d->children[0].get()) || d->children[0]->kind == NodeKind::BuiltinType)) {
                 if (list.kind != NodeKind::ArgList
                     || list.children.size() != 1) return false;
                 opens = false;
@@ -1432,7 +1440,8 @@ bool read_declarator(SymbolTable& st, Scope* current, NodePtr d, NodePtr type,
 // tell. Every argument must be a type or such a "cast" of a type name. In a
 // class the name may still turn out to be a later member (`stands_in_class`):
 // only `void(T)`, which cannot initialize anything, is read there. `int h(T* a);`
-// is folded as a product, `int h(T* a[2]);` as one by `a[2]`. Not for
+// is folded as a product, `int h(T* a[2]);` as one by `a[2]`, `int h(T (&a)[2]);`
+// as a subscript of the cast `T(&a)`. `int h(int(a));` declares a parameter `a`. Not for
 // `S *h(T)`: the parser gives `S (*h)(T)` in a list the same tree.
 //
 // `S h(T(a), T(b));` at namespace scope comes as an initializer too, with the
@@ -1476,7 +1485,11 @@ void reread_cast_as_function_parameter(SymbolTable& st, const Node& parent,
         && decl->children[0]->kind != NodeKind::ReferenceType;
     for (const auto& a : args->children) {
         if (!a) return;
-        if (is_call_node(a.get())
+        const Node* conversion = subscripted(*a);
+        if (!conversion && is_call_node(a.get()) && a->children[0]->kind == NodeKind::BuiltinType) conversion = a.get();
+        if (bare && is_declaring_conversion(conversion)) {
+            if (!is_type_operand(st, conversion->children[0].get(), current)) return;
+        } else if (is_call_node(a.get())
             && a->children[0]->kind == NodeKind::BuiltinType) {
             if ((in_class && a->children[0]->keyword_id != KeywordId::Void)
                 || a->children[1]->children.size() != 1

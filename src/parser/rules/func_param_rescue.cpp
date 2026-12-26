@@ -5,6 +5,12 @@ using namespace rules;
 
 namespace {
 
+// `int(k)`: what can be a parameter-declaration is one, whatever `k` names
+// ([dcl.ambig.res]/1, /3). `auto(k)` is a copy, a parameter `auto` makes a template.
+bool converts_to_built_in(const Node& callee) {
+    return callee.kind == NodeKind::BuiltinType && callee.keyword_id != KeywordId::Auto;
+}
+
 // #3221 — is the group at `i` the parameter clause of a function, whatever
 // lookup says about the names in it? `callee` is the `X` of the parameter
 // `X(name)`. A parenthesised initialiser is the other reading, and it needs
@@ -12,13 +18,14 @@ namespace {
 // neither a body, a cv-qualifier nor a parameter `void(T)` goes with one.
 bool proves_function_declarator(const Node& p, std::size_t i,
                                 bool ctor_shape, bool guide_shape,
-                                const Node& callee) {
+                                const Node& callee, bool all_parameters) {
     if (guide_shape) return false;
     const Node* after = peek(p, i, 1);
     if (!ctor_shape) {
         return p.kind == NodeKind::ClassBody
             || (callee.kind == NodeKind::BuiltinType
                 && callee.keyword_id == KeywordId::Void)
+            || (all_parameters && converts_to_built_in(callee))
             || (after && after->kind == NodeKind::Block)
             || is_kw(after, KeywordId::Const)
             || is_kw(after, KeywordId::Volatile);
@@ -60,11 +67,24 @@ RuleResult rescue_function_param_slots(Node& p, std::size_t i,
         return (!before || is_punct(before, PunctuatorId::Comma))
             && (!after || is_punct(after, PunctuatorId::Comma));
     };
+    bool all_parameters = true;
+    bool at_begin = true;
+    for (std::size_t k = 0; k < pg.children.size(); ++k) {
+        const Node* const n = pg.children[k].get();
+        if (!n) continue;
+        if (at_begin)
+            all_parameters = all_parameters
+                && (n->kind == NodeKind::ParamDecl || n->kind == NodeKind::BuiltinType
+                    || n->kind == NodeKind::PointerType || n->kind == NodeKind::ReferenceType
+                    || is_punct(n, PunctuatorId::Ellipsis)
+                    || (is_slot(k) && converts_to_built_in(*n->children[0])));
+        at_begin = is_punct(n, PunctuatorId::Comma);
+    }
     for (std::size_t k = 0; k < pg.children.size(); ++k) {
         if (is_punct(pg.children[k].get(), PunctuatorId::Comma)) comma = true;
         if (!pg.children[k] || !is_slot(k)) continue;
         if (!proves_function_declarator(p, i, ctor_shape, guide_shape,
-                                        *pg.children[k]->children[0])) {
+                                        *pg.children[k]->children[0], all_parameters)) {
             return {};
         }
         found = true;
@@ -136,6 +156,17 @@ RuleResult take_initializer_list(Node& p, std::size_t i) {
     return {1, std::move(rep)};
 }
 
+// `int h(int(k), int);` in a block. A list of conversions alone is an initializer
+// until the scope builder reads it.
+RuleResult declares_in_block(Node& p, std::size_t i) {
+    const Node* const type = i >= 2 ? peek(p, i, -2) : nullptr;
+    const Node* const name = peek(p, i, -1);
+    const Node& group = *peek(p, i);
+    if (!type || !is_type_kind(type->kind) || !name || name->kind != NodeKind::NameRef
+        || group.kind != NodeKind::ParenGroup || !group.is_pack) return {};
+    return rescue_function_param_slots(p, i, false, false);
+}
+
 // Rescue single-param function-declaration shapes that the slice-1
 // reference / pointer type rules can't disambiguate from arithmetic.
 //
@@ -159,11 +190,13 @@ public:
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::Root
             || k == NodeKind::NamespaceBody
-            || k == NodeKind::ClassBody;
+            || k == NodeKind::ClassBody
+            || k == NodeKind::Block;
     }
     std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (i < 1) return {};
+        if (p.kind == NodeKind::Block) return declares_in_block(p, i);
         const Node* name = peek(p, i, -1);
         const Node* pe = peek(p, i);
         // Two accepted shapes (both share the same ParenExpr-with-
@@ -431,7 +464,7 @@ public:
         // to a pointer ([dcl.fct]/5).
         if (is_function_param_paren_expr(pe)
             && proves_function_declarator(p, i, ctor_shape, guide_shape,
-                                          *inner.children[0])) {
+                                          *inner.children[0], false)) {
             auto pl = fresh(NodeKind::ParamList, inner, inner);
             pl->children.push_back(make_function_param_decl(inner));
             auto pg = fresh(NodeKind::ParenGroup, *pe, *pe);
