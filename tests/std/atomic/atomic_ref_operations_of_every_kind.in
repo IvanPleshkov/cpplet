@@ -1,0 +1,31 @@
+// [atomics.ref.int], [atomics.ref.float], [atomics.ref.pointer]: which
+// operations an `atomic_ref<T>` has depends on the kind of `T`: `fetch_add`
+// and `+=` for numbers and pointers, `fetch_and`, `|=` and `++` for integers,
+// none of them for a class or `bool`. An `int` had none of them.
+#include <atomic>
+#include <type_traits>
+struct P { int a, b; bool operator==(const P&) const = default; };
+template <class R> concept adds = requires(R r) { r.fetch_add(1); };
+template <class R> concept ors = requires(R r) { r.fetch_or(1); r ^= 1; ++r; };
+int main() {
+    short s = 1; std::atomic_ref<short> r(s);
+    if (r.fetch_add(4) != 1 || s != 5 || (r += 2) != 7 || r++ != 7 || --r != 7 || r-- != 7 || s != 6) return 50;
+    if (r.fetch_and(12) != 6 || s != 4 || (r |= 3) != 7 || (r ^= 1) != 6 || r.fetch_xor(6) != 6 || (r = 9) != 9 || s != 9) return 51;
+    unsigned char c = 255; std::atomic_ref c2(c); if (++c2 != 0 || c != 0 || c2.fetch_sub(1) != 0 || c != 255) return 52;
+    bool b = false; std::atomic_ref<bool> br(b); if (br.exchange(true) || !b || !br) return 53;
+    P p{1, 2}; std::atomic_ref<P> pr(p); P e{1, 2}; if (!pr.compare_exchange_strong(e, P{3, 4}) || p.b != 4 || !(P(pr) == P{3, 4})) return 54;
+    static_assert(adds<std::atomic_ref<int>> && adds<std::atomic_ref<double>> && !adds<std::atomic_ref<P>>);
+#ifndef __GLIBCXX__   // gives bool the operations of an integer
+    static_assert(!adds<std::atomic_ref<bool>> && !ors<std::atomic_ref<bool>>);
+#endif
+    static_assert(ors<std::atomic_ref<char>> && !ors<std::atomic_ref<float>> && !ors<std::atomic_ref<int*>>);
+    static_assert(std::is_same_v<std::atomic_ref<long>::difference_type, long> && std::is_same_v<std::atomic_ref<long>::value_type, long>);
+    static_assert(std::is_same_v<std::atomic_ref<int*>::difference_type, std::ptrdiff_t> && !std::is_assignable_v<std::atomic_ref<int>&, const std::atomic_ref<int>&>);
+    float x = 7; std::atomic_ref<float> f(x); double d = 1; std::atomic_ref<double> q(d);
+    if (f.fetch_add(1.0f) != 7.0f || x != 8.0f || q.fetch_sub(0.5) != 1.0 || (q += 2.0) != 2.5) return 56;
+    float w = 8; if (!f.compare_exchange_strong(w, 1.0f) || f.load() != 1.0f || f.exchange(2.0f) != 1.0f) return 57;
+    int* z = &reinterpret_cast<int&>(p); std::atomic_ref<int*> t(z); int* const z0 = z;
+    if (t.fetch_add(1) != z0 || t.load() != z0 + 1 || --t != z0 || (t += 2) != z0 + 2) return 58;
+    int v = 3; const std::atomic_ref<int> cr(v); int got = cr; if (got != 3 || (cr -= 1) != 2) return 55;
+    return 42;
+}
