@@ -5799,16 +5799,29 @@ void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
     }
 }
 
+bool holds_node(const Node& tree, const Node& n) {
+    return &tree == &n || std::any_of(tree.children.begin(), tree.children.end(),
+                                      [&](const NodePtr& c) { return c && holds_node(*c, n); });
+}
+
 // Is an argument in the list `args` a variable, or an expression of one, whose type is written with a
-// template parameter?
-bool names_variable_of_dependent_type(const Node& args) {
-    return std::any_of(args.children.begin(), args.children.end(), [](const NodePtr& c) {
+// template parameter, or whose value depends on such a one: `constexpr int v = sizeof(a) + 1;` in
+// `[](auto a)`? The parameters of `lambda`, the closure expression around `args`, are its own matter.
+bool names_variable_of_dependent_type(const Node& args, int depth = 0, const Node* lambda = nullptr) {
+    return std::any_of(args.children.begin(), args.children.end(), [&](const NodePtr& c) {
         if (!c) return false;
         const Declaration* const d = c->kind == NodeKind::NameRef ? c->resolved_decl : nullptr;
-        const Node* const v = d && d->kind == DeclKind::Variable ? d->ast_node : nullptr;
-        return (v && !d->is_template && (v->kind == NodeKind::ParamDecl || v->kind == NodeKind::VarDecl) && !v->children.empty()
-                && v->children[0] && has_dependent(*v->children[0]))
-            || names_variable_of_dependent_type(*c);
+        const Node* const v = d && d->kind == DeclKind::Variable && !d->is_template ? d->ast_node : nullptr;
+        if (v && (v->kind == NodeKind::ParamDecl || v->kind == NodeKind::VarDecl) && !v->children.empty()
+            && v->children[0] && !(lambda && holds_node(*lambda, *v))) {
+            if (has_dependent(*v->children[0])) return true;
+            if (v->kind == NodeKind::ParamDecl && type_contains_auto_anchor(*v->children[0])) return true;
+            const Scope* const in = d->owning_scope;
+            if (v->kind == NodeKind::VarDecl && depth < 16 && in
+                && (in->kind == ScopeKind::Block || in->kind == ScopeKind::Function)
+                && names_variable_of_dependent_type(*v, depth + 1)) return true;
+        }
+        return names_variable_of_dependent_type(*c, depth, !lambda && c->kind == NodeKind::LambdaExpr ? c.get() : lambda);
     });
 }
 
@@ -10317,8 +10330,9 @@ bool params_name_function_local_class(const Node& le) {
 //       unresolved (an NSDMI initializer of a class template with a
 //       user-declared constructor), the instance will not.
 // (4) The names of a member that no path from outside of the class
-// leads to are found by `bind_capture_types`, before a constant is
-// replaced by its value: `SymbolTable::closures_of_instances`.
+// leads to, and those of a static local around the lambda, are found by
+// `bind_capture_types`, before a constant is replaced by its value:
+// `SymbolTable::closures_of_instances`.
 // A lambda that names only its own parameters/locals, namespace-scope
 // entities and builtins keeps the ONE shared closure (no per-instance
 // copies — the independent case stays one class, by design).

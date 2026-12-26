@@ -1,0 +1,26 @@
+// `Iq<v>` with a `v` that depends on the argument of the call is one of each instance.
+template <int N> struct Iq { static constexpr int m = N; };
+template <class... F> struct Ov : F... { using F::operator()...; };
+template <class... F> Ov(F...) -> Ov<F...>;
+
+int main() {
+    auto sum = [](auto a) { constexpr int v = sizeof(a) + 37; return Iq<v>::m + a; };
+    if (sum(1) != 42 || sum('b' - 'a' == 1 ? (signed char)4 : (signed char)0) != 42) return 50;
+    auto size = [](auto a) { static constexpr int v = sizeof(a); return Iq<v>::m; };
+    if (size(1) != 4 || size('a') != 1) return 51;
+    auto nested = [](auto a) { constexpr int v = sizeof(a); return [&] { return Iq<v>::m + a; }(); };
+    if (nested(1) != 5 || nested((signed char)2) != 3) return 52;
+    auto fixed = [](auto a) { static constexpr int v = Iq<41>::m; return [&] { return Iq<v>::m + a; }(); };
+    if (fixed(1) != 42) return 53;
+    auto compared = [](auto) {
+        static constexpr int v = Iq<2>::m;
+        return Ov{[&](int b) { return b + Iq<(v > 1)>::m; }, [=](const char*) { return 0; }}(1);
+    };
+    if (compared(5) != 2) return 54;
+    auto twice = [](auto a) {
+        static constexpr int v = sizeof(a) * 10 + 1;
+        return [a] { return [a] { return Iq<v>::m + a; }(); }();
+    };
+    if (twice(1) != 42) return 55;
+    return 42;
+}

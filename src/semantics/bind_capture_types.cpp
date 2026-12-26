@@ -2124,6 +2124,20 @@ void align_captures_to_fields(Node& le, const Node& classbody) {
 // (see `bind_capture_types`) so that a lambda nested in another
 // lambda's `operator()` is expanded only after the enclosing lambda's
 // capture fields exist.
+// Does the lambda `le`, written at `enclosing`, name a static local declared around it? No capture says so.
+bool names_static_local_around(const Node& le, const Scope* enclosing) {
+    std::unordered_set<std::string_view> names;
+    for (const Scope* s = enclosing; s && s->kind != ScopeKind::Namespace; s = s->parent)
+        for (const auto& [name, declared] : s->by_name)
+            if (std::any_of(declared.begin(), declared.end(), [](const Declaration* d) { return d->is_static_local; }))
+                names.insert(name);
+    const std::function<bool(const Node&)> named = [&](const Node& n) {
+        return (n.kind == NodeKind::NameRef && names.count(n.text))
+            || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && named(*c); });
+    };
+    return !names.empty() && named(le);
+}
+
 void expand_for_lambda(Node& le, Node& root, Scope* enclosing,
                         SymbolTable& st) {
     if (le.text.empty()) return;
@@ -2138,6 +2152,7 @@ void expand_for_lambda(Node& le, Node& root, Scope* enclosing,
     expand_default_captures(le, classbody, st.scope_for(closure),
                              enclosing, st);
     align_captures_to_fields(le, classbody);
+    if (names_static_local_around(le, enclosing)) st.closures_of_instances.insert(std::string(le.text));
 }
 
 // Wave d13 residue — the `this` a lambda written at `scope` captures
