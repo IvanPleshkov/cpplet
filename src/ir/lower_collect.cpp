@@ -4488,7 +4488,7 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     cn->var_ref = tmp;
     cn->type = type;
     for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-        TypePtr pt;
+        TypePtr pt = nullptr;
         const std::size_t pidx = i + 1;   // +1 for the synth `this`
         if (pidx < ctor->params.size()) {
             const Variable* p = ctor->params[pidx].get();

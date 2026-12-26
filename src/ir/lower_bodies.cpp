@@ -2414,7 +2414,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 call->children.push_back(build_field_addr());
                 build_deferred_brace_args(arg_irs, arg_asts, *fctor);
                 for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-                    TypePtr pt;
+                    TypePtr pt = nullptr;
                     const std::size_t pidx = i + 1;
                     if (pidx < fctor->params.size()) {
                         const Variable* pv = fctor->params[pidx].get();

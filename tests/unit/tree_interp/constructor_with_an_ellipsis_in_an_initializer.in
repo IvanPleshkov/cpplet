@@ -1,0 +1,40 @@
+// [over.match.viable]/2: an argument beyond the parameters of `Out(T, ...)` belongs to
+// the ellipsis ([expr.call]/11). It is converted to no parameter type.
+struct T {};
+struct Out { int w; Out(T, ...) : w(2) {} };
+struct Pair { int w; Pair(T, int) : w(1) {} Pair(const T&, ...) : w(3) {} };
+
+struct Member { Out out; Member(int t) : out(T{}, t) {} };
+struct Default { Out out = Out(T{}, 5); Out braces{T{}, 5, 2.5}; };
+struct Base : Out { Base(int t) : Out(T{}, t) {} Base() : Base(3) {} };
+struct Choice { Pair a, b, c; Choice(int t, double* p) : a(T{}, t), b(T{}, p), c(T{}, t, t) {} };
+struct Aggregate { int k; Out o; };
+
+Out global(T{}, 5);
+Out make() { return {T{}, 6}; }
+int take(Out o) { return o.w; }
+template <class... A> Out forward(A... a) { return Out(T{}, a...); }
+
+int main() {
+    if (Member(1).out.w != 2) return 50;
+    Default d;
+    if (d.out.w != 2 || d.braces.w != 2) return 51;
+    if (Base().w != 2) return 52;
+    double x = 0;
+    Choice c(1, &x);
+    if (c.a.w != 1 || c.b.w != 3 || c.c.w != 3) return 53;
+    Aggregate g{1, {T{}, 6}};
+    if (g.o.w != 2) return 54;
+    static Out s(T{}, 5);
+    if (global.w != 2 || s.w != 2) return 55;
+    if (make().w != 2 || take({T{}, 6}) != 2) return 56;
+    if (forward(1, 2.0).w != 2 || forward().w != 2) return 57;
+    Out a[2] = {{T{}, 5}, Out(T{}, 6)};
+    if (a[0].w != 2 || a[1].w != 2) return 58;
+    Out* p = new Out(T{}, 5);
+    const int w = p->w;
+    delete p;
+    if (w != 2) return 59;
+    try { throw Out(T{}, 5); } catch (Out& o) { if (o.w != 2) return 60; }
+    return 42;
+}

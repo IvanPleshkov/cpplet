@@ -4898,7 +4898,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 cn->var_ref = tmp;
                 cn->type = tcls_t;
                 for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-                    TypePtr pt;
+                    TypePtr pt = nullptr;
                     const std::size_t pidx = i + 1;
                     if (pidx < picked->params.size()) {
                         const Variable* pv = picked->params[pidx].get();

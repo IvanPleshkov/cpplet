@@ -9208,7 +9208,7 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
         const Node* init = callable_select::default_arg_for_param(*module_, ctor, k);
         if (!init) break;
         const Node& init_ast = *init;
-        TypePtr pt;
+        TypePtr pt = nullptr;
         const std::size_t pidx = k + 1;
         if (pidx < ctor.params.size()) {
             const Variable* p = ctor.params[pidx].get();
