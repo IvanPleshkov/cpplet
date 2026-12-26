@@ -1,0 +1,83 @@
+// `shared_ptr<T[]>` and `shared_ptr<T[N]>`, and what `make_shared` makes of them.
+// The number of a part is the exit code of its failure.
+#include <memory>
+#include <string>
+
+// 50: array
+namespace t50 {
+int run() { std::shared_ptr<int[]> p(new int[3]{1, 2, 42}); return p[2]; }
+}
+
+// 51: array of objects
+namespace t51 {
+int n = 0;
+struct T { ~T() { ++n; } };
+int run() { { std::shared_ptr<T[]> p(new T[42]); } return n; }
+}
+
+// 52: make_shared of an array
+namespace t52 {
+int n = 0;
+struct T { int v = 1; ~T() { ++n; } };
+int run() { { auto p = std::make_shared<T[]>(42); if (p[41].v != 1) return 1; } return n; }
+}
+
+// 53: make_shared of a bounded array
+namespace t53 {
+int run() { auto p = std::make_shared<int[3]>(); auto q = std::make_shared<int[3]>(14); return p[0] + p[1] + p[2] + q[0] + q[1] + q[2]; }
+}
+
+// 54: make_shared of an array with a value
+namespace t54 {
+int run() { auto p = std::make_shared<int[]>(3, 14); return p[0] + p[1] + p[2]; }
+}
+
+// 55: make_shared of an array of arrays
+namespace t55 {
+int run() { auto p = std::make_shared<int[][2]>(3, {20, 1}); return p[2][0] + p[2][1] + p[0][0] + p[1][1]; }
+}
+
+// 56: strings
+namespace t56 {
+int run() { auto p = std::make_shared<std::string[]>(2, "a string long enough to be allocated"); return p[0] == p[1] && p[1].size() == 36 ? 42 : 1; }
+}
+
+// 57: reverse order
+namespace t57 {
+int order = 0;
+struct T { int k; T() : k(++order) {} ~T() { order = order * 10 + k; } };
+int run() { { order = 0; auto p = std::make_shared<T[]>(3); } return order == 3321 ? 42 : 1; }
+}
+
+// 58: an element throws
+namespace t58 {
+int live = 0;
+struct T { T() { if (live == 2) throw 1; ++live; } ~T() { --live; } };
+int run() { try { auto p = std::make_shared<T[]>(5); } catch (int) { return live == 0 ? 42 : 2; } return 1; }
+}
+
+// 59: alignment
+namespace t59 {
+struct alignas(64) T { char c; };
+int run() { auto p = std::make_shared<T[]>(3); auto q = std::make_shared<T>(); return (unsigned long)&p[1] % 64 || (unsigned long)q.get() % 64 ? 1 : 42; }
+}
+
+// 60: for overwrite
+namespace t60 {
+int run() { auto p = std::make_shared_for_overwrite<int[]>(4); p[3] = 42; auto q = std::make_shared_for_overwrite<int>(); *q = 1; return p[3]; }
+}
+
+int main() {
+    if (t50::run() != 42) return 50;
+    if (t51::run() != 42) return 51;
+    if (t52::run() != 42) return 52;
+    if (t53::run() != 42) return 53;
+    if (t54::run() != 42) return 54;
+    if (t55::run() != 42) return 55;
+    if (t56::run() != 42) return 56;
+    if (t57::run() != 42) return 57;
+    if (t58::run() != 42) return 58;
+    if (t59::run() != 42) return 59;
+    if (t60::run() != 42) return 60;
+    return 42;
+}

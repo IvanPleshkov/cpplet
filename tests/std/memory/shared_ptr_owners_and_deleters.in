@@ -1,0 +1,75 @@
+// Who destroys the object, and with what ([util.smartptr.shared.const], [util.smartptr.getdeleter]).
+// The number of a part is the exit code of its failure.
+#include <memory>
+
+// 50: deleter
+namespace t50 {
+int n = 0;
+int run() { { std::shared_ptr<int> p(new int(42), [](int* q) { n = *q; delete q; }); } return n; }
+}
+
+// 51: get_deleter
+namespace t51 {
+struct D { int k; void operator()(int* p) const { delete p; } };
+int run() { std::shared_ptr<int> p(new int(1), D{42}); D* d = std::get_deleter<D>(p); return d ? d->k : 1; }
+}
+
+// 52: get_deleter of none
+namespace t52 {
+struct D { int k; void operator()(int* p) const { delete p; } };
+int run() { std::shared_ptr<int> p(new int(1)); return std::get_deleter<D>(p) || std::get_deleter<std::default_delete<int>>(p) ? 1 : 42; }
+}
+
+// 53: null with a deleter
+namespace t53 {
+int n = 0;
+int run() { { std::shared_ptr<int> p(nullptr, [](std::nullptr_t) { n = 42; }); if (p.use_count() != 1 || p) return 1; } return n; }
+}
+
+// 54: null pointer owned
+namespace t54 {
+int n = 0;
+int run() { { std::shared_ptr<int> p((int*)nullptr); if (p.use_count() != 1) return 1; } return 42; }
+}
+
+// 55: 1752
+namespace t55 {
+int run() { std::shared_ptr<int> p(new int(6), std::default_delete<int>(), std::allocator<int>()); return *p * 7; }
+}
+
+// 56: from a unique_ptr with a deleter by reference
+namespace t56 {
+struct D { int* n; void operator()(int* p) { *n += *p; delete p; } };
+int run() { int n = 0; { D d{&n}; std::unique_ptr<int, D&> u(new int(42), d); std::shared_ptr<int> s = std::move(u); if (u) return 1; } return n; }
+}
+
+// 57: from a unique_ptr with a deleter
+namespace t57 {
+struct D { int* n; void operator()(int* p) { *n += *p; delete p; } };
+int run() { int n = 0; { std::shared_ptr<int> s = std::unique_ptr<int, D>(new int(42), D{&n}); if (std::get_deleter<D>(s)->n != &n) return 1; } return n; }
+}
+
+// 58: reset
+namespace t58 {
+int run() { std::shared_ptr<int> p; p.reset(new int(1)); p.reset(new int(42), [](int* q) { delete q; }); return *p; }
+}
+
+// 59: a cycle that is cut
+namespace t59 {
+struct T { std::shared_ptr<T> self; int* n; ~T() { *n = 42; } };
+int run() { int n = 0; auto p = std::make_shared<T>(); p->n = &n; p->self = p; auto* raw = p.get(); p.reset(); if (n) return 1; raw->self.reset(); return n; }
+}
+
+int main() {
+    if (t50::run() != 42) return 50;
+    if (t51::run() != 42) return 51;
+    if (t52::run() != 42) return 52;
+    if (t53::run() != 42) return 53;
+    if (t54::run() != 42) return 54;
+    if (t55::run() != 42) return 55;
+    if (t56::run() != 42) return 56;
+    if (t57::run() != 42) return 57;
+    if (t58::run() != 42) return 58;
+    if (t59::run() != 42) return 59;
+    return 42;
+}

@@ -557,151 +557,218 @@ template<class ForwardIt, class Size, class T> ForwardIt uninitialized_fill_n(Fo
 // https://en.cppreference.com/w/cpp/memory/default_delete
 template<class T> struct default_delete {
     constexpr default_delete() noexcept = default;
-    template<class U> default_delete(const default_delete<U>&) noexcept {}
-    void operator()(T* ptr) const { delete ptr; }
+    template<class U>
+        requires is_convertible_v<U*, T*>
+    constexpr default_delete(const default_delete<U>&) noexcept {}
+    constexpr void operator()(T* ptr) const {
+        static_assert(sizeof(T) > 0, "the type of a deleted object is complete");
+        delete ptr;
+    }
 };
 template<class T> struct default_delete<T[]> {
     constexpr default_delete() noexcept = default;
-    template<class U> default_delete(const default_delete<U[]>&) noexcept {}
-    template<class U> void operator()(U* ptr) const { delete[] ptr; }
+    template<class U>
+        requires is_convertible_v<U(*)[], T(*)[]>
+    constexpr default_delete(const default_delete<U[]>&) noexcept {}
+    template<class U>
+        requires is_convertible_v<U(*)[], T(*)[]>
+    constexpr void operator()(U* ptr) const {
+        static_assert(sizeof(U) > 0, "the type of a deleted object is complete");
+        delete[] ptr;
+    }
 };
+
+// [unique.ptr.single.general]/3 — `remove_reference_t<D>::pointer` where the deleter
+// has one, `T*` otherwise.
+template<class T, class D> struct __unique_ptr_pointer { using type = T*; };
+template<class T, class D>
+    requires requires { typename remove_reference_t<D>::pointer; }
+struct __unique_ptr_pointer<T, D> { using type = typename remove_reference_t<D>::pointer; };
 
 // https://en.cppreference.com/w/cpp/memory/unique_ptr
-template<class T, class Deleter = default_delete<T>>
+template<class T, class D = default_delete<T>>
 class unique_ptr {
 public:
-    using pointer = T*;
+    using pointer = typename __unique_ptr_pointer<T, D>::type;
     using element_type = T;
-    using deleter_type = Deleter;
+    using deleter_type = D;
 
-    constexpr unique_ptr() noexcept : ptr_(nullptr) {}
-    constexpr unique_ptr(nullptr_t) noexcept : ptr_(nullptr) {}
-    explicit unique_ptr(pointer p) noexcept : ptr_(p) {}
-    unique_ptr(pointer p, const Deleter& d) noexcept : ptr_(p), del_(d) {}
-    unique_ptr(pointer p, Deleter&& d) noexcept : ptr_(p), del_(static_cast<Deleter&&>(d)) {}
-    unique_ptr(unique_ptr&& u) noexcept : ptr_(u.release()), del_(static_cast<Deleter&&>(u.del_)) {}
-    // [unique.ptr.single.ctor]/10-13 — the converting move constructor:
-    // `unique_ptr<Base> b = std::move(d);` with `d` a
-    // `unique_ptr<Derived>` takes ownership (`d` is null afterwards).
-    // Constraints as the standard states them, with two spellings
-    // pinned to what cpplet evaluates today:
-    //   * /10.1 `unique_ptr<U, E>::pointer` is spelled `U*` — THIS
-    //     unique_ptr's `pointer` is always `T*` (no `Deleter::pointer`),
-    //     so the two name one type; spelled through the member alias the
-    //     intrinsic reads the PRIMARY's `pointer` (`T*` of the template,
-    //     not of `unique_ptr<U, E>`) and the constraint is always false
-    //     — BLOCKED on the w101 "typename-member of an instance in an
-    //     intrinsic" issue (intrinsics.cpp `type_node_decl` peels a
-    //     TemplateId base to its head);
-    //   * /10.3's "D is not a reference type and E is implicitly
-    //     convertible to D" arm is NOT checked: `is_convertible_v<
-    //     default_delete<D>, default_delete<B>>` reads false because a
-    //     converting constructor TEMPLATE is not modelled by
-    //     `is_convertible` (#1947) — revert to the full clause when
-    //     #1947 closes. The reference arm (`E` same as `D`) is checked.
-    // The disjunction is spelled with `&&` / `||`, not `?:`: a
-    // variable template before `?` in a requires-clause misparses
-    // (`is_reference_v<D> ? …` reads `is_reference_v < D`) — w101.
+    // [unique.ptr.single.ctor]
+    constexpr unique_ptr() noexcept
+        requires (is_default_constructible_v<D> && !is_pointer_v<D>)
+        : ptr_(), del_() {}
+    constexpr unique_ptr(nullptr_t) noexcept
+        requires (is_default_constructible_v<D> && !is_pointer_v<D>)
+        : ptr_(), del_() {}
+    constexpr explicit unique_ptr(type_identity_t<pointer> p) noexcept
+        requires (is_default_constructible_v<D> && !is_pointer_v<D>)
+        : ptr_(p), del_() {}
+    // /5-8: `const D&` is `A&` for a deleter type `A&`, and a temporary does not bind to it.
+    constexpr unique_ptr(type_identity_t<pointer> p, const D& d) noexcept
+        requires is_constructible_v<D, const D&>
+        : ptr_(p), del_(static_cast<const D&>(d)) {}
+    constexpr unique_ptr(type_identity_t<pointer> p, remove_reference_t<D>&& d) noexcept
+        requires (!is_reference_v<D> && is_constructible_v<D, D>)
+        : ptr_(p), del_(static_cast<D&&>(d)) {}
+    unique_ptr(type_identity_t<pointer>, remove_reference_t<D>&&)
+        requires is_reference_v<D> = delete;
+    constexpr unique_ptr(unique_ptr&& u) noexcept
+        requires is_move_constructible_v<D>
+        : ptr_(u.release()), del_(static_cast<D&&>(u.del_)) {}
+    // /18-22: `unique_ptr<Base> b = std::move(d);`, and `d` is null afterwards.
     template<class U, class E>
-        requires (is_convertible_v<U*, pointer>
-                  && !is_array_v<U>
-                  && (!is_reference_v<Deleter> || is_same_v<E, Deleter>))
-    unique_ptr(unique_ptr<U, E>&& u) noexcept
+        requires (is_convertible_v<typename unique_ptr<U, E>::pointer, pointer> && !is_array_v<U>
+                  && (is_reference_v<D> ? is_same_v<E, D> : is_convertible_v<E, D>))
+    constexpr unique_ptr(unique_ptr<U, E>&& u) noexcept
         : ptr_(u.release()), del_(static_cast<E&&>(u.get_deleter())) {}
-    ~unique_ptr() { if (ptr_) del_(ptr_); }
-
-    unique_ptr& operator=(unique_ptr&& u) noexcept { reset(u.release()); del_ = static_cast<Deleter&&>(u.del_); return *this; }
-    // [unique.ptr.single.asgn]/4-7 — the converting move assignment —
-    // is NOT declared yet:
-    //   template<class U, class E>
-    //       requires (is_convertible_v<U*, pointer> && !is_array_v<U>
-    //                 && is_assignable_v<Deleter&, E&&>)
-    //   unique_ptr& operator=(unique_ptr<U, E>&& u) noexcept {
-    //       reset(u.release());
-    //       del_ = static_cast<E&&>(u.get_deleter());
-    //       return *this;
-    //   }
-    // BLOCKED (w101, to be filed): for a class template declared in a
-    // NAMESPACE, a same-type PRVALUE right operand (`p =
-    // std::make_unique<int>(1);`) makes the resolver crown this
-    // TEMPLATE over the non-template `operator=(unique_ptr&&)` above
-    // ([over.match.best]/2.4 says the non-template wins), and the
-    // instance's `unique_ptr&` return type does not lower (a trap).
-    // Until then `b = std::move(d)` with `d` a `unique_ptr<Derived>`
-    // converts through the converting constructor above and move-
-    // assigns — the same observable effect.
-    unique_ptr& operator=(nullptr_t) noexcept { reset(); return *this; }
     unique_ptr(const unique_ptr&) = delete;
+
+    constexpr ~unique_ptr() { if (ptr_ != nullptr) del_(ptr_); }
+
+    // [unique.ptr.single.asgn]
+    constexpr unique_ptr& operator=(unique_ptr&& u) noexcept
+        requires is_move_assignable_v<D>
+    {
+        reset(u.release());
+        del_ = static_cast<D&&>(u.del_);
+        return *this;
+    }
+    template<class U, class E>
+        requires (is_convertible_v<typename unique_ptr<U, E>::pointer, pointer> && !is_array_v<U>
+                  && is_assignable_v<D&, E&&>)
+    constexpr unique_ptr& operator=(unique_ptr<U, E>&& u) noexcept {
+        reset(u.release());
+        del_ = static_cast<E&&>(u.get_deleter());
+        return *this;
+    }
+    constexpr unique_ptr& operator=(nullptr_t) noexcept { reset(); return *this; }
     unique_ptr& operator=(const unique_ptr&) = delete;
 
-    // https://en.cppreference.com/w/cpp/memory/unique_ptr/operator*
-    // Spec: returns `add_lvalue_reference_t<T>`. Direct `T&` lowers
-    // cleanly; the alias-template-id form trips picker's lvalue
-    // detection so `*p = x` reports "non-reference call used as lvalue."
-    T& operator*() const noexcept { return *ptr_; }
-    pointer operator->() const noexcept { return ptr_; }
-    // https://en.cppreference.com/w/cpp/memory/unique_ptr/get
-    pointer get() const noexcept { return ptr_; }
-    // https://en.cppreference.com/w/cpp/memory/unique_ptr/get_deleter
-    Deleter& get_deleter() noexcept { return del_; }
-    const Deleter& get_deleter() const noexcept { return del_; }
-    // https://en.cppreference.com/w/cpp/memory/unique_ptr/operator_bool
-    explicit operator bool() const noexcept { return ptr_ != nullptr; }
-    // https://en.cppreference.com/w/cpp/memory/unique_ptr/release
-    pointer release() noexcept { pointer p = ptr_; ptr_ = nullptr; return p; }
-    // https://en.cppreference.com/w/cpp/memory/unique_ptr/reset
-    // Split into two overloads — picker can't resolve `pointer()`
-    // default arg at the call site.
-    void reset(pointer p) noexcept { pointer old = ptr_; ptr_ = p; if (old) del_(old); }
-    void reset() noexcept { pointer old = ptr_; ptr_ = nullptr; if (old) del_(old); }
-    // https://en.cppreference.com/w/cpp/memory/unique_ptr/swap
-    void swap(unique_ptr& other) noexcept { auto t = ptr_; ptr_ = other.ptr_; other.ptr_ = t; }
+    // [unique.ptr.single.observers]
+    constexpr add_lvalue_reference_t<T> operator*() const noexcept(noexcept(*declval<pointer>())) { return *ptr_; }
+    constexpr pointer operator->() const noexcept { return ptr_; }
+    constexpr pointer get() const noexcept { return ptr_; }
+    constexpr deleter_type& get_deleter() noexcept { return del_; }
+    constexpr const deleter_type& get_deleter() const noexcept { return del_; }
+    constexpr explicit operator bool() const noexcept { return ptr_ != nullptr; }
+
+    // [unique.ptr.single.modifiers]
+    constexpr pointer release() noexcept { pointer p = ptr_; ptr_ = pointer(); return p; }
+    constexpr void reset(pointer p = pointer()) noexcept {
+        pointer old = ptr_;
+        ptr_ = p;
+        if (old != nullptr) del_(old);
+    }
+    constexpr void swap(unique_ptr& u) noexcept {
+        using std::swap;
+        swap(ptr_, u.ptr_);
+        swap(del_, u.del_);
+    }
 
 private:
     pointer ptr_;
-    Deleter del_{};
+    [[no_unique_address]] D del_;
 };
 
-template<class T, class Deleter>
-class unique_ptr<T[], Deleter> {
+template<class T, class D>
+class unique_ptr<T[], D> {
 public:
-    using pointer = T*;
+    using pointer = typename __unique_ptr_pointer<T, D>::type;
     using element_type = T;
-    using deleter_type = Deleter;
+    using deleter_type = D;
 
-    constexpr unique_ptr() noexcept : ptr_(nullptr) {}
-    constexpr unique_ptr(nullptr_t) noexcept : ptr_(nullptr) {}
-    template<class U> explicit unique_ptr(U p) noexcept : ptr_(p) {}
-    unique_ptr(unique_ptr&& u) noexcept : ptr_(u.release()) {}
-    // [unique.ptr.runtime.ctor]/4-5 and [unique.ptr.runtime.asgn]/2 —
-    // NOT declared yet:
-    //   template<class U, class E> unique_ptr(unique_ptr<U, E>&& u) noexcept;
-    //   template<class U, class E> unique_ptr& operator=(unique_ptr<U, E>&& u) noexcept;
-    // Their constraint is `unique_ptr<U, E>::element_type(*)[]`
-    // convertible to `element_type(*)[]` (a qualification conversion:
-    // `unique_ptr<const int[]>` from `unique_ptr<int[]>`, never
-    // `unique_ptr<B[]>` from `unique_ptr<D[]>`), and cpplet's
-    // `is_convertible_v<int(*)[], const int(*)[]>` reads false — BLOCKED
-    // on that intrinsic gap (w101, to be filed). Until then the
-    // conversion is diagnosed at the declaration, never a bitwise copy.
-    ~unique_ptr() { if (ptr_) del_(ptr_); }
-    unique_ptr& operator=(unique_ptr&& u) noexcept { reset(u.release()); return *this; }
-    unique_ptr& operator=(nullptr_t) noexcept { reset(); return *this; }
+private:
+    // [unique.ptr.runtime.ctor]/3 — what a `U` has to be: the same pointer, or a pointer to an array
+    // element whose array converts (`int*` for `const int[]`, never `Derived*` for `Base[]`).
+    template<class U> static constexpr bool __takes =
+        is_same_v<U, pointer>
+        || (is_same_v<pointer, element_type*> && is_pointer_v<U>
+            && is_convertible_v<remove_pointer_t<U>(*)[], element_type(*)[]>);
+    // [unique.ptr.runtime.ctor]/4, [unique.ptr.runtime.asgn]/1
+    template<class U, class E> static constexpr bool __converts =
+        is_array_v<U> && is_same_v<pointer, element_type*>
+        && is_same_v<typename unique_ptr<U, E>::pointer, typename unique_ptr<U, E>::element_type*>
+        && is_convertible_v<typename unique_ptr<U, E>::element_type(*)[], element_type(*)[]>;
+
+public:
+    // [unique.ptr.runtime.ctor]
+    constexpr unique_ptr() noexcept
+        requires (is_default_constructible_v<D> && !is_pointer_v<D>)
+        : ptr_(), del_() {}
+    constexpr unique_ptr(nullptr_t) noexcept
+        requires (is_default_constructible_v<D> && !is_pointer_v<D>)
+        : ptr_(), del_() {}
+    template<class U>
+        requires (__takes<U> && is_default_constructible_v<D> && !is_pointer_v<D>)
+    constexpr explicit unique_ptr(U p) noexcept : ptr_(p), del_() {}
+    template<class U>
+        requires ((__takes<U> || is_same_v<U, nullptr_t>) && is_constructible_v<D, const D&>)
+    constexpr unique_ptr(U p, const D& d) noexcept : ptr_(p), del_(static_cast<const D&>(d)) {}
+    template<class U>
+        requires ((__takes<U> || is_same_v<U, nullptr_t>) && !is_reference_v<D> && is_constructible_v<D, D>)
+    constexpr unique_ptr(U p, remove_reference_t<D>&& d) noexcept : ptr_(p), del_(static_cast<D&&>(d)) {}
+    template<class U>
+        requires ((__takes<U> || is_same_v<U, nullptr_t>) && is_reference_v<D>)
+    unique_ptr(U, remove_reference_t<D>&&) = delete;
+    constexpr unique_ptr(unique_ptr&& u) noexcept
+        requires is_move_constructible_v<D>
+        : ptr_(u.release()), del_(static_cast<D&&>(u.del_)) {}
+    template<class U, class E>
+        requires (__converts<U, E> && (is_reference_v<D> ? is_same_v<E, D> : is_convertible_v<E, D>))
+    constexpr unique_ptr(unique_ptr<U, E>&& u) noexcept
+        : ptr_(u.release()), del_(static_cast<E&&>(u.get_deleter())) {}
     unique_ptr(const unique_ptr&) = delete;
+
+    constexpr ~unique_ptr() { if (ptr_ != nullptr) del_(ptr_); }
+
+    // [unique.ptr.runtime.asgn]
+    constexpr unique_ptr& operator=(unique_ptr&& u) noexcept
+        requires is_move_assignable_v<D>
+    {
+        reset(u.release());
+        del_ = static_cast<D&&>(u.del_);
+        return *this;
+    }
+    template<class U, class E>
+        requires (__converts<U, E> && is_assignable_v<D&, E&&>)
+    constexpr unique_ptr& operator=(unique_ptr<U, E>&& u) noexcept {
+        reset(u.release());
+        del_ = static_cast<E&&>(u.get_deleter());
+        return *this;
+    }
+    constexpr unique_ptr& operator=(nullptr_t) noexcept { reset(); return *this; }
     unique_ptr& operator=(const unique_ptr&) = delete;
-    T& operator[](size_t i) const { return ptr_[i]; }
-    pointer get() const noexcept { return ptr_; }
-    explicit operator bool() const noexcept { return ptr_ != nullptr; }
-    pointer release() noexcept { pointer p = ptr_; ptr_ = nullptr; return p; }
-    // Split for the same reason as the T-form unique_ptr above —
-    // `pointer p = pointer()` default arg trips picker dispatch.
-    void reset(pointer p) noexcept { pointer old = ptr_; ptr_ = p; if (old) del_(old); }
-    void reset() noexcept { pointer old = ptr_; ptr_ = nullptr; if (old) del_(old); }
-    void swap(unique_ptr& other) noexcept { auto t = ptr_; ptr_ = other.ptr_; other.ptr_ = t; }
+
+    // [unique.ptr.runtime.observers]
+    constexpr T& operator[](size_t i) const { return ptr_[i]; }
+    constexpr pointer get() const noexcept { return ptr_; }
+    constexpr deleter_type& get_deleter() noexcept { return del_; }
+    constexpr const deleter_type& get_deleter() const noexcept { return del_; }
+    constexpr explicit operator bool() const noexcept { return ptr_ != nullptr; }
+
+    // [unique.ptr.runtime.modifiers]
+    constexpr pointer release() noexcept { pointer p = ptr_; ptr_ = pointer(); return p; }
+    template<class U>
+        requires __takes<U>
+    constexpr void reset(U p) noexcept {
+        pointer old = ptr_;
+        ptr_ = p;
+        if (old != nullptr) del_(old);
+    }
+    constexpr void reset(nullptr_t p = nullptr) noexcept {
+        pointer old = ptr_;
+        ptr_ = p;
+        if (old != nullptr) del_(old);
+    }
+    constexpr void swap(unique_ptr& u) noexcept {
+        using std::swap;
+        swap(ptr_, u.ptr_);
+        swap(del_, u.del_);
+    }
 
 private:
     pointer ptr_;
-    Deleter del_{};
+    [[no_unique_address]] D del_;
 };
 
 // https://en.cppreference.com/w/cpp/memory/unique_ptr/make_unique
@@ -745,7 +812,8 @@ template<class T, class... Args>
 void make_unique_for_overwrite(Args&&...) = delete;
 
 template<class T, class D>
-void swap(unique_ptr<T, D>& x, unique_ptr<T, D>& y) noexcept { x.swap(y); }
+    requires is_swappable_v<D>
+constexpr void swap(unique_ptr<T, D>& x, unique_ptr<T, D>& y) noexcept { x.swap(y); }
 // [unique.ptr.special]/6-19. `less<CT>` / `less<pointer>` is the
 // built-in `<` over object pointers here (<functional> is not
 // included by <memory>).
@@ -799,6 +867,7 @@ operator<=>(const unique_ptr<T, D>& x, nullptr_t) {
 
 template<class T> class shared_ptr;
 template<class T> class weak_ptr;
+template<class T> class enable_shared_from_this;
 
 // https://en.cppreference.com/w/cpp/memory/bad_weak_ptr
 class bad_weak_ptr : public exception {
@@ -807,414 +876,467 @@ public:
     const char* what() const noexcept override { return "bad_weak_ptr"; }
 };
 
-// Type-erased teardown hook stored in the control block (#329).
-// The type that owns the allocation is only known where the raw
-// pointer is adopted (`shared_ptr(T*)`, `make_shared`, ...); every
-// later releaser — including an aliased one, which points at a
-// subobject and has no idea what the whole object is — reaches the
-// right `delete` through this vtable instead of guessing from its
-// own `T`.
-struct __sp_deleter {
-    // strong -> 0: destroy the managed object.
-    virtual void __destroy_object(void* obj) = 0;
-    // weak -> 0: free the control allocation itself.
-    virtual void __free_ctrl(void* ctrl) = 0;
-    virtual ~__sp_deleter() {}
-};
-
-// Non-templated control block for the V1 shared_ptr. Holds the
-// strong + weak reference counts, the originally-allocated object
-// pointer, and the teardown hook for both.
-// Top-level (not nested in shared_ptr<T>) so the picker can find
-// the block type without going through dependent class lookup.
+// What the owners and the observers of an object share. A derived block knows what was
+// allocated, with which allocator, and what destroys it: an owner may point at a part of the
+// object only (#329).
 struct __sp_ctrl {
-    long strong;
-    long weak;
-    // 0 = separate alloc (object is its own `new T(...)`), so
-    //     teardown is `delete object` at strong-zero + `delete ctrl`
-    //     at weak-zero.
-    // 1 = combined alloc (ctrl + obj live in one `__sp_block<T>`
-    //     allocation, with __sp_ctrl as the prefix): `~T` runs on the
-    //     object inside the block at strong-zero, and the block's memory
-    //     is freed at weak-zero (#778).
-    // Informational: both paths dispatch through `deleter`.
-    int combined;
-    // The object as originally allocated, i.e. what `delete` must be
-    // handed — NOT shared_ptr::ptr_, which an aliasing ctor may have
-    // aimed at a subobject. Null once the object is destroyed.
-    void* object;
-    // Owned by the control block; freed alongside it.
-    __sp_deleter* deleter;
-};
+    long strong = 1;  // the owners
+    long weak = 1;    // the observers, and one more for all the owners together
+    virtual void __destroy() noexcept = 0;  // the object, once the last owner is gone
+    virtual void __free() noexcept = 0;     // the block, once the last observer is gone as well
+    virtual void* __deleter(const type_info&) noexcept { return nullptr; }
 
-struct __sp_default_init_t {};
-
-template<class T>
-struct __sp_block {
-    // Layout must mirror __sp_ctrl's prefix — shared_ptr puns
-    // between the two through void*.
-    long strong;
-    long weak;
-    int combined;
-    void* object;
-    __sp_deleter* deleter;
-    // Its lifetime ends at strong-zero while the block's memory stays for
-    // the weak_ptrs, so the block is never `delete`d (which would run `~T`
-    // again): see `__sp_block_deleter` (#778).
-    T obj;
-    // #2118 — the object is constructed ONCE, in place, from the
-    // forwarded arguments ([util.smartptr.shared.create]/7:
-    // `::new (pv) T(std::forward<Args>(args)...)`); `strong` starts at 0
-    // because `__adopt` bumps it to 1.
-    template<class... A>
-    explicit __sp_block(A&&... a)
-        : strong(0), weak(1), combined(1), object(nullptr), deleter(nullptr),
-          obj(static_cast<A&&>(a)...) {
-        object = const_cast<remove_cv_t<T>*>(__builtin_addressof(obj));
+    void __own() noexcept { __count_up(strong); }
+    void __disown() noexcept {
+        if (!__count_down(strong)) return;
+        __destroy();
+        __unwatch();
     }
-    // The `_for_overwrite` forms: `obj` DEFAULT-initialised.
-    explicit __sp_block(__sp_default_init_t)
-        : strong(0), weak(1), combined(1), object(nullptr), deleter(nullptr) {
-        object = const_cast<remove_cv_t<T>*>(__builtin_addressof(obj));
+    void __watch() noexcept { __count_up(weak); }
+    void __unwatch() noexcept {
+        if (__count_down(weak)) __free();
     }
+
+protected:
+    ~__sp_ctrl() = default;
 };
 
-// Separate-allocation teardown: `U` is the static type the pointer
-// was adopted as, so `delete (U*)` matches the original `new U`.
-template<class U>
-struct __sp_obj_deleter : __sp_deleter {
-    void __destroy_object(void* obj) override { delete static_cast<U*>(obj); }
-    void __free_ctrl(void* ctrl) override { delete static_cast<__sp_ctrl*>(ctrl); }
-};
-
-// Combined-allocation teardown: the object is a member of the block, so
-// it is destroyed in place, and the block's memory — its other members are
-// trivial — is released without running a destructor ([basic.life]/5).
-template<class T>
-struct __sp_block_deleter : __sp_deleter {
-    void __destroy_object(void* obj) override { destroy_at(static_cast<remove_cv_t<T>*>(obj)); }
-    void __free_ctrl(void* ctrl) override {
-        if constexpr (alignof(__sp_block<T>) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
-            ::operator delete(ctrl, align_val_t(alignof(__sp_block<T>)));
-        else
-            ::operator delete(ctrl);
-    }
-};
-
-// weak -> 0: hand the control allocation back to its own deleter,
-// then free the deleter. Shared by shared_ptr and weak_ptr so the
-// two teardown paths cannot drift (issue #326 was exactly that).
-inline void __sp_dispose(__sp_ctrl* c) noexcept {
-    __sp_deleter* d = c->deleter;
-    if (d) {
-        d->__free_ctrl(static_cast<void*>(c));
-        delete d;
-    } else {
-        delete c;
+// A `Block` in memory of `a`, whose first argument is `a`.
+template<class Block, class A, class... Args>
+Block* __sp_new_block(const A& a, Args&&... args) {
+    using Alloc = typename allocator_traits<A>::template rebind_alloc<Block>;
+    Alloc alloc(a);
+    auto at = allocator_traits<Alloc>::allocate(alloc, 1);
+    try {
+        return ::new (static_cast<void*>(std::to_address(at))) Block(a, static_cast<Args&&>(args)...);
+    } catch (...) {
+        allocator_traits<Alloc>::deallocate(alloc, at, 1);
+        throw;
     }
 }
+// `a` may be a member of the block.
+template<class Block, class A>
+void __sp_free_block(Block* block, const A& a) noexcept {
+    using Alloc = typename allocator_traits<A>::template rebind_alloc<Block>;
+    using Pointer = typename allocator_traits<Alloc>::pointer;
+    Alloc alloc(a);
+    Pointer at = pointer_traits<Pointer>::pointer_to(*block);
+    block->~Block();
+    allocator_traits<Alloc>::deallocate(alloc, at, 1);
+}
+
+// The object is elsewhere, and `deleter(pointer)` disposes of it.
+template<class P, class D, class A>
+struct __sp_pointer_block final : __sp_ctrl {
+    P pointer;
+    [[no_unique_address]] D deleter;
+    [[no_unique_address]] A alloc;
+    __sp_pointer_block(const A& a, P p, D&& d) : pointer(p), deleter(static_cast<D&&>(d)), alloc(a) {}
+    void __destroy() noexcept override { deleter(pointer); }
+    void __free() noexcept override { std::__sp_free_block(this, alloc); }
+    void* __deleter(const type_info& type) noexcept override {
+        return type == typeid(D) ? static_cast<void*>(__builtin_addressof(deleter)) : nullptr;
+    }
+};
+
+// The object is a member of the block. `Overwrite`: default-initialised, and destroyed without
+// the allocator.
+template<class T, class A, bool Overwrite>
+struct __sp_object_block final : __sp_ctrl {
+    using Object = remove_cv_t<T>;
+    using Alloc = typename allocator_traits<A>::template rebind_alloc<Object>;
+    [[no_unique_address]] A alloc;
+    // Its lifetime ends before that of the block.
+    union { Object object; };
+
+    template<class... Args>
+    explicit __sp_object_block(const A& a, Args&&... args) : alloc(a) {
+        if constexpr (Overwrite) {
+            ::new (static_cast<void*>(__builtin_addressof(object))) Object;
+        } else {
+            Alloc of_object(a);
+            allocator_traits<Alloc>::construct(of_object, __builtin_addressof(object), static_cast<Args&&>(args)...);
+        }
+    }
+    ~__sp_object_block() {}
+    void __destroy() noexcept override {
+        if constexpr (Overwrite) {
+            std::destroy_at(__builtin_addressof(object));
+        } else {
+            Alloc of_object(alloc);
+            allocator_traits<Alloc>::destroy(of_object, __builtin_addressof(object));
+        }
+    }
+    void __free() noexcept override { std::__sp_free_block(this, alloc); }
+};
+
+// `count` objects of the type `E`, no array itself, behind the block in the same allocation.
+template<size_t Align> struct alignas(Align) __sp_unit { unsigned char bytes[Align]; };
+
+template<class E, class A, bool Overwrite>
+struct __sp_array_block final : __sp_ctrl {
+    using Element = remove_cv_t<E>;
+    using Alloc = typename allocator_traits<A>::template rebind_alloc<Element>;
+    [[no_unique_address]] A alloc;
+    size_t count = 0;
+
+    explicit __sp_array_block(const A& a) : alloc(a) {}
+
+    static constexpr size_t __align() {
+        return alignof(Element) > alignof(__sp_array_block) ? alignof(Element) : alignof(__sp_array_block);
+    }
+    static constexpr size_t __offset() {
+        return (sizeof(__sp_array_block) + alignof(Element) - 1) / alignof(Element) * alignof(Element);
+    }
+    using Unit = __sp_unit<(alignof(Element) > alignof(max_align_t) ? alignof(Element) : alignof(max_align_t))>;
+    using Units = typename allocator_traits<A>::template rebind_alloc<Unit>;
+    static size_t __units(size_t n) { return (__offset() + n * sizeof(Element) + sizeof(Unit) - 1) / sizeof(Unit); }
+
+    Element* __elements() noexcept {
+        return reinterpret_cast<Element*>(reinterpret_cast<unsigned char*>(this) + __offset());
+    }
+    // Element `i` is a copy of `(*init)[i % period]`; value-initialised without `init`.
+    static __sp_array_block* __make(const A& a, size_t n, const Element* init, size_t period) {
+        if (n > (static_cast<size_t>(-1) / 2 - __offset()) / sizeof(Element)) throw bad_array_new_length();
+        Units units(a);
+        auto at = allocator_traits<Units>::allocate(units, __units(n));
+        auto* block = ::new (static_cast<void*>(std::to_address(at))) __sp_array_block(a);
+        try {
+            Alloc of_element(a);
+            for (Element* e = block->__elements(); block->count < n; ++block->count, ++e) {
+                if constexpr (Overwrite) ::new (static_cast<void*>(e)) Element;
+                else if (init) allocator_traits<Alloc>::construct(of_element, e, init[block->count % period]);
+                else allocator_traits<Alloc>::construct(of_element, e);
+            }
+        } catch (...) {
+            block->__destroy();
+            block->~__sp_array_block();
+            allocator_traits<Units>::deallocate(units, at, __units(n));
+            throw;
+        }
+        return block;
+    }
+    void __destroy() noexcept override {
+        Alloc of_element(alloc);
+        for (size_t i = count; i != 0; --i) {
+            if constexpr (Overwrite) std::destroy_at(__elements() + (i - 1));
+            else allocator_traits<Alloc>::destroy(of_element, __elements() + (i - 1));
+        }
+    }
+    void __free() noexcept override {
+        using Pointer = typename allocator_traits<Units>::pointer;
+        Units units(alloc);
+        const size_t n = __units(count);
+        Pointer at = pointer_traits<Pointer>::pointer_to(*reinterpret_cast<Unit*>(this));
+        this->~__sp_array_block();
+        allocator_traits<Units>::deallocate(units, at, n);
+    }
+};
+
+// `shared_ptr<T>(p)` without a deleter.
+template<class Y, bool Array> struct __sp_delete {
+    void operator()(Y* p) const {
+        if constexpr (Array) delete[] p;
+        else delete p;
+    }
+};
+// The deleter `D&` of a unique_ptr.
+template<class D> struct __sp_deleter_ref {
+    D* deleter;
+    template<class P> void operator()(P p) const { (*deleter)(p); }
+};
+
+// [util.smartptr.shared.const]/3, /9 — may a `shared_ptr<T>` own what a `Y*` points to?
+template<class Y, class T> struct __sp_owns : bool_constant<is_convertible_v<Y*, T*>> {};
+template<class Y, class E, size_t N> struct __sp_owns<Y, E[N]> : bool_constant<is_convertible_v<Y(*)[N], E(*)[N]>> {};
+template<class Y, class E> struct __sp_owns<Y, E[]> : bool_constant<is_convertible_v<Y(*)[], E(*)[]>> {};
+
+// The one base of `*p` that is an `enable_shared_from_this`; no such function where there are none
+// or two.
+template<class X> const enable_shared_from_this<X>* __sp_from_this(const enable_shared_from_this<X>* p) noexcept { return p; }
 
 // https://en.cppreference.com/w/cpp/memory/shared_ptr
-//
-// V1 cpplet impl: every shared_ptr non-empty instance owns a
-// `__sp_ctrl*` heap allocation. Strong count tracks shared_ptr
-// owners; weak count tracks weak_ptr observers + 1 (so the ctrl
-// block lives at least as long as the strong count is nonzero).
-// When strong drops to 0, the managed object is `delete`d; when
-// weak then drops to 0, the ctrl block is `delete`d. Both go
-// through the control block's `__sp_deleter`, so an aliased owner
-// tears the object down just as correctly as the original (#329).
-//
-// Std-departures: no custom deleter / allocator (V1 always uses
-// `delete`); `unique_ptr<Y, D>` adoption stays stubbed.
 template<class T>
 class shared_ptr {
 public:
     using element_type = remove_extent_t<T>;
     using weak_type = weak_ptr<T>;
 
+    // [util.smartptr.shared.const]
     constexpr shared_ptr() noexcept : ptr_(nullptr), ctrl_(nullptr) {}
     constexpr shared_ptr(nullptr_t) noexcept : ptr_(nullptr), ctrl_(nullptr) {}
-    // Take ownership of a raw pointer. Allocates the control block.
-    explicit shared_ptr(T* p) : ptr_(nullptr), ctrl_(nullptr) {
-        ptr_ = p;
-        if (p) {
-            ctrl_ = new __sp_ctrl;
-            ctrl_->strong = 1;
-            ctrl_->weak = 1;
-            ctrl_->combined = 0;
-            ctrl_->object = static_cast<void*>(p);
-            ctrl_->deleter = new __sp_obj_deleter<T>();
-        }
+    template<class Y>
+        requires (__sp_owns<Y, T>::value && requires(Y* p) { delete p; })
+    explicit shared_ptr(Y* p) : ptr_(p), ctrl_(__block_for(p, __sp_delete<Y, is_array_v<T>>(), allocator<Y>())) {
+        static_assert(sizeof(Y) > 0, "the type of an owned object is complete");
+        __set_weak_this(p);
     }
-    // Y* converting ctor. Y must be convertible to T (e.g. derived).
-    // cpplet's V1 trusts the user; no SFINAE on the conversion. The
-    // deleter is pinned to `Y`, the type actually `new`ed, so the
-    // teardown matches even when T is a base.
-    template<class Y> explicit shared_ptr(Y* p) : ptr_(nullptr), ctrl_(nullptr) {
-        ptr_ = p;
-        if (p) {
-            ctrl_ = new __sp_ctrl;
-            ctrl_->strong = 1;
-            ctrl_->weak = 1;
-            ctrl_->combined = 0;
-            ctrl_->object = static_cast<void*>(p);
-            ctrl_->deleter = new __sp_obj_deleter<Y>();
-        }
+    template<class Y, class D>
+        requires (__sp_owns<Y, T>::value && is_move_constructible_v<D> && requires(D& d, Y* p) { d(p); })
+    shared_ptr(Y* p, D d) : shared_ptr(p, static_cast<D&&>(d), allocator<Y>()) {}
+    template<class Y, class D, class A>
+        requires (__sp_owns<Y, T>::value && is_move_constructible_v<D> && requires(D& d, Y* p) { d(p); })
+    shared_ptr(Y* p, D d, A a) : ptr_(p), ctrl_(__block_for(p, static_cast<D&&>(d), a)) {
+        __set_weak_this(p);
     }
-    shared_ptr(const shared_ptr& r) noexcept : ptr_(nullptr), ctrl_(nullptr) {
-        ptr_ = r.ptr_;
-        ctrl_ = r.ctrl_;
-        if (ctrl_) __count_up(ctrl_->strong);
+    template<class D>
+        requires (is_move_constructible_v<D> && requires(D& d, nullptr_t p) { d(p); })
+    shared_ptr(nullptr_t p, D d) : shared_ptr(p, static_cast<D&&>(d), allocator<nullptr_t>()) {}
+    template<class D, class A>
+        requires (is_move_constructible_v<D> && requires(D& d, nullptr_t p) { d(p); })
+    shared_ptr(nullptr_t p, D d, A a) : ptr_(nullptr), ctrl_(__block_for(p, static_cast<D&&>(d), a)) {}
+
+    // Shares what `r` owns and points at `p`.
+    template<class Y>
+    shared_ptr(const shared_ptr<Y>& r, element_type* p) noexcept : ptr_(p), ctrl_(r.ctrl_) {
+        if (ctrl_) ctrl_->__own();
     }
-    shared_ptr(shared_ptr&& r) noexcept : ptr_(nullptr), ctrl_(nullptr) {
-        ptr_ = r.ptr_;
-        ctrl_ = r.ctrl_;
+    template<class Y>
+    shared_ptr(shared_ptr<Y>&& r, element_type* p) noexcept : ptr_(p), ctrl_(r.ctrl_) {
         r.ptr_ = nullptr;
         r.ctrl_ = nullptr;
     }
-    // Aliasing ctor: share ownership of r's ctrl, but expose `p` as
-    // the value pointer. The ctrl block carries the owning type's
-    // deleter, so this copy can be the last owner — it no longer has
-    // to be outlived by the original (#329).
-    template<class U> shared_ptr(const shared_ptr<U>& r, element_type* p) noexcept
-        : ptr_(p), ctrl_(r.__ctrl()) {
-        if (ctrl_) __count_up(ctrl_->strong);
-    }
-    template<class U> shared_ptr(shared_ptr<U>&& r, element_type* p) noexcept
-        : ptr_(p), ctrl_(r.__ctrl()) {
-        // Move: take r's strong reference over rather than adding one,
-        // and leave r empty as the standard requires.
-        r.__disown();
-    }
-    // https://en.cppreference.com/w/cpp/memory/shared_ptr/shared_ptr
-    // [util.smartptr.shared.const]/18-24 — share (copy) or take over
-    // (move) the ownership of `r`, whose `Y*` is compatible with `T*`
-    // ([util.smartptr.shared.general]/6: convertible). The stored
-    // pointer is CONVERTED, so a non-primary base is the adjusted
-    // address of that subobject (#2300 T7d-2b review r1 B3: without
-    // these, `shared_ptr<B> s = shared_ptr<M>(...)` copied `M`'s pointer
-    // bits as a `B*`). The control block — and with it the deleter of the
-    // type actually allocated — is shared unchanged.
-    template<class Y>
-    requires (is_convertible_v<Y*, T*>)
-    shared_ptr(const shared_ptr<Y>& r) noexcept : ptr_(r.get()), ctrl_(r.__ctrl()) {
-        if (ctrl_) __count_up(ctrl_->strong);
+    shared_ptr(const shared_ptr& r) noexcept : ptr_(r.ptr_), ctrl_(r.ctrl_) {
+        if (ctrl_) ctrl_->__own();
     }
     template<class Y>
-    requires (is_convertible_v<Y*, T*>)
-    shared_ptr(shared_ptr<Y>&& r) noexcept : ptr_(r.get()), ctrl_(r.__ctrl()) {
-        r.__disown();
+        requires is_convertible_v<Y*, T*>
+    shared_ptr(const shared_ptr<Y>& r) noexcept : ptr_(r.ptr_), ctrl_(r.ctrl_) {
+        if (ctrl_) ctrl_->__own();
     }
-    // [util.smartptr.shared.const]/32-34 (#2300 T7d-2b review r2) — take
-    // over the object a `unique_ptr<Y, D>` owns, its pointer converted to
-    // `T*`. Absent, `shared_ptr<B> s = std::move(u)` stored the
-    // unique_ptr's bits in the shared_ptr and its destructor read garbage.
-    // The default deleter only: shared_ptr has no deleter support yet
-    // (#1752), so any other `D` is a loud stub, not a silent `delete`.
-    template<class Y, class D>
-    requires (!is_array_v<Y> && is_convertible_v<Y*, T*>)
-    shared_ptr(unique_ptr<Y, D>&& r) : ptr_(nullptr), ctrl_(nullptr) {
-        if constexpr (!is_same_v<D, default_delete<Y>>) {
-            throw 0;   // #1752: a unique_ptr with a custom deleter
-        } else {
-            Y* p = r.get();
-            if (p) {
-                ctrl_ = new __sp_ctrl;
-                ctrl_->strong = 1;
-                ctrl_->weak = 1;
-                ctrl_->combined = 0;
-                ctrl_->object = static_cast<void*>(p);
-                ctrl_->deleter = new __sp_obj_deleter<Y>();
-                ptr_ = p;
-                r.release();
-            }
-        }
+    shared_ptr(shared_ptr&& r) noexcept : ptr_(r.ptr_), ctrl_(r.ctrl_) {
+        r.ptr_ = nullptr;
+        r.ctrl_ = nullptr;
     }
-    // Adopt from weak_ptr (throws bad_weak_ptr if expired).
-    // weak_ptr forward-declared, body defined after weak_ptr.
-    explicit shared_ptr(const weak_ptr<T>& r);
     template<class Y>
-    requires (is_convertible_v<Y*, T*>)
+        requires is_convertible_v<Y*, T*>
+    shared_ptr(shared_ptr<Y>&& r) noexcept : ptr_(r.ptr_), ctrl_(r.ctrl_) {
+        r.ptr_ = nullptr;
+        r.ctrl_ = nullptr;
+    }
+    template<class Y>
+        requires is_convertible_v<Y*, T*>
     explicit shared_ptr(const weak_ptr<Y>& r) : ptr_(nullptr), ctrl_(nullptr) {
-        shared_ptr<Y> s = r.lock();
-        if (!s) throw bad_weak_ptr();
-        ptr_ = s.get();
-        ctrl_ = s.__ctrl();
-        s.__disown();
+        if (!r.ctrl_ || !__count_up_unless_zero(r.ctrl_->strong)) throw bad_weak_ptr();
+        ptr_ = r.ptr_;
+        ctrl_ = r.ctrl_;
     }
-    ~shared_ptr() { _release(); }
+    template<class Y, class D>
+        requires (is_convertible_v<Y*, T*> && is_convertible_v<typename unique_ptr<Y, D>::pointer, element_type*>)
+    shared_ptr(unique_ptr<Y, D>&& r) : ptr_(nullptr), ctrl_(nullptr) {
+        auto p = r.get();
+        if (p == nullptr) return;
+        if constexpr (is_reference_v<D>)
+            ctrl_ = __sp_new_block<__sp_pointer_block<decltype(p), __sp_deleter_ref<remove_reference_t<D>>, allocator<void*>>>(
+                allocator<void*>(), p, __sp_deleter_ref<remove_reference_t<D>>{__builtin_addressof(r.get_deleter())});
+        else
+            ctrl_ = __sp_new_block<__sp_pointer_block<decltype(p), D, allocator<void*>>>(
+                allocator<void*>(), p, static_cast<D&&>(r.get_deleter()));
+        ptr_ = p;
+        r.release();
+        __set_weak_this(ptr_);
+    }
 
-    // [util.smartptr.shared.assign]/1-4: `shared_ptr(r).swap(*this)` — the
-    // old object goes LAST, because its destructor may destroy `r` itself
+    // [util.smartptr.shared.dest]
+    ~shared_ptr() {
+        if (ctrl_) ctrl_->__disown();
+    }
+
+    // [util.smartptr.shared.assign] — the old object goes last: its destructor may destroy `r`
     // (`head = head->next`) or reach `*this` again.
     shared_ptr& operator=(const shared_ptr& r) noexcept {
-        shared_ptr tmp(r);
-        tmp.swap(*this);
+        shared_ptr(r).swap(*this);
+        return *this;
+    }
+    template<class Y>
+        requires is_convertible_v<Y*, T*>
+    shared_ptr& operator=(const shared_ptr<Y>& r) noexcept {
+        shared_ptr(r).swap(*this);
         return *this;
     }
     shared_ptr& operator=(shared_ptr&& r) noexcept {
-        shared_ptr tmp(static_cast<shared_ptr&&>(r));
-        tmp.swap(*this);
+        shared_ptr(static_cast<shared_ptr&&>(r)).swap(*this);
         return *this;
     }
     template<class Y>
-    requires (is_convertible_v<Y*, T*>)
-    shared_ptr& operator=(const shared_ptr<Y>& r) noexcept {
-        shared_ptr tmp(r);
-        tmp.swap(*this);
+        requires is_convertible_v<Y*, T*>
+    shared_ptr& operator=(shared_ptr<Y>&& r) noexcept {
+        shared_ptr(static_cast<shared_ptr<Y>&&>(r)).swap(*this);
         return *this;
     }
     template<class Y, class D>
-    requires (!is_array_v<Y> && is_convertible_v<Y*, T*>)
+        requires (is_convertible_v<Y*, T*> && is_convertible_v<typename unique_ptr<Y, D>::pointer, element_type*>)
     shared_ptr& operator=(unique_ptr<Y, D>&& r) {
-        shared_ptr tmp(static_cast<unique_ptr<Y, D>&&>(r));
-        tmp.swap(*this);
-        return *this;
-    }
-    template<class Y>
-    requires (is_convertible_v<Y*, T*>)
-    shared_ptr& operator=(shared_ptr<Y>&& r) noexcept {
-        shared_ptr tmp(static_cast<shared_ptr<Y>&&>(r));
-        tmp.swap(*this);
+        shared_ptr(static_cast<unique_ptr<Y, D>&&>(r)).swap(*this);
         return *this;
     }
 
-    // https://en.cppreference.com/w/cpp/memory/shared_ptr/reset
-    // [util.smartptr.shared.mod]/2-3: `shared_ptr().swap(*this)` and
-    // `shared_ptr(p).swap(*this)`.
-    void reset() noexcept {
-        shared_ptr tmp;
-        tmp.swap(*this);
-    }
-    void reset(T* p) {
-        shared_ptr tmp(p);
-        tmp.swap(*this);
-    }
-    // https://en.cppreference.com/w/cpp/memory/shared_ptr/swap
+    // [util.smartptr.shared.mod]
     void swap(shared_ptr& r) noexcept {
-        element_type* tp = ptr_; ptr_ = r.ptr_; r.ptr_ = tp;
-        __sp_ctrl* tc = ctrl_; ctrl_ = r.ctrl_; r.ctrl_ = tc;
+        element_type* p = ptr_; ptr_ = r.ptr_; r.ptr_ = p;
+        __sp_ctrl* c = ctrl_; ctrl_ = r.ctrl_; r.ctrl_ = c;
     }
+    void reset() noexcept { shared_ptr().swap(*this); }
+    template<class Y>
+        requires is_constructible_v<shared_ptr, Y*>
+    void reset(Y* p) { shared_ptr(p).swap(*this); }
+    template<class Y, class D>
+        requires is_constructible_v<shared_ptr, Y*, D>
+    void reset(Y* p, D d) { shared_ptr(p, static_cast<D&&>(d)).swap(*this); }
+    template<class Y, class D, class A>
+        requires is_constructible_v<shared_ptr, Y*, D, A>
+    void reset(Y* p, D d, A a) { shared_ptr(p, static_cast<D&&>(d), a).swap(*this); }
 
-    // https://en.cppreference.com/w/cpp/memory/shared_ptr/get
+    // [util.smartptr.shared.obs]
     element_type* get() const noexcept { return ptr_; }
-    T& operator*() const noexcept { return *ptr_; }
-    T* operator->() const noexcept { return ptr_; }
-    // https://en.cppreference.com/w/cpp/memory/shared_ptr/use_count
+    add_lvalue_reference_t<T> operator*() const noexcept
+        requires (!is_array_v<T>)
+    { return *ptr_; }
+    T* operator->() const noexcept
+        requires (!is_array_v<T>)
+    { return ptr_; }
+    add_lvalue_reference_t<element_type> operator[](ptrdiff_t i) const noexcept
+        requires is_array_v<T>
+    { return ptr_[i]; }
     long use_count() const noexcept { return ctrl_ ? __count(ctrl_->strong) : 0; }
-    // https://en.cppreference.com/w/cpp/memory/shared_ptr/operator_bool
     explicit operator bool() const noexcept { return ptr_ != nullptr; }
-
-    // Friend-style access for weak_ptr — public ctrl_ getter (cpplet's
-    // friend-template lookup gap means the cleaner friend pattern
-    // doesn't dispatch through dependent class lookup yet).
-    __sp_ctrl* __ctrl() const noexcept { return ctrl_; }
-    void __adopt(element_type* p, __sp_ctrl* c) noexcept {
-        ptr_ = p;
-        ctrl_ = c;
-        if (ctrl_) __count_up(ctrl_->strong);
-    }
-    // The caller has counted this owner already.
-    void __take(element_type* p, __sp_ctrl* c) noexcept {
-        ptr_ = p;
-        ctrl_ = c;
-    }
-    // Give up the strong reference WITHOUT releasing it — the caller
-    // has taken it over (aliasing move ctor).
-    void __disown() noexcept {
-        ptr_ = nullptr;
-        ctrl_ = nullptr;
-    }
+    template<class U> bool owner_before(const shared_ptr<U>& b) const noexcept { return __before(ctrl_, b.ctrl_); }
+    template<class U> bool owner_before(const weak_ptr<U>& b) const noexcept { return __before(ctrl_, b.ctrl_); }
+    size_t owner_hash() const noexcept { return reinterpret_cast<size_t>(ctrl_); }
+    template<class U> bool owner_equal(const shared_ptr<U>& b) const noexcept { return ctrl_ == b.ctrl_; }
+    template<class U> bool owner_equal(const weak_ptr<U>& b) const noexcept { return ctrl_ == b.ctrl_; }
 
 private:
-    void _release() noexcept {
-        if (!ctrl_) return;
-        if (__count_down(ctrl_->strong)) {
-            // Destroy the managed object through the ctrl block's
-            // deleter — `object` is the whole original allocation, so
-            // this is right even when `ptr_` aims at a subobject and
-            // even when this instance's T is not the allocated type.
-            // [util.smartptr.shared.dest]: this happens when the last
-            // OWNER goes, whether or not a weak_ptr still observes (#778).
-            if (ctrl_->deleter && ctrl_->object) {
-                ctrl_->deleter->__destroy_object(ctrl_->object);
-                ctrl_->object = nullptr;
-            }
-            if (__count_down(ctrl_->weak)) __sp_dispose(ctrl_);
+    template<class U> friend class shared_ptr;
+    template<class U> friend class weak_ptr;
+    template<class D, class U> friend D* get_deleter(const shared_ptr<U>&) noexcept;
+    template<class U, bool Overwrite, class A, class... Args> friend shared_ptr<U> __sp_make_object(const A&, Args&&...);
+    template<class U, bool Overwrite, class A> friend shared_ptr<U> __sp_make_array(const A&, size_t, const remove_extent_t<U>*);
+
+    // Takes over one reference that is counted already.
+    shared_ptr(element_type* p, __sp_ctrl* c) noexcept : ptr_(p), ctrl_(c) {}
+
+    static bool __before(const __sp_ctrl* a, const __sp_ctrl* b) noexcept { return a < b; }
+
+    // The object is disposed of as well when there is no memory for its block.
+    template<class P, class D, class A>
+    static __sp_ctrl* __block_for(P p, D d, const A& a) {
+        try {
+            return __sp_new_block<__sp_pointer_block<P, D, A>>(a, p, static_cast<D&&>(d));
+        } catch (...) {
+            d(p);
+            throw;
         }
     }
+    // "enables shared_from_this with p" ([util.smartptr.shared.const]/1)
+    template<class Y>
+    void __set_weak_this(Y* p) noexcept {
+        if constexpr (!is_array_v<T> && requires { std::__sp_from_this(p); }) {
+            if (p == nullptr) return;
+            const auto* base = std::__sp_from_this(p);
+            if (base->weak_this_.expired())
+                base->weak_this_ = shared_ptr<remove_cv_t<Y>>(*this, const_cast<remove_cv_t<Y>*>(p));
+        }
+    }
+
     element_type* ptr_;
     __sp_ctrl* ctrl_;
 };
 
-// https://en.cppreference.com/w/cpp/memory/shared_ptr/make_shared
-// Single-allocation path: `__sp_block<T>` lays out the control
-// fields followed by the T object. shared_ptr stores ctrl_ as
-// `__sp_ctrl*` (the prefix); release-time cast back to
-// `__sp_block<T>*` via `void*` for the combined delete.
-//
-// The block's constructor builds T in place from the user's args — one
-// construction, matched by the one destruction at strong-zero.
-template<class T, class... Args> shared_ptr<T> make_shared(Args&&... args) {
-    // No separate object allocation: T is a member of the block.
-    __sp_block<T>* block = new __sp_block<T>(static_cast<Args&&>(args)...);
-    block->deleter = new __sp_block_deleter<T>();
-    __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
-    shared_ptr<T> r;
-    r.__adopt(__builtin_addressof(block->obj), c);
+template<class T> shared_ptr(weak_ptr<T>) -> shared_ptr<T>;
+template<class T, class D> shared_ptr(unique_ptr<T, D>) -> shared_ptr<T>;
+
+// [util.smartptr.shared.create]
+template<class T, bool Overwrite, class A, class... Args>
+shared_ptr<T> __sp_make_object(const A& a, Args&&... args) {
+    auto* block = std::__sp_new_block<__sp_object_block<T, A, Overwrite>>(a, static_cast<Args&&>(args)...);
+    shared_ptr<T> r(__builtin_addressof(block->object), block);
+    r.__set_weak_this(r.ptr_);
     return r;
 }
-// Array form `make_shared<T>(n)` — needs `unique_ptr<T[]>`-style
-// partial-spec member dispatch (CB-130). Stays stubbed.
-template<class T> shared_ptr<T> make_shared(size_t n) { throw 0; }
-// https://en.cppreference.com/w/cpp/memory/shared_ptr/make_shared_for_overwrite
-//
-// Spec: like make_shared but the T is default-initialised rather
-// than value-initialised. cpplet's tagged-value model doesn't
-// distinguish the two (both yield a zero-valued struct), so this
-// is the zero-arg make_shared.
-template<class T> shared_ptr<T> make_shared_for_overwrite() {
-    __sp_block<T>* block = new __sp_block<T>(__sp_default_init_t{});
-    block->deleter = new __sp_block_deleter<T>();
-    __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
-    shared_ptr<T> r;
-    r.__adopt(__builtin_addressof(block->obj), c);
-    return r;
-}
-// https://en.cppreference.com/w/cpp/memory/shared_ptr/allocate_shared
-//
-// Spec: like make_shared but routes block allocation through a
-// rebound `Alloc`. cpplet's V1 ignores the allocator (only the
-// default `std::allocator` makes sense in tree-interp) — body is
-// identical to make_shared except for the `(void)a` so we keep the
-// canonical signature for source-compatibility.
-template<class T, class A, class... Args> shared_ptr<T> allocate_shared(const A& a, Args&&... args) {
-    (void)a;
-    __sp_block<T>* block = new __sp_block<T>(static_cast<Args&&>(args)...);
-    block->deleter = new __sp_block_deleter<T>();
-    __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
-    shared_ptr<T> r;
-    r.__adopt(__builtin_addressof(block->obj), c);
-    return r;
-}
-template<class T, class A> shared_ptr<T> allocate_shared(const A& a, size_t n) { throw 0; }
-template<class T, class A> shared_ptr<T> allocate_shared_for_overwrite(const A& a) {
-    (void)a;
-    __sp_block<T>* block = new __sp_block<T>(__sp_default_init_t{});
-    block->deleter = new __sp_block_deleter<T>();
-    __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
-    shared_ptr<T> r;
-    r.__adopt(__builtin_addressof(block->obj), c);
-    return r;
+// `n` elements of the array type `T`, each a copy of `*init`.
+template<class T, bool Overwrite, class A>
+shared_ptr<T> __sp_make_array(const A& a, size_t n, const remove_extent_t<T>* init) {
+    using E = remove_all_extents_t<T>;
+    using Block = __sp_array_block<E, A, Overwrite>;
+    constexpr size_t each = sizeof(remove_extent_t<T>) / sizeof(E);
+    if (n > static_cast<size_t>(-1) / each) throw bad_array_new_length();
+    auto* block = Block::__make(a, n * each, reinterpret_cast<const remove_cv_t<E>*>(init), each);
+    return shared_ptr<T>(reinterpret_cast<remove_extent_t<T>*>(block->__elements()), block);
 }
 
+// https://en.cppreference.com/w/cpp/memory/shared_ptr/make_shared
+template<class T, class... Args>
+    requires (!is_array_v<T>)
+shared_ptr<T> make_shared(Args&&... args) {
+    return std::__sp_make_object<T, false>(allocator<remove_cv_t<T>>(), static_cast<Args&&>(args)...);
+}
+template<class T>
+    requires is_unbounded_array_v<T>
+shared_ptr<T> make_shared(size_t n) {
+    return std::__sp_make_array<T, false>(allocator<remove_cv_t<remove_all_extents_t<T>>>(), n, nullptr);
+}
+template<class T>
+    requires is_bounded_array_v<T>
+shared_ptr<T> make_shared() {
+    return std::__sp_make_array<T, false>(allocator<remove_cv_t<remove_all_extents_t<T>>>(), extent_v<T>, nullptr);
+}
+template<class T>
+    requires is_unbounded_array_v<T>
+shared_ptr<T> make_shared(size_t n, const remove_extent_t<T>& u) {
+    return std::__sp_make_array<T, false>(allocator<remove_cv_t<remove_all_extents_t<T>>>(), n, __builtin_addressof(u));
+}
+template<class T>
+    requires is_bounded_array_v<T>
+shared_ptr<T> make_shared(const remove_extent_t<T>& u) {
+    return std::__sp_make_array<T, false>(allocator<remove_cv_t<remove_all_extents_t<T>>>(), extent_v<T>, __builtin_addressof(u));
+}
+// https://en.cppreference.com/w/cpp/memory/shared_ptr/make_shared_for_overwrite
+template<class T>
+    requires (!is_unbounded_array_v<T>)
+shared_ptr<T> make_shared_for_overwrite() {
+    allocator<remove_cv_t<remove_all_extents_t<T>>> a;
+    if constexpr (is_array_v<T>) return std::__sp_make_array<T, true>(a, extent_v<T>, nullptr);
+    else return std::__sp_make_object<T, true>(a);
+}
+template<class T>
+    requires is_unbounded_array_v<T>
+shared_ptr<T> make_shared_for_overwrite(size_t n) {
+    return std::__sp_make_array<T, true>(allocator<remove_cv_t<remove_all_extents_t<T>>>(), n, nullptr);
+}
+// https://en.cppreference.com/w/cpp/memory/shared_ptr/allocate_shared
+template<class T, class A, class... Args>
+    requires (!is_array_v<T>)
+shared_ptr<T> allocate_shared(const A& a, Args&&... args) {
+    return std::__sp_make_object<T, false>(a, static_cast<Args&&>(args)...);
+}
+template<class T, class A>
+    requires is_unbounded_array_v<T>
+shared_ptr<T> allocate_shared(const A& a, size_t n) { return std::__sp_make_array<T, false>(a, n, nullptr); }
+template<class T, class A>
+    requires is_bounded_array_v<T>
+shared_ptr<T> allocate_shared(const A& a) { return std::__sp_make_array<T, false>(a, extent_v<T>, nullptr); }
+template<class T, class A>
+    requires is_unbounded_array_v<T>
+shared_ptr<T> allocate_shared(const A& a, size_t n, const remove_extent_t<T>& u) {
+    return std::__sp_make_array<T, false>(a, n, __builtin_addressof(u));
+}
+template<class T, class A>
+    requires is_bounded_array_v<T>
+shared_ptr<T> allocate_shared(const A& a, const remove_extent_t<T>& u) {
+    return std::__sp_make_array<T, false>(a, extent_v<T>, __builtin_addressof(u));
+}
+template<class T, class A>
+    requires (!is_unbounded_array_v<T>)
+shared_ptr<T> allocate_shared_for_overwrite(const A& a) {
+    if constexpr (is_array_v<T>) return std::__sp_make_array<T, true>(a, extent_v<T>, nullptr);
+    else return std::__sp_make_object<T, true>(a);
+}
+template<class T, class A>
+    requires is_unbounded_array_v<T>
+shared_ptr<T> allocate_shared_for_overwrite(const A& a, size_t n) { return std::__sp_make_array<T, true>(a, n, nullptr); }
+
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/pointer_cast
-// pointer_cast family: build an aliased shared_ptr<T> sharing the
-// ctrl of `r` but pointing at the cast'd value pointer. The result
-// is a full owner — the ctrl block's deleter destroys the original
-// object whichever owner happens to be last (#329).
-//
 // [util.smartptr.shared.cast]: the pointer is cast to
 // `shared_ptr<T>::element_type*` (not `T*` — `T` may be an array), and a
 // `dynamic_pointer_cast` whose `dynamic_cast` is null returns an EMPTY
@@ -1252,23 +1374,16 @@ template<class T, class U> shared_ptr<T> reinterpret_pointer_cast(shared_ptr<U>&
 }
 
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/get_deleter
-template<class D, class T> D* get_deleter(const shared_ptr<T>& p) noexcept { throw 0; }
+template<class D, class T>
+D* get_deleter(const shared_ptr<T>& p) noexcept {
+    return p.ctrl_ ? static_cast<D*>(p.ctrl_->__deleter(typeid(D))) : nullptr;
+}
 
-// Comparison based on the managed pointer per [util.smartptr.shared.cmp].
+// [util.smartptr.shared.cmp]
 template<class T, class U>
 bool operator==(const shared_ptr<T>& a, const shared_ptr<U>& b) noexcept { return a.get() == b.get(); }
-template<class T, class U>
-bool operator!=(const shared_ptr<T>& a, const shared_ptr<U>& b) noexcept { return a.get() != b.get(); }
 template<class T>
-bool operator==(const shared_ptr<T>& a, nullptr_t) noexcept { return a.get() == nullptr; }
-template<class T>
-bool operator==(nullptr_t, const shared_ptr<T>& a) noexcept { return a.get() == nullptr; }
-template<class T>
-bool operator!=(const shared_ptr<T>& a, nullptr_t) noexcept { return a.get() != nullptr; }
-template<class T>
-bool operator!=(nullptr_t, const shared_ptr<T>& a) noexcept { return a.get() != nullptr; }
-// [util.smartptr.shared.cmp]/4, /7 — `<`, `>`, `<=`, `>=` are the
-// rewritten candidates of these (a set of shared_ptr orders by them).
+bool operator==(const shared_ptr<T>& a, nullptr_t) noexcept { return !a; }
 template<class T, class U>
 strong_ordering operator<=>(const shared_ptr<T>& a, const shared_ptr<U>& b) noexcept {
     return compare_three_way()(a.get(), b.get());
@@ -1280,7 +1395,10 @@ strong_ordering operator<=>(const shared_ptr<T>& a, nullptr_t) noexcept {
 
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/operator_ltlt
 template<class CharT, class Traits, class T>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const shared_ptr<T>& p);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const shared_ptr<T>& p) {
+    os << p.get();
+    return os;
+}
 
 template<class T>
 void swap(shared_ptr<T>& a, shared_ptr<T>& b) noexcept { a.swap(b); }
@@ -1299,145 +1417,99 @@ template<class T> [[deprecated]] bool atomic_compare_exchange_weak_explicit(shar
 template<class T> [[deprecated]] bool atomic_compare_exchange_strong_explicit(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> desired, int success, int failure) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/memory/weak_ptr
-//
-// V1 cpplet impl: holds a borrowed `__sp_ctrl*` and the raw pointer.
-// Weak count tracks the number of weak_ptr observers + 1 (the +1 is
-// borrowed from the strong count so the ctrl block lives at least
-// as long as the strong count is nonzero — when strong drops to 0,
-// the +1 is "released" and weak alone keeps the ctrl block alive).
 template<class T>
 class weak_ptr {
 public:
     using element_type = remove_extent_t<T>;
+
+    // [util.smartptr.weak.const]
     constexpr weak_ptr() noexcept : ptr_(nullptr), ctrl_(nullptr) {}
-    weak_ptr(const shared_ptr<T>& r) noexcept : ptr_(r.get()), ctrl_(r.__ctrl()) {
-        if (ctrl_) __count_up(ctrl_->weak);
+    template<class Y>
+        requires is_convertible_v<Y*, T*>
+    weak_ptr(const shared_ptr<Y>& r) noexcept : ptr_(r.ptr_), ctrl_(r.ctrl_) {
+        if (ctrl_) ctrl_->__watch();
     }
     weak_ptr(const weak_ptr& r) noexcept : ptr_(r.ptr_), ctrl_(r.ctrl_) {
-        if (ctrl_) __count_up(ctrl_->weak);
+        if (ctrl_) ctrl_->__watch();
+    }
+    // The object has to live while its pointer is converted: a virtual base is found in it.
+    template<class Y>
+        requires is_convertible_v<Y*, T*>
+    weak_ptr(const weak_ptr<Y>& r) noexcept : ptr_(r.lock().get()), ctrl_(r.ctrl_) {
+        if (ctrl_) ctrl_->__watch();
     }
     weak_ptr(weak_ptr&& r) noexcept : ptr_(r.ptr_), ctrl_(r.ctrl_) {
         r.ptr_ = nullptr;
         r.ctrl_ = nullptr;
     }
-    // [util.smartptr.weak.const]/3-7 (#2300 T7d-2b review r1 B3) — the
-    // converting forms, `Y*` compatible with `T*`. From a shared_ptr the
-    // pointer converts directly; from a weak_ptr it is converted through
-    // `lock()`, since an expired weak_ptr's object may be gone (a
-    // conversion to a virtual base reads it) — an expired one yields a
-    // null stored pointer and keeps observing the control block.
     template<class Y>
-    requires (is_convertible_v<Y*, T*>)
-    weak_ptr(const shared_ptr<Y>& r) noexcept : ptr_(r.get()), ctrl_(r.__ctrl()) {
-        if (ctrl_) __count_up(ctrl_->weak);
+        requires is_convertible_v<Y*, T*>
+    weak_ptr(weak_ptr<Y>&& r) noexcept : ptr_(r.lock().get()), ctrl_(r.ctrl_) {
+        r.ptr_ = nullptr;
+        r.ctrl_ = nullptr;
     }
-    template<class Y>
-    requires (is_convertible_v<Y*, T*>)
-    weak_ptr(const weak_ptr<Y>& r) noexcept : ptr_(nullptr), ctrl_(r.__ctrl()) {
-        if (ctrl_) __count_up(ctrl_->weak);
-        shared_ptr<Y> s = r.lock();
-        ptr_ = s.get();
-    }
-    template<class Y>
-    requires (is_convertible_v<Y*, T*>)
-    weak_ptr(weak_ptr<Y>&& r) noexcept : weak_ptr(static_cast<const weak_ptr<Y>&>(r)) {
-        r.reset();
-    }
-    ~weak_ptr() { _release(); }
 
+    ~weak_ptr() {
+        if (ctrl_) ctrl_->__unwatch();
+    }
+
+    // [util.smartptr.weak.assign]
     weak_ptr& operator=(const weak_ptr& r) noexcept {
-        if (this == &r) return *this;
-        _release();
-        ptr_ = r.ptr_;
-        ctrl_ = r.ctrl_;
-        if (ctrl_) __count_up(ctrl_->weak);
+        weak_ptr(r).swap(*this);
         return *this;
     }
-    weak_ptr& operator=(const shared_ptr<T>& r) noexcept {
-        _release();
-        ptr_ = r.get();
-        ctrl_ = r.__ctrl();
-        if (ctrl_) __count_up(ctrl_->weak);
+    template<class Y>
+        requires is_convertible_v<Y*, T*>
+    weak_ptr& operator=(const weak_ptr<Y>& r) noexcept {
+        weak_ptr(r).swap(*this);
+        return *this;
+    }
+    template<class Y>
+        requires is_convertible_v<Y*, T*>
+    weak_ptr& operator=(const shared_ptr<Y>& r) noexcept {
+        weak_ptr(r).swap(*this);
         return *this;
     }
     weak_ptr& operator=(weak_ptr&& r) noexcept {
-        if (this == &r) return *this;
-        _release();
-        ptr_ = r.ptr_;
-        ctrl_ = r.ctrl_;
-        r.ptr_ = nullptr;
-        r.ctrl_ = nullptr;
-        return *this;
-    }
-    // [util.smartptr.weak.assign]: `weak_ptr(r).swap(*this)`.
-    template<class Y>
-    requires (is_convertible_v<Y*, T*>)
-    weak_ptr& operator=(const shared_ptr<Y>& r) noexcept {
-        weak_ptr tmp(r);
-        tmp.swap(*this);
+        weak_ptr(static_cast<weak_ptr&&>(r)).swap(*this);
         return *this;
     }
     template<class Y>
-    requires (is_convertible_v<Y*, T*>)
-    weak_ptr& operator=(const weak_ptr<Y>& r) noexcept {
-        weak_ptr tmp(r);
-        tmp.swap(*this);
+        requires is_convertible_v<Y*, T*>
+    weak_ptr& operator=(weak_ptr<Y>&& r) noexcept {
+        weak_ptr(static_cast<weak_ptr<Y>&&>(r)).swap(*this);
         return *this;
     }
 
-    // https://en.cppreference.com/w/cpp/memory/weak_ptr/reset
-    void reset() noexcept {
-        _release();
-        ptr_ = nullptr;
-        ctrl_ = nullptr;
-    }
+    // [util.smartptr.weak.mod]
     void swap(weak_ptr& r) noexcept {
-        element_type* tp = ptr_; ptr_ = r.ptr_; r.ptr_ = tp;
-        __sp_ctrl* tc = ctrl_; ctrl_ = r.ctrl_; r.ctrl_ = tc;
+        element_type* p = ptr_; ptr_ = r.ptr_; r.ptr_ = p;
+        __sp_ctrl* c = ctrl_; ctrl_ = r.ctrl_; r.ctrl_ = c;
     }
-    // https://en.cppreference.com/w/cpp/memory/weak_ptr/use_count
-    long use_count() const noexcept { return ctrl_ ? __count(ctrl_->strong) : 0; }
-    // https://en.cppreference.com/w/cpp/memory/weak_ptr/expired
-    bool expired() const noexcept { return use_count() == 0; }
-    // https://en.cppreference.com/w/cpp/memory/weak_ptr/lock
-    shared_ptr<T> lock() const noexcept {
-        shared_ptr<T> r;
-        if (ctrl_ && __count_up_unless_zero(ctrl_->strong)) r.__take(ptr_, ctrl_);
-        return r;
-    }
+    void reset() noexcept { weak_ptr().swap(*this); }
 
-    element_type* __ptr() const noexcept { return ptr_; }
-    __sp_ctrl* __ctrl() const noexcept { return ctrl_; }
+    // [util.smartptr.weak.obs]
+    long use_count() const noexcept { return ctrl_ ? __count(ctrl_->strong) : 0; }
+    bool expired() const noexcept { return use_count() == 0; }
+    shared_ptr<T> lock() const noexcept {
+        if (ctrl_ && __count_up_unless_zero(ctrl_->strong)) return shared_ptr<T>(ptr_, ctrl_);
+        return shared_ptr<T>();
+    }
+    template<class U> bool owner_before(const shared_ptr<U>& b) const noexcept { return shared_ptr<T>::__before(ctrl_, b.ctrl_); }
+    template<class U> bool owner_before(const weak_ptr<U>& b) const noexcept { return shared_ptr<T>::__before(ctrl_, b.ctrl_); }
+    size_t owner_hash() const noexcept { return reinterpret_cast<size_t>(ctrl_); }
+    template<class U> bool owner_equal(const shared_ptr<U>& b) const noexcept { return ctrl_ == b.ctrl_; }
+    template<class U> bool owner_equal(const weak_ptr<U>& b) const noexcept { return ctrl_ == b.ctrl_; }
 
 private:
-    void _release() noexcept {
-        if (!ctrl_) return;
-        if (__count_down(ctrl_->weak)) {
-            // Same teardown as shared_ptr::_release — routed through
-            // the ctrl block's own deleter so a combined
-            // (make_shared) block is deleted as __sp_block<U> for the
-            // U it was allocated as, and the deferred ~U runs. A
-            // plain `delete ctrl_` skipped ~U and freed only the
-            // prefix (issue #326); casting to __sp_block<T> here used
-            // T from *this* weak_ptr, which need not be U (#329).
-            // The strong family collectively holds one weak ref, so
-            // weak only hits 0 after the last shared_ptr released.
-            __sp_dispose(ctrl_);
-        }
-    }
+    template<class U> friend class shared_ptr;
+    template<class U> friend class weak_ptr;
+
     element_type* ptr_;
     __sp_ctrl* ctrl_;
 };
 
-// shared_ptr ctor from weak_ptr (defined here so weak_ptr is complete).
-template<class T>
-inline shared_ptr<T>::shared_ptr(const weak_ptr<T>& r) : ptr_(nullptr), ctrl_(nullptr) {
-    if (r.__ctrl() && __count_up_unless_zero(r.__ctrl()->strong)) {
-        __take(r.__ptr(), r.__ctrl());
-    } else {
-        throw bad_weak_ptr();
-    }
-}
+template<class T> weak_ptr(shared_ptr<T>) -> weak_ptr<T>;
 
 template<class T>
 void swap(weak_ptr<T>& a, weak_ptr<T>& b) noexcept { a.swap(b); }
@@ -1446,17 +1518,21 @@ void swap(weak_ptr<T>& a, weak_ptr<T>& b) noexcept { a.swap(b); }
 template<class T>
 class enable_shared_from_this {
 protected:
-    constexpr enable_shared_from_this() noexcept = default;
-    enable_shared_from_this(const enable_shared_from_this&) noexcept = default;
-    enable_shared_from_this& operator=(const enable_shared_from_this&) noexcept = default;
-    ~enable_shared_from_this() = default;
+    constexpr enable_shared_from_this() noexcept {}
+    // A copy is another object: nobody owns it yet.
+    enable_shared_from_this(const enable_shared_from_this&) noexcept {}
+    enable_shared_from_this& operator=(const enable_shared_from_this&) noexcept { return *this; }
+    ~enable_shared_from_this() {}
+
 public:
-    // https://en.cppreference.com/w/cpp/memory/enable_shared_from_this/shared_from_this
-    shared_ptr<T> shared_from_this() { throw 0; }
-    shared_ptr<const T> shared_from_this() const { throw 0; }
-    // https://en.cppreference.com/w/cpp/memory/enable_shared_from_this/weak_from_this
-    weak_ptr<T> weak_from_this() noexcept { throw 0; }
-    weak_ptr<const T> weak_from_this() const noexcept { throw 0; }
+    shared_ptr<T> shared_from_this() { return shared_ptr<T>(weak_this_); }
+    shared_ptr<const T> shared_from_this() const { return shared_ptr<const T>(weak_this_); }
+    weak_ptr<T> weak_from_this() noexcept { return weak_this_; }
+    weak_ptr<const T> weak_from_this() const noexcept { return weak_this_; }
+
+private:
+    template<class U> friend class shared_ptr;
+    mutable weak_ptr<T> weak_this_;
 };
 
 // https://en.cppreference.com/w/cpp/memory/owner_less
@@ -1506,12 +1582,12 @@ struct owner_equal {
 template<class T> struct hash;
 template<class T, class D> struct hash<unique_ptr<T, D>> {
     size_t operator()(const unique_ptr<T, D>& p) const noexcept {
-        return reinterpret_cast<size_t>(p.get());
+        return hash<typename unique_ptr<T, D>::pointer>()(p.get());
     }
 };
 template<class T> struct hash<shared_ptr<T>> {
     size_t operator()(const shared_ptr<T>& p) const noexcept {
-        return reinterpret_cast<size_t>(p.get());
+        return hash<typename shared_ptr<T>::element_type*>()(p.get());
     }
 };
 

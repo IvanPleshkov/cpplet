@@ -1,0 +1,90 @@
+// Which pointers convert, aliasing, and memory from an allocator.
+// The number of a part is the exit code of its failure.
+#include <memory>
+
+// 50: allocate_shared
+namespace t50 {
+int live = 0;
+template <class T> struct Al { using value_type = T; Al() = default; template <class U> Al(const Al<U>&) {} T* allocate(std::size_t n) { ++live; return (T*)::operator new(n * sizeof(T)); } void deallocate(T* p, std::size_t) { --live; ::operator delete(p); } template <class U> bool operator==(const Al<U>&) const { return true; } };
+int run() { { auto p = std::allocate_shared<int>(Al<int>(), 41); if (live != 1) return 1; std::weak_ptr<int> w = p; p.reset(); if (live != 1) return 2; } return live == 0 ? 42 : 3; }
+}
+
+// 51: allocator with a deleter and arrays
+namespace t51 {
+int live = 0;
+template <class T> struct Al { using value_type = T; Al() = default; template <class U> Al(const Al<U>&) {} T* allocate(std::size_t n) { ++live; return (T*)::operator new(n * sizeof(T)); } void deallocate(T* p, std::size_t) { --live; ::operator delete(p); } template <class U> bool operator==(const Al<U>&) const { return true; } };
+int run() { { auto p = std::allocate_shared<int[]>(Al<int>(), 5, 7); if (live != 1 || p[4] != 7) return 1; std::shared_ptr<int> q(new int(1), std::default_delete<int>(), Al<char>()); if (live != 2) return 2; } return live == 0 ? 42 : 3; }
+}
+
+// 52: conversions
+namespace t52 {
+int run() { return std::is_convertible_v<std::shared_ptr<int>, std::shared_ptr<const int>> && !std::is_convertible_v<std::shared_ptr<const int>, std::shared_ptr<int>> && !std::is_convertible_v<std::shared_ptr<int>, std::shared_ptr<long>> && std::is_convertible_v<std::shared_ptr<int>, std::shared_ptr<void>> ? 42 : 1; }
+}
+
+// 53: conversions of arrays
+namespace t53 {
+int run() { return std::is_convertible_v<std::shared_ptr<int[]>, std::shared_ptr<const int[]>> && std::is_convertible_v<std::shared_ptr<int[3]>, std::shared_ptr<int[]>> && !std::is_convertible_v<std::shared_ptr<int[]>, std::shared_ptr<int>> ? 42 : 1; }
+}
+
+// 54: constructible
+namespace t54 {
+struct B {};
+struct D : B {};
+int run() { return std::is_constructible_v<std::shared_ptr<B>, D*> && !std::is_constructible_v<std::shared_ptr<D>, B*> && !std::is_constructible_v<std::shared_ptr<B[]>, D*> && !std::is_convertible_v<D*, std::shared_ptr<D>> ? 42 : 1; }
+}
+
+// 55: void
+namespace t55 {
+int run() { std::shared_ptr<void> p = std::make_shared<int>(42); return *static_cast<int*>(p.get()); }
+}
+
+// 56: void of a new object
+namespace t56 {
+int n = 0;
+struct T { ~T() { n = 42; } };
+int run() { { std::shared_ptr<void> p(new T); } return n; }
+}
+
+// 57: from a unique_ptr of an array
+namespace t57 {
+int run() { std::shared_ptr<int[]> p = std::make_unique<int[]>(3); p[1] = 42; return p[1]; }
+}
+
+// 58: aliasing
+namespace t58 {
+struct S { int a; int b; };
+int run() { auto p = std::make_shared<S>(1, 42); std::shared_ptr<int> q(p, &p->b); p.reset(); return *q; }
+}
+
+// 59: CTAD
+namespace t59 {
+int run() { auto p = std::make_shared<int>(42); std::shared_ptr q = p; std::weak_ptr w = q; std::shared_ptr r(w); std::shared_ptr s = std::make_unique<int>(1); return *r; }
+}
+
+// 60: list
+namespace t60 {
+struct N { std::shared_ptr<N> next; int v = 0; };
+int run() { auto a = std::make_shared<N>(); a->next = std::make_shared<N>(); a->next->v = 42; a = a->next; return a->v; }
+}
+
+// 61: a class with its own operator new
+namespace t61 {
+struct X { int v; explicit X(int a) : v(a) {} private: void* operator new(std::size_t); };
+int run() { return std::make_shared<X>(42)->v; }
+}
+
+int main() {
+    if (t50::run() != 42) return 50;
+    if (t51::run() != 42) return 51;
+    if (t52::run() != 42) return 52;
+    if (t53::run() != 42) return 53;
+    if (t54::run() != 42) return 54;
+    if (t55::run() != 42) return 55;
+    if (t56::run() != 42) return 56;
+    if (t57::run() != 42) return 57;
+    if (t58::run() != 42) return 58;
+    if (t59::run() != 42) return 59;
+    if (t60::run() != 42) return 60;
+    if (t61::run() != 42) return 61;
+    return 42;
+}

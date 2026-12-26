@@ -1,0 +1,131 @@
+// Conversions of `unique_ptr`, arrays included, and what its moves leave.
+// The number of a part is the exit code of its failure.
+#include <memory>
+
+// 50: converting assignment
+namespace t50 {
+struct B { virtual ~B() {} virtual int f() { return 1; } };
+struct D : B { int f() override { return 42; } };
+int run() { std::unique_ptr<B> b; std::unique_ptr<D> d(new D); b = std::move(d); return d ? 1 : b->f(); }
+}
+
+// 51: converting construction
+namespace t51 {
+struct B { virtual ~B() {} virtual int f() { return 1; } };
+struct D : B { int f() override { return 42; } };
+int run() { std::unique_ptr<B> b = std::make_unique<D>(); return b->f(); }
+}
+
+// 52: array, qualification conversion
+namespace t52 {
+int run() { std::unique_ptr<const int[]> p = std::unique_ptr<int[]>(new int[2]{41, 42}); return p[1]; }
+}
+
+// 53: array, assignment
+namespace t53 {
+int run() { std::unique_ptr<int[]> q(new int[2]{41, 42}); std::unique_ptr<const int[]> p; p = std::move(q); return q ? 1 : p[1]; }
+}
+
+// 54: array of derived
+namespace t54 {
+struct B {};
+struct D : B {};
+int run() { return std::is_convertible_v<std::unique_ptr<D[]>, std::unique_ptr<B[]>> ? 1 : 42; }
+}
+
+// 55: array from a pointer to derived
+namespace t55 {
+struct B {};
+struct D : B {};
+int run() { return std::is_constructible_v<std::unique_ptr<B[]>, D*> ? 1 : 42; }
+}
+
+// 56: const
+namespace t56 {
+int run() { return std::is_convertible_v<std::unique_ptr<int>, std::unique_ptr<const int>> && !std::is_convertible_v<std::unique_ptr<const int>, std::unique_ptr<int>> ? 42 : 1; }
+}
+
+// 57: default_delete
+namespace t57 {
+int run() { return std::is_convertible_v<std::default_delete<int>, std::default_delete<const int>> && !std::is_convertible_v<std::default_delete<const int>, std::default_delete<int>> ? 42 : 1; }
+}
+
+// 58: default_delete of arrays
+namespace t58 {
+int run() { return std::is_convertible_v<std::default_delete<int[]>, std::default_delete<const int[]>> && !std::is_convertible_v<std::default_delete<int[]>, std::default_delete<int>> ? 42 : 1; }
+}
+
+// 59: reset
+namespace t59 {
+int run() { std::unique_ptr<int> p(new int(1)); p.reset(new int(42)); int r = *p; p.reset(); return p ? 1 : r; }
+}
+
+// 60: reset of nullptr
+namespace t60 {
+int run() { std::unique_ptr<int> p(new int(1)); p.reset(nullptr); return p ? 1 : 42; }
+}
+
+// 61: array, reset of nullptr
+namespace t61 {
+int run() { std::unique_ptr<int[]> p(new int[1]{1}); p.reset(nullptr); return p ? 1 : 42; }
+}
+
+// 62: array, reset
+namespace t62 {
+int run() { std::unique_ptr<int[]> p(new int[1]{1}); p.reset(new int[2]{1, 42}); return p[1]; }
+}
+
+// 63: traits
+namespace t63 {
+int run() { return std::is_copy_constructible_v<std::unique_ptr<int>> || std::is_copy_assignable_v<std::unique_ptr<int>> || !std::is_nothrow_move_constructible_v<std::unique_ptr<int>> || !std::is_nothrow_move_assignable_v<std::unique_ptr<int>> ? 1 : 42; }
+}
+
+// 64: explicit
+namespace t64 {
+int run() { return std::is_convertible_v<int*, std::unique_ptr<int>> || !std::is_constructible_v<std::unique_ptr<int>, int*> ? 1 : 42; }
+}
+
+// 65: comparisons
+namespace t65 {
+int run() { std::unique_ptr<int> a(new int(1)), b(new int(2)); return (a == b) || (a != nullptr) != true || (nullptr == a) ? 1 : 42; }
+}
+
+// 66: CTAD of a copy
+namespace t66 {
+int run() { std::unique_ptr p = std::make_unique<int>(42); return *p; }
+}
+
+// 67: self-move
+namespace t67 {
+int run() { std::unique_ptr<int> a(new int(1)); auto& r = a; a = std::move(r); return a && *a == 1 ? 42 : 1; }
+}
+
+// 68: null while the object is destroyed
+namespace t68 {
+struct T { ~T(); std::unique_ptr<T>* self; int* n; };
+T::~T() { if (self) *n = self->get() ? 1 : 42; }
+int run() { int n = 0; std::unique_ptr<T> p(new T); p->self = &p; p->n = &n; p.reset(); return n; }
+}
+
+int main() {
+    if (t50::run() != 42) return 50;
+    if (t51::run() != 42) return 51;
+    if (t52::run() != 42) return 52;
+    if (t53::run() != 42) return 53;
+    if (t54::run() != 42) return 54;
+    if (t55::run() != 42) return 55;
+    if (t56::run() != 42) return 56;
+    if (t57::run() != 42) return 57;
+    if (t58::run() != 42) return 58;
+    if (t59::run() != 42) return 59;
+    if (t60::run() != 42) return 60;
+    if (t61::run() != 42) return 61;
+    if (t62::run() != 42) return 62;
+    if (t63::run() != 42) return 63;
+    if (t64::run() != 42) return 64;
+    if (t65::run() != 42) return 65;
+    if (t66::run() != 42) return 66;
+    if (t67::run() != 42) return 67;
+    if (t68::run() != 42) return 68;
+    return 42;
+}

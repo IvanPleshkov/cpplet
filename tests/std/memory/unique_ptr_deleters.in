@@ -1,0 +1,99 @@
+// The deleter: its `pointer`, a reference to one, what it is built from ([unique.ptr.single]).
+// The number of a part is the exit code of its failure.
+#include <memory>
+#include <utility>
+
+// 50: swap with the deleter
+namespace t50 {
+struct D { int k = 0; void operator()(int* p) const { delete p; } };
+int run() { std::unique_ptr<int, D> a(new int(1), D{1}), b(new int(2), D{2}); a.swap(b); return a.get_deleter().k == 2 && *a == 2 ? 42 : 1; }
+}
+
+// 51: std::swap with the deleter
+namespace t51 {
+struct D { int k = 0; void operator()(int* p) const { delete p; } };
+int run() { std::unique_ptr<int, D> a(new int(1), D{1}), b(new int(2), D{2}); std::swap(a, b); return a.get_deleter().k == 2 && *a == 2 ? 42 : 1; }
+}
+
+// 52: a fancy pointer
+namespace t52 {
+struct Del { struct pointer { int v = 0; pointer() = default; pointer(std::nullptr_t) {} pointer(int a) : v(a) {} explicit operator bool() const { return v != 0; } friend bool operator==(pointer a, pointer b) { return a.v == b.v; } }; int* n; void operator()(pointer p) const { *n += p.v; } };
+int run() { int n = 0; { std::unique_ptr<void, Del> p(Del::pointer(42), Del{&n}); } return n; }
+}
+
+// 53: a reference to the deleter
+namespace t53 {
+struct A { int n = 0; void operator()(int* p) { n = *p; delete p; } };
+int run() { A a; { std::unique_ptr<int, A&> p(new int(42), a); } return a.n; }
+}
+
+// 54: a temporary for a reference
+namespace t54 {
+struct A { void operator()(int* p) const { delete p; } };
+int run() { return std::is_constructible_v<std::unique_ptr<int, A&>, int*, A> ? 1 : 42; }
+}
+
+// 55: a temporary for a const reference
+namespace t55 {
+struct A { void operator()(int* p) const { delete p; } };
+int run() { return std::is_constructible_v<std::unique_ptr<int, const A&>, int*, A> || !std::is_constructible_v<std::unique_ptr<int, const A&>, int*, A&> ? 1 : 42; }
+}
+
+// 56: a function pointer
+namespace t56 {
+int n = 0;
+void del(int* p) { n = *p; delete p; }
+int run() { { std::unique_ptr<int, void (*)(int*)> p(new int(42), del); } return n; }
+}
+
+// 57: a function pointer has to be given
+namespace t57 {
+int run() { return std::is_default_constructible_v<std::unique_ptr<int, void (*)(int*)>> || std::is_constructible_v<std::unique_ptr<int, void (*)(int*)>, int*> ? 1 : 42; }
+}
+
+// 58: array, a deleter
+namespace t58 {
+struct A { int n = 0; void operator()(int* p) { n += 42; delete[] p; } };
+int run() { A a; { std::unique_ptr<int[], A&> p(new int[1], a); } return a.n; }
+}
+
+// 59: array, moved deleter
+namespace t59 {
+struct A { int k; void operator()(int* p) const { delete[] p; } };
+int run() { std::unique_ptr<int[], A> p(new int[1], A{42}); std::unique_ptr<int[], A> q = std::move(p); return q.get_deleter().k; }
+}
+
+// 60: a deleter that does not move
+namespace t60 {
+struct D { void operator()(int* p) const { delete p; } D(const D&) = delete; D() = default; };
+int run() { std::unique_ptr<int, D> p(new int(42)); return *p; }
+}
+
+// 61: a deleter that does not move, trait
+namespace t61 {
+struct D { void operator()(int* p) const { delete p; } D(const D&) = delete; D() = default; };
+int run() { return std::is_move_constructible_v<std::unique_ptr<int, D>> ? 1 : 42; }
+}
+
+// 62: size
+namespace t62 {
+struct A { void operator()(int*) const {} };
+int run() { return sizeof(std::unique_ptr<int>) == sizeof(int*) && sizeof(std::unique_ptr<int, A>) == sizeof(int*) ? 42 : 1; }
+}
+
+int main() {
+    if (t50::run() != 42) return 50;
+    if (t51::run() != 42) return 51;
+    if (t52::run() != 42) return 52;
+    if (t53::run() != 42) return 53;
+    if (t54::run() != 42) return 54;
+    if (t55::run() != 42) return 55;
+    if (t56::run() != 42) return 56;
+    if (t57::run() != 42) return 57;
+    if (t58::run() != 42) return 58;
+    if (t59::run() != 42) return 59;
+    if (t60::run() != 42) return 60;
+    if (t61::run() != 42) return 61;
+    if (t62::run() != 42) return 62;
+    return 42;
+}

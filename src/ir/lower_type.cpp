@@ -3004,6 +3004,11 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                 return peeled;
                             }
                         }
+                        // `typename Rebind<A, U>::type`, a member of a specialization nobody made.
+                        if (NodePtr named = try_reduce_alias_template_id(t, st_);
+                            named && !tree_has_dependent_name_ref(*named)) {
+                            if (TypePtr lowered = lower_type(*named)) return lowered;
+                        }
                     }
                 }
             }

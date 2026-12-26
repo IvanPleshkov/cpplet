@@ -1,0 +1,100 @@
+// `enable_shared_from_this`, `weak_ptr` and the order of owners.
+// The number of a part is the exit code of its failure.
+#include <memory>
+#include <set>
+
+// 50: shared_from_this
+namespace t50 {
+struct T : std::enable_shared_from_this<T> { int v = 42; };
+int run() { auto p = std::make_shared<T>(); auto q = p->shared_from_this(); return q == p && p.use_count() == 2 ? q->v : 1; }
+}
+
+// 51: shared_from_this of new
+namespace t51 {
+struct T : std::enable_shared_from_this<T> { int v = 42; };
+int run() { std::shared_ptr<T> p(new T); auto q = p->shared_from_this(); return q == p && p.use_count() == 2 ? q->v : 1; }
+}
+
+// 52: shared_from_this without an owner
+namespace t52 {
+struct T : std::enable_shared_from_this<T> { int v = 42; };
+int run() { T t; try { t.shared_from_this(); } catch (const std::bad_weak_ptr&) { return 42; } return 1; }
+}
+
+// 53: shared_from_this of a derived class
+namespace t53 {
+struct T : std::enable_shared_from_this<T> { int v = 42; };
+struct U : T {};
+int run() { std::shared_ptr<U> p(new U); std::shared_ptr<T> q = p->shared_from_this(); return p.use_count() == 2 ? q->v : 1; }
+}
+
+// 54: shared_from_this through a unique_ptr
+namespace t54 {
+struct T : std::enable_shared_from_this<T> { int v = 42; };
+int run() { std::shared_ptr<T> p = std::make_unique<T>(); return p->shared_from_this()->v; }
+}
+
+// 55: const
+namespace t55 {
+struct T : std::enable_shared_from_this<T> { int v = 42; };
+int run() { auto p = std::make_shared<const T>(); std::shared_ptr<const T> q = p->shared_from_this(); return q.use_count() == 2 ? q->v : 1; }
+}
+
+// 56: weak_from_this
+namespace t56 {
+struct T : std::enable_shared_from_this<T> { int v = 42; std::weak_ptr<T> w() { return weak_from_this(); } };
+int run() { auto p = std::make_shared<T>(); auto w = p->w(); if (w.expired() || p.use_count() != 1) return 1; p.reset(); return w.expired() ? 42 : 2; }
+}
+
+// 57: a copy has its own owner
+namespace t57 {
+struct T : std::enable_shared_from_this<T> { int v = 42; };
+int run() { auto p = std::make_shared<T>(); auto q = std::make_shared<T>(*p); return q->shared_from_this() == q && p.use_count() == 1 ? 42 : 1; }
+}
+
+// 58: converting weak_ptr
+namespace t58 {
+struct B { int v = 42; };
+struct D : B { ~D() { v = 0; } };
+int run() { auto d = std::make_shared<D>(); std::shared_ptr<B> b = d; std::weak_ptr<B> w = d; d.reset(); return w.lock()->v; }
+}
+
+// 59: owner_before
+namespace t59 {
+int run() { auto a = std::make_shared<int>(1); auto b = a; auto c = std::make_shared<int>(1); std::weak_ptr<int> w = a; return !a.owner_before(b) && !b.owner_before(a) && (a.owner_before(c) != c.owner_before(a)) && !w.owner_before(a) && !a.owner_before(w) ? 42 : 1; }
+}
+
+// 60: owner_less
+namespace t60 {
+int run() { std::set<std::weak_ptr<int>, std::owner_less<>> s; auto a = std::make_shared<int>(1), b = std::make_shared<int>(2); s.insert(a); s.insert(b); s.insert(a); return s.size() == 2 && s.count(b) == 1 ? 42 : 1; }
+}
+
+// 61: two such bases
+namespace t61 {
+struct A : std::enable_shared_from_this<A> {};
+struct B : std::enable_shared_from_this<B> {};
+struct C : A, B {};
+int run() { auto p = std::make_shared<C>(); return p->A::weak_from_this().expired() ? 42 : 1; }
+}
+
+// 62: bad_weak_ptr
+namespace t62 {
+int run() { try { std::shared_ptr<int> p(std::weak_ptr<int>{}); } catch (std::bad_weak_ptr& e) { return 42; } return 1; }
+}
+
+int main() {
+    if (t50::run() != 42) return 50;
+    if (t51::run() != 42) return 51;
+    if (t52::run() != 42) return 52;
+    if (t53::run() != 42) return 53;
+    if (t54::run() != 42) return 54;
+    if (t55::run() != 42) return 55;
+    if (t56::run() != 42) return 56;
+    if (t57::run() != 42) return 57;
+    if (t58::run() != 42) return 58;
+    if (t59::run() != 42) return 59;
+    if (t60::run() != 42) return 60;
+    if (t61::run() != 42) return 61;
+    if (t62::run() != 42) return 62;
+    return 42;
+}
