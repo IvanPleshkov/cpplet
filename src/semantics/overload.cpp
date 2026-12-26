@@ -29592,6 +29592,13 @@ bool probe_assign(const Node& target_type,
                 cands.add(score, state == 1 || probe_inaccessible(*op), ok, op_undecided, /*is_template=*/false, op);
                 continue;
             }
+            // `operator=(A&)` takes no rvalue, `operator=(A&&)` no lvalue and nothing `const` ([dcl.init.ref]/5).
+            const Node& given = source_type.kind == NodeKind::ReferenceType && !source_type.children.empty()
+                ? *source_type.children[0] : source_type;
+            if (pt->kind == NodeKind::ReferenceType
+                && reference_param_refuses_argument(*pt, given,
+                       src_shape.is_ref && !src_shape.is_rvalue_ref ? refbind::Category::LValue : refbind::Category::XValue,
+                       st, scope, op->owning_scope)) continue;
             int r = conversion_rank(*u, *dst, st, scope, op->owning_scope,
                                       /*allow_udc=*/false,
                                       refbind::Category::Unknown);

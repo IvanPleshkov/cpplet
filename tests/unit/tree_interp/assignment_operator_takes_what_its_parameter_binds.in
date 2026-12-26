@@ -1,0 +1,55 @@
+// [over.ass], [dcl.init.ref]/5: `operator=(A&)` takes no rvalue and nothing `const`, `operator=(A&&)` no lvalue,
+// also where the parameter is written through an alias.
+template <class T> T&& dv() noexcept;
+struct A {};
+struct D : A {};
+struct Other {};
+template <class T> struct Box { T t; };
+template <class T> using Lr = T&;
+template <class T> using Rr = T&&;
+template <class T> using Id = T;
+template <class T> using Lv = decltype(dv<T&>());
+
+struct Left { Left& operator=(A&) { return *this; } };
+struct Right { Right& operator=(A&&) { return *this; } };
+struct Const { Const& operator=(const A&) { return *this; } };
+struct Boxed { Boxed& operator=(Box<int>&) { return *this; } };
+struct Number { Number& operator=(int&) { return *this; } };
+struct NoCopy {
+    NoCopy(const NoCopy&) = delete;
+    NoCopy& operator=(A&) { return *this; }
+};
+struct Two {
+    Two& operator=(A&) { return *this; }
+    Two& operator=(A&&) = delete;
+};
+template <class P> struct To { To& operator=(P) { return *this; } };
+template <class T> struct ToLr { ToLr& operator=(Lr<T>) { return *this; } };
+template <class T> struct ToRr { ToRr& operator=(Rr<T>) { return *this; } };
+template <class T> struct ToLv { ToLv& operator=(Lv<T>) { return *this; } };
+template <class T> struct ToId { ToId& operator=(Id<T>&) { return *this; } };
+
+template <class Z, class X> concept Assigns = requires { dv<Z&>() = dv<X>(); };
+template <class Z, class T> constexpr int sources =
+    Assigns<Z, T> + 2 * Assigns<Z, T&> + 4 * Assigns<Z, const T&> + 8 * Assigns<Z, const T> + 16 * Assigns<Z, Other&>;
+
+int main() {
+    if (sources<Left, A> != 2 || sources<Left, D> != 2) return 50;
+    if (sources<Right, A> != 1 || sources<Right, D> != 1) return 51;
+    if (sources<Const, A> != 15 || sources<Const, D> != 15) return 52;
+    if (sources<Boxed, Box<int>> != 2 || sources<Boxed, Box<long>> != 0) return 53;
+    if (sources<Number, int> != 2 || sources<Number, short> != 0) return 54;
+    if (sources<NoCopy, A> != 2) return 55;
+    if (sources<Two, A> != 2) return 56;
+    if (sources<To<A&>, A> != 2 || sources<To<A&&>, A> != 1 || sources<To<A>, A> != 15) return 57;
+    if (sources<To<Box<int>&>, Box<int>> != 2 || sources<To<Box<int>&&>, Box<int>> != 1) return 58;
+    if (sources<ToLr<A>, A> != 2 || sources<ToRr<A>, A> != 1 || sources<ToRr<A&>, A> != 2) return 59;
+    if (sources<ToLv<A>, A> != 2 || sources<ToId<A>, A> != 2 || sources<ToId<const A>, A> != 15) return 60;
+    if (sources<ToLv<Box<int>>, Box<int>> != 2 || sources<ToLr<Box<int>>, Box<int>> != 2) return 61;
+    A a;
+    Two two;
+    two = a;
+    Right right;
+    right = A{};
+    return 42;
+}
