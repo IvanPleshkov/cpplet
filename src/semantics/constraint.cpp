@@ -4149,6 +4149,10 @@ bool answer_decltypes(NodePtr& slot, SymbolTable& st, const Scope* scope) {
                        [&](NodePtr& c) { return !c || answer_decltypes(c, st, scope); });
 }
 
+bool inline_static_member_constants(Node& n, SymbolTable& st, const Scope* scope, int depth);
+bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope, const SubstitutionMap& mapping,
+                          const SubstitutionPackMap& packs);
+
 // H2 (#2050) — the initializer of the static constant data member a
 // substituted `C::m` / `Tmpl<args>::m` atom operand names, with the
 // class's template arguments substituted into it; null when it is
@@ -4192,8 +4196,17 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
                                                            st.instance_registry()));
     if (!named) return nullptr;
     const std::string_view leaf = qn.children.back()->text;
-    if (tree_has_dependent_name_ref(*named)) return nullptr;
     const Declaration* cls = resolve_class_decl_for_concept(*named, st, scope);
+    NodePtr member_type;
+    if (!(cls && cls->introduced_scope) && named->kind == NodeKind::QualifiedName) {   // `If<true, B, C>::type`
+        const long guesses = undecided_alias_pick_count();
+        member_type = reduce_member_alias_for_key(*named, st);
+        if (!member_type || undecided_alias_pick_count() != guesses) return nullptr;
+        named = ast_helpers::peel_cv(peel_type_alias_chain(member_type.get(), st, scope, st.instance_registry()));
+        if (!named) return nullptr;
+        cls = resolve_class_decl_for_concept(*named, st, scope);
+    }
+    if (tree_has_dependent_name_ref(*named)) return nullptr;
     const Node& qual = named->kind == NodeKind::QualifiedName && !named->children.empty()
             && named->children.back() ? *named->children.back() : *named;
     if (!cls || cls->kind != DeclKind::Type || !cls->introduced_scope) {
@@ -4316,6 +4329,13 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
         inherited.children.push_back(std::move(sb.tree));
         inherited.children.push_back(deep_copy(*qn.children.back()));
         ++depth;
+        // `: If<(B::value != 0), C, B>::type`: the value of `Num<0>` chooses the base.
+        Node& written = *inherited.children[0];
+        inline_static_member_constants(written, st, ms, 0);
+        if (!fold_sizeof_in_place(written, st, ms, {}, {})) {
+            --depth;
+            return nullptr;
+        }
         NodePtr value = static_member_constant(inherited, st, ms);
         --depth;
         return value;
