@@ -1,0 +1,60 @@
+// [over.ics.rank]/3.2.3 orders two reference bindings of one conversion only: an identity binding comes before
+// the conversion to `void*`, whatever reference takes the result (/2.1, [over.best.ics]).
+struct A {};
+struct Two {
+    int n;
+    Two(A* const&) : n(1) {}
+    Two(void*&&) : n(3) {}
+};
+struct Const {
+    int n;
+    Const(A* const&) : n(1) {}
+    Const(void* const&&) : n(3) {}
+};
+struct Pointer {
+    int n;
+    Pointer(const A*) : n(1) {}
+    Pointer(void*&&) : n(3) {}
+};
+struct Defaulted {
+    int n;
+    Defaulted(A* const&, int = 0) : n(1) {}
+    Defaulted(void* const&&) : n(3) {}
+};
+struct Exact {
+    int n;
+    Exact(A* const&) : n(1) {}
+    Exact(A*&&) : n(3) {}
+};
+struct Member {
+    Two m;
+    Member(A* a) : m(static_cast<A*&&>(a)) {}
+};
+int two(Two t) { return t.n; }
+int constant(const Const& t) { return t.n; }
+int pointer(Pointer t) { return t.n; }
+int defaulted(Defaulted t) { return t.n; }
+Two made(A& a) { return &a; }
+
+int main() {
+    A a;
+    A* p = &a;
+    if (two(&a) != 1) return 50;
+    if (constant(&a) != 1) return 51;
+    if (pointer(&a) != 1) return 52;
+    if (defaulted(&a) != 1) return 53;
+    if (Two(&a).n != 1) return 54;
+    if (Const{&a}.n != 1) return 55;
+    if (Two(p).n != 1) return 56;
+    if (Exact(&a).n != 3 || Exact(p).n != 1) return 57;
+    Two t = &a;
+    if (t.n != 1) return 58;
+    if (Member(p).m.n != 1) return 59;
+    if (made(a).n != 1) return 60;
+    Two* q = new Two(&a);
+    if (q->n != 1) return 61;
+    delete q;
+    int i = 0;
+    if (Two(&i).n != 3 || Const(&i).n != 3) return 62;
+    return 42;
+}

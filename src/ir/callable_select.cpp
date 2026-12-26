@@ -2636,7 +2636,10 @@ static int ics_rank_position(const Function& a, const Function& b,
         if (at && at->kind == TypeKind::Reference) at = at->pointee;
         const bool closure = pa == pb && pa->kind == TypeKind::Pointer && at
             && at->kind == TypeKind::Struct && closure_has_function_pointer_conversion(at->class_def);
-        return !closure ? 0 : ta->ref_is_rvalue ? 1 : -1;
+        // So is what is made of another pointer or of a function, and `T*&&` takes no lvalue `T*`.
+        const bool pointer = pa == pb && pa->kind == TypeKind::Pointer && at
+            && (at->kind == TypeKind::Pointer || at->kind == TypeKind::Function);
+        return !closure && !pointer ? 0 : ta->ref_is_rvalue ? 1 : -1;
     }
     // #2593 — two BY-VALUE non-class parameters. The scorer's pointer
     // band is one number for every pointer conversion, so what orders
@@ -3224,6 +3227,9 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             // to `bool` out for its sake, and here is asked whether the template is the better one.
             if (s < 0 && veto && pointer_to_bool(*m, i, arg_types[i]) && veto->selects(*m)) s = 20;
             if (s < 0) { reject = true; break; }
+            // Of two references to pointers the conversion decides first ([over.ics.rank]/3.2.1-2), in
+            // the tie-break below, and only then `&&`.
+            if (s == 61 && veto && pointer_like_pair(arg_types[i], m->params[i + 1]->type)) s = 60;
             // refbind S5 — a reference parameter [dcl.init.ref]/5
             // forbids from binding this argument is not viable.
             if (veto && veto->refuses(*m, i)) { reject = true; break; }
