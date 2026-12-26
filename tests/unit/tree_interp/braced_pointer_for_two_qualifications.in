@@ -1,0 +1,126 @@
+// [over.ics.list]/9.1, [dcl.init.list]/3.9, [over.ics.rank]/3.2.5: `{p}` is converted to a pointer as `p` is, so the
+// overload that adds fewer qualifiers to the pointee is better, and a reference to a related type binds `p` itself.
+#include <initializer_list>
+int f(int*) { return 1; }
+int f(const int*) { return 2; }
+int back(const int*) { return 2; }
+int back(int*) { return 1; }
+int by_ref(int*) { return 1; }
+int by_ref(const int* const&) { return 2; }
+int other_way(const int*) { return 2; }
+int other_way(int* const&) { return 1; }
+int three(int*) { return 1; }
+int three(const int*) { return 2; }
+int three(const volatile int*) { return 3; }
+int two(int*, int) { return 1; }
+int two(const int*, int) { return 2; }
+using P = int*;
+using CP = const int*;
+int named(CP) { return 2; }
+int named(P) { return 1; }
+int levels(int* const*) { return 1; }
+int levels(const int* const*) { return 2; }
+int nowhere(int*) { return 1; }
+int nowhere(void*) { return 2; }
+int nowhere(bool) { return 3; }
+int rvalue(const int*) { return 1; }
+int rvalue(const int*&&) { return 2; }            // no lvalue `p` and nothing made of it: the types are similar
+
+int null(int* const&) { return 1; }
+int null(const int*&&) { return 2; }
+void quiet() noexcept {}
+void loud() {}
+int function(void (*)()) { return 1; }
+int function(void (*)() noexcept) { return 2; }
+int function_ref(void (*const&)()) { return 1; }
+int function_ref(void (*const&)() noexcept) { return 2; }
+
+struct B { int m = 4; };
+struct D : B {};
+int member(int B::*) { return 1; }
+int member(const int B::*) { return 2; }
+int base(B*) { return 1; }
+int base(const D*) { return 2; }
+int base(const B*) { return 3; }
+
+struct S {
+    int k;
+    S(int*) : k(1) {}
+    S(const int* const&) : k(2) {}
+};
+struct Q {
+    int k;
+    explicit Q(const char*) : k(2) {}
+    explicit Q(char*) : k(1) {}
+    int operator()(int*) const { return 1; }
+    int operator()(const int*) const { return 2; }
+};
+template <class T> int deduced(T*, int*) { return 1; }
+template <class T> int deduced(T*, const int*) { return 2; }
+template <class T> struct Box {
+    int put(T*) { return 1; }
+    int put(const T*) { return 2; }
+};
+int take(S s) { return s.k; }
+
+// What the list makes is a new object, unless the reference binds its element.
+struct C { int v; C(int v = 0) : v(v) {} };
+struct V {
+    int k;
+    V(const std::initializer_list<C>&) : k(1) {}
+    V(std::initializer_list<C>&&) : k(2) {}
+};
+struct L {
+    int f(int) const { return 1; }
+    int f(const int&) { return 2; }
+};
+int object(const C&) { return 1; }
+int object(C&&) { return 2; }
+
+int main() {
+    int n = 0;
+    const int cn = 0;
+    int* p = &n;
+    const int* cp = &cn;
+    int* const pc = &n;
+    if (f({&n}) != 1 || f({p}) != 1 || f({pc}) != 1 || f({&cn}) != 2 || f({cp}) != 2) return 50;
+    if (back({&n}) != 1 || back({p}) != 1 || back({cp}) != 2) return 51;
+    if (by_ref({&n}) != 1 || by_ref({p}) != 1 || by_ref({cp}) != 2) return 52;
+    if (other_way({&n}) != 1 || other_way({p}) != 1 || other_way({cp}) != 2) return 53;
+    if (three({p}) != 1 || three({cp}) != 2 || three({static_cast<volatile int*>(p)}) != 3) return 54;
+    if (two({p}, 1) != 1 || two({p}, {1}) != 1 || two({cp}, 1) != 2) return 55;
+    if (named({p}) != 1 || named({cp}) != 2) return 56;
+    if (levels({&p}) != 1 || levels({&cp}) != 2) return 57;
+    if (nowhere({p}) != 1) return 58;
+    if (rvalue({p}) != 1) return 59;
+    int B::* m = &B::m;
+    if (member({m}) != 1 || member({&B::m}) != 1 || member({static_cast<const int B::*>(m)}) != 2) return 60;
+    D d;
+    const B cb;
+    if (base({&d}) != 2 || base({&cb}) != 3) return 61;
+    S a({p}), b({&n}), c({cp});
+    if (a.k != 1 || b.k != 1 || c.k != 2) return 62;
+    S e{p}, g = {p}, h{cp};
+    if (e.k != 1 || g.k != 1 || h.k != 2 || take({p}) != 1 || take({cp}) != 2) return 63;
+    char text[] = "a";
+    char* t = text;
+    Q q({t}), r({"b"});
+    if (q.k != 1 || r.k != 2 || q({p}) != 1 || q({cp}) != 2) return 64;
+    if (deduced(p, {p}) != 1 || deduced(p, {cp}) != 2) return 65;
+    Box<int> box;
+    if (box.put({p}) != 1 || box.put({cp}) != 2) return 66;
+
+    C x(1);
+    const C cx(2);
+    V v[2] = {{x}, {x}};
+    if (v[0].k != 2 || v[1].k != 2) return 67;
+    if (object({x}) != 1 || object({cx}) != 1 || object({C(1)}) != 2 || object({1}) != 2) return 68;
+
+    if (null({nullptr}) != 2 || null({p}) != 1) return 69;
+    if (function({quiet}) != 2 || function({&quiet}) != 2 || function({loud}) != 1) return 70;
+    if (function_ref({quiet}) != 2 || function_ref({loud}) != 1) return 71;
+    int row[2] = {};
+    const int crow[2] = {};
+    if (f({row}) != 1 || f({crow}) != 2 || by_ref({row}) != 1 || by_ref({crow}) != 2) return 72;
+    return 42;
+}

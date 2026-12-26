@@ -11832,6 +11832,19 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                });
         return one_each ? params : nullptr;
     };
+    // `{p}` for a parameter that is no class is converted as `p` is ([over.ics.list]/9.1, [dcl.init.list]/3.9). For
+    // what is or becomes a pointer that says more than the rank: which qualifiers of the pointee are added.
+    std::vector<NodePtr> braced_types(args.size());
+    const auto one_pointer_in_braces = [&](std::size_t i) -> const Node* {
+        const Node* const e = args[i] && args[i]->kind == NodeKind::InitList && args[i]->children.size() == 1
+            ? args[i]->children[0].get() : nullptr;
+        if (!e || !rules::is_expr_kind(e->kind) || e->kind == NodeKind::InitList) return nullptr;
+        if (!braced_types[i]) braced_types[i] = infer_operand_type(*e, st, scope, registry);
+        const Node* const core = braced_types[i] ? list_type_core(braced_types[i].get(), st, scope, registry) : nullptr;
+        return core && (core->kind == NodeKind::PointerType || core->kind == NodeKind::MemberPointerType
+                        || core->kind == NodeKind::ArrayType || core->kind == NodeKind::FunctionType
+                        || names_nullptr_type(*core, st, scope)) ? e : nullptr;
+    };
     for (std::size_t k = 0; survivors.size() > 1 && k < survivors.size(); ++k) {
         Candidate& c = survivors[k];
         if (c.ranks.size() != args.size() + object_offset || !c.decl->ast_node) continue;
@@ -11841,8 +11854,10 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         if (pack != SIZE_MAX && !expanded) continue;
         sequences[k].resize(args.size());
         for (std::size_t i = 0; i < args.size(); ++i) {
-            if (c.ranks[i + object_offset] >= kRankUserConversion || !args[i]
-                || !cached_arg_types[i]) {
+            const Node* const braced = one_pointer_in_braces(i);
+            const int rank = c.ranks[i + object_offset];
+            if (!args[i] || (braced ? rank < 100 || rank >= 200   // `list_argument_rank`
+                                    : rank >= kRankUserConversion || !cached_arg_types[i])) {
                 if (i >= pack) c.pack_elements_ranked = false;
                 continue;
             }
@@ -11855,10 +11870,10 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                 substituted_params.push_back(std::move(sub.tree));
             }
             if (!pt) continue;
-            sequences[k][i] = standard_sequence(
-                *args[i], *cached_arg_types[i],
-                arg_category(*args[i], cached_arg_types[i].get(), st, scope), *pt, st, scope,
-                c.decl->owning_scope);
+            const Node& arg = braced ? *braced : *args[i];
+            const Node& type = braced ? *braced_types[i] : *cached_arg_types[i];
+            sequences[k][i] = standard_sequence(arg, type, arg_category(arg, &type, st, scope), *pt, st, scope,
+                                                c.decl->owning_scope);
             if (i >= pack && sequences[k][i].state != StandardSequence::State::Viable)
                 c.pack_elements_ranked = false;
         }
@@ -11947,7 +11962,10 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             y -= y % kRankCvAdjust;
         }
         const int old_order = x == y ? 0 : (x < y ? -1 : 1);
-        if (pos >= object_offset && args[pos - object_offset]
+        const bool read_whole = pos >= object_offset && !sequences[a].empty() && !sequences[b].empty()
+            && sequences[a][pos - object_offset].state == StandardSequence::State::Viable
+            && sequences[b][pos - object_offset].state == StandardSequence::State::Viable;
+        if (pos >= object_offset && args[pos - object_offset] && !read_whole
             && args[pos - object_offset]->kind == NodeKind::InitList) {
             if (const int order = list_reference_order(a, b, pos - object_offset)) {
                 if (order != old_order) reference_comparison_refined = true;
@@ -11961,16 +11979,13 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             x = of_the_value(x);
             y = of_the_value(y);
         }
-        if (pos >= object_offset && !sequences[a].empty() && !sequences[b].empty()) {
+        if (read_whole) {
             const StandardSequence& sa = sequences[a][pos - object_offset];
             const StandardSequence& sb = sequences[b][pos - object_offset];
-            if (sa.state == StandardSequence::State::Viable
-                && sb.state == StandardSequence::State::Viable) {
-                const int order = compare_standard_sequences(sa, sb, st);
-                if (order != old_order || (order == 0 && !same_parameter(sa, sb, st)))
-                    reference_comparison_refined = true;
-                return order;
-            }
+            const int order = compare_standard_sequences(sa, sb, st);
+            if (order != old_order || (order == 0 && !same_parameter(sa, sb, st)))
+                reference_comparison_refined = true;
+            return order;
         }
         // #2654 — two conversions of the argument's class to two
         // different classes: the nearer one is better
@@ -12797,14 +12812,19 @@ ListConversion list_conversion(const Node& list, const Node& target,
                 }
                 // [dcl.init.list]/3.9 — an element of a reference-related type
                 // is what the reference binds, never a temporary made of it:
-                // `f({x})` does not take `f(T&&)`.
+                // `f({x})` does not take `f(T&&)`, nor `f({p})` with an `int* p` `f(const int*&&)` ([dcl.init.ref]/4).
+                const auto similar = [&](const Node& a, const Node& b) {
+                    const std::optional<TypeShape> x = type_shape(a, st, scope), y = type_shape(b, st, target_scope);
+                    return x && y && similar_shapes(*x, *y, st);
+                };
                 const Node* from = list_type_core(source.get(), st, scope, registry);
                 const Node* to = list_type_core(t, st, target_scope, registry);
                 const Declaration* from_class = class_of(*from, scope);
                 const Declaration* to_class = class_of(*to, target_scope);
                 if (rank == kRankIncompat && from->kind != NodeKind::ArrayType
                     && (from_class || to_class ? from_class && to_class
-                            && (from_class == to_class || is_derived_from(from_class, to_class)) : types_equal(*from, *to)))
+                            && (from_class == to_class || is_derived_from(from_class, to_class))
+                                              : types_equal(*from, *to) || similar(*from, *to)))
                     return ListConversion{};
             }
         }
