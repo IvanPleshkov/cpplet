@@ -5634,6 +5634,8 @@ private:
     // against the conversion functions of `source` (`constructor_against_function`). `T x(e);`
     // has the functions that return a `T`, the explicit ones too. Empty: not known.
     std::optional<CopyRoute> constructor_against_conversion(const Class* cls, TypePtr source, const Node& e, ConvInit init);
+    // The best of these conversion functions. Empty: there is none, or `source` is `cls` or a relative of it.
+    std::optional<ObjectBinding> conversion_function_yielding(const Class* cls, TypePtr source, const Node& e, ConvInit init);
     // The error for `T x = e;` with a constructor and a conversion function that tie.
     void report_tied_conversion(const Class* cls, TypePtr source, const Node& e);
     // `new T(e)`: does the conversion function of `e` win?

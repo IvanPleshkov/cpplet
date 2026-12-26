@@ -6789,7 +6789,7 @@ static bool ctor_decl_is_explicit(const Function* f, const target::TargetInfo& t
 }
 
 // Contract in lower_internal.h.
-std::optional<CopyRoute> Lowerer::constructor_against_conversion(
+std::optional<ObjectBinding> Lowerer::conversion_function_yielding(
         const Class* cls, TypePtr source, const Node& e, ConvInit init) {
     if (source && source->kind == TypeKind::Reference) source = source->pointee;
     if (!cls || !cls->ast_back || !source || source->kind != TypeKind::Struct || !source->class_def
@@ -6820,12 +6820,20 @@ std::optional<CopyRoute> Lowerer::constructor_against_conversion(
     // A template is asked for where it is used: when no function gives a `cls`.
     if (!best && callable_select::class_declares_conversion_template(source->class_def, 0, /*class_yielding_only=*/true, direct))
         consider(instantiate_class_conversion_template(source->class_def, module_->types.struct_of(const_cast<Class*>(cls)), e), true);
+    return best;
+}
+
+// Contract in lower_internal.h.
+std::optional<CopyRoute> Lowerer::constructor_against_conversion(
+        const Class* cls, TypePtr source, const Node& e, ConvInit init) {
+    const std::optional<ObjectBinding> best = conversion_function_yielding(cls, source, e, init);
     const Scope* const body = best ? st_.scope_for(cls->ast_back) : nullptr;
     if (!body || !body->owning_decl) return std::nullopt;
+    const bool direct = init == ConvInit::Direct;
     const std::optional<ConvertingConstructor> ctor =
         converting_constructor_for(e, *body->owning_decl, st_, current_scope_, direct);
     if (!ctor) return std::nullopt;
-    return constructor_against_function(*ctor, *best, const_operand, rvalue, direct);
+    return constructor_against_function(*ctor, *best, ast_receiver_is_const(e), ast_receiver_is_rvalue(e), direct);
 }
 
 void Lowerer::report_tied_conversion(const Class* cls, TypePtr source, const Node& e) {

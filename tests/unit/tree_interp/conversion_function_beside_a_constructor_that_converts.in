@@ -1,0 +1,56 @@
+// CWG2327, [over.match.best]: `T x(e)`: a function that converts `e` to `T` is
+// better than a constructor that takes `e` after a conversion.
+int copies = 0;
+struct Any { template <class T> operator T() const { return T(); } } any;
+struct V { int n; V(int) : n(1) {} V() : n(3) {} };
+struct P { int n; explicit P(void* const&) : n(1) {} P() : n(3) {} };
+struct Counted {
+    int n;
+    Counted(int) : n(1) {}
+    Counted() : n(3) {}
+    Counted(const Counted& c) : n(c.n) { ++copies; }
+};
+struct Two {
+    operator Counted() const { return Counted(); }
+    operator int() const { return 1; }
+} two;
+struct Explicit {
+    explicit operator V() const { return V(); }
+    operator int() const { return 1; }
+} explicit_one;
+struct Base { operator int() const { return 1; } };
+struct Derived : Base { template <class T> operator T() const { return T(); } } derived;
+struct Rest { int n; Rest(...) : n(1) {} Rest(char*) : n(3) {} };
+struct ToRest { operator Rest() const { return Rest(static_cast<char*>(nullptr)); } } to_rest;
+struct Number { operator int() const { return 1; } } number;
+struct Holder {
+    V v;
+    P p;
+    Holder(const Any& a) : v(a), p{a} {}
+};
+
+int main() {
+    V a(any), b{any}, c = any;
+    if (a.n != 3 || b.n != 3 || c.n != 3) return 50;
+    P d(any), e{any};
+    if (d.n != 3 || e.n != 3) return 51;
+    if (static_cast<V>(any).n != 3 || V(any).n != 3) return 52;
+    V* f = new V(any);
+    const int made = f->n;
+    delete f;
+    if (made != 3) return 53;
+    Counted g(two), h{any};
+    if (g.n != 3 || h.n != 3 || copies != 0) return 54;
+    V i(explicit_one);
+    if (i.n != 3) return 55;
+    V j(derived);
+    if (j.n != 3) return 56;
+    Rest k(to_rest);
+    if (k.n != 3) return 57;
+    Holder l(any);
+    if (l.v.n != 3 || l.p.n != 3) return 58;
+    // No function gives a `V`.
+    V m(number);
+    if (m.n != 1) return 59;
+    return 42;
+}

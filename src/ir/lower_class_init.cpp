@@ -7874,6 +7874,11 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
             brace1_kinds, list_of_one_list);
         out.needs_conversion = out.ctor != nullptr;
         tied = tied || udc_tied;
+        // `T x(e)`: a function that converts `e` to `T` is better than each of these constructors, which
+        // convert `e` first or take it by an ellipsis (CWG2327).
+        if (init_ctx == ConvInit::Direct && holder_args.size() == 1 && arg_types.size() == 1
+            && holder_args[0]->kind != NodeKind::InitList
+            && conversion_function_yielding(cls, arg_types[0], *holder_args[0], init_ctx)) return InitCtorPick{};
     } else if (!out.ctor) {
         // What the leg WOULD have crowned: the program's only route
         // was the two-conversion one, so it is ill-formed — say so
