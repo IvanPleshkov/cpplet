@@ -1,0 +1,44 @@
+// [temp.variadic]/8: a fold is instantiated once for each element, with every
+// parameter replaced by its argument. The argument may be a class that has the
+// name of the pack: `(__is_same(T, U) && ...)` with `T` = `class U` and `U...` =
+// `class T` compared `T` with `T`.
+class T { public: static constexpr int id = 7; };
+class U { public: static constexpr int id = 8; };
+class X { public: static constexpr int id = 9; };
+namespace n {
+template <bool B> struct truth { static constexpr bool value = B; };
+
+template <class T, class... U> struct all : truth<(__is_same(T, U) && ...)> {};
+template <class T, class... U> struct any : truth<(__is_same(T, U) || ...)> {};
+template <class T, class... U> inline constexpr bool any_v = (... || __is_same(U, T));
+template <class T, class... U> concept one_of = (__is_same(T, U) || ...);
+template <class T, class... U> struct digits { static constexpr int value = (0 + ... + (T::id * 10 + U::id)); };
+template <class T, class... U> struct digits_right { static constexpr int value = ((T::id * 10 + U::id) + ... + T::id); };
+template <class T, class... U> int in_lambda() { return [] { return (__is_same(T, U) || ...) ? 1 : 0; }(); }
+template <class T, class... U> int calls(U... u) { return ((T::id * 10 + u.id) + ...); }
+template <class T, class... U> requires (!__is_same(T, U) && ...) int pick(T, U...) { return 1; }
+template <class T, class... U> int pick(T, U...) { return 0; }
+template <class T, class... U> struct twice { static constexpr int value = ((T::id + U::id + (0 + ... + U::id)) + ...); };
+}
+
+int main() {
+    if (n::all<U, T>::value) return 50;
+    if (!n::all<U, U>::value) return 51;
+    if (n::all<U, U, T>::value) return 52;
+    if (n::any<U, T, X>::value) return 53;
+    if (!n::any<U, T, U>::value) return 54;
+    if (n::any_v<U, T, X>) return 55;
+    if (!n::any_v<U, X, U>) return 56;
+    if (n::one_of<U, T, X>) return 57;
+    if (!n::one_of<U, T, U>) return 58;
+    if (n::digits<U, T>::value != 87) return 59;
+    if (n::digits<U, T, X>::value != 87 + 89) return 60;
+    if (n::digits_right<U, T, X>::value != 87 + 89 + 8) return 61;
+    if (n::in_lambda<U, T, X>()) return 62;
+    if (!n::in_lambda<U, T, U>()) return 63;
+    if (n::calls<U>(T(), X()) != 87 + 89) return 64;
+    if (n::pick(U(), T()) != 1) return 65;
+    if (n::pick(U(), T(), U()) != 0) return 66;
+    if (n::twice<U, T, X>::value != 8 + 7 + 16 + 8 + 9 + 16) return 67;
+    return 42;
+}

@@ -1164,12 +1164,16 @@ NodePtr walk(const Node& subtree,
             if (c && has_unbound_pack(*c, mapping, pack_mapping, true)) return out;
         const int form = static_cast<int>(out->int_value);
         bool is_left = (form == 1 || form == 3);
+        // The pattern as it is written, each parameter is replaced once: in
+        // `out`, `(__is_same(T, U) && ...)` has for `T` = `class U` the name
+        // of the pack.
+        const auto& written = subtree.children;
         const Node* pack_side = nullptr;
         const Node* init_side = nullptr;
         if (form == 0 || form == 1) {
             // Unary fold — single child is the pack pattern. `is_left`
             // already reflects the parser's tag.
-            pack_side = out->children[0].get();
+            pack_side = written[0].get();
         } else if (out->children.size() >= 2) {
             // Binary fold — both 5-token shapes (`pack op ... op init`
             // and `init op ... op pack`) parse identically. The
@@ -1178,17 +1182,17 @@ NodePtr walk(const Node& subtree,
             // children[1] holds the pack, it's actually a binary
             // left fold; flip `is_left` accordingly.
             const bool left_has_pack =
-                find_pack_name_in_pattern(*out->children[0],
+                find_pack_name_in_pattern(*written[0],
                                            pack_mapping) != nullptr;
             const bool right_has_pack =
-                find_pack_name_in_pattern(*out->children[1],
+                find_pack_name_in_pattern(*written[1],
                                            pack_mapping) != nullptr;
             if (left_has_pack) {
-                pack_side = out->children[0].get();
+                pack_side = written[0].get();
                 init_side = out->children[1].get();
                 is_left = false;
             } else if (right_has_pack) {
-                pack_side = out->children[1].get();
+                pack_side = written[1].get();
                 init_side = out->children[0].get();
                 is_left = true;
             }
