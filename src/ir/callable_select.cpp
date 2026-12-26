@@ -3032,6 +3032,14 @@ static bool takes_class_from_other_class(const Function& ctor, std::size_t i, co
         && !is_nonconst_lvalue_ref_param(*ctor.params[i + 1]);
 }
 
+// Does argument `i` of the constructor convert from a pointer, or a pointer to member, to `bool` ([conv.bool])?
+static bool pointer_to_bool(const Function& ctor, std::size_t i, TypePtr arg) {
+    const auto referent = [](TypePtr t) { return t && t->kind == TypeKind::Reference ? t->pointee : t; };
+    const TypePtr to = i + 1 < ctor.params.size() && ctor.params[i + 1] ? referent(ctor.params[i + 1]->type) : nullptr;
+    const TypePtr from = referent(arg);
+    return to && from && to->kind == TypeKind::Bool && (from->kind == TypeKind::Pointer || from->member_of);
+}
+
 // Type-aware ctor pick. Filters by arg count (with the
 // `ctor_trailing_defaults` window) then scores each candidate
 // against the supplied arg types; picks the strict best.
@@ -3211,6 +3219,9 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             if (s < 0 && veto && veto->zero_literal(i) && m->params[i + 1]
                 && is_nullptr_t_type_ast(param_type_ast_peeled(*m->params[i + 1])))
                 s = 30;
+            // A class with a constructor template: `ctor_param_score` leaves the conversion of a pointer
+            // to `bool` out for its sake, and here is asked whether the template is the better one.
+            if (s < 0 && veto && pointer_to_bool(*m, i, arg_types[i]) && veto->selects(*m)) s = 20;
             if (s < 0) { reject = true; break; }
             // refbind S5 — a reference parameter [dcl.init.ref]/5
             // forbids from binding this argument is not viable.
@@ -3423,6 +3434,18 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             for (const Scored* c : tied) fns.push_back(c->fn);
             if (Function* f = veto->best_of_tied(*cls, fns)) return f;
         }
+    }
+    // A sum is no order: a constructor that takes one argument better than another one and a second argument
+    // worse is not the better one ([over.match.best.general]/2). Then the declarations are asked.
+    if (veto && best && viable.size() > 1) {
+        const auto by_sum = std::find_if(viable.begin(), viable.end(), [&](const Scored& c) { return c.fn == best; });
+        const bool crossed = by_sum != viable.end() && std::any_of(viable.begin(), viable.end(), [&](const Scored& c) {
+            for (std::size_t i = 0; i < c.per_arg.size(); ++i)
+                if (c.per_arg[i] > by_sum->per_arg[i]) return true;
+            return false; });
+        if (crossed)
+            for (const Scored& c : viable)
+                if (veto->selects(*c.fn)) return c.fn;
     }
     if (ambiguous) {
         // #2593 — a real ambiguity only when the candidate set is

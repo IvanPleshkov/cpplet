@@ -880,6 +880,7 @@ struct SemanticBindingVeto final : callable_select::BindingVeto {
     }
     Function* best_of_tied(const Class& cls,
                            const std::vector<Function*>& tied) const override;
+    bool selects(const Function& ctor) const override;
     const Node* parameter_type(const Function& fn, const Variable& pv) const;
 
 private:
@@ -889,6 +890,7 @@ private:
         refbind::Category cat = refbind::Category::Unknown;
     };
     mutable std::vector<ArgFacts> facts_;
+    mutable std::pair<const Class*, const Node*> selected_{};   // the constructor `selects` found for the class
     // The argument's type and category, computed on the first question
     // about it; null when no verdict may rest on it.
     const ArgFacts* facts_for(std::size_t arg_idx) const;
@@ -3431,7 +3433,8 @@ private:
     // is `explicit`: the class's other constructor templates alone. Null
     // when none of them takes the arguments.
     Function* try_converting_ctor_template(Class* cls, const Node& args_holder,
-                                           const Node& loc_src, InitCategory first_arg_cat);
+                                           const Node& loc_src, InitCategory first_arg_cat,
+                                           CtorTemplateConstraints constraints = CtorTemplateConstraints::Decide);
     // The constructor templates that the next selection considers; read once.
     enum class CtorTemplates { All, Converting, List };
     CtorTemplates ctor_templates_asked_ = CtorTemplates::All;

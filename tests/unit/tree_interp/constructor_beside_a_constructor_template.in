@@ -1,0 +1,60 @@
+// Which constructor takes the argument where the class has a constructor template too, or where no
+// constructor is the better one by a sum over its arguments ([over.match.best.general]/2).
+int q = 1;
+int* pointer() { return &q; }
+struct C {};
+C c;
+
+// A pointer converts to `bool` ([conv.bool]) where the template does not take it.
+struct D { int n; D(bool) : n(1) {} template <class T> D(T&) : n(4) {} };
+struct E { int n; E(const bool&) : n(1) {} template <class T> E(T&) : n(4) {} E(...) : n(5) {} };
+struct F { int n; F(bool) : n(1) {} template <class T> F(T*) : n(4) {} };
+struct G { int n; G(bool) : n(1) {} template <class T> G(T&) : n(4) {} };
+int takes_d(const D& d) { return d.n; }
+int takes_e(E e) { return e.n; }
+
+// An explicit constructor template is no candidate of a copy-initialization ([over.match.copy]/1).
+struct H {
+    int n;
+    template <class T> explicit H(const T&) : n(1) {}
+    template <class T> H(T) : n(4) {}
+    H(const char&) : n(5) {}
+};
+int takes_h(const H& h) { return h.n; }
+
+// The first argument decides, the second one is alike for both.
+struct K { K() {} K(const K&) = delete; int a = 1; };
+struct M { int n; M(const char, K&&) : n(4) {} M(const int&&, const K) : n(3) {} };
+struct N { int n; N(const char, C&&) : n(4) {} N(int, C) : n(3) {} };
+struct O { int n; O(char, const C&) : n(4) {} O(int, C&&) : n(3) {} O(long, C&) : n(2) {} };
+int takes_m(M m) { return m.n; }
+
+int main() {
+    { D d(pointer()); if (d.n != 1) return 50; }
+    { D d = pointer(); if (d.n != 1) return 51; }
+    { D d(&c); if (d.n != 1) return 52; }
+    { D* d = new D(pointer()); const int n = d->n; delete d; if (n != 1) return 53; }
+    if (D(&c).n != 1) return 54;
+    { int* p = &q; D d(p); if (d.n != 4) return 55; }
+    if (takes_d(pointer()) != 1 || takes_d(&c) != 1) return 56;
+    if (takes_d(1.5) != 1 || takes_d(q) != 4) return 57;
+    if (takes_e(pointer()) != 1 || takes_e(&c) != 1) return 58;
+    { E e = &c; if (e.n != 1) return 59; }
+    { F f(pointer()); if (f.n != 4) return 60; }
+    { int C::* m = nullptr; G g(static_cast<int C::*&&>(m)); if (g.n != 1) return 61; }
+    { struct A { D d; }; A a = {pointer()}; if (a.d.n != 1) return 62; }
+
+    float x = 1;
+    if (takes_h(x) != 4 || takes_h(1.0f) != 4) return 63;
+    if (takes_h('a') != 5) return 64;
+    { H h = x; if (h.n != 4) return 65; }
+    { N n('a', C{}); if (n.n != 4) return 66; }
+
+    short s = 8;
+    { M m(s, K{}); if (m.n != 3) return 67; }
+    if (takes_m({s, K{}}) != 3) return 68;
+    if (M(s, K{}).n != 3) return 69;
+    { N n(s, C{}); if (n.n != 3) return 70; }
+    { O o(s, C{}); if (o.n != 3) return 71; }
+    return 42;
+}

@@ -513,6 +513,9 @@ struct BindingVeto {
                                    const std::vector<Function*>&) const {
         return nullptr;
     }
+    // Does overload resolution on the declarations select the constructor `ctor`? False where that is
+    // not known. The scorer does not see a constructor template.
+    virtual bool selects(const Function& ctor) const { (void)ctor; return false; }
 };
 
 // #2497 — [dcl.init.ref]/5 for an argument known to be a CONST glvalue

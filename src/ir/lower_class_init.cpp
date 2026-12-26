@@ -5300,14 +5300,15 @@ Function* Lowerer::try_instantiate_ctor_template(
 
 Function* Lowerer::try_converting_ctor_template(Class* cls, const Node& args_holder,
                                                 const Node& loc_src,
-                                                InitCategory first_arg_cat) {
+                                                InitCategory first_arg_cat,
+                                                CtorTemplateConstraints constraints) {
     std::size_t explicit_n = 0, plain_n = 0;
     callable_select::count_ctor_templates_by_explicitness(cls, explicit_n, plain_n,
                                                           module_->target.info);
     if (explicit_n == 0 || plain_n == 0) return nullptr;
     ctor_templates_asked_ = CtorTemplates::Converting;
     Function* f = try_instantiate_own_ctor_template(
-        cls, args_holder, loc_src, CtorTemplateConstraints::Decide, first_arg_cat);
+        cls, args_holder, loc_src, constraints, first_arg_cat);
     return f && !f->is_explicit ? f : nullptr;
 }
 
@@ -6772,6 +6773,22 @@ Function* SemanticBindingVeto::best_of_tied(
     return nullptr;
 }
 
+// Contract in callable_select.h.
+bool SemanticBindingVeto::selects(const Function& ctor) const {
+    const Class* const cls = ctor.owning_class;
+    if (!st || !cls || !cls->ast_back || !ctor.ast_back || args.empty()) return false;
+    if (selected_.first != cls) {
+        selected_ = {cls, nullptr};
+        for (std::size_t i = 0; i < args.size(); ++i)
+            if (!args[i] || !facts_for(i)) return false;
+        const Scope* const cs = st->scope_for(cls->ast_back);
+        const ::Declaration* const decl = cs ? cs->owning_decl : nullptr;
+        const ::Declaration* const best = decl ? best_constructor_if_plain(*decl, args, *st, scope, reg) : nullptr;
+        selected_.second = best ? best->ast_node : nullptr;
+    }
+    return selected_.second == ctor.ast_back;
+}
+
 static bool class_may_convert(const Class* c, int depth = 0);
 
 // refbind S5 (#2275) — contract in lower_internal.h.
@@ -7057,6 +7074,10 @@ Function* Lowerer::prefer_better_ctor_template_by_score(
     Function* tf = try_instantiate_ctor_template(
         cls, args_holder, loc_src,
         CtorTemplateConstraints::RequireProven);
+    // An explicit one is no candidate of a copy-initialization ([over.match.copy]/1); another may be.
+    if (tf && !allow_explicit && tf->is_explicit)
+        tf = try_converting_ctor_template(cls, args_holder, loc_src, InitCategory::AsWritten,
+                                          CtorTemplateConstraints::RequireProven);
     if (!tf || tf == crowned || (!allow_explicit && tf->is_explicit)) {
         return crowned;
     }
