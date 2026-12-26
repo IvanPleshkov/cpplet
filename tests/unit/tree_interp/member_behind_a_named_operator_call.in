@@ -1,0 +1,42 @@
+// The object of `mk().operator+(4).x` is the whole call, as in `mk().plus(4).x`.
+struct Inner { int x; };
+struct A {
+    int x;
+    Inner b[3];
+    int at[3];
+    A operator+(int k) const { A r = *this; r.x += k; return r; }
+    A operator-(int k) const { A r = *this; r.x -= k; return r; }
+    A operator<<(int k) const { A r = *this; r.x = x * 10 + k; return r; }
+    template <class T> A operator*(T k) const { A r = *this; r.x *= int(k); return r; }
+    bool operator==(int k) const { return x == k; }
+    Inner& operator[](int i) { return b[i]; }
+    int* operator()(int i) { return at + i; }
+    A* operator->() { return this; }
+    A& operator*() { return *this; }
+};
+A mk() { return A{3, {{1}, {2}, {3}}, {4, 5, 6}}; }
+A& id(A& a) { return a; }
+struct P { int x; };
+P object{1};
+P& lv() { return object; }
+P rv() { return P{5}; }
+
+template <class T> int in_template(T& a) { return id(a).operator+(1).operator-(2).x; }
+
+int main() {
+    A a = mk();
+    if (a.operator-(5).x != -2) return 50;
+    if (mk().operator-(5).x != -2) return 51;
+    if (mk().operator-(5).operator-(1).x != -3) return 52;
+    if (id(a).operator[](1).x != 2) return 53;
+    if (id(a).operator()(0)[1] != 5) return 54;
+    if (id(a).operator*().x != 3 || id(a).operator->()->x != 3) return 55;
+    if (mk().operator<<(4).operator<<(5).x != 345 || (mk() << 4).operator<<(5).x != 345) return 56;
+    if (mk().operator*(4).x != 12 || mk().operator*<int>(5).x != 15) return 57;
+    if (mk().operator+(4).operator==(8) || !mk().operator+(4).operator==(7)) return 58;
+    if (lv().operator=(rv()).x != 5) return 59;
+    lv().operator=(rv()).operator=(P{8}).x = 9;
+    if (object.x != 9) return 60;
+    if (in_template(a) != 2) return 61;
+    return 42;
+}

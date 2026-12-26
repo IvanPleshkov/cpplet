@@ -191,8 +191,9 @@ public:
         // lowers to a Placeholder and traps). Same question, same table
         // and same walk as func-call's own paren guard (#1055).
         if (obj->kind == NodeKind::ParenExpr && i > 0) {
+            // `mk().operator+(4).x` as well: the member is still to be folded.
             const Node* prev = peek(p, i, -1);
-            if (prev && is_expr_kind(prev->kind)
+            if (prev && (is_expr_kind(prev->kind) || prev->kind == NodeKind::OperatorName)
                 && !opens_braceless_body(p, i, -1)) return {};
         }
         // The paren to our left may still BELONG to an unfolded
