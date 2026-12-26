@@ -1256,9 +1256,10 @@ private:
         const TypeView& f = from.view;
         if (f.kind == Kind::Void) return true;
         if (f.kind != Kind::Class) return false;
-        return semantics::class_is_abstract(*f.named, st_, waits_)
-            || (semantics::destructor_callable(*f.core, st_, scope_, false) == true
-                && initialises(*f.core, view(*f.core), from) == false);
+        // [except.throw]/3: the destructor is potentially invoked.
+        const std::optional<bool> destroyed = semantics::destructor_callable(*f.core, st_, scope_, false);
+        return semantics::class_is_abstract(*f.named, st_, waits_) || destroyed == false
+            || (destroyed == true && initialises(*f.core, view(*f.core), from) == false);
     }
 
     // [expr.delete]/1

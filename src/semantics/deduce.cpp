@@ -7404,6 +7404,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             }
             return nullptr;
         }
+        case NodeKind::ThrowExpr: case NodeKind::DeleteExpr:   // [expr.throw]/1, [expr.delete]/1
+            return make_builtin(KeywordId::Void, expr);
         case NodeKind::NewExpr: {
             // `new T(args)` / `new T{args}` → `T*`; `new T[N]` → `T*`
             // (decayed). The expression's TYPE is a pointer to the
@@ -9837,7 +9839,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // [expr.cond]/2: when exactly one arm is a throw-expression
             // it yields no value and never completes normally, so the
             // conditional's type is the OTHER arm's. Two throw arms
-            // make the whole thing `void` — nothing useful to report.
+            // make the whole thing `void`.
             const bool then_throws =
                 expr.children[1]->kind == NodeKind::ThrowExpr;
             const bool else_throws =
@@ -9847,7 +9849,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     then_throws ? *expr.children[2] : *expr.children[1],
                     st, scope, registry);
             }
-            if (then_throws) return nullptr;
+            if (then_throws) return make_builtin(KeywordId::Void, expr);
             NodePtr t = infer_operand_type(*expr.children[1], st, scope, registry);
             NodePtr e = infer_operand_type(*expr.children[2], st, scope, registry);
             if (!t || !e) return nullptr;

@@ -1,0 +1,26 @@
+// [expr.throw]/1, [expr.delete]/1: the type is `void`.
+template <class, class> constexpr bool Same = false;
+template <class T> constexpr bool Same<T, T> = true;
+template <class A, class B> concept Is = Same<A, B>;
+struct Empty {};
+
+template <class T> concept Throws = requires(T& a) { { throw a } -> Is<void>; };
+template <class T> concept ThrowsLong = requires(T& a) { { throw a } -> Is<long>; };
+template <class T> concept Parenthesized = requires(T& a) { { (throw a) } -> Is<void>; };
+template <class T> concept Deletes = requires(T* a) { { delete a } -> Is<void>; };
+template <class T> concept DeletesArray = requires(T* a) { { delete[] a } -> Is<void>; };
+template <class T> concept DeletesInt = requires(T* a) { { delete a } -> Is<int>; };
+template <class T> concept OneArm = requires(bool b, T& a) { { b ? a : throw 1 } -> Is<T&>; };
+template <class T> concept BothArms = requires(bool b, T& a) { { b ? throw a : throw 1 } -> Is<void>; };
+template <class T> constexpr bool type_of_throw = Same<decltype(throw T()), void>;
+
+int main() {
+    if (!Throws<int> || !Throws<Empty>) return 50;
+    if (ThrowsLong<int> || ThrowsLong<Empty>) return 51;
+    if (!Parenthesized<int>) return 52;
+    if (!Deletes<int> || !Deletes<Empty> || DeletesInt<int>) return 53;
+    if (!DeletesArray<int>) return 54;
+    if (!OneArm<int> || !BothArms<int>) return 55;
+    if (!type_of_throw<int>) return 56;
+    return 42;
+}
