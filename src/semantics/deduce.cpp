@@ -1463,6 +1463,9 @@ const Declaration* resolve_class_decl_for_type(
                 instance_nested_class_decl(*t, st, scope, registry)) {
             return d;
         }
+        // `N::It` with `using N = Range<int>;`: its pin, where it has one, is the member of the template.
+        const Declaration* const own = member_in_instance(*t, st, scope);
+        if (own && own->kind == DeclKind::Type && own->introduced_scope && !own->is_template) return own;
     }
     if (t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName) {
         if (t->resolved_decl && t->resolved_decl->kind == DeclKind::Type

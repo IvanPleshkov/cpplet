@@ -452,6 +452,11 @@ private:
                     }
                 }
                 const Declaration* const d = class_instance_for_type(*n, st_, scope, registry_);
+                // `N::It` with `using N = Range<int>;` is a member of the template until that instance is made.
+                if (n->kind == NodeKind::QualifiedName && (!d || d->is_dependent) && request_qualifying_classes(*n, st_)) {
+                    waits_ = true;
+                    return v;
+                }
                 if (d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl) {
                     v.kind = Kind::Enum;
                 } else if (d && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl
@@ -661,7 +666,8 @@ private:
     // The type `written` with the class or enumeration behind its aliases by its own name, bound:
     // `V::in` of `struct V { struct in0 {}; using in = in0; }` leads to a name of the scope of `V`.
     static NodePtr with_bound_name(const Node& written, const TypeView& v) {
-        if (!v.named || !v.core || v.core->kind != NodeKind::NameRef) return deep_copy(written);
+        if (!v.named || !v.core || (v.core->kind != NodeKind::NameRef && v.core->kind != NodeKind::QualifiedName))
+            return deep_copy(written);
         auto type = std::make_unique<Node>();
         type->kind = NodeKind::NameRef;
         type->text = v.named->name;

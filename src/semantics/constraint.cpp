@@ -84,6 +84,11 @@ bool bases_may_hide_member(const Scope* member_scope) {
 const Declaration* resolve_class_decl_for_concept(const Node& base,
                                                     SymbolTable& st,
                                                     const Scope* eval_scope) {
+    // `N::It` with `using N = Range<int>;` is the class of the instance, whatever the name was bound to.
+    if (base.kind == NodeKind::QualifiedName) {
+        const Declaration* const own = member_in_instance(base, st, eval_scope);
+        if (own && own->kind == DeclKind::Type && own->introduced_scope && !own->is_template) return canonical_class_decl(own);
+    }
     const Declaration* cls = base.resolved_decl;
     if (!cls && base.kind == NodeKind::TemplateId
         && !base.children.empty() && base.children[0]) {

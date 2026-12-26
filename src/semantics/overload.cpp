@@ -2882,7 +2882,9 @@ const Declaration* resolve_class_decl(const Node& t,
         }
         if (pin && pin->kind == DeclKind::Type && !pin->template_decl_node
             && pin->introduced_scope) {
-            return pin;
+            const Declaration* const own = t.kind == NodeKind::QualifiedName && StructuralTypeIdentity::decl_in_template(*pin)
+                ? member_in_instance(t, st, from) : nullptr;
+            return own && own->kind == DeclKind::Type && own->introduced_scope ? own : pin;
         }
     }
     if (!from) return nullptr;
@@ -4410,7 +4412,12 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
             // An array has no cv but that of its elements: `using A = int[2]`.
             const Node* const named = peel_type_alias_chain(&pointee, st, param_scope ? param_scope : scope,
                                                             st.instance_registry());
-            if (!referent_cv_is_written(pointee)
+            // `N::It` with `using N = Range<int>;`: the instance tells what it names.
+            const Declaration* const member = pointee.kind == NodeKind::QualifiedName
+                ? member_in_instance(pointee, st, param_scope ? param_scope : scope) : nullptr;
+            const bool class_member = member && member->kind == DeclKind::Type && member->ast_node
+                && (member->ast_node->kind == NodeKind::ClassDecl || member->ast_node->kind == NodeKind::EnumDecl);
+            if (!referent_cv_is_written(pointee) && !class_member
                 && !(named && named->kind == NodeKind::PointerType)
                 && !(named && named->kind == NodeKind::ArrayType && top_cv_quals(*named->children[0]) == 0
                      && referent_cv_is_written(*named))) {
@@ -14904,9 +14911,14 @@ static NodePtr member_asked_in_instance(const Node& name) {
     const Node* of = name.children[0].get();
     for (int hop = 0; hop < 16 && of && of->kind == NodeKind::NameRef; ++hop)
         of = canonical::peel_alias_target(*of);
-    if (!of || of->kind != NodeKind::TemplateId || tree_has_dependent_name_ref(*of)) return nullptr;
-    NodePtr whole = deep_copy(name);
-    whole->children[0] = deep_copy(*of);
+    // `D::In` with `using D = N::Deep;` is `N::Deep::In`.
+    const NodePtr outer = of && of->kind == NodeKind::QualifiedName && of != name.children[0].get()
+        ? member_asked_in_instance(*of) : nullptr;
+    if (!outer && (!of || of->kind != NodeKind::TemplateId || tree_has_dependent_name_ref(*of))) return nullptr;
+    NodePtr whole = outer ? deep_copy(*outer) : deep_copy(name);
+    if (!outer) whole->children[0] = deep_copy(*of);
+    for (std::size_t i = 1; outer && i < name.children.size(); ++i)
+        whole->children.push_back(name.children[i] ? deep_copy(*name.children[i]) : nullptr);
     whole->resolved_decl = nullptr;
     for (std::size_t i = 1; i < whole->children.size(); ++i)
         if (whole->children[i]) whole->children[i]->resolved_decl = nullptr;

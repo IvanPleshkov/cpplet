@@ -1,0 +1,75 @@
+// [dcl.typedef]/1: `N::Iterator` with `using N = Range<int>;` is the class `Range<int>::Iterator`.
+template <class T> T&& dv() noexcept;
+template <class T> struct Range { struct Iterator { T* p; }; struct Deep { struct In { T t; }; }; };
+struct Derived : Range<int>::Iterator {};
+struct Z {
+    int operator+(Range<int>::Iterator&) { return 1; }
+    int operator-(Range<int>::Iterator) { return 2; }
+    int operator*(const Range<int>::Iterator&) { return 3; }
+    int operator[](Range<int>::Deep::In) { return 4; }
+    Z& operator=(Range<int>::Iterator&) { return *this; }
+    int f(Range<int>::Iterator&&) { return 5; }
+};
+int operator%(Range<int>::Iterator&, Z) { return 6; }
+template <class T> int both(T, T) { return 7; }
+template <class T> int same(T&, const T&) { return 8; }
+
+template <class A, class B> concept Constructs = __is_constructible(A, B);
+template <class A, class B> concept Converts = __is_convertible(B, A);
+template <class A, class B> concept Casts = requires { static_cast<A>(dv<B>()); };
+template <class A> concept Adds = requires { dv<Z&>() + dv<A>(); };
+template <class A> concept Subtracts = requires { dv<Z&>() - dv<A>(); };
+template <class A> concept Multiplies = requires { dv<Z&>() * dv<A>(); };
+template <class A> concept Indexes = requires { dv<Z&>()[dv<A>()]; };
+template <class A> concept Assigns = requires { dv<Z&>() = dv<A>(); };
+template <class A> concept Calls = requires { dv<Z&>().f(dv<A>()); };
+template <class A> concept Divides = requires { dv<A>() % dv<Z>(); };
+template <class A, class B> concept Both = requires { both(dv<A>(), dv<B>()); };
+template <class A, class B> concept Same = requires { same(dv<A>(), dv<B>()); };
+
+using N = Range<int>;
+using M = Range<long>;
+using D = N::Deep;
+using I = Range<int>::Iterator;
+struct Written {
+    Written(N::Iterator&) {}
+    int f(N::Iterator&) { return 9; }
+    int operator+(D::In&&) { return 10; }
+};
+template <class A> concept MakesWritten = requires { Written(dv<A>()); };
+template <class A> concept CallsWritten = requires { dv<Written&>().f(dv<A>()); };
+template <class A> concept AddsWritten = requires { dv<Written&>() + dv<A>(); };
+template <class A> concept CastsWritten = requires { static_cast<N::Iterator&>(dv<A>()); };
+template <class A> concept MovesWritten = requires { static_cast<N::Iterator&&>(dv<A>()); };
+
+int main() {
+    if (!Constructs<I&, N::Iterator&> || !Constructs<N::Iterator&, I&> || !Constructs<N::Iterator, I>) return 50;
+    if (Constructs<I&, M::Iterator&> || Constructs<M::Iterator&, I&> || Constructs<N::Iterator, M::Iterator>) return 51;
+    if (!Converts<const I&, N::Iterator> || !Converts<N::Iterator&, Derived&> || Converts<M::Iterator&, Derived&>) return 52;
+    if (!Casts<N::Iterator&&, I&> || !Casts<Derived&, N::Iterator&> || Casts<Derived&, M::Iterator&>) return 53;
+    if (!Adds<N::Iterator&> || Adds<N::Iterator> || Adds<const N::Iterator&> || Adds<M::Iterator&>) return 54;
+    if (!Subtracts<N::Iterator> || !Subtracts<const N::Iterator&> || Subtracts<M::Iterator>) return 55;
+    if (!Multiplies<N::Iterator> || Multiplies<volatile N::Iterator&> || Multiplies<M::Iterator>) return 56;
+    if (!Indexes<N::Deep::In> || !Indexes<D::In> || Indexes<M::Deep::In>) return 57;
+    if (!Assigns<N::Iterator&> || Assigns<M::Iterator&>) return 58;
+    if (!Calls<N::Iterator> || Calls<N::Iterator&> || Calls<M::Iterator>) return 59;
+    if (!Divides<N::Iterator&> || Divides<N::Iterator> || Divides<M::Iterator&>) return 60;
+    if (!Both<N::Iterator, I> || !Both<I, N::Iterator&> || Both<N::Iterator, M::Iterator>) return 61;
+    if (!Same<N::Iterator&, I> || !Same<I&, N::Iterator> || Same<N::Iterator&, M::Iterator>) return 62;
+    if (!MakesWritten<I&> || MakesWritten<I> || MakesWritten<const I&> || MakesWritten<M::Iterator&>) return 63;
+    if (!CallsWritten<I&> || CallsWritten<I> || CallsWritten<M::Iterator&>) return 64;
+    if (!AddsWritten<Range<int>::Deep::In> || AddsWritten<Range<int>::Deep::In&> || AddsWritten<M::Deep::In>) return 65;
+    if (!CastsWritten<I&> || CastsWritten<I> || CastsWritten<Z&> || CastsWritten<M::Iterator&>) return 66;
+    if (!MovesWritten<I&> || !MovesWritten<I> || MovesWritten<const I&> || MovesWritten<Z>) return 67;
+    Z z;
+    int n = 0;
+    using L = Range<int>;
+    L::Iterator i{&n};
+    N::Iterator j{&n};
+    I k{&n};
+    if (z + i != 1 || z - j != 2 || z * k != 3 || z[L::Deep::In{1}] != 4) return 70;
+    if (z.f(L::Iterator{&n}) != 5 || i % z != 6 || both(i, k) != 7 || both(j, i) != 7 || same(k, i) != 8) return 71;
+    Written w(i);
+    if (w.f(k) != 9 || w + Range<int>::Deep::In{2} != 10) return 72;
+    return 42;
+}
