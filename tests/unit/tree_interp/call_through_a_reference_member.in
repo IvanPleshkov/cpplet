@@ -1,0 +1,53 @@
+// `c.r(1)` over a member `int (&r)(int)`, or a static one, calls the function it refers to (#2486).
+int h(int a) { return a; }
+struct S { int v; ~S() {} };
+int sum(S a, const int& b) { return a.v + b; }
+S make(int a) { return S{a}; }
+int cell = 1;
+int& place() { return cell; }
+
+struct C {
+    int (&r)(int);
+    int f() { return r(40) + this->r(1) + (*this).r(1); }
+};
+struct D : C { };
+struct Many {
+    int (&add)(S, const int&);
+    S (&build)(int);
+    int& (&lvalue)();
+};
+struct K {
+    static int (&r)(int);
+    static int (*p)(int);
+};
+int (&K::r)(int) = h;
+int (*K::p)(int) = h;
+int asked = 0;
+K& ask(K& k) { ++asked; return k; }
+
+template <class F> struct Hold {
+    F& f;
+    int run(int a) { return f(a) + this->f(0); }
+};
+
+int main() {
+    C c{h};
+    C* q = &c;
+    if (c.f() != 42 || q->r(3) != 3 || C{h}.r(4) != 4) return 50;
+    if ((c.r)(5) != 5 || (*c.r)(6) != 6) return 51;
+    D d{{h}};
+    const D& e = d;
+    if (d.r(7) != 7 || e.r(8) != 8) return 52;
+    Many m{sum, make, place};
+    if (m.add({40}, 2) != 42 || m.build(9).v != 9) return 53;
+    m.lvalue() = 10;
+    if (cell != 10) return 54;
+    K k;
+    if (k.r(11) != 11 || k.p(12) != 12 || ask(k).p(13) != 13 || asked != 1) return 55;
+    if (Hold<int(int)>{h}.run(14) != 14) return 56;
+    auto l = [&] { return c.r(15); };
+    if (l() != 15) return 57;
+    int (*p)(int) = h;
+    if ((**p)(16) != 16) return 58;
+    return 42;
+}

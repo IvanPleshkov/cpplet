@@ -4312,38 +4312,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             if (callee.kind == NodeKind::NameRef
                 || callee.kind == NodeKind::QualifiedName) {
                 IrNodePtr fp_expr = lower_expr(callee);
-                TypePtr cal_t = fp_expr ? fp_expr->type : nullptr;
-                // Peel a reference: `auto&& pred` deduced against a
-                // function argument carries Reference(Function) —
-                // or plain Function after collapse — while the
-                // runtime VALUE in the slot is the decayed function
-                // pointer either way (#495 some_of cluster).
-                if (cal_t && cal_t->kind == TypeKind::Reference
-                    && cal_t->pointee) {
-                    cal_t = cal_t->pointee;
-                }
-                TypePtr fn_t = nullptr;
-                if (cal_t && cal_t->kind == TypeKind::Pointer
-                    && cal_t->pointee
-                    && cal_t->pointee->kind == TypeKind::Function) {
-                    fn_t = cal_t->pointee;
-                } else if (cal_t && cal_t->kind == TypeKind::Function) {
-                    fn_t = cal_t;
-                }
-                if (fp_expr && fn_t) {
-                    auto out = make_node(IrKind::Call, n);
-                    out->callee = nullptr;
-                    out->type = fn_t->return_type;
-                    IrNodePtr fp_rv = to_rvalue(std::move(fp_expr));
-                    // Normalise the callee-expr type to
-                    // Pointer(Function) so the indirect arg-binding
-                    // scan in `lower_call_args` finds the param
-                    // list regardless of the declared spelling.
-                    fp_rv->type = module_->types.pointer_to(fn_t);
-                    out->children.push_back(std::move(fp_rv));
-                    lower_call_args(n, *out, /*this_arg=*/nullptr);
-                    return out;
-                }
+                if (IrNodePtr out = call_through_function_value(fp_expr, n)) return out;
             }
             // Callable-object dispatch: `cmp(args)` where `cmp` is a
             // class-type variable carrying `operator()`. The
@@ -6374,18 +6343,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                                               field_path,
                                               /*subobj_after_first=*/false,
                                               n);
-                if (fa && fa->type
-                    && fa->type->kind == TypeKind::Pointer
-                    && fa->type->pointee
-                    && fa->type->pointee->kind == TypeKind::Function) {
-                    TypePtr fn_t = fa->type->pointee;
-                    auto out = make_node(IrKind::Call, n);
-                    out->callee = nullptr;
-                    out->type = fn_t->return_type;
-                    out->children.push_back(to_rvalue(std::move(fa)));
-                    lower_call_args(n, *out, /*this_arg=*/nullptr);
-                    return out;
-                }
+                if (IrNodePtr out = call_through_function_value(fa, n)) return out;
                 // Callable class FIELD via MemberAccess callee:
                 // `parent_->pred_(*it)` where `pred_` is a class-
                 // typed field of `parent_` carrying `operator()`.
@@ -6406,6 +6364,12 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             if (field_callable_pin) {
                 IrNodePtr sm = lower_expr(callee);
                 if (IrNodePtr out = call_field_functor(sm)) return out;
+            }
+            // `c.p(1)` over `static int (*p)(int);`.
+            if (obj_ir) {
+                IrNodePtr sm = static_member_value_through_bases(cls, method_ast.text, n);
+                if (IrNodePtr out = call_through_function_value(sm, n))
+                    return sequence_discarded(std::move(obj_ir), std::move(out), n);
             }
             return placeholder(n, "method not found");
         }
@@ -6646,27 +6610,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 || it->pointee->kind != TypeKind::Function) break;
             hoist_child(fp_expr, 0);
         }
-        TypePtr cal_t = fp_expr ? fp_expr->type : nullptr;
-        if (cal_t && cal_t->kind == TypeKind::Reference && cal_t->pointee) {
-            cal_t = cal_t->pointee;
-        }
-        TypePtr fn_t = nullptr;
-        if (cal_t && cal_t->kind == TypeKind::Pointer && cal_t->pointee
-            && cal_t->pointee->kind == TypeKind::Function) {
-            fn_t = cal_t->pointee;
-        } else if (cal_t && cal_t->kind == TypeKind::Function) {
-            fn_t = cal_t;
-        }
-        if (fp_expr && fn_t) {
-            auto out = make_node(IrKind::Call, n);
-            out->callee = nullptr;
-            out->type = fn_t->return_type;
-            IrNodePtr fp_rv = to_rvalue(std::move(fp_expr));
-            fp_rv->type = module_->types.pointer_to(fn_t);
-            out->children.push_back(std::move(fp_rv));
-            lower_call_args(n, *out, /*this_arg=*/nullptr);
-            return out;
-        }
+        if (IrNodePtr out = call_through_function_value(fp_expr, n)) return out;
     }
 
     return placeholder(n, "call callee shape not yet lowered");
@@ -8419,6 +8363,23 @@ const Node* Lowerer::indirect_callee_param_decl(const Node& callee_expr,
             return nullptr;
     }
     return pl.children[arg_index].get();
+}
+
+IrNodePtr Lowerer::call_through_function_value(IrNodePtr& fn, const Node& call_ast) {
+    TypePtr t = fn ? fn->type : nullptr;
+    // A reference to a function holds the pointer too, and `auto&&` may have left the function's own type.
+    if (t && t->kind == TypeKind::Reference) t = t->pointee;
+    if (t && t->kind == TypeKind::Pointer) t = t->pointee;
+    if (!t || t->kind != TypeKind::Function) return nullptr;
+    auto out = make_node(IrKind::Call, call_ast);
+    out->callee = nullptr;
+    out->type = t->return_type;
+    IrNodePtr pointer = to_rvalue(std::move(fn));
+    // `lower_call_args` reads the parameters from a pointer to function.
+    pointer->type = module_->types.pointer_to(t);
+    out->children.push_back(std::move(pointer));
+    lower_call_args(call_ast, *out, /*this_arg=*/nullptr);
+    return out;
 }
 
 void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,

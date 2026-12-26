@@ -4778,6 +4778,9 @@ private:
     IrNodePtr lower_call_expr(const Node& n);
 
     void lower_call_args(const Node& call_ast, IrNode& call_out, IrNodePtr this_arg);
+    // The call `call_ast` of the function that the value `fn` is, points to or refers to; null, and
+    // `fn` is left alone, when it is none.
+    IrNodePtr call_through_function_value(IrNodePtr& fn, const Node& call_ast);
 
 
     // ---- by-value class parameters (lower_byval.cpp) ---------------
