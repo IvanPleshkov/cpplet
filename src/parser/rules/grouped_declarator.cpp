@@ -331,9 +331,16 @@ public:
             return {};
         }
         const Node* second = peek(p, i, 1);
-        if (!second || (!ptr_op(second) && second->kind != NodeKind::ParenGroup)) return {};
+        if (!second) return {};
         int group_offset = 1;
         while (ptr_op(peek(p, i, group_offset))) ++group_offset;
+        // `template <int V(int)>`: the parameter is a pointer to such a function ([temp.param]/10).
+        const Node* named = peek(p, i, group_offset);
+        const bool function_parameter = named && named->kind == NodeKind::NameRef
+            && peek(p, i, group_offset + 1) && peek(p, i, group_offset + 1)->kind == NodeKind::ParenGroup
+            && angle::starts_template_parameter(p, i);
+        if (function_parameter) ++group_offset;
+        else if (!ptr_op(second) && second->kind != NodeKind::ParenGroup) return {};
         const Node* group = peek(p, i, group_offset);
         if (!group || group->kind != NodeKind::ParenGroup) return {};
         Nodes ns;
@@ -396,7 +403,7 @@ public:
             // cannot be a value-initialisation. Left to the fixpoint,
             // `func-call` took `T(T)` as a call, the other spellings
             // stayed raw, and the alias was never declared.
-        } else if (!d.grouped) {
+        } else if (!d.grouped && !function_parameter) {
             // A bare function type is only claimed in a template type
             // argument, with parameter evidence beyond a call's names.
             if (d.name || (!is_punct(prev, PunctuatorId::Less)
@@ -509,8 +516,13 @@ public:
                            || term->kind == NodeKind::AttributeList
                            || term->kind == NodeKind::TryStmt)) return {};
         }
-        auto type = derive(*base, d, only_a_type);
+        auto type = derive(*base, d, only_a_type || function_parameter);
         if (!type) return {};
+        if (function_parameter && type->kind == NodeKind::FunctionType) {
+            auto pointer = fresh(NodeKind::PointerType, *type, *type);
+            pointer->children.push_back(std::move(type));
+            type = std::move(pointer);
+        }
         RuleResult r;
         r.consumed = indices[count - 1] + 1 - i;
         if (d.name && type->kind == NodeKind::FunctionType) {
