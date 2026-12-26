@@ -1,0 +1,55 @@
+// [namespace.udecl]/13: `using Mid<T>::name;` names a member `Mid<T>` inherits, a data
+// member too, also when `Mid` is an alias template (#1758).
+template <class T> struct Base {
+    T v = T(3);
+    static T s;
+    static constexpr int n = 5;
+    using type = T;
+    int f(int) { return 40; }
+    template <class U> U id(U u) { return u; }
+};
+template <class T> T Base<T>::s = T(8);
+template <> struct Base<char> { int w = 1; };
+template <> struct Base<short> { long long v = 1LL << 40; static constexpr int n = 6; };
+
+template <class T> struct Mid : Base<T> {};
+template <class T> struct Low : Mid<T> {};
+template <class T> using Alias = Low<T>;
+
+template <class T> struct Leaf : Mid<T> {
+    using Mid<T>::v;
+    using Mid<T>::n;
+    int a[n];
+    T next() { return ++v; }
+};
+
+template <class T> struct Far : Alias<T> {
+    using Alias<T>::v;
+    using Alias<T>::s;
+    using Alias<T>::f;
+    using Alias<T>::id;
+    using typename Alias<T>::type;
+    int f(const char*) { return 2; }
+    type sum() { return v + s + id(type(1)); }
+    int calls() { return f(1) + f("s"); }
+};
+
+template <class T> struct Own : Base<T> { T v = T(9); };
+template <class T> struct Hides : Own<T> { using Own<T>::v; T get() { return v; } };
+
+template <class T> struct Shut : private Mid<T> { using Mid<T>::v; };
+
+int main() {
+    Leaf<long long> a;
+    a.v = 1LL << 33;
+    if (a.next() != (1LL << 33) + 1) return 50;
+    if (sizeof(a.a) != 5 * sizeof(int)) return 51;
+    Leaf<short> b;                       // a specialization of the base
+    if (b.v != 1LL << 40 || sizeof(b.a) != 6 * sizeof(int)) return 52;
+    Far<int> c;
+    if (c.sum() != 12) return 53;
+    if (c.calls() != 42) return 54;
+    if (Hides<int>().get() != 9) return 55;
+    if (Shut<int>().v != 3) return 56;
+    return 42;
+}

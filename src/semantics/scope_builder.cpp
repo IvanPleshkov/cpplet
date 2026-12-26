@@ -6221,7 +6221,9 @@ bool using_members_from_template(SymbolTable& st, const Node& tgt,
     class_own_member_set(body, name, out);
     if (out.empty() && body->owning_decl) {
         bool ambiguous = false;
-        collect_class_base_members(body->owning_decl, name, out, ambiguous);
+        // `using Mid<T>::v;`: a data member of the base `Base<T>` of `Mid<T>` too.
+        collect_class_base_members(body->owning_decl, name, out, ambiguous, nullptr,
+                                   /*inspect_primary_members=*/true);
         if (ambiguous) out.clear();
     }
     return !out.empty();

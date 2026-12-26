@@ -2422,7 +2422,14 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                         return;
                     }
                 }
-                if (of_namespace && !d->is_dependent && !wrong_scope_for_this_name
+                // `using Base<T>::n;` shows the `n` of the template here, and that of a
+                // specialization in the instance.
+                const bool of_used_template = (d->kind == DeclKind::Variable || d->kind == DeclKind::Enumerator)
+                    && !of_outer_class && scope_pred::is_class(d->owning_scope)
+                    && scope_pred::is_template_params(d->owning_scope->parent) && scope_inside_template(here);
+                if (of_used_template && !wrong_scope_for_this_name) {
+                    node.is_dependent = true;
+                } else if (of_namespace && !d->is_dependent && !wrong_scope_for_this_name
                     && (using_declaration_hides(here, *d, node.text)
                         || (!node.is_global_qualified && member_of_instance_may_hide(here, d)))) {
                     // A member of the dependent scope the declaration names, or one that the
