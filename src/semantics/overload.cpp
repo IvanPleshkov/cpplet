@@ -12979,7 +12979,16 @@ ListConversion list_conversion(const Node& list, const Node& target,
             && initializer_list_element(*p0, st, ctor->owning_scope, registry))
             list_ctors.push_back(ctor);
     }
-    if (ctors.empty()) return unknown;
+    if (ctors.empty()) {
+        // `{}` calls the implicit default constructor ([class.default.ctor]/1, [over.ics.list]/7).
+        bool waits = false;
+        const bool deleted = list.children.empty() && semantics::class_lacks_default_init(*t, st, target_scope, waits);
+        if (!list.children.empty() || waits) return unknown;
+        ListConversion made;
+        made.rank = kRankUserConversion;
+        if (deleted) made.error = "deleted constructor in a braced argument";
+        return made;
+    }
     std::vector<const Node*> args;
     PickProbe probe;
     PickResult pick;

@@ -1,0 +1,55 @@
+// [over.ics.list]/7, [class.default.ctor]/1: `{}` converts to a class that is
+// no aggregate and has only its implicit default constructor.
+#include <initializer_list>
+struct Base { int b = 3; };
+struct Virtual : virtual Base { int a = 1; };
+class Private { int z = 1; public: int a = 2; };
+struct Polymorphic { virtual int f() { return 1; } int a = 2; };
+struct NoDefault { NoDefault(int) {} };
+struct Lacks : virtual Base { NoDefault m; };
+
+template <class C> struct List {
+    int n;
+    List(const std::initializer_list<C>& l) : n(10 + l.size()) {}
+    template <class T> List(T&&) : n(1) {}
+};
+template <class C> struct Many {
+    int n;
+    Many() : n(4) {}
+    Many(const std::initializer_list<C>& l) : n(10 + l.size()) {}
+    Many(int, int) : n(2) {}
+    template <class... T> explicit Many(T&&...) : n(3) {}
+};
+
+int f(Virtual v, int) { return v.a; }
+int f(...) { return 9; }
+int g(const Private& p) { return p.a; }
+int g(int*, int = 0) { return 8; }
+template <class T> concept From_nothing = requires { List<T>{{}, {}}; };
+template <class T> concept Takes_nothing = requires(int (*h)(T)) { h({}); };
+
+Virtual v;
+Private p;
+Polymorphic q;
+
+int main() {
+    List<Virtual> a{v, {}};
+    if (a.n != 12) return 50;
+    List<Private> b{p, {}};
+    if (b.n != 12) return 51;
+    List<Polymorphic> c{{}, {}, q};
+    if (c.n != 13) return 52;
+    Many<Virtual>* d = new Many<Virtual>[2]{{v, {}}, {{}, v, v}};
+    const int sum = d[0].n * 100 + d[1].n;
+    delete[] d;
+    if (sum != 1213) return 53;
+    Many<Private> e = {{}, p};
+    if (e.n != 12) return 54;
+    if (List<Virtual>({v, {}}).n != 12) return 55;
+    if (f({}, 1) != 1) return 56;
+    if (!From_nothing<Virtual> || !From_nothing<Private>) return 57;
+    if (!Takes_nothing<Virtual> || Takes_nothing<Lacks>) return 58;
+    struct Held { Many<Polymorphic> m{q, {}}; } h;
+    if (h.m.n != 12) return 59;
+    return 42;
+}
