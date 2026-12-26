@@ -1,0 +1,40 @@
+// The value of a static member that is a template argument, where the argument
+// calls an object: `Box<l(41)>::v` is what the call gives, not its operand.
+// And `f<l(41)>()`: the operand is the argument of the call, not its object.
+template <int N> struct Box { static constexpr int v = N; };
+template <int N> int f() { return N; }
+template <int N> constexpr int w = N;
+
+struct Next { constexpr int operator()(int x) const { return x + 1; } };
+constexpr Next next;
+constexpr Next braces{};
+constexpr auto closure = [](int x) { return x + 1; };
+constexpr auto product = [](int x, int y) { return x * y; };
+constexpr auto negate = [](int x) { return -x; };
+
+namespace n { constexpr auto twice = [](int x) { return x * 2; }; }
+
+constexpr auto sum = [](int x) { int s = 0; for (int i = 1; i <= x; ++i) s += i; return s; };
+constexpr auto same = [](auto x) { return x; };
+constexpr auto letter = [](char x) { return x; };
+constexpr auto another = closure;
+template <auto V> constexpr int size = sizeof(V);
+
+template <int N> int in_a_template() { return Box<closure(N)>::v; }
+
+int main() {
+    if (Box<closure(41)>::v != 42) return 50;
+    if (Box<next(41)>::v != 42 || Box<braces(41)>::v != 42) return 51;
+    if (Box<product(6, 7)>::v != 42) return 52;
+    if (Box<negate(-42)>::v != 42) return 53;
+    if (Box<n::twice(21)>::v != 42) return 54;
+    if (f<closure(41)>() != 42) return 55;
+    if (w<closure(41)> != 42) return 56;
+    if (in_a_template<41>() != 42) return 57;
+    Box<closure(3)> b;
+    if (b.v != 4) return 58;
+    if (Box<int(5)>::v != 5) return 59;
+    if (f<sum(8)>() != 36 || f<same(8)>() != 8 || f<another(8)>() != 9) return 60;
+    if (size<letter('a')> != 1 || size<same(8LL)> != 8 || size<closure(1)> != 4) return 61;
+    return 42;
+}

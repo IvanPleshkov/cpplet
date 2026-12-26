@@ -233,6 +233,7 @@ const Node* constant_var_initializer(const Node& name);
 const Node* auto_constant_initializer(const Node& name);
 bool integral_as_written(const Node& init, const EvalCtx& ctx);
 std::optional<IntKind> call_result_kind(const Node& expr, const EvalCtx& ctx);
+const Node* return_type_of_lambda(const Node& lambda);
 
 // #1683 — the named constant `std::<category>::<name>` as a FoldedValue
 // Ordering, read from its defining declaration's initializer (`less{-1}`
@@ -2093,6 +2094,20 @@ bool names_or_makes_an_object(const Node& e, int depth, const EvalCtx& ctx) {
                return a && eval(*a, depth + 1, ctx).kind != FoldedValue::None; });
 }
 
+// The call operator of a closure without captures, which reads no object and is constexpr without
+// the word where it can be ([expr.prim.lambda.closure]/5).
+bool is_call_operator_of_a_stateless_closure(const Declaration& d) {
+    const Scope* const s = d.owning_scope;
+    const Declaration* const cls = s && s->kind == ScopeKind::Class ? s->owning_decl : nullptr;
+    if (d.kind != DeclKind::Function || !cls || cls->name.substr(0, 9) != "__lambda_" || !cls->ast_node
+        || cls->ast_node->kind != NodeKind::ClassDecl) return false;
+    for (const auto& c : cls->ast_node->children)
+        if (c && c->kind == NodeKind::ClassBody)
+            return std::none_of(c->children.begin(), c->children.end(),
+                                [](const NodePtr& m) { return m && m->kind == NodeKind::VarDecl; });
+    return false;
+}
+
 // The value of a call of the constexpr function (or captureless lambda)
 // `fn`, with the argument expressions `args`, its result converted to
 // `ret_type` when one is declared. #1840: shared by the CallExpr leg and a
@@ -2828,6 +2843,9 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 while (callee->kind == NodeKind::ParenExpr && callee->children.size() == 1
                        && callee->children[0])
                     callee = callee->children[0].get();
+                // `l(2)` with `constexpr auto l = [](int x) { … };`
+                if (const Node* const init = auto_constant_initializer(*callee);
+                    init && init->kind == NodeKind::LambdaExpr) callee = init;
                 if (callee->kind == NodeKind::LambdaExpr) {
                     // #2945 — an immediately-invoked lambda with no
                     // capture (`noexcept([] { return true; }())`): its
@@ -2840,16 +2858,8 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                         || callee->children[0]->kind != NodeKind::CaptureList
                         || !callee->children[0]->children.empty()) return {};
                     fn = callee;
-                    bool after_params = false;
-                    for (const auto& child : fn->children) {
-                        if (!child) continue;
-                        if (child->kind == NodeKind::ParamList) { after_params = true; continue; }
-                        if (child->kind == NodeKind::Block) break;
-                        if (after_params && child->kind != NodeKind::NoexceptSpec) {
-                            if (!nttp_param_builtin(*child)) return {};
-                            ret_type = child.get();
-                        }
-                    }
+                    ret_type = return_type_of_lambda(*fn);
+                    if (ret_type && !nttp_param_builtin(*ret_type)) return {};
                 } else {
                     const Declaration* d = callee->resolved_decl;
                     // #3139 — a qualified callee (`std::__ratio_gcd(N, D)`)
@@ -2910,7 +2920,8 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                         }
                         d = def.function;
                     }
-                    if (!d || (!d->is_constexpr && !d->is_consteval) || d->is_template
+                    const bool closure = d && is_call_operator_of_a_stateless_closure(*d);
+                    if (!d || (!d->is_constexpr && !d->is_consteval && !closure) || d->is_template
                         || !d->ast_node || depth >= kMaxNameFoldDepth
                         || args.kind != NodeKind::ArgList) return {};
                     fn = d->ast_node;
@@ -2918,6 +2929,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                     body_scope = d->introduced_scope;
                     ret_type = fn->children.empty() ? nullptr : fn->children[0].get();
                     if (!ret_type) return {};
+                    if (closure && ast_helpers::is_auto_builtin(*ret_type)) ret_type = nullptr;
                 }
                 std::vector<const Node*> arg_nodes;
                 for (const auto& a : args.children) arg_nodes.push_back(a.get());
@@ -3478,6 +3490,51 @@ NodePtr enum_variable_enumerator(const Node& arg, const EvalCtx& ctx) {
 
 // The integral type a call returns, read from the function it runs; none where
 // that is not known.
+// The lambda-expression whose closure the call `call` runs, in place or through the name of a
+// constant: `[](int x) { … }(1)`, `l(1)`.
+const Node* lambda_called(const Node& call) {
+    const Node* callee = ast_helpers::peel_parens(ast_helpers::child_at(call, 0));
+    if (!callee) return nullptr;
+    if (callee->kind != NodeKind::LambdaExpr) callee = auto_constant_initializer(*callee);
+    return callee && callee->kind == NodeKind::LambdaExpr ? callee : nullptr;
+}
+
+const Node* return_type_of_lambda(const Node& lambda) {
+    bool after_params = false;
+    for (const auto& child : lambda.children) {
+        if (!child) continue;
+        if (child->kind == NodeKind::ParamList) { after_params = true; continue; }
+        if (child->kind == NodeKind::Block) break;
+        if (after_params && child->kind != NodeKind::NoexceptSpec) return child.get();
+    }
+    return nullptr;
+}
+
+// The type deduced for the function `fn` whose body is one `return`: `eval` has the value of `x` or
+// of a cast to `char` promoted. Nothing where it is not certain.
+std::optional<IntKind> kind_of_returned_value(const Node& fn, const EvalCtx& ctx) {
+    const Node* body = nullptr;
+    const Node* params = nullptr;
+    for (const auto& child : fn.children) {
+        if (child && child->kind == NodeKind::Block) body = child.get();
+        if (child && child->kind == NodeKind::ParamList) params = child.get();
+    }
+    const Node* const ret = body && body->children.size() == 1 ? body->children[0].get() : nullptr;
+    const Node* const value = ret && ret->kind == NodeKind::ReturnStmt
+        ? ast_helpers::peel_parens(ast_helpers::child_at(*ret, 0)) : nullptr;
+    if (!value || !params) return std::nullopt;
+    if (value->kind == NodeKind::NameRef)
+        for (const auto& p : params->children) {
+            const Node* const name = p ? ast_helpers::child_at(*p, 1) : nullptr;
+            if (!name || name->text != value->text) continue;
+            const Node* const type = nttp_param_builtin(*p->children[0]);
+            return type ? int_kind_of(*type) : std::nullopt;
+        }
+    if (value->kind == NodeKind::CallExpr) return call_result_kind(*value, ctx);
+    const auto type = nttp_literal_type(*value, *ctx.ti);
+    return type && type->category == 3 ? std::optional<IntKind>(static_cast<IntKind>(type->detail)) : std::nullopt;
+}
+
 std::optional<IntKind> call_result_kind(const Node& expr, const EvalCtx& ctx) {
     const Node* call = &expr;
     while (call->kind == NodeKind::ParenExpr && call->children.size() == 1 && call->children[0])
@@ -3490,9 +3547,12 @@ std::optional<IntKind> call_result_kind(const Node& expr, const EvalCtx& ctx) {
     const Declaration* f = def.function ? def.function : call->children[0]->resolved_decl;
     const Node* tree = def.tree ? def.tree.get()
         : f && f->kind == DeclKind::Function && !f->is_template ? f->ast_node : nullptr;
-    if (!tree || tree->kind != NodeKind::FuncDef || tree->children.empty() || !tree->children[0])
-        return std::nullopt;
-    const Node* result = nttp_param_builtin(*tree->children[0]);
+    if (const Node* const lambda = lambda_called(*call)) tree = lambda;
+    if (!tree || (tree->kind != NodeKind::FuncDef && tree->kind != NodeKind::LambdaExpr) || tree->children.empty()
+        || !tree->children[0]) return std::nullopt;
+    const Node* const written = tree->kind == NodeKind::FuncDef ? tree->children[0].get() : return_type_of_lambda(*tree);
+    if (!written || ast_helpers::is_auto_builtin(*written)) return kind_of_returned_value(*tree, ctx);
+    const Node* result = nttp_param_builtin(*written);
     return result ? int_kind_of(*result) : std::nullopt;
 }
 
@@ -3510,6 +3570,16 @@ bool integral_as_written(const Node& init, const EvalCtx& ctx) {
             return type ? type->category == 3 : call_result_kind(init, ctx).has_value();
         }
     }
+}
+
+// `l(1)` with a constant `l`, before and after the call is resolved.
+bool calls_a_named_closure(const Node& arg) {
+    const Node* const call = ast_helpers::peel_parens(&arg);
+    if (call->kind != NodeKind::CallExpr || call->children.empty() || !call->children[0]) return false;
+    const Node& callee = *ast_helpers::peel_parens(call->children[0].get());
+    return callee.kind != NodeKind::LambdaExpr
+        && (lambda_called(*call)
+            || (callee.resolved_decl && is_call_operator_of_a_stateless_closure(*callee.resolved_decl)));
 }
 
 NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
@@ -3553,6 +3623,8 @@ NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
             stamp_int_literal_kind(*folded, static_cast<IntKind>(type->detail));
         } else if (const auto kind = type ? std::nullopt : call_result_kind(arg, ctx)) {
             stamp_int_literal_kind(*folded, *kind);
+        } else if (!type && calls_a_named_closure(arg)) {
+            return nullptr;   // of which type? The evaluator knows.
         }
     }
     return folded;
@@ -8447,6 +8519,17 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth,
             n->start_loc = expr.start_loc;
             const Node& args = *expr.children[1];
             if (args.kind != NodeKind::ArgList) return nullptr;
+            if (target->owning_class && !target->params.empty() && target->params[0]
+                && target->params[0]->name == "this") {
+                // `l(41)`: the call operator takes the object first. A closure without captures
+                // does not read it.
+                if (!is_call_operator_of_a_stateless_closure(*callee.resolved_decl)) return nullptr;
+                auto object = std::make_unique<ir::IrNode>();
+                object->kind = ir::IrKind::NullPtrConst;
+                object->type = target->params[0]->type;
+                object->start_loc = expr.start_loc;
+                n->children.push_back(std::move(object));
+            }
             for (const auto& a : args.children) {
                 if (!a) continue;
                 auto arg_ir = lower_for_fold(*a, m, depth, true);
