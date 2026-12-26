@@ -1,0 +1,39 @@
+// A parameter that no template parameter is deduced from takes its argument once the others are deduced
+// ([temp.deduct.type]/5, [temp.deduct.call]/4): the call exists only where the argument converts to it.
+template <class T> T&& dv() noexcept;
+template <class T> struct Keep { using type = T; };
+template <class T> using Keep_t = typename Keep<T>::type;
+template <class T> struct Bx { T t; };
+template <class T, int N> struct Ar { T e[N]; };
+struct X {};
+struct From { From(const X&) {} };
+struct To { operator int() const { return 1; } };
+
+template <class T> int mem(const Bx<T>&, typename Keep<T>::type) { return 1; }
+template <class T> int ali(const Bx<T>&, Keep_t<T>) { return 2; }
+template <class T> int ref(const Bx<T>&, typename Keep<T>::type&) { return 3; }
+template <class T> int ptr(const Bx<T>&, const typename Keep<T>::type*) { return 4; }
+template <class T, int N> int inc(const Ar<T, N>&, const Ar<T, N + 1>&) { return 5; }
+template <class T> int first(Keep_t<T>, const Bx<T>&) { return 6; }
+
+template <class A, class B> concept C1 = requires { mem(dv<const Bx<A>&>(), dv<B>()); };
+template <class A, class B> concept C2 = requires { ali(dv<const Bx<A>&>(), dv<B>()); };
+template <class A, class B> concept C3 = requires { ref(dv<const Bx<A>&>(), dv<B>()); };
+template <class A, class B> concept C4 = requires { ptr(dv<const Bx<A>&>(), dv<B>()); };
+template <class A, class B> concept C5 = requires { inc(dv<const A&>(), dv<const B&>()); };
+template <class A, class B> concept C6 = requires { first(dv<B>(), dv<const Bx<A>&>()); };
+
+template <class A, class B> auto pick(const A& a, const B& b, int) -> decltype(mem(a, b), 1) { return 1; }
+template <class A, class B> int pick(const A&, const B&, long) { return 2; }
+
+int main() {
+    if (!C1<int, int> || !C1<int, double> || !C1<int, To> || !C1<From, X> || !C1<X, X>) return 50;
+    if (C1<int, X> || C1<int, int*> || C1<X, From> || C1<From, int> || C1<X*, int>) return 51;
+    if (!C2<int, char> || !C2<X, const X&> || C2<int, X> || C2<X, int>) return 52;
+    if (!C3<int, int&> || C3<int, int> || C3<int, const int&> || C3<int, long&>) return 53;
+    if (!C4<int, int*> || !C4<int, decltype(nullptr)> || C4<int, long*> || C4<X, From*>) return 54;
+    if (!C5<Ar<int, 2>, Ar<int, 3>> || C5<Ar<int, 2>, Ar<int, 2>> || C5<Ar<int, 2>, Ar<long, 3>>) return 55;
+    if (!C6<int, To> || C6<int, X> || C6<To, int>) return 56;
+    if (pick(Bx<int>{1}, 2.5, 1) != 1 || pick(Bx<int>{1}, X{}, 1) != 2) return 57;
+    return 42;
+}

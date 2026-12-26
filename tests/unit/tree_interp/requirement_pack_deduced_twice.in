@@ -1,0 +1,44 @@
+// Two parameters deduce one pack: the call exists only where both give the same elements, as many of them and
+// of the same types ([temp.deduct.type]/2).
+template <class T> T&& dv() noexcept;
+struct X {};
+template <class T> struct Bx { T t; };
+template <class... T> struct Tu {};
+struct Of : Tu<int, char> {};   // deduced from its base ([temp.deduct.call]/4)
+
+template <class... T> void two(Tu<T...>&, Tu<T...>&) {}
+template <class... T> void ptr(const Tu<T...>*, const Tu<T...>*) {}
+template <class U, class... T> void rest(const Tu<U, T...>&, const Tu<T...>&) {}
+template <class... T> void boxes(const Tu<Bx<T>...>&, const Tu<T...>&) {}
+template <class... T> int each(const Tu<T...>&, T...) { return static_cast<int>(sizeof...(T)); }
+template <class... T> void wrapped(const Tu<T...>&, const Bx<T>&...) {}
+
+template <class A, class B> constexpr bool c1 = requires { two(dv<A&>(), dv<B&>()); };
+template <class A, class B> constexpr bool c2 = requires { ptr(dv<A*>(), dv<B*>()); };
+template <class A, class B> constexpr bool c3 = requires { rest(dv<A>(), dv<B>()); };
+template <class A, class B> constexpr bool c4 = requires { boxes(dv<A>(), dv<B>()); };
+template <class A, class... B> constexpr bool c5 = requires { each(dv<A>(), dv<B>()...); };
+template <class A> constexpr bool c6 = requires { each(dv<A>()); };
+template <class A, class... B> constexpr bool c7 = requires { wrapped(dv<A>(), dv<B>()...); };
+
+template <class A, class B> auto pick(A& a, B& b, int) -> decltype(two(a, b), 1) { return 1; }
+template <class A, class B> int pick(A&, B&, long) { return 2; }
+
+int main() {
+    if (!c1<Tu<int, char>, Tu<int, char>> || !c1<Tu<>, Tu<>> || !c1<Tu<X>, Tu<X>>) return 50;
+    if (c1<Tu<int, char>, Tu<>> || c1<Tu<>, Tu<int>> || c1<Tu<int>, Tu<int, char>>) return 51;
+    if (c1<Tu<int, char>, Tu<int, long>> || c1<Tu<X>, Tu<Bx<X>>> || c1<Tu<int>, Tu<const int>>) return 52;
+    if (!c1<Of, Tu<int, char>> || c1<Of, Tu<int>> || c1<Tu<X, X>, Of>) return 53;
+    if (!c2<Tu<int>, Tu<int>> || c2<Tu<int>, Tu<long>> || c2<Tu<int>, Tu<>> || c2<Of, Tu<char, int>>) return 54;
+    if (!c3<Tu<int, char>, Tu<char>> || c3<Tu<int, char>, Tu<int>> || c3<Tu<>, Tu<>> || c3<Tu<int>, Tu<int>>) return 55;
+    if (!c4<Tu<Bx<int>, Bx<X>>, Tu<int, X>> || c4<Tu<Bx<int>>, Tu<X>> || c4<Tu<int>, Tu<int>>) return 56;
+    if (!c5<Tu<int, char>, int, char> || !c5<Tu<>> || c5<Tu<int, char>, int> || c5<Tu<int>, long>) return 57;
+    if (c5<Tu<int>, int, int> || c5<Tu<>, int> || !c5<Tu<X>, const X&>) return 58;
+    if (c6<Tu<int>> || !c6<Tu<>> || c6<Of>) return 59;
+    if (!c7<Tu<int>, Bx<int>> || c7<Tu<int>, Bx<long>> || c7<Tu<int>> || c7<Tu<int, X>, Bx<int>>) return 60;
+    Tu<int> a;
+    Tu<long> b;
+    if (pick(a, a, 1) != 1 || pick(a, b, 1) != 2) return 61;
+    if (each(Tu<int, char>{}, 1, 'c') != 2) return 62;
+    return 42;
+}
