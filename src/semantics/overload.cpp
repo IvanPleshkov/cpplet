@@ -14254,6 +14254,16 @@ thread_local std::unordered_map<std::size_t,
                                  std::vector<DropFwdCacheEntry>>
     g_drop_fwd_cache;
 
+// The ParamList of a function or of a constructor, null where there is none.
+const Node* function_param_list_node(const Node& fn) {
+    const bool constructor = fn.kind == NodeKind::CtorDef || fn.kind == NodeKind::CtorDecl;
+    const Node* const list = ast_helpers::child_at(fn, constructor ? 1 : 2);
+    return list && list->kind == NodeKind::ParamList ? list : nullptr;
+}
+const Node* function_param_list_node(const Declaration& d) {
+    return d.ast_node ? function_param_list_node(*d.ast_node) : nullptr;
+}
+
 // [dcl.fct.default]/4 — default arguments ACCUMULATE across the
 // declarations of a function in a scope. After
 //
@@ -14281,18 +14291,8 @@ thread_local std::unordered_map<std::size_t,
 // asked.
 void carry_default_args_forward(const Declaration* from,
                                  const Declaration* to) {
-    auto param_list = [](const Declaration* d) -> const Node* {
-        if (!d || !d->ast_node) return nullptr;
-        const Node& n = *d->ast_node;
-        if (n.kind != NodeKind::FuncDef && n.kind != NodeKind::FuncDecl) {
-            return nullptr;
-        }
-        if (n.children.size() < 3 || !n.children[2]) return nullptr;
-        if (n.children[2]->kind != NodeKind::ParamList) return nullptr;
-        return n.children[2].get();
-    };
-    const Node* pl_from = param_list(from);
-    const Node* pl_to = param_list(to);
+    const Node* pl_from = from ? function_param_list_node(*from) : nullptr;
+    const Node* pl_to = to ? function_param_list_node(*to) : nullptr;
     if (!pl_from || !pl_to) return;
     if (pl_from->children.size() != pl_to->children.size()) return;
     for (std::size_t k = 0; k < pl_from->children.size(); ++k) {
@@ -31526,18 +31526,6 @@ bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
 // its defaulted positions; over-approximating "the same function" only
 // adds defaults, so the arity proof can only get weaker (one-sided).
 // -1 when a parameter list cannot be read.
-const Node* function_param_list_node(const Declaration& d) {
-    if (!d.ast_node) return nullptr;
-    const Node& fn = *d.ast_node;
-    const std::size_t pl_idx =
-        (fn.kind == NodeKind::CtorDef || fn.kind == NodeKind::CtorDecl) ? 1 : 2;
-    if (fn.children.size() <= pl_idx || !fn.children[pl_idx]
-        || fn.children[pl_idx]->kind != NodeKind::ParamList) {
-        return nullptr;
-    }
-    return fn.children[pl_idx].get();
-}
-
 int merged_param_count_min(SymbolTable& st, const Declaration& d,
                            const std::vector<const Declaration*>& raw) {
     const int pc = param_count(d);
@@ -31578,19 +31566,16 @@ int merged_param_count_min(SymbolTable& st, const Declaration& d,
     for (const SymbolTable::OutOfLineFunction& ool :
          st.out_of_line_functions_named(d.name)) {
         if (!owner_may_be_d_scope(ool.owner)) continue;
-        const Node* fn = ool.fn;
-        if (!fn || fn->children.size() < 3 || !fn->children[2]
-            || fn->children[2]->kind != NodeKind::ParamList) {
-            return -1;
-        }
+        const Node* const list = ool.fn ? function_param_list_node(*ool.fn) : nullptr;
+        if (!list) return -1;
         int n = 0;
-        for (const auto& c : fn->children[2]->children) {
+        for (const auto& c : list->children) {
             if (!c) return -1;
             if (c->kind == NodeKind::PackExpansion || c->is_pack) return -1;
             if (c->kind == NodeKind::ParamDecl) ++n;
         }
         if (n != pc) continue;
-        if (!lend_list(fn->children[2].get())) return -1;
+        if (!lend_list(list)) return -1;
     }
     auto consider = [&](const Declaration* x) -> bool {
         // A class declares a member function once ([class.mem.general]/6).
@@ -31638,13 +31623,26 @@ bool param_list_has_pack(const Declaration& d) {
 
 }  // namespace
 
+// Has the constructor `d` of `cls` the parameter types of the definition `fn`?
+static bool same_parameter_types(const Node& fn, const Scope* cls, const Declaration& d, SymbolTable& st) {
+    const Node *const a = function_param_list_node(fn), *const b = function_param_list_node(d);
+    return a && b && std::equal(a->children.begin(), a->children.end(), b->children.begin(), b->children.end(),
+        [&](const NodePtr& x, const NodePtr& y) {
+            const Node* const p = x ? ast_helpers::child_at(*x, 0) : nullptr;
+            const Node* const q = y ? ast_helpers::child_at(*y, 0) : nullptr;
+            const auto bare = [&](const Node* t) {
+                return ast_helpers::peel_cv(peel_type_alias_chain(t, st, cls, st.instance_registry())); };
+            return p && q && bare(p) && bare(q) && types_equal_with_identity(*bare(p), *bare(q), st.target_info());
+        });
+}
+
 void carry_out_of_line_default_args(SymbolTable& st) {
     for (const auto& [leaf, functions] : st.out_of_line_functions()) {
         for (const SymbolTable::OutOfLineFunction& ool : functions) {
             const Node* fn = ool.fn;
-            if (!fn || !ool.owner || fn->children.size() < 3 || !fn->children[2]
-                || fn->children[2]->kind != NodeKind::ParamList) continue;
-            const auto& params = fn->children[2]->children;
+            const Node* const list = fn && ool.owner ? function_param_list_node(*fn) : nullptr;
+            if (!list) continue;
+            const auto& params = list->children;
             if (std::none_of(params.begin(), params.end(), [](const NodePtr& p) {
                     return p && p->kind == NodeKind::ParamDecl && p->children.size() >= 3;
                 })) continue;
@@ -31662,7 +31660,9 @@ void carry_out_of_line_default_args(SymbolTable& st) {
                     || (d->ast_node->keyword_id == KeywordId::Const) != (fn->keyword_id == KeywordId::Const)
                     || d->ast_node->is_volatile_method != fn->is_volatile_method) continue;
                 same_arity.push_back(d);
-                if (function_param_lists_equal(&definition, d, &st.target_info())) same_list.push_back(d);
+                if (fn->kind == NodeKind::CtorDef ? same_parameter_types(*fn, ool.owner, *d, st)
+                                                  : function_param_lists_equal(&definition, d, &st.target_info()))
+                    same_list.push_back(d);
             }
             const auto& target = same_list.empty() ? same_arity : same_list;
             if (target.size() == 1) carry_default_args_forward(&definition, target.front());

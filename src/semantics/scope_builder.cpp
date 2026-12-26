@@ -2404,8 +2404,9 @@ const Node* trailing_requires_clause_of(const Node& wrapped);
 // the redeclarations (overload.cpp `merged_param_count_min`).
 void note_qualified_function_declarator(SymbolTable& st, const Node& fd,
                                         Scope* parent) {
-    if (fd.children.size() < 2 || !fd.children[1]) return;
-    const Node& name_node = *fd.children[1];
+    const Node* const name = ast_helpers::child_at(fd, fd.kind == NodeKind::CtorDef ? 0 : 1);
+    if (!name) return;
+    const Node& name_node = *name;
     if (name_node.kind != NodeKind::QualifiedName
         || name_node.children.empty() || !name_node.children.back()) {
         return;
@@ -2648,6 +2649,7 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
         Scope* func_scope = st.make_scope(ScopeKind::Function, parent, &cd);
         if (decl) decl->introduced_scope = func_scope;
         st.bind_node_scope(&cd, func_scope);
+        note_qualified_function_declarator(st, cd, parent);
         // ParamList for ctor lives in children[1]; for dtor there is
         // none (dtor takes no params).
         if (!is_dtor && cd.children.size() >= 2

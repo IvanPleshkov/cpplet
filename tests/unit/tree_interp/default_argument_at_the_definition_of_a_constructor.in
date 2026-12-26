@@ -1,0 +1,47 @@
+// [dcl.fct.default]/4, /6: a default argument may be written at the definition of a member function of a class
+// outside the class, a constructor included. The call that leaves the argument out counts from there on.
+#include <type_traits>
+
+struct S { int v; S(int a, int b); S(const char*); };
+inline S::S(int a, int b = 5) : v(a + b) {}
+inline S::S(const char*) : v(-1) {}
+
+struct Explicit { int v; explicit Explicit(int a, int b); };
+inline Explicit::Explicit(int a, int b = 9) : v(a + b) {}
+
+namespace n {
+struct Outer { struct In { int v; In(long a, int b, int c); In(int* p, int b); }; };
+}
+inline n::Outer::In::In(long a, int b = 2, int c = 3) : v(int(a) * 100 + b * 10 + c) {}
+inline n::Outer::In::In(int* p, int b) : v(*p + b) {}
+
+struct Same { int v; Same(int a, int b); Same(int* a, int b); };
+inline Same::Same(int* a, int b = 7) : v(*a + b) {}
+inline Same::Same(int a, int b) : v(a - b) {}
+
+template <class T> concept From_int = requires { T(1); };
+template <class T> int made(T t) { return t.v; }
+int taken(S s) { return s.v; }
+
+int main() {
+    if (!std::is_constructible_v<S, int>) return 50;
+    if (!std::is_convertible_v<int, S>) return 51;
+    if (std::is_constructible_v<S, int, int, int>) return 52;
+    if (!From_int<S>) return 53;
+    if (S(1).v != 6) return 54;
+    if (taken(4) != 9) return 55;
+    if (!std::is_constructible_v<Explicit, int>) return 56;
+    if (std::is_default_constructible_v<Explicit>) return 57;
+    if (std::is_convertible_v<int, Explicit>) return 58;
+    Explicit e(1);
+    if (e.v != 10) return 59;
+    using In = n::Outer::In;
+    if (!std::is_constructible_v<In, long> || !std::is_constructible_v<In, long, int>) return 60;
+    if (std::is_constructible_v<In, int*>) return 61;
+    if (made(In(1L)) != 123 || made(In(1L, 4)) != 143) return 62;
+    if (!std::is_constructible_v<Same, int*>) return 63;
+    if (std::is_constructible_v<Same, int>) return 64;
+    int six = 6;
+    if (made(Same(&six)) != 13 || made(Same(9, 4)) != 5) return 65;
+    return 42;
+}
