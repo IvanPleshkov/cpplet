@@ -1,0 +1,31 @@
+// `f(T&)` takes no rvalue; the instance `f<const Z>(const Z&)`, made for the call in `g`, does not
+// take it either, and the other two templates are as good as each other.
+namespace k {
+namespace a {
+struct Z { int z = 0; };
+const Z cz;
+template <class... T> int f(const T&...) { return 1; }
+template <class T> int f(T&) { return 3; }
+}
+template <class... T> int f(const T&...) { return 90; }
+template <class T> concept Can = requires (T&& t) { f(static_cast<T&&>(t)); };
+int g() { return f(a::cz); }
+}
+
+namespace one {   // the same with one template for the rvalue
+struct Z { int z = 0; };
+const Z cz;
+template <class... T> int f(const T&...) { return 1; }
+template <class T> int f(T&) { return 3; }
+template <class T> concept Can = requires (T&& t) { f(static_cast<T&&>(t)); };
+int g() { return f(cz); }
+}
+
+int main() {
+    if (k::g() != 3) return 50;
+    if (k::Can<k::a::Z&&>) return 51;
+    if (!k::Can<k::a::Z&> || !k::Can<const k::a::Z&>) return 52;
+    if (one::g() != 3 || !one::Can<one::Z&&>) return 53;
+    if (one::f(one::Z{}) != 1) return 54;
+    return 42;
+}

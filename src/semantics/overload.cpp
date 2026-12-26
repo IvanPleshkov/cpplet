@@ -32560,7 +32560,8 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
     if (!winner && probe.viable >= 2) {
         std::vector<const Declaration*> rest;
         std::copy_if(cc.functions.begin(), cc.functions.end(), std::back_inserter(rest), [&](const Declaration* d) {
-            return d && !deduction_fails(d)
+            // An instance made for another call does not stand for its template, which is refused here.
+            return d && !(d->is_specialization && d->specialization_of) && !deduction_fails(d)
                 && !candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope, object_given); });
         if (!rest.empty() && rest.size() < cc.functions.size()) {
             PickProbe second;
