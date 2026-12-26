@@ -308,7 +308,15 @@ bool names_function_template(const Node& e) {
 // without a reference wrap). Function-call expressions are prvalues
 // unless overload resolution annotated them with a reference return
 // type, which `infer_type` already surfaces.
+// `static_cast<decltype(r)&&>(x)`, whose target does not show what it denotes. Unknown for any other.
+refbind::Category category_of_cast_target(const Node& e, const DecltypeCategoryContext& ctx) {
+    return ctx.st ? cast_value_category(*ast_helpers::peel_parens(&e), *ctx.st, ctx.scope)
+                  : refbind::Category::Unknown;
+}
+
 bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
+    if (const auto c = category_of_cast_target(e, ctx); c != refbind::Category::Unknown)
+        return c == refbind::Category::LValue;
     if (const Node* r = cast_target_reference(e)) {
         // [expr.static.cast]/1: a cast to `T&` is an lvalue, a cast to
         // `T&&` is an xvalue (see `is_xvalue_expr`). A synthesised
@@ -455,6 +463,8 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
 // reference surfaced by `infer_type`, so classifying it here would
 // double-wrap it into `T&& &&`.
 bool is_xvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
+    if (const auto c = category_of_cast_target(e, ctx); c != refbind::Category::Unknown)
+        return c == refbind::Category::XValue;
     if (const Node* r = cast_target_reference(e)) {
         // The parser folds a written `&&` into `LogicalAnd`; #2627 — one
         // over an alias of an lvalue reference collapses to `&`.
@@ -900,6 +910,10 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& operand,
             hoist_child(inferred, 0);
     }
     inferred = qualify_member_expression_type(std::move(inferred), e, ctx);
+    // `static_cast<decltype(r)&&>(x)`: the reference that is written collapses with the one it names.
+    if (category_of_cast_target(e, ctx) != refbind::Category::Unknown)
+        while (inferred->kind == NodeKind::ReferenceType && inferred->children.size() == 1
+               && inferred->children[0]) hoist_child(inferred, 0);
     if (inferred->kind == NodeKind::ReferenceType) {
         // The name of a variable is an lvalue: `decltype((rr))` of an
         // `int&& rr` is `int&`.

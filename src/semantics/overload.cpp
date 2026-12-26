@@ -4653,7 +4653,7 @@ NodePtr alias_cv_exposed_reference(const Node& p, SymbolTable& st, const Scope* 
 // unqualified type `t` stands for when it is such a prvalue's type
 // (`const int` from `const int f();`, `static_cast<const int>(3)`,
 // `CI(3)` with `using CI = const int;`, a `const E` of an enumeration):
-// the cv wrappers and the aliases under them are peeled, and the end is
+// the cv wrappers, the aliases and the `decltype`s are peeled, and the end is
 // a builtin, pointer, pointer-to-member or enumeration type. Null for
 // anything else — no cv met, a class (whose prvalue keeps its cv), an
 // array, or an end that is not concrete.
@@ -4662,7 +4662,15 @@ NodePtr prvalue_cv_adjusted_type(const Node& t, SymbolTable& st,
     bool saw_cv = false;
     bool is_enum = false;
     const Node* cur = &t;
+    NodePtr denoted;   // by the last `decltype(e)` met
     for (int hop = 0; cur && hop < 16; ++hop) {
+        if (cur->kind == NodeKind::DecltypeExpr) {
+            NodePtr type = infer_decltype_type(*cur, st, scope, st.instance_registry());
+            if (!type || type->kind == NodeKind::DecltypeExpr) return nullptr;
+            denoted = std::move(type);
+            cur = denoted.get();
+            continue;
+        }
         if (cur->kind == NodeKind::QualifiedType && !cur->children.empty()
             && cur->children[0]
             && (cur->keyword_id == KeywordId::Const
@@ -19693,6 +19701,10 @@ refbind::Category argument_value_category(const Node& arg,
                                           SymbolTable& st,
                                           const Scope* scope) {
     return arg_category(arg, inferred, st, scope);
+}
+
+refbind::Category cast_value_category(const Node& cast, SymbolTable& st, const Scope* scope) {
+    return category_of_cast(cast, st, scope);
 }
 
 // d15 — see overload.h.

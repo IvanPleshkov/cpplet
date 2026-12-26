@@ -1,0 +1,37 @@
+// [expr.type]/2: a prvalue of a non-class type has no cv, however the type is written.
+template <class T, class U> struct Same { static constexpr bool value = false; };
+template <class T> struct Same<T, T> { static constexpr bool value = true; };
+struct S { int a; };
+constexpr long k = 3;
+const long& r = k;
+using C = decltype(k);
+
+template <class T> constexpr bool in_template() {
+    const T v = 3;
+    return Same<decltype(static_cast<decltype(v)>(v)), T>::value
+        && Same<decltype(decltype(v)(v)), T>::value;
+}
+template <class T> int deduced(T&&) { return Same<T, int>::value; }
+
+int main() {
+    if (!Same<decltype(static_cast<decltype(k)>(3)), long>::value) return 50;
+    if (!Same<decltype((decltype(k))3), long>::value) return 51;
+    if (!Same<decltype(static_cast<const decltype(k)>(3)), long>::value) return 52;
+    if (!Same<decltype(static_cast<C>(3)), long>::value) return 53;
+    if (!Same<decltype(decltype(k)(4)), long>::value || !Same<decltype(decltype(k){4}), long>::value) return 54;
+    const int* const p = nullptr;
+    if (!Same<decltype(static_cast<decltype(p)>(p)), const int*>::value) return 55;
+    // A class keeps it, and a reference is no prvalue.
+    const S s{2};
+    if (!Same<decltype((decltype(s))s), const S>::value) return 56;
+    if (!Same<decltype(static_cast<decltype(r)>(k)), const long&>::value) return 57;
+    if (!Same<decltype(static_cast<decltype(k)&&>(k)), const long&&>::value) return 58;
+    if (!in_template<long>() || !in_template<char>()) return 59;
+    const int v = 3;
+    if (!deduced(static_cast<decltype(v)>(v))) return 60;
+    auto&& x = static_cast<decltype(v)>(v);
+    if (!Same<decltype(x), int&&>::value) return 61;
+    if (!Same<decltype(static_cast<decltype(r)&&>(k)), const long&>::value) return 62;
+    static_assert(__is_same(decltype(static_cast<decltype(k)>(k)), long));
+    return 42;
+}

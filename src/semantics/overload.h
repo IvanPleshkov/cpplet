@@ -574,6 +574,9 @@ refbind::Category argument_value_category(const Node& arg,
                                           const Node* inferred,
                                           SymbolTable& st,
                                           const Scope* scope);
+// The category of a cast whose target does not show it: `decltype(r)&&`, an alias
+// of a reference. `Unknown` for any other expression.
+refbind::Category cast_value_category(const Node& cast, SymbolTable& st, const Scope* scope);
 // `non_class_prvalue_type`: [expr.type]/2 — the type a PRVALUE whose
 // type is `t` has: when `t` is cv-qualified (directly or through
 // aliases: `using CI = const int;`) and names a builtin, pointer,

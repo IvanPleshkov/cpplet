@@ -5251,6 +5251,17 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
             ty = std::move(denoted);
         }
     }
+    // The type of `static_cast<decltype(k)>(3)` is what `decltype(k)` denotes: a
+    // prvalue drops its cv ([expr.type]/2), which the spelling does not show.
+    if (inner->kind == NodeKind::NamedCast || inner->kind == NodeKind::CastExpr
+        || inner->kind == NodeKind::CallExpr) {
+        NodePtr* core = &ty;
+        while (((*core)->kind == NodeKind::QualifiedType || (*core)->kind == NodeKind::ReferenceType)
+               && !(*core)->children.empty() && (*core)->children[0]) core = &(*core)->children[0];
+        if ((*core)->kind == NodeKind::DecltypeExpr)
+            if (NodePtr denoted = infer_decltype_type(**core, st, scope, registry))
+                *core = std::move(denoted);
+    }
     const Declaration* entity =
         (inner->kind == NodeKind::NameRef || inner->kind == NodeKind::QualifiedName)
             ? inner->resolved_decl : nullptr;
