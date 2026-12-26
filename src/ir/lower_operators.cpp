@@ -397,113 +397,6 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
             }
             if (!rhs_ir) return nullptr;
         }
-        // CB-183.d — converting-ctor insertion for class-typed
-        // assignment when the RHS is not the LHS class. The picker
-        // resolved to a `operator=(const T&)` / `operator=(T&&)`
-        // overload (Reference param), but the RHS lowers to a
-        // different struct type (e.g. a lambda closure assigned
-        // to a `std::function<R(Args...)>`). Without the conversion,
-        // `bind_ref` would address the raw RHS struct and the
-        // op= body would read `o.p_` on a non-function-struct,
-        // crashing the interp. Build an ExprBlock that constructs
-        // a hidden temp of T via the templated converting ctor,
-        // then passes `&temp` as the op= argument:
-        //
-        //   ExprBlock(
-        //     VarDecl(__tmp T),
-        //     ExprStmt(Call(ctor, &__tmp, rhs)),
-        //     Call(op=, &lhs, &__tmp)
-        //   )
-        //
-        // #936 — the RHS class must be read through any REFERENCE
-        // wrapper. This gate used to test `rhs_ir->type->kind ==
-        // Struct` directly, so an lvalue REFERENCE source declined it
-        // and the raw referent was bound as the `const T&` argument:
-        // `IV v; IV& r = v; variant<int, IV> p; p = r;` skipped the
-        // converting ctor entirely while `p = v;` ran it. That is the
-        // shape phase 7 of cpplet-on-cpplet hits as
-        // `token.payload = *integer` off an `optional<IntegerValue>` —
-        // a dereference is an lvalue too. The peel is on the TEST only;
-        // the ctor call below already binds or decays `rhs_ir`
-        // according to the ctor's own parameter.
-        TypePtr rhs_class_t = rhs_ir ? rhs_ir->type : TypePtr{};
-        while (rhs_class_t && rhs_class_t->kind == TypeKind::Reference
-               && rhs_class_t->pointee) {
-            rhs_class_t = rhs_class_t->pointee;
-        }
-        if (target->params.size() >= 2
-            && target->params[1]->type
-            && target->params[1]->type->kind == TypeKind::Reference
-            && target->params[1]->type->pointee
-            && target->params[1]->type->pointee->kind == TypeKind::Struct
-            && target->params[1]->type->pointee->class_def
-            && rhs_class_t
-            && rhs_class_t->kind == TypeKind::Struct
-            && rhs_class_t->class_def
-            && rhs_class_t->class_def
-                 != target->params[1]->type->pointee->class_def) {
-            Class* tgt_cls =
-                target->params[1]->type->pointee->class_def;
-            Node args_holder;
-            args_holder.kind = NodeKind::ArgList;
-            args_holder.start_loc = n.start_loc;
-            args_holder.end_loc = n.end_loc;
-            args_holder.children.push_back(deep_copy(rhs_n));
-            Function* ctor = try_instantiate_ctor_template(
-                tgt_cls, args_holder, n);
-            if (ctor) {
-                // #630 — full-expression temp, not a named local.
-                Variable* tmp_var = mint_temp(
-                    target->params[1]->type->pointee, n,
-                    SlotPolicy::FullExpr);
-                auto eb = make_node(IrKind::ExprBlock, n);
-                eb->type = call->type;
-                {
-                    auto vd = make_node(IrKind::VarDecl, n);
-                    vd->var_ref = tmp_var;
-                    vd->ctor_init_storage = true;  // the ctor below (#787)
-                    eb->children.push_back(std::move(vd));
-                }
-                {
-                    auto vr_tmp = make_node(IrKind::VarRef, n);
-                    vr_tmp->var_ref = tmp_var;
-                    vr_tmp->type = tmp_var->type;
-                    auto addr_tmp = make_node(IrKind::UnaryOp, n);
-                    addr_tmp->un_op = UnOp::AddrOf;
-                    addr_tmp->type =
-                        module_->types.pointer_to(tmp_var->type);
-                    addr_tmp->children.push_back(std::move(vr_tmp));
-                    auto ctor_call = make_node(IrKind::Call, n);
-                    ctor_call->callee = ctor;
-                    ctor_call->type = ctor->return_type;
-                    ctor_call->children.push_back(std::move(addr_tmp));
-                    // D3 (lower_byval.cpp) — one funnel for this
-                    // hand-built converting-ctor call too; the
-                    // `bind_ref` / `to_rvalue` fork is inside it.
-                    ctor_call->children.push_back(
-                        pass_arg(std::move(rhs_ir),
-                                 ctor->params.size() >= 2
-                                     ? ctor->params[1]->type
-                                     : TypePtr{},
-                                 rhs_n));
-                    auto stmt = make_node(IrKind::ExprStmt, n);
-                    stmt->children.push_back(std::move(ctor_call));
-                    eb->children.push_back(std::move(stmt));
-                }
-                {
-                    auto vr_tmp2 = make_node(IrKind::VarRef, n);
-                    vr_tmp2->var_ref = tmp_var;
-                    vr_tmp2->type = tmp_var->type;
-                    call->children.push_back(
-                        bind_ref(std::move(vr_tmp2),
-                                  target->params[1]->type,
-                                  rhs_n, RefBind::Initialise,
-                                  /*a temporary class object*/ nullptr));
-                }
-                eb->children.push_back(std::move(call));
-                return eb;
-            }
-        }
         TypePtr rhs_pt = target->params.size() >= 2
                              ? target->params[1]->type
                              : TypePtr{};
@@ -530,15 +423,18 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         // `optional&` argument — the body then read `optional`'s fields
         // off a `P` and the interp aborted with "FieldAccess parent is
         // not a struct value" (silently wrong values whenever the two
-        // layouts happened to agree). The CB-183.d block above owns the
-        // class→class case whose ctor is a TEMPLATE; this covers the
-        // ordinary non-template converting ctor and every non-class RHS.
+        // layouts happened to agree). A constructor template (a closure
+        // assigned to a `std::function`) is one of its candidates, an
+        // explicit one is none, and an object of a class derived from the
+        // parameter's binds as it is.
         // `maybe_convert_arg_via_ctor` yields an ExprBlock already typed
         // as the parameter (reference-bound when the param is a
         // reference), so it must not be re-bound / re-decayed below.
         maybe_convert_arg_via_ctor(rhs_ir, rhs_pt, rhs_n,
                                    /*bind_reference=*/true,
-                                   /*allow_class_arg=*/true);
+                                   /*allow_class_arg=*/true,
+                                   ConvInit::Copy, nullptr,
+                                   InitCategory::AsWritten, target, 1);
         // D3 (lower_byval.cpp) — one funnel. The `bind_ref` /
         // `slice_to_base_subobject` + `copy_construct_by_value_arg` +
         // `to_rvalue` fork (#643/#469/#475) is `pass_arg`; a by-value
@@ -578,7 +474,9 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         // branch above.
         maybe_convert_arg_via_ctor(arg, pt, arg_n,
                                    /*bind_reference=*/true,
-                                   /*allow_class_arg=*/true);
+                                   /*allow_class_arg=*/true,
+                                   ConvInit::Copy, nullptr,
+                                   InitCategory::AsWritten, target, i);
         // D3 (lower_byval.cpp) — one funnel; the `bind_ref` /
         // slice + `copy_construct_by_value_arg` + `to_rvalue` fork
         // (#643) lives inside it, and a free operator's by-value
@@ -5283,6 +5181,34 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         }
         return lower_expr(idx_ast);
     };
+    // #2713 — an overload SET of `operator[]` the resolver left unpinned
+    // (`T& operator[](const Key&)` + `T& operator[](Key&&)` on every map,
+    // indexed by `m[{a, b}]`) is ambiguous to `find_method`, which counts
+    // the arguments. Recover with the same type-scored re-pick the written
+    // member call `m.operator[]({a, b})` takes in lower_call.cpp
+    // (#541/#2017): `repick_method_by_score` reads the operands' IR types,
+    // and for a braced list its elements'. It reads its arguments off an
+    // ArgList, so the indices are copied into one (the #630 holder pattern
+    // of the member-operator arm above); the copies are only pre-lowered for
+    // their types, the real operands still lower from `n`.
+    auto repick_subscript = [&](Class& cls) -> Function* {
+        std::vector<Function*> hits = callable_select::repick_candidates(
+            &cls, std::string_view("operator[]"));
+        if (hits.size() < 2) return nullptr;
+        Node args_holder;
+        args_holder.kind = NodeKind::ArgList;
+        args_holder.start_loc = n.start_loc;
+        args_holder.end_loc = n.end_loc;
+        for (std::size_t k = 1; k < n.children.size(); ++k)
+            if (n.children[k]) args_holder.children.push_back(deep_copy(*n.children[k]));
+        std::vector<TypePtr> arg_types;
+        std::vector<std::vector<TypePtr>> list_elem_types;
+        SemanticBindingVeto veto;
+        prelower_repick_args(args_holder, arg_types, list_elem_types, &veto);
+        return callable_select::repick_method_by_score(
+            module_->target.info, hits, args_holder, arg_types,
+            /*has_implicit_this=*/true, &list_elem_types, &veto);
+    };
     // #692 — C++23 P2128: `m[r, c]` is a MULTI-INDEX subscript (the
     // comma inside `[ ]` is an argument separator since C++23), which
     // the parser folds into one SubscriptExpr per operand. Only a
@@ -5309,6 +5235,7 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
                                       multi_ambig,
                                       operand_receiver_is_const(n),
                                       static_cast<int>(idx_ast.size()));
+        if (!multi && multi_ambig) multi = repick_subscript(*probe->class_def);
         if (!multi) {
             return placeholder(n, "multidimensional subscript: no "
                                   "operator[] of that arity");
@@ -5330,14 +5257,18 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             maybe_convert_arg_via_ctor(arg, pt, *idx_ast[k],
                                        /*bind_reference=*/true,
                                        /*allow_class_arg=*/true,
-                                       ConvInit::Copy, idx_ast[k]);
+                                       ConvInit::Copy, idx_ast[k],
+                                       InitCategory::AsWritten, multi,
+                                       k + poff);
             // D3 (lower_byval.cpp) — the index is a call ARGUMENT like
             // any other: `pass_arg` does the `to_rvalue` this line used
             // to do eagerly, binds a reference parameter, and builds
             // the D2 caller-owned temp for a by-value class index.
             // Lowering un-decayed is what lets it see the value
             // category at all.
-            args.push_back(pass_arg(std::move(arg), pt, *idx_ast[k]));
+            args.push_back(pass_arg(std::move(arg), pt, *idx_ast[k],
+                                    InitCategory::AsWritten, multi,
+                                    k + poff));
         }
         if (multi->is_static) {
             return emit_static_subscript(*multi, std::move(recv),
@@ -5402,9 +5333,11 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             maybe_convert_arg_via_ctor(arg, spt, *n.children[1],
                                        /*bind_reference=*/true,
                                        /*allow_class_arg=*/true,
-                                       ConvInit::Copy, n.children[1].get());
+                                       ConvInit::Copy, n.children[1].get(),
+                                       InitCategory::AsWritten, method, 0);
             std::vector<IrNodePtr> one;
-            one.push_back(pass_arg(std::move(arg), spt, *n.children[1]));
+            one.push_back(pass_arg(std::move(arg), spt, *n.children[1],
+                                   InitCategory::AsWritten, method, 0));
             return emit_static_subscript(*method, std::move(recv),
                                          std::move(one));
         }
@@ -5420,16 +5353,22 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         // reference parameter both convert too. The narrower pair this
         // site used to pass predates `pass_arg` and left `&s` in the
         // `P` slot ("FieldAccess parent is not a struct value"). The
-        // other four subscript legs carry the same four arguments.
+        // other four subscript legs carry the same arguments, the
+        // operator and the index's place in it included: where the only
+        // constructor of the key that takes the index is explicit
+        // (`m[s]` of `string_view` keys, `s` a `string`), its conversion
+        // function is taken, as for the argument of a named call.
         const TypePtr idx_pt = subscript_index_param_type(*method);
         maybe_convert_arg_via_ctor(arg, idx_pt, *n.children[1],
                                    /*bind_reference=*/true,
                                    /*allow_class_arg=*/true,
-                                   ConvInit::Copy, n.children[1].get());
+                                   ConvInit::Copy, n.children[1].get(),
+                                   InitCategory::AsWritten, method, 1);
         // D3 (lower_byval.cpp) — one funnel: this site used to push the
         // index RAW, so a by-value class key (`operator[](Key k)` on
         // every map) was handed an aliasing `Value` copy.
-        arg = pass_arg(std::move(arg), idx_pt, *n.children[1]);
+        arg = pass_arg(std::move(arg), idx_pt, *n.children[1],
+                       InitCategory::AsWritten, method, 1);
         auto this_addr = make_node(IrKind::UnaryOp, n);
         this_addr->un_op = UnOp::AddrOf;
         if (recv->type) {
@@ -5552,36 +5491,7 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
                                  operand_receiver_is_const(n), 1,
                                  ast_receiver_is_rvalue(*n.children[0]));
         }
-        // #2713 — an overload SET of `operator[]` the resolver left
-        // unpinned (`T& operator[](const Key&)` + `T& operator[](Key&&)`
-        // on every map, indexed by `m[{a, b}]`) is arity-ambiguous to
-        // `find_method`. Recover with the same type-scored re-pick the
-        // written member call `m.operator[]({a, b})` takes in
-        // lower_call.cpp (#541/#2017): `repick_method_by_score` reads
-        // the operand's IR type, and for a braced list its elements'.
-        // It reads its arguments off an ArgList, so the index is
-        // copied into one (the #630 holder pattern of the member-
-        // operator arm above); the copy is only pre-lowered for its
-        // types, the real operand below still lowers from `n`.
-        if (!method && ambig) {
-            std::vector<Function*> hits = callable_select::repick_candidates(
-                probe->class_def, std::string_view("operator[]"));
-            if (hits.size() >= 2) {
-                Node args_holder;
-                args_holder.kind = NodeKind::ArgList;
-                args_holder.start_loc = n.start_loc;
-                args_holder.end_loc = n.end_loc;
-                args_holder.children.push_back(deep_copy(*n.children[1]));
-                std::vector<TypePtr> arg_types;
-                std::vector<std::vector<TypePtr>> list_elem_types;
-                SemanticBindingVeto veto;
-                prelower_repick_args(args_holder, arg_types, list_elem_types,
-                                     &veto);
-                method = callable_select::repick_method_by_score(
-                    module_->target.info, hits, args_holder, arg_types,
-                    /*has_implicit_this=*/true, &list_elem_types, &veto);
-            }
-        }
+        if (!method && ambig) method = repick_subscript(*probe->class_def);
         if (method) {
             // #2713 — the operand was lowered above before any
             // `operator[]` was known, so a braced-init-list came back
@@ -5602,10 +5512,12 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
                                            /*bind_reference=*/true,
                                            /*allow_class_arg=*/true,
                                            ConvInit::Copy,
-                                           n.children[1].get());
+                                           n.children[1].get(),
+                                           InitCategory::AsWritten,
+                                           method, 0);
                 std::vector<IrNodePtr> one;
-                one.push_back(pass_arg(std::move(idx), spt,
-                                       *n.children[1]));
+                one.push_back(pass_arg(std::move(idx), spt, *n.children[1],
+                                       InitCategory::AsWritten, method, 0));
                 return emit_static_subscript(*method, std::move(base),
                                              std::move(one));
             }
@@ -5615,12 +5527,14 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             maybe_convert_arg_via_ctor(idx, idx_pt2, *n.children[1],
                                        /*bind_reference=*/true,
                                        /*allow_class_arg=*/true,
-                                       ConvInit::Copy, n.children[1].get());
+                                       ConvInit::Copy, n.children[1].get(),
+                                       InitCategory::AsWritten, method, 1);
             // D3 (lower_byval.cpp) — one funnel, as on the pinned
             // path above: `idx` reaches here UN-decayed (opsub), so
             // `pass_arg` binds a reference parameter to the operand
             // and copy-initialises a by-value class one from it.
-            idx = pass_arg(std::move(idx), idx_pt2, *n.children[1]);
+            idx = pass_arg(std::move(idx), idx_pt2, *n.children[1],
+                           InitCategory::AsWritten, method, 1);
             auto this_addr = make_node(IrKind::UnaryOp, n);
             this_addr->un_op = UnOp::AddrOf;
             if (base->type) {

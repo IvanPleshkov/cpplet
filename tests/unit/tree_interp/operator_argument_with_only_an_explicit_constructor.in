@@ -1,0 +1,108 @@
+// The operand of an operator function is an argument like that of a named
+// call: where the only constructor of the parameter's class that takes it is
+// explicit ([over.match.copy]), its own conversion function converts it, and
+// an object of a class derived from the parameter's binds as it is.
+template <class C> struct View {
+    const C* p;
+    View(const C* p) : p(p) {}
+    View(const View&) = default;
+    template <class R> explicit View(R&&) : p("range") {}
+};
+template <class C> struct Str {
+    const C* p;
+    operator View<C>() const { return View<C>(p); }
+};
+using V = View<char>;
+using S = Str<char>;
+
+template <class K> struct Map {
+    int operator[](const K& k) { return k.p[0]; }
+    int operator[](K&& k) { return k.p[0] + 1; }
+};
+struct ByValue { int operator[](V v) { return v.p[0]; } };
+struct Static {
+    static int operator[](const V& v) { return v.p[0]; }
+    static int operator[](V&& v) { return v.p[0] + 1; }
+};
+struct Two { int operator[](int i, const V& v) { return v.p[0] + i; } };
+struct TwoOfEach {
+    int operator[](int i, const V& v) { return v.p[0] + i; }
+    int operator[](int i, V&& v) { return v.p[0] + 1 + i; }
+};
+struct Out {
+    int n = 0;
+    int operator<<(const V& v) { return v.p[0]; }
+    int operator<<(V&& v) { return v.p[0] + 1; }
+    int operator+=(const V& v) { return n += v.p[0]; }
+    int operator-(V v) { return v.p[0]; }
+    Out& operator=(const V& v) { n = v.p[0]; return *this; }
+};
+int operator%(const Out&, const V& v) { return v.p[0]; }
+int operator%(const Out&, V&& v) { return v.p[0] + 1; }
+int operator^(const V& a, const V& b) { return a.p[0] * 2 + b.p[0]; }
+
+struct Base {
+    int n = 0;
+    Base() = default;
+    Base(const Base&) = default;
+    template <class T> Base(const T&) : n(90) {}
+    Base& operator=(const Base& b) { n = b.n + 1; return *this; }
+    int operator<<(const Base& b) { return b.n; }
+};
+struct Derived : Base { Derived(int k) { n = k; } };
+int operator%(const Base&, const Base& b) { return b.n; }
+
+struct Fn {
+    int (*f)(int) = nullptr;
+    Fn() = default;
+    template <class T> Fn(T t) : f(t) {}
+    Fn(const Fn&) = default;
+    Fn& operator=(const Fn& o) = default;
+};
+
+int main() {
+    S s{"a"};
+    const S c = s;
+    Map<V> m;
+    if (m[s] != 'b') return 50;
+    if (m[c] != 'b') return 51;
+    if (m[S{"c"}] != 'd') return 52;
+    if (ByValue()[s] != 'a') return 53;
+    if (Static()[s] != 'b') return 54;
+    if (Two()[1, s] != 'b') return 55;
+    if (TwoOfEach()[1, s] != 'c') return 72;
+
+    Out o;
+    if ((o << s) != 'b') return 56;
+    if ((o += s) != 'a') return 57;
+    if ((o - s) != 'a') return 58;
+    o = S{"x"};
+    if (o.n != 'x') return 59;
+    if ((o % s) != 'b') return 60;
+    V b("b");
+    if ((b ^ s) != 'b' * 2 + 'a') return 61;
+    if ((s ^ b) != 'a' * 2 + 'b') return 62;
+    if ((s ^ s) != 'a' * 3) return 63;
+
+    Derived d(3);
+    Base t;
+    t = d;
+    if (t.n != 4) return 64;
+    t = Derived(5);
+    if (t.n != 6) return 65;
+    if ((t << d) != 3) return 66;
+    if ((t % d) != 3) return 67;
+    t = 7;                       // the converting constructor
+    if (t.n != 91) return 68;
+
+    Fn f;
+    auto l = [](int i) { return i + 1; };
+    auto& r = l;
+    f = l;
+    if (f.f(1) != 2) return 69;
+    f = r;
+    if (f.f(2) != 3) return 70;
+    f = [](int i) { return i + 2; };
+    if (f.f(1) != 3) return 71;
+    return 42;
+}
