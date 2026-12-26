@@ -1,0 +1,89 @@
+// The valid neighbours of deleted_copy_of_a_class_diagnosed: what a class with a deleted copy still
+// does, and unions and classes whose copy is not deleted.
+struct Ref { int&& r; };
+struct Mover {
+    int v = 0, how = 0;
+    Mover() = default;
+    explicit Mover(int n) : v(n) {}
+    Mover(Mover&& o) : v(o.v), how(1) { o.v = -1; }
+    Mover& operator=(Mover&& o) { v = o.v; how = 2; o.v = -2; return *this; }
+};
+struct HoldsMover { Mover m; int n = 0; };
+struct FromMover : Mover { int n = 0; };
+union Plain { int i; char c[8]; double d; };
+struct HoldsPlain { Plain p; int n; };
+struct Text {
+    int v;
+    Text(int n) : v(n) {}
+    Text(const Text& o) : v(o.v + 1) {}
+    Text& operator=(const Text& o) { v = o.v + 10; return *this; }
+    ~Text() {}
+};
+union Either {
+    Text t; int i;
+    Either(int n) : t(n) {}
+    Either(const Either& o) : t(o.t) {}
+    Either& operator=(const Either& o) { t = o.t; return *this; }
+    ~Either() { t.~Text(); }
+};
+struct HoldsEither { Either e; int n; };
+struct Fixed { int v; Fixed& operator=(const Fixed&) = delete; };
+union OnlyMade { Fixed f; int i; };
+struct OnlyMoves { int v; OnlyMoves(int n) : v(n) {} OnlyMoves(OnlyMoves&&) = default; OnlyMoves& operator=(OnlyMoves&&) = default; };
+union MovesBytes { OnlyMoves m; int i; MovesBytes(int n) : m(n) {} };
+struct HoldsMovesBytes { MovesBytes u; int n; };
+struct Declared { Declared(Declared&&); Declared& operator=(Declared&&); };
+struct HoldsDeclared { Declared d; int n; };
+inline void never_called(HoldsDeclared& a, HoldsDeclared& b) { a = (HoldsDeclared&&)b; }
+
+int take(HoldsMover h) { return h.m.v * 10 + h.m.how; }
+int take(MovesBytes u) { return u.m.v; }
+Ref made(int&& n) { return Ref{(int&&)n}; }
+
+int main() {
+    int n = 5;
+    Ref r = (Ref&&)*new Ref{(int&&)n};
+    r.r = 6;
+    if (n != 6 || made((int&&)n).r != 6) return 50;
+
+    HoldsMover a; a.m.v = 3; a.n = 4;
+    HoldsMover b = (HoldsMover&&)a;
+    if (b.m.v != 3 || b.m.how != 1 || b.n != 4 || a.m.v != -1) return 51;
+    a = (HoldsMover&&)b;
+    if (a.m.v != 3 || a.m.how != 2 || a.n != 4 || b.m.v != -2) return 52;
+    if (take((HoldsMover&&)a) != 31) return 53;
+    FromMover c; c.v = 8; c.n = 9;
+    FromMover d((FromMover&&)c);
+    c = (FromMover&&)d;
+    if (c.v != 8 || c.how != 2 || c.n != 9 || d.v != -2) return 54;
+
+    Plain p; p.i = 7;
+    Plain q = p;
+    HoldsPlain hp{q, 1};
+    HoldsPlain hq = hp;
+    hq.p.i = 8;
+    hp = hq;
+    if (q.i != 7 || hp.p.i != 8 || hp.n != 1) return 55;
+
+    HoldsEither e{Either(1), 2};
+    HoldsEither f = e;
+    if (f.e.t.v != 2 || f.n != 2) return 56;
+    e = f;
+    if (e.e.t.v != 12) return 57;
+
+    OnlyMade m; m.f.v = 3;
+    OnlyMade m2 = m;
+    if (m2.f.v != 3) return 58;
+
+    MovesBytes u(4);
+    MovesBytes w = (MovesBytes&&)u;
+    u.i = 5;
+    w = (MovesBytes&&)u;
+    if (w.m.v != 5 || take((MovesBytes&&)w) != 5) return 59;
+    HoldsMovesBytes hu{MovesBytes(6), 7};
+    HoldsMovesBytes hw = (HoldsMovesBytes&&)hu;
+    hu.u.i = 9;
+    hw = (HoldsMovesBytes&&)hu;
+    if (hw.u.m.v != 9 || hw.n != 7) return 60;
+    return 42;
+}

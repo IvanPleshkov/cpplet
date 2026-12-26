@@ -6397,7 +6397,8 @@ void Lowerer::synthesize_implicit_constructors() {
 
         const Node* anchor = c->ast_back;
         if (!anchor) return;                 // no source node to hang bodies on
-        if (anchor->keyword_id == KeywordId::Union) return;  // unions stay bitwise
+        // The copies of a union are those of its bytes ([class.copy.ctor]/15), or deleted.
+        const bool of_union = anchor->keyword_id == KeywordId::Union;
 
         // [expr.prim.lambda.closure]/13 (#1147) — a closure type with
         // captures has NO default constructor and a DELETED copy
@@ -6734,6 +6735,10 @@ void Lowerer::synthesize_implicit_constructors() {
                     return why;
                 }
             }
+            for (const Field& f : c->fields)
+                if (kind == kCopyCtor && f.type && f.type->kind == TypeKind::Reference && f.type->ref_is_rvalue)
+                    return "member '" + std::string(f.name) + "' is of rvalue reference type, so the implicit copy "
+                           "constructor is deleted ([class.copy.ctor]/10)";
             for (std::size_t i = 0; i < c->fields.size(); ++i) {
                 TypePtr ft = c->fields[i].type;
                 while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
@@ -6855,11 +6860,55 @@ void Lowerer::synthesize_implicit_constructors() {
             fn->implicit_deleted_reason = why;
             fn->body = nullptr;
         };
-        const std::string del_copy_ctor = deleting_subobject(kCopyCtor);
-        const std::string del_move_ctor = deleting_subobject(kMoveCtor);
-        const std::string del_copy_assign = deleting_subobject(kCopyAssign);
-        const std::string del_move_assign = deleting_subobject(kMoveAssign);
+        // What the walk above does not see: a union has a member whose own is not trivial, or the
+        // destructor of a base class or a member is deleted or inaccessible ([class.copy.ctor]/10,
+        // [class.copy.assign]/7).
+        const Scope* const written = st_.scope_for(c->ast_back);
+        // (A closure is judged above: what its lambda may call, it may copy.)
+        const Declaration* const of_class = written && !class_is_closure(c) ? written->owning_decl : nullptr;
+        const semantics::ConstructorFacts ctor_facts = semantics::constructor_facts(of_class, st_);
+        const semantics::AssignmentOperatorFacts assign_facts = semantics::assignment_operator_facts(of_class, st_);
+        const auto deletion = [&](int kind, bool known, bool deleted) {
+            std::string why = deleting_subobject(kind);
+            if (why.empty() && known && deleted)
+                why = "that of a base class or a member cannot be called, or a union would have to call it";
+            return why;
+        };
+        const std::string del_copy_ctor = deletion(kCopyCtor, ctor_facts.known,
+            fill_copy ? ctor_facts.defaulted_copy_deleted : ctor_facts.implicit_copy_deleted);
+        const std::string del_move_ctor = deletion(kMoveCtor, ctor_facts.known,
+            fill_move ? ctor_facts.defaulted_move_deleted : !has_move && !ctor_facts.implicit_move_usable);
+        const std::string del_copy_assign = deletion(kCopyAssign, assign_facts.known,
+            fill_copy_assign ? assign_facts.defaulted_copy_deleted : assign_facts.implicit_copy_deleted);
+        const std::string del_move_assign = deletion(kMoveAssign, assign_facts.known,
+            fill_move_assign ? assign_facts.defaulted_move_deleted : !has_move_assign && !assign_facts.implicit_move_usable);
 
+        // `*this = other`, of the whole object.
+        auto copy_image = [&](Variable* this_v, Variable* other_v) -> IrNodePtr {
+            const TypePtr self_t = module_->types.struct_of(c);
+            auto dst_ref = make_node(IrKind::VarRef, *anchor);
+            dst_ref->var_ref = this_v;
+            dst_ref->type = this_v->type;
+            auto dst = make_node(IrKind::UnaryOp, *anchor);
+            dst->un_op = UnOp::Deref;
+            dst->type = self_t;
+            dst->children.push_back(std::move(dst_ref));
+            // Reference param — VarRef auto-derefs, so LToR over
+            // the bare VarRef reads the whole referent struct.
+            auto src_ref = make_node(IrKind::VarRef, *anchor);
+            src_ref->var_ref = other_v;
+            src_ref->type = other_v->type;
+            auto src_read = make_node(IrKind::LValueToRValue, *anchor);
+            src_read->type = self_t;
+            src_read->children.push_back(std::move(src_ref));
+            auto assign = make_node(IrKind::Assign, *anchor);
+            assign->type = self_t;
+            assign->children.push_back(std::move(dst));
+            assign->children.push_back(std::move(src_read));
+            auto stmt = make_node(IrKind::ExprStmt, *anchor);
+            stmt->children.push_back(std::move(assign));
+            return stmt;
+        };
         // ---- body builder ------------------------------------------
         // kind: 0 = default, 1 = copy, 2 = move. Copy/move bodies
         // start with one whole-object bitwise Assign (covers
@@ -6941,29 +6990,10 @@ void Lowerer::synthesize_implicit_constructors() {
                 body->children.push_back(std::move(stmt));
             };
             if (kind != 0 && other_v && !memberwise) {
-                auto dst_ref = make_node(IrKind::VarRef, *anchor);
-                dst_ref->var_ref = this_v;
-                dst_ref->type = this_v->type;
-                auto dst = make_node(IrKind::UnaryOp, *anchor);
-                dst->un_op = UnOp::Deref;
-                dst->type = self_t;
-                dst->children.push_back(std::move(dst_ref));
-                // Reference param — VarRef auto-derefs, so LToR over
-                // the bare VarRef reads the whole referent struct.
-                auto src_ref = make_node(IrKind::VarRef, *anchor);
-                src_ref->var_ref = other_v;
-                src_ref->type = other_v->type;
-                auto src_read = make_node(IrKind::LValueToRValue, *anchor);
-                src_read->type = self_t;
-                src_read->children.push_back(std::move(src_ref));
-                auto assign = make_node(IrKind::Assign, *anchor);
-                assign->type = self_t;
-                assign->children.push_back(std::move(dst));
-                assign->children.push_back(std::move(src_read));
-                auto stmt = make_node(IrKind::ExprStmt, *anchor);
-                stmt->children.push_back(std::move(assign));
-                body->children.push_back(std::move(stmt));
+                body->children.push_back(copy_image(this_v, other_v));
             }
+            // It calls nothing of a member of a union.
+            if (of_union) return keep_trivial ? std::move(body) : nullptr;
             auto probe_for = [&](Class* sub) -> TypePtr {
                 if (kind == 0) return nullptr;
                 TypePtr st = module_->types.struct_of(sub);
@@ -7418,7 +7448,7 @@ void Lowerer::synthesize_implicit_constructors() {
         // body below used to call `D()` from `H`. Judged by the #2940
         // verdict from this class's own scope, so a member class with
         // friends, a base, and an anonymous union's or struct's members
-        // are not judged (a union returned above).
+        // are not judged.
         auto inaccessible_member_default = [&]() -> std::string {
             const Scope* self = st_.scope_for(anchor);
             if (!self) return {};
@@ -7476,7 +7506,9 @@ void Lowerer::synthesize_implicit_constructors() {
         auto has_template_subobjects = [&]() {
             return !template_default_subobjects(c).empty();
         };
-        if (fill_default) {
+        if (of_union) {
+            // Its default constructor calls none of a member.
+        } else if (fill_default) {
             if (std::string why = inaccessible_member_default(); !why.empty()) {
                 mark_deleted(fill_default, why);   // #2956
             } else {
@@ -7948,7 +7980,12 @@ void Lowerer::synthesize_implicit_constructors() {
                 out->children.push_back(std::move(inner));
                 return true;
             };
-            for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            if (of_union && always) {
+                IrNodePtr image = copy_image(this_v, other_v);
+                image->children[0]->trivial_bitwise = is_move ? 2 : 1;
+                body->children.push_back(std::move(image));
+            }
+            for (std::size_t i = 0; !of_union && i < c->fields.size(); ++i) {
                 TypePtr ft = c->fields[i].type;
                 if (!ft) continue;
                 if (copy_union_slot(*body, this_v, other_v, c, i, is_move)) continue;
@@ -8169,10 +8206,11 @@ void Lowerer::synthesize_implicit_constructors() {
                 // copy assignment operator.
                 discard_last_fn();
             } else if (!wait_for_moving_templates(c, fn, /*assign=*/true)) {
+                // Beside a deleted copy assignment a trivial one is still what an rvalue selects.
                 fn->body = build_assign_body(fn, true,
                                              fn->params[0].get(),
                                              fn->params[1].get(),
-                                             has_assignment_template || dynamic);
+                                             has_assignment_template || dynamic || !del_copy_assign.empty());
                 if (!fn->body) discard_last_fn();
             }
         }

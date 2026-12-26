@@ -1821,7 +1821,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& written,
     const bool templated_unit = lowering_error_defers();
     // The pick reads an unproven source as the historical lvalue, so
     // these rows also want the source PROVEN one: by the consumer
-    // (`Lvalue`) or by its written shape (`source_provably_lvalue`).
+    // (`Lvalue`) or by its written shape (`source_provably_lvalue`), or an xvalue.
     // #1988 — a closure field copied from an entity a `[=]`
     // capture-default captured is never judged (cpplet over-captures;
     // an explicit `[m]` is).
@@ -1836,7 +1836,9 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& written,
             || (!templated_unit && cx_arm_proven_live()
                 && implicit_copy_capture_depth_ == 0
                 && (cat == InitCategory::Lvalue
-                    || source_provably_lvalue(&src))))
+                    || source_provably_lvalue(&src)
+                    || (cat == InitCategory::AsWritten
+                        && argument_value_category(src, nullptr, st_, current_scope_) == refbind::Category::XValue))))
         && (kind != ConsumerKind::ReturnValue || cx_arm_proven_live());
     // …and never for a value IMAGE (`ArgShape::AliasImage`: a mixed
     // conditional, an `LValueToRValue`), which `copy_or_move_into_slot`

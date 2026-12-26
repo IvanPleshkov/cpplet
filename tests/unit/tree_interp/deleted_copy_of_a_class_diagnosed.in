@@ -1,0 +1,45 @@
+// [class.copy.ctor]/10, [class.copy.assign]/7: the implicit copy of a class is deleted if it would
+// have to copy an rvalue reference, call a non-trivial member of a union, or destroy a part that
+// cannot be destroyed; so is that of the classes that hold one.
+struct Ref { int&& r; };
+struct HoldsRef { Ref k; };
+struct FromRef : Ref { int n; };
+struct Text { Text(); Text(const Text&); Text(Text&&); Text& operator=(const Text&); ~Text(); };
+union Either { Text t; int i; Either(); ~Either(); };
+struct HoldsEither { Either e; };
+struct Moves { Moves(); Moves(Moves&&); Moves& operator=(Moves&&); };
+struct HoldsMoves { Moves m; int n; };
+union OneMoves { Moves m; int i; OneMoves(); };
+struct Kept { Kept(); private: ~Kept(); };
+struct HoldsKept { Kept k; HoldsKept(); };
+void take(HoldsRef); void take(HoldsEither); void take(HoldsMoves); void take(OneMoves);
+
+void refs(Ref& a, HoldsRef& b, FromRef& c) {
+    Ref x = a;
+    Ref y{a};
+    HoldsRef z(b);
+    FromRef* p = new FromRef(c);
+    auto l = [b] {};
+    take(b);
+}
+Ref back(Ref& a) { return a; }
+void unions(Either& a, Either& b, HoldsEither& c, HoldsEither& d) {
+    Either x(a);
+    Either y((Either&&)a);
+    a = b;
+    a = (Either&&)b;
+    take(c);
+    c = d;
+    throw c;
+}
+void moved(HoldsMoves& a, HoldsMoves& b, OneMoves& c, OneMoves& d) {
+    HoldsMoves x = a;
+    a = b;
+    OneMoves y = c;
+    c = d;
+    OneMoves z = (OneMoves&&)c;
+    take(c);
+    take((OneMoves&&)c);
+}
+HoldsKept* kept(HoldsKept& a) { return new HoldsKept(a); }
+int main() { return 42; }
