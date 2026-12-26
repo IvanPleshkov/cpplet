@@ -35,6 +35,7 @@
 #include "semantics/value_category.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdio>

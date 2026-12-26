@@ -1,0 +1,16 @@
+// [temp.arg.explicit]/4, [temp.inst]/1 — `get<1>(p)` names every `get`, and
+// the pack of one of them is what the call deduces. Before that its signature
+// is not read as the one for no types: `Var<>` was made for it, and the
+// static_assert in `Var` failed.
+template <class... T> struct Var { static_assert(sizeof...(T) > 0, "no alternative"); using first = int; };
+template <int I, class V> struct Alt;
+template <int I, class... T> struct Alt<I, Var<T...>> { using type = typename Var<T...>::first; };
+template <int I, class... T> typename Alt<I, Var<T...>>::type& get(Var<T...>&) { static int n = 7; return n; }
+template <int I, class A, class B> struct Pair { A a; B b; };
+template <int I, class A, class B> A& get(Pair<0, A, B>& p) { return p.a; }
+int main() {
+    Pair<0, int, long> p{42, 1};
+    Var<char> v;
+    if (get<1>(v) != 7) return 50;
+    return get<1>(p);
+}

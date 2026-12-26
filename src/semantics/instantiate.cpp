@@ -6239,6 +6239,13 @@ void scan_for_requests(const Node& n,
                                                        : InjectedName::Maybe)) {
                                 continue;
                             }
+                            // `std::get<1>(p)`: the types of a `variant` are deduced by the call, so the signature
+                            // is not that of `variant<>`. No request is made for such an arm (#992, below).
+                            if (fn_template_pack_left_to_deduction(*arm, n)) {
+                                chosen = arm;
+                                arm_found = true;
+                                break;
+                            }
                             SubstitutionMap m;
                             SubstitutionPackMap pm;
                             NodePtr probe = deep_copy(n);
