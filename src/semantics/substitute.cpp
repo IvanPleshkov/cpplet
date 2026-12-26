@@ -1370,6 +1370,15 @@ NodePtr walk(const Node& subtree,
         if (type && (alias || type->kind == NodeKind::ReferenceType)) out->children[1] = deep_copy(*type);
     }
 
+    // `P::num` with `P` = `typename T::period`: that `typename` is not in front of the whole name.
+    if (out->kind == NodeKind::QualifiedName && !subtree.children.empty() && subtree.children[0]
+        && subtree.children[0]->kind == NodeKind::NameRef && !out->children.empty()) {
+        Node* const qualifier = out->children[0].get();
+        for (Node* n = qualifier;
+             n && (n->kind == NodeKind::QualifiedName || n->kind == NodeKind::TemplateId || n->kind == NodeKind::NameRef);
+             n = n->children.empty() ? nullptr : n->children[0].get())
+            n->after_typename = n == qualifier && subtree.children[0]->after_typename;
+    }
     // SFINAE detector: a QualifiedName's qualifier slots must contain
     // name-like nodes after substitution.
     if (out->kind == NodeKind::QualifiedName) {

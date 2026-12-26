@@ -1,0 +1,39 @@
+// `P::num` with `P` = `typename T::period`: the `typename` of the argument says that `period` is a
+// type and nothing about `num`.
+template <class R> struct is_floating { static constexpr bool value = false; };
+template <> struct is_floating<double> { static constexpr bool value = true; };
+template <class R> constexpr bool floating = is_floating<R>::value;
+
+template <int N, int E = 1> struct Ratio { static constexpr int num = N, den = E; using type = Ratio; };
+template <class R, class P> struct Duration { using rep = R; using period = P; };
+
+template <class P> constexpr bool thousand = P::num == 1000;
+template <class R, class P, class R2, class P2>
+constexpr bool converts = floating<R> || ((P2::num * P::den) % (P2::den * P::num) == 0 && !floating<R2>);
+
+template <class D> concept Thousand = thousand<typename D::period>;
+template <class D> concept Converts = converts<int, Ratio<7>, typename D::rep, typename D::period>;
+// `typename P::type` of the pattern still asks for a type.
+template <class P> concept HasType = requires { typename P::type; };
+template <class P> concept NumIsType = requires { typename P::num; };
+template <class D> concept PeriodHasType = HasType<typename D::period>;
+template <class D> concept PeriodNumIsType = NumIsType<typename D::period>;
+
+template <class D> requires thousand<typename D::period> int pick(D) { return 1; }
+template <class D> int pick(D) { return 2; }
+
+int main() {
+    using Kilo = Duration<int, Ratio<1000>>;
+    using Week = Duration<int, Ratio<14>>;
+    using Real = Duration<double, Ratio<14>>;
+    if (!Thousand<Kilo>) return 50;
+    if (Thousand<Week>) return 51;
+    if (!Converts<Week>) return 52;
+    if (Converts<Kilo>) return 53;
+    if (Converts<Real>) return 54;
+    if (!PeriodHasType<Kilo>) return 55;
+    if (PeriodNumIsType<Kilo>) return 56;
+    if (pick(Kilo{}) != 1) return 57;
+    if (pick(Week{}) != 2) return 58;
+    return 42;
+}
