@@ -5769,6 +5769,26 @@ const Declaration* member_access_field_decl(const Node& member_access,
     return found;
 }
 
+// [over.match.oper]/1 — is `t` provably no class and no enumeration, so
+// that an operand of it takes the built-in operator? One-sided: a type that
+// is not known answers false.
+static bool type_takes_no_user_operator(const Node* t) {
+    for (int hops = 0; t && hops < 32; ++hops) {
+        if (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType) {
+            t = t->children.empty() ? nullptr : t->children[0].get();
+            continue;
+        }
+        if (const Node* const aliased = canonical::peel_alias_target(*t)) {
+            t = aliased;
+            continue;
+        }
+        return t->kind == NodeKind::BuiltinType || t->kind == NodeKind::PointerType
+            || t->kind == NodeKind::ArrayType || t->kind == NodeKind::FunctionType
+            || t->kind == NodeKind::MemberPointerType;
+    }
+    return false;
+}
+
 // L7 (#1776) — does the class an operand of type `t` names declare a
 // unary member `operator&` (no parameter, [over.oper.unary]) directly in
 // its own scope? One-sided: a non-class or unresolvable type, an
@@ -7597,7 +7617,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // `&f<int>` before `f` is resolved: which function it names is not known yet.
                 if (inner_ty && is_the_operand_itself(*inner_ty, *expr.children[0])) return nullptr;
                 // In a `decltype` nothing pins it.
-                if (inner_ty && !member && t_unevaluated_operand && !expr.is_builtin_addressof
+                const bool built_in_only = type_takes_no_user_operator(inner_ty.get());
+                if (inner_ty && !member && t_unevaluated_operand && !expr.is_builtin_addressof && !built_in_only
                     && (tu_may_declare_nonmember_operator(st, "operator&", 1)
                         || class_declares_unary_member_amp(inner_ty.get(), st, scope, registry))) {
                     const Scope* const from = scope ? scope : t_unevaluated_operand->scope();
@@ -7617,10 +7638,16 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // above answers once the pin lands.
                 // `__builtin_addressof`'s fold (#2714) is provably built-in.
                 if (inner_ty && !member && !expr.resolved_decl
-                    && !expr.is_builtin_addressof
-                    && class_declares_unary_member_amp(inner_ty.get(), st,
-                                                       scope, registry)) {
-                    return nullptr;
+                    && !expr.is_builtin_addressof) {
+                    if (class_declares_unary_member_amp(inner_ty.get(), st, scope, registry)) return nullptr;
+                    // A free `operator&(const C&)` is a candidate as well.
+                    if (!t_unevaluated_operand && !built_in_only
+                        && tu_may_declare_nonmember_operator(st, "operator&", 1)) {
+                        const OperatorCandidates user = operator_candidates(
+                            st, {expr.children[0].get()}, scope, "operator&", registry);
+                        if ((!user.complete || (scope ? user.any_viable : user.any()))
+                            && !choose_operator(expr, st, scope).built_in) return nullptr;
+                    }
                 }
                 if (!inner_ty && member) {
                     // A member FUNCTION has no type slot, and the

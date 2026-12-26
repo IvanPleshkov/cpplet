@@ -328,6 +328,7 @@ bool spell_pinned_operand(SymbolTable& st, const Node& e, Scope* s,
             const auto* ovl =
                 out.cls->introduced_scope->find_direct("operator&");
             if (ovl && !ovl->empty()) return false;
+            if (tu_may_declare_nonmember_operator(st, "operator&", 1)) return false;
         }
         ++out.depth;
         return true;

@@ -1,0 +1,51 @@
+// A free `operator&` is what `&x` calls ([over.match.oper]/3), in an
+// initializer as well: `auto p = &x;` was an `X*`, and `char* p = &x;` was
+// refused ("cannot convert 'X*' to 'char*'").
+struct X { int a = 1; };
+struct Y { int b = 42; };
+char mark = 'm';
+char* operator&(const X&) { return &mark; }
+
+template <class T> struct Box { T t; };
+template <class T> T* operator&(Box<T>& b) { return &b.t; }
+
+namespace n {
+struct A { int a = 1; };
+int operator&(A&) { return 42; }
+}
+struct B : n::A {};
+
+template <class T> int through(T x) {
+    auto p = &x;
+    return *p;
+}
+
+int main() {
+    X x;
+    auto p = &x;
+    char* q = &x;
+    if (p != &mark || q != p || *p != 'm') return 50;
+    static_assert(__is_same(decltype(p), char*));
+
+    // Another class, and what is no class, has the built-in one.
+    Y y;
+    auto r = &y;
+    Y* s = &y;
+    int i = 7;
+    auto t = &i;
+    if (r != s || r->b != 42 || *t != 7) return 51;
+
+    // A template of it, which does not take a const object.
+    Box<int> b{42};
+    auto u = &b;
+    const Box<int> c{3};
+    auto v = &c;
+    if (*u != 42 || v->t != 3 || through(b) != 42) return 52;
+
+    // Found by the argument, for a base, and in a lambda.
+    B d;
+    auto w = &d;
+    auto l = [&] { auto e = &d; return e; };
+    if (w != 42 || l() != 42) return 53;
+    return 42;
+}
