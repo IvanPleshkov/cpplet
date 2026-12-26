@@ -4028,7 +4028,9 @@ bool promotes_to_int(const Node& type, const target::TargetInfo& ti) {
 // types are arithmetic builtins and provably differ, an expression
 // keeps the member's type by wrapping the value in a cast to it. A
 // type this cannot prove (a class type, a placeholder, an initializer
-// `infer_type` cannot type) leaves the value as it was.
+// `infer_type` cannot type) leaves the value as it was, but for a value
+// that is read from another member (`takes_a_member_value`): the cast
+// waits with it for the instance.
 //
 // A template argument never receives that cast: the specialisation
 // matcher, the key speller and the instance key compare arguments by
@@ -4066,8 +4068,9 @@ bool promotes_to_int(const Node& type, const target::TargetInfo& ti) {
 // inside it (`bound_cuts`) or by a nested copy fold's cut — and then
 // for that member from there on (`member_copy_fold_cut`, keyed by
 // `member`).
+// `of_bases`: the members that a class inherits as well.
 NodePtr fold_member_reads_in_copy(const Node& value, const Node* member,
-                                  const TargetMaps& maps) {
+                                  const TargetMaps& maps, bool of_bases = false) {
     if (maps.member_copy_fold_cut.count(member)) return nullptr;
     const int depth = maps.cur_inline_depth;
     if (depth + 1 >= kMaxInlineDepth) {
@@ -4108,7 +4111,7 @@ NodePtr fold_member_reads_in_copy(const Node& value, const Node* member,
     maps.template_arg_converted = false;
     maps.next_arg_params = nullptr;
     maps.next_arg_list = nullptr;
-    maps.template_arg_depth = 0;
+    maps.template_arg_depth = of_bases ? 1 : 0;
     Node holder;
     holder.kind = NodeKind::ParenExpr;
     holder.start_loc = value.start_loc;
@@ -4130,6 +4133,36 @@ void mark_constant_evaluated(Node& value) {
     if (value.kind == NodeKind::CallExpr) value.constant_evaluated = true;
     for (auto& c : value.children)
         if (c) mark_constant_evaluated(*c);
+}
+
+// Does the value of `e` come from a member that `e` names, of a type that
+// this pass may not know (`One<B>::value + 1`, `B::f()`)?
+bool takes_a_member_value(const Node& e) {
+    switch (e.kind) {
+    case NodeKind::QualifiedName:
+        return true;
+    case NodeKind::CallExpr:
+        return !e.children.empty() && e.children[0]
+            && e.children[0]->kind == NodeKind::QualifiedName;
+    case NodeKind::ParenExpr:
+    case NodeKind::UnaryOp:
+    case NodeKind::BinaryOp:
+    case NodeKind::TernaryExpr:
+        return std::any_of(e.children.begin(), e.children.end(), [](const NodePtr& c) {
+            return c && takes_a_member_value(*c); });
+    default:
+        return false;
+    }
+}
+
+// Has the type `to` each value of the type `from`?
+bool has_each_value_of(const Node& to, const Node& from, const target::TargetInfo& ti) {
+    const std::optional<target::IntKind> t = semantics::int_kind_of(to), f = semantics::int_kind_of(from);
+    if (!t || !f) return false;
+    if (*t == *f || *f == target::IntKind::Bool) return true;
+    if (*t == target::IntKind::Bool || (ti.is_signed(*f) && !ti.is_signed(*t))) return false;
+    const int more = ti.is_signed(*t) && !ti.is_signed(*f) ? 1 : 0;
+    return ti.int_rep(*t).width_bits >= ti.int_rep(*f).width_bits + more;
 }
 
 NodePtr keep_member_value_type(NodePtr value,
@@ -4196,10 +4229,24 @@ NodePtr keep_member_value_type(NodePtr value,
             bare = ast_helpers::peel_cv(source.get());
         }
     }
-    if (!bare || bare->kind != NodeKind::BuiltinType) return unproven();
+    // `template <class B> constexpr bool v = One<B>::value;` with the `int`
+    // that `One<B>` inherits: the read is left to the instance, its type and
+    // its value are those of a copy that reads the base.
+    NodePtr of_bases;
+    if ((!bare || bare->kind != NodeKind::BuiltinType) && takes_a_member_value(*value)) {
+        of_bases = fold_member_reads_in_copy(*value, member_type, maps, /*of_bases=*/true);
+        if (!of_bases) of_bases = deep_copy(*value);
+        if (!any_dependent_name_ref(*of_bases)) {
+            bind_members_of_plain_classes(*of_bases, *maps.st);
+            source = infer_type(*of_bases, *maps.st, nullptr, maps.st->instance_registry());
+            bare = ast_helpers::peel_cv(source.get());
+        }
+    }
+    const bool typed = bare && bare->kind == NodeKind::BuiltinType;
+    if (!typed && (!takes_a_member_value(*value) || (in_arg && maps.alias_target_depth > 0))) return unproven();
     std::string want, have;
     if (!canonical::spell(*target, want, *maps.ti)
-        || !canonical::spell(*bare, have, *maps.ti)) {
+        || (typed && !canonical::spell(*bare, have, *maps.ti))) {
         return unproven();
     }
     if (want == have) return settled();
@@ -4216,6 +4263,7 @@ NodePtr keep_member_value_type(NodePtr value,
     // The cast the VALUE is read from: over the folded copy when the
     // original's reads are not folded yet.
     NodePtr folded_cast;
+    if (of_bases) folded = std::move(of_bases);
     if (folded) {
         folded_cast = std::make_unique<Node>();
         folded_cast->kind = NodeKind::CastExpr;
@@ -4225,6 +4273,19 @@ NodePtr keep_member_value_type(NodePtr value,
         folded_cast->children.push_back(std::move(folded));
     }
     const Node& valued = folded_cast ? *folded_cast : *cast;
+    // The value after the conversion if that changes it. `unknown`: it may change it, and
+    // the value is not known before the instance is there (`Num<sizeof(T)>::value`, `B::f()`).
+    bool unknown = false;
+    const auto changed_value = [&]() -> NodePtr {
+        if (NodePtr lit = converted_value_literal(valued, *maps.ti)) return lit;
+        if (nttp_value(valued, *maps.ti) || !semantics::int_kind_of(*target)
+            || (typed && has_each_value_of(*target, *bare, *maps.ti))) return nullptr;
+        const NodePtr lit = fold_template_arg(valued, *maps.st);
+        const auto number = lit ? nttp_value(*lit, *maps.ti) : std::nullopt;
+        NodePtr plain = number ? plain_int_literal(*number, *cast) : nullptr;
+        unknown = !plain && maps.alias_target_depth == 0;
+        return plain;
+    };
     if (typed_arg) {
         // #2862 — the slot converts the member's VALUE, which is the
         // initializer already converted to the member's type
@@ -4233,9 +4294,8 @@ NodePtr keep_member_value_type(NodePtr value,
         // an `int[44]`. Only a conversion that changes the value is
         // written out, as the plain literal a source `44` would be, so an
         // argument the conversion keeps stays spelled as before.
-        if (NodePtr lit = converted_value_literal(valued, *maps.ti))
-            return lit;
-        return std::move(cast->children[1]);
+        if (NodePtr lit = changed_value()) return lit;
+        return unknown ? std::move(cast) : std::move(cast->children[1]);
     }
     // The value as a literal of the member's type.
     const auto literal_of_member_type = [&]() -> NodePtr {
@@ -4257,8 +4317,8 @@ NodePtr keep_member_value_type(NodePtr value,
         // ([conv.prom]/1) is read as the `int` of the converted value,
         // written out when the conversion changes it.
         if (maps.template_arg_slot || promotes_to_int(*target, *maps.ti)) {
-            if (NodePtr lit = converted_value_literal(valued, *maps.ti))
-                return lit;
+            if (NodePtr lit = changed_value()) return lit;
+            if (unknown) return cast;
         } else if (NodePtr lit = literal_of_member_type(); has_member_type(lit)) {
             lit->start_loc = cast->start_loc;
             lit->end_loc = cast->end_loc;
@@ -4281,6 +4341,11 @@ NodePtr keep_member_value_type(NodePtr value,
             // The later fold types its literal by the cast.
             if (target->keyword_id == KeywordId::Int && semantics::int_kind_of(*target) == target::IntKind::Int)
                 return cast;
+            if (NodePtr number = changed_value()) {
+                cast->children[1] = std::move(number);
+                return cast;
+            }
+            if (unknown) return cast;
             value = std::move(cast->children[1]);
             return unproven();
         }
@@ -9181,6 +9246,8 @@ void declare_defined_specializations(const Node& container, const TargetMaps& ma
 }
 
 }  // namespace
+
+bool bind_constants_of_plain_classes(Node& n, SymbolTable& st) { return bind_members_of_plain_classes(n, st); }
 
 MemberConstant member_constant_of_instance(const Node& expr,
                                            const Declaration& member,

@@ -95,12 +95,14 @@
           (NameRef enable_if_t -> enable_if_t@28:1)
           (TemplateArgList
             (UnaryOp !
-              (QualifiedName
-                (TemplateId
-                  (NameRef is_int -> is_int@31:1)
-                  (TemplateArgList
-                    (NameRef T dependent)))
-                (NameRef value)))))))
+              (CastExpr
+                (BuiltinType bool)
+                (QualifiedName
+                  (TemplateId
+                    (NameRef is_int -> is_int@31:1)
+                    (TemplateArgList
+                      (NameRef T dependent)))
+                  (NameRef value))))))))
     (FuncDef
       (BuiltinType int)
       (NameRef g)

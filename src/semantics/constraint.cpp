@@ -4847,6 +4847,7 @@ bool fold_atom_verdict(const Node& expr,
     if (folded_root->kind == NodeKind::BinaryOp
         || folded_root->kind == NodeKind::UnaryOp
         || folded_root->kind == NodeKind::ParenExpr
+        || folded_root->kind == NodeKind::CastExpr      // `(bool)Trait<args>::value`
         || qname_progress) {
         // The folded body's leaf NameRefs already had the
         // outer-template-param substitution applied (it ran BEFORE

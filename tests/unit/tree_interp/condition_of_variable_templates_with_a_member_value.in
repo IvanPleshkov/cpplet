@@ -1,0 +1,41 @@
+// [temp.constr.atomic]/3: the atoms of a condition are converted constants of
+// type bool, here variable templates whose value is a member that the class
+// inherits from what an alias template names. `same_v<T, U> && same_v<U, T>`
+// was "cannot determine the value of this concept-id" in a concept.
+template <class T, T v> struct constant { static constexpr T value = v; };
+template <bool B> using truth = constant<bool, B>;
+template <class T, class U> struct same : truth<__is_same(T, U)> {};
+template <class T> struct size : constant<unsigned long, sizeof(T)> {};
+template <class T, class U> constexpr bool same_v = same<T, U>::value;
+template <class T> constexpr bool sized_v = size<T>::value;          // each size but 0 is true
+template <class T> constexpr unsigned char low_v = size<T>::value;   // 256 is 0
+
+template <class T, class U> concept Same = same_v<T, U> && same_v<U, T>;
+template <class T, class U> concept Either = same_v<T, U> || same_v<U, T>;
+template <class T, class U> concept Not = !same_v<T, U> && sized_v<T>;
+template <class T, class U> concept Mixed = (same_v<T, U> && low_v<U> == 4) || same_v<U, char>;
+template <class T> concept Low = low_v<T> != 0 && sized_v<T>;
+
+struct Big { char c[256]; };
+
+template <class T, class U> requires Same<T, U> int f(T, U) { return 1; }
+template <class T, class U> int f(T, U) { return 0; }
+template <class T, class U> requires (same_v<T, U> && same_v<U, T>) int g(T, U) { return 1; }
+template <class T, class U> int g(T, U) { return 0; }
+template <class T, class U> struct S { static constexpr int v = 0; };
+template <class T, class U> requires (sized_v<T> && same_v<T, U>) struct S<T, U> { static constexpr int v = 1; };
+template <class T, class U> void h() noexcept(sized_v<T> && same_v<T, U>) {}
+
+int main() {
+    if (!Same<int, int>) return 50;
+    if (Same<int, long>) return 51;
+    if (!Either<int, int> || Either<int, long>) return 52;
+    if (Not<int, int> || !Not<int, long>) return 53;
+    if (!Mixed<int, int> || Mixed<long, long> || !Mixed<long, char> || Mixed<int, long>) return 54;
+    if (!Low<int> || Low<Big>) return 55;
+    if (f(1, 1) != 1 || f(1, 1L) != 0) return 56;
+    if (g(1, 1) != 1 || g(1, 1L) != 0) return 57;
+    if (S<int, int>::v != 1 || S<int, long>::v != 0) return 58;
+    if (!noexcept(h<int, int>()) || noexcept(h<int, long>())) return 59;
+    return 42;
+}

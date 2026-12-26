@@ -7692,6 +7692,7 @@ NodePtr fold_deduced_nttp_default(const Node& value, const Node& params,
         }
     }
     NodePtr slot = deep_copy(value);
+    semantics::bind_constants_of_plain_classes(*slot, st);   // `(int)T::value`
     if (!fold_nttp_slot_to_value(slot, st, tu_root)) return nullptr;
     return slot;
 }

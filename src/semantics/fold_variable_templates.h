@@ -174,6 +174,11 @@ MemberConstant member_constant_of_instance(const Node& expr,
                                            const Declaration& member,
                                            const target::TargetInfo& ti);
 
+// Binds the static constants and the enumerators that `n` reads from classes outside any
+// template, own or inherited (`(int)N::B::value`, which was `(int)T::value` before a
+// substitution). Did it bind one?
+bool bind_constants_of_plain_classes(Node& n, SymbolTable& st);
+
 // #3296 — the folds above take their declarations from the TU root, and
 // collecting them walks the whole program. While a window is open the
 // collection of the root (`InstanceRegistry::root_ast`) is kept and
