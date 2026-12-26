@@ -12919,8 +12919,17 @@ ListConversion list_conversion(const Node& list, const Node& target,
             Node empty;
             empty.kind = NodeKind::InitList;
             const Node* arg = clause[i] ? clause[i] : &empty;
-            const ListConversion next = element(*arg, *member->children[0],
-                                                fields[i]->owning_scope);
+            ListConversion next = element(*arg, *member->children[0],
+                                          fields[i]->owning_scope);
+            if (next.known && next.rank == kRankIncompat && clause[i] && arg->kind != NodeKind::InitList) {
+                // The clause begins the parts of an aggregate here too: `.a = 1` is `.a = {1}`.
+                const Node* const core = list_type_core(member->children[0].get(), st, fields[i]->owning_scope, registry);
+                const Declaration* const part = core ? class_decl_for_type(*core, st, fields[i]->owning_scope, registry) : nullptr;
+                if (part && semantics::is_aggregate_class(part)) {
+                    empty.children.push_back(deep_copy(*arg));
+                    next = element(empty, *member->children[0], fields[i]->owning_scope);
+                }
+            }
             if (!next.known || next.rank == kRankIncompat) return next;
             if (next.error) result.error = next.error;
         }

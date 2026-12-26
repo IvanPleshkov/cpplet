@@ -1,0 +1,33 @@
+// [dcl.init.aggr]/14: `.a = 1` for a member that is an aggregate and that `1`
+// does not convert to initializes the first part of it, as `.a = {1}` does.
+struct Name { const char* text; int size = 8; };
+struct Row { Name name; long id = 23; };
+struct Pair { Row row; int k; };
+struct Table { int at[3]; int used = 1; };
+struct Sheet { int z = 1; Table table; Name name{"n", 4}; };
+
+Row rows[2] = {{.name = "s"}, {.name = {"t", 5}}};
+Row nested[1][1] = {{{.name = "s"}}};
+Pair pairs[2] = {{{.name = "s"}, 4}};
+Pair named[1] = {{.row = {.name = "s", .id = 6}, .k = 2}};
+Sheet sheets[2] = {{.table = 7, .name = "u"}, {.z = 3}};
+Name whole{"w", 9};
+Row from_objects[2] = {{.name = whole}, {.name = Name{"x"}}};
+
+int main() {
+    if (rows[0].name.text[0] != 's' || rows[0].name.size != 8 || rows[0].id != 23) return 50;
+    if (rows[1].name.size != 5) return 51;
+    if (nested[0][0].name.size != 8) return 52;
+    if (pairs[0].row.id != 23 || pairs[0].k != 4 || pairs[1].row.id != 23) return 53;
+    if (named[0].row.id != 6 || named[0].row.name.size != 8) return 54;
+    if (sheets[0].table.at[0] != 7 || sheets[0].table.at[1] != 0 || sheets[0].table.used != 1) return 55;
+    if (sheets[0].name.text[0] != 'u' || sheets[1].name.size != 4) return 56;
+    if (from_objects[0].name.size != 9 || from_objects[1].name.size != 8) return 57;
+    Row* made = new Row[2]{{.name = "s"}, {.name = "t", .id = 1}};
+    const long sum = made[0].id + made[1].id;
+    delete[] made;
+    if (sum != 24) return 58;
+    struct Held { Row rows[2] = {{.name = "s"}}; } held;
+    if (held.rows[0].name.size != 8 || held.rows[1].id != 23) return 59;
+    return 42;
+}
