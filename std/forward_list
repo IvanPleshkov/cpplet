@@ -40,17 +40,24 @@ private:
     // (`p->value = static_cast<T&&>(v)`), which binds T's assignment
     // operator: a move-constructible element whose copy assignment is
     // deleted is a valid element and was rejected by the
-    // deleted-assignment report (#1050 r2). The before-begin node still
-    // comes from the defaulted default constructor.
+    // deleted-assignment report (#1050 r2). The before-begin node holds
+    // no element: `value` is a member of an anonymous union, alive from
+    // the emplacing constructor to `_free`.
     struct __node {
-        T value;
+        union { T value; };
         __node* next;
 
-        __node() = default;
+        __node() noexcept : next(nullptr) {}
+        ~__node() {}
         template<class... Args>
         __node(__fwd_list_node_emplace_t, Args&&... args)
             : value(static_cast<Args&&>(args)...), next(nullptr) {}
     };
+    // Destroy the element of a node and delete the node.
+    static void _free(__node* n) {
+        n->value.~T();
+        delete n;
+    }
 
 public:
     // Output iterator over node chain.
@@ -94,13 +101,15 @@ public:
     // https://en.cppreference.com/w/cpp/container/forward_list/forward_list
     constexpr forward_list() noexcept : head_(nullptr), before_(nullptr) {}
     explicit forward_list(const Allocator&) noexcept : head_(nullptr), before_(nullptr) {}
-    explicit forward_list(size_type n, const Allocator& = Allocator()) : head_(nullptr), before_(nullptr) {
-        for (size_type i = 0; i < n; ++i) push_front(T());
+    // Each of these delegates: the destructor frees the elements made before one
+    // that throws ([except.ctor]/4).
+    explicit forward_list(size_type n, const Allocator& = Allocator()) : forward_list() {
+        for (size_type i = 0; i < n; ++i) emplace_front();
     }
-    forward_list(size_type n, const T& v, const Allocator& = Allocator()) : head_(nullptr), before_(nullptr) {
+    forward_list(size_type n, const T& v, const Allocator& = Allocator()) : forward_list() {
         for (size_type i = 0; i < n; ++i) push_front(v);
     }
-    template<class InputIt> forward_list(InputIt first, InputIt last, const Allocator& = Allocator()) : head_(nullptr), before_(nullptr) {
+    template<class InputIt> forward_list(InputIt first, InputIt last, const Allocator& = Allocator()) : forward_list() {
         __node** tail = &head_;
         while (first != last) {
             __node* p = new __node(__fwd_list_node_emplace_t{}, *first);
@@ -110,7 +119,7 @@ public:
             ++first;
         }
     }
-    forward_list(const forward_list& other) : head_(nullptr), before_(nullptr) {
+    forward_list(const forward_list& other) : forward_list() {
         __node** tail = &head_;
         for (const __node* p = other.head_; p; p = p->next) {
             __node* n = new __node(__fwd_list_node_emplace_t{}, p->value);
@@ -120,7 +129,7 @@ public:
         }
     }
     forward_list(forward_list&& other) noexcept : head_(other.head_), before_(nullptr) { other.head_ = nullptr; }
-    forward_list(initializer_list<T> il, const Allocator& = Allocator()) : head_(nullptr), before_(nullptr) {
+    forward_list(initializer_list<T> il, const Allocator& = Allocator()) : forward_list() {
         // Build in order — walk il forward, append at tail to preserve
         // insertion order. (push_front would reverse.)
         __node** tail = &head_;
@@ -239,13 +248,13 @@ public:
     void pop_front() {
         __node* old = head_;
         head_ = head_->next;
-        delete old;
+        _free(old);
     }
 
     void clear() noexcept {
         while (head_) {
             __node* next = head_->next;
-            delete head_;
+            _free(head_);
             head_ = next;
         }
     }
@@ -276,7 +285,7 @@ public:
             if ((*link)->value == v) {
                 __node* dead = *link;
                 *link = dead->next;
-                delete dead;
+                _free(dead);
                 ++count;
             } else {
                 link = &(*link)->next;
@@ -291,7 +300,7 @@ public:
             if (p((*link)->value)) {
                 __node* dead = *link;
                 *link = dead->next;
-                delete dead;
+                _free(dead);
                 ++count;
             } else {
                 link = &(*link)->next;
@@ -309,7 +318,7 @@ public:
             if (cur->value == cur->next->value) {
                 __node* dead = cur->next;
                 cur->next = dead->next;
-                delete dead;
+                _free(dead);
                 ++count;
             } else {
                 cur = cur->next;
@@ -327,7 +336,7 @@ public:
             if (p(cur->value, cur->next->value)) {
                 __node* dead = cur->next;
                 cur->next = dead->next;
-                delete dead;
+                _free(dead);
                 ++count;
             } else {
                 cur = cur->next;
@@ -404,13 +413,13 @@ public:
             if (!dead) return end();
             head_ = dead->next;
             before_->next = head_;
-            delete dead;
+            _free(dead);
             return iterator(head_);
         }
         __node* dead = at->next;
         if (!dead) return end();
         at->next = dead->next;
-        delete dead;
+        _free(dead);
         return iterator(at->next);
     }
     iterator erase_after(const_iterator pos, const_iterator last) {
@@ -420,7 +429,7 @@ public:
             __node* cur = head_;
             while (cur != last_n) {
                 __node* nx = cur->next;
-                delete cur;
+                _free(cur);
                 cur = nx;
             }
             head_ = last_n;
@@ -430,7 +439,7 @@ public:
         __node* cur = at->next;
         while (cur != last_n) {
             __node* nx = cur->next;
-            delete cur;
+            _free(cur);
             cur = nx;
         }
         at->next = last_n;
@@ -441,8 +450,13 @@ public:
     // the spec (memory-saving), but it DOES have `max_size` and a
     // resize family.
     size_type max_size() const noexcept { return size_type(-1) / sizeof(__node); }
-    void resize(size_type n) { resize(n, T()); }
-    void resize(size_type n, const T& v) {
+    void resize(size_type n) { _resize(n); }
+    void resize(size_type n, const T& v) { _resize(n, v); }
+
+private:
+    // Every element that is added is made from `v...`: from no argument
+    // ([forward.list.modifiers]: T is Cpp17DefaultInsertable) or a copy.
+    template<class... V> void _resize(size_type n, const V&... v) {
         size_type cur = 0;
         __node* p = head_;
         __node* prev = nullptr;
@@ -453,18 +467,17 @@ public:
         }
         if (cur == n) {
             // Truncate from here.
-            while (p) {
-                __node* nx = p->next;
-                delete p;
-                p = nx;
-            }
             if (prev) prev->next = nullptr;
             else head_ = nullptr;
+            while (p) {
+                __node* nx = p->next;
+                _free(p);
+                p = nx;
+            }
         } else {
             // Extend.
             while (cur < n) {
-                __node* nn = new __node(__fwd_list_node_emplace_t{}, v);
-                nn->next = nullptr;
+                __node* nn = new __node(__fwd_list_node_emplace_t{}, v...);
                 if (prev) prev->next = nn;
                 else head_ = nn;
                 prev = nn;
@@ -473,6 +486,7 @@ public:
         }
     }
 
+public:
     // splice_after: move elements from `other` after `pos`.
     // O(1) for the full-list form (just relink head pointers).
     //

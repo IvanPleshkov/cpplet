@@ -28,18 +28,18 @@ namespace std {
 // reference member) is a valid `list` element and was rejected by the
 // deleted-assignment report (#1050 r2). The tag keeps the emplacing
 // constructor from ever being picked as a copy / default constructor.
-// The SENTINEL still comes from the defaulted default constructor — it
-// holds no element, but its `val` is still a default-constructed T
-// (a separate departure: a sentinel should carry no T at all).
+// The SENTINEL holds no element: `val` is a member of an anonymous union,
+// alive from the emplacing constructor to `_free`.
 struct __list_node_emplace_t { explicit __list_node_emplace_t() = default; };
 
 template<class T>
 struct __list_node {
-    T val;
+    union { T val; };
     __list_node<T>* prev;
     __list_node<T>* next;
 
-    __list_node() = default;
+    __list_node() noexcept : prev(nullptr), next(nullptr) {}
+    ~__list_node() {}
     template<class... Args>
     __list_node(__list_node_emplace_t, Args&&... args)
         : val(static_cast<Args&&>(args)...), prev(nullptr), next(nullptr) {}
@@ -175,11 +175,16 @@ class list {
         at->prev = nn;
         ++_size;
     }
+    // Destroy the element of a real node and delete the node.
+    static void _free(Node* n) {
+        n->val.~T();
+        delete n;
+    }
     // Unlink and delete a real node. Caller guarantees `n != _sentinel`.
     void _unlink_and_free(Node* n) {
         n->prev->next = n->next;
         n->next->prev = n->prev;
-        delete n;
+        _free(n);
         --_size;
     }
 public:
@@ -199,12 +204,14 @@ public:
     // https://en.cppreference.com/w/cpp/container/list/list
     list() : _sentinel(nullptr), _size(0), _alloc() {}
     explicit list(const Allocator& a) : _sentinel(nullptr), _size(0), _alloc(a) {}
+    // Each of these delegates: the destructor frees the elements made before one
+    // that throws ([except.ctor]/4).
     explicit list(size_type n, const Allocator& a = Allocator())
-        : _sentinel(nullptr), _size(0), _alloc(a) {
-        for (size_type i = 0; i < n; ++i) push_back(T());
+        : list(a) {
+        for (size_type i = 0; i < n; ++i) emplace_back();
     }
     list(size_type n, const T& value, const Allocator& a = Allocator())
-        : _sentinel(nullptr), _size(0), _alloc(a) {
+        : list(a) {
         for (size_type i = 0; i < n; ++i) push_back(value);
     }
     // [list.cons]/7 (#2440) — absent, `list(first, last)` fell to a
@@ -216,13 +223,12 @@ public:
     template<class InputIt>
     requires (!is_integral_v<InputIt>)
     list(InputIt first, InputIt last, const Allocator& a = Allocator())
-        : _sentinel(nullptr), _size(0), _alloc(a) {
+        : list(a) {
         for (; first != last; ++first) emplace_back(*first);
     }
     list(const list& other)
-        : _sentinel(nullptr), _size(0),
-          _alloc(allocator_traits<Allocator>::
-                 select_on_container_copy_construction(other._alloc)) {
+        : list(allocator_traits<Allocator>::
+               select_on_container_copy_construction(other._alloc)) {
         if (!other._sentinel) return;
         Node* n = other._sentinel->next;
         while (n != other._sentinel) {
@@ -236,7 +242,7 @@ public:
         other._size = 0;
     }
     list(initializer_list<T> il, const Allocator& a = Allocator())
-        : _sentinel(nullptr), _size(0), _alloc(a) {
+        : list(a) {
         const T* src = il.begin();
         size_type n = il.size();
         for (size_type i = 0; i < n; ++i) push_back(src[i]);
@@ -246,7 +252,7 @@ public:
             Node* cur = _sentinel->next;
             while (cur != _sentinel) {
                 Node* nx = cur->next;
-                delete cur;
+                _free(cur);
                 cur = nx;
             }
             delete _sentinel;
@@ -271,7 +277,7 @@ public:
             Node* cur = _sentinel->next;
             while (cur != _sentinel) {
                 Node* nx = cur->next;
-                delete cur;
+                _free(cur);
                 cur = nx;
             }
             delete _sentinel;
@@ -309,7 +315,7 @@ public:
     size_type size() const noexcept { return _size; }
     size_type max_size() const noexcept { return size_type(-1) / sizeof(Node); }
     void resize(size_type n) {
-        while (_size < n) push_back(T());
+        while (_size < n) emplace_back();
         while (_size > n) pop_back();
     }
     void resize(size_type n, const T& v) {
@@ -467,7 +473,7 @@ public:
         Node* cur = _sentinel->next;
         while (cur != _sentinel) {
             Node* nx = cur->next;
-            delete cur;
+            _free(cur);
             cur = nx;
         }
         _sentinel->next = _sentinel;

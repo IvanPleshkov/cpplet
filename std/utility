@@ -155,6 +155,10 @@ template<auto V> struct nontype_t_impl {};
 
 template<class... T> class tuple;
 
+// The tag of `pair`'s constructor for the maps: the mapped object is made in
+// place from any number of arguments.
+struct __mapped_in_place_t { explicit __mapped_in_place_t() = default; };
+
 // https://en.cppreference.com/w/cpp/utility/pair
 template<class T1, class T2>
 struct pair {
@@ -191,6 +195,11 @@ struct pair {
         requires (is_constructible_v<T1, U1> && is_constructible_v<T2, U2>)
     constexpr explicit(!is_convertible_v<U1, T1> || !is_convertible_v<U2, T2>)
     pair(pair<U1, U2>&& p) : first(static_cast<U1&&>(p.first)), second(static_cast<U2&&>(p.second)) {}
+    // `try_emplace(k, args...)` and `m[k]` of a map: `first` from `k`, `second`
+    // from `args...`, with no object between ([map.modifiers], [map.access]).
+    template<class K, class... Args>
+    constexpr pair(__mapped_in_place_t, K&& k, Args&&... args)
+        : first(static_cast<K&&>(k)), second(static_cast<Args&&>(args)...) {}
     // [pairs.pair]/17 `pair(piecewise_construct_t, tuple<A1...>,
     // tuple<A2...>)` is not declared yet (#1310): its delegation
     // `pair(a, b, index_sequence_for<A1...>{}, index_sequence_for<A2...>{})`

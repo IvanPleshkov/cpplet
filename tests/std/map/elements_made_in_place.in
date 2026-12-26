@@ -1,0 +1,131 @@
+// The element of a node-based container is made in place, once, from the arguments of the call:
+// `m[k]`, `try_emplace`, `emplace` and `resize(n)` need no move constructor, a list whose element type
+// has no default constructor is a list, and a container without elements holds no object of it.
+#include <deque>
+#include <forward_list>
+#include <list>
+#include <map>
+#include <unordered_map>
+#include <unordered_set>
+
+struct Fixed {
+    static inline int made = 0, gone = 0;
+    int a, b;
+    Fixed() : a(0), b(0) { ++made; }
+    Fixed(int x, int y) : a(x), b(y) { ++made; }
+    Fixed(const Fixed&) = delete;
+    Fixed& operator=(const Fixed&) = delete;
+    ~Fixed() { ++gone; }
+};
+bool alive(int n) { return Fixed::made - Fixed::gone == n; }
+
+struct NoDefault {
+    int v;
+    explicit NoDefault(int x) : v(x) {}
+    bool operator==(const NoDefault& o) const { return v == o.v; }
+};
+struct Hash {
+    std::size_t operator()(const NoDefault& n) const { return n.v; }
+};
+
+// Every constructor counts, and one of them throws.
+struct Counted {
+    static inline int live = 0, before_throw = 1000;
+    int v;
+    void count() { if (before_throw-- == 0) throw 7; ++live; }
+    Counted() : v(0) { count(); }
+    Counted(int x) : v(x) { count(); }
+    Counted(const Counted& o) : v(o.v) { count(); }
+    ~Counted() { --live; }
+    bool operator==(const Counted& o) const { return v == o.v; }
+};
+struct CountedHash {
+    std::size_t operator()(const Counted& c) const { return c.v; }
+};
+template <class F> bool throws_and_frees(int after, F f) {
+    const int live = Counted::live;
+    Counted::before_throw = after;
+    bool caught = false;
+    try { f(); } catch (int e) { caught = e == 7; }
+    Counted::before_throw = 1000;
+    return caught && Counted::live == live;
+}
+
+int main() {
+    {
+        std::map<int, Fixed> m;
+        m[3].a = 5;
+        if (m[3].a != 5 || Fixed::made != 1) return 50;
+        if (!m.try_emplace(4, 1, 2).second || m.try_emplace(4, 3, 3).second || Fixed::made != 2) return 51;
+        if (m.at(4).b != 2 || !alive(2)) return 52;
+    }
+    if (!alive(0)) return 53;
+    Fixed::made = Fixed::gone = 0;
+    {
+        std::unordered_map<int, Fixed> m;
+        m[3].a = 5;
+        if (m[3].a != 5 || Fixed::made != 1) return 54;
+        if (!m.try_emplace(4, 1, 2).second || m.try_emplace(4, 3, 3).second || Fixed::made != 2) return 55;
+        const int key = 9;
+        m[key].b = 1;
+        if (m.at(4).b != 2 || m.size() != 3 || !alive(3)) return 56;
+    }
+    if (!alive(0)) return 57;
+    Fixed::made = Fixed::gone = 0;
+    {
+        std::list<Fixed> l;
+        l.begin();
+        std::forward_list<Fixed> f;
+        f.before_begin();
+        if (Fixed::made != 0) return 58;
+        l.emplace_back(1, 2);
+        l.resize(3);
+        f.emplace_front(1, 2);
+        f.resize(2);
+        std::list<Fixed> two(2);
+        std::forward_list<Fixed> three(3);
+        if (Fixed::made != 10 || !alive(10)) return 59;
+        l.resize(1);
+        f.resize(1);
+        if (!alive(7) || l.front().b != 2 || f.front().b != 2) return 60;
+    }
+    if (!alive(0)) return 61;
+    Fixed::made = Fixed::gone = 0;
+    {
+        std::deque<Fixed> d(2);
+        d.resize(5);
+        d.emplace_back(1, 2);
+        if (Fixed::made != 6 || d.back().b != 2) return 62;
+        d.resize(1);
+        if (!alive(1)) return 63;
+    }
+    if (!alive(0)) return 64;
+
+    std::list<NoDefault> l;
+    l.push_back(NoDefault(4));
+    l.emplace_front(3);
+    if (l.size() != 2 || l.front().v != 3 || l.back().v != 4) return 65;
+    std::forward_list<NoDefault> f;
+    f.push_front(NoDefault(4));
+    f.insert_after(f.before_begin(), NoDefault(6));
+    if (f.front().v != 6) return 66;
+
+    std::unordered_set<NoDefault, Hash> s;
+    if (!s.emplace(1).second || s.emplace(1).second || !s.emplace(17).second || s.size() != 2) return 67;
+    std::unordered_multiset<NoDefault, Hash> ms;
+    if (ms.emplace(1)->v != 1 || ms.emplace(1)->v != 1 || ms.count(NoDefault(1)) != 2) return 68;
+
+    // An exception in a constructor of the container leaves no element behind.
+    const Counted c[] = {1, 2, 3};
+    std::list<Counted> cl(c, c + 3);
+    std::forward_list<Counted> cf(c, c + 3);
+    std::unordered_set<Counted, CountedHash> cs(c, c + 3);
+    if (!throws_and_frees(2, [&] { std::list<Counted> x(cl); })) return 69;
+    if (!throws_and_frees(2, [&] { std::list<Counted> x(3); })) return 70;
+    if (!throws_and_frees(2, [&] { std::list<Counted> x(c, c + 3); })) return 71;
+    if (!throws_and_frees(2, [&] { std::forward_list<Counted> x(cf); })) return 72;
+    if (!throws_and_frees(2, [&] { std::forward_list<Counted> x(c, c + 3); })) return 73;
+    if (!throws_and_frees(2, [&] { std::unordered_set<Counted, CountedHash> x(cs); })) return 74;
+    if (!throws_and_frees(2, [&] { std::unordered_set<Counted, CountedHash> x(c, c + 3); })) return 75;
+    return 42;
+}

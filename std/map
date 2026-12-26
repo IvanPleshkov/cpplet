@@ -125,13 +125,13 @@ public:
         auto pos = _tree.lower_bound(k);
         if (pos != _tree.end_node() && _tree.equivalent(k, _tree.key(pos)))
             return pair<iterator, bool>(iterator(pos), false);
-        return pair<iterator, bool>(iterator(_tree.emplace_before(pos, k, T(static_cast<Args&&>(args)...))), true);
+        return pair<iterator, bool>(iterator(_tree.emplace_before(pos, __mapped_in_place_t{}, k, static_cast<Args&&>(args)...)), true);
     }
     template<class... Args> pair<iterator, bool> try_emplace(Key&& k, Args&&... args) {
         auto pos = _tree.lower_bound(k);
         if (pos != _tree.end_node() && _tree.equivalent(k, _tree.key(pos)))
             return pair<iterator, bool>(iterator(pos), false);
-        return pair<iterator, bool>(iterator(_tree.emplace_before(pos, static_cast<Key&&>(k), T(static_cast<Args&&>(args)...))), true);
+        return pair<iterator, bool>(iterator(_tree.emplace_before(pos, __mapped_in_place_t{}, static_cast<Key&&>(k), static_cast<Args&&>(args)...)), true);
     }
     template<class... Args> iterator try_emplace(const_iterator, const Key& k, Args&&... args) {
         return try_emplace(k, static_cast<Args&&>(args)...).first;

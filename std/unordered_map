@@ -27,31 +27,11 @@ struct __umap_node {
     __umap_node<Key, T>* tprev;
     __umap_node<Key, T>* tnext;
 
-    __umap_node() : kv(), bnext(nullptr), tprev(nullptr), tnext(nullptr) {}
-    // #1246 — the element is CONSTRUCTED, never default-constructed
-    // and then assigned. Assigning rejects a mapped type whose
-    // assignment is deleted (or absent) but whose construction is
-    // fine, which real std never requires.
-    //
-    // #1265: the ctor would take the two halves and mem-initialise
-    // `kv(static_cast<K2&&>(k), static_cast<V2&&>(v))` — one single
-    // construction, exactly what real std does — but in a
-    // mem-initialiser (an ARGUMENT position) cpplet picks pair's
-    // non-template `pair(const T1&, const T2&)` over its forwarding
-    // `pair(U1&&, U2&&)`, so a move-only mapped type lowers to a
-    // Placeholder there (reproduces with no container: a plain struct
-    // with a `pair<int, unique_ptr<int>>` member, both a template and
-    // a non-template ctor). A one-argument mem-init from a pair
-    // rvalue has no such competing overload and DOES pick the move
-    // ctor, so the element is built by the caller (in a declaration,
-    // where cpplet resolves it correctly) and moved in here. Revert
-    // to the two-half ctor when #1265 closes — that also removes the
-    // one extra move this costs per emplace.
-    __umap_node(const pair<Key, T>& p)
-        : kv(p), bnext(nullptr), tprev(nullptr), tnext(nullptr) {}
-    __umap_node(pair<Key, T>&& p)
-        : kv(static_cast<pair<Key, T>&&>(p)),
-          bnext(nullptr), tprev(nullptr), tnext(nullptr) {}
+    // The element is made in place from the arguments of the inserting
+    // call ([unord.req]: Cpp17EmplaceConstructible), never assigned (#1246).
+    template<class... Args>
+    __umap_node(in_place_t, Args&&... args)
+        : kv(static_cast<Args&&>(args)...), bnext(nullptr), tprev(nullptr), tnext(nullptr) {}
 };
 template<class Key, class T>
 struct __umap_bucket {
@@ -171,7 +151,7 @@ class unordered_map {
         _buckets = new_buckets;
         _bcap = new_count;
     }
-    Node* _find_node(Key k) const {
+    Node* _find_node(const Key& k) const {
         if (!_buckets) return nullptr;
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
@@ -249,9 +229,7 @@ public:
     // allocator parameter.
     unordered_map(initializer_list<pair<Key, T>> il, size_type n = 0,
           const hasher& hf = hasher(), const key_equal& eql = key_equal())
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql),
-          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
-        if (n != 0) _rehash_to(n);
+        : unordered_map(n, hf, eql) {
         const pair<Key, T>* src = il.begin();
         size_t sz = il.size();
         for (size_t i = 0; i < sz; ++i) insert(src[i]);
@@ -264,9 +242,7 @@ public:
     template<class InputIt>
     unordered_map(InputIt first, InputIt last, size_type n = 0,
           const hasher& hf = hasher(), const key_equal& eql = key_equal())
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql),
-          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
-        if (n != 0) _rehash_to(n);
+        : unordered_map(n, hf, eql) {
         while (first != last) { insert(*first); ++first; }
     }
     // #338: buckets/nodes are owned through raw pointers with a
@@ -280,8 +256,8 @@ public:
     // (libstdc++'s `_Hashtable(&&)` likewise): the moved-from
     // container keeps a usable hasher.
     unordered_map(const unordered_map& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(other._hash), _eq(other._eq),
-          _head(nullptr), _tail(nullptr), _max_load_pct(other._max_load_pct) {
+        : unordered_map(0, other._hash, other._eq) {
+        _max_load_pct = other._max_load_pct;
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
             _emplace_el(p->kv);
         }
@@ -345,58 +321,46 @@ public:
     size_type size() const noexcept { return _size; }
     size_type max_size() const noexcept { return size_type(-1) / sizeof(Node); }
 
-    // operator[] inserts a default-constructed value if key missing.
-    T& operator[](Key k) {
-        _ensure();
-        size_t bi = _hash(k) % _bcap;
-        Node* n = _buckets[bi].head;
-        while (n) {
-            if (_eq(n->kv.first, k)) return n->kv.second;
-            n = n->bnext;
-        }
-        pair<Key, T> el(k, T());
-        Node* nn = new Node(static_cast<pair<Key, T>&&>(el));
-        nn->bnext = _buckets[bi].head;
-        _buckets[bi].head = nn;
-        _chain_push_back(nn);
-        ++_size;
-        if (_size * 100 > _max_load_pct * _bcap) {
-            _rehash_to(_bcap * 2);
-        }
-        return nn->kv.second;
+    // [unord.map.elem]: `try_emplace(k).first->second`.
+    T& operator[](const Key& k) {
+        size_t bi = 0;
+        Node* n = _probe(k, bi);
+        if (!n) n = _link(new Node(in_place, __mapped_in_place_t{}, k), bi).first._n;
+        return n->kv.second;
     }
-    T& at(Key k) {
+    T& operator[](Key&& k) {
+        size_t bi = 0;
+        Node* n = _probe(k, bi);
+        if (!n) n = _link(new Node(in_place, __mapped_in_place_t{}, static_cast<Key&&>(k)), bi).first._n;
+        return n->kv.second;
+    }
+    T& at(const Key& k) {
         Node* n = _find_node(k);
         if (!n) throw out_of_range("unordered_map::at");
         return n->kv.second;
     }
-    const T& at(Key k) const {
+    const T& at(const Key& k) const {
         Node* n = _find_node(k);
         if (!n) throw out_of_range("unordered_map::at");
         return n->kv.second;
     }
 
-    // Spec: `template<class... Args> emplace(Args&&...)` — the pack is
-    // used to build a `value_type`, which is then inserted. Both the
-    // `(K, V)` and the `(pair)` shapes route through the same
-    // `_emplace_el` core below.
-    //
-    // #1246 — nothing on the path is by value any more. A by-value
-    // `T` parameter demands a callable copy constructor, so a
-    // move-only mapped type (`unique_ptr`) could not be emplaced at
-    // all: the by-value parameter of every emplace/insert call site
-    // lowered to a Placeholder. The pack's own category now reaches
-    // the node's `pair<Key, T>` — an rvalue MOVES in, an lvalue still
-    // copies — and the node CONSTRUCTS its element instead of
-    // default-constructing it and assigning.
+    // [unord.req] `a.emplace(args)`: the node makes its element in place from
+    // the arguments, and goes away again where the key is there already.
     template<class... Args>
     pair<iterator, bool> emplace(Args&&... args) {
-        pair<Key, T> el(static_cast<Args&&>(args)...);
-        return _emplace_el(static_cast<pair<Key, T>&&>(el));
+        Node* nn = new Node(in_place, static_cast<Args&&>(args)...);
+        size_t bi = 0;
+        Node* n = nullptr;
+        try {
+            n = _probe(nn->kv.first, bi);
+        } catch (...) { delete nn; throw; }
+        if (!n) return _link(nn, bi);
+        delete nn;
+        return _found(n);
     }
     // The core. `_link` files an already-built node; the two
-    // `_emplace_el` arms build it from the element by copy / by move —
-    // never by assignment (#1246).
+    // `_emplace_el` arms make it from an element by copy / by move.
     Node* _probe(const Key& k, size_t& bi) {
         _ensure();
         bi = _hash(k) % _bcap;
@@ -430,40 +394,31 @@ public:
         size_t bi = 0;
         Node* n = _probe(el.first, bi);
         if (n) return _found(n);
-        return _link(new Node(el), bi);
+        return _link(new Node(in_place, el), bi);
     }
     pair<iterator, bool> _emplace_el(pair<Key, T>&& el) {
         size_t bi = 0;
         Node* n = _probe(el.first, bi);
         if (n) return _found(n);
-        return _link(new Node(static_cast<pair<Key, T>&&>(el)), bi);
-    }
-    // The halves entry, for the sites that hold `k` and `v` apart
-    // (try_emplace / insert_or_assign / operator[]): the element is
-    // built HERE, in a declaration, because a mem-initialiser cannot
-    // build it (#1265 — see __umap_node).
-    template<class K2, class V2>
-    pair<iterator, bool> _emplace_kv(K2&& k, V2&& v) {
-        pair<Key, T> el(static_cast<K2&&>(k), static_cast<V2&&>(v));
-        return _emplace_el(static_cast<pair<Key, T>&&>(el));
+        return _link(new Node(in_place, static_cast<pair<Key, T>&&>(el)), bi);
     }
     // https://en.cppreference.com/w/cpp/container/unordered_map/try_emplace
-    // #1246 — unlike `emplace`, the mapped value is constructed ONLY
-    // when the key is absent, and the key is never consumed on the
-    // already-present path.
+    // Unlike `emplace`, nothing is made and the key is not moved from
+    // where the key is there already.
     template<class... Args>
     pair<iterator, bool> try_emplace(const Key& k, Args&&... args) {
-        Node* n = _find_node(k);
-        if (n) {
-            pair<iterator, bool> r;
-            r.first = _make_it(n);
-            r.second = false;
-            return r;
-        }
-        // `T(pack...)` and not `T v(pack...)`: with an EMPTY pack the
-        // latter is a function declaration ([dcl.ambig.res]) and cpplet
-        // lowers it to an `empty paren-expr` Placeholder.
-        return _emplace_kv(k, T(static_cast<Args&&>(args)...));
+        size_t bi = 0;
+        Node* n = _probe(k, bi);
+        if (n) return _found(n);
+        return _link(new Node(in_place, __mapped_in_place_t{}, k, static_cast<Args&&>(args)...), bi);
+    }
+    template<class... Args>
+    pair<iterator, bool> try_emplace(Key&& k, Args&&... args) {
+        size_t bi = 0;
+        Node* n = _probe(k, bi);
+        if (n) return _found(n);
+        return _link(new Node(in_place, __mapped_in_place_t{}, static_cast<Key&&>(k),
+                              static_cast<Args&&>(args)...), bi);
     }
     pair<iterator, bool> insert(const pair<Key, T>& p) {
         return _emplace_el(p);
@@ -498,18 +453,14 @@ public:
     // note is gone with it.
     template<class M>
     pair<iterator, bool> insert_or_assign(const Key& k, M&& v) {
-        Node* n = _find_node(k);
-        if (n) {
-            n->kv.second = static_cast<M&&>(v);
-            pair<iterator, bool> r;
-            r.first = _make_it(n);
-            r.second = false;
-            return r;
-        }
-        return _emplace_kv(k, static_cast<M&&>(v));
+        size_t bi = 0;
+        Node* n = _probe(k, bi);
+        if (!n) return _link(new Node(in_place, k, static_cast<M&&>(v)), bi);
+        n->kv.second = static_cast<M&&>(v);
+        return _found(n);
     }
 
-    size_type erase(Key k) {
+    size_type erase(const Key& k) {
         if (!_buckets) return 0;
         size_t bi = _hash(k) % _bcap;
         Node** link = &_buckets[bi].head;
@@ -575,10 +526,10 @@ public:
     hasher hash_function() const { return _hash; }
     key_equal key_eq() const { return _eq; }
 
-    iterator find(Key k) { return _make_it(_find_node(k)); }
-    const_iterator find(Key k) const { return _make_it(_find_node(k)); }
-    size_type count(Key k) const { return _find_node(k) != nullptr ? 1 : 0; }
-    bool contains(Key k) const { return _find_node(k) != nullptr; }
+    iterator find(const Key& k) { return _make_it(_find_node(k)); }
+    const_iterator find(const Key& k) const { return _make_it(_find_node(k)); }
+    size_type count(const Key& k) const { return _find_node(k) != nullptr ? 1 : 0; }
+    bool contains(const Key& k) const { return _find_node(k) != nullptr; }
 
     size_type bucket_count() const noexcept { return _bcap; }
     size_type bucket_size(size_type bi) const {
@@ -588,7 +539,7 @@ public:
         while (p) { ++n; p = p->bnext; }
         return n;
     }
-    size_type bucket(Key k) const {
+    size_type bucket(const Key& k) const {
         if (!_buckets) return 0;
         return _hash(k) % _bcap;
     }
@@ -716,9 +667,7 @@ public:
     // allocator parameter.
     unordered_multimap(initializer_list<pair<Key, T>> il, size_type n = 0,
           const hasher& hf = hasher(), const key_equal& eql = key_equal())
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql),
-          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
-        if (n != 0) _rehash_to(n);
+        : unordered_multimap(n, hf, eql) {
         const pair<Key, T>* src = il.begin();
         size_t sz = il.size();
         for (size_t i = 0; i < sz; ++i) insert(src[i]);
@@ -731,9 +680,7 @@ public:
     template<class InputIt>
     unordered_multimap(InputIt first, InputIt last, size_type n = 0,
           const hasher& hf = hasher(), const key_equal& eql = key_equal())
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql),
-          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
-        if (n != 0) _rehash_to(n);
+        : unordered_multimap(n, hf, eql) {
         while (first != last) { insert(*first); ++first; }
     }
     // #338: same raw-owning shape as unordered_map — user copy/move
@@ -746,8 +693,8 @@ public:
     // (libstdc++'s `_Hashtable(&&)` likewise): the moved-from
     // container keeps a usable hasher.
     unordered_multimap(const unordered_multimap& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(other._hash), _eq(other._eq),
-          _head(nullptr), _tail(nullptr), _max_load_pct(other._max_load_pct) {
+        : unordered_multimap(0, other._hash, other._eq) {
+        _max_load_pct = other._max_load_pct;
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
             _emplace_el(p->kv);
         }
@@ -806,36 +753,27 @@ public:
     [[nodiscard]] bool empty() const noexcept { return _size == 0; }
     size_type size() const noexcept { return _size; }
 
-    // ALWAYS inserts a new entry (duplicates allowed). Same variadic
-    // shape as unordered_map::emplace: build a value_type from the
-    // pack, then hand it to the `_emplace_el` core.
-    //
-    // #1246 — nothing on the path is by value, exactly like
-    // unordered_map's: the by-value `(Key k, T v)` core and the
-    // by-value `insert(pair<Key, T> p)` this used to have demanded a
-    // callable copy constructor, so a move-only mapped type could not
-    // be emplaced here either, and the node CONSTRUCTS its element
-    // instead of default-constructing it and assigning.
+    // ALWAYS inserts a new entry (duplicates allowed), made in place from
+    // the arguments.
     template<class... Args>
     iterator emplace(Args&&... args) {
-        pair<Key, T> el(static_cast<Args&&>(args)...);
-        return _emplace_el(static_cast<pair<Key, T>&&>(el));
+        _ensure();
+        Node* nn = new Node(in_place, static_cast<Args&&>(args)...);
+        size_t bi = 0;
+        try {
+            bi = _hash(nn->kv.first) % _bcap;
+        } catch (...) { delete nn; throw; }
+        return _link(nn, bi);
     }
     iterator _emplace_el(const pair<Key, T>& el) {
         _ensure();
-        return _link(new Node(el), _hash(el.first) % _bcap);
+        size_t bi = _hash(el.first) % _bcap;
+        return _link(new Node(in_place, el), bi);
     }
     iterator _emplace_el(pair<Key, T>&& el) {
         _ensure();
         size_t bi = _hash(el.first) % _bcap;
-        return _link(new Node(static_cast<pair<Key, T>&&>(el)), bi);
-    }
-    // The halves entry — the element is built HERE, in a declaration,
-    // because a mem-initialiser cannot build it (#1265).
-    template<class K2, class V2>
-    iterator _emplace_kv(K2&& k, V2&& v) {
-        pair<Key, T> el(static_cast<K2&&>(k), static_cast<V2&&>(v));
-        return _emplace_el(static_cast<pair<Key, T>&&>(el));
+        return _link(new Node(in_place, static_cast<pair<Key, T>&&>(el)), bi);
     }
     iterator _link(Node* nn, size_t bi) {
         nn->bnext = _buckets[bi].head;
@@ -855,7 +793,8 @@ public:
         return _emplace_el(static_cast<pair<Key, T>&&>(p));
     }
 
-    // erase(key) removes ALL occurrences with that key.
+    // erase(key) removes ALL occurrences with that key. By value: `k` may be
+    // the key of an element that goes.
     size_type erase(Key k) {
         if (!_buckets) return 0;
         size_t bi = _hash(k) % _bcap;
@@ -912,16 +851,16 @@ public:
         _size = 0;
     }
 
-    Node* _find_node(Key k) const {
+    Node* _find_node(const Key& k) const {
         if (!_buckets) return nullptr;
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
         while (n) { if (_eq(n->kv.first, k)) return n; n = n->bnext; }
         return nullptr;
     }
-    iterator find(Key k) { return _make_it(_find_node(k)); }
-    const_iterator find(Key k) const { return _make_it(_find_node(k)); }
-    size_type count(Key k) const {
+    iterator find(const Key& k) { return _make_it(_find_node(k)); }
+    const_iterator find(const Key& k) const { return _make_it(_find_node(k)); }
+    size_type count(const Key& k) const {
         if (!_buckets) return 0;
         size_t bi = _hash(k) % _bcap;
         size_type c = 0;
@@ -929,7 +868,7 @@ public:
         while (n) { if (_eq(n->kv.first, k)) ++c; n = n->bnext; }
         return c;
     }
-    bool contains(Key k) const { return _find_node(k) != nullptr; }
+    bool contains(const Key& k) const { return _find_node(k) != nullptr; }
     size_type bucket_count() const noexcept { return _bcap; }
     // [unord.multimap.overview] / [unord.multiset.overview]
     // observers, as the unique-key containers have them.

@@ -19,6 +19,8 @@ struct __uset_node {
     __uset_node<Key>* next;
     __uset_node(const Key& v, __uset_node<Key>* n) : value(v), next(n) {}
     __uset_node(Key&& v, __uset_node<Key>* n) : value(static_cast<Key&&>(v)), next(n) {}
+    template<class... Args>
+    __uset_node(in_place_t, Args&&... args) : value(static_cast<Args&&>(args)...), next(nullptr) {}
 };
 template<class Key>
 struct __uset_bucket {
@@ -101,7 +103,7 @@ class unordered_set {
             for (size_t i = 0; i < 16; ++i) _buckets[i].head = nullptr;
         }
     }
-    size_t _bucket_of(Key k) const {
+    size_t _bucket_of(const Key& k) const {
         return _hash(k) % _bcap;
     }
     void _rehash_to(size_t new_count) {
@@ -172,8 +174,7 @@ public:
     }
     unordered_set(initializer_list<Key> il, size_type n = 0,
           const hasher& hf = hasher(), const key_equal& eql = key_equal())
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql), _max_load_pct(0) {
-        if (n != 0) _rehash_to(n);
+        : unordered_set(n, hf, eql) {
         const Key* src = il.begin();
         size_t sz = il.size();
         for (size_t i = 0; i < sz; ++i) insert(src[i]);
@@ -181,8 +182,7 @@ public:
     template<class InputIt>
     unordered_set(InputIt first, InputIt last, size_type n = 0,
           const hasher& hf = hasher(), const key_equal& eql = key_equal())
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql), _max_load_pct(0) {
-        if (n != 0) _rehash_to(n);
+        : unordered_set(n, hf, eql) {
         while (first != last) { insert(*first); ++first; }
     }
     // #338: buckets/nodes are owned through raw pointers with a
@@ -196,7 +196,8 @@ public:
     // (libstdc++'s `_Hashtable(&&)` likewise): the moved-from
     // container keeps a usable hasher.
     unordered_set(const unordered_set& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(other._hash), _eq(other._eq), _max_load_pct(other._max_load_pct) {
+        : unordered_set(0, other._hash, other._eq) {
+        _max_load_pct = other._max_load_pct;
         for (size_t bi = 0; bi < other._bcap; ++bi) {
             for (const Node* n = other._buckets[bi].head; n != nullptr; n = n->next) {
                 insert(n->value);
@@ -285,7 +286,11 @@ public:
             }
             n = n->next;
         }
-        Node* nn = new Node(static_cast<U&&>(v), _buckets[bi].head);
+        return _link(new Node(static_cast<U&&>(v), nullptr), bi);
+    }
+    // File an already-built node, whose value is not there yet.
+    pair<iterator, bool> _link(Node* nn, size_t bi) {
+        nn->next = _buckets[bi].head;
         _buckets[bi].head = nn;
         ++_size;
         // Rehash if load factor exceeded (integer compare:
@@ -298,6 +303,26 @@ public:
         r.first = _make_it(bi, nn);
         r.second = true;
         return r;
+    }
+    // [unord.req] `a.emplace(args)`: the node makes its value in place from the
+    // arguments, and goes away again where an equal one is there already.
+    template<class... Args> pair<iterator, bool> emplace(Args&&... args) {
+        Node* nn = new Node(in_place, static_cast<Args&&>(args)...);
+        pair<iterator, bool> r;
+        size_t bi = 0;
+        try {
+            _ensure();
+            bi = _hash(nn->value) % _bcap;
+            for (Node* n = _buckets[bi].head; n; n = n->next) {
+                if (_eq(n->value, nn->value)) {
+                    r.first = _make_it(bi, n);
+                    r.second = false;
+                    delete nn;
+                    return r;
+                }
+            }
+        } catch (...) { delete nn; throw; }
+        return _link(nn, bi);
     }
     pair<iterator, bool> insert(const Key& v) { return _insert(v); }
     pair<iterator, bool> insert(Key&& v) { return _insert(static_cast<Key&&>(v)); }
@@ -314,7 +339,7 @@ public:
         for (size_t i = 0; i < n; ++i) insert(src[i]);
     }
 
-    size_type erase(Key k) {
+    size_type erase(const Key& k) {
         if (!_buckets) return 0;
         size_t bi = _hash(k) % _bcap;
         Node** link = &_buckets[bi].head;
@@ -351,7 +376,7 @@ public:
     hasher hash_function() const { return _hash; }
     key_equal key_eq() const { return _eq; }
 
-    iterator find(Key k) {
+    iterator find(const Key& k) {
         _ensure();
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
@@ -361,9 +386,9 @@ public:
         }
         return end();
     }
-    const_iterator find(Key k) const { return const_cast<unordered_set*>(this)->find(k); }
-    size_type count(Key k) const { return find(k) != end() ? 1 : 0; }
-    bool contains(Key k) const { return find(k) != end(); }
+    const_iterator find(const Key& k) const { return const_cast<unordered_set*>(this)->find(k); }
+    size_type count(const Key& k) const { return find(k) != end() ? 1 : 0; }
+    bool contains(const Key& k) const { return find(k) != end(); }
 
     size_type bucket_count() const noexcept { return _bcap; }
     size_type bucket_size(size_type bi) const {
@@ -373,7 +398,7 @@ public:
         while (p) { ++n; p = p->next; }
         return n;
     }
-    size_type bucket(Key k) const {
+    size_type bucket(const Key& k) const {
         if (!_buckets) return 0;
         return _hash(k) % _bcap;
     }
@@ -514,8 +539,7 @@ public:
     // #925, same omission as unordered_map/unordered_multimap.
     unordered_multiset(initializer_list<Key> il, size_type n = 0,
           const hasher& hf = hasher(), const key_equal& eql = key_equal())
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql), _max_load_pct(0) {
-        if (n != 0) _rehash_to(n);
+        : unordered_multiset(n, hf, eql) {
         const Key* src = il.begin();
         size_t sz = il.size();
         for (size_t i = 0; i < sz; ++i) insert(src[i]);
@@ -523,8 +547,7 @@ public:
     template<class InputIt>
     unordered_multiset(InputIt first, InputIt last, size_type n = 0,
           const hasher& hf = hasher(), const key_equal& eql = key_equal())
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql), _max_load_pct(0) {
-        if (n != 0) _rehash_to(n);
+        : unordered_multiset(n, hf, eql) {
         while (first != last) { insert(*first); ++first; }
     }
     // #338: same raw-owning shape as unordered_set — user copy/move
@@ -537,7 +560,8 @@ public:
     // (libstdc++'s `_Hashtable(&&)` likewise): the moved-from
     // container keeps a usable hasher.
     unordered_multiset(const unordered_multiset& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(other._hash), _eq(other._eq), _max_load_pct(other._max_load_pct) {
+        : unordered_multiset(0, other._hash, other._eq) {
+        _max_load_pct = other._max_load_pct;
         for (size_t bi = 0; bi < other._bcap; ++bi) {
             for (const Node* n = other._buckets[bi].head; n != nullptr; n = n->next) {
                 insert(n->value);
@@ -610,7 +634,10 @@ public:
     template<class U> iterator _insert(U&& v) {
         _ensure();
         size_t bi = _hash(v) % _bcap;
-        Node* nn = new Node(static_cast<U&&>(v), _buckets[bi].head);
+        return _link(new Node(static_cast<U&&>(v), nullptr), bi);
+    }
+    iterator _link(Node* nn, size_t bi) {
+        nn->next = _buckets[bi].head;
         _buckets[bi].head = nn;
         ++_size;
         if (_size * 100 > _max_load_pct * _bcap) {
@@ -619,12 +646,22 @@ public:
         }
         return _make_it(bi, nn);
     }
+    // [unord.req] `a.emplace(args)`: made in place from the arguments.
+    template<class... Args> iterator emplace(Args&&... args) {
+        Node* nn = new Node(in_place, static_cast<Args&&>(args)...);
+        size_t bi = 0;
+        try {
+            _ensure();
+            bi = _hash(nn->value) % _bcap;
+        } catch (...) { delete nn; throw; }
+        return _link(nn, bi);
+    }
 
     iterator insert(const Key& v) { return _insert(v); }
     iterator insert(Key&& v) { return _insert(static_cast<Key&&>(v)); }
 
     // count returns the actual multiplicity.
-    size_type count(Key k) const {
+    size_type count(const Key& k) const {
         if (!_buckets) return 0;
         size_t bi = _hash(k) % _bcap;
         size_type c = 0;
@@ -632,9 +669,9 @@ public:
         while (n) { if (_eq(n->value, k)) ++c; n = n->next; }
         return c;
     }
-    bool contains(Key k) const { return count(k) > 0; }
+    bool contains(const Key& k) const { return count(k) > 0; }
 
-    iterator find(Key k) {
+    iterator find(const Key& k) {
         _ensure();
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
