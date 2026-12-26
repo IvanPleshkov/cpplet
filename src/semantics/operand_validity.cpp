@@ -51,7 +51,7 @@ struct TypeView {
 struct Operand {
     NodePtr type;                // `T&` or `T&&`; null when it is not known
     TypeView view;
-    bool zero = false;           // `0`: a null pointer constant too
+    const Node* zero = nullptr;  // `0`: a null pointer constant too
     bool literal = false;
     bool string = false;         // a string literal, which initialises an array too
     bool prvalue = false;
@@ -586,7 +586,7 @@ private:
         out.literal = bare.kind == NodeKind::IntegerLit || bare.kind == NodeKind::FloatLit
             || bare.kind == NodeKind::CharLit || bare.kind == NodeKind::BoolLit
             || bare.kind == NodeKind::NullPtrLit;
-        out.zero = ast_helpers::is_zero_literal(bare);
+        out.zero = ast_helpers::is_zero_literal(bare) ? &bare : nullptr;
         if (out.zero) {
             NodePtr type = infer_type(bare, st_, scope_, registry_);
             if (!type || type->kind == NodeKind::ReferenceType) return out;
@@ -699,6 +699,12 @@ private:
                     && to.ref == TypeView::None && constructs_of_prvalues(*bound, *to.named, {&source}, {true}, st_, scope_));
             return undecided ? std::nullopt : std::optional<bool>(made);
         };
+        if (from.zero && to.kind == Kind::Class && !(to.ref == TypeView::LValue && !to.is_const)) {
+            // (A reference is bound to an object that no `explicit` constructor makes, [over.match.ref].)
+            const std::optional<bool> made = constructs_of_zero(*bound, *to.named, *from.zero, st_, scope_,
+                                                                copy || to.ref != TypeView::None);
+            if (made) return made;
+        }
         const std::optional<bool> made = made_from(*with_bound_name(*from.type, from.view));
         if (made != false || !from.zero) return made;
         auto null = std::make_unique<Node>();

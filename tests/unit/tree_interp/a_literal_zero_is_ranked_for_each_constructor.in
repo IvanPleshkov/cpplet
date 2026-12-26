@@ -1,0 +1,48 @@
+// `0` is an `int` and a null pointer constant: a constructor that takes a `long` and one that takes a pointer
+// tie for it ([over.ics.rank]/4), and a deleted one that takes it best is the one that is chosen.
+template <class T> T&& dv() noexcept;
+struct Tie { Tie(const char*); Tie(long); };
+struct DeletedNumber { DeletedNumber(const char*); DeletedNumber(int) = delete; };
+struct Number { Number(const char*); Number(int); };
+struct Pointer { Pointer(const char*); };
+struct TwoPointers { TwoPointers(int*); TwoPointers(void (*)()); };
+struct Null { Null(const char*); Null(decltype(nullptr)); };
+struct Member { Member(int Tie::*); Member(long); };
+struct Dots { Dots(const char*); Dots(long); Dots(...); };
+struct Explicit { Explicit(const char*); explicit Explicit(long); };
+struct Assigned { Assigned(const char*); Assigned(long); Assigned& operator=(long); };
+struct Rvalue { Rvalue(long&&); Rvalue(const long&); };
+template <class T> struct Q { static void f(T); static void g(const T&); static void h(T&&); };
+
+template <class T> concept Cast = requires { T(0); };
+template <class T> concept Static = requires { static_cast<T>(0); };
+template <class T> concept New = requires { new T(0); };
+template <class T> concept Assign = requires { dv<T&>() = 0; };
+template <class T> concept ByValue = requires { Q<T>::f(0); };
+template <class T> concept ByConst = requires { Q<T>::g(0); };
+template <class T> concept ByRvalue = requires { Q<T>::h(0); };
+template <class T> concept Conditional = requires(bool b) { b ? dv<T>() : 0; };
+template <class T> constexpr int each = Cast<T> + Static<T> + New<T> + Assign<T> + ByValue<T> + ByConst<T> + ByRvalue<T>
+    + Conditional<T>;
+template <class T> concept Long = requires { T(0L); };
+template <class T> concept One = requires { dv<T&>() = 1; Q<T>::g(1); T(1); };
+template <class T> concept Nullptr = requires { dv<T&>() = nullptr; Q<T>::g(nullptr); T(nullptr); };
+
+int main() {
+    if (each<Tie> != 0) return 50;
+    if (each<DeletedNumber> != 0) return 51;
+    if (each<Number> != 8) return 52;
+    if (each<Pointer> != 8) return 53;
+    if (each<TwoPointers> != 0) return 54;
+    if (each<Null> != 0) return 55;
+    if (each<Member> != 0) return 56;
+    if (each<Dots> != 0) return 57;
+    if (Cast<Explicit> || Static<Explicit> || New<Explicit>) return 58;
+    if (!Assign<Explicit> || !ByValue<Explicit> || !ByConst<Explicit> || !ByRvalue<Explicit>) return 59;
+    if (!Assign<Assigned> || ByValue<Assigned>) return 60;
+    if (!Long<Tie> || Long<DeletedNumber> || !Long<Pointer>) return 61;
+    if (!One<Tie> || One<DeletedNumber> || One<Pointer> || !One<Number>) return 62;
+    if (!Nullptr<Tie> || !Nullptr<DeletedNumber> || Nullptr<TwoPointers> || !Nullptr<Null>) return 63;
+    if (each<Rvalue> != 8 || !One<Rvalue> || !__is_convertible(int, Rvalue)) return 64;
+    return 42;
+}

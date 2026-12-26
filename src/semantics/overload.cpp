@@ -12610,7 +12610,7 @@ ConstructorChoice choose_constructor(const Node& type, const Declaration& cls,
                                      const std::vector<const Declaration*>& declared,
                                      const std::vector<const Node*>& arg_types, SymbolTable& st,
                                      const Scope* scope, bool copy_init, bool* undecided,
-                                     const std::vector<bool>* prvalues = nullptr);
+                                     const std::vector<bool>* prvalues = nullptr, const Node* zero = nullptr);
 std::optional<bool> parameter_initialised(const Node& type, const Scope* type_scope, const Node& arg,
                                           SymbolTable& st, const Scope* scope);
 bool takes_a_deleted_copy(const Declaration& d, const std::vector<const Node*>& args,
@@ -30869,6 +30869,10 @@ bool may_name_a_function(const Node& t, SymbolTable& st, const Scope* scope) {
             && !class_decl_for_type(*peel_ref_cv(t).core, st, scope, st.instance_registry()));
 }
 
+bool names_a_pointer_to_member(const Node& type, SymbolTable& st, const Scope* scope) {
+    return scalar_family(ast_helpers::peel_cv(&type), st, scope).kind == ScalarFamily::Member;
+}
+
 // The template argument `value` is no converted constant expression of the type `type` of its parameter
 // ([temp.arg.nontype]/1, [expr.const]/18): `0` for a pointer, `nullptr` or `2.5` for an `int`, `300` for a `char`.
 bool constant_does_not_convert(const Node& value, const Node& type, SymbolTable& st, const Scope* scope,
@@ -31408,14 +31412,15 @@ bool takes_one_pack(const Declaration& d) {
 // candidate, but one that is `refused` by a proof of its own, is of a type it models, and no
 // argument is more than its type says (a null pointer constant, a string literal, a bit-field).
 // `reads_it`: is the constraint of a function, not one of sizes alone, known to hold and to order nothing?
+// `zeros`: a `0` is ranked as what it is, a number and a null pointer constant.
 bool ranker_models_the_call(const std::vector<const Declaration*>& functions, const std::vector<const Node*>& args,
                             const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope,
                             const std::function<bool(const Declaration*)>& refused, bool members = false,
-                            const std::function<bool(const Declaration&)>& reads_it = {}) {
+                            const std::function<bool(const Declaration&)>& reads_it = {}, bool zeros = false) {
     for (std::size_t i = 0; i < args.size(); ++i) {
         const Node* a = args[i];
         while (a->kind == NodeKind::ParenExpr && !a->children.empty() && a->children[0]) a = a->children[0].get();
-        const bool number = (a->kind == NodeKind::IntegerLit && !ast_helpers::is_zero_literal(*a))
+        const bool number = (a->kind == NodeKind::IntegerLit && (zeros || !ast_helpers::is_zero_literal(*a)))
             || a->kind == NodeKind::FloatLit || a->kind == NodeKind::CharLit || a->kind == NodeKind::BoolLit;
         if (!number && a->kind != NodeKind::NameRef && a->kind != NodeKind::NamedCast && a->kind != NodeKind::CastExpr
             && !calls_a_spelled_type(*a, st, scope)) return false;
@@ -31564,7 +31569,7 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
                                      const std::vector<const Declaration*>& declared,
                                      const std::vector<const Node*>& arg_types, SymbolTable& st,
                                      const Scope* scope, bool copy_init, bool* undecided,
-                                     const std::vector<bool>* prvalues) {
+                                     const std::vector<bool>* prvalues, const Node* zero) {
     using Result = ConstructorChoice::Result;
     const InstanceRegistry* const registry = st.instance_registry();
     const Scope* const body = probe_class_body_scope(cls);
@@ -31579,8 +31584,10 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
     for (const Node* a : arg_types) {
         if (!a || tree_has_dependent_name_ref(*a)) return {};
         expressions.push_back(probe_argument_expression(*a));
-        arguments.push_back(expressions.back().get());
         types.push_back(deep_copy(*expressions.back()->children[0]));
+        // `zero`: the one argument is this `0`, a null pointer constant too ([conv.ptr]/1).
+        if (zero) expressions.back() = deep_copy(*ast_helpers::peel_parens(zero));
+        arguments.push_back(expressions.back().get());
         // `prvalues`: `X()`, which makes a parameter `X` in place ([dcl.init.general]/16.6.1), and
         // no `X&&`, which is moved to it.
         if (prvalues && (*prvalues)[types.size() - 1] && class_of(*types.back(), scope)) {
@@ -31750,9 +31757,18 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
         return out;
     }
     UnevaluatedOperandScope unevaluated(scope);
-    if (!ranker_models_the_call(candidates, arguments, types, st, scope, [&](const Declaration* d) {
-            return deduction_provably_fails(st, *d, arguments, types, scope)
-                || candidate_refused_by_proof(st, d, arguments, types, candidates, scope); }, /*members=*/true)) return {};
+    const auto takes_nothing = [&](const Declaration* d) {
+        return deduction_provably_fails(st, *d, arguments, types, scope)
+            || candidate_refused_by_proof(st, d, arguments, types, candidates, scope);
+    };
+    // Two that take a value of no class equally well, or a deleted one that takes it best.
+    if (!from && call_ties(st, candidates, nullptr, arguments, types, scope, takes_nothing, nullptr,
+                           [](const Declaration* d) { return d->is_deleted; })) {
+        out.result = Result::Refused;
+        return out;
+    }
+    if (!ranker_models_the_call(candidates, arguments, types, st, scope, takes_nothing, /*members=*/true,
+                                /*reads_it=*/{}, /*zeros=*/zero != nullptr)) return {};
     PickProbe probe;
     out.pick = pick_best(candidates, arguments, st, scope, nullptr, registry, &probe);
     // The ranker is generous with a constructor that nothing competes with.
@@ -31902,13 +31918,23 @@ namespace {
 std::optional<bool> parameter_initialised(const Node& type, const Scope* type_scope, const Node& arg,
                                           SymbolTable& st, const Scope* scope) {
     const InstanceRegistry* const registry = st.instance_registry();
-    if (tree_has_dependent_name_ref(type) || named_shape(type, st, type_scope).is_ref) return std::nullopt;
-    const Declaration* const cls = class_decl_for_type(*ast_helpers::peel_cv(&type), st, type_scope, registry);
+    if (tree_has_dependent_name_ref(type)) return std::nullopt;
+    const RefCvShape shape = named_shape(type, st, type_scope);
+    if (shape.is_ref && (!shape.core || (!shape.is_rvalue_ref && !shape.is_const))) return std::nullopt;
+    const Declaration* const cls = class_decl_for_type(shape.is_ref ? *shape.core : *ast_helpers::peel_cv(&type), st,
+                                                       type_scope, registry);
     if (!cls || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl
         || constructor_may_be_accessible(*cls, st, scope)) return std::nullopt;
     bool prvalue = false, waits = false;
+    if (ast_helpers::is_zero_literal(arg)) return constructs_of_zero(type, *cls, arg, st, scope, /*copy_init=*/true);
     const NodePtr source = probed_operand_type(arg, st, scope, &prvalue);
     if (!source) return std::nullopt;
+    // Of a number an object is made that a reference to the class is bound to, too.
+    if (shape.is_ref) {
+        const Node* const from = peel_type_alias_chain(&strip_cv_ref(*source), st, scope, registry);
+        return from && (from->kind == NodeKind::BuiltinType || from->kind == NodeKind::PointerType)
+            ? parameter_initialised(*shape.core, type_scope, arg, st, scope) : std::nullopt;
+    }
     if (prvalue && class_decl_for_type(strip_cv_ref(*source), st, scope, registry) == cls) return true;
     auto constructors = class_constructor_candidates(*cls, &st);
     drop_inherited_ctors_hidden_by_own(constructors, *cls, st, 1,
@@ -33492,8 +33518,14 @@ ArgumentSequence argument_sequence(const Node& arg, const Node& at, const Node& 
     if (zero || names_nullptr_type(*peel_ref_cv(at).core, st, scope)) {
         const bool null = !zero || names_nullptr_type(*to, st, param_scope)
             || null_pointer_constant_for(arg, pt, st, param_scope, registry);
-        out.standard = sequence_from_result(null ? *nullptr_t_builtin_node() : at, pt, st, scope, param_scope);
-        if (null && zero) out.standard.rank = kRankConversion;   // [conv.ptr]/1
+        const Node* const target = peel_type_alias_chain(&pt, st, param_scope, registry);
+        if (null && target && names_a_pointer_to_member(*ast_helpers::peel_cv(target), st, param_scope)) {
+            out.standard.state = StandardSequence::State::Viable;   // [conv.mem]/1
+            out.standard.identity = false;
+        } else {
+            out.standard = sequence_from_result(null ? *nullptr_t_builtin_node() : at, pt, st, scope, param_scope);
+        }
+        if (null && (zero || !out.standard.identity)) out.standard.rank = kRankConversion;   // [conv.ptr]/1
         out.null_pointer = null && out.standard.rank == kRankConversion;
         if (out.standard.state == StandardSequence::State::Viable) return out;
         out.standard = {};
@@ -33708,7 +33740,7 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
                     const Scope* scope, const std::function<bool(const CallCandidate&)>& refused,
                     const ObjectArg* receiver, const std::function<bool(const Declaration*)>& barred,
                     RankedCandidates* ranked = nullptr) {
-    if (functions.size() < (ranked ? 1 : 2) || args.empty()) return false;
+    if (functions.size() < (ranked || barred ? 1 : 2) || args.empty()) return false;
     std::vector<const Node*> integral;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::optional<TypeShape> shape = arg_types[i]
@@ -33729,15 +33761,15 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
         std::vector<const Node*> given = args;   // to the parameters that are written
         if (c.reversed) std::reverse(given.begin(), given.end());
         if (c.of_object) given.erase(given.begin());
-        const bool ellipsis = (receiver || callee) && !d->is_template && decl_has_c_ellipsis(*d)
-            && !param_list_has_pack(*d);
+        const bool object_known = receiver || callee || semantics::is_ctor_node(*d->ast_node);
+        const bool ellipsis = object_known && !d->is_template && decl_has_c_ellipsis(*d) && !param_list_has_pack(*d);
         const std::size_t fixed = ellipsis ? static_cast<std::size_t>(param_count(*d)) : given.size();
         PickResult made;   // the specialization that the arguments give
         NodePtr signature;
         if (d->is_template) {
             bool undecided = false, constraint_undecided = false, fails = false;
             bool deduced = false;
-            const bool asked = (receiver || callee || ranked) && !decl_has_c_ellipsis(*d);
+            const bool asked = (object_known || ranked) && !decl_has_c_ellipsis(*d);
             if (asked)
                 deduced = rank_template_candidate(*d, given, st, scope, nullptr, made.template_mapping,
                                                   made.template_pack_mapping, made.mapping_storage, nullptr, nullptr,
@@ -35961,6 +35993,22 @@ bool constructs_of_prvalues(const Node& type, const Declaration& cls, const std:
     return made.result == ConstructorChoice::Result::Found || made.result == ConstructorChoice::Result::Unknown;
 }
 
+// Declared in overload.h.
+std::optional<bool> constructs_of_zero(const Node& type, const Declaration& cls, const Node& zero, SymbolTable& st,
+                                       const Scope* scope, bool copy_init) {
+    const NodePtr number = infer_operand_type(zero, st, scope, st.instance_registry());
+    if (!number) return std::nullopt;
+    auto constructors = class_constructor_candidates(cls, &st);
+    drop_inherited_ctors_hidden_by_own(constructors, cls, st, 1, nullptr);
+    bool waits = false;
+    const ConstructorChoice made = choose_constructor(strip_cv_ref(type), cls, constructors, {number.get()}, st, scope, copy_init,
+                                                      &waits, nullptr, &zero);
+    if (waits || made.result == ConstructorChoice::Result::Unknown) return std::nullopt;
+    if (made.result != ConstructorChoice::Result::Found) return false;
+    const bool deleted = made.constructor && inherited_constructor_deleted(*made.constructor, cls, st, &waits);
+    return waits ? std::nullopt : std::optional<bool>(!deleted);
+}
+
 bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const Scope* scope) {
     if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
         || !call.children[1]
@@ -36024,6 +36072,8 @@ bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const S
             return made.known && (made.error || made.rank == kRankIncompat);
         }
     }
+    if (cls && !scalar && args.children.size() == 1 && args.children[0] && ast_helpers::is_zero_literal(*args.children[0]))
+        if (const auto made = constructs_of_zero(*t, *cls, *args.children[0], st, scope, /*copy_init=*/false)) return !*made;
     std::vector<NodePtr> owned;
     std::vector<const Node*> types;
     std::vector<bool> prvalues;
@@ -36805,6 +36855,8 @@ static NodePtr closure_function_pointer(const Node& from, const Declaration& cls
     return result;
 }
 
+static NodePtr lvalue_reference_to(NodePtr type);
+
 static bool select_user_conversion(const Node& from_type,
                             const Declaration* from_cls,
                             const Node& to_type,
@@ -37214,6 +37266,20 @@ static bool select_user_conversion(const Node& from_type,
                 *second_standard_rank = kRankExact;
             return true;
         }
+        // `S(long&&)` beside `S(const long&)`: that search knows no best one, the ranker of a call does.
+        if (!ranking && !from_cls && !to_cls->is_template && !tree_has_dependent_name_ref(from_type)) {
+            NodePtr source = deep_copy(from_type);
+            if (src_const) source = add_cv_wrappers(std::move(source), kCvConst);
+            if (src_lvalue) source = lvalue_reference_to(std::move(source));
+            bool waits = false;
+            const ConstructorChoice made = choose_constructor(to_type, *to_cls, class_constructor_candidates(*to_cls, &st),
+                {source.get()}, st, to_scope, /*copy_init=*/true, &waits);
+            if (!waits && made.result == ConstructorChoice::Result::Found && made.constructor) {
+                if (selected_conversion) *selected_conversion = made.constructor;
+                if (second_standard_rank) *second_standard_rank = kRankExact;
+                return true;
+            }
+        }
     }
     return false;
 }
@@ -37548,6 +37614,12 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
         if (waits) note_class_request_waited_for();
         return made && !waits;
     }
+    // `x = 0` makes an object for the implicit operator, or for the parameter of the declared one.
+    if (!throwing && !list && !probe.undecided && !probe.ambiguous
+        && !class_decl_for_type(strip_cv_ref(*rhs), st, scope, st.instance_registry())
+        && (!selected ? parameter_initialised(strip_cv_ref(*lhs), scope, *expr.children[1], st, scope) == false
+                      : !selected->is_template
+                            && uses_a_barred_conversion(*selected, {expr.children[1].get()}, st, scope))) return true;
     // A class that declares no operator has the implicit ones alone, the copy
     // deleted by a declared move constructor or by a member ([class.copy.assign]/4,7).
     const auto implicit = selected || probe.undecided || probe.ambiguous
