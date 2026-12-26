@@ -1,0 +1,54 @@
+// `co_yield (x = z)`: the local `x` lives in the coroutine frame and `z` is a parameter, and the
+// `yield_value` of the class is chosen by the type of the whole operand. The two return different
+// awaiters, so what is awaited depends on it too.
+#include <coroutine>
+struct S {
+    int id;
+    S(int k) : id(k) {}
+    int plus(int a) const { return id + a; }
+    S& self(int) { return *this; }
+    int operator[](int) const { return 1; }
+};
+int chosen = 0;
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int k) { chosen = 100 + k; return {}; }
+        std::suspend_never yield_value(const S& s) { chosen = 200 + s.id; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    // The value chosen; 1000 more when the coroutine did not stop at the `co_yield`.
+    int read() { const int r = chosen + (h.done() ? 1000 : 0); h.destroy(); return r; }
+};
+template <class Q> Task assigned(Q z) { int x = 3; co_yield (x = z); }
+template <class Q> Task added(Q z) { int x = 3; co_yield (x += z); }
+template <class Q> Task to_parameter(Q z) { int x = 3; co_yield (z = x); }
+template <class Q> Task conditional(Q z) { int x = 3; co_yield (z ? x : z); }
+template <class Q> Task comma(Q z) { S s(4); co_yield (z, s); }
+template <class Q> Task class_assigned(Q z) { S s(4), t(5); co_yield (s = t); }
+template <class Q> Task class_from_int(Q z) { S s(4); co_yield (s = z); }
+template <class Q> Task member(Q z) { S s(4); co_yield s.plus(z); }
+template <class Q> Task member_of_class(Q z) { S s(4); co_yield s.self(z); }
+template <class Q> Task subscript(Q z) { int a[3] = {7, 8, 9}; co_yield a[z]; }
+Task plain_assigned(int z) { int x = 3; co_yield (x = z); }
+Task plain_class_from_int(int z) { S s(4); co_yield (s = z); }
+
+int main() {
+    if (assigned(1).read() != 101) return 50;
+    if (added(1).read() != 104) return 51;
+    if (to_parameter(1).read() != 103) return 52;
+    if (conditional(1).read() != 103) return 53;
+    if (comma(1).read() != 1204) return 54;
+    if (class_assigned(1).read() != 1205) return 55;
+    if (class_from_int(1).read() != 1201) return 56;
+    if (member(1).read() != 105) return 57;
+    if (member_of_class(1).read() != 1204) return 58;
+    if (subscript(1).read() != 108) return 59;
+    if (plain_assigned(1).read() != 101) return 60;
+    if (plain_class_from_int(1).read() != 1201) return 61;
+    return 42;
+}

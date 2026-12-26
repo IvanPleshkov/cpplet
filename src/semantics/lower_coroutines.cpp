@@ -1154,14 +1154,40 @@ const Scope* coro_user_body_scope = nullptr;
 // `__frame->member` when the awaiter is typed, and `__frame` is the
 // resume function's parameter, invisible from the user-body scope.
 const Scope* coro_resume_scope = nullptr;
+// The same body scope and the resume function's `__frame`, for `FrameNamedInBody`: both null outside
+// of `process_funcdef`.
+Scope* coro_scope_of_body = nullptr;
+Declaration* coro_resume_frame = nullptr;
 
-// The type of an operand in the rewritten body: from the user-body scope
-// (its parameters are still the ramp's names), else from the resume
-// function's (a spilled local reads through `__frame`), else by what each
-// name is already bound to: `__frame->promise.yield_value((z, f()))` has
-// names of both.
+// While it lives, `__frame` is a name of the user-body scope too.
+class FrameNamedInBody {
+public:
+    FrameNamedInBody() {
+        if (!coro_scope_of_body || !coro_resume_frame) return;
+        const auto [entry, added] =
+            coro_scope_of_body->by_name.try_emplace(coro_resume_frame->name);
+        if (!added) return;
+        entry->second.push_back(coro_resume_frame);
+        body = coro_scope_of_body;
+    }
+    ~FrameNamedInBody() {
+        if (body) body->by_name.erase(coro_resume_frame->name);
+    }
+    FrameNamedInBody(const FrameNamedInBody&) = delete;
+    FrameNamedInBody& operator=(const FrameNamedInBody&) = delete;
+
+private:
+    Scope* body = nullptr;
+};
+
+// The type of an operand in the rewritten body: from the user-body scope, where the parameters are
+// still the ramp's names and `__frame->x` is a spilled local (`(x = z)` has both), else from the
+// resume function's, else by what each name is already bound to.
 NodePtr infer_operand_type(const Node& e, SymbolTable& st) {
-    if (NodePtr t = infer_type(e, st, coro_user_body_scope)) return t;
+    {
+        const FrameNamedInBody named;
+        if (NodePtr t = infer_type(e, st, coro_user_body_scope)) return t;
+    }
     if (!coro_resume_scope) return nullptr;
     if (NodePtr t = infer_type(e, st, coro_resume_scope)) return t;
     return infer_type(e, st, nullptr);
@@ -6686,6 +6712,15 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     coro_frame_scope_for_spill = frame_class_scope(func_scope->parent, frame_class_name);
     coro_user_body_scope = func_scope;
     coro_resume_scope = resume_scope;
+    coro_scope_of_body = func_scope;
+    coro_resume_frame = frame_param;
+    // The type of `__frame` names its class by itself: in an instance nothing has looked it up.
+    if (coro_frame_scope_for_spill && frame_param->ast_node
+        && frame_param->ast_node->kind == NodeKind::ParamDecl) {
+        const Node& pointer = *frame_param->ast_node->children[0];
+        if (pointer.kind == NodeKind::PointerType && !pointer.children.empty())
+            pointer.children[0]->resolved_decl = coro_frame_scope_for_spill->owning_decl;
+    }
 
     // Rewrite co_* in the user body, with frame_param as the frame.
     // State numbering: 1 reserved for initial_suspend, 2..M for
@@ -6835,6 +6870,8 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     coro_frame_scope_for_spill = nullptr;
     coro_user_body_scope = nullptr;
     coro_resume_scope = nullptr;
+    coro_resume_frame = nullptr;
+    coro_scope_of_body = nullptr;
 
     // Collect the ramp's parameter Declarations. Body references
     // through these get rerouted to `__frame->arg_<name>` so the
