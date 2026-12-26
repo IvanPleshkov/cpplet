@@ -36702,8 +36702,9 @@ bool object_assignment_refused(const Node& e, SymbolTable& st, const Scope* scop
         || !e.children[1] || tree_has_dependent_name_ref(e)) return false;
     const InstanceRegistry* const registry = st.instance_registry();
     UnevaluatedOperandScope unevaluated(scope);
+    bool prvalue = false;
     const NodePtr target = probed_operand_type(*e.children[0], st, scope);
-    const NodePtr source = target ? probed_operand_type(*e.children[1], st, scope) : nullptr;
+    const NodePtr source = target ? probed_operand_type(*e.children[1], st, scope, &prvalue) : nullptr;
     const Declaration* const cls = source ? class_decl_for_type(strip_cv_ref(*target), st, scope, registry) : nullptr;
     if (!cls || cls->is_template || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl
         || !semantics::class_body_of(cls) || verdict_is_closure_class(cls)) return false;
@@ -36715,6 +36716,12 @@ bool object_assignment_refused(const Node& e, SymbolTable& st, const Scope* scop
     // (The probe does not try what a closure converts to on a parameter that is a pointer to a function.)
     const Declaration* const from = class_decl_for_type(strip_cv_ref(*source), st, scope, registry);
     if (from && verdict_is_closure_class(from)) return false;
+    // `a = X()` makes a parameter `X` in place ([dcl.init.general]/16.6.1); the probe asks how it is moved there.
+    if (from && prvalue && std::any_of(operators.begin(), operators.end(), [&](const Declaration* d) {
+            const Node* const type = d ? param_type_at(*d, 0) : nullptr;
+            const Node* const object = type ? peel_type_alias_chain(ast_helpers::peel_cv(type), st, d->owning_scope, registry) : nullptr;
+            return object && object->kind != NodeKind::ReferenceType && (d->is_const_method || !named_shape(*target, st, scope).is_const)
+                && (d->is_template || class_decl_for_type(*object, st, d->owning_scope, registry) == from); })) return false;
     bool undecided = false;
     return !can_assign_type(*target, *source, st, scope, false, false, &undecided) && !undecided;
 }

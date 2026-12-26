@@ -21,6 +21,9 @@ struct Held { mutable A a; A& r; void put(const A& o) const { a = o; r = o; } };
 struct I { int v = 1; I& operator=(int i) { v = i; return *this; } };
 struct Gives { operator const A&() const { static const A a{9}; return a; } };
 struct Derived : A { int w = 3; };
+struct Fixed { int v = 16; Fixed() {} Fixed(Fixed&) = delete; Fixed(const Fixed&&) = delete; };
+struct ByValue { int v = 0; void operator=(int) {} void operator=(const Fixed o) { v = o.v; } };
+struct Whatever { mutable int v = 0; template <class U> void operator=(U o) const { v = o.v; } };
 template <class X> void assign(X& a, const X& b) { a = b; }
 
 int main() {
@@ -99,5 +102,10 @@ int main() {
     A array[2];
     array[1] = c;
     if (array[1].*member != 4) return 71;
+    ByValue whole;                         // `Fixed()` is the parameter itself
+    const Whatever any;
+    whole = Fixed();
+    any = Fixed{};
+    if (whole.v != 16 || any.v != 16) return 72;
     return 42;
 }
