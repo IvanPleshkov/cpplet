@@ -1,0 +1,49 @@
+#include <new>
+// `(T*)::operator new(n)` is a cast of a call, not the start of a declaration.
+struct V { int v; };
+V operator+(V a, V b) { return {a.v + b.v}; }
+V (operator-)(V a) { return {-a.v}; }
+using I = int;
+using B = bool;
+
+struct Own {
+    int v = 42;
+    static void* operator new(decltype(sizeof 0) n) { return (char*)::operator new(n); }
+    static void operator delete(void* p) { (void)0; ::operator delete(p); }
+};
+struct F {
+    int v;
+    explicit(false) operator int() const { return v; }
+    int operator()(int k) const { return v + k; }
+    bool operator<(const F& o) const { return v < o.v; }
+    int twice(int k) const { return (int)(long)operator()(k) + (int)operator int(); }
+};
+template <class T> T* raw(int n) { return (T*)(void*)::operator new(n * sizeof(T)); }
+
+int main() {
+    int* p = (int*)::operator new(sizeof(int));
+    *p = 1;
+    I* q = (I*)operator new(sizeof(int));
+    *q = 2;
+    long* r = raw<long>(3);
+    r[2] = 3;
+    char* s = (char*)::operator new[](4) + 1;
+    *s = 4;
+    const int sum = *p + *q + (int)r[2] + *s;
+    ::operator delete(p), operator delete(q);
+    if (r) ::operator delete((void*)r);
+    ::operator delete[](s - 1);
+    if (sum != 10) return 50;
+    V a{40}, b{2};
+    V c = (V)operator+(a, b);
+    V d = (V)::operator+(a, -b);
+    if (c.v != 42 || d.v != 38) return 51;
+    Own* o = new Own;
+    const int v = o->v;
+    delete o;
+    if (v != 42) return 52;
+    F f{20}, g{21};
+    if (f.twice(2) != 42) return 53;
+    if (!(B)f.operator<(g) || (B)g.operator<(f)) return 54;
+    return 42;
+}

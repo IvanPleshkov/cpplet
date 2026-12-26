@@ -3022,6 +3022,8 @@ inline bool explicit_call_pin(const Node& p, std::size_t i, int back = 1) {
         if (is_kw(kw, KeywordId::If) || is_kw(kw, KeywordId::While)
             || is_kw(kw, KeywordId::For) || is_kw(kw, KeywordId::Switch))
             return true;
+        // The type of a cast: `= (int*)::operator new(4)`.
+        return explicit_call_pin(p, i, back + 1);
     }
     return is_kw(prev, KeywordId::Return) || is_kw(prev, KeywordId::CoReturn);
 }

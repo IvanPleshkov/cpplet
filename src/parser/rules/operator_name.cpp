@@ -126,6 +126,7 @@ bool conversion_call_pin(const Node& p, std::size_t i, const Node* call) {
             || p.kind == NodeKind::ArgList || p.kind == NodeKind::BracketGroup;
     if (is_kw(prev, KeywordId::Return) || is_kw(prev, KeywordId::CoReturn))
         return true;
+    if (prev->kind == NodeKind::ParenGroup) return explicit_call_pin(p, i);   // `(int)operator long()`
     if (prev->kind != NodeKind::TokenPunct) return false;
     if (prev->punct_id == PunctuatorId::Semicolon) return false;
     if (punct_pins_operator_call(prev->punct_id)) return true;

@@ -621,10 +621,12 @@ bool operator_kw_is_expression_pinned(
                 && (kw->keyword_id == KeywordId::Constexpr
                     || kw->keyword_id == KeywordId::Consteval))
                 kw = before();
-            return kw && kw->kind == NodeKind::TokenKw
+            if (kw && kw->kind == NodeKind::TokenKw
                 && (kw->keyword_id == KeywordId::If || kw->keyword_id == KeywordId::While
                     || kw->keyword_id == KeywordId::For
-                    || kw->keyword_id == KeywordId::Switch);
+                    || kw->keyword_id == KeywordId::Switch)) return true;
+            // The type of a cast: `return (char*)::operator new(n);`.
+            return operator_kw_is_expression_pinned(sibs, k, frame);
         }
         return false;
     }
