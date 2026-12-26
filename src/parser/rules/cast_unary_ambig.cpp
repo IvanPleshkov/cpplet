@@ -163,6 +163,10 @@ bool group_is_pending_named_cast(const Node& p, std::size_t g) {
         && paren_group_may_start_cast(p, g);
 }
 
+bool group_is_pending_cast(const Node& p, std::size_t g) {
+    return group_is_pending_builtin_cast(p, g) || group_is_pending_named_cast(p, g);
+}
+
 // The shape both new arms share: a `( Name )` ParenGroup sitting in a
 // cast POSITION, followed by a prefix operator and an expression. The
 // left-context gate is the shared `paren_group_may_start_cast` table,
@@ -224,16 +228,12 @@ bool named_type_group_before_prefix(const Node& p, std::size_t i,
         //   if (a) (x) + 1;      — our group is the BODY statement's own
         //                          operand, the condition is to the left
         //                          (#1015 / #1055)
-        // Both parse correctly today and neither is a cast, so refuse
-        // the arm outright. The cost is a double named cast
-        // (`(A)(B)-1`), which keeps its pre-existing behaviour — unless
-        // the outer group holds a keyword-only type (`(int)(u8)-1`),
-        // which is neither silhouette.
-        // The `*` / `&` arm of the rule takes the double named cast.
+        // Both parse correctly today and neither is a cast. A group that
+        // stands where a cast can stand and holds a type or a name is one:
+        // `(int)(u8)-1`, `(A)(B)-1`. For a name that is a function,
+        // `(f)(a) - 1`, the outer rule keeps the call as its other reading.
         if (before && before->kind == NodeKind::ParenGroup
-            && !group_is_pending_builtin_cast(p, index_alive_offset(p, i, -1))
-            && !(is_pointer_punct(op->punct_id)
-                 && group_is_pending_named_cast(p, index_alive_offset(p, i, -1)))) {
+            && !group_is_pending_cast(p, index_alive_offset(p, i, -1))) {
             return false;
         }
     }
@@ -348,7 +348,12 @@ public:
             if (!named_type_group_before_prefix(p, i, is_sign_punct)) {
                 return {};
             }
-            if (sign_operand_tail_pending(p, i)) return {};
+            // Behind another cast, `(A)(B)-x * y`, the operand ends before the
+            // `*`: `((A)(B)(-x)) * y`. The other reading, `(f)(a) - x * y`, is
+            // associated again when lookup has chosen it.
+            const Node* const outer = i > 0 ? peek(p, i, -1) : nullptr;
+            const bool behind_a_cast = outer && outer->kind == NodeKind::ParenGroup;
+            if (sign_operand_tail_pending(p, i, !behind_a_cast)) return {};
             if (sign_operand_unusable(rhs)) return {};
             return build(p, i, *lhs, *op, *rhs);
         }
@@ -685,7 +690,7 @@ bool prefix_sign_defers_to_pending_named_cast(const Node& p,
     // The same refusals the rule applies, one slot further back —
     // whatever it will not claim, this must not hold back.
     if (before && before->kind == NodeKind::ParenGroup
-        && !group_is_pending_builtin_cast(p, index_alive_offset(p, i, -2))) {
+        && !group_is_pending_cast(p, index_alive_offset(p, i, -2))) {
         return false;
     }
     if (sign_operand_unusable(rhs)) return false;

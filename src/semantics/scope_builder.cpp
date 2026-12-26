@@ -7896,21 +7896,6 @@ static void drop_typename_before_expression(Node& block) {
     }
 }
 
-// `(typename T::type)(1)` is the cast `typename T::type(1)`.
-static void drop_parentheses_of_typename(Node& call) {
-    if (call.children.size() != 2 || !call.children[0] || call.children[0]->kind != NodeKind::ParenExpr
-        || call.children[0]->children.size() != 1 || !call.children[1]
-        || call.children[1]->kind != NodeKind::ArgList || call.children[1]->children.size() != 1) return;
-    for (const Node* n = call.children[0]->children[0].get(); n; n = n->children.empty() ? nullptr : n->children[0].get()) {
-        if (n->after_typename) {
-            NodePtr type = std::move(call.children[0]->children[0]);
-            call.children[0] = std::move(type);
-            return;
-        }
-        if (n->kind != NodeKind::QualifiedName && n->kind != NodeKind::TemplateId) return;
-    }
-}
-
 // #2240 — stamp each RequiresExpr and template-id with the nearest enclosing bound scope
 // (`NodePayload::requires_definition_scope`). No scope binding changes.
 static void bind_requires_expression_scopes(SymbolTable& st, const Node& n,
@@ -7952,7 +7937,6 @@ static void bind_requires_expression_scopes(SymbolTable& st, const Node& n,
         const_cast<Node&>(n).requires_definition_scope = current;
     }
     if (n.kind == NodeKind::Block) drop_typename_before_expression(const_cast<Node&>(n));
-    if (n.kind == NodeKind::CallExpr) drop_parentheses_of_typename(const_cast<Node&>(n));
     for (const auto& c : n.children) {
         if (c) bind_requires_expression_scopes(st, *c, current);
     }

@@ -1,0 +1,316 @@
+// #839, [expr.cast]/2: the operand of a cast is a cast-expression, `(A)(B)-x`, `(A)(B)(x)`, `(A)(f)(x)[1]`, and a
+// group before a group is a call where it names a function, `(f)(x) - y * 2`.
+
+namespace p0 {   // a
+using A = int;
+using B = char;
+int run() { long l = 298; int k = (A)(B)l; return k; }
+}
+
+namespace p1 {   // b
+using A = int;
+using B = char;
+int run() { long l = 298; int k = (A)(B)-l; return k == -42 ? 42 : 50; }
+}
+
+namespace p2 {   // c
+using A = int;
+using B = char;
+int run() { long l = 298; int k = (int)(B)-l; return k == -42 ? 42 : 50; }
+}
+
+namespace p3 {   // d
+using A = int;
+using B = char;
+int run() { long l = 298; int k = (B)-l; return k == -42 ? 42 : 50; }
+}
+
+namespace p4 {   // e
+using A = int;
+using B = char;
+int run() { long l = 298; long* p = &l; int k = (A)(B)*p; return k; }
+}
+
+namespace p5 {   // f
+using A = int;
+using B = char;
+int run() { long l = 298; int k = (A)(B)+l; return k; }
+}
+
+namespace p6 {   // g2
+using A = long;
+using B = long;
+int run() { long l = 298; bool k = (A)(B)&l; return k ? 42 : 50; }
+}
+
+namespace p7 {   // h
+template <class T> int n(T x) { return (int)(T)-x; }
+int run() { return n(-42); }
+}
+
+namespace p8 {   // i
+template <class T, class S> int n(T x, S) { return (S)(T)-x; }
+int run() { return n(-42, 1); }
+}
+
+namespace p9 {   // j
+template <class T, class S> int n(T x, S) { return (S)(T)!x; }
+int run() { return n(0, 1) + 41; }
+}
+
+namespace p10 {   // k
+template <class T, class S> int n(T x, S) { return (S)(T)(x); }
+int run() { return n(42, 1); }
+}
+
+namespace p11 {   // l
+using A = int;
+using B = char;
+int run() { long l = 298; int k = (A)(B)(A)(l); return k; }
+}
+
+namespace p12 {   // m
+using A = int;
+using B = char;
+int run() { long l = 298; int k = 1 + (A)(B)-l + 1; return k == -40 ? 42 : 50; }
+}
+
+namespace p13 {   // n
+using A = int;
+using B = char;
+int run() { long l = 298; int k = (A)(B)-l * 2; return k == -84 ? 42 : 50; }
+}
+
+namespace p14 {   // o
+int A = 50, B = 8, l = 1;
+int run() { return (A)-(B)*l; }
+}
+
+namespace p15 {   // q
+int l = 1;
+using A = int;
+int B = 43;
+int run() { return (A)(B)-l; }
+}
+
+namespace p16 {   // r
+using A = int;
+int f(int i) { return 2 * i; }
+int l = 20;
+int run() { return (A)(f)(l) + (A)f(1); }
+}
+
+namespace p17 {   // s
+struct A { int v; A(int i) : v(i) {} A operator-() const { return A(-v); } };
+using B = int;
+int run() { long l = -42; return ((A)(B)-l).v + ((B)3 - 3) + (-(A)(B)0).v; }
+}
+
+namespace p18 {   // t
+using A = int;
+using B = char;
+int run() { long l = 298; int k = sizeof (B)-l; return k + 339; }
+}
+
+namespace p19 {   // u
+using A = int;
+using B = char;
+int run() { long l = 298; int k = (A)(B)~l; return k == -43 ? 42 : 50; }
+}
+
+namespace p20 {   // v
+using A = int;
+using B = char;
+int run() { long l = 298; int k = (A)(B)--l; return k + 1; }
+}
+
+namespace p21 {   // w
+using A = int;
+using B = char;
+int run() { long l = 298; int k = (A)(B)sizeof(l) + (A)(B)'a'; return k == 105 ? 42 : 50; }
+}
+
+namespace p22 {   // x
+namespace n { using A = int; struct C { using B = char; }; }
+int run() { long l = 298; return (n::A)(n::C::B)-l + 84; }
+}
+
+namespace p23 {   // y
+template <class T> struct Q { using B = T; };
+int run() { long l = 298; return (int)(Q<char>::B)-l + (unsigned)(Q<char>::B)l + 42; }
+}
+
+namespace p24 {   // z
+template <class T> int f(long l) { return (typename T::A)(typename T::B)-l; }
+struct U { using A = int; using B = char; };
+int run() { return f<U>(298) + 84; }
+}
+
+namespace p25 {   // n2
+using A = char;
+using B = int;
+int run() { int l = 100; return (A)(B)-l * 2 == -200 ? 42 : 50; }
+}
+
+namespace p26 {   // n3
+using B = int;
+int run() { int l = 100; return (char)(B)-l * 2 == -200 ? 42 : 50; }
+}
+
+namespace p27 {   // n4
+using B = int;
+int run() { int l = 100; return (char)(B)-l * 2 + 1 == -199 ? 42 : 50; }
+}
+
+namespace p28 {   // n5
+int f(int a) { return a; }
+int run() { int a = 100, l = 7; return (f)(a) - l * 2 - 44; }
+}
+
+namespace p29 {   // n6
+int f(int a) { return a; }
+int run() { int a = 50, l = 4; return (f)(a) - l - l; }
+}
+
+namespace p30 {   // n7
+int f(int a) { return a; }
+int run() { int a = 50, l = 4; bool b = (f)(a) - l > 40 && 3 < (f)(a) + l; return b ? 42 : 50; }
+}
+
+namespace p31 {   // n8
+int f(int a) { return a; }
+int g(int a) { return a; }
+int run() { int a = 50, l = 2; return (f)(a) - (g)(l) * 4; }
+}
+
+namespace p32 {   // n9
+using A = long;
+int f(int a) { return a; }
+int run() { int a = 50, l = 2; return (A)(f)(a) - (A)(f)(l) * 4; }
+}
+
+namespace p33 {   // o1
+using A = int;
+int f[3] = {1, 2, 3};
+int run() { int i = 1; return (A)(f)[i] + 40; }
+}
+
+namespace p34 {   // o2
+struct S { int m; S* n() { return this; } int operator()(int k) { return m + k; } int operator[](int k) { return m - k; } };
+using A = char;
+int run() { S s{20}; S* p = &s; return (A)(s)(1) + (A)(p)->n()->m + (A)(s)[1] - (A)(*p)(1) + 3; }
+}
+
+namespace p35 {   // o3
+using A = char;
+int run() { int x = 41; int y = (A)(x)++; return y + (x == 42); }
+}
+
+namespace p36 {   // o4
+using A = char;
+using P = int;
+int g(int, int b) { return b; }
+int run() { int x = 298; return g(1, (A)(P)(x)) + (A)(x, 0); }
+}
+
+namespace p37 {   // o5
+using F = int (*)(int);
+using V = void*;
+int f(int a) { return a; }
+int run() { V v = (V)(F)(f); return ((F)(v))(40) + ((F)v)(2); }
+}
+
+namespace p38 {   // o6
+template <class S, class T> int n(T x) { int (*g)(T) = [](T y) { return (int)y; }; return (S)(g)(x) + (S)(T)(x) * 0; }
+int run() { return n<char>(298L); }
+}
+
+namespace p39 {   // o7
+template <class T> struct Q { using B = T; static T f(int i) { return i; } };
+template <class T> int h(int x) { return (typename Q<T>::B)(Q<T>::f)(x); }
+int run() { return h<char>(298); }
+}
+
+namespace p40 {   // o8
+using A = int;
+using B = char;
+int run() { long l = 298; if ((A)(B)-l == -42) return (A)(B)(l); else return (A)(B)!l; }
+}
+
+namespace p41 {   // o9
+using A = int;
+using B = char;
+int run() { long l = 298; bool c = true; int k = c ? (A)(B)-l : (A)(B)~l; int m = !c ? 1 : (A)(B)(l); return k + m + 42; }
+}
+
+namespace p42 {   // o10
+int a = 5, b = 3;
+int run() { int k = (a)-(b); int m = (a)-b-(a); int n = ((a))-((b)); return k == 2 && m == -3 && n == 2 ? 42 : 50; }
+}
+
+namespace p43 {   // o11
+int f(int a) { return a; }
+int run() { int a = 3; if (f(1)) (void)-a; while (a) -a, --a; for (;;) { if (a) (f)(a) - 1; break; } return decltype(a)(a) - a + 42; }
+}
+
+namespace p44 {   // p1
+template <class T> struct Q { using B = T; static T f(int i) { return i; } static int (*g)(int); };
+template <class T> int (*Q<T>::g)(int) = nullptr;
+template <class T> int h(int x) { Q<T>::g = [](int i) { return i; }; return (typename Q<T>::B)(Q<T>::g)(x) + (Q<T>::f)(x) - (Q<T>::g)(x) + 256; }
+int run() { return h<char>(298); }
+}
+
+namespace p45 {   // p2
+template <class T> struct Q { using B = T; };
+int run() { int x = 41; int y = (Q<char>::B)(x)++; return y + (x == 42); }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    if (p7::run() != 42) return 57;
+    if (p8::run() != 42) return 58;
+    if (p9::run() != 42) return 59;
+    if (p10::run() != 42) return 60;
+    if (p11::run() != 42) return 61;
+    if (p12::run() != 42) return 62;
+    if (p13::run() != 42) return 63;
+    if (p14::run() != 42) return 64;
+    if (p15::run() != 42) return 65;
+    if (p16::run() != 42) return 66;
+    if (p17::run() != 42) return 67;
+    if (p18::run() != 42) return 68;
+    if (p19::run() != 42) return 69;
+    if (p20::run() != 42) return 70;
+    if (p21::run() != 42) return 71;
+    if (p22::run() != 42) return 72;
+    if (p23::run() != 42) return 73;
+    if (p24::run() != 42) return 74;
+    if (p25::run() != 42) return 75;
+    if (p26::run() != 42) return 76;
+    if (p27::run() != 42) return 77;
+    if (p28::run() != 42) return 78;
+    if (p29::run() != 42) return 79;
+    if (p30::run() != 42) return 80;
+    if (p31::run() != 42) return 81;
+    if (p32::run() != 42) return 82;
+    if (p33::run() != 42) return 83;
+    if (p34::run() != 42) return 84;
+    if (p35::run() != 42) return 85;
+    if (p36::run() != 42) return 86;
+    if (p37::run() != 42) return 87;
+    if (p38::run() != 42) return 88;
+    if (p39::run() != 42) return 89;
+    if (p40::run() != 42) return 90;
+    if (p41::run() != 42) return 91;
+    if (p42::run() != 42) return 92;
+    if (p43::run() != 42) return 93;
+    if (p44::run() != 42) return 94;
+    if (p45::run() != 42) return 95;
+    return 42;
+}

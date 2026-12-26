@@ -1646,6 +1646,58 @@ void append_call_arguments(NodePtr n, std::vector<NodePtr>& out) {
     }
 }
 
+// `(A)(B)(x)`, `(A)(f)(x)[1]`, `(A)(f)(x).m`: the parser reads a group behind a group as the arguments
+// of a call. Where the first one names a type it is a cast, and all that follows is its operand
+// ([expr.cast]/2).
+void cast_of_a_call_chain(Node& node, Scope* here, const SymbolTable& st) {
+    const auto after_typename = [](const Node& name) {
+        const Node* first = &name;
+        while (!first->after_typename
+               && (first->kind == NodeKind::QualifiedName || first->kind == NodeKind::TemplateId)
+               && !first->children.empty() && first->children[0]) first = first->children[0].get();
+        return first->after_typename;
+    };
+    const auto names_a_type = [&](const Node& name) {
+        if (is_type_node(name) || after_typename(name) || names_type_only(name, here, st)) return true;
+        if (!name.resolved_decl) return false;
+        LookupResult pinned;
+        pinned.candidates.push_back(name.resolved_decl);
+        return pinned.is_type_only();
+    };
+    const auto casts_or_calls = [](const Node& n) {
+        return n.kind == NodeKind::CallExpr && n.children.size() == 2 && n.children[0] && n.children[1]
+            && n.children[0]->kind == NodeKind::ParenExpr && n.children[0]->children.size() == 1
+            && n.children[0]->children[0] && n.children[1]->kind == NodeKind::ArgList
+            && n.children[1]->children.size() == 1;
+    };
+    // `(typename T::type)(1)` is the cast `typename T::type(1)`.
+    if (casts_or_calls(node) && after_typename(*node.children[0]->children[0])) {
+        NodePtr type = std::move(node.children[0]->children[0]);
+        node.children[0] = std::move(type);
+        return;
+    }
+    NodePtr* call = nullptr;
+    for (Node* at = &node; !call
+         && (at->kind == NodeKind::CallExpr || at->kind == NodeKind::SubscriptExpr
+             || at->kind == NodeKind::MemberAccess || at->kind == NodeKind::PostfixUnaryOp)
+         && !at->children.empty() && at->children[0]; at = at->children[0].get()) {
+        if (casts_or_calls(*at->children[0])) call = &at->children[0];
+    }
+    if (!call || !names_a_type(*(*call)->children[0]->children[0])) return;
+    NodePtr type = std::move((*call)->children[0]->children[0]);
+    NodePtr group = std::move((*call)->children[0]);
+    group->children[0] = std::move((*call)->children[1]->children[0]);
+    *call = std::move(group);
+    auto operand = std::make_unique<Node>();
+    copy_node_payload(*operand, node);
+    operand->children = std::move(node.children);
+    node.kind = NodeKind::CastExpr;
+    node.resolved_decl = nullptr;
+    node.children.clear();
+    node.children.push_back(std::move(type));
+    node.children.push_back(std::move(operand));
+}
+
 void walk(SymbolTable& st, Node& node, Scope* current) {
     // Update the scope cursor when entering a scope-introducing node.
     Scope* here = current;
@@ -1658,6 +1710,7 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
     const bool covered_by_parent = t_rel_run_covered;
     t_rel_run_covered = false;
     if (!covered_by_parent) settle_rel_chain(node, here, st);
+    cast_of_a_call_chain(node, here, st);
 
     if (node.kind == NodeKind::Ambiguous) {
         resolve_one(node, here, st);
