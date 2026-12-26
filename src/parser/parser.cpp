@@ -2195,6 +2195,12 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
         // `T (f)(T a)`: what another list follows is the declarator-id in parentheses.
         if (decl_context && rules::is_punct(next, PunctuatorId::LeftParen) && holds_one_id(*group))
             decl_context = false;
+        // `T x((a, b), 1);`: a parameter begins with its type.
+        for (const auto& c : group->children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::ParenGroup) decl_context = false;
+            break;
+        }
         if (decl_context) group->is_pack = true;
         else group->call_arguments = follows_an_operand(next) || closes_call_arguments(stack);
         // #2699 — an UNMARKED group right after `<decl-specifier>

@@ -1,0 +1,49 @@
+// [dcl.ambig.res]/1: an entry that begins with `(` is no parameter, and `a = b` is one only
+// when `a` is a type. At namespace scope these objects were declared as functions.
+struct T {
+    int v;
+    T(int k) : v(k) {}
+    T(int k, int l) : v(k * 10 + l) {}
+};
+struct A {
+    int k = 6;
+};
+
+int a = 1, b = 4, c = 2;
+T comma((a, b), 1);
+T comma_and_operator((a, b) + 1);
+T assigned(a = 3);
+T chained(b = c = 5);
+T pair_of(a = 7, c);
+T last(b, c = 8);
+int number(a = 9);
+int& reference(a = 10);
+
+namespace n {
+int q = 1;
+T inner((q, b), (b, 3)), other(q = 2);
+}
+T outer(n::q = 4);
+
+struct S {
+    static int x;
+    static T made;
+};
+int S::x = 1;
+T S::made(x = 12);
+
+// Declarations of functions.
+int defaulted(A = A{});
+int braced(A = {}, int = b);
+int defaulted(A p) { return p.k; }
+int braced(A p, int k) { return p.k + k; }
+
+int main() {
+    if (comma.v != 41 || comma_and_operator.v != 5) return 50;
+    if (assigned.v != 3 || chained.v != 5 || pair_of.v != 75 || last.v != 58) return 51;
+    if (number != 9 || &reference != &a || a != 10) return 52;
+    if (n::inner.v != 53 || n::other.v != 2 || outer.v != 4 || n::q != 4) return 53;
+    if (S::made.v != 12 || S::x != 12) return 54;
+    if (defaulted() != 6 || braced() != 11) return 55;
+    return 42;
+}

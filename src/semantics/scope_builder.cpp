@@ -779,6 +779,12 @@ void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
         }
         return ty->children[0].get();
     };
+    // `T x(a = b);` folds as a parameter without a name, of type `a`, with the
+    // default argument `b`.
+    const auto is_assignment_form = [](const Node& pd) {
+        return pd.children.size() == 3 && pd.children[0] && pd.children[1] && pd.children[2]
+            && pd.children[1]->kind == NodeKind::NameRef && pd.children[1]->text.empty();
+    };
     bool any_value = false;
     for (const auto& pd : params.children) {
         if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack) return;
@@ -790,7 +796,7 @@ void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
         } else if (is_operator_form(*pd)) {
             if (!names_value(*pd->children[0]->children[0])
                 || !names_value(*pd->children[1])) return;
-        } else if (pd->children.size() != 1 || !pd->children[0]
+        } else if ((pd->children.size() != 1 && !is_assignment_form(*pd)) || !pd->children[0]
                    || !names_value(*pd->children[0])) {
             return;
         }
@@ -809,6 +815,14 @@ void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
             call->children.push_back(std::move(*callee));
             call->children.push_back(node_at(NodeKind::ArgList, *pd));
             args.push_back(std::move(call));
+            continue;
+        }
+        if (is_assignment_form(*pd)) {
+            auto assign = node_at(NodeKind::BinaryOp, *pd);
+            assign->punct_id = PunctuatorId::Assign;
+            assign->children.push_back(std::move(pd->children[0]));
+            assign->children.push_back(std::move(pd->children[2]));
+            args.push_back(std::move(assign));
             continue;
         }
         if (!is_operator_form(*pd)) {
