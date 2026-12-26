@@ -1,0 +1,21 @@
+// #972, [dcl.init.list]/3: `{}` for a class is value-initialization at every place.
+
+namespace p0 {   // the rest
+struct S { int a = 7; static int calls; S() { ++calls; a = 3; } };
+int S::calls = 0;
+int f(S s = {}) { return s.a; }
+struct H { S s; H() : s({}) {} };
+struct I { S s = {}; int k = {}; };
+S g() { return {}; }
+int k(int i = {}) { return i; }
+int h(const S& s = {}, S&& r = {}) { return s.a + r.a; }
+struct A { int x, y; };
+int m(A a = {}) { return a.x + a.y; }
+int m2(A a = {1, 2}) { return a.x + a.y; }
+int run() { if (f() != 3 || S::calls != 1) return 50; if (H().s.a != 3 || S::calls != 2) return 51; if (I().s.a != 3 || I{}.k != 0 || S::calls != 4) return 52; if (g().a != 3 || k() != 0 || h() != 6 || S::calls != 7) return 53; if (m() != 0 || m2() != 3 || m({4}) != 4) return 54; return 42; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    return 42;
+}

@@ -1,0 +1,24 @@
+// #868: `Fn<I(I)>` with an alias `I` of `int` is `Fn<int(int)>`.
+#include <functional>
+
+namespace p0 {   // alias in the function type
+using I = int;
+using V = void;
+namespace n { using J = long; }
+int dbl(int i) { return 2 * i; }
+int run() { std::function<I(I)> f = dbl; std::function<n::J(I, I)> g = [](int a, int b) { return a + b; }; int k = 0; std::function<V(I&)> h = [](int& r) { r = 1; }; h(k); static_assert(__is_same(std::function<I(I)>, std::function<int(int)>)); return f(20) + g(k, k) == 42 ? 42 : 50; }
+}
+
+namespace p1 {   // templates
+template <class F> struct Fn { static int n; };
+template <class F> int Fn<F>::n = 0;
+using I = int;
+template <class T> using Id = T;
+int run() { Fn<int(int)>::n = 42; Fn<int(long)>::n = 1; return __is_same(Fn<I(I)>, Fn<int(int)>) && Fn<Id<I>(const I)>::n == 42 && Fn<I(Id<long>)>::n == 1 && __is_same(Fn<I (*)(I)>, Fn<int (*)(int)>) ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}

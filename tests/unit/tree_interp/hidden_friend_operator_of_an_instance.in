@@ -1,0 +1,39 @@
+// #1869, #1866: `t + t` in a template and `mkH(7) * 1` have the type of the hidden friend that is called.
+
+namespace p0 {   // the program of the issue
+namespace N {
+template<class T> struct W {
+  T v;
+  friend W operator+(W a, W b) { return W{a.v + b.v}; }
+  template<class U> operator U() const { return static_cast<U>(v); }
+};
+template<class T> W<T> mk(T t) { return W<T>{t}; }
+template<class T> auto twice(T t) { return t + t; }
+}
+int run() { auto b = N::twice(N::mk(5)); return b.v == 10 ? 42 : 50; }
+}
+
+namespace p1 {   // 1869 friend with const&, mixed
+namespace N { template<class T> struct W { T v; friend W operator+(const W& a, const W& b) { return W{a.v + b.v}; } friend bool operator==(const W& a, const W& b) { return a.v == b.v; } template<class U> operator U() const { return static_cast<U>(v); } }; template<class T> W<T> mk(T t) { return W<T>{t}; } template<class T> auto twice(T t) { auto u = t + t; return u + t; } template<class T> auto eq(T t) { return t == t; } }
+int run() { auto b = N::twice(N::mk(5)); auto c = N::eq(N::mk(2L)); return b.v == 15 && c && __is_same(decltype(c), bool) && __is_same(decltype(b), N::W<int>) ? 42 : 50; }
+}
+
+namespace p2 {   // 1866 unary, comparison, comma chain
+template<class T> struct H { T x; friend H operator*(H a, int m) { return {a.x * m}; } friend H operator-(const H& a) { return {-a.x}; } friend bool operator<(const H& a, const H& b) { return a.x < b.x; } friend H& operator+=(H& a, T b) { a.x += b; return a; } };
+template<class T> H<T> mkH(T t) { return {t}; }
+int run() { auto h = -(mkH(7) * 2) * 3; auto b = h < mkH(0); auto& r = h += 84; auto k = (mkH(1L) * 2).x; return r.x == 42 && b && __is_same(decltype(k), long) ? h.x : 50; }
+}
+
+namespace p3 {   // 1866 i83 program 0
+template<class T> struct H { T x; friend H operator*(H a, int m) { return {a.x * m}; } };
+template<class T> H<T> mkH(T t) { return {t}; }
+int run() { auto h = mkH(7) * 1; return h.x == 7 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    return 42;
+}

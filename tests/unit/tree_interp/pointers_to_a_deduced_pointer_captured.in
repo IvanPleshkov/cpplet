@@ -1,0 +1,25 @@
+// #1441: `auto**`, `const auto* const*` and `auto***` keep every level, in closures too.
+
+namespace p0 {   // the program of the issue
+struct S { int v = 0; };
+template <class F> void run(F f) { f(); }
+int run() {
+    S s;
+    S* q = &s;
+    auto** qq = &q;                       // auto** — two pointer levels, one from `auto`
+    run([&] { (*qq)->v = 7; });           // captured by reference
+    return s.v == 7 ? 42 : 50;
+}
+}
+
+namespace p1 {   // forms
+struct S { int v = 0; };
+template <class F> void run(F f) { f(); }
+int run() { S s; S* q = &s; auto** qq = &q; const auto* const* cq = &q; auto*** q3 = &qq; run([&] { (*qq)->v = 7; }); run([qq] { (**qq).v += 7; }); run([=] { (**q3)->v *= 3; }); if (s.v != 42) return 50; auto l = [&] { return (*cq)->v; }; static_assert(__is_same(decltype(qq), S**)); static_assert(__is_same(decltype(cq), const S* const*)); return l(); }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}

@@ -1,0 +1,23 @@
+// #871, [func.require]: std::function, std::mem_fn and std::invoke of a pointer to a data member.
+#include <functional>
+#include <memory>
+
+namespace p0 {   // invoke data and function
+struct C { int data = 40; int method(int i) { return data + i; } int c() const noexcept { return data; } };
+int run() { C c; std::function<int(C&)> d = &C::data; std::function<int(C&, int)> m = &C::method; std::function<int(const C*)> k = &C::c; std::function<int(C)> v = &C::data; auto mf = std::mem_fn(&C::data); std::reference_wrapper<C> r(c); auto u = std::make_unique<C>(); if (d(c) != 40 || m(c, 2) != 42 || k(&c) != 40 || v(c) != 40) return 50; if (mf(c) != 40 || mf(&c) != 40 || mf(u) != 40 || std::invoke(&C::data, r) != 40 || std::invoke(&C::method, u, 1) != 41) return 51; std::invoke(&C::data, c) = 1; return c.data == 1 ? 42 : 52; }
+}
+
+namespace p1 {   // partial order
+template <class T> struct P { static constexpr int v = 0; };
+template <class M, class C> struct P<M C::*> { static constexpr int v = 1; };
+template <class R, class C, class... A> struct P<R (C::*)(A...)> { static constexpr int v = 2; };
+template <class R, class C, class... A> struct P<R (C::*)(A...) const> { static constexpr int v = 3; };
+struct C { int d; int f(int); int g() const; int h() volatile; };
+int run() { return P<decltype(&C::d)>::v == 1 && P<decltype(&C::f)>::v == 2 && P<decltype(&C::g)>::v == 3 && P<decltype(&C::h)>::v == 1 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}

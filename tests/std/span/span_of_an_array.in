@@ -1,0 +1,27 @@
+// #769, [span.cons]: std::span of a built-in array and of std::array.
+#include <span>
+#include <vector>
+#include <array>
+
+namespace p0 {   // the program of the issue
+int total(std::span<const int> s) { int t = 0; for (int x : s) t += x; return t; }
+int run() { int a[3] = {5, 6, 7}; return total(a); }        // want 18
+}
+
+namespace p1 {   // the program of the issue
+int total(std::span<const int> s) { int t = 0; for (int x : s) t += x; return t; }
+int run() { std::vector<int> v = {1,2,3}; return total(v); }    // cpplet: 6 ✔
+}
+
+namespace p2 {   // span
+int total(std::span<const int> s) { int t = 0; for (int x : s) t += x; return t; }
+template <class T, std::size_t N> int ext(std::span<T, N>) { return N == std::dynamic_extent ? -1 : (int)N; }
+int run() { int a[3] = {5, 6, 7}; const int c[2] = {1, 2}; std::array<int, 4> r{1, 2, 3, 4}; std::span s(a); std::span t(r); std::span<int> d = a; std::span<const int> e = s; std::span<int, 3> f = a; if (total(a) != 18 || total(c) != 3 || total(r) != 10 || total(s) != 18) return 50; if (ext(s) != 3 || ext(t) != 4 || ext(d) != -1 || ext(f) != 3) return 51; s[0] = 1; if (a[0] != 1 || d.first(2).size() != 2 || d.subspan(1)[0] != 6 || d.last<1>()[0] != 7 || e.back() != 7 || s.size_bytes() != 12) return 52; return 42; }
+}
+
+int main() {
+    if (p0::run() != 18) return 50;
+    if (p1::run() != 6) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

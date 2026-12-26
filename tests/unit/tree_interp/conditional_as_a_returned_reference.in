@@ -1,0 +1,31 @@
+// #889, [expr.cond]: a conditional of two lvalues is an lvalue where a reference is returned.
+
+namespace p0 {   // a static_cast
+int a = 42;
+const int& f(bool c) { return static_cast<const int&>(c ? a : a); }
+int run() { return &f(true) == &a && f(false) == 42 ? 42 : 50; }
+}
+
+namespace p1 {   // b
+int a = 1, b = 2;
+int& g1(int c) { return c ? a : b; }
+int& g2(int c) { return c ? g1(c) : g1(0); }
+int run() { g2(1) = 40; g2(0) = 2; return &g2(1) == &a && &g2(0) == &b && a + b == 42 ? 42 : 50; }
+}
+
+namespace p2 {   // classes, bases, nested
+struct B { int v; };
+struct D : B { int w; };
+B b{1};
+D d{{2}, 3};
+B& f(int c) { return c ? b : d; }
+const B& g(int c) { return c == 0 ? b : c == 1 ? d : f(0); } B&& h(int c) { return static_cast<B&&>(c ? b : d); }
+int run() { f(1).v = 20; f(0).v = 22; return g(0).v + g(1).v == 42 && &g(2) == &d && &g(0) == &b && h(0).v == 22 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

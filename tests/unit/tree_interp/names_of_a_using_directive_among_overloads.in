@@ -1,0 +1,28 @@
+// #1765, [namespace.udir]: overloads of a nominated namespace take part; a using-declaration and an inner
+// scope hide the others.
+
+namespace p0 {   // overloads are right
+namespace a { int f(int) { return 42; } }
+int f(long) { return 3; }
+int run() { using namespace a; return f(1); }
+}
+
+namespace p1 {   // inner scope is right
+namespace a { int f() { return 3; } }
+int f() { return 3; }
+namespace b { int f() { return 42; } int g() { using namespace a; return f(); } }
+int run() { return b::g(); }
+}
+
+namespace p2 {   // using-declaration is right
+namespace a { int f() { return 42; } }
+int f() { return 3; }
+int run() { using a::f; return f(); }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

@@ -1,0 +1,20 @@
+// #1348, [reverse.iter.nonmember]: the difference of two reverse iterators.
+#include <vector>
+#include <string>
+#include <deque>
+#include <array>
+#include <list>
+
+namespace p0 {   // the program of the issue
+int run() { std::vector<int> v{10, 20, 30, 40}; return v.rend() - v.rbegin() == 4 ? 42 : 50; }
+}
+
+namespace p1 {   // the others
+int run() { std::string s = "abcd"; std::deque<int> d{1, 2, 3}; std::array<int, 5> a{}; const std::vector<int> v{1, 2}; int b[3] = {1, 2, 3}; std::list<int> l{1, 2}; if (s.rend() - s.rbegin() != 4 || s.rbegin() - s.rend() != -4) return 50; if (d.rend() - d.rbegin() != 3 || a.rend() - a.rbegin() != 5 || v.crend() - v.rbegin() != 2) return 51; if (std::rend(b) - std::rbegin(b) != 3 || std::distance(l.rbegin(), l.rend()) != 2 || std::distance(v.rbegin(), v.rend()) != 2) return 52; if (*(v.rbegin() + 1) != 1 || v.rbegin()[1] != 1 || *(v.rend() - 1) != 1) return 53; return 42; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}

@@ -1,0 +1,33 @@
+// #1099: a constructor template defined outside of its class.
+
+namespace p0 {   // the program of the issue
+struct V { int tag; explicit V(int); template<class T> V(const T&); };
+V::V(int) : tag(5) {}
+template<class T> V::V(const T&) : tag(6) {}
+V g1 = 5;
+int run() { return g1.tag == 6 ? 42 : 50; }
+}
+
+namespace p1 {   // out of line
+struct V { int tag; explicit V(int); template <class T> V(const T&); template <class T, class U> V(T, U*); };
+V::V(int) : tag(5) {}
+template <class T> V::V(const T&) : tag(sizeof(T) + 2) {}
+template <class T, class U> V::V(T a, U* b) : tag(a + *b) {} V g1 = 5;
+V f() { return 7L; }
+int h(V v) { return v.tag; }
+int run() { int i = 30; V a(1), b(i, &i), c{'c'}; return g1.tag == 6 && f().tag == sizeof(long) + 2 && h(2.0) == 10 && a.tag == 5 && b.tag == 60 && c.tag == 3 ? 42 : 50; }
+}
+
+namespace p2 {   // of a template
+template <class X> struct V { int tag; template <class T> V(const T&); template <class T> V& operator=(T); };
+template <class X> template <class T> V<X>::V(const T&) : tag(sizeof(T) + sizeof(X)) {}
+template <class X> template <class T> V<X>& V<X>::operator=(T t) { tag += t; return *this; }
+int run() { V<char> v = 5; v = 37; return v.tag; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

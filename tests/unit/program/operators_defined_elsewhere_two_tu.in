@@ -1,0 +1,29 @@
+// #1457: operators that another unit defines, with classes by value, called as operators and by name.
+namespace ns {
+struct P { int v; };
+struct Q {
+    int* p;
+    Q(int);
+    Q(const Q&);
+    ~Q();
+};
+P operator+(P, P);
+P operator-(const P&, P);
+P add(P, P);
+Q operator*(Q, Q);
+bool operator==(Q, int);
+}
+
+int main() {
+    ns::P a{20}, b{22};
+    ns::P c = a + b;
+    if (c.v != 42) return 50;
+    ns::P d = c - ns::P{2};
+    if (d.v != 40) return 51;
+    ns::P r = ns::operator+(a, b);
+    if (r.v != 42) return 52;
+    if (ns::add(a, a).v != 40) return 53;
+    ns::Q q = ns::Q(6) * ns::Q(7);
+    if (!(q == 42)) return 54;
+    return 42;
+}

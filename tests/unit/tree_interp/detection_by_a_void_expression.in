@@ -1,0 +1,34 @@
+// #969, [temp.deduct]/8: an operand of `decltype(void(…))` that is ill-formed drops the specialization.
+
+namespace p0 {   // void(expr), overloaded member
+template <class T> T&& dv();
+template <class T, class U> struct HasGo { static constexpr int v = 0; };
+template <class T> struct HasGo<T, decltype(void(dv<T>().go()))> { static constexpr int v = 1; };
+template <class T, class U> struct Adr { static constexpr int v = 0; };
+template <class T> struct Adr<T, decltype(void(&T::go))> { static constexpr int v = 1; };
+template <class...> using void_t = void;
+template <class T, class = void> struct Q { static constexpr int v = 0; };
+template <class T> struct Q<T, void_t<decltype(&T::go)>> { static constexpr int v = 1; };
+struct X { void go(); };
+struct W {};
+struct O { void go(); void go(int); };
+int run() { return HasGo<X, void>::v == 1 && HasGo<W, void>::v == 0 && HasGo<O, void>::v == 1 && Adr<X, void>::v == 1 && Adr<W, void>::v == 0 && Q<O>::v == 0 && Q<X>::v == 1 && Q<W>::v == 0 ? 42 : 50; }
+}
+
+namespace p1 {   // comma, cast
+template <class T> T&& dv();
+template <class T, class U> struct H { static constexpr int v = 0; };
+template <class T> struct H<T, decltype(dv<T>().go(), void())> { static constexpr int v = 1; };
+template <class T, class U> struct G { static constexpr int v = 0; };
+template <class T> struct G<T, decltype((void)dv<T>().go())> { static constexpr int v = 1; };
+struct X { void go(); };
+struct W {};
+struct P { private: void go(); };
+int run() { return H<X, void>::v == 1 && H<W, void>::v == 0 && G<X, void>::v == 1 && G<W, void>::v == 0 && G<P, void>::v == 0 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}

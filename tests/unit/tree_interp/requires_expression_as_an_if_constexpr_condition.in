@@ -1,0 +1,27 @@
+// #879: `if constexpr (requires { … })`.
+
+namespace p0 {   // bare requires
+template <class T> int g(const T& a) { if constexpr (requires { a.f(); }) { return a.f(); } else { return 1; } }
+struct A { int f() const { return 41; } };
+template <class T> int h(T t) { if constexpr (!requires { t + 1; }) return 1; else if constexpr (requires (T u) { requires sizeof(T) == 4; }) return 2; else return 3; }
+int run() { return g(A()) + g(1) == 42 ? 42 : 50; }
+}
+
+namespace p1 {   // type and nested requirements
+template <class T, class U> concept same = __is_same(T, U);
+template <class T> int h(T t) { if constexpr (!requires { t + 1; }) return 1; else if constexpr (requires (T u) { { u + 1 } -> same<int>; requires sizeof(T) == 4; }) return 2; else if constexpr (requires { typename T::type; }) return 4; else return 3; }
+struct N {};
+int run() { return h(N()) == 1 && h(1) == 2 && h(1L) == 3 && h('a') == 3 ? 42 : 50; }
+}
+
+namespace p2 {   // in a generic lambda
+struct A { int f() const { return 41; } };
+int run() { auto l = [](auto a) { if constexpr (requires { a.f(); }) return a.f(); else return a; }; return l(A()) + l(1); }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

@@ -1,0 +1,21 @@
+// #976: `decltype(&T::f)& r`, `typename E<…>::type& r` as parameters.
+
+namespace p0 {   // called
+struct X { void foo(); };
+template <class T> int probe(int, decltype(&T::foo)& r) { return r ? 40 : 1; }
+template <class T> int probe2(decltype(&T::foo)&& r) { return r ? 2 : 1; }
+void X::foo() {}
+int run() { auto p = &X::foo; return probe<X>(1, p) + probe2<X>(&X::foo); }
+}
+
+namespace p1 {   // typename
+template <int N> struct E { using type = int; };
+template <class T> int f(typename E<sizeof(T) + 1>::type& r, typename E<(sizeof(T) > 1)>::type const& c, decltype(T() + 1)& d) { r += c; return d; }
+int run() { int a = 20; long d = 1; f<long>(a, 22, d); return a; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}
