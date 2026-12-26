@@ -1,0 +1,66 @@
+// `allocator_traits<A>::is_always_equal` ([allocator.traits.types]) is there in
+// every mode; C++26 removed the member of `std::allocator` alone (P2868R3).
+// It is the member of the allocator if there is one, otherwise `is_empty<A>`.
+#include <cstddef>
+#include <memory>
+#include <type_traits>
+#include <vector>
+
+template <class T> struct Stateful {
+    using value_type = T;
+    int id = 0;
+    Stateful(int i) : id(i) {}
+    template <class U> Stateful(const Stateful<U>& o) : id(o.id) {}
+    T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
+    void deallocate(T* p, std::size_t n) { std::allocator<T>().deallocate(p, n); }
+    friend bool operator==(const Stateful& a, const Stateful& b) { return a.id == b.id; }
+};
+template <class T> struct Stateless {
+    using value_type = T;
+    Stateless() = default;
+    template <class U> Stateless(const Stateless<U>&) {}
+    T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
+    void deallocate(T* p, std::size_t n) { std::allocator<T>().deallocate(p, n); }
+    friend bool operator==(const Stateless&, const Stateless&) { return true; }
+};
+// It has a member for statistics and says so itself.
+template <class T> struct Declares : Stateful<T> {
+    using is_always_equal = std::true_type;
+    template <class U> struct rebind { using other = Declares<U>; };
+    Declares(int i) : Stateful<T>(i) {}
+    template <class U> Declares(const Declares<U>& o) : Stateful<T>(o.id) {}
+    friend bool operator==(const Declares&, const Declares&) { return true; }
+};
+// Empty, and not equal to another.
+template <class T> struct Denies : Stateless<T> { using is_always_equal = std::false_type; };
+
+template <class A> constexpr bool always = std::allocator_traits<A>::is_always_equal::value;
+static_assert(always<std::allocator<int>> && always<Stateless<int>> && always<Declares<int>>);
+static_assert(!always<Stateful<int>> && !always<Denies<int>>);
+
+template <class A> struct Holder {
+    int asks() {
+        if constexpr (std::allocator_traits<A>::is_always_equal::value) return 1;
+        else return 2;
+    }
+};
+template <class A> bool works(A a) {
+    std::vector<int, A> v(a);
+    for (int i = 0; i < 5; ++i) v.push_back(i);
+    std::vector<int, A> w(a);
+    w = static_cast<std::vector<int, A>&&>(v);
+    return w.size() == 5 && w[4] == 4;
+}
+
+int main() {
+    if (Holder<std::allocator<int>>().asks() != 1) return 50;
+    if (Holder<Stateless<int>>().asks() != 1) return 51;
+    if (Holder<Declares<int>>().asks() != 1) return 52;
+    if (Holder<Stateful<int>>().asks() != 2) return 53;
+    if (Holder<Denies<int>>().asks() != 2) return 54;
+    if (!works(std::allocator<int>())) return 55;
+    if (!works(Stateless<int>())) return 56;
+    if (!works(Declares<int>(3))) return 57;
+    if (!works(Stateful<int>(3))) return 58;
+    return 42;
+}

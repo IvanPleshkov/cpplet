@@ -29,11 +29,8 @@ struct allocator {
     using difference_type = ptrdiff_t;
     using propagate_on_container_move_assignment = true_type;
 #ifndef CPPLET26
-    // C++23: deprecated but present. C++26 ([P2652R1]): removed.
-    // Code that reads it should go through
-    // `allocator_traits<A>::is_always_equal`, whose detection idiom
-    // falls back to `is_empty_v<A>` (which yields the same `true`
-    // for `std::allocator`).
+    // C++23: deprecated but present. C++26 (P2868R3): removed, and
+    // `allocator_traits<A>::is_always_equal` answers with `is_empty<A>`.
     [[deprecated]] using is_always_equal = true_type;
 #endif
 
@@ -244,14 +241,8 @@ struct allocator_traits {
         typename __detail::alloc_propagate_move<Alloc>::type;
     using propagate_on_container_swap =
         typename __detail::alloc_propagate_swap<Alloc>::type;
-#ifndef CPPLET26
-    // C++23: deprecated typedef inherited from the Alloc-side member
-    // (also deprecated). C++26 ([P2652R1]): removed. Containers that
-    // need the "always equal" property after C++26 should query
-    // `is_empty_v<Alloc>` directly.
-    [[deprecated]] using is_always_equal =
-        typename __detail::alloc_is_always_equal<Alloc>::type;
-#endif
+    // (C++26 took the member of `std::allocator` away, P2868R3, not this one.)
+    using is_always_equal = typename __detail::alloc_is_always_equal<Alloc>::type;
     // `rebind_alloc<U>` / `rebind_traits<U>` ([allocator.traits.types]/12):
     //   `Alloc::rebind<U>::other` when that is well-formed, else
     //   `Alloc<U, Rest...>` when `Alloc` is `SomeTmpl<T, Rest...>`,
