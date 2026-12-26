@@ -1,0 +1,77 @@
+// `T* (p) = &x;` declares `p` when `T` names a type ([stmt.ambig]/1) and
+// multiplies when it does not: the parser cannot know which. It stayed a
+// product, and `p` undeclared.
+template <class T> struct Q { using U = T; };
+
+template <class T> int f(T x) {
+    T* (p) = &x;
+    T *(*pp) = &p;
+    T *(p2)(&x);
+    T& (r)(x);
+    T&& (s) = 5;
+    T* (q)[2] = {&x, p};
+    return **pp + *p2 - r + s + (q[0] == q[1]);
+}
+
+template <class T> int g(T x) {
+    typename Q<T>::U* (p) = &x;
+    typename Q<T>::U& (r) = x;
+    Q<T>* (z) = nullptr;
+    r = 41;
+    return *p + (z == nullptr);
+}
+
+struct S {
+    int v;
+    int operator*(int i) { return v * i; }
+    int operator()(int i) { return v + i; }
+};
+
+namespace n { struct T { int v; }; }
+
+struct A {
+    typedef int T;
+    int g(int x) {
+        T* (p) = &x;
+        U* (q) = p;
+        return *q;
+    }
+    typedef int U;
+};
+
+int main() {
+    if (f(36) != 42) return 50;
+    if (g(1) != 42) return 51;
+
+    // The same tokens with objects are products and conjunctions.
+    S a{6};
+    S p{1};
+    int(r) = 7;
+    int k = a * (r);
+    if (k != 42 || a * (p)(6) != 42) return 52;
+    {
+        using a = int;
+        int x = k;
+        a* (p) = &x;
+        a& (q)(*p);
+        q = 43;
+        if (*p != 43 || x != 43) return 53;
+    }
+    int b = 6, c = 7, d = 0;
+    b* (c);
+    d = b * (c);
+    if (d != 42 || !(b && (c))) return 54;
+
+    n::T x{42};
+    n::T* (y) = &x;
+    n::T *(*yy)(&y);
+    if ((*yy)->v != 42) return 55;
+    if (A().g(42) != 42) return 56;
+
+    auto l = [](auto x) {
+        using T = decltype(x);
+        T* (p) = &x;
+        return *p;
+    };
+    return l(42);
+}

@@ -1500,7 +1500,7 @@ struct DeclarationOpening {
     enum Form {
         None,
         Call,        // `T(D) …`
-        Reference,   // `T & D{…}`, `T && D{…}`
+        Operator,    // `T * (D) …`, `T & (D) …`, `T & D{…}`
         List,        // `T < A & (B) > D …`, a template argument list
     };
     Form form = None;
@@ -1584,6 +1584,19 @@ NodePtr read_compared_list(NodePtr& e) {
     return id;
 }
 
+// `(D)`, `*(D)`, `(D)[2]`, `(D)(x)`: a declarator with parentheses around its name.
+bool has_parenthesised_name(const Node* n) {
+    while (n && !n->children.empty()) {
+        if (n->kind == NodeKind::ParenExpr) return is_declarator_shape(n);
+        const bool layer = n->kind == NodeKind::SubscriptExpr || n->kind == NodeKind::CallExpr
+            || (n->kind == NodeKind::UnaryOp
+                && (n->punct_id == PunctuatorId::Star || n->punct_id == PunctuatorId::Amp));
+        if (!layer) return false;
+        n = n->children[0].get();
+    }
+    return false;
+}
+
 DeclarationOpening declaration_opening(const NodePtr& item) {
     using O = DeclarationOpening;
     const Node* first = item.get();
@@ -1592,15 +1605,22 @@ DeclarationOpening declaration_opening(const NodePtr& item) {
         && first->children[1]) {
         const Node* l = first->children[0].get();
         const Node* r = first->children[1].get();
+        const bool assigned = first->punct_id == PunctuatorId::Assign;
         if ((first->punct_id == PunctuatorId::Amp
              || first->punct_id == PunctuatorId::LogicalAnd)
             && is_name_node(l) && r->kind == NodeKind::CallExpr
             && r->children.size() == 2 && r->children[0] && r->children[1]
             && r->children[0]->kind == NodeKind::NameRef
             && r->children[1]->kind == NodeKind::InitList) {
-            return {O::Reference, l};
+            return {O::Operator, l};
         }
-        const bool assigned = first->punct_id == PunctuatorId::Assign;
+        const Node* const op = assigned ? l : first;
+        if (op->kind == NodeKind::BinaryOp && op->children.size() == 2 && is_name_node(op->children[0].get())
+            && (op->punct_id == PunctuatorId::Star || op->punct_id == PunctuatorId::Amp
+                || op->punct_id == PunctuatorId::LogicalAnd)
+            && has_parenthesised_name(op->children[1].get())) {
+            return {O::Operator, op->children[0].get()};
+        }
         ComparedList list;
         if (find_compared_list(const_cast<NodePtr&>(
                                    assigned ? first->children[0] : item),
@@ -1648,22 +1668,23 @@ bool read_declaration(SymbolTable& st, Scope* current, NodePtr whole,
         NodePtr type = deep_copy(*base);
         ReadDeclarator rd;
         bool opens = false;
-        if (first && opening.form == DeclarationOpening::Reference) {
-            auto ref = node_at(NodeKind::ReferenceType, *e);
-            ref->punct_id = e->punct_id;
-            ref->children.push_back(std::move(type));
-            type = std::move(ref);
+        if (e->kind == NodeKind::BinaryOp
+            && e->punct_id == PunctuatorId::Assign
+            && e->children.size() == 2) {
+            rd.init = std::move(e->children[1]);
+            NodePtr lhs = std::move(e->children[0]);
+            e = std::move(lhs);
+        }
+        if (first && opening.form == DeclarationOpening::Operator) {
+            const bool pointer = e->punct_id == PunctuatorId::Star;
+            auto layer = node_at(pointer ? NodeKind::PointerType : NodeKind::ReferenceType, *e);
+            if (!pointer) layer->punct_id = e->punct_id;
+            layer->children.push_back(std::move(type));
+            type = std::move(layer);
             NodePtr d = std::move(e->children[1]);
             e = std::move(d);
         } else {
             opens = first;
-            if (e->kind == NodeKind::BinaryOp
-                && e->punct_id == PunctuatorId::Assign
-                && e->children.size() == 2) {
-                rd.init = std::move(e->children[1]);
-                NodePtr lhs = std::move(e->children[0]);
-                e = std::move(lhs);
-            }
             if (first && opening.form == DeclarationOpening::List) {
                 base = read_compared_list(e);
                 if (!base) return false;
@@ -1777,7 +1798,8 @@ void reread_typename_call_as_declaration(SymbolTable& st, const Node& parent,
         first = &(*first)->children[0];
     }
     const DeclarationOpening opening = declaration_opening(*first);
-    if (opening.form != DeclarationOpening::Call || !opening.type
+    if ((opening.form != DeclarationOpening::Call && opening.form != DeclarationOpening::Operator)
+        || !opening.type
         || !(opening.type->kind == NodeKind::QualifiedName
              // `typename T::template X<int>(b);` (#3295)
              || (opening.type->kind == NodeKind::TemplateId
