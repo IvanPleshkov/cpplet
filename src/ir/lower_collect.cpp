@@ -10760,6 +10760,8 @@ void Lowerer::collect_static_asserts(const Node& n, Scope* scope) {
 bool is_defined_on_use(const Function* f) {
     if (!f) return false;
     if (f->implicitly_declared) return true;
+    // `~Q();` without a definition here: the body, made of the members of `Q`, is for those that call it.
+    if (f->is_destructor && f->ast_back && f->ast_back->kind == NodeKind::DtorDecl) return true;
     if (f->owning_class && f->ast_back
         && f->ast_back == f->owning_class->ast_back) {
         return true;                       // synthesised (implicit dtor)

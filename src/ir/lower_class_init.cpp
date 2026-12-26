@@ -7843,7 +7843,9 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         && template_ctor_needs_arg_conversion(out.ctor, arg_types)) {
         out.needs_conversion = true;
     }
-    if (!out.ctor && cls->has_unsatisfied_constructor) {
+    // Not for an argument without a type, `X(new M(t))` where the constructor of `M` is defined elsewhere.
+    if (!out.ctor && cls->has_unsatisfied_constructor
+        && std::find(arg_types.begin(), arg_types.end(), nullptr) == arg_types.end()) {
         report_lowering_error(diag_loc(loc_src),
             "no viable constructor: associated constraints are not satisfied");
     }

@@ -1,0 +1,43 @@
+// `~Holder();` is defined elsewhere, and what it destroys is instantiated there: `delete` of the class `Part`,
+// which is incomplete here, is no matter of this file. Nor is `Taker(new Made(t))` refused where the constructor
+// of `Made` is defined elsewhere.
+template <class T> struct Deleter {
+    void operator()(T* p) const {
+        static_assert(sizeof(T) > 0, "the type of a deleted object is complete");
+        delete p;
+    }
+};
+template <class T, class D = Deleter<T>> struct Owner {
+    T* p = nullptr;
+    D d;
+    Owner() {}
+    explicit Owner(T* q) : p(q) {}
+    Owner(const Owner&) = delete;
+    ~Owner() { if (p) d(p); }
+};
+
+struct Part;
+struct Holder { Owner<Part> part; Holder(); ~Holder(); int size() const; };
+struct Virtual { Owner<Part> part; Virtual(); virtual ~Virtual(); };
+struct Nested { Holder h; Nested(); ~Nested(); };
+
+struct Later;
+struct Keeps { Owner<Later> part; Keeps(); ~Keeps(); };
+struct Later { int v = 42; };
+Keeps::Keeps() : part(new Later) {}
+Keeps::~Keeps() {}
+
+struct Tag {};
+struct Made { int k; explicit Made(const Tag&); };
+template <class A> struct Taker {
+    A* a;
+    Taker(A* x) requires (sizeof(A) > 0) : a(x) {}
+    Taker(A* x, int) requires (sizeof(A) > 100) : a(x) {}
+};
+Taker<Made> take(const Tag& t) { return Taker<Made>(new Made(t)); }
+
+int main() {
+    Keeps k;
+    Owner<int> i(new int(1));
+    return *i.p == 1 && sizeof(Holder) == sizeof(Owner<int>) ? k.part.p->v : 50;
+}
