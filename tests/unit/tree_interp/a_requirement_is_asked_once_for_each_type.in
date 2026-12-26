@@ -1,0 +1,32 @@
+// The constraint of an operator asks the same operator for the type within: the question is
+// answered once for each type, however many candidates and callers ask it. Asked anew each time,
+// it doubles or more with every level of `Box`.
+template <class T, class U> inline constexpr bool same = false;
+template <class T> inline constexpr bool same<T, T> = true;
+template <class T, class U> concept Same = same<T, U>;
+
+template <class T> struct Box { T v; };
+
+template <class T> requires requires(const T& a, const T& b) { { a < b } -> Same<bool>; }
+constexpr bool operator<(const Box<T>& a, const Box<T>& b) { return a.v < b.v; }
+
+template <class T> auto operator==(const Box<T>& a, const Box<T>& b) -> decltype(a.v == b.v) { return a.v == b.v; }
+
+struct Plain { int n; };
+
+template <class T> using Box4 = Box<Box<Box<Box<T>>>>;
+template <class T> concept Ordered = requires(const T& a, const T& b) { a < b; };
+template <class T> concept Equal = requires(const T& a, const T& b) { a == b; };
+
+int main() {
+    using Deep = Box4<int>;
+    Deep a{}, b{};
+    if (a < b) return 50;
+    if (!(a == b)) return 51;
+    if (!Ordered<Deep>) return 52;
+    if (!Equal<Deep>) return 53;
+    using None = Box4<Plain>;
+    if (Ordered<None>) return 54;
+    if (Equal<None>) return 55;
+    return 42;
+}

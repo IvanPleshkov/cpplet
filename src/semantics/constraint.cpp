@@ -1057,10 +1057,20 @@ namespace {
 struct SatisfactionCache {
     const SymbolTable* st = nullptr;
     std::unordered_map<std::string, bool> satisfied;
+    std::unordered_map<std::string, Scope*> parameter_scopes;   // `one_parameter_scope`
+    std::unordered_map<std::string, std::unique_ptr<Node>> questions;   // `expression_well_formed`
 };
 
 SatisfactionCache& satisfaction_cache() {
     static thread_local SatisfactionCache cache;
+    return cache;
+}
+SatisfactionCache& satisfaction_cache(const SymbolTable& st) {
+    SatisfactionCache& cache = satisfaction_cache();
+    if (cache.st != &st) {
+        cache = SatisfactionCache{};
+        cache.st = &st;
+    }
     return cache;
 }
 
@@ -1093,13 +1103,7 @@ std::string address(const void* p) { return std::to_string(reinterpret_cast<std:
 // What the satisfaction of `constraint` depends on, a concept (`Declaration`) or a requires-expression
 // (its node and serial): empty when an argument is dependent.
 std::string satisfaction_key(std::string constraint, const SubstitutionMap& mapping,
-                             const SubstitutionPackMap& packs, SymbolTable& st,
-                             const Scope* scope) {
-    SatisfactionCache& cache = satisfaction_cache();
-    if (cache.st != &st) {
-        cache.satisfied.clear();
-        cache.st = &st;
-    }
+                             const SubstitutionPackMap& packs, const Scope* scope) {
     std::vector<std::string> parts;
     // Satisfaction does not depend on the place that asks; a name still to
     // be looked up does.
@@ -1134,16 +1138,38 @@ template <class Evaluate>
 ConstraintResult kept_satisfaction(const std::string& key, const Node& atom, const SymbolTable& st,
                                    const Evaluate& evaluate) {
     if (key.empty()) return evaluate();
-    const auto& known = satisfaction_cache().satisfied;
+    const auto& known = satisfaction_cache(st).satisfied;
     if (const auto hit = known.find(key); hit != known.end())
         return {hit->second, hit->second ? nullptr : &atom, false};
     const long cuts = g_cut_evaluations, undecided = undecided_alias_pick_count();
     const ConstraintResult result = evaluate();
-    SatisfactionCache& cache = satisfaction_cache();
-    if (!result.undecided && cuts == g_cut_evaluations && undecided == undecided_alias_pick_count()
-        && cache.st == &st)
-        cache.satisfied.emplace(key, result.satisfied);
+    if (!result.undecided && cuts == g_cut_evaluations && undecided == undecided_alias_pick_count())
+        satisfaction_cache(st).satisfied.emplace(key, result.satisfied);
     return result;
+}
+
+// The scope `made` holds the parameters of a requirement for one evaluation. The evaluation that
+// makes the same parameters in the same place again gets the first of these scopes: what is asked
+// within it, a requirement of an operator's candidate, is the same question then.
+Scope* one_parameter_scope(Scope* made, const SymbolTable& st) {
+    if (!made) return nullptr;
+    std::vector<std::string> parts;
+    for (const auto& [name, declared] : made->by_name) {
+        for (const Declaration* d : declared) {
+            std::string part = std::string(name) + '=' + address(d->ast_node) + ':';
+            if (d->synthesized_type) append_node_shape(*d->synthesized_type, part);
+            parts.push_back(std::move(part));
+        }
+    }
+    std::sort(parts.begin(), parts.end());
+    std::string key = address(made->parent) + '|' + address(made->ast_node) + ':'
+        + std::to_string(made->ast_node->serial);
+    for (const std::string& part : parts) key += '|' + part;
+    const auto [first, is_new] = satisfaction_cache(st).parameter_scopes.emplace(std::move(key), made);
+    if (is_new) return made;
+    if (made->parent && !made->parent->children.empty() && made->parent->children.back() == made)
+        made->parent->children.pop_back();
+    return first->second;
 }
 
 // The scope `written` as the instance sees it whose body is evaluated in `scope`: a copy of a
@@ -1195,7 +1221,7 @@ ConstraintResult eval_concept_id(const Node& tid,
                                      scope, &waits)) {
         return waits ? ConstraintResult{true, nullptr, true} : ConstraintResult{false, &tid};
     }
-    return kept_satisfaction(satisfaction_key(address(cd), inner_mapping, inner_packs, st, scope), tid, st, [&]() -> ConstraintResult {
+    return kept_satisfaction(satisfaction_key(address(cd), inner_mapping, inner_packs, scope), tid, st, [&]() -> ConstraintResult {
         // A concept whose satisfaction depends on itself has no value.
         static thread_local int depth = 0;
         if (depth >= 200) {
@@ -2018,8 +2044,7 @@ ConstraintResult eval_requires_expr(const Node& re,
     // their substituted types. `infer_type` runs against this scope
     // when evaluating compound-requirement result-type checks. Null
     // when the requires-expr has no parameter list.
-    Scope* inner_scope = synthesise_req_param_scope(re, mapping, pack_mapping,
-                                                      st, scope);
+    Scope* inner_scope = one_parameter_scope(synthesise_req_param_scope(re, mapping, pack_mapping, st, scope), st);
     const Scope* eval_scope = inner_scope ? inner_scope : scope;
     // [expr.prim.req.general]/2: what the requirements name are unevaluated operands.
     const UnevaluatedOperandScope unevaluated(eval_scope);
@@ -4685,7 +4710,7 @@ const Scope* parameter_scope_of_atom(const Node& atom, const SubstitutionMap& ma
             if (c) visit(*c);
     };
     visit(atom);
-    return params ? params : scope;
+    return params ? one_parameter_scope(params, st) : scope;
 }
 
 void pin_parameters(Node& n, const Scope& params) {
@@ -5135,9 +5160,63 @@ bool qualified_name_provably_inaccessible(const Node& name, SymbolTable& st, con
     return false;
 }
 
+namespace {
+template <class... Values>
+void append_values(std::string& out, const Values&... values) {
+    (out.append(reinterpret_cast<const char*>(&values), sizeof values), ...);
+}
+// Everything a node of an expression or of a parameter says, its place in the source included.
+void append_exact(const Node& n, std::string& out) {
+    append_values(out, n.kind, n.start_loc.offset, n.start_loc.line, n.start_loc.column, n.end_loc.offset, n.tu_order,
+                  n.tu_index, n.lambda_pointer_conversion, n.float_ext(), n.float_ext_sig(), n.float_ext_sig_hi(),
+                  n.float_ext_se(), n.float_spelling().size(), n.deleted_reason.size(),
+                  n.keyword_id, n.punct_id, n.int_value, n.float_value, n.type_modifiers, n.int_literal_form,
+                  n.resolved_decl, n.requires_definition_scope, n.ordinary_lookup_scope, n.decltype_definition_scope,
+                  n.rewritten_zero_cmp, n.excess_template_args_accepted, n.arrow_chain_error, n.captured_as,
+                  n.text.size(), n.ud_suffix.size(), n.children.size());
+    for (const bool flag : {n.is_dependent, n.is_global_qualified, n.constant_evaluated, n.ambig_rel_chain, n.is_pack,
+                            n.paren_decl_ambiguous, n.call_arguments, n.is_noexcept, n.is_volatile_method,
+                            n.is_destructor_name, n.is_rewritten_eq, n.is_builtin_addressof, n.is_rewritten_spaceship,
+                            n.is_reversed_operands, n.is_default_filled_arg, n.pack_length_mismatch,
+                            n.is_field_callable_pin, n.is_init_assign, n.is_named_assign, n.volatile_receiver_unviable,
+                            n.is_adl_only, n.is_adl_suppressed, n.is_elaborated_type, n.after_typename,
+                            n.unqualified_lookup_bound_at_definition, n.replaces_template_param,
+                            n.call_proven_unviable, n.unviable_needs_use_proof, n.operator_proven_ambiguous,
+                            n.captured_const_added, n.literal_magnitude_overflow, n.is_parameter_pack_ref,
+                            n.declaration_continues, n.is_tuple_like_binding, n.has_alignment_spec,
+                            n.unmodelled_layout_attribute, n.gnu_packed_enum, n.is_defaulted, n.is_deleted, n.is_final,
+                            n.is_pure_virtual, n.ends_spilled_local, n.is_out_of_line_static_def,
+                            n.iife_return_per_specialization, n.is_explicit_class_instantiation,
+                            n.is_concrete_member_specialization, n.is_linkage_spec, n.is_c_linkage_spec})
+        out += flag ? '1' : '0';
+    out += n.float_spelling();
+    out += n.deleted_reason;
+    out += n.text;
+    out += n.ud_suffix;
+    for (const NodePtr& c : n.children) {
+        out += c ? '(' : ')';
+        if (c) append_exact(*c, out);
+    }
+}
+}  // namespace
+
 bool expression_well_formed(const Node& expr, SymbolTable& st,
                              const Scope* scope, const Node* param_list,
                              const Scope* access_scope) {
+    const auto ask = [&](const Node& question) {
+        const SubstitutionMap none;
+        const SubstitutionPackMap no_packs;
+        return kept_satisfaction(
+            satisfaction_key(address(&question) + ':' + std::to_string(question.serial) + ':' + address(scope) + ':'
+                                 + address(current_substitution_scope()), none, no_packs, scope),
+            question, st, [&] {
+                // Whoever counts the classes that a question waits for counts them each time.
+                const long asked = class_requests_waited_for();
+                ConstraintResult verdict = eval_requires_expr(question, none, no_packs, st, scope);
+                verdict.undecided = verdict.undecided || class_requests_waited_for() != asked;
+                return verdict;
+            }).satisfied;
+    };
     // Reuse the requires-expression walker instead of growing a second
     // copy of the member-existence rules: wrap `expr` in a synthetic
     // `RequiresExpr([ParenGroup(ParamList)], Block(ExprStmt(expr)))` —
@@ -5147,7 +5226,15 @@ bool expression_well_formed(const Node& expr, SymbolTable& st,
     // well-formedness verdict carries; the optional ParenGroup head
     // is the shape `synthesise_req_param_scope` reads to bind the
     // named parameters for `infer_type`.
-    Node re;
+    // The candidates of one operator ask the same expression again and again: it has one node, and
+    // so one verdict and one scope for its parameters.
+    std::string key = address(access_scope) + '|';
+    append_exact(expr, key);
+    if (param_list && param_list->kind == NodeKind::ParamList) append_exact(*param_list, key);
+    std::unique_ptr<Node>& kept = satisfaction_cache(st).questions[std::move(key)];
+    if (kept) return ask(*kept);
+    auto made = std::make_unique<Node>();
+    Node& re = *made;
     re.kind = NodeKind::RequiresExpr;
     re.requires_definition_scope = access_scope;
     if (param_list && param_list->kind == NodeKind::ParamList) {
@@ -5163,10 +5250,8 @@ bool expression_well_formed(const Node& expr, SymbolTable& st,
     stmt->children.push_back(deep_copy(expr));
     block->children.push_back(std::move(stmt));
     re.children.push_back(std::move(block));
-
-    const SubstitutionMap empty_m;
-    const SubstitutionPackMap empty_p;
-    return eval_requires_expr(re, empty_m, empty_p, st, scope).satisfied;
+    kept = std::move(made);
+    return ask(re);
 }
 
 bool is_concept_id_node(const Node& tid, const Scope* scope) {
@@ -5989,7 +6074,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
         // the place that asks.
         return kept_satisfaction(
             satisfaction_key(address(&expr) + ':' + std::to_string(expr.serial) + ':' + address(scope) + ':'
-                                 + address(current_substitution_scope()), mapping, pack_mapping, st, scope),
+                                 + address(current_substitution_scope()), mapping, pack_mapping, scope),
             expr, st, [&] {
                 return eval_requires_expr(expr, mapping, pack_mapping, st,
                                           parameter_scope_of_atom(expr, mapping, pack_mapping, st, scope));
