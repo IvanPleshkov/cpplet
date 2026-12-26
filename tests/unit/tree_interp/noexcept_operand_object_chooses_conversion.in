@@ -1,0 +1,25 @@
+// Of two conversion functions to one type the object of the operand chooses ([over.match.conv],
+// [over.ics.rank]/3.2.6): `operator int()` for an object that is not const, `operator int() const` for a
+// const one. A built-in operator may throw where that one may ([except.spec]/6).
+template <class T> T&& dv() noexcept;
+struct A { operator unsigned() const noexcept { return 1u; } operator unsigned() { return 2u; } };
+struct B { operator int() const { return 1; } operator int() noexcept { return 2; } };
+struct C { operator int() & { return 1; } operator int() && noexcept { return 2; } };
+struct D : A {};
+struct E { operator int() const noexcept { return 1; } operator long() { return 2; } };   // two types
+
+template <class T> constexpr bool less = noexcept(dv<T>() < dv<T>());
+template <class T> constexpr bool minus = noexcept(-dv<T>());
+template <class T> constexpr bool index = noexcept(dv<int*>()[dv<T>()]);
+
+int main() {
+    if (less<A> || less<A&> || !less<const A&>) return 50;
+    if (!less<B> || !less<B&> || less<const B&>) return 51;
+    if (!minus<C> || minus<C&>) return 52;
+    if (index<D&> || !index<const D&>) return 53;
+    if (!minus<const E&>) return 54;
+    A a;
+    const A b;
+    if (a + 1u != 3u || b + 1u != 2u) return 55;
+    return 42;
+}

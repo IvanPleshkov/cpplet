@@ -37957,7 +37957,7 @@ static bool arguments_proven_throwing(const Node& e, SymbolTable& st, const Scop
 
 // Does the built-in operator `e` provably convert an operand of class type by a function that
 // may throw? `!x`, `x && y`, `x || y` and `x ? 1 : 2` convert to `bool` ([conv]/4); any other operator
-// is read only for a class all of whose conversion functions may.
+// is read only for a class all of whose conversion functions may, or give one type.
 static bool operands_proven_throwing(const Node& e, SymbolTable& st, const Scope* scope) {
     const bool condition = e.kind == NodeKind::TernaryExpr;
     if (!condition && e.kind != NodeKind::BinaryOp && e.kind != NodeKind::UnaryOp && e.kind != NodeKind::SubscriptExpr)
@@ -37989,6 +37989,13 @@ static bool operands_proven_throwing(const Node& e, SymbolTable& st, const Scope
         const auto conversions = pick_call_operator_of_type(*type, {}, st, scope, "operator()").conversions;
         if (!conversions.empty() && std::all_of(conversions.begin(), conversions.end(), [&](const auto& c) {
                 return c.is_template ? c.function && declared_throwing(*c.function, st, nullptr) : !c.nothrow; })) return true;
+        // Of several to one type the object chooses: `operator int()` before `operator int() const`.
+        if (conversions.size() < 2 || std::any_of(conversions.begin(), conversions.end(), [&](const auto& c) {
+                return c.is_template || !c.type || !conversions[0].type
+                    || !same_canonical_type(strip_cv_ref(*c.type), strip_cv_ref(*conversions[0].type), st.target_info()); }))
+            continue;
+        if (initialization_nothrow(strip_cv_ref(*conversions[0].type), scope, {o}, st, scope, /*copy_init=*/true) == false)
+            return true;
     }
     return false;
 }
