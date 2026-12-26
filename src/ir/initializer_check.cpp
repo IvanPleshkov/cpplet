@@ -273,11 +273,10 @@ struct InitializerCheck {
             else if (n.children.size() == at + 1 && child_at(n, at)) value_initialized(n, *child_at(n, at), s);
             break;
         }
-        case NodeKind::ParamDecl:   // that of an instance is made where a call uses it
-            if (!fn) {
-                judge(child_at(n, 0), child_at(n, 2), s);
-                if (child_at(n, 0)) copied(child_at(n, 0), s, child_at(n, 2), s);
-            }
+        case NodeKind::ParamDecl:
+            if (fn) return;   // the default argument of an instance is made where a call uses it ([temp.inst]/13)
+            judge(child_at(n, 0), child_at(n, 2), s);
+            if (child_at(n, 0)) copied(child_at(n, 0), s, child_at(n, 2), s);
             break;
         case NodeKind::MemInit: {
             const ::Node* const target = child_at(n, 0);

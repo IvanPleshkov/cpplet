@@ -29,6 +29,13 @@ template <class T> int chosen() {
     if constexpr (sizeof(T) == 1) return T().v;
     else return 13;
 }
+// The default argument of an instance is made where a call uses it ([temp.inst]/13).
+template <class A> struct Held {
+    int n;
+    Held(int m, const A& a = A()) : n(m + a.v) {}
+    int add(A a = A()) const { return n + a.v; }
+};
+template <class A> int given(int m, A a = A()) { return m + a.v; }
 using Array = int[2];
 enum class E { a, b };
 
@@ -42,6 +49,7 @@ int main() {
     if (Plain().b != 0 || (new Plain())->a != 0 || made<int>() != 0 || made<int*>() != nullptr) return 56;
     if (Concrete().f() != 11 || NoCopy().n != 12 || chosen<K>() != 13) return 57;
     if (Array{}[1] != 0 || int() != 0 || E() != E::a || made<const int>() != 0) return 58;
+    if (Held<K>(1, 2).add(3) != 6 || given<K>(1, 2) != 3) return 60;
     Given many[2];
     GivenByOwn* more = new GivenByOwn[2];
     return many[1].k.v == 5 && more[1].k.v == 6 ? 42 : 59;
