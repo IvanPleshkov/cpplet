@@ -704,8 +704,12 @@ Place FunctionBuilder::assign(const IrNode& n, Val& stored) {
         copy_object(p, from, &n);
         return p;
     }
+    // (a placement new allocates before its initializer, [expr.new]/20)
+    const bool place_first = ir::result_lend::is_placement_store(n);
+    Place p;
+    if (place_first) p = place(l);
     const Val v = scalar(r);
-    const Place p = place(l);
+    if (!place_first) p = place(l);
     if (!p.type) unsupported(&n, "an assignment to an object without a type");
     stored = fit(p, convert(v, p.type, &n));
     store(p, stored, &n);
