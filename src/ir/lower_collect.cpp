@@ -11212,7 +11212,10 @@ void detail::ReachWalker::tree(const IrNode& n) {
             && n.children[0]->type->kind == TypeKind::Pointer && n.children[0]->type->pointee
             && n.children[0]->type->pointee->kind == TypeKind::Struct && n.children[0]->type->pointee->class_def)
             for (Function* fn : n.children[0]->type->pointee->class_def->methods)
-                if (fn && fn->is_destructor) root(fn);
+                // (`~Q();` that is defined elsewhere: what it destroys is asked for there.)
+                if (fn && fn->is_destructor
+                    && (!fn->ast_back || fn->ast_back->kind != NodeKind::DtorDecl || fn->ast_back->is_defaulted
+                        || fn->out_of_line_definition)) root(fn);
         break;
     case IrKind::NsdmiInit:     // a ctor prologue evaluates the member's NSDMI
         reach_nsdmi(n.class_ref, n.field_index);

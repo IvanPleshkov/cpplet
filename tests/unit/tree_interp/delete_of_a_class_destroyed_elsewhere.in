@@ -1,0 +1,34 @@
+// `delete p` calls the destructor of the class, and what that one destroys is asked for where it is defined
+// ([class.dtor]/15, [temp.inst]/4): `Handle` can have a member that owns a class which is not complete here.
+template <class T> struct Deleter {
+    void operator()(T* p) const {
+        static_assert(sizeof(T) > 0, "the type of a deleted object is complete");
+        delete p;
+    }
+};
+template <class T> struct Owner {
+    T* p = nullptr;
+    Owner() {}
+    explicit Owner(T* t) : p(t) {}
+    Owner(const Owner&) = delete;
+    ~Owner() { if (p) Deleter<T>()(p); }
+};
+class Handle {
+public:
+    explicit Handle(int);
+    ~Handle();
+    int value() const;
+    struct Body;
+private:
+    Owner<Body> body;
+};
+int through_an_owner() { Owner<Handle> h(new Handle(1)); return h.p->value(); }   // is not called
+int by_hand() { Handle* const h = new Handle(1); const int v = h->value(); delete h; return v; }
+
+int ended = 0;
+class Known { public: explicit Known(int); ~Known(); struct Body; Owner<Body> body; };
+int use() { Owner<Known> k(new Known(1)); delete new Known(2); return ended; }
+struct Known::Body { int v; ~Body() { ended += v; } };
+Known::Known(int v) : body(new Body{v}) {}
+Known::~Known() {}
+int main() { return use() == 2 && ended == 3 ? 42 : 50; }
