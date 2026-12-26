@@ -1,0 +1,27 @@
+// [expr.const]/17, /18: a call of a `consteval` function is a constant expression in every instance of a template too. A
+// parameter of the function around it is none, and only a `constexpr` one becomes immediate itself.
+consteval int sq(int n) { return n * n; }
+template <class T> consteval T twice(T t) { return t + t; }
+template <int N> int f(int x) { return sq(x + N); }
+template <class T> struct S {
+    int m(T x) { return sq(x); }
+    static int s(T x) { int y = x; return twice(y); }
+    int not_used(T x) { return sq(x); }
+};
+template <int N> int h(int p) {
+    auto l = [p] { return sq(p); };
+    return l() + N;
+}
+template <int N> int k(int p) {
+    auto l = [](int n, int m) { return sq(m) + n; };
+    return l(p, 1);
+}
+template <class F> int call(F f) { return f(); }
+template <int N> int passes(int p) { return call([p] { return sq(p + N); }); }
+template <class T> int g(T t) { return sq(-t) + sq(sizeof(t)); }
+template <class T> int not_called(T t) { return sq(t); }
+
+int main() {
+    S<int> s;
+    return f<1>(2) + s.m(3) + S<char>::s('a') + h<1>(3) + k<1>(3) + passes<1>(3) + g(1L);
+}

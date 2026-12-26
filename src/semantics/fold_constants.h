@@ -736,4 +736,8 @@ bool enforce_consteval_calls(Node& root,
                               ir::ConstantEvaluator& backend,
                               Diagnostics& diag);
 
+// The same rule for the bodies that templates made, which are not in `root`: files a
+// `Module::deferred_error_sites` entry for each call with an argument that is provably no constant.
+void record_immediate_calls_in_instances(const Node& root, SymbolTable& st, ir::Module& module);
+
 }  // namespace semantics

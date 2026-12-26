@@ -2161,6 +2161,8 @@ int Compiler::run_pipeline(Stage stop) {
         timed("load_module#2", [&] { evaluator.load(*module); });
     }
 
+    semantics::record_immediate_calls_in_instances(*root, st, *module);
+
     // Direct concept values may first be queried by lowering, after the
     // pre-lowering refusal drain. Preserve the same explicit layout error.
     for (const auto& refusal : st.constraint_layout_refusals()) {

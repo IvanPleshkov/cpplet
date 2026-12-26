@@ -6,6 +6,7 @@
 #include "ir/ir.h"
 #include "ir/softfloat.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/bind_capture_types.h"
 #include "semantics/ast_layout.h"
 #include "semantics/aggregate.h"
 #include "semantics/builtin_kinds.h"
@@ -9092,6 +9093,18 @@ bool immediate_call_with_aggregate_args(const Node& call, ir::Module& m) {
     return aggregate;
 }
 
+// `const int q = N + 1; sq(q)` in a template: the value of `q` waits for `N` ([temp.dep.constexpr]/2).
+bool names_value_dependent_constant(const Node& n, int depth = 0) {
+    if (depth > 8) return true;
+    if (n.kind == NodeKind::NameRef && n.resolved_decl && n.resolved_decl->kind == DeclKind::Variable) {
+        const Node* const var = n.resolved_decl->ast_node;
+        const Node* const value = var && var->kind == NodeKind::VarDecl && var->children.size() > 2 ? var->children[2].get() : nullptr;
+        if (value && (tree_has_dependent_name_ref(*value) || names_value_dependent_constant(*value, depth + 1))) return true;
+    }
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+        return c && names_value_dependent_constant(*c, depth); });
+}
+
 bool enforce_consteval_calls_rec(Node& n, const SymbolTable& st,
                                  ir::Module& module,
                                  ir::ConstantEvaluator& backend, Diagnostics& diag,
@@ -9133,7 +9146,8 @@ bool enforce_consteval_calls_rec(Node& n, const SymbolTable& st,
                              || slot->kind == NodeKind::ParamList)) continue;
         if (in_template && slot->kind == NodeKind::CallExpr
             && (tree_has_dependent_name_ref(*slot)
-                || expr_is_dependent_in_pattern(*slot))) {
+                || expr_is_dependent_in_pattern(*slot)
+                || names_value_dependent_constant(*slot))) {
             if (enforce_consteval_calls_rec(*slot, st, module, backend, diag,
                                             in_template)) {
                 changed = true;
@@ -9167,7 +9181,206 @@ bool enforce_consteval_calls_rec(Node& n, const SymbolTable& st,
     return changed;
 }
 
+// The same in the instances of templates, which are not in the tree of the program ([expr.const]/17): an argument taken
+// by value that reads a parameter of the function around the call, or a variable of it that is not const, is no constant.
+class ImmediateCallsInInstances {
+public:
+    ImmediateCallsInInstances(SymbolTable& st, ir::Module& m, const Node& root) : st_(st), m_(m) { collect(root); }
+
+    void run() {
+        const auto bodies = instance_bodies();
+        for (const ir::Function* f : bodies) note_lambdas(*f->ast_back, st_.scope_for(f->ast_back));
+        for (const ir::Function* f : bodies) {
+            fn_ = f;
+            read(*f->ast_back);
+        }
+    }
+
+private:
+    static bool is_body(const Node& n) {
+        return n.kind == NodeKind::FuncDef || n.kind == NodeKind::CtorDef || n.kind == NodeKind::DtorDef;
+    }
+
+    void collect(const Node& n) {
+        if (is_body(n)) written_.insert(&n);
+        for (const auto& c : n.children) if (c) collect(*c);
+    }
+
+    // A `constexpr` one is an immediate function itself then ([expr.const]/18), and so is the call operator of a lambda.
+    std::vector<const ir::Function*> instance_bodies() const {
+        std::vector<const ir::Function*> bodies;
+        for (const auto& f : m_.functions)
+            if (f && f->ast_back && is_body(*f->ast_back) && !written_.count(f->ast_back) && !f->is_constexpr && !f->is_consteval
+                && !is_of_a_closure(st_.scope_for(f->ast_back))
+                && !tree_has_dependent_name_ref(*f->ast_back)) bodies.push_back(f.get());
+        return bodies;
+    }
+
+    static bool is_of_a_closure(const Scope* s) {
+        while (s && s->kind != ScopeKind::Class) s = s->parent;
+        return s && s->ast_node && is_closure_class_decl(*s->ast_node);
+    }
+
+    static bool is_scalar(const Node* type, SymbolTable& st, const Scope* scope) {
+        type = type ? peel_type_alias_chain(type, st, scope, st.instance_registry()) : nullptr;
+        return type && (type->kind == NodeKind::PointerType || int_kind_of(*type)
+                        || (type->kind == NodeKind::BuiltinType && float_kind_of(*type, st.target_info())));
+    }
+
+    // Is `d` an object of a function whose value no constant expression can read ([expr.const]/5.9)?
+    bool is_run_time_object(const Declaration* d) const {
+        if (!d || d->kind != DeclKind::Variable || d->is_constexpr || !d->ast_node || !d->owning_scope
+            || (d->owning_scope->kind != ScopeKind::Function && d->owning_scope->kind != ScopeKind::Block)
+            || (d->ast_node->kind != NodeKind::ParamDecl && d->ast_node->kind != NodeKind::VarDecl)) return false;
+        const Node* const type = d->ast_node->children.empty() ? nullptr : d->ast_node->children[0].get();
+        const bool constant = d->ast_node->kind == NodeKind::VarDecl
+            && value_category::is_cv_qualified_type(type, KeywordId::Const, {});
+        return !constant && is_scalar(type, st_, d->owning_scope);
+    }
+
+    // A lambda whose body calls a `consteval` function with what it captured, or with a parameter, is an immediate
+    // function itself ([expr.const]/18): then it is a call of the lambda that has to be a constant expression.
+    struct Immediate {
+        std::unordered_set<std::string_view> captured;   // the run-time objects around it
+        bool of_captured = false;                        // no call of it is a constant expression
+        bool of_a_parameter = false;
+    };
+
+    void note_lambdas(const Node& n, const Scope* s) {
+        if (n.kind == NodeKind::TemplateDecl) return;
+        const Scope* const around = s;
+        if (const Scope* const own = st_.scope_for(&n)) s = own;
+        if (n.kind == NodeKind::LambdaExpr && !n.text.empty() && !is_generic_lambda(n)) {
+            Immediate lambda;
+            for (const NodePtr& part : n.children) {
+                if (!part || part->kind != NodeKind::CaptureList) continue;
+                for (const NodePtr& c : part->children) {
+                    const Node* const name = c && c->kind == NodeKind::Capture && !c->is_pack && c->children.size() == 1
+                        ? c->children[0].get() : nullptr;
+                    if (!name || name->kind != NodeKind::NameRef) continue;
+                    LookupRequest request;
+                    request.path.push_back(name->text);
+                    request.from_scope = const_cast<Scope*>(around);
+                    request.kind = LookupKind::Ordinary;
+                    const LookupResult found = lookup_declared_before(st_, request, name->tu_order);
+                    if (!found.is_ambiguous && found.candidates.size() == 1 && is_run_time_object(found.candidates[0]))
+                        lambda.captured.insert(name->text);
+                }
+            }
+            for (const NodePtr& part : n.children) if (part && part->kind == NodeKind::Block) note_calls(*part, lambda);
+            if (lambda.of_captured || lambda.of_a_parameter) lambdas_.emplace(n.text, std::move(lambda));
+        }
+        for (const auto& c : n.children) if (c) note_lambdas(*c, s);
+    }
+
+    void note_calls(const Node& n, Immediate& lambda) const {
+        if (n.kind == NodeKind::LambdaExpr || n.kind == NodeKind::ClassDecl || n.kind == NodeKind::TemplateDecl
+            || n.kind == NodeKind::DecltypeExpr || n.kind == NodeKind::RequiresExpr || is_consteval_wrapper(n)) return;
+        if (const Declaration* const callee = consteval_callee(n))
+            for (std::size_t i = 0; i < n.children[1]->children.size(); ++i) {
+                const Node* const argument = n.children[1]->children[i].get();
+                if (!argument || !takes_a_value(*callee, i)) continue;
+                lambda.of_captured = lambda.of_captured || reads(*argument, [&](const Node& name) {
+                    const Declaration* const d = name.resolved_decl;
+                    return d && lambda.captured.count(name.text)
+                        && ((d->ast_node && d->ast_node->kind == NodeKind::Capture)
+                            || (d->owning_scope && d->owning_scope->kind == ScopeKind::Class));   // the member of the closure
+                });
+                lambda.of_a_parameter = lambda.of_a_parameter || reads(*argument, [&](const Node& name) {
+                    const Declaration* const d = name.resolved_decl;
+                    return is_run_time_object(d) && d->ast_node->kind == NodeKind::ParamDecl;
+                });
+            }
+        for (const auto& c : n.children) if (c) note_calls(*c, lambda);
+    }
+
+    static const Declaration* consteval_callee(const Node& n) {
+        const Declaration* const callee = n.kind != NodeKind::CallExpr || n.children.size() != 2 || !n.children[0] || !n.children[1]
+            ? nullptr : n.resolved_decl ? n.resolved_decl : n.children[0]->resolved_decl;
+        return callee && callee->kind == DeclKind::Function && callee->is_consteval ? callee : nullptr;
+    }
+
+    // Does the value of `e` need that of a name for which `wanted` holds?
+    template <class Wanted> static bool reads(const Node& e, const Wanted& wanted) {
+        switch (e.kind) {
+        case NodeKind::NameRef:
+            return wanted(e);
+        case NodeKind::ParenExpr: case NodeKind::CastExpr: case NodeKind::NamedCast:
+            return !e.children.empty() && e.children.back() && reads(*e.children.back(), wanted);
+        case NodeKind::UnaryOp:
+            return e.punct_id != PunctuatorId::Amp && e.children.size() == 1 && e.children[0] && reads(*e.children[0], wanted);
+        case NodeKind::BinaryOp:   // the right operand of `&&` and `||` may not be evaluated
+            return !e.resolved_decl && e.children.size() == 2 && e.children[0] && e.children[1]
+                && (reads(*e.children[0], wanted)
+                    || (e.punct_id != PunctuatorId::LogicalAnd && e.punct_id != PunctuatorId::LogicalOr
+                        && reads(*e.children[1], wanted)));
+        default:
+            return false;
+        }
+    }
+    bool reads_a_run_time_object(const Node& e) const {
+        return reads(e, [&](const Node& name) { return is_run_time_object(name.resolved_decl); });
+    }
+
+    bool takes_a_value(const Declaration& callee, std::size_t i) const {
+        const Node* f = callee.ast_node;
+        while (f && (f->kind == NodeKind::TemplateDecl || f->kind == NodeKind::DeclModifierList) && !f->children.empty())
+            f = f->children.back().get();
+        if (!f) return false;
+        for (const auto& c : f->children)
+            if (c && c->kind == NodeKind::ParamList)
+                return i < c->children.size() && c->children[i] && c->children[i]->kind == NodeKind::ParamDecl
+                    && !c->children[i]->children.empty() && is_scalar(c->children[i]->children[0].get(), st_, callee.owning_scope);
+        return false;
+    }
+
+    bool call_is_no_constant(const Node& call) const {
+        const auto& arguments = call.children[1]->children;
+        const auto reads_any = [&](const Declaration& callee) {
+            for (std::size_t i = 0; i < arguments.size(); ++i)
+                if (arguments[i] && takes_a_value(callee, i) && reads_a_run_time_object(*arguments[i])) return true;
+            return false;
+        };
+        if (const Declaration* const callee = consteval_callee(call)) return reads_any(*callee);
+        const Declaration* const callee = call.resolved_decl ? call.resolved_decl : call.children[0]->resolved_decl;
+        const Declaration* const closure = callee && callee->kind == DeclKind::Function && callee->owning_scope
+                && callee->owning_scope->kind == ScopeKind::Class ? callee->owning_scope->owning_decl : nullptr;
+        const auto lambda = closure ? lambdas_.find(closure->name) : lambdas_.end();
+        return lambda != lambdas_.end() && (lambda->second.of_captured || reads_any(*callee));
+    }
+
+    void read(const Node& n) {
+        // A lambda that calls one becomes immediate itself ([expr.const]/18): only a call of it can be wrong.
+        if (n.kind == NodeKind::LambdaExpr || n.kind == NodeKind::ClassDecl || n.kind == NodeKind::TemplateDecl
+            || n.kind == NodeKind::DecltypeExpr || n.kind == NodeKind::RequiresExpr || is_consteval_wrapper(n)) return;
+        if (n.kind == NodeKind::CallExpr && n.children.size() == 2 && n.children[0] && n.children[1] && call_is_no_constant(n)) {
+            ir::Module::UntypedSite site;
+            site.line = static_cast<std::uint32_t>(n.start_loc.line);
+            site.column = static_cast<std::uint32_t>(n.start_loc.column);
+            site.tu_index = n.tu_index;
+            site.fn = fn_;
+            site.needs_use_proof = true;
+            site.text = "consteval function call could not be evaluated at compile time";
+            m_.deferred_error_sites.push_back(std::move(site));
+        }
+        for (const auto& c : n.children) if (c) read(*c);
+    }
+
+    SymbolTable& st_;
+    ir::Module& m_;
+    const ir::Function* fn_ = nullptr;
+    std::unordered_set<const Node*> written_;   // the bodies in the tree of the program
+    std::unordered_map<std::string_view, Immediate> lambdas_;   // by the name of the closure's class
+};
+
 }  // namespace
+
+void record_immediate_calls_in_instances(const Node& root, SymbolTable& st, ir::Module& module) {
+    // Most programs declare no `consteval` function that they could call.
+    const auto& all = st.all_decls();
+    if (std::none_of(all.begin(), all.end(), [](const auto& d) { return d && d->is_consteval; })) return;
+    ImmediateCallsInInstances(st, module, root).run();
+}
 
 bool enforce_consteval_calls(Node& n,
                               const SymbolTable& st,

@@ -1,0 +1,20 @@
+// The calls of `consteval` functions in instances that are constant expressions.
+consteval int sq(int n) { return n * n; }
+consteval int one(const int&) { return 1; }
+struct Array { int v[3]; constexpr int size() const { return 3; } };
+template <int N> int f(int x) { return sq(N + 1) + x; }
+template <class T> constexpr int g(T t) { return sq(sizeof(t)); }
+template <int N> int h() { auto l = [] { return sq(N); }; return l(); }
+template <int N> int k() { constexpr int p = N; const int q = N + 1; auto l = [p, q] { return sq(p) + sq(q); }; return sq(p) + sq(q) + l(); }
+template <class T> int unevaluated(T t) { return sizeof(sq(sizeof(t))) + sq(noexcept(t) ? 1 : 2) + sq(true ? 2 : t); }
+template <class T> int by_reference(T t) { return one(1) + sq(Array{}.size()); }
+template <class... Ts> int pack(Ts... ts) { return sq(sizeof...(ts)); }
+
+int main() {
+    if (f<1>(2) != 6 || g('a') != 1 || h<3>() != 9) return 50;
+    if (k<2>() != 26) return 51;
+    if (unevaluated(5) != 9) return 52;
+    if (by_reference(1) != 10) return 53;
+    if (pack(1, 2, 3) != 9) return 54;
+    return 42;
+}
