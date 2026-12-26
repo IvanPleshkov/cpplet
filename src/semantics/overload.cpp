@@ -8861,6 +8861,25 @@ bool qualified_member_provably_missing(const Node& qn, const SubstitutionMap& ma
 bool compound_type_cannot_be_formed(const Node& t, const SubstitutionMap& mapping,
                                     const SubstitutionPackMap& pack_mapping, SymbolTable& st, const Scope* scope);
 
+// `e`, the operand of a `decltype`, or a `sizeof` or `noexcept` of an expression, is ill-formed with
+// the arguments substituted.
+bool operand_ill_formed(const Node& e, const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping,
+                        SymbolTable& st, const Scope* scope, const Node* param_list) {
+    SubstitutionResult sub = substitute(e, mapping, pack_mapping, st.target_info());
+    if (!sub.ok || !sub.tree || calls_against_typename(e, mapping, pack_mapping, st, scope)) return true;
+    // The operand may name the function's own parameters
+    // (`decltype(t.m)`); hand the oracle the substituted
+    // parameter list so it can type them — exactly what the
+    // trailing-decltype leg (#681) does. Without it the
+    // oracle cannot type `t`, judges the access ill-formed,
+    // and a VIABLE arm is dropped.
+    SubstitutionResult subbed_params;
+    if (param_list) subbed_params = substitute(*param_list, mapping, pack_mapping, st.target_info());
+    return !expression_well_formed(*sub.tree, st, scope,
+                                   param_list && subbed_params.ok ? subbed_params.tree.get() : nullptr,
+                                   g_substitution_scope);
+}
+
 // #3139 — a template-id's NON-TYPE argument is an expression, and a type
 // it names is substituted with it: `enable_if_t<is_convertible_v<T,
 // inner_t<T>>>` (whose variable template the fold has already inlined to
@@ -8872,7 +8891,8 @@ bool compound_type_cannot_be_formed(const Node& t, const SubstitutionMap& mappin
 // `inner_t<char>` names nothing. Every template-id in the expression is
 // asked of the same oracle; a requires-expression (its failing
 // requirement is the value false, [expr.prim.req.general]/5) and a
-// lambda body are not entered. At the top, an argument the oracle
+// lambda body are not entered. `operands`: that of a `sizeof` or of a
+// `noexcept` is judged too. At the top, an argument the oracle
 // already reads as a type is left to it — except a qualified name, whose
 // member the oracle asks about but not its qualifier's own arguments
 // (`EI_t<box<inner_t<T>>::value>`).
@@ -8880,7 +8900,7 @@ bool expression_argument_type_prunes(const Node& e,
                                      const SubstitutionMap& mapping,
                                      const SubstitutionPackMap& pack_mapping,
                                      SymbolTable& st, const Scope* scope,
-                                     const Node* param_list, bool top) {
+                                     const Node* param_list, bool top, bool operands = true) {
     switch (e.kind) {
         case NodeKind::TemplateId:
             return !top && signature_type_prunes(e, mapping, pack_mapping, st,
@@ -8893,15 +8913,21 @@ bool expression_argument_type_prunes(const Node& e,
             if (!top && compound_type_cannot_be_formed(e, mapping, pack_mapping, st, scope)) return true;
             [[fallthrough]];
         case NodeKind::QualifiedType:
-        case NodeKind::DecltypeExpr:
             if (top) return false;
             break;
+        case NodeKind::DecltypeExpr:
+            return !top && signature_type_prunes(e, mapping, pack_mapping, st, scope, param_list);
         case NodeKind::SizeofExpr:   // `sizeof(T[2])`, read as an expression
             if (e.children.size() == 1 && e.children[0] && e.children[0]->kind == NodeKind::SubscriptExpr) {
                 const NodePtr array = deep_copy(*e.children[0]);
                 array->kind = NodeKind::ArrayType;
                 if (compound_type_cannot_be_formed(*array, mapping, pack_mapping, st, scope)) return true;
             }
+            if (operands && e.children.size() == 1 && e.children[0] && is_an_operation(*e.children[0]))
+                return operand_ill_formed(*e.children[0], mapping, pack_mapping, st, scope, param_list);
+            break;
+        case NodeKind::NoexceptExpr:
+            if (operands) return operand_ill_formed(e, mapping, pack_mapping, st, scope, param_list);
             break;
         case NodeKind::RequiresExpr:
         case NodeKind::LambdaExpr:
@@ -8912,7 +8938,7 @@ bool expression_argument_type_prunes(const Node& e,
     }
     for (const auto& c : e.children) {
         if (c && expression_argument_type_prunes(*c, mapping, pack_mapping, st,
-                                                 scope, param_list, false)) {
+                                                 scope, param_list, false, operands)) {
             return true;
         }
     }
@@ -9036,13 +9062,9 @@ bool signature_type_prunes(const Node& t,
     if (compound_type_cannot_be_formed(t, mapping, pack_mapping, st, scope)) return true;
     switch (t.kind) {
         case NodeKind::QualifiedName: {
-            // `typename T1<V>::type` where the constraints of `T1` refuse `V`.
-            if (!t.children.empty() && t.children[0]
-                && t.children[0]->kind == NodeKind::TemplateId) {
-                SubstitutionResult cls =
-                    substitute(*t.children[0], mapping, pack_mapping, st.target_info());
-                if (cls.ok && cls.tree && class_constraints_fail(*cls.tree, st, scope)) return true;
-            }
+            // `typename T1<V>::type` where the constraints of `T1` refuse `V`, or an argument is ill-formed.
+            if (!t.children.empty() && t.children[0] && t.children[0]->kind == NodeKind::TemplateId
+                && signature_type_prunes(*t.children[0], mapping, pack_mapping, st, scope, param_list)) return true;
             // `typename Hd<T>::type::type2` is of the type `Hd<T>::type`, `typename Al<T>::type2` of what
             // the alias template names.
             if (t.children.size() > 2 || (t.children.size() == 2 && t.children[0]
@@ -9091,11 +9113,21 @@ bool signature_type_prunes(const Node& t,
             if (t.kind == NodeKind::ArrayType
                 && (array_bound_not_positive(t, mapping, pack_mapping, st, scope)
                     || (t.children.size() > 1 && t.children[1]
-                        && constant_operand_missing(*t.children[1], mapping, pack_mapping, st, scope, param_list))))
+                        && (constant_operand_missing(*t.children[1], mapping, pack_mapping, st, scope, param_list)
+                            || expression_argument_type_prunes(*t.children[1], mapping, pack_mapping, st, scope,
+                                                               param_list, /*top=*/true)))))
                 return true;
             return !t.children.empty() && t.children[0]
                 && signature_type_prunes(*t.children[0], mapping, pack_mapping,
                                          st, scope, param_list);
+        case NodeKind::FunctionType:   // `typename T::type(*)(typename T::other)`
+            if (!t.children.empty() && t.children[0]
+                && signature_type_prunes(*t.children[0], mapping, pack_mapping, st, scope, param_list)) return true;
+            if (t.children.size() < 2 || !t.children[1] || t.children[1]->kind != NodeKind::ParamList) return false;
+            return std::any_of(t.children[1]->children.begin(), t.children[1]->children.end(), [&](const NodePtr& p) {
+                return p && p->kind == NodeKind::ParamDecl && !p->children.empty() && p->children[0]
+                    && signature_type_prunes(*p->children[0], mapping, pack_mapping, st, scope, param_list);
+            });
         case NodeKind::DecltypeExpr: {
             // #747 — expression SFINAE in a PARAMETER type:
             // `decltype(&T::foo)* = nullptr`, the detection idiom's
@@ -9104,25 +9136,7 @@ bool signature_type_prunes(const Node& t,
             // trailing-decltype leg (#681) uses; it passes every shape
             // it cannot introspect.
             if (t.children.size() != 1 || !t.children[0]) return false;
-            SubstitutionResult sub =
-                substitute(*t.children[0], mapping, pack_mapping, st.target_info());
-            if (!sub.ok || !sub.tree
-                || calls_against_typename(*t.children[0], mapping, pack_mapping, st, scope)) return true;
-            // The operand may name the function's own parameters
-            // (`decltype(t.m)`); hand the oracle the substituted
-            // parameter list so it can type them — exactly what the
-            // trailing-decltype leg (#681) does. Without it the
-            // oracle cannot type `t`, judges the access ill-formed,
-            // and a VIABLE arm is dropped.
-            SubstitutionResult subbed_params;
-            if (param_list) {
-                subbed_params = substitute(*param_list, mapping, pack_mapping, st.target_info());
-            }
-            return !expression_well_formed(
-                *sub.tree, st, scope,
-                (param_list && subbed_params.ok) ? subbed_params.tree.get()
-                                                  : nullptr,
-                g_substitution_scope);
+            return operand_ill_formed(*t.children[0], mapping, pack_mapping, st, scope, param_list);
         }
         case NodeKind::TemplateId: {
             // The alias-template spelling: `std::enable_if_t<P, int>`
@@ -9226,7 +9240,7 @@ bool expression_names_ill_formed_type(const Node& e, const SubstitutionMap& mapp
                                       const SubstitutionPackMap& pack_mapping,
                                       SymbolTable& st, const Scope* scope) {
     return expression_argument_type_prunes(e, mapping, pack_mapping, st, scope,
-                                           /*param_list=*/nullptr, /*top=*/false);
+                                           /*param_list=*/nullptr, /*top=*/false, /*operands=*/false);
 }
 
 // #2150 — [temp.deduct]/5: a default template argument that is USED

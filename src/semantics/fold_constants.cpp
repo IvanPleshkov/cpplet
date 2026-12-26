@@ -2707,8 +2707,9 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             }
             // #1852 — an integral prvalue operand built from literals and
             // built-in operators (`sizeof (0 ? 'a' : 1L)`): its type's size.
-            // `sizeof(decltype(e))` is `sizeof(e)`.
-            if (sz < 0 && expr.children.size() == 1 && expr.children[0]) {
+            // `sizeof(decltype(e))` is `sizeof(e)`. Not yet where the operand, `static_cast<int>(f<T>())`, may be
+            // ill-formed for a `T`.
+            if (sz < 0 && expr.children.size() == 1 && expr.children[0] && !tree_has_dependent_name_ref(*expr.children[0])) {
                 const Node* operand = expr.children[0].get();
                 if (operand->kind == NodeKind::DecltypeExpr && operand->children.size() == 1
                     && operand->children[0]) operand = operand->children[0].get();

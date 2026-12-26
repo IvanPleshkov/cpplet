@@ -1,0 +1,65 @@
+// The operand of a `sizeof` or `noexcept` in a template argument, an array bound or a default template argument of a
+// signature is in the immediate context ([temp.deduct.general]/8): `Int<sizeof(dv<T>().f(1))>` is no type where the
+// call is ill-formed. So is a type inside the type of a function, `typename T::type (*)(int)`.
+template <class T> T&& dv() noexcept;
+template <int N> struct Int {};
+template <class...> using void_t = void;
+template <bool B, class T = void> struct enable_if {};
+template <class T> struct enable_if<true, T> { using type = T; };
+
+struct One { int f(int); int operator+(int); int operator!(); int k; };
+struct Volatile { int f(int) volatile; int operator+(int) volatile; int operator!() volatile; };
+struct Nothing {};
+
+template <class T> short parameter(Int<sizeof(dv<T>().f(1))>*);
+template <class T> char parameter(...);
+template <class T> Int<sizeof(dv<T>().f(1))>* result(int);
+template <class T> char result(...);
+template <class T, int = sizeof(dv<T>().f(1))> short default_argument(int);
+template <class T> char default_argument(...);
+template <class T, typename enable_if<sizeof(dv<T>().f(1)) == 4, int>::type = 0> short enabled(int);
+template <class T> char enabled(...);
+template <class T> short bound(char (*)[sizeof(!dv<T>())]);
+template <class T> char bound(...);
+template <class T, class = void> struct Has { static constexpr bool value = false; };
+template <class T> struct Has<T, void_t<Int<sizeof(dv<T>().f(1))>>> { static constexpr bool value = true; };
+template <class T, class = void> struct Bigger { static constexpr bool value = false; };
+template <class T> struct Bigger<T, typename enable_if<(sizeof(dv<T>().f(1)) > 1)>::type> {
+    static constexpr bool value = true;
+};
+template <class T> concept Typed = requires { typename Int<sizeof(dv<T>().f(1))>; };
+template <class T> concept Quiet = requires { typename Int<noexcept(dv<T>() + 1)>; };
+
+template <class T> constexpr bool all = sizeof(parameter<T>(nullptr)) == 2 && sizeof(result<T>(0)) == sizeof(void*)
+    && sizeof(default_argument<T>(0)) == 2 && sizeof(enabled<T>(0)) == 2 && sizeof(bound<T>(nullptr)) == 2
+    && Has<T>::value && Bigger<T>::value && Typed<T> && Quiet<T>;
+template <class T> constexpr bool any = sizeof(parameter<T>(nullptr)) == 2 || sizeof(result<T>(0)) == sizeof(void*)
+    || sizeof(default_argument<T>(0)) == 2 || sizeof(enabled<T>(0)) == 2 || sizeof(bound<T>(nullptr)) == 2
+    || Has<T>::value || Bigger<T>::value || Typed<T> || Quiet<T>;
+
+struct Types { using type = int; };
+template <class T> short of_function(T, typename T::type (*)(int) = nullptr);
+char of_function(...);
+template <class T> short of_parameter(T, void (*)(int, typename T::type*) = nullptr);
+char of_parameter(...);
+template <class T> short cast(Int<sizeof(static_cast<int>(dv<T>()))>*);
+template <class T> char cast(...);
+template <class T> short element(Int<sizeof(dv<T>()[1])>*);
+template <class T> char element(...);
+
+int main() {
+    if (!all<One> || !all<One&>) return 50;
+    if (sizeof(parameter<const One>(nullptr)) != 1 || sizeof(result<const One&>(0)) != 1) return 51;
+    if (sizeof(default_argument<const One>(0)) != 1 || sizeof(enabled<volatile One&>(0)) != 1) return 52;
+    if (sizeof(bound<const One>(nullptr)) != 1 || Has<const One>::value || Bigger<const One>::value) return 53;
+    if (Typed<const One> || Quiet<const One>) return 54;
+    if (any<volatile One&> || any<const One&>) return 55;
+    if (!all<Volatile&> || !all<volatile Volatile&> || any<const Volatile&>) return 56;
+    if (any<Nothing>) return 57;
+    if (sizeof(parameter<int>(nullptr)) != 1 || Has<int>::value || Typed<int>) return 58;
+    if (sizeof(of_function(Types())) != 2 || sizeof(of_function(1)) != 1) return 59;
+    if (sizeof(of_parameter(Types())) != 2 || sizeof(of_parameter(One())) != 1) return 60;
+    if (sizeof(cast<One>(nullptr)) != 1 || sizeof(cast<char>(nullptr)) != 2) return 61;
+    if (sizeof(element<One>(nullptr)) != 1 || sizeof(element<char*>(nullptr)) != 2) return 62;
+    return 42;
+}
