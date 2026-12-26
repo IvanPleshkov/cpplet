@@ -1,0 +1,57 @@
+// [over.ics.rank]/3.2.3: the category of the object orders two conversion functions only where both have a
+// ref-qualifier. Of `operator int() const &` and `operator const int&() const` none is better: the conversion to
+// `int` is ambiguous, a call that needs it is ill-formed ([over.best.ics.general]/10), and is no valid requirement.
+struct A {
+    operator int() const & { return 1; }
+    operator const int&() const { return n; }
+    int n = 2;
+};
+struct B {
+    operator int&() const { return m; }
+    operator int() const & { return 1; }
+    static inline int m = 2;
+};
+struct C {
+    operator const int&() const { return n; }
+    operator int&&() const & { return static_cast<int&&>(m); }
+    int n = 1;
+    static inline int m = 2;
+};
+struct Both {
+    operator int() const & { return 1; }
+    operator const int&() const && { return n; }
+    int n = 2;
+};
+struct Less {
+    operator int() & { return 1; }
+    operator const int&() const { return n; }
+    int n = 2;
+};
+struct Exact {
+    operator int() const { return 1; }
+    operator long() const & { return 2; }
+};
+int f(int) { return 1; }
+int f(...) { return 9; }
+template <class T> concept Calls = requires(T&& t) { f(static_cast<T&&>(t)); };
+template <class T> concept Converts = __is_convertible(T, int);
+
+int main() {
+    if (Calls<A>) return 50;
+    if (Calls<A&>) return 51;
+    if (Calls<const A&> || Calls<const A>) return 52;
+    if (Converts<A> || Converts<A&>) return 53;
+    if (Calls<B> || Calls<const B&>) return 54;
+    if (Converts<B>) return 55;
+    if (Calls<C> || Converts<C>) return 56;
+    Both b;
+    if (f(b) != 1 || !Calls<Both> || !Converts<const Both&>) return 57;
+    int i = b, j = static_cast<Both&&>(b);
+    if (i != 1 || j != 2) return 58;
+    Less l;
+    int k = l, m = static_cast<Less&&>(l);
+    if (k != 1 || m != 2 || !Calls<Less&> || !Calls<Less>) return 59;
+    int e = Exact{};
+    if (e != 1 || !Calls<Exact>) return 60;
+    return 42;
+}

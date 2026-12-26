@@ -35930,9 +35930,9 @@ static bool select_user_conversion(const Node& from_type,
             const Declaration* decl = nullptr;
             NodePtr result;
             std::string specialization;
-            int band = 0;
             int tail = kRankIncompat;
             int object = kRankExact;
+            ObjectBinding bound;
             StandardSequence second;
             bool binds = false;    // what the function returns is an lvalue or an rvalue `to_type` binds to
         };
@@ -36195,9 +36195,12 @@ static bool select_user_conversion(const Node& from_type,
                 choice.decl = d;
                 choice.result = deep_copy(ret);
                 choice.specialization = specialization;
-                choice.band = obj * 10 + r / 10;
                 choice.tail = r;
                 choice.object = obj;
+                const MemberRefQual qualifier = member_ref_qual(d);
+                choice.bound.adds_const = d->is_const_method && !object.is_const;
+                choice.bound.ref = qualifier == MemberRefQual::None ? ObjectBinding::Ref::None
+                    : qualifier == MemberRefQual::Lvalue ? ObjectBinding::Ref::Lvalue : ObjectBinding::Ref::Rvalue;
                 choice.second = std::move(second);
                 if (referent) {
                     const ProbeRefShape rs = probe_ref_shape(ret);
@@ -36218,13 +36221,20 @@ static bool select_user_conversion(const Node& from_type,
             choices = std::move(binding);
             if (binds) *binds = true;
         }
+        // > 0: the object is bound better by `a`.
+        const auto object_order = [&](const Choice& a, const Choice& b) {
+            const auto of_volatile = [](const Choice& c) { return c.decl->ast_node->is_volatile_method; };
+            return of_volatile(a) || of_volatile(b) ? b.object - a.object
+                                                    : compare_object_bindings(a.bound, b.bound, object.is_rvalue);
+        };
         auto better = [&](const Choice& a, const Choice& b) {
-            if (a.object == b.object && a.second.state == StandardSequence::State::Viable
+            if (const int order = object_order(a, b)) return order > 0;
+            if (a.second.state == StandardSequence::State::Viable
                 && b.second.state == StandardSequence::State::Viable) {
                 if (const int order = compare_standard_sequences(a.second, b.second, st))
                     return order < 0;
-            } else if (a.band != b.band) {
-                return a.band < b.band;
+            } else if (a.tail / 10 != b.tail / 10) {
+                return a.tail / 10 < b.tail / 10;
             }
             if (a.decl->is_template != b.decl->is_template) return !a.decl->is_template;
             if (a.decl->is_template && a.decl->template_decl_node && b.decl->template_decl_node)
@@ -36258,8 +36268,8 @@ static bool select_user_conversion(const Node& from_type,
         }
         if (tie)
             *tie = choices.size() > 1 && std::all_of(choices.begin(), choices.end(), [&](const Choice& c) {
-                return c.object == choices.front().object && !c.decl->is_template
-                    && c.second.state == StandardSequence::State::Viable; });
+                return !c.decl->is_template && c.second.state == StandardSequence::State::Viable
+                    && std::none_of(choices.begin(), choices.end(), [&](const Choice& o) { return object_order(o, c) != 0; }); });
         if (none) *none = choices.empty() && other_object && !unread && !to_cls;
         if (!choices.empty()) return false;
     }
