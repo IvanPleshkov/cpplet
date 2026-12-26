@@ -1,0 +1,149 @@
+// Algorithms that exchange elements do it with the `swap` of their type
+// ([alg.swap]/6, [swappable.requirements]), and a value that is taken out of a
+// range has its value type, not the one of `*first`, which can be a proxy.
+#include <algorithm>
+#include <iterator>
+#include <numeric>
+#include <string>
+#include <vector>
+
+struct Counted {
+    int n;
+    static int swaps, copies, moves;
+    Counted(int n) : n(n) {}
+    Counted(const Counted& o) : n(o.n) { ++copies; }
+    Counted(Counted&& o) : n(o.n) { ++moves; o.n = -1; }
+    Counted& operator=(const Counted& o) { n = o.n; ++copies; return *this; }
+    Counted& operator=(Counted&& o) { n = o.n; ++moves; o.n = -1; return *this; }
+    friend void swap(Counted& a, Counted& b) { ++swaps; int n = a.n; a.n = b.n; b.n = n; }
+    friend bool operator<(const Counted& a, const Counted& b) { return a.n < b.n; }
+};
+int Counted::swaps = 0;
+int Counted::copies = 0;
+int Counted::moves = 0;
+bool swapped(int times) {
+    const bool so = Counted::swaps == times && Counted::copies == 0 && Counted::moves == 0;
+    Counted::swaps = Counted::copies = Counted::moves = 0;
+    return so;
+}
+bool are(const Counted* p, std::initializer_list<int> expected) {
+    for (int n : expected) if (p++->n != n) return false;
+    return true;
+}
+
+// A sum that counts the copies of itself.
+struct Sum {
+    int n;
+    static int copies;
+    Sum(int n) : n(n) {}
+    Sum(const Sum& o) : n(o.n) { ++copies; }
+    Sum(Sum&&) = default;
+    Sum& operator=(const Sum& o) { n = o.n; ++copies; return *this; }
+    Sum& operator=(Sum&&) = default;
+    friend Sum operator+(Sum a, int n) { a.n += n; return a; }
+    friend Sum operator*(int a, const Sum& b) { return Sum(a * b.n); }
+    friend Sum operator+(Sum a, const Sum& b) { a.n += b.n; return a; }
+};
+int Sum::copies = 0;
+
+// The elements of a row of digits, each behind a proxy.
+struct Digits {
+    unsigned value;
+    static constexpr unsigned place[4] = {1, 10, 100, 1000};
+    struct reference {
+        unsigned* value;
+        unsigned place;
+        operator int() const { return *value / place % 10; }
+        reference& operator=(int n) { *value += (n - int(*this)) * place; return *this; }
+        reference& operator=(const reference& o) { return *this = int(o); }
+        friend void swap(reference a, reference b) { int n = a; a = b; b = n; }
+        friend void swap(reference a, int& b) { int n = a; a = b; b = n; }
+    };
+    struct iterator {
+        using value_type = int;
+        using difference_type = std::ptrdiff_t;
+        using pointer = void;
+        using reference = Digits::reference;
+        using iterator_category = std::random_access_iterator_tag;
+        unsigned* value;
+        std::ptrdiff_t n;
+        reference operator*() const { return {value, place[n]}; }
+        reference operator[](std::ptrdiff_t k) const { return *(*this + k); }
+        iterator& operator++() { ++n; return *this; }
+        iterator operator++(int) { iterator old = *this; ++n; return old; }
+        iterator& operator--() { --n; return *this; }
+        iterator operator--(int) { iterator old = *this; --n; return old; }
+        iterator& operator+=(std::ptrdiff_t k) { n += k; return *this; }
+        iterator& operator-=(std::ptrdiff_t k) { n -= k; return *this; }
+        friend iterator operator+(iterator i, std::ptrdiff_t k) { return i += k; }
+        friend iterator operator-(iterator i, std::ptrdiff_t k) { return i -= k; }
+        friend std::ptrdiff_t operator-(iterator a, iterator b) { return a.n - b.n; }
+        friend bool operator==(iterator a, iterator b) { return a.n == b.n; }
+        friend bool operator!=(iterator a, iterator b) { return a.n != b.n; }
+        friend bool operator<(iterator a, iterator b) { return a.n < b.n; }
+    };
+    iterator begin() { return {&value, 0}; }
+    iterator end() { return {&value, 4}; }
+};
+
+int main() {
+    {
+        Counted a[5] = {1, 2, 3, 4, 5}, b[2] = {8, 9};
+        std::iter_swap(a, a + 1);
+        if (!swapped(1) || !are(a, {2, 1, 3, 4, 5})) return 50;
+        std::reverse(a, a + 5);
+        if (!swapped(2) || !are(a, {5, 4, 3, 1, 2})) return 51;
+        if (std::swap_ranges(b, b + 2, a) != a + 2) return 52;
+        if (!swapped(2) || !are(a, {8, 9, 3, 1, 2}) || !are(b, {5, 4})) return 53;
+        if (std::partition(a, a + 5, [](const Counted& c) { return c.n < 5; }) != a + 3) return 54;
+        if (Counted::swaps == 0 || Counted::copies + Counted::moves != 0) return 55;
+        Counted::swaps = 0;
+        Counted c[3] = {1, 3, 2};
+        if (!std::next_permutation(c, c + 3) || !are(c, {2, 1, 3}) || Counted::copies + Counted::moves != 0) return 56;
+        if (!std::prev_permutation(c, c + 3) || !are(c, {1, 3, 2}) || Counted::copies + Counted::moves != 0) return 57;
+        std::rotate(c, c + 1, c + 3);
+        if (!are(c, {3, 2, 1}) || Counted::copies != 0) return 58;
+    }
+    {
+        const int n[3] = {1, 2, 3};
+        if (std::accumulate(n, n + 3, Sum(4)).n != 10 || Sum::copies != 0) return 59;
+        if (std::accumulate(n, n + 3, Sum(4), [](Sum s, int k) { return std::move(s) + k; }).n != 10
+            || Sum::copies != 0) return 60;
+        if (std::inner_product(n, n + 3, n, Sum(0), [](Sum s, int k) { return std::move(s) + k; },
+                               [](int a, int b) { return a * b; }).n != 14 || Sum::copies != 0) return 61;
+        std::string words[3] = {"a", "b", "c"}, sums[3];
+        std::partial_sum(words, words + 3, sums);
+        if (sums[2] != "abc" || words[0] != "a") return 62;
+    }
+    {
+        Digits d{4321};
+        std::reverse(d.begin(), d.end());
+        if (d.value != 1234) return 63;
+        std::iter_swap(d.begin(), d.begin() + 3);
+        if (d.value != 4231) return 64;
+        std::sort(d.begin(), d.end());
+        if (d.value != 4321) return 65;
+        std::rotate(d.begin(), d.begin() + 1, d.end());
+        if (d.value != 1432) return 66;
+        std::make_heap(d.begin(), d.end());
+        std::sort_heap(d.begin(), d.end());
+        if (d.value != 4321) return 67;
+        std::stable_partition(d.begin(), d.end(), [](int n) { return n % 2 == 0; });
+        if (d.value != 3142) return 68;
+        std::partition(d.begin(), d.end(), [](int n) { return n > 2; });
+        if (d.value % 100 != 34 && d.value % 100 != 43) return 69;
+        d.value = 2211;
+        std::partial_sum(d.begin(), d.end(), d.begin());
+        if (d.value != 6421) return 70;
+        std::adjacent_difference(d.begin(), d.end(), d.begin());
+        if (d.value != 2211) return 71;
+        std::vector<int> once;
+        std::unique_copy(d.begin(), d.end(), std::back_inserter(once));
+        if (once != std::vector<int>{1, 2} || d.value != 2211) return 72;
+        if (!std::next_permutation(d.begin(), d.end()) || d.value != 2121) return 73;
+        int more[4] = {5, 6, 7, 8};
+        std::swap_ranges(d.begin(), d.end(), more);
+        if (d.value != 8765 || more[0] != 1 || more[3] != 2) return 74;
+    }
+    return 42;
+}

@@ -5,17 +5,18 @@
 #include "iterator"
 #include "functional"
 #include "type_traits"
+#include "utility"
 #include "execution"
 
 namespace std {
 
 // https://en.cppreference.com/w/cpp/algorithm/accumulate
 template<class InputIt, class T> constexpr T accumulate(InputIt first, InputIt last, T init) {
-    for (; first != last; ++first) init = init + *first;
+    for (; first != last; ++first) init = std::move(init) + *first;
     return init;
 }
 template<class InputIt, class T, class BinaryOp> constexpr T accumulate(InputIt first, InputIt last, T init, BinaryOp op) {
-    for (; first != last; ++first) init = op(init, *first);
+    for (; first != last; ++first) init = op(std::move(init), *first);
     return init;
 }
 // https://en.cppreference.com/w/cpp/algorithm/reduce
@@ -34,11 +35,11 @@ template<class InputIt> constexpr typename iterator_traits<InputIt>::value_type 
 
 // https://en.cppreference.com/w/cpp/algorithm/inner_product
 template<class InputIt1, class InputIt2, class T> constexpr T inner_product(InputIt1 first1, InputIt1 last1, InputIt2 first2, T init) {
-    for (; first1 != last1; ++first1, ++first2) init = init + (*first1) * (*first2);
+    for (; first1 != last1; ++first1, ++first2) init = std::move(init) + (*first1) * (*first2);
     return init;
 }
 template<class InputIt1, class InputIt2, class T, class Op1, class Op2> constexpr T inner_product(InputIt1 first1, InputIt1 last1, InputIt2 first2, T init, Op1 op1, Op2 op2) {
-    for (; first1 != last1; ++first1, ++first2) init = op1(init, op2(*first1, *first2));
+    for (; first1 != last1; ++first1, ++first2) init = op1(std::move(init), op2(*first1, *first2));
     return init;
 }
 
@@ -61,27 +62,27 @@ constexpr T transform_reduce(InputIt1 first1, InputIt1 last1, InputIt2 first2, T
 // https://en.cppreference.com/w/cpp/algorithm/adjacent_difference
 template<class InputIt, class OutputIt> constexpr OutputIt adjacent_difference(InputIt first, InputIt last, OutputIt d_first) {
     if (first == last) return d_first;
-    auto prev = *first;
+    typename iterator_traits<InputIt>::value_type prev = *first;
     *d_first = prev;
     ++d_first;
     ++first;
     for (; first != last; ++first, ++d_first) {
-        auto curr = *first;
-        *d_first = curr - prev;
-        prev = curr;
+        typename iterator_traits<InputIt>::value_type curr = *first;
+        *d_first = curr - std::move(prev);
+        prev = std::move(curr);
     }
     return d_first;
 }
 template<class InputIt, class OutputIt, class BinaryOp> constexpr OutputIt adjacent_difference(InputIt first, InputIt last, OutputIt d_first, BinaryOp op) {
     if (first == last) return d_first;
-    auto prev = *first;
+    typename iterator_traits<InputIt>::value_type prev = *first;
     *d_first = prev;
     ++d_first;
     ++first;
     for (; first != last; ++first, ++d_first) {
-        auto curr = *first;
-        *d_first = op(curr, prev);
-        prev = curr;
+        typename iterator_traits<InputIt>::value_type curr = *first;
+        *d_first = op(curr, std::move(prev));
+        prev = std::move(curr);
     }
     return d_first;
 }
@@ -89,24 +90,24 @@ template<class InputIt, class OutputIt, class BinaryOp> constexpr OutputIt adjac
 // https://en.cppreference.com/w/cpp/algorithm/partial_sum
 template<class InputIt, class OutputIt> constexpr OutputIt partial_sum(InputIt first, InputIt last, OutputIt d_first) {
     if (first == last) return d_first;
-    auto sum = *first;
+    typename iterator_traits<InputIt>::value_type sum = *first;
     *d_first = sum;
     ++d_first;
     ++first;
     for (; first != last; ++first, ++d_first) {
-        sum = sum + *first;
+        sum = std::move(sum) + *first;
         *d_first = sum;
     }
     return d_first;
 }
 template<class InputIt, class OutputIt, class BinaryOp> constexpr OutputIt partial_sum(InputIt first, InputIt last, OutputIt d_first, BinaryOp op) {
     if (first == last) return d_first;
-    auto sum = *first;
+    typename iterator_traits<InputIt>::value_type sum = *first;
     *d_first = sum;
     ++d_first;
     ++first;
     for (; first != last; ++first, ++d_first) {
-        sum = op(sum, *first);
+        sum = op(std::move(sum), *first);
         *d_first = sum;
     }
     return d_first;
@@ -141,7 +142,7 @@ constexpr OutputIt exclusive_scan(InputIt first, InputIt last, OutputIt d_first,
 // current input).
 template<class InputIt, class OutputIt> constexpr OutputIt inclusive_scan(InputIt first, InputIt last, OutputIt d_first) {
     if (first == last) return d_first;
-    auto sum = *first;
+    typename iterator_traits<InputIt>::value_type sum = *first;
     *d_first = sum;
     ++first;
     ++d_first;
@@ -156,7 +157,7 @@ template<class InputIt, class OutputIt> constexpr OutputIt inclusive_scan(InputI
 template<class InputIt, class OutputIt, class BinaryOp>
 constexpr OutputIt inclusive_scan(InputIt first, InputIt last, OutputIt d_first, BinaryOp op) {
     if (first == last) return d_first;
-    auto sum = *first;
+    typename iterator_traits<InputIt>::value_type sum = *first;
     *d_first = sum;
     ++first;
     ++d_first;
