@@ -1,0 +1,64 @@
+// The value category of an operator call is that of the type the operator
+// returns ([expr.call]/14), also where the class template writes a parameter of
+// its own or an alias for one: `Ref operator*() const` of an `Iterator<T, Ref>`.
+template <class T> struct Kind { static constexpr int value = 1; };
+template <class T> struct Kind<const T> { static constexpr int value = 2; };
+template <class T> struct Kind<T&> { static constexpr int value = 3; };
+template <class T> struct Kind<const T&> { static constexpr int value = 4; };
+template <class T> constexpr int kind(T&&) { return Kind<T>::value; }
+
+template <class T> constexpr int overloaded(T&) { return 3; }
+template <class T> constexpr int overloaded(T&&) { return 1; }
+
+template <class T> constexpr T&& move(T& t) { return static_cast<T&&>(t); }
+template <class T> constexpr T&& move(T&& t) { return static_cast<T&&>(t); }
+
+struct Bit {
+    int* p;
+    Bit& operator=(int n) { *p = n; return *this; }
+    Bit& operator=(const Bit& other) { *p = *other.p; return *this; }
+};
+template <class T> struct Same { using type = T; };
+template <class T, class Ref> struct Iterator {
+    T* p;
+    using reference = Ref;
+    using through = typename Same<Ref>::type;
+    Ref operator*() const { return static_cast<Ref>(*p); }
+    reference operator[](int n) const { return static_cast<Ref>(p[n]); }
+    through operator+(int n) const { return static_cast<Ref>(p[n]); }
+    reference operator~() const { return static_cast<Ref>(*p); }
+    through operator()(int n) const { return static_cast<Ref>(p[n]); }
+    Iterator& operator++() { ++p; return *this; }
+    Iterator operator++(int) { return {p++}; }
+};
+template <class I> int all(I i, int expected) {
+    return (kind(*i) == expected) + (kind(i[1]) == expected) + (kind(i + 1) == expected)
+        + (kind(~i) == expected) + (kind(i(1)) == expected) + (kind((*i)) == expected);
+}
+template <class I> void exchange(I a, I b) {
+    int kept = *move(*a).p;
+    *a = move(*b);
+    *b = kept;
+}
+
+int main() {
+    Bit bits[3];
+    if (all(Iterator<Bit, Bit>{bits}, 1) != 6) return 50;
+    if (all(Iterator<Bit, const Bit>{bits}, 2) != 6) return 51;
+    if (all(Iterator<Bit, Bit&>{bits}, 3) != 6) return 52;
+    if (all(Iterator<Bit, const Bit&>{bits}, 4) != 6) return 53;
+    if (all(Iterator<Bit, Bit&&>{bits}, 1) != 6) return 54;
+
+    Iterator<Bit, Bit> values{bits};
+    Iterator<Bit, Bit&> places{bits};
+    if (kind(*values) != 1 || kind(values[1]) != 1 || kind(*places) != 3 || kind(places + 1) != 3) return 55;
+    if (kind(++values) != 3 || kind(values++) != 1) return 56;
+    if (overloaded(*values) != 1 || overloaded(values[0]) != 1) return 57;
+    if (overloaded(*places) != 3 || overloaded(places(0)) != 3) return 58;
+
+    int n[2] = {4, 2};
+    Bit first{n}, second{n + 1};
+    exchange(Iterator<Bit, Bit>{&first}, Iterator<Bit, Bit>{&second});
+    if (n[0] != 2 || n[1] != 4) return 59;
+    return 42;
+}

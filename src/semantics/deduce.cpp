@@ -3104,6 +3104,13 @@ bool arg_is_lvalue_for_deduction(const Node& arg,
             argument_value_category(arg, &inferred, st, scope);
         if (c != refbind::Category::Unknown) return c == refbind::Category::LValue;
     }
+    // The call of an operator function has the category of what it returns ([over.match.oper]/2,
+    // [expr.call]/14). A class template writes that with its own parameters (`Ref operator*() const`),
+    // which says nothing; `inferred` is the type of this call.
+    if (value_category::called_operator(*written)) {
+        const value_category::OpCallCategory c = value_category::return_type_category(&inferred);
+        if (c != value_category::OpCallCategory::Builtin) return c == value_category::OpCallCategory::LValue;
+    }
     if (value_category::is_lvalue_expr_shape(arg)) return true;
     return arg.kind == NodeKind::CallExpr
         && value_category::return_type_category(&inferred)

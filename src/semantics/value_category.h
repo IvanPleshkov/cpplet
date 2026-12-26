@@ -664,7 +664,8 @@ inline bool declares_operator(const Declaration& d) {
     return named.name.rfind("operator", 0) == 0;
 }
 
-inline OpCallCategory operator_call_result_category(const Node& e) {
+// The operator function that the expression `e` is a call of; null for a built-in operator.
+inline const Declaration* called_operator(const Node& e) {
     switch (e.kind) {
         case NodeKind::UnaryOp:
         case NodeKind::PostfixUnaryOp:
@@ -673,16 +674,18 @@ inline OpCallCategory operator_call_result_category(const Node& e) {
         case NodeKind::CommaExpr:   // #782 — only a dispatched pair pins
             break;
         default:
-            return OpCallCategory::Builtin;
+            return nullptr;
     }
     const Declaration* d = e.resolved_decl;
-    if (!d || d->kind != DeclKind::Function || !d->ast_node) {
-        return OpCallCategory::Builtin;
-    }
+    if (!d || d->kind != DeclKind::Function || !d->ast_node) return nullptr;
     // Only an `operatorX` pin describes THIS expression's result; any
     // other pin on an operator node is something else's bookkeeping.
-    if (!declares_operator(*d)) return OpCallCategory::Builtin;
-    return return_type_category(decl_return_slot(*d));
+    return declares_operator(*d) ? d : nullptr;
+}
+
+inline OpCallCategory operator_call_result_category(const Node& e) {
+    const Declaration* const d = called_operator(e);
+    return d ? return_type_category(decl_return_slot(*d)) : OpCallCategory::Builtin;
 }
 
 // #2043 r2 — the value category of a CALL whose declared return type is
