@@ -18,9 +18,9 @@ int main() {
     std::bitset<8> b("101");  // → 0000_0101 = 5
     if (b.to_ullong() != 5) return 6;
 
-    // C-string ctor with N smaller than string: only low N bits
-    std::bitset<2> c("1011");  // bits 1,0 from chars [2]='1', [3]='1' → 3
-    if (c.to_ullong() != 3) return 7;
+    // C-string ctor with N smaller than string: the first N characters ([bitset.cons]/3)
+    std::bitset<2> c("1011");  // bits 1,0 from chars [0]='1', [1]='0' → 2
+    if (c.to_ullong() != 2) return 7;
 
     // string ctor with default zero/one
     std::string s("1100");

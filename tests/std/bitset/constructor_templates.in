@@ -1,0 +1,27 @@
+// [bitset.cons]: the constructors from strings are templates over the character, so `0` is a number and nothing else.
+#include <bitset>
+#include <stdexcept>
+#include <string>
+template <class T, class... A> concept Made = requires { T(static_cast<A>(0)...); };
+template <class T> concept OfZero = requires { T(0); T{0}; new T(0); };
+template <class T> concept OfNull = requires { T(nullptr); };
+template <class T> concept Implicit = requires(void (&f)(T)) { f("101"); };
+
+int main() {
+    using B = std::bitset<8>;
+    B zero(0);
+    if (zero.any() || !OfZero<B> || OfNull<B> || Implicit<B>) return 50;
+    if (B("1011").to_ulong() != 11 || B("1011", 2).to_ulong() != 2 || B("abba", 4, 'a', 'b').to_ulong() != 6) return 51;
+    if (B(L"1011").to_ulong() != 11 || B(u8"110").to_ulong() != 6 || B(U"xy", 2, U'x', U'y').to_ulong() != 1) return 52;
+    if (B(std::string("0010110")).to_ulong() != 22 || B(std::string("0010110"), 3).to_ulong() != 6) return 53;
+    if (B(std::string("0010110"), 2, 3).to_ulong() != 5 || B(std::wstring(L"011"), 1).to_ulong() != 3) return 54;
+    if (B(std::string("nnyn"), 0, std::string::npos, 'n', 'y').to_ulong() != 2) return 55;
+    if (std::bitset<2>("0111").to_ulong() != 1 || std::bitset<3>("11001", 4).to_ulong() != 6 || std::bitset<64>("1").to_ullong() != 1) return 56;
+    int thrown = 0;
+    try { B b("102"); } catch (const std::invalid_argument&) { ++thrown; }
+    try { std::bitset<2> b("2011"); } catch (const std::invalid_argument&) { ++thrown; }
+    try { B b(std::string("11"), 3); } catch (const std::out_of_range&) { ++thrown; }
+    constexpr B at_compile_time("11");
+    static_assert(at_compile_time.count() == 2);
+    return thrown == 3 ? 42 : 57;
+}

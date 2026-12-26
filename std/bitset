@@ -26,6 +26,15 @@ class bitset {
     static constexpr unsigned long long _mask() noexcept {
         return N >= 64 ? (unsigned long long)-1 : ((1ULL << N) - 1ULL);
     }
+    // [bitset.cons]/2-4: of the `m` characters at `s` the first `min(m, N)` are the bits, the last of these is bit 0.
+    template<class traits, class charT>
+    constexpr void _read(const charT* s, size_t m, charT zero, charT one) {
+        for (size_t i = 0; i < m; ++i)
+            if (!traits::eq(s[i], zero) && !traits::eq(s[i], one)) throw invalid_argument("bitset");
+        const size_t bits = m < N ? m : N;
+        for (size_t i = 0; i < bits; ++i)
+            if (traits::eq(s[bits - 1 - i], one)) w_ = w_ | (1ULL << i);
+    }
 public:
     // https://en.cppreference.com/w/cpp/utility/bitset/reference
     class reference {
@@ -47,37 +56,23 @@ public:
 
     constexpr bitset() noexcept : w_(0) {}
     constexpr bitset(unsigned long long val) noexcept : w_(val & _mask()) {}
-    // Per [bitset.cons]: spec versions are templated on CharT/Traits/
-    // Allocator; cpplet picker can't deduce all three from the
-    // first arg, so we provide concrete `string` / `const char*`
-    // forms only. Non-char specializations stay unreachable.
-    explicit bitset(const string& str, size_t pos = 0,
-                    size_t n = static_cast<size_t>(-1),  // string::npos
-                    char zero = '0', char one = '1') : w_(0) {
-        // Per [bitset.cons]/3: M = min(n, str.size() - pos); bit i is
-        // initialized from str[pos + M - 1 - i] for i in [0, min(M, N)).
-        size_t avail = str.size() - pos;
-        size_t m = n < avail ? n : avail;
-        size_t limit = m < N ? m : N;
-        for (size_t i = 0; i < limit; ++i) {
-            char ch = str[pos + m - 1 - i];
-            if (ch == one) w_ = w_ | (1ULL << i);
-            else if (ch != zero) throw invalid_argument("bitset");
-        }
-        w_ = w_ & _mask();
+    template<class charT, class traits, class Allocator>
+    constexpr explicit bitset(const basic_string<charT, traits, Allocator>& str,
+                              typename basic_string<charT, traits, Allocator>::size_type pos = 0,
+                              typename basic_string<charT, traits, Allocator>::size_type n
+                                  = basic_string<charT, traits, Allocator>::npos,
+                              charT zero = charT('0'), charT one = charT('1')) : w_(0) {
+        if (pos > str.size()) throw out_of_range("bitset");
+        const size_t avail = str.size() - pos;
+        _read<traits>(str.data() + pos, n < avail ? n : avail, zero, one);
     }
-    explicit bitset(const char* str, size_t n = static_cast<size_t>(-1),
-                    char zero = '0', char one = '1') : w_(0) {
-        // Read up to n chars (or until null terminator).
+    template<class charT>
+    constexpr explicit bitset(const charT* str,
+                              typename basic_string<charT>::size_type n = basic_string<charT>::npos,
+                              charT zero = charT('0'), charT one = charT('1')) : w_(0) {
         size_t len = 0;
-        while (len < n && str[len] != '\0') ++len;
-        size_t limit = len < N ? len : N;
-        for (size_t i = 0; i < limit; ++i) {
-            char ch = str[len - 1 - i];
-            if (ch == one) w_ = w_ | (1ULL << i);
-            else if (ch != zero) throw invalid_argument("bitset");
-        }
-        w_ = w_ & _mask();
+        while (len < n && !char_traits<charT>::eq(str[len], charT())) ++len;
+        _read<char_traits<charT>>(str, len, zero, one);
     }
 
     // https://en.cppreference.com/w/cpp/utility/bitset/operator_cmp
