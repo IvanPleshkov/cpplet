@@ -1,0 +1,43 @@
+// `C<bool(B::value)>`: without `typename` the member of a template parameter is a value
+// ([temp.res]/4), so the argument is a cast and not the function type `bool(B::value)`.
+template <bool B> struct C { static constexpr bool value = B; };
+template <int N> struct I { static constexpr int value = N; };
+template <class T, T V> struct IC { static constexpr T value = V; };
+template <bool B, class T> struct If { using type = T; };
+template <class T> struct If<false, T> { using type = char; };
+template <class F> struct R { static constexpr int n = 1; };
+template <class T, class A> struct R<T(A)> { static constexpr int n = sizeof(A); };
+template <bool B> constexpr bool v = B;
+template <bool B> int number() { return B ? 7 : 8; }
+
+struct Three { static constexpr int value = 3; using type = double; };
+struct Zero { static constexpr int value = 0; };
+struct Real { static constexpr double value = 3.7; };
+template <class T> struct Two { static constexpr T value = 2; static constexpr bool f() { return true; } };
+
+template <class B> struct Base : C<bool(B::value)> {};
+template <class B> struct Wide : IC<long, long(B::value)> {};
+template <class... B> struct All : C<(bool(B::value) && ...)> {};
+template <class... B> struct Any : C<(bool(B::value) || ...)> {};
+template <class T> struct OfId : C<bool(Two<T>::value)> {};
+template <class T> struct OfCall : C<bool(Two<T>::f())> {};
+template <class B> int in_function() { return C<bool(B::value)>::value + 10 * number<bool(B::value)>(); }
+template <class B> int first_of_two() { return sizeof(typename If<bool(B::value), int>::type); }
+template <class B> int in_a_sum() { return I<int(B::value) + 1>::value; }
+template <class B> int a_type() { return R<int(typename B::type)>::n; }
+template <class B> requires v<bool(B::value)> int constrained(B) { return 1; }
+template <class B> int constrained(B) { return 2; }
+
+int main() {
+    if (!Base<Three>::value || Base<Zero>::value) return 50;
+    if (Wide<Three>::value != 3) return 51;
+    if (All<Zero, Three>::value || !All<Three, Three>::value) return 52;
+    if (!Any<Zero, Three>::value || Any<Zero, Zero>::value) return 53;
+    if (!OfId<int>::value || !OfCall<int>::value) return 54;
+    if (in_function<Three>() != 71 || in_function<Zero>() != 80) return 55;
+    if (first_of_two<Three>() != sizeof(int) || first_of_two<Zero>() != 1) return 56;
+    if (in_a_sum<Real>() != 4) return 57;
+    if (a_type<Three>() != 8) return 58;
+    if (constrained(Three{}) != 1 || constrained(Zero{}) != 2) return 59;
+    return 42;
+}

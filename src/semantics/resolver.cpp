@@ -552,6 +552,17 @@ bool specialization_may_declare_type(const SymbolTable& st,
 // pack-expansion pattern (`int(N)...`) is the same slot one level down.
 bool try_call_template_arg(Node& arg, Scope* current, const SymbolTable& st);   // below
 
+bool names_type_parameter(const Node& name, Scope* current, const SymbolTable& st) {
+    LookupRequest req;
+    req.path = {name.text};
+    req.from_scope = current;
+    req.kind = LookupKind::Ordinary;
+    req.tu = name.tu_index;
+    const LookupResult res = lookup(st, req);
+    const Declaration* const d = res.candidates.size() == 1 ? res.candidates.front() : nullptr;
+    return d && d->kind == DeclKind::TemplateParam && d->ast_node && d->ast_node->kind == NodeKind::TemplateTypeParam;
+}
+
 // `value_slot`: the parameter takes a value, so an operand that is not found,
 // `int(D<char>::v)` with `v` in a base of `D`, is one.
 bool try_functional_cast_template_arg(Node& arg, Scope* current,
@@ -604,7 +615,12 @@ bool try_functional_cast_template_arg(Node& arg, Scope* current,
     apply_global_qualifier(st, operand, req);
     LookupResult res = lookup(st, req);
     const bool in_base = value_slot && through_template && !of_template && !res.found_any();
-    if (!in_base && (!res.found_any() || res.is_ambiguous || !res.is_value_only())) return false;
+    // `bool(B::value)` with a parameter `B`: a type would have a `typename` before it
+    // ([temp.res.general]/4).
+    const bool of_parameter = !of_template && operand.kind == NodeKind::QualifiedName && !res.found_any()
+        && operand.children[0]->kind == NodeKind::NameRef && !operand.children[0]->after_typename
+        && names_type_parameter(*operand.children[0], current, st);
+    if (!in_base && !of_parameter && (!res.found_any() || res.is_ambiguous || !res.is_value_only())) return false;
     for (const Declaration* d : res.candidates) {
         if (!d || d->kind == DeclKind::Function || (of_template && !d->is_template)) return false;
         if (through_template && specialization_may_declare_type(st, *d))
