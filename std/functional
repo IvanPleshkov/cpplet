@@ -188,7 +188,7 @@ template<class R, class... Args>
 class __fn_base {
 public:
     virtual ~__fn_base() {}
-    virtual R invoke(Args... args) = 0;
+    virtual R invoke(Args&&... args) = 0;
     virtual __fn_base* clone() const = 0;
 };
 template<class R, class F, class... Args>
@@ -196,12 +196,13 @@ class __fn_holder : public __fn_base<R, Args...> {
 public:
     F f;
     __fn_holder(const F& fn) : f(fn) {}
+    __fn_holder(F&& fn) : f(static_cast<F&&>(fn)) {}
     // [func.wrap.func.inv]/1: INVOKE<R>(f, std::forward<Args>(args)...),
     // `Args` being exactly the parameter types the user wrote. Every
     // form but the pointers to member is the call itself, spelled here:
     // one holder is instantiated per callable, and the INVOKE templates
     // would be instantiated again for each of them.
-    R invoke(Args... args) override {
+    R invoke(Args&&... args) override {
         if constexpr (is_member_pointer_v<F>) {
             return std::invoke_r<R>(f, static_cast<Args&&>(args)...);
         } else if constexpr (is_void_v<R>) {
@@ -244,12 +245,13 @@ public:
     // constructors are the only ways to build a `function` from a
     // `function` (otherwise a same-signature copy would wrap `o` in a
     // holder instead of cloning its target) — nor when `F` is not
-    // Lvalue-Callable for `R(Args...)`.
+    // Lvalue-Callable for `R(Args...)`. The target is made from the
+    // argument itself, by copy or by move ([func.wrap.func.con]/12).
     template<class F>
         requires (!is_same_v<remove_cvref_t<F>, function>)
-            && is_invocable_r_v<R, F&, Args...>
-    function(F f)
-        : p_(__fn_has_target(f) ? new __fn_holder<R, F, Args...>(f) : nullptr) {}
+            && is_invocable_r_v<R, decay_t<F>&, Args...>
+    function(F&& f)
+        : p_(__fn_has_target(f) ? new __fn_holder<R, decay_t<F>, Args...>(static_cast<F&&>(f)) : nullptr) {}
     ~function() { delete p_; }
 
     // [func.wrap.func.con]: every assignment is copy-and-swap —

@@ -1,0 +1,58 @@
+// The target of a `std::function` is made from the argument itself: moved from an rvalue, copied once
+// from an lvalue ([func.wrap.func.con]); a copy of the function copies it, a move does not touch it.
+#include <functional>
+#include <utility>
+
+struct Add {
+    static inline int copies = 0, moves = 0, live = 0;
+    int k;
+    explicit Add(int x) : k(x) { ++live; }
+    Add(const Add& o) : k(o.k) { ++copies; ++live; }
+    Add(Add&& o) noexcept : k(o.k) { ++moves; ++live; o.k = -100; }
+    ~Add() { --live; }
+    int operator()(int x) const { return x + k; }
+};
+bool made(int copies, int moves) {
+    const bool as_said = Add::copies == copies && Add::moves == moves;
+    Add::copies = Add::moves = 0;
+    return as_said;
+}
+int twice(int x) { return 2 * x; }
+
+int main() {
+    using Fn = std::function<int(int)>;
+    {
+        Fn f(Add(4));
+        if (!made(0, 1) || f(1) != 5) return 50;
+        Add a(3);
+        Fn g(a);
+        if (!made(1, 0) || g(1) != 4 || a.k != 3) return 51;
+        Fn h(std::move(a));
+        if (!made(0, 1) || h(1) != 4 || a.k != -100) return 52;
+        const Add c(6);
+        Fn i(c);
+        if (!made(1, 0) || i(1) != 7) return 53;
+
+        f = Add(8);
+        if (!made(0, 1) || f(1) != 9) return 54;
+        f = c;
+        if (!made(1, 0) || f(1) != 7) return 55;
+        Fn copy = f;
+        if (!made(1, 0) || copy(1) != 7) return 56;
+        Fn moved = std::move(f);
+        if (!made(0, 0) || moved(1) != 7 || f) return 57;
+
+        Fn captured = [k = Add(5)](int x) { return k(x); };
+        if (Add::copies != 0 || captured(1) != 6) return 58;
+        made(0, 0);
+
+        // A function, a pointer to one, a reference wrapper, and a pointer that is null.
+        Fn p(twice);
+        Fn q(&twice);
+        Fn r(std::ref(c));
+        int (*none)(int) = nullptr;
+        Fn s(none);
+        if (p(4) != 8 || q(5) != 10 || r(1) != 7 || s || !made(0, 0)) return 59;
+    }
+    return Add::live == 0 ? 42 : 60;
+}
