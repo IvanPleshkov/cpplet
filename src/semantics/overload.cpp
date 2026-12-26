@@ -36772,7 +36772,7 @@ bool defer_object_call_request(SymbolTable& st,
         key += '|';
         key += name;
         key += '=';
-        if (!canonical::spell(*node, key, st.target_info())) return false;
+        if (!canonical::spell(*node, key, st.target_info())) return note_nameless_request();
     }
     for (const auto& [name, elems] : packs) {
         key += '|';
@@ -36781,7 +36781,7 @@ bool defer_object_call_request(SymbolTable& st,
         for (const Node* e : elems) {
             if (!e) return false;
             key += ',';
-            if (!canonical::spell(*e, key, st.target_info())) return false;
+            if (!canonical::spell(*e, key, st.target_info())) return note_nameless_request();
         }
     }
     auto& q = st.object_call_requests();

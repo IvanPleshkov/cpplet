@@ -9122,8 +9122,11 @@ void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
         if (hd && hd->kind == DeclKind::Concept && !has_dependent(n)
             && !tree_has_dependent_name_ref(n)) {
             bool satisfied = false;
-            if (!evaluate_concept_id_to_bool(n, st, &st.root(), satisfied) && has_object_call_requests(st))
-                waiting.push_back(deep_copy(n));
+            // `decltype(f().begin())` in it may be known in the next round only, and a request that
+            // names it be possible then.
+            const long nameless = nameless_requests();
+            const bool decided = evaluate_concept_id_to_bool(n, st, &st.root(), satisfied);
+            if (!decided || nameless_requests() != nameless) waiting.push_back(deep_copy(n));
             return;
         }
     }
@@ -9814,10 +9817,14 @@ bool constraint_reaches_decltype(const Node& n) {
 
 namespace {
 thread_local long g_class_requests_waited_for = 0;
+thread_local long g_nameless_requests = 0;
 }  // namespace
 
 long class_requests_waited_for() { return g_class_requests_waited_for; }
 void note_class_request_waited_for() { ++g_class_requests_waited_for; }
+
+long nameless_requests() { return g_nameless_requests; }
+bool note_nameless_request() { ++g_nameless_requests; return false; }
 
 bool explicit_member_class_of(SymbolTable& st, const Declaration* primary, const Node& head,
                               std::string_view name, const Node*& spec) {

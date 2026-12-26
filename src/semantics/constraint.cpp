@@ -1132,18 +1132,42 @@ std::string satisfaction_key(std::string constraint, const SubstitutionMap& mapp
     return key;
 }
 
-// The verdict that `evaluate` gives, computed once for each `key`. One that waits for an instance or
-// was cut short is not kept; the others stay what they are when the program grows ([temp.constr.atomic]/3).
+// Is there a `decltype` in `type`, or behind a name of it, whose expression has no type yet?
+bool has_untyped_decltype(const Node& type, SymbolTable& st, const Scope* scope, int depth = 0) {
+    const bool name = type.kind == NodeKind::NameRef || type.kind == NodeKind::QualifiedName;
+    const Node* const named = name && depth < 16 ? peel_type_alias_chain(&type, st, scope, st.instance_registry()) : nullptr;
+    const Node& t = named ? *named : type;
+    if (t.kind == NodeKind::DecltypeExpr) return !infer_decltype_type(t, st, scope, st.instance_registry());
+    return std::any_of(t.children.begin(), t.children.end(), [&](const NodePtr& c) {
+        return c && !(t.kind == NodeKind::QualifiedName && c->kind == NodeKind::NameRef)
+            && has_untyped_decltype(*c, st, scope, depth + 1); });
+}
+
+bool names_type_not_known_yet(const SubstitutionMap& mapping, const SubstitutionPackMap& packs, SymbolTable& st,
+                              const Scope* scope) {
+    const auto awaits = [&](const Node* arg) {
+        return arg && type_awaits_arguments(*arg, st, scope) && has_untyped_decltype(*arg, st, scope); };
+    return std::any_of(mapping.begin(), mapping.end(), [&](const auto& m) { return awaits(m.second); })
+        || std::any_of(packs.begin(), packs.end(), [&](const auto& p) {
+               return std::any_of(p.second.begin(), p.second.end(), awaits); });
+}
+
+// The verdict that `evaluate` gives, computed once for each `key`. One that waits for an instance or a
+// type, or was cut short, is not kept; the others stay what they are when the program grows ([temp.constr.atomic]/3).
 template <class Evaluate>
-ConstraintResult kept_satisfaction(const std::string& key, const Node& atom, const SymbolTable& st,
+ConstraintResult kept_satisfaction(const std::string& key, const Node& atom, const SubstitutionMap& mapping,
+                                   const SubstitutionPackMap& packs, SymbolTable& st, const Scope* scope,
                                    const Evaluate& evaluate) {
     if (key.empty()) return evaluate();
     const auto& known = satisfaction_cache(st).satisfied;
     if (const auto hit = known.find(key); hit != known.end())
         return {hit->second, hit->second ? nullptr : &atom, false};
-    const long cuts = g_cut_evaluations, undecided = undecided_alias_pick_count();
-    const ConstraintResult result = evaluate();
-    if (!result.undecided && cuts == g_cut_evaluations && undecided == undecided_alias_pick_count())
+    const long cuts = g_cut_evaluations, undecided = undecided_alias_pick_count(), nameless = nameless_requests();
+    ConstraintResult result = evaluate();
+    // Nothing is known about `decltype(f().begin())` before the call has a type.
+    if (!result.satisfied && !result.undecided && names_type_not_known_yet(mapping, packs, st, scope)) result.undecided = true;
+    if (!result.undecided && cuts == g_cut_evaluations && undecided == undecided_alias_pick_count()
+        && nameless == nameless_requests())
         satisfaction_cache(st).satisfied.emplace(key, result.satisfied);
     return result;
 }
@@ -1221,7 +1245,8 @@ ConstraintResult eval_concept_id(const Node& tid,
                                      scope, &waits)) {
         return waits ? ConstraintResult{true, nullptr, true} : ConstraintResult{false, &tid};
     }
-    return kept_satisfaction(satisfaction_key(address(cd), inner_mapping, inner_packs, scope), tid, st, [&]() -> ConstraintResult {
+    return kept_satisfaction(satisfaction_key(address(cd), inner_mapping, inner_packs, scope), tid, inner_mapping, inner_packs, st, scope,
+                             [&]() -> ConstraintResult {
         // A concept whose satisfaction depends on itself has no value.
         static thread_local int depth = 0;
         if (depth >= 200) {
@@ -5209,7 +5234,7 @@ bool expression_well_formed(const Node& expr, SymbolTable& st,
         return kept_satisfaction(
             satisfaction_key(address(&question) + ':' + std::to_string(question.serial) + ':' + address(scope) + ':'
                                  + address(current_substitution_scope()), none, no_packs, scope),
-            question, st, [&] {
+            question, none, no_packs, st, scope, [&] {
                 // Whoever counts the classes that a question waits for counts them each time.
                 const long asked = class_requests_waited_for();
                 ConstraintResult verdict = eval_requires_expr(question, none, no_packs, st, scope);
@@ -6075,7 +6100,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
         return kept_satisfaction(
             satisfaction_key(address(&expr) + ':' + std::to_string(expr.serial) + ':' + address(scope) + ':'
                                  + address(current_substitution_scope()), mapping, pack_mapping, scope),
-            expr, st, [&] {
+            expr, mapping, pack_mapping, st, scope, [&] {
                 return eval_requires_expr(expr, mapping, pack_mapping, st,
                                           parameter_scope_of_atom(expr, mapping, pack_mapping, st, scope));
             });

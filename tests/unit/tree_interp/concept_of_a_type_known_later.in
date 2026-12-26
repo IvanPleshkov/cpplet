@@ -1,0 +1,56 @@
+// The type `R` is known only after the calls in its `decltype` have been resolved. A concept asked
+// about it before has no answer yet; it is asked again, and what it needs is made then.
+template <class T, class U> struct Same { static constexpr bool value = false; };
+template <class T> struct Same<T, T> { static constexpr bool value = true; };
+template <class T, class U> concept same = Same<T, U>::value;
+template <bool B> struct Bool { static constexpr bool value = B; };
+template <class T, class... A> struct IsConstructible : Bool<__is_constructible(T, A...)> {};
+template <class T, class... A> constexpr bool constructible_v = IsConstructible<T, A...>::value;
+
+template <class T> struct Bare { using type = T; };
+template <class T> struct Bare<const T> { using type = T; };
+template <class T> struct Traits { using difference = typename T::difference; };
+template <class T> struct Difference {};
+template <class T> requires requires { typename Traits<T>::difference; }
+struct Difference<T> { using type = typename Traits<T>::difference; };
+template <class T> using difference_t = typename Difference<typename Bare<T>::type>::type;
+
+template <class W> struct View {
+    struct It {
+        using difference = long;
+        W current;
+        friend constexpr difference operator-(const It& a, const It& b) { return a.current - b.current; }
+    };
+    It begin() const { return It{}; }
+};
+struct Make { template <class W> constexpr auto operator()(W) const { return View<W>{}; } };
+inline constexpr Make make{};
+
+using R = decltype(make(0).begin());
+
+template <class L, class V> concept Assignable = requires(L l, V&& v) { { l = static_cast<V&&>(v) } -> same<L>; };
+template <class T, class... A> concept Constructible = constructible_v<T, A...>;
+template <class T> requires Constructible<T, T> constexpr int take(T&) { return 1; }
+template <class T> concept Taken = requires(T& t) { take(t); };
+template <class S, class I> concept Distance = requires(const I& i, const S& s) { { s - i } -> same<difference_t<I>>; };
+template <class T> constexpr bool taken = Taken<T>;
+template <class T> constexpr bool distance = Distance<T, T>;
+
+static_assert(Taken<R>);
+constexpr bool of_namespace = Taken<R>;
+
+int main() {
+    if constexpr (!Assignable<R&, R>) return 50;
+    if constexpr (Assignable<R&, int>) return 51;
+    if constexpr (!same<R, View<int>::It>) return 52;
+    if constexpr (same<R, View<long>::It>) return 53;
+    if (!Taken<R>) return 54;
+    if (!taken<R>) return 55;
+    if (!of_namespace) return 56;
+    if (!Distance<R, R>) return 57;
+    if (!distance<R>) return 58;
+    if constexpr (!Distance<R, R>) return 59;
+    if constexpr (!Taken<R>) return 60;
+    if (Distance<R, int>) return 61;
+    return 42;
+}

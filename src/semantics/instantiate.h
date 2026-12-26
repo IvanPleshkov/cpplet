@@ -392,7 +392,7 @@ NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st);
 struct DeclaredTypeSweepState {
     bool root_done = false;
     std::size_t instances_done = 0;
-    // The concept-ids that wait for a class they asked for; they are asked again.
+    // The concept-ids that had no answer yet; they are asked again.
     std::vector<NodePtr> waiting;
 };
 void sweep_declared_type_object_calls(SymbolTable& st, const Node& root,
@@ -735,6 +735,9 @@ bool request_qualifying_classes(const Node& n, SymbolTable& st);
 // this grew is to be asked again after the round.
 long class_requests_waited_for();
 void note_class_request_waited_for();   // for a kept answer that waits
+// How many requests had no spelling so far: a type in them is not known yet.
+long nameless_requests();
+bool note_nameless_request();   // false
 // Folds the bodies that wait (`Instance::awaits_variable_pick`) again, after a round has made the
 // classes their constraints asked for. True while one of them still waits.
 bool refold_waiting_instances(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics,
