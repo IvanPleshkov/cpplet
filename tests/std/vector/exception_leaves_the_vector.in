@@ -1,0 +1,81 @@
+// An exception from an element: a growth and `resize` leave the vector as it was
+// ([vector.capacity], [vector.modifiers]); a constructor or an insertion leaves
+// no object and no storage behind.
+#include <list>
+#include <memory>
+#include <vector>
+
+int live = 0, storage = 0, until_throw = -1;
+void step() {
+    if (until_throw == 0) { until_throw = -1; throw 1; }
+    if (until_throw > 0) --until_throw;
+}
+struct T {
+    int v;
+    T() : v(0) { step(); ++live; }
+    T(int x) : v(x) { step(); ++live; }
+    T(const T& o) : v(o.v) { step(); ++live; }          // no move: a growth copies
+    T& operator=(const T& o) { step(); v = o.v; return *this; }
+    ~T() { --live; }
+};
+template <class X> struct Al {
+    using value_type = X;
+    Al() = default;
+    template <class U> Al(const Al<U>&) {}
+    X* allocate(std::size_t n) { ++storage; return std::allocator<X>().allocate(n); }
+    void deallocate(X* p, std::size_t n) { --storage; std::allocator<X>().deallocate(p, n); }
+    friend bool operator==(Al, Al) { return true; }
+};
+using V = std::vector<T, Al<T>>;
+
+template <class F> bool throws_after(int n, F f) {
+    until_throw = n;
+    try { f(); } catch (int) { return true; }
+    until_throw = -1;
+    return false;
+}
+bool is_123(const V& v) { return v.size() == 3 && v[0].v == 1 && v[1].v == 2 && v[2].v == 3; }
+
+int main() {
+    T source[] = {1, 2, 3};
+    std::list<T> l(source, source + 3);
+    const int outside = live;
+    if (!throws_after(2, [&] { V v(3); })) return 50;
+    if (!throws_after(2, [&] { V v(3, source[0]); })) return 51;
+    if (!throws_after(2, [&] { V v(l.begin(), l.end()); })) return 52;
+    if (!throws_after(4, [&] { V v{1, 2, 3}; })) return 53;
+    if (live != outside || storage != 0) return 54;
+    {
+        V v(source, source + 3);
+        if (!throws_after(4, [&] { V w(v); w = v; w.push_back(v[0]); })) return 55;
+        if (live != outside + 3 || storage != 1) return 56;
+        // Full: the new element, then the copies of the old ones.
+        for (int n = 0; n < 4; ++n)
+            if (!throws_after(n, [&] { v.push_back(source[0]); }) || !is_123(v)) return 57;
+        for (int n = 0; n < 4; ++n)
+            if (!throws_after(n, [&] { v.emplace_back(7); }) || !is_123(v)) return 58;
+        for (int n = 0; n < 5; ++n)
+            if (!throws_after(n, [&] { v.resize(5); }) || !is_123(v)) return 59;
+        for (int n = 0; n < 5; ++n)
+            if (!throws_after(n, [&] { v.resize(5, v[0]); }) || !is_123(v)) return 60;
+        for (int n = 0; n < 3; ++n)
+            if (!throws_after(n, [&] { v.reserve(8); }) || !is_123(v) || v.capacity() != 3) return 61;
+        if (live != outside + 3 || storage != 1) return 62;
+        v.reserve(8);
+        // With room: at the end nothing else is touched.
+        if (!throws_after(0, [&] { v.push_back(source[0]); }) || !is_123(v)) return 63;
+        if (!throws_after(1, [&] { v.resize(5); }) || !is_123(v)) return 64;
+        if (!throws_after(1, [&] { v.insert(v.end(), source, source + 2); }) || !is_123(v)) return 65;
+        // In front of others: some valid vector.
+        for (int n = 0; n < 5; ++n)
+            if (!throws_after(n, [&] { V w(8); }) || live != outside + 3) return 66;
+        for (int n = 0; n < 4; ++n) {
+            V w(source, source + 3);
+            w.reserve(8);
+            if (!throws_after(n, [&] { w.insert(w.begin(), source, source + 2); })) return 67;
+            if (live != outside + 3 + int(w.size())) return 68;
+        }
+    }
+    if (live != outside || storage != 0) return 69;
+    return 42;
+}

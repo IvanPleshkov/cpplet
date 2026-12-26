@@ -1,0 +1,45 @@
+// What a vector asks of its elements is what the member called needs
+// ([sequence.reqmts], [vector.cons]): a constructor and an append need no
+// assignment, and elements that are made from others need no move.
+#include <vector>
+
+struct Fixed {                          // no assignment
+    const int x;
+    Fixed(int v) : x(v) {}
+    Fixed(const Fixed&) = default;
+};
+struct Pinned {                         // no copy, no move
+    int x;
+    Pinned() : x(9) {}
+    Pinned(int v) : x(v) {}
+    Pinned(const Pinned&) = delete;
+    Pinned& operator=(const Pinned&) = delete;
+};
+
+int main() {
+    std::vector<Fixed> v(3, Fixed(1));
+    std::vector<Fixed> w(v), z{Fixed(1), Fixed(2)}, r(v.begin(), v.end());
+    v.push_back(Fixed(5));
+    v.push_back(z[1]);
+    w.emplace_back(7);
+    if (v.size() != 5 || v[3].x != 5 || v[4].x != 2 || w[3].x != 7 || z[1].x != 2 || r[2].x != 1) return 50;
+#ifndef __GLIBCXX__      // it assigns there, [vector.capacity] asks for the constructor alone
+    v.resize(6, z[1]);
+    v.resize(20, v[3]);
+    if (v[5].x != 2 || v[6].x != 5 || v[19].x != 5) return 51;
+    v.resize(5, v[3]);
+    if (v.size() != 5) return 52;
+#endif
+    std::vector<Fixed> m(static_cast<std::vector<Fixed>&&>(v));
+    v = static_cast<std::vector<Fixed>&&>(m);
+    if (v.size() != 5 || v[1].x != 1) return 53;
+    v.pop_back();
+    v.clear();
+
+    int a[] = {1, 2, 3};
+    std::vector<Pinned> p(a, a + 3), n(4);
+    if (p[2].x != 3 || n[3].x != 9) return 54;
+    p.pop_back();
+    if (p.size() != 2 || p.back().x != 2) return 55;
+    return 42;
+}

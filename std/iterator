@@ -168,6 +168,27 @@ concept output_iterator = input_or_output_iterator<I> && indirectly_writable<I, 
 // https://en.cppreference.com/w/cpp/iterator/forward_iterator
 template<class I>
 concept forward_iterator = input_iterator<I> && incrementable<I>;
+// What [sequence.reqmts]/69 asks of an argument for the `InputIt` of a container:
+// `vector<long>(3, 2)` and `list<T*>{nullptr, nullptr}` have no iterators.
+template<class I>
+concept __iterator_argument = !is_integral_v<I> && requires(I& i) { *i; ++i; };
+// An iterator that says of itself that its range can be walked again: what a
+// container asks before it counts the elements of a range. The tag decides, an
+// input iterator may well have all the operations of the concept above.
+template<class I>
+concept __multipass = is_pointer_v<I>
+    || (requires { typename I::iterator_concept; } && is_base_of_v<forward_iterator_tag, typename I::iterator_concept>)
+    || (requires { typename I::iterator_category; } && is_base_of_v<forward_iterator_tag, typename I::iterator_category>);
+// The number of elements of a range that can be walked again.
+template<class I, class S>
+constexpr size_t __range_length(I first, S last) {
+    size_t n = 0;
+    for (; first != last; ++first) ++n;
+    return n;
+}
+template<class I, class S>
+requires requires(I& i, S& s) { s - i; }
+constexpr size_t __range_length(I first, S last) { return static_cast<size_t>(last - first); }
 
 // https://en.cppreference.com/w/cpp/iterator/bidirectional_iterator
 template<class I>
@@ -331,10 +352,14 @@ struct __advance_fn {
 };
 struct __distance_fn {
     template<class I, class S>
-    constexpr auto operator()(I first, S last) const {
-        ptrdiff_t n = 0;
-        while (first != last) { ++first; ++n; }
-        return n;
+    constexpr iter_difference_t<I> operator()(I first, S last) const {
+        if constexpr (requires { static_cast<iter_difference_t<I>>(last - first); }) {
+            return static_cast<iter_difference_t<I>>(last - first);
+        } else {
+            iter_difference_t<I> n = 0;
+            while (first != last) { ++first; ++n; }
+            return n;
+        }
     }
 };
 struct __next_fn {

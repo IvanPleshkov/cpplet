@@ -1,0 +1,127 @@
+// A vector made or assigned from a range that can be walked twice allocates once
+// and makes one object per element ([vector.cons]/9, [sequence.reqmts]); the
+// elements that are there are assigned to. An input range is walked once.
+#include <iterator>
+#include <list>
+#include <vector>
+
+struct T {
+    static inline int made = 0, copies = 0, moves = 0, assigned = 0, move_assigned = 0, live = 0;
+    int v;
+    T(int x) : v(x) { ++made; ++live; }
+    T(const T& o) : v(o.v) { ++copies; ++live; }
+    T(T&& o) noexcept : v(o.v) { o.v = -1; ++moves; ++live; }
+    T& operator=(const T& o) { v = o.v; ++assigned; return *this; }
+    T& operator=(T&& o) noexcept { v = o.v; o.v = -1; ++move_assigned; return *this; }
+    ~T() { --live; }
+};
+bool did(int made, int copies, int moves, int assigned, int move_assigned) {
+    const bool r = T::made == made && T::copies == copies && T::moves == moves
+                   && T::assigned == assigned && T::move_assigned == move_assigned;
+    T::made = T::copies = T::moves = T::assigned = T::move_assigned = 0;
+    return r;
+}
+int allocated = 0;
+template <class X> struct Counting {
+    using value_type = X;
+    Counting() = default;
+    template <class U> Counting(const Counting<U>&) {}
+    X* allocate(std::size_t n) { ++allocated; return std::allocator<X>().allocate(n); }
+    void deallocate(X* p, std::size_t n) { std::allocator<X>().deallocate(p, n); }
+    friend bool operator==(Counting, Counting) { return true; }
+};
+using V = std::vector<T, Counting<T>>;
+bool allocations(int n) { const bool r = allocated == n; allocated = 0; return r; }
+
+// 1, 2, …, n, read once: every `*` is counted.
+struct Once {
+    using iterator_category = std::input_iterator_tag;
+    using value_type = int;
+    using difference_type = std::ptrdiff_t;
+    using pointer = const int*;
+    using reference = int;
+    static inline int read = 0;
+    int at;
+    int operator*() const { ++read; return at; }
+    Once& operator++() { ++at; return *this; }
+    void operator++(int) { ++at; }
+    friend bool operator==(Once a, Once b) { return a.at == b.at; }
+};
+bool is(const V& v, std::initializer_list<int> want) {
+    if (v.size() != want.size()) return false;
+    const int* w = want.begin();
+    for (const T& t : v)
+        if (t.v != *w++) return false;
+    return true;
+}
+
+int main() {
+    {
+        std::list<T> l;
+        for (int i = 1; i <= 5; ++i) l.emplace_back(i);
+        did(0, 0, 0, 0, 0);
+        V v(l.begin(), l.end());
+        if (!did(0, 5, 0, 0, 0) || !allocations(1) || !is(v, {1, 2, 3, 4, 5}) || v.capacity() != 5) return 50;
+        V n(3, v[1]);
+        if (!did(0, 3, 0, 0, 0) || !allocations(1) || !is(n, {2, 2, 2})) return 51;
+        n.assign(v.begin(), v.begin() + 2);
+        if (!did(0, 0, 0, 2, 0) || !allocations(0) || !is(n, {1, 2})) return 52;
+        n.assign(l.begin(), l.end());
+        if (!did(0, 5, 0, 0, 0) || !allocations(1) || !is(n, {1, 2, 3, 4, 5})) return 53;
+        n.assign(2, v[2]);
+        if (!did(0, 0, 0, 2, 0) || !allocations(0) || !is(n, {3, 3})) return 54;
+        n = v;
+        if (!did(0, 3, 0, 2, 0) || !allocations(0) || !is(n, {1, 2, 3, 4, 5})) return 55;
+        V taken(static_cast<V&&>(n));
+        if (!did(0, 0, 0, 0, 0) || !allocations(0) || !n.empty() || taken.size() != 5) return 56;
+        n = static_cast<V&&>(taken);
+        if (!did(0, 0, 0, 0, 0) || !allocations(0) || n.size() != 5 || !taken.empty()) return 57;
+    }
+    if (T::live != 0) return 58;
+    {
+        V v(Once{1}, Once{6});
+        if (Once::read != 5 || T::made != 5 || !is(v, {1, 2, 3, 4, 5})) return 59;
+        Once::read = 0;
+        v.assign(Once{7}, Once{9});
+        if (Once::read != 2 || !is(v, {7, 8})) return 60;
+        Once::read = 0;
+        v.insert(v.begin() + 1, Once{1}, Once{4});
+        if (Once::read != 3 || !is(v, {7, 1, 2, 3, 8})) return 61;
+        Once::read = 0;
+        v.insert(v.end(), Once{4}, Once{5});
+        if (Once::read != 1 || !is(v, {7, 1, 2, 3, 8, 4})) return 62;
+    }
+    did(0, 0, 0, 0, 0);
+    allocated = 0;
+    {
+        int a[] = {1, 2, 3};
+        V v(a, a + 3);
+        if (!did(3, 0, 0, 0, 0) || !allocations(1)) return 63;
+        v.reserve(16);
+        if (!did(0, 0, 3, 0, 0) || !allocations(1)) return 64;
+        v.insert(v.begin() + 1, 2, v[2]);
+        if (!allocations(0) || !is(v, {1, 3, 3, 2, 3}) || T::made != 0) return 65;
+        V more(a, a + 2);
+        did(0, 0, 0, 0, 0);
+        v.insert(v.begin() + 3, more.begin(), more.end());  // two behind: moved, then two assigned
+        if (!did(0, 0, 2, 2, 0) || !is(v, {1, 3, 3, 1, 2, 2, 3})) return 66;
+        v.insert(v.begin(), more.begin(), more.end());
+        if (!did(0, 0, 2, 2, 5) || !is(v, {1, 2, 1, 3, 3, 1, 2, 2, 3})) return 67;
+        v.insert(v.end() - 1, v.size(), more[1]);           // some made behind the end, the others assigned
+        if (v.size() != 18 || v[7].v != 2 || v[8].v != 2 || v[16].v != 2 || v[17].v != 3) return 68;
+        v.assign({1, 2});
+        if (!is(v, {1, 2})) return 69;
+        v.resize(4, v[1]);
+        if (!is(v, {1, 2, 2, 2})) return 70;
+        v.shrink_to_fit();
+        if (v.capacity() != 4) return 71;
+        v.resize(9, v[0]);
+        if (v.size() != 9 || v[8].v != 1 || v[3].v != 2) return 72;
+    }
+    if (T::live != 0) return 73;
+    std::vector<long> of_integers(3, 2);
+    if (of_integers.size() != 3 || of_integers[2] != 2) return 74;
+    of_integers.assign(2, 5);
+    of_integers.insert(of_integers.begin(), 2, 7);
+    return of_integers.size() == 4 && of_integers[1] == 7 && of_integers[2] == 5 ? 42 : 75;
+}
