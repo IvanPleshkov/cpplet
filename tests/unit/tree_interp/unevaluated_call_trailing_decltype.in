@@ -1,0 +1,34 @@
+// The type of a call, in an unevaluated operand, of a function template declared
+// `auto f(const R<A>& x) -> decltype(x.base())`: the operand over the parameters of the substituted
+// types. A concept asked for its value alone said "cannot determine the value of this concept-id".
+template <class A, class B> concept same = __is_same(A, B);
+using diff_t = decltype((char*)nullptr - (char*)nullptr);
+
+template <class I> struct R {
+    I c{};
+    I base() const { return c; }
+    R operator-(int) const { return *this; }
+};
+template <class A, class B>
+auto operator-(const R<A>& x, const R<B>& y) -> decltype(y.base() - x.base()) { return y.base() - x.base(); }
+template <class A> auto operator~(const R<A>& x) -> decltype(x.c) { return x.c; }
+template <class A> auto value(A x) -> decltype((x.c)) { return x.c; }
+template <class A> auto pointer(A& x) -> const decltype(x.c)* { return &x.c; }
+
+template <class S, class I> concept Sized = requires(const I& i, const S& s) {
+    { s - i } -> same<diff_t>;
+    { i - 1 } -> same<I>;
+};
+template <class I> concept Tilde = same<decltype(~I()), decltype(I().c)>;
+template <class I> concept Pointer = requires(I& i) { { pointer(i) } -> same<const decltype(i.c)*>; };
+template <class I> concept Reference = same<decltype(value(I())), decltype(I().c)&>;
+
+int main() {
+    if (!Sized<R<int*>, R<int*>>) return 50;
+    if (Sized<R<int*>, R<long*>>) return 51;   // no `long* - int*`
+    if (Sized<R<int>, R<int>>) return 52;      // an `int`
+    if (!Tilde<R<long>> || !Tilde<R<int*>>) return 53;
+    if (!Pointer<R<long>>) return 54;
+    if (!Reference<R<char>>) return 55;
+    return 42;
+}

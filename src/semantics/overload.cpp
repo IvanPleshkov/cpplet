@@ -30001,6 +30001,17 @@ bool every_name_resolved(const Node& n) {
     return std::all_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return !c || every_name_resolved(*c); });
 }
 
+// Each `decltype` in `n` becomes the type it denotes, where that is known.
+void name_decltypes(NodePtr& n, SymbolTable& st, const Scope* scope) {
+    if (!n) return;
+    if (n->kind != NodeKind::DecltypeExpr) {
+        for (NodePtr& c : n->children) name_decltypes(c, st, scope);
+        return;
+    }
+    if (tree_has_dependent_name_ref(*n)) return;
+    if (NodePtr type = infer_decltype_type(*n, st, scope, st.instance_registry())) n = std::move(type);
+}
+
 // The template arguments `types` and `packs` with the types that a `decltype` in them denotes: of
 // the call `dv<decltype(1 + 1)>()`. The copies are kept in `storage`.
 void denote_arguments(SubstitutionMap& types, SubstitutionPackMap& packs, SymbolTable& st, const Scope* scope,
@@ -30212,7 +30223,15 @@ UnevaluatedPick unevaluated_pick_of(const PickResult& pick, SymbolTable& st,
     std::vector<NodePtr> denoted;
     denote_arguments(types, packs, st, scope, denoted);
     SubstitutionResult sr = substitute(*ret, types, packs, ti);
-    if (!sr.ok || !sr.tree || return_needs_deduction(*sr.tree)) return up;
+    if (!sr.ok || !sr.tree) return up;
+    if (return_needs_deduction(*sr.tree)) {
+        // `-> decltype(y.base() - x.base())`: the operand over the parameters, of their substituted types.
+        const Scope* const params =
+            parameter_scope_of_atom(*ret, types, packs, st, d->owning_scope, st.scope_for(fn));
+        if (params != d->owning_scope) pin_parameters(*sr.tree, *params);
+        name_decltypes(sr.tree, st, params);
+        if (return_needs_deduction(*sr.tree)) return up;
+    }
     up.owned_return = std::move(sr.tree);
     up.return_type = up.owned_return.get();
     return up;

@@ -1388,7 +1388,14 @@ ConstraintResult check_compound_result_type(const Node& expr,
     if (concept_use.kind == NodeKind::TemplateId
         && concept_use.children.size() >= 2) {
         for (const NodePtr& a : concept_use.children[1]->children) {
-            if (a) args->children.push_back(deep_copy(*a));
+            if (!a) continue;
+            NodePtr argument = deep_copy(*a);
+            // `{ *i } -> same_as<decltype(i.c)&>`: over the parameters of the requires-expression.
+            if (has_decltype(*argument) && !tree_has_dependent_name_ref(*argument)) {
+                if (type_provably_ill_formed(*argument, st, scope)) return {false, &concept_ref, false};
+                reduce_decltype_types_deep(argument, st, scope);
+            }
+            args->children.push_back(std::move(argument));
         }
     }
     tid->children.push_back(std::move(args));
