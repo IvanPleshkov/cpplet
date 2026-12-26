@@ -1,0 +1,21 @@
+// `__is_convertible(From, To)` asks whether a function returning `To` may return a `From&&`: a function type
+// and an array become pointers there ([meta.rel]/5, [conv.array], [conv.func]).
+struct FromBool { FromBool(bool); };
+struct FromFunction { FromFunction(void (*)()); };
+struct FromPointer { FromPointer(const int*); };
+struct FromAny { FromAny(const void*); };
+struct Nothing {};
+using NoThrow = void() noexcept;
+
+int main() {
+    if (!__is_convertible(void(), bool) || !__is_convertible(int[3], bool) || !__is_convertible(void (&)(), bool)) return 50;
+    if (!__is_convertible(void(), FromBool) || !__is_convertible(int[3], FromBool)) return 51;
+    if (!__is_convertible(void(), FromFunction) || !__is_convertible(NoThrow, FromFunction)) return 52;
+    if (__is_convertible(int(), FromFunction) || __is_convertible(int[3], FromFunction)) return 53;
+    if (!__is_convertible(int[3], FromPointer) || !__is_convertible(const int (&)[3], FromPointer)) return 54;
+    if (__is_convertible(long[3], FromPointer) || __is_convertible(void(), FromPointer)) return 55;
+    if (!__is_convertible(int (&)[3], FromAny) || __is_convertible(void(), FromAny)) return 56;
+    if (__is_convertible(void(), Nothing) || __is_convertible(int[3], Nothing) || __is_convertible(void(), int)) return 57;
+    if (!__is_convertible(void(), void (*)()) || !__is_convertible(int[3], const int*)) return 58;
+    return 42;
+}

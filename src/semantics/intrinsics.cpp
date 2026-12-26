@@ -6931,18 +6931,31 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // ([conv.func]); `std::nullptr_t` converts to every pointer
         // ([conv.ptr]/1) and, in copy-initialisation, to nothing else
         // but itself.
+        NodePtr decayed;
+        const auto pointer_type_to = [&](const Node& type) {
+            auto pointer = std::make_unique<Node>();
+            pointer->kind = NodeKind::PointerType;
+            pointer->start_loc = call.start_loc;
+            pointer->end_loc = call.end_loc;
+            pointer->children.push_back(deep_copy(type));
+            return pointer;
+        };
         if (from && to && !ref_peeled) {
             if (to->kind == NodeKind::FunctionType
                 || to->kind == NodeKind::ArrayType) {
                 return make_bool_lit(false, call);
             }
             if (from->kind == NodeKind::FunctionType) {
-                const Node* tp = to->kind == NodeKind::PointerType
-                                         && !to->children.empty()
-                                     ? unwrap_type(peel_type_alias_global(
-                                           to->children[0].get()))
-                                     : nullptr;
-                return make_bool_lit(tp && types_equal(*from, *tp), call);
+                if (to->kind == NodeKind::PointerType && !to->children.empty()) {
+                    const Node* tp = unwrap_type(peel_type_alias_global(to->children[0].get()));
+                    return make_bool_lit(tp && types_equal(*from, *tp), call);
+                }
+                // `bool` and a class are made of the pointer ([conv.bool]).
+                decayed = pointer_type_to(*from);
+                from = decayed.get();
+            } else if (from->kind == NodeKind::ArrayType && to->kind == NodeKind::BuiltinType && !from->children.empty()) {
+                decayed = pointer_type_to(*from->children[0]);
+                from = decayed.get();
             }
             const bool from_nullptr_t =
                 (from->kind == NodeKind::DecltypeExpr
