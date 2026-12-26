@@ -1,0 +1,58 @@
+// [temp.func.order]/6: a constraint decides between two function templates that take the same types. Of
+// `f(Bx<T>, Bx<int>)` and `template <class T> requires C<T> f(T, T)` neither is more specialized, and the
+// call is ambiguous. Of three, one may lose by its parameters and another by its constraint.
+template <class T> T&& dv() noexcept;
+template <class T> struct Bx { T t; };
+template <class T> concept Class = __is_class(T);
+template <class T, class U> constexpr bool Same = false;
+template <class T> constexpr bool Same<T, T> = true;
+
+template <class T> int a(Bx<T>, Bx<int>) { return 1; }
+template <class T> requires (sizeof(T) > 1) void a(T, T) {}
+template <class T> int b(Bx<T>, Bx<int>) { return 1; }
+template <class T> requires Class<T> void b(T, T) {}
+template <class T> int c(Bx<T>&&, Bx<int>&&) { return 1; }
+template <class T> int c(T&&, T&&) { return 1; }
+template <class T, class U> void c(T&, U&) {}
+template <class T, class U> requires (sizeof(T) > 1) void c(T&, U&) {}
+template <class T> int d(Bx<T>, Bx<int>) { return 1; }
+template <class T> int d(T, T) { return 2; }
+template <class T> requires false void d(T, T) {}
+template <class... T> void e(T&&...) {}
+template <class T> void e(Bx<T>, Bx<int>) {}
+template <class T> void e(T&, T&) {}
+
+template <class T> void f(Bx<T>, Bx<int>) {}
+template <class T> requires (sizeof(T) > 1) int f(Bx<T>, Bx<int>) { return 42; }
+template <class T, class U> requires Class<T> char f(const T&, const U&) { return 1; }
+template <class T> char g(T, T) { return 1; }
+template <class T> void g(T*, T*) = delete;
+template <class T> requires (sizeof(T) > 1) int g(T*, T*) { return 42; }
+
+namespace n { template <class T> struct Box { T t; }; template <class T> int h(Box<T>, Box<int>) { return 1; } }
+template <class T> requires (sizeof(T) > 1) void h(T, T) {}
+
+template <class T> concept A = requires { a(dv<T>(), dv<T>()); };
+template <class T> concept B = requires { b(dv<T>(), dv<T>()); };
+template <class T> concept C = requires { c(dv<T>(), dv<T>()); };
+template <class T> concept D = requires { d(dv<T>(), dv<T>()); };
+template <class T> concept E = requires { e(dv<T>(), dv<T>()); };
+template <class T> concept F = requires { f(dv<T>(), dv<T>()); };
+template <class T> concept G = requires { g(dv<T>(), dv<T>()); };
+template <class T> concept H = requires { h(dv<T>(), dv<T>()); };
+
+int main() {
+    using X = Bx<int>;
+    if (A<X> || !A<long>) return 50;
+    if (B<X> || !B<Bx<long>>) return 51;
+    if (C<X> || C<X&>) return 52;
+    if (D<X> || !D<int>) return 53;
+    if (E<X&> || !E<int&>) return 54;
+    if (!F<X> || !Same<decltype(f(dv<X>(), dv<X>())), int>) return 55;
+    if (!G<int*> || G<char*> || !G<int>) return 56;
+    if (H<n::Box<int>> || !H<long>) return 57;
+    int i = 0;
+    X x{1};
+    if (g(&i, &i) != 42) return 58;
+    return f(x, x);
+}

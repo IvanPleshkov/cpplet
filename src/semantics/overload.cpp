@@ -11036,6 +11036,8 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
 // Definition beside `function_constraints_equivalent`.
 void drop_members_hidden_by_derived(std::vector<const Declaration*>& functions, SymbolTable& st);
 
+static bool templates_have_other_parameters(const Declaration& a, const Declaration& b, const target::TargetInfo& ti);
+
 PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                       const std::vector<const Node*>& args,
                       SymbolTable& st,
@@ -12259,17 +12261,26 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             const auto may_order = [&](std::size_t a, std::size_t b) {
                 const Node* const td_a = survivors[a].decl->template_decl_node;
                 const Node* const td_b = survivors[b].decl->template_decl_node;
-                return !td_a || !td_b || constraints_may_order(*td_a, *td_b);
+                return !td_a || !td_b || (constraints_may_order(*td_a, *td_b)
+                    && !templates_have_other_parameters(*survivors[a].decl, *survivors[b].decl, st.target_info()));
             };
             const auto parameters = [&](std::size_t i) {
                 const Node* const td = survivors[i].decl->template_decl_node;
                 return td && !td->children.empty() ? td->children[0].get() : nullptr;
             };
+            const auto more_specialized = [&](std::size_t a, std::size_t b) {
+                const Node* const td_a = survivors[a].decl->template_decl_node;
+                const Node* const td_b = survivors[b].decl->template_decl_node;
+                return td_a && td_b
+                    && is_more_specialized(*td_a, *td_b, st.target_info(), static_cast<std::size_t>(n_args),
+                                           survivors[a].pack_elements_ranked && survivors[b].pack_elements_ranked);
+            };
             std::size_t cwinner = SIZE_MAX;
             for (std::size_t a : templates) {
                 bool dominates_all_others = true;
                 for (std::size_t b : templates) {
-                    if (a == b) continue;
+                    // Of three, one may lose by its parameters and one by its constraint.
+                    if (a == b || (templates.size() > 2 && more_specialized(a, b))) continue;
                     if (!may_order(a, b) || !is_more_constrained(
                             survivors[a].decl->associated_constraints(),
                             survivors[a].mapping, survivors[a].pack_mapping,
@@ -13532,6 +13543,81 @@ static std::optional<bool> builtin_param_types_same(const Node* a, const Node* b
     if (!canonical::spell(*ta, sa, ti) || !canonical::spell(*tb, sb, ti)
         || sa.empty() || sb.empty()) return std::nullopt;
     return sa == sb;
+}
+
+// Do `a` and `b`, types in the parameters of two function templates, provably differ where the template
+// parameters are paired by position? `Bx<T>` and `U` do; a value, an alias template and a pack are no proof.
+static bool never_the_same_pattern(const Node* a, const Node* b, const std::unordered_map<std::string_view, int>& ma,
+                                   const std::unordered_map<std::string_view, int>& mb, const target::TargetInfo& ti) {
+    const auto named = [](const Node* n) {
+        for (int hop = 0; n && hop < 16; ++hop) {
+            const Node* const target = value_category::alias_hop_through_pin(n);
+            if (!target) break;
+            n = target;
+        }
+        return n;
+    };
+    a = named(a), b = named(b);
+    if (!a || !b) return false;
+    enum class Is { Parameter, Class, Builtin, Pointer, Reference, Array, Unread };
+    struct View { Is is; int index; const Declaration* cls; };
+    const auto view = [](const Node& n, const std::unordered_map<std::string_view, int>& m) -> View {
+        const Node* head = &n;
+        switch (n.kind) {
+        case NodeKind::PointerType: return {Is::Pointer, 0, nullptr};
+        case NodeKind::ReferenceType: return {Is::Reference, 0, nullptr};
+        case NodeKind::ArrayType: return {Is::Array, 0, nullptr};
+        case NodeKind::BuiltinType: return {n.keyword_id == KeywordId::Auto ? Is::Unread : Is::Builtin, 0, nullptr};
+        case NodeKind::NameRef:
+            if (const auto it = m.find(n.text); it != m.end()) return {Is::Parameter, it->second, nullptr};
+            break;
+        case NodeKind::TemplateId: head = n.children.empty() ? nullptr : n.children[0].get(); break;
+        case NodeKind::QualifiedName: break;
+        default: return {Is::Unread, 0, nullptr};
+        }
+        const Declaration* d = head ? head->resolved_decl : nullptr;
+        if (head && !d && head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
+            d = head->children.back()->resolved_decl;
+        const bool cls = scope_pred::is_class_or_enum(d)   // or a class template
+            || (d && d->kind == DeclKind::Type && d->is_template && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl);
+        return {cls ? Is::Class : Is::Unread, 0, d};
+    };
+    const Node &x = *ast_helpers::peel_cv(a), &y = *ast_helpers::peel_cv(b);
+    const View v = view(x, ma), w = view(y, mb);
+    if (v.is == Is::Unread || w.is == Is::Unread) return false;
+    if (v.is != w.is || top_cv_quals(*a) != top_cv_quals(*b)) return true;
+    const auto differs_in = [&](std::size_t i) {
+        return x.children.size() > i && y.children.size() > i
+            && never_the_same_pattern(x.children[i].get(), y.children[i].get(), ma, mb, ti);
+    };
+    switch (v.is) {
+    case Is::Parameter: return v.index != w.index;
+    case Is::Builtin: return builtin_param_types_same(&x, &y, ti) == false;
+    case Is::Reference: return x.punct_id != y.punct_id || differs_in(0);
+    case Is::Pointer: case Is::Array: return differs_in(0);
+    case Is::Class: {
+        if (v.cls != w.cls && (v.cls->name != w.cls->name || v.cls->owning_scope != w.cls->owning_scope)) return true;
+        if (x.kind != NodeKind::TemplateId || y.kind != NodeKind::TemplateId || x.children.size() < 2 || y.children.size() < 2
+            || !x.children[1] || !y.children[1] || x.children[1]->children.size() != y.children[1]->children.size()) return false;
+        for (std::size_t i = 0; i < x.children[1]->children.size(); ++i)
+            if (never_the_same_pattern(x.children[1]->children[i].get(), y.children[1]->children[i].get(), ma, mb, ti)) return true;
+        return false;
+    }
+    case Is::Unread: break;
+    }
+    return false;
+}
+
+static bool templates_have_other_parameters(const Declaration& a, const Declaration& b, const target::TargetInfo& ti) {
+    const auto ma = tparam_index_map(&a), mb = tparam_index_map(&b);
+    for (int i = 0; i < param_count(a) && i < param_count(b); ++i) {
+        const Node *p = param_type_at(a, i), *q = param_type_at(b, i);
+        if (!p || !q) continue;
+        p = ast_helpers::peel_cv(p), q = ast_helpers::peel_cv(q);   // [dcl.fct]/5
+        if (p->kind == NodeKind::ArrayType || q->kind == NodeKind::ArrayType) continue;   // is a pointer
+        if (never_the_same_pattern(p, q, ma, mb, ti)) return true;
+    }
+    return false;
 }
 
 // #2985 — do two parameter types name DIFFERENT classes through the same
@@ -31264,12 +31350,23 @@ bool type_is_modelled(const Node* t, const Declaration* d, SymbolTable& st, cons
     }
 }
 
+// `template<class... T> void f(T...);`
+bool takes_one_pack(const Declaration& d) {
+    const Node* const head = d.template_decl_node && !d.template_decl_node->children.empty()
+        ? d.template_decl_node->children[0].get() : nullptr;
+    return d.is_template && d.kind == DeclKind::Function && d.ast_node && head && head->children.size() == 1
+        && head->children[0] && head->children[0]->kind == NodeKind::TemplateTypeParam
+        && head->children[0]->is_pack && param_count(d) == 1 && param_list_has_pack(d);
+}
+
 // The ranker's word on this call is a proof: every argument and every parameter of every
 // candidate, but one that is `refused` by a proof of its own, is of a type it models, and no
 // argument is more than its type says (a null pointer constant, a string literal, a bit-field).
+// `reads_it`: is the constraint of a function, not one of sizes alone, known to hold and to order nothing?
 bool ranker_models_the_call(const std::vector<const Declaration*>& functions, const std::vector<const Node*>& args,
                             const std::vector<NodePtr>& arg_types, SymbolTable& st, const Scope* scope,
-                            const std::function<bool(const Declaration*)>& refused, bool members = false) {
+                            const std::function<bool(const Declaration*)>& refused, bool members = false,
+                            const std::function<bool(const Declaration&)>& reads_it = {}) {
     for (std::size_t i = 0; i < args.size(); ++i) {
         const Node* a = args[i];
         while (a->kind == NodeKind::ParenExpr && !a->children.empty() && a->children[0]) a = a->children[0].get();
@@ -31318,9 +31415,15 @@ bool ranker_models_the_call(const std::vector<const Declaration*>& functions, co
         return bound.verdict == refbind::Verdict::Unknown && bound.rank == kRankIncompat;
     };
     const auto modelled = [&](const Declaration& d) {
-        if (!plain_signature(d, /*bounds=*/true, members)) return false;
-        for (int i = 0; i < param_count(d); ++i) {
-            const Node* const p = param_type_at(d, i);
+        if (!plain_signature(d, /*bounds=*/true, members)
+            && !(reads_it && plain_but_for_constraints(d, /*bounds=*/true, members) && reads_it(d))
+            && !(takes_one_pack(d) && !d.associated_constraints() && d.owning_scope
+                 && (d.owning_scope->kind == ScopeKind::Namespace || d.owning_scope->kind == ScopeKind::Global))) return false;
+        const bool pack = param_list_has_pack(d);
+        for (int i = 0; i < (pack ? static_cast<int>(args.size()) : param_count(d)); ++i) {
+            const Node* p = param_type_at(d, pack ? 0 : i);
+            if (pack && p && p->kind == NodeKind::PackExpansion && !p->children.empty()) p = p->children[0].get();
+            if (!p) return false;
             if (!type_is_modelled(p, d.is_template ? &d : nullptr, st, d.owning_scope)
                 || (static_cast<std::size_t>(i) < args.size()
                     && ((lvalue_conversion[i] && p->kind == NodeKind::ReferenceType
@@ -32038,14 +32141,6 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
                                        nullptr, &undecided, nullptr, &constraint_undecided) != kRankIncompat
             && !undecided && !constraint_undecided;
     };
-    // `template<class... T> void f(T...);`
-    const auto takes_one_pack = [](const Declaration& d) {
-        const Node* const head = d.template_decl_node && !d.template_decl_node->children.empty()
-            ? d.template_decl_node->children[0].get() : nullptr;
-        return d.is_template && d.kind == DeclKind::Function && d.ast_node && head && head->children.size() == 1
-            && head->children[0] && head->children[0]->kind == NodeKind::TemplateTypeParam
-            && head->children[0]->is_pack && param_count(d) == 1 && param_list_has_pack(d);
-    };
     // Is the object of the call bound alike by two members?
     const auto takes_the_object_alike = [&](const Declaration& a, const Declaration& b) {
         if (!object_call || takes_the_object_as(a, b)) return true;
@@ -32171,13 +32266,19 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
         if (tied.size() >= 2 && std::all_of(tied.begin(), tied.end(), [&](const Declaration* d) {
                 return d == tied[0] || takes_the_object_alike(*tied[0], *d); })) return true;
     }
+    const auto refused = [&](const Declaration* d) {
+        return deduction_fails(d)
+            || candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope, object_given);
+    };
     // Two functions of one scope with one parameter list may be no two candidates here: a
-    // friend of a class that is no associated one, a template redeclared.
+    // friend of a class that is no associated one, a template redeclared. With a constraint and
+    // without one they are two.
     const auto declared_twice = [&] {
         for (const Declaration* d : cc.functions)
             for (const Declaration* x : cc.functions)
                 if (d != x && d && x && d->owning_scope == x->owning_scope
-                    && function_param_lists_equal(d, x, &st.target_info())) return true;
+                    && static_cast<bool>(d->associated_constraints()) == static_cast<bool>(x->associated_constraints())
+                    && function_param_lists_equal(d, x, &st.target_info()) && !refused(d) && !refused(x)) return true;
         return false;
     };
     // Nor does it order two user-defined conversions of one argument: `f(int&&)` and
@@ -32205,14 +32306,33 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
         }
         return false;
     };
+    // The answer to a constraint is known where the ranker has one; whether one constraint is more than another
+    // is not always.
+    const auto refused_by_constraint = [&](const Declaration* d) {
+        SubstitutionMap mapping;
+        SubstitutionPackMap packs;
+        std::vector<NodePtr> storage;
+        bool undecided = false, constraint_undecided = false;
+        return d->is_template && d->associated_constraints()
+            && rank_template_candidate(*d, args_v, st, scope, nullptr, mapping, packs, storage, nullptr, nullptr,
+                                       &undecided, nullptr, &constraint_undecided) == kRankIncompat
+            && !undecided && !constraint_undecided;
+    };
+    const auto constraint_read = [&](const Declaration& d) {
+        return d.is_template && d.template_decl_node && takes_the_arguments(d)
+            && std::none_of(cc.functions.begin(), cc.functions.end(), [&](const Declaration* x) {
+                   return x && x != &d && x->is_template && x->template_decl_node && x->associated_constraints()
+                       && constraints_may_order(*d.template_decl_node, *x->template_decl_node)
+                       && !templates_have_other_parameters(d, *x, st.target_info()) && !refused_by_constraint(x);
+               });
+    };
     if (!probe.undecided && (winner ? barred(winner) : !declared_twice() && !ties_conversions())
         && (!object_call || receiver) && !explicit_template_args_of(callee)
         && ranker_models_the_call(cc.functions, args_v, arg_types, st, scope, [&](const Declaration* d) {
                return d != winner && d->kind == DeclKind::Function && d->ast_node
                    && !ast_helpers::has_explicit_object_parameter(*d->ast_node)
-                   && (deduction_fails(d)
-                       || candidate_refused_by_proof(st, d, args_v, arg_types, cc.res.candidates, scope, object_given));
-           }, /*members=*/receiver != nullptr)) return true;
+                   && (refused(d) || refused_by_constraint(d));
+           }, /*members=*/receiver != nullptr, constraint_read)) return true;
     // #2895 — an AMBIGUOUS call is ill-formed too ([over.match.best]/3).
     // The ranker's word is not the proof (it refuses to order calls it
     // cannot model); `validate_ambiguous_calls`' own ranking is, over
