@@ -11678,12 +11678,40 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             return r;
         };
         const Referent x = referent(a), y = referent(b);
-        if (!x.type || !y.type || !one_type_in_two_scopes(*x.type, survivors[a].decl->owning_scope, *y.type,
-                                                          survivors[b].decl->owning_scope, st)) return 0;
+        if (!x.type || !y.type) return 0;
+        if (!one_type_in_two_scopes(*x.type, survivors[a].decl->owning_scope, *y.type,
+                                    survivors[b].decl->owning_scope, st)) {
+            // `{}` is an identity conversion to every type that is no class ([over.ics.list]/9.2).
+            const auto no_class = [&](const Node& t, std::size_t k) {
+                const Scope* const home = survivors[k].decl->owning_scope;
+                return names_scalar_type(&t, st, home, /*enums=*/true) || names_nullptr_type(t, st, home);
+            };
+            return x.rvalue != y.rvalue && args[i]->children.empty() && no_class(*x.type, a) && no_class(*y.type, b)
+                ? (x.rvalue ? -1 : 1) : 0;
+        }
         if (x.rvalue != y.rvalue) {
+            // `{c}` with an lvalue `c` is no rvalue where the reference binds `c` itself: to its class or
+            // to a base of it ([dcl.init.list]/3.9). An `initializer_list<C>` is made of it.
             const auto& of = args[i]->children;
+            const auto binds_the_element = [&] {
+                const NodePtr from = infer_operand_type(*of[0], st, scope, registry);
+                if (!from) return true;
+                const Node& type = strip_const(from->kind == NodeKind::ReferenceType && !from->children.empty()
+                                                   ? *from->children[0] : *from);
+                const Scope* const home = survivors[a].decl->owning_scope;
+                const auto class_of = [&](const Node& t, const Scope* in) {
+                    const Declaration* const d = class_decl_for_type(t, st, in, registry);
+                    return d && d->ast_node && d->ast_node->kind != NodeKind::EnumDecl ? d : nullptr;
+                };
+                const Declaration* const source = class_of(type, scope);
+                const Declaration* const target = class_of(*x.type, home);
+                if (target) return source && (source == target || class_derives(source, target, st));
+                const Node* const core = peel_type_alias_chain(&type, st, scope, registry);
+                return source || !core || core->kind != NodeKind::BuiltinType || x.type->kind != NodeKind::BuiltinType
+                    || one_type_in_two_scopes(*core, scope, *x.type, home, st);
+            };
             const bool rvalue = of.size() != 1 || !of[0] || of[0]->kind == NodeKind::InitList
-                || value_category::is_rvalue_expr_shape_proven(*of[0]);
+                || value_category::is_rvalue_expr_shape_proven(*of[0]) || !binds_the_element();
             return !rvalue ? 0 : x.rvalue ? -1 : 1;
         }
         return x.cv == y.cv ? 0 : (x.cv & ~y.cv) == 0 ? -1 : (y.cv & ~x.cv) == 0 ? 1 : 0;
@@ -11710,9 +11738,13 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                 if (order != old_order) reference_comparison_refined = true;
                 return order;
             }
-            // Otherwise that a parameter is a reference decides nothing.
-            x -= x % kRankCvAdjust;
-            y -= y % kRankCvAdjust;
+            // Otherwise that a parameter is a reference decides nothing, nor do the qualifiers of its type.
+            const auto of_the_value = [](int list_rank) {
+                const int rank = list_rank % 100;   // `list_argument_rank`
+                return list_rank - (rank < kRankPromotion ? rank : rank % kRankCvAdjust);
+            };
+            x = of_the_value(x);
+            y = of_the_value(y);
         }
         if (pos >= object_offset && !sequences[a].empty() && !sequences[b].empty()) {
             const StandardSequence& sa = sequences[a][pos - object_offset];

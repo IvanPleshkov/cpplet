@@ -1,0 +1,52 @@
+// [over.ics.list]/10, /7, [over.ics.rank]/3.2.3: `{c}` at a reference to a
+// `std::initializer_list<C>` is a new object, an rvalue: `&&` is preferred
+// to `const&`. `{1}` at `int` is the conversion that `{1}` at `const int&`
+// is, so the object of the call decides between the two.
+#include <initializer_list>
+struct C { int a = 1; };
+struct V {
+    int n;
+    V(const std::initializer_list<C>&) : n(2) {}
+    V(std::initializer_list<C>&&) : n(1) {}
+};
+struct W { V v; int k = 0; };
+struct L {
+    int f(int) const { return 1; }
+    int f(const int&) { return 5; }
+    int g(int) const { return 1; }
+    int g(const int&&) { return 5; }
+} l;
+const L cl{};
+struct Z {
+    int f(const decltype(nullptr)&&, int = 0) const { return 1; }
+    int f(const short&) const & { return 2; }
+    int f(float&&) && { return 3; }
+};
+const Z cz{};
+int h(const decltype(nullptr)&&) { return 1; }
+int h(const short&) { return 2; }
+C c;
+int f(V v) { return v.n; }
+V make() { return {c}; }
+
+int main() {
+    V a{c};
+    if (a.n != 1) return 50;
+    V b = {c};
+    if (b.n != 1) return 51;
+    V d[2] = {{c}, {c}};
+    if (d[0].n != 1 || d[1].n != 1) return 52;
+    if (f({c}) != 1) return 53;
+    W w{{c}};
+    if (w.v.n != 1) return 54;
+    if (make().n != 1) return 55;
+    V* p = new V[1]{{c}};
+    if (p[0].n != 1) return 56;
+    delete[] p;
+    if (l.f({1}) != 5) return 57;
+    if (l.g({1}) != 5) return 58;
+    if (cl.f({1}) != 1 || cl.g({1}) != 1) return 59;
+    // `{}` is the identity for each type that is no class.
+    if (cz.f({}) != 1 || h({}) != 1) return 60;
+    return 42;
+}
