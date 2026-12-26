@@ -3,37 +3,37 @@
 
 namespace p0 {   // a
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; int k = (A)(B)l; return k; }
 }
 
 namespace p1 {   // b
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; int k = (A)(B)-l; return k == -42 ? 42 : 50; }
 }
 
 namespace p2 {   // c
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; int k = (int)(B)-l; return k == -42 ? 42 : 50; }
 }
 
 namespace p3 {   // d
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; int k = (B)-l; return k == -42 ? 42 : 50; }
 }
 
 namespace p4 {   // e
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; long* p = &l; int k = (A)(B)*p; return k; }
 }
 
 namespace p5 {   // f
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; int k = (A)(B)+l; return k; }
 }
 
@@ -65,19 +65,19 @@ int run() { return n(42, 1); }
 
 namespace p11 {   // l
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; int k = (A)(B)(A)(l); return k; }
 }
 
 namespace p12 {   // m
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; int k = 1 + (A)(B)-l + 1; return k == -40 ? 42 : 50; }
 }
 
 namespace p13 {   // n
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; int k = (A)(B)-l * 2; return k == -84 ? 42 : 50; }
 }
 
@@ -108,58 +108,58 @@ int run() { long l = -42; return ((A)(B)-l).v + ((B)3 - 3) + (-(A)(B)0).v; }
 
 namespace p18 {   // t
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; int k = sizeof (B)-l; return k + 339; }
 }
 
 namespace p19 {   // u
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; int k = (A)(B)~l; return k == -43 ? 42 : 50; }
 }
 
 namespace p20 {   // v
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; int k = (A)(B)--l; return k + 1; }
 }
 
 namespace p21 {   // w
 using A = int;
-using B = char;
-int run() { long l = 298; int k = (A)(B)sizeof(l) + (A)(B)'a'; return k == 105 ? 42 : 50; }
+using B = signed char;
+int run() { long long l = 298; int k = (A)(B)sizeof(l) + (A)(B)'a'; return k == 105 ? 42 : 50; }
 }
 
 namespace p22 {   // x
-namespace n { using A = int; struct C { using B = char; }; }
+namespace n { using A = int; struct C { using B = signed char; }; }
 int run() { long l = 298; return (n::A)(n::C::B)-l + 84; }
 }
 
 namespace p23 {   // y
 template <class T> struct Q { using B = T; };
-int run() { long l = 298; return (int)(Q<char>::B)-l + (unsigned)(Q<char>::B)l + 42; }
+int run() { long l = 298; return (int)(Q<signed char>::B)-l + (unsigned)(Q<signed char>::B)l + 42; }
 }
 
 namespace p24 {   // z
 template <class T> int f(long l) { return (typename T::A)(typename T::B)-l; }
-struct U { using A = int; using B = char; };
+struct U { using A = int; using B = signed char; };
 int run() { return f<U>(298) + 84; }
 }
 
 namespace p25 {   // n2
-using A = char;
+using A = signed char;
 using B = int;
 int run() { int l = 100; return (A)(B)-l * 2 == -200 ? 42 : 50; }
 }
 
 namespace p26 {   // n3
 using B = int;
-int run() { int l = 100; return (char)(B)-l * 2 == -200 ? 42 : 50; }
+int run() { int l = 100; return (signed char)(B)-l * 2 == -200 ? 42 : 50; }
 }
 
 namespace p27 {   // n4
 using B = int;
-int run() { int l = 100; return (char)(B)-l * 2 + 1 == -199 ? 42 : 50; }
+int run() { int l = 100; return (signed char)(B)-l * 2 + 1 == -199 ? 42 : 50; }
 }
 
 namespace p28 {   // n5
@@ -197,17 +197,17 @@ int run() { int i = 1; return (A)(f)[i] + 40; }
 
 namespace p34 {   // o2
 struct S { int m; S* n() { return this; } int operator()(int k) { return m + k; } int operator[](int k) { return m - k; } };
-using A = char;
+using A = signed char;
 int run() { S s{20}; S* p = &s; return (A)(s)(1) + (A)(p)->n()->m + (A)(s)[1] - (A)(*p)(1) + 3; }
 }
 
 namespace p35 {   // o3
-using A = char;
+using A = signed char;
 int run() { int x = 41; int y = (A)(x)++; return y + (x == 42); }
 }
 
 namespace p36 {   // o4
-using A = char;
+using A = signed char;
 using P = int;
 int g(int, int b) { return b; }
 int run() { int x = 298; return g(1, (A)(P)(x)) + (A)(x, 0); }
@@ -222,24 +222,24 @@ int run() { V v = (V)(F)(f); return ((F)(v))(40) + ((F)v)(2); }
 
 namespace p38 {   // o6
 template <class S, class T> int n(T x) { int (*g)(T) = [](T y) { return (int)y; }; return (S)(g)(x) + (S)(T)(x) * 0; }
-int run() { return n<char>(298L); }
+int run() { return n<signed char>(298L); }
 }
 
 namespace p39 {   // o7
 template <class T> struct Q { using B = T; static T f(int i) { return i; } };
 template <class T> int h(int x) { return (typename Q<T>::B)(Q<T>::f)(x); }
-int run() { return h<char>(298); }
+int run() { return h<signed char>(298); }
 }
 
 namespace p40 {   // o8
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; if ((A)(B)-l == -42) return (A)(B)(l); else return (A)(B)!l; }
 }
 
 namespace p41 {   // o9
 using A = int;
-using B = char;
+using B = signed char;
 int run() { long l = 298; bool c = true; int k = c ? (A)(B)-l : (A)(B)~l; int m = !c ? 1 : (A)(B)(l); return k + m + 42; }
 }
 
@@ -257,12 +257,12 @@ namespace p44 {   // p1
 template <class T> struct Q { using B = T; static T f(int i) { return i; } static int (*g)(int); };
 template <class T> int (*Q<T>::g)(int) = nullptr;
 template <class T> int h(int x) { Q<T>::g = [](int i) { return i; }; return (typename Q<T>::B)(Q<T>::g)(x) + (Q<T>::f)(x) - (Q<T>::g)(x) + 256; }
-int run() { return h<char>(298); }
+int run() { return h<signed char>(298); }
 }
 
 namespace p45 {   // p2
 template <class T> struct Q { using B = T; };
-int run() { int x = 41; int y = (Q<char>::B)(x)++; return y + (x == 42); }
+int run() { int x = 41; int y = (Q<signed char>::B)(x)++; return y + (x == 42); }
 }
 
 int main() {

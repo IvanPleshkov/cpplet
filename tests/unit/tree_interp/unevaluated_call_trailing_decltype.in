@@ -26,7 +26,7 @@ template <class I> concept Reference = same<decltype(value(I())), decltype(I().c
 int main() {
     if (!Sized<R<int*>, R<int*>>) return 50;
     if (Sized<R<int*>, R<long*>>) return 51;   // no `long* - int*`
-    if (Sized<R<int>, R<int>>) return 52;      // an `int`
+    if (Sized<R<long long>, R<long long>>) return 52;   // a `long long`
     if (!Tilde<R<long>> || !Tilde<R<int*>>) return 53;
     if (!Pointer<R<long>>) return 54;
     if (!Reference<R<char>>) return 55;
