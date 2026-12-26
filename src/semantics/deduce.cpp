@@ -17062,6 +17062,20 @@ bool conversion_template_more_specialized(const Node& a, const Node& b,
     return partial_order(a, b, SIZE_MAX, ti, true) == PartialOrder::AMore;
 }
 
+// Is a parameter of `a` alone, `U` in `<T*, U>`, where `b` has a type that is not deduced,
+// `<T*, decltype(sizeof(T))>`, `<T*, typename T::t>`? No such type is `U` for every `U`.
+static bool names_any_type_for_a_computed_one(const std::vector<const Node*>& a_args,
+                                              const std::unordered_set<std::string_view>& a_type_params,
+                                              const std::vector<const Node*>& b_args) {
+    for (std::size_t i = 0; i < a_args.size() && i < b_args.size(); ++i) {
+        const Node *const a = a_args[i], *const b = b_args[i];
+        if (!a || !b || a->kind == NodeKind::PackExpansion || b->kind == NodeKind::PackExpansion) return false;
+        if (a->kind == NodeKind::NameRef && a_type_params.count(a->text)
+            && (b->kind == NodeKind::DecltypeExpr || b->kind == NodeKind::QualifiedName)) return true;
+    }
+    return false;
+}
+
 bool patterns_more_specialized(
     const std::vector<const Node*>& a_args,
     const std::unordered_set<std::string_view>& a_type_params,
@@ -17072,8 +17086,10 @@ bool patterns_more_specialized(
     // the case the guard used to lose — `Q<A, B, Bs...>` vs
     // `Q<A, Bs...>` (3 vs 2 written arguments) came out unordered and
     // the pair's query got the primary.
-    const bool b_absorbs_a = patterns_match(a_args, b_args, b_type_params, ti);
-    const bool a_absorbs_b = patterns_match(b_args, a_args, a_type_params, ti);
+    const bool b_absorbs_a = !names_any_type_for_a_computed_one(a_args, a_type_params, b_args)
+        && patterns_match(a_args, b_args, b_type_params, ti);
+    const bool a_absorbs_b = !names_any_type_for_a_computed_one(b_args, b_type_params, a_args)
+        && patterns_match(b_args, a_args, a_type_params, ti);
     return b_absorbs_a && !a_absorbs_b;
 }
 
@@ -17082,7 +17098,9 @@ bool patterns_equivalent(
     const std::unordered_set<std::string_view>& a_type_params,
     const std::vector<const Node*>& b_args,
     const std::unordered_set<std::string_view>& b_type_params, const target::TargetInfo& ti) {
-    return patterns_match(a_args, b_args, b_type_params, ti)
+    return !names_any_type_for_a_computed_one(a_args, a_type_params, b_args)
+        && !names_any_type_for_a_computed_one(b_args, b_type_params, a_args)
+        && patterns_match(a_args, b_args, b_type_params, ti)
         && patterns_match(b_args, a_args, a_type_params, ti);
 }
 
