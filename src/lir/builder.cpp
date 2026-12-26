@@ -1,5 +1,6 @@
 #include "lir/builder_internal.h"
 
+#include "ir/intrinsics.h"
 #include "ir/result_lend.h"
 #include "ir/softfloat.h"
 
@@ -667,6 +668,11 @@ Function FunctionBuilder::body(const ir::Function& f) {
     at(block());
     returns_ = f.return_type;
     if (f.is_noexcept) unwinds_[0].noexcept_function = &f;
+    if (!f.body && ir::is_allocation_intrinsic(f.intrinsic)) {
+        const Val v = allocation_function(f, f_.params, nullptr);
+        emit(Op::Ret, f_.result, kNoReg, v.reg);
+        return finish();
+    }
     if (!f.body) {
         emit(Op::Trap, Ty::None, kNoReg).text = "function '" + std::string(f.name) + "' has no body";
         return finish();

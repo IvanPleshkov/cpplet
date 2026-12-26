@@ -433,6 +433,7 @@ private:
 
     // ---- build_runtime.cpp ----
     Val intrinsic(const ir::Function& f, const std::vector<Reg>& args, const IrNode& n);
+    Val allocation_function(const ir::Function& f, const std::vector<Reg>& args, const IrNode* n);
     Val runtime_call(const char* name, std::string_view types, std::vector<Reg> args, const ir::Function& f,
                      bool throws, const IrNode& n);
     Val float_call(std::string name, std::string types, std::vector<Reg> args, std::size_t at,

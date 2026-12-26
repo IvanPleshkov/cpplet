@@ -1,0 +1,45 @@
+// [new.delete]: an allocation function that the program does not replace is a function like others:
+// its address is taken, and the default behaviour reached through it calls the replaced form.
+#include <cstddef>
+#include <new>
+
+int made = 0, dropped = 0;
+alignas(16) unsigned char room[256];
+void* operator new(std::size_t n) { made += static_cast<int>(n); return room; }
+void operator delete(void*) noexcept { ++dropped; }
+
+using New = void* (*)(std::size_t);
+using NewNothrow = void* (*)(std::size_t, const std::nothrow_t&) noexcept;
+using NewAligned = void* (*)(std::size_t, std::align_val_t);
+using Delete = void (*)(void*) noexcept;
+using DeleteSized = void (*)(void*, std::size_t) noexcept;
+using DeleteAligned = void (*)(void*, std::align_val_t) noexcept;
+
+template <class F, class... A> auto call(F f, A... a) { return f(a...); }
+
+int main() {
+    New one = &::operator new, many = &::operator new[];
+    if (call(one, std::size_t{3}) != room || made != 3) return 50;
+    if (call(many, std::size_t{4}) != room || made != 7) return 51;
+    NewNothrow quiet = &::operator new;
+    if (quiet(5, std::nothrow) != room || made != 12) return 52;
+
+    Delete drop = &::operator delete, drop_many = &::operator delete[];
+    DeleteSized sized = &::operator delete;
+    call(drop, static_cast<void*>(room));
+    if (dropped != 1) return 53;
+    call(drop_many, static_cast<void*>(room));
+    if (dropped != 2) return 54;
+    call(sized, static_cast<void*>(room), std::size_t{3});
+    if (dropped != 3) return 55;
+
+    // not replaced: no form that takes an alignment calls the ones above
+    NewAligned wide = &::operator new;
+    DeleteAligned drop_wide = &::operator delete;
+    void* p = wide(64, std::align_val_t{64});
+    if (reinterpret_cast<std::size_t>(p) % 64 != 0 || made != 12) return 56;
+    static_cast<unsigned char*>(p)[63] = 9;
+    if (static_cast<unsigned char*>(p)[63] != 9) return 57;
+    drop_wide(p, std::align_val_t{64});
+    return dropped == 3 ? 42 : 58;
+}

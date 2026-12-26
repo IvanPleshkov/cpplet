@@ -842,31 +842,7 @@ Val FunctionBuilder::call(const IrNode& n, const Place* built_at) {
         if (!is_int(t)) unsupported(&n, "a call with missing arguments");
         args.push_back(constant(t, 0));
     }
-    if (ir::is_allocation_intrinsic(f.intrinsic) && !f.body) {
-        std::size_t align_arg = 0;
-        const bool frees = f.intrinsic == ir::Intrinsic::OperatorDelete || f.intrinsic == ir::Intrinsic::OperatorDeleteArray;
-        if (args.empty()) unsupported(&n, "this allocation function");
-        if (const ir::Function* to = ir::forwarded_alloc_fn(f, mb_.replaced, align_arg)) {
-            std::vector<Reg> passed{args[0]};
-            if (align_arg != 0) passed.push_back(args.at(align_arg));
-            if (passed.size() != to->params.size()) unsupported(&n, "this allocation function");
-            const std::uint32_t id = mb_.function(*to, &n);
-            Inst& i = emit(Op::Call, Ty::None, kNoReg);
-            i.id = id;
-            i.args = std::move(passed);
-            return returned(i, result);
-        }
-        if (frees) { release(args[0]); return {}; }
-        const Ty pint = pointer_int(*mb_.out);
-        Reg align = constant(pint, static_cast<std::int64_t>(mb_.ti.default_new_align));
-        for (std::size_t i = 1; i < f.params.size() && i < args.size(); ++i)
-            if (is_int(ty(args[i]))) align = resize({args[i]}, pint, false).reg;
-        const Reg p = reg(Ty::Ptr);
-        Inst& i = emit(Op::CallRt, Ty::Ptr, p);
-        i.text = "cpl_allocate";
-        i.args = {args[0], align};
-        return {p};
-    }
+    if (ir::is_allocation_intrinsic(f.intrinsic) && !f.body) return allocation_function(f, args, &n);
     if (f.intrinsic != ir::Intrinsic::None) return intrinsic(f, args, n);
     const std::uint32_t id = mb_.function(f, &n);
     if (takes_table(f)) args.insert(args.begin() + 1, table_argument(n, f));
@@ -874,6 +850,34 @@ Val FunctionBuilder::call(const IrNode& n, const Place* built_at) {
     i.id = id;
     i.args = std::move(args);
     return returned(i, result);
+}
+
+// The default behaviour of an allocation function the program does not
+// replace ([new.delete]): at a call of it, and as its body where its address is taken.
+Val FunctionBuilder::allocation_function(const ir::Function& f, const std::vector<Reg>& args, const IrNode* n) {
+    std::size_t align_arg = 0;
+    const bool frees = f.intrinsic == ir::Intrinsic::OperatorDelete || f.intrinsic == ir::Intrinsic::OperatorDeleteArray;
+    if (args.empty()) unsupported(n, "this allocation function");
+    if (const ir::Function* to = ir::forwarded_alloc_fn(f, mb_.replaced, align_arg)) {
+        std::vector<Reg> passed{args[0]};
+        if (align_arg != 0) passed.push_back(args.at(align_arg));
+        if (passed.size() != to->params.size()) unsupported(n, "this allocation function");
+        const std::uint32_t id = mb_.function(*to, n);
+        Inst& i = emit(Op::Call, Ty::None, kNoReg);
+        i.id = id;
+        i.args = std::move(passed);
+        return returned(i, f.return_type);
+    }
+    if (frees) { release(args[0]); return {}; }
+    const Ty pint = pointer_int(*mb_.out);
+    Reg align = constant(pint, static_cast<std::int64_t>(mb_.ti.default_new_align));
+    for (std::size_t i = 1; i < f.params.size() && i < args.size(); ++i)
+        if (is_int(ty(args[i]))) align = resize({args[i]}, pint, false).reg;
+    const Reg p = reg(Ty::Ptr);
+    Inst& i = emit(Op::CallRt, Ty::Ptr, p);
+    i.text = "cpl_allocate";
+    i.args = {args[0], align};
+    return {p};
 }
 
 }  // namespace lir

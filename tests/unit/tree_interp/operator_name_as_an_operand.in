@@ -50,7 +50,7 @@ int main() {
     int (*by_target)(Z<int>, Z<int>) = operator+;
     if (by_target(Z<int>{4}, Z<int>{2}) != 6) return 58;
     bool yes = true;
-    Plus c = yes ? ::operator+ : nullptr;
-    if (c(W{1}, W{2}).v != 3) return 59;
+    W (*c)(W) = yes ? ::operator- : nullptr;
+    if (c(W{3}).v != -3) return 59;
     return 42;
 }
