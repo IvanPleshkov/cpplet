@@ -11273,6 +11273,13 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         for (std::size_t i = le_path.size(); i-- > 0;) {
             const Node& node = *le_path[i];
             if (&node == &le) continue;
+            // The call operator of a generic lambda, made for its arguments: `nm` is the
+            // member of its closure.
+            if (const Node* const member = node.kind == NodeKind::FuncDef
+                    ? member_of_enclosing_closure(class_scope->lambda_enclosing, nm) : nullptr) {
+                return member->children[0]->kind == NodeKind::ReferenceType
+                    ? member->captured_const_added : !by_copy && node.keyword_id == KeywordId::Const;
+            }
             if (node.kind == NodeKind::FuncDef
                 || node.kind == NodeKind::CtorDef
                 || node.kind == NodeKind::ClassDecl
