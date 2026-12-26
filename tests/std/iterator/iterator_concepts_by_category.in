@@ -1,0 +1,80 @@
+// [iterator.concept.random.access], [iterator.concept.contiguous], [iterator.concept.sizedsentinel]:
+// the concepts ask for the operations and for the category (`ITER_CONCEPT`). They accepted every
+// bidirectional iterator.
+#include <array>
+#include <deque>
+#include <forward_list>
+#include <iterator>
+#include <list>
+#include <map>
+#include <memory>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// input 1, forward 2, bidirectional 4, random access 8, contiguous 16
+template <class I> constexpr int kind = (std::input_iterator<I> ? 1 : 0) + (std::forward_iterator<I> ? 2 : 0)
+    + (std::bidirectional_iterator<I> ? 4 : 0) + (std::random_access_iterator<I> ? 8 : 0)
+    + (std::contiguous_iterator<I> ? 16 : 0);
+template <class S, class I = S> constexpr bool sized = std::sized_sentinel_for<S, I>;
+
+static_assert(kind<int*> == 31 && kind<const int*> == 31);
+static_assert(kind<std::vector<int>::iterator> == 31 && kind<std::vector<int>::const_iterator> == 31);
+static_assert(kind<std::string::iterator> == 31 && kind<std::string_view::iterator> == 31);
+static_assert(kind<std::array<int, 3>::iterator> == 31 && kind<std::span<int>::iterator> == 31);
+static_assert(kind<std::deque<int>::iterator> == 15 && kind<std::deque<int>::const_iterator> == 15);
+static_assert(kind<std::list<int>::iterator> == 7 && kind<std::map<int, int>::iterator> == 7);
+static_assert(kind<std::set<int>::const_iterator> == 7 && kind<std::forward_list<int>::iterator> == 3);
+static_assert(kind<std::reverse_iterator<int*>> == 15 && kind<std::reverse_iterator<std::list<int>::iterator>> == 7);
+static_assert(kind<int> == 0 && kind<void*> == 0);
+
+static_assert(sized<int*> && sized<const int*, int*> && sized<std::deque<int>::iterator>);
+static_assert(sized<std::reverse_iterator<int*>> && !sized<std::list<int>::iterator>);
+static_assert(!sized<std::reverse_iterator<std::list<int>::iterator>> && !sized<long*, int*>);
+
+// An iterator of the program: the category that it names decides.
+template <class Category> struct It {
+    using iterator_category = Category;
+    using value_type = int;
+    using difference_type = std::ptrdiff_t;
+    using pointer = int*;
+    using reference = int&;
+    int* p = nullptr;
+    int& operator*() const { return *p; }
+    int* operator->() const { return p; }
+    int& operator[](difference_type n) const { return p[n]; }
+    It& operator++() { ++p; return *this; }
+    It operator++(int) { It t = *this; ++p; return t; }
+    It& operator--() { --p; return *this; }
+    It operator--(int) { It t = *this; --p; return t; }
+    It& operator+=(difference_type n) { p += n; return *this; }
+    It& operator-=(difference_type n) { p -= n; return *this; }
+    friend It operator+(It i, difference_type n) { return It{i.p + n}; }
+    friend It operator+(difference_type n, It i) { return It{i.p + n}; }
+    friend It operator-(It i, difference_type n) { return It{i.p - n}; }
+    friend difference_type operator-(It a, It b) { return a.p - b.p; }
+    friend bool operator==(It a, It b) { return a.p == b.p; }
+    friend auto operator<=>(It a, It b) { return a.p <=> b.p; }
+};
+static_assert(kind<It<std::random_access_iterator_tag>> == 15 && kind<It<std::contiguous_iterator_tag>> == 31);
+static_assert(kind<It<std::bidirectional_iterator_tag>> == 7 && sized<It<std::bidirectional_iterator_tag>>);
+
+// `disable_sized_sentinel_for`
+using Off = It<std::forward_iterator_tag>;
+template <> inline constexpr bool std::disable_sized_sentinel_for<Off, Off> = true;
+static_assert(!sized<Off>);
+
+template <std::contiguous_iterator I> int rank(I) { return 3; }
+template <std::random_access_iterator I> int rank(I) { return 2; }
+template <std::bidirectional_iterator I> int rank(I) { return 1; }
+
+int main() {
+    std::vector<int> v{1};
+    std::deque<int> d{1};
+    std::list<int> l{1};
+    if (rank(v.begin()) != 3 || rank(d.begin()) != 2 || rank(l.begin()) != 1) return 50;
+    if (std::to_address(v.begin()) != v.data()) return 51;
+    return 42;
+}

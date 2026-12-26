@@ -7,6 +7,7 @@
 #include "utility"
 #include "concepts"
 #include "compare"
+#include "__pointer_traits"
 #include "iosfwd"
 
 namespace std {
@@ -22,8 +23,11 @@ struct contiguous_iterator_tag : public random_access_iterator_tag {};
 template<class T> struct __has_iter_traits { using type = T; };
 
 // https://en.cppreference.com/w/cpp/iterator/iterator_traits
+// `__primary_template` tells whether a program has traits of its own for an iterator.
 template<class Iter, class = void>
-struct iterator_traits {};
+struct iterator_traits {
+    using __primary_template = iterator_traits<Iter>;
+};
 
 template<class Iter>
 struct iterator_traits<Iter, void_t<typename Iter::iterator_category, typename Iter::value_type, typename Iter::difference_type, typename Iter::reference, typename Iter::pointer>> {
@@ -32,6 +36,7 @@ struct iterator_traits<Iter, void_t<typename Iter::iterator_category, typename I
     using difference_type = typename Iter::difference_type;
     using pointer = typename Iter::pointer;
     using reference = typename Iter::reference;
+    using __primary_template = iterator_traits<Iter>;
 };
 
 template<class T>
@@ -168,14 +173,6 @@ concept forward_iterator = input_iterator<I> && incrementable<I>;
 template<class I>
 concept bidirectional_iterator = forward_iterator<I> && requires(I i) { --i; i--; };
 
-// https://en.cppreference.com/w/cpp/iterator/random_access_iterator
-template<class I>
-concept random_access_iterator = bidirectional_iterator<I>;
-
-// https://en.cppreference.com/w/cpp/iterator/contiguous_iterator
-template<class I>
-concept contiguous_iterator = random_access_iterator<I>;
-
 // https://en.cppreference.com/w/cpp/iterator/sentinel_for
 template<class S, class I>
 concept sentinel_for = semiregular<S> && input_or_output_iterator<I>;
@@ -183,7 +180,46 @@ concept sentinel_for = semiregular<S> && input_or_output_iterator<I>;
 // https://en.cppreference.com/w/cpp/iterator/sized_sentinel_for
 template<class S, class I> inline constexpr bool disable_sized_sentinel_for = false;
 template<class S, class I>
-concept sized_sentinel_for = sentinel_for<S, I> && !disable_sized_sentinel_for<remove_cv_t<S>, remove_cv_t<I>>;
+concept sized_sentinel_for = sentinel_for<S, I> && !disable_sized_sentinel_for<remove_cv_t<S>, remove_cv_t<I>>
+    && requires(const I& i, const S& s) {
+        { s - i } -> same_as<iter_difference_t<I>>;
+        { i - s } -> same_as<iter_difference_t<I>>;
+    };
+
+// [iterator.concepts.general]: `ITER_TRAITS(I)` and `ITER_CONCEPT(I)`.
+template<class I> struct __iter_traits { using type = iterator_traits<I>; };
+template<class I> requires same_as<typename iterator_traits<I>::__primary_template, iterator_traits<I>>
+struct __iter_traits<I> { using type = I; };
+template<class I, class Traits = typename __iter_traits<I>::type> struct __iter_concept { };
+template<class I> requires (!requires { typename I::iterator_concept; }) && (!requires { typename I::iterator_category; })
+struct __iter_concept<I, I> { using type = random_access_iterator_tag; };
+template<class I, class Traits> requires requires { typename Traits::iterator_category; } && (!requires { typename Traits::iterator_concept; })
+struct __iter_concept<I, Traits> { using type = typename Traits::iterator_category; };
+template<class I, class Traits> requires requires { typename Traits::iterator_concept; }
+struct __iter_concept<I, Traits> { using type = typename Traits::iterator_concept; };
+template<class I> using __iter_concept_t = typename __iter_concept<I>::type;
+
+// https://en.cppreference.com/w/cpp/iterator/random_access_iterator
+template<class I>
+concept random_access_iterator = bidirectional_iterator<I>
+    && derived_from<__iter_concept_t<I>, random_access_iterator_tag>
+    && totally_ordered<I> && sized_sentinel_for<I, I>
+    && requires(I i, const I j, const iter_difference_t<I> n) {
+        { i += n } -> same_as<I&>;
+        { j + n } -> same_as<I>;
+        { n + j } -> same_as<I>;
+        { i -= n } -> same_as<I&>;
+        { j - n } -> same_as<I>;
+        { j[n] } -> same_as<iter_reference_t<I>>;
+    };
+
+// https://en.cppreference.com/w/cpp/iterator/contiguous_iterator
+template<class I>
+concept contiguous_iterator = random_access_iterator<I>
+    && derived_from<__iter_concept_t<I>, contiguous_iterator_tag>
+    && is_lvalue_reference_v<iter_reference_t<I>>
+    && same_as<iter_value_t<I>, remove_cvref_t<iter_reference_t<I>>>
+    && requires(const I& i) { { std::to_address(i) } -> same_as<add_pointer_t<iter_reference_t<I>>>; };
 
 // https://en.cppreference.com/w/cpp/iterator/indirect_callable
 template<class F, class I>

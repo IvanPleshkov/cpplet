@@ -1,0 +1,28 @@
+// [string.view.cons]/7: the constructor from two iterators takes contiguous iterators over
+// `charT` with a sized sentinel. Without the first condition a vector's iterator did not compile,
+// and `is_constructible_v` was true for the iterators of a deque.
+#include <deque>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+template <class I, class S = I> constexpr bool makes = std::is_constructible_v<std::string_view, I, S>;
+static_assert(makes<const char*> && makes<char*> && makes<const char*, char*> && makes<std::vector<char>::iterator>);
+static_assert(makes<const char*, std::size_t> && makes<const char*, int>);
+static_assert(!makes<std::deque<char>::iterator> && !makes<std::vector<unsigned char>::iterator>);
+static_assert(!makes<const char*, const wchar_t*> && !makes<int>);
+
+int main() {
+    const char* p = "hello";
+    if (std::string_view(p, p + 3) != "hel" || std::string_view(p, 2) != "he") return 50;
+    std::vector<char> v{'a', 'b'};
+    if (std::string_view(v.begin(), v.end()) != "ab" || std::string_view(v.cbegin() + 1, v.cend()) != "b") return 51;
+    std::string s = "hello";
+    if (std::string_view(s.begin() + 1, s.end()) != "ello") return 52;
+    const char a[] = {'x', 'y', 'z'};
+    std::span<const char> all(a);
+    if (std::string_view(all.begin(), all.end()) != "xyz") return 53;
+    if (!std::is_same_v<decltype(std::basic_string_view(p, p + 2)), std::string_view>) return 54;
+    return 42;
+}

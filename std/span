@@ -30,13 +30,10 @@ concept __span_compatible_element = is_convertible_v<U(*)[], E(*)[]>;
 template<class P, class E>
 concept __span_compatible_pointer = is_pointer_v<P> && __span_compatible_element<remove_pointer_t<P>, E>;
 
-// [span.cons]/4, /9: a contiguous iterator over elements compatible with
-// `E`. std/iterator's `contiguous_iterator` does not test the iterator's
-// tag yet, so the requirement that tells a contiguous one apart
-// ([iterator.concept.contiguous]: `to_address(i)` is a pointer) is asked here.
+// [span.cons]/4, /9: a contiguous iterator over elements compatible with `E`.
 template<class It, class E>
 concept __span_compatible_iterator = contiguous_iterator<It>
-    && requires(const It& i) { { std::to_address(i) } -> __span_compatible_pointer<E>; };
+    && __span_compatible_element<remove_reference_t<iter_reference_t<It>>, E>;
 
 // [span.cons]/16: a contiguous, sized range over elements compatible with
 // `E`, borrowed unless the elements are const, and neither a span, a

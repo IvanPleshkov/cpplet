@@ -102,7 +102,7 @@ constexpr bool operator!=(const __deque_iterator<T, A>& a, const __deque_iterato
     return a._idx != b._idx;
 }
 template<class T, class A>
-constexpr long operator-(const __deque_iterator<T, A>& a, const __deque_iterator<T, A>& b) {
+constexpr ptrdiff_t operator-(const __deque_iterator<T, A>& a, const __deque_iterator<T, A>& b) {
     long ai = (long)a._idx;
     long bi = (long)b._idx;
     return ai - bi;
@@ -116,7 +116,7 @@ constexpr bool operator!=(const __deque_const_iterator<T, A>& a, const __deque_c
     return a._idx != b._idx;
 }
 template<class T, class A>
-constexpr long operator-(const __deque_const_iterator<T, A>& a, const __deque_const_iterator<T, A>& b) {
+constexpr ptrdiff_t operator-(const __deque_const_iterator<T, A>& a, const __deque_const_iterator<T, A>& b) {
     long ai = (long)a._idx;
     long bi = (long)b._idx;
     return ai - bi;
