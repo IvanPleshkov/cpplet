@@ -1,0 +1,72 @@
+// g++ 13 and clang++ 18 agree on another trace here, and are wrong: do not
+// "cure" this one.  An array element without an initializer is initialized
+// from `{}` ([dcl.init.aggr]/5), so `R a[2] = {};` means `R a[2] = {{}, {}};`,
+// and a temporary that a default member initializer binds to a reference (or the
+// array of an initializer_list) lives as long as it ([class.temporary]/6).  Both
+// compilers end it with its element, which leaves `a[1].r` dangling
+// (AddressSanitizer: stack-use-after-scope), though not with `{{}, {}}`.  Only
+// the temporaries of default ARGUMENTS end with their element
+// ([class.temporary]/5).
+#include <initializer_list>
+
+char text[200];
+int used = 0;
+void put(char c) { text[used++] = c; text[used] = 0; }
+bool logged(const char* want) {
+    bool same = true;
+    for (int i = 0; same; ++i) {
+        same = text[i] == want[i];
+        if (!want[i]) break;
+    }
+    used = 0;
+    text[0] = 0;
+    return same;
+}
+struct S {
+    int v;
+    S(int x) : v(x) { put('+'); put(char('0' + v)); }
+    S(const S&) = delete;
+    ~S() { put('-'); put(char('0' + v)); v = -1; }
+};
+struct R { const S& r = S(1); };
+struct L { std::initializer_list<S> l = {2, 3}; };
+struct Holder { R r[2]; L l[1]; };
+struct ByArgument { int n; ByArgument(const S& s = S(4)) : n(s.v) {} };
+
+int main() {
+    {
+        R a[2] = {};
+        if (!logged("+1+1") || a[0].r.v + a[1].r.v != 2) return 50;
+    }
+    if (!logged("-1-1")) return 51;
+    {
+        R a[2] = {{}, {}};
+        if (!logged("+1+1") || a[0].r.v + a[1].r.v != 2) return 52;
+    }
+    if (!logged("-1-1")) return 53;
+    {
+        R a[3] = {{}, {S(5)}};
+        if (!logged("+1+5+1") || a[0].r.v + a[1].r.v + a[2].r.v != 7) return 54;
+    }
+    if (!logged("-1-5-1")) return 55;
+    {
+        Holder h{};
+        if (!logged("+1+1+2+3") || h.r[1].r.v != 1) return 56;
+        int n = 0;
+        for (const S& s : h.l[0].l) n = n * 10 + s.v;
+        if (n != 23) return 57;
+    }
+    if (!logged("-3-2-1-1")) return 58;
+    {
+        const Holder& h = Holder{};
+        if (!logged("+1+1+2+3") || h.r[0].r.v + h.l[0].l.begin()[1].v != 4) return 59;
+    }
+    if (!logged("-3-2-1-1")) return 60;
+    // [class.temporary]/6: in a new-initializer they end with the full-expression.
+    Holder* p = new Holder{};
+    if (!logged("+1+1+2+3-3-2-1-1")) return 61;
+    delete p;
+    ByArgument b[2] = {};
+    if (!logged("+4-4+4-4") || b[1].n != 4) return 62;
+    return 42;
+}

@@ -1,0 +1,49 @@
+// Where g++ 13 and clang++ 18 agree on another order here, that is no reason to
+// change it: do not "cure" this one.  A temporary bound to a member of an
+// aggregate is complete before the aggregate is, so it ends after it
+// ([class.temporary]/7, last sentence): the destructor of the aggregate may still
+// read it.  g++ always ends the temporary first, so that `~D()` reads a dead
+// object; clang++ ends the object first in `A a{1, 2};` and the temporary first
+// in `A a{S(1), S(2)};`.
+#include <initializer_list>
+
+char text[200];
+int used = 0;
+void put(char c) { text[used++] = c; text[used] = 0; }
+bool logged(const char* want) {
+    bool same = true;
+    for (int i = 0; same; ++i) {
+        same = text[i] == want[i];
+        if (!want[i]) break;
+    }
+    used = 0;
+    text[0] = 0;
+    return same;
+}
+struct S {
+    int v;
+    S(int x) : v(x) { put('+'); put(char('0' + v)); }
+    S(const S&) = delete;
+    ~S() { put('-'); put(char('0' + v)); v = -1; }
+};
+struct A { S s; const S& r; };
+struct D { const S& r; ~D() { put('D'); put(char('0' + r.v)); } };
+struct M { S s; const S& r = S(4); S t = 5; std::initializer_list<S> l = {6, 7}; };
+
+int main() {
+    { A a{1, 2}; }
+    if (!logged("+1+2-1-2")) return 50;
+    { A a{S(1), S(2)}; }
+    if (!logged("+1+2-1-2")) return 51;
+    { D d{S(3)}; }
+    if (!logged("+3D3-3")) return 52;
+    { D d[2] = {{S(1)}, {2}}; }
+    if (!logged("+1+2D2D1-2-1")) return 53;
+    { M m{S(3)}; }
+    if (!logged("+3+4+5+6+7-5-3-7-6-4")) return 54;
+    { S x(8); A a{S(1), S(2)}; S y(9); }
+    if (!logged("+8+1+2+9-9-1-2-8")) return 55;
+    { const A& a = A{S(1), S(2)}; }
+    if (!logged("+1+2-1-2")) return 56;
+    return 42;
+}
