@@ -1,0 +1,44 @@
+// [unord.map.overview]: `const_iterator` gives `const value_type&`, and an
+// `iterator` converts to it, not back. Both were one type, so an element was
+// written through the iterator of a const map.
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
+template <class M> constexpr bool right =
+    !std::is_same_v<typename M::iterator, typename M::const_iterator>
+    && std::is_convertible_v<typename M::iterator, typename M::const_iterator>
+    && !std::is_constructible_v<typename M::iterator, typename M::const_iterator>
+    && !std::is_assignable_v<typename M::iterator&, typename M::const_iterator>
+    && std::is_same_v<decltype(*std::declval<typename M::iterator>()), typename M::value_type&>
+    && std::is_same_v<decltype(*std::declval<typename M::const_iterator>()), const typename M::value_type&>
+    && std::is_same_v<decltype(std::declval<const M&>().begin()), typename M::const_iterator>
+    && std::is_same_v<decltype(std::declval<M&>().cbegin()), typename M::const_iterator>
+    && std::is_same_v<decltype(std::declval<M&>().begin()), typename M::iterator>
+    && std::is_same_v<decltype(std::declval<const M&>().find(1)), typename M::const_iterator>;
+static_assert(right<std::unordered_map<int, int>> && right<std::unordered_multimap<int, long>>);
+int main() {
+    std::unordered_map<int, int> m{{1, 10}, {2, 20}, {3, 30}};
+    const std::unordered_map<int, int>& c = m;
+    int sum = 0;
+    for (std::unordered_map<int, int>::const_iterator i = m.begin(); i != m.end(); ++i) sum += i->second;
+    for (const auto& [k, v] : c) sum += k * v;
+    if (sum != 60 + 140) return 50;
+    m.find(2)->second = 21;
+    std::unordered_map<int, int>::const_iterator at = m.find(2);
+    if (at->second != 21 || at != c.find(2) || c.find(4) != c.end()) return 51;
+    at = m.erase(at);                       // erase(const_iterator)
+    m.erase(m.find(1));                     // erase(iterator)
+    if (m.size() != 1 || m.begin()->first != 3 || m.count(2)) return 52;
+    std::unordered_multimap<int, int> mm{{1, 1}, {1, 2}, {5, 3}};
+    const auto& cm = mm;
+    int n = 0;
+    for (auto i = cm.begin(); i != cm.end(); ++i) n += i->second;
+    if (n != 6 || cm.find(1) == cm.end() || cm.cbegin() != mm.begin()) return 53;
+    mm.erase(cm.find(5));
+    if (mm.size() != 2) return 54;
+    m.erase(c.begin(), c.end());
+    if (!m.empty()) return 55;
+    auto hint = m.insert({7, 70}).first;
+    if (hint->second != 70) return 56;
+    return 42;
+}
