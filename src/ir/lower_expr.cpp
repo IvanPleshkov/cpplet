@@ -525,8 +525,12 @@ IrNodePtr Lowerer::temporary_of_reference_cast(const Node& n, const IrNode& oper
         const auto of_target = [&](const Class* c) {
             return !c || c == to->class_def || callable_select::class_is_base_of(to->class_def, c);
         };
-        if (of_target(from->class_def) || callable_select::class_is_base_of(from->class_def, to->class_def)
-            || callable_select::class_declares_conversion_template(from->class_def)) return nullptr;
+        if (of_target(from->class_def) || callable_select::class_is_base_of(from->class_def, to->class_def)) return nullptr;
+        // A template decides by what it yields for the class: an object, or a reference to bind.
+        if (callable_select::class_declares_conversion_template(from->class_def)) {
+            const Function* const f = instantiate_class_conversion_template(from->class_def, to, n);
+            if (!f || !f->return_type || f->return_type->kind == TypeKind::Reference) return nullptr;
+        }
         for (const Function* m : callable_select::conversion_functions_in_hierarchy(from->class_def)) {
             const TypePtr r = m ? m->return_type : nullptr;
             if (r && r->kind == TypeKind::Reference && r->pointee && r->pointee->kind == TypeKind::Struct

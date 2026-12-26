@@ -6814,7 +6814,7 @@ std::optional<CopyRoute> Lowerer::constructor_against_conversion(
     for (const Function* m : callable_select::conversion_functions_in_hierarchy(source->class_def))
         if (m && !m->is_template_instance) consider(m, false);
     // A template is asked for where it is used: when no function gives a `cls`.
-    if (!best && callable_select::class_declares_conversion_template(source->class_def, 0, /*class_yielding_only=*/true))
+    if (!best && callable_select::class_declares_conversion_template(source->class_def, 0, /*class_yielding_only=*/true, direct))
         consider(instantiate_class_conversion_template(source->class_def, module_->types.struct_of(const_cast<Class*>(cls)), e), true);
     const Scope* const body = best ? st_.scope_for(cls->ast_back) : nullptr;
     if (!body || !body->owning_decl) return std::nullopt;

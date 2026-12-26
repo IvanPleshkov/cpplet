@@ -6444,7 +6444,8 @@ private:
             && source_type && source_type->kind == TypeKind::Struct
             && source_type->class_def
             && (!callable_select::conversion_functions_in_hierarchy(source_type->class_def).empty()
-                || callable_select::class_declares_conversion_template(source_type->class_def))) {
+                || callable_select::class_declares_conversion_template(
+                       source_type->class_def, 0, /*class_yielding_only=*/false, init_ctx == ConvInit::Direct))) {
             const TypePtr referent = ref_type->pointee;
             Class* const from = source_type->class_def;
             const bool scalar = is_scalar_kind(referent);
@@ -7855,7 +7856,7 @@ private:
             // only when no non-template function yields it.
             if (yielding.empty()
                 && callable_select::class_declares_conversion_template(
-                       cls, 0, /*class_yielding_only=*/true)) {
+                       cls, 0, /*class_yielding_only=*/true, allow_explicit)) {
                 Function* spec =
                     instantiate_class_conversion_template(cls, dst, src);
                 if (spec && is_conversion_op(spec)
@@ -7986,7 +7987,8 @@ private:
             }
             // `template <class T> operator T&()`, as in the class arm.
             if (!op_fn && same_kind.empty() && other_kind.empty()
-                && callable_select::class_declares_conversion_template(cls, 0, /*class_yielding_only=*/true)) {
+                && callable_select::class_declares_conversion_template(cls, 0, /*class_yielding_only=*/true,
+                                                                       allow_explicit)) {
                 Function* const spec = instantiate_class_conversion_template(cls, dst->pointee, src);
                 const TypePtr rt = spec ? spec->return_type : nullptr;
                 if (rt && rt->kind == TypeKind::Reference && (allow_explicit || !spec->is_explicit)

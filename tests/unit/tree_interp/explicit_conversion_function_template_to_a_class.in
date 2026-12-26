@@ -1,0 +1,74 @@
+// [over.match.copy]/1.2, [dcl.init.general]/16.6 - a direct-initialization asks
+// the explicit conversion functions of its operand too, and a template is one
+// for the class its deduction gives.
+#include <initializer_list>
+struct C {
+    int a = 1;
+    template <class T> explicit operator T() const { T t; t.n = 40 + a; return t; }
+};
+struct A { int n; A() : n(4) {} A(const A& o) : n(o.n + 1000) {} };
+struct B { int n; B() : n(4) {} B(const B& o) : n(o.n + 1000) {} B(int, int) : n(3) {} };
+struct D { int n; D() : n(4) {} D(const D& o) : n(o.n + 1000) {} D(std::initializer_list<int*>) : n(1) {} };
+struct G { int n; G() : n(4) {} };
+struct Agg { int n = 0; int m = 5; };
+struct Derived : C {};
+template <class T> struct Box { T n; };
+// Its own explicit conversion to one class is preferred to the template.
+struct Own {
+    template <class T> explicit operator T() const { T t; t.n = 1; return t; }
+    explicit operator A() const { A t; t.n = 2; return t; }
+};
+// No `T&` binds what it gives, and a pointer is no class.
+struct Pointer { template <class T> explicit operator T*() const { return nullptr; } };
+struct Ref {
+    static A& the() { static A a; return a; }
+    template <class T> explicit operator T&() const { return the(); }
+};
+// An implicit one: a cast to a reference binds the object it gives.
+struct Implicit { template <class T> operator T() const { T t; t.n = 41; return t; } };
+struct Conditional {
+    template <class T> explicit(sizeof(T) == sizeof(int)) operator T() const { T t; t.n = 7; return t; }
+};
+struct Holder {
+    A a;
+    template <class T> explicit Holder(const T& t) : a(t) {}
+};
+int by_value(A a) { return a.n; }
+int by_value(...) { return -1; }
+template <class T, class S> concept Direct = requires(const S& s) { T(s); };
+template <class T, class S> concept Copy = requires(const S& s, void (*f)(T)) { f(s); };
+
+C c;
+const C k;
+A global(c);
+
+int main() {
+    if (A(c).n != 41) return 50;
+    if (B(k).n != 41) return 51;
+    if (D(c).n != 41) return 52;
+    if (G(c).n != 41) return 53;
+    { A x(c); if (x.n != 41) return 54; }
+    { B x(k); if (x.n != 41) return 55; }
+    { G x = G(c); if (x.n != 41) return 56; }
+    { A* x = new A(c); const int n = x->n; delete x; if (n != 41) return 57; }
+    { A x = static_cast<A>(k); if (x.n != 41) return 58; }
+    { A x = (A)k; if (x.n != 41) return 59; }
+    if (Holder(c).a.n != 41) return 60;
+    if (global.n != 41) return 61;
+    { Derived d; d.a = 2; A x(d); if (x.n != 42) return 62; }
+    { Box<int> x(c); if (x.n != 41) return 63; }
+    { Agg x(c); if (x.n != 41 || x.m != 5) return 64; }
+    { Own o; A x(o); B y(o); if (x.n != 2 || y.n != 1) return 65; }
+    { Conditional q; A x(q); Agg y = q; if (x.n != 7 || y.n != 7) return 66; }
+    if (by_value(static_cast<A>(c)) != 41) return 67;
+    { Ref r; A& x = static_cast<A&>(r); if (&x != &Ref::the()) return 68; }
+    { Ref r; A& x(r); if (&x != &Ref::the()) return 69; }
+    { A x{c}; A* y = new A{k}; const int n = y->n; delete y; if (x.n != 41 || n != 41) return 70; }
+    { Implicit i; const A& x = static_cast<const A&>(i); if (x.n != 41) return 71; }
+    { Implicit i; A&& x = static_cast<A&&>(i); if (x.n != 41) return 72; }
+    { Implicit i; const A& x = (const A&)i; if (x.n != 41) return 73; }
+    if (!Direct<A, C> || Copy<A, C>) return 74;
+    if (Direct<A, Pointer> || Copy<A, Pointer>) return 75;
+    if (!Direct<A, Conditional> || Copy<A, Conditional> || !Copy<Agg, Conditional>) return 76;
+    return 42;
+}

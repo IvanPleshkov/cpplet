@@ -1402,7 +1402,8 @@ static bool template_has_plain_explicit(const Node& template_decl) {
 }
 
 bool class_declares_conversion_template(const Class* cls, int depth,
-                                        bool class_yielding_only) {
+                                        bool class_yielding_only,
+                                        bool explicit_too) {
     if (!cls || depth > 16) return false;
     if (cls->ast_back) {
         for (const auto& c : cls->ast_back->children) {
@@ -1431,7 +1432,7 @@ bool class_declares_conversion_template(const Class* cls, int depth,
                     || nm.keyword_id == KeywordId::CoAwait) {
                     continue;
                 }
-                if (template_has_plain_explicit(*member)) continue;
+                if (!explicit_too && template_has_plain_explicit(*member)) continue;
                 if (class_yielding_only) {
                     const Node* t =
                         nm.children.empty() ? nullptr : nm.children[0].get();
@@ -1447,7 +1448,7 @@ bool class_declares_conversion_template(const Class* cls, int depth,
     }
     for (const Class* b : cls->bases) {
         if (class_declares_conversion_template(b, depth + 1,
-                                               class_yielding_only)) {
+                                               class_yielding_only, explicit_too)) {
             return true;
         }
     }

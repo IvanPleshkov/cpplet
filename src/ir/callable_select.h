@@ -644,9 +644,11 @@ std::vector<Function*> conversion_functions_in_hierarchy(const Class* cls);
 // [over.match.copy]/1.2 — can a template yield a CLASS?): a template
 // whose conversion-type-id carries a pointer declarator (`template<class
 // X> operator X*()`, `operator X*&()`) yields a pointer for every
-// deduction and is not counted.
+// deduction and is not counted. An explicit one counts with `explicit_too`:
+// only a direct-initialization asks it ([over.match.copy]/1.2).
 bool class_declares_conversion_template(const Class* cls, int depth = 0,
-                                        bool class_yielding_only = false);
+                                        bool class_yielding_only = false,
+                                        bool explicit_too = false);
 // Is `base` a (direct or indirect) base class of `derived`?
 bool class_is_base_of(const Class* base, const Class* derived);
 // The constructor `ctor` names in the end: an inherited constructor stands

@@ -8273,7 +8273,12 @@ bool Lowerer::no_ctor_provably_viable(Class* cls,
         if (at->kind == TypeKind::Struct
             && (!at->class_def || at->class_def == cls
                 || callable_select::class_is_base_of(cls, at->class_def)
-                || class_may_convert(at->class_def))) {
+                || class_may_convert(at->class_def)
+                // An explicit template counts here: direct-initialization asks it.
+                || (callable_select::class_declares_conversion_template(
+                        at->class_def, 0, /*class_yielding_only=*/true, /*explicit_too=*/true)
+                    && instantiate_class_conversion_template(
+                        at->class_def, module_->types.struct_of(cls), *arg_asts[0])))) {
             return false;
         }
     }
