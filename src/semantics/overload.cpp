@@ -6052,7 +6052,9 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             && pu->kind == NodeKind::FunctionType
             && same_function_signature(*au, *pu, st.target_info())
             && au->is_noexcept && !pu->is_noexcept;
-        if (!same_member && !fn_conversion) return kRankIncompat;
+        if (!same_member && !fn_conversion
+            && nested_pointer_rank(a, p, st, scope, param_scope).value_or(kRankIncompat) == kRankIncompat)
+            return kRankIncompat;
         const Declaration* base = class_instance_for_type(*a.children[1], st, scope, st.instance_registry());
         const Declaration* derived = class_instance_for_type(*p.children[1], st,
             param_scope ? param_scope : scope, st.instance_registry());
@@ -7071,14 +7073,15 @@ refbind::Category arg_category(const Node& arg, const Node* inferred,
         ? refbind::Category::PRValue : rvalue;
 }
 
-// A type read level by level through cv and aliases: pointers and arrays from
+// A type read level by level through cv and aliases: pointers, pointers to members and arrays from
 // the outside in, then the builtin type, function type, class or enumeration
 // they end in. The cv of an array is its elements' ([basic.type.qualifier]/3).
 struct TypeShape {
     struct Level {
-        NodeKind kind = NodeKind::BuiltinType;   // PointerType, ArrayType, or the core's own
+        NodeKind kind = NodeKind::BuiltinType;   // PointerType, MemberPointerType, ArrayType, or the core's own
         unsigned cv = 0;
         std::int64_t extent = -1;
+        const Declaration* of = nullptr;   // the class of a pointer to member
     };
     std::vector<Level> levels;
     const Node* core = nullptr;
@@ -7086,6 +7089,7 @@ struct TypeShape {
     bool is_class = false;
 
     bool pointer() const { return levels[0].kind == NodeKind::PointerType; }
+    bool pointer_to_member() const { return levels[0].kind == NodeKind::MemberPointerType; }
     bool array() const { return levels[0].kind == NodeKind::ArrayType; }
     bool function() const { return levels.size() == 1 && core->kind == NodeKind::FunctionType; }
     bool builtin(KeywordId k) const {
@@ -7111,8 +7115,8 @@ bool is_scoped_enumeration(const Declaration& e) {
         && (e.ast_node->keyword_id == KeywordId::Class || e.ast_node->keyword_id == KeywordId::Struct);
 }
 
-// No value where a level is not read: a reference, a pointer to member, a
-// placeholder, a dependent name, a template with no instance yet.
+// No value where a level is not read: a reference, a placeholder, a dependent
+// name, a template with no instance yet.
 std::optional<TypeShape> type_shape(const Node& type, SymbolTable& st, const Scope* scope) {
     if (tree_has_dependent_name_ref(type)) return std::nullopt;
     const InstanceRegistry* const registry = st.instance_registry();
@@ -7128,6 +7132,14 @@ std::optional<TypeShape> type_shape(const Node& type, SymbolTable& st, const Sco
         }
         if (t->kind == NodeKind::PointerType && !t->children.empty()) {
             out.levels.push_back({NodeKind::PointerType, cv, -1});
+            cv = 0;
+            t = t->children[0].get();
+            continue;
+        }
+        if (t->kind == NodeKind::MemberPointerType && t->children.size() == 2 && t->children[0] && t->children[1]) {
+            const Declaration* const c = class_instance_for_type(*t->children[1], st, scope, registry);
+            if (!c || c->is_template || c->template_decl_node) return std::nullopt;
+            out.levels.push_back({NodeKind::MemberPointerType, cv, -1, c});
             cv = 0;
             t = t->children[0].get();
             continue;
@@ -7206,7 +7218,9 @@ bool similar_shapes(const TypeShape& a, const TypeShape& b, SymbolTable& st) {
     if (a.levels.size() != b.levels.size()) return false;
     for (std::size_t i = 0; i < a.levels.size(); ++i)
         if (i + 1 < a.levels.size()
-            && (a.levels[i].kind != b.levels[i].kind || a.levels[i].extent != b.levels[i].extent))
+            && (a.levels[i].kind != b.levels[i].kind || a.levels[i].extent != b.levels[i].extent
+                || (a.levels[i].of != b.levels[i].of
+                    && a.levels[i].of->ast_node != b.levels[i].of->ast_node)))
             return false;
     return same_shape_core(a, b, st);
 }
@@ -7301,8 +7315,14 @@ StandardSequence convert_shapes(const TypeShape& from, const TypeShape& to, Symb
         return r >= kRankPromotion && r < kRankUserConversion ? viable(r, false) : s;
     }
     // (A literal `0` does not come here: `standard_sequence`.)
-    if (!from.pointer()) return from.scalar_core() ? refused() : s;
-    if (!to.pointer()) {
+    if (from.pointer_to_member() && to.pointer_to_member()) {
+        if (!similar_shapes(from, to, st)) return s;   // [conv.mem], [conv.fctptr], or none
+        if (!qualification_converts(from, to, 1)) return refused();
+        return viable(same_inner_cv(from, to, 1) ? kRankExact : kRankCvAdjust,
+                      same_inner_cv(from, to, 1));
+    }
+    if (!from.pointer() && !from.pointer_to_member()) return from.scalar_core() ? refused() : s;
+    if (!to.pointer() || from.pointer_to_member()) {
         if (!to.builtin(KeywordId::Bool)) return refused();
         s.to_bool = true;
         return viable(kRankConversion + kSubConvBoolean, false);
@@ -7467,7 +7487,6 @@ StandardSequence standard_sequence(const Node& arg, const Node& arg_type,
 
 // The second standard conversion of a user-defined one: from the call of a
 // conversion function declared to return `result`.
-bool names_a_pointer_to_member(const Node& type, SymbolTable& st, const Scope* scope);
 StandardSequence sequence_from_result(const Node& result, const Node& param, SymbolTable& st,
                                       const Scope* result_scope, const Scope* param_scope) {
     const Node* r = ast_helpers::peel_cv(
@@ -7483,19 +7502,7 @@ StandardSequence sequence_from_result(const Node& result, const Node& param, Sym
         r = &result;
     }
     const std::optional<TypeShape> from = r ? type_shape(*r, st, result_scope) : std::nullopt;
-    if (!from) {
-        // A pointer to member has no shape. It converts to `bool` as a pointer does.
-        const std::optional<TypeShape> to = r && names_a_pointer_to_member(*r, st, result_scope)
-            ? type_shape(param, st, param_scope) : std::nullopt;
-        if (!to || to->levels.size() != 1 || !to->builtin(KeywordId::Bool)) return {};
-        StandardSequence s;
-        s.state = StandardSequence::State::Viable;
-        s.rank = kRankConversion + kSubConvBoolean;
-        s.identity = false;
-        s.to_bool = true;
-        s.yields = *to;
-        return s;
-    }
+    if (!from) return {};
     StandardSequence s = standard_sequence_of(*from, category, param, st, result_scope, param_scope);
     if (s.state != StandardSequence::State::Unknown) return s;
     // No second user-defined conversion joins a class to another type.
@@ -29864,10 +29871,6 @@ bool may_name_a_function(const Node& t, SymbolTable& st, const Scope* scope) {
     return f.kind == ScalarFamily::Function || (f.kind == ScalarFamily::Pointer && f.function != 0)
         || (f.kind == ScalarFamily::None && !names_nullptr_type(t, st, scope)
             && !class_decl_for_type(*peel_ref_cv(t).core, st, scope, st.instance_registry()));
-}
-
-bool names_a_pointer_to_member(const Node& type, SymbolTable& st, const Scope* scope) {
-    return scalar_family(ast_helpers::peel_cv(&type), st, scope).kind == ScalarFamily::Member;
 }
 
 // No standard conversion takes a pointer to a function to the type `param`, whichever it is.

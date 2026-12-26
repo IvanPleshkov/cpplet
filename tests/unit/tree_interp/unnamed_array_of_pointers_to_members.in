@@ -1,0 +1,35 @@
+// `int C::*[3]` where no name is written: a template argument, an unnamed parameter, `sizeof`, `new`.
+struct C { int a; int b; };
+template <class U> struct Of { U a; };
+template <class T> struct Shape { static constexpr int bound = 0; };
+template <class T, int N> struct Shape<T[N]> { static constexpr int bound = N; };
+template <class T, int N, int M> struct Shape<T[N][M]> { static constexpr int bound = N * 10 + M; };
+template <class T> struct Member { static constexpr int bound = 0; };
+template <class T, class U, int N> struct Member<T U::*[N]> { static constexpr int bound = N; };
+template <class A, class B> struct Two { static constexpr int which = 0; };
+template <class T, int N> struct Two<T[N], char> { static constexpr int which = 1; };
+template <class T, int N> struct Two<char, T[N]> { static constexpr int which = 2; };
+template <class T> constexpr int size = sizeof(T);
+
+int parameter(int C::*[2]) { return 2; }
+int parameter_without_bound(int C::*[]) { return 3; }
+using Alias = int C::*[2];
+template <class U> int dependent() { return Shape<U Of<U>::*[4]>::bound; }
+
+int main() {
+    if (Shape<int C::*[3]>::bound != 3 || Shape<int C::*[3][4]>::bound != 34) return 50;
+    if (Member<int C::*[3]>::bound != 3) return 51;
+    if (Two<int C::*[3], char>::which != 1 || Two<char, int C::*[3]>::which != 2) return 52;
+    if (sizeof(int C::*[3]) != 3 * sizeof(int C::*) || size<int C::*[2]> != 2 * sizeof(int C::*)) return 53;
+    int C::* members[2] = {&C::a, &C::b};
+    if (parameter(members) != 2 || parameter_without_bound(members) != 3) return 54;
+    Alias alias = {&C::b};
+    C c{5, 7};
+    if (c.*alias[0] != 7) return 55;
+    auto list = new int C::*[3]{&C::a, &C::b};
+    int sum = c.*list[0] * 10 + c.*list[1];
+    delete[] list;
+    if (sum != 57) return 56;
+    if (dependent<int>() != 4) return 57;
+    return 42;
+}

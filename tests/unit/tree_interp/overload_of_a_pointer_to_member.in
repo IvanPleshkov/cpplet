@@ -1,0 +1,60 @@
+// A pointer to member as an argument: exact beside a pack, qualification at every level.
+struct B { int b; };
+struct C : B { int a; int* p; void g() { } void h() const { } void k() noexcept { } };
+struct Other { int a; };
+
+template <class T> constexpr int one_or_many(const T&) { return 1; }
+template <class... T> constexpr int one_or_many(const T&...) { return 2; }
+template <class T> constexpr int by_value_or_many(const T&) { return 1; }
+template <class... T> constexpr int by_value_or_many(T...) { return 2; }
+template <class T> constexpr int any_or_member(const T&) { return 1; }
+template <class T, class U> constexpr int any_or_member(T U::*) { return 2; }
+
+int adds_const(int C::*) { return 1; }
+int adds_const(const int C::*) { return 2; }
+int adds_two(const int* const C::*) { return 1; }
+int adds_two(bool) { return 2; }
+int fewer(const int* const C::*) { return 1; }
+int fewer(int* const C::*) { return 2; }
+int reference(int C::*&) { return 1; }
+int reference(int C::* const&) { return 2; }
+int reference(int C::*&&) { return 3; }
+int of_base(int C::*) { return 1; }
+int of_base(bool) { return 2; }
+int not_of_derived(int B::*) { return 1; }
+int not_of_derived(bool) { return 2; }
+int unrelated(int Other::*) { return 1; }
+int unrelated(int C::*) { return 2; }
+int no_object_pointer(void*) { return 1; }
+int no_object_pointer(...) { return 2; }
+int function(void (C::*)()) { return 1; }
+int function(void (C::*)() const) { return 2; }
+int without_noexcept(void (C::*)()) { return 1; }
+int without_noexcept(bool) { return 2; }
+int from_null(int) { return 1; }
+int from_null(int C::*) { return 2; }
+
+int main() {
+    int C::* variable = &C::a;
+    int C::* const constant = &C::a;
+    if (one_or_many(&C::a) != 1 || one_or_many(variable) != 1 || one_or_many(&C::g) != 1) return 50;
+    if (by_value_or_many(&C::a) != 1) return 51;
+    if (any_or_member(&C::a) != 2) return 52;
+    if (adds_const(&C::a) != 1) return 53;
+    if (adds_two(&C::p) != 1) return 54;
+    if (fewer(&C::p) != 2) return 55;
+    if (reference(variable) != 1 || reference(constant) != 2 || reference(&C::a) != 3) return 56;
+    if (of_base(&B::b) != 1) return 57;
+    if (not_of_derived(&C::a) != 2) return 58;
+    if (unrelated(&C::a) != 2) return 59;
+    if (no_object_pointer(&C::a) != 2) return 60;
+    if (function(&C::g) != 1 || function(&C::h) != 2) return 61;
+    if (without_noexcept(&C::k) != 1) return 62;
+    if (from_null(nullptr) != 2 || from_null(0) != 1) return 63;
+    const int* const C::* deep = &C::p;
+    int x = 7;
+    C c;
+    c.p = &x;
+    if (*(c.*deep) != 7) return 64;
+    return 42;
+}

@@ -45,7 +45,7 @@ public:
         // been swallowed elsewhere). Type-only contexts — `using A
         // = int S::*;`, `using A = int S::*[3];`, parameter types
         // — have no declarator name; recognise the type-terminator
-        // punctuators (`;`, `,`, `)`, `>`, `>>`, `...`, `=`, `&`, `&&`, `[`)
+        // punctuators (`;`, `,`, `)`, `>`, `>>`, `...`, `=`, `&`, `&&`)
         // there.
         const Node* next = peek(p, i, 4);
         // Prefolding removes the closing ')' from sizeof(type-id),
@@ -61,6 +61,7 @@ public:
             && next->kind != NodeKind::QualifiedName
             && next->kind != NodeKind::TemplateId
             && next->kind != NodeKind::ParenGroup
+            && next->kind != NodeKind::BracketGroup   // `S<int C::*[3]>`
             && !is_kw(next, KeywordId::Const)
             && !is_kw(next, KeywordId::Volatile)) {
             if (next->kind != NodeKind::TokenPunct) return {};
@@ -75,7 +76,6 @@ public:
                 case PunctuatorId::Star:
                 case PunctuatorId::Amp:
                 case PunctuatorId::LogicalAnd:
-                case PunctuatorId::LeftBracket:
                     break;
                 default:
                     return {};
