@@ -1,0 +1,74 @@
+// The members of the sequence containers that take a range, `from_range` among
+// them ([container.requirements], C++23).
+#include <deque>
+#include <forward_list>
+#include <initializer_list>
+#include <list>
+#include <ranges>
+#include <vector>
+
+template <class C> bool is(const C& c, std::initializer_list<int> want) {
+    const int* w = want.begin();
+    for (int x : c)
+        if (w == want.end() || x != *w++) return false;
+    return w == want.end();
+}
+// Read once, and its end is of another type.
+struct Digits {
+    struct End { int n; };
+    struct It {
+        using iterator_concept = std::input_iterator_tag;
+        using iterator_category = std::input_iterator_tag;
+        using value_type = int;
+        using difference_type = std::ptrdiff_t;
+        using pointer = const int*;
+        using reference = int;
+        int at;
+        int operator*() const { return at; }
+        It& operator++() { ++at; return *this; }
+        void operator++(int) { ++at; }
+        friend bool operator==(It a, End e) { return a.at == e.n; }
+    };
+    int from, to;
+    It begin() const { return {from}; }
+    End end() const { return {to}; }
+};
+
+template <class C> int check() {
+    const std::list<int> source{1, 2, 3};
+    C c(std::from_range, source);
+    if (!is(c, {1, 2, 3})) return 1;
+    c.append_range(Digits{4, 6});
+    if (!is(c, {1, 2, 3, 4, 5})) return 2;
+    auto at = c.insert_range(std::next(c.begin()), Digits{7, 9});
+    if (*at != 7 || !is(c, {1, 7, 8, 2, 3, 4, 5})) return 3;
+    at = c.insert_range(std::next(c.begin(), 6), source);
+    if (*at != 1 || !is(c, {1, 7, 8, 2, 3, 4, 1, 2, 3, 5})) return 4;
+    int array[] = {9, 8};
+    c.assign_range(array);
+    if (!is(c, {9, 8})) return 5;
+    c.assign_range(Digits{0, 4});
+    c.append_range(array);
+    if (!is(c, {0, 1, 2, 3, 9, 8})) return 6;
+    c.assign_range(c.size() ? std::vector<int>() : std::vector<int>{1});
+    return is(c, {}) && c.begin() == c.end() ? 0 : 7;
+}
+template <class C> int check_front() {
+    C c(std::from_range, Digits{4, 6});
+    c.prepend_range(std::list<int>{1, 2, 3});
+    c.prepend_range(Digits{0, 1});
+    return is(c, {0, 1, 2, 3, 4, 5}) ? 0 : 1;
+}
+
+int main() {
+    if (int r = check<std::vector<int>>()) return 50 + r;
+    if (int r = check<std::deque<int>>()) return 60 + r;
+    if (int r = check<std::list<int>>()) return 70 + r;
+    if (check_front<std::deque<int>>() || check_front<std::list<int>>() || check_front<std::forward_list<int>>()) return 80;
+    std::forward_list<int> f(std::from_range, std::vector<int>{1, 5});
+    auto at = f.insert_range_after(f.begin(), Digits{2, 5});
+    if (*at != 4 || !is(f, {1, 2, 3, 4, 5})) return 81;
+    if (f.insert_range_after(at, std::vector<int>()) != at) return 82;
+    f.assign_range(Digits{7, 9});
+    return is(f, {7, 8}) ? 42 : 83;
+}

@@ -1,0 +1,78 @@
+// The four sequence containers take two arguments of one type for iterators only if
+// they are ones ([sequence.reqmts]/69): `C<long>(3, 2)` is three times the value 2, and
+// two null pointers in braces are two elements.
+#include <cstddef>
+#include <deque>
+#include <forward_list>
+#include <list>
+#include <type_traits>
+#include <vector>
+
+struct Item {
+    int v;
+};
+
+// An iterator that no `iterator_traits` knows the category of.
+struct Plain {
+    using value_type = int;
+    using difference_type = std::ptrdiff_t;
+    const int* p;
+    int operator*() const { return *p; }
+    Plain& operator++() {
+        ++p;
+        return *this;
+    }
+    Plain operator++(int) {
+        Plain t = *this;
+        ++p;
+        return t;
+    }
+    bool operator==(const Plain& o) const { return p == o.p; }
+};
+
+template <template <class...> class C> int check() {
+    static_assert(!std::is_constructible_v<C<const int*>, std::nullptr_t, std::nullptr_t>);
+    static_assert(!std::is_constructible_v<C<Item>, Item, Item>);
+    static_assert(std::is_constructible_v<C<Item>, Item*, Item*>);
+    static_assert(std::is_constructible_v<C<long>, int, int>);
+    static_assert(!std::is_constructible_v<C<Item>, double*, Item*>);
+
+    C<const int*> nulls{nullptr, nullptr};
+    int n = 0;
+    for (const int* p : nulls) n += !p;
+    if (n != 2) return 1;
+
+    int a[] = {1, 2, 3};
+    C<long> made(Plain{a}, Plain{a + 3});
+    long sum = 0;
+    for (long v : made) sum = sum * 10 + v;
+    if (sum != 123) return 2;
+    made.assign(Plain{a + 1}, Plain{a + 3});
+    sum = 0;
+    for (long v : made) sum = sum * 10 + v;
+    if (sum != 23) return 3;
+
+    C<long> longs(3, 2);
+    sum = 0;
+    for (long v : longs) sum = sum * 10 + v;
+    if (sum != 222) return 4;
+    longs.assign(2, 7);
+    sum = 0;
+    for (long v : longs) sum = sum * 10 + v;
+    if (sum != 77) return 5;
+
+    C<char> chars(2, 'b');
+    sum = 0;
+    for (char c : chars) sum += c - 'a' + 10;
+    return sum == 22 ? 0 : 6;
+}
+
+int main() {
+    std::vector<int> ints(2, 1);   // `allocator_traits<allocator<int>>` is an instance now
+    if (int r = check<std::vector>()) return 50 + r;
+    if (int r = check<std::deque>()) return 60 + r;
+    if (int r = check<std::list>()) return 70 + r;
+    if (int r = check<std::forward_list>()) return 80 + r;
+    std::list<int> list(ints.begin(), ints.end());
+    return list.size() == 2 ? 42 : 90;
+}
