@@ -1,0 +1,31 @@
+// [priqueue.cons]/4-6: from two iterators, also behind the elements of a container.
+#include <functional>
+#include <queue>
+#include <vector>
+#include <list>
+#include <string>
+
+template <class Q> int drain(Q& q) {
+    int n = 0;
+    for (; !q.empty(); q.pop()) n = n * 10 + q.top();
+    return n;
+}
+
+int main() {
+    int a[] = {3, 1, 4, 2};
+    std::priority_queue<int> p(a, a + 4);
+    if (p.size() != 4 || drain(p) != 4321) return 50;
+    std::list<int> l{5, 9, 7};
+    std::priority_queue<int, std::vector<int>, std::greater<int>> g(l.begin(), l.end());
+    if (drain(g) != 579) return 51;
+    std::vector<int> v{8, 6};
+    std::priority_queue<int, std::vector<int>, std::greater<>> h(a, a + 2, std::greater<>(), v);
+    if (drain(h) != 1368 || v.size() != 2) return 52;
+    std::priority_queue<int, std::vector<int>, std::less<int>> m(a, a + 1, std::less<int>(), std::move(v));
+    if (drain(m) != 863) return 53;
+    auto cmp = [](const std::string& x, const std::string& y) { return x.size() < y.size(); };
+    std::string s[] = {"a", "ccc", "bb"};
+    std::priority_queue<std::string, std::vector<std::string>, decltype(cmp)> t(s, s + 3, cmp);
+    if (t.top() != "ccc") return 54;
+    return 42;
+}

@@ -95,12 +95,25 @@ public:
     priority_queue(const Compare& x, Container&& y) : c(static_cast<Container&&>(y)), comp(x) {
         make_heap(c.begin(), c.end(), comp);
     }
-    // InputIt ctors blocked by CB-165 (picker prefers non-template
-    // (size_type,...) overload for (ptr, ptr) calls). Kept for the
-    // day it lifts; callers should default-construct + push().
-    template<class InputIt> priority_queue(InputIt, InputIt, const Compare& = Compare()) { throw 0; }
-    template<class InputIt> priority_queue(InputIt, InputIt, const Compare&, const Container&) { throw 0; }
-    template<class InputIt> priority_queue(InputIt, InputIt, const Compare&, Container&&) { throw 0; }
+    // [priqueue.cons]/4-6; no integral type is an iterator ([container.adaptors.general]/6.1).
+    template<class InputIt>
+        requires (!is_integral_v<InputIt>)
+    priority_queue(InputIt first, InputIt last, const Compare& x = Compare()) : c(first, last), comp(x) {
+        make_heap(c.begin(), c.end(), comp);
+    }
+    template<class InputIt>
+        requires (!is_integral_v<InputIt>)
+    priority_queue(InputIt first, InputIt last, const Compare& x, const Container& y) : c(y), comp(x) {
+        c.insert(c.end(), first, last);
+        make_heap(c.begin(), c.end(), comp);
+    }
+    template<class InputIt>
+        requires (!is_integral_v<InputIt>)
+    priority_queue(InputIt first, InputIt last, const Compare& x, Container&& y)
+        : c(static_cast<Container&&>(y)), comp(x) {
+        c.insert(c.end(), first, last);
+        make_heap(c.begin(), c.end(), comp);
+    }
 
     [[nodiscard]] bool empty() const { return c.empty(); }
     size_type size() const { return c.size(); }
