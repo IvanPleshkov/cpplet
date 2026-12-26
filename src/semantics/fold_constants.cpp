@@ -7105,10 +7105,24 @@ static const Node* integral_parameter_type(const Node& tid, std::size_t at, Symb
     return type;
 }
 
+// In an instance a name has the mark of the template's variable, whose type depends on `T`.
+static void unmark_names_of_the_template(Node& e, const DeclaredTypes& declared) {
+    if (e.kind == NodeKind::NameRef && e.is_dependent && e.resolved_decl
+        && e.resolved_decl->kind == DeclKind::Variable) {
+        const Node* here = nullptr;
+        for (const auto& [name, declaration] : declared)
+            if (name == e.text) here = declaration;
+        if (e.resolved_decl->ast_node != here && !(here && tree_has_dependent_name_ref(*here->children[0])))
+            e.is_dependent = false;
+    }
+    for (const auto& c : e.children) if (c) unmark_names_of_the_template(*c, declared);
+}
+
 // An object of a class where an integral constant is wanted, `C<v>` and `int a[v]`, is converted to one
 // by its conversion function ([expr.const]/10): `C<v>` is `C<4>`.
 static void convert_objects_to_constants(Node& n, SymbolTable& st, const Scope* scope, bool constant,
                                          DeclaredTypes& declared) {
+    if (n.children.empty()) return;   // half of the tree
     if (const Scope* const own = st.scope_for(&n)) scope = own;
     const auto read = [&](NodePtr& slot, const Node& wanted) {
         const NodePtr converted = with_converted_objects(*slot, wanted, st, scope, declared);
@@ -7128,20 +7142,9 @@ static void convert_objects_to_constants(Node& n, SymbolTable& st, const Scope* 
         st.adopt_synth_node(std::move(slot));
         slot = std::move(value);
     };
-    // In an instance a name has the mark of the template's variable, whose type depends on `T`.
-    const std::function<void(Node&)> unmark = [&](Node& e) {
-        if (e.kind == NodeKind::NameRef && e.is_dependent && e.resolved_decl
-            && e.resolved_decl->kind == DeclKind::Variable) {
-            const Node* here = nullptr;
-            for (const auto& [name, declaration] : declared)
-                if (name == e.text) here = declaration;
-            if (e.resolved_decl->ast_node != here && !(here && tree_has_dependent_name_ref(*here->children[0])))
-                e.is_dependent = false;
-        }
-        for (const auto& c : e.children) if (c) unmark(*c);
-    };
-    if (n.kind == NodeKind::ArrayType && n.children.size() >= 2 && n.children[1]) unmark(*n.children[1]);
-    if (n.kind == NodeKind::TemplateArgList) unmark(n);
+    if (n.kind == NodeKind::ArrayType && n.children.size() >= 2 && n.children[1])
+        unmark_names_of_the_template(*n.children[1], declared);
+    if (n.kind == NodeKind::TemplateArgList) unmark_names_of_the_template(n, declared);
     if (n.kind == NodeKind::ArrayType && n.children.size() >= 2 && n.children[1] && may_read_an_object(*n.children[1]))
         read(n.children[1], *size_t_type_node(n, st.target_info()));
     if (n.kind == NodeKind::TemplateId && n.children.size() > 1 && n.children[0] && n.children[1]

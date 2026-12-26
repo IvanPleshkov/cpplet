@@ -38314,7 +38314,8 @@ static bool conversion_is_ambiguous(const Node& arg, const Node& type, const Nod
     const auto cat = arg_category(arg, &type, st, scope);
     if (arg.kind == NodeKind::InitList || cat == refbind::Category::Unknown) return false;
     const Declaration* const from = class_decl_for_type(type, st, scope, st.instance_registry());
-    if (!from || !from->introduced_scope) return false;
+    if (!from || !from->introduced_scope
+        || class_has_no_conversion_function(*from, 0, &st, st.instance_registry())) return false;
     const Node* const to = peel_type_alias_chain(&param, st, param_scope, st.instance_registry());
     if (!to) return false;
     const ProbeRefShape shape = probe_ref_shape(*to);
