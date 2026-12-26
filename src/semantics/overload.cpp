@@ -15528,6 +15528,9 @@ bool arg_refused_by_binding(const Node& pt, const Node& at, const Node& arg,
                             const Declaration& cand, SymbolTable& st,
                             const Scope* scope, std::string& why,
                             bool ranker_refused, bool nested) {
+    if (pt.kind == NodeKind::ReferenceType && !tree_has_dependent_name_ref(pt))
+        if (const NodePtr meant = refbind::reference_behind_alias(pt, st))   // `Id<T>&` is `T&`
+            return arg_refused_by_binding(*meant, at, arg, cand, st, scope, why, ranker_refused, nested);
     const ConversionSource source{at, arg, st, scope};
     const ConversionSource* via = nested ? nullptr : &source;
     const ConversionTarget target{pt, st, cand.owning_scope,
@@ -32166,11 +32169,15 @@ std::optional<bool> parameter_initialised(const Node& type, const Scope* type_sc
     if (ast_helpers::is_zero_literal(arg)) return constructs_of_zero(type, *cls, arg, st, scope, /*copy_init=*/true);
     const NodePtr source = probed_operand_type(arg, st, scope, &prvalue);
     if (!source) return std::nullopt;
-    // Of a number an object is made that a reference to the class is bound to, too.
+    // Of a number, or of an object of a class that is no such one and converts to nothing, an object is made that a
+    // reference to the class is bound to, too.
     if (shape.is_ref) {
         const Node* const from = peel_type_alias_chain(&strip_cv_ref(*source), st, scope, registry);
-        return from && (from->kind == NodeKind::BuiltinType || from->kind == NodeKind::PointerType)
-            ? parameter_initialised(*shape.core, type_scope, arg, st, scope) : std::nullopt;
+        const Declaration* const other = from ? class_decl_for_type(*from, st, scope, registry) : nullptr;
+        const bool made = from && (from->kind == NodeKind::BuiltinType || from->kind == NodeKind::PointerType
+            || (other && other != cls && semantics::class_body_of(other) && !derives_from(other, cls, st)
+                && class_has_no_conversion_function(*other, 0, &st, registry)));
+        return made ? parameter_initialised(*shape.core, type_scope, arg, st, scope) : std::nullopt;
     }
     if (prvalue && class_decl_for_type(strip_cv_ref(*source), st, scope, registry) == cls) return true;
     auto constructors = class_constructor_candidates(*cls, &st);
@@ -34396,6 +34403,14 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
             return false;
         }
     };
+    const auto takes_no_lvalue = [&](const Node& t, const Scope* in) {
+        if (t.kind != NodeKind::ReferenceType || tree_has_dependent_name_ref(t)
+            || arg_category(arg, &at, st, scope) != refbind::Category::LValue) return false;
+        const refbind::Result r = refbind::ref_binding(at, top_cv_quals(at), refbind::Category::LValue, t, st, scope, in,
+                                                       /*allow_udc=*/false);
+        return r.verdict == refbind::Verdict::NotViable && r.hard
+            && (r.reason == refbind::Reason::RelatedLvalueToRref || r.reason == refbind::Reason::LvalueToRref);
+    };
     const RefCvShape p = named_shape(pt, st, d.owning_scope);
     if (!p.core) return false;
     // Only a braced list makes one ([dcl.init.list]/5).
@@ -34430,6 +34445,9 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
         // declaration gives a default argument ([dcl.fct.default]/4).
         const Node* p0 = param_type_at(*c, 0);
         if (p0 && unreachable(*p0, c->owning_scope)) continue;
+        // `X(T&)` takes no rvalue, `X(T&&)` no lvalue of the type.
+        if (p0 && !c->is_template
+            && (ctor_param_refuses(*p0, *c, ConversionSource{at, arg, st, scope}) || takes_no_lvalue(*p0, c->owning_scope))) continue;
         if (!c->is_template && merged_param_count_min(st, *c, {}) >= 2) continue;
         // A constructor TEMPLATE may deduce A for its first parameter;
         // it takes one argument only when its own declaration — the one

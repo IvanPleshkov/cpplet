@@ -1,0 +1,47 @@
+// `g(const Q<T>&)` takes an argument through a converting constructor of `Q<T>` only if the parameter of
+// that constructor binds it ([over.best.ics]/4, [dcl.init.ref]/5): `Q(T&)` takes no rvalue, `Q(T&&)` no lvalue.
+// A deleted copy makes the call ill-formed ([dcl.init.general]/16.6.3).
+template <class T> T&& dv() noexcept;
+template <class T> using Id = T;
+
+struct X {};
+struct Dx : X {};
+struct MoveOnly { MoveOnly() {} MoveOnly(MoveOnly&&) {} };
+
+template <class T> struct Left { Left(T&) {} };
+template <class T> struct Right { Right(T&&) {} };
+template <class T> struct Const { Const(const T&) {} };
+template <class T> struct Named { Named(Id<T>&) {} };
+template <class T> struct More { More(T&, int = 0) {} More(T*) {} };
+template <class T> struct Both { Both(T&) {} Both(const T&&) {} };
+struct Plain { Plain(int&) {} };
+template <class T> struct Value { Value(T) {} };
+
+template <class Q> struct Takes {
+    static int ref(const Q&) { return 1; }
+    static int value(Q) { return 2; }
+    static int two(const Q&) { return 3; }
+    static char two(...) { return 4; }
+};
+template <class Q, class A> concept ByRef = requires { Takes<Q>::ref(dv<A>()); };
+template <class Q, class A> concept ByValue = requires { Takes<Q>::value(dv<A>()); };
+template <class Q, class A> concept First = requires { requires sizeof(Takes<Q>::two(dv<A>())) == sizeof(int); };
+template <class Q, class A> constexpr int all() { return ByRef<Q, A> + 2 * ByValue<Q, A> + 4 * First<Q, A>; }
+
+int main() {
+    if (all<Left<X>, X&>() != 7 || all<Left<X>, Dx&>() != 7 || all<Left<X>, X>() != 0 || all<Left<X>, const X&>() != 0) return 50;
+    if (all<Right<X>, X>() != 7 || all<Right<X>, Dx>() != 7 || all<Right<X>, X&>() != 0 || all<Right<X>, const X>() != 0) return 51;
+    if (all<Const<X>, X>() != 7 || all<Const<X>, const X&>() != 7 || all<Const<X>, int>() != 0) return 52;
+    if (all<Named<X>, X&>() != 7 || all<Named<X>, X>() != 0 || all<Named<X>, const Dx&>() != 0) return 53;
+    if (all<More<X>, X&>() != 7 || all<More<X>, X*>() != 7 || all<More<X>, X>() != 0) return 54;
+    if (all<Both<X>, X&>() != 7 || all<Both<X>, X>() != 7 || all<Both<X>, const X&>() != 0) return 55;
+    if (all<Left<int>, int&>() != 7 || all<Left<int>, int>() != 0 || all<Left<int>, long&>() != 0) return 56;
+    if (all<Right<int>, int>() != 7 || all<Right<int>, int&>() != 0 || all<Right<int>, long&>() != 7) return 57;
+    if (all<Plain, int&>() != 7 || all<Plain, int>() != 0 || all<Plain, const int&>() != 0) return 58;
+    // By a parameter that is a copy: the constructor is chosen, and the copy is deleted.
+    if (all<Value<MoveOnly>, MoveOnly>() != 7 || all<Value<MoveOnly>, MoveOnly&>() != 0 || all<Value<X>, const Dx&>() != 7) return 59;
+    X x;
+    int n = 1;
+    if (Takes<Left<X>>::two(x) != 3 || Takes<Left<X>>::two(X()) != 4 || Takes<Right<int>>::two(n) != 4 || Takes<Right<int>>::two(2) != 3) return 60;
+    return 42;
+}
