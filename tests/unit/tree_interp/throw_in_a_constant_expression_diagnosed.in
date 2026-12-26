@@ -1,0 +1,22 @@
+// [expr.const]/5.27: an evaluation that throws and does not catch is no
+// constant expression. A call of a `consteval` function that throws went on
+// with a value, or ended the program at run time.
+consteval int ce(int k) { if (k > 0) throw 0; return 1; }
+constexpr int cx(int k) { return k > 0 ? throw k : 3; }
+struct S {
+    int v;
+    int width : cx(1);
+    constexpr S(int k) : v(k), width(0) { if (k < 0) throw 1; }
+};
+constexpr int global = cx(1);
+constexpr S object(-1);
+static_assert(cx(1) == 3);
+enum { e = cx(1) };
+template <int N> struct Num { static constexpr int v = N; };
+int main() {
+    int immediate = ce(1);
+    constexpr int local = cx(2);
+    constexpr S inside(-2);
+    if constexpr (cx(1) == 3) ++immediate;
+    return immediate + local + global + object.v + inside.v + e + Num<cx(1)>::v;
+}

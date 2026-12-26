@@ -1,0 +1,22 @@
+// [expr.rel]/4 and [expr.sub]/5: which of two variables comes first in memory
+// is unspecified, and their distance is no value at all, so neither is a
+// constant expression ([expr.const]/5.23, /5.8). The answer was a constant.
+int x, y;
+struct S { static int a, b; };
+int S::a;
+int S::b;
+constexpr const int* none = nullptr;
+constexpr bool less(const int* p, const int* q) { return p < q; }
+constexpr bool first = &x < &y;
+constexpr bool statics = less(&S::a, &S::b);
+constexpr bool with_null = &x > none;
+static_assert(&x < &y || !(&x < &y));
+static_assert(&x - &y != 0);
+template <bool B> struct W { static constexpr int v = 42; };
+enum { e = less(&x, &y) };
+W<less(&x, &y)> w;
+int main() {
+    constexpr bool local = &x <= &y;
+    int k = W<(&x < &y)>::v;
+    return k + w.v + first + statics + local + with_null + e;
+}

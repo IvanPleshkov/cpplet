@@ -5737,6 +5737,9 @@ NodePtr try_inline_class_member(
         class_template_for_use(head, it->second, maps, nullptr);
     if (!primary_tdecl) return nullptr;
     if (waits && !only_defaults_wait(head, *primary_tdecl, maps)) return nullptr;
+    // `W<f()>` with a function that is not constexpr names no class: refused where
+    // the argument is evaluated, also when the member does not ask for its value.
+    if (head.children.size() > 1 && head.children[1] && never_constant_in(*head.children[1])) return nullptr;
     if (may_name_unplaced_specialization(head, *primary_tdecl, maps)) return nullptr;
     if (NodePtr full = with_class_defaults(head, *primary_tdecl, maps)) {
         Node read;
@@ -6534,6 +6537,9 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     const Node* primary_tdecl = type_alias_template_for_use(head, maps);
     if (!primary_tdecl) return nullptr;
     if (waits && !only_defaults_wait(head, *primary_tdecl, maps)) return nullptr;
+    // `W<f()>` with a function that is not constexpr names no class: refused where
+    // the argument is evaluated, also when the member does not ask for its value.
+    if (head.children.size() > 1 && head.children[1] && never_constant_in(*head.children[1])) return nullptr;
     if (may_name_unplaced_specialization(head, *primary_tdecl, maps)) return nullptr;
     if (NodePtr full = with_class_defaults(head, *primary_tdecl, maps)) {
         return inline_type_alias_target(*full, loc_from, maps, member);

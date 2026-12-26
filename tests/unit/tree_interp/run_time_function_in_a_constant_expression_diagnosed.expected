@@ -1,0 +1,17 @@
+<unknown>:21:1: error: static_assert: condition is not a constant expression — a call of `f`, which is not constexpr, in a constant expression (near 21:15)
+<unknown>:22:1: error: static_assert: condition is not a constant expression — a call of `f`, which is not constexpr, in a constant expression (near 5:38)
+  #0 g called from 22:15
+<unknown>:23:1: error: static_assert: condition is not a constant expression — a call of `get`, which is not constexpr, in a constant expression (near 23:15)
+<unknown>:24:1: error: static_assert: condition is not a constant expression — a call of `R`, which is not constexpr, in a constant expression (near 24:15)
+<unknown>:19:11: error: the initializer of the constexpr variable 'global' is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:20:34: error: the initializer of the constexpr variable 'Holder::member' is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:32:15: error: the initializer of the constexpr variable 'a' is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:33:15: error: the initializer of the constexpr variable 'b' is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:34:15: error: the initializer of the constexpr variable 'c' is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:36:15: error: the initializer of the constexpr variable 'r' is not a constant expression: a call of `R`, which is not constexpr
+<unknown>:37:15: error: the initializer of the constexpr variable 'd' is not a constant expression: a call of `get`, which is not constexpr
+<unknown>:39:15: error: the initializer of the constexpr variable 'e' is not a constant expression: `k` is not constexpr
+<unknown>:41:19: error: the initializer of the constexpr variable 'h' is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:42:19: error: the condition of `if constexpr` is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:27:15: error: the initializer of the constexpr variable 'v' is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:28:19: error: the condition of `if constexpr` is not a constant expression: a call of `f`, which is not constexpr

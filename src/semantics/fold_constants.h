@@ -723,6 +723,23 @@ bool fold_instance_template_args_with_backend(InstanceRegistry& registry,
 void validate_enumerators(const Node& root, const InstanceRegistry& registry, const target::TargetInfo& ti,
                           Diagnostics& diag);
 
+// What in `expr`, evaluated for certain, keeps it from being a constant expression: the call of
+// a function declared without `constexpr`, the order of the addresses of two variables
+// ([expr.const]/5). Null: nothing is proven.
+const Node* never_constant_in(const Node& expr);
+// A comparison that `derive_comparison_ops` wrote for a defaulted one, which is constexpr without
+// the word ([class.compare.default]/4). Its parameter has a name that no program can use.
+bool is_implicitly_constexpr(const Node& function);
+// A function without `constexpr` and `consteval`, that is not implicitly constexpr as the call
+// operator of a lambda ([expr.prim.lambda.closure]/5) or a defaulted comparison.
+bool is_not_constexpr(const Declaration& d);
+
+// The same with the functions of `module` for the constant expressions in declarations and
+// statements that are not evaluated when they are read: a case label, the width of a bit-field,
+// an enumerator, the condition of a noexcept- or explicit-specifier. Templates are not judged.
+void validate_constants_of_declarations(const Node& root, ir::Module& module, ir::ConstantEvaluator& backend,
+                                        Diagnostics& diag);
+
 // Phase N v4 — `consteval` enforcement. Walks the AST and for every
 // CallExpr whose callee resolves to a `consteval` function:
 //   * If foldable via the backend → replaces the CallExpr in its

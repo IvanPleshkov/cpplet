@@ -4081,6 +4081,8 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             }
             if (!fn || fn->kind != DeclKind::Function
                 || !fn->ast_node) return std::nullopt;
+            // [expr.const]/5.2; a function of std/ may lack its `constexpr`.
+            if (semantics::is_not_constexpr(*fn) && !belongs_to_std(*fn)) return std::nullopt;
             const Node& fdef = *fn->ast_node;
             if (fdef.kind != NodeKind::FuncDef
                 || fdef.children.size() < 4) return std::nullopt;

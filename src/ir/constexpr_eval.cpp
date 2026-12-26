@@ -3,11 +3,14 @@
 #include "diagnostics/diagnostics.h"
 #include "ir/constant_evaluator.h"
 #include "ir/ir.h"
+#include "parser/ast.h"
 
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <variant>
 
 namespace ir {
@@ -105,6 +108,100 @@ void evaluate_static_asserts(Module& module, ConstantEvaluator& evaluator,
             diag.error(loc_of(sa), std::move(msg));
         }
     }
+}
+
+namespace {
+
+class ConstantExpressions {
+public:
+    ConstantExpressions(const Module& module, ConstantEvaluator& evaluator, Diagnostics& diag)
+        : module_(module), evaluator_(evaluator), diag_(diag) {}
+
+    void check() {
+        for (const auto& g : module_.globals)
+            if (g && g->init && g->is_constexpr && g->initialised_at_startup())
+                expression(*g->init, g->start_loc, 0, "the initializer of the constexpr variable '" + std::string(g->name) + "'");
+        for (const StaticAssert& sa : module_.static_asserts)
+            if (sa.message_expr && !sa.instance) expression(*sa.message_expr, sa.loc, 0, "the message of a static_assert");
+        for (const auto& f : module_.functions)
+            if (f && f->body) statements(*f->body);
+    }
+
+private:
+    const Module& module_;
+    ConstantEvaluator& evaluator_;
+    Diagnostics& diag_;
+    Doubtful doubtful_;
+
+    void statements(const IrNode& n) {
+        if (n.kind == IrKind::VarDecl && n.var_ref && n.var_ref->declared_constexpr && !n.children.empty() && n.children[0])
+            expression(*n.children[0], n.start_loc, n.tu_index,
+                       "the initializer of the constexpr variable '" + std::string(n.var_ref->name) + "'");
+        // `constexpr S s(3);`: the constructor is called with the address of `s`.
+        if (n.kind == IrKind::Call && n.callee && n.callee->is_constructor && !n.children.empty())
+            if (const Variable* v = object_at(n.children[0].get()); v && v->declared_constexpr)
+                expression(n, n.start_loc, n.tu_index, "the initializer of the constexpr variable '" + std::string(v->name) + "'");
+        if (n.kind == IrKind::If && n.bool_value && !n.children.empty() && n.children[0])
+            expression(*n.children[0], n.children[0]->start_loc, n.tu_index, "the condition of `if constexpr`");
+        for (const auto& c : n.children)
+            if (c) statements(*c);
+    }
+
+    // `&v`, `&v[0]`
+    static const Variable* object_at(const IrNode* n) {
+        if (!n || n->kind != IrKind::UnaryOp || n->un_op != UnOp::AddrOf) return nullptr;
+        do n = n->children.empty() ? nullptr : n->children[0].get();
+        while (n && n->kind == IrKind::Subscript);
+        return n && n->kind == IrKind::VarRef ? n->var_ref : nullptr;
+    }
+
+    void expression(const IrNode& e, SourceLocation at, std::uint32_t tu_index, const std::string& what) {
+        std::optional<std::string> reason = reason_in(e);
+        if (!reason && doubtful_(e)) {
+            try {
+                evaluator_.evaluate_expr(e);
+            } catch (const std::exception& error) {
+                if (std::string why = not_a_constant(error.what()); !why.empty()) reason = std::move(why);
+            }
+        }
+        if (!reason) return;
+        DiagnosticLocation loc;
+        loc.line = static_cast<std::uint32_t>(at.line);
+        loc.column = static_cast<std::uint32_t>(at.column);
+        loc.tu_index = tu_index;
+        if (!diag_.has_error_at(loc)) diag_.error(loc, what + " is not a constant expression: " + *reason);
+    }
+
+    // What of `n` that is evaluated for certain cannot be in a constant expression.
+    std::optional<std::string> reason_in(const IrNode& n) const {
+        if ((n.kind == IrKind::Call || n.kind == IrKind::Construct) && n.callee && n.callee->never_constant)
+            return "a call of `" + std::string(n.callee->name) + "`, which is not constexpr";
+        if (n.kind == IrKind::LValueToRValue && n.children.size() == 1 && n.children[0]
+            && n.children[0]->kind == IrKind::VarRef && n.children[0]->var_ref && changes(*n.children[0]->var_ref))
+            return "`" + std::string(n.children[0]->var_ref->name) + "` is not constexpr";
+        const bool logical = n.kind == IrKind::BinaryOp
+            && (n.bin_op == BinOp::LogicalAnd || n.bin_op == BinOp::LogicalOr);
+        const std::size_t certain = logical || n.kind == IrKind::Ternary ? 1 : n.children.size();
+        for (std::size_t i = 0; i < certain && i < n.children.size(); ++i)
+            if (n.children[i])
+                if (auto reason = reason_in(*n.children[i])) return reason;
+        return std::nullopt;
+    }
+
+    // A variable of the function that is written without `const`: `int k = 3;`, a parameter `int k`.
+    static bool changes(const Variable& v) {
+        const ::Node* const d = v.ast_back;
+        if (v.is_constexpr || v.is_temp || !d || (d->kind != NodeKind::VarDecl && d->kind != NodeKind::ParamDecl)
+            || d->children.empty() || !d->children[0] || v.name.substr(0, 2) == "__") return false;   // `__frame`
+        const NodeKind type = d->children[0]->kind;
+        return type == NodeKind::BuiltinType || type == NodeKind::PointerType;
+    }
+};
+
+}  // namespace
+
+void check_constant_expressions(const Module& module, ConstantEvaluator& evaluator, Diagnostics& diag) {
+    ConstantExpressions(module, evaluator, diag).check();
 }
 
 }  // namespace ir

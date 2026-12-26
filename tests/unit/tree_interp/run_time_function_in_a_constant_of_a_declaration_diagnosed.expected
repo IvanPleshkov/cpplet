@@ -1,0 +1,16 @@
+<unknown>:32:47: error: template argument is not a constant expression: it calls a function that is not 'constexpr'
+<unknown>:32:61: error: template argument is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:32:72: error: template argument is not a constant expression: it calls a function that is not 'constexpr'
+<unknown>:11:17: error: the width of a bit-field is not a constant expression: it calls a function that is not 'constexpr'
+<unknown>:13:13: error: the condition of an explicit-specifier is not a constant expression: it calls a function that is not 'constexpr'
+<unknown>:14:27: error: the condition of a noexcept-specifier is not a constant expression: it calls a function that is not 'constexpr'
+<unknown>:16:25: error: the operand of 'alignas' is not a constant expression: it calls a function that is not 'constexpr'
+<unknown>:17:15: error: the operand of 'alignas' is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:18:17: error: the width of a bit-field is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:19:13: error: the condition of an explicit-specifier is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:20:27: error: the condition of a noexcept-specifier is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:22:17: error: the value of an enumerator is not a constant expression: it calls a function that is not 'constexpr'
+<unknown>:22:32: error: the value of an enumerator is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:25:14: error: a case label is not a constant expression: it calls a function that is not 'constexpr'
+<unknown>:26:14: error: a case label is not a constant expression: a call of `f`, which is not constexpr
+<unknown>:12:15: error: array bound is not an integral constant expression cpplet can evaluate

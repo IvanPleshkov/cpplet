@@ -1,0 +1,3 @@
+<unknown>:6:1: error: the message of a static_assert must be produced by a constant expression — a call of `data`, which is not constexpr, in a constant expression (near 6:22)
+<unknown>:6:1: error: static_assert failed
+<unknown>:7:1: error: the message of a static_assert is not a constant expression: a call of `data`, which is not constexpr

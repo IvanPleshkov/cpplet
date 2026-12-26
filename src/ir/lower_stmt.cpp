@@ -371,7 +371,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                     // want the value before the declaration is reached, so
                     // the object is marked whatever it lowers to.
                     if (Variable* obj = has_constexpr_kw && out ? declared_object_of(*out) : nullptr)
-                        obj->is_constexpr = true;
+                        obj->is_constexpr = obj->declared_constexpr = true;
                     out = wrap_static_local_once(std::move(out),
                                                  std::move(decl_locals),
                                                  std::move(init_temps), n,
@@ -389,10 +389,8 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                     && out->children.size() == 1 && out->children[0]
                     && const_evaluable_init(*out->children[0], !has_constexpr_kw))
                     mark_constant_evaluated(*out->children[0]);
-                if (has_constexpr_kw && out && out->kind == IrKind::VarDecl
-                    && out->var_ref) {
-                    out->var_ref->is_constexpr = true;
-                }
+                if (Variable* obj = has_constexpr_kw && out && !fn_static ? declared_object_of(*out) : nullptr)
+                    obj->is_constexpr = obj->declared_constexpr = true;
                 if (has_constinit_kw && out)
                     out->requires_constant_init = true;
             } else {
@@ -1159,6 +1157,7 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
     if (cx_if) ++constexpr_if_depth_;
     ConstexprIfDepth cx_guard{constexpr_if_depth_, cx_if};
     auto out = make_node(IrKind::If, n);
+    out->bool_value = cx_if;
     // C++23 P1938 `if consteval` — the parser tags the IfStmt and
     // parks the RUNTIME answer in the condition slot as a BoolLit
     // (`false` for `if consteval`, `true` for `if !consteval`).

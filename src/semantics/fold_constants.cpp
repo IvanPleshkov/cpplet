@@ -8302,6 +8302,30 @@ ir::IrNodePtr folded_constant_for_fold(const Node& expr, ir::Module& m) {
     return nullptr;
 }
 
+// `&x` of a variable with static storage, an argument of a call: `less(&x, &y)`.
+ir::IrNodePtr address_of_variable_for_fold(const Node& name, ir::Module& m) {
+    const Declaration* d = name.resolved_decl;
+    if (!d && name.kind == NodeKind::QualifiedName && !name.children.empty() && name.children.back())
+        d = name.children.back()->resolved_decl;
+    if (!d || d->kind != DeclKind::Variable || !d->ast_node) return nullptr;
+    for (const auto& g : m.globals) {
+        if (!g || g->ast_back != d->ast_node || !g->type || g->type->kind == ir::TypeKind::Reference) continue;
+        auto global = std::make_unique<ir::IrNode>();
+        global->kind = ir::IrKind::GlobalRef;
+        global->global_ref = g.get();
+        global->type = g->type;
+        global->start_loc = name.start_loc;
+        auto address = std::make_unique<ir::IrNode>();
+        address->kind = ir::IrKind::UnaryOp;
+        address->un_op = ir::UnOp::AddrOf;
+        address->type = m.types.pointer_to(g->type);
+        address->start_loc = name.start_loc;
+        address->children.push_back(std::move(global));
+        return address;
+    }
+    return nullptr;
+}
+
 ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth,
                              bool call_operand) {
     switch (expr.kind) {
@@ -8377,6 +8401,8 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth,
         case NodeKind::PostfixUnaryOp: {
             if (expr.children.empty()) return nullptr;
             if (auto call = lower_pinned_operator_for_fold(expr, m, depth)) return call;
+            if (call_operand && expr.kind == NodeKind::UnaryOp && expr.punct_id == PunctuatorId::Amp)
+                return address_of_variable_for_fold(*expr.children[0], m);
             ir::UnOp op;
             if (!map_un_op(expr.punct_id,
                             expr.kind == NodeKind::PostfixUnaryOp, op)) {
@@ -8409,11 +8435,9 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth,
             // Without this, `int f(); const int c = f(); Buf<c> b;` folds:
             // the fold interpreter re-runs an ordinary runtime function at
             // compile time and pretends its result is `c`'s value.
-            // The `depth == 0` case — a call written directly as the
-            // argument, `Buf<f()>` — is a separate accepts-invalid that
-            // the nttp_function_call golden currently blesses on purpose;
-            // tightening it is out of scope here.
-            if (depth > 0 && !target->is_constexpr && !target->is_consteval) {
+            // A call written directly as the argument, `Buf<f()>`, folds
+            // unless that is proven of its callee.
+            if (target->never_constant || (depth > 0 && !target->is_constexpr && !target->is_consteval)) {
                 return nullptr;
             }
             auto n = std::make_unique<ir::IrNode>();
@@ -8492,14 +8516,19 @@ DiagnosticLocation loc_of_node(const Node& n) {
 
 // #708 — the one-sided half of the fold restriction above: when a value
 // template argument failed to fold, say WHY if the reason is provable.
-// The only shape claimed is a call, reached THROUGH the initializer of
-// the constant object the argument names (`depth > 0`, matching the
-// restriction in `lower_for_fold`), to a function that exists as a
-// concrete `ir::Function` and is neither constexpr nor consteval.
-// Everything else — dependent args, unresolved callees, function
-// templates with no lowered instance, a call written directly as the
-// argument — stays silent, per the house rule that a validator fires
-// only on provably-pinned shapes.
+// The only shape claimed is a call, written as the argument or reached
+// THROUGH the initializer of the constant object the argument names
+// (`depth > 0`), to a function that exists as a concrete `ir::Function`
+// and is not constexpr, as `lower_for_fold` asks. Everything else —
+// dependent args, unresolved callees, function templates with no
+// lowered instance — stays silent, per the house rule that a validator
+// fires only on provably-pinned shapes.
+std::size_t certain_operands(const Node& expr) {
+    const bool logical = expr.kind == NodeKind::BinaryOp
+        && (expr.punct_id == PunctuatorId::LogicalAnd || expr.punct_id == PunctuatorId::LogicalOr);
+    return (logical || expr.kind == NodeKind::TernaryExpr) && !expr.children.empty() ? 1 : expr.children.size();
+}
+
 const Node* non_constant_call_in(const Node& expr, ir::Module& m, int depth) {
     if (depth >= kMaxFoldDepth) return nullptr;
     // Evaluates none of the calls inside it: an unevaluated operand
@@ -8507,14 +8536,15 @@ const Node* non_constant_call_in(const Node& expr, ir::Module& m, int depth) {
     if (expr.kind == NodeKind::DecltypeExpr || expr.kind == NodeKind::SizeofExpr
         || expr.kind == NodeKind::NoexceptExpr || expr.kind == NodeKind::LambdaExpr)
         return nullptr;
-    if (depth > 0 && expr.kind == NodeKind::CallExpr && !expr.children.empty()) {
+    if (expr.kind == NodeKind::CallExpr && !expr.children.empty()) {
         const Node& callee = *expr.children[0];
         if ((callee.kind == NodeKind::NameRef
              || callee.kind == NodeKind::QualifiedName)
             && callee.resolved_decl && callee.resolved_decl->ast_node) {
             ir::Function* target =
                 find_function_by_ast(m, callee.resolved_decl->ast_node);
-            if (target && !target->is_constexpr && !target->is_consteval) {
+            if (target && (target->never_constant
+                           || (depth > 0 && !target->is_constexpr && !target->is_consteval))) {
                 return &expr;
             }
         }
@@ -8523,9 +8553,9 @@ const Node* non_constant_call_in(const Node& expr, ir::Module& m, int depth) {
         const Node* init = constant_var_initializer(expr);
         return init ? non_constant_call_in(*init, m, depth + 1) : nullptr;
     }
-    for (const auto& c : expr.children) {
-        if (!c) continue;
-        if (const Node* bad = non_constant_call_in(*c, m, depth)) return bad;
+    for (std::size_t i = 0; i < certain_operands(expr); ++i) {
+        if (!expr.children[i]) continue;
+        if (const Node* bad = non_constant_call_in(*expr.children[i], m, depth)) return bad;
     }
     return nullptr;
 }
@@ -8687,14 +8717,17 @@ void validate_floating_integral_nttp_args(const Node& tid, Diagnostics& diag,
     }
 }
 
+// `why`: what in the evaluation is not constant ([expr.const]/5).
 NodePtr try_fold_via_backend(const Node& expr, ir::Module& m,
-                               ir::ConstantEvaluator& backend, Diagnostics& /*diag*/) {
+                               ir::ConstantEvaluator& backend, Diagnostics& /*diag*/,
+                               std::string* why = nullptr) {
     auto ir_expr = lower_for_fold(expr, m);
     if (!ir_expr) return nullptr;
     try {
         ir::Value v = backend.evaluate_expr(*ir_expr);
         return value_to_literal(v, expr, m.target.info, ir_expr->type);
-    } catch (const std::exception&) {
+    } catch (const std::exception& error) {
+        if (why) *why = ir::not_a_constant(error.what());
         // Evaluation hit a Placeholder, undefined function, etc.
         // Leave the arg unfolded — caller falls back to the original
         // (broken) instance path which surfaces the eventual error.
@@ -8702,7 +8735,114 @@ NodePtr try_fold_via_backend(const Node& expr, ir::Module& m,
     }
 }
 
+// The constant expressions that nothing evaluates here, or something later: a case label, the
+// width of a bit-field, an enumerator, the condition of a noexcept- or explicit-specifier.
+class DeclaredConstants {
+public:
+    DeclaredConstants(ir::Module& module, ir::ConstantEvaluator& backend, Diagnostics& diag)
+        : module_(module), backend_(backend), diag_(diag) {}
+
+    void check(const Node& n) {
+        if (n.kind == NodeKind::TemplateDecl && !n.children.empty() && n.children[0] && !n.children[0]->children.empty())
+            return;
+        if (n.kind == NodeKind::CaseLabel) { constant(n, 0, "a case label"); constant(n, 1, "a case label"); }
+        if (n.kind == NodeKind::BitFieldDecl) constant(n, 2, "the width of a bit-field");
+        if (n.kind == NodeKind::Enumerator) constant(n, 1, "the value of an enumerator");
+        if (n.kind == NodeKind::NoexceptSpec) constant(n, 0, "the condition of a noexcept-specifier");
+        if (n.kind == NodeKind::DeclModifierList)
+            for (std::size_t i = 1; i < n.children.size(); ++i)
+                if (n.children[i] && n.children[i]->kind == NodeKind::ParenExpr && n.children[i - 1]
+                    && n.children[i - 1]->keyword_id == KeywordId::Explicit)
+                    constant(n, i, "the condition of an explicit-specifier");
+        // `(TokenKw alignas) (8)` or `(TokenKw alignas (8))`
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            const Node* const kw = n.children[i].get();
+            if (!kw || kw->kind != NodeKind::TokenKw || kw->keyword_id != KeywordId::Alignas) continue;
+            if (kw->children.empty()) constant(n, i + 1, "the operand of 'alignas'");
+            else constant(*kw, 0, "the operand of 'alignas'");
+        }
+        for (const auto& c : n.children)
+            if (c) check(*c);
+    }
+
+private:
+    ir::Module& module_;
+    ir::ConstantEvaluator& backend_;
+    Diagnostics& diag_;
+    ir::Doubtful doubtful_;
+
+    void constant(const Node& n, std::size_t i, const char* what) {
+        const Node* const e = ast_helpers::child_at(n, i);
+        if (!e || diag_.has_error_at(loc_of_node(*e))) return;
+        std::string why;
+        if (non_constant_call_in(*e, module_, 0)) why = "it calls a function that is not 'constexpr'";
+        else if (calls_a_doubtful_function(*e)) (void)try_fold_via_backend(*e, module_, backend_, diag_, &why);
+        if (!why.empty()) diag_.error(loc_of_node(*e), std::string(what) + " is not a constant expression: " + why);
+    }
+
+    bool calls_a_doubtful_function(const Node& e) {
+        if (e.kind == NodeKind::CallExpr && !e.children.empty() && e.children[0] && e.children[0]->resolved_decl)
+            if (const ir::Function* f = find_function_by_ast(module_, e.children[0]->resolved_decl->ast_node))
+                if (doubtful_(*f)) return true;
+        for (const auto& c : e.children)
+            if (c && calls_a_doubtful_function(*c)) return true;
+        return false;
+    }
+};
+
 }  // namespace
+
+void validate_constants_of_declarations(const Node& root, ir::Module& module, ir::ConstantEvaluator& backend,
+                                        Diagnostics& diag) {
+    DeclaredConstants(module, backend, diag).check(root);
+}
+
+bool is_implicitly_constexpr(const Node& function) {
+    const Node* const params = ast_helpers::child_at(function, 2);
+    const Node* const last = params && params->kind == NodeKind::ParamList && !params->children.empty()
+        ? params->children.back().get() : nullptr;
+    const Node* const name = last ? ast_helpers::child_at(*last, 1) : nullptr;
+    return name && name->text == "__rhs";
+}
+
+bool is_not_constexpr(const Declaration& d) {
+    const Scope* const s = d.owning_scope;
+    const bool closure = s && s->kind == ScopeKind::Class && s->owning_decl
+        && s->owning_decl->name.substr(0, 9) == "__lambda_";
+    return d.kind == DeclKind::Function && !d.is_constexpr && !d.is_consteval && !closure
+        && !(d.ast_node && is_implicitly_constexpr(*d.ast_node));
+}
+
+const Node* never_constant_in(const Node& expr) {
+    if (expr.kind == NodeKind::DecltypeExpr || expr.kind == NodeKind::SizeofExpr || expr.kind == NodeKind::SizeofType
+        || expr.kind == NodeKind::NoexceptExpr || expr.kind == NodeKind::LambdaExpr || expr.kind == NodeKind::RequiresExpr)
+        return nullptr;
+    if (expr.kind == NodeKind::CallExpr && !expr.children.empty() && expr.children[0]) {
+        const Declaration* const d = expr.children[0]->resolved_decl;
+        if (d && is_not_constexpr(*d) && !d->is_template && !d->is_specialization && !d->is_dependent && d->ast_node
+            && (d->ast_node->kind == NodeKind::FuncDef || d->ast_node->kind == NodeKind::FuncDecl)) return &expr;
+    }
+    if (expr.kind == NodeKind::BinaryOp && expr.children.size() == 2
+        && (expr.punct_id == PunctuatorId::Less || expr.punct_id == PunctuatorId::LessEqual
+            || expr.punct_id == PunctuatorId::Greater || expr.punct_id == PunctuatorId::GreaterEqual)) {
+        const auto variable = [](const Node* e) -> const Declaration* {
+            e = ast_helpers::peel_parens(e);
+            if (!e || e->kind != NodeKind::UnaryOp || e->punct_id != PunctuatorId::Amp || e->children.size() != 1)
+                return nullptr;
+            const Declaration* const d = e->children[0]->resolved_decl;
+            return d && d->kind == DeclKind::Variable && !d->is_dependent && d->ast_node
+                    && d->ast_node->kind == NodeKind::VarDecl && !d->ast_node->children.empty() && d->ast_node->children[0]
+                    && d->ast_node->children[0]->kind != NodeKind::ReferenceType ? d : nullptr;
+        };
+        const Declaration* const a = variable(expr.children[0].get());
+        const Declaration* const b = variable(expr.children[1].get());
+        if (a && b && a->ast_node != b->ast_node && a->name != b->name) return &expr;
+    }
+    for (std::size_t i = 0; i < certain_operands(expr); ++i)
+        if (expr.children[i])
+            if (const Node* found = never_constant_in(*expr.children[i])) return found;
+    return nullptr;
+}
 
 void validate_volatile_template_args(const Node& n, Diagnostics& diag,
                                      const target::TargetInfo& ti) {
@@ -8883,18 +9023,27 @@ bool fold_template_arg_constants_with_backend_rec(Node& n,
                 continue;
             }
             // Backend path — lower the expression and execute.
-            if (auto folded = try_fold_via_backend(arg, module, backend, diag)) {
+            std::string why;
+            if (auto folded = try_fold_via_backend(arg, module, backend, diag, &why)) {
                 n.children[i] = std::move(folded);
                 changed = true;
                 continue;
             }
             // #708 — the fold failed; report it when the reason is a
-            // manifestly non-constant call in a spliced initializer.
-            if (non_constant_call_in(arg, module, 0)) {
+            // manifestly non-constant call, in the argument itself or in a
+            // spliced initializer.
+            if (const Node* call = non_constant_call_in(arg, module, 0)) {
+                std::unordered_set<const Node*> written;
+                collect_subtree(arg, written);
                 diag.error(loc_of_node(arg),
-                    "template argument is not a constant expression: it names"
-                    " a constant object initialized by a call to a function"
-                    " that is not 'constexpr'");
+                    std::string("template argument is not a constant expression: it ")
+                    + (written.count(call) ? "calls" : "names a constant object initialized by a call to")
+                    + " a function that is not 'constexpr'");
+            } else if (never_constant_in(arg)) {
+                diag.error(loc_of_node(arg), "template argument is not a constant expression:"
+                                             " it asks for the order of two variables in memory");
+            } else if (!why.empty()) {
+                diag.error(loc_of_node(arg), "template argument is not a constant expression: " + why);
             }
         }
     }
@@ -9147,11 +9296,11 @@ bool immediate_call_with_aggregate_args(const Node& call, ir::Module& m) {
     for (const auto& a : call.children[1]->children) {
         if (!a) return false;
         // A reference is bound to an object, and a parameter of class type is
-        // one: the fold builds neither.
+        // one: the fold builds neither. What a pointer leads to is not in reach.
         const std::size_t i = index++;
         const ir::TypePtr pt = fn && i < fn->params.size() && fn->params[i]
             ? fn->params[i]->type : nullptr;
-        const bool object = pt && (pt->kind == ir::TypeKind::Reference
+        const bool object = pt && (pt->kind == ir::TypeKind::Reference || pt->kind == ir::TypeKind::Pointer
                                    || pt->kind == ir::TypeKind::Struct);
         if (!object && lower_for_fold(*a, m, 0, /*call_operand=*/true)) continue;
         if (!constant_operand_for_fold(*a, m, 0)) return false;
@@ -9228,14 +9377,15 @@ bool enforce_consteval_calls_rec(Node& n, const SymbolTable& st,
         // whatever it can.
         if (slot->kind == NodeKind::CallExpr
             && is_consteval_callee(*slot, module)) {
+            std::string why;
             if (auto folded =
-                    try_fold_via_backend(*slot, module, backend, diag)) {
+                    try_fold_via_backend(*slot, module, backend, diag, &why)) {
                 slot = enum_typed_consteval_result(std::move(folded),
                                                    *slot, module);
                 changed = true;
                 continue;
             }
-            if (!immediate_call_with_aggregate_args(*slot, module))
+            if (!why.empty() || !immediate_call_with_aggregate_args(*slot, module))
                 diag.error(loc_of_node(*slot),
                     "consteval function call could not be evaluated at"
                     " compile time");

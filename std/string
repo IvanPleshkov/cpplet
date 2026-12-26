@@ -316,7 +316,14 @@ private:
     // the caller can use `s` directly. Caller owns the result.
     CharT* _alias_copy(const CharT* s, size_type n) const {
         if (!_data || !s) return nullptr;
-        if (s < _data || s > _data + _size) return nullptr;
+        if consteval {
+            // The order of pointers into two arrays is no constant ([expr.rel]/4).
+            size_type at = 0;
+            while (at <= _size && s != _data + at) ++at;
+            if (at > _size) return nullptr;
+        } else {
+            if (s < _data || s > _data + _size) return nullptr;
+        }
         CharT* owned = new CharT[n];
         for (size_type i = 0; i < n; ++i) owned[i] = s[i];
         return owned;

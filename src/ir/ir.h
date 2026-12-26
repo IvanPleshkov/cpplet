@@ -1474,6 +1474,7 @@ struct IrNodePayload {
     bool bool_value = false;  // BoolConst; on a New: value-initialise;
                               // on a Call: it is constant-evaluated
                               // (mark_constant_evaluated);
+                              // on an If: `if constexpr`;
                               // on a Delete: the storage goes, its object
                               // has ended (a coroutine frame), or its
                               // elements have (the array form);
@@ -1642,6 +1643,8 @@ struct Variable {
     // runtime descent. Also set for a `const` integer whose initializer
     // is a constant expression ([expr.const]/4).
     bool is_constexpr = false;
+    // The program wrote it: then the initializer has to be one ([dcl.constexpr]/6).
+    bool declared_constexpr = false;
     // #1050 B2 — this slot's ownership was decided by the ownership
     // funnel (`Lowerer::own_into`): either minted by it for a copy /
     // move, or adopted from a prvalue it elided. Purely a MEASUREMENT
@@ -2270,6 +2273,12 @@ struct Function {
     bool is_constexpr = false;
     bool is_consteval = false;
     bool is_inline = false;
+    // Written by the program without `constexpr` and `consteval`: a call of it is
+    // no constant expression ([expr.const]/5.2). False when that is not proven:
+    // for an implicit or defaulted function, the call operator of a lambda, and for
+    // the functions of std/, where `constexpr` may be missing.
+    // `Lowerer::stamp_run_time_functions`.
+    bool never_constant = false;
     // A bodyless stub `Lowerer::register_cpplet_intrinsic_stubs` synthesised
     // for a compiler-builtin function declaration (`__cpplet_*`,
     // `__builtin_unreachable`, `__builtin_trap`): `--dump-tree-ir` hides it

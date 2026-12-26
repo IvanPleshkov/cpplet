@@ -3695,8 +3695,7 @@ Declaration* Lowerer::explicit_spec_static_member_of(const Node& qn,
     return found;
 }
 
-// Is `d` declared in namespace `std`, or in one inside it?
-static bool belongs_to_std(const Declaration& d) {
+bool belongs_to_std(const Declaration& d) {
     const Scope* outermost = nullptr;
     for (const Scope* s = d.owning_scope; s && s->parent; s = s->parent)
         if (s->kind == ScopeKind::Namespace) outermost = s;
@@ -5341,7 +5340,7 @@ bool callee_proven_non_constexpr(
     if (f.implicitly_declared || f.defaulted_out_of_line) return false;
     if (f.owning_class && class_is_closure(f.owning_class)) return false;
     const Node* a = f.ast_back;
-    if (!a || a->is_defaulted) return false;
+    if (!a || a->is_defaulted || semantics::is_implicitly_constexpr(*a)) return false;
     if (a->kind != NodeKind::FuncDef && a->kind != NodeKind::FuncDecl
         && a->kind != NodeKind::CtorDef && a->kind != NodeKind::CtorDecl) {
         return false;
@@ -5426,6 +5425,34 @@ void Lowerer::stamp_ordered_dynamic_init() {
         if (!gv) continue;
         gv->ordered_dynamic_init = gv->init_ordered && dynamic.count(gv.get());
     }
+}
+
+// `Function::never_constant`.
+void Lowerer::stamp_run_time_functions(const Node& root) {
+    std::unordered_set<const Node*> library;
+    const std::function<void(const Node&)> collect = [&](const Node& n) {
+        if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl
+            || n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl) library.insert(&n);
+        for (const auto& c : n.children)
+            if (c) collect(*c);
+    };
+    for (const auto& c : root.children)
+        if (c && c->kind == NodeKind::NamespaceDecl && !c->children.empty() && c->children[0]
+            && c->children[0]->text == "std") collect(*c);
+    std::unordered_set<const Node*> instance_roots;
+    for (const auto& inst : reg_.entries()) {
+        if (!inst || !inst->tree) continue;
+        instance_roots.insert(inst->tree.get());
+        if (inst->decl && belongs_to_std(*inst->decl)) collect(*inst->tree);
+    }
+    // `std::allocator<T>::allocate` calls `::operator new`, and a constant expression may call it
+    // ([expr.const]/10).
+    const auto allocates = [](const Function& f) {
+        return !f.owning_class && (f.name.rfind("operator new", 0) == 0 || f.name.rfind("operator delete", 0) == 0);
+    };
+    for (const auto& f : module_->functions)
+        f->never_constant = callee_proven_non_constexpr(*f, instance_roots) && !library.count(f->ast_back)
+                            && !allocates(*f);
 }
 
 void Lowerer::synthesize_implicit_destructors() {

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <ctime>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
@@ -505,7 +506,7 @@ struct Shared {
     std::unordered_map<std::uint64_t, Class*> coro_frames;
     // #2300 T7b — the namespace-scope variables of byte-representable
     // type live in ONE static block (`global_block`), laid out in
-    // declaration order at `global_off` and zero-initialised as a whole
+    // declaration order at `global_off`, and zero-initialised as a whole
     // before any initialiser runs ([basic.start.static]/2); `global_done`
     // holds the ones whose initialisation started (the rest still read
     // their zero). A function-local `static` of such a type gets a static
@@ -513,6 +514,9 @@ struct Shared {
     GuestAddr global_block;
     bool global_laid_out = false;
     std::unordered_map<const GlobalVar*, std::uint64_t> global_off;
+    // The way back, in a machine that evaluates constants: there a byte or
+    // more is between two of them.
+    std::map<std::uint64_t, const GlobalVar*> global_at;
     std::unordered_set<const GlobalVar*> global_done;
     std::unordered_map<const Variable*, GuestAddr> static_bytes;
     // The ones a constant evaluation named before their declaration was
@@ -789,12 +793,15 @@ public:
           shared_(parent.shared_), sched_(parent.sched_), nested_(true),
           self_tid_(parent.self_tid_), tls_host_(&parent.tls_host()) {
         const_eval_ = parent.const_eval_;
+        judges_constant_ = parent.judges_constant_;
         unchanging_only_ = parent.unchanging_only_;
         (void)symbols_; (void)module_;
     }
     // Mark this Machine as performing a compile-time (constant)
     // evaluation — see `const_eval_`.
     void set_constant_evaluation(bool on) { const_eval_ = on; }
+    // The question is whether the expression is a constant one.
+    void judge_constant() { const_eval_ = judges_constant_ = true; }
     // `ConstantEvaluator::evaluate_unchanging`.
     void refuse_changeable_variables() { unchanging_only_ = true; }
     // #2319 — a constant evaluation refuses the undefined behaviour a
@@ -1187,6 +1194,7 @@ private:
     // Machines so a sub-evaluation started from a constant evaluation
     // (field initialiser, dtor, …) keeps answering the same way.
     bool const_eval_ = false;
+    bool judges_constant_ = false;
     bool unchanging_only_ = false;           // inherited as well
     int  wait_tid_ = -1;                     // joined tid (or -1)
     int  self_tid_ = -1;                     // own tid in the Scheduler (or -1)
@@ -1880,6 +1888,10 @@ private:
             if (a > 1) off = (off + a - 1) / a * a;
             shared_->global_off[g] = off;
             off += s;
+            if (judges_constant_) {
+                shared_->global_at[shared_->global_off[g]] = g;
+                ++off;   // the end of one is not the address of the next
+            }
             if (a > al) al = a;
         }
         if (off == 0) return;
@@ -4702,6 +4714,8 @@ private:
                          fn.owning_class
                              ? fn.owning_class->name.data() : "");
         }
+        if (judges_constant_ && fn.never_constant)
+            boom("a call of `" + std::string(fn.name) + "`, which is not constexpr, in a constant expression");
         // #2300 T7c-2b — an intrinsic (no body) reads its arguments' values:
         // an indeterminate one is a use ([basic.indet]/2). A function with a
         // body binds each argument at its parameter (`narrow_arith`).
@@ -4887,6 +4901,7 @@ private:
             restore.callee = &fn;
             push(std::move(restore));
             const_eval_ = true;
+            judges_constant_ = fn.is_consteval;   // the mark is an approximation
         }
         envs_.push_back(std::move(e));
         Ctrl act = mk(Ctrl::FActivation);
@@ -6164,6 +6179,21 @@ private:
         e.addr += static_cast<std::uint64_t>(es * k);
         gmem().store(elem_t, e, v, boom_fail());
     }
+    // Two addresses, each in a variable or behind its end: is it another
+    // variable, or another allocation? The variables of one function share a
+    // block and are not told apart.
+    bool in_different_variables(const GuestAddr& a, const GuestAddr& b) {
+        if (a.is_null() != b.is_null()) return true;
+        if (a.is_null() || !a.prov || !b.prov) return false;
+        if (a.prov != b.prov) return true;
+        const GuestAddr& all = shared_->global_block;
+        if (a.prov != all.prov || shared_->global_at.empty()) return false;
+        const auto variable = [&](const GuestAddr& p) -> const GlobalVar* {
+            const auto it = shared_->global_at.upper_bound(p.addr - all.addr);
+            return it == shared_->global_at.begin() ? nullptr : std::prev(it)->second;
+        };
+        return variable(a) != variable(b);
+    }
     // A binary operation with a byte-address operand ([expr.add],
     // [expr.rel], [expr.eq]): `p ± n` steps whole elements of the static
     // pointee and may not leave the allocation (one past the end is the
@@ -6216,6 +6246,8 @@ private:
             if (lb && rb && lb != rb)
                 boom("subtraction of pointers into different allocations "
                      "([expr.add]/5)");
+            if (judges_constant_ && in_different_variables(*lg, *rg))
+                boom("a subtraction of pointers into different objects, in a constant expression");
             const std::int64_t es = elem(l, lt);
             const std::int64_t d =
                 static_cast<std::int64_t>(lg->addr - rg->addr) / es;
@@ -6258,6 +6290,10 @@ private:
             boom("relational comparison of pointers to different functions"
                  " has an unspecified result, so it is not a constant"
                  " expression ([expr.rel]/4, [expr.const]/5)");
+        // The same for pointers into two variables: their order is where the
+        // program puts them.
+        if (relational && judges_constant_ && lg && rg && in_different_variables(*lg, *rg))
+            boom("a relational comparison of pointers into different objects, in a constant expression");
         // #2514 — two pointers to functions of DIFFERENT types
         // (`int(*)()` and `long(*)()`) have no composite pointer type
         // ([expr.type]/4), so the program is ill-formed ([expr.rel]/2):
@@ -9070,6 +9106,7 @@ private:
                     break;
                 case Ctrl::KRestoreConstantEvaluation:
                     const_eval_ = c.flag;
+                    judges_constant_ = judges_constant_ && c.flag;
                     break;
                 case Ctrl::KZeroFill:
                     // The bytes no initialiser has written become zero;
@@ -9647,6 +9684,7 @@ private:
                 break;
             case Ctrl::KRestoreConstantEvaluation:
                 const_eval_ = c.flag;
+                judges_constant_ = judges_constant_ && c.flag;
                 if (uw_.kind == Unwind::Throw && c.callee)
                     boom("an exception escaped the immediate invocation of `"
                          + std::string(c.callee->name)
@@ -11635,9 +11673,13 @@ static Value evaluate_alone(Machine& machine, const IrNode& expr) {
     // Everything that reaches `evaluate_expr` is a compile-time
     // evaluation — static_assert conditions, NTTP folding, constexpr
     // initializers (#691 / P1938).
-    machine.set_constant_evaluation(true);
+    machine.judge_constant();
     try {
-        return machine.eval_standalone(expr);
+        Value v = machine.eval_standalone(expr);
+        // Nobody catches it here ([expr.const]/5: a constant expression does not throw).
+        if (machine.terminated_by_throw())
+            throw std::runtime_error("cps-interp: an uncaught exception, in a constant expression");
+        return v;
     } catch (const std::exception& e) {
         // Surface as a plain runtime_error (no `cps-interp:` prefix — the
         // harness uses that prefix for UNSUP gating, not for real errors).
@@ -11666,7 +11708,7 @@ std::optional<std::string>
 CpsInterpBackend::evaluate_to_string(const IrNode& expr) {
     if (!module_) return std::nullopt;
     Machine machine(module_, symbols_);
-    machine.set_constant_evaluation(true);
+    machine.judge_constant();
     try {
         (void)machine.eval_standalone(expr);
     } catch (const std::exception& e) {

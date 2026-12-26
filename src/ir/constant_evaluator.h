@@ -4,6 +4,8 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 
 namespace ir {
 
@@ -41,6 +43,41 @@ public:
     // evaluation fails (the message is not a constant expression).
     virtual std::optional<std::string>
     evaluate_to_string(const IrNode& expr) = 0;
+};
+
+// `what` an evaluation threw: why the expression is no constant expression ([expr.const]/5), or
+// empty when the evaluator only did not get to its end. The evaluator says
+// "<reason>, in a constant expression (near 3:7)".
+inline std::string not_a_constant(std::string_view what) {
+    const std::string_view prefix = "cps-interp: ";
+    if (what.substr(0, prefix.size()) == prefix) what.remove_prefix(prefix.size());
+    const std::size_t end = what.find(", in a constant expression");
+    return end == std::string_view::npos ? std::string() : std::string(what.substr(0, end));
+}
+
+// Is there in an expression, or in a function that it may call, what only its evaluation can judge
+// ([expr.const]/5): a call of a function that is not constexpr, a `throw`, an operation on two
+// pointers whose order may be unspecified?
+class Doubtful {
+public:
+    bool operator()(const IrNode& n) {
+        if (n.kind == IrKind::Throw || (n.callee && (*this)(*n.callee))) return true;
+        if (n.kind == IrKind::BinaryOp && n.children.size() == 2 && n.bin_op != BinOp::Eq && n.bin_op != BinOp::Ne
+            && is_pointer(n.children[0].get()) && is_pointer(n.children[1].get())) return true;
+        for (const auto& c : n.children)
+            if (c && (*this)(*c)) return true;
+        return false;
+    }
+    bool operator()(const Function& f) {
+        const auto [it, fresh] = of_.try_emplace(&f, f.never_constant);
+        if (!fresh || f.never_constant || !f.body) return it->second;
+        const bool found = (*this)(*f.body);   // may insert into `of_`
+        return of_[&f] = found;
+    }
+
+private:
+    std::unordered_map<const Function*, bool> of_;
+    static bool is_pointer(const IrNode* n) { return n && n->type && n->type->kind == TypeKind::Pointer; }
 };
 
 // #691 — an initializer the constant-evaluation sub-Machine can

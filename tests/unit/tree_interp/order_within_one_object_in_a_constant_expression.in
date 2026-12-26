@@ -1,0 +1,41 @@
+// Pointers into one array, to members of one object, or to one past a
+// variable are ordered ([expr.rel]/4); `==` and `!=` have a value for any two.
+// At run time the order of two variables may be asked as well.
+int x, y;
+constexpr int a[4] = {1, 2, 3, 4};
+struct S { int p, q[3]; };
+constexpr S s{};
+static_assert(&a[0] < &a[2] && a + 1 >= a && a + 4 > a && &a[3] - a == 3);
+static_assert(&s.p < &s.q[0] && &s.q[2] > s.q && &s.q[2] - &s.q[0] == 2);
+static_assert(&x + 1 > &x && &x <= &x && &x - &x == 0);
+static_assert(&x != &y && !(&x == &y));
+constexpr int distance(const int* from, const int* to) {
+    int n = 0;
+    while (from < to) { ++from; ++n; }
+    return n;
+}
+static_assert(distance(a, a + 4) == 4);
+constexpr bool local_array() {
+    int b[3] = {};
+    int* begin = b;
+    int* end = b + 3;
+    return begin < end && end - begin == 3 && *(end - 1) == 0;
+}
+static_assert(local_array());
+constexpr bool allocated() {
+    int* p = new int[3]{1, 2, 3};
+    const bool right = p < p + 3 && (p + 3) - p == 3;
+    delete[] p;
+    return right;
+}
+static_assert(allocated());
+int main() {
+    if (distance(a + 1, a + 4) != 3) return 50;
+    const bool before = &x < &y;
+    const bool after = &x > &y;
+    if (before == after) return 51;
+    if ((&x - &y > 0) != after) return 52;
+    int l = 0, m = 0;
+    if ((&l < &m) == (&l > &m)) return 53;
+    return 42;
+}

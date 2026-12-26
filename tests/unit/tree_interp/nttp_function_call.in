@@ -3,8 +3,8 @@
 // TreeInterpBackend already used for runtime execution. Nested calls
 // fall out naturally — the interpreter just walks the call graph.
 
-int helper() { return 3; }
-int compute() { return helper() * helper() + 1; }   // → 10
+constexpr int helper() { return 3; }
+constexpr int compute() { return helper() * helper() + 1; }   // → 10
 
 template<int N>
 struct Buf {

@@ -8,12 +8,11 @@
 // constant expression / 'c' was not initialized with a constant
 // expression".
 //
-// The sibling accepts-invalid — a non-constexpr call written DIRECTLY as
-// the argument, `Buf<f()>` — is deliberately not covered here: the
-// nttp_function_call golden blesses it as a feature of the backend-aware
-// NTTP fold. Only the spliced-initializer path is tightened.
+// The same call written directly as the argument, `Buf<f()>`, is no
+// constant expression either (#2444, at the end).
 
 int runtime() { return 3; }
+constexpr int through(int n) { return n ? runtime() : 1; }
 
 template <int N>
 struct Buf {
@@ -42,7 +41,11 @@ int main() {
     Buf<g2> g;
     // 5 — the constant object named inside a larger argument expression.
     Buf<c + 2> h;
+    // 6 — the call itself, and through a function that is constexpr.
+    Buf<runtime()> i;
+    Buf<through(1)> k;
+    Buf<through(0)> l;   // right: `runtime` is not called
 
     return a.size_is() + b.size_is() + f.size_is()
-         + g.size_is() + h.size_is();
+         + g.size_is() + h.size_is() + i.size_is() + k.size_is() + l.size_is();
 }

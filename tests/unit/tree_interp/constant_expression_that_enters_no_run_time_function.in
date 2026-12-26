@@ -1,0 +1,52 @@
+// A run-time function may be named in a constant expression when it is not
+// called there: [expr.const]/5 forbids the evaluation of the call, not its
+// spelling. The same functions stay usable at run time.
+int f() { return 3; }
+int twice(int k) { return 2 * k; }
+constexpr int g(int k) { return k ? f() : 3; }
+constexpr int apply(int (*h)(int), int k, bool now) { return now ? h(k) : k; }
+constexpr int h(int k) { return k + 1; }
+struct S {
+    int v;
+    constexpr S(int a) : v(a) {}
+    S(int a, int b) : v(a * b) {}
+    constexpr int get() const { return v; }
+    int slow() const { return v * 10; }
+};
+template <int N> struct Num { static constexpr int v = N; };
+template <int (*F)(int)> struct Fun { static int call(int k) { return F(k); } };
+struct Members {
+    int width : g(0);
+    int bound[true ? 2 : f()];
+    explicit(sizeof(f()) == 4) Members(int k) : width(k), bound{} {}
+    void quiet() noexcept(noexcept(f()) || g(0) == 3) {}
+};
+enum { direct = false ? f() : 7, through = g(0) };
+constexpr int (*pointer)(int) = twice;
+constexpr int (*pick(bool b))(int) { return b ? twice : h; }
+static_assert(pick(false)(1) == 2 && pick(true) == twice);
+static_assert(apply(h, 4, true) == 5 && apply(twice, 4, false) == 4);
+int chosen(int c) {
+    switch (c) {
+        case g(0): return 1;
+        case true ? 9 : f(): return 2;
+    }
+    return 0;
+}
+int main() {
+    if (chosen(3) != 1 || chosen(9) != 2 || chosen(1) != 0) return 50;
+    if (direct != 7 || through != 3) return 51;
+    if (Num<g(0)>::v != 3 || Num<sizeof(f())>::v != 4) return 52;
+    if (Fun<twice>::call(4) != 8 || pointer(5) != 10) return 53;
+    Members m(1);
+    if (m.width != 1 || sizeof(m.bound) != 2 * sizeof(int) || !noexcept(m.quiet())) return 54;
+    constexpr S s(6);
+    constexpr int six = s.get();
+    if (six != 6 || s.slow() != 60 || S(2, 3).get() != 6) return 55;
+    const int at_run_time = f();              // `const`, but no constant
+    const S slow(2, 3);
+    if (at_run_time != 3 || slow.get() != 6) return 56;
+    if (g(1) != 3 || apply(twice, 4, true) != 8) return 57;
+    if constexpr (g(0) == 3 || f()) return 42;
+    return 58;
+}

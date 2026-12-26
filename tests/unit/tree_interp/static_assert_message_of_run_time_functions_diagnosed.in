@@ -1,0 +1,8 @@
+// The message of a static_assert that fails is made by constant expressions ([dcl.pre]/10).
+struct Text {
+    const char* data() const { return "no"; }
+    int size() const { return 2; }
+};
+static_assert(false, Text{});
+static_assert(true, Text{});
+int main() { return 42; }

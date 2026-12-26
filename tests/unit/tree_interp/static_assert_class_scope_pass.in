@@ -3,7 +3,7 @@
 // is never instantiated must not fire (its condition is dependent —
 // only substituted bodies get checked).
 
-int square(int x) { return x * x; }
+constexpr int square(int x) { return x * x; }
 
 struct Outer {
     static_assert(1 + 2 == 3, "addition");

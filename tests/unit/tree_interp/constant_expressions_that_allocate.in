@@ -1,0 +1,59 @@
+// [expr.const]/10: a constant expression may allocate through
+// `std::allocator`, so the containers work in one when the storage is gone
+// at its end; `operator new` behind them is not constexpr, and is not a
+// reason to refuse it.
+#include <memory>
+#include <string>
+#include <vector>
+
+constexpr int allocator() {
+    std::allocator<int> a;
+    int* p = a.allocate(2);
+    std::construct_at(p, 40);
+    std::construct_at(p + 1, 2);
+    const int sum = p[0] + p[1];
+    std::destroy_at(p);
+    std::destroy_at(p + 1);
+    a.deallocate(p, 2);
+    return sum;
+}
+static_assert(allocator() == 42);
+
+constexpr int pushes() {
+    std::vector<int> v;
+    for (int i = 0; i < 5; ++i) v.push_back(i);
+    v.push_back(v[1]);
+    v.insert(v.begin() + 1, 2, v[4]);
+    int sum = 0;
+    for (int x : v) sum = sum * 10 + x;
+    return sum;
+}
+static_assert(pushes() == 4412341);
+
+constexpr int ranges_of_another() {
+    std::vector<int> v(3, 1), w{4, 5};
+    v.insert(v.end(), w.begin(), w.end());
+    int sum = 0;
+    for (int x : v) sum += x;
+    return sum;
+}
+constexpr int twelve = ranges_of_another();
+
+constexpr int text() {
+    std::string s("abc");
+    s += "de";
+    s += s;
+    s.append(s.c_str() + 1, 2);
+    s.insert(1, s);
+    s.replace(0, 1, "yy");
+    return static_cast<int>(s.size());
+}
+static_assert(text() == 25);
+
+int main() {
+    if (allocator() != 42) return 50;
+    if (twelve != 12) return 51;
+    constexpr int length = text();
+    if (length != 25) return 52;
+    return 42;
+}

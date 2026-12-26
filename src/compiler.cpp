@@ -2140,6 +2140,9 @@ int Compiler::run_pipeline(Stage stop) {
     timed("enforce_consteval_calls", [&] {
         any_folded = semantics::enforce_consteval_calls(*root, st, *module, evaluator, diagnostics_) || any_folded;
     });
+    timed("validate_constants_of_declarations", [&] {
+        semantics::validate_constants_of_declarations(*root, *module, evaluator, diagnostics_);
+    });
     timed("fold_enum_constants_with_backend", [&] {
         any_folded = semantics::fold_enum_constants_with_backend(
             *root, registry, *module, evaluator, diagnostics_) || any_folded;
@@ -2270,6 +2273,7 @@ int Compiler::run_pipeline(Stage stop) {
     // --dump-tree-ir: run compile-time static asserts, then print the module.
     if (stop == Stage::TreeIr) {
         timed("evaluate_static_asserts", [&] { ir::evaluate_static_asserts(*module, evaluator, diagnostics_, only_named); });
+        timed("check_constant_expressions", [&] { ir::check_constant_expressions(*module, evaluator, diagnostics_); });
         if (dbg_timing) node_census(*root, st, registry, instance_alias_lookup.owned());
         timed("dump_module", [&] { ir::dump_module(std::cout, *module); });
         diagnostics_.emit_to(std::cerr);
@@ -2284,6 +2288,7 @@ int Compiler::run_pipeline(Stage stop) {
     }
     // Compile-time checks — abort the run if any static_assert fails.
     ir::evaluate_static_asserts(*module, evaluator, diagnostics_, only_named);
+    ir::check_constant_expressions(*module, evaluator, diagnostics_);
     if (diagnostics_.has_errors()) {
         diagnostics_.emit_to(std::cerr);
         return 1;

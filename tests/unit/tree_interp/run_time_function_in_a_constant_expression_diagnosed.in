@@ -1,0 +1,44 @@
+// [expr.const]/5.2: a call of a function that is not constexpr is no constant expression, and
+// neither is what comes to one. The initializer of a constexpr variable ([dcl.constexpr]/6), the
+// condition of an `if constexpr` ([stmt.if]/2) and of a static_assert have to be one.
+int f() { return 3; }
+constexpr int g(bool b) { return b ? f() : 1; }
+struct S {
+    int v;
+    constexpr S(int a) : v(a) {}
+    int get() const { return v; }
+};
+struct R {
+    int v;
+    R(int a) : v(a) {}
+};
+struct Text {
+    const char* data() const { return "no"; }
+    int size() const { return 2; }
+};
+constexpr int global = f();
+struct Holder { static constexpr int member = f() + 1; };
+static_assert(f() == 3);
+static_assert(g(true) == 3);
+static_assert(S(1).get() == 1);
+static_assert(R(1).v == 1);
+static_assert(sizeof(f()) == sizeof(int));   // right: not evaluated
+template <class T> int in_template() {
+    constexpr T v = f();
+    if constexpr (f() == 3) return v;
+    return 0;
+}
+int main() {
+    constexpr int a = f();
+    constexpr double b = f();
+    constexpr int c = g(true);
+    constexpr S s(3);
+    constexpr R r(3), braces{3}, copy = 3;   // no constructor to call
+    constexpr int d = s.get();
+    int k = 3;
+    constexpr int e = k;
+    constexpr int right = g(false);          // right: `f` is not called
+    if (constexpr int h = f()) k = h;
+    if constexpr (f()) ++k;
+    return k + a + b + c + d + e + right + global + Holder::member + in_template<int>();
+}

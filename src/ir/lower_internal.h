@@ -384,6 +384,8 @@ bool brace_list_is_ctor_selection(const Class* cls, const Node& init_list);
 bool ir_value_type_is_certain(const IrNode* v);
 bool class_converts_somehow(const Class* c);
 bool class_is_lambda_closure(const Class* c);
+// Declared in namespace `std`, or in one inside it.
+bool belongs_to_std(const Declaration& d);
 // #810 — file a `Module::deferred_error_sites` entry for each class object
 // handed to a slot of an unrelated class at a `return`, a by-value
 // argument, a default member initializer or a namespace-scope variable
@@ -1271,6 +1273,7 @@ public:
         // a site in a TU whose sink already holds an error is exempt
         // (`after-error`), so the census has to see the final sink.
         verify_typed_operands();
+        stamp_run_time_functions(root);
         stamp_module_facts(*module_);
         return std::move(module_);
     }
@@ -1587,6 +1590,7 @@ private:
     // [basic.start.dynamic]/2 — stamp `GlobalVar::ordered_dynamic_init`
     // once every initialiser is lowered (`lower_global_initializers`).
     void stamp_ordered_dynamic_init();
+    void stamp_run_time_functions(const Node& root);
     // The in-class Declaration a HEAD-LESS out-of-line definition
     // `int X<long>::n = …;` defines: the static data member `n` of the
     // explicit class specialisation the qualifier names (lowered as a

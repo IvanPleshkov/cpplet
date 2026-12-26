@@ -1,0 +1,33 @@
+// [expr.const]/5.2 where a declaration or a statement asks for a constant: a
+// `case` label, a width, an enumerator, an `alignas`, an array bound of a
+// member, a `noexcept` or `explicit` in brackets, a template argument. Each of
+// them took the value that the run-time function returned, written there itself
+// or called by a constexpr function.
+int f() { return 3; }
+constexpr int g(int k) { return k ? f() : 3; }
+template <int N> struct Num { static constexpr int v = N; };
+template <int N = f()> struct By_default { static constexpr int v = N; };
+struct Members {
+    int width : f();
+    int bound[f()];
+    explicit(f() == 3) Members(int) {}
+    void quiet() noexcept(f() == 3) {}
+};
+struct Aligned { alignas(f() + 5) char c; };
+struct alignas(g(1) + 5) Through {
+    int width : g(1);
+    explicit(g(1) == 3) Through(int) {}
+    void quiet() noexcept(g(1) == 3) {}
+};
+enum { direct = f(), through = g(1), right = g(0) };
+int chosen(int c) {
+    switch (c) {
+        case f(): return 1;
+        case g(1) + 1: return 2;
+        case g(0) + 2: return 3;    // right
+    }
+    return 0;
+}
+int main() {
+    return chosen(3) + direct + through + Num<f()>::v + Num<g(1)>::v + By_default<>::v;
+}

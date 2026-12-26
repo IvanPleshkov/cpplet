@@ -1,2 +1,2 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "enumerator: value does not fold" (at 1:104)
-  #0 main called from <entry>
+<unknown>:1:78: error: the value of an enumerator is not a constant expression: it calls a function that is not 'constexpr'
+<unknown>:1:57: error: the initializer of the constexpr variable 's' is not a constant expression: a call of `f`, which is not constexpr

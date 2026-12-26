@@ -1,0 +1,9 @@
+<unknown>:17:3: error: template argument is not a constant expression: a relational comparison of pointers into different objects
+<unknown>:20:15: error: template argument is not a constant expression: it asks for the order of two variables in memory
+<unknown>:16:12: error: the value of an enumerator is not a constant expression: a relational comparison of pointers into different objects
+<unknown>:13:1: error: static_assert: condition is not a constant expression — a relational comparison of pointers into different objects, in a constant expression (near 13:21)
+<unknown>:14:1: error: static_assert: condition is not a constant expression — a subtraction of pointers into different objects, in a constant expression (near 14:21)
+<unknown>:10:11: error: the initializer of the constexpr variable 'first' is not a constant expression: a relational comparison of pointers into different objects
+<unknown>:11:11: error: the initializer of the constexpr variable 'statics' is not a constant expression: a relational comparison of pointers into different objects
+<unknown>:12:11: error: the initializer of the constexpr variable 'with_null' is not a constant expression: a relational comparison of pointers into different objects
+<unknown>:19:15: error: the initializer of the constexpr variable 'local' is not a constant expression: a relational comparison of pointers into different objects
