@@ -1,0 +1,73 @@
+// [expr.cond]/4, /6: a conditional whose arms are of two types, none a class,
+// is a prvalue, also where both arms are lvalues.
+using Size = unsigned long;
+enum E { e1 };
+int i = 1;
+long l = 2;
+double d = 2;
+E e = e1;
+Size n = 3;
+int* p = &i;
+const int* cp = &i;
+struct Box { Size size = 4; } box;
+
+template <class T> int g(T&) { return 1; }
+template <class T> int g(const T&&) { return 2; }
+template <class T> int deduced(T&&) {
+    return __is_same(T, Size) ? 1 : __is_same(T, Size&) ? 2 : __is_same(T, long) ? 3 : 4;
+}
+int plain(long&) { return 1; }
+int plain(...) { return 2; }
+
+struct Number { double value; Number(double v) : value(v) {} };
+struct M {
+    int k;
+    M(Number) : k(1) {}
+    template <class T> M(T&) : k(2) {}
+};
+struct S {
+    int k;
+    S(long&) : k(1) {}
+    S(const long&) : k(2) {}
+    S(double) : k(3) {}
+};
+struct P {
+    int k;
+    P(int&) : k(1) {}
+    P(bool) : k(2) {}
+    P(const int*&) : k(3) {}
+};
+struct Member {
+    S s;
+    Member(bool c) : s(c ? l : i) {}
+};
+
+template <class T, class U> int in_an_instance(T t, U u, bool c) { return g(c ? t : u) * 10 + g(c ? t : t); }
+
+int main() {
+    const bool yes = i == 1;
+    if (M(yes ? d : 1).k != 1) return 50;
+    M m(yes ? d : i);
+    if (m.k != 1) return 51;
+    if (static_cast<M>(yes ? d : 1).k != 1) return 52;
+    S a(yes ? l : i), b{yes ? l : i}, c = yes ? l : i;
+    if (a.k != 2 || b.k != 2 || c.k != 2) return 53;
+    P x(yes ? 'a' : i), y(yes ? p : cp);
+    if (x.k != 2 || y.k != 2) return 54;
+    if (Member(true).s.k != 2) return 55;
+    if (deduced(yes ? n : i) != 1) return 56;
+    if (deduced(yes ? box.size : i) != 1) return 57;
+    if (g(yes ? n : i) != 2) return 58;
+    if (in_an_instance(n, i, yes) != 21) return 59;
+    if (plain(yes ? l : i) != 2) return 60;
+    if (g(yes ? e : i) != 2 || g(yes ? p : cp) != 2) return 61;
+    // One type, but for the cv at the top: an lvalue.
+    M same(yes ? d : d);
+    if (same.k != 2) return 62;
+    const int ci = 5;
+    if (g(yes ? i : ci) != 1 || g(yes ? n : box.size) != 1) return 63;
+    if (deduced(yes ? n : box.size) != 2) return 64;
+    if (S(yes ? l : l).k != 1 || P(yes ? cp : cp).k != 3) return 65;
+    if (plain(yes ? l : throw 1) != 1) return 66;
+    return 42;
+}

@@ -1278,6 +1278,11 @@ bool operator_non_members_provably_unviable(SymbolTable& st, const OperatorCandi
                                             const std::vector<const Node*>& args,
                                             const Scope* scope,
                                             const InstanceRegistry* registry);
+// Is a conditional with arms of these two types a prvalue because they are two types, cv at the top aside,
+// and neither is a class ([expr.cond]/4, /6)? `size_t` and `int` are, `const int` and `int` are not. False
+// for an array, a function and a type that is not read.
+bool conditional_of_two_scalar_types(const Node* then_type, const Node* else_type, SymbolTable& st, const Scope* scope);
+
 // #3037 — does the candidate set of `args[0] @ args[1]` as WRITTEN in
 // this operand order (`operator_candidates`: the members of the first
 // operand's class and its bases, the non-member lookup and ADL) PROVABLY

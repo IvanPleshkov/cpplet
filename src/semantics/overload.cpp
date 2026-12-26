@@ -6994,6 +6994,8 @@ refbind::Category member_access_category(const Node& e, SymbolTable& st,
     return Category::Unknown;
 }
 
+bool conditional_converts_scalars(const Node* x, const Node* y, SymbolTable& st, const Scope* scope);
+
 // The category an expression takes from its operands: the right operand of a built-in
 // comma ([expr.comma]/1), the object of `E1.*E2` ([expr.mptr.oper]/6: an xvalue where it
 // is an rvalue), the arms of a conditional ([expr.cond]/4, beside a `throw` the other arm
@@ -7036,6 +7038,10 @@ refbind::Category operand_given_category(const Node& e, SymbolTable& st, const S
         const ConditionalConversion to = conditional_conversion(e, *xt, *yt, st, scope, depth);
         answered = to.arm != 0;
         if (answered) return to.category();
+    }
+    if (conditional_converts_scalars(xt.get(), yt.get(), st, scope)) {
+        answered = true;
+        return Category::PRValue;
     }
     const Category xc = arg_category(x, xt.get(), st, scope, depth + 1);
     const Category yc = arg_category(y, yt.get(), st, scope, depth + 1);
@@ -7293,6 +7299,19 @@ bool same_inner_cv(const TypeShape& a, const TypeShape& b, std::size_t first) {
     for (std::size_t i = first; i < a.levels.size(); ++i)
         if (a.levels[i].cv != b.levels[i].cv) return false;
     return true;
+}
+
+// Are `x` and `y` two types, but for the cv at the top, and neither a class? The value of a conditional
+// with two such arms is a prvalue ([expr.cond]/4, /6). An array and a function are not judged: the type
+// inferred for a string literal is the pointer.
+bool conditional_converts_scalars(const Node* x, const Node* y, SymbolTable& st, const Scope* scope) {
+    const auto shape = [&](const Node* t) {
+        if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) t = t->children[0].get();
+        return t ? type_shape(*t, st, scope) : std::nullopt;
+    };
+    const auto a = shape(x), b = shape(y);
+    const auto judged = [](const TypeShape& t) { return !t.array() && (t.levels.size() > 1 || t.scalar_core()); };
+    return a && b && judged(*a) && judged(*b) && !(similar_shapes(*a, *b, st) && same_inner_cv(*a, *b, 1));
 }
 
 // The standard conversion sequence of one argument at one parameter
@@ -19983,6 +20002,11 @@ ConditionalConversion conditional_conversion(const Node& e, const Node& first, c
     out.arm = second_type ? 1 : 2;
     out.type = second_type ? std::move(second_type) : std::move(first_type);
     return out;
+}
+
+// See overload.h.
+bool conditional_of_two_scalar_types(const Node* then_type, const Node* else_type, SymbolTable& st, const Scope* scope) {
+    return conditional_converts_scalars(then_type, else_type, st, scope);
 }
 
 // d15 — see overload.h.

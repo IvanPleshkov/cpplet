@@ -16522,7 +16522,8 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
     NodePtr ta = infer_type(a, st, scope_of(a));
     NodePtr tb = infer_type(b, st, scope_of(b));
     if (!ta || !tb) return false;
-    if (value_category::cv_qualifiers_incomparable(ta.get(), tb.get())) return true;
+    if (value_category::cv_qualifiers_incomparable(ta.get(), tb.get())
+        || conditional_of_two_scalar_types(ta.get(), tb.get(), st, scope_of(ternary))) return true;
 
     auto peel = [](const Node* t) {
         while (t && (t->kind == NodeKind::ReferenceType
