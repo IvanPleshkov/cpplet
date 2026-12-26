@@ -2168,7 +2168,12 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
     // `<head><arg, …>` via `canonical::spell` and suffix-match a
     // Function in `module_->functions` — same shape as the FuncAddr
     // CB-181 fix in lower_expr.cpp, here for the direct-call path.
-    if (!target && callee.kind == NodeKind::TemplateId
+    // `Box<T>(x)`, `Box<T>{x}`: no function has the name of the class.
+    const Declaration* const template_head = callee.kind == NodeKind::TemplateId && !callee.children.empty()
+        && callee.children[0] ? callee.children[0]->resolved_decl : nullptr;
+    const bool names_a_type = template_head
+        && (template_head->kind == DeclKind::Type || template_head->kind == DeclKind::TypeAlias);
+    if (!target && callee.kind == NodeKind::TemplateId && !names_a_type
         && callee.children.size() >= 2
         && callee.children[0] && callee.children[1]
         && callee.children[1]->kind == NodeKind::TemplateArgList) {
