@@ -1,0 +1,38 @@
+// [vector.overview]/1: `vector(InputIt, InputIt, Allocator = Allocator()) -> vector<iter-value-type<InputIt>, Allocator>`
+// for iterators that are classes, and none of the constructors is a better guide.
+#include <iterator>
+#include <list>
+#include <map>
+#include <vector>
+template <class T, class U> constexpr bool same = __is_same(T, U);
+struct It {
+    using value_type = int;
+    using difference_type = long;
+    using pointer = int*;
+    using reference = int&;
+    using iterator_category = std::forward_iterator_tag;
+    int* p;
+    int& operator*() const { return *p; }
+    It& operator++() { ++p; return *this; }
+    It operator++(int) { It r = *this; ++p; return r; }
+    bool operator==(const It& o) const { return p == o.p; }
+    bool operator!=(const It& o) const { return p != o.p; }
+};
+
+int main() {
+    int a[] = {1, 2, 3};
+    std::vector u(It{a}, It{a + 3});
+    if (!same<decltype(u), std::vector<int>> || u.size() != 3 || u[2] != 3) return 50;
+    std::list<long> l{4, 5};
+    std::vector v(l.begin(), l.end());
+    if (!same<decltype(v), std::vector<long>> || v.size() != 2 || v[1] != 5) return 51;
+    std::map<int, char> m{{1, 'a'}};
+    std::vector w(m.begin(), m.end());
+    if (!same<decltype(w), std::vector<std::pair<const int, char>>> || w.size() != 1 || w[0].second != 'a') return 52;
+    std::vector x(u.begin(), u.end());
+    std::vector y(3, 5L);
+    if (!same<decltype(x), std::vector<int>> || !same<decltype(y), std::vector<long>> || x.size() + y.size() != 6) return 53;
+    std::vector z{It{a}, It{a + 3}};
+    if (!same<decltype(z), std::vector<It>> || z.size() != 2) return 54;
+    return 42;
+}

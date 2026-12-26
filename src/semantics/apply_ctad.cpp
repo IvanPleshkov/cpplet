@@ -7,6 +7,7 @@
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
+#include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
@@ -1512,16 +1513,22 @@ NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
     return tid;
 }
 
+bool declared_explicit(const Node& guide) {
+    return std::any_of(guide.children.begin(), guide.children.end(), [](const NodePtr& c) {
+        return c && c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Explicit; });
+}
+
 // Deduce the class-template arguments for the type-slot node `type_n`
 // from the initialiser / call arguments in `args_holder`. Returns the
 // deduced TemplateId on success (ownership transferred to the caller),
 // null when `type_n` isn't a bare class-template name or when no
-// deduction candidate matched. `converting_only`: for `B b = e;`, which
-// takes no explicit constructor.
+// deduction candidate matched. `copied`: for `B b = e;`, which takes no
+// explicit constructor or guide, and `B b = {e};`.
 NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
                                  const Node& type_n,
                                  const Node& args_holder, bool is_brace,
-                                 bool converting_only = false) {
+                                 bool copied = false) {
+    const bool converting_only = copied && !is_brace;
     // CTAD fires only when the declared type omits template arguments
     // (`vector v{…}`) or supplies an empty `<>` list. If the user wrote
     // `vector<int> v{…}`, the missing trailing args are filled from the
@@ -1588,6 +1595,16 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
         }
     };
 
+    // All guides compete. Where one of them, or an argument, is not read, the first that fits is taken below.
+    if (std::all_of(args_holder.children.begin(), args_holder.children.end(), [&](const NodePtr& a) {
+            return a && ctad_argument_type(*a, st, scope); })) {
+        DeducedClass chosen = deduce_class(st, *d, args_holder, is_brace, copied ? ClassInit::Copy : ClassInit::Direct, scope);
+        if (chosen.known) {
+            rebind_head(chosen.type);
+            return std::move(chosen.type);
+        }
+    }
+
     // 0) The copy deduction candidate outranks every guide below
     //    ([over.match.best]/2.10), so try it first.
     if (NodePtr deduced = try_copy_deduction_candidate(st, scope, *d,
@@ -1628,7 +1645,7 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
 
     // 1) Try explicit deduction guides.
     for (const Node* guide : d->deduction_guides) {
-        if (!guide) continue;
+        if (!guide || (converting_only && declared_explicit(*guide))) continue;
         NodePtr deduced = try_apply_guide(st, scope, *guide, args_holder);
         if (deduced) {
             rebind_head(deduced);
@@ -1759,7 +1776,7 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope, bool of_clas
         args.end_loc = init_n.end_loc;
         args.children.push_back(std::move(var_decl.children[2]));
         NodePtr deduced = deduce_class_template_id(st, scope, type_n, args, /*is_brace=*/false,
-                                                   /*converting_only=*/true);
+                                                   /*copied=*/true);
         var_decl.children[2] = std::move(args.children[0]);
         if (deduced) {
             slot = std::move(deduced);
@@ -1771,8 +1788,8 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope, bool of_clas
         if (!of_class) apply_without_arguments(st, slot, scope);
         return;
     }
-    if (NodePtr deduced = deduce_class_template_id(st, scope, type_n,
-                                                   *args_holder, is_brace)) {
+    if (NodePtr deduced = deduce_class_template_id(st, scope, type_n, *args_holder, is_brace,
+                                                   is_brace && args_holder->punct_id == PunctuatorId::Assign)) {
         slot = std::move(deduced);
         any_deduced = true;
     }
@@ -1858,6 +1875,51 @@ bool is_undeduced_class(const Node& type, const Scope* scope) {
            && !t->children.empty() && t->children[0])
         t = t->children[0].get();
     return names_undeduced_class(*t, scope);
+}
+
+bool class_provably_not_deduced(SymbolTable& st, const Node& n, const Scope* scope, std::string& why) {
+    const bool object = n.kind == NodeKind::VarDecl;
+    const std::size_t at = n.kind == NodeKind::NewExpr && n.is_pack ? 1 : 0;
+    if ((!object && n.kind != NodeKind::CallExpr && n.kind != NodeKind::NewExpr) || n.children.size() <= at
+        || !n.children[at] || (object && scope && scope->kind == ScopeKind::Class)) return false;
+    const Node& named = *ast_helpers::peel_cv(n.children[at].get());
+    if ((named.kind != NodeKind::NameRef && named.kind != NodeKind::QualifiedName) || !names_undeduced_class(named, scope))
+        return false;
+    const Declaration* const primary = resolved_class_template_primary(named);
+    if (!primary) return false;
+    // `D::B` for a `struct D : B<int>` is the injected-class-name of the base ([temp.local]/1), a class.
+    if (named.kind == NodeKind::QualifiedName && named.children.size() > 1) {
+        const Node* const of = named.children[named.children.size() - 2].get();
+        const Declaration* const cls = of ? of->resolved_decl : nullptr;
+        if ((!cls || cls->kind != DeclKind::Namespace)
+            && (!primary->owning_scope || primary->owning_scope->kind != ScopeKind::Class)) return false;
+    }
+    const std::size_t slot = object ? 2 : at + 1;
+    const Node* const init = n.children.size() > slot ? n.children[slot].get() : nullptr;
+    bool braced = init && init->kind == NodeKind::InitList;
+    bool copied = object && braced && init->punct_id == PunctuatorId::Assign;
+    const Node* args = !init || init->kind == NodeKind::ArgList ? init : call_args_of_init(*init, braced);
+    Node value;   // `B b = e;`
+    if (init && !args) {
+        if (!object) return false;
+        value.kind = NodeKind::ArgList;
+        value.children.push_back(deep_copy(*init));
+        args = &value;
+        copied = true;
+    }
+    const std::string name = "'" + std::string(primary->name) + "'";
+    if (!args || args->children.empty()) {   // each parameter has to have a default argument
+        if (!primary->deduction_guides.empty()) return false;
+        why = "the template arguments of " + name + " are not deduced without an initializer";
+        return true;
+    }
+    if (std::any_of(args->children.begin(), args->children.end(), [&](const NodePtr& a) {
+            return !a || !ctad_argument_type(*a, st, scope); })) return false;
+    const DeducedClass chosen = deduce_class(st, *primary, *args, braced, copied ? ClassInit::Copy : ClassInit::Direct, scope);
+    if (!chosen.known || chosen.type) return false;
+    why = "the template arguments of " + name + " are not deduced: "
+        + (chosen.ambiguous ? "two of its deduction guides are equally good" : "none of its deduction guides takes the initializer");
+    return true;
 }
 
 bool apply_ctad_in_instance(SymbolTable& st, Node& tree) {

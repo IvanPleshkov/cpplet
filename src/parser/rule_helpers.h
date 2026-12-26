@@ -1208,6 +1208,13 @@ inline bool under_template_head(const Node& parent, std::size_t i) {
     return false;
 }
 
+// `explicit` or `explicit(c)` stands before `i`.
+inline bool follows_explicit(const Node& parent, std::size_t i) {
+    const Node* const before = peek(parent, i, -1);
+    const bool condition = before && (before->kind == NodeKind::ParenExpr || before->kind == NodeKind::ParenGroup);
+    return is_kw(condition ? peek(parent, i, -2) : before, KeywordId::Explicit);
+}
+
 // [dcl.fct]/7 — the cv-qualifier-seq that may follow a non-static
 // member function's parameter list: `const` and/or `volatile`, in
 // either order, at most one of each. Returns the index of the first

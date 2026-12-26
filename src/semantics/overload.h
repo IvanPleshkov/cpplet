@@ -508,6 +508,16 @@ bool static_cast_provably_ill_formed(SymbolTable& st, const Node& cast,
 // `X(args)` naming a non-aggregate class `X` no constructor of which takes
 // the arguments ([expr.type.conv]/2). False = valid or unknown.
 bool construction_provably_ill_formed(SymbolTable& st, const Node& call, const Scope* scope);
+// The class that the name of the class template `primary` stands for with the initializer `args`, a list of values:
+// the one that the best of all its guides gives ([over.match.class.deduct]/1, /3). `Copy`: of `C c = e;`, `C c = {e};`.
+enum class ClassInit { Direct, Copy };
+struct DeducedClass {
+    bool known = false;       // without a `type`: no guide takes the values, or
+    bool ambiguous = false;   // two are equally good
+    NodePtr type;
+};
+DeducedClass deduce_class(SymbolTable& st, const Declaration& primary, const Node& args, bool braced, ClassInit init,
+                          const Scope* scope);
 // `a = b`: no assignment operator, built-in or declared, takes `b`
 // ([expr.assign], [over.assign]); `a += b`, `++a`, `a++`, `&a`: built in,
 // and `a` is an rvalue. False = valid or unknown.

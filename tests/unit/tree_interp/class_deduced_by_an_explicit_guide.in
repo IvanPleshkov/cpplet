@@ -1,0 +1,52 @@
+// [temp.deduct.guide]/1, [over.match.class.deduct]/3: an `explicit` guide is a candidate where an explicit
+// constructor is one: not for `C c = e;`, and chosen for `C c = {e};` it makes that ill-formed.
+template <class T, class U> constexpr bool same = __is_same(T, U);
+template <class T> struct B { int v = 0; template <class A> B(A) {} };
+template <class T> explicit B(T) -> B<long>;
+B(int) -> B<char>;
+
+template <class T> struct C { template <class... A> C(A...) {} };
+template <class T> explicit(sizeof(T) > 4) C(T) -> C<long>;
+template <class... T> C(T...) -> C<short>;
+explicit C(const char*) -> C<char>;
+explicit(false) C(int*) -> C<int>;
+template <class T> requires (sizeof(T) == 1) explicit C(T, T) -> C<T>;
+template <class T> explicit C(const T (&)[3], int) -> C<T*>;
+
+namespace n {
+template <class T> struct D { template <class A> explicit D(A, int = 0) {} };
+explicit D(int) -> D<int>;
+template <class T> explicit D(T*, int) -> D<T>;
+}
+
+struct Outer {
+    template <class T> struct In { template <class A> In(A) {} };
+    template <class T> explicit In(T) -> In<T>;
+    explicit In(int) -> In<char>;
+};
+
+int main() {
+    B b = 1;
+    B c(1L);
+    B d{'a'};
+    if (!same<decltype(b), B<char>> || !same<decltype(c), B<long>> || !same<decltype(d), B<long>>) return 50;
+    C e = 'a';
+    C f(1.0);
+    C g("ab", 1.0);
+    if (!same<decltype(e), C<long>> || !same<decltype(f), C<long>> || !same<decltype(g), C<short>>) return 51;
+    int i = 0;
+    C h("ab");
+    C j = &i;
+    C k = {&i};
+    if (!same<decltype(h), C<char>> || !same<decltype(j), C<int>> || !same<decltype(k), C<int>>) return 52;
+    int a[3] = {};
+    C l('a', 'b');
+    C m(a, 1);
+    if (!same<decltype(l), C<char>> || !same<decltype(m), C<int*>>) return 53;
+    n::D o(1);
+    n::D p(&i, 2);
+    if (!same<decltype(o), n::D<int>> || !same<decltype(p), n::D<int>>) return 54;
+    if (!same<decltype(Outer::In(1)), Outer::In<char>> || !same<decltype(Outer::In('a')), Outer::In<char>>
+        || !same<decltype(new Outer::In(1L)), Outer::In<long>*>) return 55;
+    return 42;
+}

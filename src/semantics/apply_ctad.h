@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 class InstanceRegistry;
 class SymbolTable;
 struct Node;
@@ -63,5 +65,9 @@ bool apply_ctad_with_instances(SymbolTable& st, Node& root, InstanceRegistry& re
 // are not deduced yet, or a pointer or a reference to one: `B` of `B(id(4))`, `B*` of
 // `new B(id(4))`? Not the injected-class-name, which is a class.
 bool is_undeduced_class(const Node& type, const Scope* scope);
+
+// The object, the cast or the `new` expression `n` names a class template no class of which is
+// deduced ([dcl.type.class.deduct]/2); `why` says it. False: one is, or not all is known.
+bool class_provably_not_deduced(SymbolTable& st, const Node& n, const Scope* scope, std::string& why);
 
 }  // namespace semantics

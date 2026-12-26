@@ -193,7 +193,7 @@ public:
         const bool guide_shape =
             (p.kind == NodeKind::Root || p.kind == NodeKind::NamespaceBody)
             && i >= 2 && peek(p, i, -2)
-            && peek(p, i, -2)->kind == NodeKind::TemplateParamList
+            && (under_template_head(p, index_alive_offset(p, i, -1)) || follows_explicit(p, index_alive_offset(p, i, -1)))
             && is_punct(peek(p, i, 1), PunctuatorId::Arrow);
         const bool ctor_shape = !guide_shape
             && ((i == 1) || (peek(p, i, -2) == nullptr)

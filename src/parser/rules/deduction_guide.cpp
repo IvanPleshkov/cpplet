@@ -8,7 +8,7 @@ namespace {
 // C++17 class-template argument deduction guide
 // ([temp.deduct.guide]) — a FUNCTION-DECLARATION shape, not a call:
 //
-//   template-head NAME ( parameter-declaration-clause ) ->
+//   template-head explicit-specifier NAME ( parameter-declaration-clause ) ->
 //       simple-template-id ;
 //
 // #1191 — prefold now marks the guide's parameter parens as a
@@ -37,6 +37,8 @@ namespace {
 //     TemplateParamList   // explicit template params
 //     ParamList           // guide parameter declarations
 //     TemplateId          // result type spelled `Tmpl<T, U>`
+//     RequiresClause      // if there is one
+//     TokenKw explicit    // if there is one; its condition, a ParenExpr, follows
 //
 // `apply_ctad` (semantics) walks the enclosing class template's
 // guide list and matches against the user-call's args. The implicit
@@ -48,7 +50,7 @@ public:
     std::string_view name() const override { return "deduction-guide"; }
     bool accepts_first_kind(NodeKind k) const override {
         return k == NodeKind::TemplateParamList || k == NodeKind::NameRef
-            || k == NodeKind::CallExpr;
+            || k == NodeKind::CallExpr || k == NodeKind::TokenKw;
     }
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::Root || k == NodeKind::NamespaceBody
@@ -93,6 +95,9 @@ public:
         const Node* tpl = peek(p, i);
         if (!tpl) return {};
         const bool has_template = tpl->kind == NodeKind::TemplateParamList;
+        if (tpl->kind == NodeKind::TokenKw && tpl->keyword_id != KeywordId::Explicit) return {};
+        // The guide begins with its template head or with `explicit`.
+        if (!has_template && (follows_explicit(p, i) || under_template_head(p, i))) return {};
         std::size_t head_off = has_template ? 1 : 0;
         std::size_t req_kw = SIZE_MAX;
         std::size_t req_last = SIZE_MAX;
@@ -101,6 +106,16 @@ public:
             req_last = scan_requires_clause(p, req_kw);
             if (req_last == SIZE_MAX) return {};
             while (index_alive_offset(p, i, head_off) <= req_last) ++head_off;
+        }
+
+        // `explicit`, `explicit(sizeof(T) > 1)` ([temp.deduct.guide]/1)
+        std::size_t explicit_slots = 0;
+        const std::size_t explicit_at = head_off;
+        if (is_kw(peek(p, i, head_off), KeywordId::Explicit)) {
+            const Node* const condition = peek(p, i, head_off + 1);
+            if (condition && condition->kind == NodeKind::ParenGroup) return {};   // not folded yet
+            explicit_slots = condition && condition->kind == NodeKind::ParenExpr ? 2 : 1;
+            head_off += explicit_slots;
         }
 
         // Slot 1 is either the folded declarator (`NameRef` +
@@ -170,6 +185,7 @@ public:
         const std::size_t consumed = raw_span(p, i, static_cast<std::size_t>(last_off) + 1);
         if (!consumed) return {};
 
+        const std::size_t explicit_index[] = {index_alive_offset(p, i, explicit_at), index_alive_offset(p, i, explicit_at + 1)};
         auto rep = fresh(NodeKind::DeductionGuide, *tpl, *tail);
         if (has_template) rep->children.push_back(std::move(p.children[i]));
         else rep->children.push_back(fresh(NodeKind::TemplateParamList, *tpl, *tpl));
@@ -202,6 +218,8 @@ public:
         if (req_kw != SIZE_MAX) {
             rep->children.push_back(take_requires_clause(p, req_kw, req_last));
         }
+        for (std::size_t k = 0; k < explicit_slots; ++k)
+            rep->children.push_back(std::move(p.children[explicit_index[k]]));
         return {consumed, std::move(rep)};
     }
 };

@@ -1,0 +1,44 @@
+// [over.match.list]/1, [over.match.class.deduct]/1: `C{a, b}` deduces the class by the constructors and guides that take
+// the whole list, each of its elements by itself ([temp.deduct.call]/1); by the others if none of those does; and a lone
+// element that is a `C<int>` is copied.
+#include <initializer_list>
+#include <vector>
+template <class T, class U> constexpr bool same = __is_same(T, U);
+template <class T> T&& dv() noexcept;
+template <class T> struct Q {
+    int how;
+    Q(std::initializer_list<T>) : how(1) {}
+    Q(T, T*) : how(2) {}
+    Q(T, int*, int*) : how(3) {}
+    Q(const Q&) : how(4) {}
+};
+struct Below : Q<int> { using Q::Q; };
+template <class T> struct E { int how; explicit E(std::initializer_list<T>) : how(1) {} E(T, T) : how(2) {} };
+template <class... A> concept Lists = requires { Q{dv<A>()...}; };
+template <class... A> concept Calls = requires { Q(dv<A>()...); };
+template <class... A> concept Makes = requires { new Q{dv<A>()...}; };
+template <class... A> concept Vector = requires { std::vector{dv<A>()...}; };
+
+int main() {
+    int n = 1;
+    Q a{1, 2};
+    if (a.how != 1 || !same<decltype(a), Q<int>>) return 50;
+    Q b{n, &n};
+    if (b.how != 2 || !same<decltype(b), Q<int>>) return 51;
+    Q c{'a', &n, &n};
+    if (c.how != 3 || !same<decltype(c), Q<char>>) return 52;
+    Q d{a};
+    if (d.how != 4 || !same<decltype(d), Q<int>>) return 53;
+    Q e{a, a};
+    if (e.how != 1 || !same<decltype(e), Q<Q<int>>>) return 54;
+    E f{1, 2};
+    if (f.how != 1 || !same<decltype(f), E<int>>) return 55;
+    std::vector<int> v{3, 4};
+    if (!same<decltype(std::vector{v}), std::vector<int>> || !same<decltype(std::vector{v, v}), std::vector<std::vector<int>>>) return 56;
+    std::vector w{v.begin(), v.end()};
+    if (!same<decltype(w), std::vector<std::vector<int>::iterator>> || *w[0] != 3) return 57;
+    if (!Lists<int, int> || !Lists<int, int*> || !Lists<Q<int>&> || !Lists<int> || !Makes<int, int>) return 58;
+    if (Lists<int, long> || Lists<int, long*> || Makes<int, double> || Calls<int, int> || Calls<int>) return 59;
+    if (!Vector<int, int, int> || Vector<int, double>) return 60;
+    return 42;
+}

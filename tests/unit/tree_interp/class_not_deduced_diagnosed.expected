@@ -1,0 +1,10 @@
+<unknown>:12:5: error: the template arguments of 'B' are not deduced: none of its deduction guides takes the initializer
+<unknown>:13:5: error: the template arguments of 'B' are not deduced: none of its deduction guides takes the initializer
+<unknown>:14:5: error: the template arguments of 'C' are not deduced: none of its deduction guides takes the initializer
+<unknown>:15:5: error: the template arguments of 'C' are not deduced without an initializer
+<unknown>:16:5: error: the template arguments of 'C' are not deduced: none of its deduction guides takes the initializer
+<unknown>:17:5: error: the template arguments of 'C' are not deduced: none of its deduction guides takes the initializer
+<unknown>:18:5: error: the template arguments of 'D' are not deduced: two of its deduction guides are equally good
+<unknown>:19:5: error: the template arguments of 'E' are not deduced without an initializer
+<unknown>:20:5: error: the template arguments of 'F' are not deduced: none of its deduction guides takes the initializer
+<unknown>:9:46: error: the template arguments of 'C' are not deduced: none of its deduction guides takes the initializer

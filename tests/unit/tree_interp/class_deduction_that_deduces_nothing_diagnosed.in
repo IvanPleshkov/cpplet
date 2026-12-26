@@ -1,0 +1,28 @@
+// [dcl.type.class.deduct]/1, [over.match.class.deduct]/1: no guide of the class template is viable,
+// for a parameter of the template that none of its parameters tells, or for the number of arguments (#3123).
+struct Tag {};
+template <class T> struct O { O(int) {} };
+template <class T> struct Non { Non() {} };
+template <class T> struct Ag { T v; };
+template <class T, class U> struct Two { T v; Two(T x) : v(x) {} };
+template <int N> struct Val { int v; Val(int x) : v(x) {} };
+template <class T> struct Pk { template <class... A> Pk(Tag, A...) {} };
+int main() {
+    O a(3);                                  // error
+    O b{3};                                  // error
+    O c = 3;                                 // error
+    auto d = O(3);                           // error
+    auto* e = new O(3);                      // error
+    Non f;                                   // error
+    Non g{};                                 // error
+    Non();                                   // error
+    auto* h = new Non;                       // error
+    Ag i;                                    // error
+    Two j(1);                                // error
+    Two k(1, 2);                             // error
+    Val l(1);                                // error
+    Pk m(Tag{}, 3);                          // error
+    const O o(3);                            // error
+    static O p(3);                           // error
+    return 42;
+}

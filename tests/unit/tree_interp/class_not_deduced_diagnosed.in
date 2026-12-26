@@ -1,0 +1,25 @@
+// [dcl.type.class.deduct]/2: a class template's name stands for a class only if the deduction finds one: here no guide
+// takes the initializer, or two of them are equally good.
+template <class T> struct B { template <class A> B(A) {} };
+template <class T> explicit B(T) -> B<long>;
+template <class T> struct C { C(T*) {} };
+template <class T> struct D { D(T, int) {} D(int, T) {} };
+template <class T> struct E { E(T) {} };
+template <class T> requires (sizeof(T) > 4) struct F { F(T) {} };
+template <class T> void in_a_template(T t) { C c(t); }
+
+int main() {
+    B a = 1;
+    B b = {1};
+    C c(1);
+    C d;
+    new C(2);
+    C(3);
+    D e(1, 2);
+    E g = {};
+    F h('a');
+    int i = 0;
+    in_a_template(&i);
+    in_a_template(1);
+    return 42;
+}

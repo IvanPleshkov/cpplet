@@ -1,0 +1,51 @@
+// [over.match.class.deduct]/1, /3, [over.match.best.general]/2: the class is that of the best of all guides: by the
+// conversions, a function before a template, the more specialized template, the one with a constraint; then a written
+// guide, the class itself, a constructor, a constructor template.
+template <class T, class U> constexpr bool same = __is_same(T, U);
+template <class T> struct Any { template <class... A> Any(A...) {} };
+template <class T> Any(T) -> Any<long>;
+Any(int) -> Any<short>;
+template <class T> Any(T*) -> Any<T>;
+template <class T> requires (sizeof(T) == 1) Any(T) -> Any<char>;
+template <class T, class U> Any(T, U) -> Any<U>;
+
+template <class T> struct Own { Own(T) {} template <class... A> Own(A...) {} };
+Own(int) -> Own<short>;
+template <class T> Own(T, int) -> Own<T>;
+
+template <class T> struct Two { Two(const T&) {} Two(T*) {} Two(T, int) {} template <class U> Two(U, T) {} };
+template <class T> struct Copy { template <class A> Copy(A) {} };
+template <class T> Copy(T) -> Copy<T>;
+template <class T> Copy(Copy<T>) -> Copy<T*>;
+
+template <class T> struct Agg { T a; T b; };
+template <class T> Agg(T, T) -> Agg<long>;
+
+int main() {
+    int i = 1;
+    const int k = 2;
+    Any a(1.0, 2);
+    Any b(i);
+    Any c = k;
+    Any d(&i);
+    Any e('a');
+    Any f = "ab";
+    if (!same<decltype(a), Any<int>> || !same<decltype(b), Any<short>> || !same<decltype(c), Any<short>>) return 50;
+    if (!same<decltype(d), Any<int>> || !same<decltype(e), Any<char>> || !same<decltype(f), Any<const char>>) return 51;
+    Own g(1);
+    Own h(1L);
+    Own j{1.0, 1};
+    if (!same<decltype(g), Own<short>> || !same<decltype(h), Own<long>> || !same<decltype(j), Own<double>>) return 52;
+    Two l(1);
+    Two m(&i);
+    Two n(1, 2);
+    if (!same<decltype(l), Two<int>> || !same<decltype(m), Two<int>> || !same<decltype(n), Two<int>>) return 53;
+    Copy o(1);
+    Copy p(o);
+    Copy q = Copy(2.0);
+    if (!same<decltype(o), Copy<int>> || !same<decltype(p), Copy<int*>> || !same<decltype(q), Copy<double*>>) return 54;
+    Agg r{1L, 2L};
+    if (!same<decltype(r), Agg<long>> || r.b != 2) return 55;
+    if (!same<decltype(Any(1)), Any<short>> || !same<decltype(new Own(1)), Own<short>*> || !same<decltype(Any{2L}), Any<long>>) return 56;
+    return 42;
+}

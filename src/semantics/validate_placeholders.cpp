@@ -2,6 +2,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
+#include "semantics/apply_ctad.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
@@ -48,6 +49,17 @@ public:
             if (c) read(*c, s, fn);
     }
 
+    // The names of class templates that no class is deduced for.
+    void read_classes(const Node& n, const Scope* s) {
+        if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::ConceptDecl
+            || n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::LambdaExpr) return;
+        if (const Scope* const own = st_.scope_for(&n)) s = own;
+        std::string why;
+        if (semantics::class_provably_not_deduced(st_, n, s, why)) report(n, std::move(why));
+        for (const NodePtr& c : n.children)
+            if (c) read_classes(*c, s);
+    }
+
 private:
     SymbolTable& st_;
     const InstanceRegistry& registry_;
@@ -90,5 +102,9 @@ bool returned_value_refused(const Node& type, const Node& operand, SymbolTable& 
 
 void validate_placeholders(SymbolTable& st, const InstanceRegistry& registry, Diagnostics& diag, const Node& root) {
     if (diag.has_errors()) return;
-    Placeholders(st, registry, diag).read(root, &st.root(), nullptr);
+    Placeholders placeholders(st, registry, diag);
+    placeholders.read(root, &st.root(), nullptr);
+    placeholders.read_classes(root, &st.root());
+    for (const auto& instance : registry.entries())
+        if (instance && !instance->pruned && instance->tree) placeholders.read_classes(*instance->tree, nullptr);
 }

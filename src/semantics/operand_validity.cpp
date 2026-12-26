@@ -134,6 +134,11 @@ public:
 
     bool refused(const Node& e) {
         if (e.is_dependent || e.children.empty() || !e.children[0]) return false;
+        if (e.kind == NodeKind::CallExpr || e.kind == NodeKind::NewExpr) {
+            NodePtr with_class;
+            if (const std::optional<bool> answer = without_a_class(e, with_class)) return *answer;
+            if (with_class) return refused(*with_class);
+        }
         if (e.resolved_decl) {   // `f(x)` for a variable `f`, `A()` and `E(x)` for a type
             if (e.kind != NodeKind::CallExpr || tree_has_dependent_name_ref(e)) return false;
             const DeclKind kind = e.resolved_decl->kind;
@@ -1219,21 +1224,45 @@ private:
         return initialises(target, to, from) == false;
     }
 
+    // `C(x)`, `C{x}`, `new C(x)` for the name of a class template `C` ([dcl.type.class.deduct]/2): refused or not where
+    // `e` tells it, else `made` is the same with the class that is deduced. Empty and null: `e` is none of them.
+    std::optional<bool> without_a_class(const Node& e, NodePtr& made) {
+        const std::size_t at = e.kind == NodeKind::NewExpr && e.is_pack ? 1 : 0;
+        if (e.children.size() <= at || !e.children[at] || tree_has_dependent_name_ref(e)) return std::nullopt;
+        const Node& named = *ast_helpers::peel_cv(e.children[at].get());
+        if ((named.kind != NodeKind::NameRef && named.kind != NodeKind::QualifiedName)
+            || !semantics::is_undeduced_class(named, scope_)) return std::nullopt;
+        const Declaration* const primary = class_template_primary(named);
+        const Node* const init = e.children.size() > at + 1 ? e.children[at + 1].get() : nullptr;
+        const bool braced = init && init->kind == NodeKind::InitList;
+        if (primary && init && (braced || init->kind == NodeKind::ArgList) && !init->children.empty()) {
+            DeducedClass chosen = deduce_class(st_, *primary, *init, braced, ClassInit::Direct, scope_);
+            if (chosen.known && !chosen.type) return true;
+            if (chosen.known) {
+                // (`Q(T)` of a `Q<int()>` takes a pointer, which is not read.)
+                if (chosen.type->kind == NodeKind::TemplateId && !chosen.type->children.empty())
+                    for (const NodePtr& of : chosen.type->children.back()->children)
+                        if (of && of->kind == NodeKind::FunctionType) return false;
+                made = deep_copy(e);
+                made->resolved_decl = nullptr;
+                NodePtr* slot = &made->children[at];
+                while ((*slot)->kind == NodeKind::QualifiedType) slot = &(*slot)->children[0];
+                *slot = std::move(chosen.type);
+                return std::nullopt;
+            }
+        }
+        auto args = init ? deep_copy(*init) : std::make_unique<Node>();
+        if (!init) args->kind = NodeKind::ArgList;
+        return (args->kind == NodeKind::ArgList || args->kind == NodeKind::InitList)
+            && construction_refused(named, std::move(args));
+    }
+
     // [expr.new]
     bool new_refused(const Node& e) {
         const std::size_t at = e.is_pack ? 1 : 0;   // the placement arguments
         if (e.children.size() <= at || !e.children[at]) return false;
         const Node& target = *e.children[at];
         const Node* const init = e.children.size() > at + 1 ? e.children[at + 1].get() : nullptr;
-        // `new C(x)` for a class template `C` ([expr.new]/2, [dcl.type.class.deduct]/1).
-        if (const Node* const named = ast_helpers::peel_cv(&target);
-            named && (named->kind == NodeKind::NameRef || named->kind == NodeKind::QualifiedName)
-            && semantics::is_undeduced_class(*named, scope_)) {
-            auto args = init ? deep_copy(*init) : std::make_unique<Node>();
-            if (!init) args->kind = NodeKind::ArgList;
-            return (args->kind == NodeKind::ArgList || args->kind == NodeKind::InitList)
-                && construction_refused(*named, std::move(args));
-        }
         const TypeView to = view(target);
         if (to.ref != TypeView::None || to.kind == Kind::Function || to.kind == Kind::Void) return true;
         // The bound is converted to `std::size_t` ([expr.new]/8).
