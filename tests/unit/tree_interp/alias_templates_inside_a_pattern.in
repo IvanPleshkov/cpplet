@@ -1,0 +1,57 @@
+// [temp.alias]/2: an alias template in the pattern of a partial specialization is the type it
+// stands for, at any depth, beside arguments written with `decltype`.
+template <class T> using Id = T;
+template <class T> using C = const T;
+template <class T> using P = T*;
+template <class T> using R = T&;
+template <class T> using RR = T&&;
+template <class...> using Void = void;
+template <class T> struct Bx {};
+template <class T> using B = Bx<T>;
+
+int v;
+const int k = 1;
+int f();
+struct Y { using t = int; int m; };
+struct N {};
+Y y;
+
+template <class T, class U = Id<const T>> struct Default { static constexpr int n = 1; };
+template <class T> struct Default<T&> { static constexpr int n = 2; };
+template <class T> struct Default<T*> { static constexpr int n = 3; };
+template <class T> struct Default<T()> { static constexpr int n = 4; };
+template <class T, class U = C<T>> struct Const { static constexpr int n = 1; };
+template <class T> struct Const<T&> { static constexpr int n = 2; };
+template <class T, class U = C<P<T>>> struct Deep { static constexpr int n = 1; };
+template <class T> struct Deep<const T> { static constexpr int n = 2; };
+
+template <class T> struct Inside { static constexpr int n = 1; };
+template <class T> struct Inside<B<C<T>>> { static constexpr int n = 2; };
+template <class T> struct Inside<P<C<T>>> { static constexpr int n = 3; };
+template <class A, class... T> struct Inside<A(P<T>...)> { static constexpr int n = 4 + sizeof...(T); };
+
+template <class... T> struct Pack { static constexpr int n = 0; };
+template <class... T> struct Pack<P<T>...> { static constexpr int n = 10 + sizeof...(T); };
+template <class... T> struct Pack<B<P<T>>...> { static constexpr int n = 20 + sizeof...(T); };
+
+template <class T, class U> struct Two { static constexpr int n = 1; };
+template <class T> struct Two<T, R<RR<T>>> { static constexpr int n = 2; };
+template <class T> struct Two<T, RR<RR<T>>> { static constexpr int n = 3; };
+
+template <class T, class = void> struct Has { static constexpr int n = 1; };
+template <class T> struct Has<T, Void<Id<typename T::t>>> { static constexpr int n = 2; };
+
+int main() {
+    if (Default<int>::n != 1 || Default<int&>::n != 2 || Default<decltype((v))>::n != 2) return 50;
+    if (Default<decltype((y.m))>::n != 2 || Default<decltype(&v)>::n != 3 || Default<decltype(f)>::n != 4) return 51;
+    if (Const<decltype((v))>::n != 2 || Const<decltype((y.m))>::n != 2 || Const<decltype(k)>::n != 1) return 52;
+    if (Deep<decltype(k)>::n != 2 || Deep<decltype(v)>::n != 1) return 53;
+    if (Inside<Bx<decltype(k)>>::n != 2 || Inside<Bx<int>>::n != 1) return 54;
+    if (Inside<decltype(&k)>::n != 3 || Inside<decltype(&v)>::n != 1) return 55;
+    if (Inside<int(int*, char*)>::n != 6 || Inside<int(int*, char)>::n != 1) return 56;
+    if (Pack<int*, decltype(&k)>::n != 12 || Pack<Bx<int*>, Bx<decltype(&k)>>::n != 22) return 57;
+    if (Pack<int*, Bx<int*>>::n != 0) return 58;
+    if (Two<int, int&>::n != 2 || Two<int, decltype((v))>::n != 2 || Two<int, int&&>::n != 3 || Two<int, int>::n != 1) return 59;
+    if (Has<Y>::n != 2 || Has<N>::n != 1) return 60;
+    return 42;
+}

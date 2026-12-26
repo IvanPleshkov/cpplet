@@ -1224,6 +1224,23 @@ void expand_alias_template_ids(NodePtr& slot, int depth = 0) {
         return expand_alias_template_ids(slot, depth + 1);
     }
     for (NodePtr& c : slot->children) expand_alias_template_ids(c, depth);
+    // `C<T&>` with `C<T>` for `const T` is `T&` ([dcl.ref]/1, [dcl.fct]/7).
+    const Node* const inner = slot->children.empty() ? nullptr : slot->children[0].get();
+    if (!inner) return;
+    const bool reference = inner->kind == NodeKind::ReferenceType;
+    if (slot->kind == NodeKind::QualifiedType && (reference || inner->kind == NodeKind::FunctionType)) {
+        NodePtr type = std::move(slot->children[0]);
+        slot = std::move(type);
+    } else if (slot->kind == NodeKind::ReferenceType && reference) {
+        NodePtr type = std::move(slot->children[0]);
+        if (slot->punct_id == PunctuatorId::Amp) type->punct_id = PunctuatorId::Amp;
+        slot = std::move(type);
+    }
+}
+
+bool holds_alias_template_id(const Node& n) {
+    return names_alias_template(n)
+        || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && holds_alias_template_id(*c); });
 }
 
 bool try_match_spec_list(SymbolTable& st,
@@ -1545,6 +1562,10 @@ bool try_match_spec_list(SymbolTable& st,
         out.mapping_storage.push_back(deep_copy(*t));
         return out.mapping_storage.back().get();
     };
+    // The type an argument names, `int&` for `const decltype((v))` too.
+    auto denoted = [&](const Node& a) -> NodePtr {
+        return a.kind == NodeKind::QualifiedType ? collapsed_reference_argument(a, st) : alias_reduce_hook(st)(a);
+    };
     // H3 root 1 — whether the last hop `reduce_arg_once` made was a TYPE
     // reduction (the hook, `decltype`, the alias peel) rather than a
     // value fold or the default strip; `match_at` keeps the end of the
@@ -1567,7 +1588,7 @@ bool try_match_spec_list(SymbolTable& st,
         // difference_t<V>`) went untyped. Key and pick now reduce the
         // argument through one function. Still additive: this runs
         // only after the direct match failed.
-        if (NodePtr t = alias_reduce_hook(st)(a)) {
+        if (NodePtr t = denoted(a)) {
             const Node* raw = t.get();
             out.mapping_storage.push_back(std::move(t));
             return raw;
@@ -2144,7 +2165,7 @@ bool try_match_spec_list(SymbolTable& st,
         if (a.kind == NodeKind::BuiltinType || type_names_class_directly(a)) {
             return nullptr;
         }
-        if (NodePtr t = alias_reduce_hook(st)(a)) {
+        if (NodePtr t = denoted(a)) {
             const Node* raw = t.get();
             out.mapping_storage.push_back(std::move(t));
             return raw;
@@ -2470,7 +2491,7 @@ bool try_match_spec_list(SymbolTable& st,
         slot->children[0] = std::move(reduced);
         return copy;
     };
-    auto match_at = [&](const Node& pattern, const Node& arg) -> bool {
+    auto match_type_at = [&](const Node& pattern, const Node& arg) -> bool {
         if (NodePtr merged = merge_alias_template_cv(pattern, arg)) {
             const Node* raw = merged.get();
             out.mapping_storage.push_back(std::move(merged));
@@ -2619,6 +2640,15 @@ bool try_match_spec_list(SymbolTable& st,
         return false;
     };
 
+    // The pattern `Id<const T&>` is matched as the type it stands for, `T&` ([temp.alias]/2).
+    auto match_at = [&](const Node& written, const Node& arg) -> bool {
+        if (!holds_alias_template_id(written)) return match_type_at(written, arg);
+        NodePtr pattern = deep_copy(written);
+        expand_alias_template_ids(pattern);
+        out.mapping_storage.push_back(std::move(pattern));
+        return match_type_at(*out.mapping_storage.back(), arg);
+    };
+
     // Head positions.
     for (std::size_t i = 0; i < head_count; ++i) {
         cur_param = param_at(i);
@@ -2698,30 +2728,17 @@ bool try_match_spec_list(SymbolTable& st,
                     // (Ts=int after Ts=char) clashed there and
                     // rejected the whole spec; and the pack element
                     // recorded was the raw requested arg (char*),
-                    // not the deduced pointee (char). Deduce into a
-                    // scratch map seeded with the current non-pack
-                    // bindings (cross-element consistency for any
-                    // fixed params in the pattern), then pull the
-                    // pack's element binding out.
-                    SubstitutionMap elem_map = out.spec_mapping;
-                    if (!deduce_pattern_public(elem_pattern,
-                                                *requested_args[i],
-                                                spec_tp,
-                                                elem_map,
-                                                out.mapping_storage, st.target_info(),
-                                                /*strict_partial_spec=*/true)) {
-                        return false;
-                    }
+                    // not the deduced pointee (char). The binding is taken
+                    // out of the map after each element; those of the other
+                    // parameters stay.
+                    cur_param = param_at(i);
+                    cur_at = i;
+                    if (!match_at(elem_pattern, *requested_args[i])) return false;
                     for (std::size_t p = 0; p < pack_names.size(); ++p) {
-                        const auto it_elem = elem_map.find(pack_names[p]);
-                        if (it_elem == elem_map.end()) return false;
+                        const auto it_elem = out.spec_mapping.find(pack_names[p]);
+                        if (it_elem == out.spec_mapping.end()) return false;
                         pack_elements[p].push_back(it_elem->second);
-                        elem_map.erase(it_elem);
-                    }
-                    // Non-pack params deduced inside the pattern
-                    // stay shared across elements — merge them back.
-                    for (const auto& kv : elem_map) {
-                        out.spec_mapping[kv.first] = kv.second;
+                        out.spec_mapping.erase(it_elem);
                     }
                 }
             }
