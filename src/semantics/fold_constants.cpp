@@ -136,6 +136,8 @@ FoldedValue bool_as_int(bool b) {
 IntKind promoted_ity(const target::TargetInfo& ti, const Node& t);
 const Node* nttp_param_builtin(const Node& type);
 std::int64_t narrow_to_builtin(const target::TargetInfo& ti, std::int64_t v, const Node& t);
+const Node* through_pinned_aliases(const Node* t);
+bool is_scoped_enum(const Node& ed);
 
 // Which enumerators the NAME leg folds. The KEY spelling
 // (`try_fold_constant`, run on template arguments) folds only an
@@ -510,6 +512,20 @@ std::vector<const Node*> enumerators_of(const Node& ed) {
     return es;
 }
 
+// Has the enumeration no fixed underlying type ([dcl.enum]/5)?
+bool is_unfixed_enum(const Node& ed) {
+    return !ast_helpers::enum_decl_parts(ed).base && !is_scoped_enum(ed);
+}
+
+// The fixed underlying type of an enumeration that has one: the enum-base, or
+// `int` for a scoped enumeration. None where the base is no builtin type yet.
+std::optional<IntKind> fixed_enum_kind(const Node& ed, const target::TargetInfo& ti) {
+    if (is_unfixed_enum(ed)) return std::nullopt;
+    NodePtr storage;
+    const Node* base = through_pinned_aliases(enum_underlying_type(ed, storage, ti));
+    return base ? int_kind_of(*base) : std::nullopt;
+}
+
 // The VALUES of the first `count` enumerators of one enumerator-list,
 // in declaration order, through the ONE folder ([dcl.enum]/2): an
 // enumerator WITH an initialiser has its folded value, one WITHOUT is
@@ -531,6 +547,7 @@ std::vector<FoldedValue> fold_enumerator_list(const target::TargetInfo& ti,
     const Node* decl = nullptr) {
     std::vector<FoldedValue> vals;
     vals.reserve(count);
+    const std::optional<IntKind> fixed = decl ? fixed_enum_kind(*decl, ti) : std::nullopt;
     for (std::size_t k = 0; k < count && k < es.size(); ++k) {
         FoldedValue v;
         if (prior && k < prior->size()
@@ -582,6 +599,11 @@ std::vector<FoldedValue> fold_enumerator_list(const target::TargetInfo& ti,
             }
         }
         if (v.kind != FoldedValue::Int) v = {};
+        // [dcl.enum]/5: a fixed type is the type of each enumerator, in the
+        // list as well: `enum : unsigned { a = 1, b = a - 5 > 0 }`.
+        else if (fixed)
+            v = int_of(ti, convert_to_int_kind(v.int_val, *fixed, ti),
+                       promoted_int_kind(*fixed, ti));
         vals.push_back(v);
     }
     return vals;
@@ -673,10 +695,7 @@ std::vector<FoldedValue> folded_enumerator_list(const target::TargetInfo& ti,
     std::vector<FoldedValue> vals;
     {
         Nest nest;
-        const bool unfixed = !ast_helpers::enum_decl_parts(decl).base
-            && decl.keyword_id != KeywordId::Class
-            && decl.keyword_id != KeywordId::Struct;
-        vals = fold_enumerator_list(ti, es, es.size(), 0, leg, unfixed,
+        vals = fold_enumerator_list(ti, es, es.size(), 0, leg, is_unfixed_enum(decl),
                                     prior.empty() ? nullptr : &prior, &decl);
     }
     bool complete = true;
@@ -775,10 +794,7 @@ FoldedValue fold_enumerator(const target::TargetInfo& ti, const Declaration& ed,
     // already holds as incomplete (or is folding right now) has none,
     // and asking again would refold its None entries at every read —
     // the exponential chain the memo's `none_read` exists to stop.
-    const bool fixed = ast_helpers::enum_decl_parts(*decl).base
-        || decl->keyword_id == KeywordId::Class
-        || decl->keyword_id == KeywordId::Struct;
-    if (!fixed) {
+    if (is_unfixed_enum(*decl)) {
         const auto& memo = enum_list_memo(ti, EnumLeg::Any);
         const auto it = memo.find(NodeKey(decl));
         if (it != memo.end()
@@ -1667,7 +1683,18 @@ std::optional<IntKind> prvalue_int_kind(const Node& e, const target::TargetInfo&
             if (e.kind == NodeKind::NamedCast && e.keyword_id != KeywordId::StaticCast)
                 return std::nullopt;
             if (e.children.size() != 2 || !e.children[0]) return std::nullopt;
-            const Node* t = nttp_param_builtin(*e.children[0]);
+            // `static_cast<decltype(auto(3L + 1))>(x)`
+            const Node& to = *e.children[0];
+            if (to.kind == NodeKind::DecltypeExpr && to.children.size() == 1 && to.children[0])
+                return prvalue_int_kind(*to.children[0], ti, depth + 1);
+            const Node* t = nttp_param_builtin(to);
+            return t ? int_kind_of(*t) : std::nullopt;
+        }
+        case NodeKind::CallExpr: {   // `long(3)`, `auto(3L)`
+            const Node* const to = value_category::functional_cast_target(e);
+            if (!to || e.children[1]->children.size() != 1 || !e.children[1]->children[0]) return std::nullopt;
+            if (ast_helpers::is_auto_builtin(*to)) return prvalue_int_kind(*e.children[1]->children[0], ti, depth + 1);
+            const Node* const t = nttp_param_builtin(*to);
             return t ? int_kind_of(*t) : std::nullopt;
         }
         default:
@@ -1741,14 +1768,8 @@ std::int64_t listed_enumerator_sizeof(const Node& n, const EvalCtx& ctx,
     const target::TargetInfo& ti = *ctx.ti;
     std::optional<IntKind> kind;
     const Node* ed = ctx.enum_decl;
-    if (ed && (ast_helpers::enum_decl_parts(*ed).base
-               || ed->keyword_id == KeywordId::Class
-               || ed->keyword_id == KeywordId::Struct)) {
-        // Fixed: the enum-base, or `int` for a scoped enumeration.
-        NodePtr storage;
-        const Node* base =
-            through_pinned_aliases(enum_underlying_type(*ed, storage, ti));
-        kind = base ? int_kind_of(*base) : std::nullopt;
+    if (ed && !is_unfixed_enum(*ed)) {
+        kind = fixed_enum_kind(*ed, ti);
     } else if (ed) {
         const Node* init = peel_sizeof_parens(enumerator_init(*sibs[k]));
         const FoldedValue& v = (*ctx.sibling_vals)[k];
@@ -2194,7 +2215,6 @@ bool pin_names_this_operator(const Declaration& d, const Node& expr) {
     return !op.empty() && n == op;
 }
 
-bool is_scoped_enum(const Node& ed);   // below
 
 // The innermost enclosing namespace of the declaration whose scope is `s`
 // ([basic.lookup.argdep]/3: an enumeration's associated namespace).
@@ -2681,9 +2701,12 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             }
             // #1852 — an integral prvalue operand built from literals and
             // built-in operators (`sizeof (0 ? 'a' : 1L)`): its type's size.
-            if (sz < 0 && expr.kind == NodeKind::SizeofExpr && expr.children.size() == 1
-                && expr.children[0]) {
-                if (const std::optional<IntKind> k = prvalue_int_kind(*expr.children[0], ti)) {
+            // `sizeof(decltype(e))` is `sizeof(e)`.
+            if (sz < 0 && expr.children.size() == 1 && expr.children[0]) {
+                const Node* operand = expr.children[0].get();
+                if (operand->kind == NodeKind::DecltypeExpr && operand->children.size() == 1
+                    && operand->children[0]) operand = operand->children[0].get();
+                if (const std::optional<IntKind> k = prvalue_int_kind(*operand, ti)) {
                     const target::ScalarRep rep = ti.int_rep(*k);
                     if (rep.size)
                         sz = expr.keyword_id == KeywordId::Alignof ? rep.align : rep.size;
@@ -2722,8 +2745,13 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                     ti, expr.children[0].get(), *expr.children[1], depth);
                 if (f.kind != FoldedValue::None) return f;
             }
-            const FoldedValue r = cast_to_builtin(ti, expr.children[0].get(),
-                                                  operand);
+            const Node* to = expr.children[0].get();
+            NodePtr denoted;
+            // `static_cast<decltype(3L + 1)>(x)`
+            if (to->kind == NodeKind::DecltypeExpr)
+                if (const std::optional<IntKind> k = prvalue_int_kind(expr, ti))
+                    to = (denoted = int_kind_type_node(*k, *to)).get();
+            const FoldedValue r = cast_to_builtin(ti, to, operand);
             if (r.kind != FoldedValue::None || ctx.leg != EnumLeg::Any) {
                 return r;
             }

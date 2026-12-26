@@ -43,6 +43,7 @@
 #include "semantics/scope_builder.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
+#include "semantics/type_listed_enumerators.h"
 #include "semantics/validate_aggregate_init.h"
 #include "semantics/validate_ambiguous_calls.h"
 #include "semantics/validate_scalar_conversions.h"
@@ -1605,6 +1606,7 @@ int Compiler::run_pipeline(Stage stop) {
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
+    STEP("type_listed_enumerators", type_listed_enumerators(st, *root));
     // #2599 — `int t[] = {1, 2};` is an `int[2]` to every reader from
     // here on.
     STEP("complete_array_bounds", complete_array_bounds(st, *root));

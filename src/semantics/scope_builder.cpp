@@ -7202,6 +7202,8 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     enum_type_decl = decl;
                     if (node.keyword_id == KeywordId::Class) {
                         enumerator_scope = enum_scope;
+                        // [basic.scope.enum]/1: the list is written there.
+                        st.bind_node_scope(&node, enum_scope);
                     }
                 }
             }
