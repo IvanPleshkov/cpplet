@@ -1402,8 +1402,11 @@ public:
         if (i > 0) {
             const Node* prev = peek(p, i, -1);
             if (prev && is_expr_kind(prev->kind)) return {};
+            // `template <int N = 1 + 1>` is folded later, and its `>` stands to the left.
             if (prev && prev->kind == NodeKind::TokenPunct
-                && prev->punct_id != PunctuatorId::Semicolon) return {};
+                && prev->punct_id != PunctuatorId::Semicolon
+                && !(prev->punct_id == PunctuatorId::Greater
+                     && angle::closes_template_head(p, index_alive_offset(p, i, -1)))) return {};
         }
         // `int *(&f())[3]` — ptr-operators OUTSIDE the parens belong to
         // the element type ([dcl.meaning]: `T * D1` gives D1 the type

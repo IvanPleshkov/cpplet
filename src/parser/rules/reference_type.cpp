@@ -444,6 +444,7 @@ public:
         if (!can_compose_late_type(p, peek(p, i))
             && !abstract_ptr_operator_follows(p, i)
             && !declares_range_variable(p, i)
+            && !angle::starts_template_parameter(p, i)
             && !late_template_id_starts_declaration(p, i, PunctuatorId::Amp)
             && !late_template_id_starts_declaration(p, i, PunctuatorId::LogicalAnd)) return {};
         return ReferenceTypeRule::apply(p, i);

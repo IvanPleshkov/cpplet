@@ -868,6 +868,7 @@ public:
         if (!can_compose_late_type(p, peek(p, i))
             && !left_is_new_type(p, i)
             && !abstract_ptr_operator_follows(p, i)
+            && !angle::starts_template_parameter(p, i)
             && !late_template_id_starts_declaration(p, i, PunctuatorId::Star)) return {};
         return PointerTypeRule::apply(p, i);
     }

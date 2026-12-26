@@ -69,6 +69,16 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     return m;
 }
 
+// Is `n` the type `Q::N` or `Q::template N<...>`, or a compound type of it, `Q::N*`?
+bool is_made_of_a_nested_name(const Node* n) {
+    while (n && (n->kind == NodeKind::PointerType || n->kind == NodeKind::ReferenceType
+                 || n->kind == NodeKind::QualifiedType || n->kind == NodeKind::MemberPointerType
+                 || n->kind == NodeKind::FunctionType || n->kind == NodeKind::ArrayType))
+        n = n->children.empty() ? nullptr : n->children[0].get();
+    if (n && n->kind == NodeKind::TemplateId) n = n->children.empty() ? nullptr : n->children[0].get();
+    return n && n->kind == NodeKind::QualifiedName;
+}
+
 // The parameters between the head's `<` (at `lt_idx`) and its closing
 // `>` (at `gt_idx`), shared by `template < … >` above and by a lambda's
 // template-parameter-list (`[]<int N, class... Us>`, lambda_expr.cpp,
@@ -124,10 +134,11 @@ NodePtr try_match_params(Node& p, std::size_t lt_idx, std::size_t gt_idx,
         // on the QualifiedName it left behind — taking the whole
         // template head down with it, so `f` was registered as a plain
         // non-template and every arm collapsed onto one signature.
+        // `typename enable_if<C>::type* = nullptr` is the same with a
+        // declarator, which a type rule has folded.
         if (is_kw(x, KeywordId::Typename)
             && k + 1 < gt_idx
-            && peek(p, k + 1)
-            && peek(p, k + 1)->kind == NodeKind::QualifiedName) {
+            && is_made_of_a_nested_name(peek(p, k + 1))) {
             Slot s; s.kind = Kind::NonTypeParam;
             s.type_or_inner_idx = k + 1;
             std::size_t consume = 2;

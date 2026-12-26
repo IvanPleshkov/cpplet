@@ -1,0 +1,9 @@
+template <class T, typename E<(sizeof(T) > 1)>::type* = nullptr> int a(T);
+template <class T, typename E<(sizeof(T) > 1)>::type* P> int b(T);
+template <class T, typename E<true>::type const* P = 0, class U = int> int c(T);
+template <class T, typename T::type& R = object, typename T::type** = nullptr> int d(T);
+template <class T, E_t<(sizeof(T) > 1)>* P = nullptr> int e(T);
+template <class T, E_t<(sizeof(T) > 1)>& R> int f(T);
+template <class T, typename T::template Of<int>* = nullptr> int g(T);
+template <class T, typename T::type (*F)(int) = nullptr, typename T::type T::*M = nullptr> int h(T);
+template <class T, int N = 1 + 1> char (&i(T))[N];

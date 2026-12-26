@@ -494,6 +494,9 @@ std::size_t skip_angle_span_back(const std::vector<NodePtr>& sibs,
 
 bool starts_template_parameter(const Node& p, std::size_t i) {
     const Node* prev = rules::peek_prev_alive(p, i);
+    // `typename T::type* p`; `typename T` alone is a type parameter.
+    if (rules::is_kw(prev, KeywordId::Typename) && p.children[i] && p.children[i]->kind != NodeKind::NameRef)
+        prev = rules::peek_prev_alive(p, rules::index_alive_offset(p, i, -1));
     if (!rules::is_punct(prev, PunctuatorId::Less)
         && !rules::is_punct(prev, PunctuatorId::Comma)) return false;
     const auto enclosing = find_enclosing_angle(p, i, kBackTypenameArgument);

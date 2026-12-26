@@ -1,0 +1,208 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateNonTypeParam
+        (PointerType
+          (QualifiedName
+            (TemplateId
+              (NameRef E)
+              (TemplateArgList
+                (ParenExpr
+                  (BinaryOp >
+                    (SizeofExpr
+                      (NameRef T))
+                    (IntegerLit 1)))))
+            (NameRef type)))
+        (NameRef __nttp1)
+        (NullPtrLit)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef a)
+      (ParamList
+        (ParamDecl
+          (NameRef T)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateNonTypeParam
+        (PointerType
+          (QualifiedName
+            (TemplateId
+              (NameRef E)
+              (TemplateArgList
+                (ParenExpr
+                  (BinaryOp >
+                    (SizeofExpr
+                      (NameRef T))
+                    (IntegerLit 1)))))
+            (NameRef type)))
+        (NameRef P)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef b)
+      (ParamList
+        (ParamDecl
+          (NameRef T)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateNonTypeParam
+        (PointerType
+          (QualifiedType const
+            (QualifiedName
+              (TemplateId
+                (NameRef E)
+                (TemplateArgList
+                  (BoolLit true)))
+              (NameRef type))))
+        (NameRef P)
+        (IntegerLit 0))
+      (TemplateTypeParam class
+        (NameRef U)
+        (BuiltinType int)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef c)
+      (ParamList
+        (ParamDecl
+          (NameRef T)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateNonTypeParam
+        (ReferenceType
+          (QualifiedName
+            (NameRef T)
+            (NameRef type)))
+        (NameRef R)
+        (NameRef object))
+      (TemplateNonTypeParam
+        (PointerType
+          (PointerType
+            (QualifiedName
+              (NameRef T)
+              (NameRef type))))
+        (NameRef __nttp2)
+        (NullPtrLit)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef d)
+      (ParamList
+        (ParamDecl
+          (NameRef T)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateNonTypeParam
+        (PointerType
+          (TemplateId
+            (NameRef E_t)
+            (TemplateArgList
+              (ParenExpr
+                (BinaryOp >
+                  (SizeofExpr
+                    (NameRef T))
+                  (IntegerLit 1))))))
+        (NameRef P)
+        (NullPtrLit)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef e)
+      (ParamList
+        (ParamDecl
+          (NameRef T)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateNonTypeParam
+        (ReferenceType
+          (TemplateId
+            (NameRef E_t)
+            (TemplateArgList
+              (ParenExpr
+                (BinaryOp >
+                  (SizeofExpr
+                    (NameRef T))
+                  (IntegerLit 1))))))
+        (NameRef R)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (NameRef T)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateNonTypeParam
+        (PointerType
+          (TemplateId
+            (QualifiedName
+              (NameRef T)
+              (NameRef Of))
+            (TemplateArgList
+              (BuiltinType int))))
+        (NameRef __nttp1)
+        (NullPtrLit)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef g)
+      (ParamList
+        (ParamDecl
+          (NameRef T)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateNonTypeParam
+        (PointerType
+          (FunctionType
+            (QualifiedName
+              (NameRef T)
+              (NameRef type))
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (NameRef F)
+        (NullPtrLit))
+      (TemplateNonTypeParam
+        (MemberPointerType
+          (QualifiedName
+            (NameRef T)
+            (NameRef type))
+          (NameRef T))
+        (NameRef M)
+        (NullPtrLit)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef h)
+      (ParamList
+        (ParamDecl
+          (NameRef T)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N)
+        (BinaryOp +
+          (IntegerLit 1)
+          (IntegerLit 1))))
+    (FuncDecl
+      (ReferenceType
+        (ArrayType
+          (BuiltinType char)
+          (NameRef N)))
+      (NameRef i)
+      (ParamList
+        (ParamDecl
+          (NameRef T))))))
