@@ -34,7 +34,10 @@ struct array {
     // https://en.cppreference.com/w/cpp/container/array/fill
     constexpr void fill(const T& u) { for (size_t i = 0; i < N; ++i) elems[i] = u; }
     // https://en.cppreference.com/w/cpp/container/array/swap
-    constexpr void swap(array& other) noexcept(N == 0 || is_nothrow_swappable_v<T>) { for (size_t i = 0; i < N; ++i) { auto t = elems[i]; elems[i] = other.elems[i]; other.elems[i] = t; } }
+    constexpr void swap(array& other) noexcept(N == 0 || is_nothrow_swappable_v<T>) {
+        using std::swap;
+        for (size_t i = 0; i < N; ++i) swap(elems[i], other.elems[i]);
+    }
 
     // https://en.cppreference.com/w/cpp/container/array/begin
     constexpr iterator begin() noexcept { return elems; }
@@ -173,17 +176,18 @@ template<class T, size_t N> struct tuple_size<array<T, N>> : integral_constant<s
 template<size_t I, class T, size_t N> struct tuple_element<I, array<T, N>> { using type = T; };
 
 // https://en.cppreference.com/w/cpp/container/array/to_array
+// Each element is made from the one of `a` ([array.creation]).
+template<class T, size_t N, size_t... I>
+constexpr array<remove_cv_t<T>, N> __to_array(T (&a)[N], index_sequence<I...>) { return {{a[I]...}}; }
+template<class T, size_t N, size_t... I>
+constexpr array<remove_cv_t<T>, N> __to_array(T (&&a)[N], index_sequence<I...>) { return {{static_cast<T&&>(a[I])...}}; }
 template<class T, size_t N>
 constexpr array<remove_cv_t<T>, N> to_array(T (&a)[N]) {
-    array<remove_cv_t<T>, N> out{};
-    for (size_t i = 0; i < N; ++i) out[i] = a[i];
-    return out;
+    return std::__to_array(a, make_index_sequence<N>{});
 }
 template<class T, size_t N>
 constexpr array<remove_cv_t<T>, N> to_array(T (&&a)[N]) {
-    array<remove_cv_t<T>, N> out{};
-    for (size_t i = 0; i < N; ++i) out[i] = static_cast<T&&>(a[i]);
-    return out;
+    return std::__to_array(static_cast<T (&&)[N]>(a), make_index_sequence<N>{});
 }
 
 // https://en.cppreference.com/w/cpp/utility/format/range_formatter

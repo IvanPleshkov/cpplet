@@ -1,0 +1,69 @@
+// `insert(p, x)` makes one object from `x` where it stands at the end, and moves an rvalue without
+// an object between ([sequence.reqmts]); `emplace` of the adaptors makes the element in place
+// ([queue.defn], [stack.defn]); `to_array` makes each element from its source ([array.creation]) and
+// the swap of two arrays swaps their elements ([array.special]).
+#include <array>
+#include <queue>
+#include <stack>
+#include <vector>
+
+struct T {
+    static inline int copies = 0, moves = 0, assigned = 0, live = 0;
+    int v;
+    T(int x) : v(x) { ++live; }
+    T(int x, int y) : v(x * 10 + y) { ++live; }
+    T(const T& o) : v(o.v) { ++copies; ++live; }
+    T(T&& o) : v(o.v) { o.v = -1; ++moves; ++live; }
+    T& operator=(const T& o) { v = o.v; ++copies; return *this; }
+    T& operator=(T&& o) { v = o.v; o.v = -1; ++assigned; return *this; }
+    ~T() { --live; }
+};
+bool did(int copies, int moves, int assigned) {
+    const bool r = T::copies == copies && T::moves == moves && T::assigned == assigned;
+    T::copies = T::moves = T::assigned = 0;
+    return r;
+}
+struct Pinned {
+    int v;
+    Pinned(int a, int b) : v(a + b) {}
+    Pinned(const Pinned&) = delete;
+};
+
+int main() {
+    {
+        std::vector<T> v;
+        v.reserve(8);
+        T x(5);
+        v.insert(v.end(), x);
+        if (!did(1, 0, 0) || v[0].v != 5) return 50;
+        v.insert(v.end(), T(6));
+        if (!did(0, 1, 0) || v[1].v != 6) return 51;
+        auto it = v.insert(v.begin(), static_cast<T&&>(x));   // 6 to a new place, 5, then x
+        if (!did(0, 1, 2) || it != v.begin() || v[0].v != 5 || v[1].v != 5 || v[2].v != 6 || x.v != -1) return 52;
+        v.insert(v.begin(), v[2]);                            // an element of the vector itself
+        if (v[0].v != 6 || v[3].v != 6 || v.size() != 4) return 53;
+        did(0, 0, 0);
+    }
+    if (T::live != 0) return 54;
+    {
+        std::queue<T> q;
+        std::stack<T, std::vector<T>> s;
+        if (q.emplace(1, 2).v != 12 || s.emplace(3, 4).v != 34 || !did(0, 0, 0)) return 55;
+    }
+    std::queue<Pinned> pinned;
+    if (pinned.emplace(3, 4).v != 7) return 56;
+    {
+        T from[2] = {1, 2};
+        auto a = std::to_array(from);
+        if (!did(2, 0, 0) || a[1].v != 2 || from[1].v != 2) return 57;
+        auto b = std::to_array({T(3), T(4)});
+        if (!did(0, 2, 0) || b[0].v != 3 || b.size() != 2) return 58;
+        a.swap(b);
+        if (!did(0, 2, 4) || a[0].v != 3 || b[1].v != 2) return 59;
+        swap(a, b);
+        if (!did(0, 2, 4) || a[0].v != 1) return 60;
+    }
+    constexpr auto k = std::to_array("ab");
+    static_assert(k.size() == 3 && k[1] == 'b');
+    return T::live == 0 ? 42 : 61;
+}

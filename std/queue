@@ -40,7 +40,7 @@ public:
     void push(const value_type& x) { c.push_back(x); }
     void push(value_type&& x) { c.push_back(static_cast<value_type&&>(x)); }
     template<class... Args> reference emplace(Args&&... args) {
-        c.push_back(T(static_cast<Args&&>(args)...));
+        c.emplace_back(static_cast<Args&&>(args)...);
         return c.back();
     }
     // Spec uses ranges::begin/end; ranges aren't wired so this

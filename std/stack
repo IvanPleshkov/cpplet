@@ -43,7 +43,7 @@ public:
     void push(const value_type& v) { c.push_back(v); }
     void push(value_type&& v) { c.push_back(static_cast<value_type&&>(v)); }
     template<class... Args> reference emplace(Args&&... args) {
-        c.push_back(T(static_cast<Args&&>(args)...));
+        c.emplace_back(static_cast<Args&&>(args)...);
         return c.back();
     }
     void pop() { c.pop_back(); }
