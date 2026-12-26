@@ -1,0 +1,7 @@
+<unknown>:5:43: error: a base or a member has the incomplete type 'info<Color, true>', that of the class it is in
+<unknown>:7:36: error: a base or a member has the incomplete type 'Itself<int>', that of the class it is in
+<unknown>:8:35: error: a base or a member has the incomplete type 'Holds<int>', that of the class it is in
+<unknown>:11:35: error: a base or a member has the incomplete type 'Ring1<int>', a class that contains it
+<unknown>:22:24: error: no type named 'type' in 'ms<bool>'
+<unknown>:14:32: error: a base or a member has the incomplete type 'pick<bool>', which is only declared
+<unknown>:15:39: error: a base or a member has the incomplete type 'pick<long int>', which is only declared

@@ -1,0 +1,26 @@
+// A base and a member are objects of a complete type ([class.derived.general]/2, [class.mem.general]/18): not of the class
+// that they are in, nor of a class template that is only declared.
+template <class S> struct id { using type = S; };
+template <class S, bool = __is_enum(S)> struct info { static constexpr int bits = 1; };
+template <class S> struct info<S, true> : info<typename id<S>::type> {};
+enum Color { red };
+template <class T> struct Itself : Itself<T> {};
+template <class T> struct Holds { Holds<T> h; };
+template <class T> struct Ring2;
+template <class T> struct Ring1 { Ring2<T> r[2]; };
+template <class T> struct Ring2 : Ring1<T> {};
+template <class T> struct pick;
+template <> struct pick<int> { using type = int; };
+template <class T> struct ms : pick<T> {};
+template <class T> struct Has { const pick<T> p; };
+
+int main() {
+    int bits = info<Color>::bits;
+    Itself<int> a;
+    Holds<int> h;
+    Ring1<int> r;
+    typename ms<bool>::type b = 0;
+    ms<char> m;
+    Has<long> l;
+    return 0;
+}

@@ -2,6 +2,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
+#include "semantics/aggregate.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/canonical_name.h"
 #include "semantics/constraint.h"
@@ -9,6 +10,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
+#include "semantics/specialize.h"
 #include "semantics/symbol_table.h"
 
 #include <algorithm>
@@ -18,6 +20,7 @@
 #include <string>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -34,7 +37,10 @@ public:
         if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::ConceptDecl
             || n.kind == NodeKind::RequiresExpr) return;
         if (const Scope* const own = st_.scope_for(&n)) s = own;
-        if (n.kind == NodeKind::ClassDecl) read_.insert(&n);
+        if (n.kind == NodeKind::ClassDecl) {
+            read_.insert(&n);
+            subobjects(n, s);
+        }
         declaration(n, s);
         parameters(n, s, /*by_value=*/n.kind == NodeKind::FuncDef);
         if (n.kind == NodeKind::TemplateId) arguments(n, s);
@@ -54,6 +60,64 @@ private:
     const InstanceRegistry& registry_;
     Diagnostics& diag_;
     std::unordered_set<const Node*> read_;   // the classes
+    std::unordered_set<const Node*> laid_out_;   // those whose bases and members are looked at
+    std::vector<const Node*> open_;              // the ones being looked at, the innermost last
+
+    void incomplete(const Node& type, const std::string& why) {
+        DiagnosticLocation loc;
+        loc.line = static_cast<std::uint32_t>(type.start_loc.line);
+        loc.column = static_cast<std::uint32_t>(type.start_loc.column);
+        loc.tu_index = type.tu_index;
+        std::string name;
+        if (canonical::spell(type, name, st_.target_info())) name = " '" + name + "'";
+        if (!diag_.has_error_at(loc)) diag_.error(loc, "a base or a member has the incomplete type" + name + why);
+    }
+
+    // A base and a non-static member are objects of a complete type ([class.derived.general]/2, [class.mem.general]/18):
+    // not of the class they are in, nor of one that is in it, nor of one that is only declared.
+    void subobjects(const Node& cls, const Scope* s) {
+        if (!laid_out_.insert(&cls).second) return;
+        open_.push_back(&cls);
+        for (const NodePtr& part : cls.children) {
+            if (!part) continue;
+            if (part->kind == NodeKind::BaseSpec) subobject(child_at(*part, 0), s);
+            if (part->kind != NodeKind::BaseSpecList && part->kind != NodeKind::ClassBody) continue;
+            for (const NodePtr& c : part->children) {
+                const Node* member = c.get();
+                bool is_static = false;
+                if (member && member->kind == NodeKind::DeclModifierList) {
+                    for (const NodePtr& m : member->children)
+                        is_static |= m && m->kind == NodeKind::TokenKw
+                            && (m->keyword_id == KeywordId::Static || m->keyword_id == KeywordId::Friend || m->keyword_id == KeywordId::Extern);
+                    member = member->children.empty() ? nullptr : member->children.back().get();
+                }
+                if (member && !is_static && (member->kind == NodeKind::BaseSpec || member->kind == NodeKind::VarDecl))
+                    subobject(child_at(*member, 0), s);
+            }
+        }
+        open_.pop_back();
+    }
+
+    void subobject(const Node* t, const Scope* s) {
+        for (t = peel_cv(t); t && t->kind == NodeKind::ArrayType;) t = peel_cv(child_at(*t, 0));
+        if (!t || (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName && t->kind != NodeKind::TemplateId)
+            || tree_has_dependent_name_ref(*t)) return;
+        const Declaration* const cls = class_instance_for_type(*t, st_, s, &registry_);
+        if (!cls || !cls->ast_node) return;
+        if (std::find(open_.begin(), open_.end(), cls->ast_node) != open_.end())
+            return incomplete(*t, open_.back() == cls->ast_node ? ", that of the class it is in" : ", a class that contains it");
+        if (cls->ast_node->kind == NodeKind::ClassDecl && !cls->is_template && !cls->template_decl_node) {
+            const Scope* const own = st_.scope_for(cls->ast_node);
+            if (semantics::class_body_of(cls)) return subobjects(*cls->ast_node, own ? own : s);
+            incomplete(*t, ", which is only declared");
+            return;
+        }
+        // `template <class T> struct pick;` and `struct ms : pick<T>`, where no instance is made.
+        if (t->kind != NodeKind::TemplateId || semantics::class_body_of(cls)) return;
+        const SpecMatch match = select_specialization_for_template_id(st_, *cls, *t);
+        if (!match.spec && !match.undecided && !match.constraint_undecided && !match.needs_enclosing && !match.ambiguous)
+            incomplete(*t, ", which is only declared");
+    }
 
     void parameters(const Node& n, const Scope* s, bool by_value) {
         for (const NodePtr& part : n.children) {
@@ -172,12 +236,15 @@ private:
         const Instance* const refused = !cls || cls->is_template || cls->template_decl_node
             ? (canonical::spell(*t, key, st_.target_info()) ? registry_.find(key) : nullptr) : nullptr;
         if (refused && refused->pruned && refused->tree && refused->tree->kind == NodeKind::ClassDecl) {
-            if (read_.insert(refused->tree.get()).second) members(*refused->tree, s);
+            if (!read_.insert(refused->tree.get()).second) return;
+            subobjects(*refused->tree, s);
+            members(*refused->tree, s);
             return;
         }
         if (!cls || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl || cls->is_template
             || cls->template_decl_node || !read_.insert(cls->ast_node).second) return;
         const Scope* const own = st_.scope_for(cls->ast_node);
+        subobjects(*cls->ast_node, own ? own : s);
         members(*cls->ast_node, own ? own : s);
     }
 

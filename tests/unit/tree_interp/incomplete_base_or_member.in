@@ -1,0 +1,31 @@
+// The neighbours of incomplete_base_or_member_diagnosed that are right.
+template <class S, bool = __is_enum(S)> struct info { static constexpr int bits = 40; };
+template <class S> struct info<S, true> : info<S, false> {};
+enum Color { red };
+template <class T> struct Node { T value; Node<T>* next; Node<T>& self() { return *this; } static Node<T> root; static inline int count = 0; };
+template <class T> Node<T> Node<T>::root{};
+template <class T> struct Crtp { T* down() { return static_cast<T*>(this); } int get() { T copy = *down(); return copy.v; } };
+struct Down : Crtp<Down> { int v = 1; };
+template <class T> struct Deep : Deep<T*> {};
+template <> struct Deep<int***> { int v = 1; };
+template <class T> struct Later;
+template <class T> struct Uses { Later<T> l; };
+template <class T> struct Later { int v = 3; };
+template <class T> struct pick;
+template <class T> struct ms : pick<T> {};
+template <> struct pick<char> { int v = 4; };
+template <class T> struct pick<T*> { int v = 5; };
+int named_only(ms<bool>*, Uses<ms<long>*>*) { return 1; }
+struct Outer { struct Inner { Outer* o; }; Inner i; static Outer make() { Outer o; o.i.o = nullptr; return o; } };
+
+int main() {
+    if (info<Color>::bits != 40) return 50;
+    Node<int> n{1, nullptr};
+    n.next = &n;
+    if (n.self().next->value != 1 || Node<int>::root.value != 0 || Node<int>::count != 0) return 51;
+    Down d;
+    if (d.get() != 1 || Deep<int>().v != 1 || Uses<int>().l.v != 3) return 52;
+    if (ms<char>().v != 4 || ms<int*>().v != 5 || named_only(nullptr, nullptr) != 1) return 53;
+    if (Outer::make().i.o != nullptr) return 54;
+    return 42;
+}
