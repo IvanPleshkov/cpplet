@@ -1,0 +1,68 @@
+// [temp.arg.nontype]/2: the argument converts to the type of the parameter, so
+// `V` of `template <auto V>` or `template <int (*V)(int)>` given a function
+// name is a pointer, and given an array is a pointer to its first element.
+// `decltype(V)` was the function or the array type and `sizeof(V)` the size of
+// the array: a partial specialization for pointers was not taken in silence.
+// Of a reference parameter the type is a reference ([dcl.type.decltype]/1.3).
+int w(int k) { return k + 1; }
+int quiet(int k) noexcept { return k + 2; }
+template <class T> T id(T k) { return k; }
+int a[5] = {1, 2, 3, 4, 42};
+const char text[] = "abc";
+int n = 7;
+struct S { static int s(int k) { return k + 3; } static constexpr long c[2] = {5, 6}; };
+namespace ns { int f(int k) { return k + 4; } int b[3] = {7, 8, 9}; }
+
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+template <auto V> struct Auto { using type = decltype(V); static constexpr int size = sizeof(V); };
+template <int (*V)(int)> struct Function { using type = decltype(V); };
+template <int* V> struct Pointer { using type = decltype(V); static constexpr int size = sizeof(V); };
+template <auto& V> struct Ref { using type = decltype(V); static constexpr int size = sizeof(V); };
+template <int (&V)(int)> struct Function_ref { using type = decltype(V); };
+template <decltype(auto) V> struct Decl { using type = decltype(V); };
+template <class T, T V> struct Typed { using type = decltype(V); };
+
+static_assert(same<Auto<w>::type, int (*)(int)> && same<Auto<&w>::type, int (*)(int)>);
+static_assert(same<Auto<quiet>::type, int (*)(int) noexcept> && same<Auto<id<long>>::type, long (*)(long)>);
+static_assert(same<Auto<S::s>::type, int (*)(int)> && same<Auto<ns::f>::type, int (*)(int)>);
+static_assert(same<Auto<a>::type, int*> && same<Auto<text>::type, const char*> && same<Auto<S::c>::type, const long*>);
+static_assert(same<Function<w>::type, int (*)(int)> && same<Pointer<a>::type, int*> && same<Pointer<ns::b>::type, int*>);
+static_assert(same<Ref<n>::type, int&> && same<Ref<w>::type, int (&)(int)> && same<Ref<a>::type, int (&)[5]>);
+static_assert(same<Function_ref<w>::type, int (&)(int)> && same<Decl<(n)>::type, int&> && same<Decl<&w>::type, int (*)(int)>);
+static_assert(same<Typed<int (*)(int), w>::type, int (*)(int)> && same<Typed<int&, n>::type, int&>);
+static_assert(Auto<a>::size == sizeof(int*) && Pointer<a>::size == sizeof(int*) && Ref<a>::size == sizeof(a));
+static_assert(same<Auto<w>, Auto<&w>> && same<Function<w>, Function<&w>>);   // one instance
+
+template <class T> struct Arity { static constexpr int v = 0; };
+template <class R, class... A> struct Arity<R (*)(A...)> { static constexpr int v = 1 + sizeof...(A); };
+template <auto V> struct By_base : Arity<decltype(V)> {};
+template <auto... V> constexpr int all = (Arity<decltype(V)>::v + ...);
+template <auto V> struct Tag {};
+template <auto V> int deduced(Tag<V>) { return Arity<decltype(V)>::v; }
+template <class R, class P> int by_pointer(R (*)(P)) { return 1; }
+template <class T> int by_pointer(T) { return 2; }
+template <auto V> int passes() { return by_pointer(V); }
+template <auto V> int copies() { decltype(V) p = V; auto q = V; return p(1) + q(1) + (*V)(1) + V(1); }
+template <auto V> int last() { return V[4]; }
+template <int* V> int moves() { int* p = V; ++p; return *p + (V == a) + (V + 1 == p); }
+template <auto& V> int grows() { V += 1; return V; }
+
+// The function of the parameter's type is selected from a template ([over.over]/1).
+template <class T> int twice(T k) { return k * 2; }
+template <int (*V)(int)> struct Calls { static int call() { return V(21); } };
+template <int (*V)(int)> int calls() { return V(1); }
+template <int (*V)(int)> int hands_on() { decltype(V) p = V; return Calls<V>::call() + calls<V>() + by_pointer(V) + p(2); }
+template <class T, T (*V)(T)> T of_a_type(T t) { return V(t); }
+
+int main() {
+    if (By_base<w>::v != 2 || By_base<ns::f>::v != 2 || all<w, id<char>, a> != 4) return 50;
+    if (deduced(Tag<w>{}) != 2 || passes<w>() != 1 || passes<a>() != 2) return 51;
+    if (copies<w>() != 8 || copies<S::s>() != 16 || copies<id<int>>() != 4) return 52;
+    if (moves<a>() != 4) return 53;
+    if (grows<n>() != 8 || n != 8) return 54;
+    if (Calls<twice>::call() != 42 || calls<twice>() != 2 || calls<twice<int>>() != 2) return 55;
+    if (hands_on<twice>() != 42 + 2 + 1 + 4) return 56;
+    if (of_a_type<int, twice>(4) != 8 || of_a_type<long, id>(5L) != 5) return 57;
+    return last<a>();
+}

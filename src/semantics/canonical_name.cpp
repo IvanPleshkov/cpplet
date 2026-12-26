@@ -2536,6 +2536,13 @@ bool spell_designated(const Node& arg, const Node* type, std::string& out,
         return init && spell_designated(*init, type, out, ti, depth + 1);
     }
     if (type && type->kind == NodeKind::ReferenceType) return false;
+    // `static_cast<int (*)(int)>(f)`, as `stamp_designating_argument` writes the template `f`.
+    if (type && n->kind == NodeKind::NamedCast && n->keyword_id == KeywordId::StaticCast && n->children.size() == 2) {
+        const Node* const f = ast_helpers::peel_parens(n->children[1].get());
+        const ::Declaration* const d = f && (f->kind == NodeKind::NameRef || f->kind == NodeKind::QualifiedName)
+            ? head_decl(*f) ? head_decl(*f) : f->resolved_decl : nullptr;
+        if (d && d->kind == DeclKind::Function && d->is_template) return entity(f, true);
+    }
     if (is_null_pointer_value(*n)) {
         if (!type && n->kind != NodeKind::NullPtrLit) {
             std::string name;

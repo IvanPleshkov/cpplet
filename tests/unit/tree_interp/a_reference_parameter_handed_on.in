@@ -1,0 +1,45 @@
+// [temp.arg.nontype]/3: a template whose parameter is a reference hands the
+// object on, not its value: to a class, a function, a variable and an alias
+// template, with and without parentheses, and to a parameter that takes the
+// value.
+const int c1 = 3, c2 = 3;
+
+template <const int& R> struct S {
+    static inline int n = 0;
+    static const int* at() { return &R; }
+};
+template <const int& R> const int* f() { return &R; }
+template <const int& R> const int* p = &R;
+template <const int& R> using Alias = S<R>;
+
+template <const int& R> struct Q {
+    static const int* at() { return S<R>::at(); }
+    static const int* in_parentheses() { return S<(R)>::at(); }
+    static const int* by_alias() { return Alias<R>::at(); }
+};
+template <const int& R> const int* through_a_function() { return f<R>(); }
+template <const int& R> const int* through_a_variable() { return p<R>; }
+template <const int& R> void count() { S<R>::n++; }
+
+template <int N> struct Value { static constexpr int v = N; };
+template <int N> int value() { return N; }
+template <const int& R> int as_a_value() { return Value<R>::v * 10 + value<R>() + value<R + 1>(); }
+
+template <decltype(auto) V> constexpr bool is_int = __is_same(decltype(V), const int);
+template <const int& R> bool keeps_the_reference() { return !is_int<(R)> && !is_int<R>; }
+
+int main() {
+    if (Alias<c1>::at() != &c1 || Alias<c2>::at() != &c2) return 50;
+    if (Q<c1>::at() != &c1 || Q<c2>::at() != &c2) return 51;
+    if (Q<c1>::in_parentheses() != &c1 || Q<c2>::in_parentheses() != &c2) return 52;
+    if (Q<c1>::by_alias() != &c1 || Q<c2>::by_alias() != &c2) return 53;
+    if (through_a_function<c1>() != &c1 || through_a_function<c2>() != &c2) return 54;
+    if (through_a_variable<c1>() != &c1 || through_a_variable<c2>() != &c2) return 55;
+    count<c1>();
+    count<c1>();
+    count<c2>();
+    if (S<c1>::n != 2 || S<c2>::n != 1) return 56;
+    if (as_a_value<c1>() != 37) return 57;
+    if (!keeps_the_reference<c1>()) return 58;
+    return 42;
+}

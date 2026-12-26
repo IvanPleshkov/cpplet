@@ -4214,7 +4214,7 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
     // (the pass runs over every instance body); this is the reduction
     // agreeing with it.
     std::vector<const Node*> requested_args;
-    NodePtr folded_arg_list;
+    NodePtr folded_id;
     if (head.children.size() >= 2 && head.children[1]
         && head.children[1]->kind == NodeKind::TemplateArgList) {
         const Node* arg_list = head.children[1].get();
@@ -4241,10 +4241,14 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
             // is matched by the TYPE it names, exactly as the key
             // speller spells it: reduce it first, with this same
             // reduction, then fold what the reduction substituted.
-            folded_arg_list = deep_copy(*arg_list);
-            reduce_typename_member_aliases(*folded_arg_list, st);
-            semantics::fold_template_arg_constants(*folded_arg_list, st);
-            arg_list = folded_arg_list.get();
+            // With its head: an argument for a reference is no value.
+            folded_id = std::make_unique<Node>();
+            folded_id->kind = NodeKind::Block;
+            folded_id->children.push_back(deep_copy(head));
+            Node& id = *folded_id->children[0];
+            reduce_typename_member_aliases(*id.children[1], st);
+            semantics::fold_template_arg_constants(*folded_id, st);
+            arg_list = id.children[1].get();
         }
         for (const auto& c : arg_list->children) {
             requested_args.push_back(c.get());
@@ -7838,7 +7842,74 @@ NodePtr fold_deduced_nttp_default(const Node& value, const Node& params,
 // from `mapping`), so `(Ns + ... + 0xFFFFFFFFu)` over a `unsigned long`
 // pack does not wrap at 32 bits.
 namespace {
+// [temp.arg.nontype]/2 with [conv.func] and [conv.array]: `f` and `a` given
+// for a pointer (`int (*V)(int)`, `int* V`, `auto V`) are the values `&f` and
+// `&a[0]`, so `decltype(V)` is a pointer type and `sizeof(V)` its size.
+// Given for a reference they are the objects themselves, and `decltype(V)`
+// is a reference type: `(x)`. Null for any other argument or parameter.
+NodePtr stamp_designating_argument(const Node& arg, const Node& type) {
+    const auto declaration = [](const Node& n) -> const Declaration* {
+        const Node* leaf = n.kind == NodeKind::QualifiedName && !n.children.empty() ? n.children.back().get() : &n;
+        if (leaf && leaf->kind == NodeKind::TemplateId && !leaf->children.empty()) leaf = leaf->children[0].get();
+        return leaf && leaf->resolved_decl ? leaf->resolved_decl : n.resolved_decl;
+    };
+    const Node* const name = ast_helpers::peel_parens(&arg);
+    if (!name || (name->kind != NodeKind::NameRef && name->kind != NodeKind::QualifiedName
+                  && name->kind != NodeKind::TemplateId)) return nullptr;
+    const Declaration* const of = declaration(*name);
+    if (!of || (of->kind != DeclKind::Function && (of->kind != DeclKind::Variable || of->is_template))) return nullptr;
+    const auto designated = [&](const Node* t) {
+        for (int hop = 0; t && hop < 64; ++hop) {
+            t = ast_helpers::peel_cv(t);
+            const Declaration* const d = t ? declaration(*t) : nullptr;
+            const Node* const target = d && d->ast_node ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+            if (!target) break;
+            t = target;
+        }
+        return t;
+    };
+    const Node* const to = designated(&type);
+    if (!to) return nullptr;
+    const auto wrap = [&](NodeKind kind, NodePtr inner) {
+        auto n = std::make_unique<Node>();
+        n->kind = kind;
+        n->start_loc = arg.start_loc;
+        n->end_loc = arg.end_loc;
+        n->children.push_back(std::move(inner));
+        return n;
+    };
+    // `f`, a template, for `int (*V)(int)`: the function of that type ([over.over]/1).
+    if (of->is_template && name->kind != NodeKind::TemplateId) {
+        if (to->kind != NodeKind::PointerType || tree_has_dependent_name_ref(type)) return nullptr;
+        auto selected = wrap(NodeKind::NamedCast, deep_copy(type));
+        selected->keyword_id = KeywordId::StaticCast;
+        selected->children.push_back(deep_copy(*name));
+        return selected;
+    }
+    if (to->kind == NodeKind::ReferenceType) return wrap(NodeKind::ParenExpr, deep_copy(*name));
+    const bool placeholder = (to->kind == NodeKind::BuiltinType && to->keyword_id == KeywordId::Auto)
+        || to->kind == NodeKind::ConstrainedAutoType;
+    if (!placeholder && to->kind != NodeKind::PointerType && to->kind != NodeKind::FunctionType) return nullptr;
+    NodePtr object = deep_copy(*name);
+    if (of->kind == DeclKind::Variable) {
+        const Node* const declared = of->ast_node && of->ast_node->kind == NodeKind::VarDecl
+            ? designated(ast_helpers::child_at(*of->ast_node, 0)) : nullptr;
+        if (!declared || declared->kind != NodeKind::ArrayType) return nullptr;
+        object = wrap(NodeKind::SubscriptExpr, std::move(object));
+        auto zero = std::make_unique<Node>();
+        zero->kind = NodeKind::IntegerLit;
+        zero->text = "0";
+        zero->start_loc = arg.start_loc;
+        zero->end_loc = arg.end_loc;
+        object->children.push_back(std::move(zero));
+    }
+    NodePtr address = wrap(NodeKind::UnaryOp, std::move(object));
+    address->punct_id = PunctuatorId::Amp;
+    return address;
+}
+
 NodePtr stamp_one_nttp_argument(const Node& arg, const Node& type, const target::TargetInfo& ti) {
+    if (NodePtr designating = stamp_designating_argument(arg, type)) return designating;
     if (type.kind == NodeKind::MemberPointerType
         && arg.kind == NodeKind::UnaryOp && arg.punct_id == PunctuatorId::Amp) {
         // The NTTP's declared type selects an overloaded member address.

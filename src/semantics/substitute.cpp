@@ -313,6 +313,12 @@ NodePtr written_copy(const Node& argument) {
     return copy;
 }
 
+bool names_a_function_template(const Node& n) {
+    const Node* const leaf = n.kind == NodeKind::QualifiedName && !n.children.empty() ? n.children.back().get() : &n;
+    const Declaration* const d = leaf && leaf->resolved_decl ? leaf->resolved_decl : n.resolved_decl;
+    return leaf && leaf->kind == NodeKind::NameRef && d && d->kind == DeclKind::Function && d->is_template;
+}
+
 // Local deep-copy that replaces every NameRef whose text matches
 // `var_name` with a deep-copy of `replacement`. Used by the
 // template-for pack-unroll path to splice the per-iteration
@@ -1025,13 +1031,25 @@ NodePtr walk(const Node& subtree,
         && out->children.size() >= 2
         && out->children[1]
         && out->children[1]->kind == NodeKind::TemplateArgList) {
-        for (auto& arg : out->children[1]->children) {
+        const Node* const written = subtree.kind == NodeKind::TemplateId && subtree.children.size() >= 2
+            ? subtree.children[1].get() : nullptr;
+        const bool one_by_one = written && written->children.size() == out->children[1]->children.size();
+        for (std::size_t i = 0; i < out->children[1]->children.size(); ++i) {
+            NodePtr& arg = out->children[1]->children[i];
             if (!arg) continue;
+            // `S<V>` with `V` = `static_cast<int (*)(int)>(f)`, a template `f`, is `S<f>`.
+            if (one_by_one && written->children[i] && written->children[i]->kind == NodeKind::NameRef
+                && arg->kind == NodeKind::NamedCast && arg->children.size() == 2 && arg->children[1]
+                && names_a_function_template(*arg->children[1]))
+                arg = NodePtr(std::move(arg->children[1]));
             if (arg->kind != NodeKind::BinaryOp
                 && arg->kind != NodeKind::UnaryOp
                 && arg->kind != NodeKind::ParenExpr) {
                 continue;
             }
+            // `S<R>` with `R` = `(c)` names the object for `template <const int& Q>`: which
+            // parameter it is for is not known here.
+            if (arg->kind == NodeKind::ParenExpr && semantics::names_a_variable(*arg)) continue;
             if (NodePtr folded = semantics::fold_template_arg(*arg, ti);
                 folded && folded->kind == NodeKind::IntegerLit) {
                 arg = std::move(folded);

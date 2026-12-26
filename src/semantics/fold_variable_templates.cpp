@@ -7781,6 +7781,8 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
                 // #2698 — a reference parameter's argument names an
                 // object; its value is not the argument.
                 if (tparams && nttp_param_binds_object(*tparams, i)) continue;
+                // Nor is that of `(x)` for `decltype(auto) V`.
+                if (a->kind == NodeKind::ParenExpr && template_arg_binds_object(*copy, i)) continue;
                 if (NodePtr lit = fold_template_arg(*a, *maps.ti)) {
                     a = std::move(lit);
                     any_folded = true;

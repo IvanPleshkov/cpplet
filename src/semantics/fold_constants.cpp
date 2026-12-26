@@ -3618,6 +3618,7 @@ bool nttp_param_is_reference(const Node& param) {
 namespace {
 const Declaration* variable_named_by(const Node& arg) {
     const Node* a = &arg;
+    while (a->kind == NodeKind::ParenExpr && a->children.size() == 1 && a->children[0]) a = a->children[0].get();
     if (a->kind == NodeKind::QualifiedName && !a->children.empty() && a->children.back()
         && !a->resolved_decl)
         a = a->children.back().get();
