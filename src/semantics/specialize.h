@@ -159,6 +159,18 @@ SpecMatch select_specialization(SymbolTable& st,
                                  const std::vector<const Node*>& requested_args,
                                  const EnclosingInstance& enclosing = {});
 
+// What an evaluation leaves behind for the selection of a specialization around it, beside its
+// answer. Whoever keeps an answer keeps none that ran into a `limits`, and gives the other two
+// counts again with the answer.
+struct SelectionCounts {
+    bool proofs_on = true;
+    long proof_cuts = 0;
+    long wildcards = 0;
+    long limits = 0;
+};
+SelectionCounts selection_counts();
+void repeat_selection_counts(const SelectionCounts& before, const SelectionCounts& after);
+
 // The enclosing class of the member template `primary` in the template-id
 // `head`; none when it is not named through a class, or when no
 // specialisation of `primary` reads anything of that class.

@@ -5188,7 +5188,9 @@ template <class... Values>
 void append_values(std::string& out, const Values&... values) {
     (out.append(reinterpret_cast<const char*>(&values), sizeof values), ...);
 }
-// Everything a node of an expression or of a parameter says, its place in the source included.
+}  // namespace
+
+// See constraint.h.
 void append_exact(const Node& n, std::string& out) {
     append_values(out, n.kind, n.start_loc.offset, n.start_loc.line, n.start_loc.column, n.end_loc.offset, n.tu_order,
                   n.tu_index, n.lambda_pointer_conversion, n.float_ext(), n.float_ext_sig(), n.float_ext_sig_hi(),
@@ -5221,7 +5223,6 @@ void append_exact(const Node& n, std::string& out) {
         if (c) append_exact(*c, out);
     }
 }
-}  // namespace
 
 bool expression_well_formed(const Node& expr, SymbolTable& st,
                              const Scope* scope, const Node* param_list,

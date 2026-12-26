@@ -1,0 +1,24 @@
+// An argument of an alias template is judged as it is written, in the member that is looked up and in
+// the type the alias stands for: one question, asked once for each level of `Next`.
+template <class...> using Void = void;
+template <class T, class = void> struct Traits {};
+template <class T> struct Traits<T, Void<typename T::next>> { using next = typename T::next; };
+template <class T> using Next = typename Traits<T>::next;
+
+struct End { static constexpr int value = 40; };
+template <class T> struct Link { using next = T; };
+
+template <class T> struct Wrap { using type = int; };
+template <class T, class = typename Wrap<Next<Next<Next<Next<Next<Next<Next<Next<Next<Next<Next<Next<T>>>>>>>>>>>>>::type> constexpr int reach(T) { return 2; }
+constexpr int reach(...) { return 1; }
+
+template <class T> struct Pick { static constexpr int value = 0; };
+template <class T> struct Pick<Link<T>> { static constexpr int value = Pick<T>::value + 1; };
+
+int main() {
+    using Deep = Link<Link<Link<Link<Link<Link<Link<Link<Link<Link<Link<Link<End>>>>>>>>>>>>;
+    if (reach(Deep{}) != 2) return 50;
+    if (reach(Link<End>{}) != 1) return 51;   // `End` has no `next`
+    if (Pick<Deep>::value != 12) return 52;
+    return 42;
+}

@@ -17340,6 +17340,7 @@ bool patterns_equivalent(
 
 // #3268 — see deduce.h.
 long strict_wildcard_accept_count() { return g_strict_wildcard_accepts; }
+void add_strict_wildcard_accepts(long n) { g_strict_wildcard_accepts += n; }
 
 bool deduce_pattern_public(
     const Node& pattern,

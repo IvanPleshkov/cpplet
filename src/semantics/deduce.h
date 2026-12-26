@@ -869,6 +869,7 @@ bool nttp_types_more_specialized(const Node& a_params, const Node& a_pattern,
 // that snapshots it around one match learns whether that match leaned
 // on a wildcard — i.e. is not a proof that the arguments match.
 long strict_wildcard_accept_count();
+void add_strict_wildcard_accepts(long n);
 
 // Pure pattern-deduction helper. Walks `pattern` against `arg`,
 // binding any NameRef whose text is in `type_param_names` into

@@ -8237,6 +8237,7 @@ static bool class_is_defined(const Declaration* d) {
 // Recursion bound of the default-argument leg below: a default may name
 // another class template-id whose own defaults are probed in turn.
 static thread_local int g_concrete_tid_probe_depth = 0;
+static thread_local long g_concrete_tid_probe_limits = 0;
 
 // #2641 — [temp.deduct]/8: `Tmpl<args…>::leaf` in a signature, its
 // arguments CONCRETE once the deduced ones are bound, names nothing when
@@ -8270,7 +8271,10 @@ static bool concrete_template_id_names_nothing(
         const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping,
         SymbolTable& st, const Scope* scope, bool dbg,
         const Node* param_list, bool* supplied, MemberWanted wanted = MemberWanted::Any) {
-    if (g_concrete_tid_probe_depth > 8) return false;
+    if (g_concrete_tid_probe_depth > 8) {
+        ++g_concrete_tid_probe_limits;
+        return false;
+    }
     struct DepthGuard {
         DepthGuard() { ++g_concrete_tid_probe_depth; }
         ~DepthGuard() { --g_concrete_tid_probe_depth; }
@@ -9070,12 +9074,109 @@ bool constant_operand_missing(const Node& e, const SubstitutionMap& mapping, con
     }
 }
 
+// The answers within one question that is asked from outside. A template-id is judged by its arguments
+// as they are written, by the member that is looked up in it and by the type that an alias template
+// stands for, which has the same arguments: each level of `iter_reference_t<I>` asks everything below
+// it again.
+struct SignatureAnswers {
+    struct Answer {
+        bool ill_formed;
+        bool waits, guesses;   // for a class; on an alias that is not picked for sure
+        SelectionCounts before, after;
+    };
+    std::unordered_map<std::string, Answer> known;
+    bool open = false;
+};
+static thread_local SignatureAnswers g_signature_answers;
+
+static std::string signature_question(const Node& t, const SubstitutionMap& mapping,
+                                      const SubstitutionPackMap& pack_mapping, const SymbolTable& st,
+                                      const Scope* scope, const Node* param_list, MemberWanted wanted) {
+    std::string key;
+    append_exact(t, key);
+    std::vector<std::string> bound;
+    for (const auto& [name, arg] : mapping) {
+        bound.push_back(std::string(name) + '=');
+        if (arg) append_exact(*arg, bound.back());
+    }
+    for (const auto& [name, args] : pack_mapping) {
+        bound.push_back(std::string(name) + "...");
+        for (const Node* arg : args) {
+            bound.back() += ',';
+            if (arg) append_exact(*arg, bound.back());
+        }
+    }
+    std::sort(bound.begin(), bound.end());
+    for (const std::string& b : bound) key += '|' + b;
+    key += '|';
+    if (param_list) append_exact(*param_list, key);
+    const InstanceRegistry* const made = st.instance_registry();
+    for (const std::size_t part : {reinterpret_cast<std::size_t>(scope), reinterpret_cast<std::size_t>(g_substitution_scope),
+                                   static_cast<std::size_t>(wanted), made ? made->entries().size() : 0,
+                                   static_cast<std::size_t>(g_type_trait_default_probe > 0),
+                                   static_cast<std::size_t>(g_ranker_proofs_only), static_cast<std::size_t>(g_record_unviable),
+                                   static_cast<std::size_t>(selection_counts().proofs_on)})
+        key += '|' + std::to_string(part);
+    return key;
+}
+
+static bool judge_signature_type(const Node& t, const SubstitutionMap& mapping,
+                                 const SubstitutionPackMap& pack_mapping, SymbolTable& st,
+                                 const Scope* scope, const Node* param_list, MemberWanted wanted);
+
 bool signature_type_prunes(const Node& t,
                            const SubstitutionMap& mapping,
                            const SubstitutionPackMap& pack_mapping,
                            SymbolTable& st,
                            const Scope* scope,
                            const Node* param_list, MemberWanted wanted) {
+    const auto judge = [&] { return judge_signature_type(t, mapping, pack_mapping, st, scope, param_list, wanted); };
+    if (t.children.empty()) return judge();
+    SignatureAnswers& answers = g_signature_answers;
+    const bool outermost = !answers.open;
+    struct Open {
+        SignatureAnswers* of;
+        ~Open() { if (of) *of = SignatureAnswers{}; }
+    } const closes{outermost ? &answers : nullptr};
+    answers.open = true;
+    const std::string key = signature_question(t, mapping, pack_mapping, st, scope, param_list, wanted);
+    if (const auto hit = answers.known.find(key); hit != answers.known.end()) {
+        // CPPLET_INFER_MEMO_VERIFY=1 — see deduce.h.
+        static const bool verify = [] {
+            const char* const e = std::getenv("CPPLET_INFER_MEMO_VERIFY");
+            return e && *e == '1';
+        }();
+        const SignatureAnswers::Answer answer = hit->second;
+        if (verify && judge() != answer.ill_formed) {
+            std::fprintf(stderr, "internal error: the known answer about a signature differs at %u:%u\n",
+                         t.start_loc.line, t.start_loc.column);
+            std::abort();
+        }
+        if (!verify) {
+            repeat_selection_counts(answer.before, answer.after);
+            if (answer.waits) note_class_request_waited_for();
+            if (answer.guesses) note_undecided_alias_pick();
+        }
+        return answer.ill_formed;
+    }
+    const auto cut_short = [] {
+        return cut_evaluation_count() + g_concrete_tid_probe_limits + selection_counts().limits;
+    };
+    const long cuts = cut_short(), waits = class_requests_waited_for(), guesses = undecided_alias_pick_count();
+    const SelectionCounts before = selection_counts();
+    const bool ill_formed = judge();
+    if (cut_short() == cuts)
+        answers.known.emplace(key, SignatureAnswers::Answer{ill_formed, class_requests_waited_for() != waits,
+                                                            undecided_alias_pick_count() != guesses, before, selection_counts()});
+    return ill_formed;
+}
+
+static bool judge_signature_type(const Node& t,
+                                 const SubstitutionMap& mapping,
+                                 const SubstitutionPackMap& pack_mapping,
+                                 SymbolTable& st,
+                                 const Scope* scope,
+                                 const Node* param_list, MemberWanted wanted) {
     if (compound_type_cannot_be_formed(t, mapping, pack_mapping, st, scope)) return true;
     switch (t.kind) {
         case NodeKind::QualifiedName: {

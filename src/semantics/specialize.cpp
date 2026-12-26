@@ -62,6 +62,7 @@ const bool g_dbg_spec = std::getenv("CPPLET_DBG_SFINAE") != nullptr;
 // counts the candidates they removed.
 bool g_member_alias_proofs_on = true;
 long g_member_alias_proof_cuts = 0;
+long g_viability_limits = 0;
 bool member_alias_proof_cut() {
     ++g_member_alias_proof_cuts;
     return false;
@@ -3115,7 +3116,9 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& primary, const D
     // substitute; a self-referential constraint (a trait whose own
     // partial specialisation is constrained by itself) is ill-formed and
     // must not recurse without bound.
-    if (spec.template_decl_node == nullptr || g_spec_viability_depth > 8) {
+    if (spec.template_decl_node == nullptr) return true;
+    if (g_spec_viability_depth > 8) {
+        ++g_viability_limits;
         return true;
     }
     if (mapping_has_dependent_binding(m)) return true;
@@ -5480,4 +5483,13 @@ bool is_constructor_specialization(const Node& template_decl) {
     const Node* w = template_decl.kind == NodeKind::TemplateDecl ? template_wrapped_decl(template_decl) : nullptr;
     return w && (w->kind == NodeKind::CtorDef || w->kind == NodeKind::CtorDecl) && !w->children.empty()
         && w->children[0] && w->children[0]->kind == NodeKind::TemplateId;
+}
+
+// See specialize.h.
+SelectionCounts selection_counts() {
+    return {g_member_alias_proofs_on, g_member_alias_proof_cuts, strict_wildcard_accept_count(), g_viability_limits};
+}
+void repeat_selection_counts(const SelectionCounts& before, const SelectionCounts& after) {
+    g_member_alias_proof_cuts += after.proof_cuts - before.proof_cuts;
+    add_strict_wildcard_accepts(after.wildcards - before.wildcards);
 }

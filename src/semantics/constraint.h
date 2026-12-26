@@ -146,6 +146,10 @@ ConstraintResult evaluate_associated_constraints(
 // kept until a class or function is instantiated or the next pass begins.
 void clear_satisfaction_cache();
 
+// Adds to `out` everything that the tree `n` of a type or an expression says, its places in the
+// source included: trees with one text are the same question.
+void append_exact(const Node& n, std::string& out);
+
 // An evaluation that needed its own result was cut short: what is
 // being computed around it is no answer to keep.
 void note_cut_evaluation();
