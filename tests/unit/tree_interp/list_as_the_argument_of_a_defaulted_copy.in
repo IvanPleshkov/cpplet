@@ -1,0 +1,50 @@
+// The argument of the constructor in `new T({x})`, `: m({x})` and `T{{x}}` is the list `{x}`: a constructor
+// template deduces nothing from it, and the defaulted copy constructor takes it.
+int templates;
+struct T {
+    int v;
+    T(int a) : v(a) {}
+    T(const T&) = default;
+    template <class U> T(U&&) : v(9) { ++templates; }
+};
+struct D : T { int more; D(int a) : T(a), more(1) {} };
+struct Counted {
+    int v; int copies = 0;
+    Counted(int a) : v(a) {}
+    Counted(const Counted& o) : v(o.v), copies(o.copies + 1) {}
+    template <class U> Counted(U&&) : v(9) { ++templates; }
+};
+struct Parens { T m; int n; Parens(T& x) : m({x}), n(1) {} };
+struct Braces { T m; int n; Braces(T& x) : m{{x}}, n(1) {} };
+struct Base : T { Base(T& x) : T({x}) {} Base(T& x, int) : T{{x}} {} };
+struct Array { T a[2]; Array(T& x) : a{{{x}}, {{x}}} {} };
+struct Again : T { Again(T& x) : T(x) {} };
+T made(T& x) { return {{x}}; }
+T made_of_const(const T& x) { return {{x}}; }
+int taken(T t) { return t.v; }
+alignas(T) unsigned char storage[sizeof(T)];
+void* operator new(__SIZE_TYPE__, unsigned char* p) noexcept { return p; }
+int main() {
+    T x(3); const T cx(4); D d(5);
+    T* p = new T({x}); if (p->v != 3 || templates) return 50; delete p;
+    p = new T{{x}}; if (p->v != 3 || templates) return 51; delete p;
+    p = new T({cx}); if (p->v != 4 || templates) return 52; delete p;
+    p = new T({static_cast<T&&>(x)}); if (p->v != 3 || templates) return 53; delete p;
+    p = new T({d}); if (p->v != 5 || templates) return 54; delete p;
+    p = new (storage) T({x}); if (p->v != 3 || templates) return 55;
+    p = new (storage) T{{cx}}; if (p->v != 4 || templates) return 56;
+    if (Parens(x).m.v != 3 || Parens(x).n != 1 || templates) return 57;
+    if (Braces(x).m.v != 3 || Braces(x).n != 1 || templates) return 58;
+    if (Base(x).v != 3 || Base(x, 1).v != 3 || templates) return 59;
+    if (made(x).v != 3 || made_of_const(cx).v != 4 || templates) return 60;
+    if (T{{x}}.v != 3 || T{{cx}}.v != 4 || T{{static_cast<T&&>(x)}}.v != 3 || templates) return 61;
+    if (taken({{static_cast<const T&&>(cx)}}) != 4 || taken({{cx}}) != 4 || templates) return 62;
+    T y{{static_cast<T&&>(x)}}; if (y.v != 3 || templates) return 63;
+    T z({static_cast<const T&&>(cx)}); if (z.v != 4 || templates) return 64;
+    if (Array(x).a[0].v != 3 || Array(x).a[1].v != 3 || templates) return 65;
+    Counted c(6); Counted* q = new Counted({c}); if (q->v != 6 || q->copies != 1 || templates) return 66; delete q;
+    q = new Counted{{c}}; if (q->v != 6 || q->copies != 1 || templates) return 67; delete q;
+    if (Again(x).v != 9 || templates != 1) return 68;   // the object itself: `U` is `T&`
+    p = new T(x); if (p->v != 9 || templates != 2) return 69; delete p;
+    return 42;
+}

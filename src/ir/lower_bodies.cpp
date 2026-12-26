@@ -1256,11 +1256,14 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                                *delegating_mi, ConvInit::Direct,
                                arg_asts[0])))) {
                 TypePtr self_t = module_->types.struct_of(cls);
+                const Node& source = source_of_argument(
+                    *arg_asts[0], delegating_mi->children.size() > 1 && delegating_mi->children[1]
+                                      ? *delegating_mi->children[1] : *arg_asts[0]);
                 IrNodePtr rhs =
-                    own_into(std::move(arg_irs[0]), self_t, *arg_asts[0],
+                    own_into(std::move(arg_irs[0]), self_t, source,
                              ConsumerKind::AssignRhs,
                              SlotPolicy::ConsumerOwns)
-                        .as_value(*this, *arg_asts[0]);
+                        .as_value(*this, source);
                 auto this_ref = make_node(IrKind::VarRef, *delegating_mi);
                 this_ref->var_ref = this_param;
                 this_ref->type = this_param->type;
@@ -2568,9 +2571,9 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     // `*c` fallback is defensive only: this branch runs
                     // under `arg_irs.size() == 1`, and `arg_asts` is
                     // filled in the same loop iteration as `arg_irs`.
-                    const Node& init_src =
-                        arg_asts.size() == 1 && arg_asts[0] ? *arg_asts[0]
-                                                            : *c;
+                    const Node& init_src = arg_asts.size() == 1 && arg_asts[0]
+                        ? source_of_argument(*arg_asts[0], c->children.size() > 1 && c->children[1] ? *c->children[1] : *c)
+                        : *c;
                     IrNodePtr rhs =
                         own_into(std::move(arg_irs[0]), field_type, init_src,
                                  ConsumerKind::AssignRhs,

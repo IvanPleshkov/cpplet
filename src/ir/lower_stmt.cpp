@@ -5750,7 +5750,7 @@ IrNodePtr Lowerer::lower_object_in_list(const Node& list, TypePtr elem) {
     TypePtr xt = x ? x->type : nullptr;
     if (xt && xt->kind == TypeKind::Reference) xt = xt->pointee;
     if (!xt || xt->kind != TypeKind::Struct || xt->class_def != elem->class_def) return nullptr;
-    return own_converted_aggregate_element(std::move(x), elem, *only);
+    return own_converted_aggregate_element(std::move(x), elem, source_of_argument(*only, list));
 }
 
 IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,

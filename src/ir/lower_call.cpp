@@ -1637,7 +1637,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     // closure (`__lambda_0_0`) as much as the primary.
                     auto init_rv = own_new_init(
                         std::move(arg_irs[0]), pointee,
-                        !arg_asts.empty() && arg_asts[0] ? *arg_asts[0] : n);
+                        !arg_asts.empty() && arg_asts[0] ? source_of_argument(*arg_asts[0], *args_holder) : n);
                     return placement_store(std::move(init_rv));
                 }
             }
@@ -1727,7 +1727,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                        arg_asts.size() == 1 ? arg_asts[0] : nullptr)) {
                 auto init_rv = own_new_init(
                     std::move(arg_irs[0]), pointee,
-                    !arg_asts.empty() && arg_asts[0] ? *arg_asts[0] : n);
+                    !arg_asts.empty() && arg_asts[0] ? source_of_argument(*arg_asts[0], *args_holder) : n);
                 return placement_store(std::move(init_rv));
             }
             // #3230 — the PARENTHESISED form of an aggregate, C++20
@@ -2646,7 +2646,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     // funnel-issued, never `to_rvalue`'s image.
                     out->children.push_back(own_new_init(
                         std::move(arg_irs[0]), pointee,
-                        !arg_asts.empty() && arg_asts[0] ? *arg_asts[0] : n));
+                        !arg_asts.empty() && arg_asts[0] ? source_of_argument(*arg_asts[0], *args_holder) : n));
                     return apply_class_operator_new(std::move(out), n);
                 }
             }
@@ -2666,7 +2666,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 out->class_ref = cls;
                 out->children.push_back(own_new_init(
                     std::move(arg_irs[0]), pointee,
-                    !arg_asts.empty() && arg_asts[0] ? *arg_asts[0] : n));
+                    !arg_asts.empty() && arg_asts[0] ? source_of_argument(*arg_asts[0], *args_holder) : n));
                 return apply_class_operator_new(std::move(out), n);
             }
             // #118 — aggregate brace-init `new T{1, 2}` with no

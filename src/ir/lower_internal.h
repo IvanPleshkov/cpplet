@@ -441,6 +441,11 @@ bool default_initializer_names_this(const Class* c, int depth = 0);
 // constructor to ask ([dcl.init.list]/3.4): more than one clause, a designator,
 // a nested list (#3304)? A lone expression may be a whole object (/3.2).
 bool list_is_aggregate_elements(const Class* cls, const Node& list);
+// The source that the ownership funnel gets for `arg`, the only argument in `holder`: with `T({x})` and
+// `T{{x}}` the holder, for the constructor is called with the list and not with `x`.
+inline const Node& source_of_argument(const Node& arg, const Node& holder) {
+    return arg.kind == NodeKind::InitList ? holder : arg;
+}
 // Whether `n` names the variable `v`.
 bool ir_uses_var(const IrNode& n, const Variable* v);
 // `c ? W{D{1}, D{2}}.a : D{3}` copies the member into the conditional's

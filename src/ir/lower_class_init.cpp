@@ -1229,9 +1229,10 @@ const Node* Lowerer::list_init_whole_object(const Node& init_list, Class* cls,
         ++live;
         only = e.get();
     }
-    if (live != 1 || !only || only->kind == NodeKind::InitList
-        || only->kind == NodeKind::DesignatedInit)
-        return nullptr;
+    if (live != 1 || !only || only->kind == NodeKind::DesignatedInit) return nullptr;
+    // `T{{x}}` calls a constructor with the list `{x}` ([dcl.init.list]/3.7).
+    if (only->kind == NodeKind::InitList)
+        return !cls->is_aggregate() && list_init_whole_object(*only, cls, out) ? &init_list : nullptr;
     // A probe until it matches: a class temporary the element
     // materialises must not stay registered for a destruction no
     // surviving IR constructs (#1012).
