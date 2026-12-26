@@ -1,0 +1,60 @@
+// The type of `auto t = q::make();` is the class that `make` names in its own scope ([dcl.spec.auto]):
+// a member template of it is found though the name means nothing, or something else, at the call. 42 = passed.
+template <class T> struct Other { template <class G> int g(G) { return -1; } };
+struct Same { template <class G> int g(G) { return -1; } };
+
+namespace q {
+struct S { int v; template <class G> G g(G k) const { return k + v; } };
+struct Same { template <class G> G g(G k) const { return k + 2; } };
+template <class T> struct O {
+    T v;
+    template <class G> int g(G k) const { return v + k + sizeof(G); }
+    template <class F> auto map(F f) const { return O<decltype(f(v))>{f(v)}; }
+    template <int N> int add() const { return v + N; }
+};
+template <class T> struct Other { T v; template <class G> int g(G k) const { return v + k; } };
+S plain() { return {5}; }
+Same same() { return {}; }
+O<long> written() { return {5}; }
+auto deduced() { return O<long>{6}; }
+template <class T> O<T> made(T t) { return {t}; }
+template <class T> auto auto_made(T t) { return O<T>{t}; }
+template <class T> Other<T> other(T t) { return {t}; }
+struct Factory { template <class T> static O<T> make(T t) { return {t}; } O<S*> none() const { return {nullptr}; } };
+namespace inner { S deeper() { return {8}; } }
+}
+
+template <class T> int in_template(T t) {
+    auto o = q::made(t);
+    return o.g('\1') + o.template add<3>();
+}
+
+int main() {
+    auto s = q::plain();
+    if (s.g(1) != 6 || q::plain().g(2L) != 7) return 50;
+    auto w = q::written();
+    if (w.g(1) != 10 || w.add<4>() != 9) return 51;
+    auto d = q::deduced();
+    if (d.g(1) != 11 || d.g('\1') != 8) return 52;
+    auto m = q::made(7L);
+    if (m.g(1) != 12 || q::made(7).g(1) != 12) return 53;
+    auto a = q::auto_made(8);
+    if (a.g(1) != 13) return 54;
+    auto one = m.map([](long k) { return static_cast<char>(k + 1); });
+    auto two = one.map([](char k) { return k * 2; });
+    if (sizeof(one.v) != 1 || two.v != 16 || two.g(1) != 21) return 55;
+    auto o = q::other(9);
+    if (o.g(1) != 10 || q::same().g(1) != 3) return 56;
+    auto e = q::same();
+    if (e.g(1) != 3) return 57;
+    auto f = q::Factory::make(3);
+    const auto& r = f;
+    auto* p = &f;
+    if (f.g(1) != 8 || r.g(1) != 8 || p->g(1) != 8) return 58;
+    auto n = q::inner::deeper();
+    if (n.g(1) != 9) return 59;
+    if (in_template(4) != 13) return 60;
+    auto lambda = [](auto k) { auto x = q::made(k); return x.g(1); };
+    if (lambda(2) != 7) return 61;
+    return 42;
+}

@@ -18789,7 +18789,17 @@ void resolve_member_call(SymbolTable& st,
         // either side is 0, so single-TU runs are byte-identical.
         class_req.tu = base_p->tu_index;
         LookupResult class_res = lookup(st, class_req);
-        if (!class_res.found_any() || class_res.is_ambiguous) return;
+        if (!class_res.found_any()) {
+            // `auto t = q::make();` has the type that `make` returns, `S` or
+            // `O<long>` as it is written there: here the name finds nothing, and
+            // means what it was bound to.
+            const Node* const head = base_p->kind == NodeKind::TemplateId ? base_p->children[0].get() : base_p;
+            const Declaration* const bound = head->kind == NodeKind::NameRef ? head->resolved_decl : nullptr;
+            if (!bound || bound->kind != DeclKind::Type || bound->is_dependent || !bound->introduced_scope) return;
+            class_d = bound;
+            break;
+        }
+        if (class_res.is_ambiguous) return;
         // Pick the first DeclKind::Type candidate. cpplet's `lookup`
         // surfaces both the canonical Declaration and a "bare-name
         // alias" pointing at the same underlying template — accepting
