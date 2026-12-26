@@ -1,0 +1,59 @@
+// [temp.deduct.call]/3, [over.ics.user]: a function given where a class with a constructor template is wanted.
+// `T&&` and `const T&` bind the function itself, `T` takes a pointer to it.
+#include <initializer_list>
+int f0(int a) { return a + 1; }
+void f1() {}
+template <class T> struct Kind { static constexpr int value = 0; };
+template <class T> struct Kind<T*> { static constexpr int value = 1; };
+template <class T> struct Kind<T&> { static constexpr int value = 2; };
+
+struct Forward { int n; template <class T> Forward(T&& f) : n(f(1) * 10 + Kind<T>::value) {} };
+struct Value { int n; template <class T> Value(T f) : n(f(2) * 10 + Kind<T>::value) {} };
+struct Const { int n; template <class T> Const(const T& f) : n(f(3) * 10 + Kind<T>::value) {} };
+struct Pack { int n; template <class... T> Pack(T&&...) : n(sizeof...(T)) {} };
+struct Pointer { int n; Pointer(int (*f)(int)) : n(f(4)) {} template <class T> Pointer(T, int) : n(1) {} };
+struct Both { int n; Both(void (*)()) : n(1) {} template <class T> Both(T&&) : n(2) {} };
+
+int forward(const Forward& a) { return a.n; }
+int value(Value a) { return a.n; }
+int constant(const Const& a) { return a.n; }
+int pack(Pack&& a) { return a.n; }
+int pointer(Pointer a) { return a.n; }
+int both(const Both& a) { return a.n; }
+Forward make() { return f0; }
+
+template <class C> struct List {
+    int n = 0;
+    List(std::initializer_list<C> l) { for (const C& c : l) n = n * 100 + c.n; }
+};
+struct Holder { Forward f; Pack p; };
+
+int main() {
+    if (forward(f0) != 22) return 50;
+    if (value(f0) != 31) return 51;
+    if (constant(f0) != 40) return 52;
+    if (pack(f0) != 1) return 53;
+    if (pointer(f0) != 5) return 54;
+    if (both(f0) != 2) return 55;
+    if (both(f1) != 1) return 56;
+    if (make().n != 22) return 57;
+    List<Forward> a{f0, f0};
+    if (a.n != 2222) return 58;
+    List<Pack> b{f0, 1.5};
+    if (b.n != 101) return 59;
+    Holder c{f0, f0};
+    if (c.f.n != 22 || c.p.n != 1) return 60;
+    if (forward(&f0) != 21) return 61;
+    int (&r)(int) = f0;
+    if (forward(r) != 22) return 62;
+    int (*p)(int) = f0;
+    if (forward(p) != 22) return 63;
+    Forward d = f0;
+    if (d.n != 22) return 64;
+    d = f0;
+    if (d.n != 22) return 65;
+    if (forward(*p) != 22) return 66;
+    const Forward& e = f0;
+    if (e.n != 22) return 67;
+    return 42;
+}
