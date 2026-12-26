@@ -949,8 +949,19 @@ private:
         return bases_read(s) && !semantics::class_is_polymorphic(*s.named, st_, waits_);
     }
 
+    // `__builtin_bit_cast(target, from)` ([bit.cast]/1): two trivially copyable types of one size.
+    bool bit_cast_refused(const Node& target, const TypeView& from) {
+        if (view(target).kind == Kind::Unknown || from.kind == Kind::Unknown || !from.core) return false;
+        const std::int64_t to_size = semantics::ast_sizeof(target, st_, scope_);
+        const std::int64_t size = semantics::ast_sizeof(*from.core, st_, scope_);
+        return (to_size > 0 && size > 0 && to_size != size)
+            || semantics::type_trivially_copyable(target, st_, scope_) == false
+            || semantics::type_trivially_copyable(*from.core, st_, scope_) == false;
+    }
+
     bool named_cast_refused(const Node& e) {
         const Operand from = operand(*e.children[1]);
+        if (e.int_value == 1) return from.type && bit_cast_refused(*e.children[0], from.view);   // intrinsics.cpp
         switch (e.keyword_id) {
         case KeywordId::StaticCast: return static_cast_refused(*e.children[0], from);
         case KeywordId::ConstCast: return const_cast_refused(*e.children[0], from);

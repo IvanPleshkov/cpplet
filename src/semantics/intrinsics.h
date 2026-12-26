@@ -146,6 +146,10 @@ std::optional<bool> enum_values_fit_resolved(const Declaration& ed,
 // Is this the last fold of the pipeline? What it cannot read stays unread.
 bool in_final_fold();
 
+// Is `type`, a scalar, a class or an array of them, trivially copyable ([basic.types.general]/9)? Null where a class
+// is not known yet.
+std::optional<bool> type_trivially_copyable(const Node& type, SymbolTable& st, const Scope* scope);
+
 // Is the destructor of `type` accessible from everywhere and not deleted ([class.dtor]), and,
 // with `nothrow`, known not to throw? True for a scalar; null where the class is not known yet.
 // `waits` is set when a base or a member is not known yet, which then counts as one that is.

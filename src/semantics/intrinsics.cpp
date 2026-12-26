@@ -1883,6 +1883,9 @@ std::optional<bool> dtor_trivial(const Node& type, SymbolTable& st, const Scope*
     return state.operations[static_cast<std::size_t>(CopyOperation::Dtor)].front().trivial;
 }
 
+}  // namespace
+
+// See intrinsics.h.
 std::optional<bool> type_trivially_copyable(const Node& type, SymbolTable& st, const Scope* scope) {
     const Node* t = &type;
     for (int hops = 0; t && hops < 32; ++hops) {
@@ -1915,6 +1918,8 @@ std::optional<bool> type_trivially_copyable(const Node& type, SymbolTable& st, c
     }
     return eligible;
 }
+
+namespace {
 
 // #2892 — [meta.unary.prop] `is_nothrow_destructible<T>`:
 // is_destructible_v<T> and `noexcept(declval<T&>().~T())`. A reference

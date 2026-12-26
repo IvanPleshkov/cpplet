@@ -1,0 +1,35 @@
+// [bit.cast]: `__builtin_bit_cast(To, from)` is no reinterpret_cast: a class, a floating type and an array inside
+// of a class can be its target.
+#include <bit>
+#include <type_traits>
+
+struct Pair { short a, b; };
+struct Bytes { unsigned char v[4]; };
+enum class Colour : int { Red = 7 };
+
+template <class To, class From> concept Castable = requires(const From& f) { __builtin_bit_cast(To, f); };
+template <class To, class From> concept By_name = requires(const From& f) { std::bit_cast<To>(f); };
+
+template <class To, class From> To through(const From& f) {
+    if constexpr (requires { __builtin_bit_cast(To, f); }) return __builtin_bit_cast(To, f);
+    else return To{};
+}
+
+int main() {
+    if (!Castable<int, float>) return 50;
+    if (!Castable<float, int>) return 51;
+    if (!Castable<Pair, int>) return 52;
+    if (!Castable<int, Pair>) return 53;
+    if (!Castable<Bytes, float>) return 54;
+    if (!Castable<Bytes, Pair>) return 55;
+    if (!Castable<Colour, unsigned>) return 56;
+    if (!Castable<unsigned, Colour>) return 57;
+    if (!By_name<unsigned, float>) return 58;
+    if (!By_name<Pair, Bytes>) return 59;
+    if (!std::is_same_v<decltype(__builtin_bit_cast(Pair, 1)), Pair>) return 61;
+    if (through<unsigned>(1.0f) != 0x3f800000u) return 62;
+    if (through<Pair>(0x00020001).a != 1 || through<Pair>(0x00020001).b != 2) return 63;
+    if (through<Colour>(7) != Colour::Red) return 64;
+    if (through<Bytes>(0x01010101).v[3] != 1) return 65;
+    return 42;
+}
