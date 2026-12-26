@@ -1,0 +1,56 @@
+// [except.spec]/6: `x = y` may throw as the operator it selects may. `x = 1` with a declared
+// `operator=(int)`; `x = x` the implicit operator, though the declared one is reached through a
+// conversion of `x`; and the implicit one as the operators of the bases and members ([except.spec]/7).
+template <class T> T&& dv() noexcept;
+
+struct Loud { Loud& operator=(int) { return *this; } };
+struct Quiet { Quiet& operator=(int) noexcept { return *this; } };
+struct Number {
+    Number& operator=(int) { return *this; }
+    operator int() const { return 1; }
+};
+struct Templated { template <class T> Templated& operator=(T) noexcept(sizeof(T) == 4) { return *this; } };
+template <class T> struct Box { Box& operator=(T) { return *this; } };
+
+struct Copy { Copy& operator=(const Copy&) { return *this; } };
+struct QuietCopy { QuietCopy& operator=(const QuietCopy&) noexcept { return *this; } };
+struct Holds { Copy a; };
+struct QuietHolds { QuietCopy a; };
+struct Derives : Copy {};
+template <class T> struct Made { Made() = default; T t; };
+struct Protected {
+    Protected& operator=(const Protected&) { return *this; }
+protected:
+    Protected() noexcept {}
+};
+template <class T> struct Conditional {
+    Conditional& operator=(const Conditional&) noexcept(noexcept(dv<T&>() = dv<const T&>())) { return *this; }
+};
+
+template <class T, class U> constexpr bool N = noexcept(dv<T>() = dv<U>());
+
+Loud loud;
+Quiet quiet;
+Number number;
+Templated templated;
+Box<int> box;
+
+int main() {
+    // The declared operator, for a value of no class.
+    if (noexcept(loud = 1) || noexcept(loud = 'a') || N<Loud&, int>) return 50;
+    if (!noexcept(quiet = 1) || !N<Quiet&, long>) return 51;
+    if (noexcept(loud.operator=(1)) || !noexcept(quiet.operator=(1))) return 52;
+    if (noexcept(number = 1) || noexcept(box = 1)) return 53;
+    if (!noexcept(templated = 1) || noexcept(templated = 'a')) return 54;
+    // The implicit operator takes the object itself.
+    if (!noexcept(loud = loud) || !noexcept(box = box)) return 55;
+    if (!noexcept(number = number) || !N<Number&, Number&> || !N<Number&, Number>) return 56;
+    if (!noexcept(Conditional<Number>() = dv<Conditional<Number>&>())) return 57;
+    // As those of its bases and members.
+    if (N<Holds&, Holds> || N<Holds&, Holds&> || N<Holds&, const Holds&> || N<Derives&, Derives>) return 58;
+    if (!N<QuietHolds&, QuietHolds> || !N<QuietHolds&, QuietHolds&>) return 59;
+    if (N<Made<Copy>&, Made<Copy>> || N<Made<Protected>&, Made<Protected>>) return 60;
+    if (!N<Made<QuietCopy>&, Made<QuietCopy>&>) return 61;
+    if (N<Conditional<Copy>&, Conditional<Copy>&> || !N<Conditional<QuietCopy>&, Conditional<QuietCopy>&>) return 62;
+    return 42;
+}

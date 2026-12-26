@@ -37309,6 +37309,14 @@ ImplicitAssignmentPick select_implicit_assignment(const Node& expr,
     return pick_implicit_assignment_among(expr, selected, st, scope);
 }
 
+static NodePtr lvalue_reference_to(NodePtr type) {
+    auto ref = std::make_unique<Node>();
+    ref->kind = NodeKind::ReferenceType;
+    ref->punct_id = PunctuatorId::Amp;
+    ref->children.push_back(std::move(type));
+    return ref;
+}
+
 bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope,
                                  const Scope* access_from, bool throwing) {
     if (expr.kind != NodeKind::BinaryOp || expr.punct_id != PunctuatorId::Assign
@@ -37331,20 +37339,31 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     const auto implicit = selected || probe.undecided || probe.ambiguous
         ? pick_implicit_assignment(expr, selected, st, scope)
         : pick_implicit_assignment_among(expr, nullptr, st, scope);
-    if (implicit.kind != ImplicitAssignmentPick::None) return !throwing && implicit.is_deleted;
+    if (implicit.kind != ImplicitAssignmentPick::None && (!throwing || implicit.is_deleted))
+        return !throwing && implicit.is_deleted;
     if (!implicit.known && selected && selected->is_template
         && class_decl_for_type(*rhs, st, scope, st.instance_registry()) == target)
         return false; // Implicit candidates are outside this proof's supported model.
-    return selected && (deleted_or_inaccessible(selected, access_from, nullptr, st)
-                        || (throwing && implicit.known && declared_throwing(*selected, st, nullptr)));
-}
-
-static NodePtr lvalue_reference_to(NodePtr type) {
-    auto ref = std::make_unique<Node>();
-    ref->kind = NodeKind::ReferenceType;
-    ref->punct_id = PunctuatorId::Amp;
-    ref->children.push_back(std::move(type));
-    return ref;
+    if (selected && deleted_or_inaccessible(selected, access_from, nullptr, st)) return true;
+    if (!throwing) return false;
+    // No implicit operator is better for a value of no class: it takes a constructor of the target.
+    const bool declared_wins = implicit.known ? implicit.kind == ImplicitAssignmentPick::None
+        : !probe.undecided && !probe.ambiguous && !tree_has_dependent_name_ref(*rhs)
+              && !class_decl_for_type(strip_cv_ref(*rhs), st, scope, st.instance_registry());
+    if (declared_wins && selected && declared_throwing(*selected, st, nullptr)) return true;
+    // A defaulted operator assigns the bases and the members by their own ([except.spec]/7), and a
+    // condition may ask for one: the answer of the trait.
+    const auto with_category = [&](const Node& e, NodePtr& type) {
+        if (type->kind != NodeKind::ReferenceType && arg_category(e, type.get(), st, scope) == refbind::Category::LValue)
+            type = lvalue_reference_to(std::move(type));
+    };
+    with_category(*expr.children[0], lhs);
+    with_category(*expr.children[1], rhs);
+    bool waits = false;
+    const bool may_throw = can_assign_type(*lhs, *rhs, st, scope, false, /*require_nothrow=*/false, &waits) && !waits
+        && !can_assign_type(*lhs, *rhs, st, scope, false, /*require_nothrow=*/true, &waits);
+    if (waits) note_class_request_waited_for();
+    return may_throw && !waits;
 }
 
 // Does the initialization of a `to` from `values` call no function that may throw? Null when it is
@@ -37483,6 +37502,9 @@ static bool arguments_proven_throwing(const Node& e, SymbolTable& st, const Scop
         if (e.kind == NodeKind::BinaryOp) {
             const OperatorCandidates set = operator_candidates(st, {object, args[0]}, scope, member, registry);
             if (!set.complete || set.any_non_member_viable || set.members.empty()) return false;
+            // `x = x`: the implicit operator takes the object itself.
+            if (e.punct_id == PunctuatorId::Assign
+                && select_implicit_assignment(e, st, scope).kind != ImplicitAssignmentPick::None) return false;
         }
         std::vector<NodePtr> owned;
         std::vector<const Node*> types;
