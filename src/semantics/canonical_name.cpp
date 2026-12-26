@@ -2376,6 +2376,103 @@ bool is_null_pointer_value(const Node& arg) {
                  || (n != &arg && n->kind == NodeKind::IntegerLit && n->int_value == 0));
 }
 
+// The type of the lvalue `e` that names a variable, a member of one (`s.m`) or
+// an element (`a[1]`), aliases peeled; null when it is none of them.
+const Node* type_of_designator(const Node& e) {
+    const Node* const n = ast_helpers::peel_parens(&e);
+    if (!n) return nullptr;
+    const Node* type = nullptr;
+    if (n->kind == NodeKind::SubscriptExpr && !n->children.empty() && n->children[0]) {
+        type = type_of_designator(*n->children[0]);
+        type = type && type->kind == NodeKind::ArrayType ? ast_helpers::child_at(*type, 0) : nullptr;
+    } else {
+        const ::Declaration* d = nullptr;
+        if (n->kind == NodeKind::NameRef || n->kind == NodeKind::QualifiedName) {
+            d = head_decl(*n);
+            if (!d) d = n->resolved_decl;
+        } else if (n->kind == NodeKind::MemberAccess && n->punct_id == PunctuatorId::Dot && n->children.size() == 2
+                   && n->children[0] && n->children[1]) {
+            // The name of the member may wait for its class.
+            const Node* const object = type_of_designator(*n->children[0]);
+            const ::Declaration* const cls = object ? head_decl(*object) : nullptr;
+            const Scope* const members = cls && cls->kind == DeclKind::Type ? cls->introduced_scope : nullptr;
+            const auto* const found = members && members->kind == ScopeKind::Class
+                ? members->find_direct(n->children[1]->text) : nullptr;
+            d = found && found->size() == 1 ? found->front() : nullptr;
+        }
+        type = d && d->kind == DeclKind::Variable && !d->is_dependent && d->ast_node && d->ast_node->kind == NodeKind::VarDecl
+            ? ast_helpers::child_at(*d->ast_node, 0) : nullptr;
+    }
+    for (int hop = 0; type && hop < kMaxBaseDepth; ++hop) {
+        type = ast_helpers::peel_cv(type);
+        const ::Declaration* const d = type ? head_decl(*type) : nullptr;
+        const Node* const target = d && d->ast_node ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        if (!target) break;
+        type = target;
+    }
+    return type;
+}
+
+// `e` is a pointer to the element `at` of the array that `array` spells:
+// `a`, `&a[1]`, `a + 1`, `&*a`.
+bool points_into_array(const Node& e, std::string& array, std::int64_t& at, const target::TargetInfo& ti, int depth);
+
+// The object that the lvalue `e` names, as a key says it: `x`, `x.m`, `a[1]`.
+bool spell_object(const Node& e, std::string& out, const target::TargetInfo& ti, int depth) {
+    const Node* const n = ast_helpers::peel_parens(&e);
+    if (!n || depth == kMaxBaseDepth) return false;
+    if (n->kind == NodeKind::NameRef || n->kind == NodeKind::QualifiedName)
+        return type_of_designator(*n) && spell_argument_entity(*n, out, registry_key(ti), /*is_entity=*/true);
+    if (n->kind == NodeKind::MemberAccess && type_of_designator(*n) && n->children[1]->kind == NodeKind::NameRef) {
+        if (!spell_object(*n->children[0], out, ti, depth + 1)) return false;
+        out += '.';
+        out.append(n->children[1]->text.data(), n->children[1]->text.size());
+        return true;
+    }
+    std::int64_t at = 0, index = 0;
+    if (n->kind == NodeKind::SubscriptExpr && n->children.size() == 2 && n->children[0] && n->children[1]
+        && points_into_array(*n->children[0], out, at, ti, depth + 1) && eval_const_nttp(*n->children[1], index, ti)) {
+        out += '[' + std::to_string(at + index) + ']';
+        return true;
+    }
+    if (n->kind == NodeKind::UnaryOp && n->punct_id == PunctuatorId::Star && n->children.size() == 1 && n->children[0]
+        && points_into_array(*n->children[0], out, at, ti, depth + 1)) {
+        out += '[' + std::to_string(at) + ']';
+        return true;
+    }
+    return false;
+}
+
+bool points_into_array(const Node& e, std::string& array, std::int64_t& at, const target::TargetInfo& ti, int depth) {
+    const Node* const n = ast_helpers::peel_parens(&e);
+    if (!n || depth == kMaxBaseDepth) return false;
+    std::int64_t index = 0;
+    if (n->kind == NodeKind::BinaryOp && n->children.size() == 2 && n->children[0] && n->children[1]
+        && (n->punct_id == PunctuatorId::Plus || n->punct_id == PunctuatorId::Minus)) {
+        const bool plus = n->punct_id == PunctuatorId::Plus;
+        const bool turned = plus && eval_const_nttp(*n->children[0], index, ti);
+        if (!turned && !eval_const_nttp(*n->children[1], index, ti)) return false;
+        if (!points_into_array(*n->children[turned ? 1 : 0], array, at, ti, depth + 1)) return false;
+        at += plus ? index : -index;
+        return true;
+    }
+    if (n->kind == NodeKind::UnaryOp && n->punct_id == PunctuatorId::Amp && n->children.size() == 1 && n->children[0]) {
+        const Node* const element = ast_helpers::peel_parens(n->children[0].get());
+        if (element && element->kind == NodeKind::UnaryOp && element->punct_id == PunctuatorId::Star
+            && element->children.size() == 1 && element->children[0])
+            return points_into_array(*element->children[0], array, at, ti, depth + 1);
+        if (!element || element->kind != NodeKind::SubscriptExpr || element->children.size() != 2
+            || !element->children[0] || !element->children[1]
+            || !eval_const_nttp(*element->children[1], index, ti)
+            || !points_into_array(*element->children[0], array, at, ti, depth + 1)) return false;
+        at += index;
+        return true;
+    }
+    const Node* const type = type_of_designator(*n);
+    at = 0;
+    return type && type->kind == NodeKind::ArrayType && spell_object(*n, array, ti, depth + 1);
+}
+
 // The argument of a pointer, a member pointer or a reference parameter is what
 // it designates ([temp.type]/1.3 to /1.5), however it is written: `f` and `&f`,
 // `(&x)` and `&x`, `(int*)0` and `nullptr`, a constexpr pointer and its value.
@@ -2399,8 +2496,33 @@ bool spell_designated(const Node& arg, const Node* type, std::string& out,
         out += name;
         return true;
     };
-    if (n->kind == NodeKind::UnaryOp && n->punct_id == PunctuatorId::Amp && n->children.size() == 1)
-        return entity(n->children[0].get(), true);
+    // `a`, `&a[0]` and `a + 0` are one pointer, `&a[1]` and `a + 1` another.
+    if (!type || type->kind == NodeKind::PointerType) {
+        std::string array;
+        std::int64_t at = 0;
+        if (points_into_array(*n, array, at, ti, 0)) {
+            out += at ? '&' + array + '[' + std::to_string(at) + ']' : array;
+            return true;
+        }
+    }
+    const bool part = n->kind == NodeKind::SubscriptExpr || n->kind == NodeKind::MemberAccess
+        || (n->kind == NodeKind::UnaryOp && n->punct_id == PunctuatorId::Star);
+    if (type && type->kind == NodeKind::ReferenceType && part) {
+        std::string object;
+        if (!spell_object(*n, object, ti, 0)) return false;
+        out += object;
+        return true;
+    }
+    if (n->kind == NodeKind::UnaryOp && n->punct_id == PunctuatorId::Amp && n->children.size() == 1) {
+        std::string object;
+        const Node* const of = ast_helpers::peel_parens(n->children[0].get());
+        if (of && of->kind == NodeKind::MemberAccess) {
+            if (!spell_object(*of, object, ti, 0)) return false;
+            out += '&' + object;
+            return true;
+        }
+        return entity(of, true);
+    }
     if (names_template_instance(*n)) return entity(n, !type || type->kind != NodeKind::ReferenceType);
     if (n->kind == NodeKind::NameRef || n->kind == NodeKind::QualifiedName) {
         const ::Declaration* d = head_decl(*n);
