@@ -1,0 +1,45 @@
+// [over.match.call.general]/1, [over.match.funcs.general]/4: the object of
+// `m(x)` is `m` itself, so an operator() with `&&` takes no lvalue, and one
+// without `const` no `const` object.
+int number = 0;
+int* pi = &number;
+struct A {
+    template <class T> int operator()(T&&) && { return 2; }
+    template <class T> int operator()(T) && { return 5; }
+    template <class T> int operator()(const T*) { return 4; }
+} a;
+struct B {
+    int operator()(int) && { return 2; }
+    int operator()(const int&) && { return 5; }
+    int operator()(long) { return 4; }
+} b;
+struct C {
+    template <class T> int operator()(T&&) { return 2; }
+    template <class T> int operator()(T) { return 5; }
+    template <class T> int operator()(const T*) const { return 4; }
+};
+const C c{};
+struct D {
+    template <class T> char operator()(T) && { return 1; }
+    template <class T> long operator()(const T*) { return 2; }
+} d;
+struct R { int operator()(int) && { return 1; } } r;
+
+template <class F, class T>
+concept Takes = requires(F f, T t) { static_cast<F&&>(f)(t); };
+
+int main() {
+    if (!requires { a(pi); }) return 50;
+    if (!requires { b(1); }) return 51;
+    if (!requires { c(pi); }) return 52;
+    if (a(pi) != 4 || b(1) != 4 || c(pi) != 4) return 53;
+    if (!Takes<A&, int*>) return 54;
+    if (sizeof(d(pi)) != sizeof(long)) return 55;
+    // No lvalue for `&&`; two of the rvalue's are equally good.
+    if (Takes<R&, long>) return 56;
+    if (!requires { static_cast<R&&>(r)(1); }) return 57;
+    if (Takes<R&, int>) return 58;
+    if (!Takes<R, int>) return 59;
+    if (Takes<B, int>) return 60;
+    return 42;
+}

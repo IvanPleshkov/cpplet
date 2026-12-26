@@ -16910,6 +16910,7 @@ struct CallCandidates {
 // function it stands in. False when that cv is not known, or when a
 // candidate is no member.
 bool implicit_this_object(const CallCandidates& cc, const Scope* scope, ObjectArg& object);
+bool object_of_the_call(const CallCandidates& cc, const Scope* scope, ObjectArg& object, SymbolTable& st);
 
 bool collect_call_candidates(SymbolTable& st, const Node& callee,
                              Scope* scope, const Node& args,
@@ -17244,17 +17245,7 @@ void resolve_callee(SymbolTable& st,
     // is inferred twice.
     PickProbe probe;
     ObjectArg object;
-    bool object_known = false;
-    if (went_callable_object) {
-        for (const Declaration* d : res.candidates) {
-            if (d && d->kind == DeclKind::Variable) {
-                object_known = variable_object_arg(*d, scope, object, st);
-                break;
-            }
-        }
-    } else {
-        object_known = implicit_this_object(cc, scope, object);
-    }
+    const bool object_known = object_of_the_call(cc, scope, object, st);
     PickResult pick = pick_best(functions, args_v, st, scope, tpl_args,
                                  nullptr, &probe, object_known ? &object : nullptr,
                                  qualified_free_set, qualified_free_set);
@@ -18312,6 +18303,15 @@ bool implicit_this_object(const CallCandidates& cc, const Scope* scope, ObjectAr
     object.is_volatile = receiver_cv_has(cv, 2u);
     object.is_rvalue = false;
     return true;
+}
+
+// The object that the functions `cc` of a call by a name are called for: the variable `c` of `c(1)`,
+// or `*this`. False where there is none, or what it is is not known.
+bool object_of_the_call(const CallCandidates& cc, const Scope* scope, ObjectArg& object, SymbolTable& st) {
+    if (!cc.went_callable_object) return implicit_this_object(cc, scope, object);
+    const auto variable = std::find_if(cc.res.candidates.begin(), cc.res.candidates.end(), [](const Declaration* d) {
+        return d && d->kind == DeclKind::Variable; });
+    return variable != cc.res.candidates.end() && variable_object_arg(**variable, scope, object, st);
 }
 
 // #2043 — the receiver of `member_access` as an `ObjectArg`; false when
@@ -29733,7 +29733,7 @@ static PickResult select_unevaluated_call(SymbolTable& st, const Node& callee, S
     }
     PickProbe probe;
     ObjectArg object;
-    const bool object_known = implicit_this_object(cc, scope, object);
+    const bool object_known = object_of_the_call(cc, scope, object, st);
     return pick_best(cc.functions, cc.args_v, st, scope, explicit_template_args_of(callee),
                      nullptr, &probe, object_known ? &object : nullptr);
 }
@@ -31318,7 +31318,7 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
                 && callee.children[0]->kind == NodeKind::QualifiedName));
     PickProbe probe;
     ObjectArg object;
-    const bool object_known = receiver || implicit_this_object(cc, scope, object);
+    const bool object_known = receiver || object_of_the_call(cc, scope, object, st);
     if (receiver) object = *receiver;
     PickResult pick = pick_best(cc.functions, cc.args_v, st, scope,
                                 explicit_template_args_of(callee),
