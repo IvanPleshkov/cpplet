@@ -33,8 +33,9 @@ def refuse(mark):
 
 tip = role == 'tip'
 flawed = tip or role == 'base'
-if flawed and 'loud' in marks:
-    refuse('loud')
+for mark in ('loud', 'uncalled'):
+    if flawed and mark in marks:
+        refuse(mark)
 if 'later' in marks and role == 'base':
     refuse('later')
 if tip and 'crash' in marks:

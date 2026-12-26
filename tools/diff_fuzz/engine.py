@@ -49,7 +49,7 @@ class Case:
     """One generated world: `decls` (one line each) and `checks` (statements
     of a function of its own; they print). `includes` are header names."""
 
-    __slots__ = ('decls', 'checks', 'includes', 'dead_decls', 'dead_checks')
+    __slots__ = ('decls', 'checks', 'includes', 'dead_decls', 'dead_checks', 'blamed')
 
     def __init__(self, decls, checks, includes=()):
         self.decls = [one_line(d) for d in decls]
@@ -57,9 +57,26 @@ class Case:
         self.includes = tuple(includes)
         self.dead_decls = set()
         self.dead_checks = set()
+        self.blamed = set()             # declarations with the error a check was dropped for
 
     def live(self):
         return [j for j in range(len(self.checks)) if j not in self.dead_checks]
+
+    def drop_unused(self):
+        """Drops the blamed declarations that nothing names any more. A template with an
+        invalid body is accepted while nobody instantiates it, or refused: either is right."""
+        for i in sorted(self.blamed - self.dead_decls, reverse=True):
+            name = declared_name(self.decls[i])
+            others = [d for k, d in enumerate(self.decls) if k != i and k not in self.dead_decls] + [self.checks[j] for j in self.live()]
+            if name and not any(re.search(rf'\b{name}\b', t) for t in others):
+                self.dead_decls.add(i)
+
+
+def declared_name(decl):
+    """`f` of `template <class T> int f(T t) {`, `C` of `struct C : B {`, else None."""
+    head = re.sub(r'^template <[^<>]*> ', '', decl)
+    m = re.match(r'(?:struct|class) (\w+)\b(?! ?<)|(?:const |constexpr |inline |static )*[A-Za-z_]\w* (\w+)\(', head)
+    return m and (m.group(1) or m.group(2))
 
 
 def one_line(s):
@@ -397,10 +414,10 @@ class References:
         """Drops the declarations and checks one of the compilers refuses and
         the checks they answer differently. Returns {(case, check): answer}."""
         key, _ = render(cases)
-        hit = self.get('batch', key)
+        hit = self.get('batch 2', key)
         if hit is None:
             hit = self._validate(cases)
-            self.put('batch', key, hit)
+            self.put('batch 2', key, hit)
         else:
             self.counts['batches from the cache'] += 1
         for c, (dd, dc) in zip(cases, hit['dead']):
@@ -458,6 +475,7 @@ class References:
             for j in c.live():
                 if (ci, j) not in answers:
                     c.dead_checks.add(j)
+            c.drop_unused()
         counts['checks valid'] = len(answers)
         return {'dead': [[sorted(c.dead_decls), sorted(c.dead_checks)] for c in cases],
                 'counts': counts, 'answers': {f'{a}.{b}': v for (a, b), v in answers.items()}}
@@ -497,6 +515,8 @@ def drop_errors(cases, err, name, where, counts, mark=r'(fatal )?error: |interna
                 done += 1
     for g in groups:
         hits = [where[n] for n in g if n in where]
+        if hits and hits[0][0] == 'd' and any(h[0] == 'c' for h in hits):
+            cases[hits[0][1]].blamed.add(hits[0][2])
         for h in [h for h in hits if h[0] == 'c'] or hits[:1]:
             if h[0] == 'c' and h[2] not in cases[h[1]].dead_checks:
                 cases[h[1]].dead_checks.add(h[2])

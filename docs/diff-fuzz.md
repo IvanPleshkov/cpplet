@@ -179,8 +179,18 @@ these programs it is not, and the finding is no defect (wave d24):
   `15 10 14` for different reasons. Signature 94ab39841e. To see it, print something
   behind the declaration: then the two compilers disagree.
 
-Before a finding about the order of destructor calls goes to somebody, compare it with
-these two.
+- **`__is_trivial` and `__is_trivially_copyable` of a class with a deleted special
+  member**, its own or one deleted because of a base or a member. A deleted function is
+  not eligible, and the destructor of a trivially copyable class is not deleted
+  ([class.prop]/1-2); both compilers ask only whether what is there is trivial.
+
+The generators make none of the three any more: an element whose initializer binds a
+temporary is always given, one of such a type is a list without the name of the type,
+and `kept<T>` stands before the two traits. A finding of an older report, or of a program
+of your own, is to be compared with them.
+
+A template whose body no compiler accepts may be refused or not while nothing
+instantiates it. A declaration goes with the last check that named it.
 
 ## What it finds, measured
 

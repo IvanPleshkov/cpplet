@@ -2,13 +2,19 @@
 end. S writes a word for everything that happens to it. No program returns a
 named local of class type or throws an S: how often those are copied is the
 compiler's choice. No function takes an S by value: whether a parameter ends
-when the function returns or with the full-expression is its choice too."""
+when the function returns or with the full-expression is its choice too.
+No list leaves out an element whose default member initializer binds a temporary
+to a reference or an initializer_list, and no element is `A{S(1)}` with such a member:
+g++ 13 and clang++ 18 end that temporary too early ([class.temporary]/6, CWG 1815)."""
 from engine import Case
 
 S = ('struct S { int v; S(int x) : v(x) { if (x == 99) { pf("T "); throw 1; } pf("+%d ", x); } S(const S& o) : v(o.v) { pf("c%d ", v); } S(S&& o) : v(o.v) { pf("m%d ", v); } '
      'S& operator=(const S& o) { v = o.v; pf("=%d ", v); return *this; } S& operator=(S&& o) { v = o.v; pf("~%d ", v); return *this; } ~S() { pf("-%d ", v); v = -1; } };')
 HELP = ('using IL = std::initializer_list<S>; struct Tr { const char* s; ~Tr() { pf("%s ", s); } }; int one = 1, zero = 0; int val(const S& s) { return s.v; } '
         'const S& same(const S& s) { return s; } S make(int k) { Tr t{"mk"}; return S(k); }')
+
+
+BINDS = ('const S&', 'S&&', 'IL')
 
 
 class Gen:
@@ -42,10 +48,22 @@ class Gen:
     def il(self):
         return '{' + ', '.join(self.s(1) if self.R.random() < .85 else str(self.id()) for _ in range(self.R.randint(1, 3))) + '}'
 
+    def binds(self, t):
+        """Does the initialization of a `t` bind a temporary to a member?"""
+        return t in BINDS or any(self.binds(f[0]) for f in self.types.get(t, []))
+
+    def needed(self, f):
+        """Must a list have an element for the field `f`?"""
+        t, _, default, _ = f
+        if default:
+            return self.binds(t)
+        return t in ('const S&', 'S&&', 'S') or any(self.needed(g) for g in self.types.get(t, []))
+
     def value(self, t, bound=0, d=2):
         R = self.R
         if bound:
-            return '{' + ', '.join(self.value(t, 0, d - 1) for _ in range(R.choice([bound, bound, R.randint(1, bound)]))) + '}'
+            n = bound if self.needed((t, 0, '', '')) else R.choice([bound, bound, R.randint(1, bound)])
+            return '{' + ', '.join(self.value(t, 0, d - 1) for _ in range(n)) + '}'
         if t in ('S', 'const S&'):
             return self.s(d) if R.random() < .85 else str(self.id())
         if t == 'S&&':
@@ -64,10 +82,10 @@ class Gen:
         if t in self.classes:
             return self.il()
         fs = self.types[t]
-        must = max([i + 1 for i, f in enumerate(fs) if not f[2] and f[0] in ('const S&', 'S&&', 'S')] + [0])
+        must = max([i + 1 for i, f in enumerate(fs) if self.needed(f)] + [0])
         n = self.R.randint(must, len(fs))
         b = '{' + ', '.join(self.value(f[0], f[1], d) for f in fs[:n]) + '}'
-        return (t if self.R.random() < .25 else '') + b
+        return (t if self.R.random() < .25 and not self.binds(t) else '') + b
 
     def world(self):
         R = self.R
@@ -119,7 +137,7 @@ class Gen:
             return b[len(t):] if b.startswith(t + '{') else b
         i, j = plain(), plain()
         T = t + i
-        ref = any(f[0] in ('const S&', 'S&&', 'IL') for f in self.types.get(t, []))
+        ref = self.binds(t)
         mid = '{ Tr z{"|"}; }'
         late = '' if ref else 'show(*a); '  # its references may be gone by now
         p, q, r = self.s(), self.s(), self.s(1)
@@ -146,7 +164,7 @@ class Gen:
             f'auto f = [](int q) {{ {t} a = {i}; if (q) return 1; show(a); return 0; }}; f(0); f(1);',
             f'{t} a = {i}; show(a); throw 2;',
             f'struct M {{ {t} m; S t; M() : m{i}, t({n1}) {{ pf("B "); }} ~M() {{ pf("~M "); }} }}; {{ M a; }} {mid}',
-            f'struct M {{ {t} m = {i}; S t{{{n1}}}; }}; {{ M a{{}}; {mid} }}',
+            f'struct M {{ {t} m = {i}; S t{{{n1}}}; }}; {{ M a{{{i if ref else ""}}}; {mid} }}',
             f'switch ({t} a = {i}; one) {{ case 1: show(a); break; default: pf("d "); }}',
             f'struct M {{ S a{{{n1}}}; S b; S c{{{n2}}}; M(int k) : b(k ? 99 : 5) {{}} }}; M m({R.choice(["0", "1"])}); pf("%d ", m.b.v);',
             f'struct B {{ S x{{{n1}}}; ~B() {{ pf("~B "); }} }}; struct M : B {{ {t} m = {i}; ~M() {{ pf("~M "); }} }}; M m; B* p = &m; pf("%d ", p->x.v);',

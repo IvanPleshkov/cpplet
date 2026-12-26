@@ -20,4 +20,7 @@ def cases(seed):
         'int k = 2147483647; k += A(1).a; pf("%d", k);',            # undefined
         'pf("%d", 1); __builtin_trap();',                               # ends the program
     ]))
+    # Nothing calls `never` once its check is dropped: then a compiler may refuse it or not.
+    out.append(Case(NOISE + ['int mark_uncalled() { return 777; }', 'template <class T> int never(T t) { return t.nothing + mark_uncalled(); }'],
+                    ['pf("%d", never(4));', 'pf("%d", twice(5));']))
     return out

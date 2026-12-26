@@ -144,12 +144,18 @@ def adl(R):
     return Case(decls, checks)
 
 
+# g++ 13 and clang++ 18 count a deleted special member as a trivial one, [class.prop]/1-2 does
+# not: a class with one is not asked about, `kept` is false.
+KEPT = ('template <class T, bool B = true> constexpr bool kept = __is_constructible(T, T&&) && __is_constructible(T, const T&) && __is_assignable(T&, T&&) '
+        '&& __is_assignable(T&, const T&) && (!B || __is_constructible(T));')
+TRIVIAL = '(kept<$> && __is_trivial($))'
+COPYABLE = '(kept<$, false> && __is_trivially_copyable($))'
 TRAITS1 = ['__is_nothrow_constructible($)', '__is_nothrow_constructible($)', '__is_constructible($)', '__is_nothrow_constructible($[2])',
            '__is_constructible($, $&)', '__is_constructible($, const $&)', '__is_constructible($, $&&)', '__is_nothrow_constructible($, $&&)',
            '__is_nothrow_constructible($, const $&)', '__is_assignable($&, $&&)', '__is_assignable($&, const $&)', '__is_nothrow_assignable($&, $&&)',
-           '__is_nothrow_assignable($&, const $&)', '__is_constructible($, int)', '__is_nothrow_constructible($, int)', '__is_trivially_copyable($)',
+           '__is_nothrow_assignable($&, const $&)', '__is_constructible($, int)', '__is_nothrow_constructible($, int)', COPYABLE,
            '__is_trivially_constructible($)', '__is_trivially_constructible($, const $&)', '__is_aggregate($)', '__is_empty($)', '__is_polymorphic($)',
-           '__is_standard_layout($)', '__is_trivial($)', '__is_abstract($)', '__has_virtual_destructor($)', 'noexcept($())', 'noexcept($())', 'noexcept($$BR)',
+           '__is_standard_layout($)', TRIVIAL, '__is_abstract($)', '__has_virtual_destructor($)', 'noexcept($())', 'noexcept($())', 'noexcept($$BR)',
            'requires { $(); }', 'requires { $$BR; }', 'requires { $(1); }', 'requires { ${1}; }', 'requires { ${1, 2}; }', 'requires($ a) { a = a; }',
            'requires { new $; }', 'requires { new $[2]; }', 'noexcept(new (pw) $)', 'noexcept($(dv<$&>()))', 'noexcept($(dv<$>()))', 'noexcept(dv<$&>() = dv<$>())',
            'noexcept(dv<$&>().~$())', 'requires($& a) { $(a); }', 'requires($& a) { $(static_cast<$&&>(a)); }']
@@ -157,7 +163,7 @@ STDTRAITS = ['is_default_constructible_v<$>', 'is_nothrow_default_constructible_
              'is_move_constructible_v<$>', 'is_nothrow_move_constructible_v<$>', 'is_copy_assignable_v<$>', 'is_move_assignable_v<$>', 'is_nothrow_move_assignable_v<$>',
              'is_destructible_v<$>', 'is_nothrow_destructible_v<$>', 'is_trivially_destructible_v<$>', 'is_convertible_v<$, int>', 'is_convertible_v<int, $>',
              'is_nothrow_convertible_v<int, $>', 'is_constructible_v<$, int, int>', 'is_default_constructible_v<$[2]>', 'is_swappable_v<$>', 'is_nothrow_swappable_v<$>',
-             'is_trivially_copyable_v<$>', 'is_nothrow_constructible_v<$, int>', 'is_trivially_default_constructible_v<$>']
+             '(kept<$, false> && std::is_trivially_copyable_v<$>)', 'is_nothrow_constructible_v<$, int>', 'is_trivially_default_constructible_v<$>']
 
 
 def traits(R):
@@ -165,7 +171,7 @@ def traits(R):
     and what the traits and noexcept say of them."""
     inc = R.random() < .35
     from vocab import GLOBALS
-    decls = [GLOBALS, 'template <class T> T&& dv() noexcept; int ft() { return 1; } int fn() noexcept { return 2; } constexpr int fc() { return 3; }',
+    decls = [GLOBALS, KEPT, 'template <class T> T&& dv() noexcept; int ft() { return 1; } int fn() noexcept { return 2; } constexpr int fc() { return 3; }',
              'struct Th { Th() {} Th(int) {} int k; };', 'struct No { No() noexcept {} No(int) noexcept {} int k; };', 'struct Dt { ~Dt() noexcept(false) {} int k; };',
              'struct Vi { virtual ~Vi() {} int k = 1; };', 'struct Dd { Dd(int = 3) {} int k; };', 'struct Dn { Dn(int = 3) noexcept {} int k; };', 'struct Df { Df() = delete; int k; };',
              'struct Ds { ~Ds() = delete; int k; };', 'struct Mo { Mo() = default; Mo(Mo&&) = default; };', 'struct Cc { Cc() = default; Cc(const Cc&) {} };',
