@@ -12511,7 +12511,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
         // ([expr.prim.lambda.closure]/8), which `conversion_rank` does not
         // model: `Fn arr[2] = {[](int x) { … }, sq};` was refused as
         // "array element cannot be initialized". Not judged at such a
-        // parameter (an unknown verdict, never a rejection); the lowering
+        // parameter where the type of that pointer cannot be said (an unknown
+        // verdict, never a rejection); the lowering
         // converts it. Any OTHER parameter keeps the verdict: a closure in
         // an `int` / `bool` array stays diagnosed, as on the base (r4).
         if (const Declaration* sc = class_of(*a, scope);
@@ -12520,8 +12521,14 @@ ListConversion list_conversion(const Node& list, const Node& target,
             && !parameter_core->children.empty() && parameter_core->children[0]) {
             const Node* pointee = list_type_core(parameter_core->children[0].get(),
                                                  st, ps, registry);
-            if (pointee && pointee->kind == NodeKind::FunctionType)
-                return unknown;
+            if (pointee && pointee->kind == NodeKind::FunctionType) {
+                const NodePtr fp = closure_pointer_type(*a, arg, st, scope, registry);
+                if (!fp) return unknown;
+                ListConversion converted;
+                if (conversion_rank(*fp, *p, st, scope, ps, false, refbind::Category::PRValue) != kRankIncompat)
+                    converted.rank = kRankUserConversion;
+                return converted;
+            }
         }
         // The ranker does not read whose object a conversion function is for.
         if (const Declaration* from = class_of(*a, scope);

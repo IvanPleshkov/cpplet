@@ -2928,8 +2928,7 @@ static NodePtr member_operator_call(const Node& e, std::string_view name) {
 
 }  // namespace
 
-// A non-generic captureless closure has one concrete function-pointer
-// conversion. Unary + and * need that type before auto deduction.
+// See deduce.h. Unary + and * need that type before auto deduction.
 NodePtr closure_pointer_type(const Node& type, const Node& src,
                              SymbolTable& st, const Scope* scope,
                              const InstanceRegistry* registry) {
