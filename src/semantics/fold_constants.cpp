@@ -526,6 +526,10 @@ std::optional<IntKind> fixed_enum_kind(const Node& ed, const target::TargetInfo&
     return base ? int_kind_of(*base) : std::nullopt;
 }
 
+// How the size of a class is asked for in an enumerator's initializer
+// (`EnumeratorSizeofScope`); none outside a compilation.
+const SizeofQuery* g_enumerator_sizes = nullptr;
+
 // The VALUES of the first `count` enumerators of one enumerator-list,
 // in declaration order, through the ONE folder ([dcl.enum]/2): an
 // enumerator WITH an initialiser has its folded value, one WITHOUT is
@@ -556,6 +560,7 @@ std::vector<FoldedValue> fold_enumerator_list(const target::TargetInfo& ti,
         } else if (const Node* init = enumerator_init(*es[k])) {
             EvalCtx ctx(ti);
             ctx.leg = leg;
+            ctx.sizeof_query = g_enumerator_sizes;
             ctx.siblings = &es;
             ctx.sibling_vals = &vals;
             ctx.declared = k;
@@ -741,6 +746,7 @@ FoldedValue fold_enumerator_in(const target::TargetInfo& ti, const Node& decl, c
         if (!init) return {};
         EvalCtx ctx(ti);
         ctx.leg = leg;
+        ctx.sizeof_query = g_enumerator_sizes;
         const FoldedValue v = eval(*init, depth + 1, ctx);
         if (v.kind == FoldedValue::Int) return v;
         if (v.kind == FoldedValue::Bool) return bool_as_int(v.bool_val);
@@ -3811,6 +3817,13 @@ void reset_fold_constants_process_state() {
     g_enum_list_memo[1].clear();
     g_enum_list_memo_target = nullptr;
 }
+
+EnumeratorSizeofScope::EnumeratorSizeofScope(SizeofQuery query)
+    : query_(std::move(query)), outer_(g_enumerator_sizes) {
+    g_enumerator_sizes = &query_;
+}
+
+EnumeratorSizeofScope::~EnumeratorSizeofScope() { g_enumerator_sizes = outer_; }
 
 std::optional<std::int64_t> enumerator_value(const Declaration& d, const target::TargetInfo& ti) {
     if (d.kind != DeclKind::Enumerator) return std::nullopt;

@@ -212,6 +212,20 @@ NodePtr fold_floating_constant_as(const Node& arg, const Node& type,
 // Is `type` (cv / pinned aliases peeled) a floating builtin of the target?
 bool is_floating_nttp_type(const Node& type, const target::TargetInfo& ti);
 
+// While one is alive, the size of a class has a value in the initializers of enumerators
+// (`enum { bytes = sizeof(S) };`): their values are asked for with a Declaration alone.
+class EnumeratorSizeofScope {
+public:
+    explicit EnumeratorSizeofScope(SizeofQuery query);
+    ~EnumeratorSizeofScope();
+    EnumeratorSizeofScope(const EnumeratorSizeofScope&) = delete;
+    EnumeratorSizeofScope& operator=(const EnumeratorSizeofScope&) = delete;
+
+private:
+    SizeofQuery query_;
+    const SizeofQuery* outer_;
+};
+
 // The VALUE of an enumerator ([dcl.enum]/2) — the ONE answer every
 // reader asks (the lowerer's IntConst, its constexpr evaluator, the
 // case-label validator; `enum_underlying_type` folds the same list).

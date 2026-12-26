@@ -1,0 +1,91 @@
+// The initializer of an enumerator may ask for the size or the alignment of a
+// class, or of an expression of class type: `enum { bytes = sizeof(S) };`.
+struct S { int v[5]; };
+struct alignas(16) Wide { char c; };
+struct Base { virtual ~Base(); int k; };
+struct Derived : Base { char c; };
+union Either { char c[7]; int i; };
+
+enum { bytes = sizeof(S), next, half = sizeof(S) / 2, align = alignof(Wide), wide = sizeof(Wide) };
+enum class Scoped { size = sizeof(S), more };
+enum Fixed : unsigned char { small = sizeof(S), twice = small * 2 };
+enum { virtuals = sizeof(Derived), either = sizeof(Either) };
+struct Later;
+enum { pointer = sizeof(Later*) };
+struct Later { S a, b; };
+enum { later = sizeof(Later) };
+
+int array[bytes];
+template <int N> struct Room { char c[N]; };
+Room<bytes> room;
+Room<sizeof(S)>* same = &room;
+
+S object;
+S make();
+int choose(int);
+char choose(char*);
+enum {
+    of_object = sizeof(object),
+    of_member = sizeof object.v,
+    of_call = sizeof(make()),
+    of_function = sizeof(choose((char*)0))
+};
+
+struct Outer {
+    struct In { short x, y; } in;
+    enum { inner = sizeof(In), member = sizeof(in) };
+    char pad[inner];
+};
+
+template <class T> struct Traits {
+    enum { size = sizeof(T), align = alignof(T), most = int(size) > int(align) ? int(size) : int(align) };
+    char storage[most];
+};
+template <class T> struct Is {
+    static char test(int);
+    static long test(...);
+    static T make();
+    enum { value = sizeof(test(make())) == 1 };
+};
+struct Nothing {};
+struct Converts { operator int(); };
+template <class D, class B> struct Derives {
+    struct No { char c[2]; };
+    static char test(const B*);
+    static No test(...);
+    static D* make();
+    enum { value = sizeof(test(make())) == 1 };
+};
+template <class T, bool = (sizeof(T) > 8)> struct Select { enum { value = 1 }; };
+template <class T> struct Select<T, true> { enum { value = 2 }; };
+template <class T> struct Uses {
+    enum { big = sizeof(T) > 8 };
+    enum { value = Select<T, big>::value };
+};
+template <class... Ts> struct Sum { enum { value = (sizeof(Ts) + ... + 0) }; };
+
+int main() {
+    if (bytes != 20 || next != 21 || half != 10 || align != 16 || wide != 16) return 50;
+    if (int(Scoped::size) + int(Scoped::more) != 41) return 51;
+    if (small != 20 || twice != 40 || sizeof(twice) != 1) return 52;
+    if (virtuals != (sizeof(void*) == 8 ? 16 : 12) || either != 8) return 53;
+    if (pointer != sizeof(void*) || later != 40) return 54;
+    if (sizeof(array) != 80 || sizeof(*same) != 20) return 55;
+    if (of_object != 20 || of_member != 20 || of_call != 20 || of_function != 1) return 56;
+    if (Outer::inner != 4 || Outer::member != 4 || sizeof(Outer) != 8) return 57;
+    if (Traits<S>::size != 20 || Traits<S>::align != 4 || sizeof(Traits<S>) != 20) return 58;
+    if (Traits<Traits<S>>::size != 20 || Traits<char>::most != 1) return 59;
+    if (Is<int>::value != 1 || Is<Nothing>::value != 0 || Is<Converts>::value != 1) return 60;
+    if (Derives<Derived, Base>::value != 1 || Derives<Base, Derived>::value != 0) return 61;
+    if (Uses<S>::value != 2 || Uses<int>::value != 1) return 62;
+    if (Sum<S, S, char>::value != 41) return 63;
+    enum { local = sizeof(S) };
+    struct Two { S a, b; };
+    enum { two = sizeof(Two) };
+    switch (40) {
+    case two: break;
+    default: return 64;
+    }
+    int k[local];
+    return sizeof(k) == 80 ? 42 : 65;
+}

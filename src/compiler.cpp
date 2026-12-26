@@ -15,6 +15,7 @@
 #include "semantics/abbreviated_templates.h"
 #include "semantics/bind_capture_types.h"
 #include "semantics/apply_ctad.h"
+#include "semantics/ast_layout.h"
 #include "semantics/derive_comparison_ops.h"
 #include "semantics/fold_constants.h"
 #include "semantics/fold_variable_templates.h"
@@ -1238,6 +1239,11 @@ int Compiler::run_pipeline(Stage stop) {
             return c->hook(arg);
         },
         &instance_lookup_ctx);
+    // `enum { bytes = sizeof(S) };`: an enumerator is read through its
+    // Declaration alone, so the layout of classes is at hand here.
+    semantics::EnumeratorSizeofScope enumerator_sizes([&st](const Node& query) {
+        return semantics::ast_sizeof_query(query, st, nullptr);
+    });
     // w12-r2 — [expr.cond]/4's SAME-type half for the value-category
     // classifier and the IR's lvalue conditional (value_category.h,
     // `ternary_arms_provably_differ_in_type`).
