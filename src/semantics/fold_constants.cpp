@@ -5774,7 +5774,10 @@ Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable*
         case NodeKind::NoexceptExpr:
         case NodeKind::SizeofExpr:
         case NodeKind::SizeofType:
-            // Unevaluated operands contribute nothing.
+        case NodeKind::DecltypeExpr:
+        case NodeKind::RequiresExpr:
+        case NodeKind::TemplateArgList:
+            // Unevaluated operands and constants contribute nothing.
             return Throws::No;
         default:
             break;

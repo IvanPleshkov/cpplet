@@ -461,12 +461,13 @@ public:
         // paren-expr lifted the `(ap)` first and the whole enclosing
         // declaration was stranded as loose tokens (parser.cpp's
         // `fail_pct`).
-        auto is_infix_star_amp = [&](const Node* op) {
+        auto is_star_amp_operator = [&](const Node* op) {
             if (!is_punct(op, PunctuatorId::Star)
                 && !is_punct(op, PunctuatorId::Amp)) return false;
-            if (i < 2) return false;
             const Node* before = peek(p, i, -2);
-            return before && is_expr_kind(before->kind);
+            if (before && is_expr_kind(before->kind)) return true;
+            // `*decltype(p)(q)`, `return *decltype(p)(q);`: a prefix operator.
+            return paren_group_may_start_cast(p, index_alive_offset(p, i, -1));
         };
         // #2744 — the one `=` that does NOT introduce an expression: the
         // default of a type template-parameter, whose operand is a
@@ -519,7 +520,7 @@ public:
         if (i > 0
             && (is_unary_prefix_punct(peek(p, i, -1))
                 || is_binary_infix_punct(peek(p, i, -1))
-                || is_infix_star_amp(peek(p, i, -1))
+                || is_star_amp_operator(peek(p, i, -1))
                 || unmatched_less
                 || unmatched_greater
                 || less_value_operand

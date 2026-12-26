@@ -1,0 +1,36 @@
+// `*decltype(e)(x)` and `&decltype(e)(x)`: the operand is the cast. The
+// prefix operator in front kept the parser from reading one.
+int i = 21;
+int* q();
+char* c();
+int n();
+struct B { B() {} };
+B b;
+
+template <class T> int f(T t) { return *decltype(t)(&i) + *(decltype(t))(&i); }
+
+int main() {
+    if (*decltype(q())(&i) + *(decltype(q()))(&i) != 42) return 50;
+    if (sizeof(*decltype(c())()) != 1) return 51;
+    int k = 2 * *decltype(q())(&i);
+    int m = 2;
+    m = m *decltype(i)(3);
+    int o = m & decltype(i)(6);
+    if (k != 42 || m != 6 || o != 6) return 52;
+    if (f(&i) != 42) return 53;
+
+    // Declarations.
+    decltype(i)* p = &i;
+    decltype(i) *(s) = &i;
+    decltype(i)& (r) = i;
+    if (*p != 21 || s != p || &r != p) return 54;
+
+    // What the operand of a `decltype` calls is not called: it throws nothing.
+    static_assert(noexcept(decltype(n())()));
+    static_assert(noexcept(decltype(n())(1)));
+    static_assert(noexcept(decltype(n()){}));
+    static_assert(noexcept(requires { n(); }));
+    static_assert(!noexcept(decltype(b)()));
+    static_assert(!noexcept(n()));
+    return 42;
+}
