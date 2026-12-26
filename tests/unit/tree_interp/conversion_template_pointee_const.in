@@ -1,0 +1,59 @@
+// `operator const U*()` yields no `int*`: a conversion function template is
+// deduced for the pointer that is wanted, whose pointee has its own `const`
+// ([temp.deduct.conv]/4). The narrower template was taken for `int*` too, and
+// then nothing was called: the pointer was null, silently.
+int k = 42;
+int* pk = &k;
+int other = 7;
+
+struct Two {
+    template <class U> explicit operator U*() const { return &k; }
+    template <class U> operator const U*() const { return &other; }
+};
+struct Deep {
+    template <class U> explicit operator U*() const { return &pk; }
+    template <class U> operator const U*() const { return nullptr; }
+};
+struct Volatile {
+    template <class U> operator volatile U*() const { return &other; }
+    template <class U> operator U*() const { return &k; }
+};
+struct Cv {
+    template <class U> operator volatile U*() const { return &other; }
+    template <class U> operator const U*() const { return &k; }
+};
+struct Base {
+    template <class U> explicit operator U*() const { return &k; }
+};
+struct Derived : Base {
+    template <class U> operator const U*() const { return &other; }
+};
+using CI = const int;
+using P = int*;
+
+int f(int* p) { return *p; }
+template <class T> int g(T t) { return *static_cast<int*>(t) + *(int*)t; }
+
+int main() {
+    Two two;
+    int* a = static_cast<int*>(two);
+    int* b(two);
+    if (a != &k || b != &k || (int*)two != &k || static_cast<P>(two) != &k) return 50;
+    const int* c = two;
+    CI* d = static_cast<CI*>(two);
+    if (*c != 7 || *d != 7) return 51;
+
+    Deep deep;
+    if (**static_cast<int**>(deep) != 42) return 52;
+
+    Volatile vol;
+    P e = vol;
+    if (*e != 42 || f(vol) != 42) return 53;
+    Cv cv;
+    c = cv;
+    if (*c != 42) return 54;
+
+    Derived derived;
+    if (static_cast<int*>(derived) != &k) return 55;
+    return g(two) == 84 ? 42 : 56;
+}

@@ -3558,9 +3558,12 @@ private:
     // `dst_bt` (#2124 r3): the DECLARED destination, peeled by
     // `declared_scalar_builtin` — T is deduced from it
     // ([temp.deduct.conv]); null at a site that has only the IR type.
+    // `dst_cv`: the cv of every pointee level of a pointer destination
+    // (`declared_pointer_cv`), where the site can read it.
     Function* try_instantiate_conversion_template(Class* cls, TypePtr dst,
                                                   const Node& loc_src,
-                                                  const Node* dst_bt = nullptr);
+                                                  const Node* dst_bt = nullptr,
+                                                  const std::vector<unsigned>* dst_cv = nullptr);
     // The same for a CLASS destination `dst` ([over.match.copy]/1.2:
     // `T b = o;` through `template<class X> operator X()`), asked of
     // `cls` and then of its bases, nearest class first ([class.conv.fct]
@@ -7418,8 +7421,9 @@ private:
         // An unreadable spelling on either side keeps the IR's answer.
         std::vector<unsigned> dst_cv;
         bool dst_identical_only = false;
-        if (dst && dst->kind == TypeKind::Pointer
-            && declared_pointer_cv(dst_decl, dst_cv, &dst_identical_only)) {
+        const bool dst_cv_known = dst && dst->kind == TypeKind::Pointer
+            && declared_pointer_cv(dst_decl, dst_cv, &dst_identical_only);
+        if (dst_cv_known) {
             for (Function* m :
                  callable_select::conversion_functions_in_hierarchy(cls)) {
                 TypePtr yt = m->return_type;
@@ -7484,8 +7488,8 @@ private:
             std::vector<Class*> next;
             for (Class* c : tier) {
                 if (!spec) {
-                    spec = try_instantiate_conversion_template(c, dst, src,
-                                                               dst_bt);
+                    spec = try_instantiate_conversion_template(c, dst, src, dst_bt,
+                                                               dst_cv_known ? &dst_cv : nullptr);
                 }
                 for (Class* b : c->bases) {
                     if (!b || std::find(visited.begin(), visited.end(), b)

@@ -4588,6 +4588,32 @@ NodePtr conversion_pattern(const Node& type) {
         copy->children[0] = conversion_pattern(*copy->children[0]);
     return copy;
 }
+// The cv of the pointee levels of `type`, a pointer to one of the template parameters `names` (`const U*`,
+// `U* const*`), for a destination with the cv `dst`: the parameter stands for a type with the cv of `dst`.
+// Empty when `type` is no such pointer.
+std::vector<unsigned> deduced_pointer_cv(const Node& type, const std::unordered_set<std::string_view>& names,
+                                         const std::vector<unsigned>& dst) {
+    const auto unqualified = [](const Node* t, unsigned& cv) {
+        while ((t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ReferenceType)
+               && !t->children.empty() && t->children.back()) {
+            if (t->kind == NodeKind::QualifiedType)
+                cv |= t->keyword_id == KeywordId::Const ? 1u : t->keyword_id == KeywordId::Volatile ? 2u : 0u;
+            t = t->children.back().get();
+        }
+        return t;
+    };
+    unsigned top = 0;
+    std::vector<unsigned> cv;
+    const Node* t = unqualified(&type, top);
+    while (t->kind == NodeKind::PointerType && !t->children.empty() && t->children[0]) {
+        cv.push_back(0);
+        t = unqualified(t->children[0].get(), cv.back());
+    }
+    if (t->kind != NodeKind::NameRef || !names.count(t->text) || cv.empty() || cv.size() > dst.size()) return {};
+    cv.back() |= dst[cv.size() - 1];
+    cv.insert(cv.end(), dst.begin() + static_cast<std::ptrdiff_t>(cv.size()), dst.end());
+    return cv;
+}
 bool names_one_of(const Node& n, const std::unordered_set<std::string_view>& names) {
     return (n.kind == NodeKind::NameRef && names.count(n.text))
         || std::any_of(n.children.begin(), n.children.end(),
@@ -4597,7 +4623,8 @@ bool names_one_of(const Node& n, const std::unordered_set<std::string_view>& nam
 
 Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
                                                        const Node& loc_src,
-                                                       const Node* dst_bt) {
+                                                       const Node* dst_bt,
+                                                       const std::vector<unsigned>* dst_cv) {
     static const bool dbg = std::getenv("CPPLET_DBG_PICK") != nullptr;
     if (dbg) std::fprintf(stderr, "[conv-tmpl] cls=%s ast=%p dst=%d\n",
                           cls ? std::string(cls->name).c_str() : "?", cls ? (const void*)cls->ast_back : nullptr,
@@ -4699,6 +4726,11 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         SubstitutionMap mapping;
         SubstitutionPackMap pack_mapping;
         std::vector<NodePtr> storage;
+        // `operator const U*()` yields no `int*` ([temp.deduct.conv]/4).
+        if (dst_cv) {
+            const std::vector<unsigned> cv = deduced_pointer_cv(*w->children[0], names, *dst_cv);
+            if (!cv.empty() && pointer_qualification_verdict(cv, *dst_cv) == -1) continue;
+        }
         const NodePtr pattern = conversion_pattern(*w->children[0]);
         const bool names_parameter = names_one_of(*pattern, names);
         if (names_parameter
