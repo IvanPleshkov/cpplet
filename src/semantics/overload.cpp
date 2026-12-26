@@ -7190,8 +7190,10 @@ bool is_scoped_enumeration(const Declaration& e) {
 }
 
 // No value where a level is not read: a reference, a placeholder, a dependent
-// name, a template with no instance yet.
-std::optional<TypeShape> type_shape(const Node& type, SymbolTable& st, const Scope* scope) {
+// name, a template with no instance yet. `T[]` has the extent `unknown_bound`, without one no shape.
+constexpr std::int64_t kNoBound = -2;
+std::optional<TypeShape> type_shape(const Node& type, SymbolTable& st, const Scope* scope,
+                                    std::optional<std::int64_t> unknown_bound = std::nullopt) {
     if (tree_has_dependent_name_ref(type)) return std::nullopt;
     const InstanceRegistry* const registry = st.instance_registry();
     TypeShape out;
@@ -7219,8 +7221,9 @@ std::optional<TypeShape> type_shape(const Node& type, SymbolTable& st, const Sco
             continue;
         }
         if (t->kind == NodeKind::ArrayType && !t->children.empty()) {
-            if (t->children.size() < 2 || !t->children[1]) return std::nullopt;
-            const auto extent = semantics::nttp_value(*t->children[1], st.target_info());
+            const bool bound = t->children.size() > 1 && t->children[1];
+            const auto extent = bound ? semantics::nttp_value(*t->children[1], st.target_info())
+                : out.levels.empty() ? unknown_bound : std::nullopt;
             if (!extent) return std::nullopt;
             out.levels.push_back({NodeKind::ArrayType, 0, *extent});
             t = t->children[0].get();
@@ -7492,7 +7495,10 @@ StandardSequence standard_sequence_of(const TypeShape& source, refbind::Category
         || (p->punct_id != PunctuatorId::Amp && p->punct_id != PunctuatorId::LogicalAnd)) return s;
     if (const NodePtr collapsed = collapsed_reference(*p, st, param_scope))
         return standard_sequence_of(source, category, *collapsed, st, scope, param_scope);
-    const std::optional<TypeShape> to = type_shape(*p->children[0], st, param_scope);
+    std::optional<TypeShape> to = type_shape(*p->children[0], st, param_scope);
+    // `T(&)[]` binds an array of any bound ([conv.qual]/3); which reference is better is not told here.
+    const bool any_bound = !to && from->array();
+    if (any_bound) to = type_shape(*p->children[0], st, param_scope, from->levels[0].extent);
     if (!to || (category == refbind::Category::Unknown && !from->function())) return s;
     const bool rvalue_ref = p->punct_id == PunctuatorId::LogicalAnd;
     const bool lvalue = category == refbind::Category::LValue;
@@ -7514,6 +7520,7 @@ StandardSequence standard_sequence_of(const TypeShape& source, refbind::Category
         base = to->named;
     }
     const auto direct = [&]() {
+        if (any_bound) return s;
         s.state = State::Viable;
         s.reference = rvalue_ref ? 2 : 1;
         s.binds_function = from->function();
@@ -7581,7 +7588,7 @@ StandardSequence standard_sequence(const Node& arg, const Node& arg_type,
     } else if (at->kind == NodeKind::ReferenceType && !at->children.empty()) {
         at = at->children[0].get();
     }
-    const std::optional<TypeShape> from = type_shape(*at, st, scope);
+    const std::optional<TypeShape> from = type_shape(*at, st, scope, kNoBound);
     if (!from) return {};
     // `o.f` of a static member function has the type of its result there.
     if (e->kind != NodeKind::CallExpr && e->resolved_decl
@@ -7590,6 +7597,38 @@ StandardSequence standard_sequence(const Node& arg, const Node& arg_type,
             || e->kind == NodeKind::QualifiedName)) return {};
     return standard_sequence_of(*from, category, param, st, scope,
                                 param_scope ? param_scope : scope);
+}
+
+// Does `reference`, a reference to an array, bind an expression of type `from`, no class, and `category`
+// ([dcl.init.ref]/5)? `conversion_rank` compares no extents and no element types. Not known: null.
+// `related`: is the type of the expression that of the array but for cv ([dcl.init.ref]/4)?
+std::optional<bool> array_reference_binds(const Node& reference, const Node& from, refbind::Category category,
+                                          SymbolTable& st, const Scope* scope, const Scope* reference_scope,
+                                          bool* related = nullptr) {
+    const Node* const r = ast_helpers::peel_cv(
+        peel_type_alias_chain(ast_helpers::peel_cv(&reference), st, reference_scope, st.instance_registry()));
+    if (!r || r->kind != NodeKind::ReferenceType || r->children.empty() || !r->children[0]) return std::nullopt;
+    const Node* const f = peel_type_alias_chain(&from, st, scope, st.instance_registry());
+    const Node& source = f && f->kind == NodeKind::ReferenceType && !f->children.empty() && f->children[0] ? *f->children[0] : from;
+    const std::optional<TypeShape> of = type_shape(source, st, scope, kNoBound);
+    std::optional<TypeShape> to = type_shape(*r->children[0], st, reference_scope);
+    const bool any_bound = of && !to;   // `T(&)[]`
+    if (any_bound) to = type_shape(*r->children[0], st, reference_scope, of->array() ? of->levels[0].extent : kNoBound);
+    if (!of || !to || !to->array()) return std::nullopt;
+    if (of->levels.size() == 1 && of->is_class) {   // by a conversion function
+        const NodePtr object = reference_to(deep_copy(source), category == refbind::Category::LValue
+            ? PunctuatorId::Amp : PunctuatorId::LogicalAnd, source);
+        const Declaration* const cls = class_decl_for_type(source, st, scope, st.instance_registry());
+        // What a conversion function template gives is not read for an array.
+        bool undecided = category == refbind::Category::Unknown || !cls || class_may_convert_by_template(*cls, st);
+        const bool binds = undecided || can_construct_type(*r, {object.get()}, st, scope, false, false, /*copy_init=*/true, &undecided);
+        return binds || undecided ? std::nullopt : std::optional<bool>(false);
+    }
+    if (!of->array()) return false;
+    if (related) *related = similar_shapes(*of, *to, st);
+    const StandardSequence s = standard_sequence_of(*of, category, *r, st, scope, reference_scope);
+    if (s.state == StandardSequence::State::Unknown && !any_bound) return std::nullopt;
+    return s.state != StandardSequence::State::NotViable;
 }
 
 // The second standard conversion of a user-defined one: from the call of a
@@ -12812,12 +12851,16 @@ ListConversion list_conversion(const Node& list, const Node& target,
         if (list.children.size() == 1 && list.children[0]
             && list.children[0]->kind != NodeKind::InitList) {
             NodePtr source = infer_operand_type(*list.children[0], st, scope, registry);
-            if (source && (list_type_core(t, st, target_scope, registry)->kind != NodeKind::ArrayType
-                || list_type_core(source.get(), st, scope, registry)->kind == NodeKind::ArrayType)) {
+            const bool to_array = list_type_core(t, st, target_scope, registry)->kind == NodeKind::ArrayType;
+            if (source && (!to_array || list_type_core(source.get(), st, scope, registry)->kind == NodeKind::ArrayType)) {
+                const refbind::Category category = arg_category(*list.children[0], source.get(), st, scope);
                 const int rank = conversion_rank(*source, *t, st, scope,
-                    target_scope, false,
-                    arg_category(*list.children[0], source.get(), st, scope));
-                if (rank != kRankIncompat && rank < kRankUserConversion) {
+                    target_scope, false, category);
+                bool related = false;
+                const bool other_array = to_array
+                    && array_reference_binds(*t, *source, category, st, scope, target_scope, &related) == false;
+                if (other_array && related) return ListConversion{};
+                if (!other_array && rank != kRankIncompat && rank < kRankUserConversion) {
                     ListConversion result;
                     result.rank = rank;
                     if (list_element_narrows(*list.children[0], *source, *t, st,
@@ -12929,9 +12972,12 @@ ListConversion list_conversion(const Node& list, const Node& target,
             return ListConversion{};
         ListConversion result;
         // What a reference to a function binds does not depend on the value category.
-        result.rank = conversion_rank(*a, *p, st, scope, ps, true,
-            parameter_core && parameter_core->kind == NodeKind::FunctionType
-                ? refbind::Category::LValue : arg_category(arg, source.get(), st, scope));
+        const refbind::Category category = parameter_core && parameter_core->kind == NodeKind::FunctionType
+            ? refbind::Category::LValue : arg_category(arg, source.get(), st, scope);
+        const std::optional<bool> array = declared ? array_reference_binds(*declared, *source, category, st, scope, ps) : std::nullopt;
+        if (array == false) return result;
+        result.rank = conversion_rank(*a, *p, st, scope, ps, true, category);
+        if (array && result.rank == kRankIncompat) result.rank = kRankExact;
         // Only a zero integer literal (possibly parenthesized) is a null
         // pointer constant in C++11 and later; an int variable is not.
         if (parameter_core && (parameter_core->kind == NodeKind::PointerType
@@ -13100,15 +13146,14 @@ ListConversion list_conversion(const Node& list, const Node& target,
             empty.kind = NodeKind::InitList;
             const Node* core = arg && arg->kind != NodeKind::InitList
                 ? list_type_core(part.type, st, part.scope, registry) : nullptr;
+            const Node* const written = core ? peel_type_alias_chain(part.type, st, part.scope, registry) : nullptr;
+            const bool reference = written && written->kind == NodeKind::ReferenceType;   // takes one clause
             ListConversion next;
-            if (core && core->kind == NodeKind::ArrayType && arg->kind != NodeKind::StringLit) {
+            if (core && core->kind == NodeKind::ArrayType && !reference && arg->kind != NodeKind::StringLit) {
                 next = consume(consume, *core, part.scope, list, pos);
             } else {
                 next = element(arg ? *arg : empty, *part.type, part.scope);
-                const Node* const written = core ? peel_type_alias_chain(part.type, st, part.scope, registry)
-                                                 : nullptr;
-                const Declaration* mc = core && next.known && next.rank == kRankIncompat
-                        && !(written && written->kind == NodeKind::ReferenceType)
+                const Declaration* mc = core && next.known && next.rank == kRankIncompat && !reference
                     ? class_decl_for_type(*core, st, part.scope, registry) : nullptr;
                 if (mc && semantics::is_aggregate_class(mc)) {
                     const Node* inner = semantics::class_body_of(mc);
@@ -28597,7 +28642,8 @@ bool probe_construct(const Node& target_type,
             const ProbeRefShape shape = probe_ref_shape(*arg_types[a]);
             const refbind::Category category = shape.is_ref && !shape.is_rvalue_ref
                 ? refbind::Category::LValue : refbind::Category::XValue;
-            if (conversion_rank(*arg_types[a], et, st, scope,
+            const std::optional<bool> array = array_reference_binds(et, *arg_types[a], category, st, scope, fields[i]->owning_scope);
+            if (array ? !*array : conversion_rank(*arg_types[a], et, st, scope,
                                 fields[i]->owning_scope, true, category)
                     == kRankIncompat) return false;
             // #2991 — [dcl.init.aggr]/4.2: the element is COPY-initialised
@@ -39297,6 +39343,11 @@ static std::optional<bool> probe_construct_reference(
     if (t1->kind == NodeKind::ReferenceType
         || t2->kind == NodeKind::ReferenceType) {
         return std::nullopt;
+    }
+    if (t1->kind == NodeKind::ArrayType && t2->kind == NodeKind::ArrayType) {
+        const auto binds = array_reference_binds(*ref, *u, src_lvalue ? refbind::Category::LValue : refbind::Category::XValue,
+                                                 st, scope, scope);
+        if (binds) return *binds;
     }
     const bool rref = ref->punct_id == PunctuatorId::LogicalAnd;
     const bool binds_temporary =

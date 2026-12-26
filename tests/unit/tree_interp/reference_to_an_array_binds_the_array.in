@@ -1,0 +1,44 @@
+// [dcl.init.ref]/4, /5: a reference to an array is bound to an array of the same element type and bound, with the cv
+// of the elements, to one of any bound where it names none (`T(&)[]`), and to no other object.
+template <class T> T&& dv() noexcept;
+template <class T> struct Holds { T m; };
+using A2 = int[2];
+struct Gives2 { operator A2&() const; };
+
+template <class R> struct F { static void f(R); };
+template <class R, class A> concept Call = requires { F<R>::f(dv<A>()); };
+template <class R, class A> concept Cast = requires { static_cast<R>(dv<A>()); };
+template <class R, class A> concept Braces = requires { Holds<R>{dv<A>()}; };
+template <class R, class A> concept Parens = requires { Holds<R>(dv<A>()); };
+template <class R, class A> constexpr int all() {
+    return Call<R, A> + 2 * Cast<R, A> + 4 * Braces<R, A> + 8 * Parens<R, A> + 16 * __is_constructible(R, A)
+        + 32 * __is_convertible(A, R) + 64 * __is_nothrow_constructible(R, A) + 128 * __is_constructible(Holds<R>, A);
+}
+struct Pair { int (&a)[2]; const int (&b)[1]; int n; };
+template <class... A> concept MakesPair = requires { Pair{dv<A>()...}; };
+template <class... A> concept MakesPairP = requires { Pair(dv<A>()...); };
+
+int main() {
+    if (all<int(&)[2], int(&)[2]>() != 255 || all<int(&)[2], int[2]>() != 0 || all<int(&)[2], const int(&)[2]>() != 0) return 50;
+    if (all<int(&&)[2], int[2]>() != 255 || all<int(&&)[2], const int[2]>() != 0) return 51;
+    if (all<int(&&)[2], int(&)[2]>() != 2) return 52;   // static_cast makes an xvalue of an lvalue
+    if (all<const int(&)[2], int(&)[2]>() != 255 || all<const int(&)[2], const int(&)[2]>() != 255 || all<const int(&)[2], const int[2]>() != 255) return 53;
+    if (all<int(&)[2], int(&)[3]>() != 0 || all<const int(&)[2], long(&)[2]>() != 0 || all<const int(&)[2], int*>() != 0) return 54;
+    if (all<int(&)[], int(&)[3]>() != 255 || all<int(&)[], const int(&)[3]>() != 0 || all<int(&)[2], int(&)[]>() != 0) return 55;
+    if (all<const int(&)[2][3], int(&)[2][3]>() != 255 || all<int(&)[2][3], int(&)[2][2]>() != 0) return 56;
+    if (all<int(&)[2], Gives2&>() != 255 - 64 || all<int(&)[3], Gives2&>() != 0) return 57;
+    if (!MakesPair<int(&)[2], int(&)[1], int> || !MakesPairP<int(&)[2], int[1], int> || MakesPair<int(&)[2], int(&)[2], int>
+        || MakesPair<int(&)[1], int(&)[1], int> || MakesPairP<int[2], int(&)[1], int>) return 58;
+
+    int a[2] = {1, 2};
+    const int b[1] = {3};
+    Pair p{a, b, 4};
+    p.a[1] = 7;
+    if (a[1] != 7 || &p.b[0] != b || p.n != 4) return 60;
+    Pair q(a, b, 5);
+    q.a[0] = 8;
+    if (a[0] != 8 || q.n != 5) return 61;
+    Holds<const int(&)[2]> h{a};
+    if (&h.m[1] != a + 1) return 62;
+    return 42;
+}

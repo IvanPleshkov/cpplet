@@ -3089,6 +3089,8 @@ static std::optional<bool> reference_binds_related(const Node& to_type,
         || u0->kind == NodeKind::ReferenceType) {
         return std::nullopt;
     }
+    // The cv of an array is that of its elements ([basic.type.qualifier]/3), which `can_construct_type` reads.
+    if (t0->kind == NodeKind::ArrayType && u0->kind == NodeKind::ArrayType) return std::nullopt;
     // An alias the caller could not peel to a non-dependent type (the
     // generic body's `using D = T;`) may still name a reference, void or
     // a function type per instance: not a type this rule can read.
@@ -6924,6 +6926,18 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (is_void(from) || is_void(to)) {
                 return make_bool_lit(is_void(from) && is_void(to), call);
             }
+            // A reference to an array is bound to the array itself ([dcl.init.ref]/4: with a qualification conversion of
+            // the pointers), or to none.
+            const auto array = [&](const Node* t) {
+                if (t->kind == NodeKind::ReferenceType && !t->children.empty() && t->children[0])
+                    t = peel_type_alias_global(unwrap_type(peel_type_alias_global(t->children[0].get())));
+                return t && t->kind == NodeKind::ArrayType; };
+            if (to->kind == NodeKind::ReferenceType && array(to)) {
+                bool undecided = false;
+                const bool binds = can_construct_type(*to_written, {from_written}, st, scope, false, false, /*copy_init=*/true,
+                                                      &undecided);
+                if (!undecided && (array(from) || !binds)) return make_bool_lit(binds, call);
+            }
             if (from->kind == NodeKind::ReferenceType
                 && to->kind != NodeKind::ReferenceType
                 && !from->children.empty() && from->children[0]) {
@@ -6980,25 +6994,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 return class_lvalue_ref_bind(
                     unwrap_type(peel_type_alias_global(fq)), to);
             }
-            // #2966 — two ARRAY referents are reference-compatible
-            // ([dcl.init.ref]/4) iff "pointer to From's referent" →
-            // "pointer to To's" is a qualification conversion
-            // (`int(&)[]` → `const int(&)[]`, `int(&)[2]` →
-            // `int(&)[]`); otherwise the binding needs a temporary of
-            // an array type, and no conversion of an array makes one.
             auto peeled_kind = [&](const Node* q) {
                 const Node* x = peel_type_alias_global(
                     unwrap_type(peel_type_alias_global(q)));
                 return x ? x->kind : NodeKind::Root;
             };
-            if (peeled_kind(fq) == NodeKind::ArrayType
-                && peeled_kind(tq) == NodeKind::ArrayType) {
-                const QualConv qc = qualification_convertible(fq, tq, st);
-                if (qc != QualConv::Unknown) {
-                    return make_bool_lit(qc == QualConv::Yes && ref_direct_ok,
-                                         call);
-                }
-            }
             // Two pointer referents: similar ones are reference-related,
             // and bind directly or not at all.
             if (peeled_kind(fq) == NodeKind::PointerType

@@ -15,6 +15,7 @@
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
+#include "semantics/specialize.h"
 #include "semantics/symbol_table.h"
 #include "semantics/validate_member_access.h"
 
@@ -751,6 +752,19 @@ private:
     bool static_cast_refused(const Node& target, const Operand& from) {
         const TypeView to = view(target);
         const TypeView& f = from.view;
+        // A reference to an array is bound to the array itself, an rvalue reference to an lvalue too (/3), or to none.
+        if (to.ref != TypeView::None && to.kind == Kind::Array && f.kind == Kind::Array && from.type
+            && from.type->kind == NodeKind::ReferenceType) {
+            const NodePtr given = deep_copy(*from.type);
+            if (to.ref == TypeView::RValue) given->punct_id = PunctuatorId::LogicalAnd;
+            return !can_construct_type(target, {given.get()}, st_, scope_, false, false);
+        }
+        if (to.ref != TypeView::None && to.kind == Kind::Array && f.kind == Kind::Class && from.type) {
+            const Declaration* const cls = class_decl_for_type(*f.core, st_, scope_, st_.instance_registry());
+            bool undecided = !cls || class_may_convert_by_template(*cls, st_);
+            if (!undecided && !can_construct_type(target, {from.type.get()}, st_, scope_, false, false, false, &undecided)
+                && !undecided) return true;
+        }
         // A reference to a type similar to that of the operand, which is no class: to the object itself or to
         // none (/2, /3 and [dcl.init.ref]/5). A value of such a type has no cv ([expr.type]/2).
         if (to.ref != TypeView::None && (to.kind == Kind::Arithmetic || to.kind == Kind::Enum || to.kind == Kind::Pointer
