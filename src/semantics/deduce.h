@@ -367,6 +367,8 @@ public:
     DecltypeAnswersKept& operator=(const DecltypeAnswersKept&) = delete;
     static unsigned long question();   // a number of the outermost one alive; 0 without one
 };
+// Are the aliases in the answer of a `decltype` being replaced? One asked for within keeps its own.
+bool decltype_answer_being_reduced();
 
 NodePtr infer_decltype_type(const Node& decltype_expr,
                              SymbolTable& st,

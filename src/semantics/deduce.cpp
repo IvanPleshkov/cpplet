@@ -5069,6 +5069,7 @@ struct DecltypeAnswers {
     std::unordered_map<std::string, Answer> known;
 };
 thread_local DecltypeAnswers t_decltype_answers;
+thread_local int t_reducing_answer = 0;   // see `decltype_type_now`
 
 NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scope* scope,
                           const InstanceRegistry* registry);
@@ -5077,6 +5078,7 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
 DecltypeAnswersKept::DecltypeAnswersKept() {
     if (t_decltype_answers.users++ == 0) ++t_decltype_answers.question;
 }
+bool decltype_answer_being_reduced() { return t_reducing_answer != 0; }
 unsigned long DecltypeAnswersKept::question() { return t_decltype_answers.users ? t_decltype_answers.question : 0; }
 DecltypeAnswersKept::~DecltypeAnswersKept() {
     if (--t_decltype_answers.users == 0) t_decltype_answers.known.clear();
@@ -5417,7 +5419,6 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
     // DEFINED with its own declaration's type — `decltype(H::m) H::m =
     // …;` — would recurse without end. The outer reduction completes
     // the answer; an inner one only types.
-    static thread_local int t_reducing_answer = 0;
     if (t_reducing_answer == 0 && unevaluated_type_spells_reducible_alias(*ty)) {
         ++t_reducing_answer;
         reduce_inferred_alias_ids(ty, st);

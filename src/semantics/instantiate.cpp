@@ -8774,6 +8774,70 @@ void reduce_nested_aliases(Node& n, SymbolTable& st, int depth) {
     }
 }
 
+// The ids of alias templates that have no type yet, within one question (deduce.h, `DecltypeAnswersKept`):
+// each concept on the way to `range_difference_t<V>` asks for `remove_reference_t<iterator_t<V>>` again.
+struct AliasRefusals {
+    struct Open {
+        bool waits = false, guesses = false;   // as in the answers of `infer_decltype_type`
+    };
+    const SymbolTable* st = nullptr;
+    unsigned long question = 0;
+    std::size_t instances = 0;
+    std::unordered_map<std::string, Open> known;
+};
+thread_local AliasRefusals t_alias_refusals;
+
+// Where the operands in `n` were written.
+void append_operand_scopes(const Node& n, std::string& key) {
+    if (n.kind == NodeKind::DecltypeExpr)
+        key += std::to_string(reinterpret_cast<std::uintptr_t>(n.decltype_definition_scope)) + '@' + std::to_string(n.tu_order) + ',';
+    for (const auto& c : n.children)
+        if (c) append_operand_scopes(*c, key);
+}
+
+// Keeps that `tid` has no type, unless `answered` is set, if nothing cut the search for it short.
+class AliasRefusal {
+public:
+    AliasRefusal(const Node& tid, const SymbolTable& st, int depth, bool allow_partial)
+        : st_(st), key_(std::to_string(tid.tu_index) + (depth == 0 ? ":0" : ":n") + (allow_partial ? 'p' : '-')
+                        + (decltype_answer_being_reduced() ? 'r' : '-')
+                        + std::to_string(reinterpret_cast<std::uintptr_t>(current_substitution_scope())) + ':') {
+        append_node_shape(tid, key_);
+        append_operand_scopes(tid, key_);
+        AliasRefusals& kept = t_alias_refusals;
+        if (kept.st == &st && kept.question == DecltypeAnswersKept::question() && kept.instances == instances()) return;
+        kept.known.clear();
+        kept.st = &st;
+        kept.question = DecltypeAnswersKept::question();
+        kept.instances = instances();
+    }
+    ~AliasRefusal() {
+        AliasRefusals& kept = t_alias_refusals;
+        if (!answered && cuts_ == cut_evaluation_count() && events_ == canonical::spell_event_count()
+            && kept.question == DecltypeAnswersKept::question() && kept.instances == instances())
+            kept.known.emplace(std::move(key_), AliasRefusals::Open{waits_ != class_requests_waited_for(),
+                                                                    guesses_ != undecided_alias_pick_count()});
+    }
+    AliasRefusal(const AliasRefusal&) = delete;
+    AliasRefusal& operator=(const AliasRefusal&) = delete;
+
+    bool known() {
+        const auto hit = t_alias_refusals.known.find(key_);
+        if (hit == t_alias_refusals.known.end()) return false;
+        if (hit->second.waits) note_class_request_waited_for();
+        if (hit->second.guesses) note_undecided_alias_pick();
+        return answered = true;
+    }
+    bool answered = false;
+
+private:
+    std::size_t instances() const { return st_.instance_registry() ? st_.instance_registry()->entries().size() : 0; }
+    const SymbolTable& st_;
+    std::string key_;
+    const long cuts_ = cut_evaluation_count(), waits_ = class_requests_waited_for(), guesses_ = undecided_alias_pick_count();
+    const std::uint64_t events_ = canonical::spell_event_count();
+};
+
 NodePtr try_reduce_alias_template_id_impl(const Node& tid,
                                           SymbolTable& st,
                                           int depth,
@@ -8830,6 +8894,9 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
         if (const auto known = st.reduced_alias_ids.find(key); known != st.reduced_alias_ids.end())
             return deep_copy(*known->second);
     }
+    const DecltypeAnswersKept one_question;
+    AliasRefusal refusal(tid, st, depth, allow_partial);
+    if (refusal.known()) return nullptr;
     const long undecided_before = g_undecided_alias_picks;
     // CB-212: own a private deep_copy of the input so the
     // mapping pointers we hand to `substitute` outlive any
@@ -8904,6 +8971,7 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
         && st.reduced_alias_ids_instances == registry->entries().size()
         && !names_member_of_decltype(*sub.tree))   // its operand may get a type yet
         st.reduced_alias_ids.emplace(std::move(key), deep_copy(*sub.tree));
+    refusal.answered = true;
     return std::move(sub.tree);
 }
 
