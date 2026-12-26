@@ -1013,8 +1013,9 @@ private:
     // `T()`, `T{}`, `new T`: not from nothing.
     bool default_refused(const TypeView& cls, bool braced) {
         if (semantics::class_is_abstract(*cls.named, st_, waits_)) return true;
+        const bool closure = cls.named->ast_node && is_closure_class_decl(*cls.named->ast_node);   // no aggregate
         if (!construction_access_known(*cls.named)
-            || (braced && (semantics::is_aggregate_class(cls.named) || class_may_take_a_list(*cls.named, st_))))
+            || (braced && !closure && (semantics::is_aggregate_class(cls.named) || class_may_take_a_list(*cls.named, st_))))
             return false;
         bool undecided = false;
         if (!can_construct_type(*cls.core, {}, st_, scope_, false, false, false, &undecided)) return !undecided;

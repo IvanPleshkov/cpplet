@@ -1,0 +1,38 @@
+// [expr.prim.lambda.closure]/1, /14: a closure type is no aggregate, and that of a lambda with a capture, or with a
+// capture-default that captures nothing, has no default constructor.
+template <class T, class... A> constexpr bool braces = requires(A... a) { T{a...}; };
+template <class T, class... A> constexpr bool parens = requires(A... a) { T(a...); };
+template <class T> constexpr bool made = requires { new T; new T(); new T{}; };
+template <class T, class A> constexpr bool cast = requires(A a) { static_cast<T>(a); };
+template <class T, class A> constexpr bool created = requires(A a) { new T(a); };
+template <class T> int count(T t) {
+    if constexpr (requires { T{}; }) return 1;
+    else return 2;
+}
+int main() {
+    int x = 1;
+    auto none = [] { return 1; };
+    auto copy = [x] { return x; };
+    auto reference = [&x] { return x; };
+    auto by_default = [=] { return 1; };
+    auto by_reference = [&] { return 1; };
+    auto init = [y = 1] { return y; };
+    if (!braces<decltype(none)> || !parens<decltype(none)> || !made<decltype(none)>) return 50;
+    if (braces<decltype(copy)> || parens<decltype(copy)> || made<decltype(copy)>) return 51;
+    if (braces<decltype(reference)> || parens<decltype(reference)> || made<decltype(reference)>) return 52;
+    if (braces<decltype(by_default)> || parens<decltype(by_default)> || made<decltype(by_default)>) return 53;
+    if (braces<decltype(by_reference)> || parens<decltype(by_reference)> || made<decltype(by_reference)>) return 54;
+    if (braces<decltype(init)> || parens<decltype(init)> || made<decltype(init)>) return 55;
+    if (braces<decltype(copy), int> || parens<decltype(copy), int>) return 56;
+    if (braces<decltype(reference), int&> || braces<decltype(none), int>) return 57;
+    if (!braces<decltype(copy), decltype(copy)> || !braces<decltype(none), decltype(none)&>) return 58;
+    if (braces<decltype(copy), decltype(none)> || braces<decltype(copy), decltype(copy), int>) return 59;
+    // The constructor that the captures are given is not the program's.
+    if (cast<decltype(copy), int> || created<decltype(copy), int> || __is_constructible(decltype(copy), int)
+        || __is_convertible(int, decltype(copy)) || __is_constructible(decltype(reference), int&)) return 62;
+    if (!cast<decltype(copy), decltype(copy)&> || !created<decltype(copy), decltype(copy)>
+        || !__is_constructible(decltype(copy), const decltype(copy)&)) return 63;
+    if (count(none) != 1 || count(copy) != 2 || count(by_default) != 2) return 60;
+    if (decltype(none){}() != 1) return 61;
+    return 42;
+}

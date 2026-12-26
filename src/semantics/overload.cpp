@@ -7764,6 +7764,9 @@ bool object_has_no_conversion_function(const Declaration& cls, bool is_const, Sy
                                        const Node* param = nullptr, const Scope* param_scope = nullptr,
                                        refbind::Category category = refbind::Category::Unknown, int depth = 0);
 bool verdict_is_closure_class(const Declaration* cls);
+bool closure_not_made_from(const Declaration& closure, const std::vector<const Node*>& arguments, SymbolTable& st,
+                           const Scope* scope);
+const Node& strip_cv_ref(const Node& t);
 const Declaration* closure_call_operator(const Declaration& cls);
 bool function_pointer_reaches_not(const Node& param, SymbolTable& st, const Scope* scope);
 int decided_standard_rank(int rank, const Node& arg, const Node& arg_type,
@@ -13293,6 +13296,22 @@ ListConversion list_conversion(const Node& list, const Node& target,
     const bool designated = std::any_of(list.children.begin(), list.children.end(), [](const NodePtr& c) {
         return c && c->kind == NodeKind::DesignatedInit;
     });
+    if (verdict_is_closure_class(cls)) {
+        // No aggregate, and with a capture without a default constructor ([expr.prim.lambda.closure]/1, /14).
+        if (list.children.empty()) {
+            bool waits = false;
+            const bool deleted = semantics::class_lacks_default_init(*t, st, target_scope, waits);
+            ListConversion made;
+            if (!deleted) made.rank = kRankUserConversion;
+            return waits ? unknown : made;
+        }
+        const Node* const only = list.children.size() == 1 ? list.children[0].get() : nullptr;
+        if (!only || only->kind == NodeKind::InitList || only->kind == NodeKind::PackExpansion) return only ? unknown : ListConversion{};
+        const NodePtr source = infer_operand_type(*only, st, scope, registry);
+        if (!source) return unknown;
+        if (closure_not_made_from(*cls, {source.get()}, st, scope)) return ListConversion{};
+        return class_of(*source, scope) == cls ? element(*only, *t, target_scope) : unknown;
+    }
     if (semantics::is_aggregate_class(cls)) {
         // (An anonymous union is an element `own_data_members` does not list.)
         const char* ill_formed = nullptr;
@@ -15403,6 +15422,21 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth,
         if (!class_has_no_conversion_function(*b, depth + 1, st, registry, to)) return false;
     }
     return true;
+}
+
+// A closure type has a copy and a move constructor, and nothing but these takes an argument
+// ([expr.prim.lambda.closure]/15): the constructor that is given the captures is not the program's.
+bool closure_not_made_from(const Declaration& closure, const std::vector<const Node*>& arguments, SymbolTable& st,
+                           const Scope* scope) {
+    if (arguments.size() != 1) return !arguments.empty();
+    if (!arguments[0]) return false;
+    const InstanceRegistry* const registry = st.instance_registry();
+    const Node& type = strip_cv_ref(*arguments[0]);
+    const Declaration* const from = class_decl_for_type(type, st, scope, registry);
+    if (!from) return type.kind == NodeKind::BuiltinType || type.kind == NodeKind::PointerType
+        || type.kind == NodeKind::MemberPointerType || type.kind == NodeKind::ArrayType || type.kind == NodeKind::FunctionType;
+    if (from == &closure || is_derived_from(from, &closure)) return false;
+    return verdict_is_closure_class(from) || class_has_no_conversion_function(*from, 0, &st, registry);
 }
 
 // An object of `cls` has none it can be called for: one that is not `const` is not
@@ -39938,6 +39972,9 @@ bool can_construct_type(const Node& target_type,
         for (const Node* type : arguments)
             if (unmaterialized(type)) { *undecided = true; return false; }
     }
+    if (const Declaration* const cls = target && target->kind != NodeKind::ReferenceType
+            ? class_decl_for_type(*unwrap_type_for_probe(target.get()), st, scope, st.instance_registry()) : nullptr;
+        cls && verdict_is_closure_class(cls) && closure_not_made_from(*cls, arguments, st, scope)) return false;
     if (const std::optional<bool> bound = probe_construct_reference(
             *target, arguments, st, scope, require_trivial, require_nothrow,
             copy_init, undecided)) {
