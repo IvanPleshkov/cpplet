@@ -209,8 +209,9 @@ bool has_nonpublic_data_member(const Node& class_body) {
         // DeclModifierList a `mutable` / `alignas` member rides in and
         // refuses a static one. A bit-field counts like any other
         // member — `class A { int a : 3; public: int b; };` is not an
-        // aggregate (#911).
-        if (!ast_helpers::nonstatic_data_member(c.get())) continue;
+        // aggregate (#911). An unnamed one is no member; an anonymous union is.
+        const Node* const m = ast_helpers::nonstatic_data_member(c.get());
+        if (m ? ast_helpers::is_unnamed_bit_field(*m) : !ast_helpers::is_anonymous_member(*c)) continue;
         if (access != KeywordId::Public) return true;
     }
     return false;
