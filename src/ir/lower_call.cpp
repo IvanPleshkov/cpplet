@@ -7156,6 +7156,9 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             array_t = probe_t;
             probe_t = module_->types.pointer_to(probe_t->array.elem);
             break;
+        case TypeKind::Function:   // `*pf`; [conv.func]
+            probe_t = module_->types.pointer_to(probe_t);
+            break;
         case TypeKind::Struct:
         case TypeKind::Reference: {
             // #1269 — a reference to a NON-CLASS type first. It is a
@@ -7199,6 +7202,9 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                         array_t = probe_t->ref_is_rvalue ? probe_t : referent;
                         probe_t = module_->types.pointer_to(
                             referent->array.elem);
+                        break;
+                    case TypeKind::Function:   // `int (&r)(int)`
+                        probe_t = module_->types.pointer_to(referent);
                         break;
                     default:
                         // A reference to an ARRAY is NOT decayed here
@@ -7790,8 +7796,10 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             string_literal_binds_as_array(module_->target.info, arg.get(),
                                           ctor_param_t)
             || (array_t && pp == (array_t->kind == TypeKind::Reference ? array_t->pointee : array_t));
+        // A function (its name is lowered as its address) at `F&&` / `R (&)(A)`.
+        const bool function_ref = pp && pp->kind == TypeKind::Function && probe_t->pointee == pp;
         if (pp != probe_t && !function_conversion && !to_void_ptr
-            && !derived_to_base && !literal_array_ref
+            && !derived_to_base && !literal_array_ref && !function_ref
             && !callable_select::ctor_param_takes_pointer_as_bool(pp)) {
             return false;
         }

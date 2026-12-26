@@ -1,0 +1,54 @@
+// A function converts to a class by a constructor template: `F&&` binds to the function
+// itself, `F` takes a pointer to it ([temp.deduct.call]/2, [over.match.copy]).
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+
+int plus_one(int x) { return x + 1; }
+struct H {
+    int k;
+    template <class F> H(F&& f) : k(same<F, int (&)(int)> ? f(41) : 1) {}
+};
+struct G {
+    int k;
+    template <class F> G(F f) : k(same<F, int (*)(int)> ? f(41) : 1) {}
+};
+struct R {
+    int k;
+    R(int (&f)(int)) : k(f(41)) {}
+};
+struct C {
+    int k;
+    template <class F> C(const F& f) : k(f(41)) {}
+};
+
+template <class T> T returned() { return plus_one; }
+template <class T> T dereferenced() { return *&plus_one; }
+template <class T> int taken(T t) { return t.k; }
+template <class T> int bound(const T& t) { return t.k; }
+template <class T> int all() {
+    if (returned<T>().k != 42) return 0;
+    if (dereferenced<T>().k != 42) return 1;
+    if (taken<T>(plus_one) != 42 || bound<T>(plus_one) != 42) return 2;
+    T v = plus_one, w[2] = {plus_one, plus_one};
+    if (v.k != 42 || w[1].k != 42) return 3;
+    int (&r)(int) = plus_one;
+    int (*p)(int) = plus_one;
+    T a = r, b = *p;
+    if (a.k != 42 || b.k != 42) return 4;
+    a.k = 0;
+    a = plus_one;
+    auto l = [&]() -> T { return r; };
+    if (a.k != 42 || l().k != 42) return 5;
+    return 9;
+}
+
+int main() {
+    if (int n = all<H>(); n != 9) return 50 + n;
+    if (int n = all<G>(); n != 9) return 60 + n;
+    if (int n = all<R>(); n != 9) return 70 + n;
+    if (int n = all<C>(); n != 9) return 80 + n;
+    H direct(plus_one);
+    int (*p)(int) = plus_one;
+    H pointer = p;    // `F` is `int (*&)(int)`
+    return direct.k == 42 && pointer.k == 1 ? 42 : 90;
+}
