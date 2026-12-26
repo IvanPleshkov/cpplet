@@ -1,0 +1,23 @@
+// #2696: arguments of a dependent type are ranked in the instance like others.
+
+namespace p0 {   // right one
+int k(int, long) { return 1; }
+int k(long, int) { return 2; }
+int k(int, int) { return 42; }
+template <class T> int f(T t) { return k(t, t); }
+int run() { return f(1); }
+}
+
+namespace p1 {   // SFINAE
+int k(int, long);
+int k(long, int);
+template <class T> auto f(T t) -> decltype(k(t, t)) { return 1; }
+int f(...) { return 42; }
+int run() { return f(1); }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}

@@ -1,0 +1,42 @@
+// #2787, [over.built]/14: `I{}[a]` with `operator int` in I is `a[I{}]`.
+
+namespace p0 {   // the program of the issue
+struct I { operator int() const { return 1; } };
+int run() {
+  int a[3] = {0, 42, 0};
+  return I{}[a];          // built-in subscript: the class index converts to an integer ([over.built]/14)
+}
+}
+
+namespace p1 {   // the program
+struct I { operator int() const { return 1; } };
+int run() {
+  int a[3] = {0, 42, 0};
+  return I{}[a];          // built-in subscript: the class index converts to an integer ([over.built]/14)
+}
+}
+
+namespace p2 {   // pointer, long
+struct I { operator long() const { return 1; } };
+int run() { int a[3] = {0, 42, 0}; int* p = a; I i; return i[p]; }
+}
+
+namespace p3 {   // assignable, type
+struct I { operator int() const { return 1; } };
+enum E { e1 = 1 };
+int run() { int a[3] = {0, 0, 0}; I i; i[a] = 40; e1[a] += 2; return __is_same(decltype(i[a]), int&) && &i[a] == a + 1 ? a[1] : 50; }
+}
+
+namespace p4 {   // own operator wins
+struct I { operator int() const { return 1; } int operator[](int* p) const { return 42; } };
+int run() { int a[3] = {}; return I{}[a]; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    return 42;
+}

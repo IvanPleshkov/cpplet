@@ -1,0 +1,63 @@
+// #2784, [over.match.oper]/2: `decltype((x, y))` is the return type of the `operator,` that is called.
+
+namespace p0 {   // the program of the issue
+template<class A, class B> struct same { static const bool value = false; };
+template<class A> struct same<A, A> { static const bool value = true; };
+struct X {}; struct Y {};
+int operator,(const X&, const Y&) { return 7; }
+int run() {
+  X x; Y y;
+  if (!same<decltype((x, y)), int>::value) return 50;   // right today
+  if (!__is_same(decltype((x, y)), int)) return 51;
+  return 42;
+}
+}
+
+namespace p1 {   // the program
+template<class A, class B> struct same { static const bool value = false; };
+template<class A> struct same<A, A> { static const bool value = true; };
+struct X {}; struct Y {};
+int operator,(const X&, const Y&) { return 7; }
+int run() {
+  X x; Y y;
+  if (!same<decltype((x, y)), int>::value) return 50;   // right today
+  if (!__is_same(decltype((x, y)), int)) return 51;
+  return 42;
+}
+}
+
+namespace p2 {   // static_assert
+struct X {};
+struct Y {};
+int operator,(const X&, const Y&) { return 7; }
+int run() { X x; Y y; static_assert(__is_same(decltype((x, y)), int)); return (x, y) * 6; }
+}
+
+namespace p3 {   // member
+struct X { int operator,(const X&) const { return 7; } };
+int run() { X x, y; return __is_same(decltype((x, y)), int) && (x, y) == 7 ? 42 : 50; }
+}
+
+namespace p4 {   // built-in
+struct X {};
+struct Y {};
+int run() { X x; Y y; int i = 1; return __is_same(decltype((x, y)), Y&) && __is_same(decltype((x, Y())), Y) && __is_same(decltype((x, i)), int&) ? 42 : 50; }
+}
+
+namespace p5 {   // in a template
+struct X {};
+struct Y {};
+long operator,(const X&, const Y&) { return 7; }
+template <class A, class B> int f(A a, B b) { return __is_same(decltype((a, b)), long) ? 1 : 2; }
+int run() { return f(X(), Y()) == 1 && f(Y(), X()) == 2 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    return 42;
+}

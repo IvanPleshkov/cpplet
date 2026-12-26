@@ -1,0 +1,72 @@
+// #2799, [dcl.type.cv]: `const IP` with `typedef int* IP;` is `int* const`, which `int*&&` does not bind.
+
+namespace p0 {   // the program of the issue
+typedef int* IP;
+int f(int* const&) { return 1; }
+int f(int*&&) { return 2; }
+int w = 0;
+struct Q { Q(int* const&) { w = 1; } Q(int*&&) { w = 2; } };
+int gx = 5;
+Q ret() { const IP p = &gx; return p; }
+int run() {
+  const IP p = &gx;
+  if (f(static_cast<const IP&&>(p)) != 1) return 50;
+  ret();
+  if (w != 1) return 51;
+  return 42;
+}
+}
+
+namespace p1 {   // the program
+typedef int* IP;
+int f(int* const&) { return 1; }
+int f(int*&&) { return 2; }
+int w = 0;
+struct Q { Q(int* const&) { w = 1; } Q(int*&&) { w = 2; } };
+int gx = 5;
+Q ret() { const IP p = &gx; return p; }
+int run() {
+  const IP p = &gx;
+  if (f(static_cast<const IP&&>(p)) != 1) return 50;
+  ret();
+  if (w != 1) return 51;
+  return 42;
+}
+}
+
+namespace p2 {   // using
+using IP = int*;
+int f(int* const&) { return 1; }
+int f(int*&&) { return 2; }
+int gx = 5;
+int run() { const IP p = &gx; IP q = &gx; const IP& r = p; return f(static_cast<const IP&&>(p)) == 1 && f(static_cast<IP&&>(q)) == 2 && f(static_cast<const IP&&>(r)) == 1 ? 42 : 50; }
+}
+
+namespace p3 {   // in a template, deduced
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+using IP = int*;
+template <class T> int f(T&&) { return same<T, int* const> ? 1 : 2; }
+int run() { const IP p = nullptr; IP q = nullptr; return f(static_cast<const IP&&>(p)) == 1 && f(static_cast<IP&&>(q)) == 2 && same<const IP, int* const> && !same<const IP, const int*> ? 42 : 50; }
+}
+
+namespace p4 {   // two-step alias, function pointer
+using IP = int*;
+using JP = IP;
+using F = int (*)();
+int f(int* const&) { return 1; }
+int f(int*&&) { return 2; }
+int f(int (*const&)()) { return 3; }
+int f(int (*&&)()) { return 4; }
+int g() { return 1; }
+int run() { const JP p = nullptr; const F h = g; return f(static_cast<const JP&&>(p)) == 1 && f(static_cast<const F&&>(h)) == 3 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    return 42;
+}

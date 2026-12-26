@@ -1,0 +1,17 @@
+// #2971, #3019, [dcl.init.general]/16.7: no conversion function of the class is viable.
+struct W {};
+struct Big { char c[9]; };
+template <class T> struct Small { operator int() requires (sizeof(T) < 8) { return 3; } };
+struct C { int v = 7; operator int() { return v; } };
+int f(int i) { return i; }
+int main() {
+    W w;
+    int a = w;                  // error
+    a = w;                      // error
+    bool b = w;                 // error
+    Small<Big> s;
+    int c = s;                  // error
+    const volatile C d{};
+    int e = d;                  // error
+    return a + b + c + e;
+}

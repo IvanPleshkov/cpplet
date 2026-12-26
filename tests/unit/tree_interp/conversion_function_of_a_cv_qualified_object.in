@@ -1,0 +1,12 @@
+// #3019, #2971, [over.match.conv]: a const volatile object converts through a const volatile function, and a
+// constrained conversion function takes part where its constraint holds.
+
+namespace p0 {   // cv function is right
+struct C { int v = 42; operator int() const volatile { return v; } };
+int run() { const volatile C c{}; int i = c; return i; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    return 42;
+}

@@ -1,0 +1,52 @@
+// #2825, [temp.type]/2: `const A<int, 3u>` is `const A<int, 3>` for `size_t N`.
+#include <array>
+#include <type_traits>
+
+namespace p0 {   // the program of the issue
+typedef unsigned long size_t;
+template<class T, size_t N> struct A { T e[N]; };
+int run() {
+  if (!__is_same(A<int, 1 + 2>, A<int, 3>)) return 51;
+  if (!__is_same(const A<int, 1 + 2>, const A<int, 3>)) return 50;
+  return 42;
+}
+}
+
+namespace p1 {   // the program
+typedef unsigned long size_t;
+template<class T, size_t N> struct A { T e[N]; };
+int run() {
+  if (!__is_same(A<int, 1 + 2>, A<int, 3>)) return 51;
+  if (!__is_same(const A<int, 1 + 2>, const A<int, 3>)) return 50;
+  return 42;
+}
+}
+
+namespace p2 {   // same
+template<class T, unsigned long N> struct A { T e[N]; };
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+int run() { const A<int, 1 + sizeof(char) + 1> c{1, 2, 3}; if (!same<const A<int, 3u>, const A<int, 3>>::v) return 50; if (!__is_same(decltype(c), const A<int, 3>)) return 51; if (!same<const volatile A<int, 3L>, const volatile A<int, 3>>::v) return 52; if (!same<const A<int, 3u>*, const A<int, 3>*>::v || !same<const A<int, 'a'>&, const A<int, 97>&>::v) return 53; if (same<const A<int, 3u>, A<int, 3>>::v || same<const A<int, 3u>, const A<int, 4>>::v) return 54; return 42; }
+}
+
+namespace p3 {   // std::array
+int run() { const std::array a{1, 2, 3}; return std::is_same_v<decltype(a), const std::array<int, 3>> ? 42 : 50; }
+}
+
+namespace p4 {   // parameter types
+template <bool B> struct X {};
+template <char C> struct Y {};
+template <short S> struct Z {};
+enum E : int { e = 3 };
+template <int I> struct W {};
+int run() { return __is_same(const X<1 == 1>, const X<true>) && __is_same(const Y<97>, const Y<'a'>) && __is_same(const Z<3L>, const Z<3>) && __is_same(const W<e>, const W<3>) ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    return 42;
+}

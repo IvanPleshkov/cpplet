@@ -1,0 +1,83 @@
+// #2775, [over.ics.rank]/3.2.3: a list at `const K&` and `K&&` takes the second.
+#include <map>
+#include <string>
+
+namespace p0 {   // the program of the issue
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+struct K { int a, b; };
+int f(const K&) { return 1; }
+long f(K&&) { return 2; }
+int run() {
+  int i = 5;
+  auto r = f({i, 2});      // f(K&&): a braced list initialises a prvalue K
+  if (!same<decltype(r), long>::value) return 50;
+  if (r != 2) return 51;
+  return 42;
+}
+}
+
+namespace p1 {   // the program
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+struct K { int a, b; };
+int f(const K&) { return 1; }
+long f(K&&) { return 2; }
+int run() {
+  int i = 5;
+  auto r = f({i, 2});      // f(K&&): a braced list initialises a prvalue K
+  if (!same<decltype(r), long>::value) return 50;
+  if (r != 2) return 51;
+  return 42;
+}
+}
+
+namespace p2 {   // decltype
+struct K { int a, b; };
+int f(const K&) { return 1; }
+long f(K&&) { return 2; }
+int run() { int i = 5; using T = decltype(f({i, 2})); return sizeof(T) == sizeof(long) ? 42 : 50; }
+}
+
+namespace p3 {   // four members
+struct K { int a, b; };
+struct Q { int f(const K&) const { return 1; } int f(const K&) { return 2; } int f(K&&) const { return 3; } int f(K&&) { return 4; } };
+int run() { Q q; const Q cq; return q.f({1, 2}) == 4 && cq.f({1, 2}) == 3 ? 42 : 50; }
+}
+
+namespace p4 {   // subscript
+struct K { int a, b; };
+struct Q { int operator[](const K&) const { return 1; } int operator[](const K&) { return 2; } int operator[](K&&) const { return 3; } int operator[](K&&) { return 4; } };
+int run() { Q q; const Q cq; return q[{1, 2}] == 4 && cq[{1, 2}] == 3 ? 42 : 50; }
+}
+
+namespace p5 {   // map
+int run() { std::map<std::pair<int, int>, int> m; m[{1, 2}] = 40; std::map<std::string, int> s; s[{}] = 2; return m[{1, 2}] + s[""]; }
+}
+
+namespace p6 {   // empty, constructor
+struct K { int a, b; };
+struct Q { int v; Q(const K&) : v(1) {} Q(K&&) : v(2) {} };
+int g(const Q& q) { return q.v; }
+int run() { Q q({}); Q r({1, 2}); auto s = Q({3}); return q.v == 2 && r.v == 2 && s.v == 2 ? 42 : 50; }
+}
+
+namespace p7 {   // two arguments
+struct K { int a, b; };
+int f(const K&, int) { return 1; }
+long f(K&&, int) { return 2; }
+char f(K&&, char) { return 3; }
+int run() { auto r = f({1, 2}, 'a'); auto s = f({}, 1); return __is_same(decltype(r), char) && __is_same(decltype(s), long) && r == 3 && s == 2 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    if (p7::run() != 42) return 57;
+    return 42;
+}

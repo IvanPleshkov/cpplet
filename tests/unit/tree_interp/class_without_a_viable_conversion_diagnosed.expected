@@ -1,0 +1,5 @@
+<unknown>:9:13: error: no viable conversion from 'W' to 'int'
+<unknown>:10:9: error: no viable conversion from 'W' to 'int'
+<unknown>:11:14: error: no viable conversion from 'W' to 'bool'
+<unknown>:13:13: error: no viable conversion from 'Small<Big>' to 'int'
+<unknown>:15:13: error: no viable conversion from 'C' to 'int'

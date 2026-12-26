@@ -1,0 +1,46 @@
+// #2826, [dcl.type.class.deduct]/1: `B b = B(7L);`, `B b = 35L;` and `new (buf) B(8L)` deduce the arguments of B.
+#include <new>
+#include <vector>
+#include <optional>
+#include <tuple>
+
+namespace p0 {   // the program of the issue
+template<class T> struct B { T v; B(T x) : v(x) {} };
+int run() {
+  B bi = B(7L);
+  B bj = 35L;
+  return (int)bi.v + (int)bj.v;
+}
+}
+
+namespace p1 {   // the program
+template<class T> struct B { T v; B(T x) : v(x) {} };
+int run() {
+  B bi = B(7L);
+  B bj = 35L;
+  return (int)bi.v + (int)bj.v;
+}
+}
+
+namespace p2 {   // decltype
+template<class T> struct B { T v; constexpr B(T x) : v(x) {} };
+int run() { B src(5L); B bi = B(7L); B bj = 35L; B bk = src; const B bl = 3; static B bm = 4L; if (!__is_same(decltype(bi), B<long>) || !__is_same(decltype(bj), B<long>) || !__is_same(decltype(bk), B<long>)) return 50; if (!__is_same(decltype(bl), const B<int>) || !__is_same(decltype(bm), B<long>)) return 51; return (int)(bi.v + bj.v); }
+}
+
+namespace p3 {   // placement
+template<class T> struct B { T v; B(T x) : v(x) {} };
+int run() { alignas(B<long>) unsigned char buf[sizeof(B<long>)]; B<long>* q = new (buf) B(8L); auto* p = new B(4); int r = (int)q->v + 30 + p->v; delete p; return r; }
+}
+
+namespace p4 {   // std
+int run() { std::vector v = {1, 2}; std::optional o = 3; std::tuple t = std::tuple(1, 2L); std::pair p = {1, 'a'}; auto w = std::vector(v); std::vector x = v; return o.value() == 3 && std::get<1>(t) == 2 && p.second == 'a' && w.size() + x.size() == 4 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    return 42;
+}

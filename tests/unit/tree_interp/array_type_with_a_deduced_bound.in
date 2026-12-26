@@ -1,0 +1,74 @@
+// #2854, [dcl.init.aggr]: `int xs[] = {10, 20, 12};` has the type int[3] for captures, references, deduction
+// and decltype.
+
+namespace p0 {   // the program of the issue
+int run() {
+  int xs[] = {10, 20, 12};
+  int n = [&xs] { return xs[0] + xs[1] + xs[2]; }();
+  return n == 42 ? 42 : 50;
+}
+}
+
+namespace p1 {   // the program
+int run() {
+  int xs[] = {10, 20, 12};
+  int n = [&xs] { return xs[0] + xs[1] + xs[2]; }();
+  return n == 42 ? 42 : 50;
+}
+}
+
+namespace p2 {   // capture default
+int run() { int xs[] = {10, 20, 12}; return [&] { return xs[0] + xs[1] + xs[2]; }(); }
+}
+
+namespace p3 {   // pointers
+int run() { const int* xs[] = {nullptr, nullptr, nullptr}; int n = [&xs] { int k = 0; for (const int* p : xs) k += p == nullptr; return k; }(); return n == 3 ? 42 : 50; }
+}
+
+namespace p4 {   // char
+int run() { char s[] = "abc"; return [&s] { return s[1] + (int)sizeof(s); }() == 'b' + 4 ? 42 : 50; }
+}
+
+namespace p5 {   // by copy
+int run() { int xs[] = {10, 20, 12}; return [xs] { return xs[0] + xs[1] + xs[2]; }(); }
+}
+
+namespace p6 {   // auto&
+int run() { int xs[] = {10, 20, 42}; auto& r = xs; return r[2]; }
+}
+
+namespace p7 {   // deduction
+template <class T> int f(T& t) { return sizeof(t); }
+template <class T, unsigned long N> int g(T (&)[N]) { return N; }
+int run() { int xs[] = {10, 20, 42}; return f(xs) == 12 && g(xs) == 3 ? 42 : 50; }
+}
+
+namespace p8 {   // decltype, static, global, of class
+struct S { int v; };
+S gs[] = {{1}, {2}};
+int run() { static long st[] = {1, 2, 3}; int xs[] = {10, 20, 42}; decltype(xs) ys = {1, 2, 42}; auto& r = gs; auto& q = st; return ys[2] == 42 && sizeof(ys) == 12 && sizeof(r) == 8 && sizeof(q) == 3 * sizeof(long) ? 42 : 50; }
+}
+
+namespace p9 {   // structured binding, range for, pointer
+int run() { int xs[] = {10, 32}; auto [a, b] = xs; auto* p = &xs; int s = 0; for (int x : *p) s += x; return s == a + b ? s : 50; }
+}
+
+namespace p10 {   // in a template
+template <class T> int f() { T xs[] = {T(40), T(2)}; auto& r = xs; return [&r] { return int(r[0] + r[1]) + int(sizeof(r) / sizeof(T)) - 2; }(); }
+int run() { return f<long>(); }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    if (p7::run() != 42) return 57;
+    if (p8::run() != 42) return 58;
+    if (p9::run() != 42) return 59;
+    if (p10::run() != 42) return 60;
+    return 42;
+}
