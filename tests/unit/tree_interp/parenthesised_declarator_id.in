@@ -1,0 +1,49 @@
+// `int (C::f)() const {…}`, `V (add)(V) const` in a class, `template <class T> T (f)(T)`: the
+// parentheses are around the declarator-id ([dcl.meaning]/6).
+struct V {
+    int v;
+    V (add)(V o) const { return V{v + o.v}; }
+    V& (set)(int a) { v = a; return *this; }
+    V* (self)() { return this; }
+    static int (one)() { return 1; }
+    int (get)() const;
+    int (plus)(int a) const;
+    bool (operator!)() const;
+    V (twice)() const;
+};
+int (V::get)() const { return v; }
+int (V::plus)(int a) const { return v + a; }
+bool (V::operator!)() const { return v == 0; }
+V (V::twice)() const { return (add)(*this); }
+
+struct Base { virtual int (f)() = 0; virtual ~Base() {} };
+struct Derived : Base { int (f)() override { return 6; } };
+
+template <class T> struct C {
+    T v;
+    T f() const;
+    T (g)(T a) { return v + a; }
+};
+template <class T> T C<T>::f() const { return v; }
+template <class T> T (same)(T a, T (b)) { return a + b; }
+template <class T, class U> auto (trailing)(T a, U b) -> T { return a - b; }
+
+int start = 11;
+int (copied)(start);
+V (object)(V{12});
+
+int main() {
+    V a{40};
+    if (a.self()->set(40).add(V{2}).v != 42 || V::one() != 1) return 50;
+    if (a.get() != 40 || a.plus(2) != 42) return 51;
+    if (!a || !!V{0}) return 52;
+    if (V{21}.twice().v != 42) return 53;
+    Derived d;
+    Base& b = d;
+    if (b.f() != 6) return 54;
+    C<int> c{20};
+    if (c.f() + c.g(2) != 42) return 55;
+    if (same(40, 2) != 42 || trailing(44, 2) != 42) return 56;
+    if (copied != 11 || object.v != 12) return 57;
+    return 42;
+}

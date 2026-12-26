@@ -51,6 +51,17 @@ bool is_lambda_declarator_paren(const Node& p, std::size_t i) {
     return true;
 }
 
+// #2747 — `V (operator+)(V a, V b) {…}`, `int (C::f)() const {…}`, and `V (f)(V a);` in a class: at
+// namespace or class scope only a declaration can stand, so the parentheses at `i` are around its
+// declarator-id, between a type and a parameter list.
+bool parenthesises_declarator_id(const Node& p, std::size_t i) {
+    const Node* const type = peek_prev_alive(p, i);
+    const Node* const tail = peek(p, i, 1);
+    return (p.kind == NodeKind::Root || p.kind == NodeKind::NamespaceBody || p.kind == NodeKind::ClassBody)
+        && tail && tail->kind == NodeKind::ParenGroup && type
+        && (is_type_kind(type->kind) || type->kind == NodeKind::NameRef || type->kind == NodeKind::QualifiedName);
+}
+
 // `ParenGroup{single Expr}` → `ParenExpr`. Lifts a parenthesised
 // expression to a first-class Expr so it can compose with binary ops,
 // member access, etc. Only fires once cast-unary-ambig and cast-builtin
@@ -89,19 +100,7 @@ public:
                 return {1, std::move(group), {}, {}};
             }
             if (!explicit_call_pin(p, i)) {
-                // #2747 — `V (operator+)(V a, V b) {…}` at namespace or
-                // class scope, where only a declaration can stand: the
-                // parentheses around the declarator-id go.
-                const Node* type = peek_prev_alive(p, i);
-                if ((p.kind == NodeKind::Root
-                     || p.kind == NodeKind::NamespaceBody
-                     || p.kind == NodeKind::ClassBody)
-                    && tail->kind == NodeKind::ParenGroup && type
-                    && (is_type_kind(type->kind)
-                        || type->kind == NodeKind::NameRef
-                        || type->kind == NodeKind::QualifiedName)) {
-                    return {1, std::move(p.children[i]->children[0]), {}, {}};
-                }
+                if (parenthesises_declarator_id(p, i)) return {1, std::move(p.children[i]->children[0]), {}, {}};
                 return {};
             }
             auto nr = fresh(NodeKind::NameRef, *g->children[0], *g->children[0]);
@@ -111,6 +110,8 @@ public:
             return {1, std::move(rep), {}, {}};
         }
         if (!is_expr_kind(g->children[0]->kind)) return {};
+        if ((g->children[0]->kind == NodeKind::QualifiedName || g->children[0]->kind == NodeKind::NameRef)
+            && parenthesises_declarator_id(p, i)) return {1, std::move(p.children[i]->children[0]), {}, {}};
         // The operand group of a `decltype` composed before its operand
         // folded (decltype_expr.cpp): the parentheses are the
         // specifier's, not the expression's ([dcl.type.decltype]/1).

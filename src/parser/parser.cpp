@@ -839,6 +839,25 @@ bool ends_template_parameters_of_lambda(const std::vector<NodePtr>& sibs) {
     return false;
 }
 
+// `f`, `C::f` or `C<T>::f` and nothing else.
+bool holds_one_id(const Node& group) {
+    bool name_next = true;
+    int angles = 0;
+    for (const NodePtr& c : group.children) {
+        if (!c) continue;
+        if (!name_next && rules::is_punct(c.get(), PunctuatorId::Less)) { ++angles; continue; }
+        if (angles) {
+            if (rules::is_punct(c.get(), PunctuatorId::Less)) ++angles;
+            if (rules::is_punct(c.get(), PunctuatorId::Greater)) --angles;
+            continue;
+        }
+        const bool name = c->kind == NodeKind::TokenId || c->kind == NodeKind::NameRef;
+        if (name != name_next || (!name && !rules::is_punct(c.get(), PunctuatorId::ScopeResolution))) return false;
+        name_next = !name_next;
+    }
+    return !name_next && !angles;
+}
+
 void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                  const Node* next) {
     PrefoldFrame top = std::move(stack.back());
@@ -1908,6 +1927,9 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
             }
             if (!initializer) decl_context = true;
         }
+        // `T (f)(T a)`: what another list follows is the declarator-id in parentheses.
+        if (decl_context && rules::is_punct(next, PunctuatorId::LeftParen) && holds_one_id(*group))
+            decl_context = false;
         if (decl_context) group->is_pack = true;
         // #2699 — an UNMARKED group right after `<decl-specifier>
         // <identifier>` (`T n(`, `int g(`, `A* g(`, `V<int> v(`) is the
