@@ -1,0 +1,38 @@
+// [meta.trans.other]/3.3: the common type of two types that are not decayed is that of the decayed
+// ones, else the decayed type of a conditional of two values, or of two const objects; where there
+// is none, there is no member `type`.
+#include <chrono>
+#include <string>
+#include <string_view>
+#include <type_traits>
+
+struct B {};
+struct D : B {};
+struct X {};
+struct Y { Y(X); };
+struct MoveOnly { MoveOnly(MoveOnly&&); };
+struct Number { operator int() const; };
+struct Both { Both(int); operator int(); };
+struct Mine {};
+template <> struct std::common_type<Mine, X> { using type = long; };
+
+template <class T, class U, class C> constexpr bool is =
+    std::is_same_v<std::common_type_t<T, U>, C> && std::is_same_v<std::common_type_t<U, T>, C>;
+template <class T, class U, class = void> constexpr bool has = false;
+template <class T, class U> constexpr bool has<T, U, std::void_t<std::common_type_t<T, U>>> = true;
+
+int main() {
+    if (!is<const D&, B, B> || !is<D, const B&, B> || !is<D&&, B&, B> || !is<const D, const B, B>) return 50;
+    if (!is<int, double, double> || !is<const int&, long&, long> || !is<short, char, int> || !is<unsigned, long long, long long>) return 51;
+    if (!is<char, char, char> || !is<bool, int, int> || !is<float, long long, float> || !is<unsigned, int, unsigned>) return 52;
+    if (!is<X, Y, Y> || !is<const X&, Y&&, Y> || !is<Number, int, int>) return 53;
+    if (!is<int*, const int*, const int*> || !is<int*, std::nullptr_t, int*> || !is<int[3], int*, int*> || !is<int(), int (*)(), int (*)()>) return 54;
+    if (has<X, B> || has<X, int> || has<int*, long*> || has<MoveOnly, X> || has<void, int>) return 55;
+    if (!has<MoveOnly, MoveOnly> || !has<void, void> || !std::is_same_v<std::common_type_t<const D&>, D>) return 56;
+    if (!std::is_same_v<std::common_type_t<int, short, const double&>, double>) return 57;
+    if (!is<std::string, const char*, std::string> || !is<std::string_view, std::string, std::string_view>) return 58;
+    if (!is<const std::chrono::seconds&, std::chrono::milliseconds, std::chrono::milliseconds>) return 59;
+    if (!is<Both, int, Both>) return 60;
+    if (!std::is_same_v<std::common_type_t<const Mine&, X>, long>) return 61;
+    return 42;
+}
