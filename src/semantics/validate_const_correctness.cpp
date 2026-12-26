@@ -368,7 +368,7 @@ struct Checker {
         std::vector<const Node*> operands;
         for (const auto& c : op.children) if (c) operands.push_back(c.get());
         const AdlAssociated associated = associated_entities(operands, st, s, st.instance_registry());
-        if (!adl_lookup_functions(name, associated.namespaces, associated.classes).empty()) return true;
+        if (!adl_lookup_functions(name, associated.namespaces, associated.classes, s).empty()) return true;
         if (const Scope* home = cls.owning_scope) {
             while (home && home->kind == ScopeKind::TemplateParams) home = home->parent;
             if (home) {

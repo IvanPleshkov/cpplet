@@ -372,10 +372,20 @@ std::vector<Scope*> associated_namespaces(
     return associated_entities(args, st, call_scope).namespaces;
 }
 
+// The translation unit whose declarations a call in `asker` sees, 0 for those of all.
+static std::uint32_t unit_that_sees(const Scope* asker, std::uint32_t unit) {
+    if (asker && asker->tu_index) unit = asker->tu_index;
+    for (const Scope* s = asker; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
+        if (s->is_shared_instance) return 0;
+    return unit;
+}
+
 std::vector<const Declaration*> adl_lookup_functions(
     std::string_view name,
     const std::vector<Scope*>& namespaces,
-    const std::vector<const Declaration*>& associated_classes) {
+    const std::vector<const Declaration*>& associated_classes,
+    const Scope* asker, std::uint32_t unit) {
+    unit = unit_that_sees(asker, unit);
     std::vector<const Declaration*> out;
     std::unordered_set<const Node*> seen;
     const auto add_one = [&](Declaration* d) {
@@ -392,7 +402,8 @@ std::vector<const Declaration*> adl_lookup_functions(
         if (!ns) continue;
         const auto* hit = ns->find_direct(name);
         if (!hit) continue;
-        for (Declaration* d : *hit) add_one(d);
+        for (Declaration* d : *hit)
+            if (visible_in_tu(d, unit)) add_one(d);
     }
     for (const Declaration* cls : associated_classes) {
         if (!cls) continue;

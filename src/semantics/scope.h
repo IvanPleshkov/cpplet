@@ -193,6 +193,9 @@ struct Scope {
     // them siblings), so each Declaration registered here carries its
     // own `tu_local_index` and lookup filters by it.
     bool is_unnamed_namespace = false;
+    // The body of a specialization whose template has external linkage: the names it depends on are
+    // also looked up where it is used, in any translation unit ([temp.dep.candidate]).
+    bool is_shared_instance = false;
     // #798 — the TU whose source text this scope's body was written in
     // (`NodePayload::tu_index`), 0 when unknown or shared. Namespace /
     // Global scopes deliberately keep 0: under `--program` they are

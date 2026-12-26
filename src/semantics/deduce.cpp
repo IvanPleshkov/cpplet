@@ -4108,7 +4108,7 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
             AdlAssociated assoc =
                 associated_entities(args, st, scope, registry);
             non_member = !adl_lookup_functions(name, assoc.namespaces,
-                                               assoc.classes).empty();
+                                               assoc.classes, scope).empty();
         }
     }
     // The member half: `a @ b` is `(a).operator@(b)`, `@a` is
@@ -4411,7 +4411,7 @@ NodePtr selected_operator_return_type(const Node& expr, SymbolTable& st,
         std::vector<const Node*> args{expr.children[0].get()};
         AdlAssociated assoc = associated_entities(args, st, nullptr, registry);
         for (const Declaration* f : adl_lookup_functions(
-                 "operator*", assoc.namespaces, assoc.classes)) {
+                 "operator*", assoc.namespaces, assoc.classes, scope)) {
             if (f && operator_may_take(*f, 1)) return nullptr;
         }
     }
@@ -8464,7 +8464,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                             associated_entities(args, st, scope, registry);
                         if (!adl_lookup_functions(head.text,
                                                   assoc.namespaces,
-                                                  assoc.classes).empty()) {
+                                                  assoc.classes, scope).empty()) {
                             return false;
                         }
                     }

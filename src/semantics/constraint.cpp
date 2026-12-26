@@ -2513,7 +2513,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                                 const AdlAssociated assoc = associated_entities(
                                     {e.children[1]->children[0].get()}, st,
                                     eval_scope);
-                                const auto free = adl_lookup_functions(nm, assoc.namespaces, assoc.classes);
+                                const auto free = adl_lookup_functions(nm, assoc.namespaces, assoc.classes, eval_scope);
                                 if (std::all_of(free.begin(), free.end(), [&](const Declaration* d) {
                                         return takes_no_such_object(d, nm);
                                     })) {

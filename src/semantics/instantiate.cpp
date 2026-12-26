@@ -13340,6 +13340,19 @@ private:
     }
 };
 
+// Does the template belong to one translation unit: a `static` function, a member of an unnamed
+// namespace or of a class there, the call operator of a closure?
+static bool of_one_unit(const Declaration* d) {
+    while (d && d->tu_local_index == 0) {
+        const Scope* home = d->owning_scope;
+        while (home && home->kind == ScopeKind::TemplateParams) home = home->parent;
+        if (!home || home->kind != ScopeKind::Class) return false;
+        if (home->lambda_enclosing) return true;
+        d = home->owning_decl;
+    }
+    return d != nullptr;
+}
+
 // Single-instance materialisation: substitute, register, alias. Does
 // NOT scan the new instance body for nested instantiations — that's
 // the caller's job. Returns the materialised Instance (which the
@@ -14601,6 +14614,8 @@ Instance* materialize_one(const Node& template_decl,
                                  inst->explicit_member_specializations);
 
     register_declaration(st, *inst->tree, outer);
+    if (Scope* const body = st.scope_for(inst->tree.get()))
+        body->is_shared_instance = !of_one_unit(st.primary_for_template_decl(&template_decl));
 
     // Recover the freshly-added Declaration so the Instance has a
     // back-pointer. find_direct returns the per-name overload set;

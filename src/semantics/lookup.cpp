@@ -134,6 +134,7 @@ struct WalkScratch {
 // declare in that scope (`Declaration::ns_name_tus`) is another TU's
 // entity: it reaches the asker at link time, through a declaration the
 // asker writes itself, never by name. Same one-sided stand-downs.
+}  // namespace
 bool visible_in_tu(const Declaration* d, std::uint32_t tu) {
     if (!decl_visible_in_tu(d, tu)) return false;
     // A declaration WRITTEN in the asking TU is its own, whatever the
@@ -141,6 +142,7 @@ bool visible_in_tu(const Declaration* d, std::uint32_t tu) {
     return !d || tu == 0 || !d->ns_name_tus || d->ns_name_tus->has(tu)
            || (d->ast_node && d->ast_node->tu_index == tu);
 }
+namespace {
 
 // True when `bucket` holds at least one declaration `tu` may not see.
 bool has_foreign_tu_local(const std::vector<Declaration*>& bucket,

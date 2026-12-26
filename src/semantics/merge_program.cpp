@@ -276,7 +276,12 @@ Entity classify(const Node& top, const std::string& path,
             if (!wrapped) return e;
             templated = true;
             for (const NodePtr& c : cur->children) {
-                if (c && c.get() != wrapped) spell(*c, head);
+                if (!c || c.get() == wrapped) continue;
+                // `template <class T> static int f(T)`: each TU has its own, whatever the text.
+                if (c->kind == NodeKind::DeclModifierList
+                    && std::any_of(c->children.begin(), c->children.end(), [](const NodePtr& m) {
+                           return m && m->kind == NodeKind::TokenKw && m->keyword_id == KeywordId::Static; })) return e;
+                spell(*c, head);
             }
             cur = wrapped;
             continue;

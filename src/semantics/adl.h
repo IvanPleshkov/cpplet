@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string_view>
 #include <vector>
 
@@ -77,7 +78,12 @@ std::vector<Scope*> associated_namespaces(
 // (deduplicated by `ast_node`) vector of Declarations. Only
 // `DeclKind::Function` results are returned — ADL never finds types,
 // variables, or namespaces.
+// `asker` is the scope of the call: a function that only another
+// translation unit declares is not found, unless the call is in a
+// specialization that several units may share. `unit` is the one the call
+// was written in, for a scope that no single unit has.
 std::vector<const Declaration*> adl_lookup_functions(
     std::string_view name,
     const std::vector<Scope*>& namespaces,
-    const std::vector<const Declaration*>& associated_classes = {});
+    const std::vector<const Declaration*>& associated_classes,
+    const Scope* asker, std::uint32_t unit = 0);

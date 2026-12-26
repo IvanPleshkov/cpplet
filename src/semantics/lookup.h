@@ -91,6 +91,10 @@ struct LookupResult {
 // internal details rather than caller surface.
 LookupResult lookup(const SymbolTable& st, const LookupRequest& req);
 
+// Does translation unit `tu` declare `d`, or its name in that scope? 0 stands for no unit in
+// particular, which sees each declaration.
+bool visible_in_tu(const Declaration* d, std::uint32_t tu);
+
 // #1601 r2 — UNQUALIFIED lookup as seen from a point in the TU
 // (`at_order` = the asking node's `NodePayload::tu_order`, #682): when
 // every candidate the ordinary walk finds is a namespace-scope

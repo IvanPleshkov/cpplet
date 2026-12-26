@@ -1199,6 +1199,11 @@ bool return_needs_deduction(const Node& n);
 // point-of-instantiation lookup ([temp.dep.candidate]), so
 // `resolve_operator` exempts it from the point-of-declaration rule.
 thread_local int g_instance_body_depth = 0;
+// The translation unit that `n` was written in, where its place is the one that counts: no pattern
+// and no instance.
+std::uint32_t unit_of_written(const Node& n) {
+    return g_instance_body_depth == 0 && g_template_body_depth == 0 ? n.tu_index : 0;
+}
 // #2235 review — > 0 while walking a body whose calls are NOT the program's
 // own to judge: a `LambdaExpr`'s body left in place after `lower_lambdas`
 // (its closure class carries the real copy), or a closure class hoisted
@@ -17358,6 +17363,7 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
         && callee.children[0]) lookup_name = callee.children[0].get();
     req.from_scope = path.size() == 1 && lookup_name->ordinary_lookup_scope
         ? const_cast<Scope*>(lookup_name->ordinary_lookup_scope) : scope;
+    if (req.from_scope && !req.from_scope->tu_index) req.tu = unit_of_written(callee);   // `static int n = f();`
     req.kind = LookupKind::Ordinary;
     req.definition_context = path.size() == 1 && !is_global_qualified_name(callee);
     // #1242 — a leading `::` names the global namespace exactly: the
@@ -17547,7 +17553,7 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
         // friends, the same set `rewrite_range_for_to_adl` saw.
         auto assoc = associated_entities(args_v, st, scope,
                                          adl_only ? registry : nullptr);
-        auto adl = adl_lookup_functions(path[0], assoc.namespaces, assoc.classes);
+        auto adl = adl_lookup_functions(path[0], assoc.namespaces, assoc.classes, scope, unit_of_written(callee));
         // #3127 — outside a template, ADL runs AT the call: each
         // associated namespace is searched as a qualified lookup at that
         // point ([basic.lookup.argdep]/4), and a function declared after
@@ -22192,7 +22198,8 @@ std::vector<const Declaration*> operator_non_member_candidates(
     std::unordered_set<const Node*> poi_exempt;
     if (adl_allowed(res)) {
         auto assoc = associated_entities(args, st, scope, registry);
-        auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
+        auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes, scope,
+                                        definition_point ? unit_of_written(*definition_point) : 0);
         if (!adl.empty()) {
             if (positioned) {
                 for (const Declaration* d : adl) {
@@ -23152,7 +23159,7 @@ const Declaration* better_free_operator(SymbolTable& st,
     auto functions = filter_functions(res);
     if (adl_allowed(res)) {
         auto assoc = associated_entities(args, st, scope, &registry);
-        auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
+        auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes, scope);
         if (!adl.empty()) functions = dedupe_by_ast_node(functions, adl);
     }
     for (const Declaration* f : functions) {
@@ -23439,7 +23446,7 @@ void resolve_operator(SymbolTable& st,
     std::unordered_set<const Node*> poi_exempt;
     if (adl_allowed(res)) {
         auto assoc = associated_entities(args, st, scope, &registry);
-        auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
+        auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes, scope, unit_of_written(op_node));
         if (!adl.empty()) {
             if (g_instance_body_depth > 0 || g_template_body_depth > 0
                 || scope_inside_template(scope)) {
@@ -23622,8 +23629,7 @@ void resolve_operator(SymbolTable& st,
         std::unordered_set<const Node*> t_exempt;
         if (adl_allowed(t_res)) {
             auto assoc = associated_entities(cand_args, st, scope, &registry);
-            auto adl = adl_lookup_functions(target, assoc.namespaces,
-                                             assoc.classes);
+            auto adl = adl_lookup_functions(target, assoc.namespaces, assoc.classes, scope, unit_of_written(op_node));
             if (!adl.empty()) {
                 if (g_instance_body_depth > 0 || g_template_body_depth > 0
                     || scope_inside_template(scope))
@@ -23931,7 +23937,7 @@ void resolve_operator(SymbolTable& st,
                 break;
             }
         }
-        auto adl = adl_lookup_functions(zname, ns, {cat});
+        auto adl = adl_lookup_functions(zname, ns, {cat}, scope);
         z_fns = dedupe_by_ast_node(z_fns, adl);
         drop_forward_redeclarations(z_fns);
         const std::size_t ci = rev ? 1 : 0;
@@ -26668,7 +26674,7 @@ bool rewrite_range_for_to_adl(SymbolTable& st, InstanceRegistry& registry,
     {
         std::vector<const Node*> args_v{access.children[0].get()};
         auto assoc = associated_entities(args_v, st, scope, &registry);
-        if (adl_lookup_functions(name, assoc.namespaces, assoc.classes)
+        if (adl_lookup_functions(name, assoc.namespaces, assoc.classes, scope)
                 .empty()) {
             return false;
         }
