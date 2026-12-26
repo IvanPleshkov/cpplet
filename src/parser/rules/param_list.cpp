@@ -510,7 +510,7 @@ public:
         if (slots.size() == 1 && slots[0].name == kNoName
             && slots[0].fuse == kNoFuse
             && p.children[slots[0].type]->kind != NodeKind::ParamDecl
-            && !p.is_pack && !closing_ellipsis
+            && !p.is_pack && !closing_ellipsis && !is_punct(peek(p, j), PunctuatorId::Ellipsis)
             && slots[0].init == kNoInit) {
             // The cast/parenthesised-type ambiguity (`(int)x`) only
             // bites when the surrounding context could be either an

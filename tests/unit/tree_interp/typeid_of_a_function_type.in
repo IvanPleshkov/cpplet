@@ -1,0 +1,20 @@
+// `typeid(void (int))`: the operand is a type-id ([expr.typeid]/4), a function type here.
+#include <typeinfo>
+
+struct A { int k; };
+int f(int k) { return k; }
+
+template <class R, class... As> bool same_as_written() { return typeid(R (As...)) == typeid(int (A, char)); }
+
+int main() {
+    if (typeid(void (int)) != typeid(void (int)) || typeid(void (int)) == typeid(int (int))) return 50;
+    if (typeid(int ()) == typeid(void ()) || typeid(int ()) == typeid(int)) return 51;
+    if (typeid(int (int, char)) == typeid(int (int)) || typeid(int (int, char)) != typeid(int (int, char))) return 52;
+    if (typeid(int (int)) != typeid(f) || typeid(int (&)(int)) != typeid(f)) return 53;
+    if (typeid(A (int)) == typeid(A ()) || typeid(A (A)) != typeid(A (A))) return 54;
+    if (typeid(int (int, ...)) != typeid(int (int, ...)) || typeid(int (int, ...)) == typeid(int (char, ...))) return 55;
+    if (!same_as_written<int, A, char>() || same_as_written<int, A>()) return 56;
+    int k = 42;
+    if (typeid(int(k)) != typeid(int)) return 57;       // an expression, a cast
+    return k;
+}

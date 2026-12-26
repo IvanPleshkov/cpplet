@@ -90,6 +90,21 @@ public:
         const Node* arg = peek(p, i, 1);
         if (!is_kw(k, KeywordId::Typeid)) return {};
         if (!arg) return {};
+        // `typeid(void (int))`: a type and its parameters are no expression.
+        const Node* const result = arg->kind == NodeKind::ParenGroup && !arg->children.empty() ? peek(*arg, 0) : nullptr;
+        if (result && is_type_kind(result->kind) && result->kind != NodeKind::PackExpansion) {
+            const Node* const params = peek(*arg, 0, 1);
+            if (params && params->kind == NodeKind::ParenGroup && is_func_param_paren(params) && !peek(*arg, 0, 2)) {
+                auto rep = fresh(NodeKind::TypeidExpr, *k, *arg);
+                auto fn = fresh(NodeKind::FunctionType, *result, *params);
+                Node& group = *p.children[index_alive_offset(p, i, 1)];
+                NodePtr list = take_param_list_from(*group.children[index_alive_offset(group, 0, 1)]);
+                fn->children.push_back(std::move(group.children[0]));
+                fn->children.push_back(std::move(list));
+                rep->children.push_back(std::move(fn));
+                return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+            }
+        }
         const Node* inner = nullptr;
         if (arg->kind == NodeKind::ParenExpr && !arg->children.empty()) {
             inner = arg->children[0].get();
