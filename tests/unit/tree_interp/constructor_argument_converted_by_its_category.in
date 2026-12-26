@@ -1,0 +1,50 @@
+// [over.match.funcs.general]/5: a conversion function with a ref-qualifier is a candidate for an object of its
+// category only: `operator bool() &` does not make the conversion of an rvalue to the parameter of a
+// constructor ambiguous.
+struct C0 { int v = 9; operator int() { return v; } operator bool() & { return true; } };
+struct C1 : C0 { };
+struct C2 { int a; int b; };
+struct M { int n; M(const C2&) : n(1) {} explicit M(short&& s) : n(s) {} };
+struct M1 { int n; explicit M1(short&& s) : n(s) {} };
+struct M2 { int n; M2(const C2&) : n(1) {} explicit M2(int s) : n(s) {} };
+struct H { M m; H() : m(C1{}) {} };
+struct Rvalue { operator int() && { return 9; } operator bool() & { return true; } };
+struct Lvalue { operator int() & { return 9; } operator bool() && { return true; } };
+struct Constant { operator int() const && { return 9; } operator bool() & { return true; } };
+struct N { int n; explicit N(short s) : n(s) {} };
+struct R { int n; explicit R(const short& s) : n(s) {} };
+template <class T> int make(T&& t) { return N(static_cast<T&&>(t)).n; }
+int main() {
+    M* p = new M(C1{});
+    if (p->n != 9) return 50;
+    M a(C1{});
+    if (a.n != 9) return 51;
+    if (M(C1{}).n != 9) return 52;
+    H h;
+    if (h.m.n != 9) return 53;
+    M1* q = new M1(C1{});
+    if (q->n != 9) return 54;
+    M2* r = new M2(C1{});
+    if (r->n != 9) return 55;
+    M1 b(C1{});
+    if (b.n != 9) return 56;
+    M1* s = new M1(C0{});
+    if (s->n != 9) return 57;
+    M1 t{static_cast<short>(9)};
+    if (t.n != 9) return 58;
+    C1 c;
+    const int k = c ? 1 : 0;
+    if (k != 1) return 59;
+    Rvalue u;
+    if (N(Rvalue{}).n != 9 || N(static_cast<Rvalue&&>(u)).n != 9) return 60;
+    if (N(u).n != 1) return 61;
+    Lvalue v;
+    if (N(v).n != 9 || R(v).n != 9) return 62;
+    if (N(Lvalue{}).n != 1 || R(Lvalue{}).n != 1) return 63;
+    Constant w;
+    if (N(static_cast<const Constant&&>(w)).n != 9) return 64;
+    if (N(w).n != 1) return 65;
+    if (make(u) != 1 || make(Rvalue{}) != 9) return 66;
+    if (make(v) != 9 || make(Lvalue{}) != 1) return 67;
+    return 42;
+}

@@ -428,10 +428,11 @@ void count_ctor_templates_by_explicitness(const Class* cls,
 // glvalue (`ast_receiver_is_const`): the UDC tier asks
 // `pick_scalar_conversion` with it, the SAME constness the emitter
 // (`apply_user_conversion`) asks with — unknown reads non-const.
+// `arg_category`: `ScalarConversionQuery::src_category` of a class argument.
 int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor, std::size_t param_idx,
                      const TypePtr& arg_type, bool allow_udc = false,
                      bool arg_is_null_constant = false,
-                     bool arg_is_const = false);
+                     bool arg_is_const = false, int arg_category = 0);
 
 // refbind S5 (#2275) / S6 — the [dcl.init.ref]/5 veto on a candidate.
 // The IR pickers compare LOWERED types, which carry no cv and (for a

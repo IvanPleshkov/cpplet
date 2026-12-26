@@ -1673,12 +1673,37 @@ static bool class_yields_nonconst_lvalue_ref_to(const Class* src,
     return false;
 }
 
+// The conversion function that a class argument reaches a parameter of the
+// scalar type `to` through: a copy-initialization, `explicit` ones are out.
+static ScalarConversionPick pick_argument_conversion(const ::target::TargetInfo& ti, const Class* from,
+                                                     const TypePtr& to, bool is_const, int category) {
+    ScalarConversionQuery q(ti);
+    q.cls = from;
+    q.dst = to;
+    q.src_const = is_const;
+    q.src_category = category;
+    return pick_scalar_conversion(q);
+}
+
+// `ScalarConversionQuery::src_category` of a constructor's argument, from the
+// type the pickers are given (`Lowerer::ctor_pick_arg_type`): a reference for an
+// rvalue, except a const one, which only a `const &&` function tells from an
+// lvalue.
+static int ctor_argument_category(const TypePtr& arg_type) {
+    if (!arg_type) return 0;
+    if (arg_type->kind == TypeKind::Reference) return arg_type->ref_is_rvalue ? 2 : 0;
+    if (arg_type->kind != TypeKind::Struct || !arg_type->class_def) return 0;
+    for (const Function* f : conversion_functions_in_hierarchy(arg_type->class_def))
+        if (f->is_const_method && f->ref_qualifier == Function::RefQualifier::Rvalue) return 0;
+    return 1;
+}
+
 int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
                      std::size_t param_idx,
                      const TypePtr& arg_type,
                      bool allow_udc,
                      bool arg_is_null_constant,
-                     bool arg_is_const) {
+                     bool arg_is_const, int arg_category) {
     if (param_idx + 1 >= ctor.params.size()) {
         return ctor_has_c_ellipsis(ctor) ? 0 : -1;
     }
@@ -1974,8 +1999,7 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
         // `X(int)` above `X(long)`, never tie them on a non-const
         // `operator long` the emitter cannot call.
         if (!allow_udc) return -1;
-        const ScalarConversionPick p = pick_scalar_conversion(
-            ti, at->class_def, pt, /*allow_explicit=*/false, arg_is_const);
+        const ScalarConversionPick p = pick_argument_conversion(ti, at->class_def, pt, arg_is_const, arg_category);
         if (p.fn) return p.rank - 1;
         if (!p.ambiguous
             && class_declares_conversion_template(at->class_def)) {
@@ -2261,7 +2285,7 @@ static UdcRefBinding udc_ref_binding(const ::target::TargetInfo& ti,
                                      const Function& ctor,
                                      std::size_t param_idx,
                                      const TypePtr& arg_type,
-                                     bool arg_is_const) {
+                                     bool arg_is_const, int arg_category) {
     UdcRefBinding out;
     if (param_idx + 1 >= ctor.params.size() || !ctor.params[param_idx + 1]) {
         return out;
@@ -2285,8 +2309,7 @@ static UdcRefBinding udc_ref_binding(const ::target::TargetInfo& ti,
     }
     if (at->kind == TypeKind::Struct && at->class_def
         && pt->kind != TypeKind::Struct) {
-        const ScalarConversionPick p = pick_scalar_conversion(
-            ti, at->class_def, pt, /*allow_explicit=*/false, arg_is_const);
+        const ScalarConversionPick p = pick_argument_conversion(ti, at->class_def, pt, arg_is_const, arg_category);
         if (p.fn && p.fn->return_type) {
             out.via = p.fn;
             out.to_rvalue = p.fn->return_type->kind != TypeKind::Reference;
@@ -2849,8 +2872,9 @@ static bool udc_ref_binding_better(const ::target::TargetInfo& ti,
     for (std::size_t i = 0; i < arg_types.size(); ++i) {
         const bool is_const =
             arg_is_const && i < arg_is_const->size() && (*arg_is_const)[i];
-        const UdcRefBinding ua = udc_ref_binding(ti, a, i, arg_types[i], is_const);
-        const UdcRefBinding ub = udc_ref_binding(ti, b, i, arg_types[i], is_const);
+        const int category = ctor_argument_category(arg_types[i]);
+        const UdcRefBinding ua = udc_ref_binding(ti, a, i, arg_types[i], is_const, category);
+        const UdcRefBinding ub = udc_ref_binding(ti, b, i, arg_types[i], is_const, category);
         // A NON-const (or volatile) lvalue reference cannot bind the
         // conversion's prvalue ([dcl.init.ref]/5), so such a candidate is not
         // viable at all — a fact the scorer cannot see (it scores the
@@ -3206,7 +3230,8 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                 ? (allow_udc ? 0 : 1)
                       + (param_is_rvalue_ref(*m->params[i + 1]) ? 1 : 0)
                 : ctor_param_score(ti, *m, i, arg_types[i], allow_udc,
-                                   is_null_arg, is_const_arg);
+                                   is_null_arg, is_const_arg,
+                                   allow_udc ? ctor_argument_category(arg_types[i]) : 0);
             if (allow_udc && veto && takes_class_from_non_class(*m, i, arg_types[i])) {
                 const BindingAnswer made = veto->class_converts_from(*m, i);
                 if (made == BindingAnswer::Refuses) s = -1;
