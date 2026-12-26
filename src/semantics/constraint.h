@@ -52,6 +52,10 @@ struct ConstraintResult {
     bool undecided = false;
 };
 
+// Is `typename` written before `name`? The mark is on the first node of the name that was complete
+// when `typename` was read.
+bool stands_after_typename(const Node& name);
+
 // What a name has to be where it stands: a type accessible from the place that asks, an
 // expression, or a constant of a fundamental type.
 enum class MemberWanted { Any, Type, Value, Constant };

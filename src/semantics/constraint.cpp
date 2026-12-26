@@ -1819,15 +1819,6 @@ void name_constructed_types(Node& e, SymbolTable& st, const Scope* scope) {
 // Where `C::m` or `object.m` stands in an expression.
 enum class MemberUse { Value, Callee, Address };
 
-// The mark is on the first node of the name that was complete when `typename` was read.
-bool stands_after_typename(const Node& name) {
-    for (const Node* n = &name; n; n = n->children.empty() ? nullptr : n->children[0].get()) {
-        if (n->after_typename) return true;
-        if (n->kind != NodeKind::QualifiedName && n->kind != NodeKind::TemplateId) return false;
-    }
-    return false;
-}
-
 // Is `e` a member that may not stand there: a type for a value, a non-static function that is
 // neither called nor `&C::f` ([expr.prim.id.general]/3, [expr.ref]/7), a value of no class
 // that is called ([expr.call]/1), an enumerator after `&`?
@@ -1962,6 +1953,29 @@ bool names_missing_member(const Node& n, SymbolTable& st, const Scope* scope) {
     return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
         return c && names_missing_member(*c, st, scope);
     });
+}
+
+// `same<typename T::type, int>`: an argument of the concept that names nothing makes the atoms
+// where its parameter stands not satisfied ([temp.constr.atomic]/3), and those alone.
+bool names_missing_argument(const Node& atom, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                            SymbolTable& st, const Scope* scope) {
+    const auto missing = [&](const Node* a) {
+        const auto qualified = [](auto&& self, const Node& n) -> bool {
+            return n.kind == NodeKind::QualifiedName
+                || std::any_of(n.children.begin(), n.children.end(),
+                               [&](const NodePtr& c) { return c && self(self, *c); });
+        };
+        return a && qualified(qualified, *a) && !tree_has_dependent_name_ref(*a)
+            && type_provably_ill_formed(*a, st, scope);
+    };
+    if (atom.kind == NodeKind::RequiresExpr || atom.kind == NodeKind::LambdaExpr) return false;
+    if (atom.kind == NodeKind::NameRef) {
+        if (const auto one = mapping.find(atom.text); one != mapping.end()) return missing(one->second);
+        const auto many = packs.find(atom.text);
+        return many != packs.end() && std::any_of(many->second.begin(), many->second.end(), missing);
+    }
+    return std::any_of(atom.children.begin(), atom.children.end(), [&](const NodePtr& c) {
+        return c && names_missing_argument(*c, mapping, packs, st, scope); });
 }
 
 // `requires(A... a) {…}`
@@ -4543,6 +4557,14 @@ void replace_pinned_variable_sizeof(Node& n, SymbolTable& st) {
 
 }  // namespace
 
+bool stands_after_typename(const Node& name) {
+    for (const Node* n = &name; n; n = n->children.empty() ? nullptr : n->children[0].get()) {
+        if (n->after_typename) return true;
+        if (n->kind != NodeKind::QualifiedName && n->kind != NodeKind::TemplateId) return false;
+    }
+    return false;
+}
+
 MemberAnswer member_named(const Node& name, MemberWanted wanted, SymbolTable& st, const Scope* scope, const Scope* from,
                           bool make_classes) {
     return make_classes ? member_is_named_in_made_class(name, wanted, st, scope, from, nullptr)
@@ -5830,7 +5852,8 @@ ConstraintResult evaluate_constraint(const Node& expr,
     // also behind a `!`.
     if (expr.kind != NodeKind::RequiresExpr
         && !(expr.kind == NodeKind::TemplateId && is_concept_id_node(expr, scope))
-        && expression_names_ill_formed_type(expr, mapping, pack_mapping, st, scope))
+        && (names_missing_argument(expr, mapping, pack_mapping, st, scope)
+            || expression_names_ill_formed_type(expr, mapping, pack_mapping, st, scope)))
         return {false, &expr, false};
     if (expr.kind == NodeKind::UnaryOp
         && expr.punct_id == PunctuatorId::LogicalNot

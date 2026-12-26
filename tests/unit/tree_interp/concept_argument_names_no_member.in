@@ -1,0 +1,45 @@
+// [temp.constr.atomic]/3: an argument of a concept or of a variable template that names no member
+// makes the atom not satisfied. The member is that of the specialization that is chosen, not of the
+// primary template, and it counts where the value does not depend on the argument as well.
+template <class A, class B> constexpr bool S = __is_same(A, B);
+template <class A> constexpr bool always = true;
+template <class A, class B> concept same = __is_same(A, B);
+template <class A> concept is_always = always<A>;
+
+template <class I> struct tr { using P = tr<I>; };
+template <class T> struct tr<T*> {};
+template <> struct tr<char> {};
+
+template <class I> struct X { static constexpr int v = 1; };
+template <class I> requires S<typename tr<I>::P, tr<I>> struct X<I> { static constexpr int v = 2; };
+template <class I> struct Y { static constexpr int v = 1; };
+template <class I> requires same<typename tr<I>::P, tr<I>> struct Y<I> { static constexpr int v = 2; };
+template <class I> concept C = S<typename tr<I>::P, tr<I>>;
+template <class I> concept D = always<typename tr<I>::P>;
+template <class I> concept E = is_always<typename tr<I>::P>;
+template <class I> requires same<typename tr<I>::P, tr<I>> int f(I) { return 2; }
+template <class I> int f(I) { return 1; }
+
+// Only the atoms where the parameter stands are lost.
+struct Empty {};
+template <class A, class B> concept either = sizeof(A) == 1 || __is_same(B, int);
+template <class A, class B> concept both = sizeof(A) == 1 && !__is_same(B, int);
+template <class A> concept unused = true;
+template <class I> concept Either = either<I, typename I::P>;
+template <class I> concept Both = both<I, typename I::P>;
+template <class I> concept Unused = unused<typename I::P>;
+template <class... A> concept all_int = (__is_same(A, int) && ...);
+struct Int { using P = int; };
+template <class... I> concept AllInt = all_int<typename I::P...>;
+
+int main() {
+    if (X<int*>::v != 1 || X<int>::v != 2 || X<char>::v != 1) return 50;
+    if (Y<int*>::v != 1 || Y<int>::v != 2 || Y<char>::v != 1) return 51;
+    if (C<int*> || C<char> || !C<int>) return 52;
+    if (D<int*> || D<char> || !D<int>) return 53;
+    if (E<int*> || E<char> || !E<int>) return 54;
+    if (f((int*)nullptr) != 1 || f('a') != 1 || f(1) != 2) return 55;
+    if (!Either<Empty> || Both<Empty> || !Unused<Empty>) return 56;
+    if (AllInt<Empty> || !AllInt<Int> || AllInt<Int, Empty>) return 57;
+    return 42;
+}

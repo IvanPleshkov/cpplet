@@ -8924,6 +8924,11 @@ bool expression_argument_type_prunes(const Node& e,
             break;
         case NodeKind::DecltypeExpr:
             return !top && signature_type_prunes(e, mapping, pack_mapping, st, scope, param_list);
+        case NodeKind::QualifiedName:   // `__is_same(typename T::type, int)`
+            if (!top && qualified_member_provably_missing(e, mapping, pack_mapping, st, scope, param_list,
+                                                          stands_after_typename(e) ? MemberWanted::Type
+                                                                                   : MemberWanted::Any)) return true;
+            break;
         case NodeKind::SizeofExpr:   // `sizeof(T[2])`, read as an expression
             if (e.children.size() == 1 && e.children[0] && e.children[0]->kind == NodeKind::SubscriptExpr) {
                 const NodePtr array = deep_copy(*e.children[0]);

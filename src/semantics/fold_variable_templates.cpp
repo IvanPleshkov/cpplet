@@ -7655,6 +7655,29 @@ bool bind_enclosing_class_arguments(const Node& tid, const Declaration* primary,
     return true;
 }
 
+// Does the initializer leave out an argument that may name nothing: `typename T::type`, or the `A` of
+// a concept that is given one? With such an argument the whole template-id is ill-formed
+// ([temp.deduct.general]/8), so it stays until the argument is known.
+bool loses_doubtful_argument(const Node& init, const SubstitutionMap& mapping,
+                             const SubstitutionPackMap& packs) {
+    const auto contains = [](const Node& n, auto&& is) {
+        const auto walk = [&](auto&& self, const Node& m) -> bool {
+            return is(m) || std::any_of(m.children.begin(), m.children.end(),
+                                        [&](const NodePtr& c) { return c && self(self, *c); });
+        };
+        return walk(walk, n);
+    };
+    const auto left_out = [&](std::string_view parameter) {
+        return !contains(init, [&](const Node& n) { return n.kind == NodeKind::NameRef && n.text == parameter; });
+    };
+    const auto doubtful = [&](const Node* a) { return a && any_dependent_name_ref(*a); };
+    for (const auto& [parameter, a] : mapping)
+        if (doubtful(a) && left_out(parameter)) return true;
+    for (const auto& [parameter, arguments] : packs)
+        if (std::any_of(arguments.begin(), arguments.end(), doubtful) && left_out(parameter)) return true;
+    return false;
+}
+
 // `address`: such a use, of a constant as well (#2809).
 NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
                                  const std::string& use_ns, bool address = false) {
@@ -7879,7 +7902,7 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
             }
         }
     }
-    if (!init) return nullptr;
+    if (!init || (dependent_args && loses_doubtful_argument(*init, mapping, pack_map))) return nullptr;
     SubstitutionResult sub = substitute(*init, mapping, pack_map, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
     NodePtr replacement = initialiser_outside_class(
