@@ -1,0 +1,37 @@
+// `const typename Id<const C>::type` is `const C`: a `const T` in a pattern leaves `C`.
+template <class T> struct Id { using type = T; };
+struct C {};
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+template <class T> struct Rc { using type = T; };
+template <class T> struct Rc<const T> { using type = T; };
+template <class T, class U = typename Rc<const T>::type> struct S { static constexpr int v = 1; };
+template <class T> struct S<T, T> { static constexpr int v = 2; };
+
+template <class T> struct P { static constexpr int v = 1; };
+template <class T> struct P<const T> { static constexpr int v = 2; T* p; };
+template <class T> struct P<volatile T> { static constexpr int v = 3; T* p; };
+
+struct Holds { using K = const int; };
+
+template <class T> bool in_a_template() {
+    return same<typename Rc<const typename Id<T>::type>::type, int>;
+}
+
+int main() {
+    if (S<typename Id<const C>::type>::v != 1 || S<typename Id<const int>::type>::v != 1) return 50;
+    if (S<const C>::v != 1 || S<C>::v != 2) return 51;
+    P<const typename Id<const int>::type> a;
+    int i = 0;
+    a.p = &i;
+    if (a.v != 2) return 52;
+    P<const Holds::K> b;
+    b.p = &i;
+    if (b.v != 2) return 53;
+    P<volatile typename Id<int>::type> c;
+    c.p = &i;
+    if (c.v != 3) return 54;
+    if (!in_a_template<const int>() || !in_a_template<int>()) return 55;
+    return 42;
+}

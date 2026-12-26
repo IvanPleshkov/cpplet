@@ -2478,8 +2478,18 @@ bool try_match_spec_list(SymbolTable& st,
                && core->children.size() == 1 && core->children[0]) {
             core = core->children[0].get();
         }
-        if (!core || core->kind != NodeKind::TemplateId) return nullptr;
-        NodePtr reduced = try_reduce_alias_template_id(*core, st);
+        if (!core) return nullptr;
+        NodePtr reduced;
+        if (core->kind == NodeKind::TemplateId) {
+            reduced = try_reduce_alias_template_id(*core, st);
+        } else if (core->kind == NodeKind::QualifiedName || core->kind == NodeKind::NameRef) {
+            // `const typename Id<const C>::type` too.
+            for (int hop = 0; core && hop < 8 && core->kind != NodeKind::QualifiedType; ++hop) {
+                const Node* const next = reduce_arg_once(*core);
+                core = next == core ? nullptr : next;
+            }
+            if (core) reduced = deep_copy(*core);
+        }
         if (!reduced || reduced->kind != NodeKind::QualifiedType) {
             return nullptr;
         }
