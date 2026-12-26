@@ -30505,6 +30505,8 @@ UnevaluatedPick pick_unevaluated_callee(SymbolTable& st, const Node& call, Scope
                                         std::optional<bool>* nothrow) {
     if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
         || !call.children[1] || call.children[1]->kind != NodeKind::ArgList) return {};
+    // An argument `f<P>()` has the type of the specialization, defaulted template arguments included.
+    UnevaluatedOperandScope unevaluated(scope);
     const Node* callee = call.children[0].get();
     while (callee->kind == NodeKind::ParenExpr && callee->children.size() == 1
            && callee->children[0]) callee = callee->children[0].get();

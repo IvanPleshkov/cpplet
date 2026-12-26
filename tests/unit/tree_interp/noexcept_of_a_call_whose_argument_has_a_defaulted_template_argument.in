@@ -1,0 +1,30 @@
+// `noexcept(f(make<P>()))` asks the function that is selected. With `template <class T, class U = T&&>
+// U make()` the argument had no type, no function was selected, and each one of the name was asked.
+namespace n {
+struct P {}; struct S {};
+int begin(const S&, const S&) { return 1; }
+template <class T> void begin(const T&, const T&) noexcept {}
+}
+void one(const n::S&); template <class T> void one(const T&) noexcept {}
+void two(const n::P&) noexcept; void two(int);
+
+template <class T, class U = T&&> U xvalue() noexcept;
+template <class T, class U = T&> U lvalue() noexcept;
+template <class T, class U = T> U value() noexcept;
+template <class T, class U = T*, class V = U> V pointer() noexcept;
+
+template <class T> constexpr bool A = noexcept(begin(xvalue<T&>(), xvalue<T&>()));
+template <class T> constexpr bool B = noexcept(begin(lvalue<T>(), lvalue<T>()));
+template <class T> constexpr bool C = false;
+template <class T> requires requires { begin(xvalue<T>(), xvalue<T>()); }
+constexpr bool C<T> = noexcept(begin(xvalue<T>(), xvalue<T>()));
+
+int main() {
+    using n::P;
+    if (!A<P> || !B<P> || !C<P>) return 50;
+    if (A<n::S> || B<n::S> || C<n::S>) return 51;
+    if (!noexcept(one(value<P>())) || noexcept(one(value<n::S>()))) return 52;
+    if (!noexcept(two(value<P>())) || noexcept(two(value<int>()))) return 53;
+    if (!noexcept(two(*pointer<P>())) || noexcept(two(*pointer<int>()))) return 54;
+    return 42;
+}
