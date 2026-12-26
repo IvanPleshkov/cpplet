@@ -9,6 +9,7 @@ namespace {
 //   `using <Name> ;`                — using-DECLARATION   -> UsingDecl
 //   `using namespace <Name> ;`      — using-DIRECTIVE     -> UsingDirective
 //   `using enum <Name> ;`           — using-enum-decl     -> UsingDecl
+// A using-declaration may list several names, `using A::f, B::g;`.
 //
 // The DISCRIMINATOR is the token right after `using`, never "is the
 // name qualified" (#1064): `using ::ns::T;` is a using-declaration
@@ -63,6 +64,8 @@ public:
             kind = peek(p, cur)->keyword_id;
             ++cur;
         }
+        const bool of_type = kind == KeywordId::Invalid && is_kw(peek(p, cur), KeywordId::Typename);
+        if (of_type) ++cur;
         // Only `using namespace` nominates a namespace; everything
         // else — including `using enum E;` and every qualified
         // `using ns::f;` — is a using-DECLARATION.
@@ -104,7 +107,20 @@ public:
         const Node* term = peek(p, cur + 1);
         // Refuse if `=` follows — that's the using-alias form.
         if (is_punct(term, PunctuatorId::Assign)) return {};
-        if (!is_punct(term, PunctuatorId::Semicolon)) return {};
+        // `using B::f, B::g;` declares what `using B::f; using B::g;` does ([namespace.udecl]).
+        const bool more = is_punct(term, PunctuatorId::Comma) && kind == KeywordId::Invalid;
+        if (!more && !is_punct(term, PunctuatorId::Semicolon)) return {};
+        NodePtr next = more ? deep_copy(*k) : nullptr;
+        // `using typename B<T>::type;` names a type whatever `T` is: it is `using type = typename
+        // B<T>::type;`.
+        if (of_type) {
+            if (packed || name->kind != NodeKind::QualifiedName
+                || name->children.back()->kind != NodeKind::NameRef) return {};
+            auto alias = fresh(NodeKind::UsingAliasDecl, *k, *term);
+            alias->children.push_back(deep_copy(*name->children.back()));
+            alias->children.push_back(std::move(p.children[cur]));
+            return {cur + 2 - i, std::move(alias), std::move(next)};
+        }
 
         auto rep = fresh(node_kind, *k, *term);
         rep->keyword_id = kind;
@@ -114,11 +130,11 @@ public:
             mark_constructors(*rep);
             pe->children.clear();
             pe->children.push_back(std::move(rep));
-            return {cur + 2 - i, std::move(pe)};
+            return {cur + 2 - i, std::move(pe), std::move(next)};
         }
         rep->children.push_back(std::move(p.children[cur]));
         mark_constructors(*rep);
-        return {cur + 2 - i, std::move(rep)};
+        return {cur + 2 - i, std::move(rep), std::move(next)};
     }
 };
 

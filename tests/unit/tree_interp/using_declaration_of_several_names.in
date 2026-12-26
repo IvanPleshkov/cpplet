@@ -1,0 +1,62 @@
+// `using A::f, B::g;` declares each of the names ([namespace.udecl]/1), and `using typename B<T>::type;`
+// a type. Neither was parsed.
+namespace m {
+int f(int a) { return a; }
+int g(int a) { return a + 1; }
+struct Q { int v; };
+}
+namespace n { using m::f, m::g, m::Q; }
+
+struct A {
+    int v;
+    A(int a) : v(a) {}
+    int one() { return 1; }
+    int two(int) { return 2; }
+};
+struct D : private A {
+    using A::A, A::one;
+    using A::two, A::v;
+    int two(char) { return 3; }
+};
+
+template <class T> struct B {
+    using type = T;
+    enum Color { red = 7 };
+    T kept = 5;
+    int first() { return 1; }
+};
+template <class T> struct E : B<T> {
+    using typename B<T>::type;
+    using typename B<T>::Color;
+    using B<T>::kept, B<T>::first;
+    type x = 40;
+    Color c = B<T>::red;
+    E(type a, const type* = nullptr) : x(a) {}
+    static type twice(type a) { return a + a; }
+    type sum() { return x + kept; }
+};
+
+template <class F, class... Fs> struct Set : F, Fs... {
+    using F::operator(), Fs::operator()...;
+    Set(F f, Fs... fs) : F(f), Fs(fs)... {}
+};
+
+int main() {
+    if (n::f(40) + n::g(1) != 42 || n::Q{4}.v != 4) return 50;
+    {
+        using m::g, m::Q;
+        Q q{g(6)};
+        if (q.v != 7) return 51;
+    }
+    D d(9);
+    if (d.one() != 1 || d.two(1) != 2 || d.two('a') != 3 || d.v != 9) return 52;
+    E<int> e(37);
+    if (e.sum() != 42 || e.c != 7 || e.first() != 1) return 53;
+    E<short>::type s = E<short>::twice(4);
+    if (s != 8 || sizeof(s) != sizeof(short)) return 54;
+    auto a = [](int) { return 1; };
+    auto b = [](const char*) { return 2; };
+    Set<decltype(a), decltype(b)> both(a, b);
+    if (both(1) != 1 || both("x") != 2) return 55;
+    return 42;
+}
