@@ -1,0 +1,24 @@
+// #2804, [expr.prim.lambda.closure]/15: a closure with captures has no default constructor.
+#include <type_traits>
+
+int make() { return 1; }
+template <class T> constexpr bool constructible = __is_constructible(T);
+template <class T> constexpr bool trivially = __is_trivially_constructible(T);
+template <class T> concept Default = requires { T(); };
+
+int main() {
+    int x = 1;
+    auto by_value = [x] { return x; };
+    auto by_reference = [&x] { return x; };
+    auto from_a_call = [v = make()] { return v; };
+    auto from_a_constant = [v = 5] { return v; };
+    auto none = [] { return 0; };
+    if (constructible<decltype(by_value)> || constructible<decltype(by_reference)>) return 50;
+    if (!constructible<decltype(none)>) return 51;
+    if (std::is_default_constructible_v<decltype(by_value)> || std::is_default_constructible_v<decltype(from_a_call)>
+        || std::is_default_constructible_v<decltype(from_a_constant)>) return 52;
+    if (!std::is_default_constructible_v<decltype(none)>) return 53;
+    if (trivially<decltype(by_value)>) return 54;
+    if (Default<decltype(by_value)> || !Default<decltype(none)>) return 55;
+    return 42;
+}
