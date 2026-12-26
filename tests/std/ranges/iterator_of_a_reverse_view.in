@@ -1,0 +1,23 @@
+// The iterator of a `reverse_view` under its two names: a concept over it had no value, and a trait
+// of the compiler answered "no" for `iterator_t`.
+#include <iterator>
+#include <ranges>
+#include <type_traits>
+#include <vector>
+
+using View = std::ranges::reverse_view<std::ranges::ref_view<std::vector<int>>>;
+using I = decltype(std::declval<View&>().begin());
+using J = std::ranges::iterator_t<View>;
+
+template<class T> concept Class = std::is_class_v<T>;
+
+int main() {
+    if (!Class<I> || !std::is_class_v<I>) return 50;
+    if (!Class<J> || !std::is_class_v<J>) return 51;
+    if (!std::sized_sentinel_for<I, I>) return 52;
+    if (!std::random_access_iterator<J>) return 53;
+    std::vector<int> v{1, 2, 3};
+    int all = 0;
+    for (int x : std::views::reverse(v)) all = all * 10 + x;
+    return all == 321 ? 42 : 54;
+}

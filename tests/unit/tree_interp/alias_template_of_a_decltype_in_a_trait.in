@@ -1,0 +1,54 @@
+// A trait of the compiler that is asked about `using P = iterator_t<V>;`, where the alias template is
+// a `decltype`, reads the type that the `decltype` has for `V`: it answered "no" to every question.
+template<class T> T&& dv() noexcept;
+
+struct Vec { int* p = nullptr; int* begin() { return p; } };
+struct It { int v; };
+template<class T> struct Tv { It begin() { return It{1}; } T* data() { return nullptr; } };
+
+struct Begin { template<class T> constexpr auto operator()(T&& t) const { return t.begin(); } };
+inline constexpr Begin begin_of{};
+
+template<class T> using it_t = decltype(dv<T&>().begin());
+template<class T> using obj_t = decltype(begin_of(dv<T&>()));
+template<class T> using data_t = decltype(dv<T&>().data());
+
+template<class T> inline constexpr bool cls = __is_class(T);
+template<class T> inline constexpr bool ptr = __is_pointer(T);
+template<class T> concept Cls = __is_class(T);
+template<class T> concept Ptr = __is_pointer(T);
+
+using A = it_t<Vec>;
+using B = it_t<Tv<int>>;
+using C = data_t<Tv<int>>;
+using D = obj_t<Vec>;
+using E = obj_t<Tv<int>>;
+
+template<class T> constexpr bool in_t() { using X = it_t<T>; return __is_pointer(X); }
+template<class T> constexpr bool in_c() { using X = obj_t<T>; return cls<X> && Cls<X> && __is_class(X); }
+
+// The type of `begin` is a member alias whose argument is such an alias in its turn.
+template<class T> struct Rev { T current; };
+template<class V> struct View {
+    V v;
+    using iter = obj_t<V>;
+    using rev_iter = Rev<iter>;
+    rev_iter begin() { return rev_iter{v.begin()}; }
+};
+using F = decltype(dv<View<Vec>&>().begin());
+
+int main() {
+    if (!__is_pointer(A) || !ptr<A> || !Ptr<A>) return 50;
+    if (!__is_pointer(it_t<Vec>) || !ptr<it_t<Vec>> || !Ptr<it_t<Vec>>) return 51;
+    if (!__is_class(B) || !cls<B> || !Cls<B>) return 52;
+    if (!cls<it_t<Tv<int>>> || !Cls<it_t<Tv<int>>>) return 53;
+    if (!ptr<C> || !Ptr<C>) return 54;
+    if (!__is_pointer(D) || !ptr<D> || !Ptr<D>) return 55;
+    if (!__is_class(E) || !cls<E> || !Cls<E>) return 56;
+    if (!in_t<Vec>()) return 57;
+    if (!in_c<Tv<int>>()) return 58;
+    if (__is_class(A) || cls<A> || Cls<A> || __is_pointer(B) || ptr<B> || Ptr<B>) return 59;
+    if (__is_class(D) || cls<D> || Cls<D> || __is_pointer(E) || ptr<E> || Ptr<E>) return 60;
+    if (!__is_class(F) || !cls<F> || !Cls<F> || Ptr<F>) return 61;
+    return 42;
+}

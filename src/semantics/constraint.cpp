@@ -5401,6 +5401,10 @@ bool has_untyped_decltype(const Node& type, SymbolTable& st, const Scope* scope,
     const Node* const named = name && depth < 16 ? peel_type_alias_chain(&type, st, scope, st.instance_registry()) : nullptr;
     const Node& t = named ? *named : type;
     if (t.kind == NodeKind::DecltypeExpr) return !infer_decltype_type(t, st, scope, st.instance_registry());
+    // `iterator_t<V>` is a `decltype` of its parameter, which has a type for `V` only.
+    if (t.kind == NodeKind::TemplateId && depth < 16 && template_id_names_alias_template(t))
+        if (const NodePtr reduced = try_reduce_alias_template_id(t, st))
+            return has_untyped_decltype(*reduced, st, scope, depth + 1);
     return std::any_of(t.children.begin(), t.children.end(), [&](const NodePtr& c) {
         return c && !(t.kind == NodeKind::QualifiedName && c->kind == NodeKind::NameRef)
             && has_untyped_decltype(*c, st, scope, depth + 1); });

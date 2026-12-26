@@ -4385,6 +4385,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 if (peeled && peeled != a
                     && peeled->kind == NodeKind::DecltypeExpr) {
                     stage(deep_copy(*peeled));
+                } else if (peeled && peeled->kind == NodeKind::TemplateId && template_id_names_alias_template(*peeled)
+                           && !contains_dependent_node(*peeled)) {
+                    // `using I = iterator_t<V>;`, where the alias template is a `decltype`.
+                    NodePtr type = try_reduce_alias_template_id(*peeled, st);
+                    if (type && type->kind == NodeKind::DecltypeExpr) stage(std::move(type));
                 }
             }
             // #2729 — a member of a template-id over a `decltype`
@@ -4506,6 +4511,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // inferred type carries (#818 / #1428 — `std::move`'s
             // `remove_reference_t<int&>&&` is `int&&` here as in a key).
             NodePtr ty = infer_decltype_type(*a, st, scope);
+            // `decltype(ranges::begin(v))`: the call of an object, whose function is an instance.
+            if (!ty && st.instance_registry()) ty = infer_decltype_type(*a, st, scope, st.instance_registry());
             // w118 r2 (#2136) — the authority reduces only the alias
             // spellings a key needs (alias-template ids, `Tpl<A>::m`);
             // a trait reads the TYPE, so every member-alias spelling an
@@ -4585,6 +4592,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     }
                 }
                 if (raw && contains_placeholder(raw.get())) return nullptr;
+                // `decltype(ranges::begin(v))` read through an alias template, before the function that
+                // the object calls is made.
+                if (!raw && !t_final_fold && registry) return nullptr;
                 continue;
             }
             stage(std::move(ty));
