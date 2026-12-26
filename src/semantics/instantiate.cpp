@@ -6351,6 +6351,23 @@ void scan_for_requests(const Node& n,
                         (body_node && !whole_body && !decltype_operands && !member_qualifier
                          && qualifier_computes_a_value(*body_node))
                             ? body_node->children[0].get() : nullptr;
+                    // `using L = trait_t<int>; L x;` over `trait<T>::type = Box<T>`: the class it
+                    // names may be named nowhere else. One among the arguments is requested as such.
+                    if (body_node && !whole_body && !decltype_operands && expanded_storage
+                        && body_node->kind == NodeKind::QualifiedName && args_are_concrete(*n.children[1])) {
+                        NodePtr named = try_reduce_alias_template_id_decided(n, st);
+                        const Node* cls = named.get();
+                        while (cls && !cls->children.empty()
+                               && (cls->kind == NodeKind::QualifiedType || cls->kind == NodeKind::ReferenceType
+                                   || cls->kind == NodeKind::PointerType || cls->kind == NodeKind::ArrayType))
+                            cls = cls->children[0].get();
+                        if (cls && cls->kind == NodeKind::TemplateId && args_are_concrete(*cls)
+                            && !contains_subterm(*n.children[1], *cls)) {
+                            expanded_storage->push_back(std::move(named));
+                            scan_for_requests(*cls, templates, depth, queue, st, alias_templates, expanded_storage,
+                                              alias_depth + 1, local_templates, surrounding_template_names);
+                        }
+                    }
                     if (whole_body || decltype_operands || member_qualifier || valued_qualifier) {
                         const Node& body = member_qualifier ? *member_qualifier
                             : valued_qualifier ? *valued_qualifier : *body_node;

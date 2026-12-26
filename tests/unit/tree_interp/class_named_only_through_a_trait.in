@@ -1,0 +1,49 @@
+// `using L = trait_t<int>; L x;` where the class that the trait names is named nowhere else.
+template <class T> struct Box { int k = 42; };
+template <class T> struct Mk { using type = Box<T>; };
+template <class T> using mk = typename Mk<T>::type;
+template <class T> struct Chain { using type = typename Mk<T*>::type; };
+template <class T> using chain = typename Chain<T>::type;
+template <class T> struct Pt { using type = const Box<T>*; };
+template <class T> using pt = typename Pt<T>::type;
+template <class A, class U> struct Rebind;
+template <template <class...> class A, class T, class U> struct Rebind<A<T>, U> { using type = A<U>; };
+template <class A> struct Traits { template <class U> using rebind = typename Rebind<A, U>::type; };
+template <bool B, class T, class F> struct Cond { using type = T; };
+template <class T, class F> struct Cond<false, T, F> { using type = F; };
+template <class T> struct Never { static_assert(sizeof(T) > 100); };
+
+using Outside = mk<char>;
+struct Plain { using L = mk<short>; L l; };
+template <class T> struct Holder { using L = mk<T>; L l; };
+template <class A> struct Block {
+    template <class B> static int size(B* b, const A&) {
+        using R = typename Traits<A>::template rebind<B>;
+        R r;
+        return b ? r.k : 0;
+    }
+    int own() { return size(this, A()); }
+};
+template <class T> auto made() { using L = mk<T>; L l; return l; }
+
+int main() {
+    using L = mk<int>;
+    L l;
+    if (l.k != 42) return 50;
+    using C = chain<int>;
+    C c;
+    if (c.k != 42) return 51;
+    using P = pt<long long>;
+    P p = nullptr;
+    if (p) return 52;
+    Outside o;
+    if (o.k != 42 || Plain().l.k != 42 || Holder<unsigned>().l.k != 42) return 53;
+    int n = 0;
+    if (Block<Box<char>>::size(&n, Box<char>()) != 42) return 54;
+    if (Block<Box<char>>().own() != 42) return 55;
+    if (made<double>().k != 42) return 56;
+    using D = typename Cond<true, Box<float>, Never<int>>::type;
+    D d;
+    if (d.k != 42) return 57;
+    return [](auto x) { using M = mk<decltype(x)>; return M{}.k; }(1.0L);
+}
