@@ -1,0 +1,43 @@
+// `(I) sizeof x`: a value has no operand behind it, so `I` is a type.
+namespace n { using I = int; }
+using I = int;
+using P = int*;
+struct S { int k; S(int v) : k((I) sizeof v) { } };
+template <class T> struct A { using type = T; };
+template <int N> struct In { static constexpr int v = N; };
+int one(int x) { return x; }
+int two(int x, int y) { return x * 10 + y; }
+template <class T> int in_a_template(T x) {
+    auto a((T) sizeof x);
+    auto b((typename A<T>::type) sizeof(x));
+    auto c((I) typename A<long>::type(7));
+    return a + b + c;
+}
+template <class T> constexpr bool has_v = (bool) requires (T t) { t.v; };
+
+int main() {
+    int x = 1, list[3] = {1, 2, 3};
+    int a = (I) sizeof x;
+    constexpr auto b = (I) sizeof 0xffu;
+    auto c((I) sizeof x), d((n::I) sizeof x + 1);
+    int e{(I) sizeof x};
+    if (a != 4 || b != 4 || c != 4 || d != 5 || e != 4) return 50;
+    if (one((I) sizeof x) != 4 || two((I) sizeof x, (I) sizeof(x)) != 44 || S(1).k != 4) return 51;
+    if ((I) sizeof list / (I) sizeof *list != 3 || ((I) sizeof x) != 4 || 1 + (I) sizeof x != 5 || -(I) sizeof x != -4) return 52;
+    int bound[(I) sizeof x];
+    if (sizeof bound != 16 || In<(I) sizeof 0xffu>::v != 4) return 53;
+    if ((I) (I) sizeof x != 4 || (int) (I) sizeof x != 4 || (I) (int) (I) sizeof x != 4 || (I) (long) (I) list[2] != 3) return 54;
+    P p = (P) new int(5);
+    P q = (P) ::new int[2]{6, 7};
+    if (*p != 5 || q[1] != 7) return 55;
+    delete p;
+    delete[] q;
+    auto f((I) static_cast<long>(8));
+    auto g((I) alignof(int));
+    auto h((I) noexcept(x));
+    auto i((I) decltype(x)(9));
+    if (f != 8 || g != 4 || h != 1 || i != 9) return 56;
+    if (in_a_template(1) != 15 || !has_v<In<1>> || has_v<S>) return 57;
+    if (x) return sizeof x + 38;
+    return 58;
+}

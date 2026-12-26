@@ -15,6 +15,16 @@ bool is_named_type_spelling(NodeKind k) {
 }
 
 
+// A keyword that an operand begins with, no operator that could stand behind a value.
+bool begins_unary_expression(const Node& n) {
+    return is_kw(&n, KeywordId::Sizeof) || is_kw(&n, KeywordId::Alignof) || is_kw(&n, KeywordId::Noexcept)
+        || is_kw(&n, KeywordId::New) || is_kw(&n, KeywordId::Typeid) || is_kw(&n, KeywordId::CoAwait)
+        || is_kw(&n, KeywordId::StaticCast) || is_kw(&n, KeywordId::ConstCast)
+        || is_kw(&n, KeywordId::ReinterpretCast) || is_kw(&n, KeywordId::DynamicCast)
+        || is_kw(&n, KeywordId::Requires) || is_kw(&n, KeywordId::Typename) || is_kw(&n, KeywordId::Decltype)
+        || is_kw(&n, KeywordId::Operator);
+}
+
 // Every guard the rule below applies, as ONE predicate: "is this
 // position a `(Name) operand` the rule will fold?". Extracted so
 // `cast_named_primary_defers_to_pending_call` can ask the same question
@@ -231,6 +241,12 @@ bool cast_named_primary_defers_to_pending_call(const Node& p,
     if (!rhs) return false;
     const Node* after_rhs = peek(p, i, 2);
 
+    // `(T) sizeof x`, `(P) new int(1)`: a value has no operand behind it.
+    if (begins_unary_expression(*rhs)
+        || (is_punct(rhs, PunctuatorId::ScopeResolution)
+            && (is_kw(after_rhs, KeywordId::New) || is_kw(after_rhs, KeywordId::Operator))))
+        return i == 0 || paren_group_may_start_cast(p, i);
+
     // `(T)int(x)`: builtin-functional-cast folds the operand (`follows_a_cast`).
     if ((rhs->kind == NodeKind::BuiltinType || rhs->kind == NodeKind::DecltypeExpr)
         && after_rhs && (after_rhs->kind == NodeKind::ParenGroup
@@ -292,11 +308,12 @@ bool cast_named_primary_defers_to_pending_call(const Node& p,
     // an expression keeps declarator shapes out — `typedef int (F)(int);`
     // has `;` there (and a folded BuiltinType on the left, which
     // `paren_group_may_start_cast` already refuses).
-    if (rhs->kind == NodeKind::ParenGroup
-        && rhs->children.size() == 1 && rhs->children[0]
-        && (rhs->children[0]->kind == NodeKind::BuiltinType
-            || is_named_type_spelling(rhs->children[0]->kind))
-        && after_rhs && is_expr_kind(after_rhs->kind)) {
+    long operand = 1;   // `(I)(long)(I) x`
+    for (const Node* g = rhs; g && g->kind == NodeKind::ParenGroup && g->children.size() == 1 && g->children[0]
+             && (g->children[0]->kind == NodeKind::BuiltinType || is_named_type_spelling(g->children[0]->kind));)
+        g = peek(p, i, ++operand);
+    if (const Node* const x = operand > 1 ? peek(p, i, operand) : nullptr;
+        x && (is_expr_kind(x->kind) || begins_unary_expression(*x))) {
         return i == 0 || paren_group_may_start_cast(p, i);
     }
     // The same window when the inner cast's operand still starts with a
