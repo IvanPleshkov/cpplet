@@ -1,0 +1,54 @@
+// A static constant that a condition reads has its declared type, not the type of
+// its initializer ([dcl.init.general]/16.9).
+template <int N> struct Num { static constexpr int value = N; };
+template <int N> struct Child : Num<N> {};
+template <class B> struct One : B {};
+template <class T, T V> struct Constant { static constexpr T value = V; };
+
+template <class B> struct Bool { static constexpr bool value = B::value; };
+template <class B> struct Inherited { static constexpr bool value = One<B>::value; };
+template <class B> struct Byte { static constexpr unsigned char value = B::value; };
+template <class B> struct Fixed { static constexpr bool value = Num<3>::value; };
+template <class B> struct Chain { static const char value = Byte<B>::value + 256; };
+template <class B> struct Same { static constexpr bool value = B::value == 3; };
+
+template <class T> requires (Bool<T>::value == 1) int own(T) { return 1; }
+int own(...) { return 0; }
+template <class T> requires (Inherited<T>::value == 1) int inherited(T) { return 1; }
+int inherited(...) { return 0; }
+template <class T> requires (Byte<T>::value == 44) int byte(T) { return 1; }
+int byte(...) { return 0; }
+template <class T> requires (Fixed<T>::value + 1 == 2) int fixed(T) { return 1; }
+int fixed(...) { return 0; }
+template <class T> requires (Chain<T>::value == 44) int chain(T) { return 1; }
+int chain(...) { return 0; }
+template <class T> requires Bool<T>::value int plain(T) { return 1; }
+int plain(...) { return 0; }
+template <class T> requires Same<T>::value int same(T) { return 1; }
+int same(...) { return 0; }
+template <class T> concept Zero = Bool<T>::value == 0;
+template <class T> concept One_ = Constant<bool, true>::value && Bool<T>::value == 1;
+
+template <class T> void quiet() noexcept(Bool<T>::value == 1) {}
+template <class T> void quiet_byte() noexcept(Byte<T>::value == 44) {}
+template <class T> void loud() noexcept(Inherited<T>::value == 3) {}
+template <class T> struct Made { explicit(Bool<T>::value == 1) Made(int) {} };
+template <class T> int make(Made<T>) { return 1; }
+template <class T> int make(...) { return 0; }
+
+int main() {
+    if (!own(Num<3>{}) || !own(Child<3>{}) || own(Num<0>{})) return 50;
+    if (!inherited(Num<3>{}) || !inherited(Child<3>{}) || inherited(Num<0>{})) return 51;
+    if (!byte(Num<300>{}) || !byte(Child<300>{}) || byte(Num<3>{})) return 52;
+    if (!fixed(Num<0>{})) return 53;
+    if (!chain(Num<300>{}) || chain(Num<45>{})) return 54;
+    if (!plain(Num<3>{}) || !plain(Child<3>{}) || plain(Child<0>{})) return 55;
+    if (!same(Num<3>{}) || same(Num<4>{})) return 56;
+    if (Zero<Num<3>> || !Zero<Child<0>>) return 57;
+    if (!One_<Child<7>> || One_<Child<0>>) return 58;
+    if (!noexcept(quiet<Num<3>>()) || !noexcept(quiet<Child<3>>()) || noexcept(quiet<Num<0>>())) return 59;
+    if (!noexcept(quiet_byte<Child<300>>()) || noexcept(quiet_byte<Num<3>>())) return 60;
+    if (noexcept(loud<Num<3>>()) || noexcept(loud<Child<3>>())) return 61;
+    if (make<Child<3>>(1) || !make<Child<0>>(1)) return 62;
+    return 42;
+}

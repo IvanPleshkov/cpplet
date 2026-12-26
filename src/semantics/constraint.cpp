@@ -4354,10 +4354,13 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
     if (!si.ok || !si.tree || tree_has_dependent_name_ref(*si.tree)) {
         return nullptr;
     }
-    // `static constexpr bool v = 0;` is a `bool`.
-    const Node* object = ast_helpers::peel_cv(type);
-    if (object && object->kind == NodeKind::BuiltinType && object->keyword_id == KeywordId::Bool) {
-        const NodePtr value = semantics::try_fold_constant(*si.tree, st, scope);
+    // `static constexpr bool v = 0;` is a `bool`, whatever the type of its initializer.
+    const SubstitutionResult declared = substitute(*type, mapping, packs, st.target_info());
+    const Node* const object = declared.ok && declared.tree ? ast_helpers::peel_cv(peel_type_alias_chain(
+        ast_helpers::peel_cv(declared.tree.get()), st, ms, st.instance_registry())) : nullptr;
+    if (object && object->kind == NodeKind::BuiltinType && object->keyword_id != KeywordId::Auto) {
+        const bool is_bool = object->keyword_id == KeywordId::Bool;
+        const NodePtr value = is_bool ? semantics::try_fold_constant(*si.tree, st, scope) : nullptr;
         if (value && value->kind == NodeKind::IntegerLit) {
             auto lit = std::make_unique<Node>();
             lit->kind = NodeKind::BoolLit;
@@ -4366,6 +4369,18 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
             lit->end_loc = si.tree->end_loc;
             lit->tu_index = si.tree->tu_index;
             return lit;
+        }
+        const NodePtr given = infer_type(*si.tree, st, scope, st.instance_registry());
+        const Node* const from = given ? ast_helpers::peel_cv(given.get()) : nullptr;
+        if (si.tree->kind != NodeKind::InitList && (!from || !types_equal(*from, *object))) {
+            auto cast = std::make_unique<Node>();
+            cast->kind = NodeKind::CastExpr;
+            cast->start_loc = si.tree->start_loc;
+            cast->end_loc = si.tree->end_loc;
+            cast->tu_index = si.tree->tu_index;
+            cast->children.push_back(deep_copy(*object));
+            cast->children.push_back(std::move(si.tree));
+            return cast;
         }
     }
     return std::move(si.tree);
