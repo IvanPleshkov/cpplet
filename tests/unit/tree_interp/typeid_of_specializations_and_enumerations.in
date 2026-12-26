@@ -1,0 +1,36 @@
+#include <typeinfo>
+#include <any>
+// [expr.typeid]/4: the type a type-id names, one object for each type.
+template <class T> struct Z {};
+template <int N> struct I {};
+template <class T> using Same = T;
+enum E { e0 };
+enum class S : int { s0 };
+namespace n { enum E { e0 }; struct A {}; }
+struct A { enum E { e0 }; virtual ~A() {} };
+struct B : A {};
+int f(int);
+using F = int(int);
+using P = int (*)(int);
+
+int main() {
+    if (typeid(Z<int>) == typeid(Z<long>)) return 50;
+    if (typeid(I<1>) == typeid(I<2>)) return 51;
+    if (typeid(Z<int>) != typeid(Same<Z<int>>)) return 52;
+    if (typeid(E) == typeid(int) || typeid(E) == typeid(unsigned)) return 53;
+    if (typeid(S) == typeid(int)) return 54;
+    if (typeid(E) == typeid(n::E) || typeid(E) == typeid(A::E)) return 55;
+    if (typeid(e0) != typeid(E) || typeid(n::e0) != typeid(n::E)) return 56;
+    if (typeid(Z<E>) == typeid(Z<int>)) return 57;
+    if (typeid(A) == typeid(n::A)) return 58;
+    if (typeid(f) != typeid(F) || typeid(f) == typeid(P)) return 59;
+    if (typeid(const E&) != typeid(E)) return 60;
+    B b;
+    A& a = b;
+    if (typeid(a) != typeid(B) || typeid(a) == typeid(A)) return 61;
+    std::any x = S::s0;
+    if (std::any_cast<int>(&x) || !std::any_cast<S>(&x)) return 62;
+    x = 7;
+    if (std::any_cast<S>(&x) || std::any_cast<E>(&x) || *std::any_cast<int>(&x) != 7) return 63;
+    return 42;
+}

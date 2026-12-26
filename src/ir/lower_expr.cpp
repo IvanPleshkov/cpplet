@@ -5670,6 +5670,27 @@ void spell_level_cv(const std::vector<unsigned>* cv, std::size_t level, std::str
     if ((*cv)[level] & 2u) out += " volatile";
 }
 
+// The name of an enumeration with those of the classes and namespaces around it. One without a name
+// and one of a function are told apart by their place.
+void spell_enumeration(const Node* decl, SymbolTable& st, std::string& out) {
+    const ::Declaration* d = nullptr;
+    for (const auto& known : st.all_decls())
+        if (known && known->ast_node == decl && known->kind == DeclKind::Type) d = known.get();
+    std::string owners;
+    bool local = !d || d->name.empty();
+    for (const Scope* s = d ? d->owning_scope : nullptr; s; s = s->parent) {
+        local = local || s->kind == ScopeKind::Function || s->kind == ScopeKind::Block;
+        const std::string_view around = s->kind == ScopeKind::Namespace ? s->name
+            : s->kind == ScopeKind::Class && s->owning_decl ? s->owning_decl->name : std::string_view();
+        if (!around.empty()) owners.insert(0, std::string(around) + "::");
+        // Those of two translation units are different.
+        if (s->is_unnamed_namespace) canonical::spell_owner_class_prefix(*d, out, /*with_namespace=*/true);
+    }
+    out += owners;
+    if (d) out += d->name;
+    if (local) out += "'" + std::to_string(decl->start_loc.line) + ':' + std::to_string(decl->start_loc.column);
+}
+
 // Identity spelling for a runtime type (#626). This key must agree
 // between the STATIC leg (spelled from a lowered TypePtr here) and
 // the RUNTIME leg (the dynamic class's `Class::name` read by the
@@ -5689,10 +5710,12 @@ void spell_level_cv(const std::vector<unsigned>* cv, std::size_t level, std::str
 // The IR type carries no cv, so without it `int*` and `const int*`
 // spelled alike and shared one `type_info` cell ([expr.typeid]/5 strips
 // only the TOP-LEVEL cv).
-void spell_runtime_type(TypePtr t, std::string& out,
+void spell_runtime_type(TypePtr t, SymbolTable& st, std::string& out,
                         const std::vector<unsigned>* pointee_cv = nullptr,
                         std::size_t level = 0) {
     if (!t) { out += "<null>"; return; }
+    if (t->enum_of) return spell_enumeration(static_cast<const Node*>(t->enum_of), st, out);
+    if (t->is_nullptr_t) { out += "std::nullptr_t"; return; }
     switch (t->kind) {
         case TypeKind::Void:  out += "void"; return;
         case TypeKind::Bool:  out += "bool"; return;
@@ -5705,7 +5728,7 @@ void spell_runtime_type(TypePtr t, std::string& out,
             // and `void (C::*)()` are not `long` and `void (*)(C*)`.
             // The cv of the member is part of it, the first level's.
             if (t->member_of) {
-                spell_runtime_type(t->member_type, out, pointee_cv, level + 1);
+                spell_runtime_type(t->member_type, st, out, pointee_cv, level + 1);
                 spell_level_cv(pointee_cv, level, out);
                 out += ' ';
                 out.append(t->member_of->name.data(), t->member_of->name.size());
@@ -5716,23 +5739,23 @@ void spell_runtime_type(TypePtr t, std::string& out,
             return;
         case TypeKind::Pointer:
             if (t->member_of) {
-                spell_runtime_type(t->pointee, out);
+                spell_runtime_type(t->pointee, st, out);
                 out += ' ';
                 out.append(t->member_of->name.data(), t->member_of->name.size());
                 out += "::*";
                 return;
             }
-            spell_runtime_type(t->pointee, out, pointee_cv, level + 1);
+            spell_runtime_type(t->pointee, st, out, pointee_cv, level + 1);
             spell_level_cv(pointee_cv, level, out);
             out += '*';
             return;
         case TypeKind::Reference:
             // Shouldn't arrive (caller peels), but spell through
             // rather than inventing a distinct identity.
-            spell_runtime_type(t->pointee, out);
+            spell_runtime_type(t->pointee, st, out);
             return;
         case TypeKind::Array:
-            spell_runtime_type(t->array.elem, out);
+            spell_runtime_type(t->array.elem, st, out);
             out += '[';
             out += std::to_string(t->array.size);
             out += ']';
@@ -5746,11 +5769,11 @@ void spell_runtime_type(TypePtr t, std::string& out,
             }
             return;
         case TypeKind::Function: {
-            spell_runtime_type(t->return_type, out);
+            spell_runtime_type(t->return_type, st, out);
             out += '(';
             for (std::size_t i = 0; i < t->param_types.size(); ++i) {
                 if (i) out += ", ";
-                spell_runtime_type(t->param_types[i], out);
+                spell_runtime_type(t->param_types[i], st, out);
             }
             out += ')';
             // [dcl.fct]/8: these are part of a function type.
@@ -5762,6 +5785,49 @@ void spell_runtime_type(TypePtr t, std::string& out,
         }
     }
     out += "<type>";
+}
+
+// `int`, `T*`, `Z<int>`, `n::Z<int>`: the name before the arguments is resolved.
+bool names_a_type(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::BuiltinType: case NodeKind::PointerType: case NodeKind::ReferenceType:
+        case NodeKind::ArrayType: case NodeKind::QualifiedType: case NodeKind::FunctionType:
+        case NodeKind::MemberPointerType: case NodeKind::DecltypeExpr:
+            return true;
+        case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::TemplateId:
+            break;
+        default:
+            return false;
+    }
+    if (const ::Declaration* const d = n.resolved_decl) return d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias;
+    if (n.kind == NodeKind::NameRef || n.children.empty()) return false;
+    const NodePtr& name = n.kind == NodeKind::QualifiedName ? n.children.back() : n.children.front();
+    return name && names_a_type(*name);
+}
+
+// `A()`, `int(A, B)` is a type where one may stand ([dcl.ambig.res]/2): that of a function.
+NodePtr function_type_written_as_call(const Node& n) {
+    if (n.kind != NodeKind::CallExpr || n.children.size() < 2 || !n.children[0] || !n.children[1]
+        || n.children[1]->kind != NodeKind::ArgList || !names_a_type(*n.children[0])) return nullptr;
+    const auto node = [&](NodeKind kind) {
+        NodePtr made = std::make_unique<Node>();
+        made->kind = kind;
+        made->start_loc = n.start_loc;
+        made->end_loc = n.end_loc;
+        return made;
+    };
+    NodePtr params = node(NodeKind::ParamList);
+    for (const NodePtr& arg : n.children[1]->children) {
+        if (!arg) continue;
+        NodePtr type = names_a_type(*arg) ? deep_copy(*arg) : function_type_written_as_call(*arg);
+        if (!type) return nullptr;
+        params->children.push_back(node(NodeKind::ParamDecl));
+        params->children.back()->children.push_back(std::move(type));
+    }
+    NodePtr type = node(NodeKind::FunctionType);
+    type->children.push_back(deep_copy(*n.children[0]));
+    type->children.push_back(std::move(params));
+    return type;
 }
 
 }  // namespace
@@ -5794,6 +5860,8 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
                                    const Node* operand_expr = nullptr) -> IrNodePtr {
         // [expr.typeid]/5 — references and top-level cv are stripped.
         while (t && t->kind == TypeKind::Reference) t = t->pointee;
+        // Without a type all of them would compare equal.
+        if (!t) return placeholder(n, "typeid: the type of the operand is unknown");
         std::vector<unsigned> pointee_cv;
         bool has_cv = false;
         if (t && (t->kind == TypeKind::Pointer || t->member_of)) {
@@ -5807,7 +5875,7 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
         // the IR text, the identity every pointer had before wave-d10
         // (cv-merged): never a trap on valid code.
         std::string spelled;
-        spell_runtime_type(t, spelled, has_cv ? &pointee_cv : nullptr);
+        spell_runtime_type(t, st_, spelled, has_cv ? &pointee_cv : nullptr);
         auto out = make_node(IrKind::TypeId, n);
         out->type = result_t;
         out->class_ref = ti_cls;
@@ -5815,33 +5883,23 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
         return out;
     };
     // Type-shaped operand → static form.
-    const bool op_is_type =
-        op.kind == NodeKind::BuiltinType
-        || op.kind == NodeKind::PointerType
-        || op.kind == NodeKind::ReferenceType
-        || op.kind == NodeKind::ArrayType
-        || op.kind == NodeKind::QualifiedType
-        || op.kind == NodeKind::FunctionType
-        || op.kind == NodeKind::MemberPointerType
-        || op.kind == NodeKind::DecltypeExpr   // wave-d10 r2
-        || ((op.kind == NodeKind::NameRef
-              || op.kind == NodeKind::QualifiedName
-              || op.kind == NodeKind::TemplateId)
-             && op.resolved_decl
-             && (op.resolved_decl->kind == DeclKind::Type
-                  || op.resolved_decl->kind == DeclKind::TypeAlias));
-    if (op_is_type) {
+    if (names_a_type(op)) {
         TypePtr t = lower_type(op);
         if (!t) return placeholder(n, "typeid: type didn't lower");
         return finish_static(t, &op);
     }
+    // `Z<int>::Y<int>`: the name of a member template is left without its declaration.
+    if (op.kind == NodeKind::TemplateId || op.kind == NodeKind::QualifiedName)
+        if (TypePtr t = lower_type(op)) return finish_static(t, &op);
+    if (const NodePtr type = function_type_written_as_call(op)) return finish_static(lower_type(*type), type.get());
     // #2201: a scalar operand is unevaluated; reading its type must not
     // create storage for a constexpr member used only by typeid.
     NodePtr inferred = infer_type(op, st_, current_scope_, &reg_);
     if (inferred) {
         TypePtr t = lower_type(*inferred);
         while (t && t->kind == TypeKind::Reference) t = t->pointee;
-        if (t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
+        // The name of a function does not decay here.
+        if (t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool || t->kind == TypeKind::Function
                   || t->kind == TypeKind::Float || t->kind == TypeKind::Pointer))
             return finish_static(t, inferred.get(), &op);
     }
