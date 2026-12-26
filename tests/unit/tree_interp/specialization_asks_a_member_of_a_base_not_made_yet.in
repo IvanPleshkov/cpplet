@@ -1,0 +1,38 @@
+// [temp.deduct]/8, [temp.inst]/2: whether `C<X>` has the member `type` is known when its bases are
+// made too. The second question of one program was asked in between, and answered "it has".
+template <class...> using Void = void;
+template <class T> struct Base {};
+template <> struct Base<int> { using type = int; static constexpr int n = 1; };
+template <class T> struct Middle : Base<T> {};
+template <class T> struct C : Middle<T> {};
+template <class T> struct D : C<T> {};
+
+template <class T, class = void> constexpr bool typed = false;
+template <class T> constexpr bool typed<T, Void<typename C<T>::type>> = true;
+template <class T, class = void> constexpr bool valued = false;
+template <class T> constexpr bool valued<T, Void<decltype(D<T>::n)>> = true;
+template <class T, class = void> struct Typed { static constexpr bool value = false; };
+template <class T> struct Typed<T, Void<typename D<T>::type>> { static constexpr bool value = true; };
+template <class T> concept Has = requires { typename D<T>::type; };
+template <class T> typename D<T>::type pick(int);
+template <class T> char* pick(...);
+
+struct X {}; struct Y {}; struct Z {}; struct U {}; struct V {};
+
+int main() {
+    bool a = typed<X>;
+    bool b = typed<X>;
+    if (a || b || typed<X>) return 50;
+    if (!typed<int> || !typed<int>) return 51;
+    a = valued<Y>;
+    b = valued<Y>;
+    if (a || b || !valued<int>) return 52;
+    a = Typed<Z>::value;
+    b = Typed<Z>::value;
+    if (a || b || !Typed<int>::value) return 53;
+    a = Has<U>;
+    b = Has<U>;
+    if (a || b || !Has<int>) return 54;
+    if (sizeof(pick<V>(1)) != sizeof(char*) || sizeof(pick<V>(1)) != sizeof(char*) || sizeof(pick<int>(1)) != sizeof(int)) return 55;
+    return 42;
+}

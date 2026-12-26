@@ -1575,6 +1575,31 @@ NodePtr type_of_member_template_id(const Node& id, const Declaration& member, Sy
                                                              : type_of_member_alias_id(id, member, st);
 }
 
+// Requests the bases of `cls` that have no instance yet: until they have, what `cls` inherits is not known.
+bool request_missing_bases(const Declaration& cls, SymbolTable& st, int depth = 0) {
+    if (depth > 16 || !cls.ast_node) return false;
+    bool missing = false;
+    const auto ask = [&](const Node& specifier) {
+        if (specifier.kind != NodeKind::BaseSpec || specifier.children.empty() || !specifier.children[0]) return;
+        const Declaration* const base = class_instance_for_type(*specifier.children[0], st, members_scope(&cls),
+                                                                st.instance_registry());
+        if (class_body(base)) {
+            missing |= request_missing_bases(*base, st, depth + 1);
+            return;
+        }
+        NodePtr id = deep_copy(*specifier.children[0]);
+        reduce_inferred_alias_ids(id, st);
+        missing |= id && id->kind == NodeKind::TemplateId && request_class_instance(*id, st);
+    };
+    for (const NodePtr& c : cls.ast_node->children) {
+        if (!c) continue;
+        ask(*c);
+        if (c->kind == NodeKind::BaseSpecList)
+            for (const NodePtr& b : c->children) if (b) ask(*b);
+    }
+    return missing;
+}
+
 Named member_is_named(const Node& name, MemberWanted wanted, SymbolTable& st, const Scope* scope,
                       const Scope* from, NamedMember* named_member = nullptr, bool request = true) {
     const InstanceRegistry* const registry = st.instance_registry();
@@ -1676,7 +1701,7 @@ Named member_is_named(const Node& name, MemberWanted wanted, SymbolTable& st, co
             || leaf->text == cls->name) return Named::Undecided;
         const ClassMembers members = class_member_lookup(*cls, *leaf, st);
         const std::vector<Declaration*>* const hit = members.found;
-        if (!hit) return members.unknown ? Named::Undecided : Named::No;
+        if (!hit) return !members.unknown ? Named::No : request && request_missing_bases(*cls, st) ? Named::Waiting : Named::Undecided;
         const bool must_be_type = type || i + 1 < n;
         answer = Named::Yes;
         const Declaration* found = nullptr;
