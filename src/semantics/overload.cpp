@@ -37750,6 +37750,8 @@ std::optional<bool> new_nothrow(const Node& expr, SymbolTable& st, const Scope* 
         class_own_member_set(members, name, found);
         bool ambiguous = false, undecided = false;
         if (found.empty()) collect_class_base_members(cls, name, found, ambiguous, &undecided);
+        // A base without an instance yet may declare one.
+        if (undecided && waits && !semantics::in_final_fold()) *waits = true;
         if (ambiguous || undecided) return std::nullopt;
     }
     if (found.empty()) {

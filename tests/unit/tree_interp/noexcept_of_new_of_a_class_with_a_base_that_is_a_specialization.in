@@ -1,0 +1,29 @@
+// [expr.new]/16: the operator is looked for in the class first. With a base `Be<X>` that nothing has
+// made yet the search has no answer, and the constructor was not asked.
+#include <new>
+
+struct Loud { Loud() {} Loud(int) {} int k = 0; };
+struct Quiet { Quiet() noexcept {} Quiet(int) noexcept {} int k = 0; };
+template <class T> struct Be : T { using T::T; };
+template <class T> struct Allocates { static void* operator new(std::size_t n, void* p) { return p; } };
+
+struct Virtual : virtual Be<Loud> { Virtual() = default; };
+struct Plain : Be<Loud> { Plain() = default; };
+struct QuietPlain : Be<Quiet> { QuietPlain() = default; };
+struct Implicit : virtual Be<Loud> {};
+struct Member { Be<Loud> t; };
+struct QuietMember { Be<Quiet> t; };
+struct Own : Allocates<int> { Own() noexcept {} };
+
+alignas(16) unsigned char room[64];
+void* at = room;
+
+int main() {
+    if (noexcept(new (at) Virtual)) return 50;
+    if (noexcept(new (at) Plain) || noexcept(new (at) Plain())) return 51;
+    if (!noexcept(new (at) QuietPlain) || !noexcept(new (at) QuietPlain())) return 52;
+    if (noexcept(new (at) Implicit)) return 53;
+    if (noexcept(new (at) Member) || !noexcept(new (at) QuietMember)) return 54;
+    if (noexcept(new (at) Own)) return 55;
+    return 42;
+}
