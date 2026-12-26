@@ -1,0 +1,119 @@
+// [list]: `end()` is a place like any other, also in an empty list; an iterator
+// stays with its element through a splice, a swap, a move, a merge and a sort; an
+// argument may name an element of the list; and an exception while elements are
+// added has no effect ([list.modifiers]/2).
+#include <functional>
+#include <list>
+#include <utility>
+
+struct T {
+    static inline int live = 0, copies = 0, until_throw = -1;
+    int v;
+    static void step() {
+        if (until_throw == 0) { until_throw = -1; throw 1; }
+        if (until_throw > 0) --until_throw;
+    }
+    T(int x = 0) : v(x) { step(); ++live; }
+    T(const T& o) : v(o.v) { step(); ++copies; ++live; }
+    T& operator=(const T& o) { step(); v = o.v; return *this; }
+    ~T() { --live; v = -77; }
+    friend bool operator==(const T& a, const T& b) { return a.v == b.v; }
+    friend bool operator<(const T& a, const T& b) { step(); return a.v < b.v; }
+    friend bool operator>(const T& a, const T& b) { return a.v > b.v; }
+};
+using L = std::list<T>;
+bool is(const L& l, std::initializer_list<int> want) {
+    if (l.size() != want.size()) return false;
+    const int* w = want.begin();
+    for (const T& t : l)
+        if (t.v != *w++) return false;
+    auto r = l.rbegin();
+    while (w != want.begin())
+        if ((r++)->v != *--w) return false;
+    return r == l.rend();
+}
+template <class F> bool throws_after(int n, F f) {
+    T::until_throw = n;
+    try { f(); } catch (int) { return true; }
+    T::until_throw = -1;
+    return false;
+}
+
+int main() {
+    {
+        L l;
+        auto end = l.end();
+        L::const_iterator cend = l.cend();
+        l.insert(cend, 42);
+        if (l.front().v != 42 || l.end() != end || cend != l.cend()) return 50;
+        l.insert(end, 2, l.front());
+        l.insert(l.begin(), {1, 2, 3});
+        if (!is(l, {1, 2, 3, 42, 42, 42})) return 51;
+        l.remove(l.back());                                 // the argument goes with the others
+        if (!is(l, {1, 2, 3})) return 52;
+
+        auto two = std::next(l.begin());
+        L other{7, 8, 9};
+        auto eight = std::next(other.begin());
+        l.splice(l.end(), other, eight);
+        if (eight->v != 8 || std::next(eight) != l.end() || !is(l, {1, 2, 3, 8}) || !is(other, {7, 9})) return 53;
+        l.splice(two, l, two);                              // a place in front of itself
+        l.splice(std::next(two), l, two);
+        l.splice(two, l, l.begin());
+        if (!is(l, {1, 2, 3, 8})) return 54;
+        l.splice(l.begin(), l, two, l.end());
+        if (!is(l, {2, 3, 8, 1})) return 55;
+        l.splice(two, other);
+        if (!is(l, {7, 9, 2, 3, 8, 1}) || !other.empty()) return 56;
+        l.swap(other);
+        if (!is(other, {7, 9, 2, 3, 8, 1}) || !l.empty() || std::next(two)->v != 3) return 57;
+        l = std::move(other);
+        other.push_back(5);
+        if (two->v != 2 || *std::next(eight) != T(1) || other.size() != 1) return 58;
+        L taken(std::move(l));
+        l.push_front(6);
+        if (two->v != 2 || taken.size() != 6 || l.size() != 1 || --taken.end() != std::next(eight)) return 59;
+
+        taken.sort();
+        if (!is(taken, {1, 2, 3, 7, 8, 9}) || std::next(two)->v != 3) return 60;
+        L more{0, 2, 10};
+        auto its_two = std::next(more.begin());
+        taken.merge(more);
+        if (!is(taken, {0, 1, 2, 2, 3, 7, 8, 9, 10}) || std::next(two) != its_two || !more.empty()) return 61;
+        taken.sort(std::greater<T>());
+        more = {11, 5, 2};
+        taken.merge(more, std::greater<T>());
+        if (!is(taken, {11, 10, 9, 8, 7, 5, 3, 2, 2, 2, 1, 0}) || std::next(two) != its_two) return 62;
+        taken.unique();
+        if (!is(taken, {11, 10, 9, 8, 7, 5, 3, 2, 1, 0})) return 63;
+        taken.unique([](const T& a, const T& b) { return a.v == b.v + 1; });
+        if (!is(taken, {11, 9, 7, 5, 3, 1})) return 64;
+        taken.reverse();
+        taken.remove_if([](const T& t) { return t.v % 3 == 0; });
+        taken.erase(taken.begin());
+        taken.erase(std::next(taken.begin()), taken.end());
+        if (!is(taken, {5})) return 65;
+        taken.resize(3, taken.front());
+        taken.assign(2, taken.back());
+        taken.assign({6, 7, 8});
+        taken.resize(4);
+        if (!is(taken, {6, 7, 8, 0})) return 66;
+        if (std::erase(taken, 7) != 1 || std::erase_if(taken, [](const T& t) { return t.v == 0; }) != 1) return 67;
+    }
+    if (T::live != 0) return 68;
+    {
+        L l{3, 1, 2};
+        const T source[] = {4, 5, 6, 7};
+        const int before = T::live;
+        if (!throws_after(0, [&] { l.push_back(source[0]); }) || !throws_after(0, [&] { l.emplace_front(1); })) return 69;
+        if (!throws_after(3, [&] { l.insert(std::next(l.begin()), source, source + 4); })) return 70;
+        if (!throws_after(3, [&] { l.insert(l.begin(), 4, source[1]); }) || !throws_after(2, [&] { l.resize(6); })) return 71;
+        if (!throws_after(2, [&] { l.resize(6, source[0]); }) || !is(l, {3, 1, 2}) || T::live != before) return 72;
+        if (!throws_after(2, [&] { L m(source, source + 4); }) || !throws_after(2, [&] { L m(l); })) return 73;
+        if (!throws_after(1, [&] { l.sort(); }) || l.size() != 3 || T::live != before) return 74;
+        int sum = 0;
+        for (const T& t : l) sum += t.v;                    // some order of the same elements
+        if (sum != 6) return 75;
+    }
+    return T::live == 0 ? 42 : 76;
+}

@@ -1,0 +1,231 @@
+#pragma once
+
+// The part of <ranges> that a container needs for its members that take a
+// range: the access to its ends and its size, and `from_range`.
+
+#include "cstddef"
+#include "type_traits"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/ranges/from_range
+// Per [ranges.syn] / [ranges.from.range], `from_range_t` and the
+// inline-constexpr `from_range` are in namespace `std`, NOT
+// `std::ranges`.
+struct from_range_t { explicit from_range_t() = default; };
+inline constexpr from_range_t from_range{};
+}
+
+namespace std::ranges {
+
+// https://en.cppreference.com/w/cpp/ranges/begin
+// https://en.cppreference.com/w/cpp/ranges/end
+// https://en.cppreference.com/w/cpp/ranges/cbegin
+// https://en.cppreference.com/w/cpp/ranges/cend
+// https://en.cppreference.com/w/cpp/ranges/rbegin
+// https://en.cppreference.com/w/cpp/ranges/rend
+// https://en.cppreference.com/w/cpp/ranges/size
+// https://en.cppreference.com/w/cpp/ranges/empty
+// https://en.cppreference.com/w/cpp/ranges/data
+// CPO implementations per cppreference dispatch order.
+namespace __cpo_helpers {
+// Poison-pill helpers prevent unqualified ADL lookup finding std:: members.
+void begin();
+void end();
+void rbegin();
+void rend();
+void size();
+void empty();
+void data();
+
+template<class T> concept __member_begin = requires(T&& t) { static_cast<T&&>(t).begin(); };
+template<class T> concept __adl_begin = requires(T&& t) { begin(static_cast<T&&>(t)); };
+template<class T> concept __member_end = requires(T&& t) { static_cast<T&&>(t).end(); };
+template<class T> concept __adl_end = requires(T&& t) { end(static_cast<T&&>(t)); };
+template<class T> concept __member_rbegin = requires(T&& t) { static_cast<T&&>(t).rbegin(); };
+template<class T> concept __adl_rbegin = requires(T&& t) { rbegin(static_cast<T&&>(t)); };
+template<class T> concept __member_rend = requires(T&& t) { static_cast<T&&>(t).rend(); };
+template<class T> concept __adl_rend = requires(T&& t) { rend(static_cast<T&&>(t)); };
+template<class T> concept __member_size = requires(T&& t) { static_cast<T&&>(t).size(); };
+template<class T> concept __adl_size = requires(T&& t) { size(static_cast<T&&>(t)); };
+template<class T> concept __member_empty = requires(T&& t) { static_cast<T&&>(t).empty(); };
+template<class T> concept __member_data = requires(T&& t) { static_cast<T&&>(t).data(); };
+}
+
+inline namespace __ranges_acc {
+// https://en.cppreference.com/w/cpp/ranges/begin
+struct __begin_fn {
+    template<class T, size_t N>
+    constexpr T* operator()(T (&arr)[N]) const noexcept { return arr; }
+    template<class T>
+        requires __cpo_helpers::__member_begin<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(t.begin())) {
+        return t.begin();
+    }
+    template<class T>
+        requires (!__cpo_helpers::__member_begin<T>) && __cpo_helpers::__adl_begin<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(begin(static_cast<T&&>(t)))) {
+        return begin(t);
+    }
+};
+// https://en.cppreference.com/w/cpp/ranges/end
+struct __end_fn {
+    template<class T, size_t N>
+    constexpr T* operator()(T (&arr)[N]) const noexcept { return arr + N; }
+    template<class T>
+        requires __cpo_helpers::__member_end<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(t.end())) {
+        return t.end();
+    }
+    template<class T>
+        requires (!__cpo_helpers::__member_end<T>) && __cpo_helpers::__adl_end<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(end(static_cast<T&&>(t)))) {
+        return end(t);
+    }
+};
+// https://en.cppreference.com/w/cpp/ranges/cbegin
+// Spec: returns ranges::begin(possibly-const(t)). cpplet uses member
+// `.cbegin()` when present, else falls through to begin on a const
+// view.
+// NOTE: the requires-clauses below use the LEADING position (between
+// template<> and the signature) as a stylistic choice. The trailing
+// spelling works too since #569 closed (repeat_view's constrained
+// `end() const requires (...)` below is the in-vivo trailing case).
+template<class T> concept __has_member_cbegin = requires(const T& t) { t.cbegin(); };
+template<class T> concept __has_member_cend = requires(const T& t) { t.cend(); };
+template<class T> concept __has_member_begin_c = requires(const T& t) { t.begin(); };
+template<class T> concept __has_member_end_c = requires(const T& t) { t.end(); };
+struct __cbegin_fn {
+    template<class T, size_t N>
+    constexpr const T* operator()(const T (&arr)[N]) const noexcept { return arr; }
+    template<class T>
+        requires __has_member_cbegin<T>
+    constexpr auto operator()(const T& t) const { return t.cbegin(); }
+    // Spec fallback: ranges::begin on the const view — covers types
+    // without a member cbegin (initializer_list, #495).
+    template<class T>
+        requires ((!__has_member_cbegin<T>) && __has_member_begin_c<T>)
+    constexpr auto operator()(const T& t) const { return t.begin(); }
+};
+// https://en.cppreference.com/w/cpp/ranges/cend
+struct __cend_fn {
+    template<class T, size_t N>
+    constexpr const T* operator()(const T (&arr)[N]) const noexcept { return arr + N; }
+    template<class T>
+        requires __has_member_cend<T>
+    constexpr auto operator()(const T& t) const { return t.cend(); }
+    template<class T>
+        requires ((!__has_member_cend<T>) && __has_member_end_c<T>)
+    constexpr auto operator()(const T& t) const { return t.end(); }
+};
+// https://en.cppreference.com/w/cpp/ranges/rbegin
+struct __rbegin_fn {
+    template<class T>
+        requires __cpo_helpers::__member_rbegin<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(t.rbegin())) {
+        return t.rbegin();
+    }
+    template<class T>
+        requires (!__cpo_helpers::__member_rbegin<T>) && __cpo_helpers::__adl_rbegin<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(rbegin(static_cast<T&&>(t)))) {
+        return rbegin(t);
+    }
+};
+// https://en.cppreference.com/w/cpp/ranges/rend
+struct __rend_fn {
+    template<class T>
+        requires __cpo_helpers::__member_rend<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(t.rend())) {
+        return t.rend();
+    }
+    template<class T>
+        requires (!__cpo_helpers::__member_rend<T>) && __cpo_helpers::__adl_rend<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(rend(static_cast<T&&>(t)))) {
+        return rend(t);
+    }
+};
+// https://en.cppreference.com/w/cpp/ranges/crbegin
+struct __crbegin_fn {
+    template<class T>
+    constexpr auto operator()(const T& t) const
+        requires requires { t.crbegin(); }
+    { return t.crbegin(); }
+};
+// https://en.cppreference.com/w/cpp/ranges/crend
+struct __crend_fn {
+    template<class T>
+    constexpr auto operator()(const T& t) const
+        requires requires { t.crend(); }
+    { return t.crend(); }
+};
+// https://en.cppreference.com/w/cpp/ranges/size
+struct __size_fn {
+    template<class T, size_t N>
+    constexpr size_t operator()(const T (&)[N]) const noexcept { return N; }
+    template<class T>
+        requires __cpo_helpers::__member_size<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(t.size())) {
+        return t.size();
+    }
+    template<class T>
+        requires (!__cpo_helpers::__member_size<T>) && __cpo_helpers::__adl_size<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(size(static_cast<T&&>(t)))) {
+        return size(t);
+    }
+};
+// https://en.cppreference.com/w/cpp/ranges/ssize
+// Spec: signed equivalent of ranges::size(t). cpplet maps size_t to
+// 64-bit unsigned and ptrdiff_t to 64-bit signed; cast through it.
+struct __ssize_fn {
+    template<class T>
+    constexpr ptrdiff_t operator()(T&& t) const {
+        return static_cast<ptrdiff_t>(__size_fn{}(t));
+    }
+};
+// https://en.cppreference.com/w/cpp/ranges/empty
+struct __empty_fn {
+    template<class T>
+        requires __cpo_helpers::__member_empty<T>
+    constexpr bool operator()(T&& t) const noexcept(noexcept(bool(t.empty()))) {
+        return bool(t.empty());
+    }
+    template<class T>
+        requires (!__cpo_helpers::__member_empty<T>)
+    constexpr bool operator()(T&& t) const {
+        return __begin_fn{}(t) == __end_fn{}(t);
+    }
+};
+// https://en.cppreference.com/w/cpp/ranges/data
+struct __data_fn {
+    template<class T>
+        requires __cpo_helpers::__member_data<T>
+    constexpr auto operator()(T&& t) const noexcept(noexcept(t.data())) {
+        return t.data();
+    }
+    template<class T, size_t N>
+    constexpr T* operator()(T (&arr)[N]) const noexcept { return arr; }
+};
+// https://en.cppreference.com/w/cpp/ranges/cdata
+struct __cdata_fn {
+    template<class T>
+    constexpr auto operator()(const T& t) const
+        requires requires { __data_fn{}(t); }
+    { return __data_fn{}(t); }
+};
+
+inline constexpr __begin_fn begin{};
+inline constexpr __end_fn end{};
+inline constexpr __cbegin_fn cbegin{};
+inline constexpr __cend_fn cend{};
+inline constexpr __rbegin_fn rbegin{};
+inline constexpr __rend_fn rend{};
+inline constexpr __crbegin_fn crbegin{};
+inline constexpr __crend_fn crend{};
+inline constexpr __size_fn size{};
+inline constexpr __ssize_fn ssize{};
+inline constexpr __empty_fn empty{};
+inline constexpr __data_fn data{};
+inline constexpr __cdata_fn cdata{};
+}
+
+}  // namespace std::ranges

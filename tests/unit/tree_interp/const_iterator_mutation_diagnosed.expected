@@ -1,1 +1,1 @@
-<unknown>:11:5: error: cannot assign to the const reference returned by '__list_const_iterator::operator*'
+<unknown>:11:5: error: cannot modify a const lvalue returned by 'operator*'

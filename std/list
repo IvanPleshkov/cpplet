@@ -8,185 +8,71 @@
 #include "compare"
 #include "type_traits"
 #include "memory_resource"
+#include "__range_access"
 
 namespace std {
 
-// Top-level node struct (nested-in-template would trip CB-115).
-// Per [list], list is a doubly-linked sequence container — each node
-// holds the value plus prev/next links to its neighbours. A sentinel
-// node sits one-past-end so begin/end/insert/erase have uniform code
-// paths even at the boundaries.
-//
-// An ELEMENT node is built with its value CONSTRUCTED IN PLACE from the
-// inserting call's arguments ([container.reqmts] / [sequence.reqmts]:
-// `push_back` / `insert` need T only Cpp17CopyInsertable /
-// MoveInsertable, `emplace*` only Cpp17EmplaceConstructible — never
-// assignable). It used to be default-constructed by `new Node` and then
-// ASSIGNED (`nn->val = static_cast<T&&>(v)`), which binds T's
-// assignment operator: a move-constructible element whose copy
-// assignment is deleted (`struct M { M(M&&); ~M(); };`, a class with a
-// reference member) is a valid `list` element and was rejected by the
-// deleted-assignment report (#1050 r2). The tag keeps the emplacing
-// constructor from ever being picked as a copy / default constructor.
-// The SENTINEL holds no element: `val` is a member of an anonymous union,
-// alive from the emplacing constructor to `_free`.
-struct __list_node_emplace_t { explicit __list_node_emplace_t() = default; };
-
+// The nodes of a list form a ring. The links that close it are a member of the
+// list itself and stand behind the last element, so an empty list has an end
+// that an element can be inserted in front of, and allocates nothing.
+struct __list_links {
+    __list_links* prev;
+    __list_links* next;
+};
+// The element is made in its node from the arguments of the member that inserts
+// it, never assigned ([sequence.reqmts], #1050), and destroyed there: as a
+// member of a union it has no part in the lifetime of the node.
 template<class T>
-struct __list_node {
-    union { T val; };
-    __list_node<T>* prev;
-    __list_node<T>* next;
-
-    __list_node() noexcept : prev(nullptr), next(nullptr) {}
+struct __list_node : __list_links {
+    union { T value; };
+    __list_node() noexcept {}
     ~__list_node() {}
-    template<class... Args>
-    __list_node(__list_node_emplace_t, Args&&... args)
-        : val(static_cast<Args&&>(args)...), prev(nullptr), next(nullptr) {}
 };
 
-// Top-level iterator (nested in list would lose `_node->val` lookup
-// per CB pattern). Bidirectional; survives across push/pop/insert/
-// erase as long as the iterator's own node isn't erased.
-template<class T>
+// `E` is `T` or `const T`.
+template<class T, class E>
 class __list_iterator {
 public:
-    __list_node<T>* _node;
-    using value_type = T;
-    using reference = T&;
-    using pointer = T*;
-    using difference_type = ptrdiff_t;
     using iterator_category = bidirectional_iterator_tag;
-
-    constexpr __list_iterator() noexcept : _node(nullptr) {}
-    constexpr __list_iterator(__list_node<T>* n) noexcept : _node(n) {}
-    constexpr reference operator*() const { return _node->val; }
-    constexpr pointer operator->() const { return &_node->val; }
-    constexpr __list_iterator& operator++() { _node = _node->next; return *this; }
-    constexpr __list_iterator operator++(int) { __list_iterator t = *this; _node = _node->next; return t; }
-    constexpr __list_iterator& operator--() { _node = _node->prev; return *this; }
-    constexpr __list_iterator operator--(int) { __list_iterator t = *this; _node = _node->prev; return t; }
-};
-
-// Const counterpart of `__list_iterator`. Per [container.requirements.
-// general] a const container hands out iterators whose `operator*`
-// yields `const T&`; aliasing `const_iterator = iterator` (what this
-// header did before #346) let a `const list` mutate its own elements.
-// The node pointer itself stays non-const so list's insert/erase can
-// still relink through a `const_iterator` position, which is exactly
-// what the standard containers do internally.
-template<class T>
-class __list_const_iterator {
-public:
-    __list_node<T>* _node;
     using value_type = T;
-    using reference = const T&;
-    using pointer = const T*;
     using difference_type = ptrdiff_t;
-    using iterator_category = bidirectional_iterator_tag;
+    using pointer = E*;
+    using reference = E&;
 
-    constexpr __list_const_iterator() noexcept : _node(nullptr) {}
-    constexpr __list_const_iterator(__list_node<T>* n) noexcept : _node(n) {}
-    // Per [const.iterators]: iterator converts to const_iterator.
-    constexpr __list_const_iterator(const __list_iterator<T>& it) noexcept : _node(it._node) {}
-    constexpr reference operator*() const { return _node->val; }
-    constexpr pointer operator->() const { return &_node->val; }
-    constexpr __list_const_iterator& operator++() { _node = _node->next; return *this; }
-    constexpr __list_const_iterator operator++(int) { __list_const_iterator t = *this; _node = _node->next; return t; }
-    constexpr __list_const_iterator& operator--() { _node = _node->prev; return *this; }
-    constexpr __list_const_iterator operator--(int) { __list_const_iterator t = *this; _node = _node->prev; return t; }
+    constexpr __list_iterator() noexcept : _at(nullptr) {}
+    constexpr explicit __list_iterator(__list_links* at) noexcept : _at(at) {}
+    template<class F>
+    requires (is_const_v<E> && !is_const_v<F>)
+    constexpr __list_iterator(const __list_iterator<T, F>& it) noexcept : _at(it._at) {}
+
+    constexpr reference operator*() const { return static_cast<__list_node<T>*>(_at)->value; }
+    constexpr pointer operator->() const { return addressof(static_cast<__list_node<T>*>(_at)->value); }
+    constexpr __list_iterator& operator++() { _at = _at->next; return *this; }
+    constexpr __list_iterator operator++(int) { __list_iterator t = *this; _at = _at->next; return t; }
+    constexpr __list_iterator& operator--() { _at = _at->prev; return *this; }
+    constexpr __list_iterator operator--(int) { __list_iterator t = *this; _at = _at->prev; return t; }
+
+private:
+    template<class, class> friend class __list_iterator;
+    template<class, class> friend class list;
+    template<class U, class A, class B>
+    friend constexpr bool operator==(const __list_iterator<U, A>& a, const __list_iterator<U, B>& b);
+
+    __list_links* _at;
 };
-
-template<class T>
-constexpr bool operator==(const __list_iterator<T>& a, const __list_iterator<T>& b) {
-    return a._node == b._node;
-}
-template<class T>
-constexpr bool operator!=(const __list_iterator<T>& a, const __list_iterator<T>& b) {
-    return a._node != b._node;
-}
-template<class T>
-constexpr bool operator==(const __list_const_iterator<T>& a, const __list_const_iterator<T>& b) {
-    return a._node == b._node;
-}
-template<class T>
-constexpr bool operator!=(const __list_const_iterator<T>& a, const __list_const_iterator<T>& b) {
-    return a._node != b._node;
-}
-// Mixed comparisons, both orders. These are NOT a cpplet workaround
-// (the #516 comment that used to sit here misattributed them): the
-// overloads above are function TEMPLATES, and [temp.deduct.call]/4
-// deduces each P/A pair before any user-defined conversion is
-// considered — deducing `const __list_const_iterator<T>&` from a
-// `__list_iterator<int>` argument simply fails, so the converting
-// constructor is never reached. g++ rejects the collapsed form too,
-// and libstdc++ spells the mixed pair out for the same reason.
-template<class T>
-constexpr bool operator==(const __list_iterator<T>& a, const __list_const_iterator<T>& b) {
-    return a._node == b._node;
-}
-template<class T>
-constexpr bool operator!=(const __list_iterator<T>& a, const __list_const_iterator<T>& b) {
-    return a._node != b._node;
-}
-template<class T>
-constexpr bool operator==(const __list_const_iterator<T>& a, const __list_iterator<T>& b) {
-    return a._node == b._node;
-}
-template<class T>
-constexpr bool operator!=(const __list_const_iterator<T>& a, const __list_iterator<T>& b) {
-    return a._node != b._node;
+template<class T, class A, class B>
+constexpr bool operator==(const __list_iterator<T, A>& a, const __list_iterator<T, B>& b) {
+    return a._at == b._at;
 }
 
 // https://en.cppreference.com/w/cpp/container/list
-//
-// Doubly-linked list with a sentinel node. `_sentinel.next` is the
-// first real node, `_sentinel.prev` is the last; on an empty list
-// both point back to `&_sentinel` so begin == end. The sentinel is
-// lazy-allocated to work around CB-116 / CB-117 (class-template
-// default ctor body / `new` in init-list don't execute).
-//
-// Allocator usage: per [container.requirements.general], node
-// allocation should route through `allocator_traits<>::*` with a
-// rebound `node_allocator`. cpplet's picker throws an int on that
-// path (CB-118 family) when called from this template's body. As a
-// std-departure we use raw `new __list_node<T>` / `delete`, which
-// matches default-allocator behavior byte-for-byte. Custom allocator
-// support waits on the compiler fix.
 template<class T, class Allocator = allocator<T>>
 class list {
-    using Node = __list_node<T>;
-    Node* _sentinel;
-    size_t _size;
-    Allocator _alloc;
+    using _links = __list_links;
+    using _node = __list_node<T>;
+    using _node_allocator = typename allocator_traits<Allocator>::template rebind_alloc<_node>;
+    using _traits = allocator_traits<_node_allocator>;
 
-    void _ensure_sentinel() {
-        if (_sentinel == nullptr) {
-            _sentinel = new Node;
-            _sentinel->prev = _sentinel;
-            _sentinel->next = _sentinel;
-        }
-    }
-    // Splice `nn` in between `at->prev` and `at`, increment size.
-    void _insert_before(Node* at, Node* nn) {
-        nn->prev = at->prev;
-        nn->next = at;
-        at->prev->next = nn;
-        at->prev = nn;
-        ++_size;
-    }
-    // Destroy the element of a real node and delete the node.
-    static void _free(Node* n) {
-        n->val.~T();
-        delete n;
-    }
-    // Unlink and delete a real node. Caller guarantees `n != _sentinel`.
-    void _unlink_and_free(Node* n) {
-        n->prev->next = n->next;
-        n->next->prev = n->prev;
-        _free(n);
-        --_size;
-    }
 public:
     using value_type = T;
     using allocator_type = Allocator;
@@ -196,112 +82,101 @@ public:
     using const_reference = const value_type&;
     using pointer = typename allocator_traits<Allocator>::pointer;
     using const_pointer = typename allocator_traits<Allocator>::const_pointer;
-    using iterator = __list_iterator<T>;
-    using const_iterator = __list_const_iterator<T>;
+    using iterator = __list_iterator<T, T>;
+    using const_iterator = __list_iterator<T, const T>;
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
     // https://en.cppreference.com/w/cpp/container/list/list
-    list() : _sentinel(nullptr), _size(0), _alloc() {}
-    explicit list(const Allocator& a) : _sentinel(nullptr), _size(0), _alloc(a) {}
-    // Each of these delegates: the destructor frees the elements made before one
-    // that throws ([except.ctor]/4).
-    explicit list(size_type n, const Allocator& a = Allocator())
-        : list(a) {
-        for (size_type i = 0; i < n; ++i) emplace_back();
+    // The constructors that make elements delegate: the destructor frees those
+    // made before one that throws ([except.ctor]/4).
+    list() : _alloc() { _forget(); }
+    explicit list(const Allocator& a) : _alloc(a) { _forget(); }
+    explicit list(size_type n, const Allocator& a = Allocator()) : list(a) {
+        for (; n > 0; --n) emplace_back();
     }
-    list(size_type n, const T& value, const Allocator& a = Allocator())
-        : list(a) {
-        for (size_type i = 0; i < n; ++i) push_back(value);
+    list(size_type n, const T& value, const Allocator& a = Allocator()) : list(a) {
+        for (; n > 0; --n) emplace_back(value);
     }
-    // [list.cons]/7 (#2440) — absent, `list(first, last)` fell to a
-    // parenthesised AGGREGATE initialisation of the members (`_sentinel =
-    // first`, `_size = last`) and the destructor walked a vector iterator.
-    // `!is_integral_v<InputIt>` keeps `list(2, 300)` on the count + value
-    // constructor above ([sequence.reqmts]/69, as `insert` / `assign`
-    // below). Single pass, so an input iterator works.
+    // [sequence.reqmts]/69: not for an integral `InputIt`, `list<long>(3, 2)`
+    // is the constructor above.
     template<class InputIt>
-    requires (!is_integral_v<InputIt>)
-    list(InputIt first, InputIt last, const Allocator& a = Allocator())
-        : list(a) {
-        for (; first != last; ++first) emplace_back(*first);
+    requires __iterator_argument<InputIt>
+    list(InputIt first, InputIt last, const Allocator& a = Allocator()) : list(a) {
+        _append_range(first, last);
     }
-    list(const list& other)
-        : list(allocator_traits<Allocator>::
-               select_on_container_copy_construction(other._alloc)) {
-        if (!other._sentinel) return;
-        Node* n = other._sentinel->next;
-        while (n != other._sentinel) {
-            push_back(n->val);
-            n = n->next;
-        }
+    template<class R> list(from_range_t, R&& rg, const Allocator& a = Allocator()) : list(a) {
+        _append_range(ranges::begin(rg), ranges::end(rg));
     }
-    list(list&& other) noexcept
-        : _sentinel(other._sentinel), _size(other._size), _alloc(other._alloc) {
-        other._sentinel = nullptr;
-        other._size = 0;
+    list(const list& x)
+        : list(allocator_traits<Allocator>::select_on_container_copy_construction(x.get_allocator())) {
+        _append_range(x.begin(), x.end());
     }
-    list(initializer_list<T> il, const Allocator& a = Allocator())
-        : list(a) {
-        const T* src = il.begin();
-        size_type n = il.size();
-        for (size_type i = 0; i < n; ++i) push_back(src[i]);
+    list(list&& x) noexcept : _alloc(static_cast<_node_allocator&&>(x._alloc)) {
+        _forget();
+        _take(x);
     }
-    ~list() {
-        if (_sentinel) {
-            Node* cur = _sentinel->next;
-            while (cur != _sentinel) {
-                Node* nx = cur->next;
-                _free(cur);
-                cur = nx;
-            }
-            delete _sentinel;
-        }
+    list(const list& x, const type_identity_t<Allocator>& a) : list(a) { _append_range(x.begin(), x.end()); }
+    // [container.alloc.reqmts]: the nodes change hands if `a` can release them,
+    // otherwise each element is moved.
+    list(list&& x, const type_identity_t<Allocator>& a) : list(a) {
+        if (_alloc == x._alloc) _take(x);
+        else _append_range(make_move_iterator(x.begin()), make_move_iterator(x.end()));
     }
+    list(initializer_list<T> il, const Allocator& a = Allocator()) : list(a) {
+        _append_range(il.begin(), il.end());
+    }
+    ~list() { clear(); }
 
-    list& operator=(const list& other) {
-        if (this == &other) return *this;
-        clear();
-        if (!other._sentinel) return *this;
-        Node* n = other._sentinel->next;
-        while (n != other._sentinel) {
-            push_back(n->val);
-            n = n->next;
+    // https://en.cppreference.com/w/cpp/container/list/operator%3D
+    // [container.alloc.reqmts]: an allocator that propagates releases the nodes
+    // it did not allocate first.
+    list& operator=(const list& x) {
+        if (this == &x) return *this;
+        if constexpr (_traits::propagate_on_container_copy_assignment::value) {
+            if (!(_alloc == x._alloc)) clear();
+            _alloc = x._alloc;
         }
+        _assign_range(x.begin(), x.end());
         return *this;
     }
-    list& operator=(list&& other) noexcept {
-        if (this == &other) return *this;
-        // Tear down our state.
-        if (_sentinel) {
-            Node* cur = _sentinel->next;
-            while (cur != _sentinel) {
-                Node* nx = cur->next;
-                _free(cur);
-                cur = nx;
+    list& operator=(list&& x) noexcept(_traits::is_always_equal::value) {
+        if (this == &x) return *this;
+        if constexpr (!_traits::propagate_on_container_move_assignment::value && !_traits::is_always_equal::value) {
+            if (!(_alloc == x._alloc)) {
+                _assign_range(make_move_iterator(x.begin()), make_move_iterator(x.end()));
+                return *this;
             }
-            delete _sentinel;
         }
-        _sentinel = other._sentinel;
-        _size = other._size;
-        other._sentinel = nullptr;
-        other._size = 0;
+        clear();
+        if constexpr (_traits::propagate_on_container_move_assignment::value)
+            _alloc = static_cast<_node_allocator&&>(x._alloc);
+        _take(x);
         return *this;
     }
     list& operator=(initializer_list<T> il) {
-        clear();
-        const T* src = il.begin();
-        size_type n = il.size();
-        for (size_type i = 0; i < n; ++i) push_back(src[i]);
+        _assign_range(il.begin(), il.end());
         return *this;
     }
-    allocator_type get_allocator() const noexcept { return _alloc; }
+    // https://en.cppreference.com/w/cpp/container/list/assign
+    void assign(size_type n, const T& value) {
+        iterator at = begin();
+        for (; at != end() && n > 0; ++at, --n) *at = value;
+        if (n > 0) insert(end(), n, value);
+        else erase(at, end());
+    }
+    template<class InputIt>
+    requires __iterator_argument<InputIt>
+    void assign(InputIt first, InputIt last) { _assign_range(first, last); }
+    void assign(initializer_list<T> il) { _assign_range(il.begin(), il.end()); }
+    template<class R> void assign_range(R&& rg) { _assign_range(ranges::begin(rg), ranges::end(rg)); }
+    allocator_type get_allocator() const noexcept { return allocator_type(_alloc); }
 
     // https://en.cppreference.com/w/cpp/container/list/begin
-    iterator begin() noexcept { _ensure_sentinel(); return iterator(_sentinel->next); }
-    const_iterator begin() const noexcept { return const_iterator(_sentinel ? _sentinel->next : nullptr); }
-    iterator end() noexcept { _ensure_sentinel(); return iterator(_sentinel); }
-    const_iterator end() const noexcept { return const_iterator(_sentinel); }
+    iterator begin() noexcept { return iterator(_end.next); }
+    const_iterator begin() const noexcept { return const_iterator(_end.next); }
+    iterator end() noexcept { return iterator(&_end); }
+    const_iterator end() const noexcept { return const_iterator(const_cast<_links*>(&_end)); }
     reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
     const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
     reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
@@ -313,515 +188,276 @@ public:
 
     [[nodiscard]] bool empty() const noexcept { return _size == 0; }
     size_type size() const noexcept { return _size; }
-    size_type max_size() const noexcept { return size_type(-1) / sizeof(Node); }
+    size_type max_size() const noexcept { return size_type(-1) / sizeof(_node); }
+    // https://en.cppreference.com/w/cpp/container/list/resize
     void resize(size_type n) {
-        while (_size < n) emplace_back();
-        while (_size > n) pop_back();
+        if (n <= _size) { _drop_behind(n); return; }
+        list made(get_allocator());
+        while (_size + made._size < n) made.emplace_back();
+        splice(end(), made);
     }
-    void resize(size_type n, const T& v) {
-        while (_size < n) push_back(v);
-        while (_size > n) pop_back();
+    void resize(size_type n, const T& value) {
+        if (n <= _size) _drop_behind(n);
+        else insert(end(), n - _size, value);
     }
 
-    reference front() { return _sentinel->next->val; }
-    const_reference front() const { return _sentinel->next->val; }
-    reference back() { return _sentinel->prev->val; }
-    const_reference back() const { return _sentinel->prev->val; }
+    reference front() { return *begin(); }
+    const_reference front() const { return *begin(); }
+    reference back() { return _value(_end.prev); }
+    const_reference back() const { return _value(_end.prev); }
 
-    // https://en.cppreference.com/w/cpp/container/list/push_front
-    void push_front(const T& v) {
-        _ensure_sentinel();
-        Node* nn = new Node(__list_node_emplace_t{}, v);
-        _insert_before(_sentinel->next, nn);
-    }
-    void push_front(T&& v) {
-        _ensure_sentinel();
-        Node* nn = new Node(__list_node_emplace_t{}, static_cast<T&&>(v));
-        _insert_before(_sentinel->next, nn);
-    }
-    // https://en.cppreference.com/w/cpp/container/list/push_back
-    void push_back(const T& v) {
-        _ensure_sentinel();
-        Node* nn = new Node(__list_node_emplace_t{}, v);
-        _insert_before(_sentinel, nn);
-    }
-    void push_back(T&& v) {
-        _ensure_sentinel();
-        Node* nn = new Node(__list_node_emplace_t{}, static_cast<T&&>(v));
-        _insert_before(_sentinel, nn);
-    }
-    // Constructed IN PLACE ([sequence.reqmts]: EmplaceConstructible
-    // only — not the MoveInsertable a `push_*(T(args...))` detour needs).
+    void push_front(const T& x) { emplace(begin(), x); }
+    void push_front(T&& x) { emplace(begin(), static_cast<T&&>(x)); }
+    void push_back(const T& x) { emplace(end(), x); }
+    void push_back(T&& x) { emplace(end(), static_cast<T&&>(x)); }
     template<class... Args> reference emplace_front(Args&&... args) {
-        _ensure_sentinel();
-        Node* nn = new Node(__list_node_emplace_t{},
-                            static_cast<Args&&>(args)...);
-        _insert_before(_sentinel->next, nn);
-        return front();
+        return *emplace(begin(), static_cast<Args&&>(args)...);
     }
     template<class... Args> reference emplace_back(Args&&... args) {
-        _ensure_sentinel();
-        Node* nn = new Node(__list_node_emplace_t{},
-                            static_cast<Args&&>(args)...);
-        _insert_before(_sentinel, nn);
-        return back();
+        return *emplace(end(), static_cast<Args&&>(args)...);
     }
+    template<class R> void append_range(R&& rg) { insert_range(end(), static_cast<R&&>(rg)); }
+    template<class R> void prepend_range(R&& rg) { insert_range(begin(), static_cast<R&&>(rg)); }
+    void pop_front() { erase(begin()); }
+    void pop_back() { erase(const_iterator(_end.prev)); }
 
-    void pop_front() { _unlink_and_free(_sentinel->next); }
-    void pop_back() { _unlink_and_free(_sentinel->prev); }
-
-    iterator insert(const_iterator pos, const T& v) {
-        _ensure_sentinel();
-        Node* nn = new Node(__list_node_emplace_t{}, v);
-        _insert_before(pos._node, nn);
-        return iterator(nn);
-    }
-    iterator insert(const_iterator pos, T&& v) {
-        _ensure_sentinel();
-        Node* nn = new Node(__list_node_emplace_t{}, static_cast<T&&>(v));
-        _insert_before(pos._node, nn);
-        return iterator(nn);
-    }
-    iterator insert(const_iterator pos, size_type n, const T& v) {
-        if (n == 0) return iterator(pos._node);
-        iterator first = insert(pos, v);
-        for (size_type i = 1; i < n; ++i) insert(pos, v);
-        return first;
-    }
-    // Iterator-range insert. `!is_integral_v<InputIt>` is what keeps
-    // `l.insert(pos, 2, 300)` on the count+value overload above:
-    // unconstrained, `InputIt = int` would deduce an exact match and
-    // beat `size_type`'s integral conversion. Same partitioning
-    // [sequence.reqmts] mandates and std/vector already uses.
-    //
-    // Single-pass over [first, last): each element is linked in
-    // directly before `pos`, so an input iterator that cannot be
-    // traversed twice still works.
-    template<class InputIt>
-    requires (!is_integral_v<InputIt>)
-    iterator insert(const_iterator pos, InputIt first, InputIt last) {
-        if (first == last) return iterator(pos._node);
-        _ensure_sentinel();
-        Node* head = nullptr;
-        for (InputIt it = first; it != last; ++it) {
-            Node* nn = new Node(__list_node_emplace_t{}, *it);
-            _insert_before(pos._node, nn);
-            if (!head) head = nn;
-        }
-        return iterator(head);
-    }
-    iterator insert(const_iterator pos, initializer_list<T> il) {
-        size_type n = il.size();
-        if (n == 0) return iterator(pos._node);
-        _ensure_sentinel();
-        const T* src = il.begin();
-        Node* head = nullptr;
-        for (size_type i = 0; i < n; ++i) {
-            Node* nn = new Node(__list_node_emplace_t{}, src[i]);
-            _insert_before(pos._node, nn);
-            if (!head) head = nn;
-        }
-        return iterator(head);
-    }
     // https://en.cppreference.com/w/cpp/container/list/emplace
     template<class... Args> iterator emplace(const_iterator pos, Args&&... args) {
-        _ensure_sentinel();
-        Node* nn = new Node(__list_node_emplace_t{},
-                            static_cast<Args&&>(args)...);
-        _insert_before(pos._node, nn);
-        return iterator(nn);
+        _node* made = _make(static_cast<Args&&>(args)...);
+        _link(pos._at, made, made);
+        ++_size;
+        return iterator(made);
     }
-
-    // https://en.cppreference.com/w/cpp/container/list/assign
-    void assign(size_type n, const T& v) {
-        clear();
-        for (size_type i = 0; i < n; ++i) push_back(v);
+    // https://en.cppreference.com/w/cpp/container/list/insert
+    // Several elements are made in a list of their own first: an exception has
+    // no effect ([list.modifiers]/2).
+    iterator insert(const_iterator pos, const T& x) { return emplace(pos, x); }
+    iterator insert(const_iterator pos, T&& x) { return emplace(pos, static_cast<T&&>(x)); }
+    iterator insert(const_iterator pos, size_type n, const T& x) {
+        list made(n, x, get_allocator());
+        return _splice_made(pos, made);
     }
     template<class InputIt>
-    requires (!is_integral_v<InputIt>)
-    void assign(InputIt first, InputIt last) {
-        clear();
-        for (InputIt it = first; it != last; ++it) push_back(*it);
+    requires __iterator_argument<InputIt>
+    iterator insert(const_iterator pos, InputIt first, InputIt last) {
+        list made(first, last, get_allocator());
+        return _splice_made(pos, made);
     }
-    void assign(initializer_list<T> il) {
-        clear();
-        const T* src = il.begin();
-        size_type n = il.size();
-        for (size_type i = 0; i < n; ++i) push_back(src[i]);
+    iterator insert(const_iterator pos, initializer_list<T> il) { return insert(pos, il.begin(), il.end()); }
+    template<class R> iterator insert_range(const_iterator pos, R&& rg) {
+        list made(get_allocator());
+        made._append_range(ranges::begin(rg), ranges::end(rg));
+        return _splice_made(pos, made);
     }
 
+    // https://en.cppreference.com/w/cpp/container/list/erase
     iterator erase(const_iterator pos) {
-        Node* nx = pos._node->next;
-        _unlink_and_free(pos._node);
-        return iterator(nx);
+        _links* const next = pos._at->next;
+        _unlink(pos._at, pos._at);
+        --_size;
+        _release(pos._at);
+        return iterator(next);
     }
     iterator erase(const_iterator first, const_iterator last) {
-        Node* cur = first._node;
-        while (cur != last._node) {
-            Node* nx = cur->next;
-            _unlink_and_free(cur);
-            cur = nx;
-        }
-        return iterator(last._node);
-    }
-    void swap(list& other) noexcept {
-        Node* ts = _sentinel; _sentinel = other._sentinel; other._sentinel = ts;
-        size_t tn = _size; _size = other._size; other._size = tn;
+        while (first != last) first = erase(first);
+        return iterator(last._at);
     }
     void clear() noexcept {
-        if (!_sentinel) return;
-        Node* cur = _sentinel->next;
-        while (cur != _sentinel) {
-            Node* nx = cur->next;
-            _free(cur);
-            cur = nx;
+        for (_links* at = _end.next; at != &_end;) {
+            _links* const next = at->next;
+            _release(at);
+            at = next;
         }
-        _sentinel->next = _sentinel;
-        _sentinel->prev = _sentinel;
-        _size = 0;
+        _forget();
+    }
+    // [container.alloc.reqmts]: the allocators are exchanged when they say so,
+    // otherwise they have to be equal.
+    void swap(list& x) noexcept {
+        list kept(static_cast<list&&>(*this));
+        _take(x);
+        x._take(kept);
+        if constexpr (_traits::propagate_on_container_swap::value) {
+            _alloc = static_cast<_node_allocator&&>(x._alloc);
+            x._alloc = kept._alloc;
+        }
     }
 
     // https://en.cppreference.com/w/cpp/container/list/remove
-    size_type remove(const T& v) {
-        size_type n = 0;
-        Node* cur = _sentinel ? _sentinel->next : nullptr;
-        while (cur && cur != _sentinel) {
-            Node* nx = cur->next;
-            if (cur->val == v) {
-                _unlink_and_free(cur);
-                ++n;
-            }
-            cur = nx;
-        }
-        return n;
+    // The argument may name an element of this list: what is removed goes at the
+    // end of the call.
+    size_type remove(const T& value) {
+        return remove_if([&value](const T& x) { return x == value; });
     }
     template<class Predicate> size_type remove_if(Predicate pred) {
-        size_type n = 0;
-        Node* cur = _sentinel ? _sentinel->next : nullptr;
-        while (cur && cur != _sentinel) {
-            Node* nx = cur->next;
-            if (pred(cur->val)) {
-                _unlink_and_free(cur);
-                ++n;
-            }
-            cur = nx;
+        list removed(get_allocator());
+        for (iterator at = begin(); at != end();) {
+            const iterator here = at++;
+            if (pred(*here)) removed.splice(removed.end(), *this, here);
         }
-        return n;
-    }
-    // https://en.cppreference.com/w/cpp/container/list/reverse
-    void reverse() noexcept {
-        if (!_sentinel || _size <= 1) return;
-        // Swap prev/next on every node including sentinel. Plain while
-        // (cpplet parser doesn't lower do-while).
-        Node* cur = _sentinel;
-        bool first = true;
-        while (first || cur != _sentinel) {
-            first = false;
-            Node* old_next = cur->next;
-            cur->next = cur->prev;
-            cur->prev = old_next;
-            cur = old_next;
-        }
+        return removed._size;
     }
     // https://en.cppreference.com/w/cpp/container/list/unique
     size_type unique() {
-        if (_size <= 1) return 0;
-        size_type removed = 0;
-        Node* cur = _sentinel->next->next;
-        while (cur != _sentinel) {
-            Node* nx = cur->next;
-            if (cur->val == cur->prev->val) {
-                _unlink_and_free(cur);
-                ++removed;
-            }
-            cur = nx;
-        }
-        return removed;
+        return unique([](const T& a, const T& b) { return a == b; });
     }
-    // Predicate form: `p` replaces `==` in deciding whether an element
-    // is a duplicate of the one before it. [list.ops] invokes it as
-    // p(prev, cur) — the argument order is observable for asymmetric
-    // predicates, so it matters.
-    template<class BinaryPred>
-    size_type unique(BinaryPred p) {
-        if (_size <= 1) return 0;
-        size_type removed = 0;
-        Node* cur = _sentinel->next->next;
-        while (cur != _sentinel) {
-            Node* nx = cur->next;
-            if (p(cur->prev->val, cur->val)) {
-                _unlink_and_free(cur);
-                ++removed;
-            }
-            cur = nx;
+    template<class BinaryPred> size_type unique(BinaryPred same) {
+        list removed(get_allocator());
+        if (_size == 0) return 0;
+        for (iterator kept = begin(), at = next(kept); at != end();) {
+            const iterator here = at++;
+            if (same(*kept, *here)) removed.splice(removed.end(), *this, here);
+            else kept = here;
         }
-        return removed;
+        return removed._size;
+    }
+    // https://en.cppreference.com/w/cpp/container/list/reverse
+    void reverse() noexcept {
+        _links* at = &_end;
+        do {
+            _links* const next = at->next;
+            at->next = at->prev;
+            at->prev = next;
+            at = next;
+        } while (at != &_end);
     }
 
     // https://en.cppreference.com/w/cpp/container/list/splice
-    //
-    // Transfer all elements from `other` into *this before `pos`.
-    // O(1) — just pointer relinking, no allocation. After splice,
-    // `other` is empty.
-    void splice(const_iterator pos, list& other) {
-        if (other._size == 0 || this == &other) return;
-        _ensure_sentinel();
-        Node* at = pos._node;
-        Node* o_first = other._sentinel->next;
-        Node* o_last = other._sentinel->prev;
-        // Unlink the chain from other.
-        other._sentinel->next = other._sentinel;
-        other._sentinel->prev = other._sentinel;
-        // Splice [o_first, o_last] before `at`.
-        o_first->prev = at->prev;
-        o_last->next = at;
-        at->prev->next = o_first;
-        at->prev = o_last;
-        _size += other._size;
-        other._size = 0;
+    void splice(const_iterator pos, list& x) {
+        if (this == &x || x._size == 0) return;
+        _link(pos._at, x._end.next, x._end.prev);
+        _size += x._size;
+        x._forget();
     }
-    void splice(const_iterator pos, list&& other) {
-        splice(pos, other);
-    }
-    // Transfer single element pointed to by `it` from `other` to before `pos`.
-    void splice(const_iterator pos, list& other, const_iterator it) {
-        if (this == &other && pos._node == it._node) return;
-        _ensure_sentinel();
-        Node* at = pos._node;
-        Node* n = it._node;
-        // Unlink from other.
-        n->prev->next = n->next;
-        n->next->prev = n->prev;
-        --other._size;
-        // Splice n before at.
-        n->prev = at->prev;
-        n->next = at;
-        at->prev->next = n;
-        at->prev = n;
+    void splice(const_iterator pos, list&& x) { splice(pos, x); }
+    void splice(const_iterator pos, list& x, const_iterator it) {
+        if (pos == it || pos._at == it._at->next) return;
+        _unlink(it._at, it._at);
+        _link(pos._at, it._at, it._at);
+        --x._size;
         ++_size;
     }
-    void splice(const_iterator pos, list&& other, const_iterator it) {
-        splice(pos, other, it);
-    }
-    // Transfer the half-open range [first, last) out of `other` and
-    // in before `pos`. O(distance(first, last)) — the walk is only
-    // needed to keep both _size counters right; the relink is O(1).
-    void splice(const_iterator pos, list& other, const_iterator first,
-                const_iterator last) {
-        if (first._node == last._node) return;
-        _ensure_sentinel();
-        Node* at = pos._node;
-        Node* f = first._node;
-        Node* l = last._node;
+    void splice(const_iterator pos, list&& x, const_iterator it) { splice(pos, x, it); }
+    void splice(const_iterator pos, list& x, const_iterator first, const_iterator last) {
+        if (first == last) return;
         size_type n = 0;
-        Node* walk = f;
-        while (walk != l) { ++n; walk = walk->next; }
-        Node* chain_last = l->prev;
-        // Unlink [f, chain_last] from other.
-        f->prev->next = l;
-        l->prev = f->prev;
-        if (this != &other) {
-            other._size -= n;
-            _size += n;
-        }
-        // Splice the chain before `at`.
-        f->prev = at->prev;
-        chain_last->next = at;
-        at->prev->next = f;
-        at->prev = chain_last;
+        if (this != &x)
+            for (const_iterator it = first; it != last; ++it) ++n;
+        _links* const back = last._at->prev;
+        _unlink(first._at, back);
+        _link(pos._at, first._at, back);
+        x._size -= n;
+        _size += n;
     }
-    void splice(const_iterator pos, list&& other, const_iterator first,
-                const_iterator last) {
-        splice(pos, other, first, last);
+    void splice(const_iterator pos, list&& x, const_iterator first, const_iterator last) {
+        splice(pos, x, first, last);
     }
 
     // https://en.cppreference.com/w/cpp/container/list/merge
-    //
-    // Merge `other` (assumed sorted) into *this (assumed sorted),
-    // O(n + m). After merge, `other` is empty. Stable.
-    void merge(list& other) {
-        if (this == &other) return;
-        if (other._size == 0) return;
-        _ensure_sentinel();
-        Node* a = _sentinel->next;
-        Node* b = other._sentinel->next;
-        // Build a fresh chain by picking smaller heads.
-        Node* new_head = nullptr;
-        Node* new_tail = nullptr;
-        while (a != _sentinel && b != other._sentinel) {
-            Node* pick;
-            if (b->val < a->val) {
-                pick = b;
-                b = b->next;
-            } else {
-                pick = a;
-                a = a->next;
-            }
-            if (!new_head) { new_head = pick; new_tail = pick; }
-            else { new_tail->next = pick; pick->prev = new_tail; new_tail = pick; }
-        }
-        // Drain leftover from a.
-        while (a != _sentinel) {
-            if (!new_head) { new_head = a; new_tail = a; }
-            else { new_tail->next = a; a->prev = new_tail; new_tail = a; }
-            a = a->next;
-        }
-        // Drain leftover from b.
-        while (b != other._sentinel) {
-            if (!new_head) { new_head = b; new_tail = b; }
-            else { new_tail->next = b; b->prev = new_tail; new_tail = b; }
-            b = b->next;
-        }
-        // Re-link sentinel-headed chain.
-        if (new_head) {
-            _sentinel->next = new_head;
-            new_head->prev = _sentinel;
-            _sentinel->prev = new_tail;
-            new_tail->next = _sentinel;
-        }
-        // Empty other.
-        other._sentinel->next = other._sentinel;
-        other._sentinel->prev = other._sentinel;
-        _size += other._size;
-        other._size = 0;
-    }
-    void merge(list&& other) { merge(other); }
+    // Each node is in one of the two lists at any time, whatever `comp` throws.
+    void merge(list& x) { _merge(x, _in_order); }
+    void merge(list&& x) { _merge(x, _in_order); }
+    template<class Compare> void merge(list& x, Compare comp) { _merge(x, comp); }
+    template<class Compare> void merge(list&& x, Compare comp) { _merge(x, comp); }
 
     // https://en.cppreference.com/w/cpp/container/list/sort
-    //
-    // Bottom-up-flavored merge sort on the doubly-linked nodes —
-    // O(n log n) comparisons, O(1) extra space (no new nodes
-    // allocated, only pointer relinking). Stable per the spec.
-    void sort() {
-        if (_size <= 1) return;
-        // Step 1: extract all real nodes into a NULL-terminated
-        // singly-linked chain via .next, leave sentinel empty.
-        Node* head = _sentinel->next;
-        _sentinel->prev->next = nullptr;
-        _sentinel->next = _sentinel;
-        _sentinel->prev = _sentinel;
-        // Step 2: recursive top-down merge sort on the chain.
-        head = _msort_chain(head);
-        // Step 3: re-link back into sentinel-headed doubly-linked.
-        Node* prev = _sentinel;
-        Node* cur = head;
-        while (cur) {
-            cur->prev = prev;
-            prev->next = cur;
-            prev = cur;
-            cur = cur->next;
-        }
-        prev->next = _sentinel;
-        _sentinel->prev = prev;
-    }
-    // Comparator form. Same three steps as sort(); the comparator is
-    // threaded through a parallel pair of chain helpers rather than
-    // defaulting sort() to `less<T>` — the no-argument path is what
-    // every existing golden exercises, so it stays byte-identical.
-    template<class Compare>
-    void sort(Compare comp) {
-        if (_size <= 1) return;
-        Node* head = _sentinel->next;
-        _sentinel->prev->next = nullptr;
-        _sentinel->next = _sentinel;
-        _sentinel->prev = _sentinel;
-        head = _msort_chain_c(head, comp);
-        Node* prev = _sentinel;
-        Node* cur = head;
-        while (cur) {
-            cur->prev = prev;
-            prev->next = cur;
-            prev = cur;
-            cur = cur->next;
-        }
-        prev->next = _sentinel;
-        _sentinel->prev = prev;
-    }
+    void sort() { _sort(_in_order); }
+    template<class Compare> void sort(Compare comp) { _sort(comp); }
 
 private:
-    template<class Compare>
-    Node* _msort_chain_c(Node* head, Compare comp) {
-        if (!head || !head->next) return head;
-        Node* slow = head;
-        Node* fast = head->next;
-        while (fast && fast->next) {
-            slow = slow->next;
-            fast = fast->next->next;
-        }
-        Node* second = slow->next;
-        slow->next = nullptr;
-        Node* left = _msort_chain_c(head, comp);
-        Node* right = _msort_chain_c(second, comp);
-        return _merge_chains_c(left, right, comp);
+    static bool _in_order(const T& a, const T& b) { return a < b; }
+    static T& _value(_links* at) { return static_cast<_node*>(at)->value; }
+
+    template<class... Args> _node* _make(Args&&... args) {
+        _node* made = _traits::allocate(_alloc, 1);
+        ::new (static_cast<void*>(made)) _node;
+        try {
+            _traits::construct(_alloc, addressof(made->value), static_cast<Args&&>(args)...);
+        } catch (...) { _traits::deallocate(_alloc, made, 1); throw; }
+        return made;
     }
-    template<class Compare>
-    Node* _merge_chains_c(Node* a, Node* b, Compare comp) {
-        Node* head = nullptr;
-        Node* tail = nullptr;
-        while (a && b) {
-            Node* pick;
-            if (comp(b->val, a->val)) {
-                pick = b;
-                b = b->next;
-            } else {
-                pick = a;
-                a = a->next;
-            }
-            if (!head) { head = pick; tail = pick; }
-            else { tail->next = pick; tail = pick; }
-        }
-        Node* rest = a ? a : b;
-        while (rest) {
-            if (!head) { head = rest; tail = rest; }
-            else { tail->next = rest; tail = rest; }
-            rest = rest->next;
-        }
-        return head;
+    void _release(_links* at) {
+        _node* n = static_cast<_node*>(at);
+        _traits::destroy(_alloc, addressof(n->value));
+        _traits::deallocate(_alloc, n, 1);
     }
 
-    // Sort a NULL-terminated singly-linked chain (via .next only,
-    // prev unused during sort). Returns the new head.
-    Node* _msort_chain(Node* head) {
-        if (!head || !head->next) return head;
-        // Find middle via slow/fast pointers.
-        Node* slow = head;
-        Node* fast = head->next;
-        while (fast && fast->next) {
-            slow = slow->next;
-            fast = fast->next->next;
-        }
-        Node* second = slow->next;
-        slow->next = nullptr;
-        // Recurse on halves.
-        Node* left = _msort_chain(head);
-        Node* right = _msort_chain(second);
-        // Merge two sorted NULL-terminated chains.
-        return _merge_chains(left, right);
+    // The nodes from `first` to `last` come to stand in front of `at`, or leave
+    // the ring that they are in.
+    static void _link(_links* at, _links* first, _links* last) {
+        first->prev = at->prev;
+        last->next = at;
+        at->prev->next = first;
+        at->prev = last;
     }
-    Node* _merge_chains(Node* a, Node* b) {
-        Node* head = nullptr;
-        Node* tail = nullptr;
-        while (a && b) {
-            Node* pick;
-            if (b->val < a->val) {
-                pick = b;
-                b = b->next;
-            } else {
-                pick = a;
-                a = a->next;
-            }
-            if (!head) { head = pick; tail = pick; }
-            else { tail->next = pick; tail = pick; }
-        }
-        Node* rest = a ? a : b;
-        while (rest) {
-            if (!head) { head = rest; tail = rest; }
-            else { tail->next = rest; tail = rest; }
-            rest = rest->next;
-        }
-        return head;
+    static void _unlink(_links* first, _links* last) {
+        first->prev->next = last->next;
+        last->next->prev = first->prev;
     }
-public:
+    void _forget() {
+        _end.prev = &_end;
+        _end.next = &_end;
+        _size = 0;
+    }
+    // The nodes of `x` for a list that has none.
+    void _take(list& x) {
+        if (x._size == 0) return;
+        _link(&_end, x._end.next, x._end.prev);
+        _size = x._size;
+        x._forget();
+    }
+    iterator _splice_made(const_iterator pos, list& made) {
+        const iterator first = made._size == 0 ? iterator(pos._at) : made.begin();
+        splice(pos, made);
+        return first;
+    }
+
+    template<class It, class End> void _append_range(It first, End last) {
+        for (; first != last; ++first) emplace_back(*first);
+    }
+    // [sequence.reqmts]: the elements that are there are assigned to.
+    template<class It, class End> void _assign_range(It first, End last) {
+        iterator at = begin();
+        for (; at != end() && first != last; ++first) {
+            *at = *first;
+            ++at;
+        }
+        if (at != end()) {
+            erase(at, end());
+        } else {
+            list made(get_allocator());
+            made._append_range(first, last);
+            splice(end(), made);
+        }
+    }
+    void _drop_behind(size_type n) {
+        while (_size > n) pop_back();
+    }
+
+    template<class Compare> void _merge(list& x, Compare& comp) {
+        if (this == &x) return;
+        for (iterator at = begin(); at != end() && x._size != 0;) {
+            const iterator other = x.begin();
+            if (comp(*other, *at)) splice(at, x, other);
+            else ++at;
+        }
+        splice(end(), x);
+    }
+    template<class Compare> void _sort(Compare& comp) {
+        if (_size < 2) return;
+        iterator middle = begin();
+        for (size_type i = 0; i < _size / 2; ++i) ++middle;
+        list back(get_allocator());
+        back.splice(back.end(), *this, middle, end());
+        try {
+            _sort(comp);
+            back._sort(comp);
+            _merge(back, comp);
+        } catch (...) { splice(end(), back); throw; }
+    }
+
+    _links _end;
+    size_type _size;
+    _node_allocator _alloc;
 };
 
 // https://en.cppreference.com/w/cpp/container/list/deduction_guides
@@ -833,19 +469,9 @@ list(from_range_t, R&&, Allocator = Allocator()) -> list<typename R::value_type,
 template<class T, class Allocator>
 bool operator==(const list<T, Allocator>& a, const list<T, Allocator>& b) {
     if (a.size() != b.size()) return false;
-    __list_const_iterator<T> ait = a.begin();
-    __list_const_iterator<T> bit = b.begin();
-    __list_const_iterator<T> aend = a.end();
-    while (ait != aend) {
-        if (!(*ait == *bit)) return false;
-        ++ait;
-        ++bit;
-    }
+    for (auto at = a.begin(), of = b.begin(); at != a.end(); ++at, ++of)
+        if (!(*at == *of)) return false;
     return true;
-}
-template<class T, class Allocator>
-bool operator!=(const list<T, Allocator>& a, const list<T, Allocator>& b) {
-    return !(a == b);
 }
 template<class T, class Allocator>
 __synth_three_way_result<T> operator<=>(const list<T, Allocator>& a, const list<T, Allocator>& b) {
@@ -853,9 +479,11 @@ __synth_three_way_result<T> operator<=>(const list<T, Allocator>& a, const list<
 }
 template<class T, class Allocator>
 void swap(list<T, Allocator>& x, list<T, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+
+// https://en.cppreference.com/w/cpp/container/list/erase2
 template<class T, class Allocator, class U>
 typename list<T, Allocator>::size_type erase(list<T, Allocator>& c, const U& value) {
-    return c.remove(value);
+    return c.remove_if([&value](const T& x) { return x == value; });
 }
 template<class T, class Allocator, class Predicate>
 typename list<T, Allocator>::size_type erase_if(list<T, Allocator>& c, Predicate pred) {
