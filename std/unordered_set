@@ -230,12 +230,14 @@ public:
         }
         return *this;
     }
-    unordered_set& operator=(unordered_set&& other) {
+    unordered_set& operator=(unordered_set&& other)
+        noexcept(is_nothrow_move_assignable_v<Hash> && is_nothrow_move_assignable_v<Pred>)
+    {
         if (this == &other) return *this;
         clear();
         if (_buckets != nullptr) { delete[] _buckets; _buckets = nullptr; _bcap = 0; }
-        _hash = other._hash;
-        _eq = other._eq;
+        _hash = static_cast<Hash&&>(other._hash);
+        _eq = static_cast<Pred&&>(other._eq);
         _buckets = other._buckets; _bcap = other._bcap; _size = other._size;
         _max_load_pct = other._max_load_pct;
         other._buckets = nullptr; other._bcap = 0; other._size = 0;
@@ -592,12 +594,14 @@ public:
         }
         return *this;
     }
-    unordered_multiset& operator=(unordered_multiset&& other) {
+    unordered_multiset& operator=(unordered_multiset&& other)
+        noexcept(is_nothrow_move_assignable_v<Hash> && is_nothrow_move_assignable_v<Pred>)
+    {
         if (this == &other) return *this;
         clear();
         if (_buckets != nullptr) { delete[] _buckets; _buckets = nullptr; _bcap = 0; }
-        _hash = other._hash;
-        _eq = other._eq;
+        _hash = static_cast<Hash&&>(other._hash);
+        _eq = static_cast<Pred&&>(other._eq);
         _buckets = other._buckets; _bcap = other._bcap; _size = other._size;
         _max_load_pct = other._max_load_pct;
         other._buckets = nullptr; other._bcap = 0; other._size = 0;

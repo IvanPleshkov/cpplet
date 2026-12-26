@@ -259,6 +259,7 @@ struct pair {
     constexpr pair& operator=(const pair&)
         requires (!(is_copy_assignable_v<T1> && is_copy_assignable_v<T2>)) = delete;
     constexpr pair& operator=(pair&& p)
+        noexcept(is_nothrow_move_assignable_v<T1> && is_nothrow_move_assignable_v<T2>)
         requires (is_move_assignable_v<T1> && is_move_assignable_v<T2>)
     {
         first = static_cast<T1&&>(p.first);

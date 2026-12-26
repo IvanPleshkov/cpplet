@@ -16739,6 +16739,16 @@
                   (ReturnStmt
                     (UnaryOp *
                       (ThisExpr))))
+                (NoexceptSpec
+                  (BinaryOp &&
+                    (TemplateId
+                      (NameRef is_nothrow_move_assignable_v)
+                      (TemplateArgList
+                        (NameRef T1)))
+                    (TemplateId
+                      (NameRef is_nothrow_move_assignable_v)
+                      (TemplateArgList
+                        (NameRef T2)))))
                 (RequiresClause
                   (ParenExpr
                     (BinaryOp &&

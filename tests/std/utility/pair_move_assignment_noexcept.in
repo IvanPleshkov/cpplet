@@ -1,0 +1,23 @@
+// [pairs.pair]: the move assignment of a pair throws nothing when those of the members do not.
+#include <memory>
+#include <type_traits>
+#include <utility>
+struct Throws {
+    Throws() = default;
+    Throws(Throws&&) = default;
+    Throws& operator=(Throws&&) noexcept(false) { return *this; }
+};
+int main() {
+    if (!std::is_nothrow_move_assignable_v<std::pair<int, int>>) return 50;
+    if (!std::is_nothrow_move_assignable_v<std::pair<int, std::unique_ptr<int>>>) return 51;
+    if (std::is_nothrow_move_assignable_v<std::pair<int, Throws>>) return 52;
+    if (std::is_nothrow_move_assignable_v<std::pair<Throws, int>>) return 53;
+    if (!std::is_move_assignable_v<std::pair<Throws, int>>) return 54;
+    if (!std::is_nothrow_move_assignable_v<std::pair<int&, int>>) return 55;
+    if (std::is_move_assignable_v<std::pair<const int, int>>) return 56;
+    std::pair<int, std::unique_ptr<int>> a(1, std::make_unique<int>(5)), b(2, nullptr);
+    if (!noexcept(b = std::move(a))) return 57;
+    b = std::move(a);
+    if (b.first != 1 || *b.second != 5 || a.second) return 58;
+    return 42;
+}

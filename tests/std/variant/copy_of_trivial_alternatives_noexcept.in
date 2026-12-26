@@ -1,0 +1,29 @@
+// [variant.ctor]/11, [variant.assign]/5: a copy that is trivial for every alternative throws nothing.
+#include <string>
+#include <type_traits>
+#include <variant>
+struct Copies {
+    Copies() = default;
+    Copies(const Copies&) {}
+    Copies& operator=(const Copies&) = default;
+};
+struct P { int a; double b; };
+template <class T> constexpr bool built = std::is_nothrow_copy_constructible_v<T>;
+template <class T> constexpr bool assigned = std::is_nothrow_copy_assignable_v<T>;
+int main() {
+    if (!built<std::variant<std::monostate, int>>) return 50;
+    if (!built<std::variant<int, P>>) return 51;
+    if (built<std::variant<int, std::string>>) return 52;
+    if (built<std::variant<Copies, int>>) return 53;
+    if (!assigned<std::variant<std::monostate, int>>) return 54;
+    if (!assigned<std::variant<int, P>>) return 55;
+    if (assigned<std::variant<int, std::string>>) return 56;
+    if (assigned<std::variant<Copies, int>>) return 57;
+
+    std::variant<int, P> v(P{1, 2.5}), w(7);
+    std::variant<int, P> u(v);
+    if (u.index() != 1 || std::get<P>(u).b != 2.5) return 60;
+    u = w;
+    if (u.index() != 0 || std::get<int>(u) != 7) return 61;
+    return 42;
+}

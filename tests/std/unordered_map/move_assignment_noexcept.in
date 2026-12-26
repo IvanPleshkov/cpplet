@@ -1,0 +1,36 @@
+// [unord.map.overview], [unord.set.overview]: the move assignment throws nothing when those of the
+// hash function and of the key's equality do not; both are moved.
+#include <functional>
+#include <string>
+#include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+struct Hash {
+    int moved = 0;
+    Hash() = default;
+    Hash(const Hash&) = default;
+    Hash& operator=(const Hash&) { moved = 1; return *this; }
+    Hash& operator=(Hash&&) noexcept(false) { moved = 2; return *this; }
+    std::size_t operator()(int x) const { return x; }
+};
+template <class T> constexpr bool quiet = std::is_nothrow_move_assignable_v<T>;
+int main() {
+    if (!quiet<std::unordered_map<int, int>>) return 50;
+    if (!quiet<std::unordered_map<std::string, std::string>>) return 51;
+    if (!quiet<std::unordered_multimap<int, int>>) return 52;
+    if (!quiet<std::unordered_set<int>>) return 53;
+    if (!quiet<std::unordered_multiset<int>>) return 54;
+    if (quiet<std::unordered_map<int, int, Hash>>) return 55;
+    if (quiet<std::unordered_set<int, Hash>>) return 56;
+    if (!std::is_move_assignable_v<std::unordered_set<int, Hash>>) return 57;
+
+    std::unordered_map<int, int> a{{1, 2}, {3, 4}}, b{{5, 6}};
+    b = std::move(a);
+    if (b.size() != 2 || b.at(3) != 4 || b.count(5)) return 60;
+    std::unordered_set<int, Hash> s{1, 2}, t{3};
+    t = std::move(s);
+    if (t.size() != 2 || !t.count(2) || t.count(3)) return 61;
+    if (t.hash_function().moved != 2) return 62;
+    return 42;
+}

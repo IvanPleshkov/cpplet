@@ -289,12 +289,14 @@ public:
         }
         return *this;
     }
-    unordered_map& operator=(unordered_map&& other) {
+    unordered_map& operator=(unordered_map&& other)
+        noexcept(is_nothrow_move_assignable_v<Hash> && is_nothrow_move_assignable_v<Pred>)
+    {
         if (this == &other) return *this;
         clear();
         if (_buckets != nullptr) { delete[] _buckets; _buckets = nullptr; _bcap = 0; }
-        _hash = other._hash;
-        _eq = other._eq;
+        _hash = static_cast<Hash&&>(other._hash);
+        _eq = static_cast<Pred&&>(other._eq);
         _buckets = other._buckets; _bcap = other._bcap;
         _size = other._size; _head = other._head; _tail = other._tail;
         _max_load_pct = other._max_load_pct;
@@ -724,12 +726,14 @@ public:
         }
         return *this;
     }
-    unordered_multimap& operator=(unordered_multimap&& other) {
+    unordered_multimap& operator=(unordered_multimap&& other)
+        noexcept(is_nothrow_move_assignable_v<Hash> && is_nothrow_move_assignable_v<Pred>)
+    {
         if (this == &other) return *this;
         clear();
         if (_buckets != nullptr) { delete[] _buckets; _buckets = nullptr; _bcap = 0; }
-        _hash = other._hash;
-        _eq = other._eq;
+        _hash = static_cast<Hash&&>(other._hash);
+        _eq = static_cast<Pred&&>(other._eq);
         _buckets = other._buckets; _bcap = other._bcap;
         _size = other._size; _head = other._head; _tail = other._tail;
         _max_load_pct = other._max_load_pct;
