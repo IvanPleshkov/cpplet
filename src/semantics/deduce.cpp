@@ -1165,7 +1165,8 @@ const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
             t = target;
             continue;
         }
-        if (const Node* const meant = type_behind_alias_template(*t, st)) {   // `Id<X>`
+        // `Id<X>`; a `decltype` that is written stays: not each reader of this looks through it.
+        if (const Node* const meant = t->kind == NodeKind::DecltypeExpr ? nullptr : type_behind_alias_template(*t, st)) {
             t = meant;
             continue;
         }

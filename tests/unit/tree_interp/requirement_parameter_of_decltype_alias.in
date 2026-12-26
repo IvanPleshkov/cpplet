@@ -1,0 +1,42 @@
+// [temp.alias]/2, [dcl.type.decltype]: a parameter `It<T>&` with `template <class C> using It = decltype(begin(dv<C&>()));`
+// is a reference to the type of that call, as `Iterator&` is.
+template <class T> T&& dv() noexcept;
+struct Other {};
+template <class T> struct Range { struct Iterator { T* p; }; Iterator begin() { return {}; } T* data() { return nullptr; } };
+struct Begin { template <class C> constexpr auto operator()(C& c) const { return c.begin(); } };
+inline constexpr Begin object{};
+template <class C> auto function(C& c) { return c.begin(); }
+template <class C> using It1 = decltype(object(dv<C&>()));
+template <class C> using It2 = decltype(function(dv<C&>()));
+template <class C> using It3 = decltype(dv<C&>().begin());
+template <class C> using Lv = decltype(dv<C&>());
+template <class C> using Pt = decltype(dv<C&>().data());
+
+template <class C> struct Q1 { Q1(It1<C>&) {} int f(const It1<C>&) { return 1; } char f(...) { return 'c'; } };
+template <class C> struct Q2 { Q2(It2<C>&&) {} int operator+(It2<C>&) { return 2; } };
+template <class C> struct Q3 { Q3(const It3<C>&) {} Q3& operator=(It3<C>&) { return *this; } };
+template <class C> struct Q4 { Q4(Lv<C>) {} int operator[](Pt<C>) { return 4; } int operator()(Pt<C>&) { return 5; } };
+template <class C, class A> concept Makes = requires { C(dv<A>()); };
+template <class C, class A> concept Calls = requires { requires sizeof(dv<C&>().f(dv<A>())) == sizeof(int); };
+template <class C, class A> concept Adds = requires { dv<C&>() + dv<A>(); };
+template <class C, class A> concept Assigns = requires { dv<C&>() = dv<A>(); };
+template <class C, class A> concept Indexes = requires { dv<C&>()[dv<A>()]; };
+template <class C, class A> concept Applies = requires { dv<C&>()(dv<A>()); };
+
+int main() {
+    using R = Range<int>;
+    using I = R::Iterator;
+    if (!Makes<Q1<R>, I&> || Makes<Q1<R>, I> || Makes<Q1<R>, Other&> || Makes<Q1<R>, const I&>) return 50;
+    if (!Calls<Q1<R>, I> || !Calls<Q1<R>, const I&> || Calls<Q1<R>, Other>) return 51;
+    if (!Makes<Q2<R>, I> || Makes<Q2<R>, I&> || Makes<Q2<R>, Other>) return 52;
+    if (!Adds<Q2<R>, I&> || Adds<Q2<R>, I> || Adds<Q2<R>, Other&>) return 53;
+    if (!Makes<Q3<R>, I> || !Makes<Q3<R>, I&> || Makes<Q3<R>, int>) return 54;
+    if (!Assigns<Q3<R>, I&> || Assigns<Q3<R>, Other&> || !Assigns<Q3<R>, Q3<R>>) return 55;
+    if (!Makes<Q4<R>, R&> || Makes<Q4<R>, R> || Makes<Q4<R>, const R&>) return 56;
+    if (!Indexes<Q4<R>, int*> || Indexes<Q4<R>, long*> || Indexes<Q4<R>, int>) return 57;
+    if (!Applies<Q4<R>, int*&> || Applies<Q4<R>, int*> || Applies<Q4<R>, const int*&>) return 58;
+    I i{};
+    Q1<R> q(i);
+    if (q.f(i) != 1 || q.f(Other{}) != 'c') return 60;
+    return 42;
+}

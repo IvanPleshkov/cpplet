@@ -347,7 +347,7 @@ NodePtr try_reduce_alias_template_id_decided(const Node& tid,
 
 // The type that the id of an alias template stands for ([temp.alias]/2), a node that `st` keeps:
 // `X` for `Id<X>`. Null for any other type, a dependent id and where the reduction above is null.
-const Node* type_behind_alias_template(const Node& t, SymbolTable& st);
+const Node* type_behind_alias_template(const Node& t, SymbolTable& st, bool of_decltype = true);
 
 // H3 root 1 — the count of undecided picks the walker above has made so
 // far (monotonic). A reader that must not take a guess for a verdict

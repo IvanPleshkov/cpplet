@@ -9090,9 +9090,21 @@ NodePtr try_reduce_alias_template_id_decided(const Node& tid,
     return r;
 }
 
-const Node* type_behind_alias_template(const Node& t, SymbolTable& st) {
-    if (t.kind != NodeKind::TemplateId || !template_id_names_alias_template(t) || tree_has_dependent_name_ref(t)
-        || !args_are_concrete(t)) return nullptr;
+// Each name in the operand of a `decltype` is bound, or is the one of a member.
+static bool names_are_bound(const Node& n, bool member = false) {
+    if (n.is_dependent || (n.kind == NodeKind::NameRef && !n.resolved_decl && !member)) return false;
+    const bool access = n.kind == NodeKind::MemberAccess;
+    for (std::size_t i = 0; i < n.children.size(); ++i)
+        if (n.children[i] && !names_are_bound(*n.children[i], access && i > 0)) return false;
+    return true;
+}
+
+const Node* type_behind_alias_template(const Node& t, SymbolTable& st, bool of_decltype) {
+    // An id in a declaration may be `decltype(dv<X&>())` already.
+    const bool written_decltype = t.kind == NodeKind::DecltypeExpr && names_are_bound(t);
+    if (!written_decltype
+        && (t.kind != NodeKind::TemplateId || !template_id_names_alias_template(t) || tree_has_dependent_name_ref(t)
+            || !args_are_concrete(t))) return nullptr;
     // Each candidate asks this of the same parameter types; what waits for an instance is asked again with the next one.
     const InstanceRegistry* const registry = st.instance_registry();
     const std::size_t known_so_far = registry ? registry->entries().size() : 0;
@@ -9100,11 +9112,13 @@ const Node* type_behind_alias_template(const Node& t, SymbolTable& st) {
         st.types_of_alias_ids.clear();
         st.types_of_alias_ids_instances = known_so_far;
     }
-    std::string id = std::to_string(t.tu_index) + ':';
+    std::string id = std::to_string(t.tu_index) + (of_decltype ? ':' : '-');
     semantics::append_structural_key(t, id);
     if (const auto known = st.types_of_alias_ids.find(id); known != st.types_of_alias_ids.end()) return known->second;
     const UndecidedAliasPicksApart apart;
-    NodePtr type = try_reduce_alias_template_id_decided(t, st);
+    NodePtr type = written_decltype ? deep_copy(t) : try_reduce_alias_template_id_decided(t, st);
+    if (of_decltype && type && type->kind == NodeKind::DecltypeExpr && !tree_has_dependent_name_ref(*type))
+        type = infer_decltype_type(*type, st, nullptr, registry);   // `decltype(begin(dv<T&>()))`
     const Node* kept = nullptr;
     if (type && type->kind != NodeKind::DecltypeExpr && !tree_has_dependent_name_ref(*type)) {
         std::string key;

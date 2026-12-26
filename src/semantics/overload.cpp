@@ -15577,6 +15577,8 @@ bool arg_refused_by_binding(const Node& pt, const Node& at, const Node& arg,
     if (pt.kind == NodeKind::ReferenceType && !tree_has_dependent_name_ref(pt))
         if (const NodePtr meant = refbind::reference_behind_alias(pt, st))   // `Id<T>&` is `T&`
             return arg_refused_by_binding(*meant, at, arg, cand, st, scope, why, ranker_refused, nested);
+    if (const Node* const meant = type_behind_alias_template(pt, st))   // `decltype(dv<T&>())` is `T&`
+        return arg_refused_by_binding(*meant, at, arg, cand, st, scope, why, ranker_refused, nested);
     const ConversionSource source{at, arg, st, scope};
     const ConversionSource* via = nested ? nullptr : &source;
     const ConversionTarget target{pt, st, cand.owning_scope,
@@ -28990,6 +28992,14 @@ bool probe_construct(const Node& target_type,
     return true;
 }
 
+// `Id<T>`, `const Id<T>&` for an alias template `Id`, or a `decltype`.
+bool type_names_an_alias_template(const Node& t) {
+    const Node* n = ast_helpers::peel_cv(&t);
+    if (n->kind == NodeKind::ReferenceType && !n->children.empty() && n->children[0])
+        n = ast_helpers::peel_cv(n->children[0].get());
+    return n->kind == NodeKind::DecltypeExpr || (n->kind == NodeKind::TemplateId && template_id_names_alias_template(*n));
+}
+
 bool probe_assign(const Node& target_type,
                    const Node& source_type,
                    SymbolTable& st,
@@ -29526,6 +29536,19 @@ bool probe_assign(const Node& target_type,
             if (!pt) continue;
             const Node& a = *op->ast_node;
             if (!object_viable(*op) || hidden_by_own(*op)) continue;
+            // `operator=(It<C>&)` with `template <class C> using It = decltype(dv<C&>().begin());`
+            NodePtr plain;
+            if (!op->is_template && type_names_an_alias_template(*pt)) {
+                if (undecided && request_constraint_decltype_classes(*pt, st, op->owning_scope)) {
+                    *undecided = true;
+                    return false;
+                }
+                if (pt->kind == NodeKind::ReferenceType) {
+                    if ((plain = refbind::reference_behind_alias(*pt, st))) pt = plain.get();
+                } else if (const Node* const meant = type_behind_alias_template(*pt, st)) {
+                    pt = meant;
+                }
+            }
             const Node* dst = unwrap_type_for_probe(pt);
             if (!dst) continue;
             if (op->is_template) {
@@ -31613,6 +31636,21 @@ bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
 }  // namespace
 
 namespace {
+// `It<R>` with `template <class C> using It = decltype(begin(dv<C&>()));`, or an alias of it.
+bool stands_for_a_decltype(const Node& t, SymbolTable& st, const Scope* scope) {
+    const Node* cur = &t;
+    for (int hop = 0; cur && hop < 16; ++hop) {
+        const bool id = cur->kind == NodeKind::TemplateId;
+        if (!id && cur->kind != NodeKind::NameRef && cur->kind != NodeKind::QualifiedName)
+            return cur->kind == NodeKind::DecltypeExpr;
+        const Node* const next = id ? type_behind_alias_template(*cur, st, /*of_decltype=*/false)
+                                    : alias_target_type(*cur, st, scope);
+        if (!next || next == cur) return id && type_behind_alias_template(*cur, st);
+        cur = next;
+    }
+    return false;
+}
+
 // The ranker knows how to read `t`, written in the signature of `d` (null: the type of an
 // argument): built-in types, classes, enumerations, specialisations of a class template,
 // pointers, references and arrays of them, and the template parameters of `d`.
@@ -31639,6 +31677,8 @@ bool type_is_modelled(const Node* t, const Declaration* d, SymbolTable& st, cons
         return !t->children.empty() && type_is_modelled(t->children[0].get(), d, st, scope, depth + 1);
     case NodeKind::NameRef: case NodeKind::QualifiedName: case NodeKind::TemplateId: {
         if (names_a_parameter(*t)) return true;
+        // The deduction of the ranker does not look through each of these, so its "no" is no proof.
+        if (stands_for_a_decltype(*t, st, scope)) return false;
         const Node* const next = peel_type_alias_chain(t, st, scope, st.instance_registry());
         if (next && next != t) return type_is_modelled(next, nullptr, st, scope, depth + 1);
         const Node* name = t;
@@ -33198,6 +33238,7 @@ bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
         if (denoted) pt = denoted.get();
         const NodePtr collapsed = collapsed_reference(*pt, st, d->owning_scope);   // `NR&` with `using NR = N&`
         if (collapsed) pt = collapsed.get();
+        else if (const Node* const meant = type_behind_alias_template(*pt, st)) pt = meant;
         if (param_provably_unreachable(*pt, *arg_types[i], *args[i], st, scope)
             || reference_refuses_argument(st, *d, *pt, *args[i], *arg_types[i], scope)
             || (!tree_has_dependent_name_ref(*pt)
@@ -34383,6 +34424,8 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
     if (tree_has_dependent_name_ref(pt) || tree_has_dependent_name_ref(at)) {
         return false;
     }
+    if (const Node* const meant = type_behind_alias_template(pt, st))
+        return arg_reaches_no_class_param(st, d, *meant, at, arg, scope);
     const RefCvShape a = named_shape(at, st, scope);
     if (!a.core) return false;
     const auto is_class = [](const Declaration* c) {
