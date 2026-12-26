@@ -1,5 +1,6 @@
 // Copies that are right, where the class or its object is spelled in another way ([dcl.type.cv]/1, [temp.local]/1), is
-// the result of a coroutine ([dcl.fct.def.coroutine]/7), or an operator takes what a closure converts to.
+// the result of a coroutine ([dcl.fct.def.coroutine]/7), an operator takes what a closure converts to, or `X(X())` calls no
+// constructor ([dcl.init.general]/16.6.1).
 #include <coroutine>
 struct B { int v; };
 template <class T> struct G { T v; };
@@ -61,6 +62,11 @@ struct Taker {
 };
 struct Any { int got = 0; template <class F> Any& operator=(F f) { got = f(6); return *this; } };
 
+struct Fixed { Fixed() = default; Fixed(const Fixed&) = delete; };
+struct Sliced : Fixed { int v = 7; Sliced() noexcept {} Sliced(Fixed); };
+Sliced s1{Sliced{}}; Sliced s2(Sliced{}); Sliced s3 = Sliced();
+int of(Sliced x) { return x.v; }
+
 int main() {
     S2 a{3}; S4 b = a;
     if (by_value(a) != 3 || by_const(b) != 3) return 50;
@@ -90,5 +96,8 @@ int main() {
     if (t.got != 6) return 58;
     Any z; z = [&](int k) { return k + t.got; };
     if (z.got != 12) return 59;
+    Sliced* const h1 = new Sliced(Sliced());
+    if (of(Sliced(Sliced{})) != 7 || h1->v + s1.v + s2.v + s3.v != 28) return 66;
+    delete h1;
     return 42;
 }

@@ -12006,7 +12006,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
     };
 
     // Of two parameters that are a std::initializer_list, the one whose elements the clauses convert to better: the
-    // conversion of a list is the worst of its elements' ([over.ics.list]/6), so every clause has to say the same.
+    // conversion of a list is the worst of its elements' ([over.ics.list]/6).
     const auto list_element_order = [&](std::size_t a, std::size_t b, std::size_t i) {
         const auto element_of = [&](std::size_t k) -> const Node* {
             const Candidate& c = survivors[k];
@@ -12024,19 +12024,27 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         const Node* const y = x ? element_of(b) : nullptr;
         if (!y) return 0;
         int order = 0;
+        bool agreed = true;
+        StandardSequence worst_to_x, worst_to_y;
         for (const NodePtr& clause : args[i]->children) {
             const NodePtr type = clause && clause->kind != NodeKind::InitList && clause->kind != NodeKind::PackExpansion
                 ? infer_operand_type(*clause, st, scope, registry) : nullptr;
             if (!type) return 0;
             const refbind::Category category = arg_category(*clause, type.get(), st, scope);
-            const StandardSequence to_x = standard_sequence(*clause, *type, category, *x, st, scope, survivors[a].decl->owning_scope);
-            const StandardSequence to_y = standard_sequence(*clause, *type, category, *y, st, scope, survivors[b].decl->owning_scope);
+            StandardSequence to_x = standard_sequence(*clause, *type, category, *x, st, scope, survivors[a].decl->owning_scope);
+            StandardSequence to_y = standard_sequence(*clause, *type, category, *y, st, scope, survivors[b].decl->owning_scope);
             if (to_x.state != StandardSequence::State::Viable || to_y.state != StandardSequence::State::Viable) return 0;
             const int one = compare_standard_sequences(to_x, to_y, st);
-            if (one == 0 || (order != 0 && one != order)) return 0;
+            const bool first = clause == args[i]->children.front();
+            agreed = agreed && (first || one == order);
             order = one;
+            // (Which of two arithmetic conversions the sub-rank prefers says nothing of two clauses.)
+            if (to_x.rank >= kRankPromotion) to_x.rank -= to_x.rank % 10;
+            if (to_y.rank >= kRankPromotion) to_y.rank -= to_y.rank % 10;
+            if (first || compare_standard_sequences(worst_to_x, to_x, st) < 0) worst_to_x = to_x;
+            if (first || compare_standard_sequences(worst_to_y, to_y, st) < 0) worst_to_y = to_y;
         }
-        return order;
+        return agreed ? order : compare_standard_sequences(worst_to_x, worst_to_y, st);
     };
 
     // Compare each argument once, including qualification and reference
@@ -37457,6 +37465,10 @@ const Declaration* constructor_with_objects(const Declaration& cls, const std::v
     };
     if (std::none_of(constructors.begin(), constructors.end(), takes_an_object)) return nullptr;
     UnevaluatedOperandScope unevaluated(scope);
+    // `X(X())` is the object that `X()` makes ([dcl.init.general]/16.6.1); no constructor is called with it.
+    bool prvalue = false;
+    const NodePtr only = args.size() == 1 ? probed_operand_type(*args[0], st, scope, &prvalue) : nullptr;
+    if (only && prvalue && class_decl_for_type(strip_cv_ref(*only), st, scope, st.instance_registry()) == &cls) return nullptr;
     return best_constructor(cls, args, st, scope, st.instance_registry()).concrete;
 }
 
