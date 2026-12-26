@@ -1,0 +1,26 @@
+// [expr.prim.fold]/3: of the two operands of a binary fold the one with an unexpanded pack is
+// folded. A pack within an expansion of its own, `f(a...)`, `(a + ... + 0)`, `sizeof...(a)`, is
+// expanded by that one.
+constexpr int digits(int a, int b) { return a * 10 + b; }
+
+template <class... A> constexpr int right(A... a) { return (digits(a...) - ... - a); }
+template <class... A> constexpr int left(A... a) { return (a - ... - digits(a...)); }
+template <class... A> constexpr int count(A... a) { return (sizeof...(a) + ... + a); }
+template <class... A> constexpr int inner(A... a) { return (digits((a + ... + 0), 0) + ... + a); }
+template <class... A> constexpr int inner_last(A... a) { return (a - ... - (a + ... + 0)); }
+template <class... A> constexpr int closure(A... a) {
+    return ([](A... b) { return digits(b...); }(a...) - ... - a);
+}
+template <class... A> constexpr int plain(int i, A... a) { return (i - ... - a) * 100 + (a - ... - i); }
+
+int main() {
+    if (right(2, 3) != 18) return 50;            // 23 - 2 - 3
+    if (left(2, 3) != 22) return 51;             // 2 - (3 - 23)
+    if (count(2, 3) != 7) return 52;
+    if (inner(2, 3) != 55) return 53;
+    if (inner_last(2, 3) != 4) return 54;        // 2 - (3 - 5)
+    if (closure(2, 3) != 18) return 55;
+    if (plain(9, 2, 3) != 408) return 56;        // 9 - 2 - 3, 2 - (3 - 9)
+    static_assert(right(2, 3) == 18 && left(2, 3) == 22);
+    return 42;
+}

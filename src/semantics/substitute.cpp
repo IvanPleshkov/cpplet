@@ -1276,12 +1276,15 @@ NodePtr walk(const Node& subtree,
             // by asking which side contains a pack reference. If
             // children[1] holds the pack, it's actually a binary
             // left fold; flip `is_left` accordingly.
-            const bool left_has_pack =
-                find_pack_name_in_pattern(*written[0],
-                                           pack_mapping) != nullptr;
-            const bool right_has_pack =
-                find_pack_name_in_pattern(*written[1],
-                                           pack_mapping) != nullptr;
+            // A pack within an expansion of its own does not count, `(f(a...) + ... + a)`.
+            const auto unexpanded = [&](const Node& side) {
+                std::vector<std::string_view> names;
+                collect_pack_names_in_pattern(side, pack_mapping, names);
+                return !names.empty();
+            };
+            const bool right_has_pack = unexpanded(*written[1]);
+            const bool left_has_pack = unexpanded(*written[0])
+                || (!right_has_pack && find_pack_name_in_pattern(*written[0], pack_mapping));
             if (left_has_pack) {
                 pack_side = written[0].get();
                 init_side = out->children[1].get();
