@@ -50,11 +50,17 @@ public:
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
     bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Colon; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
-    std::size_t lookforward() const override { return 4; }
+    std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* label = peek(p, i);
         const Node* colon = peek(p, i, 1);
-        const Node* body = peek(p, i, 2);
+        // `x: [[unlikely]] f();` — the attribute belongs to the statement
+        // ([stmt.pre]/1); one of a declaration waits for decl-modifier.
+        long at = 2;
+        while (peek(p, i, at) && peek(p, i, at)->kind == NodeKind::AttributeList) ++at;
+        const Node* body = peek(p, i, at);
+        if (at > 2 && (!body || !is_stmt_kind(body->kind)
+                       || body->kind == NodeKind::VarDecl)) return {};
         if (!label || label->kind != NodeKind::NameRef) return {};
         if (!is_punct(colon, PunctuatorId::Colon)) return {};
         // A label needs no statement after it (C++23, [stmt.label]/1): one
@@ -79,9 +85,9 @@ public:
         if (empty_body) {
             rep->children.push_back(fresh(NodeKind::EmptyStmt, *body, *body));
         } else {
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, at)]));
         }
-        return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
+        return {index_alive_offset(p, i, at) + 1 - i, std::move(rep)};
     }
 };
 

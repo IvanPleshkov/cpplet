@@ -92,14 +92,16 @@ public:
         // The `:` of `L :` is no statement either, and the same
         // stranding followed; `closes_label_head` (rule_helpers.h) is
         // the shared predicate.
+        // An attribute belongs to the statement: `[[likely]] f(1), g();`.
+        const long before = i > 0 ? before_attributes(p, i, -1) : -1;
         const bool operand_of_return =
             i > 0 && opens_full_expression(p, i, -1);
         if (i > 0 && !operand_of_return) {
-            const Node* prev = peek(p, i, -1);
+            const Node* prev = peek(p, i, before);
             if (prev && !is_stmt_kind(prev->kind)
-                && !opens_braceless_body(p, i, -1)
+                && !opens_braceless_body(p, i, before)
                 && !follows_statement_typename(p, i)
-                && !closes_label_head(p, i, -1)) return {};
+                && !closes_label_head(p, i, before)) return {};
         }
 
         // Operand positions, as RAW indices of the live siblings at

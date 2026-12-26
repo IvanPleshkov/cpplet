@@ -761,6 +761,14 @@ inline bool opens_braceless_body(const Node& parent,
     return condition_keyword_before(parent, i, off - 1) != nullptr;
 }
 
+// The offset of the first live sibling at `off` or to the left of it that is
+// no attribute-specifier: `[[likely]]` belongs to the statement behind it.
+inline long before_attributes(const Node& parent, std::size_t i, long off) {
+    for (const Node* n = peek(parent, i, off);
+         n && n->kind == NodeKind::AttributeList; n = peek(parent, i, off)) --off;
+    return off;
+}
+
 // Does the live sibling at offset `off` from `i` END the head of an
 // identifier label — `L :` — so that whatever starts at `off + 1` is
 // the label's statement? (#2751)
@@ -788,12 +796,13 @@ inline bool closes_label_head(const Node& parent,
         }
         const Node* name = peek(parent, i, off - 1);
         if (!name || name->kind != NodeKind::NameRef) return false;
-        const Node* before = peek(parent, i, off - 2);
+        off = before_attributes(parent, i, off - 2);
+        const Node* before = peek(parent, i, off);
         if (!before || is_stmt_kind(before->kind)
-            || opens_braceless_body(parent, i, off - 2)) {
+            || opens_braceless_body(parent, i, off)) {
             return true;
         }
-        off -= 2;  // `A: B: …` — the label before must hold as well
+        // `A: B: …` — the label before must hold as well
     }
 }
 
@@ -3706,14 +3715,15 @@ inline bool colon_closes_label(const Node& p, std::size_t colon) {
     if (left_colon_closes_switch_label(p, colon + 1)) return true;
     const Node* name = peek(p, colon, -1);
     if (!name || name->kind != NodeKind::NameRef) return false;
-    const Node* before = peek(p, colon, -2);
+    const long left = before_attributes(p, colon, -2);
+    const Node* before = peek(p, colon, left);
     return !before
         || is_punct(before, PunctuatorId::Semicolon)
         || is_punct(before, PunctuatorId::LeftBrace)
         || is_punct(before, PunctuatorId::RightBrace)
         // Another label — not the `:` of an enclosing ternary.
         || (is_punct(before, PunctuatorId::Colon)
-            && colon_closes_label(p, index_alive_offset(p, colon, -2)))
+            && colon_closes_label(p, index_alive_offset(p, colon, left)))
         || is_stmt_kind(before->kind) || is_declaration_statement(*before)
         || before->kind == NodeKind::StructuredBindingDecl;
 }

@@ -1,0 +1,39 @@
+// [stmt.pre]/1: an attribute in front of a statement belongs to the whole statement,
+// be that `f(), g();` or one behind a label.
+int trace = 0;
+int f(int v) { trace = trace * 10 + v; return v; }
+void g() { trace = trace * 10 + 9; }
+
+int main() {
+    int n = 1;
+    [[likely]] f(1), g();
+    if (trace != 19) return 50;
+    trace = 0;
+    if (n) [[likely]] [[gnu::nomerge]] f(1), g(); else [[unlikely]] f(3), f(4);
+    if (trace != 19) return 51;
+    trace = 0;
+    for (int i = 0; i < 2; ++i) [[likely]] f(i), f(2);
+    if (trace != 212) return 52;
+    trace = 0;
+    switch (n) {
+        case 1: [[likely]] f(1), g(); [[fallthrough]];
+        default: [[unlikely]] f(5), f(6);
+    }
+    if (trace != 1956) return 53;
+    trace = 0;
+    n = 0;
+again: [[likely]] f(1), ++n;
+    if (n < 3) goto again;
+    if (trace != 111) return 54;
+    trace = 0;
+once: [[unlikely]] f(2);
+    if (++n < 5) goto once;
+    if (trace != 22) return 55;
+loop: [[likely]] while (n < 8) ++n;
+    if (n++ < 9) goto loop;
+    if (n != 10) return 56;
+again2: [[maybe_unused]] int q = 5;
+    if (n++ < 11) goto again2;
+    if (q != 5 || n != 12) return 57;
+    return 42;
+}
