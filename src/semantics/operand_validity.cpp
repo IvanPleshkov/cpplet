@@ -1244,14 +1244,21 @@ private:
         return !members.found && !members.unknown;
     }
 
-    // Is every `operator->` of the class a plain function that is not `const` for a const object, or
-    // one whose constraints are not satisfied?
+    // Is `d` no member function that can be called for an object of the type `t`
+    // ([over.match.funcs.general]/4-5)?
+    static bool refuses_object(const Declaration& d, const TypeView& t) {
+        if (d.kind != DeclKind::Function || !d.ast_node || ast_helpers::has_explicit_object_parameter(*d.ast_node)) return false;
+        const auto refuses = [&](bool rvalue) { return member_refuses_object(d, t.is_const, t.is_volatile, rvalue); };
+        return (t.ref == TypeView::RValue || refuses(false)) && (t.ref == TypeView::LValue || refuses(true));
+    }
+
+    // Is every `operator->` of the class a function that cannot be called for the object, or one whose
+    // constraints are not satisfied?
     bool arrow_refused(const TypeView& cls, const Node& arrow) {
         const ClassMembers members = class_member_lookup(*cls.named, arrow, st_);
         return members.found && std::all_of(members.found->begin(), members.found->end(), [&](const Declaration* d) {
             return d && d->kind == DeclKind::Function && !d->is_template && d->ast_node
-                && ((cls.is_const && !d->is_const_method && !ast_helpers::has_explicit_object_parameter(*d->ast_node))
-                    || constraints_refuse(*d, {}, st_, scope_));
+                && (refuses_object(*d, cls) || constraints_refuse(*d, {}, st_, scope_));
         });
     }
 
@@ -1419,12 +1426,8 @@ private:
                     if (!d || d->kind != DeclKind::Function || !d->ast_node) continue;
                     if (d->ast_node->children.empty() || !d->ast_node->children[0]) return false;
                     if (::conversion_refused(*d, st_)) continue;
-                    if (t.is_const && !d->is_const_method && d->ast_node->keyword_id != KeywordId::Const
-                        && !ast_helpers::has_explicit_object_parameter(*d->ast_node)) continue;
-                    // `operator int() &` takes an lvalue and `operator int() &&` none.
+                    if (refuses_object(*d, t)) continue;
                     const PunctuatorId ref = d->ast_node->punct_id;
-                    if ((ref == PunctuatorId::Amp && !d->is_const_method && t.ref == TypeView::RValue)
-                        || (ref == PunctuatorId::LogicalAnd && t.ref == TypeView::LValue)) continue;
                     if (!first) first = d;
                     if (uneven && (d->is_const_method != first->is_const_method || ref != first->ast_node->punct_id
                                    || d->ast_node->is_volatile_method != first->ast_node->is_volatile_method
@@ -1813,9 +1816,11 @@ private:
         OperatorCandidates c = operator_candidates(st_, args, scope_, name, registry_, definition_point_);
         if (!c.complete) return false;
         if (rewritten && name == "operator==") keep_rewrite_targets(c, *args[0], st_, scope_, registry_);
-        // Each one has a parameter that its operand cannot initialize.
+        // Each one has a parameter that its operand cannot initialize, the object's included.
         const auto takes_no_operand = [&](const Declaration* d, std::size_t object) {
-            if (!d || d->is_template || !d->ast_node || ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
+            if (!d || !d->ast_node || ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
+            if (object && refuses_object(*d, first)) return true;
+            if (d->is_template) return false;
             const std::vector<const Node*> types = parameter_types(*d);
             for (std::size_t i = 0; i < types.size() && i + object < args.size(); ++i)
                 if (types[i] && args[i + object]->kind != NodeKind::InitList
@@ -1851,14 +1856,12 @@ private:
             && !std::all_of(c.non_members.begin(), c.non_members.end(), [&](const Declaration* d) {
                    return refuses(d, false) || !operator_candidate_may_be_viable(st_, d, false, args, scope_); }))
             return false;
-        // Members alone, each deleted, one a const operand cannot call, or one
+        // Members alone, each deleted, one that cannot be called for the first operand, or one
         // the other operand does not convert to.
         return std::all_of(c.members.begin(), c.members.end(), [&](const Declaration* d) {
             return d->is_deleted || (!d->is_template && !operator_candidate_may_be_viable(st_, d, true, args, scope_))
                 || refuses(d, true)
-                || (first.is_const && !d->is_static_member && !d->is_const_method && d->ast_node
-                    && (d->ast_node->kind == NodeKind::FuncDef || d->ast_node->kind == NodeKind::FuncDecl)
-                    && !ast_helpers::has_explicit_object_parameter(*d->ast_node));
+                || takes_no_operand(d, 1);
         });
     }
 
@@ -2066,7 +2069,7 @@ private:
         for (const Declaration* d : declared) {
             if (!d || d->kind != DeclKind::Function || !d->ast_node || d->is_template
                 || ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
-            if (d->is_deleted || (t.is_const && !d->is_const_method)) continue;
+            if (d->is_deleted || refuses_object(*d, t)) continue;
             const std::vector<const Node*> types = parameter_types(*d);
             const Node* const p = types.size() == 1 ? types[0] : nullptr;
             if (!p || !list_provably_unconvertible(list, *p, st_, scope_, d->owning_scope)) return false;

@@ -1,0 +1,71 @@
+// A requirement `requires { a + 1; }` asks whether the object parameter of an operator function binds the
+// operand: `&` takes no rvalue, `&&` no lvalue, and a `volatile` object needs a `volatile` function
+// ([over.match.funcs.general]/4-5).
+template <class T> T&& dv() noexcept;
+
+struct Lvalue {
+    int operator+(int) &;
+    int operator!() &;
+    int operator[](int) &;
+    bool operator==(int) &;
+    int operator++(int) &;
+    template <class T> int operator%(T) &;
+    Lvalue* operator->() &;
+    int x;
+};
+struct Rvalue {
+    int operator+(int) &&;
+    int operator!() &&;
+    int operator[](int) &&;
+    bool operator==(int) &&;
+    int operator++(int) &&;
+    template <class T> int operator%(T) &&;
+    Rvalue* operator->() &&;
+    int x;
+};
+struct ConstLvalue { int operator+(int) const &; };
+struct ConstRvalue { int operator+(int) const &&; };
+struct Volatile { int operator+(int) volatile; int operator-(int); };
+struct Both { char operator+(int) &; long long operator+(int) &&; };
+template <class T> struct Base { T operator+(T) &&; T operator*() &; };
+struct Derived : Base<int> {};
+struct Number { operator int() volatile &; };
+struct Moved { operator int*() &&; };
+
+template <class T> concept Adds = requires { dv<T>() + 1; };
+template <class T> concept Subtracts = requires { dv<T>() - 1; };
+template <class T> concept Nots = requires { !dv<T>(); };
+template <class T> concept Indexed = requires { dv<T>()[1]; };
+template <class T> concept Equal = requires { dv<T>() == 1; };
+template <class T> concept Reversed = requires { 1 == dv<T>(); };
+template <class T> concept Steps = requires { dv<T>()++; };
+template <class T> concept Remainder = requires { dv<T>() % 1; };
+template <class T> concept Arrow = requires { dv<T>()->x; };
+template <class T> concept Stars = requires { *dv<T>(); };
+template <class T> concept All = Adds<T> && Nots<T> && Indexed<T> && Equal<T> && Reversed<T> && Steps<T>
+    && Remainder<T> && Arrow<T>;
+template <class T> concept Any = Adds<T> || Nots<T> || Indexed<T> || Equal<T> || Reversed<T> || Steps<T>
+    || Remainder<T> || Arrow<T>;
+template <class T> concept Named = requires (T a) { a + 1; };
+
+template <class T> int which(T&&) { return 1; }
+template <class T> requires requires { dv<T>() + 1; } int which(T&&) { return 2; }
+
+int main() {
+    if (!All<Lvalue&> || Any<Lvalue> || Any<const Lvalue&> || Any<volatile Lvalue&>) return 50;
+    if (!All<Rvalue> || Any<Rvalue&> || Any<const Rvalue> || Any<const Rvalue&>) return 51;
+    if (!Adds<ConstLvalue> || !Adds<ConstLvalue&> || !Adds<const ConstLvalue> || Adds<volatile ConstLvalue&>) return 52;
+    if (!Adds<ConstRvalue> || Adds<ConstRvalue&> || !Adds<const ConstRvalue> || Adds<const ConstRvalue&>) return 53;
+    if (!Adds<Volatile&> || !Adds<volatile Volatile&> || Adds<const Volatile&>) return 54;
+    if (!Subtracts<Volatile&> || Subtracts<volatile Volatile&> || Subtracts<const volatile Volatile>) return 55;
+    if (!Adds<Both> || !Adds<Both&> || Adds<const Both> || Adds<volatile Both&>) return 56;
+    if (sizeof(dv<Both>() + 1) != sizeof(long long) || sizeof(dv<Both&>() + 1) != 1) return 57;
+    if (!Adds<Derived> || Adds<Derived&> || !Stars<Derived&> || Stars<Derived>) return 58;
+    if (!Adds<Number&> || !Adds<volatile Number&> || Adds<Number> || Adds<const Number&>) return 59;
+    if (!Adds<Moved> || Adds<Moved&> || !Stars<Moved> || Stars<Moved&> || !Indexed<Moved> || Indexed<Moved&>) return 60;
+    // A name is an lvalue.
+    if (!Named<Lvalue> || Named<Rvalue> || Named<Rvalue&&> || !Named<Both>) return 61;
+    Rvalue r;
+    if (which(r) != 1 || which(Rvalue()) != 2) return 62;
+    return 42;
+}

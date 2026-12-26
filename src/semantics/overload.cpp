@@ -34540,6 +34540,11 @@ static bool closure_call_provably_not_viable(SymbolTable& st,
 }
 
 // See overload.h.
+bool member_refuses_object(const Declaration& d, bool is_const, bool is_volatile, bool is_rvalue) {
+    return object_param_rank(d, {is_const, is_volatile, is_rvalue}) == kRankIncompat;
+}
+
+// See overload.h.
 bool operator_template_refuses(SymbolTable& st, const Declaration& d, bool member,
                                const std::vector<const Node*>& args, const Scope* scope) {
     if (!d.is_template || !d.ast_node || !scope) return false;

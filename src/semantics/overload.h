@@ -1319,6 +1319,9 @@ std::vector<const Declaration*> operator_non_member_candidates(
         const Scope* scope, std::string_view name,
         const InstanceRegistry* registry,
         const Node* definition_point = nullptr);
+// Can the implicit object parameter of the member function `d` not bind an object that is `const`,
+// `volatile` or an rvalue ([over.match.funcs.general]/4-5)?
+bool member_refuses_object(const Declaration& d, bool is_const, bool is_volatile, bool is_rvalue);
 // #3027 — the per-candidate half of `operator_candidates`' `any_viable`:
 // false only when the resolver's own argument ranking PROVES the
 // user-declared candidate `d` (a member of the first operand's class when
