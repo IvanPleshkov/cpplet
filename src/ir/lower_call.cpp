@@ -2006,7 +2006,10 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             const bool covered = count_ir && count_ir->kind == IrKind::IntConst
                                  && count_ir->int_value >= 0
                                  && listed >= static_cast<std::size_t>(count_ir->int_value);
-            if (!covered) {
+            // From `{}` an `initializer_list` constructor builds it.
+            Class* list_cls = nullptr;
+            const bool braced = in && (in->kind == NodeKind::InitList || in->kind == NodeKind::Block);
+            if (!covered && !(braced && pick_il_constructor(elem->class_def, list_cls))) {
                 Module::UntypedSite s;
                 const DiagnosticLocation loc = diag_loc(n);
                 s.line = loc.line;
@@ -2080,7 +2083,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             elems.resize(static_cast<std::size_t>(count_ir->int_value));
         }
         if (elems.empty()) {
-            add_new_array_element_ctor(*out, n);
+            add_new_array_element_ctor(*out, n, /*braced=*/true);
             return out;
         }
         // #1047 — the elements below are COPY-INITIALISED from the
@@ -2097,7 +2100,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // No tail: the default arguments are not used.
             if (out->callee && out->callee->params.size() > 1) out->callee = nullptr;
         } else {
-            add_new_array_element_ctor(*out, n);
+            add_new_array_element_ctor(*out, n, /*braced=*/true);
         }
         TypePtr ptr_t = out->type;
         IrNodePtr mat = make_materialize(std::move(out), ptr_t, n);

@@ -1,0 +1,1 @@
+<unknown>:9:12: error: an array new-expression of 'V' value-initializes elements its initializer does not cover, but 'V' has no default constructor ([expr.new]/24, [class.default.ctor])

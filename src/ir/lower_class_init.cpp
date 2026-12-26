@@ -9391,11 +9391,17 @@ IrNodePtr Lowerer::with_ctor_default_args(IrNodePtr stmt, const Node& src) {
     return frame.close_around(std::move(stmt), src);
 }
 
-void Lowerer::add_new_array_element_ctor(IrNode& array_new, const Node& src) {
+void Lowerer::add_new_array_element_ctor(IrNode& array_new, const Node& src, bool braced) {
     Function* ctor = array_new.callee;
-    if (!ctor || ctor->params.size() < 2) return;
     TypePtr elem = array_new.type->pointee;
     while (elem->kind == TypeKind::Array) elem = elem->array.elem;
+    // `new V[n]{}`: each element is initialised from `{}`, by the
+    // `initializer_list` constructor of a class without a default one.
+    Class* list_cls = nullptr;
+    const bool by_list = braced && !ctor && elem->kind == TypeKind::Struct && elem->class_def
+        && !elem->class_def->is_aggregate() && !has_default_ctor(elem->class_def)
+        && (ctor = pick_il_constructor(elem->class_def, list_cls));
+    if (!ctor || ctor->params.size() < 2) return;
     TypePtr ptr = module_->types.pointer_to(elem);
     // Set by the backend before each element; nothing owns or destroys it.
     Variable* at = mint_temp(ptr, src, SlotPolicy::ConsumerOwns,
@@ -9404,6 +9410,25 @@ void Lowerer::add_new_array_element_ctor(IrNode& array_new, const Node& src) {
     auto ref = make_node(IrKind::VarRef, src);
     ref->var_ref = at;
     ref->type = ptr;
+    if (by_list) {
+        auto empty = std::make_unique<Node>();
+        empty->kind = NodeKind::InitList;
+        empty->start_loc = src.start_loc;
+        empty->end_loc = src.end_loc;
+        empty->tu_index = src.tu_index;
+        const Node& list = own_synth_node(std::move(empty));
+        auto object = make_node(IrKind::UnaryOp, list);
+        object->un_op = UnOp::Deref;
+        object->type = elem;
+        object->children.push_back(to_rvalue(std::move(ref)));
+        auto block = make_node(IrKind::Block, list);
+        if (!emit_member_ctor_call(*block, elem->class_def, *object, list, /*check_access=*/true, false,
+                                   NsdmiMode::CtorOwned)) return;
+        array_new.callee = ctor;
+        array_new.var_ref = at;
+        array_new.children.push_back(std::move(block));
+        return;
+    }
     auto call = make_node(IrKind::Call, src);
     call->callee = ctor;
     call->type = module_->types.void_t();

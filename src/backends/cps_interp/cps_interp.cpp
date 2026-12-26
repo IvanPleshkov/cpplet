@@ -7923,8 +7923,9 @@ private:
                             // ill-formed and diagnosed by the lowering
                             // (`deferred_error_sites`); std/memory's
                             // `allocate` is raw storage since #1144, so
-                            // nothing reaches here with one.
-                            if (pe->kind == TypeKind::Struct
+                            // nothing reaches here with one. (A callee: the
+                            // `initializer_list` constructor of `new T[n]{}`.)
+                            if (pe->kind == TypeKind::Struct && !nn.callee
                                 && class_lacks_default_ctor(pe->class_def)
                                 && nn.new_array_init_count < static_cast<std::uint64_t>(cnt))
                                 boom("internal: an array new-expression of `"

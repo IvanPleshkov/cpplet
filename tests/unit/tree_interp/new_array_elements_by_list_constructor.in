@@ -1,0 +1,67 @@
+// `new V[n]{…}`: the elements the list leaves out are initialised from
+// `{}` ([dcl.init.aggr]/5), which an `initializer_list` constructor takes
+// when the class has no default one ([dcl.init.list]/3.6). It was refused:
+// "'V' has no default constructor".
+#include <initializer_list>
+#include <new>
+
+int alive = 0, built = 0, stop_at = -1;
+struct V {
+    int n;
+    V(std::initializer_list<int> l, int extra = 5) : n(static_cast<int>(l.size()) + extra) {
+        if (built == stop_at) throw 7;
+        ++built;
+        ++alive;
+    }
+    V(const V& o) : n(o.n) { ++built; ++alive; }
+    ~V() { --alive; }
+};
+
+template <class T> int sum(int count) {
+    T* p = new T[count]{};
+    T* q = new T[count]{{1}, {1, 2}};
+    int r = 0;
+    for (int i = 0; i < count; ++i) r += p[i].n * 10 + q[i].n;
+    delete[] p;
+    delete[] q;
+    return r;
+}
+
+int main() {
+    V* p = new V[2]{};
+    if (p[0].n != 5 || p[1].n != 5 || alive != 2) return 50;
+    delete[] p;
+    if (alive != 0) return 51;
+
+    p = new V[3]{{1}, {1, 2}};
+    if (p[0].n != 6 || p[1].n != 7 || p[2].n != 5) return 52;
+    delete[] p;
+
+    if (sum<V>(4) != 200 + 6 + 7 + 5 + 5) return 53;
+    if (alive != 0) return 54;
+
+    // An array of arrays (g++ 13 wants a default constructor here).
+    V(*rows)[2] = new V[3][2]{};
+    if (rows[0][0].n != 5 || rows[2][1].n != 5 || alive != 6) return 55;
+    delete[] rows;
+    if (alive != 0) return 56;
+
+    // The third element throws: the first two are destroyed.
+    built = 0;
+    stop_at = 2;
+    try {
+        p = new V[4]{};
+        return 57;
+    } catch (int e) {
+        if (e != 7 || alive != 0) return 58;
+    }
+    stop_at = -1;
+
+    // In storage that is there already.
+    alignas(V) unsigned char room[4 * sizeof(V)];
+    p = new (room) V[2]{};
+    if (p[0].n != 5 || p[1].n != 5 || alive != 2) return 59;
+    p[1].~V();
+    p[0].~V();
+    return alive == 0 ? 42 : 60;
+}

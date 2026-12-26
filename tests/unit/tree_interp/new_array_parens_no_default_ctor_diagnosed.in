@@ -1,0 +1,11 @@
+// `new V[2]()` value-initialises its elements: that needs a default
+// constructor, unlike `new V[2]{}` (each element from `{}`).
+#include <initializer_list>
+struct V {
+    int n;
+    V(std::initializer_list<int> l) : n(static_cast<int>(l.size())) {}
+};
+int main() {
+    V* p = new V[2]();
+    return p[0].n;
+}

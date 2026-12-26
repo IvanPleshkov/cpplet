@@ -5713,8 +5713,9 @@ private:
     // next one is constructed ([class.temporary]/5).
     IrNodePtr with_ctor_default_args(IrNodePtr stmt, const Node& src);
     // #3354 — the constructor call an array new-expression makes for each
-    // element (`new_array_element_ctor`), when it needs arguments.
-    void add_new_array_element_ctor(IrNode& array_new, const Node& src);
+    // element (`new_array_element_ctor`), when it needs arguments. `braced`:
+    // the elements are initialised from `{}`.
+    void add_new_array_element_ctor(IrNode& array_new, const Node& src, bool braced = false);
 
     // The index parameter of a class `operator[]` — `params[0]` is
     // `this`. Null when the method is a no-argument shape.
