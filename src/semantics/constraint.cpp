@@ -1896,12 +1896,30 @@ NodePtr type_named_by(const Declaration* member) {
     return name;
 }
 
+// The type of `decltype(a)`, also behind an alias: where that was the argument, `T()` is an object of the type.
+NodePtr type_of_a_decltype(const Node& n, SymbolTable& st) {
+    const Node* named = &n;
+    const Scope* written_in = nullptr;
+    for (int hops = 0; hops < 16 && named && named->kind == NodeKind::NameRef; ++hops) {
+        const Declaration* const alias = named->resolved_decl;
+        if (!alias || alias->is_template || !alias->ast_node) return nullptr;
+        written_in = alias->owning_scope;
+        named = ast_helpers::alias_target_of(*alias->ast_node);
+    }
+    return named && named->kind == NodeKind::DecltypeExpr ? reduce_decltype_template_arg(*named, st, written_in) : nullptr;
+}
+
 // `typename C::t(1)`, `typename C::t{}`: puts the type that `C::t` names there, and for `C::template t<int>`
 // anywhere the id of the class template or what the alias stands for.
 void name_constructed_types(Node& e, SymbolTable& st, const Scope* scope) {
     if (e.kind == NodeKind::RequiresExpr || e.kind == NodeKind::LambdaExpr) return;
     for (NodePtr& c : e.children) {
         if (!c) continue;
+        if (e.kind != NodeKind::QualifiedName)
+            if (NodePtr type = type_of_a_decltype(*c, st)) {
+                c = std::move(type);
+                continue;
+            }
         name_constructed_types(*c, st, scope);
         const bool constructed = e.kind == NodeKind::CallExpr && &c == &e.children[0] && c->kind == NodeKind::QualifiedName;
         const Node* const head = c->kind == NodeKind::TemplateId && c->children.size() == 2 ? c->children[0].get() : nullptr;

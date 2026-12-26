@@ -1,0 +1,46 @@
+// [temp.arg.type]/1: `decltype(a)` as an argument, written there or behind an alias, is the type it denotes, whatever
+// the template is; in the requirement it stands beside a parameter of the name `a`.
+template <class T, class... U> concept C1 = requires { T(); };
+template <class T, class... U> concept C2 = requires(U... a) { T{a...}; };
+template <class T, class... U> concept C3 = requires(U... a) { new T(a...); };
+template <class T, class... U> concept C4 = requires(U... a) { static_cast<T>((a, ...)); };
+template <class T, class... U> constexpr bool v1 = requires { T(); };
+template <class T, class... U> constexpr bool v2 = requires(U... a) { T{a...}; };
+template <class T, class... U> constexpr bool v3 = requires(U... a) { new T(a...); };
+template <class T, class... U> constexpr bool f1() { return requires { T(); }; }
+template <class T, class... U> constexpr bool f2() { return requires(U... a) { T{a...}; }; }
+template <class T, class... U> constexpr bool f3() { return requires(U... a) { new T(a...); }; }
+template <class T, class... U> struct S {
+    static constexpr bool s1 = requires { T(); };
+    static constexpr bool s2 = requires(U... a) { T{a...}; };
+    static constexpr bool s3 = requires(U... a) { new T(a...); };
+};
+template <class T, class... U> constexpr int concepts() { return C1<T> + 2 * C2<T, U...> + 4 * C3<T, U...> + 8 * C4<T, U...>; }
+
+struct K { K(int) {} };
+struct Two { K first; int second; };
+K a(1);
+Two b{1, 2};
+int n = 0;
+int& r = n;
+using A = decltype(a);
+using B = decltype(b);
+using Again = A;
+using R = decltype((r));
+
+int main() {
+    using L = decltype(a);
+    if (C1<A> || !C2<A, int> || C2<A, int, int> || !C3<A, int> || C3<A> || !C4<A, int> || C4<A, int*>) return 50;
+    if (C1<L> || !C2<L, int> || C2<L> || C3<L> || C4<L, K*>) return 51;
+    if (C1<decltype(a)> || C2<decltype(a), int*> || !C3<decltype(a), K> || C1<Again> || C2<Again>) return 52;
+    if (v1<A> || !v2<A, int> || v2<A> || v3<A> || v1<L> || v2<L, int*> || v3<L, int, int>) return 53;
+    if (v1<decltype(a)> || v2<decltype(a)> || v3<decltype(a)> || !v2<decltype(a), int> || !v3<decltype(a), K&>) return 54;
+    if (f1<A>() || f2<A>() || f3<A>() || f1<L>() || f2<Again, int*>() || !f3<L, int>() || f1<decltype(a)>()) return 55;
+    if (S<A>::s1 || S<A>::s2 || S<A>::s3 || S<L>::s1 || S<L, int*>::s2 || !S<L, int>::s3) return 56;
+    if (S<decltype(a)>::s1 || S<decltype(a)>::s2 || S<decltype(a), int*>::s3 || !S<decltype(a), int>::s2) return 57;
+    if (C1<B> || C2<B> || !C2<B, int, int> || C2<B, int, int, int> || v1<B> || f2<B>() || S<B>::s1) return 58;
+    if (C1<R> || C1<decltype(r)> || v1<R> || S<R>::s1) return 59;
+    if (concepts<A, int>() != 14) return 60;
+    if (!C1<decltype(n)> || !v1<decltype(n)> || !f1<decltype(&n)>() || !S<decltype(n + 1L)>::s1) return 61;
+    return 42;
+}
