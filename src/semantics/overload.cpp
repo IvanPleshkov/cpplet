@@ -4521,7 +4521,8 @@ NodePtr collapsed_reference(const Node& t, SymbolTable& st, const Scope* scope) 
         const Node& head = *cur->children[0];
         const Declaration* const alias = head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back()
             ? head.children.back()->resolved_decl : head.resolved_decl;
-        return alias && alias->kind == DeclKind::TypeAlias ? collapsed_reference_argument(t, st, scope) : nullptr;
+        NodePtr named = alias && alias->kind == DeclKind::TypeAlias ? collapsed_reference_argument(t, st, scope) : nullptr;
+        return named && named->kind == NodeKind::ReferenceType ? std::move(named) : nullptr;
     }
     const auto names_alias = [](const Node& n) {
         const Declaration* d = n.resolved_decl;
@@ -7014,7 +7015,7 @@ refbind::Category category_of_cast(const Node& e, SymbolTable& st, const Scope* 
     if (!cast && !denoted) return refbind::Category::Unknown;
     NodePtr target = collapsed_reference_argument(denoted ? *denoted : *to, st, scope);
     if (!target && denoted && denoted->kind == NodeKind::ReferenceType) target = std::move(denoted);
-    if (!target) return refbind::Category::Unknown;
+    if (!target || target->kind != NodeKind::ReferenceType) return refbind::Category::Unknown;
     return target->punct_id == PunctuatorId::Amp ? refbind::Category::LValue : refbind::Category::XValue;
 }
 

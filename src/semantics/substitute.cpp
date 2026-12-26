@@ -996,13 +996,15 @@ NodePtr walk(const Node& subtree,
     // (`tuple(const Types&...)`) became `const B&` for T = `B&` and
     // accepted a `const B` argument it cannot bind:
     // `is_constructible_v<tuple<B&>, const B&>` was true. Done before
-    // the collapse below, which then folds `B& &` to `B&`.
+    // the collapse below, which then folds `B& &` to `B&`. A cv on a
+    // function type is ignored as well ([dcl.fct]/7).
     if (out->kind == NodeKind::QualifiedType
         && (out->keyword_id == KeywordId::Const
             || out->keyword_id == KeywordId::Volatile)
         && out->children.size() == 1
         && out->children[0]
-        && out->children[0]->kind == NodeKind::ReferenceType) {
+        && (out->children[0]->kind == NodeKind::ReferenceType
+            || out->children[0]->kind == NodeKind::FunctionType)) {
         out = std::move(out->children[0]);
     }
 

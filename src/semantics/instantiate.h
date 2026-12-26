@@ -258,7 +258,8 @@ canonical::PreSpellHook alias_reduce_hook(SymbolTable& st);
 // [dcl.ref]/6 and /1 for a template argument: `L&&` and `const L` with
 // `using L = int&` are `int&`, also when `L` is an alias template, a member type
 // or a `decltype`. The key spells it so; a specialisation is matched with, and a
-// body gets, this type. Null when `arg` is no `&`, `&&` or cv over a reference.
+// body gets, this type. So is `F` for `const F` with `using F = int()` ([dcl.fct]/7).
+// Null when `arg` is no `&`, `&&` or cv over a reference, nor a cv over a function type.
 // Names are looked up from `scope`, without one from the global scope.
 NodePtr collapsed_reference_argument(const Node& arg, SymbolTable& st, const Scope* scope = nullptr);
 

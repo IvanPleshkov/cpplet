@@ -1,0 +1,44 @@
+// [dcl.fct]/7: a cv written on a function type does nothing, whatever names the type.
+#include <type_traits>
+template <class A, class B> constexpr bool Same = false;
+template <class A> constexpr bool Same<A, A> = true;
+template <class A, class B> struct Is { static constexpr bool value = false; };
+template <class A> struct Is<A, A> { static constexpr bool value = true; };
+template <class T> struct Const { static constexpr bool value = false; };
+template <class T> struct Const<const T> { static constexpr bool value = true; };
+template <class T> struct Call { static constexpr int parameters = -1; };
+template <class R, class... A> struct Call<R(A...)> { static constexpr int parameters = sizeof...(A); };
+
+using F = int();
+using G = const F;
+using H = volatile G;
+template <class T> using WithConst = const T;
+template <class T> struct Member { using type = const T; using pointer = const T*; };
+template <class T, class U = const T> struct Default { static constexpr int v = 1; };
+template <class T> struct Default<T, T> { static constexpr int v = 2; };
+
+int answer() { return 42; }
+template <class T> constexpr bool is_a_function = !Const<const T>::value && !std::is_reference_v<T>;
+template <class T> constexpr bool same_with_const() { return Same<const T, T>; }
+template <class T> int through_a_pointer(const T* p) { return p(); }
+template <class T> int through_a_reference(const T& r) { return r(); }
+template <class T> int deduced_from_a_pointer(const T*) { return 1; }
+int deduced_from_a_pointer(...) { return 2; }
+
+int main() {
+    if (!Same<const F, F> || !Same<H, int()> || !Is<const F, F>::value || !Is<G, F>::value) return 50;
+    if (!Same<WithConst<int(char)>, int(char)> || !Same<Member<int()>::type, int()>) return 51;
+    if (!Same<Member<int()>::pointer, int (*)()> || !Same<const F*, F*> || !Same<const F&, F&>) return 52;
+    if (!is_a_function<int()> || !is_a_function<int(...)> || !is_a_function<void() const>) return 53;
+    if (is_a_function<int> || is_a_function<int*> || is_a_function<int&>) return 54;
+    if (!same_with_const<int()>() || !same_with_const<int&>() || same_with_const<int>()) return 55;
+    if (Default<int()>::v != 2 || Default<int&>::v != 2 || Default<int>::v != 1) return 56;
+    if (Call<const F>::parameters != 0 || Call<WithConst<int(char, int)>>::parameters != 2) return 57;
+    if (through_a_pointer<int()>(answer) != 42 || through_a_reference(answer) != 42) return 58;
+    if (deduced_from_a_pointer(answer) != 2) return 59;
+    if (std::is_const_v<const F> || std::is_const_v<const decltype(answer)>) return 60;
+    if (!std::is_same_v<const F, int()> || !std::is_same_v<const decltype(answer), F>) return 61;
+    if (!std::is_function_v<const F> || !std::is_same_v<std::add_const_t<F>, F>) return 62;
+    if (Same<int() const, int()> || Call<int() const>::parameters != -1) return 63;
+    return 42;
+}

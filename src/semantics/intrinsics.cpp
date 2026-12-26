@@ -4403,6 +4403,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     stage(std::move(m));
                 }
             }
+            // `const F` and `const decltype(f)` for a function or a reference have no cv.
+            if ((a->kind == NodeKind::QualifiedType || a->kind == NodeKind::NameRef
+                 || a->kind == NodeKind::QualifiedName) && !any_dependent(*a))
+                if (NodePtr r = collapsed_reference_argument(*a, st, scope)) stage(std::move(r));
             if (a->kind != NodeKind::DecltypeExpr) continue;
             if (a->children.empty() || !a->children[0]) continue;
             // w118 (#2136, #1052) — the ONE answer to "what type does
@@ -4887,7 +4891,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     // which made `__is_volatile(const volatile int)` false. A chain
     // that bottoms out in a reference names that reference: cv applied
     // to a reference through an alias is ignored ([dcl.ref]/1), and a
-    // reference is never `const` / `volatile`.
+    // reference is never `const` / `volatile`. Nor is a function type
+    // ([dcl.fct]/7).
     const auto top_level_cv_has = [&peel_type_alias, &peel_array_levels](
                                       const Node* t, KeywordId kw) {
         bool found = false;
@@ -4900,7 +4905,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (t->keyword_id == kw) found = true;
             t = t->children[0].get();
         }
-        return found && !(t && t->kind == NodeKind::ReferenceType);
+        return found && !(t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::FunctionType));
     };
     if (name == "__is_const") {
         // [meta.unary.cat] / [meta.unary.prop]: const at top level

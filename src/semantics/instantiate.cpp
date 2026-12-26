@@ -9845,13 +9845,36 @@ canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
 }
 
 NodePtr collapsed_reference_argument(const Node& arg, SymbolTable& st, const Scope* scope) {
+    if (arg.kind == NodeKind::PointerType && arg.children.size() == 1 && arg.children[0]
+        && arg.children[0]->kind == NodeKind::QualifiedType) {
+        NodePtr pointee = collapsed_reference_argument(*arg.children[0], st, scope);
+        if (!pointee || pointee->kind != NodeKind::FunctionType) return nullptr;
+        NodePtr out = deep_copy(arg);
+        out->children[0] = std::move(pointee);
+        return out;
+    }
+    // `G` with `using G = const F;`.
+    if (arg.kind == NodeKind::NameRef || arg.kind == NodeKind::QualifiedName) {
+        const Node* t = &arg;
+        const Declaration* d = nullptr;
+        for (int hop = 0; t && hop < 16 && (t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName); ++hop) {
+            d = t->kind == NodeKind::NameRef || t->resolved_decl || t->children.empty() || !t->children.back()
+                ? t->resolved_decl : t->children.back()->resolved_decl;
+            t = d && d->ast_node && !d->is_template ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        }
+        return t && t->kind == NodeKind::QualifiedType ? collapsed_reference_argument(*t, st, d->owning_scope) : nullptr;
+    }
     if (arg.kind != NodeKind::ReferenceType && arg.kind != NodeKind::QualifiedType) return nullptr;
     std::vector<NodePtr> held;
+    const Node* function = nullptr;   // the function type that a cv in `arg` is written on
     // The reference that `t` names, through cv, which it drops ([dcl.ref]/1).
     const auto named_reference = [&](const Node* t) -> const Node* {
+        bool cv = false;
         for (int hop = 0; t && hop < 16; ++hop) {
+            cv = cv || t->kind == NodeKind::QualifiedType;
             t = ast_helpers::peel_cv(t);
             if (!t || t->kind == NodeKind::ReferenceType) return t;
+            if (cv && t->kind == NodeKind::FunctionType) function = t;
             if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName
                 && t->kind != NodeKind::TemplateId && t->kind != NodeKind::DecltypeExpr) return nullptr;
             const Node* next = t->kind == NodeKind::DecltypeExpr ? t
@@ -9877,7 +9900,9 @@ NodePtr collapsed_reference_argument(const Node& arg, SymbolTable& st, const Sco
         ++references;
     }
     const int written = arg.kind == NodeKind::ReferenceType ? 1 : 0;
-    if (references == written || !to || !args_are_concrete(*to)) return nullptr;
+    if (function) to = function;
+    if ((references == written && !function) || !to || !args_are_concrete(*to)) return nullptr;
+    if (references == 0) return deep_copy(*to);
     auto out = std::make_unique<Node>();
     out->kind = NodeKind::ReferenceType;
     out->punct_id = rvalue ? PunctuatorId::LogicalAnd : PunctuatorId::Amp;

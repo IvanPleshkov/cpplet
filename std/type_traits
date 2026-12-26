@@ -79,10 +79,6 @@ template<class T> struct is_union : bool_constant<__is_union(T)> {};
 // https://en.cppreference.com/w/cpp/types/is_class
 template<class T> struct is_class : bool_constant<__is_class(T)> {};
 // https://en.cppreference.com/w/cpp/types/is_function
-// cpplet's trait fold treats the standard "T isn't const and isn't
-// a reference" formula as always false for non-function arguments
-// because `is_const<const T>` doesn't pick the partial spec; route
-// through the matching intrinsic instead.
 template<class T> struct is_function : bool_constant<__is_function(T)> {};
 
 // Composite type categories
