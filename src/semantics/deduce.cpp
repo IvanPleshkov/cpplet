@@ -3741,6 +3741,54 @@ bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
         && typed_through_unpinned_call(decltype_expr, 0);
 }
 
+// The types of the operands of the operators whose type is asked for now. The one of `a + b` in an
+// unevaluated operand is that of a function `operator+` or of the built-in one, and both questions
+// start with the types of `a` and `b`: asked twice at each level, a sum of thirty takes seconds.
+// An entry is there while its operator is looked at, and its nodes as long.
+struct KnownOperand {
+    // How the type was asked for.
+    struct Question {
+        const Scope* scope;
+        const InstanceRegistry* registry;
+        bool unevaluated;
+        const Scope* unevaluated_in;
+        std::vector<const Node*> answering;     // the `decltype`s, innermost first
+        int through_captures;
+        std::size_t instances;
+        bool operator==(const Question& o) const {
+            return scope == o.scope && registry == o.registry && unevaluated == o.unevaluated
+                && unevaluated_in == o.unevaluated_in && answering == o.answering
+                && through_captures == o.through_captures && instances == o.instances;
+        }
+    };
+    const Node* node;
+    const Node* same_as;      // `node` is a copy of this operand
+    std::vector<std::pair<Question, NodePtr>> types;
+};
+static std::vector<KnownOperand>& known_operands() {
+    static thread_local std::vector<KnownOperand> operands;
+    return operands;
+}
+class KnownOperands {
+public:
+    explicit KnownOperands(const Node& expr) : before_(known_operands().size()) {
+        for (const auto& c : expr.children)
+            if (c) add(*c, c.get());
+    }
+    ~KnownOperands() { known_operands().resize(before_); }
+    KnownOperands(const KnownOperands&) = delete;
+    KnownOperands& operator=(const KnownOperands&) = delete;
+    void add_copy(const Node& copy, const Node& of) { add(copy, &of); }
+
+private:
+    static void add(const Node& node, const Node* same_as) { known_operands().push_back({&node, same_as, {}}); }
+    std::size_t before_;
+};
+// What a part of the evaluation left open, counted.
+static long open_questions() {
+    return cut_evaluation_count() + undecided_alias_pick_count() + class_requests_waited_for();
+}
+
 // w118 r4 (#2136) — see deduce.h.
 NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
                                          const Scope* scope,
@@ -3939,6 +3987,7 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
     const std::string_view name = subscript
         ? std::string_view("operator[]") : op_name_for_punct(expr.punct_id);
     if (name.empty()) return nullptr;
+    KnownOperands operands_of_this(expr);
     // Only a CLASS left operand has a member `operator@`; a fundamental
     // or pointer one (seen through references and cv) is the built-in
     // arms' below, untouched — or, for a #2869 comparison (whose right
@@ -4074,6 +4123,12 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
         arglist->children.push_back(std::move(zero));
     }
     NodePtr free_args = deep_copy(*arglist);
+    operands_of_this.add_copy(*access->children[0], obj);
+    if (!postfix)
+        for (std::size_t i = 0; i < arglist->children.size() && i + 1 < expr.children.size(); ++i) {
+            operands_of_this.add_copy(*arglist->children[i], *expr.children[i + 1]);
+            operands_of_this.add_copy(*free_args->children[i], *expr.children[i + 1]);
+        }
     Node member_call;
     member_call.kind = NodeKind::CallExpr;
     member_call.start_loc = expr.start_loc;
@@ -4112,6 +4167,7 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
     // for that call (lookup here plus the ADL merge, #2031).
     free_args->children.insert(free_args->children.begin(),
                                deep_copy(obj));
+    operands_of_this.add_copy(*free_args->children[0], obj);
     Node callee;
     callee.kind = NodeKind::NameRef;
     callee.text = name;
@@ -6757,19 +6813,69 @@ static NodePtr explicit_nullary_call_type(const Node& call, SymbolTable& st) {
     return sub.tree && is_read() ? std::move(sub.tree) : nullptr;
 }
 
+namespace {
+bool operand_type_memo_verify();
+bool same_inferred_type(const Node* a, const Node* b);
+
+// CPPLET_INFER_MEMO_VERIFY=1: the type of `expr` is `known`.
+void check_known_operand(const Node& expr, SymbolTable& st, const Scope* scope,
+                         const InstanceRegistry* registry, const Node* known) {
+    std::vector<KnownOperand> kept;
+    kept.swap(known_operands());
+    const NodePtr again = infer_type(expr, st, scope, registry);
+    kept.swap(known_operands());
+    if (same_inferred_type(again.get(), known)) return;
+    std::fprintf(stderr, "internal error: the known type of an operand differs at %zu:%zu\n",
+                 static_cast<std::size_t>(expr.start_loc.line), static_cast<std::size_t>(expr.start_loc.column));
+    std::abort();
+}
+}  // namespace
+
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,
                     const InstanceRegistry* registry) {
+    // The entry of the outermost operator that has this operand.
+    const std::vector<KnownOperand>& operands = known_operands();
+    const auto entry_of = [&](const Node* node) {
+        return static_cast<std::size_t>(std::find_if(operands.begin(), operands.end(), [&](const KnownOperand& o) {
+            return o.node == node; }) - operands.begin());
+    };
+    std::size_t at = operands.empty() ? 0 : entry_of(&expr);
+    if (at < operands.size() && operands[at].same_as != &expr) at = entry_of(operands[at].same_as);
+    // Not where more is asked for than the type: the member that an access names, the function
+    // that the arguments of a call pick.
+    const bool is_operand = at < operands.size() && !t_member_field_out && !t_member_call_args;
+    const auto question = [&] {
+        const InstanceRegistry* const all = st.instance_registry();
+        std::vector<const Node*> answering;
+        for (const DecltypeInProgress* d = t_decltype_in_progress; d; d = d->outer) answering.push_back(d->node);
+        return KnownOperand::Question{scope, registry, t_unevaluated_operand != nullptr,
+                                      t_unevaluated_operand ? t_unevaluated_operand->scope() : nullptr,
+                                      std::move(answering), t_read_through_captures, all ? all->entries().size() : 0};
+    };
+    if (is_operand) {
+        const auto& types = operands[at].types;
+        const auto known = std::find_if(types.begin(), types.end(), [&](const auto& t) { return t.first == question(); });
+        if (known != types.end()) {
+            NodePtr ty = known->second ? deep_copy(*known->second) : nullptr;
+            if (operand_type_memo_verify()) check_known_operand(expr, st, scope, registry, ty.get());
+            return ty;
+        }
+    }
+    const long open = is_operand ? open_questions() : 0;
     NodePtr ty = infer_type_as_spelled(expr, st, scope, registry);
     drop_cv_over_reference_in(ty, st, scope, registry);
-    if (!ty) return ty;
-    NodePtr& object = ty->kind == NodeKind::ReferenceType && !ty->children.empty()
-        ? ty->children[0] : ty;
-    if (object) {
-        if (NodePtr array = array_with_element_cv(*object, st, scope, registry))
-            object = std::move(array);
+    if (ty) {
+        NodePtr& object = ty->kind == NodeKind::ReferenceType && !ty->children.empty()
+            ? ty->children[0] : ty;
+        if (object) {
+            if (NodePtr array = array_with_element_cv(*object, st, scope, registry))
+                object = std::move(array);
+        }
     }
+    if (is_operand && open == open_questions())
+        known_operands()[at].types.emplace_back(question(), ty ? deep_copy(*ty) : nullptr);
     return ty;
 }
 
@@ -7646,6 +7752,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         return t;
                 }
             }
+            std::optional<KnownOperands> operands_of_this;
+            if (t_unevaluated_operand && !expr.resolved_decl && expr.kind != NodeKind::CallExpr
+                && expr.kind != NodeKind::CommaExpr) operands_of_this.emplace(expr);
             // w118 r4 (#2136) — an UNPINNED operator over a class
             // operand inside a `decltype` operand: nothing pins it
             // (resolve_overloads never walks a substituted default),

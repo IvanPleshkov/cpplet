@@ -1,0 +1,47 @@
+// The same for operators and functions of a class: `a + b + c ...` with a function `operator+`.
+struct Vec {
+    int n;
+    Vec operator-(const Vec& o) const { return Vec{n - o.n}; }
+    Vec operator-() const { return Vec{-n}; }
+    Vec& self() { return *this; }
+    explicit operator bool() const { return n != 0; }
+};
+Vec operator+(const Vec& a, const Vec& b) { return Vec{a.n + b.n}; }
+Vec operator+(const Vec& a, int b) { return Vec{a.n + b}; }
+bool operator==(const Vec& a, const Vec& b) { return a.n == b.n; }
+Vec same(const Vec& v) { return v; }
+template <class T> T twice(T v) { return v; }
+int length(const Vec& v) { return v.n; }
+template <class T> T total(T v) {
+    T s = v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v;
+    return s - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v;
+}
+template <class T> concept Adds = requires(T v) { v + v + v + v + v + v + v + v + v + v + v + v; };
+
+int main() {
+    Vec v{1};
+    Vec s = v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v;
+    if (s.n != 30) return 50;
+    Vec m = v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v - v;
+    if (m.n != -29) return 51;
+    Vec i = v + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1;
+    if (i.n != 31) return 52;
+    if (length(v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v) != 30) return 53;
+    if (!(v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v)) return 54;
+    if (!(v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v == v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v)) return 55;
+    if (total(v).n != 1) return 56;
+    if (!Adds<Vec> || !Adds<int>) return 57;
+    int t = (v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v).n + 12;
+    if (t != 42) return 59;
+    Vec u = - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - v;
+    if (u.n != 1) return 60;
+    Vec f = same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(v))))))))))))))))))))))))))))));
+    if (f.n != 1) return 61;
+    Vec g = twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(v))))))))))))))))))));
+    if (g.n != 1) return 62;
+    Vec h = v.self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self().self();
+    if (h.n != 1) return 63;
+    decltype(v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v) d = v;
+    if (d.n != 1 || noexcept(v + v + v + v + v + v + v + v + v + v + v + v)) return 65;
+    return 42;
+}
