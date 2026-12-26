@@ -11064,6 +11064,8 @@ void detail::Lowerer::stamp_on_use_origin() {
             && std::all_of(f->params.begin(), f->params.end(),
                            [](const auto& p) { return p && p->type; })
             && !tree_has_dependent_name_ref(*f->ast_back);
+        const UnitKey unit = unit_of_body(f.get());
+        if (unit.kind == UnitKey::Kind::Function && unit.as_function() != f.get()) f->instantiated_with = unit.as_function();
     }
 }
 
@@ -11155,8 +11157,9 @@ void detail::ReachWalker::live_class(const Class* c) {
         if (fn && fn->is_destructor) root(fn);
     }
     for (Function* v : c->vtable) root(v);
+    // The body of a lambda is instantiated with the expression, called or not.
+    for (Function* fn : c->methods) if (fn && fn->plain_lambda_body) root(fn);
     if (instantiated_only) {
-        for (Function* fn : c->methods) if (fn && fn->plain_lambda_body) root(fn);
         if (const auto it = frame_resume_.find(c); it != frame_resume_.end()) {
             root(it->second);
         }
@@ -11290,7 +11293,12 @@ void detail::ReachWalker::run() {
         // Materialize under the callee's `Return`, seen when the callee
         // is reached by a call). Scanning the signature made a class
         // live from `virtual int accept(D<Box>)` alone.
-        for (const auto& v : f->locals) if (v) live_type(v->type);
+        // A closure object is made by a lambda-expression, which `tree` meets
+        // where it is not discarded.
+        for (const auto& v : f->locals) {
+            const Class* const c = v && v->type && v->type->kind == TypeKind::Struct ? v->type->class_def : nullptr;
+            if (v && !(instantiated_only && is_closure_class(c))) live_type(v->type);
+        }
         if (f->body) tree(*f->body);
         if (auto it = attached_fns_.find(f); it != attached_fns_.end()) {
             for (Function* m : it->second) root(m);
@@ -11401,6 +11409,7 @@ void drop_unreferenced_instance_bodies(Module& m) {
     // "is it reached?".
     for (const auto& f : m.functions) {
         if (f && !is_candidate(f.get())) walk.root(f.get());
+        if (f && f->instantiated_with) walk.attach(f->instantiated_with, f.get());
     }
     walk.root(m.entry);
     for (const auto& c : m.classes) {
@@ -11430,13 +11439,14 @@ void drop_unreferenced_instance_bodies(Module& m) {
     // code constructs. A body whose origin is lost (`origin_unproven`) is not
     // a root: a lambda is reached with its closure object, a coroutine's
     // resume function with its frame.
-    if (!m.deferred_error_sites.empty()) {
+    if (!m.deferred_error_sites.empty() || !m.class_into_scalar_sites.empty()) {
         detail::ReachWalker used(m);
         used.instantiated_only = true;
         used.root(m.entry);
         for (const auto& f : m.functions) {
             if (!f) continue;
             if (!f->origin_unproven) used.root(f.get());
+            if (f->instantiated_with) used.attach(f->instantiated_with, f.get());
             if (detail::is_coroutine_resume_name(f->name)) used.attach_to_frame(f.get());
         }
         for (const auto& c : m.classes) {
@@ -11449,13 +11459,16 @@ void drop_unreferenced_instance_bodies(Module& m) {
             }
         }
         used.run();
-        auto& sites = m.deferred_error_sites;
-        sites.erase(std::remove_if(sites.begin(), sites.end(),
-                                   [&](const Module::UntypedSite& s) {
-                                       return s.needs_use_proof && s.fn
-                                           && !used.reached(s.fn);
-                                   }),
-                    sites.end());
+        // The walk above went also to the lambdas of discarded arms and to the
+        // members of classes there.
+        for (auto* const sites : {&m.deferred_error_sites, &m.class_into_scalar_sites})
+            sites->erase(std::remove_if(sites->begin(), sites->end(),
+                                        [&](const Module::UntypedSite& s) {
+                                            return s.fn && !used.reached(s.fn)
+                                                && (s.needs_use_proof || s.fn->plain_lambda_body
+                                                    || s.fn->instantiated_with);
+                                        }),
+                         sites->end());
     }
 
     // ---- drop ---------------------------------------------------------

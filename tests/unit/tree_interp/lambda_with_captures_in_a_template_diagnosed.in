@@ -1,0 +1,15 @@
+// The body of a lambda is instantiated with the function around it, called or not: `return m;` of an
+// lvalue with only `Box(M&&)` is an error of `f<int>`. `g`, which nothing calls, is not instantiated.
+struct M { int v; M(int x) : v(x) {} M(M&&) = default; };
+struct Box { int v; Box(M&& m) : v(m.v) {} };
+template <class T> int f(T t) {
+    auto l = [t](M& m) -> Box { return m; };
+    (void)l;
+    if constexpr (sizeof(T) == 1) {
+        auto k = [t](M& m) -> Box { return m; };
+        (void)k;
+    }
+    return 1;
+}
+template <class T> int g(T t) { auto l = [t](M& m) -> Box { return m; }; (void)l; return 1; }
+int main() { return f(1); }

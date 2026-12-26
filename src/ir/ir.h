@@ -2246,6 +2246,9 @@ struct Function {
     // The body of a lambda that is not generic: instantiated with its
     // lambda-expression, so reached wherever a closure object is created.
     bool plain_lambda_body = false;
+    // The function this one, a member of a class within it, is instantiated
+    // with, called or not (CWG1484).
+    const Function* instantiated_with = nullptr;
     // #1283 C2 (b) — the AST node the declared return type was lowered
     // FROM. `return_type` alone can no longer answer "is the return a
     // reference?": since C2 a reference whose pointee did not lower is

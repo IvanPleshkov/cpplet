@@ -1,0 +1,14 @@
+// The members of a class within a function are instantiated with the function, called or not
+// (CWG1484): `return m;` of an lvalue with only `Box(M&&)` is an error of `f<int>`. `g`, which
+// nothing calls, and the discarded statement are not instantiated.
+struct M { int v; M(int x) : v(x) {} M(M&&) = default; };
+struct Box { int v; Box(M&& m) : v(m.v) {} };
+template <class T> int f(T) {
+    struct L { Box k(M& m) { return m; } };
+    if constexpr (sizeof(T) == 1) {
+        struct K { Box k(M& m) { return m; } };
+    }
+    return 1;
+}
+template <class T> int g(T) { struct L { Box k(M& m) { return m; } }; return 1; }
+int main() { return f(1); }
