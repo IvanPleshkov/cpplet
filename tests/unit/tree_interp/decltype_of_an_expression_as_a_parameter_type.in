@@ -1,0 +1,43 @@
+// [dcl.type.decltype]/1, [over.match.viable]/4: a parameter `decltype(e)` has the type that denotes
+// when a candidate is judged, itself or behind an alias.
+template <class A, class B> concept Same = __is_same(A, B);
+template <class T> T&& dv();
+using Diff = decltype((char*)nullptr - (char*)nullptr);
+
+struct I { int v = 0; };
+struct J : I {};
+struct FromInt { FromInt(int) {} };
+struct ToInt { operator int() const { return 1; } };
+
+struct R { R operator-(Diff) const; };                          // no candidate for an `R`
+long operator-(const R&, const R&) { return 40; }
+template <class T> struct Rt { Rt operator-(Diff) const { return {}; } };
+template <class T> long operator-(const Rt<T>&, const Rt<T>&) { return 41; }
+
+template <class S, class X, class Y> concept Minus = requires(const S& s) { { s - dv<X>() } -> Same<Y>; };
+
+int number(Diff);
+int object(decltype(I()));
+int bound(const decltype(FromInt(1))&);
+int pointer(decltype(1 + 1L)*);
+template <class X> concept Number = requires { number(dv<X>()); };
+template <class X> concept Object = requires { object(dv<X>()); };
+template <class X> concept Bound = requires { bound(dv<X>()); };
+template <class X> concept Pointer = requires { pointer(dv<X>()); };
+
+int main() {
+    if (!Minus<R, R, long>) return 50;
+    if (!Minus<R, int, R>) return 51;
+    if (!Minus<Rt<int>, Rt<int>, long>) return 52;
+    if (!Minus<Rt<int>, ToInt, Rt<int>>) return 53;
+    if (Minus<R, I, R> || Minus<R, I, long>) return 54;
+    if (!Number<int&> || !Number<double&> || !Number<ToInt&>) return 55;
+    if (Number<I&> || Number<int*&> || Number<decltype(nullptr)>) return 56;
+    if (!Object<I&> || !Object<J>) return 57;
+    if (Object<int&> || Object<ToInt&>) return 58;
+    if (!Bound<int&> || Bound<ToInt&> || Bound<I&>) return 59;   // `ToInt` needs two conversions
+    if (!Pointer<long*&> || !Pointer<decltype(nullptr)>) return 60;
+    if (Pointer<int*&> || Pointer<long&>) return 61;
+    Rt<int> a, b;
+    return a - b == 41 ? 42 : 62;
+}

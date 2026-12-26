@@ -33047,6 +33047,30 @@ int parameters_before_a_pack(const Declaration& d) {
 // (`operator_candidate_may_be_viable` false: the ranker's Incompat over
 // fully-read types), which covers a class argument against an unrelated
 // class parameter.
+// The type `t` of a parameter with what a `decltype(e)` denotes in the place of it, also behind the
+// names of aliases: `using diff_t = decltype(p - q);`. Null without one, or where it has no value yet.
+NodePtr parameter_type_of_decltype(const Node& t, SymbolTable& st, const Scope* scope) {
+    const auto wraps = [](const Node& n) {
+        return (n.kind == NodeKind::ReferenceType || n.kind == NodeKind::QualifiedType || n.kind == NodeKind::PointerType)
+            && !n.children.empty() && n.children[0];
+    };
+    const Node* core = &t;
+    while (wraps(*core)) core = core->children[0].get();
+    const InstanceRegistry* const registry = st.instance_registry();
+    if (core->kind == NodeKind::NameRef || core->kind == NodeKind::QualifiedName)
+        core = peel_type_alias_chain(core, st, scope, registry);
+    if (!core || core->kind != NodeKind::DecltypeExpr || core->children.size() != 1 || !core->children[0]
+        || decltype_is_type_dependent(*core, &st)) return nullptr;
+    NodePtr type = infer_decltype_type(*core, st, scope, registry);
+    if (!type || type->kind == NodeKind::DecltypeExpr || decltype_answer_not_yet_a_value(*core, type.get())
+        || tree_has_dependent_name_ref(*type)) return nullptr;
+    NodePtr out = deep_copy(t);
+    NodePtr* at = &out;
+    while (wraps(**at)) at = &(*at)->children[0];
+    *at = std::move(type);
+    return out;
+}
+
 bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
                                    const std::vector<const Node*>& args,
                                    const std::vector<NodePtr>& arg_types,
@@ -33067,6 +33091,8 @@ bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
     for (int i = 0; i < n; ++i) {
         const Node* pt = param_type_at(*d, i);
         if (!pt || !args[i] || !arg_types[i]) return false;
+        const NodePtr denoted = parameter_type_of_decltype(*pt, st, d->owning_scope);
+        if (denoted) pt = denoted.get();
         const NodePtr collapsed = collapsed_reference(*pt, st, d->owning_scope);   // `NR&` with `using NR = N&`
         if (collapsed) pt = collapsed.get();
         if (param_provably_unreachable(*pt, *arg_types[i], *args[i], st, scope)
@@ -34141,8 +34167,10 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
                     *args[i], *arg_types[i], view_deduced_type(*arg_types[i], st, scope), st, scope), *d, st, scope);
             } else {
                 const std::size_t at = position - (c.of_object ? 1 : 0);
-                const Node* const pt = d->is_template ? chosen_param_type(made, at, st, signatures.back())
-                                                      : param_type_at(*d, static_cast<int>(at));
+                const Node* pt = d->is_template ? chosen_param_type(made, at, st, signatures.back())
+                                                : param_type_at(*d, static_cast<int>(at));
+                const NodePtr denoted = pt ? parameter_type_of_decltype(*pt, st, d->owning_scope) : nullptr;
+                if (denoted) pt = denoted.get();
                 if (!pt || (!arg_types[i] && args[i]->kind != NodeKind::InitList) || tree_has_dependent_name_ref(*pt)) {
                     known = false;
                     break;
@@ -34416,6 +34444,8 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
     const std::size_t n = std::min(args.size(), static_cast<std::size_t>(parameters_before_a_pack(*d)));
     for (std::size_t i = 0; i < n; ++i) {
         const Node* pt = param_type_at(*d, static_cast<int>(i));
+        const NodePtr denoted = pt ? parameter_type_of_decltype(*pt, st, d->owning_scope) : nullptr;
+        if (denoted) pt = denoted.get();
         if (pt && arg_types[i] && args[i]
             && arg_reaches_no_class_param(st, *d, *pt, *arg_types[i], *args[i], scope)) {
             return true;
