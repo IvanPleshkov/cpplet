@@ -49,8 +49,7 @@
               (BuiltinType int)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int)
-                  (NameRef value))))))
+                  (BuiltinType int))))))
         (NameRef cb))))
   (FuncDef
     (BuiltinType int)
@@ -82,8 +81,7 @@
               (BuiltinType int)
               (ParamList
                 (ParamDecl
-                  (BuiltinType int)
-                  (NameRef a)))))))
+                  (BuiltinType int)))))))
       (VarDecl
         (PointerType
           (NameRef FnA -> FnA@16:5))

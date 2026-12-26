@@ -1,0 +1,49 @@
+// [dcl.ambig.res]/2, [temp.arg]/2: `R(T& p)` as a template argument is a function type and
+// `f(a * b, c * d)` a call, by what the names mean. The parser cannot tell them apart. The name of a
+// parameter is no part of the function type ([dcl.fct]/5).
+struct A {};
+struct R {};
+namespace n { struct B {}; struct Q {}; template <class T> struct V {}; }
+
+template <class T> struct kind { static constexpr int v = 0; };
+template <class F, class X> struct kind<F(X&)> { static constexpr int v = 1; };
+template <class F, class X> struct kind<F(X*)> { static constexpr int v = 2; };
+template <class F, class X, class Y> struct kind<F(X*, Y&)> { static constexpr int v = 3; };
+template <class F, class X> struct kind<F(X&&)> { static constexpr int v = 4; };
+template <class F, class X, class Y> struct kind<F(X*, Y*)> { static constexpr int v = 5; };
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+
+template <int N> struct W { static constexpr int n = N; };
+template <int N> constexpr int w = N;
+template <long N> long g() { return N; }
+constexpr int f(int x, int y) { return x + y; }
+constexpr int one(int x) { return x; }
+constexpr int a = 7, b = 3, c = 2, d = 10;
+struct L { int x; constexpr L(int x, int y) : x(x + y) {} constexpr operator int() const { return x; } };
+
+// Types and values that are template parameters.
+template <class F, class X> constexpr int kind_of = kind<F(X& p)>::v * 10 + kind<F(X* p, X& q)>::v;
+template <class F, class X> struct Holder { kind<F(X* p)> k; static constexpr int v = kind<F(X&& p)>::v; };
+template <int x, int y> constexpr int twice = W<f(x * y, y * x)>::n;
+template <class F, class X> int run(F (&fn)(X& p), X x) { return fn(x); }
+using Alias = kind<R(A* p, n::B& q)>;
+
+int plus(int& x) { return x + 1; }
+
+int main() {
+    if (kind<R(A& p)>::v != 1 || kind<R(A* p)>::v != 2 || kind<R(A* p, A& q)>::v != 3) return 50;
+    if (kind<R(n::B& p)>::v != 1 || kind<n::Q(n::B* p)>::v != 2 || kind<n::Q(A* p, n::B& q)>::v != 3) return 51;
+    if (kind<n::V<int>(n::V<A>& p)>::v != 1 || kind<int(A& p)>::v != 1 || kind<A(A&& p)>::v != 4) return 52;
+    if (kind<R(A* p, A* q)>::v != 5 || Alias::v != 3) return 53;
+    if (!same<R(A& p), R(A&)> || !same<int(int& x), int(int& y)> || same<R(A& p), R(A*)>) return 54;
+    if (!same<int(const int x), int(int)>) return 55;
+    if (W<f(a * b, c * d)>::n != 41 || W<one(a * b)>::n != 21 || w<f(a * b, a * b)> != 42) return 56;
+    if (W<f(a & b, c & d)>::n != 5 || W<int(a * b)>::n != 21 || W<L(a * b, c * d)>::n != 41) return 57;
+    if (g<f(a * b, c * d)>() != 41 || W<f(a, b)>::n != 10) return 58;
+    if (kind_of<R, A> != 13 || kind_of<int, n::B> != 13) return 59;
+    if (Holder<R, A>::v != 4 || decltype(Holder<R, A>::k)::v != 2) return 60;
+    if (twice<7, 3> != 42) return 61;
+    if (run(plus, 41) != 42) return 62;
+    return 42;
+}

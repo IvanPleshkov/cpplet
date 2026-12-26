@@ -8,6 +8,7 @@
 #include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -848,6 +849,33 @@ private:
         if (name < n.children.size() && n.children[name]) unlisted.insert(n.children[name]->text);
         for (const NodePtr& c : n.children)
             if (c) read_unlisted(*c);
+        if (n.kind == NodeKind::TemplateArgList)
+            for (const NodePtr& c : n.children)
+                if (c) read_parameters_in(*c);
+    }
+    // `R(T* p, U& q)` in a template argument: a function type, whose parameters are still read as
+    // products (`try_functype_template_arg`, resolver.cpp).
+    void read_parameters_in(const Node& n) {
+        const bool ptr = n.kind == NodeKind::BinaryOp && n.children.size() == 2 && n.children[0] && n.children[1]
+            && (n.punct_id == PunctuatorId::Star || n.punct_id == PunctuatorId::Amp || n.punct_id == PunctuatorId::LogicalAnd);
+        if (ptr && names_a_type_somewhere(*n.children[0])) {
+            const Node* name = n.children[1].get();
+            while (name->kind == NodeKind::UnaryOp && !name->children.empty() && name->children[0]) name = name->children[0].get();
+            if (name->kind == NodeKind::NameRef) unlisted.insert(name->text);
+        }
+        if (ptr || n.kind == NodeKind::CallExpr || n.kind == NodeKind::ArgList || n.kind == NodeKind::ParenExpr
+            || n.kind == NodeKind::CommaExpr)
+            for (const NodePtr& c : n.children)
+                if (c) read_parameters_in(*c);
+    }
+    bool names_a_type_somewhere(const Node& n) const {
+        const Node* name = &n;
+        while ((name->kind == NodeKind::TemplateId || name->kind == NodeKind::QualifiedName) && !name->children.empty())
+            name = (name->kind == NodeKind::TemplateId ? name->children.front() : name->children.back()).get();
+        return name->kind == NodeKind::NameRef
+            && std::any_of(names.st.all_decls().begin(), names.st.all_decls().end(), [&](const auto& d) {
+                   return d && d->name == name->text && (d->kind == DeclKind::Type || d->kind == DeclKind::TemplateParam);
+               });
     }
     void report(const Node& name, const char* what) {
         if (name.text.empty() || (name.text.size() >= 2 && name.text[0] == '_' && name.text[1] == '_')

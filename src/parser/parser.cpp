@@ -1058,6 +1058,21 @@ bool closes_call_arguments(const std::vector<PrefoldFrame>& stack) {
     return accessed || (begin != sibs.size() && operand_begins(stack, stack.size() - 1, begin, true));
 }
 
+// `f(a * b, c * d) + 1`: no parameters are followed by such an operator.
+bool follows_an_operand(const Node* next) {
+    if (!next || next->kind != NodeKind::TokenPunct) return false;
+    switch (next->punct_id) {
+        case PunctuatorId::Plus: case PunctuatorId::Minus: case PunctuatorId::Slash: case PunctuatorId::Percent:
+        case PunctuatorId::Equal: case PunctuatorId::NotEqual: case PunctuatorId::LessEqual:
+        case PunctuatorId::GreaterEqual: case PunctuatorId::Spaceship: case PunctuatorId::LogicalOr:
+        case PunctuatorId::Pipe: case PunctuatorId::Caret: case PunctuatorId::Question: case PunctuatorId::Less: case PunctuatorId::LessOperator:
+        case PunctuatorId::LeftShift: case PunctuatorId::Dot:
+            return true;
+        default:
+            return false;
+    }
+}
+
 void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                  const Node* next) {
     PrefoldFrame top = std::move(stack.back());
@@ -2131,7 +2146,7 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
         if (decl_context && rules::is_punct(next, PunctuatorId::LeftParen) && holds_one_id(*group))
             decl_context = false;
         if (decl_context) group->is_pack = true;
-        else group->call_arguments = closes_call_arguments(stack);
+        else group->call_arguments = follows_an_operand(next) || closes_call_arguments(stack);
         // #2699 — an UNMARKED group right after `<decl-specifier>
         // <identifier>` (`T n(`, `int g(`, `A* g(`, `V<int> v(`) is the
         // [dcl.ambig.res] shape: at block scope no silhouette above

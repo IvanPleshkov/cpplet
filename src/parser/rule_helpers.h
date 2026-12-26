@@ -2203,7 +2203,8 @@ inline bool paren_group_shows_call_argument_proof(const Node& p) {
     auto lone_child_is_value = [](const Node* c) {
         if (!c) return false;
         if (c->kind == NodeKind::NameRef
-            || c->kind == NodeKind::QualifiedName) return true;
+            || c->kind == NodeKind::QualifiedName
+            || c->kind == NodeKind::ParenGroup) return true;   // `f(a * b, (c * d))`
         return is_expr_kind(c->kind) && !is_type_kind(c->kind);
     };
     // The second proof, for the slots that are runs rather than single

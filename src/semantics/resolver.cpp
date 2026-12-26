@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <string>
+#include <unordered_map>
 
 namespace {
 
@@ -355,6 +356,53 @@ bool is_type_node(const Node& n) {
 // type-id is the only reading (and the one [temp.arg]/3 picks). One
 // VALUE operand (`Buf<T(n)>`, a functional-cast NTTP) keeps the call.
 //
+// Is `e` the parameter `T* p`, `T& p` or `T*& p` of a function type, folded as a product or a
+// bit-and? Its first name is a type.
+bool is_named_parameter(const Node& e, Scope* current, const SymbolTable& st) {
+    const auto is_ptr_operator = [](PunctuatorId id) {
+        return id == PunctuatorId::Star || id == PunctuatorId::Amp || id == PunctuatorId::LogicalAnd;
+    };
+    if (e.kind != NodeKind::BinaryOp || !is_ptr_operator(e.punct_id) || e.children.size() != 2 || !e.children[0]
+        || !e.children[1]) return false;
+    const Node* name = e.children[1].get();
+    while (name->kind == NodeKind::UnaryOp && is_ptr_operator(name->punct_id) && name->children.size() == 1
+           && name->children[0]) name = name->children[0].get();
+    return name->kind == NodeKind::NameRef && names_type_only(*e.children[0], current, st);
+}
+
+// The parameter that the operand `e` of such a call is.
+NodePtr parameter_of_operand(NodePtr e, Scope* current, const SymbolTable& st) {
+    const auto at = [](NodeKind kind, const Node& from) {
+        auto n = std::make_unique<Node>();
+        n->kind = kind;
+        n->start_loc = from.start_loc;
+        n->end_loc = from.end_loc;
+        n->tu_index = from.tu_index;
+        return n;
+    };
+    auto parameter = at(NodeKind::ParamDecl, *e);
+    if (!is_named_parameter(*e, current, st)) {
+        parameter->children.push_back(rules::take_type_id(std::move(e)));
+        return parameter;
+    }
+    const auto add = [&](NodePtr type, PunctuatorId by, const Node& from) {
+        auto outer = at(by == PunctuatorId::Star ? NodeKind::PointerType : NodeKind::ReferenceType, from);
+        if (by != PunctuatorId::Star) outer->punct_id = by;
+        outer->children.push_back(std::move(type));
+        return outer;
+    };
+    NodePtr type = add(std::move(e->children[0]), e->punct_id, *e);
+    NodePtr name = std::move(e->children[1]);
+    while (name->kind == NodeKind::UnaryOp) {
+        type = add(std::move(type), name->punct_id, *name);
+        NodePtr inner = std::move(name->children[0]);
+        name = std::move(inner);
+    }
+    parameter->children.push_back(std::move(type));
+    parameter->children.push_back(std::move(name));
+    return parameter;
+}
+
 // #2555 — `F<E&(E)>`, `F<E*(E)>`: the return type carries a ptr-operator,
 // so the slot folded as the bit-and / product of `E` and `(E)`.
 bool try_ptr_functype_template_arg(Node& op, Scope* current,
@@ -380,7 +428,7 @@ bool try_ptr_functype_template_arg(Node& op, Scope* current,
     }
     if (!names_type_only(*op.children[0], current, st)) return false;
     for (const NodePtr* e : params) {
-        if (!is_type_node(**e) && !names_type_only(**e, current, st)) return false;
+        if (!is_type_node(**e) && !names_type_only(**e, current, st) && !is_named_parameter(**e, current, st)) return false;
     }
     auto at = [](NodeKind kind, const Node& from) {
         auto n = std::make_unique<Node>();
@@ -394,11 +442,7 @@ bool try_ptr_functype_template_arg(Node& op, Scope* current,
                                            : NodeKind::ReferenceType, op);
     if (by != PunctuatorId::Star) ret->punct_id = by;
     auto list = at(NodeKind::ParamList, group);
-    for (NodePtr* e : params) {
-        auto pd = at(NodeKind::ParamDecl, **e);
-        pd->children.push_back(std::move(*e));
-        list->children.push_back(std::move(pd));
-    }
+    for (NodePtr* e : params) list->children.push_back(parameter_of_operand(std::move(*e), current, st));
     ret->children.push_back(std::move(op.children[0]));
     op.kind = NodeKind::FunctionType;
     op.punct_id = PunctuatorId::Invalid;
@@ -460,7 +504,8 @@ bool try_functype_template_arg(Node& call, Scope* current,
         }
     }
     for (const auto& c : args->children) {
-        if (c && !operand_names_type(is_expansion(*c) ? *c->children[0] : *c, current, st)) return false;
+        if (c && !operand_names_type(is_expansion(*c) ? *c->children[0] : *c, current, st)
+            && !is_named_parameter(*c, current, st)) return false;
     }
 
     // `CallExpr(Type, ArgList(A…))` -> `FunctionType(Type,
@@ -473,17 +518,33 @@ bool try_functype_template_arg(Node& call, Scope* current,
     args->kind = NodeKind::ParamList;
     for (auto& c : args->children) {
         if (!c) continue;
-        auto pd = std::make_unique<Node>();
-        pd->kind = NodeKind::ParamDecl;
-        pd->start_loc = c->start_loc;
-        pd->end_loc = c->end_loc;
-        pd->tu_index = c->tu_index;
-        pd->is_pack = is_expansion(*c);
-        pd->children.push_back(rules::take_type_id(std::move(pd->is_pack ? c->children[0] : c)));
+        const bool is_pack = is_expansion(*c);
+        NodePtr pd = parameter_of_operand(std::move(is_pack ? c->children[0] : c), current, st);
+        pd->is_pack = is_pack;
         c = std::move(pd);
     }
     semantics::adjust_function_type_parameters(call);
     return true;
+}
+
+// The parameters of a function type have names that are no part of it, `int(int& a)` is `int(int&)`,
+// unless its own `noexcept`, trailing return type or another parameter reads one.
+void drop_parameter_names(Node& type) {
+    if (type.kind == NodeKind::DecltypeExpr) return;
+    for (auto& c : type.children)
+        if (c) drop_parameter_names(*c);
+    if (type.kind != NodeKind::FunctionType || type.children.size() < 2 || !type.children[1]
+        || type.children[1]->kind != NodeKind::ParamList) return;
+    std::unordered_map<std::string_view, int> uses;
+    const auto count = [&](const auto& self, const Node& n) -> void {
+        if (n.kind == NodeKind::NameRef) ++uses[n.text];
+        for (const auto& c : n.children)
+            if (c) self(self, *c);
+    };
+    count(count, type);
+    for (auto& p : type.children[1]->children)
+        if (p && p->kind == NodeKind::ParamDecl && p->children.size() == 2 && p->children[1]
+            && p->children[1]->kind == NodeKind::NameRef && uses[p->children[1]->text] == 1) p->children.pop_back();
 }
 
 // `Val<42>::v` → {Val, v}: a member of a class template-id, looked up in the
@@ -563,6 +624,48 @@ bool names_type_parameter(const Node& name, Scope* current, const SymbolTable& s
     return d && d->kind == DeclKind::TemplateParam && d->ast_node && d->ast_node->kind == NodeKind::TemplateTypeParam;
 }
 
+// May the parameter `a* b` or `a& b` of a function type be the product or the bit-and of two values?
+bool may_be_product(const Node& parameter) {
+    if (parameter.kind != NodeKind::ParamDecl || parameter.is_pack || parameter.children.size() != 2
+        || !parameter.children[0] || !parameter.children[1]
+        || parameter.children[1]->kind != NodeKind::NameRef) return false;
+    const Node& type = *parameter.children[0];
+    return (type.kind == NodeKind::PointerType || type.kind == NodeKind::ReferenceType) && type.children.size() == 1
+        && type.children[0]
+        && (type.children[0]->kind == NodeKind::NameRef || type.children[0]->kind == NodeKind::QualifiedName);
+}
+
+// Is it one? What stands in front of the `*` names a value.
+bool is_product(const Node& parameter, Scope* current, const SymbolTable& st) {
+    if (!may_be_product(parameter)) return false;
+    const Node& name = *parameter.children[0]->children[0];
+    LookupRequest req;
+    req.path = path_of(name);
+    if (req.path.empty()) return false;
+    req.from_scope = current;
+    req.kind = LookupKind::Ordinary;
+    req.tu = name.tu_index;
+    apply_global_qualifier(st, name, req);
+    const LookupResult res = lookup(st, req);
+    return res.found_any() && !res.is_ambiguous && res.is_value_only();
+}
+
+// The operand that the parameter `p` of what is a call stands for.
+NodePtr operand_of_parameter(NodePtr p) {
+    if (!may_be_product(*p)) return std::move(p->children[0]);
+    Node& type = *p->children[0];
+    auto product = std::make_unique<Node>();
+    product->kind = NodeKind::BinaryOp;
+    product->start_loc = p->start_loc;
+    product->end_loc = p->end_loc;
+    product->tu_index = p->tu_index;
+    product->tu_order = p->tu_order;
+    product->punct_id = type.kind == NodeKind::PointerType ? PunctuatorId::Star : type.punct_id;
+    product->children.push_back(std::move(type.children[0]));
+    product->children.push_back(std::move(p->children[1]));
+    return product;
+}
+
 // `value_slot`: the parameter takes a value, so an operand that is not found,
 // `int(D<char>::v)` with `v` in a base of `D`, is one.
 bool try_functional_cast_template_arg(Node& arg, Scope* current,
@@ -582,6 +685,12 @@ bool try_functional_cast_template_arg(Node& arg, Scope* current,
     if (params.kind != NodeKind::ParamList || params.children.size() != 1
         || !params.children[0]) return false;
     Node& pd = *params.children[0];
+    if (is_product(pd, current, st)) {   // `int(a * b)`
+        ft->kind = NodeKind::CallExpr;
+        params.kind = NodeKind::ArgList;
+        params.children[0] = operand_of_parameter(std::move(params.children[0]));
+        return true;
+    }
     if (pd.kind != NodeKind::ParamDecl || pd.is_pack
         || pd.children.size() != 1 || !pd.children[0]) return false;
     // `P(int(N))`, `P(f())`: what the parentheses hold is a value. Read as a
@@ -644,7 +753,12 @@ bool try_call_template_arg(Node& arg, Scope* current, const SymbolTable& st) {
         || !ft->children[0] || !ft->children[1]
         || ft->children[1]->kind != NodeKind::ParamList) return false;
     Node& params = *ft->children[1];
+    bool has_product = false;
     for (const auto& p : params.children) {
+        if (p && may_be_product(*p)) {      // `f(a * b, c * d)`
+            has_product = has_product || is_product(*p, current, st);
+            continue;
+        }
         if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.size() != 1
             || !p->children[0]
             // `f(vt<int>)`: a specialization of a variable template.
@@ -681,13 +795,14 @@ bool try_call_template_arg(Node& arg, Scope* current, const SymbolTable& st) {
     req.tu = head.tu_index;
     apply_global_qualifier(st, head, req);
     const LookupResult res = lookup(st, req);
-    if (!res.found_any() || res.is_ambiguous || !res.is_function_only()) return false;
+    // A value among the operands makes `V(a * b, c * d)` with a class `V` an object.
+    if (!res.found_any() || res.is_ambiguous || !(has_product || res.is_function_only())) return false;
     // `Id<char>::f()`: a specialisation can declare a type of this name.
     for (const Declaration* d : res.candidates)
         if (through_template && specialization_may_declare_type(st, *d)) return false;
     ft->kind = NodeKind::CallExpr;
     params.kind = NodeKind::ArgList;
-    for (auto& p : params.children) p = NodePtr(std::move(p->children[0]));
+    for (auto& p : params.children) p = operand_of_parameter(std::move(p));
     return true;
 }
 
@@ -1760,7 +1875,15 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
             if (c) try_functype_template_arg(*c, here, st);
             if (c) try_array_type_template_arg(*c, here, st);
             if (c) try_subscript_template_arg(*c, here, st);
+            if (c) drop_parameter_names(*c);
         }
+    } else if (node.kind == NodeKind::TemplateTypeParam && node.children.size() > 1 && node.children.back()) {
+        try_functype_template_arg(*node.children.back(), here, st);
+        drop_parameter_names(*node.children.back());
+    } else if (node.kind == NodeKind::UsingAliasDecl && node.children.size() > 1 && node.children[1]) {
+        drop_parameter_names(*node.children[1]);
+    } else if (node.kind == NodeKind::TypedefDecl && !node.children.empty() && node.children[0]) {
+        drop_parameter_names(*node.children[0]);
     }
 
     for (std::size_t i = 0; i < node.children.size(); ++i) {

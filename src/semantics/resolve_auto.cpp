@@ -911,6 +911,10 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& operand,
         if (named->kind == NodeKind::NameRef && named->resolved_decl
             && named->resolved_decl->kind == DeclKind::Variable)
             inferred->punct_id = PunctuatorId::Amp;
+        // A function is an lvalue behind a `F&&` too ([expr.call]/13, [expr.static.cast]/1).
+        const Node* referent = inferred->children.empty() ? nullptr : inferred->children[0].get();
+        if (referent && ctx.st) referent = peel_type_alias_chain(referent, *ctx.st, ctx.scope, ctx.registry);
+        if (referent && referent->kind == NodeKind::FunctionType) inferred->punct_id = PunctuatorId::Amp;
         return inferred;
     }
     PunctuatorId spelling;
