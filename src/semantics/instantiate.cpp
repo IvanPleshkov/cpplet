@@ -6014,10 +6014,18 @@ void scan_for_requests(const Node& n,
         // #1176 / #1347 / #1493 pins below do for class templates: the
         // alias-template arm expands it.
         // The head of `H<int>::ptr<int>` carries no pin while `H<int>` is no
-        // instance; the class template it names declares the member.
-        if (member_alias_template_of_class_template(n, st)) {
+        // instance, and that of the member of the instance afterwards; the
+        // class template it names declares the member.
+        NodePtr unpinned;
+        if (n.children[0]->kind == NodeKind::QualifiedName && template_id_names_alias_template(n)) {
+            unpinned = deep_copy(n);
+            Node& head = *unpinned->children[0];
+            head.resolved_decl = head.children.back()->resolved_decl = nullptr;
+        }
+        const Node& member_id = unpinned ? *unpinned : n;
+        if (member_alias_template_of_class_template(member_id, st)) {
             const bool concrete = args_are_concrete(n);
-            if (NodePtr named = concrete ? expand_member_alias_template(n, st) : nullptr;
+            if (NodePtr named = concrete ? expand_member_alias_template(member_id, st) : nullptr;
                 named && expanded_storage && alias_depth < 32) {
                 const Node* expanded = named.get();
                 expanded_storage->push_back(std::move(named));

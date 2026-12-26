@@ -1,0 +1,77 @@
+// A class template that a member alias template names, `typename Traits<A>::template
+// rebind<U>`, is instantiated for the alias also when `Traits<A>` is an instance already
+// ([temp.inst]/2). The answer asked for the class only while `Traits<A>` was none, so
+// an object of the class had no layout.
+namespace lib {
+namespace detail {
+template <class A, class U> struct rebound { using type = U; };
+template <class A, class U> struct chained { using type = typename rebound<A, U*>::type; };
+}
+template <class A> struct Traits {
+    template <class U> using plain = typename detail::rebound<A, U>::type;
+    template <class U> using pointer = typename detail::chained<A, U>::type;
+    template <class U, class V = A> using second = typename detail::rebound<U, V>::type;
+};
+template <class A> struct Traits<A*> {
+    template <class U> using plain = typename detail::rebound<U, A>::type;
+};
+template <class A> struct Derived : Traits<A> {};
+template <class T> struct Node { T value; Node* next; };
+
+template <class T> struct List {
+    using node = Node<T>;
+    using made = typename Traits<T>::template plain<node>;
+    made first;
+};
+template <class T> struct Links {
+    using at = typename Traits<T>::template pointer<Node<T>>;
+    at to = nullptr;
+};
+template <class T> struct Other {
+    typename Traits<T*>::template plain<Node<T>> value;                 // `Node<T>` is not used there
+    typename Traits<Node<T>>::template second<char> node;
+};
+template <class T> struct Based {
+    typename Derived<T>::template plain<Node<T>> node;
+};
+}
+
+// What makes `Traits<T>` an instance first.
+template <class T> struct Uses {
+    lib::Traits<T> traits;
+    lib::Traits<T*> of_pointer;
+    lib::Traits<lib::Node<T>> of_node;
+    lib::Derived<T> derived;
+    T value;
+};
+
+template <class T> T sum(T a) {
+    lib::List<T> list;
+    list.first.value = a;
+    list.first.next = nullptr;
+    lib::Links<T> links;
+    links.to = &list.first;
+    lib::Other<T> other;
+    other.value = 5;
+    other.node.value = 7;
+    lib::Based<T> based;
+    based.node.value = 9;
+    return links.to->value + other.value + other.node.value + based.node.value;
+}
+
+template <template <class> class L> int through() {
+    L<short> l;
+    l.first.value = 4;
+    return l.first.value;
+}
+
+int main() {
+    Uses<int> ints{{}, {}, {}, {}, 1};
+    if (sum<int>(20) + ints.value != 42) return 50;
+    Uses<short> shorts{{}, {}, {}, {}, 2};
+    if (through<lib::List>() + shorts.value != 6) return 51;
+    lib::List<int> direct;
+    direct.first.value = 3;
+    if (direct.first.value != 3) return 52;
+    return 42;
+}
