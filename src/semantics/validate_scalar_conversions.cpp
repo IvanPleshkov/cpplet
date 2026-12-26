@@ -228,6 +228,9 @@ private:
         }
         if (const Node* const e = enumeration(*source, s)) {
             const Node* const other = enumeration(*target, to_scope);
+            // The body of a lambda is moved into its class, and an enumeration declared there is named from two places.
+            if (other && other->tu_index == e->tu_index && other->start_loc.line == e->start_loc.line
+                && other->start_loc.column == e->start_loc.column) return true;
             return !other && e->keyword_id != KeywordId::Class && e->keyword_id != KeywordId::Struct
                                && target->kind == NodeKind::BuiltinType;
         }

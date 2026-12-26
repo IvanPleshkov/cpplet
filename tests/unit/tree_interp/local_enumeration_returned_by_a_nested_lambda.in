@@ -1,0 +1,49 @@
+// [class.local], [expr.prim.lambda.closure] — an enumeration declared in the
+// body of a lambda is one type for the body and for a lambda in it that
+// returns it.
+namespace {
+int nested(int z) {
+    auto outer = [&](int x) {
+        enum Cat { kNone, kSome = 40 };
+        auto cat_of = [&](int y) -> Cat { return y ? kSome : kNone; };
+        const Cat c = x ? cat_of(x) : kNone;
+        Cat d = cat_of(0);
+        d = cat_of(x);
+        return c == kSome && d == kSome ? c + 2 : 1;
+    };
+    return outer(z);
+}
+int in_a_block(int z) {
+    auto outer = [&](int x) {
+        if (x) {
+            switch (x) {
+                case 1: {
+                    enum class Cat { kNone, kSome };
+                    auto cat_of = [&](int y) -> Cat { return y ? Cat::kSome : Cat::kNone; };
+                    const Cat c = cat_of(x);
+                    return c == Cat::kSome ? 42 : 1;
+                }
+            }
+        }
+        return 3;
+    };
+    return outer(z);
+}
+}  // namespace
+int plain() {
+    auto outer = [](int x) {
+        enum Cat { A, B };
+        auto g = [](int y) -> Cat { return y ? A : B; };
+        Cat c{g(x)};
+        const Cat& r = g(x);
+        return c == A && r == A ? 42 : 1;
+    };
+    return outer(1);
+}
+int main() {
+    if (nested(1) != 42) return 50;
+    if (nested(0) != 1) return 51;
+    if (in_a_block(1) != 42) return 52;
+    if (plain() != 42) return 53;
+    return 42;
+}
