@@ -15391,6 +15391,14 @@ NodePtr substitute_template_param_default(const Node& default_node,
     return std::move(sr.tree);
 }
 
+// `f<int>`, `&f<int>`: one function where the arguments say which.
+static bool names_template_id(const Node& e) {
+    const Node* x = &e;
+    while ((x->kind == NodeKind::ParenExpr || x->kind == NodeKind::UnaryOp) && x->children.size() == 1 && x->children[0])
+        x = x->children[0].get();
+    return x->kind == NodeKind::TemplateId;
+}
+
 bool deduce_template_args(const Node& template_decl,
                            const Node& call_args,
                            SymbolTable& st,
@@ -15899,6 +15907,11 @@ bool deduce_template_args(const Node& template_decl,
         // `*s.rbegin() != "zz"` lost its `operator==` and lowered to a
         // built-in Ne on the class value.
         NodePtr inferred = infer_operand_type(*call_args.children[i], st, scope);
+        // [temp.deduct.call]/6: with a function template among them, or several that fit, a
+        // non-deduced context.
+        bool with_template = false;
+        if (names_overload_set(*call_args.children[i], st, scope, &with_template)
+            && (!inferred || (with_template && !names_template_id(*call_args.children[i])))) continue;
         if (!inferred) return false;
         if (arg_type_is_void(inferred.get())) return false;
         bool arg_is_lvalue =

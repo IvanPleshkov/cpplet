@@ -10221,6 +10221,8 @@ int rank_template_candidate(const Declaration& cand,
 
         SubstitutionResult sub = substitute(pattern, out_mapping, out_pack_mapping, st.target_info());
         if (!sub.ok || !sub.tree) return kRankIncompat;
+        if (const int of_set = rank_function_set_argument(*args[arg_i], *sub.tree, st, param_scope, scope);
+            of_set == kRankExact || of_set == kRankIncompat) return of_set;
         // #1846 — the substituted parameter type is the type the
         // instance will have ([temp.deduct]/7): `typename tr<int*>::type`
         // is read through whichever specialisation `tr<int*>` selects.
@@ -25224,6 +25226,20 @@ const Declaration* deduce_from_target(const Declaration& cand,
         if (holds.undecided && waits && class_requests_waited_for() != waited_before) *waits = true;
         if (!holds.satisfied && !holds.undecided) return nullptr;
     }
+    if (target_ft && !registry) {
+        // What the arguments tell of the type is the target's: a return type that names no
+        // parameter was not compared.
+        const auto differs = [&](const Node& written, const Node& wanted) {
+            const SubstitutionResult made = substitute(written, mapping, pack_mapping, st.target_info());
+            return made.ok && made.tree && type_fully_read(made.tree.get()) && type_fully_read(&wanted)
+                && !type_contains_auto_anchor(*made.tree) && !same_type(*made.tree, wanted, st);
+        };
+        if (fr && tr && differs(*fr, *tr)) return nullptr;
+        for (std::size_t i = 0; i < fp.size(); ++i) if (differs(*fp[i], *tp[i])) return nullptr;
+        if (target_ft->is_noexcept && !wrapped->is_noexcept
+            && std::none_of(wrapped->children.begin(), wrapped->children.end(),
+                            [](const NodePtr& c) { return c && c->kind == NodeKind::NoexceptSpec; })) return nullptr;
+    }
     // A PROBE (overload resolution ranking an argument, no registry)
     // stops at "deduction succeeds": it must not file instances for
     // candidates that may lose.
@@ -25754,19 +25770,6 @@ struct NamesInInitializer {
         return w73_over_over::target_function_type(&type, st, scope, &registry) != nullptr;
     }
 
-    bool names_functions(Node& e) const {
-        const Node* const x = w73_over_over::function_name_operand(e);
-        const Node* const name = x && x->kind == NodeKind::TemplateId ? x->children[0].get() : x;
-        LookupRequest req;
-        if (name) req.path = callee_path(*name, st);
-        if (req.path.empty()) return false;
-        req.from_scope = const_cast<Scope*>(here ? here : &st.root());
-        req.kind = LookupKind::Ordinary;
-        req.tu = name->tu_index;
-        apply_global_qualifier(st, *name, req);
-        return lookup_declared_before(st, req, name->tu_order).is_function_only();
-    }
-
     void select(Node& init, const Node& type, const Scope* scope) const {
         const bool list = init.kind == NodeKind::InitList;
         if (!list && init.kind != NodeKind::ArgList) {
@@ -25841,7 +25844,7 @@ struct NamesInInitializer {
             if ((array && clause->kind != NodeKind::StringLit) || (cls && cls->introduced_scope)) {
                 // An object of a class for the whole part, or the first of its parts
                 // ([dcl.init.aggr]/14).
-                if (!names_functions(*clause) && !operand_provably_non_class(*clause, st, here, &registry)) {
+                if (!names_overload_set(*clause, st, here) && !operand_provably_non_class(*clause, st, here, &registry)) {
                     const NodePtr from = cls ? infer_operand_type(*clause, st, here, &registry) : nullptr;
                     const Declaration* const object = from
                         ? class_instance_for_type(strip_cv_ref(*from), st, here, &registry) : nullptr;
@@ -29530,6 +29533,23 @@ NodePtr type_of_named_specialization(const Node& tid, const Declaration* head, S
     NodePtr type;
     return deduce_from_target(*head, explicit_args, nullptr, st, nullptr, nullptr,
                               /*allow_deducible_pack=*/false, &type) ? std::move(type) : nullptr;
+}
+
+// See overload.h.
+bool names_overload_set(const Node& e, SymbolTable& st, const Scope* scope, bool* with_template) {
+    const Node* const x = w73_over_over::function_name_operand(const_cast<Node&>(e));
+    const Node* const name = x && x->kind == NodeKind::TemplateId ? x->children[0].get() : x;
+    LookupRequest req;
+    if (name) req.path = callee_path(*name, st);
+    if (req.path.empty()) return false;
+    req.from_scope = const_cast<Scope*>(scope ? scope : &st.root());
+    req.kind = LookupKind::Ordinary;
+    req.tu = name->tu_index;
+    apply_global_qualifier(st, *name, req);
+    const LookupResult found = lookup_declared_before(st, req, name->tu_order);
+    if (with_template) *with_template = std::any_of(found.candidates.begin(), found.candidates.end(),
+                                                    [](const Declaration* d) { return d && d->is_template; });
+    return found.is_function_only();
 }
 
 static const Declaration* object_call_template_winner(

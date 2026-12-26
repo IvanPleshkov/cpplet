@@ -1101,6 +1101,9 @@ bool expression_names_ill_formed_type(const Node& e, const SubstitutionMap& mapp
                                       const SubstitutionPackMap& pack_mapping,
                                       SymbolTable& st, const Scope* scope);
 
+// Is `e` the name `f`, `&f`, `f<int>` of one function or function template or of several?
+bool names_overload_set(const Node& e, SymbolTable& st, const Scope* scope, bool* with_template = nullptr);
+
 // #2150 — [temp.deduct]/5,8: an UNNAMED defaulted type parameter — or
 // the explicit argument given in its slot — is substituted with
 // `mapping`; true when the result is provably ill-formed

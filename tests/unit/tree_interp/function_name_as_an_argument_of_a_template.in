@@ -1,0 +1,80 @@
+// [temp.deduct.call]/6: an argument that names a function template or a set of functions
+// deduces nothing by itself when the set has a template; what the other arguments and the
+// explicit ones give decides, and then the parameter's type selects the function
+// ([over.over]). Returns 42; a failing check returns its number (50...).
+template <class T> int f(T) { return static_cast<int>(sizeof(T)); }
+template <class T> int f(T*) { return 60; }
+template <class T, class U> int two(T, U) { return static_cast<int>(sizeof(T) * 10 + sizeof(U)); }
+template <class T> T same(T t) { return t; }
+template <class T> int one(T) { return static_cast<int>(sizeof(T)) + 10; }
+
+int g(int) { return 6; }
+int g(long) { return 7; }
+int g(char*) { return 8; }
+
+template <class T> int call(int (*p)(T), T a) { return p(a); }
+template <class T> int only(int (*p)(T)) { return p(T(1)); }
+template <class T> int by_reference(int (&p)(T), T a) { return p(a); }
+template <class F> int value(F p) { return p(1); }
+template <class F> int pointer_to(F* p) { return p(1); }
+template <class T, class U> int last(T, U b, int (*p)(U)) { return p(b); }
+template <class... T> int pack(int (*p)(T...), T... a) { return p(a...); }
+template <class R, class A> R result(R (*p)(A), A a) { return p(a); }
+
+// The other candidates of a call.
+template <class T> int among(int (*p)(T), T a) { return p(a); }
+int among(char*, long) { return 1; }
+int among(...) { return 2; }
+
+template <class T> int shape(int (*p)(T), T a) { return p(a); }
+template <class T> int shape(int (*)(T, T), T) { return 1; }
+template <class T> int shape(T*, long) { return 2; }
+
+// The return type is of the target's too.
+template <class T> int returns(char (*)(T), T) { return 1; }
+template <class T> int returns(int (*p)(T), T a) { return p(a); }
+template <class T> int returns_first(int (*p)(T), T a) { return p(a); }
+template <class T> int returns_first(char (*)(T), T) { return 1; }
+
+template <class T> struct Class {
+    template <class U> int call(int (*p)(T, U), U u) { return p(T(1), u); }
+};
+template <class T> struct Holds { int (*p)(T); };
+template <class T> int held(Holds<T> h, T a) { return h.p(a); }
+
+struct Members {
+    template <class T> static int s(T) { return static_cast<int>(sizeof(T)) + 20; }
+    template <class T> int m(T) { return static_cast<int>(sizeof(T)) + 30; }
+};
+template <class T> int member(int (Members::*p)(T), T a) { return (Members().*p)(a); }
+
+template <class T> int inside(T t) { return call(f, t) + call(&f, t); }
+
+int main() {
+    if (call(f, 1LL) != 8) return 50;
+    if (call(f, 'a') != 1) return 51;
+    if (call(&f, 1) != 4) return 52;
+    int i = 0;
+    if (call(f, &i) != 60) return 53;
+    if (only<long long>(f) != 8) return 54;
+    if (only(one<short>) != 12) return 55;
+    if (by_reference(f, 1LL) != 8) return 56;
+    if (value(one<char>) != 11 || value(&one<short>) != 12) return 57;
+    if (value<int (*)(long long)>(f) != 8) return 58;
+    if (pointer_to<int(short)>(f) != 2) return 59;
+    if (last(1, 'a', f) != 1 || last('a', 1, &f) != 4) return 60;
+    if (pack(two, 1, 'a') != 41) return 61;
+    if (result<int>(same, 7) != 7) return 62;
+    if (among(f, 1LL) != 8) return 63;
+    if (shape(f, 'a') != 1) return 64;
+    if (returns(f, 1) != 4 || returns_first(f, 'a') != 1) return 65;
+    if (call(g, 1L) != 7 || call(g, 1) != 6) return 66;
+    if (only<long>(g) != 7) return 67;
+    if (Class<int>().call(two, 'a') != 41) return 68;
+    if (held({f}, 1LL) != 8) return 69;
+    if (call(Members::s, 'a') != 21 || call(&Members::s, 1) != 24) return 70;
+    if (member(&Members::m, 'a') != 31) return 71;
+    if (inside('a') != 2 || inside(1) != 8) return 72;
+    if (!noexcept(sizeof(call(f, 1))) || sizeof(call(f, 1)) != sizeof(int)) return 73;
+    return 42;
+}
