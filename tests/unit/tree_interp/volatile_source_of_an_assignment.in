@@ -1,0 +1,30 @@
+// [dcl.init.ref]/4: `const M&` and `M&&` do not bind a volatile object, so an implicit assignment or constructor takes none.
+struct Plain { int v; };
+struct M { M(); M(const M&); M& operator=(const M&); };
+struct Holder { M m; };
+struct Fast { Fast(); Fast(volatile Fast&); Fast& operator=(volatile Fast&); };
+struct Any { Any(); Any(const volatile Any&); Any& operator=(const volatile Any&); };
+struct Both { Both& operator=(const Both&); void operator=(volatile Both&) = delete; };
+struct Value { Value(); Value(const Value&); Value& operator=(Value); };
+struct NotOfVolatile { NotOfVolatile& operator=(int); operator int() const; };
+struct Conv { Conv& operator=(int); operator int() const volatile; };
+template <class T> T&& dv();
+template <class To, class From> concept Assigns = requires { dv<To>() = dv<From>(); };
+
+static_assert(!__is_assignable(Plain&, volatile Plain&) && !__is_assignable(Plain&, volatile Plain));
+static_assert(!__is_assignable(Plain&, const volatile Plain&) && !__is_trivially_assignable(Plain&, volatile Plain&));
+static_assert(!__is_nothrow_assignable(Plain&, volatile Plain&));
+static_assert(!__is_assignable(M&, volatile M&) && !__is_assignable(Holder&, volatile Holder&));
+static_assert(__is_assignable(Fast&, volatile Fast&) && __is_assignable(Fast&, Fast&) && !__is_assignable(Fast&, const Fast&));
+static_assert(!__is_assignable(Fast&, Fast) && !__is_assignable(Fast&, volatile Fast));
+static_assert(__is_assignable(Any&, volatile Any&) && __is_assignable(Any&, const volatile Any&) && !__is_assignable(Any&, volatile Any));
+static_assert(!__is_assignable(Both&, volatile Both&) && __is_assignable(Both&, const Both&) && !__is_assignable(Both&, Both&));
+static_assert(!__is_assignable(Value&, volatile Value&) && __is_assignable(Value&, const Value&));
+static_assert(__is_assignable(Conv&, volatile Conv&) && !__is_assignable(NotOfVolatile&, volatile NotOfVolatile&));
+static_assert(!__is_assignable(Conv&, volatile NotOfVolatile&) && __is_assignable(NotOfVolatile&, volatile Conv&));
+static_assert(__is_assignable(Plain&, Plain&) && __is_assignable(Plain&, const Plain&) && __is_assignable(Plain&, Plain));
+static_assert(__is_constructible(Fast, volatile Fast&) && !__is_constructible(M, volatile M&) && __is_constructible(Any, volatile Any&));
+static_assert(!Assigns<Plain&, volatile Plain&> && !Assigns<M&, volatile M&> && !Assigns<Holder&, volatile Holder&>);
+static_assert(Assigns<Fast&, volatile Fast&> && Assigns<Any&, volatile Any&> && Assigns<Plain&, const Plain&>);
+
+int main() { return 42; }

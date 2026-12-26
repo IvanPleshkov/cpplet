@@ -2457,6 +2457,7 @@ ProbeRefShape probe_ref_shape(const Node& t) {
 // cannot make on unwrapped types.
 int probe_bind_score(const ProbeRefShape& p, const ProbeRefShape& a) {
     const bool arg_is_lvalue = a.is_ref && !a.is_rvalue_ref;
+    if (p.is_ref && a.is_volatile && !p.is_volatile) return -1;   // [dcl.init.ref]/4
     if (p.is_ref && p.is_rvalue_ref) {
         // `T&&` takes rvalues, and not a const one unless it says so.
         if (arg_is_lvalue) return -1;
@@ -27602,6 +27603,7 @@ struct ProbeCandidates {
         }
     }
     bool has_usable() const { return best_usable != kProbeNoMatch; }
+    bool none() const { return best_usable == kProbeNoMatch && best_deleted == kProbeNoMatch; }
     bool deleted_wins() const {
         if (best_deleted == kProbeNoMatch) return false;
         return best_deleted < best_usable
@@ -29282,7 +29284,9 @@ bool probe_assign(const Node& target_type,
         const Declaration* from_cls =
             class_decl_for_type(*u, st, at, st.instance_registry());
         const bool src_lvalue = src_shape.is_ref && !src_shape.is_rvalue_ref;
-        return user_conversion_exists(*u, from_cls, *t, to_cls, st, at,
+        const Node& given = src_shape.is_volatile && source_type.kind == NodeKind::ReferenceType
+            && !source_type.children.empty() ? *source_type.children[0] : src_shape.is_volatile ? source_type : *u;
+        return user_conversion_exists(given, from_cls, *t, to_cls, st, at,
                                       src_lvalue, src_shape.is_const,
                                       /*to_lvalue_ref=*/false);
     };
@@ -29448,6 +29452,11 @@ bool probe_assign(const Node& target_type,
                     // move assignment is noexcept.
                     bool ok = !require_trivial || trivial_operator(*op);
                     bool op_undecided = false;
+                    // `operator=(C)` has a copy of the operand made.
+                    if (ok && !deleted && !probe_ref_shape(*pt).is_ref) {
+                        if (!same_cls_source) same_cls_source = probe_argument_expression(source_type);
+                        ok = parameter_initialised(*pt, op->owning_scope, *same_cls_source, st, scope) != false;
+                    }
                     // #2955 — one defaulted without a noexcept-specifier
                     // has the implicit exception specification.
                     if (ok && require_nothrow && !deleted
@@ -29469,8 +29478,8 @@ bool probe_assign(const Node& target_type,
                 add_implicit(same_cls, bc < 0 ? -1 : kRankExact + bc,
                              bm < 0 ? -1 : kRankExact + bm);
             }
-            if (!settle(same_cls)) return false;
-            return probe_selected_ok(same_cls, rank_assign, undecided);
+            // Where none binds the source, `operator=(int)` may take what a conversion function gives.
+            if (!same_cls.none()) return settle(same_cls) && probe_selected_ok(same_cls, rank_assign, undecided);
         }
     }
 
@@ -29624,7 +29633,7 @@ bool probe_assign(const Node& target_type,
             const bool to_lref = ps.is_ref && !ps.is_rvalue_ref && !ps.is_const;
             const Declaration* via = nullptr;
             bool conv_undecided = false;
-            if (!user_conversion_exists(*u, from_cls, *dst, to_cls, st, at,
+            if (!user_conversion_exists(src_shape.is_volatile ? given : *u, from_cls, *dst, to_cls, st, at,
                                         src_shape.is_ref && !src_shape.is_rvalue_ref,
                                         src_shape.is_const, to_lref,
                                         /*allow_explicit=*/false, &via,
@@ -36425,7 +36434,7 @@ bool assignment_provably_ill_formed(SymbolTable& st, const Node& e, const Scope*
     const Declaration* from = class_of(*source);
     if (to && from && !(to->ast_node && to->ast_node->kind == NodeKind::EnumDecl)
         && (to == from || is_derived_from(from, to))
-        && !probe_ref_shape(*target).is_const) return false;
+        && !probe_ref_shape(*target).is_const && !probe_ref_shape(*source).is_volatile) return false;
     bool undecided = false;
     return !can_assign_type(*target, *source, st, scope, false, false, &undecided) && !undecided;
 }
