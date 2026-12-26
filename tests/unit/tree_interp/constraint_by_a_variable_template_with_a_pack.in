@@ -1,0 +1,40 @@
+// A `requires` that names a variable template whose value is another one with
+// the parameters of a pack (`inv<T...> = iv<T..., int>`), or a choice between
+// two such: the first step gave `iv<int*, int>`, no value, and beside another
+// constraint the answer of `__is_constructible` stayed open.
+template <class... Q> constexpr bool iv = sizeof...(Q) == 2;
+template <class... Q> constexpr bool longer = sizeof...(Q) > 2;
+template <class T> constexpr bool fn = false;
+template <class R, class... A> constexpr bool fn<R(A...)> = true;
+template <bool More, class... A> struct Base {
+    template <class... T> static constexpr bool inv = iv<T..., A...>;
+    template <class... T> static constexpr bool chosen = More ? longer<T..., A...> : iv<T..., A...>;
+};
+template <class... A> struct One : Base<false, A...> {
+    template <class F> requires (fn<F> && Base<false, A...>::template inv<F>) One(F*) {}
+};
+template <bool More, class... A> struct Two : Base<More, A...> {
+    using B = Base<More, A...>;
+    template <class F> requires (fn<F> && B::template chosen<F>) Two(F*) {}
+};
+template <class... T> constexpr bool inv = iv<T..., int>;
+struct Free { template <class F> requires (fn<F> && inv<F>) Free(F*) {} };
+struct Turned { template <class F> requires (inv<F> && fn<F>) Turned(F*) {} };
+using F = int(int);
+static_assert(__is_constructible(One<int>, F*) && !__is_constructible(One<int>, int*));
+static_assert(!__is_constructible(One<int, int>, F*) && !__is_constructible(One<>, F*));
+static_assert(__is_constructible(Two<false, int>, F*) && !__is_constructible(Two<false, int, int>, F*));
+static_assert(!__is_constructible(Two<true, int>, F*) && __is_constructible(Two<true, int, int>, F*));
+static_assert(__is_constructible(Free, F*) && !__is_constructible(Free, int*));
+static_assert(__is_constructible(Turned, F*) && !__is_constructible(Turned, int*));
+int f(int k) { return k; }
+int taken(One<int>) { return 1; }
+int taken(...) { return 2; }
+int main() {
+    if (taken(&f) != 1) return 50;
+    int k = 0;
+    if (taken(&k) != 2) return 51;
+    Two<true, int, int> t(&f);
+    (void)t;
+    return 42;
+}
