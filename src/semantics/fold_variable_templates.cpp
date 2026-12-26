@@ -5554,9 +5554,11 @@ NodePtr try_inline_class_member(
                 if (!next) break;
                 named = std::move(next);
                 found = true;
-                if (named->kind != NodeKind::TemplateId)
+                // `std::milli`. What `If<bool(T::value), A, B>::type` names is asked for in the
+                // next step, with the value.
+                if (named->kind != NodeKind::TemplateId && !names_template_id(*named))
                     if (const Node* const target = canonical::peel_alias_target(*named))
-                        named = deep_copy(*target);   // `std::milli`
+                        named = deep_copy(*target);
             }
             if (found && named->kind == NodeKind::NameRef) {
                 auto member = std::make_unique<Node>();
@@ -6489,7 +6491,9 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
         named.end_loc = leaf->end_loc = loc_from.end_loc;
         named.children.push_back(deep_copy(head));
         named.children.push_back(std::move(leaf));
-        return reduce_member_alias_for_key(named, *maps.st);
+        const long guesses = undecided_alias_pick_count();
+        NodePtr type = reduce_member_alias_for_key(named, *maps.st);
+        return undecided_alias_pick_count() == guesses ? std::move(type) : nullptr;
     }
     SubstitutionMap mapping;
     // #736 — a VARIADIC partial specialisation (`Id<L<Ts...>>`) binds

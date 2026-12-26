@@ -1,0 +1,37 @@
+// [temp.spec.partial.match]: which class `If<T::value, A, B>::type` names depends on the value
+// that `T` inherits, also where a constant is read through the alias, `Kind<X>::type::value`.
+template <bool B, class T, class F> struct If { using type = T; };
+template <class T, class F> struct If<false, T, F> { using type = F; };
+template <int N> struct Num { static constexpr int value = N; };
+template <bool V> struct Bool { static constexpr bool value = V; };
+
+template <class T> struct Never : Bool<false> {};
+template <class T> struct Always : Bool<true> {};
+template <class T> struct IsPointer : Bool<false> {};
+template <class T> struct IsPointer<T*> : Bool<true> {};
+
+template <class T> struct Kind { using type = typename If<T::value, Num<1>, Num<2>>::type; };
+template <class T> struct KindOf { using type = typename If<IsPointer<T>::value, Num<3>, Num<4>>::type; };
+template <class T> struct Outer { typedef typename Kind<T>::type kind; };
+template <class T> constexpr int kind_v = Kind<T>::type::value;
+template <class T> struct Member { static constexpr int value = KindOf<T>::type::value; };
+template <int N = Kind<Never<char>>::type::value> int by_default() { return N; }
+template <int N> int argument() { return N; }
+template <class T> int in_template() { return Kind<T>::type::value * 10 + KindOf<T>::type::value; }
+
+static_assert(Kind<Never<int>>::type::value == 2);
+static_assert(KindOf<int>::type::value == 4);
+static_assert(Outer<Never<int>>::kind::value == 2);
+
+int main() {
+    if (Kind<Never<int>>::type::value != 2) return 50;
+    if (Kind<Always<int>>::type::value != 1) return 51;
+    if (KindOf<int>::type::value != 4 || KindOf<int*>::type::value != 3) return 52;
+    if (Outer<Never<int>>::kind::value != 2) return 53;
+    if (kind_v<Never<long>> != 2 || kind_v<Always<long>> != 1) return 54;
+    if (Member<long>::value != 4 || Member<long*>::value != 3) return 55;
+    if (by_default() != 2) return 56;
+    if (argument<Kind<Never<long>>::type::value>() != 2) return 57;
+    if (in_template<Never<int>>() != 24 || in_template<Always<int>>() != 14) return 58;
+    return 42;
+}
