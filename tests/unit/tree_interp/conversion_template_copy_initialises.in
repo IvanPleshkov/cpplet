@@ -1,0 +1,72 @@
+// #2449: a conversion function TEMPLATE takes part wherever a value is
+// copy-initialised, with its argument deduced from the type that is wanted
+// ([temp.deduct.conv]). `const char* s = x;` left `s` null, silently.
+template <class T> struct P {
+    const char* p;
+    template <class U> operator const U*() const { return p; }
+};
+int first(const char* s) { return s[0]; }
+const char* given() { return P<int>{"*m"}; }
+
+struct Number {
+    int n;
+    template <class U> operator U() const { return static_cast<U>(n); }
+};
+struct Wrapped { int v; };
+struct Maker {
+    int n;
+    template <class U> operator U() const { return U{n}; }
+};
+
+struct Both {
+    int* n;
+    template <class U> operator U*() const { return n; }
+    template <class U> operator U&() const { return *n; }
+};
+
+struct Explicit {
+    template <class U> explicit operator U*() const { return nullptr; }
+    template <class U> operator const U*() const { static U u = 42; return &u; }
+};
+
+int main() {
+    P<int> x{"tm"};
+    const char* s = x;
+    if (s == nullptr || s[0] != 't') return 50;
+    const char* t = P<int>{"tm"};
+    if (t[1] != 'm') return 51;
+    if (first(P<int>{"*m"}) != 42 || *given() != 42) return 52;
+
+    s = P<int>{"*m"};
+    const char* u(P<int>{"*m"});
+    const char* v{P<int>{"*m"}};
+    const char* w = true ? P<int>{"*m"} : s;
+    if (*s != 42 || *u != 42 || *v != 42 || *w != 42) return 53;
+
+    Number n{42};
+    int i = n;
+    long l = n;
+    double d = n;
+    char c = n;
+    if (i != 42 || l != 42 || d != 42.0 || c != 42) return 54;
+
+    Maker m{42};
+    Wrapped a = m;
+    Wrapped b = static_cast<Wrapped>(m);
+    Wrapped e(m);
+    if (a.v != 42 || b.v != 42 || e.v != 42) return 55;
+
+    int k = 42;
+    Both both{&k};
+    int* q = both;
+    int& r = both;
+    r = 41;
+    if (*q != 41 || k != 41) return 56;
+
+    // An explicit one only where it is asked for.
+    Explicit ex;
+    const int* f = ex;
+    int* g = static_cast<int*>(ex);
+    if (g != nullptr) return 57;
+    return *f;
+}
