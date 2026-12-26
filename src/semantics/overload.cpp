@@ -4046,23 +4046,15 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
                 // before, the guard read the pair as Unknown and the
                 // ranker fell back to `const X&`. Only where the
                 // argument's whole base graph is READ (no unresolved
-                // base anywhere) and both sides are plain class names:
-                // a specialisation's bases may be spelled through
-                // template arguments `is_derived_from` does not follow.
-                if (x->kind != NodeKind::TemplateId
-                    && y->kind != NodeKind::TemplateId
-                    && class_bases_fully_read(xc)
-                    && xc->ast_node && yc->ast_node
-                    && xc->ast_node->kind == NodeKind::ClassDecl
-                    && yc->ast_node->kind == NodeKind::ClassDecl) {
-                    return Rel::Unrelated;
-                }
-                // Two instances, `W<long>` and `W<int>`.
-                const auto instance = [&](const Node& t, const Declaration* d, const Scope* at) {
-                    return t.kind == NodeKind::TemplateId && !d->is_template
-                        && class_instance_for_type(t, st, at, st.instance_registry()) == d;
+                // base anywhere) and each side is a plain class name or
+                // an instance that is made, `W<int>`.
+                const auto is_read = [&](const Node& t, const Declaration* d, const Scope* at) {
+                    return t.kind == NodeKind::TemplateId
+                        ? !d->is_template && class_instance_for_type(t, st, at, st.instance_registry()) == d
+                        : !d->is_template && !d->template_decl_node   // not `W` for `W<int>` within `W`
+                            && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl;
                 };
-                if (instance(*x, xc, scope) && instance(*y, yc, param_scope ? param_scope : scope)
+                if (is_read(*x, xc, scope) && is_read(*y, yc, param_scope ? param_scope : scope)
                     && class_bases_fully_read(xc)) return Rel::Unrelated;
             }
             // Nor is `W<int>` related to a class that is no `W` and has no base that is one.
@@ -4353,11 +4345,13 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
             // ([over.match.funcs]/4, [dcl.init.ref]/5.4.4 on the ctor's
             // own parameter). Viable only when a conversion that TAKES
             // this lvalue (and its cv) is provable; otherwise the
-            // historical answer stands.
+            // historical answer stands. It stands too for the argument of a
+            // constructor that converts already ([over.best.ics.general]/4):
+            // asked there, `P(P&&)` would ask itself.
             if (rb() == RefBinding::Unknown
-                && !udc_takes_source(arg_type, arg_cv, pointee,
-                                     /*src_lvalue=*/true, st, scope,
-                                     param_scope)) {
+                && (!allow_udc || !udc_takes_source(arg_type, arg_cv, pointee,
+                                                    /*src_lvalue=*/true, st, scope,
+                                                    param_scope))) {
                 break;
             }
             return via_temporary(temp_why, rank);

@@ -1,0 +1,29 @@
+// [dcl.init.ref]/5: an instance of a class template and a class that is no
+// instance are not reference-related. `W<int>` with `operator D()` makes an
+// rvalue, which `C&` does not take.
+struct C { int c = 0; };
+struct D : C {};
+template <class T> struct W { operator T() const { return T(); } };
+template <class T> struct ToD { operator D() const { return D(); } };
+W<D> w;
+ToD<int> t;
+int f(...) { return 3; }
+int f(C&) { return 4; }
+int g(...) { return 3; }
+int g(D&) { return 4; }
+int h(int, ...) { return 1; }
+int h(...) { return 3; }
+int h(C&, C&&) { return 4; }
+int k(...) { return 3; }
+int k(const C&) { return 4; }
+
+int main() {
+    if (f(t) != 3) return 50;
+    if (g(w) != 3) return 51;
+    if (f(w) != 3) return 52;
+    if (h(w, C{}) != 3) return 53;
+    if (k(w) != 4 || k(t) != 4) return 54;
+    D d;
+    if (f(d) != 4 || g(d) != 4) return 55;
+    return 42;
+}

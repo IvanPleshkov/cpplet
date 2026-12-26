@@ -1,0 +1,36 @@
+// [temp.local]/1: in `S<int>` the name `S` is `S<int>`. An lvalue of it does not
+// bind to `S&&`, and `S(S&&)` is no conversion from it.
+template <class T> struct S {
+    int n = 1;
+    S() {}
+    S(S&&) : n(2) {}
+    S(const S&) : n(3) {}
+    int take(S&&) { return 4; }
+    int take(const S&) { return 5; }
+    int by_value(int, S x) { return x.n; }
+    int lvalue() { S other; return take(other); }
+    int rvalue() { return take(S()); }
+    int moved() { S other; return take(static_cast<S&&>(other)); }
+    int copied() { S other; return by_value(0, other); }
+    int self() { return take(*this) * 10 + take(static_cast<S<T>&&>(*this)); }
+    int by_a_friend() { S other; return f(other) * 10 + f(S()); }
+    friend int f(S&&) { return 1; }
+    friend int f(const S&) { return 2; }
+};
+struct Plain { int n = 1; Plain() {} Plain(Plain&&) : n(2) {} Plain(const S<int>& s) : n(s.n + 3) {} };
+int g(Plain&& p) { return p.n; }
+int g(...) { return 0; }
+template <class A, class B> concept Takes = requires(A a, B& b) { a.take(b); };
+
+int main() {
+    S<int> s, t;
+    if (s.lvalue() != 5) return 50;
+    if (s.rvalue() != 4 || s.moved() != 4) return 51;
+    if (s.copied() != 3) return 52;
+    if (s.self() != 54) return 53;
+    if (s.by_a_friend() != 21 || f(t) != 2) return 54;
+    if (s.take(t) != 5 || s.take(S<int>()) != 4) return 55;
+    if (!Takes<S<int>, S<int>> || Takes<S<int>, S<long>>) return 56;
+    if (g(s) != 4) return 57;
+    return 42;
+}
