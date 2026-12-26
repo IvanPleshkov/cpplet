@@ -31639,7 +31639,11 @@ ConvertedObject converted_object(const Node& target, const Declaration& cls, con
             case ConstructorRival::None: break;
             }
         } else if (copy_init) {
-            if (!of && !names_scalar_type(p0, st, ctor->owning_scope, /*enums=*/true)) return {};
+            // An array, a function and `std::nullptr_t` are no classes either.
+            const Node* const bare = list_type_core(p0, st, ctor->owning_scope, registry);
+            if (!of && !(bare && (bare->kind == NodeKind::ArrayType || bare->kind == NodeKind::FunctionType
+                                  || names_nullptr_type(*bare, st, ctor->owning_scope)))
+                && !names_scalar_type(p0, st, ctor->owning_scope, /*enums=*/true)) return {};
         } else {
             bool waits = false;
             rival |= can_construct_type(*p0, {&argument}, st, ctor->owning_scope, false, false, /*copy_init=*/true, &waits);

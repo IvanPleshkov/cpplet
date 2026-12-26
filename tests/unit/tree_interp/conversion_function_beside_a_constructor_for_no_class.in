@@ -1,0 +1,44 @@
+// [over.best.ics.general]/4, [over.match.copy]: in copy-initialization a constructor whose parameter is no class cannot
+// take an object of another class, so the conversion function of the object makes the result.
+#include <coroutine>
+#include <type_traits>
+struct Null { int n; Null() : n(0) {} Null(decltype(nullptr)) : n(1) {} };
+struct NullRef { int n; NullRef() : n(0) {} NullRef(const decltype(nullptr)&) : n(1) {} };
+struct Array { int n; Array() : n(0) {} Array(int (&)[3]) : n(1) {} };
+struct Text { int n; Text() : n(0) {} Text(const char (&)[3]) : n(1) {} };
+struct Function { int n; Function() : n(0) {} Function(void (&)()) : n(1) {} };
+using Row = int (&)[3];
+using Nothing = std::nullptr_t;
+struct Alias { int n; Alias() : n(0) {} Alias(Row) : n(1) {} Alias(Nothing) : n(2) {} };
+template <class T> struct From { operator T() const { T t; t.n = 42; return t; } };
+template <class T> struct Changing { operator T() { T t; t.n = 42; return t; } };
+struct Other {};
+template <class T> int take(T t) { return t.n; }
+template <class T> int refer(const T& t) { return t.n; }
+template <class T> concept Taken = requires(From<T> f, int (&g)(T)) { g(f); };
+template <class T> int all() {
+    using F = From<T>;
+    if (!std::is_convertible_v<F, T> || !std::is_convertible_v<const F&, T> || !std::is_convertible_v<F, const T&>) return 1;
+    if (!std::is_constructible_v<T, F> || !Taken<T>) return 2;
+    if (std::is_convertible_v<const Changing<T>, T> || !std::is_convertible_v<Changing<T>, T>) return 3;
+    if (std::is_convertible_v<Other, T> || std::is_convertible_v<F, T&>) return 4;
+    F f;
+    T t = f;
+    T u(f);
+    if (t.n != 42 || u.n != 42 || take<T>(f) != 42 || refer<T>(f) != 42) return 5;
+    return 0;
+}
+struct Promise {};
+int main() {
+    if (int r = all<Null>()) return 50 + r;
+    if (int r = all<NullRef>()) return 55 + r;
+    if (int r = all<Array>()) return 60 + r;
+    if (int r = all<Text>()) return 65 + r;
+    if (int r = all<Function>()) return 70 + r;
+    if (int r = all<Alias>()) return 75 + r;
+    if (!std::is_convertible_v<std::coroutine_handle<Promise>, std::coroutine_handle<>>) return 81;
+    if (std::is_convertible_v<std::coroutine_handle<>, std::coroutine_handle<Promise>>) return 82;
+    if (!std::is_convertible_v<std::nullptr_t, Null> || !std::is_convertible_v<int (&)[3], Array>
+        || std::is_convertible_v<int (&)[4], Array> || !std::is_convertible_v<const char (&)[3], Text>) return 83;
+    return 42;
+}
