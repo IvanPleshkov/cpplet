@@ -1,0 +1,95 @@
+// `template <class T> int b::f(T) {...}` defines the template that the namespace `b` declares.
+template <class T> int homonym(T) { return 90; }
+template <class T> struct E { int v = 1; };
+template <bool, class T> struct If {};
+template <class T> struct If<true, T> { using type = T; };
+int seen(int) { return 7; }
+int inner(int) { return 1; }
+
+namespace b {
+template <class T> struct E { int v = 2; };
+template <class T> int homonym(T);
+template <class T> int with_default(T a, int n = 3);
+template <class T = long> int default_type();
+template <class T> ::E<T> outer_result(T);
+template <class T> E<T> inner_result(T);
+template <class T> int parameter(E<T>);
+template <class T> int parameter(T*);
+template <class T> typename If<(sizeof(T) > 2), int>::type sfinae(T);
+template <class T> typename If<(sizeof(T) <= 2), int>::type sfinae(T);
+template <class T> requires (sizeof(T) > 2) int constrained(T);
+template <class T> requires (sizeof(T) <= 2) int constrained(T);
+template <class T> int body(T);
+template <class T> int body(T);   // once more
+template <class T, class... U> constexpr int pack(T, U...);
+template <template <class> class C> int of_template(C<int>);
+template <class T> int specialized(T);
+int abbreviated(auto);
+template <class T> auto deduced(T);
+template <class T> int before(T n);
+struct X { int v; };
+template <class T> int operator+(X, T);
+template <class T> int with_friend(T);
+class Y {
+    template <class T> friend int with_friend(T);
+    int v = 6;
+};
+int inner(long) { return 2; }
+int x = before(3);
+struct C { template <class T> int parameter(T*); };
+}  // namespace b
+namespace a {
+namespace n { template <class T> int nested(T); }
+template <class T> int n::nested(T t) { return t + 1; }
+}  // namespace a
+namespace c = b;
+
+template <class T> int b::homonym(T) { return 3; }
+template <class T> int b::with_default(T a, int n) { return a + n; }
+template <class T> int b::default_type() { return sizeof(T); }
+template <class T> E<T> b::outer_result(T) { return {}; }
+template <class T> b::E<T> b::inner_result(T) { return {}; }
+template <class T> int b::parameter(T* p) { return *p; }
+template <class T> int b::parameter(b::E<T> e) { return e.v; }
+template <class U> typename If<(sizeof(U) <= 2), int>::type b::sfinae(U) { return 2; }
+template <class U> typename If<(sizeof(U) > 2), int>::type b::sfinae(U) { return 1; }
+template <class T> requires (sizeof(T) <= 2) int b::constrained(T) { return 2; }
+template <class T> requires (sizeof(T) > 2) int b::constrained(T) { return 1; }
+template <class T> int b::body(T) { return seen(1) * 10 + inner(1); }
+namespace b { int seen(int) { return 9; } }
+template <class T, class... U> constexpr int b::pack(T t, U... u) { return (t + ... + u); }
+static_assert(b::pack(1, 2, 3) == 6);
+template <template <class> class D> int b::of_template(D<int> d) { return d.v; }
+template <> int b::specialized<char>(char) { return 5; }
+template <class T> int c::specialized(T t) { return t + 1; }
+int b::abbreviated(auto t) { return t + 1; }
+template <class T> auto b::deduced(T t) { return t + 1; }
+template <class T> int b::before(T n) { return n * 2; }
+template <class T> int b::operator+(X l, T t) { return l.v + t; }
+template <class T> int b::with_friend(T n) { return b::Y().v + n; }
+template <class T> int b::C::parameter(T*) { return 8; }
+
+int main() {
+    int i = 5;
+    if (b::homonym(1) != 3 || homonym(1) != 90) return 50;
+    if (b::homonym<int>(1) != 3 || ::homonym<int>(1) != 90) return 51;
+    if (b::with_default(1) != 4 || b::with_default(1, 1) != 2) return 52;
+    if (b::default_type<>() != sizeof(long) || b::default_type<char>() != 1) return 53;
+    if (b::outer_result(1).v != 1 || b::inner_result(1).v != 2) return 54;
+    if (b::parameter(b::E<int>()) != 2 || b::parameter(&i) != 5) return 55;
+    if (b::sfinae(1) != 1 || b::sfinae('a') != 2) return 56;
+    if (b::constrained(1) != 1 || b::constrained('a') != 2) return 57;
+    if (b::body(1) != 72) return 58;
+    if (b::pack(1, 2, i) != 8) return 59;
+    if (b::of_template(b::E<int>()) != 2) return 60;
+    if (b::specialized('a') != 5 || b::specialized(1) != 2) return 61;
+    if (b::abbreviated(1) != 2 || b::deduced(1L) != 2L) return 62;
+    if (b::x != 6) return 63;
+    if (b::X{3} + 1 != 4) return 64;
+    if (b::with_friend(1) != 7) return 65;
+    if (b::C().parameter(&i) != 8) return 66;
+    if (a::n::nested(1) != 2) return 67;
+    int (*p)(int) = b::before<int>;
+    if (p(4) != 8) return 68;
+    return 42;
+}

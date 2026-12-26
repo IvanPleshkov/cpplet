@@ -844,6 +844,8 @@ void carry_default_args(Node& decl, Node& def) {
     }
 }
 
+void drop_qualifier(NodePtr& n, const std::vector<QualComp>& path);
+
 // The bodiless in-class declaration of a MEMBER TEMPLATE — a
 // `TemplateDecl` in `body` wrapping a `FuncDecl` / `CtorDecl` (possibly behind a
 // `static`/`inline` `DeclModifierList`). Reported through `out` as the
@@ -861,7 +863,8 @@ struct MemberTemplate {
     std::vector<std::string_view> from, to;   // renames the definition
 };
 
-bool find_member_template_target(Node& body, const Node& name,
+bool find_member_template_target(const std::vector<ChildList*>& lists,
+                                 const std::vector<QualComp>* of_namespace, const Node& name,
                                  const Node& mem, const Node& def,
                                  const std::vector<std::string_view>& from,
                                  const std::vector<std::string_view>& to,
@@ -873,7 +876,8 @@ bool find_member_template_target(Node& body, const Node& name,
     DefLayout lay;
     def_layout(want, lay);
     std::vector<MemberTemplate> found;
-    for (auto& d : body.children) {
+    for (ChildList* const list : lists)
+    for (auto& d : *list) {
         if (!d || d->kind != NodeKind::TemplateDecl) continue;
         if (d->children.size() < 2 || !d->children[0]) continue;
         if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
@@ -905,20 +909,83 @@ bool find_member_template_target(Node& body, const Node& name,
         found.push_back(std::move(m));
     }
     if (found.size() > 1) {
+        // For a function of the namespace `b`, `b::E<T>` is `E<T>`; and its return type tells it
+        // from another one with the same parameters.
+        const auto plain = [&](const Node& fn) {
+            NodePtr copy = of_namespace ? deep_copy(fn) : nullptr;
+            if (copy) drop_qualifier(copy, *of_namespace);
+            return copy;
+        };
+        const NodePtr own = plain(def);
+        const Node& defined = own ? *own : def;
         keep_only(found, [&](const MemberTemplate& m) {
-            std::vector<Slot> one{m.slot};
-            keep_same_params(one, def, m.from, m.to);
-            return !one.empty()
-                   && same_member_quals(*m.slot.node(), def)
-                   && spell_clause(*m.slot.node(), {}, {})
-                          == spell_clause(def, m.from, m.to)
+            const NodePtr copy = plain(*m.slot.node());
+            const Node& declared = copy ? *copy : *m.slot.node();
+            std::string returned, wanted;
+            if (of_namespace) spell_type(*declared.children[0], {}, {}, returned);
+            if (of_namespace) spell_type(*defined.children[0], m.from, m.to, wanted);
+            return returned == wanted
+                   && spell_params(declared, {}, {}) == spell_params(defined, m.from, m.to)
+                   && same_member_quals(declared, defined)
+                   && spell_clause(declared, {}, {}) == spell_clause(defined, m.from, m.to)
                    && spell_head_constraints(*m.tpl, {}, {})
                           == spell_head_constraints(mem, m.from, m.to);
         });
     }
-    if (found.size() != 1) return false;
-    out = std::move(found.front());
+    // A function of a namespace may be declared more than once: the first one, of the file of
+    // the definition if there is one.
+    if (found.empty() || (found.size() > 1 && !of_namespace)) return false;
+    const auto near = std::find_if(found.begin(), found.end(), [&](const MemberTemplate& m) {
+        return m.tpl->tu_index == mem.tu_index;
+    });
+    out = std::move(near == found.end() ? found.front() : *near);
     return true;
+}
+
+// `b::E<T>` and `E<T>` are the same in the namespace `b` = `path`.
+void drop_qualifier(NodePtr& n, const std::vector<QualComp>& path) {
+    for (NodePtr& c : n->children) if (c) drop_qualifier(c, path);
+    if (n->kind != NodeKind::QualifiedName || n->children.size() <= path.size()) return;
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        const Node* const c = n->children[i].get();
+        if (!c || c->kind != NodeKind::NameRef || c->text != path[i].name) return;
+    }
+    if (n->children.size() == path.size() + 1) {
+        NodePtr last = std::move(n->children.back());
+        n = std::move(last);
+    } else {
+        n->children.erase(n->children.begin(), n->children.begin() + static_cast<std::ptrdiff_t>(path.size()));
+    }
+}
+
+// The lists of declarations of the namespace, and of the inline ones in it, that the names `comps`
+// lead to from `scope`; empty for another path.
+std::vector<ChildList*> namespace_lists(const std::vector<ChildList*>& scope, std::vector<QualComp> comps) {
+    // `namespace c = a::b;`
+    for (int depth = 0; depth < 8; ++depth) {
+        const Node* target = nullptr;
+        for (ChildList* const list : scope) for (const NodePtr& d : *list) {
+            if (d && d->kind == NodeKind::UsingDirective && d->keyword_id == KeywordId::Namespace
+                && d->text == comps.front().name && !d->children.empty()) target = d->children[0].get();
+        }
+        std::vector<QualComp> path;
+        if (!target || !flatten_qualifier(*target, path)) break;
+        path.insert(path.end(), comps.begin() + 1, comps.end());
+        comps = std::move(path);
+    }
+    std::vector<ChildList*> cur = scope;
+    for (const QualComp& c : comps) {
+        std::vector<ChildList*> next;
+        Node* cls = nullptr;
+        if (c.args || !step_plain_name(cur, c.name, next, cls) || cls) return {};
+        for (std::size_t i = 0; i < next.size(); ++i) for (const NodePtr& d : *next[i]) {
+            if (d && d->kind == NodeKind::NamespaceDecl && d->keyword_id == KeywordId::Inline
+                && d->children.size() == 2 && d->children[1]->kind == NodeKind::NamespaceBody)
+                next.push_back(&d->children[1]->children);
+        }
+        cur = std::move(next);
+    }
+    return cur;
 }
 
 // An out-of-line definition of a member template. Two source shapes
@@ -936,7 +1003,9 @@ bool find_member_template_target(Node& body, const Node& name,
 // bare `C`. Either way the definition is spliced over the bodiless
 // in-class `FuncDecl` (a constructor template's `CtorDecl`, #1110),
 // INSIDE the in-class template head, so the member's own parameters keep
-// the declaration's spelling.
+// the declaration's spelling. `template <class T> int b::f(T) { … }` with a
+// namespace for `b` takes the place of its declaration there in the same way
+// (names are looked up by the order of the source, `tu_order`).
 //
 // Returns true when `decls[i]` was consumed and must be erased.
 // Deliberately mutation-free until a target is known (#514).
@@ -988,15 +1057,16 @@ bool try_merge_member_template(ChildList& decls, std::size_t i,
     HeadParams hp;
     if (nested && !head_params(outer, hp)) return false;
     Owner owner;
-    if (!find_owner_body(scope, comps, nested ? &hp : nullptr, false, owner)) {
-        return false;
-    }
+    const bool of_class = find_owner_body(scope, comps, nested ? &hp : nullptr, false, owner);
+    const std::vector<ChildList*> lists = of_class ? std::vector<ChildList*>{&owner.body->children}
+        : nested ? std::vector<ChildList*>{} : namespace_lists(scope, comps);
+    if (lists.empty()) return false;
     if (param_names(*mem.children[0]).empty()) return false;
     // One rename pass, one concatenated map: [temp.local]/6 forbids a
     // member head from reusing a class parameter's name, so the two
     // halves can never collide on a source name.
     MemberTemplate target;
-    if (!find_member_template_target(*owner.body, *qn.children[member_idx], mem,
+    if (!find_member_template_target(lists, of_class ? nullptr : &comps, *qn.children[member_idx], mem,
                                      def, owner.from, owner.to, target)) {
         return false;
     }
@@ -1012,6 +1082,8 @@ bool try_merge_member_template(ChildList& decls, std::size_t i,
         }
     }
     carry_default_args(*target.slot.node(), def);
+    // The type before the name is looked up outside of the namespace: as declared, it is the same.
+    if (!of_class) def.children[0] = std::move(target.slot.node()->children[0]);
 
     NodePtr fn = std::move(*slot);
     ChildList& list = *target.slot.list;
