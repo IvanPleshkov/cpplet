@@ -1812,8 +1812,10 @@ bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
         && a.children.size() >= 2 && a.children.back()) {
         const Node* owner = a.children[a.children.size() - 2].get();
         const Declaration* cls = owner ? owner->resolved_decl : nullptr;
+        bool unknown = false;
         if (cls && cls->kind == DeclKind::Type
-            && uninstantiated_base_member(*maps.st, cls, a.children.back()->text)) {
+            && (uninstantiated_base_member(*maps.st, cls, a.children.back()->text, &unknown)
+                || (unknown && !a.children.back()->resolved_decl))) {
             return true;
         }
     }
@@ -2021,7 +2023,9 @@ bool some_nttp_arg_wants_evaluation(const Node& primary_tdecl,
     }
     const Node& params = *primary_tdecl.children[0];
     for (std::size_t i = 0; i < req.size(); ++i) {
-        if (req[i] && nttp_arg_wants_evaluation(*req[i], params, i, ti)) {
+        // `bool(T::value)` that was parsed as the type of a function has no value, either.
+        if (req[i] && (nttp_arg_wants_evaluation(*req[i], params, i, ti)
+                       || (req[i]->kind == NodeKind::FunctionType && binds_non_type_parameter(&primary_tdecl, i)))) {
             return true;
         }
     }
@@ -2473,6 +2477,58 @@ bool calls_member_of_template_id(const Node& n) {
                        [](const NodePtr& c) { return c && calls_member_of_template_id(*c); });
 }
 
+// The constant `name` of `cls`, a class outside any template: its own, or one of a base.
+const Declaration* static_member_of_plain_class(const Declaration* cls, std::string_view name) {
+    if (!cls || cls->kind != DeclKind::Type || cls->is_template || cls->is_dependent
+        || !cls->introduced_scope || cls->introduced_scope->kind != ScopeKind::Class) return nullptr;
+    const auto* const found = cls->introduced_scope->find_direct(name);
+    std::vector<Declaration*> members;
+    bool ambiguous = false, undecided = false;
+    if (found) members.assign(found->begin(), found->end());
+    else collect_class_base_members(cls, name, members, ambiguous, &undecided);
+    if (members.size() != 1 || !members.front() || ambiguous || undecided) return nullptr;
+    const Declaration* const member = members.front();
+    return !scope_inside_template(member->owning_scope)
+            && (member->kind == DeclKind::Enumerator
+                || (member->kind == DeclKind::Variable && member->is_static_member))
+        ? member : nullptr;
+}
+
+// What `B::value` names there.
+const Declaration* static_member_of_plain_class(const Node& qname) {
+    const Node* const owner = qname.children.size() == 2 ? qname.children[0].get() : nullptr;
+    return owner && owner->kind == NodeKind::NameRef
+        ? static_member_of_plain_class(owner->resolved_decl, qname.children[1]->text) : nullptr;
+}
+
+bool has_unbound_member(const Node& n) {
+    return (n.kind == NodeKind::QualifiedName && !n.resolved_decl && !n.children.empty() && n.children.back()
+            && n.children.back()->kind == NodeKind::NameRef && !n.children.back()->resolved_decl)
+        || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && has_unbound_member(*c); });
+}
+
+// Binds `value` in `N::B::value`, which was `T::value` before the substitution. Without it such
+// an argument has no value for this pass.
+bool bind_members_of_plain_classes(Node& n, SymbolTable& st) {
+    bool bound = false;
+    if (n.kind == NodeKind::QualifiedName && !n.resolved_decl && n.children.size() >= 2 && n.children.back()
+        && n.children.back()->kind == NodeKind::NameRef && !n.children.back()->resolved_decl) {
+        NodePtr path = deep_copy(n);
+        path->children.pop_back();
+        if (path->children.size() == 1) path = std::move(path->children[0]);
+        if (path && !names_template_id(*path) && !any_dependent_name_ref(*path)) {
+            const Declaration* const cls = class_of_path(*path, st);
+            if (const Declaration* const member = static_member_of_plain_class(cls, n.children.back()->text)) {
+                n.children.back()->resolved_decl = const_cast<Declaration*>(member);
+                bound = true;
+            }
+        }
+    }
+    for (const auto& c : n.children)
+        if (c && bind_members_of_plain_classes(*c, st)) bound = true;
+    return bound;
+}
+
 FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
                                           const Node& primary_tdecl,
                                           const Node& args,
@@ -2508,6 +2564,13 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     // moment it reaches it.
     bool values_exposed = false;
     if (!maps.st->specializations_of(primary).empty()) {
+        for (const Node*& r : requested) {
+            if (!r || !has_unbound_member(*r)) continue;
+            NodePtr copy = deep_copy(*r);
+            if (!bind_members_of_plain_classes(*copy, *maps.st)) continue;
+            r = copy.get();
+            pad_storage.push_back(std::move(copy));
+        }
         for (const Node*& r : requested) {
             if (!r || !names_local_alias(*r)) continue;
             NodePtr copy = deep_copy(*r);
@@ -4834,6 +4897,9 @@ bool has_unbound_name(const Node& n) {
             if (c && c->kind != NodeKind::NameRef && has_unbound_name(*c)) return true;
         return false;
     }
+    // The member of a specialization, `If<V, A, B>::type`, is looked up when it is read.
+    if (n.kind == NodeKind::QualifiedName && n.children.size() == 2 && n.children[0]
+        && n.children[0]->kind == NodeKind::TemplateId) return has_unbound_name(*n.children[0]);
     if (n.kind == NodeKind::NameRef && !n.resolved_decl && !n.is_dependent) {
         return true;
     }
@@ -4903,6 +4969,7 @@ NodePtr inherited_member_read(const Node& cd, const Node& qname,
     holder.kind = NodeKind::TemplateArgList;
     holder.children.push_back(std::move(sub.tree));
     fold_intrinsics(holder, st);
+    bind_members_of_plain_classes(holder, st);   // `If<Z::value, A, B>::type`
     if (holder.children.size() != 1 || !holder.children[0]
         || has_unbound_name(*holder.children[0])) {
         return nullptr;
@@ -5421,22 +5488,6 @@ MemberSpecPick pick_static_member_specialization(const Node& primary_tdecl,
     return pick_spread_member_specialization(path, maps, out_vd);
 }
 
-// The constant that `B::value` names when `B` is a class outside any template and
-// declares it itself.
-const Declaration* static_member_of_plain_class(const Node& qname) {
-    const Node* const owner = qname.children.size() == 2 ? qname.children[0].get() : nullptr;
-    const Declaration* const cls = owner && owner->kind == NodeKind::NameRef
-        ? owner->resolved_decl : nullptr;
-    if (!cls || cls->kind != DeclKind::Type || cls->is_template || cls->is_dependent
-        || !cls->introduced_scope || cls->introduced_scope->kind != ScopeKind::Class) return nullptr;
-    const auto* const found = cls->introduced_scope->find_direct(qname.children[1]->text);
-    if (!found || found->size() != 1 || !found->front()) return nullptr;
-    const Declaration* const member = found->front();
-    return member->kind == DeclKind::Enumerator
-            || (member->kind == DeclKind::Variable && member->is_static_member)
-        ? member : nullptr;
-}
-
 // The member class `name` that the body of `cd` defines, no template.
 const Node* member_class_defined_in(const Node& cd, std::string_view name) {
     for (const auto& body : cd.children) {
@@ -5846,6 +5897,13 @@ NodePtr try_inline_class_member(
                                                  mapping, pack_map,
                                                  *maps.st, *maps.ti);
         if (!via_base) return nullptr;
+        // `struct A : If<V, B, C>::type`: a member of the class that is chosen, never of a guess.
+        const long guesses = maps.guessed_primary_picks;
+        for (int hop = 0; via_base->children[0]->kind == NodeKind::QualifiedName && names_template_id(*via_base->children[0]); ++hop) {
+            NodePtr named = hop < kMaxInlineDepth ? try_inline_type_alias(*via_base->children[0], maps, /*any_member=*/true) : nullptr;
+            if (!named || maps.guessed_primary_picks != guesses) return nullptr;
+            via_base->children[0] = std::move(named);
+        }
         // The parameter's type is the one the value takes.
         const bool typed_by_parameter = maps.template_arg_slot && maps.template_arg_param
             && !nttp_type_is_deduced(*maps.template_arg_param);
@@ -9281,15 +9339,30 @@ namespace {
 // primary and every argument structurally, pins included). `spec` null:
 // the evaluate-first pick answered no specialisation. `storage` owns
 // what the bindings borrow (the evaluated copies), for the TU.
+// The classes there were when a question was asked that got no answer. The next instance, or the
+// next base that is named, `struct A : If<V, B, C>::type`, can be the one whose size or member decides.
+struct ClassesKnown {
+    std::size_t instances = 0, without_base = 0;
+    ClassesKnown() = default;
+    explicit ClassesKnown(const SymbolTable& st)
+        : instances(st.instance_registry() ? st.instance_registry()->entries().size() : 0),
+          without_base(st.classes_with_unnamed_base.size()) {}
+    bool operator==(const ClassesKnown& o) const { return instances == o.instances && without_base == o.without_base; }
+};
+
 struct EvaluatedPick {
     Declaration* spec = nullptr;
     bool decided_primary = false;   // #2172 — no spec, PROVEN
-    // The instances there were when it was asked: with none of the two answers,
-    // a later one can be the class whose size or member decides.
-    std::size_t instances = 0;
+    ClassesKnown asked_with{};      // when it is neither
     SubstitutionMap spec_mapping;
     SubstitutionPackMap spec_pack_mapping;
     std::vector<NodePtr> storage;
+};
+struct EvaluatedArgs {
+    std::vector<NodePtr> values;   // one per argument, null where it is kept as written
+    bool complete = true;          // no value is missing
+    ClassesKnown asked_with{};     // when one is
+    bool is_known(const SymbolTable& st) const { return complete || asked_with == ClassesKnown(st); }
 };
 std::unordered_map<std::string, EvaluatedPick>& evaluate_first_memo() {
     static std::unordered_map<std::string, EvaluatedPick> memo;
@@ -9298,8 +9371,7 @@ std::unordered_map<std::string, EvaluatedPick>& evaluate_first_memo() {
 }  // namespace
 
 namespace {
-std::unordered_map<std::string, std::vector<NodePtr>>&
-evaluated_key_args_memo();
+std::unordered_map<std::string, EvaluatedArgs>& evaluated_key_args_memo();
 }  // namespace
 
 void reset_evaluate_first_pick_memo() {
@@ -9445,7 +9517,7 @@ bool pick_specialization_evaluating_args(
     auto& memo = evaluate_first_memo();
     auto it = memo.find(key);
     if (it != memo.end() && !it->second.spec && !it->second.decided_primary
-        && it->second.instances != reg->entries().size()) {
+        && !(it->second.asked_with == ClassesKnown(st))) {
         memo.erase(it);
         it = memo.end();
     }
@@ -9484,7 +9556,7 @@ bool pick_specialization_evaluating_args(
                 }
             }
         }
-        ep.instances = reg->entries().size();
+        ep.asked_with = ClassesKnown(st);
         it = memo.emplace(std::move(key), std::move(ep)).first;
     }
     if (!it->second.spec) {
@@ -9500,11 +9572,9 @@ bool pick_specialization_evaluating_args(
 
 namespace {
 // #2171 — the values `evaluate_nttp_args_for_key_in` found for one
-// class template-id's arguments (`pick_fingerprint`), per TU: one entry
-// per argument, null where the argument is kept as written.
-std::unordered_map<std::string, std::vector<NodePtr>>&
-evaluated_key_args_memo() {
-    static std::unordered_map<std::string, std::vector<NodePtr>> memo;
+// class template-id's arguments (`pick_fingerprint`), per TU.
+std::unordered_map<std::string, EvaluatedArgs>& evaluated_key_args_memo() {
+    static std::unordered_map<std::string, EvaluatedArgs> memo;
     return memo;
 }
 
@@ -9555,8 +9625,10 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
     key += pick_fingerprint(*tdecl, requested);
     auto& memo = evaluated_key_args_memo();
     auto it = memo.find(key);
-    if (it == memo.end()) {
-        std::vector<NodePtr> values(requested.size());
+    if (it == memo.end() || !it->second.is_known(st)) {
+        EvaluatedArgs found;
+        std::vector<NodePtr>& values = found.values;
+        values.resize(requested.size());
         const std::shared_ptr<const CollectedMaps> collected =
             root_maps(tu_root, st);
         if (collected->names_a_target()) {
@@ -9593,12 +9665,16 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
                 }
             }
         }
-        it = memo.emplace(std::move(key), std::move(values)).first;
+        for (std::size_t i = 0; i < requested.size(); ++i)
+            if (!values[i] && nttp_arg_wants_evaluation(*requested[i], params, i, st.target_info())) found.complete = false;
+        found.asked_with = ClassesKnown(st);
+        it = memo.insert_or_assign(std::move(key), std::move(found)).first;
     }
     bool changed = false;
-    for (std::size_t i = 0; i < it->second.size(); ++i) {
-        if (!it->second[i]) continue;
-        args.children[i] = deep_copy(*it->second[i]);
+    const std::vector<NodePtr>& values = it->second.values;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (!values[i]) continue;
+        args.children[i] = deep_copy(*values[i]);
         changed = true;
     }
     if (changed) normalize_fixed_nttp_args_in(tid, st.target_info());
@@ -9613,8 +9689,10 @@ bool evaluate_array_bound(Node& n, SymbolTable& st, const Node& tu_root) {
     std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(&tu_root)) + "[]";
     append_pick_fingerprint(*bound, key);
     auto it = memo.find(key);
-    if (it == memo.end()) {
-        std::vector<NodePtr> value(1);
+    if (it == memo.end() || !it->second.is_known(st)) {
+        EvaluatedArgs found;
+        std::vector<NodePtr>& value = found.values;
+        value.resize(1);
         const std::shared_ptr<const CollectedMaps> collected = root_maps(tu_root, st);
         if (collected->names_a_target()) {
             TargetMaps maps(st.target_info(), collected);
@@ -9635,10 +9713,12 @@ bool evaluate_array_bound(Node& n, SymbolTable& st, const Node& tu_root) {
                 value[0]->end_loc = bound->end_loc;
             }
         }
-        it = memo.emplace(std::move(key), std::move(value)).first;
+        found.complete = value[0] != nullptr;
+        found.asked_with = ClassesKnown(st);
+        it = memo.insert_or_assign(std::move(key), std::move(found)).first;
     }
-    if (!it->second[0]) return false;
-    bound = deep_copy(*it->second[0]);
+    if (!it->second.values[0]) return false;
+    bound = deep_copy(*it->second.values[0]);
     return true;
 }
 

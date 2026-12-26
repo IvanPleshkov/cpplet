@@ -2661,9 +2661,9 @@ bool LambdaEdgeWalk::pin_declared_after(const Scope* from,
 }
 
 const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration* cls,
-                                              std::string_view name) {
-    bool unknown = false;
-    return member_lookup::uninstantiated_base_member(st, cls, name, 0, unknown);
+                                              std::string_view name, bool* unknown) {
+    bool none = false;
+    return member_lookup::uninstantiated_base_member(st, cls, name, 0, unknown ? *unknown : none);
 }
 
 Scope* own_or_base_scope(const Declaration* cls, const Declaration* named) {

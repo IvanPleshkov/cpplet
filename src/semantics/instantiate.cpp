@@ -4239,7 +4239,14 @@ NodePtr reduce_qname_member_as_written(const Node& qname, SymbolTable& st) {
         // guess for a verdict (`try_reduce_alias_template_id_decided`,
         // the overload ranker) sees it.
         if (sm.undecided)
-            for (const Node* a : spec_requested) if (a) request_measured_classes(*a, st);
+            for (std::size_t i = 0; i < spec_requested.size(); ++i) {
+                if (!spec_requested[i]) continue;
+                request_measured_classes(*spec_requested[i], st);
+                // `If<A<int>::value, B, C>::type`: the value of a base of `A<int>` has the instance.
+                if (!binds_non_type_parameter(primary->template_decl_node, i)) continue;
+                request_qualifying_classes(*spec_requested[i], st);
+                if (names_member_of_base_to_be_made(*spec_requested[i], st)) note_class_request_waited_for();
+            }
         if (sm.undecided && value_waits) return nullptr;
         // So does the size of a class in a constraint, which is known once the class is made.
         if (sm.undecided || (sm.constraint_undecided && (sm.ambiguous || class_requests_waited_for() != waited_for)))
@@ -9782,6 +9789,18 @@ bool request_class_instance(const Node& tid, SymbolTable& st) {
     }
     ++g_class_requests_waited_for;
     return true;
+}
+
+bool names_member_of_base_to_be_made(const Node& n, SymbolTable& st) {
+    if (n.kind == NodeKind::QualifiedName && n.children.size() >= 2 && n.children.back() && !n.children.back()->resolved_decl) {
+        const Node* const owner = n.children[n.children.size() - 2].get();
+        const Declaration* const cls = owner ? owner->resolved_decl : nullptr;
+        bool unknown = false;
+        if (cls && cls->kind == DeclKind::Type && !cls->is_template
+            && (uninstantiated_base_member(st, cls, n.children.back()->text, &unknown) || unknown)) return true;
+    }
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && names_member_of_base_to_be_made(*c, st); });
 }
 
 void request_measured_classes(const Node& n, SymbolTable& st) {

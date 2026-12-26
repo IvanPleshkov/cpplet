@@ -185,9 +185,10 @@ void collect_class_base_members(const Declaration* cls,
                                 bool inspect_primary_members = false);
 
 // The member `name` of a base of `cls` that is a specialization not
-// instantiated yet, as its template declares it; null when there is none.
+// instantiated yet, as its template declares it; null when there is none. `unknown` is set
+// when a base of that template is a type of its arguments, `struct A : If<T::v, B, C>::type`.
 const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration* cls,
-                                              std::string_view name);
+                                              std::string_view name, bool* unknown = nullptr);
 
 // The scope with the members of the class or class template `named` when `cls` is
 // it or is derived from it; null when it is neither.

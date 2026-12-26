@@ -1,0 +1,40 @@
+// [temp.spec.partial.match]: the value may be one of a class that is no template, or one that such
+// a class inherits from an instance whose own base is chosen by a value.
+template <bool B, class T, class F> struct If { using type = T; };
+template <class T, class F> struct If<false, T, F> { using type = F; };
+template <int N> struct Num { static constexpr int value = N; };
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+template <class B> struct Chosen : If<B::value != 0, B, Num<0>>::type {};
+
+struct Zero { static constexpr int value = 0; };
+struct Five { static constexpr int value = 5; };
+struct FromZero : Zero {};
+struct FromFive : Five {};
+struct FromNum : Num<0> {};
+struct FromFromNum : FromNum {};
+struct FromChosen : Chosen<Num<0>> {};
+struct FromChosen7 : Chosen<Num<7>> {};
+struct Hides : Five { enum { value = 0 }; };
+namespace N { struct Zero : ::Zero {}; }
+
+template <class T> struct Kind { using type = typename If<T::value != 0, Num<1>, Num<2>>::type; };
+template <class T> int in_template() { return Kind<T>::type::value; }
+
+static_assert(Kind<FromZero>::type::value == 2);
+static_assert(same<Kind<Chosen<Num<0>>>::type, Num<2>>);
+
+int main() {
+    if (Kind<Zero>::type::value != 2 || Kind<Five>::type::value != 1) return 50;
+    if (Kind<FromZero>::type::value != 2 || Kind<FromFive>::type::value != 1) return 51;
+    if (Kind<FromNum>::type::value != 2) return 52;
+    if (Kind<FromFromNum>::type::value != 2) return 53;
+    if (Kind<FromChosen>::type::value != 2 || Kind<FromChosen7>::type::value != 1) return 54;
+    if (Kind<Hides>::type::value != 2) return 55;
+    if (Kind<N::Zero>::type::value != 2) return 56;
+    if (in_template<FromZero>() != 2 || in_template<FromChosen>() != 2) return 57;
+    if (!same<Kind<Chosen<Num<0>>>::type, Num<2>>) return 58;
+    if (!same<Kind<Chosen<Num<6>>>::type, Num<1>>) return 59;
+    if (!same<Kind<FromZero>::type, Num<2>>) return 60;
+    return 42;
+}

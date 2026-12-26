@@ -722,6 +722,10 @@ bool explicit_member_class_of(SymbolTable& st, const Declaration* primary, const
 // exists or cannot be made.
 bool request_class_instance(const Node& tid, SymbolTable& st);
 
+// Does `n` read a member of a class whose base has no instance yet: `D::value` with
+// `struct D : B<int> {}`? Nothing is to be asked for, `D` needs it.
+bool names_member_of_base_to_be_made(const Node& n, SymbolTable& st);
+
 // Ask for each class whose size the value `n` waits for: `sizeof(Bx<int>)`.
 void request_measured_classes(const Node& n, SymbolTable& st);
 // The same for every class that qualifies a name in `n`, `H<int>` in `H<int>::t(0)`
