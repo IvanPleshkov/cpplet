@@ -1,0 +1,84 @@
+// [variant.mod]/7, [variant.assign], [variant.status]/2: an alternative whose constructor throws
+// leaves the variant without a value, and what then can be done with it.
+#include <variant>
+#include <string>
+#include <utility>
+
+int live = 0;
+struct S {
+    int k;
+    S(int k) : k(k) { ++live; if (k == 13) { --live; throw 1; } }
+    S(const S& o) : k(o.k) { if (k == 12) throw 2; ++live; }
+    S(S&& o) noexcept(false) : k(o.k) { if (k == 11) throw 3; ++live; }
+    S& operator=(const S& o) { k = o.k; return *this; }
+    S& operator=(S&& o) { k = o.k; return *this; }
+    ~S() { --live; }
+    bool operator==(const S&) const = default;
+    auto operator<=>(const S&) const = default;
+};
+// A move that cannot throw: an assignment makes the new value before it ends the old one.
+struct Safe {
+    int k;
+    Safe(int k) : k(k) {}
+    Safe(const Safe& o) : k(o.k) { if (k == 12) throw 2; }
+    Safe(Safe&& o) noexcept : k(o.k) {}
+    Safe& operator=(const Safe&) = default;
+    Safe& operator=(Safe&&) = default;
+    auto operator<=>(const Safe&) const = default;
+};
+using V = std::variant<int, S, std::string, Safe>;
+
+int thrown(auto f) {
+    try { f(); } catch (int k) { return k; } catch (std::bad_variant_access&) { return 100; }
+    return 0;
+}
+
+int main() {
+    {
+        V v("abc");
+        if (v.valueless_by_exception()) return 50;
+        if (thrown([&] { v.emplace<S>(13); }) != 1) return 51;
+        if (!v.valueless_by_exception() || v.index() != std::variant_npos || live != 0) return 52;
+        if (thrown([&] { (void)std::get<0>(v); }) != 100) return 53;
+        if (thrown([&] { (void)std::get<std::string>(v); }) != 100) return 54;
+        if (thrown([&] { std::visit([](auto&) {}, v); }) != 100) return 55;
+        if (std::get_if<0>(&v) || std::get_if<S>(&v) || std::holds_alternative<int>(v)) return 56;
+
+        V w = v, x = std::move(v);
+        if (!w.valueless_by_exception() || !x.valueless_by_exception()) return 57;
+        if (!(w == x) || w != x || w < x || !(w <= x) || !(w < V(0)) || !(V(0) > w) || w == V(0)) return 58;
+
+        // A value again, by each kind of assignment.
+        v = 5;
+        if (v.valueless_by_exception() || std::get<int>(v) != 5) return 59;
+        v = w;
+        if (!v.valueless_by_exception()) return 60;
+        v = V(S(3));
+        if (std::get<S>(v).k != 3) return 61;
+        w = std::move(v);
+        if (std::get<S>(w).k != 3) return 62;
+        x.emplace<2>("text");
+        if (std::get<2>(x) != "text") return 63;
+
+        // An assignment from another alternative keeps the old value where the new one can be
+        // moved in without an exception, and leaves none otherwise.
+        const Safe safe(12);
+        const V holds_safe(std::in_place_index<3>, 12);
+        if (thrown([&] { x = safe; }) != 2 || std::get<2>(x) != "text") return 64;
+        if (thrown([&] { x = holds_safe; }) != 2 || std::get<2>(x) != "text") return 65;
+        const S twelve(12);
+        const V held(std::in_place_index<1>, 12);
+        if (thrown([&] { x = twelve; }) != 2 || !x.valueless_by_exception()) return 66;
+        x = 1;
+        if (thrown([&] { x = held; }) != 2 || !x.valueless_by_exception()) return 67;
+        // The same alternative is assigned to.
+        if (thrown([&] { w = twelve; }) != 0 || std::get<S>(w).k != 12) return 68;
+        // A move that throws leaves none.
+        V eleven(std::in_place_index<1>, 11);
+        x = "text";
+        if (thrown([&] { x = std::move(eleven); }) != 3 || !x.valueless_by_exception()) return 69;
+        if (thrown([&] { V copy = held; }) != 2) return 70;
+    }
+    if (live != 0) return 71;
+    return 42;
+}

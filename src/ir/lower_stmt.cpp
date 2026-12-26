@@ -3509,9 +3509,9 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                         // one does: the interpreter's return unwind
                         // RELOCATES the object out of the stamped slot
                         // instead of handing the caller a COPY of it
-                        // (a class pointing into its own storage —
-                        // `std::variant`'s `__active_` — kept pointing
-                        // at the callee's dead slot). No cleanup entry
+                        // (a class pointing into its own storage,
+                        // `self = &buf`, kept pointing at the callee's
+                        // dead slot). No cleanup entry
                         // names the slot, so the skip half is moot.
                         if (owned.slot()) out->var_ref = owned.slot();
                         expr = owned.as_value(*this, n);

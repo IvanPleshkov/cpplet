@@ -1,0 +1,81 @@
+// [variant.ctor], [variant.assign], [variant.mod], [variant.swap], [variant.dtor]: which
+// constructors, assignments and destructors of an alternative each operation calls.
+#include <variant>
+#include <string>
+#include <utility>
+
+int live = 0;
+std::string trace;
+struct S {
+    int k;
+    S(int k) : k(k) { ++live; trace += 'i'; }
+    S(const S& o) : k(o.k) { ++live; trace += 'c'; }
+    S(S&& o) noexcept : k(o.k) { o.k = -1; ++live; trace += 'm'; }
+    S& operator=(const S& o) { k = o.k; trace += 'C'; return *this; }
+    S& operator=(S&& o) noexcept { k = o.k; o.k = -1; trace += 'M'; return *this; }
+    ~S() { --live; trace += '~'; }
+};
+using V = std::variant<int, S, std::string>;
+
+bool did(const char* expected, int objects) {
+    const bool same = trace == expected && live == objects;
+    trace.clear();
+    return same;
+}
+
+int main() {
+    {
+        V v;
+        if (v.index() != 0 || std::get<0>(v) != 0 || !did("", 0)) return 50;
+        v = S(3);
+        if (v.index() != 1 || !did("im~", 1)) return 51;
+        V w = v;
+        if (std::get<S>(w).k != 3 || !did("c", 2)) return 52;
+        V x = std::move(v);
+        if (std::get<S>(x).k != 3 || std::get<S>(v).k != -1 || !did("m", 3)) return 53;
+        w = x;
+        if (!did("C", 3)) return 54;
+        w = std::move(x);
+        if (std::get<1>(w).k != 3 || std::get<1>(x).k != -1 || !did("M", 3)) return 55;
+        w = "text";
+        if (std::get<std::string>(w) != "text" || !did("~", 2)) return 56;
+        S& made = x.emplace<S>(5);
+        if (made.k != 5 || &made != &std::get<S>(x) || !did("~i", 2)) return 57;
+        w = x;   // from another alternative: a copy is made first, unless it cannot throw
+        if (std::get<S>(w).k != 5 || !(trace == "cm~" || trace == "c") || live != 3) return 58;
+        trace.clear();
+        w = S(6);
+        if (std::get<S>(w).k != 6 || !did("iM~", 3)) return 59;
+        const S named(7);
+        trace.clear();
+        w = named;
+        if (std::get<S>(w).k != 7 || !did("C", 4)) return 60;
+        x = 4;
+        if (std::get<int>(x) != 4 || !did("~", 3)) return 61;
+        w = x;
+        if (std::get<int>(w) != 4 || !did("~", 2)) return 62;
+        v.emplace<2>(3, 'a');
+        if (std::get<2>(v) != "aaa" || !did("~", 1)) return 63;
+    }
+    if (!did("~", 0)) return 64;
+    {
+        V v(std::in_place_index<1>, 7), w(std::in_place_type<std::string>, 3, 'b'), u(std::in_place_type<std::string>, {'x', 'y'});
+        if (std::get<2>(w) != "bbb" || std::get<2>(u) != "xy" || !did("i", 1)) return 65;
+        swap(v, w);
+        if (std::get<1>(w).k != 7 || std::get<2>(v) != "bbb" || live != 1) return 66;
+        trace.clear();
+        V q(S(8));
+        if (!did("im~", 2)) return 67;
+        q.swap(w);
+        if (std::get<1>(w).k != 8 || std::get<1>(q).k != 7 || !did("mMM~", 2)) return 68;
+    }
+    if (!did("~~", 0)) return 69;
+    {
+        V a[2] = {S(1), 2};
+        if (live != 1) return 70;
+        a[1] = std::move(a[0]);
+        if (std::get<1>(a[1]).k != 1 || live != 2) return 71;
+    }
+    if (live != 0) return 72;
+    return 42;
+}

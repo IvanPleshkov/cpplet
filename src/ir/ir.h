@@ -1659,8 +1659,8 @@ struct Variable {
     // ([dcl.init.aggr]/4.2: the element IS copy-initialised from the
     // initializer — there is one object, not a copy of a copy): the
     // interpreter MOVES the slot's value out instead of imaging it, so
-    // a pointer the class keeps into its own storage (`std::variant`'s
-    // `__active_`, `self = &buf`) still names the element's cells.
+    // a pointer the class keeps into its own storage
+    // (`self = &buf`) still names the element's cells.
     bool relocated_by_read = false;
     // #1050 B7 (#1002) — a temporary that OUTLIVES its full-expression
     // because a DECLARED object of the same statement refers into it: the

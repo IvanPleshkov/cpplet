@@ -1,0 +1,67 @@
+// [variant.dtor]/2, [variant.ctor], [variant.assign]: a variant of trivially destructible and
+// copyable alternatives is so itself, and the operations are usable in constant expressions.
+#include <variant>
+#include <string>
+#include <type_traits>
+#include <utility>
+
+struct Copies { Copies(const Copies&) {} Copies() {} };
+struct Ends { ~Ends() {} };
+struct Only { Only() = default; Only(Only&&) = default; Only& operator=(Only&&) = default; };
+struct Pinned { Pinned(int) {} Pinned(const Pinned&) = delete; Pinned& operator=(const Pinned&) = delete; };
+struct NoDefault { NoDefault(int) {} };
+struct Pair { int a; int b; };
+
+using VI = std::variant<int, double>;
+static_assert(std::is_trivially_destructible_v<VI> && std::is_trivially_copyable_v<VI>);
+static_assert(std::is_trivially_copy_constructible_v<VI> && std::is_trivially_move_constructible_v<VI>);
+static_assert(std::is_trivially_copy_assignable_v<VI> && std::is_trivially_move_assignable_v<VI>);
+static_assert(std::is_trivially_destructible_v<std::variant<Copies, int>> && !std::is_trivially_copy_constructible_v<std::variant<Copies, int>>);
+static_assert(!std::is_trivially_destructible_v<std::variant<int, Ends>> && !std::is_trivially_copyable_v<std::variant<int, Ends>>);
+static_assert(std::is_move_constructible_v<std::variant<int, Only>> && !std::is_copy_constructible_v<std::variant<int, Only>>);
+static_assert(std::is_move_assignable_v<std::variant<int, Only>> && !std::is_copy_assignable_v<std::variant<int, Only>>);
+static_assert(!std::is_move_constructible_v<std::variant<int, Pinned>> && !std::is_move_assignable_v<std::variant<int, Pinned>>);
+static_assert(!std::is_default_constructible_v<std::variant<NoDefault, int>> && std::is_default_constructible_v<std::variant<int, NoDefault>>);
+static_assert(std::is_constructible_v<VI, std::in_place_index_t<1>, int> && !std::is_constructible_v<VI, std::in_place_index_t<0>, int*>);
+static_assert(!std::is_constructible_v<std::variant<int, int>, int> && !std::is_constructible_v<std::variant<int, int>, std::in_place_type_t<int>, int>);
+static_assert(std::is_nothrow_default_constructible_v<VI> && std::is_nothrow_move_constructible_v<VI> && std::is_nothrow_move_assignable_v<VI>);
+static_assert(std::variant_size_v<const VI> == 2 && std::is_same_v<std::variant_alternative_t<1, const VI>, const double>);
+static_assert(sizeof(std::variant<int, char>) == 2 * sizeof(int));
+
+constexpr VI real(2.5);
+static_assert(real.index() == 1 && std::get<1>(real) == 2.5 && std::get<double>(real) == 2.5 && !std::holds_alternative<int>(real));
+static_assert(*std::get_if<1>(&real) == 2.5 && std::get_if<int>(&real) == nullptr);
+
+constexpr int numbers(int k) {
+    VI v(k);
+    v = 2.5;
+    v.emplace<0>(k + 1);
+    VI w = v;
+    w = VI(1.5);
+    v = w;
+    return v.index() * 10 + std::visit([](auto a) { return static_cast<int>(a); }, v);
+}
+static_assert(numbers(3) == 11);
+constexpr std::size_t strings() {
+    std::variant<int, std::string> v("abc");
+    v = 5;
+    v = std::string("abcd");
+    auto w = v;
+    v.swap(w);
+    return std::get<std::string>(v).size() + std::get<1>(w).size();
+}
+static_assert(strings() == 8);
+constexpr int pairs() {
+    std::variant<Pair, int> v(std::in_place_index<0>, 3, 4);
+    std::get<Pair>(v).a = 6;
+    return std::get<0>(v).a * 10 + std::get<0>(v).b;
+}
+static_assert(pairs() == 64);
+static_assert(std::visit([](auto a, auto b) { return static_cast<double>(a) * 10 + b; }, VI(3), real) == 32.5);
+
+int main() {
+    if (numbers(8) != 11 || strings() != 8 || pairs() != 64) return 50;
+    VI v = real;
+    if (std::get<1>(v) != 2.5) return 51;
+    return 42;
+}

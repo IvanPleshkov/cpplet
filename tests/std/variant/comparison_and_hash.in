@@ -1,0 +1,36 @@
+// [variant.relops], [variant.hash], [variant.monostate]: first the index, then the value.
+#include <variant>
+#include <compare>
+#include <functional>
+#include <string>
+
+struct S {
+    int k;
+    bool operator==(const S&) const = default;
+    auto operator<=>(const S&) const = default;
+};
+using V = std::variant<int, S, std::string>;
+using W = std::variant<int, double>;
+
+template <class T> int all(const T& a, const T& b) {
+    return (a == b) + 2 * (a != b) + 4 * (a < b) + 8 * (a > b) + 16 * (a <= b) + 32 * (a >= b);
+}
+constexpr int less = 2 + 4 + 16, greater = 2 + 8 + 32, equal = 1 + 16 + 32;
+
+int main() {
+    if (all(V(1), V(2)) != less || all(V(2), V(1)) != greater || all(V(1), V(1)) != equal) return 50;
+    if (all(V(9), V(S{1})) != less || all(V("a"), V(S{8})) != greater) return 51;
+    if (all(V("a"), V("b")) != less || all(V(S{2}), V(S{2})) != equal) return 52;
+    if (!((V(1) <=> V(2)) < 0) || !((V("x") <=> V("x")) == 0) || !((V("x") <=> V(3)) > 0)) return 53;
+    if ((W(1.5) <=> W(2.5)) != std::partial_ordering::less) return 54;
+    if (all(W(0.0 / 1.0), W(1.0)) != less) return 55;
+    const double nan = __builtin_nan("");
+    if (all(W(nan), W(nan)) != 2 || (W(nan) <=> W(nan)) != std::partial_ordering::unordered) return 56;
+    if (std::monostate() != std::monostate() || std::monostate() < std::monostate()) return 57;
+    std::variant<std::monostate, int> none, some(3);
+    if (all(none, some) != less || none.index() != 0) return 58;
+    const std::hash<std::variant<int, std::string>> hash;
+    if (hash(4) != hash(4) || hash("abc") != hash("abc") || hash(4) == hash(5)) return 59;
+    if (std::hash<std::monostate>()(std::monostate()) != std::hash<std::monostate>()({})) return 60;
+    return 42;
+}

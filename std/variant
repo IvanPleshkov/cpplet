@@ -6,6 +6,8 @@
 #include "utility"
 #include "exception"
 #include "compare"
+#include "initializer_list"
+#include "new"
 
 namespace std {
 
@@ -21,164 +23,56 @@ public:
 
 template<class... Types> class variant;
 
-// cpplet V2 layout (issue #270): keep ALL alternatives resident in a
-// recursive head/tail chain (same scheme as std/tuple's storage), and
-// track the ACTIVE arm by the ADDRESS of its slot (`__active_`), not by
-// a stored integer. Standard wording requires discriminated-union
-// storage; observable behaviour matches for the supported subset
-// because every accessor gates through the active-slot address.
-//
-// Why an address instead of an index: computing "index of T in
-// Types..." inside a member template of variant (the converting
-// constructor) trips a compiler bug — a recursive walker's nested call
-// `W<U, Tail...>::f(...)` re-resolves to the OUTER instance when the
-// walker is anything other than the one blessed shape (single
-// `storage&` parameter, dependent-reference return), so every
-// value-returning index walk runs off the end of the chain. The
-// blessed shape can deliver a slot REFERENCE, so the constructor
-// stores `&slot` and `index()` recovers the ordinal lazily with an
-// address-compare walk (value-returning walkers ARE reliable from
-// non-template members and free functions — std/tuple's `assign`/`eq`
-// pin that). The mis-binding is issue #716 (minimized repros there).
-//
-// Supported subset restrictions (all deliberate, all loud when hit):
-// - Alternatives must be distinct, default-constructible, copyable
-//   types. The converting constructor and assignment select the
-//   alternative by [variant.ctor]/14's FUN(T_i) (see the constructor).
 namespace __variant_detail {
 
-// Recursive slot storage; default member-init value-initialises every
-// slot, so a default-constructed variant holds alternative 0
-// value-initialised (matches [variant.ctor]/2 for the subset).
-template<class... Ts> struct storage;
-template<> struct storage<> {};
-template<class Head, class... Tail>
-struct storage<Head, Tail...> {
-    Head head_{};
-    storage<Tail...> tail_{};
-};
-
-// By-TYPE slot access — the one walker shape that is safe to call from
-// variant's member templates (single storage& parameter, dependent
-// reference return; mirrors std/tuple's `tget`).
-template<class U, class... Ts> struct tget;
-template<class U, class... Tail>
-struct tget<U, U, Tail...> {
-    static constexpr U& at(storage<U, Tail...>& s) { return s.head_; }
-    static constexpr const U& cat(const storage<U, Tail...>& s) { return s.head_; }
-};
-template<class U, class Head, class... Tail>
-struct tget<U, Head, Tail...> {
-    static constexpr U& at(storage<Head, Tail...>& s) { return tget<U, Tail...>::at(s.tail_); }
-    static constexpr const U& cat(const storage<Head, Tail...>& s) { return tget<U, Tail...>::cat(s.tail_); }
-};
-
-// slot address -> ordinal. Called from non-template members / free
-// functions only (value-returning walkers mis-key inside member
-// templates, see header comment). Address past the chain returns the
-// pack length, i.e. an out-of-range index — callers treat that as
-// "no active arm", which cannot happen through the public surface.
-template<class... Ts> struct afind;
-template<> struct afind<> {
-    static constexpr size_t run(const storage<>&, const void*) { return 0; }
-};
-template<class Head, class... Tail>
-struct afind<Head, Tail...> {
-    static constexpr size_t run(const storage<Head, Tail...>& s, const void* p) {
-        if ((const void*)(&s.head_) == p) return 0;
-        return afind<Tail...>::run(s.tail_, p) + 1;
-    }
-};
-
-// ordinal -> slot address (for re-pointing __active_ after a copy).
-template<class... Ts> struct aslot;
-template<> struct aslot<> {
-    static constexpr const void* run(const storage<>&, size_t) { return nullptr; }
-};
-template<class Head, class... Tail>
-struct aslot<Head, Tail...> {
-    static constexpr const void* run(const storage<Head, Tail...>& s, size_t k) {
-        if (k == 0) return __builtin_addressof(s.head_);  // never a user operator& (#2765)
-        return aslot<Tail...>::run(s.tail_, k - 1);
-    }
-};
-
-// Runtime-index visitor dispatch, one variant. All visitor arms must
-// yield the same (non-reference) result type. Keyed on the PACK only —
-// the visitor type is a per-call member-template parameter — because a
-// second mixed-key walker (a type parameter in front of the pack, like
-// tget's) in the same TU makes nested walker calls re-pin to the wrong
-// instance (the constructor's tget starts self-recursing).
-// Visitor dispatch as FREE-function overload recursion (deduction
-// peels the storage type level by level). A struct walker whose key
-// mixes the visitor type with the pack — or one holding member
-// templates — makes the constructor's tget instance self-recurse
-// (nested-call mis-pinning, same family as the header-top note), so
-// no struct is involved here at all. The result travels through an
-// out-parameter; every visitor arm must yield the same
-// default-constructible result type.
-// STALE-RISK (#855, 2026-08-22) — RE-MEASURED 2026-08-25, and the
-// answer is that the mechanism is NOT gone. "the constructor's tget
-// instance self-recurses" names a ctor-template instance created at
-// LOWERING time that skips the resolve pass pinning its body's call
-// sites, so every call in it re-resolves by unqualified lookup. The
-// #855 compiler fix covers the DIRECT-construction route only:
-// `variant<int, string_view> p(sv)` works, `p = sv` still traps with
-// tget self-recursing (#926, five-line repro there). So this
-// free-function shape is still load-bearing — do not restructure
-// vrun/vcrun until #926 closes and the constraint is re-tested.
-template<class V, class R>
-constexpr void vrun(V& vis, storage<>& s, size_t, R& out) {}
-template<class V, class R, class Head, class... Tail>
-constexpr void vrun(V& vis, storage<Head, Tail...>& s, size_t k, R& out) {
-    if (k == 0) { out = vis(s.head_); return; }
-    vrun(vis, s.tail_, k - 1, out);
-}
-// A visitor whose arms return `void` has no result to carry: there is no
-// object of type `void` ([basic.types.general]/9), so the out-parameter
-// shape above cannot serve it (#2300 T7e: cpplet stopped accepting the
-// `void out{};` the visit below used to declare).
-template<class V>
-constexpr void vrun_void(V& vis, storage<>& s, size_t) {}
-template<class V, class Head, class... Tail>
-constexpr void vrun_void(V& vis, storage<Head, Tail...>& s, size_t k) {
-    if (k == 0) { vis(s.head_); return; }
-    vrun_void(vis, s.tail_, k - 1);
-}
-template<class V>
-constexpr void vcrun_void(V& vis, const storage<>& s, size_t) {}
-template<class V, class Head, class... Tail>
-constexpr void vcrun_void(V& vis, const storage<Head, Tail...>& s, size_t k) {
-    if (k == 0) { vis(s.head_); return; }
-    vcrun_void(vis, s.tail_, k - 1);
-}
-template<class V, class R>
-constexpr void vcrun(V& vis, const storage<>& s, size_t, R& out) {}
-template<class V, class R, class Head, class... Tail>
-constexpr void vcrun(V& vis, const storage<Head, Tail...>& s, size_t k, R& out) {
-    if (k == 0) { out = vis(s.head_); return; }
-    vcrun(vis, s.tail_, k - 1, out);
-}
-
-// Active-arm equality at a runtime index.
-template<class... Ts> struct veq;
-template<> struct veq<> {
-    static constexpr bool run(const storage<>&, const storage<>&, size_t) { return false; }
-};
-template<class Head, class... Tail>
-struct veq<Head, Tail...> {
-    static constexpr bool run(const storage<Head, Tail...>& a, const storage<Head, Tail...>& b, size_t k) {
-        if (k == 0) return bool(a.head_ == b.head_);
-        return veq<Tail...>::run(a.tail_, b.tail_, k - 1);
-    }
-};
-
-// The type of the I-th alternative, named before `variant` itself so
-// its members can use it (variant_alternative is declared after it).
 template<size_t I, class Head, class... Tail>
 struct nth { using type = typename nth<I - 1, Tail...>::type; };
 template<class Head, class... Tail>
 struct nth<0, Head, Tail...> { using type = Head; };
+template<size_t I, class... Types> using nth_t = typename nth<I, Types...>::type;
+
+// The position of the first `T` among `Types`; sizeof...(Types) without one.
+template<class T, class... Types> struct index_of : integral_constant<size_t, 0> {};
+template<class T, class... Tail> struct index_of<T, T, Tail...> : integral_constant<size_t, 0> {};
+template<class T, class Head, class... Tail>
+struct index_of<T, Head, Tail...> : integral_constant<size_t, 1 + index_of<T, Tail...>::value> {};
+template<class T, class... Types>
+inline constexpr bool occurs_once = (size_t(0) + ... + size_t(is_same_v<T, Types>)) == 1;
+
+// The alternatives, of which at most one is alive: which one the variant knows
+// (`__index_`), and it destroys it. A union with a member that is not trivially
+// destructible has no destructor of its own ([class.dtor]/7).
+template<class... Types> union storage;
+template<> union storage<> {
+    char none;
+    constexpr storage() noexcept : none() {}
+};
+template<class Head, class... Tail> union storage<Head, Tail...> {
+    char none;
+    Head head;
+    storage<Tail...> tail;
+    constexpr storage() noexcept : none() {}
+    template<class... Args>
+    constexpr storage(in_place_index_t<0>, Args&&... args) : head(static_cast<Args&&>(args)...) {}
+    template<size_t I, class... Args>
+    constexpr storage(in_place_index_t<I>, Args&&... args)
+        : tail(in_place_index<I - 1>, static_cast<Args&&>(args)...) {}
+    storage(const storage&) = default;
+    storage(storage&&) = default;
+    storage& operator=(const storage&) = default;
+    storage& operator=(storage&&) = default;
+    ~storage() requires (is_trivially_destructible_v<Head> && ... && is_trivially_destructible_v<Tail>) = default;
+    constexpr ~storage() {}
+};
+
+// The I-th alternative, whether it is alive or not.
+template<size_t I, class S> constexpr auto& at(S& s) noexcept {
+    if constexpr (I == 0) return s.head;
+    else if constexpr (I == 1) return s.tail.head;
+    else if constexpr (I == 2) return s.tail.tail.head;
+    else if constexpr (I == 3) return s.tail.tail.tail.head;
+    else return at<I - 4>(s.tail.tail.tail.tail);
+}
 
 // [variant.ctor]/14, [variant.assign]/11: the converting constructor /
 // assignment holds the alternative T_j that overload resolution picks
@@ -194,208 +88,13 @@ struct nth<0, Head, Tail...> { using type = Head; };
 // `fun_alt_t` is T_j itself; a constraint names it only after the index
 // is known to be < sizeof...(Types).
 template<class T, class... Types>
-using fun_alt_t = typename nth<__variant_fun_index(T, Types...), Types...>::type;
+using fun_alt_t = nth_t<__variant_fun_index(T, Types...), Types...>;
 
 template<class T> struct is_in_place_tag : false_type {};
 template<class T> struct is_in_place_tag<in_place_type_t<T>> : true_type {};
 template<size_t I> struct is_in_place_tag<in_place_index_t<I>> : true_type {};
 
 }  // namespace __variant_detail
-
-// https://en.cppreference.com/w/cpp/utility/variant
-template<class... Types>
-class variant {
-public:
-    // Exposed (double-underscored) for the free accessors below —
-    // cpplet's friend-template lookup gap means free `get` can't read
-    // private slots through a friend declaration today (same note as
-    // the old two-alternative specialisation carried).
-    __variant_detail::storage<Types...> __store_;
-    const void* __active_;
-
-    constexpr variant() noexcept : __active_(&__store_.head_) {}
-    // [variant.ctor]/8 — the copy constructor is defined as deleted
-    // unless every alternative is copy-constructible: the defined one is
-    // constrained on that, and its complement is the deleted definition
-    // (#2917).
-    constexpr variant(const variant& o) requires (is_copy_constructible_v<Types> && ...)
-        : __store_(o.__store_), __active_(nullptr) {
-        __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
-    }
-    constexpr variant(const variant&) requires (!(is_copy_constructible_v<Types> && ...)) = delete;
-    // [variant.ctor]/9 — the move constructor moves the alternative
-    // (#2115: without it an rvalue variant bound the copy constructor).
-    // The resident layout moves every slot, as the copy copies every
-    // slot; only the active one is observable. Spelled `variant<Types...>&&`
-    // (the bare `variant && o` reads as a binary `&&`). Its Remarks: noexcept when
-    // every alternative's move constructor is (vector growth reads it
-    // through move_if_noexcept).
-    constexpr variant(variant<Types...>&& o)
-        noexcept((is_nothrow_move_constructible_v<Types> && ...))
-        : __store_(static_cast<__variant_detail::storage<Types...>&&>(o.__store_)),
-          __active_(nullptr) {
-        __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
-    }
-    // [variant.ctor]/14-16 — the converting constructor holds T_j, the
-    // alternative FUN(std::forward<T>(t)) selects (`__variant_fun_index`),
-    // not only a source of exactly an alternative's type (cps_interp's
-    // `v.payload = fields;` puts a std::vector<Value> into a payload
-    // variant through ValueListBox's converting constructor, #2048
-    // mechanism 20). It takes part in overload resolution only when
-    // FUN(std::forward<T>(t)) is well-formed and T_j is constructible
-    // from T, never for a `variant` or an in-place tag. An rvalue source
-    // is MOVED into its slot (#2115).
-    // BLOCKED (#2899): /16's `noexcept(is_nothrow_constructible_v<T_j,
-    // T>)` is not declared, so is_nothrow_constructible reads false here
-    // (tests/std/variant/converting_ctor_noexcept, check 50). The trait
-    // now decides a constructor TEMPLATE's condition with T deduced, but
-    // not every T_j condition is decided, and forwarding an undecided
-    // T_j answer would leave this trait undecided where it now reads
-    // false. Open: a substituted condition that calls a constexpr
-    // function TEMPLATE (`noexcept(f<T>())` — the specialisation is
-    // never instantiated), and one whose dependent default template
-    // argument names a class (`class U = typename W<T>::type` — `W<T>`
-    // is never instantiated); and, for ANY declaration, a constexpr call
-    // with arguments (`g(1)`), an explicit specialisation of a constexpr
-    // function template, a body that is more than one `return`.
-    //
-    // The KNOWN LIMIT that used to sit here — "in a TU that declares
-    // any operator() (a functor, even unused, or any lambda) the
-    // walker call below self-recurses; construct with the default ctor
-    // and switch arms via emplace<T>()" — was MISATTRIBUTED to #716 and
-    // is gone as of #855 (2026-08-22): a ctor instance created at
-    // LOWERING time skipped the resolve pass that pins its body's call
-    // sites. Fixed in the compiler (lower_class_init.cpp drains AND
-    // resolves to a fixpoint), not worked around here.
-    template<class T>
-        requires (sizeof...(Types) > 0)
-              && (!is_same_v<remove_cvref_t<T>, variant>)
-              && (!__variant_detail::is_in_place_tag<remove_cvref_t<T>>::value)
-              && (__variant_fun_index(T, Types...) < sizeof...(Types))
-              && is_constructible_v<__variant_detail::fun_alt_t<T, Types...>, T>
-    // /15: the held value is direct-non-list-initialised from
-    // std::forward<T>(t) — CONSTRUCTED in its resident slot: `variant<int,
-    // B> v(b)` runs `B(const B&)`, never `B::operator=`. That slot already
-    // holds the default-constructed _Tj `__store_` built, so it is ENDED
-    // first — a placement new over it alone loses that destructor, and
-    // one B is never destroyed. If the construction throws, what
-    // `__store_` built is put back (a default _Tj, zero where it has no
-    // default constructor), so the destruction of `__store_` that unwinds
-    // this constructor still meets a live object.
-    constexpr variant(T&& t) : __active_(nullptr) {
-        using _Tj = __variant_detail::fun_alt_t<T, Types...>;
-        _Tj& slot = __variant_detail::tget<_Tj, Types...>::at(__store_);
-        slot.~_Tj();
-        try {
-            ::new ((void*)__builtin_addressof(slot)) _Tj(static_cast<T&&>(t));
-        } catch (...) {
-            if constexpr (is_default_constructible_v<_Tj>) ::new ((void*)__builtin_addressof(slot)) _Tj(); else for (size_t i = 0; i < sizeof(_Tj); ++i) ((unsigned char*)__builtin_addressof(slot))[i] = 0;
-            throw;
-        }
-        __active_ = &slot;
-    }
-    template<class T, class... Args> constexpr explicit variant(in_place_type_t<T>, Args&&...) { throw 0; }
-    template<class T, class U, class... Args> constexpr explicit variant(in_place_type_t<T>, initializer_list<U>, Args&&...) { throw 0; }
-    template<size_t I, class... Args> constexpr explicit variant(in_place_index_t<I>, Args&&...) { throw 0; }
-    template<size_t I, class U, class... Args> constexpr explicit variant(in_place_index_t<I>, initializer_list<U>, Args&&...) { throw 0; }
-    ~variant() {}
-
-    // https://en.cppreference.com/w/cpp/utility/variant/operator%3D
-    // [variant.assign]/5 — the copy assignment is defined as deleted
-    // unless every alternative is copy-constructible and copy-assignable:
-    // the defined one is constrained on that, and its complement is the
-    // deleted definition, so `v = w` with a non-copyable alternative
-    // selects a deleted function rather than no copy assignment at all.
-    constexpr variant& operator=(const variant& o)
-        requires ((is_copy_constructible_v<Types> && is_copy_assignable_v<Types>) && ...)
-    {
-        __store_ = o.__store_;
-        __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
-        return *this;
-    }
-    constexpr variant& operator=(const variant&)
-        requires (!((is_copy_constructible_v<Types> && is_copy_assignable_v<Types>) && ...)) = delete;
-    // [variant.assign]/8 — the move assignment moves the alternative
-    // (#2115: without it `a = std::move(b)` bound the copy assignment and
-    // copied). Every slot is move-assigned, as the copy assignment copies
-    // every slot; the index is read before the move. /10: it takes part
-    // in overload resolution only when every alternative is
-    // move-constructible and move-assignable; its Remarks: noexcept when every
-    // alternative is nothrow move-constructible and nothrow move-assignable.
-    constexpr variant& operator=(variant<Types...>&& o)
-        noexcept(((is_nothrow_move_constructible_v<Types> && is_nothrow_move_assignable_v<Types>) && ...))
-        requires ((is_move_constructible_v<Types> && is_move_assignable_v<Types>) && ...)
-    {
-        const size_t k = o.index();
-        __store_ = static_cast<__variant_detail::storage<Types...>&&>(o.__store_);
-        __active_ = __variant_detail::aslot<Types...>::run(__store_, k);
-        return *this;
-    }
-    // [variant.assign]/11-13 — the converting assignment selects T_j as
-    // the converting constructor does. Assigning to the alternative
-    // already held assigns in place (/13.1: T_j's own assignment from
-    // std::forward<T>(t)); otherwise T_j is constructed from it and
-    // becomes the held alternative (/13.2-3). Constrained off `variant`,
-    // so `v = w` stays on the copy / move assignment (CB-198's
-    // picker-rank problem no longer reproduces).
-    // BLOCKED (#2899): /15's `noexcept(is_nothrow_assignable_v<T_j&, T>
-    // && is_nothrow_constructible_v<T_j, T>)` is not declared, as for
-    // the converting constructor; besides, the assignability probe still
-    // evaluates an `operator=` TEMPLATE's condition on the primary,
-    // without the deduced T (tests/std/variant/converting_ctor_noexcept,
-    // check 51).
-    template<class T>
-        requires (!is_same_v<remove_cvref_t<T>, variant>)
-              && (__variant_fun_index(T, Types...) < sizeof...(Types))
-              && is_assignable_v<__variant_detail::fun_alt_t<T, Types...>&, T>
-              && is_constructible_v<__variant_detail::fun_alt_t<T, Types...>, T>
-    constexpr variant& operator=(T&& t) {
-        using _Tj = __variant_detail::fun_alt_t<T, Types...>;
-        _Tj& slot = __variant_detail::tget<_Tj, Types...>::at(__store_);
-        if (__active_ == &slot) {
-            slot = static_cast<T&&>(t);
-        } else {
-            if constexpr (is_same_v<remove_cvref_t<T>, _Tj>) {
-                slot = static_cast<T&&>(t);
-            } else {
-                slot = _Tj(static_cast<T&&>(t));
-            }
-            __active_ = &slot;
-        }
-        return *this;
-    }
-
-    // https://en.cppreference.com/w/cpp/utility/variant/emplace
-    template<class T, class... Args> T& emplace(Args&&... args) {
-        T& slot = __variant_detail::tget<T, Types...>::at(__store_);
-        slot = T(static_cast<Args&&>(args)...);
-        __active_ = &slot;
-        return slot;
-    }
-    template<class T, class U, class... Args> T& emplace(initializer_list<U>, Args&&...) { throw 0; }
-    // emplace<I> needs an NTTP-keyed walker instantiated from a member
-    // template — the #716 mis-keyed-instance bug again; use emplace<T>.
-    template<size_t I, class... Args> auto& emplace(Args&&...) { throw 0; }
-    template<size_t I, class U, class... Args> auto& emplace(initializer_list<U>, Args&&...) { throw 0; }
-
-    // Legacy per-arm wrappers — kept for source-compat with tests
-    // written before CB-138 closed. Direct field paths, no walker.
-    template<class V> auto& emplace0(const V& v) { __store_.head_ = v; __active_ = &__store_.head_; return __store_.head_; }
-    template<class V> auto& emplace1(const V& v) { __store_.tail_.head_ = v; __active_ = &__store_.tail_.head_; return __store_.tail_.head_; }
-
-    // https://en.cppreference.com/w/cpp/utility/variant/index
-    constexpr size_t index() const noexcept {
-        return __variant_detail::afind<Types...>::run(__store_, __active_);
-    }
-    // https://en.cppreference.com/w/cpp/utility/variant/valueless_by_exception
-    // Always false: the resident layout never destroys an arm.
-    constexpr bool valueless_by_exception() const noexcept { return false; }
-    // https://en.cppreference.com/w/cpp/utility/variant/swap
-    // Blocked like std/tuple's member swap: the element-wise recursive
-    // swap helper works standalone but Placeholders when reached
-    // through a member of the assembled header.
-    void swap(variant&) noexcept { throw 0; }
-};
 
 // https://en.cppreference.com/w/cpp/utility/variant/variant_size
 template<class T> struct variant_size;
@@ -407,140 +106,496 @@ template<class T> inline constexpr size_t variant_size_v = variant_size<T>::valu
 
 // https://en.cppreference.com/w/cpp/utility/variant/variant_alternative
 template<size_t I, class T> struct variant_alternative;
-template<size_t I, class Head, class... Tail>
-struct variant_alternative<I, variant<Head, Tail...>> : variant_alternative<I - 1, variant<Tail...>> {};
-template<class Head, class... Tail>
-struct variant_alternative<0, variant<Head, Tail...>> { using type = Head; };
+template<size_t I, class... Types>
+struct variant_alternative<I, variant<Types...>> { using type = __variant_detail::nth_t<I, Types...>; };
 template<size_t I, class T> struct variant_alternative<I, const T> { using type = const typename variant_alternative<I, T>::type; };
 template<size_t I, class T> struct variant_alternative<I, volatile T> { using type = volatile typename variant_alternative<I, T>::type; };
+template<size_t I, class T> struct variant_alternative<I, const volatile T> { using type = const volatile typename variant_alternative<I, T>::type; };
 template<size_t I, class T> using variant_alternative_t = typename variant_alternative<I, T>::type;
+
+// https://en.cppreference.com/w/cpp/utility/variant
+template<class... Types>
+class variant {
+    static_assert(sizeof...(Types) > 0, "a variant has at least one alternative");
+    static_assert((!is_reference_v<Types> && ...) && (!is_array_v<Types> && ...) && (!is_void_v<Types> && ...),
+                  "an alternative is an object type and no array");
+    using __storage = __variant_detail::storage<Types...>;
+    using __indices = index_sequence_for<Types...>;
+    using __index_type = conditional_t<(sizeof...(Types) < 255), unsigned char, size_t>;
+    static constexpr __index_type __npos = static_cast<__index_type>(-1);
+
+public:
+    // The free functions below use these: nothing else may.
+    __storage __store_;
+    __index_type __index_;      // of the alternative that is alive, or __npos
+
+    // https://en.cppreference.com/w/cpp/utility/variant/variant
+    constexpr variant() noexcept(is_nothrow_default_constructible_v<__variant_detail::nth_t<0, Types...>>)
+        requires is_default_constructible_v<__variant_detail::nth_t<0, Types...>>
+        : __store_(in_place_index<0>), __index_(0) {}
+
+    // [variant.ctor]/8-13: deleted, trivial, or a copy of the held alternative.
+    variant(const variant&) requires (is_trivially_copy_constructible_v<Types> && ...) = default;
+    constexpr variant(const variant& o)
+        requires ((is_copy_constructible_v<Types> && ...) && !(is_trivially_copy_constructible_v<Types> && ...))
+        : __store_(), __index_(__npos) { __take_from(o, __indices{}); }
+    constexpr variant(const variant&) requires (!(is_copy_constructible_v<Types> && ...)) = delete;
+    variant(variant&&) requires (is_trivially_move_constructible_v<Types> && ...) = default;
+    constexpr variant(variant&& o) noexcept((is_nothrow_move_constructible_v<Types> && ...))
+        requires ((is_move_constructible_v<Types> && ...) && !(is_trivially_move_constructible_v<Types> && ...))
+        : __store_(), __index_(__npos) { __take_from(static_cast<variant&&>(o), __indices{}); }
+
+    // [variant.ctor]/14-18: T_j is the alternative FUN(std::forward<T>(t)) selects
+    // (`__variant_fun_index`), never for a `variant` or an in-place tag.
+    template<class T>
+        requires (!is_same_v<remove_cvref_t<T>, variant>)
+              && (!__variant_detail::is_in_place_tag<remove_cvref_t<T>>::value)
+              && (__variant_fun_index(T, Types...) < sizeof...(Types))
+              && is_constructible_v<__variant_detail::fun_alt_t<T, Types...>, T>
+    constexpr variant(T&& t) noexcept(is_nothrow_constructible_v<__variant_detail::fun_alt_t<T, Types...>, T>)
+        : __store_(in_place_index<__variant_fun_index(T, Types...)>, static_cast<T&&>(t)),
+          __index_(__variant_fun_index(T, Types...)) {}
+
+    template<class T, class... Args>
+        requires __variant_detail::occurs_once<T, Types...> && is_constructible_v<T, Args...>
+    constexpr explicit variant(in_place_type_t<T>, Args&&... args)
+        : __store_(in_place_index<__variant_detail::index_of<T, Types...>::value>, static_cast<Args&&>(args)...),
+          __index_(__variant_detail::index_of<T, Types...>::value) {}
+    template<class T, class U, class... Args>
+        requires __variant_detail::occurs_once<T, Types...> && is_constructible_v<T, initializer_list<U>&, Args...>
+    constexpr explicit variant(in_place_type_t<T>, initializer_list<U> il, Args&&... args)
+        : __store_(in_place_index<__variant_detail::index_of<T, Types...>::value>, il, static_cast<Args&&>(args)...),
+          __index_(__variant_detail::index_of<T, Types...>::value) {}
+    template<size_t I, class... Args>
+        requires (I < sizeof...(Types)) && is_constructible_v<__variant_detail::nth_t<I, Types...>, Args...>
+    constexpr explicit variant(in_place_index_t<I>, Args&&... args)
+        : __store_(in_place_index<I>, static_cast<Args&&>(args)...), __index_(I) {}
+    template<size_t I, class U, class... Args>
+        requires (I < sizeof...(Types))
+              && is_constructible_v<__variant_detail::nth_t<I, Types...>, initializer_list<U>&, Args...>
+    constexpr explicit variant(in_place_index_t<I>, initializer_list<U> il, Args&&... args)
+        : __store_(in_place_index<I>, il, static_cast<Args&&>(args)...), __index_(I) {}
+
+    // https://en.cppreference.com/w/cpp/utility/variant/~variant
+    ~variant() requires (is_trivially_destructible_v<Types> && ...) = default;
+    constexpr ~variant() { __reset(); }
+
+    // https://en.cppreference.com/w/cpp/utility/variant/operator%3D
+    // [variant.assign]/1-5: deleted, trivial, or by the held alternatives.
+    variant& operator=(const variant&)
+        requires ((is_trivially_copy_constructible_v<Types> && is_trivially_copy_assignable_v<Types>
+                   && is_trivially_destructible_v<Types>) && ...) = default;
+    constexpr variant& operator=(const variant& o)
+        requires (((is_copy_constructible_v<Types> && is_copy_assignable_v<Types>) && ...)
+                  && !((is_trivially_copy_constructible_v<Types> && is_trivially_copy_assignable_v<Types>
+                        && is_trivially_destructible_v<Types>) && ...)) {
+        __assign_from(o, __indices{});
+        return *this;
+    }
+    constexpr variant& operator=(const variant&)
+        requires (!((is_copy_constructible_v<Types> && is_copy_assignable_v<Types>) && ...)) = delete;
+    // [variant.assign]/6-10.
+    variant& operator=(variant&&)
+        requires ((is_trivially_move_constructible_v<Types> && is_trivially_move_assignable_v<Types>
+                   && is_trivially_destructible_v<Types>) && ...) = default;
+    constexpr variant& operator=(variant&& o)
+        noexcept(((is_nothrow_move_constructible_v<Types> && is_nothrow_move_assignable_v<Types>) && ...))
+        requires (((is_move_constructible_v<Types> && is_move_assignable_v<Types>) && ...)
+                  && !((is_trivially_move_constructible_v<Types> && is_trivially_move_assignable_v<Types>
+                        && is_trivially_destructible_v<Types>) && ...)) {
+        __assign_from(static_cast<variant&&>(o), __indices{});
+        return *this;
+    }
+    // [variant.assign]/11-16: the held T_j is assigned to; another alternative is
+    // replaced, and only where that cannot throw before the old one is gone.
+    template<class T>
+        requires (!is_same_v<remove_cvref_t<T>, variant>)
+              && (__variant_fun_index(T, Types...) < sizeof...(Types))
+              && is_assignable_v<__variant_detail::fun_alt_t<T, Types...>&, T>
+              && is_constructible_v<__variant_detail::fun_alt_t<T, Types...>, T>
+    constexpr variant& operator=(T&& t)
+        noexcept(is_nothrow_assignable_v<__variant_detail::fun_alt_t<T, Types...>&, T>
+                 && is_nothrow_constructible_v<__variant_detail::fun_alt_t<T, Types...>, T>) {
+        constexpr size_t j = __variant_fun_index(T, Types...);
+        using Tj = __variant_detail::fun_alt_t<T, Types...>;
+        if (__index_ == j) __variant_detail::at<j>(__store_) = static_cast<T&&>(t);
+        else if constexpr (is_nothrow_constructible_v<Tj, T> || !is_nothrow_move_constructible_v<Tj>)
+            emplace<j>(static_cast<T&&>(t));
+        else emplace<j>(Tj(static_cast<T&&>(t)));
+        return *this;
+    }
+
+    // https://en.cppreference.com/w/cpp/utility/variant/emplace
+    template<class T, class... Args>
+        requires __variant_detail::occurs_once<T, Types...> && is_constructible_v<T, Args...>
+    constexpr T& emplace(Args&&... args) {
+        return emplace<__variant_detail::index_of<T, Types...>::value>(static_cast<Args&&>(args)...);
+    }
+    template<class T, class U, class... Args>
+        requires __variant_detail::occurs_once<T, Types...> && is_constructible_v<T, initializer_list<U>&, Args...>
+    constexpr T& emplace(initializer_list<U> il, Args&&... args) {
+        return emplace<__variant_detail::index_of<T, Types...>::value>(il, static_cast<Args&&>(args)...);
+    }
+    template<size_t I, class... Args>
+        requires (I < sizeof...(Types)) && is_constructible_v<__variant_detail::nth_t<I, Types...>, Args...>
+    constexpr __variant_detail::nth_t<I, Types...>& emplace(Args&&... args) {
+        __reset();
+        __construct<I>(static_cast<Args&&>(args)...);
+        return __variant_detail::at<I>(__store_);
+    }
+    template<size_t I, class U, class... Args>
+        requires (I < sizeof...(Types))
+              && is_constructible_v<__variant_detail::nth_t<I, Types...>, initializer_list<U>&, Args...>
+    constexpr __variant_detail::nth_t<I, Types...>& emplace(initializer_list<U> il, Args&&... args) {
+        __reset();
+        __construct<I>(il, static_cast<Args&&>(args)...);
+        return __variant_detail::at<I>(__store_);
+    }
+
+    // https://en.cppreference.com/w/cpp/utility/variant/index
+    constexpr size_t index() const noexcept { return __index_ == __npos ? variant_npos : __index_; }
+    // https://en.cppreference.com/w/cpp/utility/variant/valueless_by_exception
+    constexpr bool valueless_by_exception() const noexcept { return __index_ == __npos; }
+
+    // https://en.cppreference.com/w/cpp/utility/variant/swap
+    constexpr void swap(variant& o)
+        noexcept(((is_nothrow_move_constructible_v<Types> && is_nothrow_swappable_v<Types>) && ...)) {
+        if (__index_ == o.__index_) {
+            __swap_held(o, __indices{});
+            return;
+        }
+        variant held(static_cast<variant&&>(o));
+        o.__reset();
+        o.__take_from(static_cast<variant&&>(*this), __indices{});
+        __reset();
+        __take_from(static_cast<variant&&>(held), __indices{});
+    }
+
+private:
+    // No alternative is alive.
+    template<size_t I, class... Args> constexpr void __construct(Args&&... args) {
+        ::new ((void*)__builtin_addressof(__store_)) __storage(in_place_index<I>, static_cast<Args&&>(args)...);
+        __index_ = I;
+    }
+    constexpr void __reset() noexcept {
+        if constexpr (!(is_trivially_destructible_v<Types> && ...)) __destroy(__indices{});
+        __index_ = __npos;
+    }
+    template<class T> static constexpr bool __destroy_one(T& t) noexcept { t.~T(); return true; }
+    template<size_t... I> constexpr void __destroy(index_sequence<I...>) noexcept {
+        (void)((__index_ == I && __destroy_one(__variant_detail::at<I>(__store_))) || ...);
+    }
+
+    // The alternative of `o`, copied or moved, into this variant that holds none.
+    template<size_t I, class V> constexpr bool __take_one(V&& o) {
+        if constexpr (is_lvalue_reference_v<V>) __construct<I>(__variant_detail::at<I>(o.__store_));
+        else __construct<I>(std::move(__variant_detail::at<I>(o.__store_)));
+        return true;
+    }
+    template<class V, size_t... I> constexpr void __take_from(V&& o, index_sequence<I...>) {
+        (void)((o.__index_ == I && __take_one<I>(static_cast<V&&>(o))) || ...);
+    }
+
+    template<size_t I, class V> constexpr bool __assign_one(V&& o) {
+        using T = __variant_detail::nth_t<I, Types...>;
+        if constexpr (is_lvalue_reference_v<V>) {
+            const T& t = __variant_detail::at<I>(o.__store_);
+            if (__index_ == I) __variant_detail::at<I>(__store_) = t;
+            else if constexpr (is_nothrow_copy_constructible_v<T> || !is_nothrow_move_constructible_v<T>) emplace<I>(t);
+            else emplace<I>(T(t));
+        } else {
+            T& t = __variant_detail::at<I>(o.__store_);
+            if (__index_ == I) __variant_detail::at<I>(__store_) = std::move(t);
+            else emplace<I>(std::move(t));
+        }
+        return true;
+    }
+    template<class V, size_t... I> constexpr void __assign_from(V&& o, index_sequence<I...>) {
+        if (o.__index_ == __npos) __reset();
+        else (void)((o.__index_ == I && __assign_one<I>(static_cast<V&&>(o))) || ...);
+    }
+
+    template<class T> static constexpr bool __swap_one(T& a, T& b) {
+        using std::swap;
+        swap(a, b);
+        return true;
+    }
+    template<size_t... I> constexpr void __swap_held(variant& o, index_sequence<I...>) {
+        (void)((__index_ == I
+                && __swap_one(__variant_detail::at<I>(__store_), __variant_detail::at<I>(o.__store_))) || ...);
+    }
+};
 
 // https://en.cppreference.com/w/cpp/utility/variant/holds_alternative
 template<class T, class... Types>
 constexpr bool holds_alternative(const variant<Types...>& v) noexcept {
-    return (const void*)(&__variant_detail::tget<T, Types...>::cat(v.__store_)) == v.__active_;
+    static_assert(__variant_detail::occurs_once<T, Types...>, "the type is one alternative");
+    return v.__index_ == __variant_detail::index_of<T, Types...>::value;
 }
 
 // https://en.cppreference.com/w/cpp/utility/variant/get
 template<size_t I, class... Types>
-constexpr auto& get(variant<Types...>& v) {
-    if (v.index() != I) throw bad_variant_access();
-    return __variant_detail::tget<variant_alternative_t<I, variant<Types...>>, Types...>::at(v.__store_);
+constexpr variant_alternative_t<I, variant<Types...>>& get(variant<Types...>& v) {
+    if (v.__index_ != I) throw bad_variant_access();
+    return __variant_detail::at<I>(v.__store_);
 }
 template<size_t I, class... Types>
-constexpr const auto& get(const variant<Types...>& v) {
-    if (v.index() != I) throw bad_variant_access();
-    return __variant_detail::tget<variant_alternative_t<I, variant<Types...>>, Types...>::cat(v.__store_);
+constexpr const variant_alternative_t<I, variant<Types...>>& get(const variant<Types...>& v) {
+    if (v.__index_ != I) throw bad_variant_access();
+    return __variant_detail::at<I>(v.__store_);
 }
-// [variant.get]/4-5 — the rvalue-variant overloads: the held
-// alternative as an rvalue reference.
 template<size_t I, class... Types>
 constexpr variant_alternative_t<I, variant<Types...>>&& get(variant<Types...>&& v) {
-    if (v.index() != I) throw bad_variant_access();
-    return static_cast<variant_alternative_t<I, variant<Types...>>&&>(
-        __variant_detail::tget<variant_alternative_t<I, variant<Types...>>, Types...>::at(v.__store_));
+    if (v.__index_ != I) throw bad_variant_access();
+    return static_cast<variant_alternative_t<I, variant<Types...>>&&>(__variant_detail::at<I>(v.__store_));
 }
 template<size_t I, class... Types>
 constexpr const variant_alternative_t<I, variant<Types...>>&& get(const variant<Types...>&& v) {
-    if (v.index() != I) throw bad_variant_access();
-    return static_cast<const variant_alternative_t<I, variant<Types...>>&&>(
-        __variant_detail::tget<variant_alternative_t<I, variant<Types...>>, Types...>::cat(v.__store_));
+    if (v.__index_ != I) throw bad_variant_access();
+    return static_cast<const variant_alternative_t<I, variant<Types...>>&&>(__variant_detail::at<I>(v.__store_));
 }
-
 template<class T, class... Types>
 constexpr T& get(variant<Types...>& v) {
-    if (!holds_alternative<T>(v)) throw bad_variant_access();
-    return __variant_detail::tget<T, Types...>::at(v.__store_);
+    static_assert(__variant_detail::occurs_once<T, Types...>, "the type is one alternative");
+    return get<__variant_detail::index_of<T, Types...>::value>(v);
 }
 template<class T, class... Types>
 constexpr const T& get(const variant<Types...>& v) {
-    if (!holds_alternative<T>(v)) throw bad_variant_access();
-    return __variant_detail::tget<T, Types...>::cat(v.__store_);
+    static_assert(__variant_detail::occurs_once<T, Types...>, "the type is one alternative");
+    return get<__variant_detail::index_of<T, Types...>::value>(v);
 }
-// [variant.get]/8-9 — the rvalue-variant overloads.
 template<class T, class... Types>
 constexpr T&& get(variant<Types...>&& v) {
-    if (!holds_alternative<T>(v)) throw bad_variant_access();
-    return static_cast<T&&>(__variant_detail::tget<T, Types...>::at(v.__store_));
+    static_assert(__variant_detail::occurs_once<T, Types...>, "the type is one alternative");
+    return get<__variant_detail::index_of<T, Types...>::value>(static_cast<variant<Types...>&&>(v));
 }
 template<class T, class... Types>
 constexpr const T&& get(const variant<Types...>&& v) {
-    if (!holds_alternative<T>(v)) throw bad_variant_access();
-    return static_cast<const T&&>(__variant_detail::tget<T, Types...>::cat(v.__store_));
+    static_assert(__variant_detail::occurs_once<T, Types...>, "the type is one alternative");
+    return get<__variant_detail::index_of<T, Types...>::value>(static_cast<const variant<Types...>&&>(v));
 }
 
 // https://en.cppreference.com/w/cpp/utility/variant/get_if
 template<size_t I, class... Types>
-constexpr add_pointer_t<variant_alternative_t<I, variant<Types...>>> get_if(variant<Types...>* pv) noexcept {
-    if (!pv || pv->index() != I) return nullptr;
-    return __builtin_addressof(get<I>(*pv));  // [variant.get]: addressof (#2765)
+constexpr add_pointer_t<variant_alternative_t<I, variant<Types...>>> get_if(variant<Types...>* v) noexcept {
+    return v && v->__index_ == I ? __builtin_addressof(__variant_detail::at<I>(v->__store_)) : nullptr;
 }
 template<size_t I, class... Types>
-constexpr add_pointer_t<const variant_alternative_t<I, variant<Types...>>> get_if(const variant<Types...>* pv) noexcept {
-    if (!pv || pv->index() != I) return nullptr;
-    return __builtin_addressof(get<I>(*pv));
+constexpr add_pointer_t<const variant_alternative_t<I, variant<Types...>>> get_if(const variant<Types...>* v) noexcept {
+    return v && v->__index_ == I ? __builtin_addressof(__variant_detail::at<I>(v->__store_)) : nullptr;
 }
 template<class T, class... Types>
-constexpr add_pointer_t<T> get_if(variant<Types...>* pv) noexcept {
-    if (!pv || !holds_alternative<T>(*pv)) return nullptr;
-    return __builtin_addressof(get<T>(*pv));
+constexpr add_pointer_t<T> get_if(variant<Types...>* v) noexcept {
+    static_assert(__variant_detail::occurs_once<T, Types...>, "the type is one alternative");
+    return get_if<__variant_detail::index_of<T, Types...>::value>(v);
 }
 template<class T, class... Types>
-constexpr add_pointer_t<const T> get_if(const variant<Types...>* pv) noexcept {
-    if (!pv || !holds_alternative<T>(*pv)) return nullptr;
-    return __builtin_addressof(get<T>(*pv));
+constexpr add_pointer_t<const T> get_if(const variant<Types...>* v) noexcept {
+    static_assert(__variant_detail::occurs_once<T, Types...>, "the type is one alternative");
+    return get_if<__variant_detail::index_of<T, Types...>::value>(v);
 }
 
 // https://en.cppreference.com/w/cpp/utility/variant/visit
-// One-variant arity; every visitor arm must yield the same
-// non-reference, default-constructible result type (the result is
-// carried through an out-parameter — see vdisp — and returned by
-// value).
-template<class Visitor, class... Types>
-constexpr auto visit(Visitor&& vis, variant<Types...>& v) {
-    using __R = decltype(vis(v.__store_.head_));
-    if constexpr (is_void_v<__R>) {
-        __variant_detail::vrun_void(vis, v.__store_, v.index());
+namespace __variant_detail {
+
+// A class derived from a variant is visited as the variant ([variant.visit]/1).
+template<class... Types> constexpr variant<Types...>& as_variant(variant<Types...>& v) noexcept { return v; }
+template<class... Types> constexpr const variant<Types...>& as_variant(const variant<Types...>& v) noexcept { return v; }
+template<class... Types> constexpr variant<Types...>&& as_variant(variant<Types...>&& v) noexcept { return static_cast<variant<Types...>&&>(v); }
+template<class... Types> constexpr const variant<Types...>&& as_variant(const variant<Types...>&& v) noexcept { return static_cast<const variant<Types...>&&>(v); }
+
+// Alternative I of a variant as `V`, the variant's type, is given: `const string&&` for a
+// `const variant<int, string>&&`.
+template<size_t I, class V> struct held;
+template<size_t I, class... Types> struct held<I, variant<Types...>&> { using type = nth_t<I, Types...>&; };
+template<size_t I, class... Types> struct held<I, const variant<Types...>&> { using type = const nth_t<I, Types...>&; };
+template<size_t I, class... Types> struct held<I, variant<Types...>&&> { using type = nth_t<I, Types...>&&; };
+template<size_t I, class... Types> struct held<I, const variant<Types...>&&> { using type = const nth_t<I, Types...>&&; };
+template<size_t I, class V> using held_t = typename held<I, V&&>::type;
+
+// The alternatives of several variants are counted as the digits of one number, the last
+// variant first: these are the digits of N.
+template<size_t I, class Rest> struct prepend;
+template<size_t I, size_t... Rest> struct prepend<I, index_sequence<Rest...>> { using type = index_sequence<I, Rest...>; };
+template<size_t N, size_t... Sizes> struct digits { using type = index_sequence<>; };
+template<size_t N, size_t Size> struct digits<N, Size> { using type = index_sequence<N>; };
+template<size_t N, size_t Size, size_t Next, size_t... Sizes>
+struct digits<N, Size, Next, Sizes...>
+    : prepend<N / (Next * ... * Sizes), typename digits<N % (Next * ... * Sizes), Next, Sizes...>::type> {};
+
+// INVOKE<R> of the visitor and alternative I of each variant: the result dropped for a `void` R.
+template<class R, size_t... I, class Visitor, class... Variants>
+constexpr R visit_held(index_sequence<I...>, Visitor&& vis, Variants&&... vars) {
+    if constexpr (is_member_pointer_v<remove_cvref_t<Visitor>>) {
+        using result = invoke_result_t<Visitor, held_t<I, Variants>...>;
+        using invoke = __invoke_detail::call<__invoke_detail::form_v<Visitor, held_t<I, Variants>...>>;
+        if constexpr (is_void_v<R>)
+            static_cast<void>(invoke::template run<result>(
+                static_cast<Visitor&&>(vis), static_cast<held_t<I, Variants>>(at<I>(vars.__store_))...));
+        else
+            return invoke::template run<result>(
+                static_cast<Visitor&&>(vis), static_cast<held_t<I, Variants>>(at<I>(vars.__store_))...);
+    } else if constexpr (is_void_v<R>) {
+        static_cast<void>(static_cast<Visitor&&>(vis)(static_cast<held_t<I, Variants>>(at<I>(vars.__store_))...));
     } else {
-        __R out{};
-        __variant_detail::vrun(vis, v.__store_, v.index(), out);
-        return out;
+        return static_cast<Visitor&&>(vis)(static_cast<held_t<I, Variants>>(at<I>(vars.__store_))...);
     }
 }
-template<class Visitor, class... Types>
-constexpr auto visit(Visitor&& vis, const variant<Types...>& v) {
-    using __R = decltype(vis(v.__store_.head_));
-    if constexpr (is_void_v<__R>) {
-        __variant_detail::vcrun_void(vis, v.__store_, v.index());
-    } else {
-        __R out{};
-        __variant_detail::vcrun(vis, v.__store_, v.index(), out);
-        return out;
+
+// The visitor is called from a `switch` over the number `n`, eight cases at a time.
+template<class R, size_t N, size_t Count, class Visitor, class... Variants>
+constexpr R visit_from(size_t n, Visitor&& vis, Variants&&... vars) {
+    switch (n) {
+    case N:
+        return visit_held<R>(typename digits<N, variant_size_v<remove_cvref_t<Variants>>...>::type{},
+                             static_cast<Visitor&&>(vis), static_cast<Variants&&>(vars)...);
+    case N + 1:
+        if constexpr (N + 1 < Count)
+            return visit_held<R>(typename digits<N + 1, variant_size_v<remove_cvref_t<Variants>>...>::type{},
+                                 static_cast<Visitor&&>(vis), static_cast<Variants&&>(vars)...);
+    case N + 2:
+        if constexpr (N + 2 < Count)
+            return visit_held<R>(typename digits<N + 2, variant_size_v<remove_cvref_t<Variants>>...>::type{},
+                                 static_cast<Visitor&&>(vis), static_cast<Variants&&>(vars)...);
+    case N + 3:
+        if constexpr (N + 3 < Count)
+            return visit_held<R>(typename digits<N + 3, variant_size_v<remove_cvref_t<Variants>>...>::type{},
+                                 static_cast<Visitor&&>(vis), static_cast<Variants&&>(vars)...);
+    case N + 4:
+        if constexpr (N + 4 < Count)
+            return visit_held<R>(typename digits<N + 4, variant_size_v<remove_cvref_t<Variants>>...>::type{},
+                                 static_cast<Visitor&&>(vis), static_cast<Variants&&>(vars)...);
+    case N + 5:
+        if constexpr (N + 5 < Count)
+            return visit_held<R>(typename digits<N + 5, variant_size_v<remove_cvref_t<Variants>>...>::type{},
+                                 static_cast<Visitor&&>(vis), static_cast<Variants&&>(vars)...);
+    case N + 6:
+        if constexpr (N + 6 < Count)
+            return visit_held<R>(typename digits<N + 6, variant_size_v<remove_cvref_t<Variants>>...>::type{},
+                                 static_cast<Visitor&&>(vis), static_cast<Variants&&>(vars)...);
+    case N + 7:
+        if constexpr (N + 7 < Count)
+            return visit_held<R>(typename digits<N + 7, variant_size_v<remove_cvref_t<Variants>>...>::type{},
+                                 static_cast<Visitor&&>(vis), static_cast<Variants&&>(vars)...);
+    default:
+        if constexpr (N + 8 < Count)
+            return visit_from<R, N + 8, Count>(n, static_cast<Visitor&&>(vis), static_cast<Variants&&>(vars)...);
     }
+    throw bad_variant_access();                   // not reached
+}
+
+template<class R, class Visitor, class... Variants>
+constexpr R visit(Visitor&& vis, Variants&&... vars) {
+    if ((vars.valueless_by_exception() || ...)) throw bad_variant_access();
+    size_t n = 0;
+    ((n = n * variant_size_v<remove_cvref_t<Variants>> + vars.index()), ...);
+    return visit_from<R, 0, (size_t(1) * ... * variant_size_v<remove_cvref_t<Variants>>)>(
+        n, static_cast<Visitor&&>(vis), static_cast<Variants&&>(vars)...);
+}
+
+template<class V> using as_variant_t = decltype(as_variant(declval<V>()));
+template<class Visitor, class... Variants>
+using visit_result_t = invoke_result_t<Visitor, held_t<0, as_variant_t<Variants>>...>;
+
+}  // namespace __variant_detail
+
+template<class Visitor, class... Variants>
+constexpr auto visit(Visitor&& vis, Variants&&... vars)
+    -> __variant_detail::visit_result_t<Visitor, Variants...> {
+    return __variant_detail::visit<__variant_detail::visit_result_t<Visitor, Variants...>>(
+        static_cast<Visitor&&>(vis), __variant_detail::as_variant(static_cast<Variants&&>(vars))...);
 }
 template<class R, class Visitor, class... Variants>
-constexpr R visit(Visitor&& vis, Variants&&... vars) { throw 0; }
+constexpr R visit(Visitor&& vis, Variants&&... vars) {
+    return __variant_detail::visit<R>(static_cast<Visitor&&>(vis),
+                                      __variant_detail::as_variant(static_cast<Variants&&>(vars))...);
+}
 
 // https://en.cppreference.com/w/cpp/utility/variant/operator_cmp
+namespace __variant_detail {
+
+// `op` applied to the alternative both hold.
+template<class R, class Op, class... Types, size_t... I>
+constexpr R compare_held(const variant<Types...>& a, const variant<Types...>& b, Op op, R r, index_sequence<I...>) {
+    (void)((a.__index_ == I && ((r = op(at<I>(a.__store_), at<I>(b.__store_))), true)) || ...);
+    return r;
+}
+struct equal { template<class T> constexpr bool operator()(const T& a, const T& b) const { return a == b; } };
+struct not_equal { template<class T> constexpr bool operator()(const T& a, const T& b) const { return a != b; } };
+struct less { template<class T> constexpr bool operator()(const T& a, const T& b) const { return a < b; } };
+struct greater { template<class T> constexpr bool operator()(const T& a, const T& b) const { return a > b; } };
+struct less_equal { template<class T> constexpr bool operator()(const T& a, const T& b) const { return a <= b; } };
+struct greater_equal { template<class T> constexpr bool operator()(const T& a, const T& b) const { return a >= b; } };
+template<class R> struct three_way { template<class T> constexpr R operator()(const T& a, const T& b) const { return a <=> b; } };
+
+}  // namespace __variant_detail
+
 template<class... Types>
 constexpr bool operator==(const variant<Types...>& a, const variant<Types...>& b) {
-    if (a.index() != b.index()) return false;
-    return __variant_detail::veq<Types...>::run(a.__store_, b.__store_, a.index());
+    return a.index() == b.index()
+        && __variant_detail::compare_held(a, b, __variant_detail::equal{}, true, index_sequence_for<Types...>{});
 }
 template<class... Types>
-constexpr auto operator<=>(const variant<Types...>&, const variant<Types...>&) { throw 0; }
+constexpr bool operator!=(const variant<Types...>& a, const variant<Types...>& b) {
+    return a.index() != b.index()
+        || __variant_detail::compare_held(a, b, __variant_detail::not_equal{}, false, index_sequence_for<Types...>{});
+}
+// A variant without a value is less than one with a value: its index plus one is 0.
+template<class... Types>
+constexpr bool operator<(const variant<Types...>& a, const variant<Types...>& b) {
+    if (a.index() != b.index()) return a.index() + 1 < b.index() + 1;
+    return __variant_detail::compare_held(a, b, __variant_detail::less{}, false, index_sequence_for<Types...>{});
+}
+template<class... Types>
+constexpr bool operator>(const variant<Types...>& a, const variant<Types...>& b) {
+    if (a.index() != b.index()) return a.index() + 1 > b.index() + 1;
+    return __variant_detail::compare_held(a, b, __variant_detail::greater{}, false, index_sequence_for<Types...>{});
+}
+template<class... Types>
+constexpr bool operator<=(const variant<Types...>& a, const variant<Types...>& b) {
+    if (a.index() != b.index()) return a.index() + 1 < b.index() + 1;
+    return __variant_detail::compare_held(a, b, __variant_detail::less_equal{}, true, index_sequence_for<Types...>{});
+}
+template<class... Types>
+constexpr bool operator>=(const variant<Types...>& a, const variant<Types...>& b) {
+    if (a.index() != b.index()) return a.index() + 1 > b.index() + 1;
+    return __variant_detail::compare_held(a, b, __variant_detail::greater_equal{}, true, index_sequence_for<Types...>{});
+}
+template<class... Types>
+    requires (three_way_comparable<Types> && ...)
+constexpr common_comparison_category_t<compare_three_way_result_t<Types>...>
+operator<=>(const variant<Types...>& a, const variant<Types...>& b) {
+    using category = common_comparison_category_t<compare_three_way_result_t<Types>...>;
+    if (a.index() != b.index()) return a.index() + 1 <=> b.index() + 1;
+    return __variant_detail::compare_held(a, b, __variant_detail::three_way<category>{}, category(strong_ordering::equal),
+                                          index_sequence_for<Types...>{});
+}
 
 // https://en.cppreference.com/w/cpp/utility/variant/monostate
 struct monostate {};
 constexpr bool operator==(monostate, monostate) noexcept { return true; }
 constexpr strong_ordering operator<=>(monostate, monostate) noexcept { return strong_ordering::equal; }
 
+// https://en.cppreference.com/w/cpp/utility/variant/swap2
 template<class... Types>
-void swap(variant<Types...>& lhs, variant<Types...>& rhs) noexcept(noexcept(lhs.swap(rhs))) { lhs.swap(rhs); }
+    requires ((is_move_constructible_v<Types> && is_swappable_v<Types>) && ...)
+constexpr void swap(variant<Types...>& a, variant<Types...>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
 
 // https://en.cppreference.com/w/cpp/utility/variant/hash
 template<class T> struct hash;
-template<class... Types> struct hash<variant<Types...>> { size_t operator()(const variant<Types...>&) const { throw 0; } };
-template<> struct hash<monostate> { size_t operator()(monostate) const noexcept { return 0; } };
+template<> struct hash<monostate> { constexpr size_t operator()(monostate) const noexcept { return 0x9e3779b9; } };
+template<class... Types>
+    requires (is_default_constructible_v<hash<remove_const_t<Types>>> && ...)
+struct hash<variant<Types...>> {
+    size_t operator()(const variant<Types...>& v) const { return held(v, index_sequence_for<Types...>{}); }
+
+private:
+    template<class T> static size_t of(const T& t) { return hash<remove_const_t<T>>{}(t); }
+    template<size_t... I> static size_t held(const variant<Types...>& v, index_sequence<I...>) {
+        size_t h = 0;
+        (void)((v.__index_ == I && ((h = of(__variant_detail::at<I>(v.__store_))), true)) || ...);
+        return h * 31 + v.index();
+    }
+};
 
 }  // namespace std

@@ -1,0 +1,63 @@
+// [variant.visit], [variant.get]: the value category that the visitor gets, several variants,
+// a given and a reference result, a class derived from a variant, one type twice.
+#include <variant>
+#include <memory>
+#include <string>
+#include <type_traits>
+#include <utility>
+
+struct S { int k; };
+template <class... F> struct Over : F... { using F::operator()...; };
+template <class... F> Over(F...) -> Over<F...>;
+using VI = std::variant<int, double>;
+using VS = std::variant<int, S, std::string>;
+struct Derived : VS { using VS::VS; int more = 6; };
+
+int main() {
+    VS v(S{4});
+    const VS& c = v;
+    const auto name = Over{[](int) { return std::string("int"); }, [](const S& s) { return "S" + std::to_string(s.k); },
+                           [](const std::string& s) { return s; }};
+    if (std::visit(name, c) != "S4" || std::visit(name, VS("text")) != "text" || std::visit(name, VS(1)) != "int") return 50;
+
+    int other = 0;
+    int& r = std::visit(Over{[&](S& s) -> int& { return s.k; }, [&](auto&) -> int& { return other; }}, v);
+    r = 9;
+    if (std::get<S>(v).k != 9 || &r != &std::get<1>(v).k) return 51;
+    if (!std::visit([](auto&& a) { return std::is_same_v<decltype(a), S&&>; }, std::move(v))) return 52;
+    if (!std::visit([](auto&& a) { return std::is_same_v<decltype(a), const S&>; }, c)) return 53;
+    if (std::visit<long>([](auto&& a) { return sizeof(a) == sizeof(int); }, v) != 1) return 54;
+    if (!std::is_same_v<decltype(std::visit<long>([](auto&&) { return 1; }, v)), long>) return 55;
+    std::visit<void>([&](auto&&) { return ++other; }, v);
+    if (other != 1) return 56;
+
+    Derived d(5);
+    if (std::visit(Over{[](int k) { return k; }, [](auto&) { return 0; }}, d) != 5 || d.more != 6) return 57;
+    if (std::get<0>(d) != 5 || std::get_if<S>(&d) != nullptr) return 58;
+
+    // Several variants: every combination.
+    int sum = 0;
+    for (const VI& a : {VI(1), VI(2.0)})
+        for (const auto& b : {std::variant<char, short, long>('a'), std::variant<char, short, long>(short(3))})
+            sum = sum * 100 + std::visit([](auto x, auto y) { return int(sizeof(x) * 10 + sizeof(y)); }, a, b);
+    if (sum != 41428182) return 59;
+    if (std::visit([](auto x, auto y, auto z) { return int(x + y + z); }, VI(1), VI(2.0), std::variant<short>(short(3))) != 6) return 60;
+    if (std::visit([] { return 7; }) != 7) return 61;
+
+    // One type twice.
+    std::variant<int, int> two(std::in_place_index<1>, 6);
+    if (two.index() != 1 || std::get<1>(two) != 6 || std::get_if<0>(&two)) return 62;
+    two.emplace<0>(7);
+    if (two.index() != 0 || std::get<0>(two) != 7) return 63;
+
+    // An alternative that only moves.
+    std::variant<std::unique_ptr<int>, int> p(std::make_unique<int>(8));
+    auto q = std::move(p);
+    if (*std::get<0>(q) != 8 || std::get<0>(p) != nullptr) return 64;
+    const std::unique_ptr<int> taken = std::get<0>(std::move(q));
+    if (*taken != 8 || std::get<0>(q) != nullptr) return 65;
+    q = 4;
+    if (std::get<1>(q) != 4) return 66;
+    if (!std::is_same_v<decltype(std::get<1>(std::move(c))), const S&&> || !std::is_same_v<decltype(std::get<S>(std::move(v))), S&&>) return 67;
+    return 42;
+}

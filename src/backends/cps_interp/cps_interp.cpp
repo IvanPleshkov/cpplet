@@ -212,7 +212,7 @@ std::string vcall_target(const IrNode& vn) {
 // stamp 3 constructs in place instead — `is_placement_store`, #2097) —
 // whose source object (a relocating read, w61; a by-value return,
 // #1941) BECOMES the element and must keep its own storage, so a pointer
-// the class holds into its own storage (`std::variant`'s `__active_`)
+// the class holds into its own storage (`self = &buf`)
 // still names them.
 bool is_assignment_store(const IrNode& assign) {
     return ir::result_lend::is_assignment_store(assign);
@@ -5270,9 +5270,8 @@ private:
     // variable and yields it (the aggregate / converting-ctor routes).
     // Such a `VarDecl` must NOT re-bind the variable from the value the
     // initializer yields: that value is a COPY of the just-built object,
-    // and a class that points into its own storage (`std::variant`'s
-    // `__active_`, `optional`'s engaged slot) is left pointing at the
-    // cell the copy replaced — the parser rung's `bad_variant_access`.
+    // and a class that points into its own storage (`self = &buf`) is left
+    // pointing at the cell the copy replaced.
     // #1941 — the return unwind's relocation, run by `FActivation`
     // while the returning frame is still live and its cleanups are done:
     // the Return's stamped slot (`Return::var_ref` — an NRVO local, an
@@ -5282,7 +5281,7 @@ private:
     // made of it before the cleanups ran. Hand the caller the object
     // instead — MOVED: the object keeps its storage, which
     // is where every pointer a class keeps into its own storage points
-    // (`self = &buf`, std::variant's `__active_`); every hop from here
+    // (`self = &buf`); every hop from here
     // to the caller's slot moves too. Only a class value in a frame slot
     // of THIS activation qualifies; anything else keeps the image.
     // #2300 T7c-2c — the byte form of the #1941 relocation: the return

@@ -1908,7 +1908,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& written,
             // uses (#1000 r2). Otherwise the declaration is not "in
             // place" (`in_place_init_var` needs EVERY arm) and re-binds
             // `into` from an IMAGE of itself: a class pointing into its
-            // own storage (`std::variant`'s `__active_`) keeps naming
+            // own storage (`self = &buf`) keeps naming
             // the replaced cells — the execute rung's `Value val = (i <
             // args.size()) ? args[i] : default_value(p);` read every
             // guest parameter as 0.

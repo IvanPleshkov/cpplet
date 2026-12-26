@@ -1,7 +1,4 @@
-// `std::variant<T0, T1>` — two-alternative case. cpplet's impl keeps
-// both alternatives resident with `index_` as the active-arm tag
-// (std-departure: spec needs discriminated-union storage). Variadic
-// `variant<T...>` for >2 alternatives still stubbed.
+// `std::variant<T0, T1>` — two-alternative case.
 //
 // Note: assignment from a non-variant value (`v = 3.14`) used to trip
 // picker dispatch; it works since #776 and is pinned by
@@ -20,7 +17,6 @@ int main() {
     if (v2.index() != 1) return 3;
     if (std::get<1>(v2) < 2.49 || std::get<1>(v2) > 2.51) return 4;
 
-    // valueless_by_exception always false in cpplet's impl
     if (v.valueless_by_exception()) return 5;
     if (v2.valueless_by_exception()) return 6;
 
@@ -40,14 +36,12 @@ int main() {
     if (v_target.index() != 1) return 13;
     if (std::get<1>(v_target) < 2.49 || std::get<1>(v_target) > 2.51) return 14;
 
-    // emplace0 / emplace1 to switch arms in place (cpplet-specific
-    // — spec uses templated `emplace<T>` / `emplace<I>` but those
-    // are blocked on variadic-template dispatch).
+    // emplace<I> switches the alternative.
     std::variant<int, double> ve;
-    ve.emplace1(7.5);
+    ve.emplace<1>(7.5);
     if (ve.index() != 1) return 15;
     if (std::get<1>(ve) < 7.49 || std::get<1>(ve) > 7.51) return 16;
-    ve.emplace0(99);
+    ve.emplace<0>(99);
     if (ve.index() != 0) return 17;
     if (std::get<0>(ve) != 99) return 18;
 

@@ -1,12 +1,8 @@
-// #2300 T7c-2c — std::variant's resident storage holds every alternative
-// as a member with a default member initialiser (`Head head_{}`); a
-// variant's constructor names none of them, so each is default-
-// initialised ([class.base.init]/9) and its constructor runs. cpplet never
-// ran them when the storage class had only copy / move constructors
-// materialised (target_t7c2c_member_default_init_runs has the plain
-// shape): assigning a new alternative then ran `Box::operator=` on a slot
-// whose `p` nothing had written — a zero cell before T7c-2c, an
-// uninitialised read in bytes. (cpplet-only: std/variant is cpplet's.)
+// [variant.assign]: a new alternative is constructed in the variant, from the value that is
+// assigned; nothing is assigned to an object that was never there, and no alternative but the
+// held one is ever made. (std/variant kept every alternative alive once: `Box::operator=` ran
+// on a slot whose `p` nothing had written. The plain shape of that defect of the compiler is
+// target_t7c2c_member_default_init_runs.)
 #include <variant>
 
 static int made = 0;
@@ -30,6 +26,6 @@ int main() {
     std::variant<int, Box> w;
     w = v;
     if (w.index() != 1 || !std::get<Box>(w).p || *std::get<Box>(w).p != 3) return 51;
-    if (made < 3) return 52;                  // every resident Box slot was built
+    if (made != 1) return 52;                 // `Box{}`
     return 42;
 }
