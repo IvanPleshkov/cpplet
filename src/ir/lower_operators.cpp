@@ -4226,6 +4226,27 @@ const Field* Lowerer::ast_member_field(const Node& e) {
     return &cls->fields[path[0]];
 }
 
+// See lower_internal.h.
+const Field* Lowerer::member_field_of_object(const Node& e) {
+    if (e.kind != NodeKind::MemberAccess || e.children.size() < 2 || !e.children[0] || !e.children[1]
+        || e.children[1]->kind != NodeKind::NameRef) return nullptr;
+    const NodePtr inferred = infer_operand_type(*e.children[0], st_, current_scope_, &reg_);
+    TypePtr t = inferred ? lower_type(*inferred) : nullptr;
+    if (t && t->kind == TypeKind::Reference) t = t->pointee;
+    if (t && e.punct_id == PunctuatorId::Arrow) t = t->kind == TypeKind::Pointer ? t->pointee : nullptr;
+    Class* cls = t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
+    std::vector<std::size_t> path;
+    bool ambiguous = false;
+    if (!cls || !find_field(cls, e.children[1]->text, path, ambiguous) || ambiguous) return nullptr;
+    const Field* field = nullptr;
+    for (const std::size_t slot : path) {
+        if (!cls || slot >= cls->fields.size()) return nullptr;
+        field = &cls->fields[slot];
+        cls = field->type && field->type->kind == TypeKind::Struct ? field->type->class_def : nullptr;
+    }
+    return field;
+}
+
 // Pointee-const probe for an AST pointer expression: true only when
 // the tri-state `ast_pointer_deref_const` below KNOWS the pointee is
 // const (an UNKNOWN reads non-const here — callers that had a better
@@ -4538,6 +4559,13 @@ static bool constexpr_object_is_const(const Declaration& d, const Node& e,
 // which keeps existing call sites picking the same non-const
 // overload they did before this helper landed.
 bool Lowerer::ast_receiver_is_const(const Node& expr) {
+    // What the declaration of an operand does not write: `std::move(c)`, `*it`, `b ? c : d`.
+    const auto type_is_const = [&] {
+        const NodePtr type = infer_operand_type(expr, st_, current_scope_, &reg_);
+        const Node* t = type.get();
+        while (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) t = t->children[0].get();
+        return t && value_category::is_const_qualified_type(t);
+    };
     switch (expr.kind) {
         case NodeKind::ParenExpr:
             return expr.children.size() == 1
@@ -4615,7 +4643,7 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
             if (expr.punct_id == PunctuatorId::Star
                 && expr.children.size() == 1
                 && expr.children[0]) {
-                return ast_pointer_deref_is_const(*expr.children[0]);
+                return ast_pointer_deref_is_const(*expr.children[0]) || type_is_const();
             }
             return false;
         case NodeKind::MemberAccess:
@@ -4642,6 +4670,7 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
                 // declared const / `mutable` / reference-ness come from
                 // the base class's collected Field instead.
                 const Field* fld = fd ? nullptr : ast_member_field(expr);
+                if (!fd && !fld) fld = member_field_of_object(expr);
                 if (fld && fld->is_const) return true;
                 // An UNKNOWN pointee (r2) keeps the pre-existing reading:
                 // the base object's own const.
@@ -4675,7 +4704,7 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
             // the element is the `operator()` receiver.
             if (!expr.children.empty() && expr.children[0]) {
                 return ast_receiver_is_const(*expr.children[0])
-                    || ast_pointer_deref_is_const(*expr.children[0]);
+                    || ast_pointer_deref_is_const(*expr.children[0]) || type_is_const();
             }
             return false;
         case NodeKind::CallExpr: {
@@ -4693,11 +4722,15 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
             }
             // #1542 — and a `const S&` return: the referent is const
             // (`decl_ast_type_is_const` peels the one reference layer).
-            if (fd && fd->ast_node && fd->kind == DeclKind::Function) {
-                return decl_ast_type_is_const(*fd->ast_node);
-            }
-            return false;
+            if (fd && fd->ast_node && fd->kind == DeclKind::Function
+                && decl_ast_type_is_const(*fd->ast_node)) return true;
+            return type_is_const();
         }
+        case NodeKind::TernaryExpr:
+        case NodeKind::BinaryOp:
+            return type_is_const();
+        case NodeKind::CommaExpr:
+            return !expr.children.empty() && expr.children.back() && ast_receiver_is_const(*expr.children.back());
         case NodeKind::NamedCast:
         case NodeKind::CastExpr:
             // #3077 — `static_cast<const Q&>(q)` / `(const Q&)q` is an

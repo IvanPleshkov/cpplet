@@ -1,0 +1,76 @@
+// [expr.ref]/6-7, [expr.sub]/2, [expr.type.conv]/2: which conversion function a member of an rvalue, an
+// element of an array of one and `S(s)` call. A member that is a reference is an lvalue, whatever the
+// object; a `mutable` one is not const, one declared const is, and so for a member of a base.
+#include <utility>
+
+struct M {
+    int n;
+    M(int, int k) : n(k) {}
+};
+struct S {
+    operator int() & { return 1; }
+    operator int() const & { return 2; }
+    operator int() && { return 3; }
+    operator int() const && { return 4; }
+    operator M() & { return M(0, 1); }
+    operator M() const & { return M(0, 2); }
+    operator M() && { return M(0, 3); }
+    operator M() const && { return M(0, 4); }
+};
+struct Hold {
+    S own;
+    const S fixed;
+    S& ref;
+    const S& cref;
+    mutable S free;
+};
+struct Derived : Hold {
+    Derived(S& s) : Hold{S(), S(), s, s, S()} {}
+};
+struct Row { S cells[2]; };
+struct Outer { Hold in; };
+int number(int n) { return n; }
+int bound(const M& m) { return m.n; }
+template <class T> int both(T&& t) {
+    M m = std::forward<T>(t);
+    int n = std::forward<T>(t);
+    return m.n == n ? n : 9;
+}
+#define OF(e) (number(e) * 100 + bound(e) * 10 + both(e))
+
+int main() {
+    S s;
+    Hold h{S(), S(), s, s, S()};
+    const Hold c{S(), S(), s, s, S()};
+    if (OF(std::move(h).own) != 333 || OF(std::move(c).own) != 444) return 50;
+    if (OF(std::move(h).fixed) != 444 || OF(std::move(c).fixed) != 444) return 51;
+    if (OF(std::move(h).ref) != 111 || OF(std::move(c).ref) != 111) return 52;
+    if (OF(std::move(h).cref) != 222 || OF(std::move(c).cref) != 222) return 53;
+    if (OF(std::move(h).free) != 333 || OF(std::move(c).free) != 333) return 54;
+    if (OF(c.own) != 222 || OF(c.ref) != 111 || OF(c.free) != 111) return 55;
+    Derived d(s);
+    const Derived e(s);
+    if (OF(d.own) != 111 || OF(d.fixed) != 222 || OF(d.ref) != 111 || OF(d.cref) != 222) return 56;
+    if (OF(e.own) != 222 || OF(e.fixed) != 222 || OF(e.ref) != 111 || OF(e.free) != 111) return 57;
+    if (OF(std::move(e).own) != 444 || OF(std::move(e).free) != 333) return 58;
+    if (OF(std::move(d).fixed) != 444 || OF(std::move(d).ref) != 111) return 59;
+    S a[2];
+    const S b[2];
+    if (OF(std::move(a)[0]) != 333 || OF(std::move(b)[1]) != 444) return 60;
+    if (OF(a[0]) != 111 || OF(b[1]) != 222) return 61;
+    Row row;
+    const Row fixed_row;
+    if (OF(std::move(row).cells[1]) != 333 || OF(std::move(fixed_row).cells[1]) != 444) return 62;
+    if (OF(row.cells[0]) != 111 || OF(fixed_row.cells[0]) != 222) return 63;
+    Outer o{{S(), S(), s, s, S()}};
+    const Outer q{{S(), S(), s, s, S()}};
+    if (OF(std::move(o).in.own) != 333 || OF(std::move(o).in.ref) != 111) return 64;
+    if (OF(std::move(q).in.own) != 444 || OF(std::move(q).in.free) != 333 || OF(q.in.free) != 111) return 65;
+    if (OF(S(s)) != 333 || OF(S{s}) != 333 || OF(S(c.own)) != 333) return 66;
+    S* p = a;
+    const Hold* r = &c;
+    if (OF(p[1]) != 111 || OF(r->own) != 222 || OF(r->ref) != 111 || OF(r->free) != 111) return 67;
+    int n = std::move(c).free, k = std::move(h).ref;
+    if (n != 3 || k != 1 || static_cast<int>(std::move(h).fixed) != 4 || std::move(a)[1] + 0 != 3) return 68;
+    return 42;
+}

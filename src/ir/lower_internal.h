@@ -4583,6 +4583,8 @@ private:
                                                TypePtr to_ir);
     TypePtr ast_named_expr_type(const Node& e);
     const Field* ast_member_field(const Node& e);
+    // The same by the type of the object expression, whatever its form, and through the bases of its class.
+    const Field* member_field_of_object(const Node& e);
     // #3008 — the cast arm's "provably an lvalue" (lower_expr.cpp).
     bool cast_operand_proven_lvalue(const Node& e);
 
@@ -7218,6 +7220,8 @@ private:
                && x->children[0]) {
             x = x->children[0].get();
         }
+        // An element of an array has the category of the array ([expr.sub]/2), which the lowered operand shows.
+        if (x && x->kind == NodeKind::SubscriptExpr && ir_value_category(expr, 0) == 2) return 2;
         // H5 r2 — an lvalue only when PROVEN: the shared predicate asked
         // with `ObjectLValue` (its `Unknown` member-access arm answers
         // the historical `true`, which is no proof — `W{}.s` is an
@@ -7234,6 +7238,7 @@ private:
             && !x->children.empty() && x->children[0]) {
             return 2;
         }
+        if (x && value_category::functional_cast_target(*x) && value_category::is_rvalue_expr_shape_proven(*x)) return 2;
         return ir_value_category(expr, 0);
     }
     // The category the LOWERED expression proves (0: it proves none):
@@ -7248,8 +7253,13 @@ private:
         }
         if (!e || depth > 32) return 0;
         switch (e->kind) {
+            case IrKind::Subscript: {
+                const IrNode* const array = e->children.empty() ? nullptr : e->children[0].get();
+                const Type* type = array ? array->type : nullptr;
+                if (type && type->kind == TypeKind::Reference) type = type->pointee;
+                return type && type->kind == TypeKind::Array && ir_value_category(array, depth + 1) == 2 ? 2 : 1;
+            }
             case IrKind::VarRef: case IrKind::GlobalRef:
-            case IrKind::Subscript:
             // H5 r3 — an assignment (built-in, or a class's trivial one
             // stored as `Assign`) is an lvalue of its left operand
             // ([expr.ass]/1): `int v = (a = b);`.
@@ -7259,6 +7269,12 @@ private:
                 if (e->un_op == UnOp::Deref) return 1;
                 break;
             case IrKind::FieldAccess:
+                // A member that is a reference is an lvalue, of whatever object ([expr.ref]/7.1).
+                if (e->class_ref && e->field_index < e->class_ref->fields.size()) {
+                    const Type* const member = e->class_ref->fields[e->field_index].type;
+                    if (member && member->kind == TypeKind::Reference) return 1;
+                }
+                [[fallthrough]];
             // H5 r4 — [expr.mptr.oper]/6: `.*` to a data member has its
             // OBJECT operand's category (an xvalue for an rvalue object:
             // `H{}.*pm`); `p->*pm`'s object is `*p`, an lvalue.

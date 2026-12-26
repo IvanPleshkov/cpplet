@@ -1,0 +1,83 @@
+// [over.match.funcs]/4, [class.conv.fct]/1: a conversion function that is not const takes no const
+// object, however the object is named: by a call of a template that returns `T&`, by `*it`, by a
+// subscript, a conditional expression, a comma expression or `*&c`.
+#include <utility>
+
+struct M {
+    int n;
+    M(int, int k) : n(k) {}
+};
+struct S {
+    operator int() { return 1; }
+    operator int() const { return 2; }
+    operator M() { return M(0, 1); }
+    operator M() const { return M(0, 2); }
+};
+template <class T> T&& same(T&& t) { return static_cast<T&&>(t); }
+template <class T> T& ref(T& t) { return t; }
+template <class T> const T& cref(const T& t) { return t; }
+template <class T> struct Ptr {
+    T* p;
+    T& operator*() const { return *p; }
+    T& operator[](int) const { return *p; }
+    T& operator+(int) const { return *p; }
+    T& get() const { return *p; }
+};
+struct It {
+    const S* p;
+    const S& operator*() const { return *p; }
+    const S& operator[](int) const { return *p; }
+};
+int number(int n) { return n; }
+int bound(const M& m) { return m.n; }
+int value(M m) { return m.n; }
+template <class T> int forwarded(T&& t) { return number(std::forward<T>(t)); }
+template <class T> int variable(T&& t) {
+    M m = std::forward<T>(t);
+    int n = std::forward<T>(t);
+    return m.n * 10 + n;
+}
+template <class T> int returned(T&& t) {
+    auto f = [&]() -> int { return std::forward<T>(t); };
+    return f();
+}
+struct Member {
+    int n;
+    template <class T> Member(T&& t) : n(std::forward<T>(t)) {}
+};
+
+int main() {
+    S s;
+    const S c;
+    const S a[1];
+    bool yes = true;
+    Ptr<const S> p{&c};
+    Ptr<S> q{&s};
+    It it{&c};
+    if (number(std::move(c)) != 2 || number(std::move(s)) != 1) return 50;
+    if (bound(std::move(c)) != 2 || value(std::move(c)) != 2) return 51;
+    if (bound(std::move(s)) != 1 || value(std::move(s)) != 1) return 52;
+    if (forwarded(c) != 2 || forwarded(s) != 1 || forwarded(S()) != 1) return 53;
+    if (variable(c) != 22 || variable(s) != 11) return 54;
+    if (returned(c) != 2 || returned(s) != 1) return 55;
+    if (Member(c).n != 2 || Member(s).n != 1) return 56;
+    if (number(ref(c)) != 2 || number(ref(s)) != 1) return 57;
+    if (number(same(c)) != 2 || number(same(s)) != 1) return 58;
+    if (number(cref(s)) != 2) return 59;
+    if (number(*it) != 2 || number(it[0]) != 2) return 60;
+    if (number(*p) != 2 || number(p[0]) != 2 || number(p.get()) != 2) return 61;
+    if (number(p + 1) != 2 || number(q + 1) != 1) return 62;
+    if (number(*q) != 1 || number(q[0]) != 1 || number(q.get()) != 1) return 63;
+    if (number(yes ? c : c) != 2 || number(yes ? c : s) != 2) return 64;
+    if (number(yes ? s : s) != 1 || number(yes ? *it : *p) != 2) return 65;
+    if (number((0, c)) != 2 || number((0, s)) != 1) return 66;
+    if (number(*&c) != 2 || number(*&s) != 1) return 67;
+    if (number(*a) != 2 || number(a[0]) != 2) return 68;
+    int k = std::move(c);
+    if (k != 2 || static_cast<int>(std::move(c)) != 2) return 69;
+    M m = ref(c);
+    M n(ref(c));
+    if (m.n != 2 || n.n != 2) return 70;
+    if (ref(c) + 0 != 2 || std::move(c) * 1 != 2) return 71;
+    return 42;
+}
