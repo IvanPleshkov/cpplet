@@ -17,10 +17,12 @@ namespace {
 // applied to an operand (`&x`, `-1`, `x++`), a member access `a.b` or
 // `this` is an expression, and so are a conditional one and a binary one
 // whose operator stands in no parameter outside its default argument:
-// `V v(a + b, e);`, `V v(a < b, e);`. NOT a name, a call-shaped `U(u)`, a
-// binary-operator shape `U * u` / `U & u` / `U && u` or an unnamed
-// parameter with a default argument, `U = u`: each of those can still be
-// a declarator ([dcl.ambig.res]) and needs the lookup this phase lacks.
+// `V v(a + b, e);`, `V v(a < b, e);`. A braced list, `V v({1, 2}, e);`,
+// is an initializer: a parameter has one only behind an `=`. NOT a name,
+// a call-shaped `U(u)`, a binary-operator shape `U * u` / `U & u` /
+// `U && u` or an unnamed parameter with a default argument, `U = u`: each
+// of those can still be a declarator ([dcl.ambig.res]) and needs the
+// lookup this phase lacks.
 bool any_non_parameter_at_arg_position(const Node& p) {
     auto is_literal = [](NodeKind k) {
         return k == NodeKind::IntegerLit || k == NodeKind::FloatLit
@@ -28,7 +30,8 @@ bool any_non_parameter_at_arg_position(const Node& p) {
             || k == NodeKind::BoolLit    || k == NodeKind::NullPtrLit
             || k == NodeKind::LambdaExpr || k == NodeKind::UnaryOp
             || k == NodeKind::PostfixUnaryOp
-            || k == NodeKind::MemberAccess || k == NodeKind::ThisExpr;
+            || k == NodeKind::MemberAccess || k == NodeKind::ThisExpr
+            || k == NodeKind::InitList;
     };
     auto computes = [](const Node& e) {
         return e.kind == NodeKind::TernaryExpr

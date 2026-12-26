@@ -1,0 +1,38 @@
+// `V v(A(1), {2, 3});` of a namespace is a variable: a parameter has a
+// braced list only as its default argument, behind an `=`.
+struct A { int v; A(int v) : v(v) {} A(int a, int b) : v(a * b) {} };
+struct Sum {
+    int s;
+    Sum(A a, A b) : s(a.v * 10 + b.v) {}
+    Sum(const A& a, A b, const A& c) : s(a.v * 100 + b.v * 10 + c.v) {}
+};
+int two = 2;
+int id(int i) { return i; }
+
+Sum a(A(1), {2});
+Sum b({3}, A(1));
+Sum c({1, 2}, {3});
+Sum d(A(1), {2, 3}, A(5));
+Sum e({two}, two);
+Sum f(id(1), {id(two)});
+static const Sum g(static_cast<int>(1), {0}, A{3});
+namespace N {
+    Sum h({4}, int(5));
+    namespace { Sum i(two + 1, {two, two}); }
+}
+int fn(A = {1, 2}, A = {3});     // two parameters, each with its default
+int fn(A x, A y) { return x.v + y.v; }
+
+int main() {
+    if (a.s != 12) return 50;
+    if (b.s != 31) return 51;
+    if (c.s != 23) return 52;
+    if (d.s != 165) return 53;
+    if (e.s != 22) return 54;
+    if (f.s != 12) return 55;
+    if (g.s != 103) return 56;
+    if (N::h.s != 45) return 57;
+    if (N::i.s != 34) return 58;
+    if (fn() != 5) return 59;
+    return 42;
+}
