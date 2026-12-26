@@ -21901,8 +21901,9 @@ static bool operator_args_fully_read(SymbolTable& st,
 // argument ([over.oper.general]/8), a template included: another number of
 // parameters than of operands and it is no candidate, whatever the types
 // (`-j` beside `template<class T> long operator-(const X<T>&, const X<T>&)`).
+// A function of another name may have some: `m.f(1)` calls `f(int, int = 0)`.
 static bool operator_arity_refused(const Declaration& d, bool member, std::size_t operands) {
-    if (d.name == "operator()" || d.name == "operator[]" || !d.ast_node
+    if (d.name.compare(0, 8, "operator") != 0 || d.name == "operator()" || d.name == "operator[]" || !d.ast_node
         || (d.ast_node->kind != NodeKind::FuncDef && d.ast_node->kind != NodeKind::FuncDecl)
         || decl_has_c_ellipsis(d) || verdict_has_pack_param(d)) return false;
     if (ast_helpers::has_explicit_object_parameter(*d.ast_node)) member = false;

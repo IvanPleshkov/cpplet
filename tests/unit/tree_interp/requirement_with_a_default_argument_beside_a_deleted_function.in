@@ -1,0 +1,37 @@
+// [expr.prim.req.simple], [over.match.viable]/2: `f(x)` with
+// `f(float, int = 0)` has one argument and needs no second one. A deleted
+// function beside it that is not chosen does not refuse the call.
+struct ToInt { operator int() const { return 1; } };
+struct FromNull {
+    int a;
+    FromNull(decltype(nullptr)) : a(1) {}
+};
+struct S0 { static int f(float, int = 0) { return 1; } static int f(...) = delete; };
+struct S1 { int f(float, int = 0) { return 1; } int f(int*) = delete; };
+struct S2 { int f(void*&&, int = 0) volatile { return 4; } int f(const FromNull&) const = delete; };
+struct S3 { int f(int*, int = 0) { return 1; } int f(float, int = 0) = delete; };
+int g(float, int = 0) { return 1; }
+int g(...) = delete;
+S0 s0; S1 s1; S3 s3; ToInt i;
+
+template <class F, class T>
+concept Calls = requires(F& f, T& t) { f.f(t); };
+template <class T>
+concept Free = requires(T& t) { g(t); };
+
+int main() {
+    if (!requires { s0.f(i); }) return 50;
+    if (!requires { s1.f(i); }) return 51;
+    if (!requires { S2().f(nullptr); }) return 52;
+    if (!requires { g(i); }) return 53;
+    if (!requires { s0.f(1.5); }) return 54;
+    if (!requires { s0.f(i, 1); }) return 55;
+    if (!Calls<S0, ToInt>) return 56;
+    if (!Calls<S1, ToInt>) return 57;
+    // The deleted function is chosen.
+    if (Calls<S3, ToInt>) return 58;
+    if (Calls<S0, ToInt*>) return 59;
+    if (Free<ToInt*>) return 60;
+    if (!Free<ToInt>) return 61;
+    return 42;
+}
