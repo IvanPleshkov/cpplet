@@ -880,7 +880,7 @@ struct SemanticBindingVeto final : callable_select::BindingVeto {
     }
     Function* best_of_tied(const Class& cls,
                            const std::vector<Function*>& tied) const override;
-    bool selects(const Function& ctor) const override;
+    bool selects(const Function& ctor, bool allow_explicit) const override;
     const Node* parameter_type(const Function& fn, const Variable& pv) const;
 
 private:
@@ -890,7 +890,8 @@ private:
         refbind::Category cat = refbind::Category::Unknown;
     };
     mutable std::vector<ArgFacts> facts_;
-    mutable std::pair<const Class*, const Node*> selected_{};   // the constructor `selects` found for the class
+    struct Selected { const Class* cls = nullptr; const Node* ctor[2] = {}; bool known[2] = {}; };
+    mutable Selected selected_;   // the constructor `selects` found for the class, without and with the explicit ones
     // The argument's type and category, computed on the first question
     // about it; null when no verdict may rest on it.
     const ArgFacts* facts_for(std::size_t arg_idx) const;
@@ -3429,12 +3430,16 @@ private:
         CtorTemplateConstraints constraints =
             CtorTemplateConstraints::Decide,
         InitCategory first_arg_cat = InitCategory::AsWritten);
-    // [over.match.copy]/1 — for a copy-initialisation whose best template
-    // is `explicit`: the class's other constructor templates alone. Null
-    // when none of them takes the arguments.
+    // The same for a copy-initialization (`allow_explicit` false), where an explicit template is no
+    // candidate ([over.match.copy]/1): the others are asked alone first. An explicit one comes back
+    // when none of them takes the arguments, for the caller to refuse.
+    Function* try_ctor_template_for_init(Class* cls, const Node& args_holder, const Node& loc_src,
+                                         bool allow_explicit, InitCategory first_arg_cat = InitCategory::AsWritten,
+                                         CtorTemplateConstraints constraints = CtorTemplateConstraints::Decide);
+    // The converting half of it. Null for a class without an explicit constructor template.
     Function* try_converting_ctor_template(Class* cls, const Node& args_holder,
                                            const Node& loc_src, InitCategory first_arg_cat,
-                                           CtorTemplateConstraints constraints = CtorTemplateConstraints::Decide);
+                                           CtorTemplateConstraints constraints);
     // The constructor templates that the next selection considers; read once.
     enum class CtorTemplates { All, Converting, List };
     CtorTemplates ctor_templates_asked_ = CtorTemplates::All;

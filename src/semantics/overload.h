@@ -284,15 +284,15 @@ const Declaration* pick_ctor_template(
 // The constructor TEMPLATE that is the best function among ALL constructors
 // of `cls` for `args` ([over.match.best]), or null: a plain constructor
 // wins, there is no unique best, or the ranking could not decide. The
-// implicit copy and move constructors take no part. Nothing is
-// instantiated.
+// implicit copy and move constructors take no part, nor do the explicit ones
+// without `allow_explicit`. Nothing is instantiated.
 const Declaration* best_constructor_if_template(
     const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
-    const Scope* scope, const InstanceRegistry* registry);
+    const Scope* scope, const InstanceRegistry* registry, bool allow_explicit = true);
 // The same ranking, when a PLAIN constructor is the best function.
 const Declaration* best_constructor_if_plain(
     const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
-    const Scope* scope, const InstanceRegistry* registry);
+    const Scope* scope, const InstanceRegistry* registry, bool allow_explicit = true);
 
 const Declaration* call_operator_for_object_call(
     const Declaration& var,

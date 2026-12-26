@@ -3277,7 +3277,7 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                 s = 30;
             // A class with a constructor template: `ctor_param_score` leaves the conversion of a pointer
             // to `bool` out for its sake, and here is asked whether the template is the better one.
-            if (s < 0 && veto && pointer_to_bool(*m, i, arg_types[i]) && veto->selects(*m)) s = 20;
+            if (s < 0 && veto && pointer_to_bool(*m, i, arg_types[i]) && veto->selects(*m, allow_explicit)) s = 20;
             if (s < 0) { reject = true; break; }
             // Of two references to pointers the conversion decides first ([over.ics.rank]/3.2.1-2), in
             // the tie-break below, and only then `&&`.
@@ -3504,7 +3504,7 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             return false; });
         if (crossed)
             for (const Scored& c : viable)
-                if (veto->selects(*c.fn)) return c.fn;
+                if (veto->selects(*c.fn, allow_explicit)) return c.fn;
     }
     if (ambiguous) {
         // #2593 — a real ambiguity only when the candidate set is

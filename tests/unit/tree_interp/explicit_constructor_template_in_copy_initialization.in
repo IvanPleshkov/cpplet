@@ -1,0 +1,84 @@
+// [over.match.copy]/1, [over.match.ctor]: `f(x)`, `M m = x;`, `return x;`
+// consider the constructors that are not explicit. An explicit constructor
+// template that fits better, or equally well, plays no part.
+struct Short { int n; };
+struct M {
+    int n;
+    M(long) : n(1) {}
+    template <class... T> M(T...) : n(2) {}
+    template <class T> M(T) : n(3) {}
+    template <class T> explicit M(const T&) : n(5) {}
+};
+struct P {
+    int n;
+    template <class T> P(T) : n(3) {}
+    template <class T> explicit P(const T&) : n(5) {}
+};
+struct Text {
+    int n;
+    template <class T> explicit Text(T*) : n(1) {}
+    template <class T> Text(T (&)[3]) : n(2) {}
+    Text(const void*&&) = delete;
+    template <class T> Text(T) : n(4) {}
+};
+struct Base {};
+struct Derived : Base { int a = 1; };
+struct K {
+    int n;
+    template <class T> explicit K(T) requires (sizeof(T) > 1) : n(1) {}
+    template <class T> K(const T&) : n(3) {}
+    K(const Base) : n(4) {}
+};
+// The copy of an lvalue: the forwarding constructor is better than the
+// deleted one, and the explicit `T*` takes no object of a class.
+struct Any {
+    int a = 1;
+    Any() {}
+    Any(const Any&) = delete;
+    template <class T> Any(T&&) : a(3) {}
+    template <class T> explicit Any(T*) : a(5) {}
+};
+
+// Two that are not explicit and take `0u` as a null pointer: `&&` is preferred.
+struct Null {
+    int n;
+    Null(int** const&&) : n(2) {}
+    explicit Null(unsigned) : n(3) {}
+    Null(int** const&) : n(4) {}
+};
+
+int tm(const M& m) { return m.n; }
+int tn(Null m) { return m.n; }
+int tp(const P& p) { return p.n; }
+int tt(Text t) { return t.n; }
+int tk(const K& k) { return k.n; }
+K rk(const Derived& d) { return d; }
+
+int main() {
+    if (tm(short(3)) != 3) return 50;
+    M a = short(3);
+    if (a.n != 3) return 51;
+    if (tp(short(3)) != 3) return 52;
+    if (tt("ab") != 2) return 53;
+    Derived d;
+    if (tk(d) != 3) return 54;
+    K b = d;
+    if (b.n != 3) return 55;
+    if (rk(d).n != 3) return 56;
+    Any o;
+    Any c = o;
+    if (c.a != 3) return 57;
+    Any e[1] = {o};
+    if (e[0].a != 3) return 58;
+    if (tn(0u) != 2) return 61;
+    Null z = 0u;
+    if (z.n != 2) return 62;
+    // Direct initialization has all of them.
+    Text f(&d);
+    if (f.n != 1) return 59;
+    Any g(&d);
+    if (g.a != 5) return 60;
+    Null y(0u);
+    if (y.n != 3) return 63;
+    return 42;
+}

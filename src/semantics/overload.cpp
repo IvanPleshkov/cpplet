@@ -35291,8 +35291,8 @@ static PickResult best_constructor(
 
 const Declaration* best_constructor_if_template(
         const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
-        const Scope* scope, const InstanceRegistry* registry) {
-    return best_constructor(cls, args, st, scope, registry).template_decl;
+        const Scope* scope, const InstanceRegistry* registry, bool allow_explicit) {
+    return best_constructor(cls, args, st, scope, registry, allow_explicit).template_decl;
 }
 
 // See overload.h.
@@ -35435,8 +35435,8 @@ std::optional<MovingTemplate> template_taking_own_xvalue(const Declaration& cls,
 
 const Declaration* best_constructor_if_plain(
         const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
-        const Scope* scope, const InstanceRegistry* registry) {
-    const PickResult pick = best_constructor(cls, args, st, scope, registry);
+        const Scope* scope, const InstanceRegistry* registry, bool allow_explicit) {
+    const PickResult pick = best_constructor(cls, args, st, scope, registry, allow_explicit);
     return pick.template_decl ? nullptr : pick.concrete;
 }
 

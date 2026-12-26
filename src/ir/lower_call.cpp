@@ -7530,9 +7530,8 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             ctor_args.children.push_back(deep_copy(deduce_src));
             const std::size_t category_refusals_before =
                 ctor_tmpl_category_refusals_;
-            ctor = try_instantiate_ctor_template(
-                class_t->class_def, ctor_args, deduce_src,
-                CtorTemplateConstraints::Decide, cat);
+            ctor = try_ctor_template_for_init(
+                class_t->class_def, ctor_args, deduce_src, allow_explicit, cat);
             const bool category_refused =
                 ctor_tmpl_category_refusals_ != category_refusals_before;
             // #1401 — [class.copy.ctor]/5: "A member function template
@@ -7594,15 +7593,9 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                 && (ctor_decl_is_explicit(ctor, module_->target.info)
                     || (!ctor->is_template_instance
                         && every_ctor_template_is_explicit(class_t->class_def, module_->target.info)))) {
-                Function* const refused = ctor;
-                ctor = try_converting_ctor_template(class_t->class_def, ctor_args,
-                                                    deduce_src, cat);
-                if (ctor && ctor_signature_is_copy_or_move(*ctor, class_t->class_def))
-                    ctor = nullptr;
-                if (!ctor) {
-                    if (!blocked_explicit) blocked_explicit = refused;
-                    explicit_tmpl_refused = true;
-                }
+                if (!blocked_explicit) blocked_explicit = ctor;
+                ctor = nullptr;
+                explicit_tmpl_refused = true;
             }
             // #1940 — a miss is a FACT about the (class, argument-type)
             // pair only when the deduction actually saw that argument

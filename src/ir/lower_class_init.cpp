@@ -4930,6 +4930,19 @@ SelfTmplParam self_tmpl_first_param(const Node& member) {
         t = t->children[0].get();
     }
     if (!own_type_param(t, first->is_pack)) {
+        // [temp.deduct.call]/4: `T*`, `T(&)[N]` with `T` this template's
+        // own deduce nothing from an object of a class. A conversion
+        // function of the class is not asked by the deduction.
+        const Node* inner = t;
+        while (inner
+               && (inner->kind == NodeKind::PointerType
+                   || inner->kind == NodeKind::ArrayType
+                   || (inner != t && inner->kind == NodeKind::QualifiedType))) {
+            inner = inner->children.empty() ? nullptr : inner->children[0].get();
+        }
+        if (inner && inner != t && own_type_param(inner, first->is_pack)) {
+            return SelfTmplParam::NotCandidate;
+        }
         // Any other by-value or `const Q&` first parameter — `T*`,
         // `Wrapper<T>`, `const allocator<U>&` — binds an argument of the
         // class AT BEST as `T` / `const T&` would: once it deduces the
@@ -5193,6 +5206,11 @@ Function* Lowerer::prefer_self_ctor_template(Class* cls, Function* crowned,
     bool any_better = false;
     for (const auto& m : class_body->children) {
         if (!m || m->kind != NodeKind::TemplateDecl) continue;
+        // [over.match.copy]: copy-initialization has no explicit one.
+        if (!allow_explicit
+            && callable_select::ctor_template_is_explicit(*m, module_->target.info)) {
+            continue;
+        }
         switch (self_ctor_template_verdict(*m, cls, a)) {
         case SelfTmplVerdict::Better:       any_better = true; break;
         case SelfTmplVerdict::NotCandidate: break;
@@ -5207,9 +5225,13 @@ Function* Lowerer::prefer_self_ctor_template(Class* cls, Function* crowned,
         || class_declares_constrained_ctor(st_, *cls)) {
         return crowned;
     }
-    Function* tf = try_instantiate_own_ctor_template(
-        cls, args_holder, loc_src, CtorTemplateConstraints::RequireSatisfied,
-        cat);
+    Function* tf = allow_explicit ? nullptr : try_converting_ctor_template(
+        cls, args_holder, loc_src, cat, CtorTemplateConstraints::RequireSatisfied);
+    if (!tf) {
+        tf = try_instantiate_own_ctor_template(
+            cls, args_holder, loc_src, CtorTemplateConstraints::RequireSatisfied,
+            cat);
+    }
     if (!tf || tf == crowned || !tf->is_template_instance
         || tf->owning_class != cls || (!allow_explicit && tf->is_explicit)) {
         return crowned;
@@ -5310,6 +5332,14 @@ Function* Lowerer::try_converting_ctor_template(Class* cls, const Node& args_hol
     Function* f = try_instantiate_own_ctor_template(
         cls, args_holder, loc_src, constraints, first_arg_cat);
     return f && !f->is_explicit ? f : nullptr;
+}
+
+Function* Lowerer::try_ctor_template_for_init(Class* cls, const Node& args_holder, const Node& loc_src,
+                                              bool allow_explicit, InitCategory first_arg_cat,
+                                              CtorTemplateConstraints constraints) {
+    Function* const f = allow_explicit
+        ? nullptr : try_converting_ctor_template(cls, args_holder, loc_src, first_arg_cat, constraints);
+    return f ? f : try_instantiate_ctor_template(cls, args_holder, loc_src, constraints, first_arg_cat);
 }
 
 // #1873 — [namespace.udecl]/13: `using B::B;` makes B's constructor
@@ -6393,8 +6423,8 @@ Function* Lowerer::prefer_forwarding_ctor_template(
         rvalue_positions.push_back(i);
     }
     if (rvalue_positions.empty()) return crowned;
-    Function* tf = try_instantiate_ctor_template(
-        cls, args_holder, loc_src,
+    Function* tf = try_ctor_template_for_init(
+        cls, args_holder, loc_src, allow_explicit, InitCategory::AsWritten,
         CtorTemplateConstraints::RequireSatisfied);
     if (!tf) return crowned;
     // The template is a candidate only if it survives the same two
@@ -6789,19 +6819,24 @@ Function* SemanticBindingVeto::best_of_tied(
 }
 
 // Contract in callable_select.h.
-bool SemanticBindingVeto::selects(const Function& ctor) const {
+bool SemanticBindingVeto::selects(const Function& ctor, bool allow_explicit) const {
     const Class* const cls = ctor.owning_class;
     if (!st || !cls || !cls->ast_back || !ctor.ast_back || args.empty()) return false;
-    if (selected_.first != cls) {
-        selected_ = {cls, nullptr};
+    if (selected_.cls != cls) {
+        selected_ = {};
+        selected_.cls = cls;
+    }
+    const Node*& chosen = selected_.ctor[allow_explicit];
+    if (!std::exchange(selected_.known[allow_explicit], true)) {
         for (std::size_t i = 0; i < args.size(); ++i)
             if (!args[i] || !facts_for(i)) return false;
         const Scope* const cs = st->scope_for(cls->ast_back);
         const ::Declaration* const decl = cs ? cs->owning_decl : nullptr;
-        const ::Declaration* const best = decl ? best_constructor_if_plain(*decl, args, *st, scope, reg) : nullptr;
-        selected_.second = best ? best->ast_node : nullptr;
+        const ::Declaration* const best =
+            decl ? best_constructor_if_plain(*decl, args, *st, scope, reg, allow_explicit) : nullptr;
+        chosen = best ? best->ast_node : nullptr;
     }
-    return selected_.second == ctor.ast_back;
+    return chosen == ctor.ast_back;
 }
 
 static bool class_may_convert(const Class* c, int depth = 0);
@@ -6931,12 +6966,11 @@ Function* Lowerer::prefer_ranked_ctor_template(
     const Scope* class_scope = st_.scope_for(cls->ast_back);
     const ::Declaration* decl = class_scope ? class_scope->owning_decl : nullptr;
     if (!decl
-        || !best_constructor_if_template(*decl, args, st_, current_scope_, &reg_)) {
+        || !best_constructor_if_template(*decl, args, st_, current_scope_, &reg_, allow_explicit)) {
         return crowned;
     }
     // The ranking has decided its constraints, a requires-expression included.
-    Function* tf = try_instantiate_ctor_template(cls, args_holder, loc_src,
-                                                 CtorTemplateConstraints::Decide);
+    Function* tf = try_ctor_template_for_init(cls, args_holder, loc_src, allow_explicit);
     if (!tf || (!allow_explicit && tf->is_explicit)) return crowned;
     // `M({})` may also make an `M` for the implicit move constructor, which the
     // semantic picker does not see: a user-defined conversion, as the one to
@@ -7087,13 +7121,9 @@ Function* Lowerer::prefer_better_ctor_template_by_score(
     // requires-expression is refused outright (`RequireProven`): the
     // walker's "decided" pass there is no proof (corpus m2: a FUN call
     // with no viable candidate crowned the template over `V(double)`).
-    Function* tf = try_instantiate_ctor_template(
-        cls, args_holder, loc_src,
+    Function* tf = try_ctor_template_for_init(
+        cls, args_holder, loc_src, allow_explicit, InitCategory::AsWritten,
         CtorTemplateConstraints::RequireProven);
-    // An explicit one is no candidate of a copy-initialization ([over.match.copy]/1); another may be.
-    if (tf && !allow_explicit && tf->is_explicit)
-        tf = try_converting_ctor_template(cls, args_holder, loc_src, InitCategory::AsWritten,
-                                          CtorTemplateConstraints::RequireProven);
     if (!tf || tf == crowned || (!allow_explicit && tf->is_explicit)) {
         return crowned;
     }
@@ -7655,7 +7685,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // materialised instance tree. CB-72 — `reference_wrapper`
     // shape `template<class U> refwrap(U&& u)`.
     if (!out.ctor && cls->ast_back) {
-        out.ctor = try_instantiate_ctor_template(cls, args_holder, loc_src);
+        out.ctor = try_ctor_template_for_init(cls, args_holder, loc_src, allow_explicit);
         // [over.match.copy]/1 admits only CONVERTING constructors to a
         // copy-initialisation, and the rescue deduces and instantiates
         // directly, so an `explicit` template is refused here exactly as
@@ -7722,8 +7752,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         };
         if (out.ctor && !allow_explicit && out.ctor->is_explicit
             && !source_conversion_unmodelled()) {
-            out.ctor = try_converting_ctor_template(cls, args_holder, loc_src,
-                                                    InitCategory::AsWritten);
+            out.ctor = nullptr;
         }
         // #3124 r3 — a template the rescue crowned through a
         // user-defined conversion meets the non-template the `allow_udc`
