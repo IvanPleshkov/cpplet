@@ -3637,8 +3637,8 @@ Function* Lowerer::handler_copy_pick(Class* cls) {
 
 Function* Lowerer::handler_copy_function(Class* cls, const Node& site) {
     Function* const ctor = handler_copy_pick(cls);
-    if (!ctor || ctor->params.size() < 3 || !callable_select::ctor_has_runtime_body(ctor))
-        return nullptr;
+    if (!ctor || !callable_select::ctor_has_runtime_body(ctor)) return nullptr;
+    if (ctor->params.size() < 3) return ctor;
     const auto [it, fresh] = handler_copies_.emplace(cls, nullptr);
     if (!fresh) return it->second;
     auto fn = std::make_unique<Function>();

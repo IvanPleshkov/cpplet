@@ -6219,14 +6219,13 @@ void Lowerer::synthesize_implicit_constructors() {
     // with automatic fallback to copy when no move ctor exists.
     // "Will be callable at runtime" is [P6] RequireRuntimeBody —
     // a POST-pick filter unique to this pass (callable_select.h).
-    auto pick_effective = [&](Class* c, TypePtr probe) -> Function* {
+    auto pick_effective = [&](Class* c, TypePtr probe, RefConst source) -> Function* {
         std::vector<TypePtr> args;
         if (probe) args.push_back(probe);
         Function* f = pick_constructor(c, args);
         // #1400 — the implicit member copies from a `const` object.
         if (probe && c->ast_back) {
-            if (Function* k = copy_ctor_by_source_constness(
-                    c, f, [] { return RefConst::Const; }))
+            if (Function* k = copy_ctor_by_source_constness(c, f, [&] { return source; }))
                 f = k;
         }
         return callable_select::ctor_has_runtime_body(f) ? f : nullptr;
@@ -6248,10 +6247,12 @@ void Lowerer::synthesize_implicit_constructors() {
     };
 
     // The constructor for a subobject: a move (`kind` 2) may call a template (#2963).
-    auto pick_for_body = [&](Class* c, TypePtr probe, int kind, bool const_src) -> Function* {
+    // `source`: of a copy, the constness of the subobject that is copied.
+    auto pick_for_body = [&](Class* c, TypePtr probe, int kind, bool const_src,
+                             RefConst source = RefConst::Const) -> Function* {
         if (kind == 2)
             if (const MovedByTemplate* t = moved_by_template(c, /*assign=*/false, const_src)) return t->function;
-        return const_src ? pick_effective_const_src(c, probe) : pick_effective(c, probe);
+        return const_src ? pick_effective_const_src(c, probe) : pick_effective(c, probe, source);
     };
 
     // `&obj->slot`. The `this` param (Pointer) needs an explicit
@@ -6902,6 +6903,12 @@ void Lowerer::synthesize_implicit_constructors() {
             // gets no constructor call below gets its own store instead
             // (`copy_slot`).
             const bool memberwise = holds_vptr && kind != 0 && other_v;
+            // `X(X&) = default;` copies from an object that is not const, and a `mutable` member never is.
+            const bool from_nonconst = kind == 1 && other_v
+                && object_type_constness(declared_type_node(other_v->ast_back)) == RefConst::NonConst;
+            const auto source_of = [&](bool is_mutable) {
+                return kind == 1 && (from_nonconst || is_mutable) ? RefConst::NonConst : RefConst::Const;
+            };
             auto copy_slot = [&](std::size_t slot, TypePtr slot_t) {
                 if (!memberwise || !slot_t) return;
                 if (copy_union_slot(*body, this_v, other_v, c, slot, kind == 2)) return;
@@ -7034,7 +7041,8 @@ void Lowerer::synthesize_implicit_constructors() {
                 const bool const_src = kind != 0 && fidx < c->fields.size()
                     && c->fields[fidx].is_const && !c->fields[fidx].is_mutable;
                 Function* ec = !gate ? nullptr
-                    : pick_for_body(elem->class_def, probe_for(elem->class_def), kind, const_src);
+                    : pick_for_body(elem->class_def, probe_for(elem->class_def), kind, const_src,
+                                    source_of(fidx < c->fields.size() && c->fields[fidx].is_mutable));
                 if (!ec) {
                     // A kind-0 (default) decline is the one that would
                     // leave the elements unconstructed, so it raises
@@ -7141,7 +7149,7 @@ void Lowerer::synthesize_implicit_constructors() {
                         stamp_inits_slot(*vb_block, islot);    // #3236
                         continue;
                     }
-                    Function* vc = pick_for_body(vb, probe_for(vb), kind, false);
+                    Function* vc = pick_for_body(vb, probe_for(vb), kind, false, source_of(false));
                     if (!vc) {
                         // #2300 T7d-2a — a virtual base with no
                         // constructor: its image, under the same guard.
@@ -7203,7 +7211,7 @@ void Lowerer::synthesize_implicit_constructors() {
                     any_call = true;
                     continue;
                 }
-                Function* bc = pick_for_body(b, probe_for(b), kind, false);
+                Function* bc = pick_for_body(b, probe_for(b), kind, false, source_of(false));
                 if (!bc) {
                     // #2300 T7d-2a — a base with no constructor to call
                     // (a non-dynamic class: a dynamic one always has
@@ -7283,7 +7291,8 @@ void Lowerer::synthesize_implicit_constructors() {
                 }
                 const bool const_src = kind != 0 && i < c->fields.size()
                     && c->fields[i].is_const && !c->fields[i].is_mutable;
-                Function* fc = pick_for_body(ft->class_def, probe_for(ft->class_def), kind, const_src);
+                Function* fc = pick_for_body(ft->class_def, probe_for(ft->class_def), kind, const_src,
+                                             source_of(c->fields[i].is_mutable));
                 if (!fc) {
                     copy_slot(i, ft);
                     continue;

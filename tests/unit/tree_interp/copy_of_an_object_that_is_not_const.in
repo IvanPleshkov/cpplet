@@ -1,0 +1,38 @@
+// [class.copy.ctor]/14, [except.handle]/14 - a copy constructor of the class
+// `X(X&) = default` copies the bases and members of an object that is not const,
+// a `mutable` member is never const, and a handler's variable is made from an
+// lvalue that is not const: `M(M&)` is better than `M(const M&)` then.
+struct M { int n = 0; M() {} M(const M& o) : n(o.n + 1) {} M(M& o) : n(o.n + 10) {} };
+struct Member { M m; Member() {} Member(Member&) = default; };
+struct Both { M m; Both() {} Both(Both&) = default; Both(const Both& o) : m(o.m) {} };
+struct Array { M a[2]; const M c; M b[2][2]; Array() {} Array(Array&) = default; };
+struct Base : M { Base() {} Base(Base&) = default; };
+struct Virtual : virtual M { int k = 1; Virtual() {} Virtual(Virtual&) = default; };
+struct Poly { M m; Poly() {} Poly(Poly&) = default; virtual ~Poly() {} };
+struct Mutable { mutable M m; M k; mutable M a[2]; };
+struct MutableConst { mutable M m; MutableConst() {} MutableConst(const MutableConst&) = default; };
+struct Plain { M m; };
+struct Later { M m; Later() {} Later(Later&); };
+Later::Later(Later&) = default;
+template <class T> struct Box { T t; Box() {} Box(Box&) = default; };
+struct Thrown : M { M m; };
+
+int main() {
+    { Member x; Member y = x; if (y.m.n != 10) return 50; }
+    { Both x; const Both c; Both y = x; Both z = c; if (y.m.n != 10 || z.m.n != 1) return 51; }
+    { Array x; Array y(x); if (y.a[0].n != 10 || y.a[1].n != 10 || y.c.n != 1 || y.b[1][0].n != 10) return 52; }
+    { Base x; Base y = x; if (y.n != 10) return 53; }
+    { Virtual x; Virtual y = x; if (y.n != 10 || y.k != 1) return 54; }
+    { Poly x; Poly y = x; if (y.m.n != 10) return 55; }
+    { const Mutable x; Mutable y = x; if (y.m.n != 10 || y.k.n != 1 || y.a[1].n != 10) return 56; }
+    { Mutable x; Mutable y = x; if (y.m.n != 10 || y.k.n != 1) return 57; }
+    { const MutableConst x; MutableConst y{x}; if (y.m.n != 10) return 58; }
+    { Plain x; Plain y = x; if (y.m.n != 1) return 59; }
+    { Later x; Later y = x; if (y.m.n != 10) return 60; }
+    { Box<M> x; Box<M> y = x; if (y.t.n != 10) return 61; }
+    { try { throw M(); } catch (M e) { if (e.n != 10) return 62; } }
+    { try { throw Thrown(); } catch (M e) { if (e.n != 10) return 63; } }
+    { try { throw Thrown(); } catch (Thrown e) { if (e.n != 1 || e.m.n != 1) return 64; } }
+    { Member x; auto l = [x]() mutable { Member k = x; return k.m.n; }; if (l() != 20) return 65; }
+    return 42;
+}
