@@ -1,0 +1,53 @@
+// [expr.cond]/1: the operand between `?` and `:` is an `expression`, so a comma there
+// is the operator. It separates no arguments, no initializers and no declarators.
+int trace = 0;
+int f(int v) { trace = trace * 10 + v; return v; }
+void g() { trace = trace * 10 + 9; }
+int two(int a, int b) { return a * 10 + b; }
+
+struct S { int a, b; };
+// g++ 13 ends the first declarator at the comma, clang++ does not.
+struct Member { S s = true ? f(1), S{1, 2} : S{3, 4}, t{5, 6}; int m = true ? 1, int{2} : 3, k = 4; };
+
+constexpr int pick(bool c) { return c ? 1, 2 : 3; }
+template <int N> struct Num { static constexpr int value = N; };
+template <class... T> int sum(T... v) { int s = 0; ((v ? s += v, s += 1 : s += 100), ...); return s; }
+
+int main() {
+    int n = 1, r = 0;
+    r = n ? f(1), 2 : 3;
+    if (r != 2 || trace != 1) return 50;
+    trace = 0;
+    n ? f(1), g() : g();
+    if (trace != 19) return 51;
+    // A declaration goes on after the conditional.
+    trace = 0;
+    int m = n ? f(1), f(3) + 1 : 5, k = n ? 7 : (f(4), 8);
+    if (m != 4 || k != 7 || trace != 13) return 52;
+    int a[2] = {4, 5}, *p = n ? f(1), &a[1] : a, q = n ? f(2), a[0] : 7;
+    if (*p != 5 || q != 4) return 53;
+    S s = n ? f(1), S{1, 2} : S{3, 4}, t{5, 6}, u = S{7, 8};
+    if (s.b != 2 || t.b != 6 || u.a != 7) return 54;
+    Member w;
+    if (w.s.b != 2 || w.t.b != 6 || w.m != 2 || w.k != 4) return 55;
+    // Declarators behind the `:` are no operands.
+    int x = n ? 1 : 2, h(int), y = n ? 3 : 4, z(5);
+    if (x + y + z != 9) return 56;
+    // Arguments, elements and a subscript.
+    if (two(n ? f(1), 2 : 3, 4) != 24) return 57;
+    int b[3] = {n ? f(1), 2 : 3, 4};
+    if (b[0] != 2 || b[1] != 4 || b[2] != 0) return 58;
+    b[n ? f(1), 2 : 0] = 6;
+    if (b[2] != 6) return 59;
+    // Nested, and the operand of a return.
+    trace = 0;
+    r = n == 0 ? f(1), 2 : n == 1 ? f(3), n == 2 ? 8 : 4 : 5;
+    if (r != 4 || trace != 3) return 60;
+    if ([&] { return n ? f(1), 2 : 3; }() != 2) return 61;
+    // Constant expressions.
+    static_assert(pick(true) == 2 && pick(false) == 3);
+    if (Num<(true ? 1, 2 : 3)>::value != 2) return 62;
+    switch (n) { case 1 ? 0, 1 : 2: break; default: return 63; }
+    if (sum(1, 0, 2) != 105) return 64;
+    return 42;
+}

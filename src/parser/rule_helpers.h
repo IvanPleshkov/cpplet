@@ -4078,6 +4078,19 @@ inline bool declares_parenthesised_operator(const Node& p, std::size_t t,
         && type_starts_statement(p, t);
 }
 
+// Does the `,` at raw index `comma` stand between the `?` and the `:` of a
+// conditional? It is the operator there ([expr.cond]/1) and no separator:
+// `int m = c ? f(1), f(2) : 0, k = 1;`.
+inline bool comma_in_conditional_operand(const Node& p, std::size_t comma) {
+    int colons = 0;
+    for (long off = 1; ; ++off) {
+        const Node* n = peek(p, comma, -off);
+        if (!n || is_punct(n, PunctuatorId::Semicolon)) return false;
+        if (is_punct(n, PunctuatorId::Colon)) ++colons;
+        if (is_punct(n, PunctuatorId::Question) && --colons < 0) return true;
+    }
+}
+
 // Does the `,` at raw index `comma` separate operands of an EXPRESSION
 // statement: is every item back to the statement's start a folded
 // expression? A declaration has its type in front of the first declarator
@@ -4385,6 +4398,7 @@ inline bool is_declaration_container(const Node& p) {
 inline bool comma_continues_declaration(const Node& p, std::size_t i) {
     if (i < 3 || !is_punct(peek(p, i, -1), PunctuatorId::Comma)) return false;
     if (!is_declaration_container(p)) return false;
+    if (comma_in_conditional_operand(p, index_alive_offset(p, i, -1))) return false;
     // The node we last stepped over, i.e. the one immediately RIGHT of
     // `c`. Seeded with the comma, which is alive by the test above.
     const Node* right = peek(p, i, -1);

@@ -166,7 +166,9 @@ public:
                         && prev3 && (prev3->kind == NodeKind::ParenGroup
                                       || prev3->kind == NodeKind::ParenExpr);
                     const bool mid_list_after_comma =
-                        is_punct(prev2, PunctuatorId::Comma);
+                        is_punct(prev2, PunctuatorId::Comma)
+                        && !comma_in_conditional_operand(
+                               p, index_alive_offset(p, i, -2));
                     if (ctor_head_before_colon || mid_list_after_comma) {
                         ok = true;
                     }
