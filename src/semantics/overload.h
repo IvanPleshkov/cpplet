@@ -528,6 +528,9 @@ const char* object_copy_error(const Node* type, const Scope* type_scope, const N
 // none, or not known.
 const Declaration* constructor_with_objects(const Declaration& cls, const std::vector<const Node*>& args, SymbolTable& st,
                                             const Scope* scope);
+// `a = b` for an object `a` of a class: no operator takes the two, a const `a` for example, or the best one is deleted,
+// not accessible from `scope`, or ambiguous. False = valid or not proven.
+bool object_assignment_refused(const Node& e, SymbolTable& st, const Scope* scope);
 // `a = b`: no assignment operator, built-in or declared, takes `b`
 // ([expr.assign], [over.assign]); `a += b`, `++a`, `a++`, `&a`: built in,
 // and `a` is an rvalue. False = valid or unknown.

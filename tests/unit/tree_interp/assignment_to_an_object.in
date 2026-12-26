@@ -1,0 +1,103 @@
+// The neighbours of assignment_to_an_object_diagnosed that are right.
+struct A { int v = 1; };
+typedef A Plain;
+template <class T> struct Q { typedef const T type; typedef T plain; };
+class P {
+    P& operator=(const P& o) { v = o.v; return *this; }
+    friend void by_friend(P& a, P& b);
+public:
+    int v = 1;
+    void take(P& o) { *this = o; }
+    static void swap(P& a, P& b) { P c; c = a; a = b; auto put = [&] { b = c; }; put(); }
+};
+void by_friend(P& a, P& b) { a = b; }
+struct N { int v = 1; N() {} N(const N&) {} N& operator=(N& o) { v = o.v; return *this; } };
+struct K { mutable int v = 1; const K& operator=(const K& o) const { v = o.v; return *this; } };
+struct T { mutable int v = 1; template <class U> const T& operator=(const U& u) const { v = u.v + 1; return *this; } };
+struct V { int v = 1; V& operator=(const V&) = default; void operator=(const V& o) volatile { v = o.v + 5; } };
+struct F { int v = 1; F& operator=(F&& o) { v = o.v; o.v = 0; return *this; } };
+struct Pointer { A* p; A& operator*() const { return *p; } A& operator[](int) const { return *p; } A* operator->() const { return p; } };
+struct Held { mutable A a; A& r; void put(const A& o) const { a = o; r = o; } };
+struct I { int v = 1; I& operator=(int i) { v = i; return *this; } };
+struct Gives { operator const A&() const { static const A a{9}; return a; } };
+struct Derived : A { int w = 3; };
+template <class X> void assign(X& a, const X& b) { a = b; }
+
+int main() {
+    A a{2}, b{3};
+    const A c{4};
+    Plain p{5};
+    a = b;
+    if (a.v != 3) return 50;
+    a = c;
+    if (a.v != 4) return 51;
+    p = a;
+    b = A{6};
+    if (p.v != 4 || b.v != 6) return 52;
+    P x, y;
+    x.v = 7;
+    y.take(x);
+    x.v = 8;
+    P::swap(x, y);
+    if (x.v != 7 || y.v != 8) return 53;
+    by_friend(x, y);
+    if (x.v != 8) return 54;
+    N n, n2;
+    n2.v = 5;
+    n = n2;
+    if (n.v != 5) return 55;
+    const K k, k2;
+    k2.v = 6;
+    k = k2;
+    if (k.v != 6) return 56;
+    const T t;
+    t = b;
+    if (t.v != 7) return 57;
+    volatile V v;
+    v = V();
+    if (v.v != 6) return 58;
+    F f, g;
+    g = static_cast<F&&>(f);
+    g = F();
+    if (f.v != 0 || g.v != 1) return 59;
+    const Pointer to{&a};
+    *to = b;
+    to[0] = A{8};
+    to->v += 1;
+    if (a.v != 9) return 60;
+    const Held held{{1}, b};
+    held.put(A{12});
+    if (held.a.v != 12 || b.v != 12) return 61;
+    I i;
+    i = 3;
+    i = I();
+    if (i.v != 1) return 62;
+    a = Gives();
+    if (a.v != 9) return 63;
+    a = Derived();
+    static_cast<A&>(b) = Derived();
+    if (a.v != 1 || b.v != 1) return 64;
+    A() = c;
+    (a = c) = b;
+    if (a.v != 1) return 65;
+    assign(a, c);
+    assign<Q<A>::plain>(b, c);
+    if (a.v + b.v != 8) return 66;
+    const A inner{11};
+    auto copy = [a, inner]() mutable { a = inner; return a.v; };
+    if (copy() != 11 || a.v != 4) return 67;
+    auto outer = [a] { return [a]() mutable { a = A{13}; return a.v; }(); };
+    if (outer() != 13) return 68;
+    auto reference = [&a] { a = A{14}; };
+    reference();
+    if (a.v != 14) return 69;
+    A list;
+    list = {15};
+    list = {};
+    if (list.v != 1) return 70;
+    const int A::*member = &A::v;
+    A array[2];
+    array[1] = c;
+    if (array[1].*member != 4) return 71;
+    return 42;
+}

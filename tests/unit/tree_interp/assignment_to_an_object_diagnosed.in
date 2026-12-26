@@ -1,0 +1,41 @@
+// `a = b` of a class calls an operator function: none takes a const `a`, whatever name says that it is const, and the one
+// that overload resolution finds may be deleted, private or for another operand ([over.assign], [class.copy.assign]).
+struct A { int v = 1; };
+typedef const A C;
+using D = const A;
+template <class T> struct Q { typedef const T type; typedef const T& ref; void m(type& t) { t = A(); } };
+class P { P& operator=(const P& o) { v = o.v; return *this; } public: int v = 1; };          // private
+class R { R& operator=(const R&) = default; public: int v = 1; };                            // private and trivial
+struct M { int v = 1; M& operator=(const M&) = delete; };
+
+void by_typedef(C& a, C& b) { a = b; }
+void by_alias(D& a) { a = A(); }
+void by_pointer(C* p) {
+    *p = A();
+    p[0] = p[1];
+}
+struct H {
+    C k;
+    A a;
+    void not_const(H& o) { k = o.k; }
+};
+template <class T> void in_a_template(T& a, T& b) { a = b; }
+
+int main() {
+    C a{1};
+    a = A{2};
+    C array[2] = {{1}, {2}};
+    array[0] = array[1];
+    in_a_template(a, a);
+    Q<A>().m(a);
+    P p, p2;
+    p = p2;
+    p = P();
+    R r;
+    r = R();
+    M m;
+    m = M();
+    C ca{1};
+    auto lambda = [ca]() mutable { ca = ca; };
+    return 0;
+}

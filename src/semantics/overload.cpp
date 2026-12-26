@@ -36674,6 +36674,25 @@ const char* object_copy_error(const Node* type, const Scope* type_scope, const N
                        : "the constructor that copies the object is private or ambiguous";
 }
 
+bool object_assignment_refused(const Node& e, SymbolTable& st, const Scope* scope) {
+    if (e.kind != NodeKind::BinaryOp || e.punct_id != PunctuatorId::Assign || e.children.size() != 2 || !e.children[0]
+        || !e.children[1] || tree_has_dependent_name_ref(e)) return false;
+    const InstanceRegistry* const registry = st.instance_registry();
+    UnevaluatedOperandScope unevaluated(scope);
+    const NodePtr target = probed_operand_type(*e.children[0], st, scope);
+    const NodePtr source = target ? probed_operand_type(*e.children[1], st, scope) : nullptr;
+    const Declaration* const cls = source ? class_decl_for_type(strip_cv_ref(*target), st, scope, registry) : nullptr;
+    if (!cls || cls->is_template || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl
+        || !semantics::class_body_of(cls) || verdict_is_closure_class(cls)) return false;
+    // One that is private is no error in a member or a friend.
+    std::vector<Declaration*> operators;
+    if (const Scope* const own = class_scope_of(*cls)) class_own_member_set(own, "operator=", operators);
+    if (std::any_of(operators.begin(), operators.end(), [&](const Declaration* d) {
+            return d && probe_inaccessible(*d) && (!scope || !selected_conversion_provably_inaccessible(*d, scope)); })) return false;
+    bool undecided = false;
+    return !can_assign_type(*target, *source, st, scope, false, false, &undecided) && !undecided;
+}
+
 // Declared in overload.h.
 bool constructs_of_prvalues(const Node& type, const Declaration& cls, const std::vector<const Node*>& types,
                             const std::vector<bool>& prvalues, SymbolTable& st, const Scope* scope) {

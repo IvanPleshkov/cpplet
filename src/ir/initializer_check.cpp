@@ -249,6 +249,8 @@ struct InitializerCheck {
             if (n.children.size() == 2 && names_type(child_at(n, 0))) judge(child_at(n, 0), child_at(n, 1), s);
             else called(n, s);
             break;
+        case NodeKind::BinaryOp: case NodeKind::SubscriptExpr:
+            if (n.kind == NodeKind::BinaryOp && !n.is_init_assign && object_assignment_refused(n, st, s))
                 report(n, "no assignment operator of the class takes these operands");
             operated(n, s);
             break;

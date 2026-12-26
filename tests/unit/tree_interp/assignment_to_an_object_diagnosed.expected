@@ -1,0 +1,14 @@
+<unknown>:37:5: error: use of deleted assignment operator of 'M'
+<unknown>:22:53: error: no eligible operator for these operands
+<unknown>:39:36: error: no assignment operator of the class takes these operands
+<unknown>:11:31: error: no assignment operator of the class takes these operands
+<unknown>:12:23: error: no assignment operator of the class takes these operands
+<unknown>:14:5: error: no assignment operator of the class takes these operands
+<unknown>:15:5: error: no assignment operator of the class takes these operands
+<unknown>:20:28: error: no assignment operator of the class takes these operands
+<unknown>:26:5: error: no assignment operator of the class takes these operands
+<unknown>:28:5: error: no assignment operator of the class takes these operands
+<unknown>:32:5: error: no assignment operator of the class takes these operands
+<unknown>:33:5: error: no assignment operator of the class takes these operands
+<unknown>:35:5: error: no assignment operator of the class takes these operands
+<unknown>:6:93: error: no assignment operator of the class takes these operands
