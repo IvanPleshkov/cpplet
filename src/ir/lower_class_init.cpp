@@ -6789,6 +6789,17 @@ callable_select::BindingAnswer SemanticBindingVeto::class_converts_from(const Fu
     return !takes ? BindingAnswer::Unknown : *takes ? BindingAnswer::Binds : BindingAnswer::Refuses;
 }
 
+std::vector<const Node*> SemanticBindingVeto::ranked_args(std::vector<NodePtr>& made) const {
+    std::vector<const Node*> given = args;
+    for (std::size_t i = 0; i < args.size() && i < proven_xvalue.size(); ++i) {
+        const ArgFacts* const facts = proven_xvalue[i] ? facts_for(i) : nullptr;
+        if (!facts) continue;
+        made.push_back(declval_expression(*facts->type));
+        given[i] = made.back().get();
+    }
+    return given;
+}
+
 // Contract in callable_select.h. Only for a call with an argument of a class
 // other than `cls`, where a user-defined conversion can tie, or with a list,
 // which the scorer does not rank.
@@ -6796,7 +6807,8 @@ Function* SemanticBindingVeto::best_of_tied(
         const Class& cls, const std::vector<Function*>& tied) const {
     if (!st || !cls.ast_back || args.empty()) return nullptr;
     bool converts = false;
-    std::vector<const Node*> given = args;
+    std::vector<NodePtr> made;
+    std::vector<const Node*> given = ranked_args(made);
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (!args[i] && i < lists.size() && lists[i] && !lists[i]->children.empty()) {
             given[i] = lists[i];
@@ -6830,10 +6842,11 @@ bool SemanticBindingVeto::selects(const Function& ctor, bool allow_explicit) con
     if (!std::exchange(selected_.known[allow_explicit], true)) {
         for (std::size_t i = 0; i < args.size(); ++i)
             if (!args[i] || !facts_for(i)) return false;
+        std::vector<NodePtr> made;
         const Scope* const cs = st->scope_for(cls->ast_back);
         const ::Declaration* const decl = cs ? cs->owning_decl : nullptr;
         const ::Declaration* const best =
-            decl ? best_constructor_if_plain(*decl, args, *st, scope, reg, allow_explicit) : nullptr;
+            decl ? best_constructor_if_plain(*decl, ranked_args(made), *st, scope, reg, allow_explicit) : nullptr;
         chosen = best ? best->ast_node : nullptr;
     }
     return chosen == ctor.ast_back;

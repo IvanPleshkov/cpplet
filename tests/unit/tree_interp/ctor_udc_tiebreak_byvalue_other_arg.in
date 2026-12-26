@@ -1,0 +1,13 @@
+// #2532 review r1 (a11): position 0 orders `V(Str&&, ...)` over `V(const Str&, ...)` (the same
+// conversion `Str(const char*)`, bound by an rvalue reference, [over.ics.rank]/3.2.3), and
+// position 1 orders nothing (`Str` by value and `Str&&` from the same conversion). So the second
+// constructor is the better one. The types alone do not prove it; the declarations do.
+struct Str {
+    int n;
+    Str() : n(-7) {}
+    Str(const char* p) : n(0) { while (p[n]) ++n; }
+    Str(const Str& o) : n(o.n) {}
+    Str(Str&& o) : n(o.n) { o.n = -1; }
+};
+struct V { int k; V(const Str&, Str) : k(1) {} V(Str&&, Str&&) : k(2) {} };
+int main() { V v{"x", "yy"}; return 40 + v.k; }

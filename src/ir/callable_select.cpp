@@ -3495,14 +3495,19 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         }
     }
     // A sum is no order: a constructor that takes one argument better than another one and a second argument
-    // worse is not the better one ([over.match.best.general]/2). Then the declarations are asked.
+    // worse is not the better one ([over.match.best.general]/2), and the types do not say what every
+    // conversion does. So the declarations are asked. They know no implicit copy or move constructor, with
+    // a `Function` or without one: beside such a one they are asked for two that cross alone.
     if (veto && best && viable.size() > 1) {
         const auto by_sum = std::find_if(viable.begin(), viable.end(), [&](const Scored& c) { return c.fn == best; });
         const bool crossed = by_sum != viable.end() && std::any_of(viable.begin(), viable.end(), [&](const Scored& c) {
             for (std::size_t i = 0; i < c.per_arg.size(); ++i)
                 if (c.per_arg[i] > by_sum->per_arg[i]) return true;
             return false; });
-        if (crossed)
+        const bool all_declared = std::all_of(viable.begin(), viable.end(), [](const Scored& c) {
+            const Node* const d = c.fn->ast_back;
+            return d && (d->kind == NodeKind::CtorDecl || d->kind == NodeKind::CtorDef); });
+        if (crossed || (all_declared && !special_ctor_may_be_missing(cls, arg_types)))
             for (const Scored& c : viable)
                 if (veto->selects(*c.fn, allow_explicit)) return c.fn;
     }

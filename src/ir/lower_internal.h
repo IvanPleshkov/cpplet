@@ -895,6 +895,9 @@ private:
     // The argument's type and category, computed on the first question
     // about it; null when no verdict may rest on it.
     const ArgFacts* facts_for(std::size_t arg_idx) const;
+    // The arguments for the ranking of the declarations: `m` of `return m;` is an rvalue there
+    // ([class.copy.elision]/3), which the name alone does not say. `made` owns what is new.
+    std::vector<const Node*> ranked_args(std::vector<NodePtr>& made) const;
     // refbind S6 — the declared type an IMPLICITLY-declared copy / move
     // member would carry (`const X&` / `X&&`, [class.copy.ctor]/7-8,
     // [class.copy.assign]/2-4), built once per Function: it has no

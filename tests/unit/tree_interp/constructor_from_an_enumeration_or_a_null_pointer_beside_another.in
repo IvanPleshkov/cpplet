@@ -1,0 +1,52 @@
+// The constructor is the one that overload resolution picks.
+// [over.ics.rank]/3.2.5: a null pointer constant at `void*&&` and an `int`
+// at `float&&` bind an rvalue as well as the `const` lvalue reference does,
+// and `&&` is preferred. [conv.integral]: a scoped enumeration does not
+// convert to `int`, so `M(...)` is the only viable constructor.
+enum class E { a, b };
+enum F { f };
+struct ToE { operator E() const { return E::b; } };
+struct ToERvalue {
+    operator E() && { return E::b; }
+    operator decltype(nullptr)() & { return nullptr; }
+};
+struct ToF { operator F() const { return f; } };
+
+struct M { int n; M(...) : n(1) {} M(const int) : n(2) {} };
+struct N { int n; N(...) : n(1) {} N(E) : n(2) {} };
+struct P { int n; P(const float&, int = 0) : n(1) {} P(void*&&) : n(2) {} };
+struct Q { int n; Q(const float&) : n(1) {} Q(void*&&) : n(2) {} };
+struct R { int n; R(const long&) : n(1) {} R(float&&) : n(2) {} };
+int tm(M m) { return m.n; }
+int tp(const P& p) { return p.n; }
+int tq(const Q& q) { return q.n; }
+int tr(const R& r) { return r.n; }
+
+int main() {
+    if (static_cast<M>(ToERvalue()).n != 1) return 50;
+    if (static_cast<M>(ToE()).n != 1) return 51;
+    if (tm(ToE()) != 1) return 52;
+    M a(ToE{});
+    if (a.n != 1) return 53;
+    N b(ToF{});
+    if (b.n != 1) return 54;
+    if (tp(0) != 2) return 55;
+    if (tp((0)) != 2) return 56;
+    if (tq(0) != 2) return 57;
+    if (tr(0) != 2) return 58;
+    P c(0);
+    if (c.n != 2) return 59;
+    R d(0);
+    if (d.n != 2) return 60;
+    R e = 1;
+    if (e.n != 2) return 61;
+    int i = 1;
+    R g(i);
+    if (g.n != 2) return 62;
+    // The conversion that exists.
+    if (tm(f) != 2) return 63;
+    N h(E::a);
+    if (h.n != 2) return 64;
+    if (tp(1.5) != 1) return 65;
+    return 42;
+}
