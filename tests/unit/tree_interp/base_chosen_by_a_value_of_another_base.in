@@ -1,0 +1,35 @@
+// [class.derived.general], [temp.spec.partial.match]: the base `If<bool(B::value), X, Y>::type`
+// is chosen by the value that `B` inherits from a base that is chosen in the same way.
+template <bool B, class T, class F> struct If { using type = T; };
+template <class T, class F> struct If<false, T, F> { using type = F; };
+template <int N> struct Num { static constexpr int value = N; };
+
+template <class... B> struct And { static constexpr bool value = true; };
+template <class B> struct And<B> : B {};
+template <class B, class... R> struct And<B, R...> : If<bool(B::value), And<R...>, B>::type {};
+template <class... B> struct Or { static constexpr bool value = false; };
+template <class B> struct Or<B> : B {};
+template <class B, class... R> struct Or<B, R...> : If<bool(B::value), B, Or<R...>>::type {};
+template <class B> struct Not : If<bool(B::value), Num<0>, Num<1>>::type {};
+template <class B> struct Twice : If<B::value != 0, Num<11>, Num<12>>::type { int own = B::value; };
+
+template <class T> int in_template() { return And<Num<1>, Or<T, T>, Num<7>>::value; }
+
+static_assert(And<Num<1>, Or<Num<0>, Num<0>>, Num<7>>::value == 0);
+static_assert(Not<Not<Num<7>>>::value == 1);
+
+int main() {
+    if (And<Num<1>, Or<Num<0>, Num<0>>, Num<7>>::value != 0) return 50;
+    if (And<Num<1>, Or<Num<0>, Num<3>>, Num<7>>::value != 7) return 51;
+    if (And<Or<Num<0>, Num<0>>, Num<7>>::value != 0) return 52;
+    if (Or<Num<0>, And<Num<0>, Num<3>>, Num<7>>::value != 7) return 53;
+    if (Or<And<Num<2>, Num<5>>, Num<7>>::value != 5) return 54;
+    if (Not<Not<Num<7>>>::value != 1) return 55;
+    if (Not<Not<Not<Num<7>>>>::value != 0) return 56;
+    if (Not<Or<Num<0>, Num<0>>>::value != 1) return 57;
+    Twice<Or<Num<0>, Num<0>>> t;
+    if (t.value != 12 || t.own != 0) return 58;
+    if (Twice<And<Num<2>, Num<5>>>{}.own != 5) return 59;
+    if (in_template<Num<0>>() != 0 || in_template<Num<4>>() != 7) return 60;
+    return 42;
+}

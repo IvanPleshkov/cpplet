@@ -15305,9 +15305,12 @@ void name_bases_of_instances(SymbolTable& st, const InstanceRegistry& registry) 
         for (std::size_t i = 0; i < specs.size(); ++i) {
             const Declaration* now = cls->bases[i];
             if (now && !(now->ast_node && ast_helpers::alias_target_of(*now->ast_node))) continue;
+            const long guesses = g_undecided_alias_picks;
             const Declaration* inst = specs[i]->children.empty() || !specs[i]->children[0]
                 ? nullptr : class_instance_for_type(*specs[i]->children[0], st,
                                                     cls->owning_scope, &registry);
+            // `If<bool(T::value), A, B>::type` while the base of `T` waits here, too.
+            if (g_undecided_alias_picks != guesses) inst = nullptr;
             if (inst && inst != cls && !inst->template_decl_node && inst->introduced_scope) {
                 cls->bases[i] = const_cast<Declaration*>(inst);
                 some = true;
