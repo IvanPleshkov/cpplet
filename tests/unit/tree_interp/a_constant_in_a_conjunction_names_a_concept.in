@@ -1,0 +1,29 @@
+// [temp.constr.atomic]/3: an atom `v<T>` has the value of the specialization, also where that is a concept-id,
+// another variable template or a conditional expression, whatever stands beside it in the constraint.
+template <class T> void swaps(T& a, T& b) requires __is_assignable(T&, T&&);
+template <class T> concept Swaps = requires (T& a) { swaps(a, a); };
+template <class T> struct Trait { static constexpr bool value = Swaps<T>; };
+template <class T> constexpr bool concept_v = Swaps<T>;
+template <class T> constexpr bool trait_v = Trait<T>::value;
+template <class T> constexpr bool other_v = trait_v<T>;
+template <class T> constexpr bool chosen_v = sizeof(T) > 1 ? Trait<T>::value : false;
+template <class T> constexpr bool moves_v = __is_constructible(T, T&&);
+template <class T> constexpr bool no_v = false;
+
+template <class... T> struct Pack {};
+template <class T> requires (moves_v<T> && concept_v<T>) void f1(Pack<T>&);
+template <class T> requires (moves_v<T> && trait_v<T>) void f2(Pack<T>&);
+template <class T> requires trait_v<T> && moves_v<T> void f3(Pack<T>&);
+template <class T> requires (trait_v<T> || no_v<T>) void f4(Pack<T>&);
+template <class T> requires (moves_v<T> && other_v<T>) void f5(Pack<T>&);
+template <class T> requires (moves_v<T> && chosen_v<T>) void f6(Pack<T>&);
+template <class... T> requires ((moves_v<T> && trait_v<T>) && ...) void f7(Pack<T...>&);
+template <class P> constexpr int one = requires(P& p) { f1(p); } + 2 * requires(P& p) { f2(p); } + 4 * requires(P& p) { f3(p); }
+    + 8 * requires(P& p) { f4(p); } + 16 * requires(P& p) { f5(p); } + 32 * requires(P& p) { f6(p); };
+template <class P> concept All = requires(P& p) { f7(p); };
+
+int main() {
+    if (one<Pack<int>> != 63 || one<Pack<const int>> != 0 || one<Pack<int*>> != 63 || one<Pack<int* const>> != 0) return 50;
+    if (!All<Pack<int, int*>> || All<Pack<int, const int>> || All<Pack<const int, int>>) return 51;
+    return 42;
+}

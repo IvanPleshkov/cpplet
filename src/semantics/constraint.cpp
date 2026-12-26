@@ -4913,11 +4913,18 @@ bool fold_atom_verdict(const Node& expr,
         folded_root->kind == NodeKind::QualifiedName
         && trait_chain_depth < kMaxTraitChain
         && (chain_qname || !nodes_equivalent(*folded_root, expr));
+    // `ns<T>::value` whose value is a concept-id, `v<T>` that is `w<T>`: another template is asked.
+    const bool template_progress =
+        folded_root->kind == NodeKind::TemplateId && trait_chain_depth < kMaxTraitChain
+        && !folded_root->children.empty() && folded_root->children[0]
+        && !(expr.kind == NodeKind::TemplateId && !expr.children.empty() && expr.children[0]
+             && nodes_equivalent(*folded_root->children[0], *expr.children[0]));
     if (folded_root->kind == NodeKind::BinaryOp
         || folded_root->kind == NodeKind::UnaryOp
         || folded_root->kind == NodeKind::ParenExpr
         || folded_root->kind == NodeKind::CastExpr      // `(bool)Trait<args>::value`
-        || qname_progress) {
+        || folded_root->kind == NodeKind::TernaryExpr
+        || qname_progress || template_progress) {
         // The folded body's leaf NameRefs already had the
         // outer-template-param substitution applied (it ran BEFORE
         // fold_variable_templates), so pass empty mappings here —
