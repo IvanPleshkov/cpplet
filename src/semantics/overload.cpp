@@ -32031,6 +32031,18 @@ ConstructorChoice choose_constructor(const Node& target, const Declaration& cls,
     const Scope* const body = probe_class_body_scope(cls);
     if (arg_types.empty() || !body || cls.is_template || cls.template_decl_node || !semantics::class_body_of(&cls))
         return {};
+    // `const S1&` with `using S1 = const C;` is `const C&` ([dcl.type.cv]/1).
+    for (std::size_t i = 0; i < arg_types.size(); ++i) {
+        const NodePtr exposed = arg_types[i] ? alias_cv_exposed_type(strip_cv_ref(*arg_types[i]), st, scope, false) : nullptr;
+        if (!exposed) continue;
+        const Node& written = *arg_types[i];
+        const Node& object = written.kind == NodeKind::ReferenceType ? *written.children[0] : written;
+        NodePtr read = add_cv_wrappers(deep_copy(*ast_helpers::peel_cv(exposed.get())), top_cv_quals(object) | top_cv_quals(*exposed));
+        if (&object != &written) read = reference_to(std::move(read), written.punct_id, written);
+        std::vector<const Node*> types = arg_types;
+        types[i] = read.get();
+        return choose_constructor(target, cls, declared, types, st, scope, copy_init, undecided, prvalues, zero);
+    }
     const auto class_of = [&](const Node& type, const Scope* at) -> const Declaration* {
         const Declaration* const d = class_decl_for_type(strip_cv_ref(type), st, at, registry);
         return d && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl ? d : nullptr;
@@ -36653,10 +36665,13 @@ const char* object_copy_error(const Node* type, const Scope* type_scope, const N
     if (std::any_of(constructors.begin(), constructors.end(), [&](const Declaration* c) {
             return c && probe_inaccessible(*c) && (!scope || !selected_conversion_provably_inaccessible(*c, scope)); })) return nullptr;
     drop_inherited_ctors_hidden_by_own(constructors, *made, st, 1, from);
-    const Node& target = declared ? *ast_helpers::peel_cv(declared) : strip_cv_ref(*object);
+    // (One spelling for one class: `A` in a member of `template <Q T> class A` is no `A<int>` to the ranker.)
+    const Node* const target = declared && from != made ? list_type_core(declared, st, type_scope, registry)
+                                                        : list_type_core(object.get(), st, scope, registry);
+    if (!target) return nullptr;
     const auto choose = [&](const Node& operand) {
         bool undecided = false;
-        ConstructorChoice choice = choose_constructor(target, *made, constructors, {&operand}, st, scope, /*copy_init=*/!direct, &undecided);
+        ConstructorChoice choice = choose_constructor(*target, *made, constructors, {&operand}, st, scope, /*copy_init=*/!direct, &undecided);
         if (undecided) choice.result = ConstructorChoice::Result::Unknown;
         return choice;
     };
@@ -36689,6 +36704,9 @@ bool object_assignment_refused(const Node& e, SymbolTable& st, const Scope* scop
     if (const Scope* const own = class_scope_of(*cls)) class_own_member_set(own, "operator=", operators);
     if (std::any_of(operators.begin(), operators.end(), [&](const Declaration* d) {
             return d && probe_inaccessible(*d) && (!scope || !selected_conversion_provably_inaccessible(*d, scope)); })) return false;
+    // (The probe does not try what a closure converts to on a parameter that is a pointer to a function.)
+    const Declaration* const from = class_decl_for_type(strip_cv_ref(*source), st, scope, registry);
+    if (from && verdict_is_closure_class(from)) return false;
     bool undecided = false;
     return !can_assign_type(*target, *source, st, scope, false, false, &undecided) && !undecided;
 }

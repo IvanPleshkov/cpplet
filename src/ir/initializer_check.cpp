@@ -291,7 +291,7 @@ struct InitializerCheck {
         case NodeKind::ReturnStmt:
             if (returned && child_at(n, 0) && child_at(n, 0)->kind == NodeKind::InitList)
                 judge(returned, child_at(n, 0), s, /*returned=*/true);
-            else if (returned)
+            else if (returned && child_at(n, 0) && !child_at(n, 0)->is_init_assign)   // (not the result of a coroutine, made in place)
                 copied(returned, s, child_at(n, 0), s, By::Return);
             break;
         case NodeKind::FuncDef:

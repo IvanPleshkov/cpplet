@@ -1,0 +1,94 @@
+// Copies that are right, where the class or its object is spelled in another way ([dcl.type.cv]/1, [temp.local]/1), is
+// the result of a coroutine ([dcl.fct.def.coroutine]/7), or an operator takes what a closure converts to.
+#include <coroutine>
+struct B { int v; };
+template <class T> struct G { T v; };
+using S1 = const B; using S2 = const S1; using S3 = S2; using S4 = const S3;
+using G2 = const G<int>; using G3 = const G2;
+struct D : B { D(int k) : B{k} {} };
+using D2 = const D; using D3 = const D2;
+struct H { B b; int k; };
+int by_value(B b) { return b.v; }
+int by_const(const B b) { return b.v; }
+template <class T> int gen(G<T> g) { return g.v; }
+
+template <class T> concept Inc = requires(T t) { ++t; };
+namespace n {
+template <Inc I> class A {
+    I cur{};
+public:
+    A(I i) : cur(i) {}
+    A next() const { A r = *this; r.cur++; return r; }
+    A same() const { return *this; }
+    static A pass(A a) { return a; }
+    A twice() const { return pass(*this).next(); }
+    I base() const { return cur; }
+    A& set(const A& o) { *this = o; return *this; }
+    A& take(A o) { *this = static_cast<A&&>(o); A l = o; *this = l; return *this; }
+    A made() const { return A(*this); }
+    A* heap() const { return new A(*this); }
+    A cond(bool b, const A& o) const { return b ? *this : o; }
+    void thrown() const { throw *this; }
+    auto kept() const { return [me = *this] { return me.cur; }; }
+    auto kept_too() const { return [*this] { return cur; }; }
+};
+template <class T> requires (sizeof(T) > 1) struct R {
+    T v;
+    R copy() const { R r = *this; return r; }
+    R moved() { R r = static_cast<R&&>(*this); return r; }
+};
+template <Inc I> struct Dv : A<I> { Dv(I i) : A<I>(i) {} A<I> up() const { A<I> a = *this; return a; } };
+}
+
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {}; }
+        std::suspend_never initial_suspend() noexcept { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    Task() = default;
+    Task(Task&&) = delete;
+    int v = 3;
+};
+Task task() { co_return; }
+
+struct Taker {
+    int got = 0;
+    Taker& operator=(long) { got = 100; return *this; }
+    Taker& operator=(int (*f)(int)) { got = f(5); return *this; }
+};
+struct Any { int got = 0; template <class F> Any& operator=(F f) { got = f(6); return *this; } };
+
+int main() {
+    S2 a{3}; S4 b = a;
+    if (by_value(a) != 3 || by_const(b) != 3) return 50;
+    B c = b; B d(a); B e{b};
+    if (c.v + d.v + e.v != 9 || by_value({b}) != 3 || B{b}.v != 3) return 51;
+    H w{b, 1}; H* const q = new H{b, 2};
+    if (w.b.v != 3 || q->b.v != 3) return 65;
+    delete q;
+    D3 x(4); B y = x;
+    if (y.v != 4 || by_value(x) != 4) return 52;
+    G3 g{7}; G<int> h = g;
+    if (h.v != 7 || gen(g) != 7) return 53;
+    n::A<int> i(1);
+    if (i.next().base() != 2 || i.same().base() != 1 || i.twice().base() != 2) return 54;
+    n::R<int> r{5};
+    if (r.copy().v != 5 || r.moved().v != 5) return 55;
+    if (n::Dv<int>(8).up().base() != 8) return 56;
+    if (task().v != 3) return 57;
+    n::A<int> j(9);
+    if (i.set(j).base() != 9 || i.take(n::A<int>(4)).base() != 4 || i.made().base() != 4) return 60;
+    n::A<int>* p = i.heap();
+    if (p->base() != 4 || i.cond(false, j).base() != 9 || i.cond(true, j).base() != 4) return 61;
+    delete p;
+    try { i.thrown(); return 62; } catch (n::A<int> k) { if (k.base() != 4) return 63; }
+    if (i.kept()() != 4 || i.kept_too()() != 4) return 64;
+    Taker t; t = [](int k) { return k + 1; };
+    if (t.got != 6) return 58;
+    Any z; z = [&](int k) { return k + t.got; };
+    if (z.got != 12) return 59;
+    return 42;
+}
