@@ -24,7 +24,7 @@ template<class F, class R, class C, class... A> struct __call_signature<F, R (C:
 // type `F`, or of a base.
 template<class F, class R> struct __call_signature<F, R (*)()> { using type = R(); };
 template<class F, class R, class G, class... A> struct __call_signature<F, R (*)(G, A...)> {
-    using type = conditional_t<is_base_of_v<remove_cvref_t<G>, F>, type_identity<R(A...)>, type_identity<R(G, A...)>>::type;
+    using type = conditional_t<is_base_of<remove_cvref_t<G>, F>::value, type_identity<R(A...)>, type_identity<R(G, A...)>>::type;
 };
 template<class F, class R> struct __call_signature<F, R (*)() noexcept> : __call_signature<F, R (*)()> {};
 template<class F, class R, class... A> struct __call_signature<F, R (*)(A...) noexcept> : __call_signature<F, R (*)(A...)> {};

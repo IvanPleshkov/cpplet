@@ -1,0 +1,19 @@
+// [func.not.fn]
+#include <functional>
+#include <type_traits>
+#include <vector>
+#include <algorithm>
+bool odd(int x) { return x % 2; }
+struct Q { bool operator()() & { return true; } bool operator()() const & { return false; } int operator()() && { return 0; } int operator()() const && { return 7; } };
+struct S { bool on; bool is() const noexcept { return on; } };
+struct Not { int v; int operator!() const { return v + 1; } };
+int main() {
+    auto even = std::not_fn(odd); if (even(1) || !even(2)) return 50;
+    auto q = std::not_fn(Q()); const auto cq = q; if (q() != false || cq() != true || std::move(q)() != true || std::move(cq)() != false) return 51;
+    if (std::not_fn(&S::is)(S{true}) || !std::not_fn(&S::on)(S{false})) return 52;
+    auto is = std::not_fn(&S::is); static_assert(noexcept(is(S{true})) && !noexcept(even(1)) && !std::is_invocable_v<decltype(even), const char*> && !std::is_invocable_v<decltype(even)>);
+    auto n = std::not_fn([](int x) { return Not{x}; }); static_assert(std::is_same_v<decltype(n(1)), int>); if (n(41) != 42) return 53;
+    std::vector<int> v{1, 2, 3, 4, 6}; if (std::count_if(v.begin(), v.end(), std::not_fn(odd)) != 3) return 54;
+    static_assert(std::not_fn([](int x) { return x > 0; })(-1));
+    return 42;
+}

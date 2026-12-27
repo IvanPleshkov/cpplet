@@ -1,0 +1,26 @@
+// [func.bind.partial]: perfect forwarding call wrappers.
+#include <functional>
+#include <memory>
+#include <type_traits>
+int sub(int a, int b) { return a - b; }
+struct S { int k; int f(int x) const { return k * x; } };
+struct Q { int operator()(int) & { return 1; } int operator()(int) const & { return 2; } int operator()(int) && { return 3; } int operator()(int) const && { return 4; } };
+struct OnlyLvalue { int operator()(int) & { return 1; } int operator()(int) && = delete; };
+struct NoThrow { int operator()(int, int) const noexcept { return 1; } int operator()(int, long) const { return 2; } };
+int main() {
+    auto a = std::bind_front(sub, 9); if (a(1) != 8) return 50; if (std::bind_front(sub, 9, 4)() != 5 || std::bind_front(sub)(9, 3) != 6) return 51;
+    S s{9}; if (std::bind_front(&S::f, S{2})(5) != 10 || std::bind_front(&S::f, &s, 2)() != 18 || std::bind_front(&S::f, std::ref(s))(3) != 27) return 52;
+    auto q = std::bind_front(Q()); const auto cq = q; if (q(0) != 1 || cq(0) != 2 || std::move(q)(0) != 3 || std::move(cq)(0) != 4) return 53;
+    auto o = std::bind_front(OnlyLvalue()); static_assert(std::is_invocable_v<decltype(o)&, int> && !std::is_invocable_v<decltype(o), int> && !std::is_invocable_v<const decltype(o)&, int>);
+    static_assert(!std::is_invocable_v<decltype(a), const char*> && !std::is_invocable_v<decltype(a)> && std::is_invocable_r_v<int, decltype(a)&, int>);
+    auto n = std::bind_front(NoThrow(), 1); static_assert(noexcept(n(1)) && !noexcept(n(1L)));
+    auto u = std::bind_front([](std::unique_ptr<int> p, int k) { return *p + k; }, std::make_unique<int>(40)); static_assert(!std::is_copy_constructible_v<decltype(u)> && !std::is_invocable_v<decltype(u)&, int>); if (std::move(u)(2) != 42) return 54;
+    int i = 1; std::bind_front([](int& x, int y) { x += y; }, std::ref(i))(4); if (i != 5) return 55;
+#if __cpp_lib_bind_back >= 202202L || defined(__cpplet__)
+    auto b = std::bind_back(sub, 9); if (b(10) != 1) return 56; if (std::bind_back(sub, 9, 4)() != 5 || std::bind_back(&S::f, 3)(s) != 27) return 57;
+    auto bq = std::bind_back(Q(), 1); const auto cbq = bq; if (bq() != 1 || cbq() != 2 || std::move(bq)() != 3 || std::move(cbq)() != 4) return 58;
+    auto bn = std::bind_back(NoThrow(), 1); auto bl = std::bind_back(NoThrow(), 1L); static_assert(noexcept(bn(1)) && !noexcept(bl(1)));
+#endif
+    static_assert(std::bind_front([](int x, int y) { return x - y; }, 50)(8) == 42);
+    return 42;
+}

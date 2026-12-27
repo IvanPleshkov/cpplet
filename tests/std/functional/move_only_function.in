@@ -1,0 +1,27 @@
+// [func.wrap.move]: every form of signature, what may be held, the lifetime of the target.
+#include <functional>
+#include <memory>
+int add(int a, int b) { return a + b; }
+int nadd(int a, int b) noexcept { return a + b; }
+struct Q { int operator()() & { return 1; } int operator()() const & { return 2; } int operator()() && { return 3; } int operator()() const && { return 4; } };
+struct M { int k; int get(int x) const { return k + x; } };
+struct Cnt { static inline int alive = 0; int k; explicit Cnt(int a, int b) : k(a + b) { ++alive; } Cnt(const Cnt&) = delete; Cnt(Cnt&& o) : k(o.k) { ++alive; } ~Cnt() { --alive; } int operator()(int x) { return k += x; } };
+int main() {
+    std::move_only_function<int(int, int)> f; if (f || !(f == nullptr)) return 50;
+    f = add; if (!f || f(1, 2) != 3 || f != nullptr == false) return 51;
+    auto p = std::make_unique<int>(40); std::move_only_function<int(int)> g = [p = std::move(p)](int x) { return *p + x; }; if (g(2) != 42) return 52;
+    auto h = std::move(g); if (g || h(3) != 43) return 53; swap(g, h); if (h || g(1) != 41) return 54;
+    static_assert(!std::is_copy_constructible_v<decltype(g)> && std::is_nothrow_move_constructible_v<decltype(g)> && std::is_same_v<decltype(g)::result_type, int>);
+    if (std::move_only_function<int()>(Q())() != 1 || std::move_only_function<int() const>(Q())() != 2 || std::move_only_function<int() &&>(Q())() != 3 || std::move_only_function<int() const &&>(Q())() != 4) return 55;
+    std::move_only_function<int() &> l = Q(); const std::move_only_function<int() const &> cl = Q(); if (l() != 1 || cl() != 2) return 56;
+    static_assert(!std::is_invocable_v<std::move_only_function<int() &>> && std::is_invocable_v<std::move_only_function<int() &>&> && !std::is_invocable_v<const std::move_only_function<int()>&> && std::is_invocable_v<const std::move_only_function<int() const>&>);
+    static_assert(!std::is_constructible_v<std::move_only_function<int(int, int) noexcept>, int (*)(int, int)> && std::is_constructible_v<std::move_only_function<int(int, int) noexcept>, int (*)(int, int) noexcept>);
+    std::move_only_function<int(int, int) const noexcept> n = nadd; static_assert(noexcept(n(1, 2)) && !noexcept(f(1, 2))); if (n(20, 22) != 42) return 57;
+    static_assert(!std::is_constructible_v<std::move_only_function<int(int)>, int> && !std::is_constructible_v<std::move_only_function<int(int)>, decltype([](const char*) { return 1; })>);
+    std::move_only_function<int(const M&, int)> m = &M::get; if (m(M{2}, 3) != 5) return 58; int (M::*np)(int) const = nullptr; m = np; if (m) return 59;
+    { std::move_only_function<int(int)> c(std::in_place_type<Cnt>, 4, 5); if (Cnt::alive != 1 || c(1) != 10 || c(1) != 11) return 60; c = nullptr; if (Cnt::alive != 0 || c) return 61; c = Cnt(1, 1); if (Cnt::alive != 1) return 62; } if (Cnt::alive != 0) return 63;
+    int (*nf)(int, int) = nullptr; f = nf; if (f) return 64; std::function<int(int, int)> ef; std::move_only_function<int(int, int)> fe = ef; if (!fe) return 65; ef = add; fe = ef; if (fe(2, 3) != 5) return 66;
+    std::move_only_function<void(int&)> v = [](int& i) { return ++i; }; int i = 1; v(i); if (i != 2) return 67;
+    std::move_only_function<int(std::unique_ptr<int>)> u = [](std::unique_ptr<int> q) { return *q; }; if (u(std::make_unique<int>(9)) != 9) return 68;
+    return 42;
+}

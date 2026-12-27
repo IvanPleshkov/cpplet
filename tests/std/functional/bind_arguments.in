@@ -1,0 +1,26 @@
+// [func.bind.bind]: bound values, placeholders, reference_wrapper, a nested bind.
+#include <functional>
+#include <map>
+#include <memory>
+int sub(int a, int b) { return a - b; }
+void inc(int& i) { ++i; }
+struct S { int k; int f(int x) const { return k * x; } int g(int x) { return k += x; } };
+int twice(int a) { return 2 * a; }
+int twice(const char*) { return 0; }
+int take(std::unique_ptr<int> p, int n) { return *p + n; }
+int main() {
+    using namespace std::placeholders;
+    auto a = std::bind(sub, 10, _1); if (a(3) != 7 || a(4) != 6) return 50;
+    if (std::bind(sub, _2, _1)(3, 10) != 7 || std::bind(sub, _2, _1)(3, 10, "ignored") != 7 || std::bind(sub, 9, 2)(1, 2, 3) != 7) return 51;
+    S s{3}; if (std::bind(&S::f, &s, _1)(4) != 12 || std::bind(&S::f, s, _1)(4) != 12 || std::bind(&S::k, _1)(s) != 3) return 52;
+    int n = 0; auto by_value = std::bind(inc, n); by_value(); if (n != 0) return 53; std::bind(inc, std::ref(n))(); std::bind(inc, _1)(n); if (n != 2) return 54;
+    auto c = std::bind(sub, std::bind(sub, _1, 1), std::bind(sub, 1, _1)); if (c(5) != 8) return 55;
+    auto m = std::bind(&S::g, _1, _2); m(s, 4); if (s.k != 7) return 56; m(&s, 1); if (s.k != 8) return 57; m(std::ref(s), 1); if (s.k != 9) return 58;
+    auto own = std::bind(&S::g, s, _1); own(1); if (own(1) != 11 || s.k != 9) return 59;
+    auto t = std::bind(static_cast<int (*)(int)>(twice), _1); if (t(21) != 42) return 60;
+    if (std::bind(take, _1, _2)(std::make_unique<int>(40), 2) != 42) return 61;
+    struct Local { int b; int sub(int x, int y) const { return x - y - b; } } l{1};
+    std::map<int, std::function<int(int, int)>> table{{1, std::bind(&Local::sub, &l, _1, _2)}, {2, std::bind(&Local::sub, &l, _2, _1)}, {3, sub}};
+    if (table[1](7, 3) != 3 || table[2](7, 3) != -5 || table[3](7, 3) != 4) return 62;
+    return 42;
+}

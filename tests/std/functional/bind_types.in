@@ -1,0 +1,22 @@
+// [func.bind]: the traits, the type of the call, a const wrapper, bind<R>.
+#include <functional>
+#include <string>
+#include <type_traits>
+int sub(int a, int b) { return a - b; }
+struct Count { int n = 0; int operator()(int k) { return n += k; } int operator()(int) const { return -1; } };
+int main() {
+    using namespace std::placeholders;
+    auto a = std::bind(sub, _1, 2);
+    static_assert(std::is_bind_expression_v<decltype(a)> && std::is_bind_expression<const decltype(a)>::value && !std::is_bind_expression_v<int>);
+    static_assert(std::is_placeholder_v<decltype(_1)> == 1 && std::is_placeholder<std::remove_const_t<decltype(_10)>>::value == 10 && std::is_placeholder_v<int> == 0);
+    static_assert(std::is_same_v<decltype(a(1)), int> && std::is_invocable_v<decltype(a)&, int> && !std::is_invocable_v<decltype(a)&, std::string> && !std::is_invocable_v<decltype(a)&>);
+    auto d = std::bind<double>(sub, _1, 2); static_assert(std::is_same_v<decltype(d(1)), double>); if (d(3) != 1.0) return 50;
+    auto v = std::bind<void>(sub, _1, 2); static_assert(std::is_void_v<decltype(v(1))>); v(1);
+    auto c = std::bind(Count(), _1); if (c(2) != 2 || c(3) != 5) return 51; const auto cc = c; if (cc(1) != -1) return 52;
+    auto r = std::bind(Count(), 4); auto r2 = r; if (r() != 4 || r() != 8 || r2() != 4) return 53;
+    auto e = std::bind([](std::string& s, const std::string& t) { s += t; return s; }, std::string("a"), _1); e("b"); if (e("c") != "abc") return 54;
+    std::function<int(int)> f = std::bind(sub, _1, 4); if (f(5) != 1) return 55; f = std::bind(f, std::bind(sub, _1, 1)); if (f(10) != 5) return 56;
+    auto ref = std::bind([](int& i) -> int& { return i; }, _1); int i = 1; static_assert(std::is_same_v<decltype(ref(i)), int&>); ref(i) = 5; if (i != 5) return 57;
+    static_assert(std::bind([](int x, int y) { return x * y; }, _1, 21)(2) == 42);
+    return 42;
+}

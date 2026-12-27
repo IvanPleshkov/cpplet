@@ -1,0 +1,24 @@
+#include <functional>
+#include <typeinfo>
+// [func.wrap.func.targ], [func.wrap.func.con]: the target, a reference_wrapper, the deduction guides.
+int add(int a, int b) { return a + b; }
+struct Add { int k; int operator()(int a, int b) const { return a + b + k; } };
+struct St { static int operator()(char c) { return c; } };
+int main() {
+    std::function<int(int, int)> f;
+    if (f.target_type() != typeid(void) || f.target<Add>()) return 50;
+    f = Add{3};
+    if (f.target_type() != typeid(Add) || !f.target<Add>() || f.target<Add>()->k != 3 || f.target<int(*)(int, int)>()) return 51;
+    f.target<Add>()->k = 5; if (f(1, 2) != 8) return 52;
+    const auto g = f; f.target<Add>()->k = 6; if (g(1, 2) != 8 || g.target<Add>()->k != 5) return 53;
+    f = add; if (!f.target<int(*)(int, int)>() || *f.target<int(*)(int, int)>() != &add) return 54;
+    Add a{1}; f = std::ref(a); a.k = 10; if (f(1, 2) != 13 || f.target_type() != typeid(std::reference_wrapper<Add>)) return 55;
+    std::function d1 = add; std::function d2 = Add{1}; std::function d3 = [](double x) { return x; }; std::function d4 = St{};
+    static_assert(std::is_same_v<decltype(d1), std::function<int(int, int)>> && std::is_same_v<decltype(d2), std::function<int(int, int)>>);
+    static_assert(std::is_same_v<decltype(d3), std::function<double(double)>>);
+    static_assert(std::is_same_v<decltype(d4), std::function<int(char)>>);
+    std::function d5 = d2; static_assert(std::is_same_v<decltype(d5), std::function<int(int, int)>>); std::function d6 = [n = 0](int k) mutable noexcept { return n += k; };
+    if (d1(1, 2) != 3 || d2(1, 2) != 4 || d3(1.5) != 1.5 || d4('a') != 97 || d5(1, 2) != 4) return 56;
+    d6(1); if (d6(2) != 3) return 57; auto d7 = d6; d7(1); if (d6(0) != 3 || d7(0) != 4) return 58;
+    return 42;
+}
