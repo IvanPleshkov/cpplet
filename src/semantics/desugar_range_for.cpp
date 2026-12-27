@@ -505,12 +505,17 @@ bool clauses_may_elide(const Node& init, const Node& elem, SymbolTable& st,
         && e->children[0]) {
         // No instance yet: the primary answers for every specialisation
         // only when the program declares no other (an explicit or
-        // partial specialisation is a different class).
+        // partial specialisation is a different class), or when none of
+        // them is an aggregate (`std::unique_ptr<T>` and `<T[]>`).
         const Declaration* primary = class_template_primary(*e->children[0]);
         if (!primary) return true;
+        bool other = false, aggregate = semantics::is_aggregate_class(primary);
         for (const auto& d : st.all_decls()) {
-            if (d && d->specialization_of == primary) return true;
+            if (!d || d->specialization_of != primary) continue;
+            other = true;
+            aggregate = aggregate || !d->ast_node || semantics::is_aggregate_class(d.get());
         }
+        if (other) return aggregate;
         cls = primary;
     }
     if (!cls || !cls->ast_node) return true;
