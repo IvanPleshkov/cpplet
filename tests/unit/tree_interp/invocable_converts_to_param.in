@@ -1,0 +1,42 @@
+// `is_invocable` of a class with an argument that a conversion function or a
+// constructor of a class template brings to the parameter, where nothing has
+// made that class before. A "no" was given before the instance was there.
+template<class T> struct Ref {
+    T* p;
+    operator T&() const noexcept { return *p; }
+};
+template<class T> struct Maybe {
+    T v;
+    Maybe(T t) : v(t) {}
+};
+template<class T> struct Strict {
+    explicit Strict(T) {}
+};
+struct Takes { int operator()(int& i) { return ++i; } };
+struct Second { template<class A> int operator()(A&&, int&) { return 1; } };
+struct ByValue { int operator()(Maybe<short> m) { return m.v; } };
+struct ByRef { int operator()(const Maybe<long long>&, char) { return 1; } };
+struct NotImplicit { int operator()(Strict<int>) { return 1; } };
+struct Derived : Ref<char> {};
+struct TakesChar { int operator()(char&) { return 1; } };
+using Alias = Ref<unsigned>;
+struct TakesUnsigned { int operator()(unsigned&) noexcept { return 1; } };
+
+template<class F, class... A> auto call(F f, A... a) -> decltype(f(a...)) { return f(a...); }
+
+int main() {
+    if (!__is_invocable(Takes, Ref<int>) || !__is_invocable(Takes&, const Ref<int>&)) return 50;
+    if (__is_invocable(Takes, Ref<long>) || __is_invocable(Takes, Ref<const int>)) return 51;
+    if (!__is_invocable(Second, int, Ref<int>) || __is_invocable(Second, Ref<int>)) return 52;
+    if (!__is_invocable(ByValue, short) || !__is_invocable(ByValue, int)) return 53;
+    if (!__is_invocable(ByRef, int, int) || __is_invocable(ByRef, Maybe<int>*, int)) return 54;
+    if (__is_invocable(NotImplicit, int) || !__is_invocable(NotImplicit, Strict<int>)) return 55;
+    if (!__is_invocable(TakesChar, Derived)) return 56;
+    if (!__is_invocable(TakesUnsigned, Alias) || !__is_nothrow_invocable(TakesUnsigned, Alias)) return 57;
+    if (__is_nothrow_invocable(Takes, Ref<int>)) return 58;
+    auto lambda = [](double& d) { d *= 2; };
+    if (!__is_invocable(decltype(lambda), Ref<double>) || __is_invocable(decltype(lambda), Ref<float>)) return 59;
+    int n = 41;
+    if (call(Takes(), Ref<int>{&n}) != 42) return 60;
+    return n;
+}

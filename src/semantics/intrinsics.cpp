@@ -6430,6 +6430,31 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             CallOperatorPick pick =
                 pick_call_operator_of_type(*types[0], given, st, scope);
             if (pick.kind == CallOperatorPick::Undecided) return Invocable::Undecided;
+            if (pick.kind == CallOperatorPick::None && !t_final_fold) {
+                // The conversion functions and the constructors of a class
+                // that is not made yet are not seen: "no" waits
+                // (`reference_wrapper<int>` to `int&`, `int` to `optional<int>`).
+                const auto made = [&](const Node* type) {
+                    const Node* const core = core_of(type);
+                    if (!core || tree_has_dependent_name_ref(*core)) return;
+                    const ClassFlavour of = classify_made(*core, st, scope, &waits);
+                    if (of.decl)
+                        any_in_hierarchy(of.decl, [](const Node&) { return false; }, st, &waits);
+                };
+                for (const Node* g : given) made(g);
+                if (cf.decl && cf.decl->introduced_scope) {
+                    if (const auto* ops = cf.decl->introduced_scope->find_direct("operator()")) {
+                        for (const Declaration* d : *ops) {
+                            if (!d || d->is_template || !d->ast_node) continue;
+                            for (const auto& c : d->ast_node->children) {
+                                if (!c || c->kind != NodeKind::ParamList) continue;
+                                for (const auto& p : c->children)
+                                    if (p && p->kind == NodeKind::ParamDecl && !p->children.empty()) made(p->children[0].get());
+                            }
+                        }
+                    }
+                }
+            }
             if (pick.kind != CallOperatorPick::Winner) {
                 // [over.call.object]/2 — a surrogate call function: the
                 // conversion function runs, then the function it returns
