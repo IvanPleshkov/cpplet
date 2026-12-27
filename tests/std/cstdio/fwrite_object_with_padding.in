@@ -1,0 +1,37 @@
+// fwrite copies the bytes of an object, those between the members too, which
+// nothing has written. A read of such a byte by the program stays an error.
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+struct Header {
+    std::uint8_t tag;
+    std::uint32_t size;
+    std::uint16_t kind;
+};
+struct Record {
+    char name[12];
+    double value;
+};
+
+int main() {
+    std::FILE* f = std::tmpfile();
+    if (!f) return 50;
+    const Header h{7, 1000, 3};
+    Record r[2];
+    std::strcpy(r[0].name, "one");
+    std::strcpy(r[1].name, "two");
+    r[0].value = 1.5;
+    r[1].value = 2.5;
+    if (std::fwrite(&h, sizeof h, 1, f) != 1) return 51;
+    if (std::fwrite(r, sizeof(Record), 2, f) != 2) return 52;
+    if (std::ftell(f) != static_cast<long>(sizeof(Header) + 2 * sizeof(Record))) return 53;
+    std::rewind(f);
+    Header g{};
+    Record s[2];
+    if (std::fread(&g, sizeof g, 1, f) != 1 || std::fread(s, sizeof(Record), 2, f) != 2) return 54;
+    std::fclose(f);
+    if (g.tag != 7 || g.size != 1000 || g.kind != 3) return 55;
+    if (std::strcmp(s[1].name, "two") != 0 || s[0].value + s[1].value != 4.0) return 56;
+    return 42;
+}

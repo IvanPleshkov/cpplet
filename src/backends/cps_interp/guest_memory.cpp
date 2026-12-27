@@ -934,6 +934,11 @@ std::uint8_t GuestMemory::read_byte(GuestAddr at, const FailFn& fail) {
     return r.block->bytes[r.off];
 }
 
+std::uint8_t GuestMemory::stored_byte(GuestAddr at, const FailFn& fail) {
+    const mem::Resolved r = resolve(at, 1, 1, mem::Access::Read, fail);
+    return r.block->bytes[r.off];
+}
+
 void GuestMemory::write_byte(GuestAddr at, std::uint8_t byte,
                              const FailFn& fail) {
     const mem::Resolved r = resolve(at, 1, 1, mem::Access::Write, fail);

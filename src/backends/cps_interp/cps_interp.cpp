@@ -4311,7 +4311,9 @@ private:
         store_elem(ptr, 0, et, va);
         store_elem(ptr, 1, et, vb);
     }
-    std::string read_str(const Value& p, const Value& l) {
+    // `bytes` — the object representation: a byte never written, padding
+    // most often, is copied as it lies there ([cstdio.syn], C 7.23.8.2).
+    std::string read_str(const Value& p, const Value& l, bool bytes = false) {
         if (const GuestAddr* g = ir::get_if<GuestAddr>(&p.payload); g && !g->is_null()) {
             const std::int64_t n = to_int(l);
             std::string s;
@@ -4321,7 +4323,8 @@ private:
             for (std::int64_t k = 0; k < n; ++k) {
                 GuestAddr e = *g;
                 e.addr += static_cast<std::uint64_t>(k);
-                s.push_back(static_cast<char>(gmem().read_byte(e, fail)));
+                s.push_back(static_cast<char>(bytes ? gmem().stored_byte(e, fail)
+                                                    : gmem().read_byte(e, fail)));
             }
             return s;
         }
@@ -4517,7 +4520,7 @@ private:
         case Intrinsic::FsFileWrite: {
             if (args.size() < 3) return false;
             void* h = host_handle(args[0], HostHandle::File, nm);
-            std::string buf = read_str(args[1], args[2]);
+            std::string buf = read_str(args[1], args[2], /*bytes=*/true);
             out.payload = Wide::from_i64(host->file_write(h, buf.data(),
                 static_cast<std::int64_t>(buf.size())));
             return true;

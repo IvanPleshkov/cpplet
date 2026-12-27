@@ -196,6 +196,9 @@ public:
                       const FailFn& fail);
     // The byte at `at` as an unsigned value (bounds + init checked).
     std::uint8_t read_byte(GuestAddr at, const FailFn& fail);
+    // The byte as it lies there, written or not (bounds checked): what
+    // `fwrite` and a write to a file copy, the padding of an object too.
+    std::uint8_t stored_byte(GuestAddr at, const FailFn& fail);
     void write_byte(GuestAddr at, std::uint8_t b, const FailFn& fail);
 
     // The block a pointer designates (by provenance, else by address);
