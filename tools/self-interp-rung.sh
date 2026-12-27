@@ -124,7 +124,7 @@ scopes) probe=$probes/scopes_build.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
              src/semantics/declaration.cpp
-             src/semantics/deduce.cpp
+             src/semantics/deduce*.cpp
              src/semantics/fold_constants.cpp
              src/semantics/fold_variable_templates.cpp
              src/semantics/instantiate.cpp
@@ -178,7 +178,7 @@ resolve) probe=$probes/resolve_overloads.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
              src/semantics/declaration.cpp
-             src/semantics/deduce.cpp
+             src/semantics/deduce*.cpp
              src/semantics/fold_constants.cpp
              src/semantics/fold_variable_templates.cpp
              src/semantics/instantiate.cpp
@@ -231,7 +231,7 @@ instantiate) probe=$probes/instantiate_templates.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
              src/semantics/declaration.cpp
-             src/semantics/deduce.cpp
+             src/semantics/deduce*.cpp
              src/semantics/fold_constants.cpp
              src/semantics/fold_variable_templates.cpp
              src/semantics/instantiate.cpp
@@ -286,7 +286,7 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
              src/semantics/declaration.cpp
-             src/semantics/deduce.cpp
+             src/semantics/deduce*.cpp
              src/semantics/fold_constants.cpp
              src/semantics/fold_variable_templates.cpp
              src/semantics/instantiate.cpp
@@ -343,7 +343,7 @@ execute) probe=$probes/execute_program.cpp
              src/semantics/canonical_name.cpp
              src/semantics/constraint.cpp
              src/semantics/declaration.cpp
-             src/semantics/deduce.cpp
+             src/semantics/deduce*.cpp
              src/semantics/fold_constants.cpp
              src/semantics/fold_variable_templates.cpp
              src/semantics/instantiate.cpp
