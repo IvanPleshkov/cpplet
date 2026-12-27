@@ -1411,6 +1411,25 @@ static std::optional<MovingTemplate> moving_template_of(const Declaration& cls, 
     return chosen;
 }
 
+// The type that `type` stands for, read through its aliases, an id of an alias template and a
+// `decltype`: `iterator_t<V> current;` has the type of the call `begin()`. A `decltype` or an id
+// that has no answer yet is given back as it is. `answers` keeps the types that are made here.
+const Node* type_behind_names(const Node* type, SymbolTable& st, const Scope* scope, std::vector<NodePtr>& answers) {
+    for (int hops = 0; hops < 8; ++hops) {
+        type = peel_type_alias_chain(type, st, scope, st.instance_registry());
+        if (!type || (type->kind != NodeKind::DecltypeExpr && type->kind != NodeKind::TemplateId)) return type;
+        NodePtr answer = type->kind == NodeKind::DecltypeExpr
+            ? infer_decltype_type(*type, st, scope, st.instance_registry())
+            : try_reduce_alias_template_id_decided(*type, st);
+        if (answer && type->kind == NodeKind::TemplateId && answer->kind == NodeKind::DecltypeExpr)
+            answer = infer_decltype_type(*answer, st, scope, st.instance_registry());
+        if (!answer || answer->kind == NodeKind::DecltypeExpr) return type;
+        answers.push_back(std::move(answer));
+        type = answers.back().get();
+    }
+    return type;
+}
+
 CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int depth) {
     CopyabilityState result;
     const Node* body = class_body_of(cls);
@@ -1751,19 +1770,8 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     // the type it names, which need not be a class.
     std::vector<NodePtr> answers;
     const auto member_type = [&](const Node* type) {
-        for (int hops = 0; hops < 8; ++hops) {
-            type = peel_type_alias_chain(type, st, scope, st.instance_registry());
-            const bool of_expression = type && type->kind == NodeKind::DecltypeExpr;
-            if (!of_expression && (!type || type->kind != NodeKind::TemplateId)) return type;
-            NodePtr answer = of_expression
-                ? infer_decltype_type(*type, st, scope, st.instance_registry())
-                : try_reduce_alias_template_id_decided(*type, st);
-            if (!answer || answer->kind == NodeKind::DecltypeExpr)
-                return of_expression ? static_cast<const Node*>(nullptr) : type;
-            answers.push_back(std::move(answer));
-            type = answers.back().get();
-        }
-        return static_cast<const Node*>(nullptr);
+        type = type_behind_names(type, st, scope, answers);
+        return type && type->kind == NodeKind::DecltypeExpr ? nullptr : type;
     };
     for (std::size_t m = 0; m < members.size(); ++m) {
         const DataMember& member = members[m];
@@ -2074,8 +2082,9 @@ std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
         if (subobject || t_final_fold) return true;
         return std::nullopt;
     };
+    std::vector<NodePtr> answers;
     for (int hops = 0; t && hops < 32; ++hops) {
-        t = peel_type_alias_chain(t, st, scope, st.instance_registry());
+        t = type_behind_names(t, st, scope, answers);
         if (t) t = peel_type_alias_global(t);
         if (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
             t = t->children[0].get();
@@ -2244,8 +2253,9 @@ bool class_lacks_default_init(const Declaration* cls, SymbolTable& st, int depth
 bool type_lacks_default_init(const Node& type, SymbolTable& st, const Scope* scope, int depth,
                              bool constant, bool variant, const Declaration* user, bool* waits) {
     const Node* t = &type;
+    std::vector<NodePtr> answers;
     for (int hops = 0; t && hops < 32; ++hops) {
-        t = peel_type_alias_chain(t, st, scope, st.instance_registry());
+        t = type_behind_names(t, st, scope, answers);
         if (!t || t->children.empty() || !t->children[0]) break;
         if (t->kind == NodeKind::QualifiedType) constant = constant || t->keyword_id == KeywordId::Const;
         else if (t->kind != NodeKind::ArrayType) break;

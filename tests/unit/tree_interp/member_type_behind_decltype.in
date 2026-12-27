@@ -1,0 +1,35 @@
+// The type of a member is read behind an alias of a `decltype`: whether the class has a destructor
+// and what makes an object of it without arguments is known then.
+template<class T> T&& declval();
+template<class I> concept Default = requires { I{}; };
+template<class I> concept New = requires { ::new I; };
+template<class R> using it_t = decltype(declval<R&>().begin());
+template<class V> struct View {
+    V v;
+    template<bool C> class iterator {
+        int* p = nullptr;
+        it_t<V> cur = it_t<V>();
+        friend View;
+        constexpr iterator(int* q, it_t<V> c) : p(q), cur(c) {}
+    public:
+        iterator() requires Default<it_t<V>> = default;
+    };
+    constexpr iterator<false> begin() { return {nullptr, v.begin()}; }
+};
+struct Arr { int a[3]; int* begin() { return a; } };
+struct Bare { int* p; Bare(int* q) : p(q) {} };
+struct Of { int a[3]; Bare begin() { return a; } };
+static_assert(Default<it_t<View<Arr>>>);
+static_assert(New<it_t<View<Arr>>>);
+static_assert(__is_constructible(it_t<View<Arr>>));
+static_assert(!Default<it_t<View<Of>>>);
+static_assert(!__is_constructible(it_t<View<Of>>));
+template<class V> struct Holds { it_t<V> only; };   // no default constructor when the type has none
+static_assert(Default<Holds<Arr>>);
+static_assert(!Default<Holds<Of>>);
+int main() {
+    View<Arr> v{{{1, 2, 3}}};
+    auto i = v.begin();
+    decltype(i) j{};
+    return sizeof(i) == sizeof(j) ? 42 : 50;
+}
