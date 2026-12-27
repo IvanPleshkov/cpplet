@@ -1,0 +1,49 @@
+// The elements of a container of std::pmr take its resource; a copy of the container takes the default one.
+#include <memory_resource>
+#include <deque>
+#include <forward_list>
+#include <list>
+#include <string>
+#include <utility>
+#include <vector>
+struct Counting : std::pmr::memory_resource {
+    std::size_t live = 0, calls = 0;
+    void* do_allocate(std::size_t n, std::size_t a) override { live += n; ++calls; return std::pmr::new_delete_resource()->allocate(n, a); }
+    void do_deallocate(void* p, std::size_t n, std::size_t a) override { live -= n; std::pmr::new_delete_resource()->deallocate(p, n, a); }
+    bool do_is_equal(const memory_resource& o) const noexcept override { return this == &o; }
+};
+struct Named {
+    using allocator_type = std::pmr::polymorphic_allocator<>;
+    std::pmr::string name; int id = 0;
+    explicit Named(allocator_type a = {}) : name(a) {}
+    Named(const char* n, int i, allocator_type a = {}) : name(n, a), id(i) {}
+    Named(const Named& o, allocator_type a = {}) : name(o.name, a), id(o.id) {}
+    Named(Named&& o) = default;
+    Named(Named&& o, allocator_type a) : name(std::move(o.name), a), id(o.id) {}
+    Named& operator=(const Named&) = default;
+};
+struct Throws { explicit Throws(int) { throw 5; } };
+int containers_work() {
+    Counting c;
+    const char* const text = "a name that does not fit into the string itself";
+    {
+        std::pmr::vector<Named> v(&c);
+        v.emplace_back(text, 1);
+        v.push_back(Named("short", 2));
+        v.resize(4);
+        for (const Named& x : v) if (x.name.get_allocator().resource() != &c) return 5;
+        std::pmr::vector<Named> copy(v);                     // the copy takes the default resource, not c
+        if (copy.get_allocator().resource() != std::pmr::get_default_resource()) return 6;
+        if (copy[0].name != text || copy[0].name.get_allocator().resource() == &c) return 7;
+        std::pmr::list<std::pmr::string> l({"x", "y"}, &c);
+        std::pmr::deque<int> d(100, 4, &c);
+        std::pmr::forward_list<std::pmr::string> f(&c);
+        f.push_front("z");
+        if (l.front().get_allocator().resource() != &c || d.size() != 100 || f.front().get_allocator().resource() != &c) return 10;
+    }
+    return c.live == 0 ? 0 : 11;
+}
+int main() {
+    if (int r = containers_work()) return 50 + r;
+    return 42;
+}

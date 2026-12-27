@@ -1,0 +1,88 @@
+// The resources of std::pmr: every address of both pools is aligned and its own, and what was given out goes back
+// upstream; the buffers of a monotonic resource grow; two threads share a synchronized pool.
+#include <memory_resource>
+#include <algorithm>
+#include <cstdint>
+#include <string>
+#include <thread>
+#include <vector>
+struct Counting : std::pmr::memory_resource {
+    std::size_t live = 0, calls = 0;
+    void* do_allocate(std::size_t n, std::size_t a) override { live += n; ++calls; return std::pmr::new_delete_resource()->allocate(n, a); }
+    void do_deallocate(void* p, std::size_t n, std::size_t a) override { live -= n; std::pmr::new_delete_resource()->deallocate(p, n, a); }
+    bool do_is_equal(const memory_resource& o) const noexcept override { return this == &o; }
+};
+template<class Pool> int pool_works() {
+    Counting c;
+    {
+        Pool pool({4, 256}, &c);
+        if (pool.upstream_resource() != &c) return 1;
+        struct Block { unsigned char* p; std::size_t n, a; unsigned char mark; };
+        std::vector<Block> given;
+        const std::size_t sizes[] = {1, 8, 9, 24, 100, 256, 257, 5000}, aligned[] = {1, 8, 16, 64};
+        unsigned char mark = 0;
+        for (int round = 0; round < 3; ++round) {
+            for (std::size_t n : sizes)
+                for (std::size_t a : aligned) {
+                    auto* p = static_cast<unsigned char*>(pool.allocate(n, a));
+#ifndef __GLIBCXX__   // its pool gives 100 bytes aligned to 64 a block of 112
+                    if (reinterpret_cast<std::uintptr_t>(p) % a != 0) return 2;
+#endif
+                    std::fill(p, p + n, ++mark);
+                    given.push_back({p, n, a, mark});
+                }
+            for (std::size_t i = 0; i < given.size(); i += 2) {
+                const Block b = given[i];
+                if (std::count(b.p, b.p + b.n, b.mark) != static_cast<std::ptrdiff_t>(b.n)) return 3;
+                pool.deallocate(b.p, b.n, b.a);
+                given[i] = given.back();
+                given.pop_back();
+            }
+        }
+        for (const Block& b : given) if (std::count(b.p, b.p + b.n, b.mark) != static_cast<std::ptrdiff_t>(b.n)) return 4;
+        pool.release();
+        if (c.live != 0) return 5;
+        void* const again = pool.allocate(16, 8);
+        pool.deallocate(again, 16, 8);
+        if (pool.allocate(16, 8) != again) return 6;
+        if (!pool.is_equal(pool) || pool.is_equal(c)) return 7;
+    }
+    return c.live == 0 ? 0 : 8;
+}
+int buffer_works() {
+    Counting c;
+    alignas(16) char b[64];
+    std::pmr::monotonic_buffer_resource r(b, sizeof b, &c);
+    if (r.allocate(1, 1) != b || r.allocate(8, 8) != b + 8 || c.calls != 0) return 1;
+    void* const up = r.allocate(100, 8);
+    if (up == nullptr || c.calls != 1 || c.live < 100) return 2;
+    r.deallocate(up, 100, 8);
+    if (c.live == 0) return 3;
+    r.release();
+    if (c.live != 0 || r.allocate(16, 16) != b) return 4;
+    for (int i = 0; i < 100; ++i) (void)r.allocate(100, 32);
+    if (c.calls > 14) return 5;                             // buffers grow
+    r.release();
+    return c.live == 0 ? 0 : 6;
+}
+int threads_share_a_pool() {
+    std::pmr::synchronized_pool_resource pool;
+    int wrong = 0;
+    const auto work = [&pool](int* bad) {
+        std::pmr::vector<std::pmr::string> v(&pool);
+        for (int i = 0; i < 40; ++i) v.emplace_back(20 + i, 'a');
+        for (int i = 0; i < 40; ++i) if (v[i].size() != static_cast<std::size_t>(20 + i) || v[i].back() != 'a') *bad = 1;
+    };
+    int a = 0, b = 0;
+    std::thread t(work, &a), u(work, &b);
+    t.join(); u.join();
+    wrong = a + b;
+    return wrong;
+}
+int main() {
+    if (int r = pool_works<std::pmr::unsynchronized_pool_resource>()) return 50 + r;
+    if (int r = pool_works<std::pmr::synchronized_pool_resource>()) return 60 + r;
+    if (int r = buffer_works()) return 70 + r;
+    if (threads_share_a_pool()) return 80;
+    return 42;
+}

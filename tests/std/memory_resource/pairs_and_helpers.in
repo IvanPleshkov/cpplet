@@ -1,0 +1,45 @@
+// Uses-allocator construction: a pair gives the allocator to its halves ([allocator.uses.construction]); std::align.
+#include <memory_resource>
+#include <memory>
+#include <string>
+#include <tuple>
+#include <utility>
+struct Counting : std::pmr::memory_resource {
+    std::size_t live = 0, calls = 0;
+    void* do_allocate(std::size_t n, std::size_t a) override { live += n; ++calls; return std::pmr::new_delete_resource()->allocate(n, a); }
+    void do_deallocate(void* p, std::size_t n, std::size_t a) override { live -= n; std::pmr::new_delete_resource()->deallocate(p, n, a); }
+    bool do_is_equal(const memory_resource& o) const noexcept override { return this == &o; }
+};
+int pairs_work() {
+    using P = std::pair<int, std::pmr::string>;
+    Counting c;
+    const char* const text = "a name that does not fit into the string itself";
+    {
+        std::pmr::polymorphic_allocator<P> a(&c);
+        P* const p = a.allocate(3);
+        a.construct(p, 1, text);
+        a.construct(p + 1, P(2, "two"));
+        a.construct(p + 2);
+        if (p[0].first != 1 || p[0].second != text || p[1].first != 2 || p[1].second != "two" || !p[2].second.empty()) return 1;
+        for (int i = 0; i < 3; ++i) if (p[i].second.get_allocator().resource() != &c) return 2;
+        for (int i = 0; i < 3; ++i) std::allocator_traits<std::pmr::polymorphic_allocator<P>>::destroy(a, p + i);
+        a.deallocate(p, 3);
+    }
+    return c.live == 0 ? 0 : 3;
+}
+int helpers_work() {
+    std::pmr::polymorphic_allocator<> a;
+    auto t = std::uses_allocator_construction_args<std::pmr::string>(a, "text");
+    static_assert(std::tuple_size_v<decltype(t)> == 2);
+    auto s = std::make_obj_using_allocator<std::pmr::string>(a, "text");
+    auto p = std::make_obj_using_allocator<std::pair<const int, std::pmr::string>>(a, 3, "text");
+    if (s != "text" || p.first != 3 || p.second != "text") return 1;
+    alignas(16) char b[32]; void* at = b + 1; std::size_t space = 31;
+    if (std::align(8, 8, at, space) != b + 8 || space != 24 || std::align(8, 25, at, space) != nullptr || space != 24) return 2;
+    return 0;
+}
+int main() {
+    if (int r = pairs_work()) return 50 + r;
+    if (int r = helpers_work()) return 60 + r;
+    return 42;
+}

@@ -1,0 +1,45 @@
+// std::pmr::polymorphic_allocator: new_object / delete_object, equality, the default resource.
+#include <memory_resource>
+#include <string>
+#include <utility>
+struct Counting : std::pmr::memory_resource {
+    std::size_t live = 0, calls = 0;
+    void* do_allocate(std::size_t n, std::size_t a) override { live += n; ++calls; return std::pmr::new_delete_resource()->allocate(n, a); }
+    void do_deallocate(void* p, std::size_t n, std::size_t a) override { live -= n; std::pmr::new_delete_resource()->deallocate(p, n, a); }
+    bool do_is_equal(const memory_resource& o) const noexcept override { return this == &o; }
+};
+struct Named {
+    using allocator_type = std::pmr::polymorphic_allocator<>;
+    std::pmr::string name; int id = 0;
+    explicit Named(allocator_type a = {}) : name(a) {}
+    Named(const char* n, int i, allocator_type a = {}) : name(n, a), id(i) {}
+    Named(const Named& o, allocator_type a = {}) : name(o.name, a), id(o.id) {}
+    Named(Named&& o) = default;
+    Named(Named&& o, allocator_type a) : name(std::move(o.name), a), id(o.id) {}
+    Named& operator=(const Named&) = default;
+};
+struct Throws { explicit Throws(int) { throw 5; } };
+int allocator_works() {
+    Counting c;
+    std::pmr::polymorphic_allocator<> a(&c);
+    const char* const text = "a name that does not fit into the string itself";
+    Named* const n = a.new_object<Named>(text, 7);
+    if (n->name != text || n->name.get_allocator().resource() != &c || n->id != 7) return 1;
+    a.delete_object(n);
+    if (c.live != 0) return 2;
+    try { (void)a.new_object<Throws>(1); return 3; } catch (int) {}
+    if (c.live != 0) return 4;
+    try { (void)a.allocate_object<int>(static_cast<std::size_t>(-1) / 2); return 12; } catch (const std::bad_array_new_length&) {}
+    std::pmr::polymorphic_allocator<int> other(std::pmr::new_delete_resource());
+    if (a == other || a != std::pmr::polymorphic_allocator<int>(&c)) return 13;
+    std::pmr::memory_resource* const before = std::pmr::set_default_resource(&c);
+    const bool right = std::pmr::polymorphic_allocator<>().resource() == &c && before == std::pmr::new_delete_resource();
+    std::pmr::set_default_resource(nullptr);
+    if (!right || std::pmr::get_default_resource() != std::pmr::new_delete_resource()) return 14;
+    try { (void)std::pmr::null_memory_resource()->allocate(1); return 15; } catch (const std::bad_alloc&) {}
+    return 0;
+}
+int main() {
+    if (int r = allocator_works()) return 50 + r;
+    return 42;
+}

@@ -8,7 +8,7 @@
 #include "compare"
 #include "type_traits"
 #include "vector"
-#include "memory_resource"
+#include "__memory_resource"
 
 namespace std {
 

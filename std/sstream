@@ -7,7 +7,7 @@
 #include "ostream"
 #include "streambuf"
 #include "string"
-#include "memory_resource"
+#include "__memory_resource"
 
 namespace std {
 

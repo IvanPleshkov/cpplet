@@ -288,32 +288,24 @@ struct allocator_traits {
     }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/construct
     //
-    // Standard wording ([allocator.traits.members]/5):
-    //   `template<class T, class... Args>
-    //    static constexpr void construct(Alloc&, T* p, Args&&...);`
-    // — placement-new `::new ((void*)p) T(forward<Args>(args)...)`,
-    // with `a.construct(p, args...)` opt-in if Alloc provides it.
-    //
-    // cpplet narrowing vs the standard: the `a.construct(p, args...)`
-    // opt-in (when Alloc provides it) is deferred — the default body
-    // always runs. `p` is storage no object lives in (`allocate`'s, or
-    // one a `destroy` ended): the object is created there, nothing is
-    // destroyed first (#1144).
+    // `p` is storage no object lives in (`allocate`'s, or one a `destroy` ended): the object is created there,
+    // nothing is destroyed first (#1144).
     template<class T, class... Args>
     static constexpr void construct(Alloc& a, T* p, Args&&... args) {
-        (void)a;
-        ::new ((void*)p) T(static_cast<Args&&>(args)...);
+        if constexpr (requires { a.construct(p, static_cast<Args&&>(args)...); }) {
+            a.construct(p, static_cast<Args&&>(args)...);
+        } else {
+            ::new ((void*)p) T(static_cast<Args&&>(args)...);
+        }
     }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/destroy
-    //
-    // Standard wording ([allocator.traits.members]/6):
-    //   `template<class T> static constexpr void destroy(Alloc&, T* p);`
-    // — calls `p->~T()` (or `Alloc::destroy(p)` if Alloc provides it).
-    //
     template<class T>
     static constexpr void destroy(Alloc& a, T* p) {
-        (void)a;
-        p->~T();
+        if constexpr (requires { a.destroy(p); }) {
+            a.destroy(p);
+        } else {
+            p->~T();
+        }
     }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/max_size
     //
@@ -369,14 +361,84 @@ template<class T, class Alloc>
 constexpr bool uses_allocator_v = uses_allocator<T, Alloc>::value;
 
 // https://en.cppreference.com/w/cpp/memory/uses_allocator_construction_args
+//
+// The arguments that construct a T from `args`, with the allocator where T takes one ([allocator.uses.construction]);
+// for a pair those of each half. They come in a tuple: whoever uses them has <tuple>.
+template<class T> constexpr bool __is_pair = false;
+template<class T1, class T2> constexpr bool __is_pair<pair<T1, T2>> = true;
+template<class T1, class T2> constexpr bool __is_pair<const pair<T1, T2>> = true;
+
+template<class T, class Alloc, class... Args> requires (!__is_pair<T>)
+constexpr auto uses_allocator_construction_args(const Alloc& alloc, Args&&... args) noexcept {
+    if constexpr (!uses_allocator_v<remove_cv_t<T>, Alloc>) {
+        static_assert(is_constructible_v<T, Args...>);
+        return tuple<Args&&...>(static_cast<Args&&>(args)...);
+    } else if constexpr (is_constructible_v<T, allocator_arg_t, const Alloc&, Args...>) {
+        return tuple<allocator_arg_t, const Alloc&, Args&&...>(allocator_arg, alloc, static_cast<Args&&>(args)...);
+    } else {
+        static_assert(is_constructible_v<T, Args..., const Alloc&>);
+        return tuple<Args&&..., const Alloc&>(static_cast<Args&&>(args)..., alloc);
+    }
+}
+template<class T, class Alloc, class Tuple1, class Tuple2> requires __is_pair<T>
+constexpr auto uses_allocator_construction_args(const Alloc& alloc, piecewise_construct_t, Tuple1&& x, Tuple2&& y) noexcept {
+    const auto half = [&alloc]<class H, class Tuple>(type_identity<H>, Tuple&& given) {
+        return apply([&alloc]<class... Args>(Args&&... args) {
+            return uses_allocator_construction_args<H>(alloc, static_cast<Args&&>(args)...);
+        }, static_cast<Tuple&&>(given));
+    };
+    return make_tuple(piecewise_construct, half(type_identity<typename T::first_type>{}, static_cast<Tuple1&&>(x)),
+                      half(type_identity<typename T::second_type>{}, static_cast<Tuple2&&>(y)));
+}
+template<class T, class Alloc> requires __is_pair<T>
+constexpr auto uses_allocator_construction_args(const Alloc& alloc) noexcept {
+    return uses_allocator_construction_args<T>(alloc, piecewise_construct, tuple<>{}, tuple<>{});
+}
+template<class T, class Alloc, class U = typename T::first_type, class V = typename T::second_type> requires __is_pair<T>
+constexpr auto uses_allocator_construction_args(const Alloc& alloc, U&& u, V&& v) noexcept {
+    return uses_allocator_construction_args<T>(alloc, piecewise_construct, tuple<U&&>(static_cast<U&&>(u)),
+                                               tuple<V&&>(static_cast<V&&>(v)));
+}
+template<class T, class Alloc, class U, class V> requires __is_pair<T>
+constexpr auto uses_allocator_construction_args(const Alloc& alloc, pair<U, V>& pr) noexcept {
+    return uses_allocator_construction_args<T>(alloc, piecewise_construct, tuple<U&>(pr.first), tuple<V&>(pr.second));
+}
+template<class T, class Alloc, class U, class V> requires __is_pair<T>
+constexpr auto uses_allocator_construction_args(const Alloc& alloc, const pair<U, V>& pr) noexcept {
+    return uses_allocator_construction_args<T>(alloc, piecewise_construct, tuple<const U&>(pr.first),
+                                               tuple<const V&>(pr.second));
+}
+template<class T, class Alloc, class U, class V> requires __is_pair<T>
+constexpr auto uses_allocator_construction_args(const Alloc& alloc, pair<U, V>&& pr) noexcept {
+    return uses_allocator_construction_args<T>(alloc, piecewise_construct, tuple<U&&>(static_cast<U&&>(pr.first)),
+                                               tuple<V&&>(static_cast<V&&>(pr.second)));
+}
+// https://en.cppreference.com/w/cpp/memory/uninitialized_construct_using_allocator
+//
+// The tuples of the function above are made only for a pair with a half that takes the allocator.
+template<class T, class Alloc> constexpr bool __pair_takes_allocator = false;
+template<class T1, class T2, class Alloc>
+constexpr bool __pair_takes_allocator<pair<T1, T2>, Alloc> = uses_allocator_v<remove_cv_t<T1>, Alloc>
+    || uses_allocator_v<remove_cv_t<T2>, Alloc> || __is_pair<T1> || __is_pair<T2>;
 template<class T, class Alloc, class... Args>
-constexpr auto uses_allocator_construction_args(const Alloc& alloc, Args&&... args) noexcept { throw 0; }
+constexpr T* uninitialized_construct_using_allocator(T* p, const Alloc& alloc, Args&&... args) {
+    void* const at = const_cast<void*>(static_cast<const volatile void*>(p));
+    if constexpr (__pair_takes_allocator<remove_cv_t<T>, Alloc>) {
+        return apply([at]<class... Xs>(Xs&&... xs) { return ::new (at) T(static_cast<Xs&&>(xs)...); },
+                     uses_allocator_construction_args<T>(alloc, static_cast<Args&&>(args)...));
+    } else if constexpr (__is_pair<T> || !uses_allocator_v<remove_cv_t<T>, Alloc>) {
+        return ::new (at) T(static_cast<Args&&>(args)...);
+    } else if constexpr (is_constructible_v<T, allocator_arg_t, const Alloc&, Args...>) {
+        return ::new (at) T(allocator_arg, alloc, static_cast<Args&&>(args)...);
+    } else {
+        return ::new (at) T(static_cast<Args&&>(args)..., alloc);
+    }
+}
 // https://en.cppreference.com/w/cpp/memory/make_obj_using_allocator
 template<class T, class Alloc, class... Args>
-constexpr T make_obj_using_allocator(const Alloc& alloc, Args&&... args) { throw 0; }
-// https://en.cppreference.com/w/cpp/memory/uninitialized_construct_using_allocator
-template<class T, class Alloc, class... Args>
-constexpr T* uninitialized_construct_using_allocator(T* p, const Alloc& alloc, Args&&... args) { throw 0; }
+constexpr T make_obj_using_allocator(const Alloc& alloc, Args&&... args) {
+    return make_from_tuple<T>(uses_allocator_construction_args<T>(alloc, static_cast<Args&&>(args)...));
+}
 
 // https://en.cppreference.com/w/cpp/memory/destroy_at
 template<class T> constexpr void destroy_at(T* p) { p->~T(); }
@@ -1554,7 +1616,13 @@ template<class T> struct hash<shared_ptr<T>> {
 };
 
 // https://en.cppreference.com/w/cpp/memory/align
-constexpr void* align(size_t alignment, size_t size, void*& ptr, size_t& space) { throw 0; }
+inline void* align(size_t alignment, size_t size, void*& ptr, size_t& space) {
+    const size_t past = reinterpret_cast<uintptr_t>(ptr) % alignment, skip = past == 0 ? 0 : alignment - past;
+    if (space < skip || space - skip < size) return nullptr;
+    ptr = static_cast<char*>(ptr) + skip;
+    space -= skip;
+    return ptr;
+}
 // https://en.cppreference.com/w/cpp/memory/assume_aligned
 template<size_t N, class T> constexpr T* assume_aligned(T* ptr) { return ptr; }
 

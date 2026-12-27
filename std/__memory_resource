@@ -1,0 +1,145 @@
+#pragma once
+
+// Internal: what the containers of `std::pmr` need of <memory_resource>: the interface, the resources without a state
+// of their own and `polymorphic_allocator`. <string> and <vector> include it; the pools and the buffer do not come along.
+
+#include "__atomic_ops"
+#include "cstddef"
+#include "memory"
+#include "new"
+#include "tuple"
+
+namespace std::pmr {
+
+// https://en.cppreference.com/w/cpp/memory/memory_resource
+class memory_resource {
+public:
+    memory_resource() = default;
+    memory_resource(const memory_resource&) = default;
+    virtual ~memory_resource() = default;
+    memory_resource& operator=(const memory_resource&) = default;
+
+    // https://en.cppreference.com/w/cpp/memory/memory_resource/allocate
+    [[nodiscard]] void* allocate(size_t bytes, size_t alignment = alignof(max_align_t)) { return do_allocate(bytes, alignment); }
+    // https://en.cppreference.com/w/cpp/memory/memory_resource/deallocate
+    void deallocate(void* p, size_t bytes, size_t alignment = alignof(max_align_t)) { return do_deallocate(p, bytes, alignment); }
+    // https://en.cppreference.com/w/cpp/memory/memory_resource/is_equal
+    bool is_equal(const memory_resource& other) const noexcept { return do_is_equal(other); }
+
+private:
+    // https://en.cppreference.com/w/cpp/memory/memory_resource/do_allocate
+    virtual void* do_allocate(size_t bytes, size_t alignment) = 0;
+    // https://en.cppreference.com/w/cpp/memory/memory_resource/do_deallocate
+    virtual void do_deallocate(void* p, size_t bytes, size_t alignment) = 0;
+    // https://en.cppreference.com/w/cpp/memory/memory_resource/do_is_equal
+    virtual bool do_is_equal(const memory_resource& other) const noexcept = 0;
+};
+
+inline bool operator==(const memory_resource& a, const memory_resource& b) noexcept { return &a == &b || a.is_equal(b); }
+
+class __new_delete_memory final : public memory_resource {
+    void* do_allocate(size_t bytes, size_t alignment) override {
+        return alignment > __STDCPP_DEFAULT_NEW_ALIGNMENT__ ? ::operator new(bytes, align_val_t{alignment}) : ::operator new(bytes);
+    }
+    void do_deallocate(void* p, size_t bytes, size_t alignment) override {
+        if (alignment > __STDCPP_DEFAULT_NEW_ALIGNMENT__) ::operator delete(p, bytes, align_val_t{alignment});
+        else ::operator delete(p, bytes);
+    }
+    bool do_is_equal(const memory_resource& other) const noexcept override { return this == &other; }
+};
+class __null_memory final : public memory_resource {
+    void* do_allocate(size_t, size_t) override { throw bad_alloc(); }
+    void do_deallocate(void*, size_t, size_t) override {}
+    bool do_is_equal(const memory_resource& other) const noexcept override { return this == &other; }
+};
+// They live as long as the program, also for an object that is destroyed after `main` ([mem.res.global]/1).
+union __lasting_new_delete { __new_delete_memory resource; constexpr __lasting_new_delete() : resource() {} constexpr ~__lasting_new_delete() {} };
+union __lasting_null { __null_memory resource; constexpr __lasting_null() : resource() {} constexpr ~__lasting_null() {} };
+
+// https://en.cppreference.com/w/cpp/memory/new_delete_resource
+inline memory_resource* new_delete_resource() noexcept {
+    static __lasting_new_delete lasting;
+    return &lasting.resource;
+}
+// https://en.cppreference.com/w/cpp/memory/null_memory_resource
+inline memory_resource* null_memory_resource() noexcept {
+    static __lasting_null lasting;
+    return &lasting.resource;
+}
+inline constinit memory_resource* __default_resource = nullptr;   // null: new_delete_resource()
+// https://en.cppreference.com/w/cpp/memory/get_default_resource
+inline memory_resource* get_default_resource() noexcept {
+    memory_resource* set;
+    __cpplet_atomic_load(&__default_resource, &set, sizeof set, 2);   // acquire
+    return set ? set : new_delete_resource();
+}
+// https://en.cppreference.com/w/cpp/memory/set_default_resource
+inline memory_resource* set_default_resource(memory_resource* r) noexcept {
+    memory_resource* before;
+    __cpplet_atomic_exchange(&__default_resource, &r, &before, sizeof r, 4);   // acquire and release
+    return before ? before : new_delete_resource();
+}
+
+// https://en.cppreference.com/w/cpp/memory/polymorphic_allocator
+template<class T = byte>
+class polymorphic_allocator {
+    memory_resource* mr_;
+public:
+    using value_type = T;
+    polymorphic_allocator() noexcept : mr_(get_default_resource()) {}
+    polymorphic_allocator(memory_resource* r) noexcept : mr_(r) {}
+    polymorphic_allocator(const polymorphic_allocator&) = default;
+    template<class U> polymorphic_allocator(const polymorphic_allocator<U>& other) noexcept : mr_(other.resource()) {}
+    polymorphic_allocator& operator=(const polymorphic_allocator&) = delete;
+
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/allocate
+    [[nodiscard]] T* allocate(size_t n) {
+        if (n > static_cast<size_t>(-1) / sizeof(T)) throw bad_array_new_length();
+        return static_cast<T*>(mr_->allocate(n * sizeof(T), alignof(T)));
+    }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/deallocate
+    void deallocate(T* p, size_t n) { mr_->deallocate(p, n * sizeof(T), alignof(T)); }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/allocate_bytes
+    [[nodiscard]] void* allocate_bytes(size_t nbytes, size_t alignment = alignof(max_align_t)) { return mr_->allocate(nbytes, alignment); }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/deallocate_bytes
+    void deallocate_bytes(void* p, size_t nbytes, size_t alignment = alignof(max_align_t)) { mr_->deallocate(p, nbytes, alignment); }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/allocate_object
+    template<class U> [[nodiscard]] U* allocate_object(size_t n = 1) {
+        if (n > static_cast<size_t>(-1) / sizeof(U)) throw bad_array_new_length();
+        return static_cast<U*>(allocate_bytes(n * sizeof(U), alignof(U)));
+    }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/deallocate_object
+    template<class U> void deallocate_object(U* p, size_t n = 1) { deallocate_bytes(p, n * sizeof(U), alignof(U)); }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/new_object
+    template<class U, class... Args> [[nodiscard]] U* new_object(Args&&... args) {
+        U* const p = allocate_object<U>();
+        try {
+            construct(p, static_cast<Args&&>(args)...);
+        } catch (...) {
+            deallocate_object(p);
+            throw;
+        }
+        return p;
+    }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/delete_object
+    template<class U> void delete_object(U* p) {
+        p->~U();
+        deallocate_object(p);
+    }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/construct
+    template<class U, class... Args> void construct(U* p, Args&&... args) {
+        uninitialized_construct_using_allocator(p, *this, static_cast<Args&&>(args)...);
+    }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/destroy (deprecated in C++20)
+    template<class U> void destroy(U* p) { p->~U(); }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/select_on_container_copy_construction
+    polymorphic_allocator select_on_container_copy_construction() const { return polymorphic_allocator(); }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/resource
+    memory_resource* resource() const noexcept { return mr_; }
+    friend bool operator==(const polymorphic_allocator& a, const polymorphic_allocator& b) noexcept { return *a.mr_ == *b.mr_; }
+};
+
+template<class T1, class T2>
+bool operator==(const polymorphic_allocator<T1>& a, const polymorphic_allocator<T2>& b) noexcept { return *a.resource() == *b.resource(); }
+
+}  // namespace std::pmr
