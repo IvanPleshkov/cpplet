@@ -3813,14 +3813,22 @@ void Lowerer::find_unqualified_receiver(const Node& callee,
 void Lowerer::find_qualified_receiver(const Node& callee,
                                       Variable*& recv_var,
                                       GlobalVar*& recv_global) {
-    // Walk the QualifiedName path through the symbol-
-    // table to find the receiver Variable. The leaf
-    // NameRef's `resolved_decl` would normally point at
-    // the variable, but for CPO callable-object dispatch
-    // (`ns::func(args)` where `func`'s `operator()` is
-    // the target) the leaf intentionally stays unbound
-    // so the implicit `this` arg synthesis here can
-    // recover `&func`. CB-102.
+    // The resolver keeps the object on the last name of `ns::func(args)`.
+    if (!callee.children.empty() && callee.children.back()) {
+        const Declaration* const d = callee.children.back()->resolved_decl;
+        if (d && d->kind == DeclKind::Variable) {
+            if (const auto it = var_map_.find(d); it != var_map_.end()) {
+                recv_var = it->second;
+                return;
+            }
+            if (const auto it = global_var_map_.find(d); it != global_var_map_.end()) {
+                recv_global = it->second;
+                return;
+            }
+        }
+    }
+    // Otherwise walk the QualifiedName path through the symbol
+    // table to find the receiver Variable. CB-102.
     //
     // CB-202: a member of a class in namespace `outer`
     // can refer to `inner::func(...)` when `inner` is
