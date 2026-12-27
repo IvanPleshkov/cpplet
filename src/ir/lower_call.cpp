@@ -5964,11 +5964,12 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // The deferred [expr.call]/5 no-op: a destructor call
             // whose receiver really is non-class (scalar pseudo-
             // destructor). See the comment above `method_ast`.
+            // The object expression is evaluated: `d[--n].~T()`.
             if (is_dtor_call) {
                 auto noop = make_node(IrKind::IntConst, n);
                 noop->int_value = 0;
                 noop->type = module_->types.void_t();
-                return noop;
+                return sequence_discarded(std::move(obj_ir), std::move(noop), n);
             }
             // #979 — name the receiver's IR type and the method being
             // called instead of a bare bucket.
@@ -6153,7 +6154,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 auto noop = make_node(IrKind::IntConst, n);
                 noop->int_value = 0;
                 noop->type = module_->types.void_t();
-                return noop;
+                return sequence_discarded(std::move(obj_ir), std::move(noop), n);
             }
         }
         // Ambiguity tiebreak: when two same-name methods exist

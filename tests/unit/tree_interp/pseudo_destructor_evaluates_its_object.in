@@ -1,0 +1,39 @@
+// `d[--n].~T()` for a `T` without a destructor destroys nothing, but `--n` is done.
+struct Plain { int v; };
+struct Loud { static inline int gone = 0; ~Loud() { ++gone; } };
+int calls = 0;
+int* next(int* p) { ++calls; return p; }
+
+template <class T> struct Stack {
+    T* d;
+    int n;
+    void pop() { d[--n].~T(); }
+    void clear() { while (n) pop(); }
+};
+template <class T> void destroy(T* first, T* last) { while (first != last) (first++)->~T(); }
+
+int main() {
+    using Int = int;
+    int a[3] = {1, 2, 3};
+    Stack<int> s{a, 3};
+    s.pop();
+    if (s.n != 2) return 50;
+    s.clear();
+    if (s.n != 0) return 51;
+    Plain p[2] = {{1}, {2}};
+    Stack<Plain> q{p, 2};
+    q.clear();
+    if (q.n != 0) return 52;
+    destroy(a, a + 3);
+    destroy(p, p + 2);
+    next(a)->~Int();
+    if (calls != 1) return 53;
+    int* at[2] = {a, a};
+    int i = 1;
+    at[i--]->~Int();
+    if (i != 0) return 54;
+    alignas(Loud) unsigned char room[sizeof(Loud) * 2];
+    Stack<Loud> l{reinterpret_cast<Loud*>(room), 2};
+    l.clear();
+    return Loud::gone == 2 ? 42 : 55;
+}
