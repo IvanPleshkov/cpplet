@@ -900,10 +900,9 @@ void walk_node(SymbolTable& st,
                           op_name_for_punct(node.punct_id));
         if (!before && node.resolved_decl) ++resolve_overloads_change_count;
     } else if (node.kind == NodeKind::SubscriptExpr
-                && node.children.size() == 2) {
-        std::vector<const Node*> args = {
-            node.children[0].get(), node.children[1].get()
-        };
+                && node.children.size() >= 2) {   // `m[i, j]` too ([over.sub])
+        std::vector<const Node*> args;
+        for (const NodePtr& c : node.children) args.push_back(c.get());
         const Declaration* before = node.resolved_decl;
         resolve_operator(st, registry, diagnostics, node, here, args, "operator[]");
         if (!before && node.resolved_decl) ++resolve_overloads_change_count;

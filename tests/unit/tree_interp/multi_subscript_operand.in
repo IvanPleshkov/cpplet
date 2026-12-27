@@ -1,0 +1,39 @@
+// `m[i, j]` (C++23) as an operand of an overloaded operator, a call and a conditional: the operator it
+// calls was not known there, `os << m[i, j]` was a shift of two numbers.
+struct M {
+    double a[4]{1, 2, 3, 4};
+    double& operator[](int i, int j) { return a[i * 2 + j]; }
+    double operator[](int i, int j) const { return a[i * 2 + j]; }
+};
+struct Cube {
+    template <class A, class B, class C> int operator[](A a, B b, C c) const { return int(a) * 100 + int(b) * 10 + int(c); }
+};
+struct Os { double last = 0; int kind = 0; Os& operator<<(double d) { last = d; kind = 1; return *this; } Os& operator<<(int d) { last = d; kind = 2; return *this; } };
+double size(double d) { return d < 0 ? -d : d; }
+int size(int d) { return d < 0 ? -d : d; }
+template <class T> int width(const T&) { return sizeof(T); }
+
+int read(const M& m) {
+    int j = 1;
+    Os os;
+    os << m[1, j];
+    if (os.last != 4 || os.kind != 1) return 50;
+    os << (size(m[1, j]) < 5e-5 ? 0.0 : m[1, 0]);
+    if (os.last != 3) return 51;
+    return width(m[0, 0]) == sizeof(double) ? 0 : 52;
+}
+int main() {
+    M m;
+    if (int r = read(m)) return r;
+    Os os;
+    m[0, 1] = 7;
+    m[0, 1] += m[1, 1];
+    os << m[0, 1] << Cube{}[1, 2, 'c' - 'a'];
+    if (os.last != 122 || os.kind != 2) return 53;
+    if (m.a[1] != 11) return 54;
+    auto x = m[0, 1];
+    x = 0;
+    auto& y = m[0, 1];
+    y = 42;
+    return int(m[0, 1]);
+}

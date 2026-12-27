@@ -5256,11 +5256,16 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             return placeholder(n, "multidimensional subscript on a "
                                   "non-class type");
         }
+        // The resolver's choice, a specialization of a member template too.
+        const auto bound = callsite_target_.find(NodeKey{&n});
+        Function* multi = bound != callsite_target_.end() ? bound->second : resolve_subscript_target(n);
+        if (multi && multi->params.size() != idx_ast.size() + (multi->is_static ? 0u : 1u)) multi = nullptr;
         bool multi_ambig = false;
-        Function* multi = find_method(probe->class_def, "operator[]",
-                                      multi_ambig,
-                                      operand_receiver_is_const(n),
-                                      static_cast<int>(idx_ast.size()));
+        if (!multi)
+            multi = find_method(probe->class_def, "operator[]",
+                                multi_ambig,
+                                operand_receiver_is_const(n),
+                                static_cast<int>(idx_ast.size()));
         if (!multi && multi_ambig) multi = repick_subscript(*probe->class_def);
         if (!multi) {
             return placeholder(n, "multidimensional subscript: no "
