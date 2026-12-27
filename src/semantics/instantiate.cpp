@@ -14714,8 +14714,19 @@ Instance* materialize_one(const Node& template_decl,
                                  inst->explicit_member_specializations);
 
     register_declaration(st, *inst->tree, outer);
-    if (Scope* const body = st.scope_for(inst->tree.get()))
-        body->is_shared_instance = !of_one_unit(st.primary_for_template_decl(&template_decl));
+    if (Scope* const body = st.scope_for(inst->tree.get())) {
+        const Declaration* const primary = st.primary_for_template_decl(&template_decl);
+        body->is_shared_instance = !of_one_unit(primary);
+        // A friend defined in a class belongs to the namespace, and its names are looked up from the class
+        // ([class.friend]/7), as those of a friend that is no template (scope_builder.cpp).
+        const Scope* const head = primary && primary->declared_as_friend ? st.scope_for(&template_decl) : nullptr;
+        if (wk == NodeKind::FuncDef && head && head->parent && head->parent->kind == ScopeKind::Class && body->parent) {
+            std::vector<Scope*>& siblings = body->parent->children;
+            siblings.erase(std::remove(siblings.begin(), siblings.end(), body), siblings.end());
+            body->parent = head->parent;
+            head->parent->children.push_back(body);
+        }
+    }
 
     // Recover the freshly-added Declaration so the Instance has a
     // back-pointer. find_direct returns the per-name overload set;

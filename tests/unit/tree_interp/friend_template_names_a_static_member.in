@@ -1,0 +1,45 @@
+// A friend function template that is defined in a class is in the scope of that class ([class.friend]/7):
+// it names the static members, types and constants of the class without the class. In its instances they
+// were not declared.
+struct Plain {
+    static int one(int i) { return i + 1; }
+    template<class U> static U same(U u) { return u; }
+    using Num = long;
+    static constexpr int three = 3;
+    enum { four = 4 };
+    template<class T> friend int with(const Plain&, T t) { return one(t) + same(t); }
+    template<class T> friend auto typed(const Plain&, T t) -> Num { Num n = t; return n * three + four; }
+};
+template<bool C> struct Of {
+    static int g(int i) { return i + (C ? 10 : 20); }
+    template<class U> static U same(U u) { return u; }
+    template<class T> friend int with(const Of&, T t) { return g(t) + same(t); }
+    template<class T> friend int named(const Of&, T t) { return Of::same(t); }
+};
+template<class V> struct View {
+    template<bool C> struct It { V at; };
+    template<bool C> struct Sen {
+        V stop;
+        template<bool D> static const V& current(const It<D>& i) { return i.at; }
+        template<bool D> friend bool operator==(const It<D>& x, const Sen& y) { return current(x) == y.stop; }
+        template<bool D> friend V operator-(const Sen& y, const It<D>& x) { return y.stop - current(x); }
+    };
+};
+int one(int) { return 1000; }
+
+int main() {
+    Plain p;
+    if (with(p, 5) != 11) return 50;
+    if (typed(p, 5) != 19) return 51;
+    if (sizeof(typed(p, 'a')) != sizeof(long)) return 52;
+    if (with(Of<true>(), 1) != 12) return 53;
+    if (with(Of<false>(), 1) != 22) return 54;
+    if (named(Of<true>(), 8) != 8) return 55;
+    View<int>::It<false> i{4};
+    View<int>::It<true> k{6};
+    View<int>::Sen<true> s{6};
+    if (i == s) return 56;
+    if (!(k == s)) return 57;
+    if (s - i != 2) return 58;
+    return 42;
+}
