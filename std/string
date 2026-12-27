@@ -232,12 +232,11 @@ template<> struct char_traits<char32_t> {
 
 #undef _STD_CHAR_TRAITS_DIRECT_BODIES
 
-// <string_view> is the header that DEFINES this template, and it
-// includes <string> for `char_traits` — so the dependency only runs
-// one way and the interop members below are declared against this
-// forward declaration. Their bodies are instantiated on use, by
-// which point a caller that mentions a `string_view` has necessarily
-// included <string_view>. The default argument (`Traits =
+// <string_view> DEFINES this template; it includes <string> for
+// `char_traits`, and <string> includes it at its end (as libstdc++ and
+// libc++, where <string> alone gives `std::string_view`). The interop
+// members below are declared against this forward declaration, and
+// their bodies are instantiated on use. The default argument (`Traits =
 // char_traits<CharT>`) stays on the definition, so every mention
 // here spells both parameters.
 template<class CharT, class Traits> class basic_string_view;
@@ -1699,3 +1698,6 @@ struct hash<basic_fixed_string<CharT, N>> {
 #endif
 
 }  // namespace std
+
+// After everything above: see the forward declaration of basic_string_view.
+#include "string_view"
