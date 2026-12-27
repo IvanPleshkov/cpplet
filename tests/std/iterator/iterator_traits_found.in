@@ -1,0 +1,34 @@
+#include <iterator>
+#include <ranges>
+#include <vector>
+// 50: iota | reverse; 51..: the traits of iterators that name less than five members
+struct NoPointer { using iterator_category = std::forward_iterator_tag; using value_type = int; using difference_type = std::ptrdiff_t; using reference = const int&;
+  const int* p; const int& operator*() const { return *p; } NoPointer& operator++() { ++p; return *this; } NoPointer operator++(int) { auto t = *this; ++p; return t; } bool operator==(const NoPointer&) const = default; };
+struct Cpp20 { using value_type = int; using difference_type = std::ptrdiff_t;
+  int* p = nullptr; int& operator*() const { return *p; } int* operator->() const { return p; } Cpp20& operator++() { ++p; return *this; } Cpp20 operator++(int) { auto t = *this; ++p; return t; } bool operator==(const Cpp20&) const = default; };
+struct Bidi : Cpp20 { Bidi& operator++() { ++p; return *this; } Bidi operator++(int) { auto t = *this; ++p; return t; } Bidi& operator--() { --p; return *this; } Bidi operator--(int) { auto t = *this; --p; return t; } bool operator==(const Bidi&) const = default; };
+struct ByValue { using value_type = int; using difference_type = std::ptrdiff_t;
+  int n = 0; int operator*() const { return n; } ByValue& operator++() { ++n; return *this; } ByValue operator++(int) { auto t = *this; ++n; return t; } bool operator==(const ByValue&) const = default; };
+struct Out { int* p; Out& operator*() { return *this; } Out& operator=(int v) { *p = v; return *this; } Out& operator++() { return *this; } Out& operator++(int) { return *this; } };
+template<class I> concept has_traits = requires { typename std::iterator_traits<I>::iterator_category; };
+template<class A, class B> constexpr bool is = std::is_same_v<A, B>;
+int main() {
+  int s = 0; for (int x : std::views::iota(1, 5) | std::views::reverse) s = s * 10 + x;
+  if (s != 4321) return 50;
+  using A = std::iterator_traits<NoPointer>;
+  if (!is<A::pointer, void> || !is<A::reference, const int&> || !is<A::iterator_category, std::forward_iterator_tag>) return 51;
+  using B = std::iterator_traits<Cpp20>;
+  if (!is<B::pointer, int*> || !is<B::reference, int&> || !is<B::value_type, int> || !is<B::difference_type, std::ptrdiff_t>) return 52;
+  if (!is<B::iterator_category, std::forward_iterator_tag>) return 53;
+  if (!is<std::iterator_traits<Bidi>::iterator_category, std::bidirectional_iterator_tag>) return 54;
+  using C = std::iterator_traits<ByValue>;
+  if (!is<C::iterator_category, std::input_iterator_tag> || !is<C::reference, int> || !is<C::pointer, void>) return 55;
+  using D = std::iterator_traits<Out>;
+  if (!is<D::iterator_category, std::output_iterator_tag> || !is<D::value_type, void> || !is<D::difference_type, void> || !is<D::reference, void>) return 56;
+  if (has_traits<int> || has_traits<std::vector<int>>) return 57;
+  auto v = std::views::iota(1, 5); auto r = std::make_reverse_iterator(v.end());
+  if (*r != 4 || *++r != 3) return 58;
+  using E = std::iterator_traits<decltype(v.begin())>;
+  if (!is<E::iterator_category, std::input_iterator_tag> || !is<E::reference, int> || !is<E::value_type, int>) return 59;
+  return 42;
+}

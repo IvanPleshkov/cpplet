@@ -1,0 +1,17 @@
+#include <iterator>
+#include <ranges>
+#include <type_traits>
+#include <vector>
+// The iterator of a `transform_view` holds an `iterator_t<V>`, the type of a call behind an alias template. Whether the
+// iterator can be copied, and so what its traits are, was never decided.
+int main() {
+    std::vector<int> v{1, 2, 3};
+    auto squares = v | std::views::transform([](int i) { return i * i; });
+    auto it = std::next(squares.begin());
+    using I = decltype(it);
+    static_assert(std::is_same_v<std::iterator_traits<I>::reference, int>);
+    static_assert(std::is_same_v<std::iterator_traits<I>::value_type, int>);
+    static_assert(std::copyable<I>);
+    std::iterator_traits<I>::reference r = *it;
+    return r == 4 ? 42 : 50;
+}

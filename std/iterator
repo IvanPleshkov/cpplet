@@ -24,8 +24,10 @@ template<class T> struct __has_iter_traits { using type = T; };
 
 // https://en.cppreference.com/w/cpp/iterator/iterator_traits
 // `__primary_template` tells whether a program has traits of its own for an iterator.
+// Its base gives what [iterator.traits]/3 finds for an iterator that does not name all of it.
+template<class Iter> struct __iterator_traits_found;
 template<class Iter, class = void>
-struct iterator_traits {
+struct iterator_traits : __iterator_traits_found<Iter> {
     using __primary_template = iterator_traits<Iter>;
 };
 
@@ -122,6 +124,95 @@ template<class T> requires requires { typename T::value_type; } && is_object_v<t
 struct indirectly_readable_traits<T> { using value_type = remove_cv_t<typename T::value_type>; };
 template<class T> requires requires { typename T::element_type; } && is_object_v<typename T::element_type> && (!requires { typename T::value_type; })
 struct indirectly_readable_traits<T> { using value_type = remove_cv_t<typename T::element_type>; };
+
+// [iterator.traits]/2, /3. Asked only for a class that lacks one of the five names.
+template<class T> concept __referenceable = requires { typename type_identity_t<T&>; };
+template<class I>
+concept __cpp17_iterator = copyable<I> && requires(I i) {
+    { *i } -> __referenceable;
+    { ++i } -> same_as<I&>;
+    { *i++ } -> __referenceable;
+};
+template<class I>
+concept __cpp17_input_iterator = __cpp17_iterator<I> && equality_comparable<I> && requires(I i) {
+    typename incrementable_traits<I>::difference_type;
+    typename indirectly_readable_traits<I>::value_type;
+    typename common_reference_t<iter_reference_t<I>&&, typename indirectly_readable_traits<I>::value_type&>;
+    requires signed_integral<typename incrementable_traits<I>::difference_type>;
+};
+template<class I>
+concept __cpp17_forward_iterator = __cpp17_input_iterator<I> && constructible_from<I>
+    && is_reference_v<iter_reference_t<I>>
+    && same_as<remove_cvref_t<iter_reference_t<I>>, typename indirectly_readable_traits<I>::value_type>
+    && requires(I i) {
+        { i++ } -> convertible_to<const I&>;
+        { *i++ } -> same_as<iter_reference_t<I>>;
+    };
+template<class I>
+concept __cpp17_bidirectional_iterator = __cpp17_forward_iterator<I> && requires(I i) {
+    { --i } -> same_as<I&>;
+    { i-- } -> convertible_to<const I&>;
+    { *i-- } -> same_as<iter_reference_t<I>>;
+};
+template<class I>
+concept __cpp17_random_access_iterator = __cpp17_bidirectional_iterator<I> && totally_ordered<I>
+    && requires(I i, typename incrementable_traits<I>::difference_type n) {
+        { i += n } -> same_as<I&>;
+        { i -= n } -> same_as<I&>;
+        { i + n } -> same_as<I>;
+        { n + i } -> same_as<I>;
+        { i - n } -> same_as<I>;
+        { i - i } -> same_as<decltype(n)>;
+        { i[n] } -> convertible_to<iter_reference_t<I>>;
+    };
+template<class I> concept __names_four_traits = requires {
+    typename I::iterator_category; typename I::value_type; typename I::difference_type; typename I::reference;
+};
+
+template<class I> struct __found_category {
+    using type = conditional_t<__cpp17_random_access_iterator<I>, random_access_iterator_tag,
+        conditional_t<__cpp17_bidirectional_iterator<I>, bidirectional_iterator_tag,
+            conditional_t<__cpp17_forward_iterator<I>, forward_iterator_tag, input_iterator_tag>>>;
+};
+template<class I> requires requires { typename I::iterator_category; }
+struct __found_category<I> { using type = typename I::iterator_category; };
+template<class I> struct __found_pointer { using type = void; };
+template<class I> requires requires(I& i) { i.operator->(); }
+struct __found_pointer<I> { using type = decltype(declval<I&>().operator->()); };
+template<class I> requires requires { typename I::pointer; }
+struct __found_pointer<I> { using type = typename I::pointer; };
+template<class I> struct __found_reference { using type = iter_reference_t<I>; };
+template<class I> requires requires { typename I::reference; }
+struct __found_reference<I> { using type = typename I::reference; };
+template<class I> struct __found_difference { using type = void; };
+template<class I> requires requires { typename incrementable_traits<I>::difference_type; }
+struct __found_difference<I> { using type = typename incrementable_traits<I>::difference_type; };
+
+template<class Iter> struct __iterator_traits_found {};
+template<class Iter> requires __names_four_traits<Iter>
+struct __iterator_traits_found<Iter> {
+    using iterator_category = typename Iter::iterator_category;
+    using value_type = typename Iter::value_type;
+    using difference_type = typename Iter::difference_type;
+    using pointer = void;
+    using reference = typename Iter::reference;
+};
+template<class Iter> requires (!__names_four_traits<Iter>) && __cpp17_input_iterator<Iter>
+struct __iterator_traits_found<Iter> {
+    using iterator_category = typename __found_category<Iter>::type;
+    using value_type = typename indirectly_readable_traits<Iter>::value_type;
+    using difference_type = typename incrementable_traits<Iter>::difference_type;
+    using pointer = typename __found_pointer<Iter>::type;
+    using reference = typename __found_reference<Iter>::type;
+};
+template<class Iter> requires (!__names_four_traits<Iter>) && (!__cpp17_input_iterator<Iter>) && __cpp17_iterator<Iter>
+struct __iterator_traits_found<Iter> {
+    using iterator_category = output_iterator_tag;
+    using value_type = void;
+    using difference_type = typename __found_difference<Iter>::type;
+    using pointer = void;
+    using reference = void;
+};
 
 // https://en.cppreference.com/w/cpp/iterator/iter_t
 // [iterator.primitives]: iterator_traits answers when the program gives it

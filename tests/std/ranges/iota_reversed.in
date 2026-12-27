@@ -1,0 +1,16 @@
+#include <iterator>
+#include <ranges>
+// The iterator of `iota` names no `reference`: [iterator.traits]/3.2 finds it, and `reverse_iterator` has it from there.
+using V = std::ranges::iota_view<int, int>;
+using I = std::ranges::iterator_t<V>;   // no object of either is made before the traits are asked
+template<class R> int digits(R&& r) { int n = 0; for (int x : r) n = n * 10 + x; return n; }
+int main() {
+    std::iterator_traits<I>::reference x = 3;
+    if (x != 3) return 50;
+    if (digits(std::views::iota(1, 5) | std::views::reverse) != 4321) return 51;
+    if (digits(std::views::iota(1, 9) | std::views::take(3)) != 123) return 52;
+    const auto r = std::views::reverse(std::views::iota(2, 5));
+    if (digits(r) != 432) return 53;
+    if (*std::make_reverse_iterator(I(7)) != 6) return 54;
+    return 42;
+}
