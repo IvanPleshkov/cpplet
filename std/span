@@ -152,11 +152,17 @@ template<class R> span(R&&) -> span<remove_reference_t<iter_reference_t<decltype
 
 template<class T, size_t E>
 span<const byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>
-as_bytes(span<T, E> s) noexcept { throw 0; }
+as_bytes(span<T, E> s) noexcept {
+    return span<const byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>(
+        reinterpret_cast<const byte*>(s.data()), s.size_bytes());
+}
 
-template<class T, size_t E>
+template<class T, size_t E> requires (!is_const_v<T>)
 span<byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>
-as_writable_bytes(span<T, E> s) noexcept { throw 0; }
+as_writable_bytes(span<T, E> s) noexcept {
+    return span<byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>(
+        reinterpret_cast<byte*>(s.data()), s.size_bytes());
+}
 
 }  // namespace std
 

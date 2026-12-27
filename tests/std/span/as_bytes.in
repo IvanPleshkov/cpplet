@@ -1,0 +1,31 @@
+// [span.objectrep]: the bytes of the elements, to read and to write.
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <type_traits>
+#include <vector>
+
+unsigned sum(std::span<const std::byte> bytes) {
+    unsigned n = 0;
+    for (std::byte b : bytes) n += std::to_integer<unsigned>(b);
+    return n;
+}
+
+int main() {
+    std::uint16_t words[3] = {0x0102, 0x0304, 0x0506};
+    const auto r = std::as_bytes(std::span(words));
+    static_assert(std::is_same_v<decltype(r), const std::span<const std::byte, 6>>);
+    if (r.size() != 6 || sum(r) != 21) return 50;
+    if (sum(std::as_bytes(std::span(words))) != 21) return 51;
+    std::vector<std::uint32_t> v{1, 2, 0x01000000};
+    const auto w = std::as_writable_bytes(std::span(v));
+    static_assert(std::is_same_v<decltype(w), const std::span<std::byte>>);
+    if (w.size() != 12 || sum(w) != 4) return 52;
+    for (std::byte& b : w.first(4)) b = std::byte{0xff};
+    if (v[0] != 0xffffffffu) return 53;
+    std::array<unsigned char, 4> a{10, 11, 12, 9};
+    if (sum(std::as_bytes(std::span(a))) != 42) return 54;
+    if (!std::as_bytes(std::span<int>()).empty()) return 55;
+    return 42;
+}
