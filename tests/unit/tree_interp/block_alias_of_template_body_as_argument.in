@@ -1,0 +1,81 @@
+// #494 #495: in the body of a function template, of a generic lambda or of a
+// member of a class template, `using V = int; Opt<V> a(x);` names the class
+// `Opt<int>`: its constrained constructor and its member templates see the
+// type, not a name that only the other template knows.
+template <class T> struct remove_ref { using type = T; };
+template <class T> struct remove_ref<T&> { using type = T; };
+
+template <class T>
+struct Opt {
+  T v;
+  template <class U = T>
+    requires (__is_constructible(T, U) && !__is_same(typename remove_ref<U>::type, Opt))
+  Opt(U&& u) : v(static_cast<U&&>(u)) {}
+};
+
+template <class T, class U> struct Pair { T first; U second; };
+
+// A member template of the class that makes another object of the class.
+template <class T>
+struct Block {
+  T* p = nullptr;
+  int n = 0;
+  Block() = default;
+  Block(T* q, int m) : p(q), n(m) {}
+  void exchange(Block& o) { T* q = p; int m = n; p = o.p; n = o.n; o.p = q; o.n = m; }
+  template <class It> void assign(It from, int m) {
+    if (m > n) {
+      Block made(from, m);
+      exchange(made);
+      return;
+    }
+    p = from;
+  }
+  Block& operator=(const Block& o) { assign(o.p, o.n); return *this; }
+};
+
+template <class It> int constrained(It it) {
+  using V = int;
+  Opt<V> a(*it);
+  Opt<V> b = *it;
+  Opt<V> c{*it};
+  return a.v + b.v + c.v + Opt<V>(*it).v;
+}
+
+template <class It> int nested(It it) {
+  using V = int;
+  using W = V;
+  typedef V* P;
+  Opt<P> p(it);
+  Opt<const V> q(*it);
+  Opt<W> r(*it);
+  Opt<Pair<V, W>> s(Pair<V, W>{1, 2});
+  return *p.v + q.v + r.v + s.v.second;
+}
+
+template <class T> struct Holder {
+  int f(T t) {
+    using E = Pair<long, int>;
+    E e{1, t};
+    Block<E> from(&e, 1), to;
+    to = from;
+    return to.p->second;
+  }
+  int g(T t) {
+    struct Local { int a; };
+    using L = Local;
+    Opt<L> o(L{t});
+    return o.v.a;
+  }
+};
+
+int main() {
+  int x = 5;
+  if (constrained(&x) != 20) return 50;
+  if (nested(&x) != 17) return 51;
+  auto f = [](auto it) { using V = int; Opt<V> a(*it); return a.v; };
+  if (f(&x) != 5) return 52;
+  if (Holder<int>{}.f(6) != 6) return 53;
+  if (Holder<int>{}.g(7) != 7) return 54;
+  return 42;
+}

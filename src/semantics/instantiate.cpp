@@ -10459,6 +10459,29 @@ canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
     };
 }
 
+// `Opt<V>` in the body of a function template, with `using V = int;` in that body: the type is
+// written in the instance, whose copies have no pin to a name in another template.
+static bool names_block_alias_of_template(const Node& n) {
+    const Declaration* const d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+    const Scope* const in = d && d->ast_node && !d->is_template ? d->owning_scope : nullptr;
+    if (!in || (in->kind != ScopeKind::Function && in->kind != ScopeKind::Block) || !scope_inside_template(in)) return false;
+    const Node* const target = ast_helpers::alias_target_of(*d->ast_node);
+    return target && !tree_has_dependent_name_ref(*target) && !subtree_has_decltype(*target);
+}
+
+static bool has_block_alias_of_template(const Node& n) {
+    return names_block_alias_of_template(n)
+        || std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && has_block_alias_of_template(*c); });
+}
+
+static void write_block_aliases_out(NodePtr& n) {
+    for (int hop = 0; hop < 16 && names_block_alias_of_template(*n); ++hop)
+        n = deep_copy(*ast_helpers::alias_target_of(*n->resolved_decl->ast_node));
+    for (NodePtr& c : n->children)
+        if (c) write_block_aliases_out(c);
+}
+
 NodePtr collapsed_reference_argument(const Node& arg, SymbolTable& st, const Scope* scope) {
     if (arg.kind == NodeKind::PointerType && arg.children.size() == 1 && arg.children[0]
         && arg.children[0]->kind == NodeKind::QualifiedType) {
@@ -13750,6 +13773,7 @@ Instance* materialize_one(const Node& template_decl,
                                    registry.root_ast());
         if (!synth) return nullptr;
     }
+    if (synth->children.size() >= 2 && synth->children[1]) write_block_aliases_out(synth->children[1]);
 
     // Specialisation lookup: if the primary template has an explicit
     // or partial specialisation matching this mapping, materialise
@@ -14270,6 +14294,12 @@ Instance* materialize_one(const Node& template_decl,
     std::vector<NodePtr> mapping_reduced_storage;
     // `Block<decltype(p), D>`: `p` is a local of whoever wrote the argument.
     const auto with_named_decltypes = [&](const Node* v) -> const Node* {
+        if (v && has_block_alias_of_template(*v)) {
+            NodePtr written = deep_copy(*v);
+            write_block_aliases_out(written);
+            mapping_reduced_storage.push_back(std::move(written));
+            v = mapping_reduced_storage.back().get();
+        }
         if (!v || v->kind == NodeKind::DecltypeExpr || !subtree_has_decltype(*v)) return v;
         NodePtr named = deep_copy(*v);
         if (!name_nested_decltypes(*named, st)) return v;
