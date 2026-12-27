@@ -1,0 +1,70 @@
+// [expr.type.conv], P0849: `auto(x)` makes a new object of `x`. An operand that is an lvalue is
+// copied, a variable of type `T&&` too; only an rvalue is moved from.
+#include <cstdio>
+struct Tracked {
+    int n;
+    static inline int copies = 0, moves = 0;
+    explicit Tracked(int n) : n(n) {}
+    Tracked(const Tracked& o) : n(o.n) { ++copies; }
+    Tracked(Tracked&& o) noexcept : n(o.n) { ++moves; o.n = -1; }
+};
+struct Holder {
+    Tracked t;
+    Tracked own() { return auto(t); }
+    Tracked own_const() const { return auto(this->t); }
+    Tracked& get() { return t; }
+    Tracked&& give() { return static_cast<Tracked&&>(t); }
+};
+static int take(Tracked t) { return t.n; }
+static int look(Tracked&& t) { const int n = t.n; t.n = -2; return n; }
+// Were there `c` copies and `m` moves since the last question?
+static bool made(int c, int m) {
+    const bool yes = Tracked::copies == c && Tracked::moves == m;
+    if (!yes) std::printf("copies %d moves %d\n", Tracked::copies, Tracked::moves);
+    Tracked::copies = Tracked::moves = 0;
+    return yes;
+}
+static int by_value(Tracked p) { Tracked q = auto(p); return p.n == q.n ? p.n : -5; }
+template <class T> static int forwarded(T&& x) { auto y = auto(x); return x.n == y.n ? y.n : -5; }
+
+int main() {
+    Tracked v(1);
+    Tracked a = auto(v);
+    if (v.n != 1 || a.n != 1 || !made(1, 0)) return 50;
+    const Tracked k(2);
+    auto b = auto(k);
+    if (b.n != 2 || !made(1, 0)) return 51;
+    Tracked& r = v;
+    const Tracked& cr = v;
+    auto c = auto(r);
+    auto d = auto{cr};
+    if (v.n != 1 || c.n != 1 || d.n != 1 || !made(2, 0)) return 52;
+    Tracked&& rr = static_cast<Tracked&&>(v);
+    auto e = auto(rr);
+    if (v.n != 1 || e.n != 1 || !made(1, 0)) return 53;
+    if (take(auto(v)) != 1 || look(auto(v)) != 1 || v.n != 1 || !made(2, 0)) return 54;
+    Holder h{Tracked(3)};
+    auto f = auto(h.t);
+    auto g = auto(h.get());
+    if (h.t.n != 3 || f.n != 3 || g.n != 3 || !made(2, 0)) return 55;
+    if (h.own().n != 3 || h.own_const().n != 3 || h.t.n != 3 || !made(2, 0)) return 56;
+    Tracked list[2] = {Tracked(4), Tracked(5)};
+    Tracked* p = list;
+    auto i = auto(list[1]);
+    auto j = auto(*p);
+    auto l = auto(p[1]);
+    if (i.n != 5 || j.n != 4 || l.n != 5 || list[0].n != 4 || list[1].n != 5 || !made(3, 0)) return 57;
+    Tracked arg(6);
+    if (by_value(arg) != 6 || arg.n != 6 || !made(2, 0)) return 58;
+    Tracked w(7);
+    if (forwarded(w) != 7 || forwarded(static_cast<Tracked&&>(w)) != 7 || w.n != 7 || !made(2, 0)) return 59;
+    auto m = auto(static_cast<Tracked&&>(w));
+    if (w.n != -1 || m.n != 7 || !made(0, 1)) return 60;
+    auto o = auto(h.give());
+    if (h.t.n != -1 || o.n != 3 || !made(0, 1)) return 61;
+    auto q = auto(Tracked(8));
+    if (q.n != 8 || !made(0, 0)) return 62;
+    auto lambda = [v] { return auto(v); };
+    if (lambda().n != 1 || lambda().n != 1) return 63;
+    return 42;
+}

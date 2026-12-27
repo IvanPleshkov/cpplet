@@ -5536,13 +5536,14 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             || n.children[1]->kind == NodeKind::InitList)
         && n.children[1]->children.size() == 1
         && n.children[1]->children[0]) {
-        IrNodePtr inner = lower_expr(*n.children[1]->children[0]);
-        // An object of a class is made by its constructor.
+        const Node& operand = *n.children[1]->children[0];
+        IrNodePtr inner = lower_expr(operand);
+        // An object of a class is made by its constructor, chosen for the operand: `auto(v)` copies `v`.
         if (inner) {
             TypePtr value = inner->type;
             if (value && value->kind == TypeKind::Reference) value = value->pointee;
             if (value && value->kind == TypeKind::Struct)
-                return own_class_prvalue(std::move(inner), value, n);
+                return own_class_prvalue(std::move(inner), value, operand);
         }
         inner = to_rvalue(std::move(inner));
         if (!inner) {
