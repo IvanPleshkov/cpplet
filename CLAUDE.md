@@ -200,6 +200,12 @@ tests came from exact hits versus fallback, and never exits 0 under
 rule: the changed kind's directory plus the unit suite before every
 commit.
 
+**The cost of a compilation**: `tools/compile-cost.sh [-j N]` measures three small programs of
+tests/compile-cost/ under valgrind, in instructions, so that a busy machine changes nothing. One that
+costs over 3 % more than its pin in pins.txt FAILs. Run it before a landing (about a minute a program);
+`--bless` writes new pins, lower ones after each gain. The pins hold for one host compiler (g++ 13), so CI
+does not run it.
+
 **The differential tester**: `tools/diff-fuzz.py run --tip ./cpplet --base
 OLD/cpplet --minutes 10 -j 6` compares generated programs with g++, clang++ and an
 older cpplet (each binary with the `std/` beside it), reduces what it finds and
