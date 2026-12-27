@@ -1,0 +1,18 @@
+// [temp.inst]/2: `Bx<char>` is only named, and its `static_assert` is not judged. What a destructor
+// does is nothing of the type of its class: `none` of `~Lock()` was taken for the function `C* none()`,
+// so each variable of the type Lock counted as one that needs Bx<char>.
+#include <type_traits>
+template<class T> struct Bx { static_assert(sizeof(T) == 4, "Bx"); T value; };
+using C = Bx<char>;
+C* none() { return nullptr; }
+int sum = 0;
+struct Lock { ~Lock() { const int none = 1; sum += none + sizeof none; } };
+struct Later { ~Later(); };
+Later::~Later() { const char none = 1; sum += sizeof none; }
+int guarded(int x) { const Lock guard; Later last; return sizeof guard + x; }
+int main() {
+    C* const p = none();
+    std::add_pointer_t<C> q = p;
+    if (guarded(40) != 41 || sum != 6) return 50;
+    return p == q && !std::is_same_v<C, Bx<int>> ? 42 : 51;
+}

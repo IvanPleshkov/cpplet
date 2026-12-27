@@ -55,6 +55,10 @@ bool is_function(const Node& n) {
         || n.kind == NodeKind::CtorDecl || n.kind == NodeKind::CtorDef;
 }
 
+bool is_destructor(const Node& n) {
+    return n.kind == NodeKind::DtorDef || n.kind == NodeKind::OutOfLineDtorDef;
+}
+
 const Node* parameters_of(const Node& f) {
     for (const NodePtr& c : f.children)
         if (c && c->kind == NodeKind::ParamList) return c.get();
@@ -501,10 +505,11 @@ private:
     bool spread(const Node& n, Names& into, bool inside, bool is_constexpr = false) {
         if (n.kind == NodeKind::TemplateId && is_other_instance(n)) return spread(*n.children[1], into, inside, is_constexpr);
         bool hit = mentions(n);
-        const bool own_names = is_function(n) || n.kind == NodeKind::DtorDef || n.kind == NodeKind::OutOfLineDtorDef
+        const bool own_names = is_function(n) || is_destructor(n)
             || n.kind == NodeKind::FunctionType || n.kind == NodeKind::TemplateParamList;
         // What a function does is nothing of its type, if that is written; but a call may be computed.
-        const bool only_type = own_names && !inside && !is_constexpr && is_function(n) && child_at(n, 0) && !is_deduced(*n.children[0]);
+        const bool only_type = !inside && !is_constexpr
+            && (is_destructor(n) || (is_function(n) && child_at(n, 0) && !is_deduced(*n.children[0])));
         const bool computed = n.kind == NodeKind::DeclModifierList
             && (has_modifier(n, KeywordId::Constexpr) || has_modifier(n, KeywordId::Consteval));
         for (const NodePtr& c : n.children)
@@ -591,7 +596,7 @@ private:
     // the lowered code; `constant`: `n` is computed at compile time, or not evaluated at all.
     bool needs(const Node& n, bool constant) {
         if (!hot(n)) return false;
-        if (!local_ && (is_function(n) || n.kind == NodeKind::DtorDef || n.kind == NodeKind::OutOfLineDtorDef)) {
+        if (!local_ && (is_function(n) || is_destructor(n))) {
             Names own;
             return with_names_of(n, own) || is_constrained(child_at(n, 0));
         }
@@ -1194,7 +1199,7 @@ private:
         const Names* const outer = std::exchange(local_, &local);
         const Node* const required = std::exchange(required_, nullptr);
         variables(n, local);
-        if (const Node* const f = NamedOnly::Program::declared_by(n); f && is_function(*f)) hide(*f, local.hides);
+        if (const Node* const f = NamedOnly::Program::declared_by(n); f && (is_function(*f) || is_destructor(*f))) hide(*f, local.hides);
         std::size_t before = 0;
         do {
             before = local.all.size() + local.direct.size() + local.operators.size();
