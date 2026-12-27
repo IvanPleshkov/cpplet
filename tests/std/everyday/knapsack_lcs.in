@@ -1,0 +1,66 @@
+#include <algorithm>
+#include <array>
+#include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
+using namespace std;
+
+pair<int, vector<int>> knapsack(const vector<int>& w, const vector<int>& v, int cap) {
+    int n = w.size();
+    vector<vector<int>> dp(n + 1, vector<int>(cap + 1, 0));
+    for (int i = 1; i <= n; i++)
+        for (int c = 0; c <= cap; c++) {
+            dp[i][c] = dp[i - 1][c];
+            if (w[i - 1] <= c) dp[i][c] = max(dp[i][c], dp[i - 1][c - w[i - 1]] + v[i - 1]);
+        }
+    vector<int> chosen;
+    for (int i = n, c = cap; i > 0; i--)
+        if (dp[i][c] != dp[i - 1][c]) {
+            chosen.push_back(i - 1);
+            c -= w[i - 1];
+        }
+    reverse(chosen.begin(), chosen.end());
+    return {dp[n][cap], chosen};
+}
+
+string lcs(const string& a, const string& b) {
+    vector<vector<int>> L(a.size() + 1, vector<int>(b.size() + 1));
+    for (size_t i = 1; i <= a.size(); i++)
+        for (size_t j = 1; j <= b.size(); j++)
+            L[i][j] = a[i - 1] == b[j - 1] ? L[i - 1][j - 1] + 1 : max(L[i - 1][j], L[i][j - 1]);
+    string out;
+    size_t i = a.size(), j = b.size();
+    while (i && j) {
+        if (a[i - 1] == b[j - 1]) { out += a[i - 1]; i--; j--; }
+        else if (L[i - 1][j] >= L[i][j - 1]) i--;
+        else j--;
+    }
+    return string(out.rbegin(), out.rend());
+}
+
+int editDistance(string_view s, string_view t) {
+    vector<int> prev(t.size() + 1), cur(t.size() + 1);
+    for (size_t j = 0; j <= t.size(); j++) prev[j] = (int)j;
+    for (size_t i = 1; i <= s.size(); i++) {
+        cur[0] = (int)i;
+        for (size_t j = 1; j <= t.size(); j++)
+            cur[j] = min({prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (s[i - 1] != t[j - 1])});
+        swap(prev, cur);
+    }
+    return prev.back();
+}
+
+int main() {
+    auto [best, items] = knapsack({12, 2, 1, 4, 1}, {4, 2, 1, 10, 2}, 15);
+    cout << "best " << best << " items";
+    for (int i : items) cout << ' ' << i;
+    cout << '\n';
+    cout << lcs("AGGTABQQXY", "GXTXAYBXY") << '\n';
+    cout << editDistance("kitten", "sitting") << ' ' << editDistance("", "abc") << ' '
+         << editDistance("flaw", "lawn") << '\n';
+    array<long long, 50> fib{};
+    fib[0] = 0; fib[1] = 1;
+    for (size_t k = 2; k < fib.size(); k++) fib[k] = fib[k - 1] + fib[k - 2];
+    cout << fib.back() << endl;
+}

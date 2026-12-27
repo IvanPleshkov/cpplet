@@ -1,0 +1,13 @@
+warning: line 7 ignored: garbage line
+[database]
+  retries = 3
+  url = db://x?a=b
+[global]
+  app = demo
+[server]
+  debug = Yes
+  host = localhost
+  port = 8080
+8080 30
+true false
+<none>

@@ -1,0 +1,88 @@
+#include <algorithm>
+#include <array>
+#include <iostream>
+#include <numeric>
+#include <set>
+#include <string>
+#include <vector>
+
+template <std::size_t N>
+class Permutation {
+    std::array<unsigned, N> p_;
+public:
+    constexpr Permutation() : p_{} { std::iota(p_.begin(), p_.end(), 0u); }
+    constexpr explicit Permutation(const std::array<unsigned, N>& a) : p_(a) {}
+    static Permutation cycle(std::initializer_list<unsigned> c) {
+        Permutation r;
+        for (auto it = c.begin(); it != c.end(); ++it) r.p_[*it] = std::next(it) == c.end() ? *c.begin() : *std::next(it);
+        return r;
+    }
+    constexpr unsigned operator()(unsigned i) const { return p_[i]; }
+    friend constexpr Permutation operator*(const Permutation& a, const Permutation& b) {
+        Permutation r;
+        for (std::size_t i = 0; i < N; ++i) r.p_[i] = a.p_[b.p_[i]];
+        return r;
+    }
+    constexpr Permutation inverse() const {
+        Permutation r;
+        for (unsigned i = 0; i < N; ++i) r.p_[p_[i]] = i;
+        return r;
+    }
+    auto operator<=>(const Permutation&) const = default;
+    int order() const {
+        Permutation cur = *this;
+        int n = 1;
+        for (; cur != Permutation{}; cur = cur * *this) ++n;
+        return n;
+    }
+    bool even() const {
+        bool e = true;
+        for (std::size_t i = 0; i < N; ++i)
+            for (std::size_t j = i + 1; j < N; ++j) e ^= p_[i] > p_[j];
+        return e;
+    }
+    std::string str() const {
+        std::string out;
+        std::array<bool, N> seen{};
+        for (unsigned i = 0; i < N; ++i) {
+            if (seen[i] || p_[i] == i) continue;
+            out += '(';
+            for (unsigned j = i; !seen[j]; j = p_[j]) {
+                seen[j] = true;
+                out += std::to_string(j);
+            }
+            out += ')';
+        }
+        return out.empty() ? "()" : out;
+    }
+};
+
+template <std::size_t N>
+std::set<Permutation<N>> generate(const std::vector<Permutation<N>>& gens) {
+    std::set<Permutation<N>> group{Permutation<N>{}};
+    std::vector<Permutation<N>> todo(group.begin(), group.end());
+    while (!todo.empty()) {
+        auto g = todo.back();
+        todo.pop_back();
+        for (const auto& s : gens)
+            if (auto [it, fresh] = group.insert(g * s); fresh) todo.push_back(*it);
+    }
+    return group;
+}
+
+int main() {
+    using P4 = Permutation<4>;
+    auto a = P4::cycle({0, 1, 2, 3}), b = P4::cycle({0, 1});
+    std::cout << a.str() << b.str() << ' ' << (a * b).str() << ' ' << (b * a).str() << ' ' << a.inverse().str() << ' ' << (a * a.inverse()).str() << '\n';
+    std::cout << a.order() << b.order() << (a * b).order() << ' ' << std::boolalpha << a.even() << (a * b).even() << '\n';
+    std::cout << generate<4>({a, b}).size() << ' ' << generate<4>({a}).size() << '\n';
+    auto dihedral = generate(std::vector{a, P4(std::array{0u, 3u, 2u, 1u})});
+    for (const auto& g : dihedral) std::cout << g.str() << ' ';
+    std::cout << dihedral.size() << '\n';
+    std::array<int, 3> v{1, 2, 3};
+    int count = 0;
+    do count += v[0] < v[2]; while (std::next_permutation(v.begin(), v.end()));
+    std::cout << count << '\n';
+    constexpr Permutation<3> id;
+    static_assert(id(2) == 2 && id.inverse() == id);
+}

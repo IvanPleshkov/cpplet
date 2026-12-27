@@ -1,0 +1,112 @@
+#include <algorithm>
+#include <cstddef>
+#include <iostream>
+#include <memory>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+template <class T>
+class Vec {
+public:
+    using value_type = T;
+    using iterator = T*;
+    using const_iterator = const T*;
+
+    Vec() noexcept = default;
+    Vec(std::initializer_list<T> il) {
+        reserve(il.size());
+        for (const T& x : il) push_back(x);
+    }
+    Vec(const Vec& o) {
+        reserve(o.size_);
+        std::uninitialized_copy(o.begin(), o.end(), data_);
+        size_ = o.size_;
+    }
+    Vec(Vec&& o) noexcept
+        : data_(std::exchange(o.data_, nullptr)), size_(std::exchange(o.size_, 0)), cap_(std::exchange(o.cap_, 0)) {}
+    Vec& operator=(Vec o) noexcept {
+        swap(o);
+        return *this;
+    }
+    ~Vec() {
+        clear();
+        ::operator delete(data_);
+    }
+    void swap(Vec& o) noexcept {
+        std::swap(data_, o.data_);
+        std::swap(size_, o.size_);
+        std::swap(cap_, o.cap_);
+    }
+    template <class... Args>
+    T& emplace_back(Args&&... args) {
+        if (size_ == cap_) reserve(cap_ ? cap_ * 2 : 1);
+        T* p = ::new (static_cast<void*>(data_ + size_)) T(std::forward<Args>(args)...);
+        ++size_;
+        return *p;
+    }
+    void push_back(const T& x) { emplace_back(x); }
+    void push_back(T&& x) { emplace_back(std::move(x)); }
+    void pop_back() { data_[--size_].~T(); }
+    void clear() {
+        while (size_) pop_back();
+    }
+    void reserve(std::size_t n) {
+        if (n <= cap_) return;
+        T* fresh = static_cast<T*>(::operator new(n * sizeof(T)));
+        for (std::size_t i = 0; i < size_; ++i) {
+            ::new (fresh + i) T(std::move_if_noexcept(data_[i]));
+            data_[i].~T();
+        }
+        ::operator delete(data_);
+        data_ = fresh;
+        cap_ = n;
+    }
+    T& at(std::size_t i) {
+        if (i >= size_) throw std::out_of_range("Vec::at");
+        return data_[i];
+    }
+    T& operator[](std::size_t i) { return data_[i]; }
+    const T& operator[](std::size_t i) const { return data_[i]; }
+    std::size_t size() const { return size_; }
+    std::size_t capacity() const { return cap_; }
+    iterator begin() { return data_; }
+    iterator end() { return data_ + size_; }
+    const_iterator begin() const { return data_; }
+    const_iterator end() const { return data_ + size_; }
+
+private:
+    T* data_ = nullptr;
+    std::size_t size_ = 0, cap_ = 0;
+};
+
+struct Noisy {
+    static inline int live = 0, copies = 0, moves = 0;
+    std::string s;
+    Noisy(const char* p) : s(p) { ++live; }
+    Noisy(const Noisy& o) : s(o.s) { ++live; ++copies; }
+    Noisy(Noisy&& o) noexcept : s(std::move(o.s)) { ++live; ++moves; }
+    ~Noisy() { --live; }
+};
+
+int main() {
+    Vec<int> v{5, 3, 9, 1};
+    v.push_back(7);
+    std::sort(v.begin(), v.end());
+    for (int x : v) std::cout << x << ' ';
+    std::cout << "| " << v.size() << '/' << v.capacity() << '\n';
+    {
+        Vec<Noisy> n;
+        n.emplace_back("one");
+        n.push_back(Noisy("two"));
+        n.emplace_back("three");
+        Vec<Noisy> m = n;
+        m = std::move(n);
+        m.pop_back();
+        std::cout << m.size() << ' ' << m[1].s << ' ' << n.size() << " live=" << Noisy::live << " copies="
+                  << Noisy::copies << " moves=" << Noisy::moves << '\n';
+    }
+    std::cout << "live=" << Noisy::live << '\n';
+    try { v.at(10) = 1; } catch (std::out_of_range& e) { std::cout << e.what() << '\n'; }
+}

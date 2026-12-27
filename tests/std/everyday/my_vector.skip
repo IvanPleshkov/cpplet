@@ -1,0 +1,1 @@
+no issue yet: d[--n].~T() for a T without a destructor does not evaluate --n, and the loop does not end

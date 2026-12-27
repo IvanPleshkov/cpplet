@@ -1,0 +1,76 @@
+#include <cstddef>
+#include <iostream>
+#include <vector>
+
+template <typename E>
+class VecExpr {
+public:
+    double operator[](std::size_t i) const { return static_cast<const E&>(*this)[i]; }
+    std::size_t size() const { return static_cast<const E&>(*this).size(); }
+};
+
+class Vec : public VecExpr<Vec> {
+    std::vector<double> data_;
+public:
+    static int allocations;
+    explicit Vec(std::size_t n, double v = 0) : data_(n, v) { ++allocations; }
+    Vec(std::initializer_list<double> il) : data_(il) { ++allocations; }
+    template <typename E>
+    Vec(const VecExpr<E>& e) : data_(e.size()) {
+        ++allocations;
+        for (std::size_t i = 0; i < data_.size(); ++i) data_[i] = e[i];
+    }
+    double operator[](std::size_t i) const { return data_[i]; }
+    double& operator[](std::size_t i) { return data_[i]; }
+    std::size_t size() const { return data_.size(); }
+};
+int Vec::allocations = 0;
+
+template <typename L, typename R, typename Op>
+class BinaryExpr : public VecExpr<BinaryExpr<L, R, Op>> {
+    const L& l_;
+    const R& r_;
+public:
+    BinaryExpr(const L& l, const R& r) : l_(l), r_(r) {}
+    double operator[](std::size_t i) const { return Op::apply(l_[i], r_[i]); }
+    std::size_t size() const { return l_.size(); }
+};
+template <typename E>
+class ScaledExpr : public VecExpr<ScaledExpr<E>> {
+    double k_;
+    const E& e_;
+public:
+    ScaledExpr(double k, const E& e) : k_(k), e_(e) {}
+    double operator[](std::size_t i) const { return k_ * e_[i]; }
+    std::size_t size() const { return e_.size(); }
+};
+struct AddOp { static double apply(double a, double b) { return a + b; } };
+struct SubOp { static double apply(double a, double b) { return a - b; } };
+
+template <typename L, typename R>
+BinaryExpr<L, R, AddOp> operator+(const VecExpr<L>& l, const VecExpr<R>& r) {
+    return {static_cast<const L&>(l), static_cast<const R&>(r)};
+}
+template <typename L, typename R>
+BinaryExpr<L, R, SubOp> operator-(const VecExpr<L>& l, const VecExpr<R>& r) {
+    return {static_cast<const L&>(l), static_cast<const R&>(r)};
+}
+template <typename E>
+ScaledExpr<E> operator*(double k, const VecExpr<E>& e) { return {k, static_cast<const E&>(e)}; }
+
+template <typename L, typename R>
+double dot(const VecExpr<L>& a, const VecExpr<R>& b) {
+    double s = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) s += a[i] * b[i];
+    return s;
+}
+
+int main() {
+    Vec a{1, 2, 3}, b{4, 5, 6}, c(3, 0.5);
+    Vec r = a + b - 2.0 * c;
+    for (std::size_t i = 0; i < r.size(); ++i) std::cout << r[i] << ' ';
+    std::cout << "allocations " << Vec::allocations << '\n';
+    std::cout << dot(a + c, b) << ' ' << dot(a, a) << '\n';
+    r[0] = 100;
+    std::cout << (r + r)[0] << '\n';
+}

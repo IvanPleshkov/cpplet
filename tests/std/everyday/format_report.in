@@ -1,0 +1,61 @@
+#include <chrono>
+#include <format>
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+struct Planet {
+    std::string name;
+    double mass;
+    int moons;
+};
+
+struct Color {
+    unsigned char r, g, b;
+};
+
+template <>
+struct std::formatter<Color> {
+    bool hex = false;
+    constexpr auto parse(std::format_parse_context& ctx) {
+        auto it = ctx.begin();
+        if (it != ctx.end() && *it == 'x') {
+            hex = true;
+            ++it;
+        }
+        return it;
+    }
+    auto format(const Color& c, std::format_context& ctx) const {
+        if (hex) return std::format_to(ctx.out(), "#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+        return std::format_to(ctx.out(), "rgb({}, {}, {})", c.r, c.g, c.b);
+    }
+};
+
+template <>
+struct std::formatter<Planet> : std::formatter<std::string> {
+    auto format(const Planet& p, std::format_context& ctx) const {
+        return std::formatter<std::string>::format(p.name + "*" + std::to_string(p.moons), ctx);
+    }
+};
+
+int main() {
+    std::vector<Planet> planets{{"Mercury", 0.330, 0}, {"Earth", 5.97, 1}, {"Jupiter", 1898, 95}};
+    std::cout << std::format("|{:<10}|{:^10}|{:>7}|\n", "name", "mass", "moons");
+    for (const auto& p : planets) std::cout << std::format("|{:<10}|{:^10.2f}|{:>7}|\n", p.name, p.mass, p.moons);
+    std::cout << std::format("{0} {1} {0}\n", "echo", 42);
+    std::cout << std::format("{:08.3f}|{:+d}|{:#x}|{:#b}|{:o}\n", 3.14159, 7, 255, 5, 64);
+    std::cout << std::format("{:*^20}|{:_<8}|{:>{}}\n", "centered", "left", "right", 9);
+    std::cout << std::format("{} {:x} {:#06x}\n", Color{255, 128, 0}, Color{255, 128, 0}, 171);
+    std::cout << std::format("[{:>12}]\n", planets[2]);
+    std::cout << std::format("{} {} {}\n", true, 'c', "a\tb").size() << '\n';
+    std::cout << std::format("{:e} {:g} {} {}\n", 12345.678, 0.00001, 1.0, 0.1f);
+    std::string s;
+    std::format_to(std::back_inserter(s), "{:.3}-{:c}", "abcdef", 65);
+    std::cout << s << ' ' << std::formatted_size("{:5}", 1) << " {{}} " << std::format("{{{}}}", 1) << '\n';
+    try {
+        std::cout << std::vformat("{:d}", std::make_format_args("text"));
+    } catch (const std::format_error&) {
+        std::cout << "format error\n";
+    }
+}

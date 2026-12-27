@@ -1,0 +1,1 @@
+no issue yet: the elements of a structured binding over std::tuple<decltype(*it)...> made in a generic lambda have no type

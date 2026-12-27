@@ -1,0 +1,87 @@
+#include <algorithm>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <tuple>
+#include <unordered_map>
+#include <vector>
+
+struct Book {
+    int id;
+    std::string title;
+    std::string author;
+    int year;
+    double price;
+};
+
+class BookIndex {
+    std::vector<std::unique_ptr<Book>> storage_;
+    std::unordered_map<int, Book*> byId_;
+    std::multimap<std::string, const Book*, std::less<>> byAuthor_;
+    struct YearLess {
+        using is_transparent = void;
+        bool operator()(const Book* a, const Book* b) const { return std::tie(a->year, a->id) < std::tie(b->year, b->id); }
+        bool operator()(const Book* a, int y) const { return a->year < y; }
+        bool operator()(int y, const Book* b) const { return y < b->year; }
+    };
+    std::set<const Book*, YearLess> byYear_;
+
+public:
+    const Book& add(Book b) {
+        auto p = std::make_unique<Book>(std::move(b));
+        Book* raw = p.get();
+        if (!byId_.emplace(raw->id, raw).second) throw std::invalid_argument("duplicate id " + std::to_string(raw->id));
+        byAuthor_.emplace(raw->author, raw);
+        byYear_.insert(raw);
+        storage_.push_back(std::move(p));
+        return *raw;
+    }
+    std::vector<const Book*> between(int from, int to) const { return {byYear_.lower_bound(from), byYear_.upper_bound(to)}; }
+    template <typename F>
+    void forAuthor(std::string_view a, F&& f) const {
+        for (auto [it, end] = byAuthor_.equal_range(a); it != end; ++it) f(*it->second);
+    }
+    bool reprice(int id, const std::function<double(double)>& f) {
+        auto it = byId_.find(id);
+        if (it == byId_.end()) return false;
+        it->second->price = f(it->second->price);
+        return true;
+    }
+    bool remove(int id) {
+        auto it = byId_.find(id);
+        if (it == byId_.end()) return false;
+        const Book* b = it->second;
+        byYear_.erase(b);
+        for (auto [a, e] = byAuthor_.equal_range(b->author); a != e; ++a)
+            if (a->second == b) { byAuthor_.erase(a); break; }
+        byId_.erase(it);
+        std::erase_if(storage_, [b](const auto& p) { return p.get() == b; });
+        return true;
+    }
+    std::size_t size() const { return storage_.size(); }
+};
+
+std::ostream& operator<<(std::ostream& os, const Book& b) { return os << b.id << ' ' << b.title << " (" << b.year << ") $" << b.price; }
+
+int main() {
+    BookIndex ix;
+    ix.add({1, "Emma", "Austen", 1815, 7.5});
+    ix.add({2, "Dracula", "Stoker", 1897, 9});
+    ix.add({3, "Persuasion", "Austen", 1817, 6.25});
+    ix.add({4, "Ulysses", "Joyce", 1922, 12});
+    try {
+        ix.add({2, "Copy", "Nobody", 2000, 1});
+    } catch (const std::invalid_argument& e) {
+        std::cout << e.what() << '\n';
+    }
+    for (const Book* b : ix.between(1816, 1900)) std::cout << *b << '\n';
+    ix.forAuthor("Austen", [](const Book& b) { std::cout << "- " << b.title << '\n'; });
+    std::cout << ix.reprice(4, [](double p) { return p * 0.5; }) << ix.reprice(9, [](double p) { return p; }) << '\n';
+    std::cout << ix.remove(3) << ix.remove(3) << ix.size() << ' ' << ix.between(0, 3000).size() << '\n';
+    double sum = 0;
+    for (const Book* b : ix.between(0, 3000)) sum += b->price;
+    std::cout << sum << '\n';
+}

@@ -1,0 +1,101 @@
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+class Reader {
+public:
+    virtual ~Reader() = default;
+    virtual int read() = 0;  // -1 at end
+    std::string readAll() {
+        std::string s;
+        for (int c; (c = read()) != -1;) s += static_cast<char>(c);
+        return s;
+    }
+};
+class Writer {
+public:
+    virtual ~Writer() = default;
+    virtual void write(char c) = 0;
+    virtual void flush() {}
+    void write(const std::string& s) { for (char c : s) write(c); }
+};
+class StringReader : public Reader {
+    std::string s_;
+    std::size_t i_ = 0;
+public:
+    explicit StringReader(std::string s) : s_(std::move(s)) {}
+    int read() override { return i_ < s_.size() ? static_cast<unsigned char>(s_[i_++]) : -1; }
+};
+class FilterReader : public Reader {
+protected:
+    std::unique_ptr<Reader> in_;
+    explicit FilterReader(std::unique_ptr<Reader> r) : in_(std::move(r)) {}
+};
+class Rot13 : public FilterReader {
+public:
+    explicit Rot13(std::unique_ptr<Reader> r) : FilterReader(std::move(r)) {}
+    int read() override {
+        int c = in_->read();
+        if (c >= 'a' && c <= 'z') return 'a' + (c - 'a' + 13) % 26;
+        if (c >= 'A' && c <= 'Z') return 'A' + (c - 'A' + 13) % 26;
+        return c;
+    }
+};
+class SkipSpaces : public FilterReader {
+public:
+    using FilterReader::FilterReader;
+    int read() override {
+        int c;
+        do c = in_->read(); while (c == ' ');
+        return c;
+    }
+    static std::unique_ptr<Reader> wrap(std::unique_ptr<Reader> r) { return std::unique_ptr<Reader>(new SkipSpaces(std::move(r))); }
+};
+class StreamWriter : public Writer {
+    std::ostream& os_;
+public:
+    explicit StreamWriter(std::ostream& os) : os_(os) {}
+    using Writer::write;
+    void write(char c) override { os_.put(c); }
+};
+class BufferedWriter : public Writer {
+    Writer& out_;
+    std::string buf_;
+    const std::size_t limit_;
+    int flushes_ = 0;
+public:
+    BufferedWriter(Writer& w, std::size_t limit) : out_(w), limit_(limit) {}
+    ~BufferedWriter() override { flush(); }
+    using Writer::write;
+    void write(char c) override {
+        buf_ += c;
+        if (buf_.size() == limit_) flush();
+    }
+    void flush() override {
+        if (buf_.empty()) return;
+        out_.write('[');
+        out_.write(buf_);
+        out_.write(']');
+        buf_.clear();
+        ++flushes_;
+    }
+    int flushes() const { return flushes_; }
+};
+
+int main() {
+    std::unique_ptr<Reader> r = std::make_unique<StringReader>("Uryyb Jbeyq sebz ebg13");
+    r = std::make_unique<Rot13>(std::move(r));
+    std::cout << r->readAll() << '\n';
+    auto twice = std::make_unique<Rot13>(std::make_unique<Rot13>(SkipSpaces::wrap(std::make_unique<StringReader>("a b  c"))));
+    std::cout << twice->readAll() << '\n';
+    std::ostringstream sink;
+    StreamWriter sw(sink);
+    {
+        BufferedWriter bw(sw, 4);
+        bw.write("hello world");
+        std::cout << bw.flushes() << '\n';
+    }
+    std::cout << sink.str() << '\n';
+}

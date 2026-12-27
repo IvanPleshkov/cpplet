@@ -1,0 +1,5 @@
+1 2.5 true 'x' "literal" "str" enum# 
+[1, 2] ["a"] ['y', 'z'] [true, false] 
+{"k": [1], "m": []} (1, "two") (7, some 'q') 
+[4, 5, 6] &9 null &1.5 null 
+<2>[true] none some (1, 2) 

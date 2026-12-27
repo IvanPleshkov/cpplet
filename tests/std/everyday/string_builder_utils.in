@@ -1,0 +1,80 @@
+#include <algorithm>
+#include <cctype>
+#include <iostream>
+#include <numeric>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace str {
+std::string upper(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return s;
+}
+std::string title(const std::string& s) {
+    std::string out = s;
+    bool start = true;
+    for (auto& c : out) {
+        c = start ? toupper(c) : tolower(c);
+        start = std::isspace(static_cast<unsigned char>(c)) != 0;
+    }
+    return out;
+}
+std::string snakeToCamel(const std::string& s) {
+    std::string out;
+    bool up = false;
+    for (char c : s) {
+        if (c == '_') { up = true; continue; }
+        out += up ? static_cast<char>(std::toupper(c)) : c;
+        up = false;
+    }
+    return out;
+}
+std::string camelToSnake(const std::string& s) {
+    std::string out;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (std::isupper(s[i]) && i) out.push_back('_');
+        out.push_back(std::tolower(s[i]));
+    }
+    return out;
+}
+std::string replaceAll(std::string s, const std::string& from, const std::string& to) {
+    for (std::size_t p = 0; (p = s.find(from, p)) != std::string::npos; p += to.size()) s.replace(p, from.size(), to);
+    return s;
+}
+std::vector<std::string> split(const std::string& s, char sep) {
+    std::vector<std::string> v;
+    std::stringstream ss(s);
+    std::string item;
+    while (std::getline(ss, item, sep)) v.push_back(item);
+    return v;
+}
+template <typename It>
+std::string join(It b, It e, const std::string& sep) {
+    if (b == e) return {};
+    return std::accumulate(std::next(b), e, std::string(*b), [&](std::string acc, const auto& x) { return std::move(acc) + sep + x; });
+}
+}  // namespace str
+
+int main() {
+    std::cout << str::upper("mixed Case 1") << '|' << str::title("the lord OF the rings") << '\n';
+    std::cout << str::snakeToCamel("max_retry_count") << ' ' << str::camelToSnake("maxRetryCount") << '\n';
+    std::cout << str::replaceAll("a-b--c", "-", "=>") << ' ' << str::replaceAll("aaaa", "aa", "b") << '\n';
+    auto parts = str::split("usr/local/bin/cc", '/');
+    std::cout << parts.size() << ' ' << str::join(parts.begin(), parts.end(), "::") << '\n';
+    std::reverse(parts.begin(), parts.end());
+    std::cout << str::join(parts.cbegin(), parts.cend(), ".") << '\n';
+    std::string s = "0123456789";
+    s.erase(s.begin() + 2, s.begin() + 5);
+    s.insert(0, 3, '#');
+    s.append("abcdef", 2).append(2, '!').push_back('.');
+    std::cout << s << ' ' << s.length() << ' ' << s.substr(3, 4) << ' ' << s.find('7') << ' ' << s.find_last_of("#") << '\n';
+    s.replace(s.begin(), s.begin() + 3, "<>");
+    s.resize(6);
+    std::cout << s << ' ' << s.compare("<>0156") << (s < "<>02") << ' ' << s.at(2) << s.front() << s.back() << '\n';
+    std::cout << std::string("tab\there") << " \x41\102 \"quoted\" \\ " << "adjacent" " literals" << '\n';
+    std::cout << std::to_string(3.5) << ' ' << std::to_string(-7) << ' ' << std::stod("1e-3") * 2 << ' ' << std::stol("99 bottles") << '\n';
+    std::string multi = R"(line "one"
+line\two)";
+    std::cout << multi << ' ' << std::count(multi.begin(), multi.end(), '\n') << '\n';
+}

@@ -1,0 +1,64 @@
+#include <algorithm>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <numeric>
+#include <ranges>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace views = std::views;
+namespace ranges = std::ranges;
+
+struct Order {
+    int id;
+    std::string customer;
+    double total;
+    bool shipped;
+};
+
+std::string slug(std::string_view s) {
+    auto v = s | views::transform([](char c) { return std::isalnum(static_cast<unsigned char>(c)) ? static_cast<char>(std::tolower(c)) : '-'; });
+    std::string out(v.begin(), v.end());
+    auto dup = ranges::unique(out, [](char a, char b) { return a == '-' && b == '-'; });
+    out.erase(dup.begin(), dup.end());
+    return out;
+}
+
+int main() {
+    std::vector<Order> orders{{1, "ann", 20.5, true}, {2, "bob", 99.0, false}, {3, "ann", 5.25, false}, {4, "cy", 42.0, true}, {5, "bob", 13.0, true}};
+    auto open = orders | views::filter(std::not_fn(&Order::shipped)) | views::transform(&Order::id);
+    std::cout << "open:";
+    for (int id : open) std::cout << ' ' << id;
+    std::cout << '\n';
+    std::map<std::string, double> sums;
+    ranges::for_each(orders, [&](const Order& o) { sums[o.customer] += o.total; });
+    for (const auto& name : sums | views::keys) std::cout << name << ' ';
+    auto totals = sums | views::values;
+    std::cout << std::accumulate(totals.begin(), totals.end(), 0.0) << '\n';
+    ranges::sort(orders, ranges::greater{}, &Order::total);
+    for (const auto& o : orders | views::take(2)) std::cout << o.customer << o.total << ' ';
+    for (const auto& o : orders | views::drop(3)) std::cout << o.id << ' ';
+    std::cout << '\n';
+    std::cout << slug("Hello, World -- C++20 rocks!") << '\n';
+    std::string csv = "10,20,,30";
+    for (auto part : csv | views::split(',')) {
+        std::string_view sv(part.begin(), part.end());
+        std::cout << '[' << sv << ']';
+    }
+    std::cout << '\n';
+    std::vector<std::vector<int>> nested{{1, 2}, {}, {3}, {4, 5, 6}};
+    auto flat = nested | views::join;
+    std::cout << ranges::distance(flat) << ' ' << ranges::count_if(flat, [](int x) { return x % 2; }) << '\n';
+    std::vector<int> v{5, 2, 8, 1};
+    auto [mn, mx] = ranges::minmax(v);
+    std::cout << mn << mx << ' ' << (ranges::find(v, 8) - v.begin()) << ' ' << std::boolalpha << ranges::any_of(v, [](int x) { return x > 7; }) << '\n';
+    std::vector<int> copy(v.size());
+    ranges::partial_sort_copy(v, copy);
+    ranges::copy(copy | views::reverse, v.begin());
+    for (int x : v) std::cout << x << ' ';
+    for (int x : views::iota(0, 3) | views::transform([&](int i) { return v[i] * 10; })) std::cout << x << ' ';
+    std::cout << '\n';
+}

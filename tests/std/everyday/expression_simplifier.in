@@ -1,0 +1,88 @@
+#include <iostream>
+#include <memory>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+struct Expr;
+using E = std::shared_ptr<const Expr>;
+struct Num { double v; };
+struct Var { std::string name; };
+struct Add { E a, b; };
+struct Mul { E a, b; };
+struct Pow { E base; int n; };
+struct Expr {
+    std::variant<Num, Var, Add, Mul, Pow> node;
+    template <typename T>
+    const T* as() const { return std::get_if<T>(&node); }
+};
+
+template <class... Fs> struct match : Fs... { using Fs::operator()...; };
+
+E num(double v) { return std::make_shared<Expr>(Expr{Num{v}}); }
+E var(std::string s) { return std::make_shared<Expr>(Expr{Var{std::move(s)}}); }
+bool isNum(const E& e, double v) { auto n = e->as<Num>(); return n && n->v == v; }
+
+E operator+(E a, E b) {
+    if (isNum(a, 0)) return b;
+    if (isNum(b, 0)) return a;
+    if (auto x = a->as<Num>(), y = b->as<Num>(); x && y) return num(x->v + y->v);
+    return std::make_shared<Expr>(Expr{Add{std::move(a), std::move(b)}});
+}
+E operator*(E a, E b) {
+    if (isNum(a, 0) || isNum(b, 0)) return num(0);
+    if (isNum(a, 1)) return b;
+    if (isNum(b, 1)) return a;
+    if (auto x = a->as<Num>(), y = b->as<Num>(); x && y) return num(x->v * y->v);
+    if (b->as<Num>()) std::swap(a, b);
+    return std::make_shared<Expr>(Expr{Mul{a, b}});
+}
+E pow(E b, int n) {
+    if (n == 0) return num(1);
+    if (n == 1) return b;
+    return std::make_shared<Expr>(Expr{Pow{b, n}});
+}
+
+E derive(const E& e, const std::string& x) {
+    return std::visit(match{
+        [](const Num&) { return num(0); },
+        [&](const Var& v) { return num(v.name == x ? 1 : 0); },
+        [&](const Add& s) { return derive(s.a, x) + derive(s.b, x); },
+        [&](const Mul& m) { return derive(m.a, x) * m.b + m.a * derive(m.b, x); },
+        [&](const Pow& p) { return num(p.n) * pow(p.base, p.n - 1) * derive(p.base, x); },
+    }, e->node);
+}
+
+std::string show(const E& e, int prec = 0) {
+    auto wrap = [prec](int p, std::string s) { return p < prec ? "(" + s + ")" : s; };
+    return std::visit(match{
+        [](const Num& n) { std::string s = std::to_string(n.v); s.erase(s.find_last_not_of('0') + 1); if (s.back() == '.') s.pop_back(); return s; },
+        [](const Var& v) { return v.name; },
+        [&](const Add& a) { return wrap(1, show(a.a, 1) + " + " + show(a.b, 1)); },
+        [&](const Mul& m) { return wrap(2, show(m.a, 2) + "*" + show(m.b, 2)); },
+        [&](const Pow& p) { return show(p.base, 3) + "^" + std::to_string(p.n); },
+    }, e->node);
+}
+
+double eval(const E& e, double x) {
+    struct {
+        double x;
+        double operator()(const Num& n) const { return n.v; }
+        double operator()(const Var&) const { return x; }
+        double operator()(const Add& a) const { return eval(a.a, x) + eval(a.b, x); }
+        double operator()(const Mul& m) const { return eval(m.a, x) * eval(m.b, x); }
+        double operator()(const Pow& p) const { double r = 1, b = eval(p.base, x); for (int i = 0; i < p.n; ++i) r *= b; return r; }
+    } v{x};
+    return std::visit(v, e->node);
+}
+
+int main() {
+    E x = var("x");
+    std::vector<E> fs{num(3) * pow(x, 2) + x * num(2) + num(1), pow(x + num(1), 3), x * (x + num(4)), num(2) * num(3.5), var("y") * x};
+    for (const E& f : fs) {
+        E d = derive(f, "x");
+        std::cout << show(f) << "  ->  " << show(d) << "  @2: " << eval(f, 2) << ", " << eval(d, 2) << '\n';
+    }
+    std::cout << show(derive(derive(fs[0], "x"), "x")) << '\n';
+}

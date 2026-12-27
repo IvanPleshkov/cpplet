@@ -1,0 +1,1 @@
+no issue yet: a local constexpr object without an initializer is not constructed in a static_assert

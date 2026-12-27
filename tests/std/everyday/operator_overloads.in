@@ -1,0 +1,83 @@
+#include <cmath>
+#include <iostream>
+#include <map>
+#include <string>
+
+class Vec3 {
+public:
+    double x{}, y{}, z{};
+    Vec3() = default;
+    Vec3(double a, double b, double c) : x(a), y(b), z(c) {}
+    double& operator[](int i) { return i == 0 ? x : i == 1 ? y : z; }
+    double operator[](int i) const { return const_cast<Vec3&>(*this)[i]; }
+    Vec3 operator-() const { return {-x, -y, -z}; }
+    Vec3& operator+=(const Vec3& o) { x += o.x; y += o.y; z += o.z; return *this; }
+    Vec3& operator*=(double k) { x *= k; y *= k; z *= k; return *this; }
+    double operator*(const Vec3& o) const { return x * o.x + y * o.y + z * o.z; }
+    Vec3 operator%(const Vec3& o) const { return {y * o.z - z * o.y, z * o.x - x * o.z, x * o.y - y * o.x}; }
+    bool operator!() const { return x == 0 && y == 0 && z == 0; }
+    explicit operator bool() const { return !!*this; }
+    double length() const { return std::sqrt(*this * *this); }
+};
+inline Vec3 operator+(Vec3 a, const Vec3& b) { return a += b; }
+inline Vec3 operator-(const Vec3& a, const Vec3& b) { return a + -b; }
+inline Vec3 operator*(double k, Vec3 v) { return v *= k; }
+inline Vec3 operator*(Vec3 v, double k) { return v *= k; }
+inline bool operator==(const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+std::ostream& operator<<(std::ostream& os, const Vec3& v) { return os << '(' << v.x << ", " << v.y << ", " << v.z << ')'; }
+
+class Meters {
+    double v_;
+public:
+    explicit constexpr Meters(double v) : v_(v) {}
+    constexpr double value() const { return v_; }
+    constexpr auto operator<=>(const Meters&) const = default;
+    friend constexpr Meters operator+(Meters a, Meters b) { return Meters(a.v_ + b.v_); }
+};
+constexpr Meters operator""_m(long double v) { return Meters(static_cast<double>(v)); }
+constexpr Meters operator""_km(unsigned long long v) { return Meters(v * 1000.0); }
+std::string operator""_up(const char* s, std::size_t n) {
+    std::string r(s, n);
+    for (auto& c : r) c = static_cast<char>(toupper(c));
+    return r;
+}
+
+class Table {
+    std::map<std::string, double> cells_;
+public:
+    double& operator()(const std::string& row, int col) { return cells_[row + std::to_string(col)]; }
+    Table& operator,(double) { return *this; }
+    std::size_t size() const { return cells_.size(); }
+};
+
+class Counter {
+    int n_ = 0;
+public:
+    Counter& operator++() { ++n_; return *this; }
+    Counter operator++(int) { Counter c(*this); ++n_; return c; }
+    Counter& operator--() { --n_; return *this; }
+    operator int() const { return n_; }
+    Counter* operator&() = delete;
+    Counter& operator<<=(int k) { n_ <<= k; return *this; }
+};
+
+int main() {
+    Vec3 a(1, 2, 3), b(0, 1, -1);
+    std::cout << a + b << a - b << 2 * a << a * 0.5 << '\n';
+    std::cout << a * b << ' ' << a % b << ' ' << (a % b) * a << ' ' << Vec3(3, 4, 0).length() << '\n';
+    a[1] = 9;
+    std::cout << a[1] << a.y << std::boolalpha << ' ' << !a << ' ' << !Vec3() << ' ' << (a ? "nonzero" : "zero") << (a == Vec3{1, 9, 3}) << '\n';
+    constexpr auto d = 1.5_m + 2_km;
+    std::cout << d.value() << ' ' << (d > 2_km) << ' ' << "shout"_up << '\n';
+    Table t;
+    t("a", 1) = 5;
+    t("a", 1) += 2;
+    t("b", 2);
+    std::cout << t("a", 1) << ' ' << t.size() << '\n';
+    Counter c;
+    ++c; c++;
+    int old = c++;
+    c <<= 2;
+    --c;
+    std::cout << old << ' ' << c << ' ' << c + 1 << '\n';
+}

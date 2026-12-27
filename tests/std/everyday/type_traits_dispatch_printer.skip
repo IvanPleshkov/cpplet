@@ -1,0 +1,1 @@
+no issue yet: print<std::decay_t<decltype(*it)>>(os, *it) in a function template finds no candidate

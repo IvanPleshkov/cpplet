@@ -1,0 +1,75 @@
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <utility>
+
+template <std::size_t N>
+struct FixedString {
+    char data[N]{};
+    constexpr FixedString(const char (&s)[N]) { std::copy_n(s, N, data); }
+    constexpr std::string_view view() const { return {data, N - 1}; }
+};
+
+template <FixedString Name, typename T>
+struct Field {
+    static constexpr std::string_view name = Name.view();
+    T value{};
+};
+
+template <typename... Fields>
+struct Record : Fields... {
+    template <typename F>
+    void each(F&& f) const { (f(Fields::name, static_cast<const Fields&>(*this).value), ...); }
+};
+
+template <FixedString S>
+constexpr auto operator""_rev() {
+    std::array<char, sizeof(S.data)> r{};
+    std::reverse_copy(S.data, S.data + S.view().size(), r.begin());
+    return r;
+}
+
+constexpr int parseInt(std::string_view s) {
+    int v = 0;
+    bool neg = !s.empty() && s[0] == '-';
+    for (char c : s.substr(neg)) v = v * 10 + (c - '0');
+    return neg ? -v : v;
+}
+static_assert(parseInt("-128") == -128);
+
+consteval std::size_t countVowels(std::string_view s) {
+    std::size_t n = 0;
+    for (char c : s) n += std::string_view("aeiou").find(c) != std::string_view::npos ? 1 : 0;
+    return n;
+}
+
+constexpr std::array<std::pair<std::string_view, int>, 3> kPorts{{{"http", 80}, {"https", 443}, {"ssh", 22}}};
+constexpr int port(std::string_view name) {
+    for (auto [n, p] : kPorts)
+        if (n == name) return p;
+    return -1;
+}
+
+template <int... Is>
+constexpr int sumOf = (Is + ... + 0);
+
+constexpr auto kSquares = [] {
+    std::array<int, 6> a{};
+    for (int i = 0; i < 6; ++i) a[i] = i * i;
+    return a;
+}();
+
+int main() {
+    Record<Field<"id", int>, Field<"name", std::string>> r;
+    static_cast<Field<"id", int>&>(r).value = 7;
+    static_cast<Field<"name", std::string>&>(r).value = "seven";
+    r.each([](std::string_view n, const auto& v) { std::cout << n << '=' << v << ' '; });
+    std::cout << '\n' << "drawer"_rev.data() << '\n';
+    static_assert(port("ssh") == 22);
+    std::cout << port("https") << ' ' << port("gopher") << ' ' << sumOf<1, 2, 3> << sumOf<> << '\n';
+    constexpr auto n = countVowels("compile time evaluation");
+    std::cout << n << ' ' << kSquares[5] << '\n';
+}

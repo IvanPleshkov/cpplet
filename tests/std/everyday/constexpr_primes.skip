@@ -1,0 +1,1 @@
+no issue yet: std::array<int, count<N>()> in a constexpr function template has no type where count calls an auto function template

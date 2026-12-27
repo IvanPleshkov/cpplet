@@ -1,0 +1,73 @@
+#include <cstdint>
+#include <iostream>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+template <int N> struct Fib { static constexpr long value = Fib<N - 1>::value + Fib<N - 2>::value; };
+template <> struct Fib<0> { static constexpr long value = 0; };
+template <> struct Fib<1> { static constexpr long value = 1; };
+
+template <typename... Ts> struct TypeList { static constexpr std::size_t size = sizeof...(Ts); };
+
+template <typename List> struct Front;
+template <typename H, typename... T> struct Front<TypeList<H, T...>> { using type = H; };
+
+template <typename List, typename T> struct PushBack;
+template <typename... Ts, typename T> struct PushBack<TypeList<Ts...>, T> { using type = TypeList<Ts..., T>; };
+
+template <typename List> struct Reverse;
+template <> struct Reverse<TypeList<>> { using type = TypeList<>; };
+template <typename H, typename... T> struct Reverse<TypeList<H, T...>> {
+    using type = typename PushBack<typename Reverse<TypeList<T...>>::type, H>::type;
+};
+
+template <template <typename> class Pred, typename List> struct CountIf;
+template <template <typename> class Pred, typename... Ts>
+struct CountIf<Pred, TypeList<Ts...>> : std::integral_constant<int, (0 + ... + (Pred<Ts>::value ? 1 : 0))> {};
+
+template <typename List> struct Largest;
+template <typename T> struct Largest<TypeList<T>> { using type = T; };
+template <typename A, typename B, typename... R>
+struct Largest<TypeList<A, B, R...>> : Largest<TypeList<std::conditional_t<(sizeof(A) >= sizeof(B)), A, B>, R...>> {};
+
+template <typename, typename = void> struct HasSize : std::false_type {};
+template <typename T> struct HasSize<T, std::void_t<decltype(std::declval<const T&>().size())>> : std::true_type {};
+
+template <typename T>
+std::enable_if_t<HasSize<T>::value, std::string> inspect(const T& t) { return "size " + std::to_string(t.size()); }
+template <typename T>
+std::enable_if_t<!HasSize<T>::value && std::is_pointer<T>::value, std::string> inspect(T p) { return p ? "pointer" : "null pointer"; }
+template <typename T, std::enable_if_t<std::is_arithmetic<T>::value, int> = 0>
+std::string inspect(T v) { return std::is_signed<T>::value ? "signed " + std::to_string(v) : "unsigned " + std::to_string(v); }
+
+template <typename T> constexpr const char* typeName() {
+    if constexpr (std::is_same_v<T, char>) return "char";
+    else if constexpr (std::is_same_v<T, short>) return "short";
+    else if constexpr (std::is_same_v<T, double>) return "double";
+    else if constexpr (std::is_same_v<T, int>) return "int";
+    else return "?";
+}
+
+template <typename... Ts> void printTypes(TypeList<Ts...>) {
+    const char* names[] = {typeName<Ts>()...};
+    for (auto n : names) std::cout << n << ' ';
+    std::cout << '\n';
+}
+
+template <typename T> struct Rank : std::integral_constant<int, 0> {};
+template <typename T, std::size_t N> struct Rank<T[N]> : std::integral_constant<int, 1 + Rank<T>::value> {};
+
+int main() {
+    std::cout << Fib<40>::value << '\n';
+    using L = TypeList<char, double, int, short>;
+    printTypes(L{});
+    printTypes(Reverse<L>::type{});
+    static_assert(std::is_same_v<Front<L>::type, char>);
+    static_assert(std::is_same_v<Largest<L>::type, double>);
+    std::cout << L::size << CountIf<std::is_integral, L>::value << CountIf<std::is_floating_point, L>::value << '\n';
+    int x = 1;
+    std::cout << inspect(std::vector<int>(3)) << ", " << inspect(std::string("ab")) << ", " << inspect(&x) << ", " << inspect(static_cast<int*>(nullptr)) << ", "
+              << inspect(-4) << ", " << inspect(std::uint16_t{9}) << '\n';
+    std::cout << Rank<int[2][3][4]>::value << Rank<int>::value << '\n';
+}

@@ -1,0 +1,89 @@
+#include <array>
+#include <iostream>
+#include <list>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace pp {
+template <typename T, typename = void> struct is_range : std::false_type {};
+template <typename T> struct is_range<T, std::void_t<decltype(std::begin(std::declval<T&>())), decltype(std::end(std::declval<T&>()))>> : std::true_type {};
+template <typename T, typename = void> struct is_map : std::false_type {};
+template <typename T> struct is_map<T, std::void_t<typename T::mapped_type>> : std::true_type {};
+template <typename T> struct is_tuple : std::false_type {};
+template <typename... T> struct is_tuple<std::tuple<T...>> : std::true_type {};
+template <typename A, typename B> struct is_tuple<std::pair<A, B>> : std::true_type {};
+template <typename T> struct is_optional : std::false_type {};
+template <typename T> struct is_optional<std::optional<T>> : std::true_type {};
+template <typename T> struct is_variant : std::false_type {};
+template <typename... T> struct is_variant<std::variant<T...>> : std::true_type {};
+template <typename T> struct is_smart : std::false_type {};
+template <typename T> struct is_smart<std::unique_ptr<T>> : std::true_type {};
+template <typename T> struct is_smart<std::shared_ptr<T>> : std::true_type {};
+
+template <typename T>
+void print(std::ostream& os, const T& v) {
+    if constexpr (std::is_same_v<T, bool>) os << (v ? "true" : "false");
+    else if constexpr (std::is_same_v<T, char>) os << '\'' << v << '\'';
+    else if constexpr (std::is_enum_v<T>) os << "enum#" << static_cast<std::underlying_type_t<T>>(v);
+    else if constexpr (std::is_arithmetic_v<T>) os << v;
+    else if constexpr (std::is_convertible_v<const T&, std::string_view>) os << '"' << std::string_view(v) << '"';
+    else if constexpr (is_map<T>::value) {
+        os << '{';
+        bool first = true;
+        for (const auto& [k, x] : v) {
+            if (!first) os << ", ";
+            first = false;
+            print(os, k);
+            os << ": ";
+            print(os, x);
+        }
+        os << '}';
+    } else if constexpr (is_range<const T>::value) {
+        os << '[';
+        for (auto it = std::begin(v); it != std::end(v); ++it) {
+            if (it != std::begin(v)) os << ", ";
+            print<std::decay_t<decltype(*it)>>(os, *it);
+        }
+        os << ']';
+    } else if constexpr (is_tuple<T>::value) {
+        os << '(';
+        std::apply([&](const auto&... x) { std::size_t i = 0; ((os << (i++ ? ", " : ""), print(os, x)), ...); }, v);
+        os << ')';
+    } else if constexpr (is_optional<T>::value) {
+        if (v) { os << "some "; print(os, *v); } else os << "none";
+    } else if constexpr (is_variant<T>::value) {
+        std::visit([&](const auto& x) { os << '<' << v.index() << '>'; print(os, x); }, v);
+    } else if constexpr (is_smart<T>::value || std::is_pointer_v<T>) {
+        if (v) { os << '&'; print(os, *v); } else os << "null";
+    } else {
+        static_assert(!sizeof(T), "do not know how to print this");
+    }
+}
+template <typename... T>
+void println(const T&... v) {
+    ((print(std::cout, v), std::cout << ' '), ...);
+    std::cout << '\n';
+}
+}  // namespace pp
+
+enum class Mode : unsigned char { Fast = 3 };
+
+int main() {
+    pp::println(1, 2.5, true, 'x', "literal", std::string("str"), Mode::Fast);
+    pp::println(std::vector<int>{1, 2}, std::list<std::string>{"a"}, std::set<char>{'z', 'y'}, std::array<bool, 2>{true, false});
+    pp::println(std::map<std::string, std::vector<int>>{{"k", {1}}, {"m", {}}}, std::make_pair(1, "two"), std::tuple<int, std::optional<char>>{7, 'q'});
+    int raw[] = {4, 5, 6};
+    int n = 9;
+    int* p = &n;
+    pp::println(raw, p, static_cast<int*>(nullptr), std::make_unique<double>(1.5), std::shared_ptr<int>());
+    std::variant<int, std::string, std::vector<bool>> v = std::vector<bool>{true};
+    pp::println(v, std::optional<int>(), std::optional<std::pair<int, int>>({1, 2}));
+}
