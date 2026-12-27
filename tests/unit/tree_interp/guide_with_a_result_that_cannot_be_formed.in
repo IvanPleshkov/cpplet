@@ -1,0 +1,61 @@
+// [temp.deduct.general]/8 for a deduction guide: `Split(R&&, P&&) -> Split<all_t<R>, all_t<P>>` is no candidate where
+// `all_t<int>` cannot be formed, whether the alias is constrained or the function object behind it is. It was
+// chosen, and `std::ranges::split_view(v, 0)` had no constructor.
+template<class T> concept box = requires(T& t) { typename T::item; };
+struct Box { using item = int; int v = 0; };
+template<class T> struct noref { using type = T; };
+template<class T> struct noref<T&> { using type = T; };
+template<class T> concept rbox = box<typename noref<T>::type>;
+template<class R> using item_t = typename noref<R>::type::item;
+template<class T> T&& decl();
+namespace views {
+struct AllFn {
+    template<rbox T> constexpr auto operator()(T&&) const { return typename noref<T>::type(); }
+};
+inline constexpr AllFn all{};
+template<rbox R> using all_t = decltype(views::all(decl<R>()));
+template<class R> using any_t = decltype(views::all(decl<R>()));
+}
+template<class T> struct Single { T t; };
+template<class V, class P> struct Split {
+    int which;
+    Split(V, P) : which(1) {}
+    template<rbox R> Split(R&&, item_t<R>) : which(2) {}
+};
+template<class R, class P> Split(R&&, P&&) -> Split<views::all_t<R>, views::all_t<P>>;
+template<rbox R> Split(R&&, item_t<R>) -> Split<views::all_t<R>, Single<item_t<R>>>;
+
+template<class V, class P> struct Cut {
+    int which;
+    Cut(V, P) : which(1) {}
+    template<rbox R> Cut(R&&, item_t<R>) : which(2) {}
+};
+template<class R, class P> Cut(R&&, P&&) -> Cut<views::any_t<R>, views::any_t<P>>;
+template<rbox R> Cut(R&&, item_t<R>) -> Cut<views::any_t<R>, Single<item_t<R>>>;
+
+// A parameter of the guide that cannot be formed.
+template<class T> struct W {
+    int which;
+    template<class U> W(U, typename U::item) : which(3) {}
+    W(int, long) : which(4) {}
+};
+template<class T> W(T, typename T::item) -> W<T>;
+template<class T> W(T, long) -> W<T*>;
+
+template<class A, class B> inline constexpr bool same = false;
+template<class A> inline constexpr bool same<A, A> = true;
+
+int main() {
+    Box b;
+    Split s(b, 0);
+    if (s.which != 2 || !same<decltype(s), Split<Box, Single<int>>>) return 50;
+    Split two(b, b);
+    if (two.which != 1 || !same<decltype(two), Split<Box, Box>>) return 51;
+    Cut c(b, 0);
+    if (c.which != 2 || !same<decltype(c), Cut<Box, Single<int>>>) return 52;
+    W w(b, 0);
+    if (w.which != 3 || !same<decltype(w), W<Box>>) return 53;
+    W i(1, 0);
+    if (i.which != 4 || !same<decltype(i), W<int*>>) return 54;
+    return 42;
+}

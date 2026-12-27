@@ -7,6 +7,7 @@
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
+#include "semantics/fold_variable_templates.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
@@ -890,6 +891,14 @@ NodePtr try_apply_guide(SymbolTable& st,
             && !evaluate_constraint(*child->children[0], mapping, pack_mapping,
                                      st, scope).satisfied) return nullptr;
     }
+    // [temp.deduct.general]/8: what the guide itself writes must be formed, in its parameters and in
+    // its result — `split_view(R&&, P&&) -> split_view<all_t<R>, all_t<P>>` is none for `P = int`.
+    for (const auto& slot : gparams.children) {
+        const Node* param = slot ? guide_param_type(*slot) : nullptr;
+        if (param && !slot->is_pack && type_provably_ill_formed_under(*param, mapping, pack_mapping, st, scope))
+            return nullptr;
+    }
+    if (type_provably_ill_formed_under(result_tid, mapping, pack_mapping, st, scope)) return nullptr;
     SubstitutionResult sr = substitute(result_tid, mapping, pack_mapping, st.target_info());
     if (!sr.ok || !sr.tree) return nullptr;
     // [temp.deduct]/8 — a substitution failure in the guide's signature
