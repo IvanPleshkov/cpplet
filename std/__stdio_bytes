@@ -1,0 +1,40 @@
+#pragma once
+
+// The standard streams of the host, which <iostream> and <cstdio> share: what `cin` looked at
+// and left is what `getchar` reads next and the other way round ([ios.members.static]/1,
+// `sync_with_stdio`), and after `freopen("in.txt", "r", stdin)` both read the file.
+
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+extern "C" void __cpplet_write_stderr(const char* bytes, long count);
+extern "C" int __cpplet_read_stdin_byte();
+
+namespace std::__stdio_bytes {
+
+// Set by `freopen`: what stands for the stream of the host.
+inline int (*other_input)() = nullptr;
+inline bool (*other_output)(int which, const char* bytes, long count) = nullptr;
+// The character `cin` has in its get area, taken from there; -1 without one.
+inline int (*left_by_cin)() = nullptr;
+// The characters put back, the last one first.
+inline char pushed[8];
+inline int pushed_count = 0;
+
+inline int read_byte() {
+    if (pushed_count != 0) return static_cast<unsigned char>(pushed[--pushed_count]);
+    const int c = left_by_cin ? left_by_cin() : -1;
+    return c >= 0 ? c : other_input ? other_input() : __cpplet_read_stdin_byte();
+}
+inline bool put_back(char c) {
+    if (pushed_count == 8) return false;
+    pushed[pushed_count++] = c;
+    return true;
+}
+// `which`: 1 is stdout, 2 is stderr.
+inline bool write(int which, const char* bytes, long count) {
+    if (other_output) return other_output(which, bytes, count);
+    if (which == 1) __cpplet_write_stdout(bytes, count);
+    else __cpplet_write_stderr(bytes, count);
+    return true;
+}
+
+}  // namespace std::__stdio_bytes

@@ -1,0 +1,70 @@
+// `ungetc`, `fscanf` on a stream, `tmpfile`, `tmpnam` and `freopen`, whose stdin and stdout
+// `std::cin` and `std::cout` follow: what one of them looked at and left is what the other
+// one reads next (g++ and glibc agree about every check).
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <string>
+
+int main() {
+    std::FILE* f = std::tmpfile();
+    if (!f) return 50;
+    std::fputs("12 abc 3.5\n-7x", f);
+    std::rewind(f);
+    int n = 0;
+    char w[8];
+    double d = 0;
+    if (std::fscanf(f, "%d", &n) != 1 || n != 12) return 51;
+    // The character that ended the number is still there.
+    if (std::ftell(f) != 2 || std::fgetc(f) != ' ') return 52;
+    if (std::fscanf(f, "%7s%lf", w, &d) != 2 || std::strcmp(w, "abc") != 0 || d != 3.5) return 53;
+    if (std::fscanf(f, "%d", &n) != 1 || n != -7) return 54;
+    if (std::fscanf(f, "%d", &n) != 0 || std::fgetc(f) != 'x') return 55;
+    if (std::fscanf(f, "%d", &n) != EOF || !std::feof(f)) return 56;
+
+    // A character put back is read again; the end-of-file indicator is off.
+    if (std::ungetc('Q', f) != 'Q' || std::feof(f)) return 57;
+    if (std::fgetc(f) != 'Q' || std::feof(f) || std::fgetc(f) != EOF || !std::feof(f)) return 58;
+    if (std::ungetc(EOF, f) != EOF) return 59;
+    std::rewind(f);
+    if (std::fgetc(f) != '1' || std::ungetc('9', f) != '9' || std::ftell(f) != 0) return 60;
+    char b[4] = {};
+    if (std::fread(b, 1, 3, f) != 3 || std::strcmp(b, "92 ") != 0) return 61;
+    // A new position forgets it.
+    if (std::ungetc('z', f) != 'z' || std::fseek(f, 0, SEEK_SET) != 0 || std::fgetc(f) != '1') return 62;
+    std::fclose(f);
+
+    char name[L_tmpnam];
+    if (std::tmpnam(name) != name || std::fopen(name, "r")) return 63;
+    f = std::fopen(name, "w");
+    if (!f) return 64;
+    std::fputs("5\nthe rest of it\n6 7\nword c\nlast", f);
+    std::fclose(f);
+
+    if (std::freopen(name, "r", stdin) != stdin) return 65;
+    std::string line;
+    if (std::scanf("%d", &n) != 1 || n != 5) return 66;
+    if (!std::getline(std::cin, line) || !line.empty()) return 67;
+    if (!std::getline(std::cin, line) || line != "the rest of it") return 68;
+    if (!(std::cin >> n) || n != 6 || std::getchar() != ' ') return 69;
+    if (std::scanf("%d ", &n) != 1 || n != 7) return 70;
+    if (std::cin.peek() != 'w' || std::scanf("%7s", w) != 1 || std::strcmp(w, "word") != 0) return 71;
+    char c = 0;
+    if (!(std::cin >> c) || c != 'c') return 72;
+    if (std::ungetc('!', stdin) != '!' || std::cin.get() != '!') return 73;
+    if (!(std::cin >> line) || line != "last" || std::getchar() != EOF || !std::feof(stdin)) return 74;
+
+    if (std::freopen(name, "w", stdout) != stdout) return 75;
+    std::cout << "one ";
+    std::printf("two ");
+    std::cout << 3 << std::endl;
+    std::puts("four");
+    std::fclose(stdout);
+    f = std::fopen(name, "r");
+    char all[32] = {};
+    if (std::fread(all, 1, 31, f) != 15 || std::strcmp(all, "one two 3\nfour\n") != 0) return 76;
+    std::fclose(f);
+    if (std::remove(name) != 0) return 77;
+    if (std::freopen("/no/such/directory/file", "r", stdin) != nullptr) return 78;
+    return 42;
+}

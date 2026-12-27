@@ -1,0 +1,54 @@
+// The scanf family (no text is beyond a `long` of 32 bits): every line of the expected output is glibc's (tested with g++ 13).
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+
+static int line;
+static void ints(const char* text, const char* format) {
+    int a = -7, b = -7, c = -7;
+    const int r = std::sscanf(text, format, &a, &b, &c);
+    std::printf("%d %d: %d %d %d\n", ++line, r, a, b, c);
+}
+static void number(const char* text, const char* format) {
+    double d = -7;
+    int n = -1;
+    const int r = std::sscanf(text, format, &d, &n);
+    std::printf("%d %d: %.17g %d\n", ++line, r, d, n);
+}
+static void words(const char* text, const char* format) {
+    char a[16] = "###############", b[16] = "###############";
+    const int r = std::sscanf(text, format, a, b);
+    std::printf("%d %d: <%.15s> <%.15s>\n", ++line, r, a, b);
+}
+
+int main() {
+    const char* const texts[] = {"42", "  -17 rest", "+5", "-", "", "  ", "0x1F", "0x", "077", "09", "1 2 3", "12:34:56",
+                                 "x=7;", "123456", "ff", "50%", "7,8"};
+    const char* const formats[] = {"%d%d%d", "%i", "%x", "%o", "%2d%1d", "%*d%d", "%d:%d:%d", "x=%d;%n", "%d%%%n", " %d , %d", "%u%n"};
+    for (const char* t : texts) for (const char* f : formats) ints(t, f);
+    const char* const reals[] = {"1.5", "-.5", ".", "1.", "1e5x", "1e", "1e+x", "inf", "-infinity", "infin", "nanx", "na",
+                                 "0x1.8p3", "0x", "1e400", "3.14159265358979323846", "0.1abc", ""};
+    for (const char* t : reals) { number(t, "%lf%n"); number(t, "%3lf%n"); }
+    const char* const lines[] = {"hello world", "  hello", "a,b", "abc123", "]x]", "a-b", "", "one\ttwo\n"};
+    const char* const sets[] = {"%s%s", "%3s%s", "%5c", "%[a-z]%[0-9]", "%[^,],%s", "%[]x]", "%[^]]", "%[a-]%s", "%*s%s", " %c%c", "%2[a-z]%*[a-z]%s"};
+    for (const char* t : lines) for (const char* f : sets) words(t, f);
+
+    // Every length writes its own width and nothing beyond.
+    struct { signed char c; signed char after_c; short s; short after_s; long l; long long q; size_t z; float f; long double e; } v{1, 2, 3, 4, 5, 6, 7, 8, 9};
+    int r = std::sscanf("300 70000 -5 9223372036854775807 12 2.5 0.25", "%hhd %hd %ld %lld %zu %f %Lf", &v.c, &v.s, &v.l, &v.q, &v.z, &v.f, &v.e);
+    std::printf("%d: %d %d %d %d %ld %lld %zu %g %Lg\n", r, v.c, v.after_c, v.s, v.after_s, v.l, v.q, v.z, v.f, v.e);
+    unsigned long long u = 0;
+    long long q = 0;
+    r = std::sscanf("99999999999999999999 -99999999999999999999", "%llu %lld", &u, &q);
+    std::printf("%d: %llu %lld\n", r, u, q);
+    int x = 5;
+    void *p = nullptr, *back = &x;
+    char text[40];
+    std::sprintf(text, "%p", back);
+    r = std::sscanf(text, "%p", &p);
+    std::printf("%d %d\n", r, p == back);
+    wchar_t w[8];
+    r = std::sscanf("wide text", "%ls", w);
+    std::printf("%d %d\n", r, std::wcscmp(w, L"wide"));
+    return 42;
+}

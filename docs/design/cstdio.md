@@ -1,6 +1,6 @@
-# `<cstdio>`: formatted output and C variadic functions
+# `<cstdio>`: formatted input and output and C variadic functions
 
-One formatting engine in plain C++ in std/cstdio, no algorithm for floating numbers of its own, and nothing about
+One formatting and one scanning engine in plain C++ in std/cstdio, no algorithm for floating numbers of its own, and nothing about
 `printf` in either backend. Issues: #2197 (the printf family), #2561 (`va_start` and `va_arg`).
 
 ## Variadic functions (src/ir/c_varargs.cpp, std/cstdarg)
@@ -36,4 +36,19 @@ given, which is what `snprintf` returns.
   conversion is copied, a format that ends inside a conversion is an error (-1).
 
 The names are in `std` and, by using-declarations, in the global namespace (as in every implementation), so `<stdio.h>`
-no longer needs a `using namespace std;`. Not covered: positional arguments (`%1$d`), `freopen`.
+no longer needs a `using namespace std;`. Not covered: positional arguments (`%1$d`).
+
+## Input (std/cstdio, `__cstdio_detail::vscan`)
+
+`vscan(source&, const char* format, va_list)` is the only reader of a scanf format. A `source` is a stream or a string; it
+looks one character ahead, and what no conversion takes goes back to the stream as by `ungetc`.
+
+- Conversions: `d i u o x X p`, `a e f g` and their capitals, `c s [set] n %`; `*`, a width, lengths `hh h l ll j z t L`;
+  `%lc`, `%ls` and `%l[` for ASCII. An integer saturates at `long` (`long long` with `ll`), as `strtol` does, and is then cut
+  to the type; a floating number is collected (at most 1100 characters) and converted by the host's `strtod`.
+- What C calls a matching failure and glibc a number is a number: `0x` is 0 for `%x`, `1e+` is 1 for `%f`. 2950 pairs of a
+  text and a format give glibc's answer but for `0x.` (glibc: 0). Not covered: `%m`.
+
+`ungetc` keeps up to 32 characters of all files and 8 of stdin. std/__stdio_bytes is what `<cstdio>` and `<iostream>`
+share: the bytes of stdin that one of them looked at, and the files that `freopen` puts in the place of stdin, stdout and
+stderr. `freopen` of another stream returns another object than its argument.

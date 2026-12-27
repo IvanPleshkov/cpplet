@@ -7,14 +7,14 @@
 #include "cstring"
 #include "cerrno"
 #include "__cpplet_host"
+#include "__stdio_bytes"
 
-// The standard streams of the host (std/iostream declares them too).
-extern "C" void __cpplet_write_stdout(const char* bytes, long count);
-extern "C" void __cpplet_write_stderr(const char* bytes, long count);
-extern "C" int __cpplet_read_stdin_byte();
 // The correctly rounded text of a floating number (std/cstdlib describes it).
 extern "C" long long __cpplet_format_double(double v, int conv, int prec, int flags, char* out, long long cap);
 extern "C" long long __cpplet_format_long_double(long double v, int conv, int prec, int flags, char* out, long long cap);
+extern "C" long long __cpplet_clock_now(int of_the_day);
+extern "C" double __cpplet_parse_double(const char* text, long long len, int kind, long long* result);
+extern "C" long double __cpplet_parse_long_double(const char* text, long long len, long long* result);
 
 namespace std {
 
@@ -50,6 +50,54 @@ namespace __cstdio_detail {
 inline FILE* failed[256];
 inline bool stdin_at_end = false;
 
+// What `ungetc` put back into a file (C 7.21.7.10), the last one last; that of stdin is in std/__stdio_bytes.
+struct pushed_byte { FILE* file; char byte; };
+inline pushed_byte pushed[32];
+inline int pushed_count = 0;
+
+inline bool put_back(FILE* f, char c) {
+    if (f == stdin) return __stdio_bytes::put_back(c);
+    if (pushed_count == 32) return false;
+    pushed[pushed_count++] = {f, c};
+    return true;
+}
+// The last one of `f`, which is no longer there; -1 without one.
+inline int take_pushed(FILE* f) {
+    for (int i = pushed_count; i-- > 0;) {
+        if (pushed[i].file != f) continue;
+        const int c = static_cast<unsigned char>(pushed[i].byte);
+        for (--pushed_count; i < pushed_count; ++i) pushed[i] = pushed[i + 1];
+        return c;
+    }
+    return -1;
+}
+inline int pushed_of(FILE* f) {
+    int n = 0;
+    for (int i = 0; i < pushed_count; ++i) n += pushed[i].file == f;
+    return n;
+}
+inline void forget_pushed(FILE* f) {
+    while (take_pushed(f) >= 0) {}
+}
+
+// `freopen` of a standard stream: the file that stands for it, null when it did not open.
+struct replacement { bool on; FILE* file; };
+inline replacement replaced[3];
+
+inline int read_replaced() {
+    char c;
+    return replaced[0].file && __cpplet_fs_file_read(replaced[0].file, &c, 1) == 1 ? static_cast<unsigned char>(c) : -1;
+}
+inline bool write_replaced(int which, const char* p, long n) {
+    if (replaced[which].on)
+        return replaced[which].file && __cpplet_fs_file_write(replaced[which].file, p, static_cast<size_t>(n)) == n;
+    if (which == 1) __cpplet_write_stdout(p, n);
+    else __cpplet_write_stderr(p, n);
+    return true;
+}
+// 0, 1, 2 for the standard streams, else 3.
+inline int standard(FILE* f) { return f == stdin ? 0 : f == stdout ? 1 : f == stderr ? 2 : 3; }
+
 inline bool is_failed(FILE* f) {
     for (FILE* e : failed) if (e == f) return true;
     return false;
@@ -74,23 +122,22 @@ inline size_t length(const char* s) {
 // Bytes written: all of them, or fewer with the error indicator set.
 inline size_t write(FILE* f, const char* p, size_t n) {
     if (n == 0) return 0;
-    if (f == stdout) {
-        __cpplet_write_stdout(p, static_cast<long>(n));
-        return n;
-    }
-    if (f == stderr) {
-        __cpplet_write_stderr(p, static_cast<long>(n));
-        return n;
-    }
-    if (f != stdin && __cpplet_fs_file_write(f, p, n) == static_cast<ptrdiff_t>(n)) return n;
+    if (f == stdout || f == stderr) {
+        if (__stdio_bytes::write(f == stdout ? 1 : 2, p, static_cast<long>(n))) return n;
+    } else if (f != stdin && __cpplet_fs_file_write(f, p, n) == static_cast<ptrdiff_t>(n)) return n;
     set_failed(f);
     return 0;
 }
 inline size_t read(FILE* f, char* p, size_t n) {
     size_t done = 0;
+    while (pushed_count != 0 && done < n) {
+        const int c = take_pushed(f);
+        if (c < 0) break;
+        p[done++] = static_cast<char>(c);
+    }
     while (done < n) {
         if (f == stdin) {
-            const int c = stdin_at_end ? -1 : __cpplet_read_stdin_byte();
+            const int c = stdin_at_end ? -1 : __stdio_bytes::read_byte();
             if (c < 0) {
                 stdin_at_end = true;
                 break;
@@ -420,6 +467,246 @@ inline int vformat(sink& out, const char* f, va_list ap) {
         }
     }
 }
+
+// Formatted input. Where it comes from: a stream, or a string that ends with its null character. The
+// character that no conversion takes stays there.
+struct source {
+    FILE* file;
+    const char* text;
+    int next = -2;          // the character looked at; -1 at the end, -2 before a look
+    long long taken = 0;
+
+    int peek() {
+        if (next == -2) {
+            char c;
+            if (file) next = __cstdio_detail::read(file, &c, 1) == 1 ? static_cast<unsigned char>(c) : -1;
+            else next = *text ? static_cast<unsigned char>(*text++) : -1;
+        }
+        return next;
+    }
+    void take() {
+        next = -2;
+        ++taken;
+    }
+    void leave() {
+        if (file && next >= 0) __cstdio_detail::put_back(file, static_cast<char>(next));
+    }
+    void skip_spaces() {
+        while (is_space(peek())) take();
+    }
+    static bool is_space(int c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+};
+
+inline int digit_value(int c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
+}
+// What C calls a matching failure and glibc a number is a number: `0x` is 0, `1e+` is 1.
+// The integer of at most `width` characters, as `strtol` reads it (`base` 0: the prefix tells);
+// `limit` is the largest value of the signed type, 0 for an unsigned one. False: there is none.
+inline bool scan_integer(source& in, int width, int base, unsigned long long limit, unsigned long long most,
+                         unsigned long long& value) {
+    bool negative = false, any = false, over = false;
+    value = 0;
+    if (in.peek() == '-' || in.peek() == '+') {
+        negative = in.peek() == '-';
+        in.take();
+        --width;
+    }
+    if (width > 0 && in.peek() == '0') {
+        any = true;
+        in.take();
+        --width;
+        if (width > 0 && (base == 0 || base == 16) && (in.peek() == 'x' || in.peek() == 'X')) {
+            in.take();
+            --width;
+            base = 16;
+        } else if (base == 0) {
+            base = 8;
+        }
+    }
+    if (base == 0) base = 10;
+    for (; width > 0 && digit_value(in.peek()) < base; --width) {
+        const unsigned long long d = static_cast<unsigned long long>(digit_value(in.peek()));
+        if (value > (most - d) / static_cast<unsigned>(base)) over = true;
+        value = value * static_cast<unsigned>(base) + d;
+        any = true;
+        in.take();
+    }
+    if (!any) return false;
+    if (limit != 0) {
+        if (over || value > limit + (negative ? 1 : 0)) value = limit + (negative ? 1 : 0);
+    } else if (over) {
+        value = most;
+        return true;
+    }
+    if (negative) value = 0 - value;
+    return true;
+}
+// The characters of a floating number, at most `width` and `room`, into `to`: how many, 0 when there is none.
+inline int scan_floating(source& in, int width, char* to, int room) {
+    int n = 0;
+    if (width > room) width = room;
+    const auto put = [&] {
+        to[n++] = static_cast<char>(in.peek());
+        in.take();
+    };
+    const auto is = [&](char lower) { return n < width && (in.peek() | 0x20) == lower; };
+    const auto word = [&](const char* rest) {
+        for (; *rest; ++rest) {
+            if (!is(*rest)) return false;
+            put();
+        }
+        return true;
+    };
+    if (in.peek() == '-' || in.peek() == '+') put();
+    if (is('n')) return word("nan") ? n : 0;
+    if (is('i')) return word("inf") && (!is('i') || word("inity")) ? n : 0;
+    int base = 10;
+    bool any = false, point = false;
+    if (n < width && in.peek() == '0') {
+        put();
+        any = true;
+        if (is('x')) {
+            put();
+            base = 16;
+            any = false;
+        }
+    }
+    while (n < width) {
+        const int c = in.peek();
+        if (digit_value(c) < base) any = true;
+        else if (c == '.' && !point) point = true;
+        else break;
+        put();
+    }
+    if (!any) return 0;
+    if (is(base == 16 ? 'p' : 'e')) {
+        put();
+        if (n < width && (in.peek() == '-' || in.peek() == '+')) put();
+        while (n < width && digit_value(in.peek()) < 10) put();
+    }
+    return n;
+}
+// `C` is `wchar_t` for %lc, %ls and %l[: ASCII is all the "C" locale has.
+template <class C>
+inline bool scan_text(source& in, int width, char conv, const bool* set, C* to) {
+    int n = 0;
+    for (; n < width; ++n) {
+        const int c = in.peek();
+        if (c < 0 || (conv == 's' && source::is_space(c)) || (conv == '[' && !set[c])) break;
+        if (to) *to++ = static_cast<C>(c);
+        in.take();
+    }
+    if (to && conv != 'c' && n != 0) *to = C();
+    return n != 0;
+}
+inline void store_integer(va_list& ap, char length, unsigned long long v) {
+    switch (length) {
+        case 'H': *va_arg(ap, unsigned char*) = static_cast<unsigned char>(v); break;
+        case 'h': *va_arg(ap, unsigned short*) = static_cast<unsigned short>(v); break;
+        case 'l': *va_arg(ap, unsigned long*) = static_cast<unsigned long>(v); break;
+        case 'z': case 't': *va_arg(ap, size_t*) = static_cast<size_t>(v); break;
+        case 'q': case 'j': case 'L': *va_arg(ap, unsigned long long*) = v; break;
+        default: *va_arg(ap, unsigned*) = static_cast<unsigned>(v);
+    }
+}
+// The number of arguments that got a value, -1 when the input ended before the first one did (C 7.21.6.2/16).
+inline int vscan(source& in, const char* f, va_list args) {
+    va_list ap;
+    va_copy(ap, args);
+    int assigned = 0;
+    while (*f) {
+        if (source::is_space(static_cast<unsigned char>(*f))) {
+            ++f;
+            in.skip_spaces();
+            continue;
+        }
+        bool store = true;
+        int width = 0;
+        char length = 0, conv = '%';
+        if (*f != '%') {
+            conv = 0;
+        } else {
+            ++f;
+            if (*f == '*') {
+                store = false;
+                ++f;
+            }
+            if (!number(f, width)) break;
+            switch (*f) {
+                case 'h': length = f[1] == 'h' ? 'H' : 'h'; f += f[1] == 'h' ? 2 : 1; break;
+                case 'l': length = f[1] == 'l' ? 'q' : 'l'; f += f[1] == 'l' ? 2 : 1; break;
+                case 'j': case 'z': case 't': case 'L': length = *f++; break;
+            }
+            conv = *f;
+            if (!conv) break;
+        }
+        if (conv == 'n') {
+            ++f;
+            if (store) store_integer(ap, length, static_cast<unsigned long long>(in.taken));
+            continue;
+        }
+        if (conv && conv != 'c' && conv != '[') in.skip_spaces();
+        if (in.peek() < 0) return assigned == 0 ? -1 : assigned;
+        if (!conv || conv == '%') {   // the character itself
+            if (in.peek() != static_cast<unsigned char>(*f++)) break;
+            in.take();
+            continue;
+        }
+        ++f;
+        const int most = width == 0 ? __INT_MAX__ : width;
+        switch (conv) {
+            case 'd': case 'i': case 'u': case 'o': case 'x': case 'X': case 'p': {
+                if (conv == 'p') length = 'z';
+                const bool wide = length == 'q' || length == 'j' || length == 'L';
+                const unsigned long long all = wide ? ~0ull : ~0ul;
+                unsigned long long v;
+                if (!scan_integer(in, most, conv == 'd' || conv == 'u' ? 10 : conv == 'i' ? 0 : conv == 'o' ? 8 : 16,
+                                  conv == 'd' || conv == 'i' ? all >> 1 : 0, all, v)) return assigned;
+                if (store) store_integer(ap, length, v);
+                break;
+            }
+            case 'a': case 'e': case 'f': case 'g': case 'A': case 'E': case 'F': case 'G': {
+                char text[1100];
+                const int n = scan_floating(in, most, text, 1100);
+                if (n == 0) return assigned;
+                long long result[2];
+                if (!store) break;
+                if (length == 'L') *va_arg(ap, long double*) = __cpplet_parse_long_double(text, n, result);
+                else if (length == 'l') *va_arg(ap, double*) = __cpplet_parse_double(text, n, 1, result);
+                else *va_arg(ap, float*) = static_cast<float>(__cpplet_parse_double(text, n, 0, result));
+                break;
+            }
+            case 'c': case 's': case '[': {
+                bool set[256] = {};
+                if (conv == '[') {
+                    const bool outside = *f == '^';
+                    if (outside) ++f;
+                    const char* const first = f;
+                    for (; *f && (*f != ']' || f == first); ++f) {
+                        const int from = static_cast<unsigned char>(*f);
+                        int to = from;
+                        if (f[1] == '-' && f[2] && f[2] != ']') {
+                            to = static_cast<unsigned char>(f[2]);
+                            f += 2;
+                        }
+                        for (int c = from; c <= to; ++c) set[c] = true;
+                    }
+                    if (!*f++) return assigned;
+                    if (outside) for (bool& b : set) b = !b;
+                }
+                const int count = conv == 'c' && width == 0 ? 1 : most;
+                const bool ok = length == 'l' ? scan_text(in, count, conv, set, store ? va_arg(ap, wchar_t*) : nullptr)
+                                              : scan_text(in, count, conv, set, store ? va_arg(ap, char*) : nullptr);
+                if (!ok) return assigned;
+                break;
+            }
+            default: return assigned;
+        }
+        if (store) ++assigned;
+    }
+    return assigned;
+}
 }  // namespace __cstdio_detail
 
 namespace __c {
@@ -428,18 +715,45 @@ inline FILE* fopen(const char* name, const char* mode) {
     const int bits = __cstdio_detail::open_mode(mode);
     return bits ? __cpplet_fs_file_open(name, __cstdio_detail::length(name), bits) : nullptr;
 }
-FILE* freopen(const char*, const char*, FILE*) { throw 0; }
 // https://en.cppreference.com/w/cpp/io/c/fclose
 inline int fclose(FILE* f) {
+    const int which = __cstdio_detail::standard(f);
     __cstdio_detail::clear_failed(f);
-    if (f != stdin && f != stdout && f != stderr) __cpplet_fs_file_close(f);
+    __cstdio_detail::forget_pushed(f);
+    if (which == 3) {
+        __cpplet_fs_file_close(f);
+    } else if (__cstdio_detail::replaced[which].file) {
+        __cpplet_fs_file_close(__cstdio_detail::replaced[which].file);
+        __cstdio_detail::replaced[which].file = nullptr;
+    }
     return 0;
+}
+// https://en.cppreference.com/w/cpp/io/c/freopen
+// `cin` and `cout` follow stdin and stdout. The stream of a file is another object afterwards: the one that
+// is returned, not `f`. Without a name (another mode for the same file) it fails, as C allows.
+inline FILE* freopen(const char* name, const char* mode, FILE* f) {
+    const int which = __cstdio_detail::standard(f);
+    fclose(f);
+    FILE* const opened = name ? fopen(name, mode) : nullptr;
+    if (which == 3) return opened;
+    if (which == 0) {
+        __stdio_bytes::pushed_count = 0;
+        if (__stdio_bytes::left_by_cin) __stdio_bytes::left_by_cin();
+        __cstdio_detail::stdin_at_end = false;
+        __stdio_bytes::other_input = __cstdio_detail::read_replaced;
+    } else {
+        __stdio_bytes::other_output = __cstdio_detail::write_replaced;
+    }
+    __cstdio_detail::replaced[which].on = true;
+    __cstdio_detail::replaced[which].file = opened;
+    return opened ? f : nullptr;
 }
 // https://en.cppreference.com/w/cpp/io/c/fflush
 // C 7.21.5.2: 0 on success; a null stream flushes every open one. The host
 // writes the standard streams unbuffered.
 inline int fflush(FILE* f) {
-    if (f && f != stdin && f != stdout && f != stderr) __cpplet_fs_file_flush(f);
+    if (f && __cstdio_detail::standard(f) != 3) f = __cstdio_detail::replaced[__cstdio_detail::standard(f)].file;
+    if (f) __cpplet_fs_file_flush(f);
     return 0;
 }
 // The streams have no buffer of their own, whatever is asked for: what a
@@ -488,14 +802,46 @@ inline int putchar(int c) { return fputc(c, stdout); }
 inline int puts(const char* s) {
     return fputs(s, stdout) < 0 ? -1 : fputc('\n', stdout) < 0 ? -1 : 1;
 }
-int ungetc(int, FILE*) { throw 0; }
+// https://en.cppreference.com/w/cpp/io/c/ungetc
+inline int ungetc(int c, FILE* f) {
+    if (c == -1 || !__cstdio_detail::put_back(f, static_cast<char>(c))) return -1;
+    if (f == stdin) __cstdio_detail::stdin_at_end = false;
+    else if (__cpplet_fs_file_eof(f)) __cpplet_fs_file_seek(f, 0, 1);   // it clears the end-of-file indicator
+    return static_cast<unsigned char>(c);
+}
 // https://en.cppreference.com/w/cpp/io/c/fscanf
-int scanf(const char*, ...) { throw 0; }
-int fscanf(FILE*, const char*, ...) { throw 0; }
-int sscanf(const char*, const char*, ...) { throw 0; }
-int vscanf(const char*, va_list) { throw 0; }
-int vfscanf(FILE*, const char*, va_list) { throw 0; }
-int vsscanf(const char*, const char*, va_list) { throw 0; }
+inline int vfscanf(FILE* f, const char* format, va_list ap) {
+    __cstdio_detail::source in{f, nullptr};
+    const int r = __cstdio_detail::vscan(in, format, ap);
+    in.leave();
+    return r;
+}
+inline int vscanf(const char* format, va_list ap) { return vfscanf(stdin, format, ap); }
+inline int vsscanf(const char* s, const char* format, va_list ap) {
+    __cstdio_detail::source in{nullptr, s};
+    return __cstdio_detail::vscan(in, format, ap);
+}
+inline int scanf(const char* format, ...) {
+    va_list ap;
+    va_start(ap, format);
+    const int r = vfscanf(stdin, format, ap);
+    va_end(ap);
+    return r;
+}
+inline int fscanf(FILE* f, const char* format, ...) {
+    va_list ap;
+    va_start(ap, format);
+    const int r = vfscanf(f, format, ap);
+    va_end(ap);
+    return r;
+}
+inline int sscanf(const char* s, const char* format, ...) {
+    va_list ap;
+    va_start(ap, format);
+    const int r = vsscanf(s, format, ap);
+    va_end(ap);
+    return r;
+}
 // https://en.cppreference.com/w/cpp/io/c/fprintf
 inline int vfprintf(FILE* f, const char* format, va_list ap) {
     __cstdio_detail::sink out{f, nullptr, 0};
@@ -537,9 +883,12 @@ inline int snprintf(char* s, size_t n, const char* format, ...) {
     va_end(ap);
     return r;
 }
-inline long ftell(FILE* f) { return static_cast<long>(__cpplet_fs_file_tell(f)); }
-inline int fgetpos(FILE* f, fpos_t* pos) {
+inline long ftell(FILE* f) {
     const int64_t at = __cpplet_fs_file_tell(f);
+    return static_cast<long>(at < 0 ? at : at - __cstdio_detail::pushed_of(f));
+}
+inline int fgetpos(FILE* f, fpos_t* pos) {
+    const int64_t at = ftell(f);
     if (at < 0) return -1;
     pos->__pos = at;
     pos->__state_count = 0;
@@ -547,10 +896,16 @@ inline int fgetpos(FILE* f, fpos_t* pos) {
     return 0;
 }
 inline int fseek(FILE* f, long offset, int whence) {
+    if (whence == 1) offset -= __cstdio_detail::pushed_of(f);
+    __cstdio_detail::forget_pushed(f);
     return __cpplet_fs_file_seek(f, offset, whence) < 0 ? -1 : 0;
 }
-inline int fsetpos(FILE* f, const fpos_t* pos) { return __cpplet_fs_file_seek(f, pos->__pos, 0) < 0 ? -1 : 0; }
+inline int fsetpos(FILE* f, const fpos_t* pos) {
+    __cstdio_detail::forget_pushed(f);
+    return __cpplet_fs_file_seek(f, pos->__pos, 0) < 0 ? -1 : 0;
+}
 inline void rewind(FILE* f) {
+    __cstdio_detail::forget_pushed(f);
     __cpplet_fs_file_seek(f, 0, 0);
     __cstdio_detail::clear_failed(f);
 }
@@ -560,7 +915,7 @@ inline void clearerr(FILE* f) {
     else if (f != stdout && f != stderr) __cpplet_fs_file_seek(f, 0, 1);   // it clears the end-of-file indicator
 }
 inline int feof(FILE* f) {
-    if (f == stdin) return __cstdio_detail::stdin_at_end;
+    if (f == stdin) return __cstdio_detail::stdin_at_end && __stdio_bytes::pushed_count == 0;
     return f == stdout || f == stderr ? 0 : __cpplet_fs_file_eof(f);
 }
 inline int ferror(FILE* f) { return __cstdio_detail::is_failed(f); }
@@ -573,8 +928,33 @@ inline int remove(const char* name) { return __cpplet_fs_remove(name, __cstdio_d
 inline int rename(const char* from, const char* to) {
     return __cpplet_fs_rename(from, __cstdio_detail::length(from), to, __cstdio_detail::length(to)) ? 0 : -1;
 }
-FILE* tmpfile() { throw 0; }
-char* tmpnam(char*) { throw 0; }
+// https://en.cppreference.com/w/cpp/io/c/tmpnam
+inline char* tmpnam(char* s) {
+    static char own[20];
+    static unsigned long long state = static_cast<unsigned long long>(__cpplet_clock_now(1));
+    char* const name = s ? s : own;
+    strcpy(name, "/tmp/file");
+    do {
+        state = state * 6364136223846793005ull + 1442695040888963407ull;
+        unsigned long long v = state >> 12;
+        for (int i = 9; i < 19; ++i, v /= 32) name[i] = "abcdefghijklmnopqrstuvwxyz012345"[v % 32];
+        name[19] = '\0';
+    } while (__cpplet_fs_exists(name, 19));
+    return name;
+}
+// https://en.cppreference.com/w/cpp/io/c/tmpfile
+// The file has no name any more when the program gets it, so it is gone when the program ends.
+inline FILE* tmpfile() {
+    for (int tries = 0; tries < 100; ++tries) {
+        char name[20];
+        tmpnam(name);
+        FILE* const f = __cpplet_fs_file_open(name, 19, 0x08 | 0x10 | 0x20 | 0x04 | 0x40);   // "w+bx"
+        if (!f) continue;
+        __cpplet_fs_remove(name, 19);
+        return f;
+    }
+    return nullptr;
+}
 }  // namespace __c
 using __c::remove; using __c::rename; using __c::tmpfile; using __c::tmpnam; using __c::fclose;
 using __c::fflush; using __c::fopen; using __c::freopen; using __c::setbuf; using __c::setvbuf;

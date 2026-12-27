@@ -16,15 +16,13 @@ namespace std {
 // args…)` writes to `stdout`, not through `std::cout` — both reach
 // the same unbuffered host stream, so their bytes interleave in
 // program order.
-extern "C" void __cpplet_write_stdout(const char* bytes, long count);
-extern "C" void __cpplet_write_stderr(const char* bytes, long count);
 
 inline void __print_out(const string& s) {
-    __cpplet_write_stdout(s.c_str(), (long)s.size());
+    __stdio_bytes::write(1, s.c_str(), (long)s.size());
 }
 
 // cpplet V1 print/println: `format(fmt, args...)` rendered into a
-// string and pushed through `__cpplet_write_stdout`. The standard's
+// string and pushed through `__stdio_bytes::write`. The standard's
 // variadic `print(format_string<Args...>, Args&&...)` shape is not
 // spelled here for the same reason `format` itself isn't (see the
 // comment above `format`): the fixed-arity 0..8 overloads mirror the
@@ -83,7 +81,7 @@ void print(ostream& os, format_string<Args...> fmt, Args&&... args) {
 
 // https://en.cppreference.com/w/cpp/io/println
 inline void println() {
-    __cpplet_write_stdout("\n", 1);
+    __stdio_bytes::write(1, "\n", 1);
 }
 inline void println(const char* fmt) {
     string s = format(fmt);

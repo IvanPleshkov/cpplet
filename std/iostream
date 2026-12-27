@@ -7,9 +7,8 @@
 // std/ostream) and `std::cin` an object of `std::istream`
 // (= `basic_istream<char>`, std/istream), each over a
 // `basic_streambuf<char>` whose virtuals reach the host through the
-// three byte intrinsics below (#1515). There is no other stdout /
-// stderr / stdin capability: `__cpplet_read_stdin_byte` stays the ONLY
-// stdin hatch.
+// three byte intrinsics of std/__stdio_bytes (#1515), shared with
+// <cstdio>. There is no other stdout / stderr / stdin capability.
 //
 // The host side is unbuffered (`__cpplet_write_*` writes through), so
 // the stream buffers keep no put area: `overflow` writes one byte,
@@ -28,16 +27,9 @@
 #include "istream"
 #include "cstddef"
 #include "cstdint"
+#include "__stdio_bytes"
 
 namespace std {
-
-// Compiler intrinsics — declared in scope_builder's
-// `inject_compiler_builtins`. Signatures kept void-returning to
-// match the interp dispatch.
-extern "C" void __cpplet_write_stdout(const char* bytes, long count);
-extern "C" void __cpplet_write_stderr(const char* bytes, long count);
-// Single-byte read from host stdin. Returns 0..255 or -1 on EOF.
-extern "C" int  __cpplet_read_stdin_byte();
 
 // The output buffer of `cout` (`is_stderr_ == false`) and of `cerr` /
 // `clog` (`true`). No put area: every `sputc` reaches `overflow`.
@@ -65,14 +57,13 @@ protected:
 
 private:
     void __emit(const char* p, long n) {
-        if (is_stderr_) __cpplet_write_stderr(p, n);
-        else            __cpplet_write_stdout(p, n);
+        __stdio_bytes::write(is_stderr_ ? 2 : 1, p, n);
     }
     bool is_stderr_;
 };
 
 // The input buffer of `cin`: a one-character get area over
-// `__cpplet_read_stdin_byte`, plus a one-character putback position.
+// `__stdio_bytes::read_byte`, plus a one-character putback position.
 // `underflow` fetches the next byte into `buf_[1]` without consuming it
 // ([streambuf.virt.get]/7); the base `uflow` then advances past it.
 // On a refill the last consumed character moves to `buf_[0]`, the start
@@ -81,12 +72,15 @@ private:
 // `pbackfail`.
 class __stdin_buf : public basic_streambuf<char, char_traits<char>> {
 public:
-    __stdin_buf() : buf_{0, 0} {}
+    __stdin_buf() : buf_{0, 0} {
+        self_ = this;
+        __stdio_bytes::left_by_cin = &__left;
+    }
 
 protected:
     int_type underflow() override {
         if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
-        int c = __cpplet_read_stdin_byte();
+        int c = __stdio_bytes::read_byte();
         if (c < 0) return traits_type::eof();
         bool has_back = eback() != nullptr && eback() < gptr();
         if (has_back) buf_[0] = gptr()[-1];
@@ -96,6 +90,13 @@ protected:
     }
 
 private:
+    // What was looked at is <cstdio>'s next character when that reads next.
+    static int __left() {
+        if (self_->gptr() == self_->egptr()) return -1;
+        self_->gbump(1);
+        return traits_type::to_int_type(self_->gptr()[-1]);
+    }
+    static inline __stdin_buf* self_ = nullptr;
     char buf_[2];
 };
 
