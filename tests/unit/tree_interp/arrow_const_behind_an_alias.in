@@ -1,0 +1,46 @@
+// The object behind `it->` is const when `operator->` returns `pointer`, an alias of
+// `typename traits<I>::pointer` that is `const T*`: the non-const overload was called.
+struct Map {
+    int v = 0;
+    int find(int) { return 1; }
+    int find(int) const { return 2; }
+    int* get() { return &v; }
+    const int* get() const { return &v; }
+};
+template <class I> struct traits;
+template <class T> struct traits<T*> { using pointer = T*; using reference = T&; };
+template <class I> struct Direct { I p; I operator->() const { return p; } };
+template <class I> struct Member { I p; typename traits<I>::pointer operator->() const { return p; } };
+template <class I> struct Alias {
+    I p;
+    using pointer = typename traits<I>::pointer;
+    using reference = typename traits<I>::reference;
+    pointer operator->() const { return p; }
+    reference operator*() const { return *p; }
+    pointer raw() const { return p; }
+};
+int which(const int*) { return 2; }
+int which(int*) { return 1; }
+
+int main() {
+    Map m;
+    const Map* c = &m;
+    if (Direct<const Map*>{c}->find(0) != 2) return 50;
+    if (Member<const Map*>{c}->find(0) != 2) return 51;
+    Alias<const Map*> a{c};
+    if (a->find(0) != 2) return 52;
+    const Alias<const Map*> ca{c};
+    if (ca->find(0) != 2) return 53;
+    if ((*a).find(0) != 2) return 54;
+    if (a.raw()->find(0) != 2) return 55;
+    auto p = a.raw();
+    if (p->find(0) != 2) return 56;
+    if (which(a->get()) != 2) return 57;
+    // Through a pointer to a non-const object nothing is const, whatever the iterator is.
+    const Alias<Map*> b{&m};
+    if (b->find(0) != 1 || (*b).find(0) != 1 || b.raw()->find(0) != 1) return 58;
+    if (which(b->get()) != 1) return 59;
+    auto q = b.raw();
+    if (q->find(0) != 1) return 60;
+    return 42;
+}

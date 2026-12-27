@@ -1268,7 +1268,23 @@ RecvCv declared_receiver_cv(const Node* t, bool pointee, SymbolTable* st) {
             t = reduced.get();
         }
     }
-    return pointee ? pointee_type_cv(t) : type_node_cv(t);
+    const RecvCv cv = pointee ? pointee_type_cv(t) : type_node_cv(t);
+    if (cv != RecvCv::Unknown || !st) return cv;
+    // `using pointer = typename traits<I>::pointer; pointer operator->() const;`: behind the alias is
+    // the member of a specialization, whose type is read as if it was written there.
+    const Node* target = t;
+    bool hopped = false;
+    for (int hops = 0; target && hops < 16; ++hops) {
+        if (target->kind == NodeKind::ReferenceType || (pointee && target->kind == NodeKind::QualifiedType)) {
+            target = target->children.empty() ? nullptr : target->children[0].get();
+        } else if (const Node* next = value_category::alias_hop_through_pin(target)) {
+            target = next;
+            hopped = true;
+        } else break;
+    }
+    if (!hopped || !target || !unevaluated_type_spells_reducible_alias(*target)
+        || tree_has_dependent_name_ref(*target)) return cv;
+    return declared_receiver_cv(target, pointee, st);
 }
 
 // #2043 r3 — is the declared type node `t` a REFERENCE, three-valued:

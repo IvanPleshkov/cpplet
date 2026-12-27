@@ -4523,12 +4523,21 @@ int Lowerer::ast_pointer_deref_const(const Node& ptr_expr) {
     // its AST spelling).
     TypePtr t = ast_named_expr_type(ptr_expr);
     if (t && t->kind == TypeKind::Reference) t = t->pointee;
-    if (!t || t->kind != TypeKind::Struct || !t->class_def) return -1;
+    // A type the declarations do not spell (`using pointer = typename traits<I>::pointer;` as the
+    // result of `operator->`): the resolver's reading, where it is sure.
+    const auto inferred_const = [&] {
+        Node access;
+        access.kind = NodeKind::MemberAccess;
+        access.punct_id = PunctuatorId::Arrow;
+        access.children.push_back(deep_copy(ptr_expr));
+        return member_object_is_const(access, current_scope_, st_) ? 1 : -1;
+    };
+    if (!t || t->kind != TypeKind::Struct || !t->class_def) return inferred_const();
     bool ambig = false;
     Function* op = find_method(t->class_def, "operator->", ambig,
                                ast_receiver_is_const(ptr_expr), 0);
-    if (!op || ambig || !op->ret_type_ast) return -1;
-    return pointer_type_pointee_const(op->ret_type_ast);
+    const int written = op && !ambig && op->ret_type_ast ? pointer_type_pointee_const(op->ret_type_ast) : -1;
+    return written >= 0 ? written : inferred_const();
 }
 
 // #3035 — [dcl.constexpr]/10: a constexpr object is const, a `const` its
