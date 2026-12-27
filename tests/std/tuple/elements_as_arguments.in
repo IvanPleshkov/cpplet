@@ -1,0 +1,29 @@
+// The names of a structured binding of a tuple, and what `std::get` returns, are arguments like any other:
+// `std::make_tuple(i, s)` with `auto [i, s] = t;` was a `std::tuple<auto, auto>`, and `std::tuple_cat` of it
+// an unresolved call.
+#include <string>
+#include <tuple>
+#include <utility>
+
+template<class T> T bigger(const T& a, const T& b) { return a < b ? b : a; }
+struct P { int x; double y; std::string s; };
+
+int main() {
+    std::tuple<int, std::string, P> t{1, "a", {2, 3.0, "b"}};
+    auto [i, s, p] = t;
+    auto u = std::make_tuple(i, s);
+    auto q = std::tuple_cat(t, u);
+    if (std::tuple_size_v<decltype(q)> != 5) return 50;
+    if (std::get<2>(q).x != 2 || std::get<3>(q) != 1 || std::get<4>(q) != "a") return 51;
+    auto v = std::make_tuple(s, i);
+    if (std::get<0>(v) != "a" || std::get<1>(v) != 1) return 52;
+    auto first = std::get<0>(t);
+    if (bigger(first, 7) != 7 || bigger(i, 0) != 1) return 53;
+    auto pair = std::make_pair(first, std::get<1>(t));
+    if (pair.first != 1 || pair.second != "a") return 54;
+    auto& [ri, rs, rp] = t;
+    auto w = std::tuple_cat(std::tie(ri, rs), std::make_tuple(rp.y));
+    std::get<0>(w) = 9;
+    if (std::get<0>(t) != 9 || std::get<2>(w) != 3.0) return 55;
+    return 42;
+}

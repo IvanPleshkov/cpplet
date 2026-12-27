@@ -65,6 +65,9 @@ bool apply_ctad_with_instances(SymbolTable& st, Node& root, InstanceRegistry& re
 // are not deduced yet, or a pointer or a reference to one: `B` of `B(id(4))`, `B*` of
 // `new B(id(4))`? Not the injected-class-name, which is a class.
 bool is_undeduced_class(const Node& type, const Scope* scope);
+// Is an argument of the class that `type` names, at any depth, without its type yet? `W<auto>` and `W<pair&>`
+// are what `W<T> mk(T&&)` gives for a variable declared `auto` or `std::pair` whose initializer is waited for.
+bool has_undeduced_argument(const Node& type, const Scope* scope);
 
 // The object, the cast or the `new` expression `n` names a class template no class of which is
 // deduced ([dcl.type.class.deduct]/2); `why` says it. False: one is, or not all is known.

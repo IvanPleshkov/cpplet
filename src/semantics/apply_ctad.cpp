@@ -85,7 +85,7 @@ NodePtr ctad_argument_type(const Node& arg, SymbolTable& st, const Scope* scope,
     if (named && (names_undeduced_class(*named, scope)
                   || names_a_parameter_of_another_template(*named, scope)
                   || names_variable_template(*named) || type_contains_auto_anchor(*named)
-                  || may_be_a_reference_in_an_instance(*named)))
+                  || semantics::has_undeduced_argument(*named, scope) || may_be_a_reference_in_an_instance(*named)))
         return nullptr;
     if (type && lvalue) *lvalue = arg_is_lvalue_for_deduction(arg, *type, st, scope);
     if (!type) return nullptr;
@@ -1940,6 +1940,29 @@ bool is_undeduced_class(const Node& type, const Scope* scope) {
            && !t->children.empty() && t->children[0])
         t = t->children[0].get();
     return names_undeduced_class(*t, scope);
+}
+
+bool has_undeduced_argument(const Node& type, const Scope* scope) {
+    if (type.kind == NodeKind::DecltypeExpr || type.kind == NodeKind::LambdaExpr) return false;
+    if (type.kind == NodeKind::TemplateId && type.children.size() > 1 && type.children[0] && type.children[1]) {
+        const Node& head = *type.children[0];
+        const Declaration* named = head.resolved_decl;
+        if (!named && head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back())
+            named = head.children.back()->resolved_decl;
+        const Node* const td = named ? named->template_decl_node : nullptr;
+        const Node* const params = td && !td->children.empty() ? td->children[0].get() : nullptr;
+        const auto& args = type.children[1]->children;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (!args[i]) continue;
+            if (type_contains_auto_anchor(*args[i])) return true;
+            // `Holder<std::vector>`: a template is an argument too.
+            const Node* const param = params && !params->children.empty()
+                ? params->children[std::min(i, params->children.size() - 1)].get() : nullptr;
+            if (param && param->kind == NodeKind::TemplateTypeParam && is_undeduced_class(*args[i], scope)) return true;
+        }
+    }
+    return std::any_of(type.children.begin(), type.children.end(),
+                       [&](const NodePtr& c) { return c && has_undeduced_argument(*c, scope); });
 }
 
 bool class_provably_not_deduced(SymbolTable& st, const Node& n, const Scope* scope, std::string& why) {

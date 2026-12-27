@@ -1547,7 +1547,7 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     // `auto` for `auto` while reporting progress — the CB-200 loop's
     // break condition counts that as forward motion forever (the
     // night-7 non-convergence). Leave the slot open for a later hop.
-    if (contains_auto_anchor(*inferred)) return false;
+    if (contains_auto_anchor(*inferred) || semantics::has_undeduced_argument(*inferred, scope)) return false;
     // `auto b = B(vt<T>);` where the arguments of `B` are deduced in an instance.
     if (semantics::is_undeduced_class(*inferred, scope)) return false;
     // #3134 — a string literal is an lvalue of type `const charT[N]`

@@ -1,0 +1,39 @@
+// The return type of a call is deduced from the types of its arguments. Where an argument is a variable
+// declared `auto` or `Two` whose initializer has no type yet (here because the member `type` of `Nth<1, …>`
+// is one of its base), the call has no type yet either: it was taken for a `Box<auto>`, and stayed one.
+template<class A, class B> struct Two { A a; B b; };
+template<class A, class B> Two(A, B) -> Two<A, B>;
+template<int I, class T> struct Nth;
+template<class A> struct Self { using type = A; };
+template<class A, class B> struct Nth<0, Two<A, B>> : Self<A> {};
+template<class A, class B> struct Nth<1, Two<A, B>> : Self<B> {};
+template<int I, class A, class B> typename Nth<I, Two<A, B>>::type& nth(Two<A, B>& t) {
+    if constexpr (I == 0) return t.a; else return t.b;
+}
+template<class T> struct Box { T v; };
+template<class T> Box<T> box(const T& t) { return {t}; }
+template<class T> Box<T&> box_of_reference(T& t) { return {t}; }
+template<class A, class B> Two<A, B> two(A a, B b) { return {a, b}; }
+template<class T> using boxed = Box<T>;
+template<class T> boxed<T> box_by_alias(T& t) { return {t}; }
+
+int main() {
+    Two<int, char> t{1, 'x'};
+    auto value = nth<1>(t);
+    auto b = box(value);
+    if (b.v != 'x' || sizeof(b) != 1) return 50;
+    auto& reference = nth<0>(t);
+    auto r = box_of_reference(reference);
+    r.v = 5;
+    if (t.a != 5) return 51;
+    auto bb = box(box(reference));
+    if (bb.v.v != 5) return 52;
+    Two u = two(value, reference);          // the arguments of `Two` are those of what `two` returns
+    if (u.a != 'x' || u.b != 5 || sizeof(u) != sizeof(Two<char, int>)) return 53;
+    auto c = box_by_alias(value);
+    if (c.v != 'x') return 54;
+    auto n = nth<1>(u);
+    auto d = box(two(n, c));
+    if (d.v.a != 5 || d.v.b.v != 'x') return 55;
+    return 42;
+}
