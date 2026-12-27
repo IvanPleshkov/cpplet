@@ -8,6 +8,8 @@ namespace {
 // raw string literal ([lex.phases]/1.2) — a backslash-newline inside
 // `R"(...)"` is part of the string's value, not a splice.
 std::size_t raw_string_length_at(std::string_view s, std::size_t pos) {
+    // Asked at every character of every source file.
+    if (const char c = s[pos]; c != 'R' && c != 'u' && c != 'U' && c != 'L') return 0;
     // Optional encoding prefix immediately before `R"`. Longest first.
     static constexpr std::string_view kIntros[] = {
         "u8R\"", "uR\"", "UR\"", "LR\"", "R\"",

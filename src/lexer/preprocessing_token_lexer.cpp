@@ -471,7 +471,10 @@ PreprocessingTokenLexer::try_scan_punctuator() {
         }
     }
 
+    if (position_ >= source_.size()) return std::nullopt;
+    const char first = source_[position_];
     for (std::string_view punct : kPunctuators) {
+        if (punct.front() != first) continue;
         // C++26-only punctuators. Under `-std=c++23` the lexer
         // falls through to the single-char variants so existing
         // C++23 snippets that happen to spell these character
