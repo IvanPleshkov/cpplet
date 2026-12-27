@@ -65,7 +65,9 @@ int main() {
     static_assert(same<decltype(a), bool>::v);
     static_assert(same<decltype(!e), bool>::v);
     if (a) return 59;
+#ifdef __SIZEOF_INT128__   // i386 has no __int128
     if (f(!static_cast<__int128>(0)) != 1) return 60;
+#endif
     if (f(!q) != 1) return 61;
     static_assert(same<decltype(!q), bool>::v);
     if (f(!z) != 1) return 62;

@@ -13,7 +13,9 @@ template<class T> struct Crtp { T* self; };
 struct UsesCrtp : Crtp<UsesCrtp> { int k; };
 struct NP { decltype(nullptr) p; int k; };
 struct DI { decltype(0) a; decltype(1.0) b; decltype('a') c; };
+#ifdef __SIZEOF_INT128__   // i386 has no __int128
 struct I128 { __int128 a; unsigned __int128 b; };
+#endif
 // A converting constructor: the implicit move assignment is reached
 // from an `int` too.
 struct NC : Box<int> { NC(int) {} };
@@ -26,8 +28,10 @@ int main() {
     if (!__is_assignable(NP&, const NP&)) return 54;
     if (!__is_assignable(NP&, NP&&)) return 55;
     if (!__is_assignable(DI&, const DI&)) return 56;
+#ifdef __SIZEOF_INT128__   // i386 has no __int128
     if (!__is_assignable(I128&, const I128&)) return 57;
     if (!__is_assignable(I128&, I128&&)) return 58;
+#endif
     if (!__is_assignable(NC&, int)) return 59;
     if (!__is_trivially_assignable(N9&, const N9&)) return 60;
     if (!__is_nothrow_assignable(N9&, N9&&)) return 61;
