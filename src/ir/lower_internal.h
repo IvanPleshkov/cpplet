@@ -6367,6 +6367,22 @@ private:
         return RefConst::Unknown;
     }
 
+    // What a type's name means: `S`, `n::S`, `S<int>`, `n::S<int>`. A
+    // qualified name is pinned on its last component or, where the whole
+    // path was looked up at once, on the QualifiedName itself.
+    static const Declaration* named_declaration(const Node& name) {
+        const Node* r = &name;
+        while (!r->children.empty()
+               && (r->kind == NodeKind::QualifiedName || r->kind == NodeKind::TemplateId)) {
+            if (r->resolved_decl) return r->resolved_decl;
+            const Node* inner = r->kind == NodeKind::TemplateId ? r->children.front().get()
+                                                                : r->children.back().get();
+            if (!inner) return nullptr;
+            r = inner;
+        }
+        return r->resolved_decl;
+    }
+
     // wave-d10 — the declared type `convert_for_class_reference` reads
     // the reference's constness from. Outside instance code that is the
     // user's spelling (`spelled_decl_type`). An instance body has none,
@@ -6395,14 +6411,7 @@ private:
                 r = r->children.empty() ? nullptr : r->children[0].get();
                 continue;
             }
-            const Node* leaf = r->kind == NodeKind::QualifiedName
-                                       && !r->children.empty()
-                                   ? r->children.back().get()
-                                   : r;
-            if (leaf && leaf->kind == NodeKind::TemplateId
-                && !leaf->children.empty())
-                leaf = leaf->children[0].get();
-            const Declaration* d = leaf ? leaf->resolved_decl : nullptr;
+            const Declaration* d = named_declaration(*r);
             const Node* an = d ? d->ast_node : nullptr;
             if (!an) return nullptr;
             if (an->kind == NodeKind::ClassDecl)

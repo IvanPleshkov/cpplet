@@ -1,0 +1,44 @@
+// [dcl.init.ref]/5.4.1: in a template, `const n::S& k = el.first;` with a
+// `const char*` member binds a temporary made by the converting constructor.
+// The reference was bound to the pointer's own storage where the class was
+// written with its namespace.
+namespace n {
+template <class C>
+struct Str {
+    int size_;
+    int tag;
+    Str(const C* s) : size_(0), tag(77) { while (s[size_]) ++size_; }
+    Str(const C* s, int) : size_(0), tag(1) {}
+    Str(const Str&) = default;
+    int size() const { return size_; }
+};
+using S = Str<char>;
+struct Plain { int v; Plain(int i) : v(i * 2) {} };
+}
+
+struct P { const char* first; int second; };
+
+template <class Q> int alias(Q&& el) { const n::S& k = el.first; return k.size() * 100 + k.tag; }
+template <class Q> int spelled(Q&& el) { const n::Str<char>& k = el.first; return k.size() * 100 + k.tag; }
+template <class Q> int rvalue(Q&& el) { n::S&& k = el.first; return k.size() * 100 + k.tag; }
+template <class Q> int plain(const Q& el) { const n::Plain& k = el.second; return k.v; }
+template <class K> struct Table {
+    template <class Q> int put(Q&& el) { const K& k = el.first; return k.size() * 100 + k.tag; }
+};
+
+int main() {
+    P p{"abc", 21};
+    if (alias(p) != 377) return 50;
+    if (spelled(p) != 377) return 51;
+    if (rvalue(p) != 377) return 52;
+    if (plain(p) != 42) return 53;
+    Table<n::S> t;
+    if (t.put(p) != 377) return 54;
+    if (t.put(P{"x", 0}) != 177) return 55;
+    // A class glvalue is bound itself.
+    struct H { n::S first; } h{"abcd"};
+    const n::S* seen = nullptr;
+    auto same = [&](const auto& el) { const n::S& k = el.first; seen = &k; return k.size(); };
+    if (same(h) != 4 || seen != &h.first) return 56;
+    return 42;
+}
