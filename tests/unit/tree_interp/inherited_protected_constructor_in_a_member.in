@@ -1,0 +1,44 @@
+// An inherited constructor has the access of the base's ([namespace.udecl]/19):
+// a protected one is within reach of the members and the friends of the class
+// that inherits it. `return Circle(1);` in `Circle::make` was rejected.
+struct Shape {
+    int id() const { return id_; }
+protected:
+    explicit Shape(int id) : id_(id) {}
+    Shape(int a, int b) : id_(a * b) {}
+    int id_;
+};
+
+struct Circle : Shape {
+    using Shape::Shape;
+    static Circle make(int n) { return Circle(n); }
+    static Circle pair(int a, int b) { Circle c(a, b); return c; }
+    static Circle* fresh() { return new Circle(9); }
+    static int by_lambda() {
+        auto f = [](int n) { Circle c{n}; return c.id(); };
+        return f(5);
+    }
+    struct Factory { static int run() { return Circle(6).id(); } };
+    friend int outside();
+    friend struct Builder;
+};
+int outside() { return Circle(7).id(); }
+struct Builder { int run() { return Circle(8).id(); } };
+
+template <class T> struct Counted : Shape {
+    using Shape::Shape;
+    static Counted make(T n) { return Counted(static_cast<int>(n)); }
+};
+
+int main() {
+    if (Circle::make(3).id() != 3) return 50;
+    if (Circle::pair(3, 4).id() != 12) return 51;
+    Circle* p = Circle::fresh();
+    const int id = p->id();
+    delete p;
+    if (id != 9) return 52;
+    if (Circle::by_lambda() != 5) return 53;
+    if (Circle::Factory::run() != 6 || outside() != 7 || Builder{}.run() != 8) return 54;
+    if (Counted<char>::make('a').id() != 'a') return 55;
+    return 42;
+}

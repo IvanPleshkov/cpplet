@@ -8763,7 +8763,19 @@ const Declaration* Lowerer::ctor_pick_provably_inaccessible(
     }
     // #2927 — an inherited constructor has the access of the base
     // constructor it names, judged from the context of the initialisation.
-    if (ctor.inherited_from) return inaccessible_ctor_declaration(ctor, from);
+    // A protected one is within reach of the members and friends of the
+    // constructed class: `struct S : F { using F::F; static S make() {
+    // return S(1); } };` — not of a class derived from it.
+    if (ctor.inherited_from) {
+        const Declaration* base = inaccessible_ctor_declaration(ctor, from);
+        const Scope* made = base && base->access == Declaration::Access::Protected && cls->ast_back
+            ? st_.scope_for(cls->ast_back) : nullptr;
+        if (!made) return base;
+        if (may_be_a_friend(*cls->ast_back, from)) return nullptr;
+        for (const Scope* s = from; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
+            if (s == made) return nullptr;
+        return base;
+    }
     if (!cls->ast_back || !ctor.ast_back || ctor.owning_class != cls) {
         return nullptr;
     }
