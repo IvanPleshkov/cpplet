@@ -1076,6 +1076,24 @@ bool follows_an_operand(const Node* next) {
     }
 }
 
+// `f(a * V{1, 2})`: no parameter has an initializer in braces, so behind the name of a function
+// (not behind `if` or `for`, where a declaration may stand) these are the arguments of a call.
+bool multiplies_a_braced_value(const std::vector<NodePtr>& before, const Node& group) {
+    std::size_t k = before.size();
+    const Node* const callee = prefold_live_before(before, k);
+    if (!callee || callee->kind != NodeKind::TokenId) return false;
+    const Node* back[2] = {nullptr, nullptr};   // the last two of the entry
+    for (const auto& c : group.children) {
+        if (!c) continue;
+        if (rules::is_punct(c.get(), PunctuatorId::Assign)) return false;   // a default argument
+        if (c->kind == NodeKind::Block && back[1] && back[1]->kind == NodeKind::TokenId
+            && rules::is_punct(back[0], PunctuatorId::Star)) return true;
+        back[0] = back[1];
+        back[1] = c.get();
+    }
+    return false;
+}
+
 // Is one entry of the list `in` a parameter that no expression can be: `int*& q`,
 // `int (&)[2]`, `T (&&q)[2]`, `int`, `...`? Not `int(k)` or `int(&q)[2]`, which are
 // conversions as well. An entry that begins with a name is left to lookup.
@@ -2205,7 +2223,8 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
             break;
         }
         if (decl_context) group->is_pack = true;
-        else group->call_arguments = follows_an_operand(next) || closes_call_arguments(stack);
+        else group->call_arguments = follows_an_operand(next) || closes_call_arguments(stack)
+            || multiplies_a_braced_value(stack.back().children, *group);
         // #2699 — an UNMARKED group right after `<decl-specifier>
         // <identifier>` (`T n(`, `int g(`, `A* g(`, `V<int> v(`) is the
         // [dcl.ambig.res] shape: at block scope no silhouette above

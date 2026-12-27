@@ -2320,6 +2320,32 @@ inline bool paren_group_shows_call_argument_proof(const Node& p) {
     return false;
 }
 
+// `X * name{…}` with `X` at `i`: a product where an operand begins (`V q = a * V{1, 2};`,
+// `f(a * V{1, 2})`, `for (int y : a * V{1, 2})`), a pointer where a declaration may
+// (`T* p{};`, `if (T* p{f()})`).
+inline bool multiplies_after_an_operand(const Node& p, std::size_t i) {
+    const Node* const before = peek(p, i, -1);
+    if (!before) return p.kind == NodeKind::ArgList || p.call_arguments;
+    if (before->kind == NodeKind::TokenKw) {
+        return before->keyword_id == KeywordId::Return || before->keyword_id == KeywordId::Throw
+            || before->keyword_id == KeywordId::CoReturn || before->keyword_id == KeywordId::CoYield;
+    }
+    if (before->kind != NodeKind::TokenPunct) return false;
+    switch (before->punct_id) {
+        case PunctuatorId::Colon:   // not `public: T* p{};`
+            return p.kind == NodeKind::ParenGroup;
+        case PunctuatorId::Comma: case PunctuatorId::Plus: case PunctuatorId::Minus: case PunctuatorId::Star: case PunctuatorId::Slash:
+        case PunctuatorId::Percent: case PunctuatorId::Pipe: case PunctuatorId::Caret: case PunctuatorId::Amp:
+        case PunctuatorId::LogicalAnd: case PunctuatorId::LogicalOr: case PunctuatorId::LogicalNot:
+        case PunctuatorId::Equal: case PunctuatorId::NotEqual: case PunctuatorId::LessEqual:
+        case PunctuatorId::GreaterEqual: case PunctuatorId::Spaceship: case PunctuatorId::LeftShift:
+        case PunctuatorId::Question:
+            return true;
+        default:
+            return is_assign_punct(before->punct_id);
+    }
+}
+
 // May the name `t` at `i` be a value: in `(a * b)` and `(n::v * b)`, but not in `(typename T::t * p)`
 // and not in a group that is proven a parameter list?
 inline bool may_name_a_value(const Node& p, std::size_t i, const Node& t) {

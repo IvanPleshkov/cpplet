@@ -1,0 +1,58 @@
+// `a * V{1, 2}` is a product where no declaration begins. The parser took
+// `a *` for a pointer type each time, as in `T* p{};`: `V q = a * V{1, 2};`
+// declared nothing, and `sum(a * V{1, 2})` was no call.
+struct V {
+    int d[2];
+    const int* begin() const { return d; }
+    const int* end() const { return d + 2; }
+};
+V operator*(int k, const V& v) { return V{{k * v.d[0], k * v.d[1]}}; }
+V operator*(const V& a, const V& b) { return V{{a.d[0] * b.d[0], a.d[1] * b.d[1]}}; }
+V operator+(const V& a, const V& b) { return V{{a.d[0] + b.d[0], a.d[1] + b.d[1]}}; }
+bool operator==(const V& a, const V& b) { return a.d[0] == b.d[0] && a.d[1] == b.d[1]; }
+
+int sum(const V& v) { return v.d[0] + v.d[1]; }
+int second(int, const V& v) { return v.d[1]; }
+V returned(int a) { return a * V{{1, 2}}; }
+int in_call(int a) { return sum(a * V{{1, 2}}); }
+int called = 0;
+void note(const V& v) { called += sum(v); }
+
+struct Holder {
+    static int a() { return 3; }
+    int n = 2;
+    V v = a() * V{{1, 1}};
+};
+int* made() { static int n = 5; return &n; }
+
+int main() {
+    int a = 2;
+    V q = a * V{{1, 2}};
+    if (sum(q) != 6) return 50;
+    const auto r = a * V{{2, 2}};
+    if (sum(r) != 8 || sum(returned(3)) != 9 || in_call(4) != 12) return 51;
+    q = a * V{{5, 5}};
+    if (sum(q) != 20 || second(a, a * V{{1, 7}}) != 14) return 52;
+    note(a * V{{1, 1}});
+    if (called != 4) return 53;
+    int s = 0;
+    for (int y : a * V{{1, 2}}) s += y;
+    for (int y : a * V{{3, 4}}) { s += y; }
+    if (s != 20) return 54;
+    if (sum(q + a * V{{1, 1}}) != 24 || !(q == a * V{{5, 5}})) return 55;
+    if (sum(a > 1 ? a * V{{1, 1}} : q) != 4) return 56;
+    V each[] = {V{{1, 1}}, a * V{{4, 4}}};
+    if (sum(each[1]) != 16) return 57;
+    if (sum(q * V{{1, 0}}) != 10) return 58;
+    if (sum(Holder{}.v) != 6) return 59;
+    // Pointers.
+    int* p{};
+    if (p) return 60;
+    int n{7};
+    using T = int;
+    T* t{&n};
+    if (*t != 7) return 61;
+    if (T* m{made()}) *m += 1;
+    for (T* k{t}; k; k = nullptr) s += *k;
+    return s == 27 && *made() == 6 ? 42 : 62;
+}

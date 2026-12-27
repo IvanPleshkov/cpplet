@@ -226,10 +226,11 @@ public:
             // firing here reads it as `char * (p{})` and the whole
             // declaration drops. Mirrors [stmt.ambig]'s declaration
             // preference: `x * T{3}` as a discarded expression
-            // statement loses, the ubiquitous pointer-decl wins.
+            // statement loses, the ubiquitous pointer-decl wins — but not
+            // where no declaration begins: `V q = x * T{3};`.
             if (!ok_prev && is_punct(prev, PunctuatorId::Star)) {
                 const Node* before_star = peek(p, i, -2);
-                if (before_star && is_type_kind(before_star->kind)) {
+                if (before_star && is_type_kind(before_star->kind) && !multiplies_after_an_operand(p, index_alive_offset(p, i, -2))) {
                     return {};
                 }
             }
