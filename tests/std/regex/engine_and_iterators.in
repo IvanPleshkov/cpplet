@@ -1,0 +1,74 @@
+// <regex>: lazy quantifiers, back-references, look-ahead, character classes, the flags of a match and of a
+// replacement, the iterators over matches and over tokens, `format`. The output is that of libstdc++.
+#include <iostream>
+#include <iterator>
+#include <list>
+#include <regex>
+#include <string>
+#include <vector>
+using std::regex; using std::string;
+static void all(const string& s, const string& p, std::regex_constants::syntax_option_type f = std::regex::ECMAScript) {
+  std::cout << p << ": ";
+  try {
+    const regex re(p, f);
+    for (std::sregex_iterator it(s.begin(), s.end(), re), end; it != end; ++it) {
+      std::cout << it->position() << '[';
+      for (size_t k = 0; k < it->size(); ++k) std::cout << (k ? "," : "") << ((*it)[k].matched ? it->str(k) : "-");
+      std::cout << "] ";
+    }
+    std::cout << '\n';
+  } catch (const std::regex_error& e) { std::cout << "error " << int(e.code() == std::regex_constants::error_paren) << int(e.code() == std::regex_constants::error_brack) << int(e.code() == std::regex_constants::error_badrepeat) << int(e.code() == std::regex_constants::error_range) << int(e.code() == std::regex_constants::error_backref) << '\n'; }
+}
+int main() {
+  all("<b>x</b><i>y</i>", "<.+?>");
+  all("<b>x</b><i>y</i>", "<.+>");
+  all("aabbcc abab", "(\\w)\\1");
+  all("aabbcc abab", "(ab)+");
+  all("price: 12.50, 7, 1000", "\\d+(?:\\.\\d+)?");
+  all("foobar foobaz", "foo(?=baz)");
+  all("foobar foobaz", "foo(?!bar)\\w+");
+  all("key = value; k2=v2", "(\\w+)\\s*=\\s*(\\w+)");
+  all("a,b;c", "[[:punct:]]");
+  all("Hello World", "[[:upper:]][[:lower:]]*");
+  all("HeLLo", "[a-e]|l+", std::regex::icase);
+  all("aXbxc", "x", std::regex::icase);
+  all("baac", "a*");
+  all("aaaa", "a{2}"); all("aaaaa", "a{1,3}?"); all("aaaaa", "(a{2,})"); all("xyz", "(x)|(y)|z");
+  all("2024-01-31", "(\\d{4})-(\\d\\d)-(\\d\\d)");
+  all("the cat", "\\bc\\w*\\b"); all("tab\there", "\\t|\\x68");
+  all("abcabc", "(a(b)?(c)?)*"); all("ab", "(a|ab)(c|bcd)?$"); all("x-y_z.w", "[\\w-]+"); all("a]b", "[\\]a]+");
+  all("ab", "(ab"); all("ab", "[ab"); all("ab", "[b-a]"); all("ab", "(a)\\2"); all("ab)", "ab)");
+  const string csv = "one,two,,three;four,";
+  const regex sep("[,;]");
+  for (std::sregex_token_iterator it(csv.begin(), csv.end(), sep, -1), end; it != end; ++it) std::cout << '<' << *it << '>';
+  std::cout << '\n';
+  const string date = "2024-01-31 2025-02-28";
+  const regex dre("(\\d+)-(\\d+)-(\\d+)");
+  for (std::sregex_token_iterator it(date.begin(), date.end(), dre, {3, 1}), end; it != end; ++it) std::cout << it->str() << ' ';
+  const int subs[] = {-1, 2};
+  for (std::sregex_token_iterator it(date.begin(), date.end(), dre, subs), end; it != end; it++) std::cout << '(' << it->str() << ')';
+  std::vector<string> parts(std::sregex_token_iterator(csv.begin(), csv.end(), sep, -1), {});
+  std::vector<string> none{std::sregex_token_iterator(csv.begin(), csv.begin() + 3, sep, -1), std::sregex_token_iterator()};
+  std::cout << parts.size() << none.size() << none[0] << '\n';
+  const char* c = "k=v,x=y";
+  const regex pair("(\\w)=(\\w)");
+  for (std::cregex_iterator it(c, c + 7, pair), end; it != end; ++it) std::cout << (*it)[2] << (*it)[1] << it->prefix() << '|' << it->suffix() << '|' << it->position(2) << ' ';
+  std::cout << std::distance(std::cregex_iterator(c, c + 7, pair), std::cregex_iterator()) << '\n';
+  std::cout << std::regex_replace(string("a1b22c333"), regex("\\d+"), "<$&>") << ' ' << std::regex_replace(string("a1b22c333"), regex("\\d+"), "#", std::regex_constants::format_first_only) << ' ' << std::regex_replace(string("a1b22c333"), regex("[a-z](\\d)\\d*"), "$1$$,", std::regex_constants::format_no_copy) << ' ' << std::regex_replace("x y", regex("(x) (y)"), string("$2$1$3")) << ' ' << std::regex_replace(string("abc"), regex(""), "-") << ' ' << std::regex_replace(string("ab ab"), regex("(a)(b)"), "\\2\\1&", std::regex_constants::format_sed) << ' ' << std::regex_replace(string("x1y2z"), regex("\\d"), "[$`|$']") << '\n';
+  string out;
+  std::regex_replace(std::back_inserter(out), date.begin(), date.end(), dre, "$3.$2.$1");
+  std::ostreambuf_iterator<char> os(std::cout);
+  std::regex_replace(os, date.begin(), date.end(), regex("-"), string("/"));
+  std::cout << ' ' << out << '\n';
+  std::smatch m;
+  if (std::regex_search(date, m, dre)) std::cout << m.format("$2/$1") << ' ' << m.size() << ' ' << m.position(3) << ' ' << m.length(1) << ' ' << m[7].matched << '[' << m.str(9) << ']' << m.suffix().length() << '\n';
+  std::cout << std::regex_search(string("none"), regex("x")) << std::regex_search(date, m, regex("zz")) << m.ready() << m.empty() << m.size() << '\n';
+  string rest = "a1 b2 c3";
+  for (std::smatch k; std::regex_search(rest, k, regex("([a-z])(\\d)")); rest = k.suffix().str()) std::cout << k[2] << k[1] << ' ';
+  std::cout << std::regex_match("ab12", regex("[a-z]+\\d+")) << std::regex_match("ab12!", regex("[a-z]+\\d+")) << std::regex_match(string("aaab"), regex("a*?ab|a")) << '\n';
+  const std::list<char> l{'x', '4', '2'};
+  std::match_results<std::list<char>::const_iterator> lm;
+  std::cout << std::regex_search(l.begin(), l.end(), lm, regex("\\d+")) << lm.str() << lm.position() << '\n';
+  std::cout << std::regex_search("abc", regex("^b")) << std::regex_search("bc", regex("^b"), std::regex_constants::match_not_bol) << std::regex_search("a\nb", regex("^b")) << std::regex_search("a\nb", regex("^b", std::regex::multiline)) << std::regex_search("xab", regex("ab"), std::regex_constants::match_continuous) << '\n';
+  return 42;
+}
