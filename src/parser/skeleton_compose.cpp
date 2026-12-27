@@ -3,6 +3,7 @@
 #include "parser/rule_helpers.h"
 #include "parser/rules/all.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -407,31 +408,54 @@ void compose_types_at_scope(Node& parent) {
         std::uint64_t rules;
     };
     std::vector<Candidate> candidates;   // in the order of the children
-    bool restart;
-    do {
-        restart = false;
-        if (decl_container && parent.children.tombstones() != 0) {
-            parent.children.compact();
-        }
-        candidates.clear();
-        std::uint64_t any = 0;
-        for (std::size_t i = 0; i < parent.children.size(); ++i) {
-            const Node* c = parent.children[i].get();
-            const std::uint64_t rules_of_child = c ? filter.of(*c) & in_parent : 0;
-            if (rules_of_child != 0) candidates.push_back({i, rules_of_child});
-            any |= rules_of_child;
-        }
-        for (std::size_t r = 0; r < n_rules && !restart; ++r) {
-            const std::uint64_t bit = std::uint64_t(1) << r;
-            if (!(any & bit)) continue;
-            for (const Candidate& c : candidates) {
-                if ((c.rules & bit) && apply_and_commit_at(*rules[r], parent, c.at)) {
+    // A `;` ends a declaration, and no composer looks behind one: what fires in a stretch between two
+    // of them changes no answer in another, so only that stretch is asked again. Asking the whole
+    // container again was quadratic in its length, a fifth of the time of a program with <iostream>.
+    ChildList& children = parent.children;
+    const auto end_of_stretch = [&](std::size_t from) {
+        while (from < children.size()
+               && !(children[from] && children[from]->kind == NodeKind::TokenPunct
+                    && children[from]->punct_id == PunctuatorId::Semicolon)) ++from;
+        return std::min(from + 1, children.size());
+    };
+    std::size_t begin = 0;   // of the stretch; in a declaration container everything before it is dense
+    std::size_t from = 0;    // where its children still stand
+    while (from < children.size()) {
+        std::size_t end = end_of_stretch(from);
+        std::size_t live_end = end;
+        bool restart;
+        do {
+            restart = false;
+            live_end = end;
+            if (decl_container) live_end = children.pack_range(begin, from, end);
+            else begin = from;
+            from = begin;
+            candidates.clear();
+            std::uint64_t any = 0;
+            for (std::size_t i = begin; i < live_end; ++i) {
+                const Node* c = children[i].get();
+                const std::uint64_t rules_of_child = c ? filter.of(*c) & in_parent : 0;
+                if (rules_of_child != 0) candidates.push_back({i, rules_of_child});
+                any |= rules_of_child;
+            }
+            for (std::size_t r = 0; r < n_rules && !restart; ++r) {
+                const std::uint64_t bit = std::uint64_t(1) << r;
+                if (!(any & bit)) continue;
+                for (const Candidate& c : candidates) {
+                    if (!(c.rules & bit)) continue;
+                    const std::size_t before = children.size();
+                    if (!apply_and_commit_at(*rules[r], parent, c.at)) continue;
+                    // A trailing node may have been inserted, and the `;` may be gone.
+                    end = std::max(end + (children.size() - before), end_of_stretch(begin));
                     restart = true;
                     break;
                 }
             }
-        }
-    } while (restart);
+        } while (restart);
+        begin = live_end;
+        from = end;
+    }
+    if (decl_container && children.tombstones() != 0) children.compact();
 }
 
 }  // namespace skel

@@ -762,6 +762,29 @@ public:
         }
     }
 
+    // The live children of [from, end) move down to `to` and behind it, in their order; everything
+    // in [to, from) is a tombstone. Returns the end of what was moved: tombstones follow, up to `end`.
+    // No other child changes its place, so the cost is that of the range.
+    std::size_t pack_range(std::size_t to, std::size_t from, std::size_t end) {
+        bool moved = false;
+        for (std::size_t read = from; read < end; ++read) {
+            if (!data_[read]) continue;
+            if (to != read) {
+                data_[to] = std::move(data_[read]);
+                kinds_[to] = kinds_[read];
+                subs_[to] = subs_[read];
+                kinds_[read] = subs_[read] = 0xFF;
+                moved = true;
+            }
+            ++to;
+        }
+        if (moved) {
+            drop_sub_indexes();
+            rebuild_positions_index();
+        }
+        return to;
+    }
+
     // Driver fast-path: read kind without dereferencing the unique_ptr.
     // Returns 0xFF when the slot is null (post-move tombstone).
     std::uint8_t kind_at(std::size_t i) const noexcept { return kinds_[i]; }
