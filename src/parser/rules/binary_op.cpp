@@ -284,6 +284,13 @@ public:
             && pure_specifier_defers_to_param_rescue(p, i)) {
             return {};
         }
+        // `virtual int f(int a) noexcept(c) = 0;`: `noexcept(c)` is a
+        // prvalue of type bool, nothing assigns to it.
+        if (o->punct_id == PunctuatorId::Assign && l->kind == NodeKind::NoexceptExpr) return {};
+        // `int f(int a) override = 0;`: no expression stands among the
+        // members of a class.
+        if (o->punct_id == PunctuatorId::Assign && p.kind == NodeKind::ClassBody
+            && l->kind == NodeKind::NameRef && (l->text == "override" || l->text == "final")) return {};
         // #3094 — `int i = x ? y : z, j = 1;`: a `Name =` right after
         // the comma of a declaration is the NEXT declarator and its
         // initializer ([dcl.decl.general]/1), never an assignment.
@@ -320,6 +327,16 @@ public:
                 && type_starts_statement(p, ti)) {
                 return {};
             }
+        }
+
+        // `int g(U && u) & noexcept(c) { … }`: a parameter list read as an
+        // expression, right after the name it belongs to. (The parentheses
+        // of a call, `f(x) & noexcept(c)`, are no operand of ours either.)
+        if ((o->punct_id == PunctuatorId::Amp || o->punct_id == PunctuatorId::LogicalAnd)
+            && r->kind == NodeKind::NoexceptExpr && l->kind == NodeKind::ParenExpr && i > 0) {
+            const Node* const name = peek(p, i, -1);
+            if (name && (name->kind == NodeKind::NameRef || name->kind == NodeKind::QualifiedName
+                         || name->kind == NodeKind::OperatorName || name->kind == NodeKind::TemplateId)) return {};
         }
 
         // CB-147 — left-associativity guard for arithmetic /

@@ -1,0 +1,77 @@
+// A ref-qualifier followed by `noexcept(condition)` on a member function: the
+// `&` was read as the address-of (or the binary) operator of a noexcept
+// operator, and the member was lost.
+template<class T> T&& dv();
+struct T1 { int v = 1; };
+template<bool B> struct bc { static constexpr bool value = B; };
+struct A {
+    int k = 1;
+    int a1(int u) & noexcept(true) { return u; }
+    int a2(int u) const & noexcept(true) { return u; }
+    int a3(int u) && noexcept(true) { return u; }
+    int a4(int u) const && noexcept(true) { return u; }
+    int a5() & noexcept(true) { return 1; }
+    int a6(int, int) & noexcept(sizeof(int) == 4) { return 1; }
+    int a7(T1 u) & noexcept(true);
+    int a8(T1& u) volatile & noexcept(true) { return u.v; }
+    int a9(int u) const volatile & noexcept(false) { return u; }
+    int& b1(T1 && u) & noexcept(true) { return k = u.v; }
+    int b2(T1 & u) & noexcept(true) { return u.v; }
+    int b3(T1 * u) & noexcept(true) { return u->v; }
+    auto b4(int u) & noexcept(true) -> int { return u; }
+    auto b5(int u) const & noexcept(noexcept(u + 1)) { return u; }
+    operator int() & noexcept(true) { return k; }
+    explicit operator bool() const & noexcept(true) { return k; }
+    int operator()(int u) & noexcept(true) { return u; }
+    int operator[](int u) const & noexcept(true) { return u; }
+    int operator+(const A& o) const & noexcept(true) { return k + o.k; }
+    A& operator=(int u) & noexcept(true) { k = u; return *this; }
+    int c1(int u) & noexcept(true) = delete;
+    template<class U> int d1(U u) & noexcept(noexcept(U(u))) { return u; }
+    template<class U> int d2(U&& u) & noexcept(bc<sizeof(U) == 4>::value) { return u; }
+    template<class U> int d3(U && u) const & noexcept(noexcept(dv<U>())) { return u; }
+    template<class... U> int d4(U&&... u) & noexcept((sizeof(U) + ...) == 4) { return sizeof...(u); }
+    template<class... U> int d5(U&&... u) const & noexcept(bc<true>::value && true) { return sizeof...(u); }
+    template<class U> requires true int d6(U u) & noexcept(true) { return u; }
+    template<class U> int d7(U u) & noexcept(true) requires true { return u; }
+    int e1(int u = 1) & noexcept(true);
+    int e2(int (*f)(int)) & noexcept(true) { return f(1); }
+    static int id(int u) { return u; }
+};
+int A::a7(T1 u) & noexcept(true) { return u.v; }
+int A::e1(int u) & noexcept(true) { return u; }
+struct V { virtual int f(int u) & noexcept(true) = 0; virtual int g(int u) const & noexcept(true) { return u; } };
+struct W : V { int f(int u) & noexcept(true) override { return u; } int g(int u) const & noexcept(true) final { return u + 1; } };
+using Ft = int(int) & noexcept(true);
+using Mp = int (A::*)(int) & noexcept(true);
+template<class F> struct isl { static constexpr int value = 0; };
+template<class R, class C, class... U> struct isl<R (C::*)(U...) & noexcept(true)> { static constexpr int value = 1; };
+template<class R, class... U> struct isl<R(U...) & noexcept(true)> { static constexpr int value = 2; };
+// A pure-specifier after `noexcept(condition)`, `override` and `final`.
+struct P0 { virtual int f(int) noexcept(true) = 0; virtual int g(int a) const & noexcept(true) = 0; virtual int h(int) { return 9; } virtual ~P0() noexcept(true) = 0; };
+P0::~P0() {}
+struct P1 : P0 { int h(int a) override = 0; int override = 5; int final = 6; };
+struct P2 : P1 { int f(int a) noexcept(true) override { return a; } int g(int a) const & noexcept(true) override { return a + 1; } int h(int a) override final { return a + override + final; } };
+template<class R, bool N, class... Ts> struct Target { virtual ~Target() {} virtual R call(Ts&&... a) noexcept(N) = 0; };
+template<class F, class R, bool N, class... Ts> struct Holder : Target<R, N, Ts...> { F f; Holder(F g) : f(g) {} R call(Ts&&... a) noexcept(N) override { return f(static_cast<Ts&&>(a)...); } };
+int main() {
+    A a; const A ca; T1 t; int n = 0;
+    n += a.a1(1) + ca.a2(1) + A().a3(1) + static_cast<const A&&>(ca).a4(1) + a.a5() + a.a6(1, 2) + a.a7(t) + a.a8(t) + a.a9(1);
+    if (n != 9) return 50;
+    n += a.b1(T1()) + a.b2(t) + a.b3(&t) + a.b4(1) + a.b5(1); if (n != 14) return 51;
+    n += int(a) + (ca ? 1 : 0) + a(1) + ca[1] + (a + ca) + int(a = 1); if (n != 21) return 52;
+    n += a.d1(1) + a.d2(1) + ca.d3(1) + a.d4(1) + ca.d5(1) + a.d6(1) + a.d7(1); if (n != 28) return 53;
+    n += a.e1() + a.e2(A::id); if (n != 30) return 54;
+    W w; n += w.f(1) + w.g(1); if (n != 33) return 55;
+    Mp p = &A::a1; n += (a.*p)(1); if (n != 34) return 56;
+    if (isl<Mp>::value != 1 || isl<decltype(&A::a1)>::value != 1 || isl<Ft>::value != 2) return 57;
+    if (!noexcept(a.a1(1)) || noexcept(a.a9(1)) || !noexcept(a.d2(1)) || noexcept(a.d2('a')) || !noexcept(a.d4(1)) || noexcept(a.d4('a'))) return 58;
+    bool b = (n > 1) & noexcept(n + 1), c = (n < 1) && noexcept(n); int m = A::id(3) & noexcept(n); auto g = (n) & noexcept(n);
+    if (!b || c || m != 1 || g != 0) return 59;
+    bool d = n & noexcept(n); if (d) return 60;
+    P2 p2; P1& p1 = p2; P0& p0 = p2; if (p0.f(1) + p0.g(1) + p1.h(1) != 15 || !noexcept(p0.f(1))) return 62;
+    if (!__is_abstract(P1) || !__is_abstract(P0) || __is_abstract(P2)) return 63;
+    Holder<int (*)(int), int, true, int> h(A::id); Target<int, true, int>& ht = h; if (ht.call(7) != 7 || !noexcept(ht.call(7))) return 64;
+    if ((n > 1) & noexcept(n) && noexcept(n)) return 42;
+    return 61;
+}

@@ -1,0 +1,19 @@
+// `& noexcept(condition)` after a parameter list is a ref-qualifier and an
+// exception specification, and `= 0` after `noexcept(condition)`, `override` or
+// `final` a pure-specifier.
+struct A {
+    int f(int u) & noexcept(true) { return u; }
+    int g(U && u) const & noexcept(c);
+    int h(U && u) & noexcept(c) { return 1; }
+};
+struct B {
+    virtual int p(int a) noexcept(c) = 0;
+    virtual int q(U && u) const & noexcept(c) = 0;
+    int r(int a) override = 0;
+    int s(int a) const noexcept(c) final = 0;
+    int override = 0, final = 0;
+};
+// Operators of an expression.
+bool b = (x) & noexcept(c);
+bool d = f(x) & noexcept(c);
+bool e = (x) && noexcept(c);

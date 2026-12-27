@@ -1,0 +1,115 @@
+(Root
+  (ClassDecl struct
+    (NameRef A)
+    (ClassBody struct
+      (FuncDef
+        (BuiltinType int)
+        (NameRef f)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef u)))
+        (Block
+          (ReturnStmt
+            (NameRef u)))
+        (NoexceptSpec
+          (BoolLit true)))
+      (FuncDecl const
+        (BuiltinType int)
+        (NameRef g)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (NameRef U))
+            (NameRef u)))
+        (NoexceptSpec
+          (NameRef c)))
+      (FuncDef
+        (BuiltinType int)
+        (NameRef h)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (NameRef U))
+            (NameRef u)))
+        (Block
+          (ReturnStmt
+            (IntegerLit 1)))
+        (NoexceptSpec
+          (NameRef c)))))
+  (ClassDecl struct
+    (NameRef B)
+    (ClassBody struct
+      (DeclModifierList
+        (TokenKw virtual)
+        (FuncDecl
+          (BuiltinType int)
+          (NameRef p)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef a)))
+          (NoexceptSpec
+            (NameRef c))))
+      (DeclModifierList
+        (TokenKw virtual)
+        (FuncDecl const
+          (BuiltinType int)
+          (NameRef q)
+          (ParamList
+            (ParamDecl
+              (ReferenceType
+                (NameRef U))
+              (NameRef u)))
+          (NoexceptSpec
+            (NameRef c))))
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef r)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef a))))
+      (FuncDecl const
+        (BuiltinType int)
+        (NameRef s)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef a)))
+        (NoexceptSpec
+          (NameRef c)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef override)
+        (IntegerLit 0))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef final)
+        (IntegerLit 0))))
+  (VarDecl
+    (BuiltinType bool)
+    (NameRef b)
+    (BinaryOp &
+      (ParenExpr
+        (NameRef x))
+      (NoexceptExpr
+        (NameRef c))))
+  (VarDecl
+    (BuiltinType bool)
+    (NameRef d)
+    (BinaryOp &
+      (CallExpr
+        (NameRef f)
+        (ArgList
+          (NameRef x)))
+      (NoexceptExpr
+        (NameRef c))))
+  (VarDecl
+    (BuiltinType bool)
+    (NameRef e)
+    (BinaryOp &&
+      (ParenExpr
+        (NameRef x))
+      (NoexceptExpr
+        (NameRef c)))))

@@ -24,6 +24,10 @@ public:
         if (op->punct_id != PunctuatorId::Amp
             && op->punct_id != PunctuatorId::Star) return {};
         if (!operand || !is_expr_kind(operand->kind)) return {};
+        // `int g(int u) & noexcept(true) { … }`: `noexcept(…)` is a prvalue
+        // of type bool, which has no address, so this `&` is the
+        // ref-qualifier of a declarator that folds later.
+        if (operand->kind == NodeKind::NoexceptExpr) return {};
         // `&Name<...>` must wait for the template choice, but an
         // unmatched `<` is a comparison. Let address-of bind first in
         // that case (#905), so binary-op never receives a bare Name.
