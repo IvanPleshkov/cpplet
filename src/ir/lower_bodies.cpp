@@ -1385,6 +1385,9 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                         list_target ? pass_list_object(std::move(arg_irs[i]), *target, asrc)
                                     : pass_arg(std::move(arg_irs[i]), pt, asrc));
                 }
+                // `D() : D(0.0) {}` with `D(double a, double b = 1.0)`: the
+                // delegation uses the default argument like any other call.
+                append_ctor_default_args(*call, *target, arg_irs.size());
                 auto stmt = make_node(IrKind::ExprStmt, *delegating_mi);
                 stmt->children.push_back(std::move(call));
                 // The delegated-to ctor builds the complete object

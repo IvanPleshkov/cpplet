@@ -1,0 +1,70 @@
+// [class.base.init]/6, [dcl.fct.default]/1: a delegating constructor uses the
+// default arguments of its target. They were not passed: `D() : D(0.0) {}`
+// left the second parameter of `D(double, double = 1.0)` indeterminate.
+struct D { double lo, hi; D() : D(0.0) {} explicit D(double a, double b = 1.0) : lo(a), hi(b) {} };
+template<class R> struct Range {
+    R lo, hi;
+    Range() : Range(0) {}
+    explicit Range(R a, R b = R(1)) : lo(a), hi(b) {}
+};
+
+int calls = 0, alive = 0, made = 0;
+int next() { return ++calls; }
+struct T {
+    int v;
+    T(int x) : v(x) { ++alive; ++made; }
+    T(const T& o) : v(o.v) { ++alive; ++made; }
+    ~T() { --alive; }
+};
+// a chain of two, a call, class objects by value, by reference and from a list
+struct Chain {
+    int a, b, c, d, at;
+    Chain() : Chain(1) { at = at * 10 + alive; }
+    Chain(int x) : Chain(x, 2) {}
+    Chain(int x, int y, int z = next(), T t = T(5), const T& u = 6, T w = {7})
+        : a(x), b(y), c(z), d(t.v * 100 + u.v * 10 + w.v), at(alive) {}
+};
+struct Braced { int q; Braced() : Braced{3} {} Braced(int i, int j = 4) : q(i * 10 + j) {} };
+template<class A, class B = A> struct K {
+    A a; B b; int n;
+    K(A x) : K(x, B(2)) {}
+    K(A x, B y, int k = sizeof(B), const A& z = A(3)) : a(x), b(y), n(k + z) {}
+    template<class U> K(U* p) : K(*p) {}
+};
+struct Base { int i, j; Base(int a, int b = 9) : i(a), j(b) {} };
+struct Derived : Base { using Base::Base; Derived() : Derived(4) {} };
+struct Virtual { int k; Virtual(int i, int j = 5) : k(i * 10 + j) {} };
+struct Left : virtual Virtual { Left() : Left(1) {} Left(int i, int = 6) : Virtual(i) {} };
+struct Most : Left { Most() : Virtual(2) {} };
+struct Const { int a, b; constexpr Const() : Const(1) {} constexpr explicit Const(int x, int y = 8) : a(x), b(y) {} };
+constexpr Const c;
+static_assert(c.a == 1 && c.b == 8);
+
+int main() {
+    D d;
+    if (d.lo != 0.0 || d.hi != 1.0) return 50;
+    Range<double> r;
+    Range<int> s;
+    if (r.lo != 0.0 || r.hi != 1.0 || s.lo != 0 || s.hi != 1) return 51;
+    {
+        Chain e;
+        if (e.a != 1 || e.b != 2 || e.c != 1 || e.d != 567) return 52;
+        if (e.at != 30 || alive != 0 || made != 3) return 53;   // the temporaries are gone in the body
+        Chain f(4);
+        if (f.a != 4 || f.c != 2 || calls != 2) return 54;
+    }
+    if (Braced().q != 34) return 55;
+    K<int, char> k(1);
+    int v = 7;
+    K<int> q(&v);
+    if (k.a != 1 || k.b != 2 || k.n != 4 || q.a != 7 || q.n != (int)sizeof(int) + 3) return 56;
+    Derived g;
+    if (g.i != 4 || g.j != 9) return 57;
+    Left l;
+    Most m;
+    if (l.k != 15 || m.k != 25) return 58;
+    D* p = new D[2];
+    if (p[1].hi != 1.0) return 59;
+    delete[] p;
+    return 42;
+}
