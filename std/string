@@ -402,8 +402,12 @@ public:
     template<class InputIt> requires (!is_integral_v<InputIt>)
     constexpr basic_string(InputIt first, InputIt last, const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
-        _init_empty();
-        for (auto it = first; it != last; ++it) push_back(*it);
+        if constexpr (is_same_v<InputIt, const CharT*> || is_same_v<InputIt, CharT*>) {
+            _init_copy(first, static_cast<size_type>(last - first));
+        } else {
+            _init_empty();
+            for (; first != last; ++first) push_back(*first);
+        }
     }
     constexpr basic_string(initializer_list<CharT> il, const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
@@ -509,7 +513,13 @@ public:
         _size = n;
         _data[_size] = CharT();
     }
-    template<class Operation> constexpr void resize_and_overwrite(size_type n, Operation op) { throw 0; }
+    // [string.capacity]/8-12: `op(p, n)` writes the buffer and gives the length.
+    template<class Operation> constexpr void resize_and_overwrite(size_type n, Operation op) {
+        _ensure_cap(n);
+        const auto r = static_cast<Operation&&>(op)(static_cast<CharT*>(_data), static_cast<size_type>(n));
+        _size = static_cast<size_type>(r);
+        _data[_size] = CharT();
+    }
     constexpr size_type capacity() const noexcept { return _cap; }
     constexpr void reserve(size_type res_arg) { _ensure_cap(res_arg); }
     constexpr void shrink_to_fit() {
@@ -557,10 +567,13 @@ public:
         return append(sv.data(), sv.size());
     }
 
-    // append overloads. The InputIt+InputIt template form is dropped
-    // — picker treats it as viable for basic_string args, yielding
-    // "ambiguous member." Callers needing iterator-range append can
-    // roll a loop of push_back.
+    // [string.append]/12-13, and `assign`, `insert`, `replace` below: a range
+    // is a string made first, as it may lie in this one. The constraint is
+    // the constructor's ([string.require]).
+    template<class InputIt> requires (!is_integral_v<InputIt>)
+    constexpr basic_string& append(InputIt first, InputIt last) {
+        return append(basic_string(first, last, _alloc));
+    }
     constexpr basic_string& append(const basic_string& s) {
         return append(s._data, s._size);
     }
@@ -644,10 +657,9 @@ public:
         _size = n;
         return *this;
     }
-    template<class InputIt> constexpr basic_string& assign(InputIt first, InputIt last) {
-        clear();
-        for (auto it = first; it != last; ++it) push_back(*it);
-        return *this;
+    template<class InputIt> requires (!is_integral_v<InputIt>)
+    constexpr basic_string& assign(InputIt first, InputIt last) {
+        return assign(basic_string(first, last, _alloc));
     }
     constexpr basic_string& assign(initializer_list<CharT> il) {
         return assign(il.begin(), il.size());
@@ -701,13 +713,10 @@ public:
         insert(pos, n, c);
         return _data + pos;
     }
-    template<class InputIt> constexpr iterator insert(const_iterator p, InputIt first, InputIt last) {
+    template<class InputIt> requires (!is_integral_v<InputIt>)
+    constexpr iterator insert(const_iterator p, InputIt first, InputIt last) {
         size_type pos = p - _data;
-        size_type i = pos;
-        for (auto it = first; it != last; ++it) {
-            insert(i, 1, *it);
-            ++i;
-        }
+        insert(pos, basic_string(first, last, _alloc));
         return _data + pos;
     }
     constexpr iterator insert(const_iterator p, initializer_list<CharT> il) {
@@ -802,7 +811,10 @@ public:
     constexpr basic_string& replace(const_iterator i1, const_iterator i2, size_type n, CharT c) {
         return replace(i1 - _data, i2 - i1, n, c);
     }
-    template<class InputIt> constexpr basic_string& replace(const_iterator, const_iterator, InputIt, InputIt) { throw 0; }
+    template<class InputIt> requires (!is_integral_v<InputIt>)
+    constexpr basic_string& replace(const_iterator i1, const_iterator i2, InputIt first, InputIt last) {
+        return replace(i1 - _data, i2 - i1, basic_string(first, last, _alloc));
+    }
     constexpr basic_string& replace(const_iterator i1, const_iterator i2, initializer_list<CharT> il) {
         return replace(i1 - _data, i2 - i1, il.begin(), il.size());
     }
@@ -1322,10 +1334,20 @@ basic_istream<CharT, Traits>& getline(basic_istream<CharT, Traits>&& is, basic_s
 template<class CharT, class Traits, class Allocator>
 basic_istream<CharT, Traits>& getline(basic_istream<CharT, Traits>&& is, basic_string<CharT, Traits, Allocator>& str);
 
-template<class CharT, class Traits, class Allocator, class U>
-constexpr typename basic_string<CharT, Traits, Allocator>::size_type erase(basic_string<CharT, Traits, Allocator>&, const U&) { throw 0; }
+// [string.erasure]
 template<class CharT, class Traits, class Allocator, class Predicate>
-constexpr typename basic_string<CharT, Traits, Allocator>::size_type erase_if(basic_string<CharT, Traits, Allocator>&, Predicate) { throw 0; }
+constexpr typename basic_string<CharT, Traits, Allocator>::size_type erase_if(basic_string<CharT, Traits, Allocator>& c, Predicate pred) {
+    const auto n = c.size();
+    typename basic_string<CharT, Traits, Allocator>::size_type kept = 0;
+    for (typename basic_string<CharT, Traits, Allocator>::size_type i = 0; i < n; ++i)
+        if (!pred(c[i])) c[kept++] = c[i];
+    c.erase(kept);
+    return n - kept;
+}
+template<class CharT, class Traits, class Allocator, class U = CharT>
+constexpr typename basic_string<CharT, Traits, Allocator>::size_type erase(basic_string<CharT, Traits, Allocator>& c, const U& value) {
+    return std::erase_if(c, [&](const CharT& e) -> bool { return e == value; });
+}
 
 using string = basic_string<char>;
 using u8string = basic_string<char8_t>;
@@ -1469,24 +1491,37 @@ inline string to_string(double v) { return __to_string_fp(v); }
 inline string to_string(float v) { return __to_string_fp((double)v); }
 inline string to_string(long double v) { return __to_string_fp(v); }
 
-int stoi(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }
-long stol(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }
-unsigned long stoul(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }
-long long stoll(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }
-unsigned long long stoull(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }
-float stof(const wstring& s, size_t* pos = nullptr) { throw 0; }
-double stod(const wstring& s, size_t* pos = nullptr) { throw 0; }
-long double stold(const wstring& s, size_t* pos = nullptr) { throw 0; }
+// The wide forms ([string.conversions]/1-7) read and write what the narrow
+// ones do: a number has only ASCII characters, any other one ends it.
+inline string __narrow_number(const wstring& s) {
+    string r(s.size(), '?');
+    for (size_t i = 0; i < s.size(); ++i)
+        if (s[i] > 0 && s[i] < 0x80) r[i] = static_cast<char>(s[i]);
+    return r;
+}
+inline int stoi(const wstring& s, size_t* pos = nullptr, int base = 10) { return stoi(__narrow_number(s), pos, base); }
+inline long stol(const wstring& s, size_t* pos = nullptr, int base = 10) { return stol(__narrow_number(s), pos, base); }
+inline unsigned long stoul(const wstring& s, size_t* pos = nullptr, int base = 10) { return stoul(__narrow_number(s), pos, base); }
+inline long long stoll(const wstring& s, size_t* pos = nullptr, int base = 10) { return stoll(__narrow_number(s), pos, base); }
+inline unsigned long long stoull(const wstring& s, size_t* pos = nullptr, int base = 10) { return stoull(__narrow_number(s), pos, base); }
+inline float stof(const wstring& s, size_t* pos = nullptr) { return stof(__narrow_number(s), pos); }
+inline double stod(const wstring& s, size_t* pos = nullptr) { return stod(__narrow_number(s), pos); }
+inline long double stold(const wstring& s, size_t* pos = nullptr) { return stold(__narrow_number(s), pos); }
 // https://en.cppreference.com/w/cpp/string/basic_string/to_wstring
-wstring to_wstring(int) { throw 0; }
-wstring to_wstring(long) { throw 0; }
-wstring to_wstring(long long) { throw 0; }
-wstring to_wstring(unsigned) { throw 0; }
-wstring to_wstring(unsigned long) { throw 0; }
-wstring to_wstring(unsigned long long) { throw 0; }
-wstring to_wstring(float) { throw 0; }
-wstring to_wstring(double) { throw 0; }
-wstring to_wstring(long double) { throw 0; }
+inline wstring __widen_number(const string& s) {
+    wstring r(s.size(), L'?');
+    for (size_t i = 0; i < s.size(); ++i) r[i] = static_cast<wchar_t>(s[i]);
+    return r;
+}
+inline wstring to_wstring(int v) { return __widen_number(to_string(v)); }
+inline wstring to_wstring(long v) { return __widen_number(to_string(v)); }
+inline wstring to_wstring(long long v) { return __widen_number(to_string(v)); }
+inline wstring to_wstring(unsigned v) { return __widen_number(to_string(v)); }
+inline wstring to_wstring(unsigned long v) { return __widen_number(to_string(v)); }
+inline wstring to_wstring(unsigned long long v) { return __widen_number(to_string(v)); }
+inline wstring to_wstring(float v) { return __widen_number(to_string(v)); }
+inline wstring to_wstring(double v) { return __widen_number(to_string(v)); }
+inline wstring to_wstring(long double v) { return __widen_number(to_string(v)); }
 
 template<class T> struct hash;
 // FNV-1a over the string's bytes (CB-146 fixed — the iteration body
@@ -1544,11 +1579,11 @@ template<> struct hash<wstring> {
 
 inline namespace literals {
 inline namespace string_literals {
-inline string operator""s(const char* str, size_t len) { throw 0; }
-inline u8string operator""s(const char8_t* str, size_t len) { throw 0; }
-inline u16string operator""s(const char16_t* str, size_t len) { throw 0; }
-inline u32string operator""s(const char32_t* str, size_t len) { throw 0; }
-inline wstring operator""s(const wchar_t* str, size_t len) { throw 0; }
+constexpr string operator""s(const char* str, size_t len) { return string(str, len); }
+constexpr u8string operator""s(const char8_t* str, size_t len) { return u8string(str, len); }
+constexpr u16string operator""s(const char16_t* str, size_t len) { return u16string(str, len); }
+constexpr u32string operator""s(const char32_t* str, size_t len) { return u32string(str, len); }
+constexpr wstring operator""s(const wchar_t* str, size_t len) { return wstring(str, len); }
 }
 }
 

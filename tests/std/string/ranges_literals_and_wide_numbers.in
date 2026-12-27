@@ -1,0 +1,83 @@
+// Members and functions of <string> that were `throw 0;` stubs or missing:
+// ranges for append / assign / insert / replace ([string.modifiers]),
+// resize_and_overwrite, erase / erase_if ([string.erasure]), the literals
+// ([basic.string.literals]), the wide conversions ([string.conversions]).
+#include <iterator>
+#include <list>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+
+using namespace std::literals;
+
+static_assert(std::is_same_v<decltype("a"s), std::string> && std::is_same_v<decltype(L"a"s), std::wstring>);
+static_assert(std::is_same_v<decltype(u8"a"s), std::u8string> && std::is_same_v<decltype(U"a"s), std::u32string>);
+
+int main() {
+    // literals
+    if ("ab\0c"s.size() != 4 || "ab"s + "c"s != "abc") return 50;
+    if (L"wide"s.size() != 4 || u"ab"s[1] != u'b' || ""s != "") return 51;
+    // ranges
+    const std::list<char> l{'x', 'y', 'z'};
+    std::string s = "ab";
+    if (s.append(l.begin(), l.end()) != "abxyz") return 52;
+    const char text[] = "0123456789";
+    s.append(text + 3, text + 5);
+    if (s != "abxyz34") return 53;
+    s.append(s.begin(), s.begin() + 2);   // of itself
+    if (s != "abxyz34ab") return 54;
+    if (s.append(2, 'c') != "abxyz34abcc" || s.append(2, 100) != "abxyz34abccdd") return 55;
+    s.assign(l.begin(), l.end());
+    if (s != "xyz") return 56;
+    s.assign(s.begin() + 1, s.end());
+    if (s != "yz" || s.assign(3, 'q') != "qqq") return 57;
+    s = "az";
+    const auto at = s.insert(s.begin() + 1, l.rbegin(), l.rend());
+    if (s != "azyxz" || *at != 'z' || at != s.begin() + 1) return 58;
+    s.insert(s.begin(), s.begin() + 3, s.end());
+    if (s != "xzazyxz") return 59;
+    s = "hello world";
+    s.replace(s.begin(), s.begin() + 5, l.begin(), l.end());
+    if (s != "xyz world") return 60;
+    s.replace(s.begin() + 3, s.end(), text, text + 2);
+    if (s != "xyz01") return 61;
+    std::istringstream in("one two");
+    s.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    if (s != "one two") return 62;
+    // resize_and_overwrite
+    s = "abc";
+    s.resize_and_overwrite(10, [](char* p, std::size_t n) {
+        for (std::size_t i = 3; i < n; ++i) p[i] = '.';
+        return n - 4;
+    });
+    if (s != "abc..." || s.size() != 6 || s.c_str()[6] != '\0') return 63;
+    // erase, erase_if
+    s = "banana";
+    if (std::erase(s, 'a') != 3 || s != "bnn") return 64;
+    if (std::erase(s, 'x') != 0 || s != "bnn") return 65;
+    s = "a1b22c";
+    if (std::erase_if(s, [](char c) { return c >= '0' && c <= '9'; }) != 3 || s != "abc") return 66;
+    std::wstring w = L"aXbX";
+    if (erase(w, L'X') != 2 || w != L"ab") return 67;
+    // numbers
+    std::size_t pos = 0;
+    if (std::stoi(L" -42abc", &pos) != -42 || pos != 4) return 68;
+    if (std::stoi(L"ff", nullptr, 16) != 255 || std::stoll(L"1099511627776") != 1ll << 40) return 69;
+    if (std::stoul(L"7") != 7 || std::stoull(L"18446744073709551615") != ~0ull || std::stol(L"-3") != -3) return 70;
+    if (std::stod(L"2.5e1\u20ac", &pos) != 25 || pos != 5) return 71;
+    if (std::stof(L"0.25") != 0.25f || std::stold(L"-8") != -8.0L) return 72;
+    try {
+        std::stoi(L"\u0661");
+        return 73;
+    } catch (const std::invalid_argument&) {
+    }
+    try {
+        std::stoi(L"99999999999");
+        return 74;
+    } catch (const std::out_of_range&) {
+    }
+    if (std::to_wstring(-12) != L"-12" || std::to_wstring(12u) != L"12" || std::to_wstring(1.5) != L"1.500000") return 75;
+    if (std::to_wstring(1ll << 40) != L"1099511627776" || std::to_wstring(0.5L) != L"0.500000") return 76;
+    return 42;
+}
