@@ -1,0 +1,39 @@
+// `static_assert(F.holes == …)` in a function template, where `F` is a constant object that is
+// copy-initialized from a string or a number: the assertion reads the object, not the literal.
+template<unsigned N> struct Format {
+    char text[N]{};
+    int holes = 0;
+    constexpr Format(const char (&s)[N]) {
+        for (unsigned i = 0; i < N; ++i) {
+            text[i] = s[i];
+            if (s[i] == '%') ++holes;
+        }
+    }
+    constexpr int count() const { return holes; }
+};
+struct Meters {
+    int value;
+    constexpr Meters(int v) : value(v) {}
+};
+constexpr Format two = "%d-%d";
+constexpr Meters far = 500;
+
+template<Format F, class... A> int print(A... a) {
+    static_assert(F.holes == sizeof...(A));
+    return (a + ... + F.count());
+}
+template<const auto& F> int by_reference() { static_assert(F.count() == 2 && F.text[0] == '%'); return F.holes; }
+template<class T> int of_a_global() {
+    static_assert(two.holes == 2 && far.value == 500);
+    constexpr Format local = "%";
+    static_assert(local.holes == 1);
+    return local.holes;
+}
+
+int main() {
+    if (print<"%d and %d">(3, 4) != 9) return 50;
+    if (print<"plain">() != 0) return 51;
+    if (by_reference<two>() != 2) return 52;
+    if (of_a_global<int>() != 1) return 53;
+    return 42;
+}

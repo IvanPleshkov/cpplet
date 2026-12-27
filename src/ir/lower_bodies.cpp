@@ -2941,6 +2941,10 @@ void Lowerer::substitute_constexpr_locals_impl(
     // element copy-init (`Type p{Type{…}}` after auto-deduction)
     // is a special case: the element itself is the value, so
     // unwrap and forward it as the replacement.
+    const auto is_literal = [](NodeKind k) {
+        return k == NodeKind::IntegerLit || k == NodeKind::FloatLit || k == NodeKind::CharLit
+            || k == NodeKind::StringLit || k == NodeKind::BoolLit || k == NodeKind::NullPtrLit;
+    };
     if (init->kind == NodeKind::InitList) {
         // Single-element direct-list-init: `T x{Y}`. In C++17 this
         // is copy-init when Y's type matches T (or converts to it),
@@ -2954,17 +2958,9 @@ void Lowerer::substitute_constexpr_locals_impl(
         // wrapping; for any other shape, forward the element
         // directly. The aggregate-vs-copy distinction matters
         // because the wrapper changes the `.member` lookup target.
-        auto is_literal_kind = [](NodeKind k) {
-            return k == NodeKind::IntegerLit
-                || k == NodeKind::FloatLit
-                || k == NodeKind::CharLit
-                || k == NodeKind::StringLit
-                || k == NodeKind::BoolLit
-                || k == NodeKind::NullPtrLit;
-        };
         const Node* single_copy = nullptr;
         if (init->children.size() == 1 && init->children[0]
-            && !is_literal_kind(init->children[0]->kind)
+            && !is_literal(init->children[0]->kind)
             // A braced element has no type of its own, so it is never the
             // value: `V v{{1, 2, 3}}` initialises v's first member (or a
             // constructor's parameter) with it.
@@ -3031,6 +3027,23 @@ void Lowerer::substitute_constexpr_locals_impl(
                 if (ch) args->children.push_back(deep_copy(*ch));
             replacement->children.push_back(std::move(args));
         }
+    } else if (is_literal(init->kind) && !vd->children.empty() && vd->children[0]
+               && [&] {
+                      const TypePtr type = lower_type(*vd->children[0]);
+                      return type && type->kind == TypeKind::Struct;
+                  }()) {
+        // `constexpr FixedString s = "ab";`: the object that a constructor makes from the literal.
+        auto args = std::make_unique<Node>();
+        args->kind = NodeKind::ArgList;
+        args->start_loc = init->start_loc;
+        args->end_loc = init->end_loc;
+        args->children.push_back(deep_copy(*init));
+        replacement = std::make_unique<Node>();
+        replacement->kind = NodeKind::CallExpr;
+        replacement->start_loc = init->start_loc;
+        replacement->end_loc = init->end_loc;
+        replacement->children.push_back(deep_copy(*vd->children[0]));
+        replacement->children.push_back(std::move(args));
     } else {
         replacement = deep_copy(*init);
     }
