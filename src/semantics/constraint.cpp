@@ -1156,10 +1156,28 @@ std::string satisfaction_key(std::string constraint, const SubstitutionMap& mapp
     return key;
 }
 
+// The name behind the references, pointers and cv of `type`.
+const Node* innermost_name(const Node& type) {
+    const Node* t = &type;
+    while ((t->kind == NodeKind::ReferenceType || t->kind == NodeKind::PointerType || t->kind == NodeKind::QualifiedType)
+           && !t->children.empty() && t->children[0]) t = t->children[0].get();
+    return t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName ? t : nullptr;
+}
+
+// Is `type`, through its aliases, a member of a class that is still to be instantiated:
+// `vector<int>::iterator` before there is `vector<int>`? The class is asked for.
+bool names_member_of_class_to_be_made(const Node& type, SymbolTable& st, const Scope* scope) {
+    const Node* const name = innermost_name(type);
+    const Node* const named = name ? peel_type_alias_chain(name, st, scope, st.instance_registry()) : nullptr;
+    return named && !tree_has_dependent_name_ref(*named) && qualified_name_head_unmaterialized(*named, st, scope)
+        && request_class_instance(*named->children[named->children.size() - 2], st);
+}
+
 bool names_type_not_known_yet(const SubstitutionMap& mapping, const SubstitutionPackMap& packs, SymbolTable& st,
                               const Scope* scope) {
     const auto awaits = [&](const Node* arg) {
-        return arg && type_awaits_arguments(*arg, st, scope) && has_untyped_decltype(*arg, st, scope); };
+        return arg && ((type_awaits_arguments(*arg, st, scope) && has_untyped_decltype(*arg, st, scope))
+                       || names_member_of_class_to_be_made(*arg, st, scope)); };
     return std::any_of(mapping.begin(), mapping.end(), [&](const auto& m) { return awaits(m.second); })
         || std::any_of(packs.begin(), packs.end(), [&](const auto& p) {
                return std::any_of(p.second.begin(), p.second.end(), awaits); });
@@ -5749,6 +5767,40 @@ ConstraintResult judge_associated_constraints(const AssociatedConstraints& c, co
 }
 }  // namespace
 
+namespace {
+// The arguments with the scalar types that their aliases name: `int*` for `iterator` of `V<int>`, which is
+// `typename AT<int>::pointer`. The tests of an expression do not all follow such a name, and one that
+// does not said no: `requires { a = b; }`.
+struct NamedArguments {
+    SubstitutionMap mapping;
+    std::vector<NodePtr> types;
+
+    NamedArguments(const SubstitutionMap& given, SymbolTable& st, const Scope* scope) {
+        for (const auto& [name, arg] : given) {
+            NodePtr type = arg ? named(*arg, st, scope) : nullptr;
+            if (!type) continue;
+            if (types.empty()) mapping = given;
+            mapping[name] = type.get();
+            types.push_back(std::move(type));
+        }
+    }
+    bool changed() const { return !types.empty(); }
+
+private:
+    static NodePtr named(const Node& arg, SymbolTable& st, const Scope* scope) {
+        const Node* const name = innermost_name(arg);
+        const Node* const type = name ? peel_type_alias_chain(name, st, scope, st.instance_registry()) : nullptr;
+        if (!type || type == name || (type->kind != NodeKind::PointerType && type->kind != NodeKind::BuiltinType)
+            || tree_has_dependent_name_ref(*type)) return nullptr;
+        NodePtr out = deep_copy(arg);
+        NodePtr* at = &out;
+        while (innermost_name(**at) != at->get()) at = &(*at)->children[0];
+        *at = deep_copy(*type);
+        return out;
+    }
+};
+}  // namespace
+
 // Every candidate of a call asks, and the operators of the library have the same candidates each time: an answer is kept
 // for the same constraints, the same arguments and the same place. It is stale when an instance is added, and gone with
 // the pass (`clear_satisfaction_cache`): within a pass nobody rewrites a constraint. What is undecided, waits for a class
@@ -5757,8 +5809,10 @@ ConstraintResult evaluate_associated_constraints(
         const AssociatedConstraints& c, const SubstitutionMap& mapping,
         const SubstitutionPackMap& pack_mapping, SymbolTable& st,
         const Scope* scope) {
+    if (!c.first()) return judge_associated_constraints(c, mapping, pack_mapping, st, scope);
+    const NamedArguments named(mapping, st, scope);
+    if (named.changed()) return evaluate_associated_constraints(c, named.mapping, pack_mapping, st, scope);
     const auto judge = [&] { return judge_associated_constraints(c, mapping, pack_mapping, st, scope); };
-    if (!c.first()) return judge();
     const auto written = [](const Node* n) { return n ? address(n) + ':' + std::to_string(n->serial) : std::string(); };
     const std::string key = satisfaction_key(written(c.head) + '&' + written(c.trailing) + ':'
                                                  + address(current_substitution_scope()), mapping, pack_mapping, scope);
@@ -5788,6 +5842,9 @@ ConstraintResult evaluate_associated_constraints(
         return answer;
     }
     const ConstraintResult result = judge();
+    // The judgement itself can make the class whose member an argument names, after the tests have read the name.
+    if (!result.satisfied && before != instances() && NamedArguments(mapping, st, scope).changed())
+        return evaluate_associated_constraints(c, mapping, pack_mapping, st, scope);
     if (final_answer(result)) satisfaction_cache(st).associated[key] = {result, before};
     return result;
 }

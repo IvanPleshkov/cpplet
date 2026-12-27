@@ -1,0 +1,56 @@
+// A constraint is asked about an iterator that is named by an alias of an alias: `V<int>::iterator` is
+// `typename Traits<int>::pointer`. While the classes were being made the assignment was refused, and
+// the primary template was chosen for good.
+template <bool B> struct Is { static constexpr bool value = B; };
+template <class T> struct Traits { using pointer = T*; using constant = const T*; };
+template <class T, class A = Traits<T>> struct V {
+    using pointer = typename A::pointer;
+    using iterator = pointer;
+    using const_iterator = typename A::constant;
+    T d[4];
+    iterator begin() { return d; }
+    iterator end() { return d + 4; }
+    const_iterator begin() const { return d; }
+    const_iterator end() const { return d + 4; }
+};
+
+template <class I> concept Assigned = requires(I& a, I& b) { a = b; };
+template <class I> concept Written = requires(I i, int v) { *i = v; };
+
+template <class I, class S> struct Ends : Is<false> {};
+template <class I, class S> requires Assigned<I> && requires(I i, S s) { s - i; } struct Ends<I, S> : Is<true> {};
+template <class I> struct Out : Is<false> {};
+template <class I> requires Written<I> struct Out<I> : Is<true> {};
+
+template <class I, class S = I, bool Sized = Ends<I, S>::value, bool Writes = Out<I>::value> struct Part {
+    I first; S last;
+    Part(I f, S l) : first(f), last(l) {}
+    int size() const requires (Sized) { return int(last - first); }
+    int writes() const { return Writes ? 1 : 0; }
+};
+
+// Not everything is assigned: the answer must stay "no" where it is one.
+struct Fixed { const int k; };
+template <class T> struct FixedTraits { using pointer = Fixed; using constant = Fixed; };
+
+V<int> v{{1, 2, 3, 4}};
+using It = V<int>::const_iterator;
+struct Text {
+    V<int> t{{5, 6, 7, 8}};
+    Part<It> body() const { return {t.begin() + 1, t.end()}; }
+};
+
+int main() {
+    auto s = Part(v.begin(), v.end());
+    if (s.size() != 4 || s.writes() != 1) return 50;
+    const V<int>& c = v;
+    auto k = Part(c.begin(), c.end());
+    if (k.size() != 4 || k.writes() != 0) return 51;
+    Text text;
+    if (text.body().size() != 3 || *text.body().first != 6) return 52;
+    using F = V<int, FixedTraits<int>>::iterator;
+    static_assert(!Ends<F, F>::value && !Assigned<F>);
+    static_assert(Ends<V<long>::iterator, V<long>::iterator>::value);
+    static_assert(!Out<V<char>::const_iterator>::value && Out<V<char>::iterator>::value);
+    return 42;
+}

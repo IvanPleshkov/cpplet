@@ -1,0 +1,45 @@
+// The value of a trait of `iterator`, an alias of an alias of a member of `At<T>`: the constraint that
+// chooses the specialization makes the class `At<T>` itself and is asked again with the type.
+template <class T> struct At { using pointer = T*; using ref = T&; using self = At; };
+template <class T> struct Mid { using type = typename At<T>::pointer; };
+template <class T> struct Vec { using iterator = typename Mid<T>::type; using reference = typename At<T>::ref; using value_type = T; };
+template <class T> concept Deref = requires(T t) { *t; };
+template <class T> concept Inc = Deref<T> && requires(T t) { ++t; t = t; };
+template <class T> concept Num = requires(T t) { t * t; };
+enum class K { a, b, c, d };
+template <K k> struct Q { static constexpr int id = static_cast<int>(k); };
+template <int k> struct I { static constexpr int id = k; };
+template <class T> struct C { static constexpr K value = K::a; static constexpr int n = 0; };
+template <Inc T> struct C<T> { static constexpr K value = K::b; static constexpr int n = 1; };
+template <Num T> struct C<T> { static constexpr K value = K::c; static constexpr int n = 2; };
+template <class T> struct A1 { using it = typename Vec<T>::iterator; I<C<it>::n> i; I<C<typename Vec<T>::value_type>::n> v; };
+template <class T, int k = C<typename Vec<T>::iterator>::n> struct A2 { static constexpr int id = k; };
+template <class T, K k = Inc<typename Vec<T>::iterator> ? K::d : K::a> struct A3 { static constexpr int id = static_cast<int>(k); };
+template <class T, K k = Num<typename Vec<T>::iterator> ? K::d : C<typename Vec<T>::iterator>::value> struct A4 { static constexpr int id = static_cast<int>(k); };
+template <class T, bool = Inc<typename Vec<T>::iterator>> struct A5 { static constexpr int id = 0; };
+template <class T> struct A5<T, true> { static constexpr int id = 1; };
+template <class T> int over(T) { return 0; }
+template <Inc T> int over(T) { return 1; }
+template <class T> struct A6 { using it = typename Vec<T>::iterator; static int f() { it p = nullptr; return over(p); } static constexpr int k = Inc<it> ? 7 : 8; };
+// The value waits a round for the type of `beg(r)`.
+template <class T> struct Range { using iterator = typename At<T>::pointer; iterator begin() { return p; } T* p = nullptr; };
+struct Begin { template <class R> requires requires(R& r) { r.begin(); } auto operator()(R& r) const { return r.begin(); } };
+inline constexpr Begin beg{};
+template <class R> using iter_t = decltype(beg(*static_cast<R*>(nullptr)));
+template <class R> concept Iterable = Deref<iter_t<R>>;
+template <class T> struct A7 { using it = typename Range<T>::iterator; Q<Iterable<Range<T>> ? C<it>::value : K::d> q; };
+using G = Vec<float>::iterator;
+int main() {
+    if (A1<int>{}.i.id != 1) return 50;
+    if (A1<int>{}.v.id != 2) return 51;
+    if (A2<long>::id != 1) return 52;
+    if (A3<short>::id != 3) return 53;
+    if (A4<char>::id != 1) return 54;
+    if (A5<unsigned>::id != 1) return 55;
+    if (A6<double>::f() != 1) return 56;
+    if (A6<double>::k != 7) return 57;
+    if (C<G>::n != 1 || C<G>::value != K::b) return 58;
+    if (I<C<Vec<unsigned char>::iterator>::n>::id != 1) return 59;
+    if (A7<short>{}.q.id != 1) return 60;
+    return 42;
+}

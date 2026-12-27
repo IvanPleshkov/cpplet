@@ -6947,7 +6947,10 @@ bool spell_template_argument_for_key(const Node& arg, const Node* param,
     return true;
 }
 
+bool asks_a_requirement(const Node& n);
+
 namespace {
+bool holds_type_not_known_yet(const Node& n, SymbolTable& st, int depth = 0);
 
 // #1228 (slow path) — an UNNAMED defaulted template parameter's default
 // is substituted HERE, during `instantiate_all`, so it is the ONE
@@ -7217,29 +7220,20 @@ bool spell_out_member_constants(NodePtr& n) {
     return true;
 }
 
-// Are the types in `n` written as themselves? The value of `Kind<It>::value` with an alias `It` of a
-// member of a class that is not instantiated yet can be that of the primary template, wrongly.
-bool names_no_alias(const Node& n) {
-    if (n.kind == NodeKind::NameRef) {
-        const Declaration* const d = n.resolved_decl;
-        return d && d->kind == DeclKind::Type && d->ast_node
-            && (d->ast_node->kind == NodeKind::ClassDecl || d->ast_node->kind == NodeKind::EnumDecl);
-    }
-    return std::all_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return !c || names_no_alias(*c); });
-}
-
-bool template_args_name_no_alias(const Node& n) {
-    return n.kind == NodeKind::TemplateArgList ? names_no_alias(n)
-        : std::all_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return !c || template_args_name_no_alias(*c); });
+// Are the types in the template arguments of `n` known? The value of `Kind<It>::value` with an alias `It` of
+// a member of a class that is not instantiated yet can be that of the primary template, wrongly.
+bool template_args_are_known(const Node& n, SymbolTable& st) {
+    return n.kind == NodeKind::TemplateArgList ? !holds_type_not_known_yet(n, st)
+        : std::all_of(n.children.begin(), n.children.end(),
+                      [&](const NodePtr& c) { return !c || template_args_are_known(*c, st); });
 }
 
 // One argument slot `a` that `nttp_arg_wants_evaluation` has already
 // accepted, folded to its VALUE: replaced only when the folds produce a
 // literal, so the slot is either its value or exactly what it was.
 // Returns true when it was replaced.
-// `asks_requirement`: a requirement decides the value, and one without a verdict keeps its template-id.
 bool fold_nttp_slot_to_value(NodePtr& a, SymbolTable& st,
-                             const Node* tu_root, bool asks_requirement = false) {
+                             const Node* tu_root) {
     const std::vector<const Node*> sources{tu_root};
     Node wrapper;
     wrapper.kind = NodeKind::TemplateArgList;
@@ -7270,11 +7264,13 @@ bool fold_nttp_slot_to_value(NodePtr& a, SymbolTable& st,
         before = std::move(after);
     }
     if (wrapper.children.size() != 1 || !wrapper.children[0]) return false;
-    // A value of an enumeration has no literal: it is the enumerator, or a cast.
+    // A value of an enumeration has no literal: it is the enumerator, or a cast. A requirement without a
+    // verdict keeps its template-id, so the value of one is taken with an unknown type, too.
     const Node& value = *wrapper.children[0];
     if (!semantics::is_template_arg_literal(value)
-        && (!holds_template_id(*a) || !(asks_requirement || template_args_name_no_alias(*a)) || holds_template_id(value)
-            || !semantics::nttp_value(value, st.target_info())))
+        && (!holds_template_id(*a) || holds_template_id(value)
+            || !semantics::nttp_value(value, st.target_info())
+            || !(asks_a_requirement(*a) || template_args_are_known(*a, st))))
         return false;
     a = std::move(wrapper.children[0]);
     return true;
@@ -8452,7 +8448,7 @@ bool fold_args_asking_requirements(const Node& template_decl, const Node& tid, S
         if (!tu_root || template_arg_is_default_filled(*a)) return;
         const Node* const init = requirement_of_local_constant(*a);
         NodePtr value = init ? deep_copy(*init) : asks_a_requirement(*a) ? deep_copy(*a) : nullptr;
-        if (!value || !fold_nttp_slot_to_value(value, st, tu_root, /*asks_requirement=*/true)) return;
+        if (!value || !fold_nttp_slot_to_value(value, st, tu_root)) return;
         a->live_ticket_.edited();
         std::swap(a, value);
         replaced.push_back(std::move(value));
@@ -13401,7 +13397,7 @@ static bool expands_with_own_pack(const Node& member, const Node* of_class, cons
 // Does `n` name a type that a later round knows? An id of an alias template that cannot be replaced by its
 // type yet; `Diff<It>::type` while the specialization of `Diff` waits for the members of `It`: that class
 // is asked for.
-bool holds_type_not_known_yet(const Node& n, SymbolTable& st, int depth = 0) {
+bool holds_type_not_known_yet(const Node& n, SymbolTable& st, int depth) {
     if (depth > 8) return false;
     // `tuple<difference_type, int&>`: the key has what the member alias stands for.
     if (n.kind == NodeKind::NameRef) {
