@@ -1,0 +1,60 @@
+// A function of `app::units` whose return type is an ALIAS of a class template
+// instance, written `units::Metres`: the call's type is that instance, so an
+// operator template deduces from it (`std::chrono::hh_mm_ss::hours()`, #494).
+namespace app {
+namespace units {
+
+template <class T, int Scale>
+struct Quantity {
+    T count;
+};
+
+template <class T, int S>
+constexpr bool operator==(const Quantity<T, S>& a, const Quantity<T, S>& b) {
+    return a.count == b.count;
+}
+
+template <class T, int S>
+constexpr Quantity<T, S> operator+(Quantity<T, S> a, Quantity<T, S> b) {
+    return Quantity<T, S>{a.count + b.count};
+}
+
+template <class T, int S>
+int scale_of(const Quantity<T, S>&) {
+    return S;
+}
+
+using Metres = Quantity<long, 1>;
+typedef Quantity<int, 1000> Kilometres;
+
+struct Route {
+    long m;
+    int km;
+    constexpr units::Metres rest() const { return units::Metres{m}; }
+    constexpr units::Kilometres whole() const { return units::Kilometres{km}; }
+    static units::Metres zero() { return units::Metres{0}; }
+};
+
+units::Metres step() { return units::Metres{5}; }
+
+namespace detail {
+units::Kilometres far() { return units::Kilometres{9}; }
+}
+
+}  // namespace units
+}  // namespace app
+
+int main() {
+    constexpr app::units::Route r{250, 3};
+    static_assert(r.rest() == app::units::Metres{250});
+    static_assert(!(r.whole() == app::units::Kilometres{4}));
+
+    if (!(r.rest() == app::units::Metres{250})) return 50;
+    if (r.rest() == app::units::Metres{251}) return 51;
+    if ((r.rest() + app::units::step()).count != 255) return 52;
+    if (app::units::scale_of(r.whole()) != 1000) return 53;
+    if (scale_of(app::units::Route::zero()) != 1) return 54;
+    if (!(app::units::detail::far() == app::units::Kilometres{9})) return 55;
+    if (!(app::units::step() + r.rest() == r.rest() + app::units::step())) return 56;
+    return 42;
+}

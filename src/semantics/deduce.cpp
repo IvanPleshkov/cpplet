@@ -2251,6 +2251,7 @@ NodePtr resolved_return_type(const Declaration& decl, const Node& fn) {
                 qn->kind = NodeKind::QualifiedName;
                 qn->start_loc = ret->start_loc;
                 qn->end_loc = ret->end_loc;
+                qn->resolved_decl = ret->resolved_decl;  // an alias is read through it
                 for (auto it = outers.rbegin();
                      it != outers.rend(); ++it) {
                     auto nr = std::make_unique<Node>();
