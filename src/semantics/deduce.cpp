@@ -3205,8 +3205,23 @@ void append_node_shape(const Node& t, std::string& out) {
     out += ',';
     out += std::to_string(reinterpret_cast<std::uintptr_t>(t.resolved_decl));
     out += ',';
+    if (t.kind == NodeKind::FloatLit) {   // by its bits: `0.0` and `-0.0` are two arguments
+        std::uint64_t bits = 0;
+        static_assert(sizeof bits == sizeof t.float_value);
+        std::memcpy(&bits, &t.float_value, sizeof bits);
+        out += std::to_string(bits);
+        if (t.float_ext()) {
+            out += '/' + std::to_string(t.float_ext_sig_hi()) + '/' + std::to_string(t.float_ext_sig()) + '/'
+                + std::to_string(t.float_ext_se());
+        }
+        out += ',';
+    }
+    if (t.int_literal_form) {   // `char16_t(1)` and `short(1)` differ in the type that is stamped on them
+        out += '#' + std::to_string(static_cast<int>(t.int_literal_form)) + ',';
+    }
     ast_helpers::append_function_type_flags(t, out);
     out += t.text;
+    if (!t.ud_suffix.empty()) (out += '_') += t.ud_suffix;
     out += '(';
     for (const auto& c : t.children) {
         if (c) append_node_shape(*c, out);

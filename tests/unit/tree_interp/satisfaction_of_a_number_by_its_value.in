@@ -1,0 +1,37 @@
+// The kept answer of a constraint belongs to one argument: a floating number with its bits,
+// an integer with its type. `f<0.5>()` had the answer of `f<0.0>()`.
+template <double D> concept Zero = !D;
+template <double D> requires Zero<D> int by_concept() { return 1; }
+template <double D> int by_concept() { return 2; }
+
+template <double D> requires (D > 1) int above() { return 1; }
+template <double D> int above() { return 2; }
+
+template <double D> requires (D < 0) int sign() { return 1; }
+template <double D> int sign() { return 2; }
+
+template <long double D> requires (D > 1) int wide() { return 1; }
+template <long double D> int wide() { return 2; }
+
+template <float D> concept Half = D == 0.5f;
+
+template <double D> struct Box { static constexpr double v = D; };
+template <class B> concept Whole = B::v == static_cast<int>(B::v);
+template <class B> requires Whole<B> int of_class(B) { return 1; }
+template <class B> int of_class(B) { return 2; }
+
+template <auto N> concept OneByte = sizeof(N) == 1;
+template <auto N> requires OneByte<N> int size_of() { return 1; }
+template <auto N> int size_of() { return 2; }
+
+int main() {
+    if (by_concept<0.0>() != 1 || by_concept<0.5>() != 2 || by_concept<0.25>() != 2) return 50;
+    if (above<0.5>() != 2 || above<1.5>() != 1) return 51;
+    if (sign<4.0>() != 2 || sign<-4.0>() != 1) return 52;
+    if (wide<0.5L>() != 2 || wide<1.5L>() != 1) return 53;
+    if (!Half<0.5f> || Half<0.25f>) return 54;
+    if (of_class(Box<1.0>{}) != 1 || of_class(Box<1.5>{}) != 2) return 55;
+    if (size_of<static_cast<short>(1)>() != 2 || size_of<static_cast<signed char>(1)>() != 1) return 56;
+    if (size_of<static_cast<unsigned char>(1)>() != 1 || size_of<1>() != 2 || size_of<true>() != 1) return 57;
+    return 42;
+}
