@@ -3071,6 +3071,14 @@ bool splice_placeholder_parallel(NodePtr& field_slot, const Node& outer) {
     return splice_placeholder_parallel(field_slot->children[0], *outer.children[0]);
 }
 
+// Is the innermost type of both chains one name, dependent in `outer`?
+bool same_dependent_name(const Node& field, const Node& outer) {
+    if (field.kind != outer.kind) return false;
+    if (field.kind == NodeKind::NameRef) return outer.is_dependent && field.text == outer.text;
+    return field.children.size() == 1 && outer.children.size() == 1 && field.children[0]
+        && outer.children[0] && same_dependent_name(*field.children[0], *outer.children[0]);
+}
+
 // See declaration in bind_capture_types.h. Returns the number of
 // fields it newly bound.
 int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
@@ -3168,13 +3176,16 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
             && !(*target)->children.empty() && (*target)->children[0]) {
             target = &(*target)->children[0];
         }
+        // A template parameter `T` whose copy the closure's scope resolved to a class
+        // template `::T`: it is put back each time, and that is no progress.
+        const bool parameter_again = same_dependent_name(**target, *outer_t);
         if (!splice_placeholder_parallel(*target, *outer_t)) continue;
         // The copy has just left the scope it was written in — same
         // #917 pin `bind_capture_types` applies at its own splice.
         if (field.children[0]) {
             pin_local_type_names(*field.children[0], enclosing, st);
         }
-        ++bound_count;
+        if (!parameter_again) ++bound_count;
     }
     return bound_count;
 }

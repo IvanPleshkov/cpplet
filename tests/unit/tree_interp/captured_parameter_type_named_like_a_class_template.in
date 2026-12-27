@@ -1,0 +1,14 @@
+// A capture `[p]` of a `T* p` whose `T` is a template parameter, while the program has a
+// class template `::T`: the closure's field was given its type again in every round, and the
+// compilation ended with "loop did not converge".
+template<class F> auto apply(F f) { return f(1); }
+template<class T> T* put(T* p) { return apply([p]<class X>(X x) { return p + x - 1; }); }
+template<class E> struct T { int n; T(int, const char*) : n(3) {} };
+int g() { auto h = [](auto x) { return x; }; return h(41); }
+int main() {
+    int k = 42;
+    auto h = [](auto x) { return x; };
+    if (*put(&k) != 42) return 50;
+    if (T<int>(1, "").n != 3) return 51;
+    return h(g()) + 1;
+}
