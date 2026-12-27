@@ -441,8 +441,10 @@ inline int fflush(FILE* f) {
     if (f && f != stdin && f != stdout && f != stderr) __cpplet_fs_file_flush(f);
     return 0;
 }
-void setbuf(FILE*, char*) { throw 0; }
-int setvbuf(FILE*, char*, int, size_t) { throw 0; }
+// The streams have no buffer of their own, whatever is asked for: what a
+// program writes is in the file at once.
+inline void setbuf(FILE*, char*) {}
+inline int setvbuf(FILE*, char*, int mode, size_t) { return mode >= 0 && mode <= 2 ? 0 : -1; }   // _IOFBF, _IOLBF, _IONBF
 
 // https://en.cppreference.com/w/cpp/io/c/fread
 inline size_t fread(void* p, size_t size, size_t n, FILE* f) {
@@ -561,7 +563,11 @@ inline int feof(FILE* f) {
     return f == stdout || f == stderr ? 0 : __cpplet_fs_file_eof(f);
 }
 inline int ferror(FILE* f) { return __cstdio_detail::is_failed(f); }
-void perror(const char*) { throw 0; }
+inline void perror(const char* s) {
+    const char* message = strerror(errno);
+    if (s != nullptr && *s != '\0') fprintf(stderr, "%s: %s\n", s, message);
+    else fprintf(stderr, "%s\n", message);
+}
 inline int remove(const char* name) { return __cpplet_fs_remove(name, __cstdio_detail::length(name)) == 1 ? 0 : -1; }
 inline int rename(const char* from, const char* to) {
     return __cpplet_fs_rename(from, __cstdio_detail::length(from), to, __cstdio_detail::length(to)) ? 0 : -1;

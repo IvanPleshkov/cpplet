@@ -4,6 +4,7 @@
 
 #include "ios"
 #include "string"
+#include "ctime"
 
 namespace std {
 
@@ -33,9 +34,11 @@ template<class MoneyT> auto get_money(MoneyT& mon, bool intl = false) { throw 0;
 // https://en.cppreference.com/w/cpp/io/manip/put_money
 template<class MoneyT> auto put_money(const MoneyT& mon, bool intl = false) { throw 0; }
 // https://en.cppreference.com/w/cpp/io/manip/get_time
-template<class CharT> auto get_time(struct tm* tmb, const CharT* fmt) { throw 0; }
+template<class CharT> struct __get_time { tm* t; const CharT* fmt; };
+template<class CharT> __get_time<CharT> get_time(tm* tmb, const CharT* fmt) { return {tmb, fmt}; }
 // https://en.cppreference.com/w/cpp/io/manip/put_time
-template<class CharT> auto put_time(const struct tm* tmb, const CharT* fmt) { throw 0; }
+template<class CharT> struct __put_time { const tm* t; const CharT* fmt; };
+template<class CharT> __put_time<CharT> put_time(const tm* tmb, const CharT* fmt) { return {tmb, fmt}; }
 // https://en.cppreference.com/w/cpp/io/manip/quoted
 //
 // `quoted` returns a wrapper that streams `string` surrounded by
@@ -223,6 +226,159 @@ basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, const
         q.s.push_back(c);
     }
     in.flags(flags);
+    return in;
+}
+
+// [ext.manip]/8 — `time_put::put`: the text of `strftime`. The width of the
+// stream plays no part.
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __put_time<CharT>& m) {
+    string fmt;
+    for (const CharT* p = m.fmt; *p; ++p) fmt.push_back(static_cast<char>(*p));
+    __time_detail::bounded_text length{nullptr, 0, 0};
+    __time_detail::format_time(length, fmt.c_str(), m.t);
+    string text(length.pos, ' ');
+    __time_detail::bounded_text out{text.data(), text.size(), 0};
+    __time_detail::format_time(out, fmt.c_str(), m.t);
+    for (char c : text) os.put(os.widen(c));
+    return os;
+}
+
+// [locale.time.get.members] — reads what `strptime` reads, in the "C" locale.
+template<class CharT, class Traits>
+class __time_reader {
+    basic_streambuf<CharT, Traits>* sb_;
+    tm* t_;
+    int hour12_ = -1;
+    int pm_ = -1;
+public:
+    ios_base::iostate state = ios_base::goodbit;
+
+    __time_reader(basic_streambuf<CharT, Traits>* sb, tm* t) : sb_(sb), t_(t) {}
+
+    // The next character, -1 at the end.
+    int peek() {
+        typename Traits::int_type c = sb_->sgetc();
+        if (Traits::eq_int_type(c, Traits::eof())) {
+            state |= ios_base::eofbit;
+            return -1;
+        }
+        return static_cast<int>(Traits::to_char_type(c));
+    }
+    static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+    static bool space(int c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+    void skip_space() { while (space(peek())) sb_->sbumpc(); }
+    void number(int& out, int digits, int lo, int hi, int bias = 0) {
+        int v = 0, n = 0;
+        for (int c = 0; n < digits && (c = peek()) >= '0' && c <= '9'; ++n) {
+            v = v * 10 + (c - '0');
+            sb_->sbumpc();
+        }
+        if (n == 0 || v < lo || v > hi) state |= ios_base::failbit;
+        else out = v + bias;
+    }
+    // One of `count` names, whole or its first three letters.
+    void name(int& out, const char* (*of)(int), int count) {
+        char word[12];
+        int n = 0;
+        for (int c = 0; n < 11 && (c = lower(peek())) >= 'a' && c <= 'z'; ++n) {
+            word[n] = static_cast<char>(c);
+            sb_->sbumpc();
+        }
+        for (int i = 0; i < count; ++i) {
+            const char* full = of(i);
+            int k = 0;
+            while (k < n && full[k] != '\0' && lower(full[k]) == word[k]) ++k;
+            if (k == n && (n == 3 || (n > 3 && full[k] == '\0'))) {
+                out = i;
+                return;
+            }
+        }
+        state |= ios_base::failbit;
+    }
+    void run(const char* f) {
+        for (; *f != '\0' && (state & ios_base::failbit) == 0; ++f) {
+            if (space(*f)) {
+                skip_space();
+                continue;
+            }
+            if (*f != '%') {
+                literal(*f);
+                continue;
+            }
+            ++f;
+            if (*f == 'E' || *f == 'O') ++f;
+            int ignored = 0;
+            switch (*f) {
+                case 'a':
+                case 'A': name(t_->tm_wday, __time_detail::day_name, 7); break;
+                case 'b':
+                case 'B':
+                case 'h': name(t_->tm_mon, __time_detail::month_name, 12); break;
+                case 'd':
+                case 'e': skip_space(); number(t_->tm_mday, 2, 1, 31); break;
+                case 'm': number(t_->tm_mon, 2, 1, 12, -1); break;
+                case 'Y': number(t_->tm_year, 4, 0, 9999, -1900); break;
+                case 'y':
+                    number(t_->tm_year, 2, 0, 99);
+                    if ((state & ios_base::failbit) == 0 && t_->tm_year < 69) t_->tm_year += 100;
+                    break;
+                case 'H': number(t_->tm_hour, 2, 0, 23); break;
+                case 'I': number(hour12_, 2, 1, 12); break;
+                case 'M': number(t_->tm_min, 2, 0, 59); break;
+                case 'S': number(t_->tm_sec, 2, 0, 60); break;
+                case 'j': number(t_->tm_yday, 3, 1, 366, -1); break;
+                case 'w': number(t_->tm_wday, 1, 0, 6); break;
+                case 'p': {
+                    int c = lower(peek());
+                    if (c != 'a' && c != 'p') { state |= ios_base::failbit; break; }
+                    pm_ = c == 'p';
+                    sb_->sbumpc();
+                    literal('m');
+                    break;
+                }
+                case 'U':
+                case 'W': number(ignored, 2, 0, 53); break;
+                case 'c': run("%a %b %e %H:%M:%S %Y"); break;
+                case 'D':
+                case 'x': run("%m/%d/%y"); break;
+                case 'F': run("%Y-%m-%d"); break;
+                case 'r': run("%I:%M:%S %p"); break;
+                case 'R': run("%H:%M"); break;
+                case 'T':
+                case 'X': run("%H:%M:%S"); break;
+                case 'n':
+                case 't': skip_space(); break;
+                case '%': literal('%'); break;
+                default: state |= ios_base::failbit; return;
+            }
+        }
+    }
+    // Any case of a letter, as [locale.time.get.members]/8.3 has it.
+    void literal(char c) {
+        if (lower(peek()) == lower(c)) sb_->sbumpc();
+        else state |= ios_base::failbit;
+    }
+    // `%I` and `%p` make an hour together, in either order; the end right
+    // after the last character read counts as reached.
+    void finish() {
+        if ((state & ios_base::failbit) == 0) peek();
+        if (hour12_ < 0) return;
+        t_->tm_hour = pm_ < 0 ? hour12_ : hour12_ % 12 + (pm_ == 1 ? 12 : 0);
+    }
+};
+// [ext.manip]/6
+template<class CharT, class Traits>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, const __get_time<CharT>& m) {
+    typename basic_istream<CharT, Traits>::sentry ok(in);
+    if (ok) {
+        string fmt;
+        for (const CharT* p = m.fmt; *p; ++p) fmt.push_back(static_cast<char>(*p));
+        __time_reader<CharT, Traits> reader(in.rdbuf(), m.t);
+        reader.run(fmt.c_str());
+        reader.finish();
+        if (reader.state != ios_base::goodbit) in.setstate(reader.state);
+    }
     return in;
 }
 

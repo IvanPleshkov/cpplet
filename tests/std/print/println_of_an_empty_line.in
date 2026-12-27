@@ -1,0 +1,17 @@
+// [print.fun], [ostream.formatted.print]: `println(stream)` ends a line.
+#include <cstdio>
+#include <iostream>
+#include <print>
+#include <sstream>
+int main() {
+    std::ostringstream o;
+    o << "a";
+    std::println(o);
+    std::println(o);
+    if (o.str() != "a\n\n") return 50;
+    std::print("x");
+    std::println(stdout);
+    std::println(std::cout);
+    std::println("y");
+    return 42;
+}

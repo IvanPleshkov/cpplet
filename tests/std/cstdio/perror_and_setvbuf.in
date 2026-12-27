@@ -1,0 +1,14 @@
+// C 7.21.10.4, 7.21.5.6: `perror` writes the text of `errno` to stderr (the
+// test's text is stdout's and stderr's together).
+#include <cerrno>
+#include <cstdio>
+int main() {
+    std::setbuf(stdout, nullptr);
+    if (std::setvbuf(stdout, nullptr, _IONBF, 0) != 0) return 50;
+    errno = ENOENT;
+    std::perror("open");
+    errno = EINVAL;
+    std::perror(nullptr);
+    std::perror("");
+    return 42;
+}

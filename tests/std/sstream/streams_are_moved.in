@@ -1,0 +1,88 @@
+// [istream.cons]/3, [ostream.cons]/4, [stringbuf.cons], [filebuf.cons]: a stream is
+// moved with its buffer, its state and what is left to read.
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+std::ofstream create(const std::string& p) { std::ofstream f(p); f << std::hex; return f; }
+std::ifstream open_file(const std::string& p) { std::ifstream f(p); if (!f) throw 1; return std::move(f); }
+std::ostringstream filled() { std::ostringstream o; o << "a long enough text to leave the small buffer " << 7; return o; }
+int main() {
+    std::string p = "/tmp/cpplet_stream_moves.txt";
+    {
+        std::ofstream f = create(p);
+        f << 255 << ' ';
+        std::ofstream g(std::move(f));
+        g << 16 << "\nsecond line\n";
+        if (!g || f.is_open() || !g.is_open()) return 50;
+        std::ofstream h;
+        h = std::move(g);
+        h << "third";
+        if (g.is_open()) return 51;
+    }
+    {
+        std::ifstream i = open_file(p);
+        std::string w;
+        i >> w;
+        if (w != "ff") return 52;
+        std::ifstream j(std::move(i));       // the character after `ff` moves too
+        std::getline(j, w);
+        if (w != " 10") return 53;
+        std::ifstream k;
+        k = std::move(j);
+        std::getline(k, w);
+        if (w != "second line") return 54;
+        std::vector<std::ifstream> v;
+        v.push_back(std::move(k));
+        v.emplace_back(p);
+        v[0] >> w;
+        if (w != "third" || !v[0].eof()) return 55;
+        v[1] >> w;
+        if (w != "ff") return 56;
+        swap(v[0], v[1]);
+        v[0] >> w;
+        if (w != "10" || !v[1].eof() || v[0].eof()) return 57;
+    }
+    std::ostringstream a = filled();
+    std::ostringstream b(std::move(a));
+    b << std::setfill('.') << std::setw(3) << 8;
+    if (b.str() != "a long enough text to leave the small buffer 7..8" || a.str() != "") return 58;
+    std::ostringstream c;
+    c << "zz";
+    c = std::move(b);
+    c << std::setw(2) << 1;
+    if (c.str() != "a long enough text to leave the small buffer 7..8.1") return 59;
+    std::istringstream s("1 2 3"), t("x");
+    int n = 0;
+    s >> n;
+    t = std::move(s);
+    t >> n;
+    if (n != 2) return 60;
+    std::istringstream u(std::move(t));
+    u >> n;
+    if (n != 3 || !u.eof() || u.fail()) return 61;
+    std::stringstream x("4 5"), y;
+    x >> n;
+    y << "other";
+    x.swap(y);
+    y >> n;
+    std::string w;
+    x >> w;
+    if (n != 5 || w != "other") return 62;
+    std::stringstream z(std::move(x));
+    z.clear();
+    z << " more";
+    z >> w;
+    if (w != "more") return 63;
+    std::string text = std::move(c).str();
+    if (text.size() != 51 || c.str() != "") return 64;
+    if ((std::ostringstream() << 1 << 'b').rdbuf() == nullptr) return 65;
+    std::remove(p.c_str());
+    return 42;
+}

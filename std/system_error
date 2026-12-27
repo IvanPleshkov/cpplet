@@ -120,7 +120,7 @@ public:
     virtual string message(int ev) const = 0;
     // https://en.cppreference.com/w/cpp/error/error_category/operator_cmp
     bool operator==(const error_category& rhs) const noexcept { return this == &rhs; }
-    strong_ordering operator<=>(const error_category& rhs) const noexcept { return compare_three_way()(this, &rhs); }
+    strong_ordering operator<=>(const error_category& rhs) const noexcept { return this <=> &rhs; }
 };
 
 // https://en.cppreference.com/w/cpp/error/generic_category
@@ -230,12 +230,12 @@ inline error_condition error_code::default_error_condition() const noexcept {
 }
 // [syserr.compare]/4-5 — the category first, then the value.
 inline strong_ordering operator<=>(const error_code& lhs, const error_code& rhs) noexcept {
-    if (strong_ordering c = lhs.category() <=> rhs.category(); c != 0) return c;
-    return lhs.value() <=> rhs.value();
+    if (lhs.category() == rhs.category()) return lhs.value() <=> rhs.value();
+    return lhs.category() <=> rhs.category();
 }
 inline strong_ordering operator<=>(const error_condition& lhs, const error_condition& rhs) noexcept {
-    if (strong_ordering c = lhs.category() <=> rhs.category(); c != 0) return c;
-    return lhs.value() <=> rhs.value();
+    if (lhs.category() == rhs.category()) return lhs.value() <=> rhs.value();
+    return lhs.category() <=> rhs.category();
 }
 
 // https://en.cppreference.com/w/cpp/error/errc/make_error_code
@@ -252,11 +252,16 @@ inline error_condition make_error_condition(errc e) noexcept {
 // https://en.cppreference.com/w/cpp/error/system_error
 class system_error : public runtime_error {
     error_code code_;
+    static string __text(string text, const error_code& ec) {
+        text += ": ";
+        text += ec.message();
+        return text;
+    }
 public:
     // [syserr.syserr.members]: `what()` holds `what_arg` and the message of
     // the code, `open: No such file or directory`.
-    system_error(error_code ec, const string& what_arg) : runtime_error(what_arg + ": " + ec.message()), code_(ec) {}
-    system_error(error_code ec, const char* what_arg) : runtime_error(string(what_arg) + ": " + ec.message()), code_(ec) {}
+    system_error(error_code ec, const string& what_arg) : runtime_error(__text(what_arg, ec)), code_(ec) {}
+    system_error(error_code ec, const char* what_arg) : runtime_error(__text(string(what_arg), ec)), code_(ec) {}
     system_error(error_code ec) : runtime_error(ec.message()), code_(ec) {}
     system_error(int ev, const error_category& ecat, const string& what_arg) : system_error(error_code(ev, ecat), what_arg) {}
     system_error(int ev, const error_category& ecat, const char* what_arg) : system_error(error_code(ev, ecat), what_arg) {}

@@ -648,9 +648,21 @@ private:
     }
 
 protected:
-    basic_istream(basic_istream&&) { throw 0; }
-    basic_istream& operator=(basic_istream&&) { throw 0; }
-    void swap(basic_istream&) { throw 0; }
+    // [istream.cons]/3, [istream.assign]
+    basic_istream(basic_istream&& rhs) : basic_ios<CharT, Traits>(nullptr), gcount_(rhs.gcount_) {
+        rhs.gcount_ = 0;
+        this->move(rhs);
+    }
+    basic_istream& operator=(basic_istream&& rhs) {
+        swap(rhs);
+        return *this;
+    }
+    void swap(basic_istream& rhs) {
+        basic_ios<CharT, Traits>::swap(rhs);
+        streamsize n = gcount_;
+        gcount_ = rhs.gcount_;
+        rhs.gcount_ = n;
+    }
 };
 
 // [istream.manip] — skips whitespace (the classic table); stopping
@@ -829,10 +841,18 @@ public:
     virtual ~basic_iostream() = default;
 protected:
     basic_iostream(const basic_iostream&) = delete;
-    basic_iostream(basic_iostream&&) { throw 0; }
+    // [iostreamclass.cons]/2, [iostream.assign] — the `basic_istream` half
+    // moves the one `basic_ios` of both.
+    basic_iostream(basic_iostream&& rhs)
+        : basic_ios<CharT, Traits>(nullptr),
+          basic_istream<CharT, Traits>(static_cast<basic_iostream&&>(rhs)),
+          basic_ostream<CharT, Traits>(__no_ios_init()) {}
     basic_iostream& operator=(const basic_iostream&) = delete;
-    basic_iostream& operator=(basic_iostream&&) { throw 0; }
-    void swap(basic_iostream&) { throw 0; }
+    basic_iostream& operator=(basic_iostream&& rhs) {
+        swap(rhs);
+        return *this;
+    }
+    void swap(basic_iostream& rhs) { basic_istream<CharT, Traits>::swap(rhs); }
 };
 
 }  // namespace std

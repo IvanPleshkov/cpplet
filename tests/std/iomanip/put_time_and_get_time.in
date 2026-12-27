@@ -1,0 +1,47 @@
+// [ext.manip]: `put_time` writes what `strftime` writes, `get_time` reads it
+// back; `mktime` and `asctime` of <ctime>.
+#include <ctime>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+int main() {
+    std::time_t t = 1709215445;                      // 2024-02-29 14:04:05 UTC
+    std::tm u = *std::gmtime(&t);
+    std::ostringstream o;
+    o << std::put_time(&u, "%Y-%m-%d %H:%M:%S") << '|' << std::put_time(&u, "%a %d %b %I:%M %p, week %V, day %j");
+    if (o.str() != "2024-02-29 14:04:05|Thu 29 Feb 02:04 PM, week 09, day 060") return 50;
+    std::wostringstream w;
+    w << std::put_time(&u, L"%F %T");
+    if (w.str() != L"2024-02-29 14:04:05") return 51;
+    if (std::string(std::asctime(&u)) != "Thu Feb 29 14:04:05 2024\n") return 52;
+    if (std::mktime(&u) != t) return 53;
+
+    std::tm r = {};
+    std::istringstream i(" 2024-02-29T14:04:05 rest");
+    i >> std::get_time(&r, "%Y-%m-%dT%H:%M:%S");
+    if (i.fail() || i.eof() || std::mktime(&r) != t) return 54;
+    std::string rest;
+    i >> rest;
+    if (rest != "rest") return 55;
+    std::tm b = {};
+    std::istringstream n("mar 5 1999 12:30 AM");
+    n >> std::get_time(&b, "%b %d %Y %I:%M %p");
+    if (n.fail() || b.tm_mon != 2 || b.tm_mday != 5 || b.tm_year != 99 || b.tm_hour != 0 || b.tm_min != 30) return 56;
+    std::tm bad = {};
+    std::istringstream x("2024-13-01"), y("hello"), z("10:20");
+    x >> std::get_time(&bad, "%Y-%m-%d");
+    if (!x.fail()) return 57;
+    y >> std::get_time(&bad, "%H:%M");
+    if (!y.fail()) return 58;
+    z >> std::get_time(&bad, "%H:%M");
+    if (z.fail() || !z.eof() || bad.tm_hour != 10 || bad.tm_min != 20) return 59;
+
+    std::tm over = {};
+    over.tm_year = 123; over.tm_mon = 12; over.tm_mday = 40; over.tm_hour = -1;   // 2024-02-08 23:00
+    std::mktime(&over);
+    if (over.tm_year != 124 || over.tm_mon != 1 || over.tm_mday != 8 || over.tm_hour != 23 || over.tm_wday != 4) return 60;
+    std::clock_t c = std::clock();
+    if (c < 0 || std::clock() < c || std::difftime(7, 4) != 3.0) return 61;
+    return 42;
+}

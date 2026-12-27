@@ -205,6 +205,10 @@ inline ios_base& scientific(ios_base& s) { s.setf(ios_base::scientific, ios_base
 inline ios_base& hexfloat(ios_base& s) { s.setf(ios_base::fixed | ios_base::scientific, ios_base::floatfield); return s; }
 inline ios_base& defaultfloat(ios_base& s) { s.unsetf(ios_base::floatfield); return s; }
 
+// The constructor of `basic_ostream` that leaves the shared `basic_ios` alone:
+// the other base of `basic_iostream` has moved it already.
+struct __no_ios_init {};
+
 // https://en.cppreference.com/w/cpp/io/basic_ios
 template<class CharT, class Traits>
 class basic_ios : public ios_base {
@@ -292,6 +296,32 @@ protected:
         this->width_ = 0;
         this->precision_ = 6;
     }
+
+    // [basic.ios.members]/20-25 — everything but the buffer, which the
+    // derived stream hands over itself (`set_rdbuf`). A moved-from stream has
+    // no buffer until then and no tied stream.
+    void move(basic_ios& rhs) {
+        this->flags_ = rhs.flags_;
+        this->width_ = rhs.width_;
+        this->precision_ = rhs.precision_;
+        tie_ = rhs.tie_;
+        state_ = rhs.state_;
+        except_ = rhs.except_;
+        fill_ = rhs.fill_;
+        sb_ = nullptr;
+        rhs.tie_ = nullptr;
+    }
+    void move(basic_ios&& rhs) { move(rhs); }
+    void swap(basic_ios& rhs) noexcept {
+        fmtflags flags = this->flags_; this->flags_ = rhs.flags_; rhs.flags_ = flags;
+        streamsize n = this->width_; this->width_ = rhs.width_; rhs.width_ = n;
+        n = this->precision_; this->precision_ = rhs.precision_; rhs.precision_ = n;
+        basic_ostream<CharT, Traits>* tie = tie_; tie_ = rhs.tie_; rhs.tie_ = tie;
+        iostate state = state_; state_ = rhs.state_; rhs.state_ = state;
+        state = except_; except_ = rhs.except_; rhs.except_ = state;
+        char_type c = fill_; fill_ = rhs.fill_; rhs.fill_ = c;
+    }
+    void set_rdbuf(basic_streambuf<CharT, Traits>* sb) { sb_ = sb; }
 
     basic_streambuf<CharT, Traits>* sb_;
     basic_ostream<CharT, Traits>* tie_;

@@ -53,12 +53,25 @@ public:
 
     basic_filebuf() = default;
     basic_filebuf(const basic_filebuf&) = delete;
-    basic_filebuf(basic_filebuf&&) { throw 0; }
+    // [filebuf.cons]/2, [filebuf.assign] — the file and the character of the
+    // get window go together; `rhs` is left closed.
+    basic_filebuf(basic_filebuf&& rhs) { swap(rhs); }
     virtual ~basic_filebuf() { if (handle_) __cpplet_fs_file_close(handle_); }
     basic_filebuf& operator=(const basic_filebuf&) = delete;
-    basic_filebuf& operator=(basic_filebuf&&) { throw 0; }
+    basic_filebuf& operator=(basic_filebuf&& rhs) {
+        if (this != &rhs) {
+            close();
+            swap(rhs);
+        }
+        return *this;
+    }
     void swap(basic_filebuf& other) {
         std::FILE* h = handle_; handle_ = other.handle_; other.handle_ = h;
+        char_type c = gbuf_; gbuf_ = other.gbuf_; other.gbuf_ = c;
+        bool mine = this->eback() != nullptr, theirs = other.eback() != nullptr;
+        ptrdiff_t my_pos = this->gptr() - this->eback(), their_pos = other.gptr() - other.eback();
+        this->__window(theirs, their_pos);
+        other.__window(mine, my_pos);
     }
 
     bool is_open() const { return handle_ != 0; }
@@ -168,6 +181,10 @@ protected:
     }
 
 private:
+    void __window(bool filled, ptrdiff_t pos) {
+        if (filled) this->setg(&gbuf_, &gbuf_ + pos, &gbuf_ + 1);
+        else this->setg(nullptr, nullptr, nullptr);
+    }
     char_type gbuf_ = char_type();
     basic_filebuf* _open(const char* p, long n, ios_base::openmode mode) {
         if (handle_ != 0) return nullptr;  // already open
@@ -202,13 +219,19 @@ public:
         if (!buf_.open(p.c_str(), mode | ios_base::in)) this->setstate(ios_base::failbit);
     }
     basic_ifstream(const basic_ifstream&) = delete;
-    // CB-LATER: rvalue ctor of a stream-aware type fans out to moving
-    // the inherited streambuf state; the virtual-base move isn't yet
-    // modelled.
-    basic_ifstream(basic_ifstream&&) : basic_ios<CharT, Traits>(&buf_), basic_istream<CharT, Traits>(&buf_) { throw 0; }
+    basic_ifstream(basic_ifstream&& rhs)
+        : basic_ios<CharT, Traits>(nullptr), basic_istream<CharT, Traits>(static_cast<basic_ifstream&&>(rhs)),
+          buf_(static_cast<basic_filebuf<CharT, Traits>&&>(rhs.buf_)) { this->set_rdbuf(&buf_); }
     basic_ifstream& operator=(const basic_ifstream&) = delete;
-    basic_ifstream& operator=(basic_ifstream&&) { throw 0; }
-    void swap(basic_ifstream& other) { buf_.swap(other.buf_); }
+    basic_ifstream& operator=(basic_ifstream&& rhs) {
+        basic_istream<CharT, Traits>::operator=(static_cast<basic_ifstream&&>(rhs));
+        buf_ = static_cast<basic_filebuf<CharT, Traits>&&>(rhs.buf_);
+        return *this;
+    }
+    void swap(basic_ifstream& other) {
+        basic_istream<CharT, Traits>::swap(other);
+        buf_.swap(other.buf_);
+    }
 
     basic_filebuf<CharT, Traits>* rdbuf() const {
         return const_cast<basic_filebuf<CharT, Traits>*>(&buf_);
@@ -258,10 +281,19 @@ public:
         if (!buf_.open(p.c_str(), mode | ios_base::out)) this->setstate(ios_base::failbit);
     }
     basic_ofstream(const basic_ofstream&) = delete;
-    basic_ofstream(basic_ofstream&&) : basic_ios<CharT, Traits>(&buf_), basic_ostream<CharT, Traits>(&buf_) { throw 0; }
+    basic_ofstream(basic_ofstream&& rhs)
+        : basic_ios<CharT, Traits>(nullptr), basic_ostream<CharT, Traits>(static_cast<basic_ofstream&&>(rhs)),
+          buf_(static_cast<basic_filebuf<CharT, Traits>&&>(rhs.buf_)) { this->set_rdbuf(&buf_); }
     basic_ofstream& operator=(const basic_ofstream&) = delete;
-    basic_ofstream& operator=(basic_ofstream&&) { throw 0; }
-    void swap(basic_ofstream& other) { buf_.swap(other.buf_); }
+    basic_ofstream& operator=(basic_ofstream&& rhs) {
+        basic_ostream<CharT, Traits>::operator=(static_cast<basic_ofstream&&>(rhs));
+        buf_ = static_cast<basic_filebuf<CharT, Traits>&&>(rhs.buf_);
+        return *this;
+    }
+    void swap(basic_ofstream& other) {
+        basic_ostream<CharT, Traits>::swap(other);
+        buf_.swap(other.buf_);
+    }
 
     basic_filebuf<CharT, Traits>* rdbuf() const {
         return const_cast<basic_filebuf<CharT, Traits>*>(&buf_);
@@ -312,10 +344,19 @@ public:
         if (!buf_.open(p.c_str(), mode)) this->setstate(ios_base::failbit);
     }
     basic_fstream(const basic_fstream&) = delete;
-    basic_fstream(basic_fstream&&) : basic_ios<CharT, Traits>(&buf_), basic_iostream<CharT, Traits>(&buf_) { throw 0; }
+    basic_fstream(basic_fstream&& rhs)
+        : basic_ios<CharT, Traits>(nullptr), basic_iostream<CharT, Traits>(static_cast<basic_fstream&&>(rhs)),
+          buf_(static_cast<basic_filebuf<CharT, Traits>&&>(rhs.buf_)) { this->set_rdbuf(&buf_); }
     basic_fstream& operator=(const basic_fstream&) = delete;
-    basic_fstream& operator=(basic_fstream&&) { throw 0; }
-    void swap(basic_fstream& other) { buf_.swap(other.buf_); }
+    basic_fstream& operator=(basic_fstream&& rhs) {
+        basic_iostream<CharT, Traits>::operator=(static_cast<basic_fstream&&>(rhs));
+        buf_ = static_cast<basic_filebuf<CharT, Traits>&&>(rhs.buf_);
+        return *this;
+    }
+    void swap(basic_fstream& other) {
+        basic_iostream<CharT, Traits>::swap(other);
+        buf_.swap(other.buf_);
+    }
 
     basic_filebuf<CharT, Traits>* rdbuf() const {
         return const_cast<basic_filebuf<CharT, Traits>*>(&buf_);
@@ -354,5 +395,15 @@ using fstream  = basic_fstream <char, char_traits<char>>;
 // using wifstream = basic_ifstream<wchar_t, char_traits<wchar_t>>;
 // using wofstream = basic_ofstream<wchar_t, char_traits<wchar_t>>;
 // using wfstream  = basic_fstream <wchar_t, char_traits<wchar_t>>;
+
+// [fstream.syn]
+template<class CharT, class Traits>
+void swap(basic_filebuf<CharT, Traits>& a, basic_filebuf<CharT, Traits>& b) { a.swap(b); }
+template<class CharT, class Traits>
+void swap(basic_ifstream<CharT, Traits>& a, basic_ifstream<CharT, Traits>& b) { a.swap(b); }
+template<class CharT, class Traits>
+void swap(basic_ofstream<CharT, Traits>& a, basic_ofstream<CharT, Traits>& b) { a.swap(b); }
+template<class CharT, class Traits>
+void swap(basic_fstream<CharT, Traits>& a, basic_fstream<CharT, Traits>& b) { a.swap(b); }
 
 }  // namespace std
