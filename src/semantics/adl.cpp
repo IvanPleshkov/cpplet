@@ -176,15 +176,21 @@ void collect_from_type(const Node& t,
                           || try_resolved(&t);
     }
     if (!resolved_inline) {
-        auto path = type_lookup_path(t);
-        if (path.empty()) return;
         LookupRequest req;
-        req.path = std::move(path);
+        req.path = type_lookup_path(t);
         req.from_scope = const_cast<Scope*>(call_scope);
         req.kind = LookupKind::Ordinary;
-        res = lookup(st, req);
-        if (!res.found_any() || res.is_ambiguous) return;
+        if (!req.path.empty()) res = lookup(st, req);
     }
+    // `V<int>::It`, written before the class `V<int>` was made, has no declaration on it, and names
+    // alone lead to the template at most, whose member is another class than the one of the instance.
+    if (t.kind == NodeKind::QualifiedName
+        && (!res.found_any() || scope_inside_template(res.candidates.front()->owning_scope)))
+        if (const Declaration* const c = class_decl_for_type(t, st, call_scope, st.instance_registry()); c && !c->is_template) {
+            res = LookupResult{};
+            res.candidates.push_back(const_cast<Declaration*>(c));
+        }
+    if (!res.found_any() || res.is_ambiguous) return;
 
     // Helper: add class Declaration to out_classes (dedup'd).
     const auto add_class_unique = [&](const Declaration* d) {

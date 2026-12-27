@@ -180,7 +180,7 @@ private:
             // `(int)x` can do more than initialise; `bool b(nullptr);` is direct-initialization.
             if (cast || (!copy && bare_type->kind == NodeKind::BuiltinType
                          && bare_type->keyword_id == KeywordId::Bool)) return;
-            if (converts_unread(*bare, *type, *from, s, written_in ? written_in : s)) return;
+            if (!is_read(*bare, s) || converts_unread(*bare, *type, *from, s, written_in ? written_in : s)) return;
             // `E e{1};` names a value of an enumeration with a fixed underlying type ([dcl.init.list]/3.8).
             if (braced && may_be_enumeration(*type, written_in ? written_in : s)) return;
         }
@@ -206,6 +206,16 @@ private:
         loc.tu_index = at.tu_index;
         if (diag_.has_error_at(loc)) return;
         diag_.error(loc, "no viable conversion from " + from + " to " + spelling(to));
+    }
+
+    // Is it known what `type`, which names no class, is? A name behind which nothing was found, like the
+    // `reference` of a class that has none, says that the type was not read, and nothing about a conversion.
+    bool is_read(const Node& type, const Scope* s) const {
+        const Node* const named = scalar_type(type, s);
+        if (!named) return false;
+        return named->kind == NodeKind::BuiltinType || named->kind == NodeKind::PointerType
+            || named->kind == NodeKind::MemberPointerType || named->kind == NodeKind::ArrayType
+            || named->kind == NodeKind::FunctionType || enumeration(*named, s);
     }
 
     // Conversions between scalars that others judge, or where the type inferred for `at` may be another.

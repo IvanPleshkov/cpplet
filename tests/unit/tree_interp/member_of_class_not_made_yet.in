@@ -1,0 +1,42 @@
+// A constraint asks about `V<int>::It` before anything has made `V<int>`. The answer waits for the class; before,
+// "not known yet" was read as a yes or a no and the wrong specialization was taken for good.
+template<class T> concept equal = requires(const T& t, const T& u) { t == u; };
+template<class T> concept named = requires { typename T::value_type; typename T::none; };
+template<class T> struct Empty {};
+template<class T> struct V {
+    struct It {   // the operator is found by argument-dependent lookup only
+        T c;
+        using value_type = T;
+        friend bool operator==(const It& a, const It& b) { return a.c == b.c; }
+    };
+    class Of : public Empty<T> { T c; public: explicit Of(T v) : c(v) {} };
+};
+
+template<class T> struct A { using type = char; };
+template<class T> requires equal<T> struct A<T> { using type = int; };
+template<class T> struct FromA : A<T> {};
+
+template<class T> struct B { using type = int; };
+template<class T> requires named<T> struct B<T> { using type = char; };
+
+// Two specializations exclude one another. While neither is refused, the primary template is no answer.
+template<class T> struct C { static constexpr int n = 1; };
+template<class T> requires (sizeof(T) > 1) && (__is_constructible(T, T)) struct C<T> { static constexpr int n = 2; };
+template<class T> requires (sizeof(T) > 1) && (!__is_constructible(T, T)) struct C<T> { static constexpr int n = 3; };
+
+// Each class behind two aliases, and none of them has an object.
+using VL = V<long>;
+using VS = V<short>;
+using ItL = VL::It;
+using ItS = VS::It;
+using OfS = VS::Of;
+
+int main() {
+    if (sizeof(FromA<V<int>::It>::type) != sizeof(int)) return 50;
+    if (sizeof(B<V<char>::It>::type) != sizeof(int)) return 51;
+    if (sizeof(FromA<ItL>::type) != sizeof(int)) return 52;
+    if (sizeof(B<ItS>::type) != sizeof(int)) return 53;
+    if (C<V<long>::Of>::n != 2) return 54;
+    if (C<OfS>::n != 2) return 55;
+    return 42;
+}

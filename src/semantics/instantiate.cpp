@@ -13326,6 +13326,9 @@ namespace {
 bool* g_spec_pick_wait_out = nullptr;
 // The last try of the pass: set when the constraint has asked for a class that the next round makes.
 bool* g_spec_pick_asks_out = nullptr;
+// Has the pass made an instance, so that another one follows? Then the pick also waits where the undecided
+// constraint leaves several specialisations: the primary template, which they would give, is right for none of them.
+bool g_spec_pick_pass_follows = false;
 }  // namespace
 
 // Does an expansion in the member template `member` run over a pack of its own and
@@ -13453,7 +13456,9 @@ Instance* materialize_one(const Node& template_decl,
                           bool find_only = false) {
     bool* const spec_pick_wait = g_spec_pick_wait_out;   // #3002
     bool* const spec_pick_asks = g_spec_pick_asks_out;
+    const bool pass_follows = g_spec_pick_pass_follows;
     g_spec_pick_wait_out = g_spec_pick_asks_out = nullptr;
+    g_spec_pick_pass_follows = false;
     // #1701 — a request raised while resolving an instance BODY is one
     // level deeper than that instance, whatever depth the raising site
     // passed (the overload picker passes the default 1), and the cap is
@@ -13936,7 +13941,8 @@ Instance* materialize_one(const Node& template_decl,
             *spec_pick_wait = true;   // #3002 — see g_spec_pick_wait_out
             return nullptr;
         }
-        if (spec_match.constraint_undecided && spec_pick_asks && class_requests_waited_for() != asked) {
+        if (spec_match.constraint_undecided && spec_pick_asks
+            && (class_requests_waited_for() != asked || (spec_match.ambiguous && pass_follows))) {
             *spec_pick_asks = true;
             return nullptr;
         }
@@ -15875,6 +15881,7 @@ int instantiate_all(SymbolTable& st,
             g_spec_pick_wait_out = &spec_pick_waits;
         } else {
             g_spec_pick_asks_out = &spec_pick_asks;
+            g_spec_pick_pass_follows = created > 0;
         }
         Instance* inst = materialize_one(*effective_template_decl,
                                           effective_mapping_seed,
@@ -16096,6 +16103,7 @@ void drain_pending_instances(SymbolTable& st,
             g_spec_pick_wait_out = &spec_pick_waits;
         } else {
             g_spec_pick_asks_out = &spec_pick_asks;
+            g_spec_pick_pass_follows = drained > 0;
         }
         Instance* sub = materialize_one(*req.template_decl, mapping,
                                           pack_mapping, st, registry,

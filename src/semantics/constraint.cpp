@@ -1764,10 +1764,15 @@ Named member_is_named(const Node& name, MemberWanted wanted, SymbolTable& st, co
         }
         if (!prefix || !last) return Named::Undecided;
         const Node* peeled = peel_type_alias_chain(prefix, st, scope, registry);
-        // `using I = decltype(v.begin());`: a member of the class that the expression has.
-        if (peeled && peeled->kind == NodeKind::DecltypeExpr) {
-            denoted = reduce_decltype_template_arg(*peeled, st, scope);
-            if (!denoted) return Named::Undecided;
+        // `using I = decltype(v.begin());`, or `iterator_t<V>`: a member of the class that the expression has.
+        for (int hop = 0; peeled && hop < 8; ++hop) {
+            const bool expression = peeled->kind == NodeKind::DecltypeExpr;
+            if (!expression && !(peeled->kind == NodeKind::TemplateId && template_id_names_alias_template(*peeled))) break;
+            NodePtr named = expression ? reduce_decltype_template_arg(*peeled, st, scope)
+                                       : try_reduce_alias_template_id(*peeled, st);
+            if (!named && expression) return Named::Undecided;
+            if (!named) break;
+            denoted = std::move(named);
             prefix = denoted.get();
             while (prefix->kind == NodeKind::QualifiedType && !prefix->children.empty() && prefix->children[0])
                 prefix = prefix->children[0].get();
@@ -1846,12 +1851,13 @@ void make_qualifying_classes(const Node& name, SymbolTable& st, const Scope* sco
         return make_qualifying_classes(*name.children[0], st, scope, classes);
     if (!registry || name.kind != NodeKind::QualifiedName) return;
     for (std::size_t i = 0; i + 1 < name.children.size(); ++i) {
-        const Node* const q = name.children[i].get();
+        const Node* q = name.children[i].get();
         if (!q) continue;
-        // `I::m` with `using I = V<int>::it;`: `it` is a member of the instance `V<int>`.
+        // `I::m` with `using I = V<int>::it;`: `it` is a member of the instance `V<int>`. With `using I = V<int>;` it is `I`.
         if (i == 0 && q->kind == NodeKind::NameRef) {
             const Node* const of = peel_type_alias_chain(q, st, scope, registry);
             if (of && of != q && of->kind == NodeKind::QualifiedName) make_qualifying_classes(*of, st, scope, classes);
+            if (of && of->kind == NodeKind::TemplateId) q = of;
         }
         make_qualifying_classes(*q, st, scope, classes);
         if (q->kind != NodeKind::TemplateId || tree_has_dependent_name_ref(*q)

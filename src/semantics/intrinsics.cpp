@@ -818,12 +818,15 @@ ClassFlavour flavour_of(const Declaration* d) {
 ClassFlavour classify_made(const Node& type, SymbolTable& st, const Scope* scope, bool* waits) {
     const ClassFlavour named = classify(type, st, const_cast<Scope*>(scope));
     const Node* const t = unwrap_type(&type);
-    if (!t || !names_template_specialization(*t)) return named;
+    // `W::It` with `using W = V<int>;` names a member of an instance too: its pin is the member of the template.
+    const bool of_template = named.decl && scope_inside_template(named.decl->owning_scope);
+    if (!t || (!of_template && !names_template_specialization(*t))) return named;
     const Declaration* const made = class_instance_for_type(*t, st, scope, st.instance_registry());
     if (made && !made->template_decl_node && !made->is_template) return flavour_of(made);
     if (waits && named.decl) {
         *waits = true;
         if (t->kind == NodeKind::TemplateId) (void)request_class_instance(*t, st);
+        else (void)request_qualifying_classes(*t, st);
     }
     return named;
 }
