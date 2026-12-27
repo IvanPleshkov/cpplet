@@ -35,8 +35,10 @@ public:
     constexpr basic_string_view(const CharT* s) : data_(s), size_(Traits::length(s)) {}
     // [string.view.cons]: `(const char*, size_t)`-like arguments are the
     // pointer-and-count constructor's.
-    template<contiguous_iterator It, sized_sentinel_for<It> End>
-        requires is_same_v<iter_value_t<It>, CharT> && (!is_convertible_v<End, size_type>)
+    // That condition stands first: it is the cheapest, and it refuses `(p, n)`.
+    template<class It, class End>
+        requires (!is_convertible_v<End, size_type>) && contiguous_iterator<It> && sized_sentinel_for<End, It>
+            && is_same_v<iter_value_t<It>, CharT>
     constexpr basic_string_view(It first, End last)
         : data_(std::to_address(first)), size_(static_cast<size_type>(last - first)) {}
     // [string.view.cons]: the range constructor takes part only when
