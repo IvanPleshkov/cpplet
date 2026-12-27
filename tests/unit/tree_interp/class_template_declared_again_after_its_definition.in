@@ -1,0 +1,37 @@
+// `template <class A, class B> struct Pair;` after the definition (`<algorithm>` declares `std::pair` again):
+// the template is still the one that the definition gives ([basic.def]/1, [temp.param]/14). An instance that
+// a list of pairs asks for was made from the later declaration, a class without members.
+template <class A, class B> struct Pair { A a; B b; };
+template <class A, class B> struct Pair;
+
+template <class T, class U> struct Box { T t; U u; int size() const { return sizeof(U); } };
+template <class T, class U = T> struct Box;   // adds a default argument
+template <class T, class U> struct Box;
+
+template <class T> struct Late;
+template <class T> struct Late { T t; T twice() const { return t + t; } };
+template <class T> struct Late;
+
+template <class V, int N> int count(const Pair<int, V> (&)[N]) { return N; }
+template <class V, int N> int sum(const Pair<V, V> (&list)[N]) { int s = 0; for (const auto& p : list) s += p.a * p.b; return s; }
+template <class V> int one(const Pair<int, V>& p) { return p.a; }
+template <class V, int N> auto kept(const Pair<int, V> (&list)[N]) { return list[N - 1]; }
+template <class T> int boxes(const Box<T>& b) { return b.size(); }
+template <class T, int N> int late(const Late<T> (&list)[N]) { return list[0].twice() + N; }
+
+int main() {
+    auto n = count<char>({{1, 'a'}, {2, 'b'}, {3, 'c'}});
+    if (n != 3) return 50;
+    auto s = sum<int>({{1, 2}, {3, 4}});
+    if (s != 14) return 51;
+    if (one<char>({7, 'x'}) != 7) return 52;
+    auto last = kept<char>({{1, 'a'}, {2, 'b'}});
+    if (last.a != 2 || last.b != 'b') return 53;
+    Box<char> b{'x', 'y'};
+    if (b.size() != 1 || b.u != 'y' || boxes(b) != 1) return 54;
+    auto l = late<int>({{5}, {6}, {7}});
+    if (l != 13) return 55;
+    Pair p{1, 2.5};
+    if (p.b != 2.5) return 56;
+    return 42;
+}

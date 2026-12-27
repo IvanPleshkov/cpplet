@@ -6082,6 +6082,11 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         }
         const std::size_t n = std::min(new_params.children.size(),
                                          old_params.children.size());
+        // `template <class A, class B> struct pair;` after the definition: the template is the
+        // definition's still, with the default arguments that this one adds.
+        const Node* const prior = template_wrapped_decl(*d->template_decl_node);
+        const bool after_definition = inner_decl.kind == NodeKind::ClassDecl && !class_decl_has_body(inner_decl)
+            && prior && prior->kind == NodeKind::ClassDecl && class_decl_has_body(*prior);
         for (std::size_t i = 0; i < n; ++i) {
             Node& np = *new_params.children[i];
             const Node& op = *old_params.children[i];
@@ -6100,6 +6105,17 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             }
             if (!odef) continue;
             semantics::take_template_argument_default(np, deep_copy(*odef), i);
+        }
+        if (after_definition) {
+            Node& kept = const_cast<Node&>(old_params);
+            for (std::size_t i = 0; i < n; ++i) {
+                const Node* const added = ast_helpers::template_param_default(*new_params.children[i]);
+                if (added && kept.children[i]->kind == new_params.children[i]->kind
+                    && !ast_helpers::template_param_default(*kept.children[i]))
+                    semantics::take_template_argument_default(*kept.children[i], deep_copy(*added), i);
+            }
+            st.bind_template_decl(&td, d);
+            return;
         }
     }
     d->template_decl_node = &td;
