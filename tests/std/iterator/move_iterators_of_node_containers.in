@@ -1,0 +1,26 @@
+// A container made from move iterators of a list, a set or a map: the difference of two
+// move iterators exists only where that of the iterators inside does ([move.iter.nonmember]).
+#include <deque>
+#include <iterator>
+#include <list>
+#include <set>
+#include <string>
+#include <vector>
+#include <map>
+int main() {
+    std::list<std::string> l{"a", "b", "c"};
+    std::vector<std::string> v(std::make_move_iterator(l.begin()), std::make_move_iterator(l.end()));
+    if (v.size() != 3 || v[2] != "c" || !l.front().empty()) return 50;
+    std::deque<std::string> d;
+    d.insert(d.end(), std::make_move_iterator(v.begin()), std::make_move_iterator(v.end()));
+    if (d.size() != 3 || d[1] != "b" || !v[1].empty()) return 51;
+    std::set<int> s{3, 1, 2};
+    std::vector<int> w;
+    w.assign(std::make_move_iterator(s.begin()), std::make_move_iterator(s.end()));
+    if (w.size() != 3 || w[0] != 1) return 52;
+    if (std::make_move_iterator(w.end()) - std::make_move_iterator(w.begin()) != 3) return 53;
+    std::map<int, std::string> m{{1, "x"}, {2, "y"}};
+    std::vector<std::pair<int, std::string>> mv(std::make_move_iterator(m.begin()), std::make_move_iterator(m.end()));
+    if (mv.size() != 2 || mv[1].second != "y" || !m[2].empty()) return 54;
+    return 42;
+}

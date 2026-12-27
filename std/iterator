@@ -756,14 +756,14 @@ constexpr auto operator<=>(const move_iterator<I1>& x, const move_iterator<I2>& 
 }
 template<class I, class S>
 constexpr bool operator==(const move_iterator<I>& x, const move_sentinel<S>& y) { return x.base() == y.base(); }
-template<class I, class S>
+template<class I, sized_sentinel_for<I> S>
 constexpr iter_difference_t<I> operator-(const move_sentinel<S>& x, const move_iterator<I>& y) { return x.base() - y.base(); }
-template<class I, class S>
+template<class I, sized_sentinel_for<I> S>
 constexpr iter_difference_t<I> operator-(const move_iterator<I>& x, const move_sentinel<S>& y) { return x.base() - y.base(); }
 template<class I>
 constexpr move_iterator<I> operator+(iter_difference_t<I> n, const move_iterator<I>& x) { return x + n; }
 template<class I1, class I2>
-constexpr iter_difference_t<I1> operator-(const move_iterator<I1>& x, const move_iterator<I2>& y) { return x.base() - y.base(); }
+constexpr auto operator-(const move_iterator<I1>& x, const move_iterator<I2>& y) -> decltype(x.base() - y.base()) { return x.base() - y.base(); }
 
 // https://en.cppreference.com/w/cpp/iterator/basic_const_iterator (C++23)
 template<input_iterator I>
@@ -800,7 +800,7 @@ public:
     friend constexpr basic_const_iterator operator+(basic_const_iterator i, difference_type n) requires random_access_iterator<I> { i += n; return i; }
     friend constexpr basic_const_iterator operator+(difference_type n, basic_const_iterator i) requires random_access_iterator<I> { i += n; return i; }
     friend constexpr basic_const_iterator operator-(basic_const_iterator i, difference_type n) requires random_access_iterator<I> { i -= n; return i; }
-    friend constexpr difference_type operator-(const basic_const_iterator& x, const basic_const_iterator& y) { return x.current_ - y.current_; }
+    friend constexpr difference_type operator-(const basic_const_iterator& x, const basic_const_iterator& y) requires sized_sentinel_for<I, I> { return x.current_ - y.current_; }
 };
 
 // https://en.cppreference.com/w/cpp/iterator/const_iterator (C++23)
