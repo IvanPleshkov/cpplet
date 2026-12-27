@@ -16,17 +16,17 @@
     (Methods ~__synth_three_way_fn))
   (Class std::compare_three_way
     (Methods ~compare_three_way))
-  (Class std::__cmp_cpos::__strong_order_fn
+  (Class std::__cmp_alg::__strong_order_fn
     (Methods ~__strong_order_fn))
-  (Class std::__cmp_cpos::__weak_order_fn
+  (Class std::__cmp_alg::__weak_order_fn
     (Methods ~__weak_order_fn))
-  (Class std::__cmp_cpos::__partial_order_fn
+  (Class std::__cmp_alg::__partial_order_fn
     (Methods ~__partial_order_fn))
-  (Class std::__cmp_cpos::__compare_strong_order_fallback_fn
+  (Class std::__cmp_alg::__compare_strong_order_fallback_fn
     (Methods ~__compare_strong_order_fallback_fn))
-  (Class std::__cmp_cpos::__compare_weak_order_fallback_fn
+  (Class std::__cmp_alg::__compare_weak_order_fallback_fn
     (Methods ~__compare_weak_order_fallback_fn))
-  (Class std::__cmp_cpos::__compare_partial_order_fallback_fn
+  (Class std::__cmp_alg::__compare_partial_order_fallback_fn
     (Methods ~__compare_partial_order_fallback_fn))
   (Class std::noop_coroutine_promise
     (Methods ~noop_coroutine_promise))
@@ -1076,6 +1076,56 @@
             (LValueToRValue
               (VarRef c))
             (IntConst 0))))))
+  (Function strong_order deleted
+    (Returns (Void)))
+  (Function weak_order deleted
+    (Returns (Void)))
+  (Function partial_order deleted
+    (Returns (Void)))
+  (Function __key constexpr
+    (Returns (Int long long))
+    (Param v (Float double))
+    (Local i (Int long long))
+    (Body
+      (Block
+        (VarDecl i
+          (Convert
+            (LValueToRValue
+              (VarRef v))))
+        (Return
+          (Ternary
+            (BinaryOp Lt
+              (LValueToRValue
+                (VarRef i))
+              (IntConst 0))
+            (BinaryOp BitXor
+              (LValueToRValue
+                (VarRef i))
+              (IntConst 9223372036854775807))
+            (LValueToRValue
+              (VarRef i)))))))
+  (Function __key constexpr
+    (Returns (Int long long))
+    (Param v (Float float))
+    (Local i (Int int))
+    (Body
+      (Block
+        (VarDecl i
+          (Convert
+            (LValueToRValue
+              (VarRef v))))
+        (Return
+          (Ternary
+            (BinaryOp Lt
+              (LValueToRValue
+                (VarRef i))
+              (IntConst 0))
+            (BinaryOp BitXor
+              (LValueToRValue
+                (VarRef i))
+              (IntConst 2147483647))
+            (LValueToRValue
+              (VarRef i)))))))
   (Function operator== constexpr
     (Returns (Bool))
     (Param x (Struct std::coroutine_handle<void>))
@@ -1820,34 +1870,34 @@
     (Param this (Pointer (Struct std::compare_three_way)))
     (Body
       (Block)))
-  (Function std::__cmp_cpos::__strong_order_fn::~__strong_order_fn
+  (Function std::__cmp_alg::__strong_order_fn::~__strong_order_fn
     (Returns (Void))
-    (Param this (Pointer (Struct std::__cmp_cpos::__strong_order_fn)))
+    (Param this (Pointer (Struct std::__cmp_alg::__strong_order_fn)))
     (Body
       (Block)))
-  (Function std::__cmp_cpos::__weak_order_fn::~__weak_order_fn
+  (Function std::__cmp_alg::__weak_order_fn::~__weak_order_fn
     (Returns (Void))
-    (Param this (Pointer (Struct std::__cmp_cpos::__weak_order_fn)))
+    (Param this (Pointer (Struct std::__cmp_alg::__weak_order_fn)))
     (Body
       (Block)))
-  (Function std::__cmp_cpos::__partial_order_fn::~__partial_order_fn
+  (Function std::__cmp_alg::__partial_order_fn::~__partial_order_fn
     (Returns (Void))
-    (Param this (Pointer (Struct std::__cmp_cpos::__partial_order_fn)))
+    (Param this (Pointer (Struct std::__cmp_alg::__partial_order_fn)))
     (Body
       (Block)))
-  (Function std::__cmp_cpos::__compare_strong_order_fallback_fn::~__compare_strong_order_fallback_fn
+  (Function std::__cmp_alg::__compare_strong_order_fallback_fn::~__compare_strong_order_fallback_fn
     (Returns (Void))
-    (Param this (Pointer (Struct std::__cmp_cpos::__compare_strong_order_fallback_fn)))
+    (Param this (Pointer (Struct std::__cmp_alg::__compare_strong_order_fallback_fn)))
     (Body
       (Block)))
-  (Function std::__cmp_cpos::__compare_weak_order_fallback_fn::~__compare_weak_order_fallback_fn
+  (Function std::__cmp_alg::__compare_weak_order_fallback_fn::~__compare_weak_order_fallback_fn
     (Returns (Void))
-    (Param this (Pointer (Struct std::__cmp_cpos::__compare_weak_order_fallback_fn)))
+    (Param this (Pointer (Struct std::__cmp_alg::__compare_weak_order_fallback_fn)))
     (Body
       (Block)))
-  (Function std::__cmp_cpos::__compare_partial_order_fallback_fn::~__compare_partial_order_fallback_fn
+  (Function std::__cmp_alg::__compare_partial_order_fallback_fn::~__compare_partial_order_fallback_fn
     (Returns (Void))
-    (Param this (Pointer (Struct std::__cmp_cpos::__compare_partial_order_fallback_fn)))
+    (Param this (Pointer (Struct std::__cmp_alg::__compare_partial_order_fallback_fn)))
     (Body
       (Block)))
   (Function std::noop_coroutine_promise::~noop_coroutine_promise
@@ -2354,18 +2404,18 @@
       (IntConst 1)))
   (GlobalVar __synth_three_way (Struct std::__synth_three_way_fn)
     (Construct std::__synth_three_way_fn))
-  (GlobalVar strong_order (Struct std::__cmp_cpos::__strong_order_fn)
-    (Construct std::__cmp_cpos::__strong_order_fn))
-  (GlobalVar weak_order (Struct std::__cmp_cpos::__weak_order_fn)
-    (Construct std::__cmp_cpos::__weak_order_fn))
-  (GlobalVar partial_order (Struct std::__cmp_cpos::__partial_order_fn)
-    (Construct std::__cmp_cpos::__partial_order_fn))
-  (GlobalVar compare_strong_order_fallback (Struct std::__cmp_cpos::__compare_strong_order_fallback_fn)
-    (Construct std::__cmp_cpos::__compare_strong_order_fallback_fn))
-  (GlobalVar compare_weak_order_fallback (Struct std::__cmp_cpos::__compare_weak_order_fallback_fn)
-    (Construct std::__cmp_cpos::__compare_weak_order_fallback_fn))
-  (GlobalVar compare_partial_order_fallback (Struct std::__cmp_cpos::__compare_partial_order_fallback_fn)
-    (Construct std::__cmp_cpos::__compare_partial_order_fallback_fn))
+  (GlobalVar strong_order (Struct std::__cmp_alg::__strong_order_fn)
+    (Construct std::__cmp_alg::__strong_order_fn))
+  (GlobalVar weak_order (Struct std::__cmp_alg::__weak_order_fn)
+    (Construct std::__cmp_alg::__weak_order_fn))
+  (GlobalVar partial_order (Struct std::__cmp_alg::__partial_order_fn)
+    (Construct std::__cmp_alg::__partial_order_fn))
+  (GlobalVar compare_strong_order_fallback (Struct std::__cmp_alg::__compare_strong_order_fallback_fn)
+    (Construct std::__cmp_alg::__compare_strong_order_fallback_fn))
+  (GlobalVar compare_weak_order_fallback (Struct std::__cmp_alg::__compare_weak_order_fallback_fn)
+    (Construct std::__cmp_alg::__compare_weak_order_fallback_fn))
+  (GlobalVar compare_partial_order_fallback (Struct std::__cmp_alg::__compare_partial_order_fallback_fn)
+    (Construct std::__cmp_alg::__compare_partial_order_fallback_fn))
   (GlobalVar std::integral_constant<bool, true>::value (Bool)
     (BoolConst true))
   (GlobalVar std::integral_constant<bool, false>::value (Bool)

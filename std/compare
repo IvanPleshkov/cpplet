@@ -293,19 +293,120 @@ struct compare_three_way {
 // https://en.cppreference.com/w/cpp/utility/compare/compare_strong_order_fallback
 // https://en.cppreference.com/w/cpp/utility/compare/compare_weak_order_fallback
 // https://en.cppreference.com/w/cpp/utility/compare/compare_partial_order_fallback
+//
+// [cmp.alg]: the arguments have one type after decay; a function
+// strong_order / weak_order / partial_order found by argument-dependent
+// lookup comes first, then the value of a floating type, then `<=>`.
+namespace __cmp_alg {
+// These hide the objects of the same names from ordinary lookup, so that
+// the calls below find associated functions only.
+void strong_order() = delete;
+void weak_order() = delete;
+void partial_order() = delete;
+
+template<class T, class U> concept __same = is_same_v<remove_cvref_t<T>, remove_cvref_t<U>>;
+template<class T, class U> concept __adl_strong = requires(T&& t, U&& u) { strong_ordering(strong_order(static_cast<T&&>(t), static_cast<U&&>(u))); };
+template<class T, class U> concept __adl_weak = requires(T&& t, U&& u) { weak_ordering(weak_order(static_cast<T&&>(t), static_cast<U&&>(u))); };
+template<class T, class U> concept __adl_partial = requires(T&& t, U&& u) { partial_ordering(partial_order(static_cast<T&&>(t), static_cast<U&&>(u))); };
+template<class T, class U> concept __by_strong = requires(T&& t, U&& u) { strong_ordering(compare_three_way{}(static_cast<T&&>(t), static_cast<U&&>(u))); };
+template<class T, class U> concept __by_weak = requires(T&& t, U&& u) { weak_ordering(compare_three_way{}(static_cast<T&&>(t), static_cast<U&&>(u))); };
+template<class T, class U> concept __by_partial = requires(T&& t, U&& u) { partial_ordering(compare_three_way{}(static_cast<T&&>(t), static_cast<U&&>(u))); };
+template<class T, class U> concept __eq_lt = requires(T&& t, U&& u) { t == u ? true : false; t < u ? true : false; };
+template<class T, class U> concept __eq_lt_gt = __eq_lt<T, U> && requires(T&& t, U&& u) { u < t ? true : false; };
+template<class T> concept __fp = is_floating_point_v<remove_cvref_t<T>>;
+template<class T, class U> concept __strong = __same<T, U> && (__adl_strong<T, U> || __fp<T> || __by_strong<T, U>);
+template<class T, class U> concept __weak = __same<T, U> && (__adl_weak<T, U> || __fp<T> || __by_weak<T, U> || __strong<T, U>);
+template<class T, class U> concept __partial = __same<T, U> && (__adl_partial<T, U> || __by_partial<T, U> || __weak<T, U>);
+
+// The bits of a value as an integer that grows in the order of
+// ISO/IEC 60559 totalOrder: -NaN, -inf, ..., -0, +0, ..., +inf, +NaN.
+constexpr long long __key(double v) {
+    const long long i = __builtin_bit_cast(long long, v);
+    return i < 0 ? i ^ 0x7fffffffffffffffLL : i;
+}
+constexpr long long __key(float v) {
+    const int i = __builtin_bit_cast(int, v);
+    return i < 0 ? i ^ 0x7fffffff : i;
+}
+template<class T> constexpr strong_ordering __total(T a, T b) {
+    if constexpr (is_same_v<T, float> || is_same_v<T, double>) return __key(a) <=> __key(b);
+    else {
+        if (a < b) return strong_ordering::less;
+        if (b < a) return strong_ordering::greater;
+        // Equal values, or a NaN: the sign decides, and a conversion to
+        // double keeps the sign of a zero and of a NaN.
+        const long long ka = __key(static_cast<double>(a)), kb = __key(static_cast<double>(b));
+        if (a == b) return a == 0 ? ka <=> kb : strong_ordering::equal;
+        return ka <=> kb;
+    }
+}
+template<class T> constexpr weak_ordering __weak_total(T a, T b) {
+    if (a == b) return weak_ordering::equivalent;
+    if (a < b) return weak_ordering::less;
+    if (b < a) return weak_ordering::greater;
+    // One NaN at least: below or above every number by its sign.
+    const int ra = a == a ? 0 : __key(static_cast<double>(a)) < 0 ? -1 : 1;
+    const int rb = b == b ? 0 : __key(static_cast<double>(b)) < 0 ? -1 : 1;
+    return ra <=> rb;
+}
+
+struct __strong_order_fn {
+    template<class T, class U> requires __strong<T, U>
+    constexpr strong_ordering operator()(T&& t, U&& u) const {
+        if constexpr (__adl_strong<T, U>) return strong_ordering(strong_order(static_cast<T&&>(t), static_cast<U&&>(u)));
+        else if constexpr (__fp<T>) return __total<remove_cvref_t<T>>(t, u);
+        else return compare_three_way{}(static_cast<T&&>(t), static_cast<U&&>(u));
+    }
+};
+struct __weak_order_fn {
+    template<class T, class U> requires __weak<T, U>
+    constexpr weak_ordering operator()(T&& t, U&& u) const {
+        if constexpr (__adl_weak<T, U>) return weak_ordering(weak_order(static_cast<T&&>(t), static_cast<U&&>(u)));
+        else if constexpr (__fp<T>) return __weak_total<remove_cvref_t<T>>(t, u);
+        else if constexpr (__by_weak<T, U>) return compare_three_way{}(static_cast<T&&>(t), static_cast<U&&>(u));
+        else return __strong_order_fn{}(static_cast<T&&>(t), static_cast<U&&>(u));
+    }
+};
+struct __partial_order_fn {
+    template<class T, class U> requires __partial<T, U>
+    constexpr partial_ordering operator()(T&& t, U&& u) const {
+        if constexpr (__adl_partial<T, U>) return partial_ordering(partial_order(static_cast<T&&>(t), static_cast<U&&>(u)));
+        else if constexpr (__by_partial<T, U>) return compare_three_way{}(static_cast<T&&>(t), static_cast<U&&>(u));
+        else return __weak_order_fn{}(static_cast<T&&>(t), static_cast<U&&>(u));
+    }
+};
+// [cmp.alg]/4-6: the same, or `==` and `<` where a type has no order of
+// its own.
+struct __compare_strong_order_fallback_fn {
+    template<class T, class U> requires __strong<T, U> || (__same<T, U> && __eq_lt<T, U>)
+    constexpr strong_ordering operator()(T&& t, U&& u) const {
+        if constexpr (__strong<T, U>) return __strong_order_fn{}(static_cast<T&&>(t), static_cast<U&&>(u));
+        else return t == u ? strong_ordering::equal : t < u ? strong_ordering::less : strong_ordering::greater;
+    }
+};
+struct __compare_weak_order_fallback_fn {
+    template<class T, class U> requires __weak<T, U> || (__same<T, U> && __eq_lt<T, U>)
+    constexpr weak_ordering operator()(T&& t, U&& u) const {
+        if constexpr (__weak<T, U>) return __weak_order_fn{}(static_cast<T&&>(t), static_cast<U&&>(u));
+        else return t == u ? weak_ordering::equivalent : t < u ? weak_ordering::less : weak_ordering::greater;
+    }
+};
+struct __compare_partial_order_fallback_fn {
+    template<class T, class U> requires __partial<T, U> || (__same<T, U> && __eq_lt_gt<T, U>)
+    constexpr partial_ordering operator()(T&& t, U&& u) const {
+        if constexpr (__partial<T, U>) return __partial_order_fn{}(static_cast<T&&>(t), static_cast<U&&>(u));
+        else return t == u ? partial_ordering::equivalent : t < u ? partial_ordering::less : u < t ? partial_ordering::greater : partial_ordering::unordered;
+    }
+};
+}  // namespace __cmp_alg
+
 inline namespace __cmp_cpos {
-struct __strong_order_fn { template<class T, class U> constexpr auto operator()(T&&, U&&) const { throw 0; } };
-struct __weak_order_fn { template<class T, class U> constexpr auto operator()(T&&, U&&) const { throw 0; } };
-struct __partial_order_fn { template<class T, class U> constexpr auto operator()(T&&, U&&) const { throw 0; } };
-struct __compare_strong_order_fallback_fn { template<class T, class U> constexpr auto operator()(T&&, U&&) const { throw 0; } };
-struct __compare_weak_order_fallback_fn { template<class T, class U> constexpr auto operator()(T&&, U&&) const { throw 0; } };
-struct __compare_partial_order_fallback_fn { template<class T, class U> constexpr auto operator()(T&&, U&&) const { throw 0; } };
-inline constexpr __strong_order_fn strong_order{};
-inline constexpr __weak_order_fn weak_order{};
-inline constexpr __partial_order_fn partial_order{};
-inline constexpr __compare_strong_order_fallback_fn compare_strong_order_fallback{};
-inline constexpr __compare_weak_order_fallback_fn compare_weak_order_fallback{};
-inline constexpr __compare_partial_order_fallback_fn compare_partial_order_fallback{};
+inline constexpr __cmp_alg::__strong_order_fn strong_order{};
+inline constexpr __cmp_alg::__weak_order_fn weak_order{};
+inline constexpr __cmp_alg::__partial_order_fn partial_order{};
+inline constexpr __cmp_alg::__compare_strong_order_fallback_fn compare_strong_order_fallback{};
+inline constexpr __cmp_alg::__compare_weak_order_fallback_fn compare_weak_order_fallback{};
+inline constexpr __cmp_alg::__compare_partial_order_fallback_fn compare_partial_order_fallback{};
 }  // namespace __cmp_cpos
 
 }  // namespace std

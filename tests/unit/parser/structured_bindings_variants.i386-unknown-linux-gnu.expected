@@ -9729,9 +9729,674 @@
           (UsingAliasDecl
             (NameRef is_transparent)
             (BuiltinType void))))
-      (NamespaceDecl inline
-        (NameRef __cmp_cpos)
+      (NamespaceDecl
+        (NameRef __cmp_alg)
         (NamespaceBody
+          (FuncDecl
+            (BuiltinType void)
+            (NameRef strong_order)
+            (ParamList))
+          (FuncDecl
+            (BuiltinType void)
+            (NameRef weak_order)
+            (ParamList))
+          (FuncDecl
+            (BuiltinType void)
+            (NameRef partial_order)
+            (ParamList))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ConceptDecl
+              (NameRef __same)
+              (TemplateId
+                (NameRef is_same_v)
+                (TemplateArgList
+                  (TemplateId
+                    (NameRef remove_cvref_t)
+                    (TemplateArgList
+                      (NameRef T)))
+                  (TemplateId
+                    (NameRef remove_cvref_t)
+                    (TemplateArgList
+                      (NameRef U)))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ConceptDecl
+              (NameRef __adl_strong)
+              (RequiresExpr
+                (ParenGroup
+                  (ParamList
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef T))
+                      (NameRef t))
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef U))
+                      (NameRef u))))
+                (Block
+                  (ExprStmt
+                    (CallExpr
+                      (NameRef strong_ordering)
+                      (ArgList
+                        (CallExpr
+                          (NameRef strong_order)
+                          (ArgList
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef T))
+                              (NameRef t))
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef U))
+                              (NameRef u)))))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ConceptDecl
+              (NameRef __adl_weak)
+              (RequiresExpr
+                (ParenGroup
+                  (ParamList
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef T))
+                      (NameRef t))
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef U))
+                      (NameRef u))))
+                (Block
+                  (ExprStmt
+                    (CallExpr
+                      (NameRef weak_ordering)
+                      (ArgList
+                        (CallExpr
+                          (NameRef weak_order)
+                          (ArgList
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef T))
+                              (NameRef t))
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef U))
+                              (NameRef u)))))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ConceptDecl
+              (NameRef __adl_partial)
+              (RequiresExpr
+                (ParenGroup
+                  (ParamList
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef T))
+                      (NameRef t))
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef U))
+                      (NameRef u))))
+                (Block
+                  (ExprStmt
+                    (CallExpr
+                      (NameRef partial_ordering)
+                      (ArgList
+                        (CallExpr
+                          (NameRef partial_order)
+                          (ArgList
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef T))
+                              (NameRef t))
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef U))
+                              (NameRef u)))))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ConceptDecl
+              (NameRef __by_strong)
+              (RequiresExpr
+                (ParenGroup
+                  (ParamList
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef T))
+                      (NameRef t))
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef U))
+                      (NameRef u))))
+                (Block
+                  (ExprStmt
+                    (CallExpr
+                      (NameRef strong_ordering)
+                      (ArgList
+                        (CallExpr
+                          (CallExpr
+                            (NameRef compare_three_way)
+                            (InitList))
+                          (ArgList
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef T))
+                              (NameRef t))
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef U))
+                              (NameRef u)))))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ConceptDecl
+              (NameRef __by_weak)
+              (RequiresExpr
+                (ParenGroup
+                  (ParamList
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef T))
+                      (NameRef t))
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef U))
+                      (NameRef u))))
+                (Block
+                  (ExprStmt
+                    (CallExpr
+                      (NameRef weak_ordering)
+                      (ArgList
+                        (CallExpr
+                          (CallExpr
+                            (NameRef compare_three_way)
+                            (InitList))
+                          (ArgList
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef T))
+                              (NameRef t))
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef U))
+                              (NameRef u)))))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ConceptDecl
+              (NameRef __by_partial)
+              (RequiresExpr
+                (ParenGroup
+                  (ParamList
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef T))
+                      (NameRef t))
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef U))
+                      (NameRef u))))
+                (Block
+                  (ExprStmt
+                    (CallExpr
+                      (NameRef partial_ordering)
+                      (ArgList
+                        (CallExpr
+                          (CallExpr
+                            (NameRef compare_three_way)
+                            (InitList))
+                          (ArgList
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef T))
+                              (NameRef t))
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef U))
+                              (NameRef u)))))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ConceptDecl
+              (NameRef __eq_lt)
+              (RequiresExpr
+                (ParenGroup
+                  (ParamList
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef T))
+                      (NameRef t))
+                    (ParamDecl
+                      (ReferenceType
+                        (NameRef U))
+                      (NameRef u))))
+                (Block
+                  (ExprStmt
+                    (TernaryExpr
+                      (BinaryOp ==
+                        (NameRef t)
+                        (NameRef u))
+                      (BoolLit true)
+                      (BoolLit false)))
+                  (ExprStmt
+                    (TernaryExpr
+                      (BinaryOp <
+                        (NameRef t)
+                        (NameRef u))
+                      (BoolLit true)
+                      (BoolLit false)))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ConceptDecl
+              (NameRef __eq_lt_gt)
+              (BinaryOp &&
+                (TemplateId
+                  (NameRef __eq_lt)
+                  (TemplateArgList
+                    (NameRef T)
+                    (NameRef U)))
+                (RequiresExpr
+                  (ParenGroup
+                    (ParamList
+                      (ParamDecl
+                        (ReferenceType
+                          (NameRef T))
+                        (NameRef t))
+                      (ParamDecl
+                        (ReferenceType
+                          (NameRef U))
+                        (NameRef u))))
+                  (Block
+                    (ExprStmt
+                      (TernaryExpr
+                        (BinaryOp <
+                          (NameRef u)
+                          (NameRef t))
+                        (BoolLit true)
+                        (BoolLit false))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T)))
+            (ConceptDecl
+              (NameRef __fp)
+              (TemplateId
+                (NameRef is_floating_point_v)
+                (TemplateArgList
+                  (TemplateId
+                    (NameRef remove_cvref_t)
+                    (TemplateArgList
+                      (NameRef T)))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ConceptDecl
+              (NameRef __strong)
+              (BinaryOp &&
+                (TemplateId
+                  (NameRef __same)
+                  (TemplateArgList
+                    (NameRef T)
+                    (NameRef U)))
+                (ParenExpr
+                  (BinaryOp ||
+                    (BinaryOp ||
+                      (TemplateId
+                        (NameRef __adl_strong)
+                        (TemplateArgList
+                          (NameRef T)
+                          (NameRef U)))
+                      (TemplateId
+                        (NameRef __fp)
+                        (TemplateArgList
+                          (NameRef T))))
+                    (TemplateId
+                      (NameRef __by_strong)
+                      (TemplateArgList
+                        (NameRef T)
+                        (NameRef U))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ConceptDecl
+              (NameRef __weak)
+              (BinaryOp &&
+                (TemplateId
+                  (NameRef __same)
+                  (TemplateArgList
+                    (NameRef T)
+                    (NameRef U)))
+                (ParenExpr
+                  (BinaryOp ||
+                    (BinaryOp ||
+                      (BinaryOp ||
+                        (TemplateId
+                          (NameRef __adl_weak)
+                          (TemplateArgList
+                            (NameRef T)
+                            (NameRef U)))
+                        (TemplateId
+                          (NameRef __fp)
+                          (TemplateArgList
+                            (NameRef T))))
+                      (TemplateId
+                        (NameRef __by_weak)
+                        (TemplateArgList
+                          (NameRef T)
+                          (NameRef U))))
+                    (TemplateId
+                      (NameRef __strong)
+                      (TemplateArgList
+                        (NameRef T)
+                        (NameRef U))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ConceptDecl
+              (NameRef __partial)
+              (BinaryOp &&
+                (TemplateId
+                  (NameRef __same)
+                  (TemplateArgList
+                    (NameRef T)
+                    (NameRef U)))
+                (ParenExpr
+                  (BinaryOp ||
+                    (BinaryOp ||
+                      (TemplateId
+                        (NameRef __adl_partial)
+                        (TemplateArgList
+                          (NameRef T)
+                          (NameRef U)))
+                      (TemplateId
+                        (NameRef __by_partial)
+                        (TemplateArgList
+                          (NameRef T)
+                          (NameRef U))))
+                    (TemplateId
+                      (NameRef __weak)
+                      (TemplateArgList
+                        (NameRef T)
+                        (NameRef U))))))))
+          (DeclModifierList
+            (TokenKw constexpr)
+            (FuncDef
+              (BuiltinType long long int)
+              (NameRef __key)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType double)
+                  (NameRef v)))
+              (Block
+                (VarDecl
+                  (QualifiedType const
+                    (BuiltinType long long int))
+                  (NameRef i)
+                  (CallExpr
+                    (NameRef __builtin_bit_cast)
+                    (ArgList
+                      (BuiltinType long long int)
+                      (NameRef v))))
+                (ReturnStmt
+                  (TernaryExpr
+                    (BinaryOp <
+                      (NameRef i)
+                      (IntegerLit 0))
+                    (BinaryOp ^
+                      (NameRef i)
+                      (IntegerLit 9223372036854775807))
+                    (NameRef i))))))
+          (DeclModifierList
+            (TokenKw constexpr)
+            (FuncDef
+              (BuiltinType long long int)
+              (NameRef __key)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType float)
+                  (NameRef v)))
+              (Block
+                (VarDecl
+                  (QualifiedType const
+                    (BuiltinType int))
+                  (NameRef i)
+                  (CallExpr
+                    (NameRef __builtin_bit_cast)
+                    (ArgList
+                      (BuiltinType int)
+                      (NameRef v))))
+                (ReturnStmt
+                  (TernaryExpr
+                    (BinaryOp <
+                      (NameRef i)
+                      (IntegerLit 0))
+                    (BinaryOp ^
+                      (NameRef i)
+                      (IntegerLit 2147483647))
+                    (NameRef i))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T)))
+            (DeclModifierList
+              (TokenKw constexpr)
+              (FuncDef
+                (NameRef strong_ordering)
+                (NameRef __total)
+                (ParamList
+                  (ParamDecl
+                    (NameRef T)
+                    (NameRef a))
+                  (ParamDecl
+                    (NameRef T)
+                    (NameRef b)))
+                (Block
+                  (IfStmt
+                    (BinaryOp ||
+                      (TemplateId
+                        (NameRef is_same_v)
+                        (TemplateArgList
+                          (NameRef T)
+                          (BuiltinType float)))
+                      (TemplateId
+                        (NameRef is_same_v)
+                        (TemplateArgList
+                          (NameRef T)
+                          (BuiltinType double))))
+                    (ReturnStmt
+                      (BinaryOp <=>
+                        (CallExpr
+                          (NameRef __key)
+                          (ArgList
+                            (NameRef a)))
+                        (CallExpr
+                          (NameRef __key)
+                          (ArgList
+                            (NameRef b)))))
+                    (Block
+                      (IfStmt
+                        (BinaryOp <
+                          (NameRef a)
+                          (NameRef b))
+                        (ReturnStmt
+                          (QualifiedName
+                            (NameRef strong_ordering)
+                            (NameRef less))))
+                      (IfStmt
+                        (BinaryOp <
+                          (NameRef b)
+                          (NameRef a))
+                        (ReturnStmt
+                          (QualifiedName
+                            (NameRef strong_ordering)
+                            (NameRef greater))))
+                      (VarDecl
+                        (QualifiedType const
+                          (BuiltinType long long int))
+                        (NameRef ka)
+                        (CallExpr
+                          (NameRef __key)
+                          (ArgList
+                            (NamedCast static_cast
+                              (BuiltinType double)
+                              (NameRef a)))))
+                      (VarDecl
+                        (QualifiedType const
+                          (BuiltinType long long int))
+                        (NameRef kb)
+                        (CallExpr
+                          (NameRef __key)
+                          (ArgList
+                            (NamedCast static_cast
+                              (BuiltinType double)
+                              (NameRef b)))))
+                      (IfStmt
+                        (BinaryOp ==
+                          (NameRef a)
+                          (NameRef b))
+                        (ReturnStmt
+                          (TernaryExpr
+                            (BinaryOp ==
+                              (NameRef a)
+                              (IntegerLit 0))
+                            (BinaryOp <=>
+                              (NameRef ka)
+                              (NameRef kb))
+                            (QualifiedName
+                              (NameRef strong_ordering)
+                              (NameRef equal)))))
+                      (ReturnStmt
+                        (BinaryOp <=>
+                          (NameRef ka)
+                          (NameRef kb)))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T)))
+            (DeclModifierList
+              (TokenKw constexpr)
+              (FuncDef
+                (NameRef weak_ordering)
+                (NameRef __weak_total)
+                (ParamList
+                  (ParamDecl
+                    (NameRef T)
+                    (NameRef a))
+                  (ParamDecl
+                    (NameRef T)
+                    (NameRef b)))
+                (Block
+                  (IfStmt
+                    (BinaryOp ==
+                      (NameRef a)
+                      (NameRef b))
+                    (ReturnStmt
+                      (QualifiedName
+                        (NameRef weak_ordering)
+                        (NameRef equivalent))))
+                  (IfStmt
+                    (BinaryOp <
+                      (NameRef a)
+                      (NameRef b))
+                    (ReturnStmt
+                      (QualifiedName
+                        (NameRef weak_ordering)
+                        (NameRef less))))
+                  (IfStmt
+                    (BinaryOp <
+                      (NameRef b)
+                      (NameRef a))
+                    (ReturnStmt
+                      (QualifiedName
+                        (NameRef weak_ordering)
+                        (NameRef greater))))
+                  (VarDecl
+                    (QualifiedType const
+                      (BuiltinType int))
+                    (NameRef ra)
+                    (TernaryExpr
+                      (BinaryOp ==
+                        (NameRef a)
+                        (NameRef a))
+                      (IntegerLit 0)
+                      (TernaryExpr
+                        (BinaryOp <
+                          (CallExpr
+                            (NameRef __key)
+                            (ArgList
+                              (NamedCast static_cast
+                                (BuiltinType double)
+                                (NameRef a))))
+                          (IntegerLit 0))
+                        (UnaryOp -
+                          (IntegerLit 1))
+                        (IntegerLit 1))))
+                  (VarDecl
+                    (QualifiedType const
+                      (BuiltinType int))
+                    (NameRef rb)
+                    (TernaryExpr
+                      (BinaryOp ==
+                        (NameRef b)
+                        (NameRef b))
+                      (IntegerLit 0)
+                      (TernaryExpr
+                        (BinaryOp <
+                          (CallExpr
+                            (NameRef __key)
+                            (ArgList
+                              (NamedCast static_cast
+                                (BuiltinType double)
+                                (NameRef b))))
+                          (IntegerLit 0))
+                        (UnaryOp -
+                          (IntegerLit 1))
+                        (IntegerLit 1))))
+                  (ReturnStmt
+                    (BinaryOp <=>
+                      (NameRef ra)
+                      (NameRef rb)))))))
           (ClassDecl struct
             (NameRef __strong_order_fn)
             (ClassBody struct
@@ -9741,22 +10406,79 @@
                     (NameRef T))
                   (TemplateTypeParam class
                     (NameRef U)))
+                (RequiresClause
+                  (TemplateId
+                    (NameRef __strong)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef U))))
                 (DeclModifierList
                   (TokenKw constexpr)
                   (FuncDef const
-                    (BuiltinType auto)
+                    (NameRef strong_ordering)
                     (OperatorName operator())
                     (ParamList
                       (ParamDecl
                         (ReferenceType
-                          (NameRef T)))
+                          (NameRef T))
+                        (NameRef t))
                       (ParamDecl
                         (ReferenceType
-                          (NameRef U))))
+                          (NameRef U))
+                        (NameRef u)))
                     (Block
-                      (ExprStmt
-                        (ThrowExpr
-                          (IntegerLit 0)))))))))
+                      (IfStmt
+                        (TemplateId
+                          (NameRef __adl_strong)
+                          (TemplateArgList
+                            (NameRef T)
+                            (NameRef U)))
+                        (ReturnStmt
+                          (CallExpr
+                            (NameRef strong_ordering)
+                            (ArgList
+                              (CallExpr
+                                (NameRef strong_order)
+                                (ArgList
+                                  (NamedCast static_cast
+                                    (ReferenceType
+                                      (NameRef T))
+                                    (NameRef t))
+                                  (NamedCast static_cast
+                                    (ReferenceType
+                                      (NameRef U))
+                                    (NameRef u)))))))
+                        (IfStmt
+                          (TemplateId
+                            (NameRef __fp)
+                            (TemplateArgList
+                              (NameRef T)))
+                          (ReturnStmt
+                            (CallExpr
+                              (TemplateId
+                                (NameRef __total)
+                                (TemplateArgList
+                                  (TemplateId
+                                    (NameRef remove_cvref_t)
+                                    (TemplateArgList
+                                      (NameRef T)))))
+                              (ArgList
+                                (NameRef t)
+                                (NameRef u))))
+                          (ReturnStmt
+                            (CallExpr
+                              (CallExpr
+                                (NameRef compare_three_way)
+                                (InitList))
+                              (ArgList
+                                (NamedCast static_cast
+                                  (ReferenceType
+                                    (NameRef T))
+                                  (NameRef t))
+                                (NamedCast static_cast
+                                  (ReferenceType
+                                    (NameRef U))
+                                  (NameRef u)))))))))))))
           (ClassDecl struct
             (NameRef __weak_order_fn)
             (ClassBody struct
@@ -9766,22 +10488,99 @@
                     (NameRef T))
                   (TemplateTypeParam class
                     (NameRef U)))
+                (RequiresClause
+                  (TemplateId
+                    (NameRef __weak)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef U))))
                 (DeclModifierList
                   (TokenKw constexpr)
                   (FuncDef const
-                    (BuiltinType auto)
+                    (NameRef weak_ordering)
                     (OperatorName operator())
                     (ParamList
                       (ParamDecl
                         (ReferenceType
-                          (NameRef T)))
+                          (NameRef T))
+                        (NameRef t))
                       (ParamDecl
                         (ReferenceType
-                          (NameRef U))))
+                          (NameRef U))
+                        (NameRef u)))
                     (Block
-                      (ExprStmt
-                        (ThrowExpr
-                          (IntegerLit 0)))))))))
+                      (IfStmt
+                        (TemplateId
+                          (NameRef __adl_weak)
+                          (TemplateArgList
+                            (NameRef T)
+                            (NameRef U)))
+                        (ReturnStmt
+                          (CallExpr
+                            (NameRef weak_ordering)
+                            (ArgList
+                              (CallExpr
+                                (NameRef weak_order)
+                                (ArgList
+                                  (NamedCast static_cast
+                                    (ReferenceType
+                                      (NameRef T))
+                                    (NameRef t))
+                                  (NamedCast static_cast
+                                    (ReferenceType
+                                      (NameRef U))
+                                    (NameRef u)))))))
+                        (IfStmt
+                          (TemplateId
+                            (NameRef __fp)
+                            (TemplateArgList
+                              (NameRef T)))
+                          (ReturnStmt
+                            (CallExpr
+                              (TemplateId
+                                (NameRef __weak_total)
+                                (TemplateArgList
+                                  (TemplateId
+                                    (NameRef remove_cvref_t)
+                                    (TemplateArgList
+                                      (NameRef T)))))
+                              (ArgList
+                                (NameRef t)
+                                (NameRef u))))
+                          (IfStmt
+                            (TemplateId
+                              (NameRef __by_weak)
+                              (TemplateArgList
+                                (NameRef T)
+                                (NameRef U)))
+                            (ReturnStmt
+                              (CallExpr
+                                (CallExpr
+                                  (NameRef compare_three_way)
+                                  (InitList))
+                                (ArgList
+                                  (NamedCast static_cast
+                                    (ReferenceType
+                                      (NameRef T))
+                                    (NameRef t))
+                                  (NamedCast static_cast
+                                    (ReferenceType
+                                      (NameRef U))
+                                    (NameRef u)))))
+                            (ReturnStmt
+                              (CallExpr
+                                (CallExpr
+                                  (NameRef __strong_order_fn)
+                                  (InitList))
+                                (ArgList
+                                  (NamedCast static_cast
+                                    (ReferenceType
+                                      (NameRef T))
+                                    (NameRef t))
+                                  (NamedCast static_cast
+                                    (ReferenceType
+                                      (NameRef U))
+                                    (NameRef u))))))))))))))
           (ClassDecl struct
             (NameRef __partial_order_fn)
             (ClassBody struct
@@ -9791,22 +10590,82 @@
                     (NameRef T))
                   (TemplateTypeParam class
                     (NameRef U)))
+                (RequiresClause
+                  (TemplateId
+                    (NameRef __partial)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef U))))
                 (DeclModifierList
                   (TokenKw constexpr)
                   (FuncDef const
-                    (BuiltinType auto)
+                    (NameRef partial_ordering)
                     (OperatorName operator())
                     (ParamList
                       (ParamDecl
                         (ReferenceType
-                          (NameRef T)))
+                          (NameRef T))
+                        (NameRef t))
                       (ParamDecl
                         (ReferenceType
-                          (NameRef U))))
+                          (NameRef U))
+                        (NameRef u)))
                     (Block
-                      (ExprStmt
-                        (ThrowExpr
-                          (IntegerLit 0)))))))))
+                      (IfStmt
+                        (TemplateId
+                          (NameRef __adl_partial)
+                          (TemplateArgList
+                            (NameRef T)
+                            (NameRef U)))
+                        (ReturnStmt
+                          (CallExpr
+                            (NameRef partial_ordering)
+                            (ArgList
+                              (CallExpr
+                                (NameRef partial_order)
+                                (ArgList
+                                  (NamedCast static_cast
+                                    (ReferenceType
+                                      (NameRef T))
+                                    (NameRef t))
+                                  (NamedCast static_cast
+                                    (ReferenceType
+                                      (NameRef U))
+                                    (NameRef u)))))))
+                        (IfStmt
+                          (TemplateId
+                            (NameRef __by_partial)
+                            (TemplateArgList
+                              (NameRef T)
+                              (NameRef U)))
+                          (ReturnStmt
+                            (CallExpr
+                              (CallExpr
+                                (NameRef compare_three_way)
+                                (InitList))
+                              (ArgList
+                                (NamedCast static_cast
+                                  (ReferenceType
+                                    (NameRef T))
+                                  (NameRef t))
+                                (NamedCast static_cast
+                                  (ReferenceType
+                                    (NameRef U))
+                                  (NameRef u)))))
+                          (ReturnStmt
+                            (CallExpr
+                              (CallExpr
+                                (NameRef __weak_order_fn)
+                                (InitList))
+                              (ArgList
+                                (NamedCast static_cast
+                                  (ReferenceType
+                                    (NameRef T))
+                                  (NameRef t))
+                                (NamedCast static_cast
+                                  (ReferenceType
+                                    (NameRef U))
+                                  (NameRef u)))))))))))))
           (ClassDecl struct
             (NameRef __compare_strong_order_fallback_fn)
             (ClassBody struct
@@ -9816,22 +10675,78 @@
                     (NameRef T))
                   (TemplateTypeParam class
                     (NameRef U)))
+                (RequiresClause
+                  (BinaryOp ||
+                    (TemplateId
+                      (NameRef __strong)
+                      (TemplateArgList
+                        (NameRef T)
+                        (NameRef U)))
+                    (ParenExpr
+                      (BinaryOp &&
+                        (TemplateId
+                          (NameRef __same)
+                          (TemplateArgList
+                            (NameRef T)
+                            (NameRef U)))
+                        (TemplateId
+                          (NameRef __eq_lt)
+                          (TemplateArgList
+                            (NameRef T)
+                            (NameRef U)))))))
                 (DeclModifierList
                   (TokenKw constexpr)
                   (FuncDef const
-                    (BuiltinType auto)
+                    (NameRef strong_ordering)
                     (OperatorName operator())
                     (ParamList
                       (ParamDecl
                         (ReferenceType
-                          (NameRef T)))
+                          (NameRef T))
+                        (NameRef t))
                       (ParamDecl
                         (ReferenceType
-                          (NameRef U))))
+                          (NameRef U))
+                        (NameRef u)))
                     (Block
-                      (ExprStmt
-                        (ThrowExpr
-                          (IntegerLit 0)))))))))
+                      (IfStmt
+                        (TemplateId
+                          (NameRef __strong)
+                          (TemplateArgList
+                            (NameRef T)
+                            (NameRef U)))
+                        (ReturnStmt
+                          (CallExpr
+                            (CallExpr
+                              (NameRef __strong_order_fn)
+                              (InitList))
+                            (ArgList
+                              (NamedCast static_cast
+                                (ReferenceType
+                                  (NameRef T))
+                                (NameRef t))
+                              (NamedCast static_cast
+                                (ReferenceType
+                                  (NameRef U))
+                                (NameRef u)))))
+                        (ReturnStmt
+                          (TernaryExpr
+                            (BinaryOp ==
+                              (NameRef t)
+                              (NameRef u))
+                            (QualifiedName
+                              (NameRef strong_ordering)
+                              (NameRef equal))
+                            (TernaryExpr
+                              (BinaryOp <
+                                (NameRef t)
+                                (NameRef u))
+                              (QualifiedName
+                                (NameRef strong_ordering)
+                                (NameRef less))
+                              (QualifiedName
+                                (NameRef strong_ordering)
+                                (NameRef greater))))))))))))
           (ClassDecl struct
             (NameRef __compare_weak_order_fallback_fn)
             (ClassBody struct
@@ -9841,22 +10756,78 @@
                     (NameRef T))
                   (TemplateTypeParam class
                     (NameRef U)))
+                (RequiresClause
+                  (BinaryOp ||
+                    (TemplateId
+                      (NameRef __weak)
+                      (TemplateArgList
+                        (NameRef T)
+                        (NameRef U)))
+                    (ParenExpr
+                      (BinaryOp &&
+                        (TemplateId
+                          (NameRef __same)
+                          (TemplateArgList
+                            (NameRef T)
+                            (NameRef U)))
+                        (TemplateId
+                          (NameRef __eq_lt)
+                          (TemplateArgList
+                            (NameRef T)
+                            (NameRef U)))))))
                 (DeclModifierList
                   (TokenKw constexpr)
                   (FuncDef const
-                    (BuiltinType auto)
+                    (NameRef weak_ordering)
                     (OperatorName operator())
                     (ParamList
                       (ParamDecl
                         (ReferenceType
-                          (NameRef T)))
+                          (NameRef T))
+                        (NameRef t))
                       (ParamDecl
                         (ReferenceType
-                          (NameRef U))))
+                          (NameRef U))
+                        (NameRef u)))
                     (Block
-                      (ExprStmt
-                        (ThrowExpr
-                          (IntegerLit 0)))))))))
+                      (IfStmt
+                        (TemplateId
+                          (NameRef __weak)
+                          (TemplateArgList
+                            (NameRef T)
+                            (NameRef U)))
+                        (ReturnStmt
+                          (CallExpr
+                            (CallExpr
+                              (NameRef __weak_order_fn)
+                              (InitList))
+                            (ArgList
+                              (NamedCast static_cast
+                                (ReferenceType
+                                  (NameRef T))
+                                (NameRef t))
+                              (NamedCast static_cast
+                                (ReferenceType
+                                  (NameRef U))
+                                (NameRef u)))))
+                        (ReturnStmt
+                          (TernaryExpr
+                            (BinaryOp ==
+                              (NameRef t)
+                              (NameRef u))
+                            (QualifiedName
+                              (NameRef weak_ordering)
+                              (NameRef equivalent))
+                            (TernaryExpr
+                              (BinaryOp <
+                                (NameRef t)
+                                (NameRef u))
+                              (QualifiedName
+                                (NameRef weak_ordering)
+                                (NameRef less))
+                              (QualifiedName
+                                (NameRef weak_ordering)
+                                (NameRef greater))))))))))))
           (ClassDecl struct
             (NameRef __compare_partial_order_fallback_fn)
             (ClassBody struct
@@ -9866,62 +10837,140 @@
                     (NameRef T))
                   (TemplateTypeParam class
                     (NameRef U)))
+                (RequiresClause
+                  (BinaryOp ||
+                    (TemplateId
+                      (NameRef __partial)
+                      (TemplateArgList
+                        (NameRef T)
+                        (NameRef U)))
+                    (ParenExpr
+                      (BinaryOp &&
+                        (TemplateId
+                          (NameRef __same)
+                          (TemplateArgList
+                            (NameRef T)
+                            (NameRef U)))
+                        (TemplateId
+                          (NameRef __eq_lt_gt)
+                          (TemplateArgList
+                            (NameRef T)
+                            (NameRef U)))))))
                 (DeclModifierList
                   (TokenKw constexpr)
                   (FuncDef const
-                    (BuiltinType auto)
+                    (NameRef partial_ordering)
                     (OperatorName operator())
                     (ParamList
                       (ParamDecl
                         (ReferenceType
-                          (NameRef T)))
+                          (NameRef T))
+                        (NameRef t))
                       (ParamDecl
                         (ReferenceType
-                          (NameRef U))))
+                          (NameRef U))
+                        (NameRef u)))
                     (Block
-                      (ExprStmt
-                        (ThrowExpr
-                          (IntegerLit 0)))))))))
+                      (IfStmt
+                        (TemplateId
+                          (NameRef __partial)
+                          (TemplateArgList
+                            (NameRef T)
+                            (NameRef U)))
+                        (ReturnStmt
+                          (CallExpr
+                            (CallExpr
+                              (NameRef __partial_order_fn)
+                              (InitList))
+                            (ArgList
+                              (NamedCast static_cast
+                                (ReferenceType
+                                  (NameRef T))
+                                (NameRef t))
+                              (NamedCast static_cast
+                                (ReferenceType
+                                  (NameRef U))
+                                (NameRef u)))))
+                        (ReturnStmt
+                          (TernaryExpr
+                            (BinaryOp ==
+                              (NameRef t)
+                              (NameRef u))
+                            (QualifiedName
+                              (NameRef partial_ordering)
+                              (NameRef equivalent))
+                            (TernaryExpr
+                              (BinaryOp <
+                                (NameRef t)
+                                (NameRef u))
+                              (QualifiedName
+                                (NameRef partial_ordering)
+                                (NameRef less))
+                              (TernaryExpr
+                                (BinaryOp <
+                                  (NameRef u)
+                                  (NameRef t))
+                                (QualifiedName
+                                  (NameRef partial_ordering)
+                                  (NameRef greater))
+                                (QualifiedName
+                                  (NameRef partial_ordering)
+                                  (NameRef unordered)))))))))))))))
+      (NamespaceDecl inline
+        (NameRef __cmp_cpos)
+        (NamespaceBody
           (DeclModifierList
             (TokenKw inline)
             (TokenKw constexpr)
             (VarDecl
-              (NameRef __strong_order_fn)
+              (QualifiedName
+                (NameRef __cmp_alg)
+                (NameRef __strong_order_fn))
               (NameRef strong_order)
               (InitList)))
           (DeclModifierList
             (TokenKw inline)
             (TokenKw constexpr)
             (VarDecl
-              (NameRef __weak_order_fn)
+              (QualifiedName
+                (NameRef __cmp_alg)
+                (NameRef __weak_order_fn))
               (NameRef weak_order)
               (InitList)))
           (DeclModifierList
             (TokenKw inline)
             (TokenKw constexpr)
             (VarDecl
-              (NameRef __partial_order_fn)
+              (QualifiedName
+                (NameRef __cmp_alg)
+                (NameRef __partial_order_fn))
               (NameRef partial_order)
               (InitList)))
           (DeclModifierList
             (TokenKw inline)
             (TokenKw constexpr)
             (VarDecl
-              (NameRef __compare_strong_order_fallback_fn)
+              (QualifiedName
+                (NameRef __cmp_alg)
+                (NameRef __compare_strong_order_fallback_fn))
               (NameRef compare_strong_order_fallback)
               (InitList)))
           (DeclModifierList
             (TokenKw inline)
             (TokenKw constexpr)
             (VarDecl
-              (NameRef __compare_weak_order_fallback_fn)
+              (QualifiedName
+                (NameRef __cmp_alg)
+                (NameRef __compare_weak_order_fallback_fn))
               (NameRef compare_weak_order_fallback)
               (InitList)))
           (DeclModifierList
             (TokenKw inline)
             (TokenKw constexpr)
             (VarDecl
-              (NameRef __compare_partial_order_fallback_fn)
+              (QualifiedName
+                (NameRef __cmp_alg)
+                (NameRef __compare_partial_order_fallback_fn))
               (NameRef compare_partial_order_fallback)
               (InitList)))))))
   (NamespaceDecl

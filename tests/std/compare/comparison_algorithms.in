@@ -1,0 +1,37 @@
+// [cmp.alg]: `strong_order`, `weak_order`, `partial_order` (the floating-point order of ISO/IEC 60559, a
+// friend found by its argument, `<=>`) and the fallbacks through `==` and `<`.
+#include <compare>
+#include <limits>
+#include <string>
+#include <vector>
+namespace app {
+struct Ver { int major, minor; std::string tag; auto operator<=>(const Ver&) const = default; };
+struct Old { int v; bool operator==(const Old& o) const { return v == o.v; } bool operator<(const Old& o) const { return v < o.v; } };
+struct Own { int v; friend std::strong_ordering strong_order(const Own& a, const Own& b) { return b.v <=> a.v; } };
+struct Mix { double d; int i;
+  friend std::weak_ordering operator<=>(const Mix& a, const Mix& b) { if (auto c = std::weak_order(a.d, b.d); c != 0) return c; return a.i <=> b.i; }
+  friend bool operator==(const Mix& a, const Mix& b) { return (a <=> b) == 0; } };
+}
+template <class T> concept can_strong = requires(T a, T b) { std::strong_order(a, b); };
+static_assert(can_strong<int> && can_strong<double> && can_strong<app::Own> && !can_strong<app::Old>);
+static_assert(std::strong_order(-0.0, 0.0) < 0 && std::weak_order(-0.0, 0.0) == 0 && std::strong_order(1.5f, -2.f) > 0);
+int main() {
+  const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+  if (!(std::strong_order(nan, inf) > 0)) return 50;
+  if (!(std::strong_order(-nan, -inf) < 0)) return 51;
+  if (!(std::strong_order(nan, nan) == 0)) return 52;
+  if (!(std::weak_order(-nan, 3.0) < 0)) return 53;
+  if (std::partial_order(nan, 1.0) != std::partial_ordering::unordered) return 54;
+  if (!(std::partial_order(1.0, 2.0) < 0)) return 55;
+  if (!(std::strong_order(-0.0L, 0.0L) < 0) || !(std::strong_order(2.0L, 1.0L) > 0)) return 56;
+  if (!(std::strong_order(std::string("a"), std::string("b")) < 0)) return 57;
+  app::Ver a{1, 2, "x"}, b{1, 2, "y"};
+  if (!(std::strong_order(a, b) < 0) || std::weak_order(a, a) != 0) return 58;
+  if (!(std::strong_order(app::Own{1}, app::Own{2}) > 0) || !(std::weak_order(app::Own{1}, app::Own{2}) > 0) || !(std::partial_order(app::Own{1}, app::Own{2}) > 0)) return 59;
+  if (!(std::compare_strong_order_fallback(app::Old{1}, app::Old{2}) < 0)) return 60;
+  if (std::compare_weak_order_fallback(app::Old{2}, app::Old{2}) != 0) return 61;
+  if (!(std::compare_partial_order_fallback(app::Old{3}, app::Old{2}) > 0)) return 62;
+  if (!(app::Mix{1, 2} < app::Mix{1, 3}) || !(app::Mix{2, 0} > app::Mix{1, 3})) return 63;
+  if (!(std::strong_order(1, 2) < 0) || std::strong_order(7u, 7u) != 0) return 64;
+  return 42;
+}
