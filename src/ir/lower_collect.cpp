@@ -924,7 +924,9 @@ void Lowerer::flatten_one_class(Class* cls) {
                             f.bit_unnamed = !named;
                             if (width) {
                                 const std::int64_t w = bit_field_width(*width);
-                                if (w >= 0 && w <= 64 && f.type
+                                const std::int64_t most = std::max<std::int64_t>(
+                                    64, f.type ? int_value_bits(module_->target.info, f.type) : 0);
+                                if (w >= 0 && w <= most && f.type
                                     && (f.type->kind == TypeKind::Int
                                         || f.type->kind == TypeKind::Bool)) {
                                     f.bit_width = static_cast<std::int32_t>(w);

@@ -1,0 +1,67 @@
+// A bit-field of a 128-bit type: it may be wider than 64 bits, and it is packed like any other.
+#ifdef __SIZEOF_INT128__
+typedef unsigned __int128 u128;
+typedef __int128 s128;
+struct A { u128 lo : 70; u128 hi : 58; };
+struct B { u128 a : 60; u128 b : 60; };
+struct C { u128 a : 70; u128 b : 10; };
+struct D { u128 a : 10; u128 b : 60; };
+struct E { char c; u128 a : 70; };
+struct F { s128 a : 100; int b : 20; };
+struct G { u128 a : 70; u128 b : 70; };
+struct H { s128 a : 128; s128 b : 1; };
+struct I { s128 a : 65; s128 b : 63; };
+static_assert(sizeof(A) == 16 && sizeof(B) == 16 && sizeof(C) == 16 && sizeof(D) == 16);
+static_assert(sizeof(E) == 16 && sizeof(F) == 16 && sizeof(G) == 32 && sizeof(H) == 32 && sizeof(I) == 16);
+static_assert(alignof(A) == 16);
+
+struct Init { u128 a : 90 = 5; s128 b : 30 = -3; };
+
+int main() {
+    if (sizeof(A) != 16 || sizeof(G) != 32) return 50;
+    A a{};
+    a.lo = 1;
+    a.hi = 1;
+    unsigned char* p = reinterpret_cast<unsigned char*>(&a);
+    if (p[0] != 1 || p[8] != 64) return 51;
+    for (int i = 0; i < 16; ++i)
+        if (i != 0 && i != 8 && p[i] != 0) return 52;
+    const u128 big = ((u128)1 << 69) + 7;
+    a.lo = big;
+    if (a.lo != big || a.hi != 1) return 53;
+    a.lo += (u128)1 << 69;          // the bit falls out of the field
+    if (a.lo != 7 || a.hi != 1) return 54;
+    a.hi = ((u128)1 << 58) + 9;
+    if (a.hi != 9 || a.lo != 7) return 55;
+    F f{};
+    f.a = -5;
+    f.b = -1;
+    if (f.a != -5 || f.b != -1 || f.a >= 0) return 56;
+    f.a = (s128)1 << 99;            // the sign bit of the field
+    if (f.a != -((s128)1 << 99) || f.b != -1) return 57;
+    I i{};
+    i.a = -((s128)1 << 64);
+    i.b = -2;
+    if (i.a != -((s128)1 << 64) || i.b != -2) return 58;
+    H h{(s128)1 << 126, 0};
+    h.b = -1;
+    if (h.a >> 120 != 64 || h.b != -1) return 59;
+    Init n;
+    if (n.a != 5 || n.b != -3) return 60;
+    n.a--;
+    ++n.b;
+    if (n.a != 4 || n.b != -2) return 61;
+    // [conv.prom]/5: the value has the declared type.
+    if (sizeof(n.a + 1) != 16) return 62;
+    G g{};
+    g.b = big;
+    g.a = ~(u128)0;
+    if (g.b != big || g.a != ((u128)1 << 70) - 1) return 63;
+    E e{'x', big};
+    E copy = e;
+    if (copy.c != 'x' || copy.a != big) return 64;
+    return 42;
+}
+#else
+int main() { return 42; }
+#endif
