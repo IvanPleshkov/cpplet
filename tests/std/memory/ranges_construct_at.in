@@ -4,7 +4,7 @@
 // use site (uninitialized region prepared by `allocator_traits::
 // allocate` or similar).
 
-#include <algorithm>
+#include <memory>
 
 struct Cell {
     int x;

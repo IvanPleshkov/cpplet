@@ -3482,16 +3482,9 @@ struct __partial_sort_copy_fn {
         return std::partial_sort_copy(f1, l1, f2, l2);
     }
 };
-struct __construct_at_fn {
-    template<class T, class... A>
-    constexpr T* operator()(T* p, A&&... args) const {
-        return std::construct_at(p, static_cast<A&&>(args)...);
-    }
-};
 inline constexpr __swap_ranges_fn swap_ranges{};
 inline constexpr __lexicographical_compare_three_way_fn lexicographical_compare_three_way{};
 inline constexpr __partial_sort_copy_fn partial_sort_copy{};
-inline constexpr __construct_at_fn construct_at{};
 }
 
 // https://en.cppreference.com/w/cpp/utility/functional/default_searcher
