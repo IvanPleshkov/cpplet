@@ -731,9 +731,13 @@ bool try_functional_cast_template_arg(Node& arg, Scope* current,
     const bool of_parameter = !of_template && operand.kind == NodeKind::QualifiedName && !res.found_any()
         && operand.children[0]->kind == NodeKind::NameRef && !operand.children[0]->after_typename
         && names_type_parameter(*operand.children[0], current, st);
-    if (!in_base && !of_parameter && (!res.found_any() || res.is_ambiguous || !res.is_value_only())) return false;
+    // `kind(large<T>)`: a concept-id is a value, too.
+    const bool concept_id = of_template && res.candidates.size() == 1 && res.candidates.front()
+        && res.candidates.front()->kind == DeclKind::Concept;
+    if (!in_base && !of_parameter && !concept_id
+        && (!res.found_any() || res.is_ambiguous || !res.is_value_only())) return false;
     for (const Declaration* d : res.candidates) {
-        if (!d || d->kind == DeclKind::Function || (of_template && !d->is_template)) return false;
+        if (!d || d->kind == DeclKind::Function || (of_template && !concept_id && !d->is_template)) return false;
         if (through_template && specialization_may_declare_type(st, *d))
             return false;
     }

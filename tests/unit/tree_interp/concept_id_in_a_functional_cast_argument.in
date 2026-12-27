@@ -1,0 +1,30 @@
+// `Q<T, kind(large<T>)>`: `large<T>` is a value and no type, so the argument is a conversion and not
+// the type of a function that takes a `large<T>` ([temp.arg]/2).
+template<class T> concept large = sizeof(T) > 8;
+template<class T, class U> concept same_size = sizeof(T) == sizeof(U);
+namespace lib { template<class T> concept tiny = sizeof(T) == 1; }
+enum class kind : bool { unsized, measured };
+struct Wide { int a[4]; };
+struct Slim { char a; };
+template<class T> struct Type {};
+
+template<class T, kind K> struct Q { static constexpr kind k = K; };
+template<class T, int N> struct Count { static constexpr int n = N; };
+template<class F> struct IsFunction { static constexpr bool value = false; };
+template<class R, class A> struct IsFunction<R(A)> { static constexpr bool value = true; };
+
+template<class T> constexpr bool measured() { return Q<T, kind(large<T>)>::k == kind::measured; }
+template<class T> constexpr int count() { return Count<T, int(lib::tiny<T>)>::n + 10 * Count<T, int(same_size<T, Wide>)>::n; }
+template<class T> struct Holder { Q<T, kind(large<T>)> q; Count<T, int(bool(large<T>))> c; };
+
+int main() {
+    if (!measured<Wide>() || measured<Slim>()) return 50;
+    if (count<Wide>() != 10 || count<Slim>() != 1) return 51;
+    if (Holder<Wide>().q.k != kind::measured || Holder<Slim>().q.k != kind::unsized) return 52;
+    if (Holder<Wide>().c.n != 1 || Holder<Slim>().c.n != 0) return 53;
+    if (Q<int, kind(large<Wide>)>::k != kind::measured) return 54;
+    if (Q<int, kind(large<Slim>)>::k != kind::unsized) return 55;
+    // Types stay types.
+    if (!IsFunction<kind(Type<Wide>)>::value || !IsFunction<int(Wide)>::value) return 56;
+    return 42;
+}

@@ -7836,8 +7836,10 @@ void reduce_bound_to_value(NodePtr& bound, SymbolTable& st) {
 // So is a conversion (`kind K = kind(sized<S, I>)`, `static_cast<kind>(…)`).
 bool is_operator_expression(const Node& n) {
     if (n.kind == NodeKind::CallExpr) {
-        const Declaration* const to = n.children.empty() || !n.children[0] ? nullptr : n.children[0]->resolved_decl;
-        return to && (to->kind == DeclKind::Type || to->kind == DeclKind::TypeAlias);
+        const Node* const callee = n.children.empty() ? nullptr : n.children[0].get();
+        const Declaration* const to = callee ? callee->resolved_decl : nullptr;
+        return to ? to->kind == DeclKind::Type || to->kind == DeclKind::TypeAlias
+                  : callee && callee->kind == NodeKind::BuiltinType;
     }
     return n.kind == NodeKind::BinaryOp || n.kind == NodeKind::UnaryOp || n.kind == NodeKind::TernaryExpr
            || n.kind == NodeKind::ParenExpr || n.kind == NodeKind::CastExpr || n.kind == NodeKind::NamedCast;
