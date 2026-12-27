@@ -214,8 +214,20 @@ Declaration* SymbolTable::clone_declaration(const Declaration& src,
     return raw;
 }
 
+void NodeScopeTable::grow() {
+    std::vector<Entry> old = std::move(entries_);
+    entries_.assign(old.empty() ? 1024 : old.size() * 2, Entry{});
+    const std::size_t mask = entries_.size() - 1;
+    for (const Entry& e : old) {   // the node of an old entry may be gone: only its key is read
+        if (!e.node) continue;
+        std::size_t i = start(e.serial) & mask;
+        while (entries_[i].node) i = (i + 1) & mask;
+        entries_[i] = e;
+    }
+}
+
 void SymbolTable::bind_node_scope(const Node* ast_node, Scope* scope) {
-    node_to_scope_[NodeKey{ast_node}] = scope;
+    node_scopes_.set(ast_node, scope);
     if (ast_node) ast_node->scope_bound = true;
 }
 
@@ -225,12 +237,10 @@ void SymbolTable::unbind_node_scope(const Node* ast_node) {
     // the dangling half of the same hazard — c8's owner walk read the
     // freed node's serial through `scope_for(s->ast_node)`. Null it, so
     // "the fold freed this scope's node" is a null test, never a read.
-    auto it = node_to_scope_.find(NodeKey{ast_node});
-    if (it == node_to_scope_.end()) return;
-    if (it->second && it->second->ast_node == ast_node) {
-        it->second->ast_node = nullptr;
-    }
-    node_to_scope_.erase(it);
+    Scope* bound = node_scopes_.find(ast_node);
+    if (!bound) return;
+    if (bound->ast_node == ast_node) bound->ast_node = nullptr;
+    node_scopes_.set(ast_node, nullptr);
 }
 
 void SymbolTable::forget_freed_nodes(
@@ -277,11 +287,6 @@ Node* SymbolTable::adopt_synth_node(NodePtr node) {
     Node* raw = node.get();
     synth_nodes_.push_back(std::move(node));
     return raw;
-}
-
-Scope* SymbolTable::bound_scope(const Node* ast_node) const {
-    auto it = node_to_scope_.find(NodeKey{ast_node});
-    return it == node_to_scope_.end() ? nullptr : it->second;
 }
 
 Declaration* SymbolTable::make_specialization(std::string_view name,

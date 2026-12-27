@@ -23,6 +23,53 @@ class InstanceRegistry;
 struct ObjectCallRequestQueue;
 namespace semantics { class AstLayoutCache; class FoldMapCache; }
 
+// Which scope a node opens. Every walk over the tree asks at every scope of the program, so the table is one array
+// searched from the place its key names (`std::unordered_map` read three cache lines for one answer).
+// CB-215: the key is address AND serial: a freed Node leaves its entry behind, and a new Node at the same address has
+// another serial. An entry is never taken out: `scope == nullptr` says that nothing is bound.
+class NodeScopeTable {
+public:
+    Scope* find(const Node* n) const {
+        if (!n) return of_null_;
+        if (entries_.empty()) return nullptr;
+        const Entry& e = entries_[place(n)];
+        return e.node ? e.scope : nullptr;
+    }
+    void set(const Node* n, Scope* s) {
+        if (!n) { of_null_ = s; return; }
+        if (used_ * 2 >= entries_.size()) grow();
+        Entry& e = entries_[place(n)];
+        if (!e.node) {
+            e.node = n;
+            e.serial = n->serial;
+            ++used_;
+        }
+        e.scope = s;
+    }
+
+private:
+    struct Entry {
+        const Node* node = nullptr;
+        std::uint64_t serial = 0;
+        Scope* scope = nullptr;
+    };
+    static std::size_t start(std::uint64_t serial) {
+        return static_cast<std::size_t>((serial * 0x9E3779B97F4A7C15ull) >> 32);
+    }
+    // The entry of `n`, or the empty one where it belongs. At least half of the entries are empty.
+    std::size_t place(const Node* n) const {
+        const std::size_t mask = entries_.size() - 1;
+        std::size_t i = start(n->serial) & mask;
+        while (entries_[i].node && (entries_[i].serial != n->serial || entries_[i].node != n)) i = (i + 1) & mask;
+        return i;
+    }
+    void grow();
+
+    std::vector<Entry> entries_;   // a power of two, or none
+    std::size_t used_ = 0;
+    Scope* of_null_ = nullptr;
+};
+
 class SymbolTable {
 public:
     // T2 (#2300) — a SymbolTable is the semantics compilation context, so
@@ -191,7 +238,7 @@ public:
     void bind_node_scope(const Node* ast_node, Scope* scope);
     Scope* scope_for(const Node* ast_node) const {
         // Asked for every node each walk visits: a node never bound has no entry.
-        return ast_node && !ast_node->scope_bound ? nullptr : bound_scope(ast_node);
+        return ast_node && !ast_node->scope_bound ? nullptr : node_scopes_.find(ast_node);
     }
     // Erase any prior binding. Use right after allocating a Node to
     // defend against Apple's libmalloc-style address reuse leaving
@@ -532,19 +579,13 @@ public:
     std::unordered_map<const Declaration*, NodePtr> freed_static_types;
 
 private:
-    Scope* bound_scope(const Node* ast_node) const;
-
     const target::Target& target_;
     bool has_explicit_object_functions_ = false;
     mutable std::shared_ptr<semantics::AstLayoutCache> ast_layout_cache_;
     std::vector<std::unique_ptr<Scope>> scopes_;
     std::vector<std::unique_ptr<Declaration>> decls_;
     Scope* root_ = nullptr;
-    // CB-215: composite NodeKey (ptr + serial) — protects against
-    // Apple's libmalloc address reuse. A freed Node leaves a dangling
-    // entry; a new Node at the same address has a different serial,
-    // so `find` correctly misses the stale entry.
-    std::unordered_map<NodeKey, Scope*, NodeKeyHash> node_to_scope_;
+    NodeScopeTable node_scopes_;
     // Owns synthesised AST nodes registered through
     // `adopt_synth_node` — compiler-builtin declarations
     // (`__builtin_va_list`, etc.) that don't live in the parsed AST.
@@ -602,7 +643,7 @@ private:
     // Reverse map: TemplateDecl AST node → primary Declaration.
     // Populated by `register_template_decl`. Used by the instantiator
     // to recover the primary Declaration from an AST pointer.
-    // CB-215: composite NodeKey — see node_to_scope_ above.
+    // CB-215: composite NodeKey — see NodeScopeTable above.
     NodeKeyMap<Declaration*> template_ast_to_primary_;
     std::vector<SourceLocation> redefined_template_defaults_;
     std::vector<SourceLocation> incompatible_template_parameters_;

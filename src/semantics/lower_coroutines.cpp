@@ -6915,7 +6915,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
 
     // Resume function gets the wrapped body. Explicitly bind the
     // synth'd block to the resume function's scope — without this,
-    // stale `node_to_scope_` entries from the destroyed empty body
+    // stale scope entries from the destroyed empty body
     // (whose memory the allocator may reuse for our new block) can
     // bleed in via `scope_for`.
     resume_fd.children[3] = build_resume_body(st, fd, frame_param,
