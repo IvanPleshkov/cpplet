@@ -1,0 +1,48 @@
+// [dcl.init.aggr]/4.2, [dcl.init.list]/3.9: a member that is a reference to an array binds the array that its
+// clause names. No clause is taken for an element of the array.
+using Three = int[3];
+struct Whole { int (&items)[3]; };
+struct Named { const Three& items; int count; };
+struct Moved { int (&&items)[2]; };
+struct Copied { int items[3]; };
+struct Texts { const char (&text)[4]; };
+template <class T> struct Of { T (&items)[2]; };
+
+template <class A, class... B> concept Listed = requires(B&&... b) { A{static_cast<B&&>(b)...}; };
+
+template <class A, class B> int total(B& b) {
+    if constexpr (Listed<A, B&>) {
+        A a{b};
+        return a.items[0] + a.items[1];
+    } else {
+        return -1;
+    }
+}
+
+int main() {
+    int three[3] = {1, 2, 3};
+    int two[2] = {4, 5};
+    if (!Listed<Whole, int (&)[3]>) return 50;
+    if (Listed<Whole, int (&)[2]>) return 51;
+    if (Listed<Whole, const int (&)[3]>) return 52;
+    if (Listed<Whole, int, int, int>) return 53;
+    if (!Listed<Named, int (&)[3], int>) return 54;
+    if (!Listed<Named, const int (&)[3], int>) return 55;
+    if (Listed<Named, long (&)[3], int>) return 56;
+    if (!Listed<Moved, int (&&)[2]>) return 57;
+    if (Listed<Moved, int (&)[2]>) return 58;
+    if (!Listed<Copied, int, int, int>) return 59;
+    if (Listed<Copied, int (&)[3]>) return 60;
+    if (!Listed<Texts, const char (&)[4]>) return 61;
+    if (Listed<Texts, const char (&)[5]>) return 62;
+    if (!Listed<Of<long>, long (&)[2]>) return 63;
+    if (Listed<Of<long>, int (&)[2]>) return 64;
+    if (total<Whole>(three) != 3) return 65;
+    if (total<Of<int>>(two) != 9) return 66;
+    if (total<Whole>(two) != -1) return 67;
+    if (Texts{"abc"}.text[2] != 'c') return 69;
+    Named n{three, 7};
+    three[2] = 30;
+    if (n.items[2] != 30 || n.count != 7) return 68;
+    return 42;
+}
