@@ -1,0 +1,49 @@
+// [class.compare.default]/5: a defaulted `<=>` declares an `==` only in a class that names no
+// `operator==` itself, and a defaulted comparison never declares `!=`, `<`, `>`, `<=` or `>=`.
+#include <compare>
+struct CaseFree {
+    char c;
+    bool operator==(const CaseFree& o) const { return (c | 32) == (o.c | 32); }
+    friend auto operator<=>(const CaseFree&, const CaseFree&) = default;
+};
+struct Inverse {
+    int n;
+    bool operator==(const Inverse&) const = default;
+    bool operator!=(const Inverse&) const { return true; }
+    bool operator<(const Inverse&) const { return true; }
+    auto operator<=>(const Inverse&) const = default;
+};
+template <class T> struct Cell {
+    T value;
+    friend bool operator==(const Cell&, const Cell&) { return true; }
+    auto operator<=>(const Cell&) const = default;
+};
+// The member of the base converts both operands, the function for the class itself none.
+struct Id {
+    int n;
+    bool operator==(const Id& o) const { return n == o.n; }
+};
+struct Named : Id { int version; };
+bool operator==(const Named& a, const Named& b) { return a.n == b.n && a.version == b.version; }
+struct Ordered {
+    int n;
+    std::strong_ordering operator<=>(const Ordered& o) const { return n <=> o.n; }
+};
+struct Later : Ordered {};
+
+int main() {
+    const CaseFree a{'a'}, A{'A'}, b{'b'};
+    if (a != A) return 50;
+    if (!(a != b) || !(A < a)) return 51;
+    const Inverse one{1};
+    if (!(one != one) || !(one == one)) return 52;
+    if (!(one < one) || one > one) return 53;
+    const Cell<int> x{1}, y{2};
+    if (x != y || !(x < y)) return 54;
+    const Named first{{1}, 1}, second{{1}, 2};
+    if (!(first != second) || first == second) return 55;
+    const Later l{{1}};
+    const Ordered o{2};
+    if (!(o >= l) || o <= l || !(l < o) || l > o) return 56;
+    return 42;
+}

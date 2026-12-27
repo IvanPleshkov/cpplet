@@ -1369,8 +1369,13 @@ OperatorChoice choose_operator(const Node& e, SymbolTable& st, const Scope* scop
     const auto add = [&](const std::string& name, bool rewritten, bool reversed) {
         std::vector<const Node*> operands = use.operands;
         if (reversed) std::reverse(operands.begin(), operands.end());
-        const OperatorCandidates c = operator_candidates(st, operands, scope, name, registry, definition_point);
+        OperatorCandidates c = operator_candidates(st, operands, scope, name, registry, definition_point);
         if (!c.complete) return false;
+        if (rewritten && name == "operator==") keep_rewrite_targets(c, *operands[0], st, scope, registry);
+        // `!=` or `<` beside a defaulted `==` or `<=>` is no function of the program: the rewritten
+        // candidate stands for it.
+        const auto is_candidate = [&](const Declaration* d) {
+            return !use.comparison || rewritten || name == "operator==" || !d || !is_derived_comparison(*d); };
         if (!c.members.empty()) {
             // The members of a base that one of the class itself hides are no candidates.
             const Declaration* const cls = class_instance_for_type(*types[reversed ? types.size() - 1 : 0], st, scope, registry);
@@ -1383,12 +1388,14 @@ OperatorChoice choose_operator(const Node& e, SymbolTable& st, const Scope* scop
             for (const Declaration* d : *found[0].members) {
                 if (std::find(c.members.begin(), c.members.end(), d) == c.members.end()) {
                     if (d && d->kind == DeclKind::Function && ast_helpers::has_explicit_object_parameter(*d->ast_node)) continue;
+                    if (rewritten && name == "operator==") continue;   // no target of a rewrite
                     return false;
                 }
-                candidates.push_back({d, true, rewritten, reversed});
+                if (is_candidate(d)) candidates.push_back({d, true, rewritten, reversed});
             }
         }
-        for (const Declaration* d : c.non_members) candidates.push_back({d, false, rewritten, reversed});
+        for (const Declaration* d : c.non_members)
+            if (is_candidate(d)) candidates.push_back({d, false, rewritten, reversed});
         return true;
     };
     if (!add(use.name, false, false)) return ambiguous_lookup ? ill_formed : unknown;

@@ -1295,6 +1295,21 @@ std::vector<std::string_view> collect_field_names(const Node& body) {
     return out;
 }
 
+// The operators that a class body declares by name, friends and templates included.
+std::vector<PunctuatorId> declared_operators(const Node& body) {
+    std::vector<PunctuatorId> out;
+    for (const auto& m : body.children) {
+        const Node* c = m ? unwrap_modifier_list(*m) : nullptr;
+        if (c && c->kind == NodeKind::TemplateDecl) {
+            c = template_wrapped_decl(*c);
+            if (c) c = unwrap_modifier_list(*c);
+        }
+        if (c && (c->kind == NodeKind::FuncDecl || c->kind == NodeKind::FuncDef) && c->children.size() > 1
+            && c->children[1] && c->children[1]->kind == NodeKind::OperatorName) out.push_back(c->children[1]->punct_id);
+    }
+    return out;
+}
+
 void process_class_body(Node& body, const std::vector<const Node*>& bases,
                         bool in_template) {
     std::vector<std::size_t> spaceship_positions;
@@ -1359,9 +1374,17 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
     // the skip the duplicate would come straight back. When the user
     // wrote no `==`, this is `kOps` element-for-element, so every
     // existing golden is untouched.
+    // ...and minus what the class declares itself, as a member or a friend: a defaulted `<=>`
+    // declares no `==` then ([class.compare.default]/5), and of the others none is a function of
+    // the program. An expression that the declared one does not take is rewritten where it stands.
+    const std::vector<PunctuatorId> written = declared_operators(body);
+    const auto is_written = [&](PunctuatorId op) {
+        return std::find(written.begin(), written.end(), op) != written.end();
+    };
     std::vector<PunctuatorId> spaceship_ops;
     spaceship_ops.reserve(kOps.size());
     for (PunctuatorId op : kOps) {
+        if (is_written(op) || (op == PunctuatorId::NotEqual && is_written(PunctuatorId::Equal))) continue;
         if (spaceship_skips_equality
             && (op == PunctuatorId::Equal || op == PunctuatorId::NotEqual)) {
             continue;
@@ -1636,6 +1659,7 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
             PunctuatorId::NotEqual,
         };
         for (std::size_t i = 0; i < kEqOps.size(); ++i) {
+            if (i && is_written(kEqOps[i])) continue;
             NodePtr synth = synth_comparison_def(src, kEqOps[i], fields,
                                                   friend_form,
                                                   /*via_user_spaceship=*/false,

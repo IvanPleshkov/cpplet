@@ -1320,6 +1320,8 @@ OperatorCandidates operator_candidates(SymbolTable& st,
 // namespace, or for a member the class `object` of the first operand, declares the `operator!=`
 // that has its parameters.
 bool is_rewrite_target(const Declaration& eq, const Declaration* object, SymbolTable& st);
+// Is `d` made beside a defaulted comparison (derive_comparison_ops.cpp)?
+bool is_derived_comparison(const Declaration& d);
 // The candidates of `c`, asked for `operator==` with `first` as the first operand, that are.
 void keep_rewrite_targets(OperatorCandidates& c, const Node& first, SymbolTable& st,
                           const Scope* scope, const InstanceRegistry* registry);

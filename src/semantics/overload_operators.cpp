@@ -1512,10 +1512,18 @@ static bool enum_only_operator_excludes(const Declaration* fn, const std::vector
 
 // Is `d` made beside a defaulted comparison (derive_comparison_ops.cpp)? Its name begins where
 // the function does: no return type is written before it.
-static bool is_derived_comparison(const Declaration& d) {
+bool is_derived_comparison(const Declaration& d) {
     const Node* const f = d.ast_node;
     return f && f->children.size() > 1 && f->children[1] && f->children[1]->kind == NodeKind::OperatorName
         && f->children[1]->start_loc.offset == f->start_loc.offset;
+}
+
+// Is `d` the function made beside `from`, the comparison that the program declares (or the `==`
+// of a defaulted `<=>`)? To call it is to call the rewritten candidate.
+static bool is_derived_from(const Declaration& d, const Declaration& from) {
+    return is_derived_comparison(d) && from.ast_node && d.ast_node->tu_index == from.ast_node->tu_index
+        && d.ast_node->start_loc.line == from.ast_node->start_loc.line
+        && d.ast_node->start_loc.offset == from.ast_node->start_loc.offset;
 }
 
 bool is_rewrite_target(const Declaration& eq, const Declaration* object, SymbolTable& st) {
@@ -2385,6 +2393,20 @@ void resolve_operator(SymbolTable& st,
         && args.size() == 2 && args[0] && args[1]
         && (operand_is_class_typed(*args[0], st, scope, &registry)
             || operand_is_class_typed(*args[1], st, scope, &registry));
+    // `x != y` and `x < y` have rewritten candidates too. A function that takes both operands as they
+    // are cannot be worse than one of those; the rest, and what derive_comparison_ops.cpp made
+    // beside a defaulted operator, competes with them (`rewritten_beats`).
+    const PunctuatorId punct = op_node.punct_id;
+    const bool rewritable = !eq_reversible && args.size() == 2 && args[0] && args[1]
+        && name == op_name_for_punct(punct)
+        && (punct == PunctuatorId::NotEqual || punct == PunctuatorId::Less || punct == PunctuatorId::Greater
+            || punct == PunctuatorId::LessEqual || punct == PunctuatorId::GreaterEqual)
+        && (operand_is_class_typed(*args[0], st, scope, &registry)
+            || operand_is_class_typed(*args[1], st, scope, &registry));
+    const auto takes_operands_as_they_are = [](const std::vector<int>& ranks) {
+        return !ranks.empty() && std::all_of(ranks.begin(), ranks.end(), [](int r) {
+            return r != kRankIncompat && r <= kRankCvAdjust; });
+    };
     const Declaration* member_in_order = nullptr;
     bool member_in_order_is_free = false;
     PickProbe member_probe;
@@ -2413,7 +2435,19 @@ void resolve_operator(SymbolTable& st,
         // refbind S2 — an in-order `==` competes with its REVERSED
         // rewritten candidates ([over.match.oper]/3.4.4): decided below,
         // once the rewrite machinery exists.
-        if (!eq_reversible) {
+        // A specialization of an operator template is chosen again below, where its template is known.
+        const bool freer_is_instance = rewritable && freer && freer->is_specialization;
+        bool settled = !eq_reversible;
+        if (settled && rewritable) {
+            const Declaration& in_order = freer ? *freer : *m;
+            const std::vector<const Node*> given(args.begin() + (freer ? 0 : 1), args.end());
+            std::vector<int> ranks;
+            settled = !is_derived_comparison(in_order) && !freer_is_instance
+                && rank_args_vec(in_order, given, st, scope, &ranks) != kRankIncompat
+                && takes_operands_as_they_are(ranks);
+            operand_type_memo_invalidate();
+        }
+        if (settled) {
             // #1905 — the implicit copy / move assignment is a candidate
             // `try_member_operator` cannot see (it has no Declaration).
             // When it is the best one, the site is the class's own
@@ -2435,8 +2469,10 @@ void resolve_operator(SymbolTable& st,
             op_node.is_reversed_operands = false;
             return;
         }
-        member_in_order = freer ? freer : m;
-        member_in_order_is_free = freer != nullptr;
+        if (!freer_is_instance) {
+            member_in_order = freer ? freer : m;
+            member_in_order_is_free = freer != nullptr;
+        }
     }
 
     LookupRequest req;
@@ -2646,13 +2682,30 @@ void resolve_operator(SymbolTable& st,
     // receiver EXPRESSION `recv` — `object_param_rank`, the rule every
     // member ranker applies — when the receiver's cv and category are
     // known; otherwise (and for a static member) Exact, the historical
-    // stand-in. Derived-to-base on the object is not charged.
+    // stand-in.
     auto receiver_object_rank = [&](const Declaration& d,
                                     const Node& recv) -> int {
         ObjectArg obj;
         if (!expression_object_arg(recv, scope, obj, &st)) return kRankExact;
         const int r = object_param_rank(d, obj);
-        return r == kNoObjectIcs ? kRankExact : r;
+        if (r == kNoObjectIcs) return kRankExact;
+        // [over.match.funcs]/5: the object parameter of an inherited member is a reference to the base.
+        return r != kRankIncompat && r <= kRankCvAdjust && member_is_inherited_by(d, recv, st, scope) ? kRankConversion : r;
+    };
+    // [over.match.best]/2.1 over two per-argument rank vectors in the
+    // WRITTEN operand order (a lower rank is a better sequence): +1 when
+    // `a` is better, -1 when `b` is, 0 when neither (equal or mixed).
+    auto compare_ranks = [](const std::vector<int>& a,
+                            const std::vector<int>& b) -> int {
+        if (a.empty() || a.size() != b.size()) return 0;
+        bool a_better = false, b_better = false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (a[i] < b[i]) a_better = true;
+            if (b[i] < a[i]) b_better = true;
+        }
+        if (a_better && !b_better) return 1;
+        if (b_better && !a_better) return -1;
+        return 0;
     };
     struct RewriteCand {
         bool found = false;
@@ -2664,6 +2717,7 @@ void resolve_operator(SymbolTable& st,
             [&](std::string_view target,
                 const std::vector<const Node*>& cand_args) -> RewriteCand {
         RewriteCand rc;
+        RewriteCand of_member;   // one that converts an operand: a better function may be no member
         const Declaration* mem =
             try_member_operator(st, cand_args, scope, target,
                                 &registry, &diagnostics);
@@ -2697,7 +2751,9 @@ void resolve_operator(SymbolTable& st,
                 }
             }
             operand_type_memo_invalidate();
-            return rc;
+            if (rc.ranks.empty() || takes_operands_as_they_are(rc.ranks)) return rc;
+            of_member = std::move(rc);
+            rc = RewriteCand{};
         }
         LookupRequest t_req;
         t_req.path = {target};
@@ -2725,7 +2781,7 @@ void resolve_operator(SymbolTable& st,
         if (target == "operator==")
             t_fns.erase(std::remove_if(t_fns.begin(), t_fns.end(), [&](const Declaration* d) {
                 return d && !is_rewrite_target(*d, nullptr, st); }), t_fns.end());
-        if (t_fns.empty()) return rc;
+        if (t_fns.empty()) return of_member;
         rc.pick = pick_best(t_fns, cand_args, st, scope, nullptr, &registry);
         operand_type_memo_invalidate();
         if (rc.pick.concrete) {
@@ -2748,6 +2804,7 @@ void resolve_operator(SymbolTable& st,
         }
         operand_type_memo_invalidate();
         if (rc.ranks.size() != cand_args.size()) rc.ranks.clear();
+        if (of_member.found && compare_ranks(rc.ranks, of_member.ranks) <= 0) return of_member;
         return rc;
     };
     auto materialise_rewrite = [&](RewriteCand& rc) -> const Declaration* {
@@ -2757,21 +2814,6 @@ void resolve_operator(SymbolTable& st,
             materialise_pick(rc.pick, st, registry, diagnostics);
         operand_type_memo_invalidate();
         return d;
-    };
-    // [over.match.best]/2.1 over two per-argument rank vectors in the
-    // WRITTEN operand order (a lower rank is a better sequence): +1 when
-    // `a` is better, -1 when `b` is, 0 when neither (equal or mixed).
-    auto compare_ranks = [](const std::vector<int>& a,
-                            const std::vector<int>& b) -> int {
-        if (a.empty() || a.size() != b.size()) return 0;
-        bool a_better = false, b_better = false;
-        for (std::size_t i = 0; i < a.size(); ++i) {
-            if (a[i] < b[i]) a_better = true;
-            if (b[i] < a[i]) b_better = true;
-        }
-        if (a_better && !b_better) return 1;
-        if (b_better && !a_better) return -1;
-        return 0;
     };
     // The best built-in arithmetic candidate's per-operand ranks, in the
     // written order, or empty when one is not provable (see above).
@@ -3097,9 +3139,8 @@ void resolve_operator(SymbolTable& st,
         // The in-order rewritten candidate (`==` has none: its in-order
         // candidates are the non-rewritten set). A member form needs a
         // class receiver; `try_member_operator` declines otherwise.
-        // `!(x == y)` in order needs a class-typed LEFT operand (CB-109).
         RewriteCand in_order;
-        if (relational || (ne && l_cls)) {
+        if (relational || ne) {
             in_order = find_rewrite_candidate(target, args);
         }
         const std::vector<const Node*> rev_args = {args[1], args[0]};
@@ -3343,6 +3384,37 @@ void resolve_operator(SymbolTable& st,
         operand_type_memo_invalidate();
         return r;
     };
+    // `in_order` is the best function of the written name. Does another one win, so that the node
+    // is pinned here? Where every conversion is known `choose_operator` tells; else a rewritten
+    // candidate wins that is better by its conversions.
+    auto rewritten_beats = [&](const Declaration& in_order, const std::vector<int>& in_ranks) -> bool {
+        const OperatorChoice choice = choose_operator(op_node, st, scope);
+        operand_type_memo_invalidate();
+        if (choice.function && !choice.rewritten) {
+            if (choice.function == &in_order || choice.function->is_template) return false;
+            op_node.resolved_decl = choice.function;
+            op_node.is_reversed_operands = false;
+            return true;
+        }
+        if (choice.function) return !is_derived_from(in_order, *choice.function) && try_rewritten();
+        if (choice.ill_formed || choice.built_in || in_ranks.size() != 2
+            || (takes_operands_as_they_are(in_ranks) && !in_order.is_template)) return false;
+        const std::string_view target = punct == PunctuatorId::NotEqual ? "operator==" : "operator<=>";
+        const RewriteCand same = find_rewrite_candidate(target, args);
+        const RewriteCand reversed = find_rewrite_candidate(target, {args[1], args[0]});
+        std::vector<int> reversed_ranks = reversed.ranks;
+        std::reverse(reversed_ranks.begin(), reversed_ranks.end());
+        // Equal conversions: a function that is no template, or the more specialized one, comes first (/2.5, /2.6).
+        const auto better = [&](const RewriteCand& c, const std::vector<int>& ranks) {
+            if (ranks.size() != 2) return false;
+            if (ranks != in_ranks) return compare_ranks(ranks, in_ranks) > 0;
+            const Node* const own = in_order.template_decl_node;
+            if (!in_order.is_template || !own || c.member) return false;
+            return c.pick.concrete || (c.pick.template_decl && c.pick.template_decl->template_decl_node
+                && is_more_specialized(*c.pick.template_decl->template_decl_node, *own, st.target_info(), 2));
+        };
+        return (better(same, same.ranks) || better(reversed, reversed_ranks)) && try_rewritten();
+    };
     if (member_in_order) {
         std::vector<int> in_ranks;
         if (member_in_order_is_free) {
@@ -3366,6 +3438,7 @@ void resolve_operator(SymbolTable& st,
             operand_type_memo_invalidate();
         }
         if (reversed_beats_in_order(in_ranks) && try_rewritten()) return;
+        if (rewritable && rewritten_beats(*member_in_order, in_ranks)) return;
         op_node.resolved_decl = member_in_order;
         op_node.is_reversed_operands = false;
         return;
@@ -3407,6 +3480,12 @@ void resolve_operator(SymbolTable& st,
     if ((pick.concrete || pick.template_decl) && eq_reversible
         && reversed_beats_in_order(pick_ranks(pick)) && try_rewritten()) {
         return;
+    }
+    if (rewritable && (pick.concrete || pick.template_decl)) {
+        const Declaration& in_order = pick.concrete ? *pick.concrete : *pick.template_decl;
+        const std::vector<int> ranks = pick_ranks(pick);
+        if ((is_derived_comparison(in_order) || in_order.is_template || !takes_operands_as_they_are(ranks))
+            && rewritten_beats(in_order, ranks)) return;
     }
     const bool builtin_wins = (pick.concrete || pick.template_decl) && builtin_beats_in_order(pick);
     if (builtin_operator_ambiguous && unviable_verdict_wanted()

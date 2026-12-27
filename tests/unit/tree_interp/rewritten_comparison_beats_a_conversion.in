@@ -1,0 +1,75 @@
+// [over.match.oper]/3.4, [over.match.best.general]/2: `!(a == b)` and `(a <=> b) < 0` compete with
+// the functions named `!=` and `<`. The conversions are compared first; that a candidate is a
+// rewritten one counts only where they are equal.
+#include <compare>
+template <class T> struct Vec { int n = 0; };
+template <class T> bool operator==(const Vec<T>& a, const Vec<T>& b) { return a.n == b.n; }
+template <class T> auto operator<=>(const Vec<T>& a, const Vec<T>& b) { return a.n <=> b.n; }
+
+// A value that is made of a list of values, as a JSON class is.
+struct Value {
+    Value(int n) : n(n) {}
+    Value(Vec<Value> v) : n(100), list(v) {}
+    friend bool operator==(const Value&, const Value&) = default;
+    int n = 0;
+    Vec<Value> list;
+};
+struct Written {
+    Written(Vec<Written>) {}
+    friend bool operator==(const Written&, const Written&) { return true; }
+    friend bool operator!=(const Written&, const Written&) { return false; }
+    friend bool operator<(const Written&, const Written&) { return false; }
+};
+template <class T> bool differ(const T& a, const T& b) { return a != b; }
+
+namespace shapes {
+struct Shape {
+    bool operator!=(const Shape&) const { return false; }
+    bool operator<(const Shape&) const { return false; }
+};
+struct Box : Shape {
+    int n = 0;
+    Box(int n) : n(n) {}
+    friend bool operator==(const Box& a, const Box& b) { return a.n == b.n; }
+    friend auto operator<=>(const Box& a, const Box& b) { return a.n <=> b.n; }
+};
+}
+
+// The program's own `!=` beside a defaulted `==`.
+struct Own {
+    int n;
+    bool operator==(const Own&) const = default;
+    friend bool operator!=(const Own&, const Own&) { return true; }
+};
+// A function that is no template is better than a specialization, rewritten or not.
+struct Plain { int n; };
+bool operator==(const Plain& a, const Plain& b) { return a.n == b.n; }
+template <class T> bool operator!=(const T&, const T&) { return false; }
+
+// The first operand is of no class.
+struct Number { int n; };
+bool operator==(int a, const Number& b) { return a == b.n; }
+
+int main() {
+    if (!(Value(1) == Value(1))) return 50;
+    if (Value(1) == Value(2)) return 51;
+    Vec<Value> a, b;
+    b.n = 1;
+    if (!(a != b)) return 52;
+    if (b != b) return 53;
+    if (!(Value(a) != Value(b))) return 54;
+    if (Value(b) != Value(b)) return 55;
+    Vec<Written> x, y;
+    y.n = 1;
+    if (!(x != y)) return 56;
+    if (!(x < y) || y < x) return 57;
+    if (!differ(x, y) || differ(y, y)) return 58;
+    const shapes::Box small(1), large(2);
+    if (!(small != large)) return 59;
+    if (!(small < large)) return 60;
+    if (!(Own{1} != Own{1})) return 61;
+    if (!(Plain{1} != Plain{2})) return 62;
+    const Number one{1};
+    if (1 != one || !(2 != one) || one != 1) return 63;
+    return 42;
+}
