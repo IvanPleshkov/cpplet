@@ -1910,6 +1910,8 @@ void walk(SymbolTable& st, Node& n, const Scope* scope) {
 }  // namespace
 
 bool apply_ctad(SymbolTable& st, Node& root) {
+    // The pass writes types and adds no declaration: the constraints of the guides fold with one set of maps.
+    const FoldMapWindow fold_maps(st, "apply_ctad");
     any_deduced = false;
     LambdaSites sites;
     collect_lambda_sites(st, root, nullptr, sites);
@@ -1981,6 +1983,7 @@ bool apply_ctad_in_instance(SymbolTable& st, Node& tree) {
 }
 
 bool apply_ctad_with_instances(SymbolTable& st, Node& root, InstanceRegistry& registry) {
+    const FoldMapWindow fold_maps(st, "apply_ctad_with_instances");
     bool changed = apply_ctad(st, root);
     for (std::size_t i = 0; i < registry.entries().size(); ++i) {
         Instance* const inst = registry.entries()[i].get();

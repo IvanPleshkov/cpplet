@@ -18008,6 +18008,7 @@ void resolve_callee(SymbolTable& st,
                      Diagnostics& diagnostics,
                      Node& callee, Scope* scope,
                      const Node& args) {
+    const DecltypeAnswersKept one_question;   // the candidates ask the same of the same types
     callee.excess_template_args_accepted = 0;
     callee.call_proven_unviable = false;
     CallCandidates cc;
@@ -18093,7 +18094,6 @@ void resolve_callee(SymbolTable& st,
     // point. Emitting here as well would double-report the multi-
     // overload case.
     if (picked) {
-        callee.resolved_decl = picked;
         // `ranges::end(x)`: the last name stays the object, see below.
         if (went_callable_object && callee.kind == NodeKind::QualifiedName && callee.resolved_decl
             && callee.resolved_decl->kind == DeclKind::Variable && !callee.children.empty()
@@ -18101,6 +18101,7 @@ void resolve_callee(SymbolTable& st,
             && !callee.children.back()->resolved_decl) {
             callee.children.back()->resolved_decl = callee.resolved_decl;
         }
+        callee.resolved_decl = picked;
         // For TemplateId callees, also pin `resolved_decl` on the
         // inner NameRef — `lower_call_expr` reads it from there to
         // keep the `callee.kind == NameRef` fast path uniform.
@@ -19350,6 +19351,7 @@ void resolve_member_call(SymbolTable& st,
                           const Node& args,
                           const Scope** receiver_class_out = nullptr,
                           bool* names_functions_only_out = nullptr) {
+    const DecltypeAnswersKept one_question;
     // #2442 — `names_functions_only_out` makes this a PROBE: it answers
     // whether the member the access names denotes member FUNCTIONS only
     // (the object's class's member set, the same set the call would
@@ -23640,6 +23642,7 @@ void resolve_operator(SymbolTable& st,
                        const std::vector<const Node*>& args,
                        std::string_view name) {
     if (name.empty()) return;
+    const DecltypeAnswersKept one_question;
     // #2714 — `__builtin_addressof(x)`'s fold: the built-in `&` only.
     if (op_node.kind == NodeKind::UnaryOp && op_node.is_builtin_addressof)
         return;
@@ -25533,6 +25536,7 @@ static bool resolve_object_expression_call(SymbolTable& st,
                                            Node& node, const Node& callee,
                                            Scope* scope,
                                            const Node& args) {
+    const DecltypeAnswersKept one_question;
     NodePtr hold;
     const Node* t = infer_type_memo(callee, st, scope, &registry, hold);
     if (!t) return false;

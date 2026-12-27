@@ -12,6 +12,7 @@
 #include "semantics/constraint.h"
 #include "semantics/deduce.h"
 #include "semantics/desugar_tuple_like_bindings.h"
+#include "semantics/fold_variable_templates.h"
 #include "semantics/overload.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
@@ -2512,6 +2513,7 @@ bool placeholder_return_without_value(const Node& fn, SymbolTable& st, const Sco
 }
 
 int resolve_auto_types(SymbolTable& st, Node& root) {
+    const semantics::FoldMapWindow fold_maps(st, "resolve_auto_types");
     PlaceholderCheckScope non_template(true);  // #2723 — the main tree
     return walk(root, st, &st.root(), nullptr);
 }
@@ -2554,6 +2556,7 @@ int walk_tree(Node& tree, SymbolTable& st, const InstanceRegistry* reg) {
 
 int resolve_auto_types_with_instances(SymbolTable& st, Node& root,
                                         InstanceRegistry& registry) {
+    const semantics::FoldMapWindow fold_maps(st, "resolve_auto_types_with_instances");
     int changed = 0;
     {
         // #2723 — only the main tree's non-template code is checked;
@@ -2576,6 +2579,7 @@ int resolve_auto_types_in_registry_tail(SymbolTable& st,
                                         InstanceRegistry& registry,
                                         std::size_t from) {
     PlaceholderCheckScope instances_only(false);  // #2723
+    const semantics::FoldMapWindow fold_maps(st, "resolve_auto_types_in_registry_tail");
     int changed = 0;
     for (std::size_t i = from; i < registry.entries().size(); ++i) {
         const auto& inst = registry.entries()[i];

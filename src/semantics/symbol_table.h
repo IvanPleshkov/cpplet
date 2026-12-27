@@ -495,6 +495,11 @@ public:
     // while the number of instances stays the same.
     std::unordered_map<std::string, NodePtr> reduced_alias_ids;
     std::size_t reduced_alias_ids_instances = 0;
+    // The same for `try_reduce_qname_member`, `typename X<A>::m`; with a question, for it alone: an answer that waits
+    // for a class or rests on an undecided pick, "no type yet" included.
+    struct ReducedMemberName { NodePtr type; unsigned long question = 0; bool waits = false, guesses = false; };
+    std::unordered_map<std::string, ReducedMemberName> reduced_member_names;
+    std::size_t reduced_member_names_instances = 0;
     // The types that `type_behind_alias_template` has given out, by their structure.
     std::unordered_map<std::string, NodePtr> types_behind_alias_templates;
     // Which of them an id of an alias template stands for, or null, while there are so many instances.

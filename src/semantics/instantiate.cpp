@@ -3343,10 +3343,91 @@ void expand_member_alias_templates(NodePtr& n, SymbolTable& st, int depth = 0) {
     for (auto& c : n->children) expand_member_alias_templates(c, st, depth);
 }
 
-NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
+bool holds_template_id(const Node& n) {
+    return n.kind == NodeKind::TemplateId
+        || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && holds_template_id(*c); });
+}
+
+// `Rm<decltype((b))>::type` is `B` until the arguments of `B b(3L);` are deduced.
+bool holds_pending_ctad_name(const Node& n) {
+    return type_is_pending_ctad_name(n)
+        || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && holds_pending_ctad_name(*c); });
+}
+
+NodePtr read_qname_member(const Node& qname, SymbolTable& st);
+bool names_member_of_decltype(const Node& n);
+
+// What the type of each `decltype` in `n` depends on beside its operand: where its names are looked up from.
+void append_decltype_contexts(const Node& n, std::string& out) {
+    if (n.kind == NodeKind::DecltypeExpr)
+        out += '@' + std::to_string(reinterpret_cast<std::uintptr_t>(n.decltype_definition_scope)) + ','
+            + std::to_string(n.tu_order);
+    for (const auto& c : n.children)
+        if (c) append_decltype_contexts(*c, out);
+}
+
+// CPPLET_DBG_FOLD_MAPS: is the type kept for `qname` the one that it names now?
+void check_reduced_member_name(const Node& qname, const Node& kept, SymbolTable& st) {
+    static bool checking = false;   // the second reading takes the kept answers inside it as they are
+    if (checking) return;
+    struct Checking {
+        Checking() { checking = true; }
+        ~Checking() { checking = false; }
+    } once;
+    const long cuts = cut_evaluation_count(), waits = class_requests_waited_for(), guesses = undecided_alias_pick_count();
+    const NodePtr now = read_qname_member(qname, st);
+    // Inside another question the same one can end without an answer: that says nothing against the kept one.
+    if (cuts != cut_evaluation_count() || waits != class_requests_waited_for() || guesses != undecided_alias_pick_count()) return;
+    std::string was, is;
+    semantics::append_structural_key(kept, was);
+    if (now) semantics::append_structural_key(*now, is);
+    if (was == is) return;
+    std::fprintf(stderr, "cpplet: CPPLET_DBG_FOLD_MAPS: the type kept for a member name is stale:\n  was %s\n  is  %s\n",
+                 was.c_str(), is.c_str());
+    std::abort();
+}
+
+NodePtr read_qname_member(const Node& qname, SymbolTable& st) {
     NodePtr named = reduce_qname_member_as_written(qname, st);
     expand_member_alias_templates(named, st);
     if (NodePtr collapsed = named ? collapsed_reference_argument(*named, st) : nullptr) return collapsed;
+    return named;
+}
+
+NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
+    // The operators of <iterator> ask 200000 times about 6000 names (`__iter_value<I>::value_type`), and each time a
+    // specialization is selected by its constraints. A type found stays the type until another instance is known.
+    const InstanceRegistry* const registry = st.instance_registry();
+    std::string key;
+    if (registry && holds_template_id(qname) && args_are_concrete(qname)) {
+        if (st.reduced_member_names_instances != registry->entries().size()) {
+            st.reduced_member_names.clear();
+            st.reduced_member_names_instances = registry->entries().size();
+        }
+        key = std::to_string(qname.tu_index) + (qname.is_global_qualified ? "::" : ":")
+            + std::to_string(reinterpret_cast<std::uintptr_t>(current_substitution_scope()));
+        append_decltype_contexts(qname, key);
+        semantics::append_structural_key(qname, key);
+        if (const auto known = st.reduced_member_names.find(key); known != st.reduced_member_names.end()
+            && (!known->second.question || known->second.question == DecltypeAnswersKept::question())) {
+            const auto& kept = known->second;
+            if (!kept.question && semantics::fold_maps_checked()) check_reduced_member_name(qname, *kept.type, st);
+            if (kept.waits) note_class_request_waited_for();
+            if (kept.guesses) note_undecided_alias_pick();
+            return kept.type ? deep_copy(*kept.type) : nullptr;
+        }
+    }
+    const long cuts = cut_evaluation_count(), waits = class_requests_waited_for();
+    const long guesses = undecided_alias_pick_count();
+    NodePtr named = read_qname_member(qname, st);
+    if (!key.empty() && cuts == cut_evaluation_count() && st.reduced_member_names_instances == registry->entries().size()) {
+        const bool waited = waits != class_requests_waited_for(), guessed = guesses != undecided_alias_pick_count();
+        const bool final = named && !waited && !guessed && tree_is_fully_reduced(*named, &st)
+            && !names_member_of_decltype(*named) && !holds_pending_ctad_name(*named);
+        const unsigned long question = final ? 0 : DecltypeAnswersKept::question();
+        if (final || question)
+            st.reduced_member_names[std::move(key)] = {named ? deep_copy(*named) : nullptr, question, waited, guessed};
+    }
     return named;
 }
 

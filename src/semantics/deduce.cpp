@@ -1933,16 +1933,37 @@ NodePtr captured_name_type(const Declaration& d, SymbolTable& st, const Instance
 NodePtr read_auto_from_init(const Declaration& d, SymbolTable& st, const Scope* scope);
 
 struct AutoTypes {
+    struct Answer {
+        NodePtr type;                      // null: not asked for since its initializer was resolved, or none yet
+        std::size_t none_with = 0;         // "none yet" was the answer with so many instances
+        bool waits = false, guesses = false;
+    };
     int users = 0;
-    std::unordered_map<std::uint64_t, NodePtr> known;   // null: not asked for since its initializer was resolved
+    std::unordered_map<std::uint64_t, Answer> known;
 };
 thread_local AutoTypes t_auto_types;
 
 NodePtr infer_through_auto_init(const Declaration& d, SymbolTable& st, const Scope* scope) {
     const auto kept = [&] { return d.ast_node ? t_auto_types.known.find(d.ast_node->serial) : t_auto_types.known.end(); };
-    if (const auto it = kept(); it != t_auto_types.known.end() && it->second) return deep_copy(*it->second);
+    const auto instances = [&] { return st.instance_registry() ? st.instance_registry()->entries().size() : 0; };
+    if (const auto it = kept(); it != t_auto_types.known.end()) {
+        if (it->second.type) return deep_copy(*it->second.type);
+        // Every operand of the function asks again: `auto last = ranges::end(base_);` was read 36000 times.
+        if (it->second.none_with && it->second.none_with == instances()) {
+            if (it->second.waits) note_class_request_waited_for();
+            if (it->second.guesses) note_undecided_alias_pick();
+            return nullptr;
+        }
+    }
+    const long cuts = cut_evaluation_count(), waits = class_requests_waited_for();
+    const long guesses = undecided_alias_pick_count();
+    const std::size_t before = instances();
     NodePtr type = read_auto_from_init(d, st, scope);
-    if (const auto it = kept(); type && it != t_auto_types.known.end()) it->second = deep_copy(*type);
+    if (const auto it = kept(); it != t_auto_types.known.end()) {
+        if (type) it->second.type = deep_copy(*type);
+        else if (cuts == cut_evaluation_count() && before == instances())
+            it->second = {nullptr, before, waits != class_requests_waited_for(), guesses != undecided_alias_pick_count()};
+    }
     return type;
 }
 
@@ -1968,7 +1989,10 @@ NodePtr read_auto_from_init(const Declaration& d, SymbolTable& st, const Scope* 
     // hand us a cycle; cap the chain depth rather than recursing on
     // the native stack.
     static thread_local int depth = 0;
-    if (depth >= 8) return nullptr;
+    if (depth >= 8) {
+        note_cut_evaluation();
+        return nullptr;
+    }
     ++depth;
     // The member for `[v = e]` is declared in the closure, `e` is written
     // outside of it, where a name may be a capture of the lambda around.
@@ -5106,7 +5130,7 @@ AutoTypesKept::~AutoTypesKept() {
     if (--t_auto_types.users == 0) t_auto_types.known.clear();
 }
 void AutoTypesKept::initializer_resolved(const Node& variable) {
-    if (t_auto_types.users) t_auto_types.known[variable.serial] = nullptr;
+    if (t_auto_types.users) t_auto_types.known[variable.serial] = {};
 }
 
 DecltypeAnswersKept::DecltypeAnswersKept() {

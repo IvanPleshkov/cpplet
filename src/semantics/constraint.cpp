@@ -23,6 +23,7 @@
 #include "semantics/operand_validity.h"
 #include "semantics/overload.h"
 
+#include <cstring>
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -5260,7 +5261,10 @@ bool qualified_name_provably_inaccessible(const Node& name, SymbolTable& st, con
 namespace {
 template <class... Values>
 void append_values(std::string& out, const Values&... values) {
-    (out.append(reinterpret_cast<const char*>(&values), sizeof values), ...);
+    char bytes[(sizeof(Values) + ...)];   // one append: a key has some fifty values for each node
+    std::size_t at = 0;
+    ((std::memcpy(bytes + at, &values, sizeof values), at += sizeof values), ...);
+    out.append(bytes, sizeof bytes);
 }
 }  // namespace
 
@@ -5273,6 +5277,7 @@ void append_exact(const Node& n, std::string& out) {
                   n.resolved_decl, n.requires_definition_scope, n.ordinary_lookup_scope, n.decltype_definition_scope,
                   n.rewritten_zero_cmp, n.excess_template_args_accepted, n.arrow_chain_error, n.captured_as,
                   n.text.size(), n.ud_suffix.size(), n.children.size());
+    std::uint64_t flags = 0;
     for (const bool flag : {n.is_dependent, n.is_global_qualified, n.constant_evaluated, n.ambig_rel_chain, n.is_pack,
                             n.paren_decl_ambiguous, n.call_arguments, n.is_noexcept, n.is_volatile_method,
                             n.is_destructor_name, n.is_rewritten_eq, n.is_builtin_addressof, n.is_rewritten_spaceship,
@@ -5287,7 +5292,8 @@ void append_exact(const Node& n, std::string& out) {
                             n.is_pure_virtual, n.ends_spilled_local, n.is_out_of_line_static_def,
                             n.iife_return_per_specialization, n.is_explicit_class_instantiation,
                             n.is_concrete_member_specialization, n.is_linkage_spec, n.is_c_linkage_spec})
-        out += flag ? '1' : '0';
+        flags = flags * 2 + flag;
+    append_values(out, flags);
     out += n.float_spelling();
     out += n.deleted_reason;
     out += n.text;
