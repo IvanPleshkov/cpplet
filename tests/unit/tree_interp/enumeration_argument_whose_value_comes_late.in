@@ -1,0 +1,50 @@
+// A template argument of enumeration type whose value needs the return type of a function with `auto`:
+// that type shows one round later, and the class had no type.
+enum class K { small, big };
+enum Plain { none, some };
+struct It { int x[50]; };
+struct One { char c; };
+struct Far { It begin() const { return {}; } };
+struct Near { One begin() const { return {}; } };
+template<class T> T&& dv();
+template<class T> auto first(const T& t) { return t.begin(); }
+namespace n {
+struct Begin { template<class T> constexpr auto operator()(T&& t) const { return t.begin(); } };
+inline constexpr Begin begin{};
+template<class T> using it = decltype(n::begin(dv<T&>()));
+}
+template<class T> concept large = sizeof(T) > 100;
+
+template<K k> struct Q { int f() const { return k == K::big; } };
+template<class I, Plain p> struct R { int f() const { return p; } };
+template<class I, K k> struct S { template<class T> S(T&&) {} int f() const { return k == K::big; } };
+template<class T> S(T&&) -> S<int, large<n::it<T>> ? K::big : K::small>;
+template<class T> int in_template() {
+    Q<large<n::it<T>> ? K::big : K::small> q;
+    R<T, (sizeof(n::it<T>) > 100) ? some : none> r;
+    return q.f() + 2 * r.f();
+}
+template<class T> using Alias = Q<large<n::it<T>> ? K::big : K::small>;
+
+int main() {
+    Q<(sizeof(decltype(first(dv<Far>()))) > 100) ? K::big : K::small> a;
+    if (a.f() != 1) return 50;
+    Q<(sizeof(decltype(first(dv<Near>()))) > 100) ? K::big : K::small> b;
+    if (b.f() != 0) return 51;
+    Q<large<n::it<Far>> ? K::big : K::small> c;
+    if (c.f() != 1) return 52;
+    R<int, large<n::it<Near>> ? some : none> d;
+    if (d.f() != 0) return 53;
+    Q<static_cast<K>(large<n::it<Far>>)> e;
+    if (e.f() != 1) return 54;
+    Far far;
+    Near near;
+    S f(far);
+    S g(near);
+    if (f.f() != 1 || g.f() != 0) return 55;
+    if (in_template<Far>() != 3 || in_template<Near>() != 0) return 56;
+    Alias<Far> h;
+    Alias<Near> i;
+    if (h.f() != 1 || i.f() != 0) return 57;
+    return 42;
+}

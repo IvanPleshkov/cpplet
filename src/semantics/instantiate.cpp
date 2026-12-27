@@ -7237,8 +7237,9 @@ bool template_args_name_no_alias(const Node& n) {
 // accepted, folded to its VALUE: replaced only when the folds produce a
 // literal, so the slot is either its value or exactly what it was.
 // Returns true when it was replaced.
+// `asks_requirement`: a requirement decides the value, and one without a verdict keeps its template-id.
 bool fold_nttp_slot_to_value(NodePtr& a, SymbolTable& st,
-                             const Node* tu_root) {
+                             const Node* tu_root, bool asks_requirement = false) {
     const std::vector<const Node*> sources{tu_root};
     Node wrapper;
     wrapper.kind = NodeKind::TemplateArgList;
@@ -7272,7 +7273,7 @@ bool fold_nttp_slot_to_value(NodePtr& a, SymbolTable& st,
     // A value of an enumeration has no literal: it is the enumerator, or a cast.
     const Node& value = *wrapper.children[0];
     if (!semantics::is_template_arg_literal(value)
-        && (!holds_template_id(*a) || !template_args_name_no_alias(*a) || holds_template_id(value)
+        && (!holds_template_id(*a) || !(asks_requirement || template_args_name_no_alias(*a)) || holds_template_id(value)
             || !semantics::nttp_value(value, st.target_info())))
         return false;
     a = std::move(wrapper.children[0]);
@@ -8451,7 +8452,7 @@ bool fold_args_asking_requirements(const Node& template_decl, const Node& tid, S
         if (!tu_root || template_arg_is_default_filled(*a)) return;
         const Node* const init = requirement_of_local_constant(*a);
         NodePtr value = init ? deep_copy(*init) : asks_a_requirement(*a) ? deep_copy(*a) : nullptr;
-        if (!value || !fold_nttp_slot_to_value(value, st, tu_root)) return;
+        if (!value || !fold_nttp_slot_to_value(value, st, tu_root, /*asks_requirement=*/true)) return;
         a->live_ticket_.edited();
         std::swap(a, value);
         replaced.push_back(std::move(value));
