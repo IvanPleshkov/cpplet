@@ -1,0 +1,29 @@
+// A friend that is defined in a member class template of a class template: `View<int>::Sen<true>` is the
+// class whose friends an argument of that type brings ([basic.lookup.argdep]/4). None was found, a call was
+// "undeclared", and `s == 1` compared an object with a number.
+template<class V> struct View {
+    template<bool C> struct Sen {
+        int stop;
+        friend int at(const Sen& s) { return s.stop + (C ? 100 : 0); }
+        friend bool operator==(const Sen& s, int i) { return s.stop == i; }
+        friend int operator-(const Sen& s, int i) { return s.stop - i; }
+        template<class T> friend T with(const Sen& s, T t) { return t + s.stop; }
+    };
+};
+template<class V> int through(V v) {
+    typename View<V>::template Sen<false> s{7};
+    return at(s) + (s == v ? 10 : 20);
+}
+
+int main() {
+    View<int>::Sen<true> s{5};
+    if (at(s) != 105) return 50;
+    if (!(s == 5) || s == 6) return 51;
+    if (s - 2 != 3) return 52;
+    if (with(s, 2L) != 7) return 53;
+    const View<char>::Sen<false> c{9};
+    if (at(c) != 9) return 54;
+    if (c != 9) return 55;
+    if (through(7) != 17) return 56;
+    return 42;
+}

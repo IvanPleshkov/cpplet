@@ -183,8 +183,9 @@ void collect_from_type(const Node& t,
         if (!req.path.empty()) res = lookup(st, req);
     }
     // `V<int>::It`, written before the class `V<int>` was made, has no declaration on it, and names
-    // alone lead to the template at most, whose member is another class than the one of the instance.
-    if (t.kind == NodeKind::QualifiedName
+    // alone lead to the template at most, whose member is another class than the one of the instance. So is
+    // `V<int>::It<true>`, whose template is the member of `V<int>`.
+    if ((t.kind == NodeKind::QualifiedName || t.kind == NodeKind::TemplateId)
         && (!res.found_any() || scope_inside_template(res.candidates.front()->owning_scope)))
         if (const Declaration* const c = class_decl_for_type(t, st, call_scope, st.instance_registry()); c && !c->is_template) {
             res = LookupResult{};
