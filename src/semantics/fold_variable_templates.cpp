@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <map>
 #include <limits>
@@ -1190,6 +1191,21 @@ struct TargetMaps {
     SymbolTable* st = nullptr;
 };
 
+// The templates of a root in document order, each with the place it stands at.
+struct TemplatesSeen {
+    struct One {
+        const Node* decl;
+        const std::string* ns_prefix;
+        bool in_class_body, in_decltype;
+    };
+    std::vector<One> all;
+    std::deque<std::string> prefixes{std::string()};
+};
+struct PlaceSeen {
+    const std::string* ns_prefix;
+    bool in_class_body = false, in_decltype = false;
+};
+
 // First pass — type_aliases only. The class-template classifier
 // needs these to peel `: true_type` / `: false_type` bases, so we
 // build the alias map up-front before deciding which class
@@ -1204,8 +1220,10 @@ struct TargetMaps {
 // has the target of an alias at the first one (`using string =
 // basic_string<char>`): `open_list`, its argument list, is not marked, the
 // arguments in it are.
-void collect_type_aliases(const Node& n, CollectedMaps& out, bool kept_part = false,
-                          const Node* open_list = nullptr) {
+// This is the one walk over the whole tree: the templates are left in `seen`.
+void collect_type_aliases(const Node& n, CollectedMaps& out, TemplatesSeen& seen, PlaceSeen place,
+                          bool kept_part = false, const Node* open_list = nullptr) {
+    if (n.kind == NodeKind::TemplateDecl) seen.all.push_back({&n, place.ns_prefix, place.in_class_body, place.in_decltype});
     if (n.kind == NodeKind::UsingAliasDecl
         || (n.kind == NodeKind::TemplateDecl
             && (var_decl_from_template(n) || alias_decl_from_template(n) || class_decl_from_template(n)))) kept_part = true;
@@ -1240,8 +1258,18 @@ void collect_type_aliases(const Node& n, CollectedMaps& out, bool kept_part = fa
             }
         }
     }
+    if (n.kind == NodeKind::ClassBody) place.in_class_body = true;
+    // decltype observes the declared type/category, not an initializer
+    // substituted for the named object (#2357).
+    if (n.kind == NodeKind::DecltypeExpr) place.in_decltype = true;
+    if (n.kind == NodeKind::NamespaceDecl && !n.children.empty()
+        && n.children[0] && n.children[0]->kind == NodeKind::NameRef
+        && !n.children[0]->text.empty()) {
+        seen.prefixes.push_back(*place.ns_prefix + std::string(n.children[0]->text) + "::");
+        place.ns_prefix = &seen.prefixes.back();
+    }
     for (const auto& c : n.children) {
-        if (c) collect_type_aliases(*c, out, kept_part, open_list);
+        if (c) collect_type_aliases(*c, out, seen, place, kept_part, open_list);
     }
 }
 
@@ -1422,108 +1450,83 @@ void record_member_specialization(const Node& tdecl, const Node& vd,
 // empty at global scope). It only feeds `var_template_quals`, the
 // tie-break list a qualified use site consults when several
 // namespaces declare the same variable-template name (#377).
-void collect_templates(const Node& n, CollectedMaps& out,
-                        bool in_class_body = false,
-                        const std::string& ns_prefix = std::string()) {
-    if (n.kind == NodeKind::TemplateDecl) {
-        if (const Node* vd = var_decl_from_template(n)) {
-            record_member_definition(n, *vd, out);
-            record_member_specialization(n, *vd, out);
-            std::string_view nm = var_decl_name(*vd);
-            if (!nm.empty()) {
-                // First-wins per qualified spelling, mirroring the
-                // bare-name map below: a later specialisation of the
-                // same template declares the same qualified name and
-                // must not displace the primary here (the fold picks
-                // specs via `select_specialization`).
-                auto& quals = out.var_template_quals[nm];
-                std::string qual = ns_prefix + std::string(nm);
-                bool seen = false;
-                for (const auto& q : quals) {
-                    if (q.first == qual) { seen = true; break; }
-                }
-                if (!seen) quals.emplace_back(std::move(qual), &n);
-                out.var_templates_all[nm].push_back(&n);
-                if (out.var_templates.find(nm) == out.var_templates.end()) {
-                    out.var_templates[nm] = &n;
-                }
+void collect_template(const Node& n, CollectedMaps& out, bool in_class_body,
+                      const std::string& ns_prefix) {
+    if (const Node* vd = var_decl_from_template(n)) {
+        record_member_definition(n, *vd, out);
+        record_member_specialization(n, *vd, out);
+        std::string_view nm = var_decl_name(*vd);
+        if (!nm.empty()) {
+            // First-wins per qualified spelling, mirroring the
+            // bare-name map below: a later specialisation of the
+            // same template declares the same qualified name and
+            // must not displace the primary here (the fold picks
+            // specs via `select_specialization`).
+            auto& quals = out.var_template_quals[nm];
+            std::string qual = ns_prefix + std::string(nm);
+            bool seen = false;
+            for (const auto& q : quals) {
+                if (q.first == qual) { seen = true; break; }
             }
-        } else if (const Node* ad = alias_decl_from_template(n)) {
-            // `template<class T> using Foo = …;` — the UsingAliasDecl's
-            // first child is the NameRef. (Bare `using Foo = …;` already
-            // sits in `collect_type_aliases` as a non-templated alias.)
-            if (!ad->children.empty()
-                && ad->children[0]->kind == NodeKind::NameRef) {
-                std::string_view nm = ad->children[0]->text;
-                if (!nm.empty()) {   // #2058 G1 — every one, see TargetMaps
-                    out.alias_templates_all[nm].push_back(&n);
-                    if (in_class_body) out.class_member_alias_set.insert(&n);
-                }
-                if (!nm.empty()
-                    && out.alias_templates.find(nm)
-                        == out.alias_templates.end()) {
-                    out.alias_templates[nm] = &n;
-                    if (in_class_body) {
-                        out.class_member_alias_templates.insert(nm);
-                    }
-                }
-            }
-        } else if (const Node* cd = class_decl_from_template(n)) {
-            if (!class_decl_name(*cd).empty()) {   // #2058 G1
-                out.class_templates_all[class_decl_name(*cd)].push_back(&n);
-            }
-            if (extract_value_expr(*cd, &out.type_aliases)) {
-                out.value_alias_set.insert(&n);   // #2058 G1
-                std::string_view nm = class_decl_name(*cd);
-                if (!nm.empty()
-                    && out.value_alias_classes.find(nm)
-                        == out.value_alias_classes.end()) {
-                    out.value_alias_classes[nm] = &n;
-                }
-            }
-            if (extract_type_alias_target(*cd)) {
-                out.type_alias_set.insert(&n);   // #2058 G1
-                std::string_view nm = class_decl_name(*cd);
-                if (!nm.empty()
-                    && out.type_alias_classes.find(nm)
-                        == out.type_alias_classes.end()) {
-                    out.type_alias_classes[nm] = &n;
-                }
-            }
-            // Generic class-template registry. Drives the
-            // `Tmpl<args>::static_constexpr_member` fold; only the
-            // primary template is recorded so specialisations don't
-            // overwrite the entry (the inline-folder picks specs via
-            // `select_specialization` separately).
-            std::string_view nm = class_decl_name(*cd);
-            if (!nm.empty()
-                && out.class_templates.find(nm)
-                    == out.class_templates.end()) {
-                out.class_templates[nm] = &n;
+            if (!seen) quals.emplace_back(std::move(qual), &n);
+            out.var_templates_all[nm].push_back(&n);
+            if (out.var_templates.find(nm) == out.var_templates.end()) {
+                out.var_templates[nm] = &n;
             }
         }
-    }
-    const bool descend_in_class =
-        in_class_body || n.kind == NodeKind::ClassBody;
-    // decltype observes the declared type/category, not an initializer
-    // substituted for the named object (#2357).
-    if (n.kind == NodeKind::DecltypeExpr) return;
-    std::string child_prefix = ns_prefix;
-    if (n.kind == NodeKind::NamespaceDecl && !n.children.empty()
-        && n.children[0] && n.children[0]->kind == NodeKind::NameRef
-        && !n.children[0]->text.empty()) {
-        child_prefix += std::string(n.children[0]->text) + "::";
-    }
-    for (const auto& c : n.children) {
-        if (c) collect_templates(*c, out, descend_in_class, child_prefix);
-    }
-}
-
-// The class templates of `n`, in document order.
-void collect_class_template_decls(const Node& n, std::vector<const Node*>& out) {
-    if (n.kind == NodeKind::TemplateDecl && class_decl_from_template(n)) out.push_back(&n);
-    for (const auto& c : n.children) {
-        if (c) collect_class_template_decls(*c, out);
+    } else if (const Node* ad = alias_decl_from_template(n)) {
+        // `template<class T> using Foo = …;` — the UsingAliasDecl's
+        // first child is the NameRef. (Bare `using Foo = …;` already
+        // sits in `collect_type_aliases` as a non-templated alias.)
+        if (!ad->children.empty()
+            && ad->children[0]->kind == NodeKind::NameRef) {
+            std::string_view nm = ad->children[0]->text;
+            if (!nm.empty()) {   // #2058 G1 — every one, see TargetMaps
+                out.alias_templates_all[nm].push_back(&n);
+                if (in_class_body) out.class_member_alias_set.insert(&n);
+            }
+            if (!nm.empty()
+                && out.alias_templates.find(nm)
+                    == out.alias_templates.end()) {
+                out.alias_templates[nm] = &n;
+                if (in_class_body) {
+                    out.class_member_alias_templates.insert(nm);
+                }
+            }
+        }
+    } else if (const Node* cd = class_decl_from_template(n)) {
+        if (!class_decl_name(*cd).empty()) {   // #2058 G1
+            out.class_templates_all[class_decl_name(*cd)].push_back(&n);
+        }
+        if (extract_value_expr(*cd, &out.type_aliases)) {
+            out.value_alias_set.insert(&n);   // #2058 G1
+            std::string_view nm = class_decl_name(*cd);
+            if (!nm.empty()
+                && out.value_alias_classes.find(nm)
+                    == out.value_alias_classes.end()) {
+                out.value_alias_classes[nm] = &n;
+            }
+        }
+        if (extract_type_alias_target(*cd)) {
+            out.type_alias_set.insert(&n);   // #2058 G1
+            std::string_view nm = class_decl_name(*cd);
+            if (!nm.empty()
+                && out.type_alias_classes.find(nm)
+                    == out.type_alias_classes.end()) {
+                out.type_alias_classes[nm] = &n;
+            }
+        }
+        // Generic class-template registry. Drives the
+        // `Tmpl<args>::static_constexpr_member` fold; only the
+        // primary template is recorded so specialisations don't
+        // overwrite the entry (the inline-folder picks specs via
+        // `select_specialization` separately).
+        std::string_view nm = class_decl_name(*cd);
+        if (!nm.empty()
+            && out.class_templates.find(nm)
+                == out.class_templates.end()) {
+            out.class_templates[nm] = &n;
+        }
     }
 }
 
@@ -8931,19 +8934,20 @@ std::shared_ptr<const CollectedMaps> collect_maps_from(
     maps->kept = kept;
     // Aliases first — the class-template classifier peels `: true_type`
     // bases through them.
+    TemplatesSeen seen;
     for (const Node* src : decl_sources) {
-        if (src) collect_type_aliases(*src, *maps);
+        if (src) collect_type_aliases(*src, *maps, seen, {&seen.prefixes.front()});
     }
-    for (const Node* src : decl_sources) {
-        if (src) collect_templates(*src, *maps);
+    for (const TemplatesSeen::One& t : seen.all) {
+        if (!t.in_decltype) collect_template(*t.decl, *maps, t.in_class_body, *t.ns_prefix);
     }
     // Fixpoint pass for transitive value-alias classes:
     // `A : B<…>; B : bool_constant<…>;` needs `A` registered too so
     // `A<X>::value` synthesises `<B<X>>::value` and the next fold
     // pass collapses through B. Bounded by depth of inheritance.
     std::vector<const Node*> templates;
-    for (const Node* src : decl_sources) {
-        if (src) collect_class_template_decls(*src, templates);
+    for (const TemplatesSeen::One& t : seen.all) {
+        if (class_decl_from_template(*t.decl)) templates.push_back(t.decl);
     }
     for (int pass = 0; pass < 8; ++pass) {
         bool changed = false;
