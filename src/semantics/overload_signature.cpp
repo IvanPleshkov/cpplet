@@ -1825,6 +1825,26 @@ InjectedName injected_name_at(const Scope* scope) {
     return InjectedName::No;
 }
 
+// May `cls` bring the injected-class-name of a template called `name` with it: as a specialization of
+// it, or through a base, one that is not known included ([temp.local]/1, [class.member.lookup])?
+static bool may_inject(const Declaration& cls, std::string_view name, int depth = 0) {
+    const Declaration& primary = cls.specialization_of ? *cls.specialization_of : cls;
+    return depth > 16 || primary.name == name
+        || std::any_of(cls.bases.begin(), cls.bases.end(),
+                       [&](const Declaration* b) { return !b || may_inject(*b, name, depth + 1); });
+}
+
+// The same for the name `arg` alone: no class around `scope` injects another template's name.
+static InjectedName injected_name_at(const Scope* scope, const Node& arg) {
+    const Declaration* d = arg.resolved_decl;
+    if (!d && arg.kind == NodeKind::QualifiedName && !arg.children.empty() && arg.children.back())
+        d = arg.children.back()->resolved_decl;
+    if (!scope || !d || !d->is_template || d->kind != DeclKind::Type) return injected_name_at(scope);
+    for (const Scope* s = scope; s; s = s->parent)
+        if (s->kind == ScopeKind::Class && (!s->owning_decl || may_inject(*s->owning_decl, d->name))) return InjectedName::Maybe;
+    return InjectedName::No;
+}
+
 // A value whatever its names turn out to be: `(int)X<T>::value`, `v<T> * 2`, `!v<T>`, `int(v<T> + 1)`,
 // `int{v<T>}`, `X<T>::enumerator`. Not `A(B)`, a function type where `A` and `B` are types ([temp.arg]/2).
 static bool is_never_a_type(const Node& arg) {
@@ -2040,9 +2060,6 @@ int rank_template_candidate(const Declaration& cand,
         && template_decl.children.size() >= 1
         && template_decl.children[0]->kind == NodeKind::TemplateParamList) {
         const Node& tps = *template_decl.children[0];
-        // #3163 — whether a class template's name can be the
-        // injected-class-name here (`explicit_template_arg_fit`).
-        const InjectedName injected = injected_name_at(scope);
         std::size_t filled = 0;
         for (const auto& tp : tps.children) {
             if (filled >= explicit_template_args->children.size()) break;
@@ -2078,7 +2095,7 @@ int rank_template_candidate(const Declaration& cand,
                 for (std::size_t k = filled; k < last; ++k) {
                     const Node* a = explicit_template_args->children[k].get();
                     if (!a) { unknown = true; continue; }
-                    switch (explicit_template_arg_fit(*tp, *a, injected,
+                    switch (explicit_template_arg_fit(*tp, *a, injected_name_at(scope, *a),
                                                       st.target_info())) {
                         case ExplicitArgFit::Misfits: return kRankIncompat;
                         case ExplicitArgFit::Unknown: unknown = true; break;
@@ -2098,7 +2115,7 @@ int rank_template_candidate(const Declaration& cand,
             // The kind rules for a type or a value parameter — the same
             // predicate the request scanner asks (#3163).
             if ((tp_is_value || tp_is_type)
-                && explicit_template_arg_fit(*tp, arg, injected,
+                && explicit_template_arg_fit(*tp, arg, injected_name_at(scope, arg),
                                              st.target_info())
                        == ExplicitArgFit::Misfits) {
                 return kRankIncompat;

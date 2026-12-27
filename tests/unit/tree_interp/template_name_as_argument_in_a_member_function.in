@@ -1,0 +1,48 @@
+// `to<C>(r)` with an overload for a type and one for a template: the name of a class template is a
+// type (the injected-class-name) only inside that template and the classes derived from it.
+template<class T> struct Vec { T t; Vec(T x) : t(x) {} };
+template<class T> struct Box { T t; Box(T x) : t(x) {} };
+
+template<class C, class R> int to(R&& r) { C c(r); return 100 + c.t; }
+template<template<class> class C, class R> int to(R&& r) { C c(r); return 200 + c.t; }
+
+template<template<class> class C> struct Closure {
+    int f(int r) const { return to<C>(r); }
+    static int g(int r) { return to<C>(r); }
+};
+struct Plain {
+    int f(int r) const { return to<Vec>(r); }
+    int g(int r) const { return to<Vec<int>>(r); }
+};
+template<class T> struct Holder {
+    int f(T r) const { return to<Box>(r); }
+    int g(T r) const { return to<Box<T>>(r); }
+};
+
+template<class C> int type_only(int r) { C c(r); return 300 + c.t; }
+template<template<class> class C> int template_only(int r) { C<int> c(r); return 400 + c.t; }
+template<class T> struct Self {
+    T t;
+    Self(T x) : t(x) {}
+    int f() { return type_only<Self>(1); }
+    int g() { return template_only<Self>(2); }
+};
+struct Derived : Self<int> {
+    Derived() : Self<int>(0) {}
+    int h() { return type_only<Self>(3); }
+    int k() { return template_only<Self>(4); }
+};
+
+int main() {
+    if (Closure<Vec>().f(3) != 203) return 50;
+    if (Closure<Box>::g(4) != 204) return 51;
+    if (Plain().f(5) != 205) return 52;
+    if (Plain().g(6) != 106) return 53;
+    if (Holder<int>().f(7) != 207) return 54;
+    if (Holder<int>().g(8) != 108) return 55;
+    if (Self<int>(0).f() != 301) return 56;
+    if (Self<int>(0).g() != 402) return 57;
+    if (Derived().h() != 303) return 58;
+    if (Derived().k() != 404) return 59;
+    return 42;
+}
