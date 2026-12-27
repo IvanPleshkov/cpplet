@@ -99,7 +99,7 @@ concept simple_view = view<R> && range<const R>
     && same_as<iterator_t<R>, iterator_t<const R>>
     && same_as<sentinel_t<R>, sentinel_t<const R>>;
 template<class T>
-concept has_arrow = input_iterator<T> && requires(T t) { t.operator->(); };
+concept has_arrow = input_iterator<T> && (is_pointer_v<T> || requires(T t) { t.operator->(); });
 template<class T, class U>
 concept different_from = !same_as<remove_cvref_t<T>, remove_cvref_t<U>>;
 
@@ -235,6 +235,7 @@ concept __advanceable = __decrementable<I> && totally_ordered<I> && requires(I i
     I(j - n);
     { j - j } -> convertible_to<__iota_diff_t<I>>;
 };
+template<class T> constexpr auto __to_unsigned_like(T t) { return static_cast<make_unsigned_t<T>>(t); }
 template<class W> struct __iota_category {};
 template<class W> requires incrementable<W> struct __iota_category<W> { using iterator_category = input_iterator_tag; };
 
@@ -309,7 +310,19 @@ public:
         else
             return iterator{bound_};
     }
-    constexpr auto size() const { return bound_ - value_; }
+    // [range.iota.view]/15: an unsigned number, and an unbounded view has none.
+    constexpr auto size() const
+        requires (same_as<W, Bound> && __advanceable<W>) || (is_integral_v<W> && is_integral_v<Bound>)
+            || sized_sentinel_for<Bound, W>
+    {
+        if constexpr (is_integral_v<W> && is_integral_v<Bound>)
+            return value_ < 0
+                ? (bound_ < 0 ? __to_unsigned_like(-value_) - __to_unsigned_like(-bound_)
+                              : __to_unsigned_like(bound_) + __to_unsigned_like(-value_))
+                : __to_unsigned_like(bound_) - __to_unsigned_like(value_);
+        else
+            return __to_unsigned_like(bound_ - value_);
+    }
 };
 template<class W, class Bound> iota_view(W, Bound) -> iota_view<W, Bound>;
 

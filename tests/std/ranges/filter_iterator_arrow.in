@@ -1,0 +1,22 @@
+// [range.filter.iterator]: `it->x` works over pointers too, the iterators of `vector` here ([range.adaptor.helpers],
+// has-arrow). There was no `operator->` for them.
+#include <ranges>
+#include <vector>
+#include <list>
+struct P { int x; int y; };
+int main() {
+    std::vector<P> v{{1, 10}, {2, 20}, {3, 30}, {4, 40}};
+    auto even = v | std::views::filter([](const P& p) { return p.x % 2 == 0; });
+    int n = 0;
+    for (auto it = even.begin(); it != even.end(); ++it) n += it->y;
+    if (n != 60) return 50;
+    even.begin()->y = 21;
+    if (v[1].y != 21) return 51;
+    P a[] = {{5, 50}, {6, 60}};
+    auto of_array = a | std::views::filter([](const P& p) { return p.x > 5; });
+    if (of_array.begin()->y != 60) return 52;
+    std::list<P> l{{7, 70}, {8, 80}};
+    auto of_list = l | std::views::filter([](const P& p) { return p.x > 7; });
+    if (of_list.begin()->y != 80) return 53;
+    return 42;
+}

@@ -1,0 +1,26 @@
+// [range.iota.view]/15: `iota(a, b)` has an unsigned size, and `iota(a)` has none: it is no sized_range.
+// Its `size()` had no constraint.
+#include <ranges>
+#include <type_traits>
+#include <vector>
+int main() {
+    auto endless = std::views::iota(1);
+    using V = decltype(endless);
+    static_assert(!std::ranges::sized_range<V>);
+    static_assert(!std::ranges::sized_range<const V>);
+    static_assert(!std::ranges::sized_range<decltype(endless | std::views::transform([](int i) { return i * i; }))>);
+    auto some = std::views::iota(-3, 4);
+    static_assert(std::is_same_v<decltype(some.size()), unsigned>);
+    static_assert(std::is_same_v<decltype(std::views::iota(1L, 4).size()), unsigned long>);
+    if (some.size() != 7) return 50;
+    if (std::views::iota(-7, -3).size() != 4) return 51;
+    if (std::views::iota(3u, 9u).size() != 6) return 52;
+    std::vector<int> v{4, 5, 6};
+    auto at = std::views::iota(v.begin(), v.end());
+    if (at.size() != 3) return 53;
+    int n = 0;
+    for (auto it : at) n += *it;
+    if (n != 15) return 54;
+    if (std::ranges::size(some | std::views::take(3)) != 3) return 55;
+    return 42;
+}
