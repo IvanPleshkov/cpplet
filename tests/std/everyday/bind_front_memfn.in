@@ -1,0 +1,3 @@
+#include <iostream>
+#include <functional>
+int main(){struct S{int k;int f(int x)const{return k*x;}};auto g=std::bind_front(&S::f,S{3});auto h=std::mem_fn(&S::k);std::cout<<g(4)<<h(S{9})<<std::not_fn([](int x){return x>0;})(1);std::cout<<'\n';}

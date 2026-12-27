@@ -1,0 +1,8 @@
+#include <iostream>
+#include <map>
+#include <string>
+#include <variant>
+#include <vector>
+struct J;using Arr=std::vector<J>;using Obj=std::map<std::string,J>;struct J{std::variant<std::nullptr_t,bool,double,std::string,Arr,Obj>v;J(std::nullptr_t n=nullptr):v(n){}J(bool b):v(b){}J(int i):v((double)i){}J(double d):v(d){}J(const char*s):v(std::string(s)){}J(Arr a):v(std::move(a)){}J(Obj o):v(std::move(o)){}};
+std::ostream&operator<<(std::ostream&o,const J&j){if(std::holds_alternative<std::nullptr_t>(j.v))return o<<"null";if(auto b=std::get_if<bool>(&j.v))return o<<(*b?"true":"false");if(auto d=std::get_if<double>(&j.v))return o<<*d;if(auto s=std::get_if<std::string>(&j.v))return o<<'"'<<*s<<'"';if(auto a=std::get_if<Arr>(&j.v)){o<<'[';bool f=true;for(auto&x:*a){if(!f)o<<',';f=false;o<<x;}return o<<']';}o<<'{';bool f=true;for(auto&[k,x]:std::get<Obj>(j.v)){if(!f)o<<',';f=false;o<<'"'<<k<<"\":"<<x;}return o<<'}';}
+int main(){J j=Obj{{"a",1},{"b",Arr{true,nullptr,"s",2.5}},{"c",Obj{}}};std::cout<<j<<'\n';}

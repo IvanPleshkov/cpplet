@@ -1,0 +1,6 @@
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+struct Nd:std::enable_shared_from_this<Nd>{std::string n;std::weak_ptr<Nd>p;std::vector<std::shared_ptr<Nd>>c;explicit Nd(std::string s):n(std::move(s)){}~Nd(){std::cout<<"~"<<n<<'\n';}void add(std::shared_ptr<Nd>x){x->p=shared_from_this();c.push_back(std::move(x));}std::string path()const{if(auto q=p.lock())return q->path()+"/"+n;return n;}};
+int main(){auto r=std::make_shared<Nd>("root");auto k=std::make_shared<Nd>("kid");r->add(k);std::cout<<k->path()<<k.use_count()<<'\n';r.reset();std::cout<<k->path()<<k.use_count()<<'\n';}

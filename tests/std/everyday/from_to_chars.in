@@ -1,0 +1,5 @@
+#include <iostream>
+#include <charconv>
+#include <string>
+#include <string_view>
+int main(){char b[20];auto r=std::to_chars(b,b+20,255,16);std::cout<<std::string_view(b,r.ptr-b);double d;std::string_view s="2.75";std::from_chars(s.data(),s.data()+s.size(),d);std::cout<<d;std::cout<<'\n';}

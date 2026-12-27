@@ -1,0 +1,5 @@
+#include <iostream>
+#include <string_view>
+enum class St{Idle,Num,Id};
+constexpr std::string_view nm(St s){using enum St;switch(s){case Idle:return"idle";case Num:return"num";case Id:return"id";}return"?";}
+int main(){St s=St::Idle;for(char c:std::string_view("a1 22 b")){St n=c==' '?St::Idle:(c>='0'&&c<='9')?(s==St::Id?St::Id:St::Num):St::Id;if(n!=s)std::cout<<nm(s)<<"->"<<nm(n)<<'\n';s=n;}}

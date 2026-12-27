@@ -1,0 +1,4 @@
+#include <iostream>
+#include <future>
+#include <thread>
+int main(){std::promise<int>p;auto f=p.get_future();std::thread t([&]{p.set_value(5);});std::cout<<f.get();t.join();std::cout<<'\n';}

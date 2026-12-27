@@ -1,0 +1,3 @@
+#include <iostream>
+#include <future>
+int main(){auto f=std::async(std::launch::async,[]{return 6*7;});std::cout<<f.get();std::cout<<'\n';}

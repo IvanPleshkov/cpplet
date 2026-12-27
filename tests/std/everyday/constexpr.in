@@ -1,0 +1,6 @@
+#include <array>
+#include <iostream>
+constexpr auto sieve(){std::array<bool,50>a{};for(auto&x:a)x=true;a[0]=a[1]=false;for(int i=2;i*i<50;i++)if(a[i])for(int j=i*i;j<50;j+=i)a[j]=false;return a;}
+constexpr int cnt(){int c=0;for(bool b:sieve())c+=b;return c;}
+static_assert(cnt()==15);
+int main(){constexpr auto s=sieve();for(int i=0;i<50;i++)if(s[i])std::cout<<i<<' ';std::cout<<cnt()<<'\n';}

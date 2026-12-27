@@ -1,0 +1,5 @@
+#include <iostream>
+#include <limits>
+#include <queue>
+#include <vector>
+int main(){struct E{int to,w;};std::vector<std::vector<E>>g(5);auto add=[&](int a,int b,int w){g[a].push_back({b,w});g[b].push_back({a,w});};add(0,1,4);add(0,2,1);add(2,1,2);add(1,3,5);add(3,4,3);std::vector<int>d(5,std::numeric_limits<int>::max());using P=std::pair<int,int>;std::priority_queue<P,std::vector<P>,std::greater<>>q;d[0]=0;q.push({0,0});while(!q.empty()){auto[c,u]=q.top();q.pop();if(c>d[u])continue;for(auto&[v,w]:g[u])if(c+w<d[v]){d[v]=c+w;q.push({d[v],v});}}for(int x:d)std::cout<<x<<' ';std::cout<<'\n';}

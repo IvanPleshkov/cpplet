@@ -1,0 +1,4 @@
+#include <iostream>
+#include <vector>
+#include <numeric>
+int main(){auto comp=[](auto f,auto g){return[=](auto x){return f(g(x));};};auto inc=[](int x){return x+1;};auto dbl=[](auto x){return x*2;};std::cout<<comp(inc,dbl)(5)<<comp(dbl,inc)(5)<<'\n';int c=0;auto ctr=[c]()mutable{return++c;};ctr();std::cout<<ctr()<<c<<'\n';auto fact=[](this auto self,int n)->long{return n<2?1:n*self(n-1);};std::cout<<fact(10)<<'\n';std::vector<int>v(5);std::iota(v.begin(),v.end(),1);std::cout<<std::accumulate(v.begin(),v.end(),0,[](int a,int b){return a*2+b;})<<'\n';}

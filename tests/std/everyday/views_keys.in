@@ -1,0 +1,4 @@
+#include <iostream>
+#include <map>
+#include <ranges>
+int main(){std::map<int,char>m{{1,'a'},{2,'b'}};for(int k:m|std::views::keys)std::cout<<k;for(char c:m|std::views::values)std::cout<<c;std::cout<<'\n';}

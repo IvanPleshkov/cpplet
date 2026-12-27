@@ -1,0 +1,5 @@
+#include <iostream>
+#include <iterator>
+#include <sstream>
+#include <vector>
+int main(){std::istringstream s("3 4 5");std::vector<int>v(std::istream_iterator<int>(s),{});std::cout<<v.size()<<v[2];std::cout<<'\n';}

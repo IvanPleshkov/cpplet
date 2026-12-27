@@ -1,0 +1,3 @@
+#include <iostream>
+#include <bit>
+int main(){std::cout<<std::popcount(255u)<<std::bit_width(8u)<<std::countl_zero((unsigned char)1)<<std::has_single_bit(6u)<<std::bit_cast<unsigned>(1.0f);std::cout<<'\n';}

@@ -1,0 +1,3 @@
+#include <iostream>
+#include <string>
+int main(){std::string s="hello world";std::cout<<s.rfind('o')<<s.find_first_of("aeiou")<<s.find_last_not_of("dl")<<s.starts_with("he")<<s.contains("wor");std::cout<<'\n';}

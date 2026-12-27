@@ -1,0 +1,15 @@
+#include <cctype>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+struct E{virtual ~E()=default;virtual double v()const=0;};using P=std::unique_ptr<E>;
+struct N:E{double x;N(double x):x(x){}double v()const override{return x;}};
+struct B:E{char o;P l,r;B(char o,P l,P r):o(o),l(std::move(l)),r(std::move(r)){}double v()const override{double a=l->v(),b=r->v();switch(o){case'+':return a+b;case'-':return a-b;case'*':return a*b;default:if(b==0)throw std::domain_error("div0");return a/b;}}};
+class Ps{std::string_view s;size_t i=0;char pk(){while(i<s.size()&&std::isspace((unsigned char)s[i]))i++;return i<s.size()?s[i]:0;}
+P prim(){if(pk()=='('){i++;auto e=add();if(pk()!=')')throw std::runtime_error("paren");i++;return e;}size_t st=i;while(i<s.size()&&(std::isdigit((unsigned char)s[i])||s[i]=='.'))i++;if(st==i)throw std::runtime_error("num");return std::make_unique<N>(std::stod(std::string(s.substr(st,i-st))));}
+P mul(){auto l=prim();while(pk()=='*'||pk()=='/'){char o=s[i++];l=std::make_unique<B>(o,std::move(l),prim());}return l;}
+P add(){auto l=mul();while(pk()=='+'||pk()=='-'){char o=s[i++];l=std::make_unique<B>(o,std::move(l),mul());}return l;}
+public:explicit Ps(std::string_view s):s(s){}P go(){auto e=add();if(pk())throw std::runtime_error("tail");return e;}};
+int main(){for(auto t:{"1+2*3","(1+2)*3","10/4-1","2*(3+","1/0"}){try{std::cout<<Ps(t).go()->v()<<'\n';}catch(std::exception&e){std::cout<<"err "<<e.what()<<'\n';}}}

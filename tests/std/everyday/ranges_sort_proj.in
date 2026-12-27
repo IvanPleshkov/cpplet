@@ -1,0 +1,5 @@
+#include <iostream>
+#include <algorithm>
+#include <ranges>
+#include <vector>
+int main(){struct P{int a;char c;};std::vector<P>v{{3,'x'},{1,'y'}};std::ranges::sort(v,{},&P::a);std::cout<<v[0].c<<std::ranges::max(std::vector<int>{1,9,3});std::cout<<'\n';}

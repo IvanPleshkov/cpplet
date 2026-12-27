@@ -1,0 +1,3 @@
+#include <chrono>
+#include <iostream>
+int main(){using namespace std::chrono;auto d=hours(2)+minutes(30)+15s;std::cout<<duration_cast<seconds>(d).count()<<'\n';year_month_day y{2024y/February/29};std::cout<<y.ok()<<(int)y.year()<<(unsigned)y.month()<<(unsigned)y.day()<<'\n';sys_days s=y;std::cout<<(s+days(1)-sys_days{2024y/January/1}).count()<<' '<<weekday(s).c_encoding()<<'\n';}

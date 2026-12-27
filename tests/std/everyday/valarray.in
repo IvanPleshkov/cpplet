@@ -1,0 +1,3 @@
+#include <iostream>
+#include <valarray>
+int main(){std::valarray<int>a{1,2,3};auto b=a*2;std::cout<<b.sum()<<(a+a)[1]<<b.max();std::cout<<'\n';}

@@ -1,0 +1,6 @@
+#include <iostream>
+#include <stdexcept>
+#include <string>
+struct G{const char*n;~G(){std::cout<<"dtor "<<n<<'\n';}};
+int f(int x){G g{"f"};if(x<0)throw std::invalid_argument("neg "+std::to_string(x));if(x==0)throw 7;return x;}
+int main(){for(int i:{1,0,-3}){try{std::cout<<f(i)<<'\n';}catch(const std::exception&e){std::cout<<e.what()<<'\n';}catch(int i){std::cout<<"int "<<i<<'\n';}}try{try{f(-1);}catch(...){throw;}}catch(std::logic_error&e){std::cout<<"L "<<e.what()<<'\n';}}

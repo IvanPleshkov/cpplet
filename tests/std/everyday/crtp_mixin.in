@@ -1,0 +1,5 @@
+#include <iostream>
+#include <compare>
+template<class D>struct Cnt{static inline int n=0;Cnt(){++n;}Cnt(const Cnt&){++n;}~Cnt(){--n;}};
+struct A:Cnt<A>{int x=0;auto operator<=>(const A&o)const{return x<=>o.x;}bool operator==(const A&o)const{return x==o.x;}};struct B:Cnt<B>{};
+int main(){A a,b;b.x=2;B c;{A t=a;std::cout<<A::n<<B::n<<'\n';}std::cout<<A::n<<(a<b)<<(a==b)<<(a>=b)<<'\n';}

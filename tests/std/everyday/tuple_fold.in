@@ -1,0 +1,6 @@
+#include <iostream>
+#include <string>
+#include <tuple>
+template<class...T>void pr(const std::tuple<T...>&t){std::apply([](const auto&...x){std::size_t n=0;((std::cout<<(n++?", ":"")<<x),...);},t);std::cout<<'\n';}
+template<class...T>auto sum(T...t){return(t+...+0);}
+int main(){pr(std::make_tuple(1,2.5,"x",std::string("yz")));auto[a,b]=std::pair{3,'c'};std::cout<<a<<b<<sum(1,2,3)<<std::tuple_size_v<std::tuple<int,char>><<'\n';auto t=std::tuple_cat(std::tuple{1},std::tuple{2.5,'q'});std::cout<<std::get<2>(t)<<'\n';}

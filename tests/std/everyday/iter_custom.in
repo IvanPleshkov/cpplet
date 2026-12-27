@@ -1,0 +1,6 @@
+#include <algorithm>
+#include <cstddef>
+#include <iostream>
+#include <iterator>
+template<class T>class Ring{T b[4]{};size_t h=0,n=0;public:void push(T x){b[(h+n)%4]=x;if(n<4)n++;else h=(h+1)%4;}struct It{using iterator_category=std::forward_iterator_tag;using value_type=T;using difference_type=std::ptrdiff_t;using pointer=T*;using reference=T&;Ring*r;size_t i;T&operator*()const{return r->b[(r->h+i)%4];}It&operator++(){++i;return*this;}It operator++(int){auto t=*this;++i;return t;}bool operator==(const It&)const=default;};It begin(){return{this,0};}It end(){return{this,n};}};
+int main(){Ring<int>r;for(int i=1;i<=6;i++)r.push(i*i);for(int x:r)std::cout<<x<<' ';std::cout<<*std::max_element(r.begin(),r.end())<<std::distance(r.begin(),r.end())<<'\n';std::replace(r.begin(),r.end(),25,0);std::cout<<std::count(r.begin(),r.end(),0)<<'\n';}

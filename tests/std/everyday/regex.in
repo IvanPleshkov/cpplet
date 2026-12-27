@@ -1,0 +1,4 @@
+#include <iostream>
+#include <regex>
+#include <string>
+int main(){std::regex r("(\\w+)@(\\w+)");std::smatch m;std::string s="joe@site x";if(std::regex_search(s,m,r))std::cout<<m[1]<<m[2];std::cout<<'\n';}

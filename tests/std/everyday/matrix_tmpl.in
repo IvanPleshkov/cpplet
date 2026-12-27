@@ -1,0 +1,5 @@
+#include <array>
+#include <iostream>
+template<class T,std::size_t R,std::size_t C>struct M{std::array<std::array<T,C>,R>d{};T&operator()(std::size_t i,std::size_t j){return d[i][j];}const T&operator()(std::size_t i,std::size_t j)const{return d[i][j];}
+template<std::size_t K>M<T,R,K>operator*(const M<T,C,K>&o)const{M<T,R,K>r;for(std::size_t i=0;i<R;i++)for(std::size_t j=0;j<K;j++)for(std::size_t k=0;k<C;k++)r(i,j)+=(*this)(i,k)*o(k,j);return r;}};
+int main(){M<int,2,3>a;M<int,3,2>b;int n=1;for(int i=0;i<2;i++)for(int j=0;j<3;j++){a(i,j)=n;b(j,i)=n*2;n++;}auto c=a*b;std::cout<<c(0,0)<<' '<<c(0,1)<<' '<<c(1,0)<<' '<<c(1,1)<<'\n';}

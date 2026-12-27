@@ -1,0 +1,6 @@
+#include <coroutine>
+#include <iostream>
+#include <utility>
+template<class T>struct Gen{struct promise_type{T v;Gen get_return_object(){return Gen{std::coroutine_handle<promise_type>::from_promise(*this)};}std::suspend_always initial_suspend(){return{};}std::suspend_always final_suspend()noexcept{return{};}std::suspend_always yield_value(T x){v=x;return{};}void return_void(){}void unhandled_exception(){throw;}};std::coroutine_handle<promise_type>h;explicit Gen(std::coroutine_handle<promise_type>h):h(h){}Gen(Gen&&o):h(std::exchange(o.h,{})){}~Gen(){if(h)h.destroy();}bool next(){h.resume();return!h.done();}T val(){return h.promise().v;}};
+Gen<int>fib(int n){int a=0,b=1;for(int i=0;i<n;i++){co_yield a;int t=a+b;a=b;b=t;}}
+int main(){auto g=fib(10);while(g.next())std::cout<<g.val()<<' ';std::cout<<'\n';}

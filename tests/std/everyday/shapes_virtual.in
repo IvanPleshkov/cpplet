@@ -1,0 +1,7 @@
+#include <iostream>
+#include <memory>
+#include <vector>
+struct Shape{virtual double area()const=0;virtual ~Shape(){std::cout<<"~S\n";}};
+struct Sq:Shape{double s;explicit Sq(double s):s(s){}double area()const override{return s*s;}};
+struct Rc:Shape{double a,b;Rc(double a,double b):a(a),b(b){}double area()const override{return a*b;}~Rc()override{std::cout<<"~R\n";}};
+int main(){std::vector<std::unique_ptr<Shape>> v;v.push_back(std::make_unique<Sq>(3));v.emplace_back(new Rc(2,5.5));double t=0;for(auto&p:v)t+=p->area();std::cout<<t<<'\n';}

@@ -1,0 +1,4 @@
+#include <iostream>
+#include <sstream>
+#include <string>
+int main(){std::istringstream s("a\nb\n");std::string l;int n=0;while(std::getline(s,l))n++;std::cout<<n;std::cout<<'\n';}

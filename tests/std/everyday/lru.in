@@ -1,0 +1,5 @@
+#include <iostream>
+#include <list>
+#include <unordered_map>
+template<class K,class V>class L{size_t c;std::list<std::pair<K,V>>l;std::unordered_map<K,typename std::list<std::pair<K,V>>::iterator>m;public:explicit L(size_t c):c(c){}V*get(const K&k){auto i=m.find(k);if(i==m.end())return nullptr;l.splice(l.begin(),l,i->second);return&i->second->second;}void put(K k,V v){if(auto p=get(k)){*p=std::move(v);return;}if(l.size()==c){m.erase(l.back().first);l.pop_back();}l.emplace_front(k,std::move(v));m[k]=l.begin();}};
+int main(){L<int,std::string>c(2);c.put(1,"a");c.put(2,"b");c.get(1);c.put(3,"c");std::cout<<(c.get(2)?"y":"n")<<*c.get(1)<<*c.get(3)<<'\n';}

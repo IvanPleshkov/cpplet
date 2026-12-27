@@ -1,0 +1,6 @@
+#include <iostream>
+#include <map>
+#include <optional>
+#include <string>
+std::optional<int>f(const std::map<std::string,int>&m,const std::string&k){if(auto it=m.find(k);it!=m.end())return it->second;return std::nullopt;}
+int main(){std::map<std::string,int>m{{"a",1},{"b",2}};std::cout<<f(m,"a").value_or(-1)<<f(m,"z").value_or(-1)<<'\n';auto r=f(m,"b").transform([](int x){return x*10;});std::cout<<*r<<'\n';auto q=f(m,"q").and_then([](int x)->std::optional<int>{return x;});std::cout<<q.has_value()<<'\n';}

@@ -1,0 +1,6 @@
+#include <algorithm>
+#include <iostream>
+#include <vector>
+#include <string>
+struct P{std::string n;int a;};
+int main(){ std::vector<P> v{{"Bob",30},{"Al",25},{"Cy",30},{"Di",19}}; std::stable_sort(v.begin(),v.end(),[](const P&x,const P&y){return x.a>y.a;}); for(auto&p:v) std::cout<<p.n<<' '<<p.a<<'\n'; auto it=std::find_if(v.begin(),v.end(),[](auto&p){return p.a<20;}); std::cout<<it->n<<'\n'; }

@@ -1,0 +1,4 @@
+#include <iostream>
+#include <iomanip>
+#include <sstream>
+int main(){std::ostringstream o;o<<std::setw(5)<<std::left<<1<<"|"<<std::boolalpha<<true<<std::scientific<<std::setprecision(2)<<12345.678<<std::oct<<8;std::cout<<o.str();std::cout<<'\n';}

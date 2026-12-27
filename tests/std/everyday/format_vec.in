@@ -1,0 +1,3 @@
+#include <iostream>
+#include <format>
+int main(){std::cout<<std::format("{:*^9}|{:#x}|{:e}|{}|{:.2s}","mid",255,1.5,true,"abc");std::cout<<'\n';}

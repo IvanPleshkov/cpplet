@@ -1,0 +1,4 @@
+#include <iostream>
+#include <bitset>
+#include <string>
+int main(){std::bitset<5>b(9);std::cout<<b<<b.to_string();std::cout<<'\n';}

@@ -1,0 +1,4 @@
+#include <iostream>
+#include <iterator>
+#include <map>
+int main(){std::multimap<int,int>m{{1,2},{1,3},{2,4}};auto[a,b]=m.equal_range(1);std::cout<<std::distance(a,b);auto n=m.extract(2);std::cout<<n.mapped()<<m.size();std::cout<<'\n';}

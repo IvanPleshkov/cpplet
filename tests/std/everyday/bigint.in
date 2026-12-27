@@ -1,0 +1,6 @@
+#include <algorithm>
+#include <iostream>
+#include <string>
+#include <vector>
+class Big{std::vector<int>d;public:Big(unsigned long long x=0){do d.push_back(x%10),x/=10;while(x);}friend Big operator*(const Big&a,const Big&b){Big r;r.d.assign(a.d.size()+b.d.size(),0);for(size_t i=0;i<a.d.size();i++)for(size_t j=0;j<b.d.size();j++){r.d[i+j]+=a.d[i]*b.d[j];r.d[i+j+1]+=r.d[i+j]/10;r.d[i+j]%=10;}while(r.d.size()>1&&!r.d.back())r.d.pop_back();return r;}friend std::ostream&operator<<(std::ostream&o,const Big&b){for(auto i=b.d.rbegin();i!=b.d.rend();++i)o<<*i;return o;}};
+int main(){Big f=1;for(int i=2;i<=30;i++)f=f*Big(i);std::cout<<f<<'\n';}

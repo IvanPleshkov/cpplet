@@ -1,0 +1,7 @@
+#include <iostream>
+#include <string>
+#include <variant>
+#include <vector>
+template<class...F>struct O:F...{using F::operator()...;};
+template<class...F>O(F...)->O<F...>;
+int main(){std::vector<std::variant<int,double,std::string>>v{1,2.5,std::string("hi")};for(auto&x:v)std::visit(O{[](int i){std::cout<<"i"<<i;},[](double d){std::cout<<"d"<<d;},[](const std::string&s){std::cout<<"s"<<s;}},x);std::cout<<'\n'<<v[2].index()<<std::holds_alternative<int>(v[0])<<'\n';try{(void)std::get<int>(v[1]);}catch(std::bad_variant_access&){std::cout<<"bad\n";}}

@@ -1,0 +1,4 @@
+#include <iostream>
+#include <algorithm>
+#include <vector>
+int main(){std::vector<int>v{1,1,2,3,3};v.erase(std::unique(v.begin(),v.end()),v.end());auto p=std::partition(v.begin(),v.end(),[](int x){return x>1;});std::cout<<v.size()<<(p-v.begin());std::cout<<'\n';}

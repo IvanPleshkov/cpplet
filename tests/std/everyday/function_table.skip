@@ -1,0 +1,1 @@
+#1998 — std::bind, bind_front and not_fn are stubs; a map of functions from a list is refused behind them.

@@ -1,0 +1,3 @@
+#include <iostream>
+#include <cstring>
+int main(){char b[16];std::strcpy(b,"abc");std::strcat(b,"de");std::cout<<std::strlen(b)<<std::strcmp(b,"abd")%2<<std::strchr(b,'c')<<std::memcmp(b,"ab",2);std::cout<<'\n';}

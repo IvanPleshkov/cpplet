@@ -1,0 +1,6 @@
+#include <iostream>
+#include <algorithm>
+#include <numeric>
+#include <random>
+#include <vector>
+int main(){std::vector<int>v(5);std::generate(v.begin(),v.end(),[n=0]()mutable{return n++;});std::mt19937 g(3);std::shuffle(v.begin(),v.end(),g);std::cout<<std::accumulate(v.begin(),v.end(),0)<<std::is_permutation(v.begin(),v.end(),std::vector{0,1,2,3,4}.begin());std::rotate(v.begin(),v.begin()+1,v.end());std::cout<<'\n';}

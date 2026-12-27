@@ -1,0 +1,8 @@
+#include <concepts>
+#include <iostream>
+#include <string>
+#include <vector>
+template<class T>concept Num=std::integral<T>||std::floating_point<T>;
+template<class C>concept Cont=requires(C c){c.begin();c.end();typename C::value_type;{c.size()}->std::convertible_to<std::size_t>;};
+void d(Num auto const& x){std::cout<<"num "<<x<<'\n';}void d(Cont auto const&c){std::cout<<"cont "<<c.size()<<'\n';}void d(auto const&){std::cout<<"other\n";}
+int main(){d(3);d(2.5);d(std::vector{1,2,3});d(std::string("abc"));d(nullptr);}

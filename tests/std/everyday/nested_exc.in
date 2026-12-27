@@ -1,0 +1,4 @@
+#include <iostream>
+#include <exception>
+#include <stdexcept>
+int main(){try{try{throw std::runtime_error("in");}catch(...){std::throw_with_nested(std::logic_error("out"));}}catch(std::exception&e){std::cout<<e.what();try{std::rethrow_if_nested(e);}catch(std::exception&i){std::cout<<i.what();}}std::cout<<'\n';}

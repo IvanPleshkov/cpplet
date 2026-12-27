@@ -1,0 +1,5 @@
+#include <iostream>
+#include <ranges>
+#include <string>
+#include <string_view>
+int main(){std::string_view s="a,bc,d";for(auto p:s|std::views::split(','))std::cout<<std::string_view(p.begin(),p.end())<<"|";std::cout<<'\n';}

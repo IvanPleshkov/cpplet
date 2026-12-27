@@ -1,0 +1,4 @@
+#include <iostream>
+struct A{int a=1;virtual void f(){std::cout<<"A\n";}virtual ~A(){}};struct L:virtual A{int l=2;void f()override{std::cout<<"L\n";}};struct R:virtual A{int r=3;};struct D:L,R{int d=4;};
+struct I{virtual int id()=0;};struct J{virtual int jd()=0;};struct K:I,J{int id()override{return 5;}int jd()override{return 6;}};
+int main(){D d;A*p=&d;p->f();std::cout<<d.a+d.l+d.r+d.d<<(dynamic_cast<R*>(p)!=nullptr)<<'\n';K k;J*j=&k;I*i=dynamic_cast<I*>(j);std::cout<<j->jd()<<i->id()<<(static_cast<K*>(j)==&k)<<'\n';}

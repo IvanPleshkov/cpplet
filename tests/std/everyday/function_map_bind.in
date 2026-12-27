@@ -1,0 +1,4 @@
+#include <iostream>
+#include <functional>
+#include <map>
+int main(){struct S{int b;int sub(int a,int c)const{return a-c-b;}};S s{1};using namespace std::placeholders;std::map<int,std::function<int(int,int)>>t{{1,std::bind(&S::sub,&s,_1,_2)}};std::cout<<t[1](7,3);std::cout<<'\n';}

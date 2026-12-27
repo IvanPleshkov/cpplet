@@ -1,0 +1,20 @@
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <string>
+int main() {
+    // Suites run side by side: each run has a file of its own.
+    const std::string name = "/tmp/cpplet_everyday_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".txt";
+    {
+        std::ofstream o(name);
+        o << "hi " << 5 << "\n";
+    }
+    std::ifstream i(name);
+    std::string a;
+    int b;
+    i >> a >> b;
+    std::cout << a << b << '\n';
+    i.close();
+    return std::remove(name.c_str()) == 0 ? 0 : 50;
+}

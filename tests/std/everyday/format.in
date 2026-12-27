@@ -1,0 +1,4 @@
+#include <format>
+#include <iostream>
+#include <string>
+int main(){std::cout<<std::format("{:>8}|{:<6}|{:^7}|{:05d}|{:x}|{:.3f}|{:+}\n","ab","cd","ef",42,255,3.14159,7);std::cout<<std::format("{1} {0} {1}\n",1,std::string("x"));}

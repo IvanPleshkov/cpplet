@@ -1,0 +1,3 @@
+#include <iostream>
+#include <chrono>
+int main(){using namespace std::chrono_literals;auto a=std::chrono::steady_clock::now();std::cout<<(std::chrono::steady_clock::now()>=a)<<std::chrono::duration<double>(1500ms).count();std::cout<<'\n';}

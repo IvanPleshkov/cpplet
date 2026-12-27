@@ -1,0 +1,6 @@
+#include <iostream>
+#include <utility>
+#include <vector>
+struct M{int id;inline static int c=0,m=0;explicit M(int i):id(i){}M(const M&o):id(o.id){++c;}M(M&&o)noexcept:id(std::exchange(o.id,-1)){++m;}M&operator=(M&&o)noexcept{id=std::exchange(o.id,-1);++m;return*this;}};
+M mk(int i){M x(i);return x;}
+int main(){std::vector<M>v;v.reserve(2);v.push_back(mk(1));v.emplace_back(2);v.push_back(M(3));std::cout<<M::c<<' '<<v.size()<<v[0].id<<v[2].id<<'\n';M a=std::move(v[1]);std::cout<<v[1].id<<a.id<<'\n';std::swap(v[0],v[2]);std::cout<<v[0].id<<'\n';}

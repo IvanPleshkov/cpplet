@@ -1,0 +1,4 @@
+#include <iostream>
+#include <map>
+#include <typeindex>
+int main(){std::map<std::type_index,int>m;m[typeid(int)]=1;m[typeid(double)]=2;std::cout<<m[std::type_index(typeid(double))]<<(typeid(int)==typeid(int));std::cout<<'\n';}

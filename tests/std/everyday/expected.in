@@ -1,0 +1,7 @@
+#include <charconv>
+#include <expected>
+#include <iostream>
+#include <string>
+#include <string_view>
+std::expected<int,std::string>p(std::string_view s){int v;auto[q,e]=std::from_chars(s.data(),s.data()+s.size(),v);if(e!=std::errc{}||q!=s.data()+s.size())return std::unexpected("bad:"+std::string(s));return v;}
+int main(){for(auto s:{"12","x","7z"}){auto r=p(s).transform([](int i){return i*2;});if(r)std::cout<<*r<<'\n';else std::cout<<r.error()<<'\n';}}

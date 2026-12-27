@@ -1,0 +1,7 @@
+#include <atomic>
+#include <iostream>
+#include <mutex>
+#include <thread>
+#include <vector>
+#include <condition_variable>
+int main(){int n=0;std::mutex m;std::atomic<int>a{0};std::vector<std::thread>t;for(int i=0;i<4;i++)t.emplace_back([&,i]{for(int k=0;k<100;k++){std::lock_guard<std::mutex>l(m);n+=i;a++;}});for(auto&x:t)x.join();std::cout<<n<<' '<<a<<'\n';std::condition_variable cv;bool r=false;std::thread w([&]{std::unique_lock<std::mutex>l(m);cv.wait(l,[&]{return r;});std::cout<<"go\n";});{std::lock_guard<std::mutex>l(m);r=true;}cv.notify_one();w.join();}

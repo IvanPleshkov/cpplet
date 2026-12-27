@@ -1,0 +1,3 @@
+#include <iostream>
+#include <span>
+int main(){int a[]{1,2,3,4};std::span<int>s(a);int t=0;for(int x:s.subspan(1,2))t+=x;std::cout<<t<<s.size()<<s.first(2).back();std::cout<<'\n';}

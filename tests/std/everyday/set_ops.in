@@ -1,0 +1,8 @@
+#include <algorithm>
+#include <iostream>
+#include <iterator>
+#include <set>
+#include <vector>
+#include <deque>
+#include <bitset>
+int main(){std::set<int>a{1,3,5,7},b{3,4,5};std::vector<int>o;std::set_intersection(a.begin(),a.end(),b.begin(),b.end(),std::back_inserter(o));std::copy(o.begin(),o.end(),std::ostream_iterator<int>(std::cout,","));std::cout<<*a.lower_bound(4)<<a.count(9)<<'\n';std::deque<int>d{3,1,2};d.push_front(9);std::sort(d.begin(),d.end());for(int x:d)std::cout<<x;std::bitset<8>z(0b1011);std::cout<<' '<<z<<z.count()<<'\n';std::vector<int>p{1,2,3};do for(int x:p)std::cout<<x;while(std::next_permutation(p.begin(),p.end()));std::cout<<'\n';}

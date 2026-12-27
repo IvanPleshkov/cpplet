@@ -1,0 +1,3 @@
+#include <iostream>
+#include <memory>
+int main(){{std::shared_ptr<int>p(new int(5),[](int*q){std::cout<<"del";delete q;});std::weak_ptr<int>w=p;std::cout<<w.use_count()<<*p;}auto a=std::make_unique<int[]>(3);a[1]=2;std::cout<<a[1]<<a[0];std::cout<<'\n';}

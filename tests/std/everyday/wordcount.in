@@ -1,0 +1,5 @@
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <string>
+int main(){ std::string t="the cat and the dog and the bird"; std::istringstream is(t); std::map<std::string,int> m; std::string w; while(is>>w) ++m[w]; for(auto&[k,v]:m) std::cout<<k<<'='<<v<<'\n'; }

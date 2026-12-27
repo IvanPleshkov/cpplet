@@ -51,6 +51,15 @@ jobs:
         run: ./cpplet-test --suite tests/unit
         env:
           CPPLET_UNTYPED_STRICT: "1"
+      # Ordinary programs with the output of g++ (tests/std/everyday). The std suite runs at night only,
+      # and in d24 a new diagnostic refused `views::iota(1, 5) | views::reverse` with every other suite green.
+      - name: Ordinary programs
+        run: |
+          ./cpplet-test --suite tests/std/everyday
+          ./cpplet-test --backend=c --suite tests/std/everyday
+        env:
+          CPPLET_UNTYPED_STRICT: "1"
+          CPPLET_CC: gcc -O0
       # The behavioural tests again as generated C (docs/design/codegen.md
       # §8), against the same goldens: what differs is listed in
       # tests/backend-c.txt, which also pins how many must pass.

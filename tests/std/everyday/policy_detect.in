@@ -1,0 +1,7 @@
+#include <iostream>
+#include <type_traits>
+#include <vector>
+template<class,class=void>struct has_push:std::false_type{};template<class T>struct has_push<T,std::void_t<decltype(std::declval<T&>().push_back(std::declval<typename T::value_type>()))>>:std::true_type{};
+template<class T,std::enable_if_t<std::is_integral_v<T>,int> =0>const char*k(T){return"int";}template<class T,std::enable_if_t<!std::is_integral_v<T>,int> =0>const char*k(T){return"non";}
+template<class T>auto sz(const T&t){if constexpr(std::is_array_v<T>)return std::extent_v<T>;else if constexpr(has_push<T>::value)return t.size();else return sizeof(t);}
+int main(){std::cout<<has_push<std::vector<int>>::value<<has_push<int>::value<<k(1)<<k(1.)<<'\n';int a[7];std::cout<<sz(a)<<sz(std::vector<int>(3))<<sz('c')<<'\n';}

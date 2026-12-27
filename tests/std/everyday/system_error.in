@@ -1,0 +1,3 @@
+#include <iostream>
+#include <system_error>
+int main(){try{throw std::system_error(std::make_error_code(std::errc::invalid_argument),"ctx");}catch(std::system_error&e){std::cout<<e.code().value()<<e.what();}std::cout<<'\n';}
