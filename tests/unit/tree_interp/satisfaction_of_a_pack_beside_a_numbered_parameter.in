@@ -1,0 +1,33 @@
+// An answer that is kept for `T0 = long, T... = char` is not the one for `T0 = char, T... = long`:
+// the elements of the pack `T` were filed under the names `T0`, `T1`.
+template <class T0, class... T> requires (sizeof(T0) > (sizeof(T) + ...)) int first(T0, T...) { return 1; }
+template <class T0, class... T> int first(T0, T...) { return 2; }
+
+template <class T1, class T2, class... T> requires (sizeof(T1) == 8 && sizeof...(T) == 3) int second(T1, T2, T...) { return 1; }
+template <class T1, class T2, class... T> int second(T1, T2, T...) { return 2; }
+
+template <class B0, class... B> concept Bigger = (sizeof(B0) > (sizeof(B) + ...));
+
+template <int N0, int... N> requires (N0 > (N + ...)) int value() { return 1; }
+template <int N0, int... N> int value() { return 2; }
+
+template <class T0, class... T> struct Size { static constexpr int v = 2; };
+template <class T0, class... T> requires (sizeof(T0) > (sizeof(T) + ...)) struct Size<T0, T...> { static constexpr int v = 1; };
+
+template <int I0, int... I> struct Seq {
+    static int n() requires (I0 > (I + ...)) { return 1; }
+    static int n() { return 2; }
+};
+
+int main() {
+    if (first(1LL, 'a') != 1 || first('a', 1LL) != 2) return 50;
+    if (second(1LL, 2, 'a', 'b', 'c') != 1 || second('a', 'b', 'c', 1LL, 2) != 2) return 51;
+    if (!Bigger<int, char> || Bigger<char, int>) return 52;
+    if (value<2, 1>() != 1 || value<1, 2>() != 2) return 53;
+    if (Size<int, char>::v != 1 || Size<char, int>::v != 2) return 54;
+    if (Seq<2, 1>::n() != 1 || Seq<1, 2>::n() != 2) return 55;
+    auto l = []<class V0, class... V>(V0, V...) requires (sizeof(V0) > (sizeof(V) + ...)) { return 1; };
+    const auto can = [](auto f, auto... a) { return requires { f(a...); }; };
+    if (!can(l, 1LL, 'a') || can(l, 'a', 1LL)) return 56;
+    return 42;
+}

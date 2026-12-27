@@ -1145,7 +1145,8 @@ std::string satisfaction_key(std::string constraint, const SubstitutionMap& mapp
     for (const auto& [name, args] : packs) {
         parts.push_back(std::string(name) + "...");
         for (std::size_t i = 0; i < args.size(); ++i) {
-            if (!add(std::string(name) + std::to_string(i), args[i])) return {};
+            // `T` and 0 are not the parameter `T0`: no name has a `#`.
+            if (!add(std::string(name) + '#' + std::to_string(i), args[i])) return {};
         }
     }
     std::sort(parts.begin(), parts.end());
