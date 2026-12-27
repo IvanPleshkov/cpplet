@@ -7277,6 +7277,11 @@ bool needs_no_resolution(const Node& n, int depth = 0) {
         break;
     case NodeKind::BuiltinType:
     case NodeKind::PointerType:
+    case NodeKind::ReferenceType:
+    case NodeKind::FunctionType:   // of `int (*)(int)`, its parameters
+    case NodeKind::ParamList:
+    case NodeKind::ParamDecl:
+    case NodeKind::MemberPointerType:
     case NodeKind::QualifiedType:
     case NodeKind::ArrayType:
     case NodeKind::IntegerLit:
@@ -7442,9 +7447,23 @@ const Declaration* declare_var_template_object(
     // of would never be emitted. The caller keeps the value fold.
     // The same for one whose initialiser needs a pass that is over (a call to
     // resolve, a constructor to pick, an instance to make).
-    if (st->var_template_objects_closed()
-        && (!st->late_object_sink() || !needs_no_resolution(*type)
-            || (init && !needs_no_resolution(*init)))) return nullptr;
+    if (st->var_template_objects_closed()) {
+        if (!st->late_object_sink() || !needs_no_resolution(*type)) return nullptr;
+        if (init && !needs_no_resolution(*init)) {
+            // A constant of another template or a trait in it (`fits<F>`) may be all there is.
+            Node folded;
+            folded.kind = NodeKind::VarDecl;
+            folded.start_loc = body_vd.start_loc;
+            folded.end_loc = body_vd.end_loc;
+            folded.children.push_back(deep_copy(*type));
+            folded.children.push_back(deep_copy(*body_vd.children[1]));
+            folded.children.push_back(std::move(init));
+            rewrite(folded, maps, maps.cur_inline_depth + 1, use_ns);
+            fold_intrinsics(folded, *st);
+            init = std::move(folded.children[2]);
+            if (!init || !needs_no_resolution(*init)) return nullptr;
+        }
+    }
     const std::string_view interned = st->intern(name);
     auto vd = std::make_unique<Node>();
     vd->kind = NodeKind::VarDecl;
@@ -7723,7 +7742,7 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     const Node* primary_tdecl = pick_var_template(tid, nm, maps, use_ns);
     if (!primary_tdecl) return nullptr;
     if (NodePtr full = with_class_defaults(tid, *primary_tdecl, maps)) {
-        return try_inline_var_template(*full, maps, use_ns);
+        return try_inline_var_template(*full, maps, use_ns, address);
     }
     if (tid.children.size() < 2 || !tid.children[1]
         || tid.children[1]->kind != NodeKind::TemplateArgList) {

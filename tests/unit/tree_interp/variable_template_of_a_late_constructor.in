@@ -1,0 +1,63 @@
+// `&table<F>` in a constructor template that only another template calls: the
+// variable is declared when the constructor is, for a function pointer and with
+// a constant of another template or a trait in its initializer too.
+template <typename T> struct Dec { using type = T; };
+template <typename T> struct Dec<T&> { using type = T; };
+template <typename R, typename... A> struct Dec<R (&)(A...)> { using type = R (*)(A...); };
+template <typename T> using Dec_t = typename Dec<T>::type;
+
+template <typename Sig> class Any;
+template <typename R, typename... A>
+class Any<R(A...)> {
+    struct Table {
+        R (*call)(const void*, A...);
+        int size;
+        bool local;
+        bool simple;
+    };
+    template <typename F> static constexpr bool fits = sizeof(F) <= 16 && alignof(F) <= 16;
+    template <typename F>
+    static constexpr Table table{[](const void* p, A... a) -> R { return (*static_cast<const F*>(p))(a...); },
+                                 sizeof(F), fits<F>, __is_nothrow_constructible(F, F&&)};
+    const Table* t_ = nullptr;
+    alignas(16) unsigned char buf_[64];
+
+public:
+    template <typename F> Any(F&& f) : t_(&table<Dec_t<F>>) {
+        using D = Dec_t<F>;
+        auto* const at = reinterpret_cast<D*>(buf_);
+        __builtin_memcpy(at, &static_cast<const D&>(f), sizeof(D));
+    }
+    R operator()(A... a) const { return t_->call(buf_, a...); }
+    int size() const { return t_->size; }
+    bool local() const { return t_->local; }
+    bool simple() const { return t_->simple; }
+    const void* id() const { return t_; }
+};
+template <typename T, typename X> T make(X&& x) { return T(static_cast<X&&>(x)); }
+
+struct S { int v; int twice(int k) const { return v * k; } };
+template <typename M> struct Holder {
+    struct Info { int size; int k; };
+    static constexpr int kind = 3;
+    template <typename P> static constexpr Info info{sizeof(P), kind};
+};
+template <typename P> const Holder<int>::Info* info_of(P) { return &Holder<int>::info<P>; }
+
+int dbl(int x) { return 2 * x; }
+int neg(int x) { return -x; }
+
+int main() {
+    const auto f = make<Any<int(int)>>(dbl);
+    if (f(21) != 42 || f.size() != sizeof(void*) || !f.local() || !f.simple()) return 50;
+    const auto g = make<Any<int(int)>>(neg);
+    if (g(5) != -5 || g.id() != f.id()) return 51;
+    const Any<int(int)> h = dbl;
+    if (h.id() != f.id() || h(1) != 2) return 52;
+    long long big[4] = {1, 2, 3, 4};
+    const auto c = make<Any<int(int)>>([big](int i) { return static_cast<int>(big[i]); });
+    if (c(2) != 3 || c.local() || c.size() != sizeof(big) || c.id() == f.id()) return 53;
+    if (info_of(&S::twice)->size != sizeof(&S::twice) || info_of(&S::v)->k != 3) return 54;
+    if (info_of(&dbl) != info_of(&neg) || static_cast<const void*>(info_of(&dbl)) == info_of(1)) return 55;
+    return 42;
+}
