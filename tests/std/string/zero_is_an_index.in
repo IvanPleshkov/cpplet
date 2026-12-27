@@ -1,0 +1,46 @@
+// [string.insert], [string.erase], [string.replace]: the literal 0 is an
+// index. cpplet's iterators are pointers, and 0 converts to a pointer too.
+#include <algorithm>
+#include <list>
+#include <string>
+
+int main() {
+    std::string s = "abc";
+    s.insert(0, 3, '#');
+    if (s != "###abc") return 50;
+    s.insert(0, 1, '<').insert(0, "ab").insert(0, std::string("cd"));
+    if (s != "cdab<###abc") return 51;
+    s.replace(0, 0, "x");
+    if (s != "xcdab<###abc") return 52;
+    s.replace(0, 5, 2, '-');
+    if (s != "--<###abc") return 53;
+    s.replace(0, 0, 2, '+');
+    if (s != "++--<###abc") return 54;
+    s.erase(0, 4);
+    if (s != "<###abc") return 55;
+
+    // The iterators.
+    s.erase(s.begin());
+    s.erase(s.cbegin(), s.begin() + 1);
+    if (s != "##abc") return 56;
+    s.insert(s.begin(), '1');
+    s.insert(s.end(), 2, '2');
+    if (s != "1##abc22") return 57;
+    const std::list<char> l{'x', 'y'};
+    if (*s.insert(s.cbegin() + 1, l.begin(), l.end()) != 'x' || s != "1xy##abc22") return 58;
+    if (*s.insert(s.cbegin(), {'p', 'q'}) != 'p' || s != "pq1xy##abc22") return 59;
+    s.erase(std::remove(s.begin(), s.end(), '#'), s.end());
+    if (s != "pq1xyabc22") return 60;
+    s.replace(s.begin(), s.cbegin() + 2, "PQ").replace(s.end() - 2, s.end(), 3, '!');
+    if (s != "PQ1xyabc!!!") return 61;
+    s.replace(s.begin(), s.begin() + 5, l.begin(), l.end()).replace(s.end() - 3, s.end(), std::string("."));
+    if (s != "xyabc.") return 62;
+    s.replace(s.begin(), s.begin() + 2, {'[', ']'});
+    if (s != "[]abc.") return 63;
+    s.erase(0);
+    if (!s.empty()) return 64;
+    std::wstring w = L"abc";
+    w.insert(0, 2, L' ').erase(w.begin());
+    if (w != L" abc") return 65;
+    return 42;
+}

@@ -1,0 +1,20 @@
+// Every library brings the functions of <cctype> with <string> and
+// <iostream>, and most programs that use them include nothing more.
+#include <iostream>
+#include <string>
+
+int main() {
+    std::string s = "Ab3 z!";
+    int alpha = 0, digit = 0, space = 0, punct = 0;
+    for (char c : s) {
+        if (std::isalpha(static_cast<unsigned char>(c))) ++alpha;
+        if (isdigit(c)) ++digit;
+        if (std::isspace(c)) ++space;
+        if (ispunct(c)) ++punct;
+    }
+    if (alpha != 3 || digit != 1 || space != 1 || punct != 1) return 50;
+    for (char& c : s) c = static_cast<char>(std::toupper(c));
+    if (s != "AB3 Z!") return 51;
+    std::cout << static_cast<char>(tolower('Q')) << '\n';
+    return 42;
+}
