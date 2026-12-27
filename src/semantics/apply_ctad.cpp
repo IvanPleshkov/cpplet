@@ -573,6 +573,48 @@ MemberVerdict probe_class_member(const Declaration* d, std::string_view leaf) {
     return MemberVerdict::Missing;
 }
 
+bool substituted_member_provably_missing(const Node& n, SymbolTable& st, const Scope* scope, int depth);
+
+// `leaf` in the class that the template `prim` gives for `args`, where a base is named by a template:
+// `struct iterator_traits : found<I>`. Its instance does not exist yet, but what its declaration has does not depend on it.
+bool missing_with_template_bases(const Declaration& prim, const Node& args, std::string_view leaf, SymbolTable& st, int depth) {
+    const Scope* const body = class_body_scope_of(&prim);
+    const Node* const head = prim.template_decl_node && !prim.template_decl_node->children.empty()
+        ? prim.template_decl_node->children[0].get() : nullptr;
+    const Declaration* const cls = body && body->owning_decl ? body->owning_decl : &prim;
+    if (!body || !head || !class_is_complete(cls) || !cls->ast_node) return false;
+    if (const auto* hit = body->find_direct(leaf); hit && !hit->empty()) return false;
+    SubstitutionMap mapping;
+    for (std::size_t i = 0; i < head->children.size() && i < args.children.size(); ++i) {
+        const Node* const name = head->children[i] ? param_name(*head->children[i]) : nullptr;
+        if (!name || head->children[i]->is_pack || !args.children[i]) return false;
+        mapping[name->text] = args.children[i].get();
+    }
+    const auto lacks = [&](const Node& base) {
+        if (base.is_pack || base.children.empty() || !base.children[0]
+            || base.children[0]->kind != NodeKind::TemplateId) return false;
+        SubstitutionResult named = substitute(*base.children[0], mapping, SubstitutionPackMap{}, st.target_info());
+        if (!named.ok || !named.tree || tree_has_dependent_name_ref(*named.tree)) return false;
+        Node member;
+        member.kind = NodeKind::QualifiedName;
+        member.children.push_back(std::move(named.tree));
+        auto name = std::make_unique<Node>();
+        name->kind = NodeKind::NameRef;
+        name->text = leaf;
+        member.children.push_back(std::move(name));
+        return substituted_member_provably_missing(member, st, cls->owning_scope, depth + 1);
+    };
+    bool any = false;
+    for (const auto& c : cls->ast_node->children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec && !(any = lacks(*c))) return false;
+        if (c->kind == NodeKind::BaseSpecList)
+            for (const auto& b : c->children)
+                if (b && b->kind == NodeKind::BaseSpec && !(any = lacks(*b))) return false;
+    }
+    return any;
+}
+
 // [temp.deduct]/8 for a DEDUCTION GUIDE's already-SUBSTITUTED result
 // type. `qualified_member_provably_missing` (#742, overload.cpp) is the
 // shared oracle for a function template's signature, but its
@@ -589,7 +631,8 @@ MemberVerdict probe_class_member(const Declaration* d, std::string_view leaf) {
 // round 2 — `find_direct` alone skipped bases and dropped a VALID guide
 // whose trait INHERITS the member).
 bool substituted_member_provably_missing(const Node& n, SymbolTable& st,
-                                          const Scope* scope) {
+                                          const Scope* scope, int depth) {
+    if (depth > 16) return false;
     if (n.kind == NodeKind::QualifiedName && n.children.size() == 2
         && n.children[0] && n.children[1]
         && n.children[0]->kind == NodeKind::TemplateId
@@ -610,26 +653,25 @@ bool substituted_member_provably_missing(const Node& n, SymbolTable& st,
                     if (d && d->kind == DeclKind::Type) { prim = d; break; }
                 }
             }
-            if (prim && prim->is_template
-                && probe_class_member(prim, leaf) == MemberVerdict::Missing) {
-                // The primary provably does not have it, directly or by
-                // inheritance; only a matching specialisation can. Ask
-                // the picker with the args as substituted.
+            if (prim && prim->is_template) {
+                // Ask the picker with the args as substituted which class it is.
                 std::vector<const Node*> req_args;
                 for (const auto& a : tid.children[1]->children) {
                     if (a) req_args.push_back(a.get());
                 }
-                SpecMatch sm = select_specialization(st, *prim, req_args);
-                if (!sm.spec) return true;
-                if (probe_class_member(sm.spec, leaf)
-                    == MemberVerdict::Missing) {
-                    return true;
+                const SpecMatch sm = select_specialization(st, *prim, req_args);
+                if (!sm.ambiguous && !sm.undecided && !sm.constraint_undecided) {
+                    const Declaration& chosen = sm.spec ? *sm.spec : *prim;
+                    const MemberVerdict verdict = probe_class_member(&chosen, leaf);
+                    if (verdict == MemberVerdict::Missing) return true;
+                    if (verdict == MemberVerdict::Unknown && !sm.spec
+                        && missing_with_template_bases(*prim, *tid.children[1], leaf, st, depth)) return true;
                 }
             }
         }
     }
     for (const auto& c : n.children) {
-        if (c && substituted_member_provably_missing(*c, st, scope)) return true;
+        if (c && substituted_member_provably_missing(*c, st, scope, depth)) return true;
     }
     return false;
 }
@@ -860,7 +902,7 @@ NodePtr try_apply_guide(SymbolTable& st,
     // `iterator_traits<T*>` partial spec supplies `value_type`).
     // Without this the defaulted-parameter arity above would let the
     // guide steal every two-argument paren-init. #1225.
-    if (substituted_member_provably_missing(*sr.tree, st, scope)) {
+    if (substituted_member_provably_missing(*sr.tree, st, scope, 0)) {
         return nullptr;
     }
     // #1280 — reduce `typename iterator_traits<int*>::value_type` in

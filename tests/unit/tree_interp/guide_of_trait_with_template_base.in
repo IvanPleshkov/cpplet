@@ -1,0 +1,24 @@
+// [over.match.class.deduct], [temp.deduct]/8: a guide whose result names a member that the trait gets from a base,
+// and that the base does not have, is no candidate.
+template<class I> struct Found {};
+template<class I> requires requires { typename I::vt; } struct Found<I> { using vt = typename I::vt; };
+template<class I, class = void> struct Tr : Found<I> { using prim = Tr<I>; };
+template<class T> struct Al { };
+template<class T, class A = Al<T>> struct V { int k; V(unsigned long n, const T& t) : k(1) {} template<class It> V(It, It, A = A()) : k(2) {} };
+template<class It, class A = Al<typename Tr<It>::vt>> V(It, It, A = A()) -> V<typename Tr<It>::vt, A>;
+struct P { using vt = char; };
+template<class T> int pick(T, typename Tr<T>::vt* = 0) { return 2; }
+int pick(...) { return 1; }
+template<class T, class = typename Tr<T>::vt> int sel(T) { return 2; }
+int sel(...) { return 1; }
+int main() {
+    if (pick(3) != 1) return 50;
+    if (pick(P{}) != 2) return 51;
+    if (sel(3) != 1) return 52;
+    if (sel(P{}) != 2) return 53;
+    V w(P{}, P{});
+    if (w.k != 2) return 54;
+    V v(3, 1);
+    if (sizeof(v) != sizeof(V<int>)) return 55;
+    return 42;
+}
