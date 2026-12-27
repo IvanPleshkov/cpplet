@@ -4,7 +4,7 @@ Self-hosting C++ compiler (~388K lines of C++17 in src/, own std/ headers).
 Reality check: programs run in a CPS **interpreter** (`--execute`). A second
 backend generates **C** (#303, docs/design/codegen.md;
 `--execute --backend=c`), with real OS threads. WASM codegen does not
-exist (README overpromises). Work queue lives in
+exist. Work queue lives in
 **GitHub issues** (`gh issue list`); labels: `area:*`, `severity:*`, `size:*`.
 `CB-NNN` references in code comments map to issues #1–226 (the old tracker
 was migrated; `plan/` paths in comments are dead). The mapping is NOT
@@ -47,7 +47,7 @@ tests/run-one.sh <name>  # ONE test by name/path; --bless regenerates golden;
                          # driver surface linking bypasses is pinned by
                          # the `driver/` kind, which spawns the real
                          # binary.
-tests/run-unit.sh        # ~1300 unit goldens (~fast)
+tests/run-unit.sh        # ~7400 unit tests (minutes)
 tests/run-harness-selftest.sh   # seconds; asserts BOTH runners' OWN
                          # verdict accounting (#293/#907) by pointing
                          # them at tests/harness-fixtures/ — a
@@ -61,7 +61,7 @@ tests/run-harness-selftest.sh   # seconds; asserts BOTH runners' OWN
                          # to cpplet: a "don't run the program" flag in
                          # the compiler is the exact failure this whole
                          # mechanism exists to catch.
-tests/run-std.sh         # ~820 std tests     (~40 core-min! avoid full runs;
+tests/run-std.sh         # ~1500 std tests    (hours of one core! avoid full runs;
                          # takes NO directory/filter argument — a stray arg is
                          # silently ignored and the FULL suite runs)
 ```
@@ -70,8 +70,8 @@ Self-interpretation ("does cpplet compile and RUN cpplet") is measured by
 three separate instruments, NOT by the suites: `tools/self-interp-sweep.sh
 [-j N] [tu…]` (per-TU compile-clean; runs `--dump-tree-ir` first and the
 earlier stages only on failure; ≈6 min at `-j4`), `tools/self-interp-ladder.sh`
-(whole-program Tree IR + Placeholder census; ~7 min and ~3 GB resident
-since the 2026-09-26 memory milestone — run it once per batch of landings,
+(whole-program Tree IR + Placeholder census; ~45 min of one core and ~6 GB
+resident as of 2026-12-27 — run it once per batch of landings,
 on a machine with headroom) and `tools/self-interp-rung.sh <p1..p7|parser|tparser|scopes|resolve|instantiate|lower|execute> [outdir]`
 (`--execute` a module under cpplet itself; `parser` passes since 2026-08-27,
 `scopes` since 2026-09-07 — mechanisms 6 #1140, 7 #1231, 8 #1243 — and
