@@ -1,0 +1,40 @@
+// What a reference or a capture by reference names is the argument of `...`, a value: `[&] { printf("%d", i); }`
+// ended the program.
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+struct Held { int n; double d; const char* s; };
+int& pick(int& a, int& b, bool first) { return first ? a : b; }
+template<class... T> int put(char* to, const char* form, T&&... t) { return std::snprintf(to, 64, form, t...); }
+template<class T> int one(char* to, const char* form, const T& t) { return std::snprintf(to, 64, form, t); }
+
+int main() {
+    char b[64];
+    int i = 7; std::size_t k = 8; const char* s = "text"; double d = 2.5; float f = 0.25f; char c = 'x'; bool on = true;
+    [&] { std::snprintf(b, 64, "%d %zu %s %g %g %c %d", i, k, s, d, f, c, on); }();
+    if (std::strcmp(b, "7 8 text 2.5 0.25 x 1") != 0) return 50;
+    int& r = i; const double& q = d; const char* const& t = s;
+    std::snprintf(b, 64, "%d %g %s", r, q, t);
+    if (std::strcmp(b, "7 2.5 text") != 0) return 51;
+    [=, &r, &b]() mutable { ++i; std::snprintf(b, 64, "%d %d", i, r); }();
+    if (std::strcmp(b, "8 7") != 0) return 52;
+    int other = 9;
+    std::snprintf(b, 64, "%d %d", pick(i, other, true), pick(i, other, false));
+    if (std::strcmp(b, "7 9") != 0) return 53;
+    if (put(b, "%d/%s/%g", i, "lit", 1.5) != 9 || std::strcmp(b, "7/lit/1.5") != 0) return 54;
+    if (one(b, "%c", c) != 1 || b[0] != 'x') return 55;
+    Held h{3, 4.5, "held"}; Held& hr = h; const Held* hp = &h;
+    std::snprintf(b, 64, "%d %g %s %d", hr.n, hr.d, hp->s, (*hp).n);
+    if (std::strcmp(b, "3 4.5 held 3") != 0) return 56;
+    std::vector<int> v{4, 5}; std::string all;
+    for (std::size_t n = 0; n < v.size(); ++n) {
+        const auto say = [&](int more) { std::snprintf(b, 64, "%zu:%d:%d;", n, v[n], more); all += b; };
+        say(1);
+    }
+    for (const auto& x : v) { std::snprintf(b, 64, "%d,", x); all += b; }
+    for (auto&& x : v) { std::snprintf(b, 64, "%d,", x); all += b; }
+    if (all != "0:4:1;1:5:1;4,5,4,5,") return 57;
+    return 42;
+}

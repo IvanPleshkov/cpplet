@@ -269,6 +269,9 @@ private:
     // constant is a `void*`; an object whose class is not trivially copyable
     // has no value to pass (g++ and clang++ reject the call).
     void promote(IrNodePtr& a) {
+        // The value of a reference still has the type of the reference (`Lowerer::rvalue_type`).
+        if (a->kind == IrKind::LValueToRValue && a->type && a->type->kind == TypeKind::Reference && a->type->pointee)
+            a->type = a->type->pointee;
         TypePtr t = a->type;
         if (a->kind == IrKind::Placeholder) return;
         if (t && t->kind == TypeKind::Struct && (!t->class_def || t->class_def->passed_by_address == 0)) return;
