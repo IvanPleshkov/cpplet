@@ -1,0 +1,42 @@
+// #1945: a member alias of a class template instance is reduced to its type
+// as a template argument: written through an alias of the iterator, through
+// `decltype`, and through a chain of alias templates.
+template<class A, class B> struct is_same { static constexpr bool value = false; };
+template<class A> struct is_same<A, A> { static constexpr bool value = true; };
+template<class A, class B> constexpr bool same_v = __is_same(A, B);
+template<class A, class B> constexpr bool sv = is_same<A, B>::value;
+template<class T> struct V { struct iterator { using value_type = T; T* p; }; using it2 = iterator; iterator begin() { return {}; } it2 end() { return {}; } using cv = const T; };
+template<class R, class F> struct Fil { R r; struct It { using value_type = typename decltype(((R*)0)->begin())::value_type; using rt = typename R::cv; }; It begin() { return {}; } };
+template<class R, class F> Fil<R, F> fil(R r, F) { return {r}; }
+template<class I> struct itr { using value_type = typename I::value_type; };
+template<class I> using ivt = typename itr<I>::value_type;
+template<class R> using rvt = ivt<decltype(((R*)0)->begin())>;
+int main() {
+  V<int> v;
+  auto f = fil(v, [](int x) { return x > 1; });
+  using It = decltype(f.begin());
+  if (!is_same<It::value_type, int>::value) return 50;
+  if (!same_v<It::value_type, int>) return 51;
+  if (!__is_same(It::value_type, int)) return 52;
+  if (!sv<It::value_type, int>) return 53;
+  if (!sv<ivt<It>, int>) return 54;
+  if (!sv<rvt<decltype(f)>, int>) return 55;
+  if (!same_v<rvt<decltype(f)>, int>) return 56;
+  if (!sv<decltype(v)::iterator::value_type, int>) return 57;
+  if (!same_v<decltype(v)::iterator::value_type, int>) return 58;
+  if (!__is_same(decltype(v)::iterator::value_type, int)) return 59;
+  if (!sv<decltype(v)::it2::value_type, int>) return 60;
+  if (!sv<V<int>::it2::value_type, int>) return 61;
+  if (!sv<V<int>::iterator::value_type, int>) return 62;
+  if (!sv<decltype(f)::It::rt, const int>) return 64;
+  if (!sv<It::rt, const int>) return 65;
+  if (!sv<decltype(v.begin())::value_type, int>) return 66;
+  if (!sv<decltype(v.end())::value_type, int>) return 67;
+  if (!sv<decltype(f.begin())::value_type, int>) return 68;
+  if (!same_v<decltype(f.begin())::value_type, int>) return 69;
+  static_assert(same_v<decltype(f.begin())::value_type, int>);
+  static_assert(sv<It::value_type, int>);
+  decltype(f.begin())::value_type a = 1; if (!sv<decltype(a), int>) return 70;
+  decltype(v)::iterator::value_type b = 1; if (!sv<decltype(b), int>) return 71;
+  return 42;
+}

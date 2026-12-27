@@ -1,0 +1,43 @@
+// #2644: constructors are ranked as functions are. A conversion between two
+// arithmetic kinds is a conversion, whatever the kinds; a constructor
+// template that is not viable (SFINAE, deleted, private, constraint) does
+// not take part. Each `k` names the constructor that g++ and clang++ call.
+#include <type_traits>
+struct Vec { int k; Vec(unsigned long, const int&) : k(1) {} template<class It, std::enable_if_t<!std::is_integral_v<It>,int> = 0> Vec(It, It) : k(2) {} };
+struct Fa { int k; Fa(double) : k(1) {} template<class U, class = decltype(U{}+1)> Fa(U) : k(2) {} };
+struct A { A(int) = delete; };
+struct G { int k; G(long) : k(1) {} template<class U, class = decltype(A(U{}))> G(U) : k(2) {} };
+struct Fc { int k; Fc(double) : k(1) {} template<class U, std::enable_if_t<std::is_floating_point_v<U>,int> = 0> Fc(U) : k(2) {} };
+struct T { int k; T(double, double, int) : k(1) {} T(long, long, long) : k(2) {} };
+struct Priv { private: Priv(int); };
+struct Gp { int k; Gp(long) : k(1) {} template<class U, class = decltype(Priv(U{}))> Gp(U) : k(2) {} };
+struct Gn { int k; Gn(double) : k(1) {} template<class U, class = decltype(char{U{} + 1000000})> Gn(U) : k(2) {} };
+template <class T> concept Fl = std::is_floating_point_v<T>;
+struct Gc { int k; Gc(long) : k(1) {} template<Fl U> Gc(U) : k(2) {} };
+struct Gr { int k; Gr(long) : k(1) {} template<class U> requires Fl<U> Gr(U) : k(2) {} };
+struct Gu { int k; Gu(long) : k(1) {} template<class U> Gu(U) : k(2) {} };
+struct Str { int k; Str(const char*) : k(1) {} Str(bool) : k(2) {} Str(double) : k(3) {} };
+struct Mix { int k; Mix(int, double) : k(1) {} Mix(double, double) : k(2) {} Mix(unsigned, bool) : k(3) {} };
+int main() {
+  int i = 3; unsigned x = 1; bool b = true; short s = 2; char c = 'a'; float f = 1;
+  if (Vec(i, i).k != 1) return 50;
+  if (Fa(i + 1).k != 2) return 51;
+  if (G(i + 1).k != 1) return 53;
+  if (Fc(i).k != 1) return 54;
+  if (Fc(f).k != 2) return 55;
+  if (T(x + 1u, x * 2u, i + 0).k != 1) return 56;
+  if (Gp(i).k != 1) return 57;
+  if (Gn(i).k != 1) return 58;
+  if (Gc(i).k != 1) return 59;
+  if (Gc(f).k != 2) return 60;
+  if (Gr(i).k != 1) return 61;
+  if (Gu(i).k != 2) return 62;
+  if (Gu(5L).k != 1) return 63;
+  if (Str("x").k != 1) return 64;
+  if (Str(f).k != 3) return 65;
+  if (Mix(i, f).k != 1) return 66;
+  if (Mix(f, f).k != 2) return 67;
+  if (Mix(x, b).k != 3) return 69;
+  if (Mix(s, 2).k != 1) return 70;
+  return 42;
+}

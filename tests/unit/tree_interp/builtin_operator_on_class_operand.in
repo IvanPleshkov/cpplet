@@ -1,0 +1,49 @@
+// #1120: a class operand of a built-in operator or of a compound assignment
+// is converted by its conversion function first; the arithmetic is done on
+// the result, with the usual arithmetic conversions.
+struct Tag { int v; operator int() const { return v; } };
+struct Lg { long long v; operator long long() const { return v; } };
+struct Db { double v; operator double() const { return v; } };
+struct Bo { bool v; explicit operator bool() const { return v; } };
+struct Ref { int v; operator int&() { return v; } };
+enum En { ea = 3 }; struct Ee { operator En() const { return ea; } };
+template <class T> struct Bx { T v; operator T() const { return v; } };
+struct P { int a[4] = {1,2,3,4}; operator int*() { return a; } };
+int main() {
+  Tag t{7}; int n = 1; n += t; if (n != 8) return 50;
+  n <<= t; if (n != 8 << 7) return 51;
+  n >>= t; if (n != 8) return 52;
+  double q = 1.5; q *= t; if (q != 10.5) return 53;
+  if (t + 1 != 8 || 1 + t != 8 || t + t != 14 || t * 2.5 != 17.5) return 54;
+  if (!(t == 7) || !(7 == t) || t != 7 || t < 7 || !(t <= 7) || !(t > 6)) return 55;
+  if (-t != -7 || +t != 7 || ~t != ~7 || !t) return 56;
+  Db d{2.5}; n = 4; n += d; if (n != 6) return 57;
+  n = 4; n *= d; if (n != 10) return 58;
+  float f = 1; f += d; if (f != 3.5f) return 59;
+  f -= t; if (f != -3.5f) return 60;
+  Lg l{1LL << 40}; long long ll = 1; ll += l; if (ll != (1LL << 40) + 1) return 61;
+  if (l + t != (1LL << 40) + 7) return 62;
+  unsigned char c = 250; c += t; if (c != 1) return 63;
+  c |= t; if (c != 7) return 64;
+  c ^= t; if (c != 0) return 65;
+  c = 15; c &= t; if (c != 7) return 66;
+  c %= t; if (c != 0) return 67;
+  Bo b{true}; if (!(b && true) || !(b || false) || !b) return 68;
+  Ref r{5}; r += 3; if (r.v != 8) return 69;
+  ++r; if (r.v != 9) return 70;
+  r++; if (r.v != 10) return 71;
+  if (r + 1 != 11) return 72;
+  r *= t; if (r.v != 70) return 73;
+  Ee e; if (e + 1 != 4 || !(e == ea)) return 74;
+  n = 1; n += e; if (n != 4) return 75;
+  Bx<int> bi{4}; Bx<double> bd{0.5}; if (bi * bd != 2.0) return 76;
+  n = 1; n += bi; if (n != 5) return 77;
+  q = 1; q /= bd; if (q != 2) return 78;
+  if (bi % 3 != 1 || (bi << 1) != 8) return 79;
+  P p; if (*(p + 2) != 3 || p[1] != 2 || *p != 1) return 80;
+  int* ip = p.a; ip += t - 5; if (*ip != 3) return 81;
+  ip -= Tag{1}; if (*ip != 2) return 82;
+  int arr[8] = {0,1,2,3,4,5,6,7}; if (arr[t] != 7) return 83;
+  bool bb = false; bb |= t; if (!bb) return 84;
+  return 42;
+}

@@ -1,0 +1,27 @@
+// #2422: a pointer to a member of a base class that is a class template
+// instance converts to a pointer to a member of the derived class in each
+// element of an array, as in a single object, an aggregate and a call.
+template<class T>struct B{int x=42; int y = 3; int f() { return x; } T t{}; }; struct D:B<int>{int z = 5;}; struct DD : D {};
+template <class T> struct E : B<T> {};
+struct S { int D::*p; int (D::*q)(); };
+int g(int D::*p, D& d) { return d.*p; }
+int D::*glob[] = {&B<int>::x, &D::z};
+using PM = int D::*;
+int main(){
+  int D::*a[]={&B<int>::x};D d; if (d.*a[0] != 42) return 50;
+  int D::*b[3]={&B<int>::x, &B<int>::y, &D::z}; if (d.*b[0] + d.*b[1] + d.*b[2] != 50) return 51;
+  int D::*c = &B<int>::x; if (d.*c != 42) return 52;
+  S s{&B<int>::y, &B<int>::f}; if (d.*s.p != 3 || (d.*s.q)() != 42) return 53;
+  int (D::*fa[])() = {&B<int>::f, &D::f}; if ((d.*fa[0])() != 42) return 54;
+  if (g(&B<int>::y, d) != 3) return 55;
+  if (d.*glob[0] != 42 || d.*glob[1] != 5) return 56;
+  int DD::*e[] = {&B<int>::x, &D::z, nullptr}; DD dd; if (dd.*e[0] != 42 || dd.*e[1] != 5 || e[2]) return 57;
+  int E<long>::*h[] = {&B<long>::x}; E<long> el; if (el.*h[0] != 42) return 58;
+  PM i[2] = {&D::x, &B<int>::y}; if (d.*i[1] != 3) return 59;
+  int D::*j[2][1] = {{&B<int>::x}, {&B<int>::y}}; if (d.*j[1][0] != 3) return 60;
+  int B<int>::*bp = &B<int>::x; int D::*k[] = {bp}; if (d.*k[0] != 42) return 61;
+  int D::*l; l = &B<int>::y; if (d.*l != 3) return 62;
+  int D::*m = static_cast<int D::*>(&B<int>::y); if (d.*m != 3) return 63;
+  struct T { int D::*q[2]; } t = {{&B<int>::x, &B<int>::y}}; if (d.*t.q[1] != 3) return 64;
+  return 42;
+  }

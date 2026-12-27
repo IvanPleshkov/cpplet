@@ -1,0 +1,40 @@
+// #2424: an indirect call (function pointer, reference to function, member
+// function pointer) and a local reference of class type use the conversion
+// function of the source, as a direct call does: the parameter or the
+// reference binds the object that the conversion makes, not the source.
+template<class T>struct W{int x=42;W()=default;template<class U>requires(false) W(const W<U>&){} operator W<int>()const{W<int> r;r.x=x+1;return r;}};
+int f(const W<int>& w){return w.x;}
+struct To { int v; }; struct From { int v; operator To() const { return To{v + 1}; } };
+struct Base { int b = 7; }; struct Der : Base { operator Base() const { Base r; r.b = 9; return r; } };
+struct Ctor { int v; Ctor(const From& f) : v(f.v + 5) {} };
+int ft(const To& t) { return t.v; } int fv(To t) { return t.v; } int fr(To&& t) { return t.v; } int fc(const Ctor& c) { return c.v; } int fcv(Ctor c) { return c.v; } int fb(const Base& b) { return b.b; }
+struct M { int g(const To& t) { return t.v; } int h(To t) { return t.v; } };
+struct Fn { int (*p)(const To&); };
+template <class F, class A> int ap(F f, const A& a) { return f(a); }
+int main(){
+  W<float>w;w.x=41;int(*p)(const W<int>&)=f; if (p(w) != 42) return 50;
+  const W<int>& r = w; if (r.x != 42) return 51;
+  From s{3};
+  int (*pt)(const To&) = ft; if (pt(s) != 4) return 52;
+  int (*pv)(To) = fv; if (pv(s) != 4) return 53;
+  int (*pr)(To&&) = fr; if (pr(s) != 4) return 54;
+  int (*pc)(const Ctor&) = fc; if (pc(s) != 8) return 55;
+  int (*pcv)(Ctor) = fcv; if (pcv(s) != 8) return 56;
+  int (*pb)(const Base&) = fb; Der d; if (pb(d) != 7) return 57;
+  int (M::*mg)(const To&) = &M::g; M m; if ((m.*mg)(s) != 4) return 58;
+  int (M::*mh)(To) = &M::h; if ((m.*mh)(s) != 4) return 59;
+  Fn fn{ft}; if (fn.p(s) != 4) return 60;
+  int (&rf)(const To&) = ft; if (rf(s) != 4) return 61;
+  const To& a = s; if (a.v != 4) return 62;
+  To&& b = s; if (b.v != 4) return 63;
+  const Ctor& c = s; if (c.v != 8) return 64;
+  const Base& e = d; if (e.b != 7) return 65;
+  auto lam = [](const To& t) { return t.v; }; if (lam(s) != 4) return 66;
+  if (ap(ft, s) != 4) return 67;
+  if (ap(lam, s) != 4) return 68;
+  int (*arr[2])(const To&) = {ft, ft}; if (arr[1](s) != 4) return 69;
+  static const To& st = s; if (st.v != 4) return 70;
+  if (pt(From{8}) != 9) return 71;
+  const To& y(s); if (y.v != 4) return 73;
+  return 42;
+  }
