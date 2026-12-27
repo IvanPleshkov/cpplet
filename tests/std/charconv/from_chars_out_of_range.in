@@ -1,0 +1,25 @@
+// [charconv.from.chars]/1: a number the type cannot hold gives `result_out_of_range`, the pointer behind
+// all its digits, and leaves the value alone. It was wrapped around without an error.
+#include <charconv>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <string_view>
+template <class T> struct R { T v; std::size_t n; std::errc ec; bool operator==(const R&) const = default; };
+template <class T> constexpr R<T> rd(std::string_view s, int base = 10) { T v = 7; auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v, base); return {v, static_cast<std::size_t>(p - s.data()), ec}; }
+constexpr std::errc ok{}, big = std::errc::result_out_of_range, bad = std::errc::invalid_argument;
+static_assert(rd<int>("2147483647") == R<int>{2147483647, 10, ok} && rd<int>("2147483648") == R<int>{7, 10, big});
+int main() {
+  if (rd<int>("-2147483648") != R<int>{std::numeric_limits<int>::min(), 11, ok}) return 50;
+  if (rd<int>("-2147483649") != R<int>{7, 11, big}) return 51;
+  if (rd<int>("9999999999999x") != R<int>{7, 13, big}) return 52;
+  if (rd<signed char>("127") != R<signed char>{127, 3, ok} || rd<signed char>("128") != R<signed char>{7, 3, big} || rd<signed char>("-128") != R<signed char>{-128, 4, ok} || rd<signed char>("-129") != R<signed char>{7, 4, big}) return 53;
+  if (rd<unsigned char>("255") != R<unsigned char>{255, 3, ok} || rd<unsigned char>("256") != R<unsigned char>{7, 3, big} || rd<unsigned char>("1000") != R<unsigned char>{7, 4, big}) return 54;
+  if (rd<short>("-32768") != R<short>{-32768, 6, ok} || rd<short>("40000") != R<short>{7, 5, big}) return 55;
+  if (rd<std::uint64_t>("18446744073709551615") != R<std::uint64_t>{~std::uint64_t{0}, 20, ok} || rd<std::uint64_t>("18446744073709551616") != R<std::uint64_t>{7, 20, big}) return 56;
+  if (rd<std::int64_t>("-9223372036854775808") != R<std::int64_t>{std::numeric_limits<std::int64_t>::min(), 20, ok} || rd<std::int64_t>("9223372036854775808") != R<std::int64_t>{7, 19, big}) return 57;
+  if (rd<unsigned>("ffffffff", 16) != R<unsigned>{0xffffffffu, 8, ok} || rd<unsigned>("100000000", 16) != R<unsigned>{7, 9, big}) return 58;
+  if (rd<int>("") != R<int>{7, 0, bad} || rd<int>("-") != R<int>{7, 0, bad} || rd<int>("+5") != R<int>{7, 0, bad} || rd<unsigned>("-5") != R<unsigned>{7, 0, bad}) return 59;
+  if (rd<int>("-0") != R<int>{0, 2, ok} || rd<int>("00000000000000012") != R<int>{12, 17, ok} || rd<int>("zz", 36) != R<int>{35 * 37, 2, ok}) return 60;
+  return 42;
+}

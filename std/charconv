@@ -221,20 +221,21 @@ inline to_chars_result to_chars(char* first, char* last, long double value, char
 
 namespace __charconv_detail {
 
-// Per [charconv.from.chars]/3: no leading whitespace; only a `-` sign
-// is recognised for signed types (no `+`). The empty / no-digit case
-// returns `invalid_argument`. Returning `result_out_of_range` on
-// overflow is approximated by saturating at the destination type's
-// max — we don't track exact bounds.
-template<class S, class U>
-constexpr from_chars_result _signed_from_chars(const char* first, const char* last, S& out, int base) {
+// [charconv.from.chars]/2-5, the one digit loop of all integer overloads:
+// no leading white space, no `+`, a `-` for signed types only. `limit` is the
+// largest magnitude the destination holds (one more with a `-` in front). A
+// number above it is still matched to its last digit: `ptr` is behind it, `ec`
+// is `result_out_of_range` and the destination keeps its value, as it does
+// when no digit was found (`invalid_argument`, ptr == first).
+template<class U>
+constexpr from_chars_result __magnitude(const char* first, const char* digits, const char* last, U& mag, U limit, int base) {
     from_chars_result r;
-    const char* p = first;
-    bool neg = false;
-    if (p != last && *p == '-') { neg = true; ++p; }
-    const char* digit_start = p;
-    U mag = 0;
-    U b = base;
+    const char* p = digits;
+    U b = static_cast<U>(base);
+    // Below `safe` one more digit fits whatever it is.
+    const U safe = static_cast<U>(limit / b);
+    bool over = false;
+    mag = 0;
     while (p != last) {
         char c = *p;
         int d = -1;
@@ -242,47 +243,33 @@ constexpr from_chars_result _signed_from_chars(const char* first, const char* la
         else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
         else if (c >= 'A' && c <= 'Z') d = c - 'A' + 10;
         if (d < 0 || d >= base) break;
-        U du = d;
-        mag = mag * b + du;
+        U du = static_cast<U>(d);
+        if (!over) {
+            if (mag >= safe && mag > static_cast<U>((limit - du) / b)) over = true;
+            else mag = static_cast<U>(mag * b + du);
+        }
         ++p;
     }
-    if (p == digit_start) {
-        r.ptr = first;
-        r.ec = errc::invalid_argument;
-        return r;
-    }
-    if (neg) { S sv = mag; out = 0 - sv; }
-    else { S sv = mag; out = sv; }
-    r.ptr = p;
-    r.ec = static_cast<errc>(0);
+    r.ptr = p == digits ? first : p;
+    r.ec = p == digits ? errc::invalid_argument : over ? errc::result_out_of_range : static_cast<errc>(0);
+    return r;
+}
+
+template<class S, class U>
+constexpr from_chars_result _signed_from_chars(const char* first, const char* last, S& out, int base) {
+    const bool neg = first != last && *first == '-';
+    const U max = static_cast<U>(static_cast<U>(-1) / 2);
+    U mag = 0;
+    from_chars_result r = __magnitude<U>(first, neg ? first + 1 : first, last, mag, neg ? static_cast<U>(max + 1) : max, base);
+    if (r.ec == static_cast<errc>(0)) out = static_cast<S>(neg ? static_cast<U>(0 - mag) : mag);
     return r;
 }
 
 template<class U>
 constexpr from_chars_result _unsigned_from_chars(const char* first, const char* last, U& out, int base) {
-    from_chars_result r;
-    const char* p = first;
     U mag = 0;
-    U b = base;
-    while (p != last) {
-        char c = *p;
-        int d = -1;
-        if (c >= '0' && c <= '9') d = c - '0';
-        else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
-        else if (c >= 'A' && c <= 'Z') d = c - 'A' + 10;
-        if (d < 0 || d >= base) break;
-        U du = d;
-        mag = mag * b + du;
-        ++p;
-    }
-    if (p == first) {
-        r.ptr = first;
-        r.ec = errc::invalid_argument;
-        return r;
-    }
-    out = mag;
-    r.ptr = p;
-    r.ec = static_cast<errc>(0);
+    from_chars_result r = __magnitude<U>(first, first, last, mag, static_cast<U>(-1), base);
+    if (r.ec == static_cast<errc>(0)) out = mag;
     return r;
 }
 
