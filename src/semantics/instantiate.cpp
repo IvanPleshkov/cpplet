@@ -2911,17 +2911,37 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
     };
     const Node* alias_target = find_member_alias(target_name);
     if (!alias_target) {
+        // `using H::st;` names the member of that base, whatever the other bases declare.
+        for (const auto& m : class_body->children) {
+            const Node* const named = m && m->kind == NodeKind::UsingDecl && m->keyword_id != KeywordId::Enum
+                && m->children.size() == 1 ? m->children[0].get() : nullptr;
+            if (!named || named->kind != NodeKind::QualifiedName || named->children.size() < 2
+                || !named->children.back() || named->children.back()->kind != NodeKind::NameRef
+                || named->children.back()->text != target_name) continue;
+            SubstitutionResult of_base = carry_out_of_class(*named, qname, *body_decl, plain_body,
+                                                            mapping, pack_mapping, st);
+            return of_base.ok && of_base.tree ? try_reduce_qname_member(*of_base.tree, st) : nullptr;
+        }
         // Inherited member alias — the SFINAE-friendly trait idiom
         // (`struct common_reference<T, U> : __cmnref::two<T, U> {};`)
         // keeps `type` on a BASE. Substitute each base spec with the
         // instance mapping and retry the same reduction against the
         // synthetic `Base<Concrete>::member` shape.
         std::vector<const Node*> bases;
+        std::vector<NodePtr> expanded;   // `struct Mx : B... {};`
         for (const auto& m : body_class->children) {
             if (m && m->kind == NodeKind::BaseSpec) bases.push_back(m.get());
-            if (m && m->kind == NodeKind::BaseSpecList)
-                for (const auto& b : m->children)
-                    if (b && b->kind == NodeKind::BaseSpec) bases.push_back(b.get());
+            if (!m || m->kind != NodeKind::BaseSpecList) continue;
+            const Node* list = m.get();
+            if (std::any_of(m->children.begin(), m->children.end(),
+                            [](const NodePtr& b) { return b && b->kind == NodeKind::PackExpansion; })) {
+                SubstitutionResult all = substitute(*m, mapping, pack_mapping, st.target_info());
+                if (!all.ok || !all.tree) return nullptr;
+                expanded.push_back(std::move(all.tree));
+                list = expanded.back().get();
+            }
+            for (const auto& b : list->children)
+                if (b && b->kind == NodeKind::BaseSpec) bases.push_back(b.get());
         }
         NodePtr found;
         for (const Node* m : bases) {

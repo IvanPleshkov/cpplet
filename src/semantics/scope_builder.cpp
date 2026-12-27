@@ -2998,7 +2998,8 @@ void visit_class_body(SymbolTable& st, const Node& sd, const Declaration& decl, 
 // catch matching and overload-resolution derived-to-base
 // conversions. Unresolvable bases (forward decls, dependent
 // templates, names this walk cannot spell) leave a null slot —
-// callers must skip them; there is exactly one slot per BaseSpec.
+// callers must skip them; there is exactly one slot per BaseSpec, and one
+// for a pack of them.
 void record_base_classes(SymbolTable& st, const Node& sd, Declaration* decl, Scope* parent) {
     for (const auto& c : sd.children) {
         if (c->kind != NodeKind::BaseSpec
@@ -3112,6 +3113,8 @@ void record_base_classes(SymbolTable& st, const Node& sd, Declaration* decl, Sco
         } else {
             for (const auto& bs : c->children) {
                 if (bs->kind == NodeKind::BaseSpec) handle(*bs);
+                // `struct Mx : B... {};`: what an instance inherits is unknown here.
+                else if (bs->kind == NodeKind::PackExpansion) decl->bases.push_back(nullptr);
             }
         }
     }

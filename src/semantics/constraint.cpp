@@ -1690,6 +1690,8 @@ NodePtr type_of_member_template_id(const Node& id, const Declaration& member, Sy
                                                              : type_of_member_alias_id(id, member, st);
 }
 
+NodePtr type_named_by(const Declaration* member);
+
 // Requests the bases of `cls` that have no instance yet: until they have, what `cls` inherits is not known.
 bool request_missing_bases(const Declaration& cls, SymbolTable& st, int depth = 0) {
     if (depth > 16 || !cls.ast_node) return false;
@@ -1713,6 +1715,49 @@ bool request_missing_bases(const Declaration& cls, SymbolTable& st, int depth = 
             for (const NodePtr& b : c->children) if (b) ask(*b);
     }
     return missing;
+}
+
+// Do two bases of `struct D : A, B {}` have a member `name`, and not the same one ([class.member.lookup]/6)?
+// Two types count, as in clang, if they are provably different. One-sided.
+bool member_is_ambiguous(const Declaration& cls, const Node& name, SymbolTable& st) {
+    struct Holder { const Declaration* cls; const std::vector<Declaration*>* members; };
+    std::vector<Holder> holders;
+    std::vector<const Declaration*> work{&cls};
+    for (std::size_t i = 0; i < work.size(); ++i) {
+        const Declaration* const c = work[i];
+        const Scope* const members = i == 0 ? members_scope(c) : class_body(c);
+        if (!members || i > 64) return false;
+        const auto* const found = members->find_direct(name.text);
+        if (found && !found->empty()) {
+            holders.push_back({c, found});
+            continue;
+        }
+        for (const Declaration* const base : concrete_member_bases(c, st, st.instance_registry()))
+            if (std::find(work.begin(), work.end(), base) == work.end()) work.push_back(base);
+    }
+    const auto is_type = [](const Declaration& d) { return d.kind == DeclKind::Type || d.kind == DeclKind::TypeAlias; };
+    const auto spelled = [&](const Declaration& d) {
+        std::string text;
+        NodePtr type = type_named_by(&d);
+        reduce_inferred_alias_ids(type, st);
+        const Node* const named = type ? peel_type_alias_chain(type.get(), st, d.owning_scope, st.instance_registry()) : nullptr;
+        if (!named || tree_has_dependent_name_ref(*named) || named->kind == NodeKind::DecltypeExpr
+            || !canonical::spell(*named, text, st.target_info()) || text.find("<expr>") != std::string::npos) text.clear();
+        return text;
+    };
+    for (std::size_t i = 1; i < holders.size(); ++i) {
+        const Holder& a = holders[0];
+        const Holder& b = holders[i];
+        if (*a.members == *b.members || derives_from(a.cls, b.cls, st) || derives_from(b.cls, a.cls, st)) continue;
+        if (a.members->size() != 1 || b.members->size() != 1) continue;
+        const Declaration& one = *a.members->front();
+        const Declaration& other = *b.members->front();
+        if (!is_type(one) && !is_type(other)) return true;
+        if (!is_type(one) || !is_type(other)) continue;
+        const std::string first = spelled(one), second = spelled(other);
+        if (!first.empty() && !second.empty() && first != second) return true;
+    }
+    return false;
 }
 
 Named member_is_named(const Node& name, MemberWanted wanted, SymbolTable& st, const Scope* scope,
@@ -1831,6 +1876,7 @@ Named member_is_named(const Node& name, MemberWanted wanted, SymbolTable& st, co
         const ClassMembers members = class_member_lookup(*cls, *leaf, st);
         const std::vector<Declaration*>* const hit = members.found;
         if (!hit) return !members.unknown ? Named::No : request && request_missing_bases(*cls, st) ? Named::Waiting : Named::Undecided;
+        if (members.holder != cls && member_is_ambiguous(*cls, *leaf, st)) return Named::No;
         const bool must_be_type = type || i + 1 < n;
         answer = Named::Yes;
         const Declaration* found = nullptr;

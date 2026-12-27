@@ -1,0 +1,93 @@
+// A member type of a class template instance with two bases: a using-declaration
+// chooses one, a base from a pack has members too, an ambiguous name is no type
+// for SFINAE ([class.member.lookup]/6, [namespace.udecl]).
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <class A, class B> struct is { static constexpr bool value = false; };
+template <class A> struct is<A, A> { static constexpr bool value = true; };
+template <class T, class = void> constexpr bool has = false;
+template <class T> constexpr bool has<T, decltype(typename T::st(), void())> = true;
+template <class T, class = void> struct has_s { static constexpr bool value = false; };
+template <class...> using vt = void;
+template <class T> struct has_s<T, vt<typename T::st>> { static constexpr bool value = true; };
+template <class T> int pick(typename T::st*) { return 1; }
+template <class T> int pick(...) { return 2; }
+template <class T> concept HasSt = requires { typename T::st; };
+template <class T, class = void> constexpr bool hasv = false;
+template <class T> constexpr bool hasv<T, decltype(void(T::v))> = true;
+
+struct V { using st = int; static constexpr int v = 1; };
+struct H { using st = long; static constexpr int v = 2; };
+struct I2 { using st = int; };
+template <class T> struct HT { using st = T; struct in {}; };
+
+struct Dn : V, H { using H::st; };
+template <class T> struct Di : V, H { using H::st; using V::v; };
+template <class T> struct Dv : V, H { using V::st; };
+template <class T> struct Db : V, H { using st = char; };
+template <class T> struct Dt : V, HT<T> { using typename HT<T>::st; };
+template <class T> struct Da : V, HT<T> { using base = HT<T>; using typename base::st; };
+template <class T> struct Dd : Dt<T> {};
+namespace n { struct Q { using st = short; }; }
+template <class T> struct Dq : V, n::Q { using n::Q::st; };
+
+struct A1 { using a = int; };
+struct A2 { using b = long; };
+template <class... B> struct Mx : B... {};
+template <class T, class... B> struct My : HT<T>, B... {};
+template <class... B> struct Mu : B... { using typename B::st...; };
+
+template <class T> struct Dam : V, H {};
+template <class T> struct Deep : Dam<T> {};
+template <class T> struct Same : V, I2 {};
+template <class T> struct One : V {};
+struct VB { using st = int; };
+struct L : virtual VB { using st = long; };
+struct R : virtual VB {};
+template <class T> struct Dom : L, R {};     // L::st hides VB::st
+template <class T> struct Dia : V {};
+template <class T> struct Dib : V {};
+template <class T> struct Dic : Dia<T>, Dib<T> {};   // V::st both times
+
+int main() {
+    if (!same<Dn::st, long>) return 50;
+    if (!same<Di<int>::st, long>) return 51;
+    if (!same<Dv<int>::st, int>) return 52;
+    if (!same<Db<int>::st, char>) return 53;
+    if (!same<Dt<short>::st, short>) return 55;
+    if (!same<Da<short>::st, short>) return 56;
+    if (!same<Dd<short>::st, short>) return 57;
+    if (!same<Dq<int>::st, short>) return 58;
+    if (!is<Di<int>::st, long>::value) return 59;
+    if (!is<Dt<short>::st, short>::value) return 60;
+    if (!__is_same(Di<int>::st, long)) return 61;
+    using Y = Di<int>::st;
+    if (!same<Y, long>) return 62;
+    Dt<short>::st s = 1;
+    if (!same<decltype(s), short>) return 63;
+
+    if (!same<Mx<A1, A2>::a, int>) return 64;
+    if (!same<Mx<A1, A2>::b, long>) return 65;
+    if (!same<My<char, A1, A2>::st, char>) return 66;
+    if (!same<My<char, A1, A2>::b, long>) return 67;
+    if (!is<Mx<A1, A2>::b, long>::value) return 68;
+    if (!same<Mu<V>::st, int>) return 69;
+
+    if (has<Dam<int>>) return 70;
+    if (has<Deep<int>>) return 71;
+    if (has_s<Dam<int>>::value) return 72;
+    if (pick<Dam<int>>(nullptr) != 2) return 73;
+    if (HasSt<Dam<int>>) return 74;
+    if (!has<One<int>> || !has_s<One<int>>::value || !HasSt<One<int>>) return 75;
+    if (pick<One<int>>(nullptr) != 1) return 76;
+    if (!has<Di<int>> || !has_s<Di<int>>::value || !HasSt<Di<int>>) return 77;
+    if (pick<Dt<short>>(nullptr) != 1) return 78;
+    if (!has<Dom<int>> || !HasSt<Dom<int>>) return 79;
+    if (!has<Dic<int>> || !HasSt<Dic<int>>) return 81;
+    if (hasv<Dam<int>>) return 82;
+    if (!hasv<Di<int>> || Di<int>::v != 1) return 83;
+    if (!hasv<One<int>>) return 84;
+    if (has<Mx<V, H>> || HasSt<Mx<V, H>>) return 85;
+    if (!has<Mx<A1, V>> || !HasSt<Mx<A1, V>>) return 86;
+    return 42;
+}
