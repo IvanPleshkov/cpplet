@@ -9,10 +9,13 @@
 #include "functional"
 #include "utility"
 #include "__ordered_tree"
+#include "__node_handle"
 #include "stdexcept"
 #include "memory_resource"
 
 namespace std {
+
+template<class Key, class T, class Compare, class Allocator> class multimap;
 
 // https://en.cppreference.com/w/cpp/container/map
 //
@@ -22,6 +25,8 @@ template<class Key, class T, class Compare = less<Key>, class Allocator = alloca
 class map {
     using Tree = __ordered_tree<Key, pair<const Key, T>, __ordered_first<Key, T>, Compare>;
     Tree _tree;
+    template<class, class, class, class> friend class map;
+    template<class, class, class, class> friend class multimap;
 public:
     using key_type = Key;
     using mapped_type = T;
@@ -39,30 +44,8 @@ public:
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
     // https://en.cppreference.com/w/cpp/container/node_handle
-    class node_type {
-    public:
-        using key_type = Key;
-        using mapped_type = T;
-        using allocator_type = Allocator;
-        constexpr node_type() noexcept = default;
-        node_type(node_type&&) noexcept = default;
-        node_type& operator=(node_type&&) = default;
-        ~node_type() = default;
-        [[nodiscard]] bool empty() const noexcept { return !has_value_; }
-        explicit operator bool() const noexcept { return has_value_; }
-        allocator_type get_allocator() const { throw 0; }
-        key_type& key() const { throw 0; }
-        mapped_type& mapped() const { throw 0; }
-        void swap(node_type&) noexcept { throw 0; }
-    private:
-        bool has_value_ = false;
-    };
-    struct insert_return_type {
-        iterator position;
-        bool inserted;
-        node_type node;
-    };
-
+    using node_type = __map_node_handle<Key, T, __ordered_node<value_type>, Allocator>;
+    using insert_return_type = __node_insert_return<iterator, node_type>;
 
     class value_compare {
         Compare _comp;
@@ -160,14 +143,28 @@ public:
         if (pos == _tree.end_node()) throw out_of_range("map::at");
         return _tree.value(pos).second;
     }
-    node_type extract(const_iterator) { throw 0; }
-    node_type extract(const Key&) { throw 0; }
-    insert_return_type insert(node_type&&) { throw 0; }
-    iterator insert(const_iterator, node_type&&) { throw 0; }
-    template<class Compare2> void merge(map<Key, T, Compare2, Allocator>&) { throw 0; }
-    template<class Compare2> void merge(map<Key, T, Compare2, Allocator>&&) { throw 0; }
-    template<class Compare2> void merge(multimap<Key, T, Compare2, Allocator>&) { throw 0; }
-    template<class Compare2> void merge(multimap<Key, T, Compare2, Allocator>&&) { throw 0; }
+    node_type extract(const_iterator pos) { return node_type(_tree.detach(pos._node)); }
+    node_type extract(const Key& k) {
+        auto pos = _tree.find(k);
+        return pos == _tree.end_node() ? node_type() : node_type(_tree.detach(pos));
+    }
+    insert_return_type insert(node_type&& nh) {
+        if (nh.empty()) return insert_return_type{end(), false, node_type()};
+        auto r = _tree.attach_unique(nh.__get());
+        if (!r.second) return insert_return_type{iterator(r.first), false, static_cast<node_type&&>(nh)};
+        nh.__release();
+        return insert_return_type{iterator(r.first), true, node_type()};
+    }
+    iterator insert(const_iterator, node_type&& nh) {
+        if (nh.empty()) return end();
+        auto r = _tree.attach_unique(nh.__get());
+        if (r.second) nh.__release();
+        return iterator(r.first);
+    }
+    template<class Compare2> void merge(map<Key, T, Compare2, Allocator>& source) { _tree.merge_unique(source._tree); }
+    template<class Compare2> void merge(map<Key, T, Compare2, Allocator>&& source) { _tree.merge_unique(source._tree); }
+    template<class Compare2> void merge(multimap<Key, T, Compare2, Allocator>& source) { _tree.merge_unique(source._tree); }
+    template<class Compare2> void merge(multimap<Key, T, Compare2, Allocator>&& source) { _tree.merge_unique(source._tree); }
     template<class InputIt> void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
     }
@@ -257,6 +254,8 @@ template<class Key, class T, class Compare = less<Key>, class Allocator = alloca
 class multimap {
     using Tree = __ordered_tree<Key, pair<const Key, T>, __ordered_first<Key, T>, Compare>;
     Tree _tree;
+    template<class, class, class, class> friend class map;
+    template<class, class, class, class> friend class multimap;
 public:
     using key_type = Key;
     using mapped_type = T;
@@ -273,6 +272,7 @@ public:
     using const_iterator = __ordered_const_iterator<value_type>;
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+    using node_type = __map_node_handle<Key, T, __ordered_node<value_type>, Allocator>;
 
     class value_compare {
         Compare _comp;
@@ -332,6 +332,27 @@ public:
     template<class... Args> iterator emplace_hint(const_iterator hint, Args&&... args) {
         return iterator(_tree.emplace_multi(hint._node, static_cast<Args&&>(args)...));
     }
+    node_type extract(const_iterator pos) { return node_type(_tree.detach(pos._node)); }
+    node_type extract(const Key& k) {
+        auto pos = _tree.find(k);
+        return pos == _tree.end_node() ? node_type() : node_type(_tree.detach(pos));
+    }
+    iterator insert(node_type&& nh) {
+        if (nh.empty()) return end();
+        auto pos = _tree.attach_multi(nullptr, nh.__get());
+        nh.__release();
+        return iterator(pos);
+    }
+    iterator insert(const_iterator hint, node_type&& nh) {
+        if (nh.empty()) return end();
+        auto pos = _tree.attach_multi(hint._node, nh.__get());
+        nh.__release();
+        return iterator(pos);
+    }
+    template<class Compare2> void merge(multimap<Key, T, Compare2, Allocator>& source) { _tree.merge_multi(source._tree); }
+    template<class Compare2> void merge(multimap<Key, T, Compare2, Allocator>&& source) { _tree.merge_multi(source._tree); }
+    template<class Compare2> void merge(map<Key, T, Compare2, Allocator>& source) { _tree.merge_multi(source._tree); }
+    template<class Compare2> void merge(map<Key, T, Compare2, Allocator>&& source) { _tree.merge_multi(source._tree); }
     template<class InputIt> void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
     }

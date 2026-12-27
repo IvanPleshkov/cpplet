@@ -1,0 +1,51 @@
+// [container.node], [associative.reqmts]: extract, insert of a node, merge.
+#include <functional>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <string>
+#include <type_traits>
+struct V { static inline int alive = 0; int k; V(int a) : k(a) { ++alive; } V(const V&) = delete; ~V() { --alive; } };
+template<class M> bool sorted(const M& m) {
+    auto c = m.value_comp(); std::size_t n = 0;
+    for (auto i = m.begin(); i != m.end(); ++i, ++n) if (i != m.begin() && c(*i, *std::prev(i))) return false;
+    std::size_t back = 0; for (auto i = m.end(); i != m.begin(); --i) ++back;
+    return n == m.size() && back == n;
+}
+int main() {
+    using M = std::map<int, std::string>; using MM = std::multimap<int, std::string>;
+    static_assert(std::is_same_v<M::node_type, MM::node_type> && std::is_same_v<M::node_type, std::map<int, std::string, std::greater<int>>::node_type>);
+    static_assert(!std::is_copy_constructible_v<M::node_type> && std::is_nothrow_move_constructible_v<M::node_type> && std::is_nothrow_default_constructible_v<M::node_type>);
+    static_assert(std::is_same_v<M::node_type::key_type, int> && std::is_same_v<M::node_type::mapped_type, std::string> && std::is_same_v<M::node_type::allocator_type, M::allocator_type>);
+    M m{{1, "one"}, {2, "two"}, {3, "three"}};
+    const std::string* where = &m.at(2);
+    M::node_type n = m.extract(2); if (!n || n.empty() || n.key() != 2 || n.mapped() != "two" || m.size() != 2 || m.contains(2)) return 50;
+    n.key() = 7; n.mapped() += "!"; auto r = m.insert(std::move(n));
+    if (!r.inserted || r.position->first != 7 || !r.node.empty() || !n.empty() || &m.at(7) != where || m[7] != "two!" || !sorted(m)) return 51;
+    if (m.extract(99) || m.extract(m.begin()).key() != 1 || m.size() != 2) return 52;
+    M o{{7, "other"}}; r = m.insert(o.extract(7)); if (r.inserted || r.position->second != "two!" || !r.node || r.node.mapped() != "other" || !o.empty()) return 53;
+    M::node_type e; r = m.insert(std::move(e)); if (r.inserted || r.position != m.end() || r.node) return 54;
+    auto i = m.insert(m.begin(), std::move(r.node)); if (i != m.end()) return 55;
+    M::node_type a = m.extract(3), b; swap(a, b); if (a || b.key() != 3) return 56; a.swap(b); b = std::move(a); if (b.mapped() != "three" || a) return 57; m.insert(m.end(), std::move(b)); if (m.size() != 2) return 58;
+
+    MM mm{{1, "a"}, {1, "b"}, {2, "c"}}; auto mn = mm.extract(1); if (mn.mapped() != "a" || mm.size() != 2) return 59;
+    auto p = mm.insert(std::move(mn)); if (p->second != "a" || std::next(p)->first != 2 || std::prev(p)->second != "b") return 60; if (mm.insert(MM::node_type()) != mm.end()) return 61;
+    auto [f, l] = mm.equal_range(1); if (std::distance(f, l) != 2) return 62; mm.insert(mm.begin(), m.extract(7)); if (!sorted(mm) || mm.rbegin()->first != 7) return 63;
+
+    std::map<int, int> x{{1, 1}, {3, 3}, {5, 5}}, y{{2, 20}, {3, 30}, {4, 40}}; const int* four = &y.at(4);
+    x.merge(y); if (x.size() != 5 || y.size() != 1 || y.at(3) != 30 || x.at(3) != 3 || &x.at(4) != four || !sorted(x) || !sorted(y)) return 64;
+    std::map<int, int, std::greater<int>> g{{9, 9}, {1, 10}, {0, 0}}; x.merge(g); if (x.size() != 7 || g.size() != 1 || g.at(1) != 10 || x.begin()->first != 0 || !sorted(x)) return 65;
+    std::multimap<int, int> z{{1, 5}, {1, 6}, {8, 8}, {8, 9}}; x.merge(z); if (x.size() != 8 || z.size() != 3 || x.at(8) != 8) return 66;
+    z.merge(x); if (z.size() != 11 || !x.empty() || !sorted(z) || z.count(1) != 3 || std::prev(z.upper_bound(1))->second != 1) return 67;
+    x.merge(std::multimap<int, int>{{4, 4}, {4, 5}}); if (x.size() != 1) return 68;
+
+    {
+        std::map<int, V> v; for (int k = 0; k < 100; ++k) v.emplace(k * 37 % 100, k);
+        for (int k = 0; k < 100; k += 3) { auto h = v.extract(k); if (!h) return 70; h.key() = k + 1000; if (k % 2) v.insert(std::move(h)); }
+        if (!sorted(v) || v.size() != 66 + 17 || V::alive != 83) return 71;
+        std::map<int, V> w; w.merge(v); if (V::alive != 83 || !v.empty() || !sorted(w)) return 72;
+    }
+    if (V::alive != 0) return 73;
+    std::map<std::unique_ptr<int>, int> q; q.emplace(std::make_unique<int>(5), 1); auto h = q.extract(q.begin()); auto key = std::move(h.key()); if (*key != 5) return 74;
+    return 42;
+}

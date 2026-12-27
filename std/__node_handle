@@ -1,0 +1,81 @@
+#pragma once
+
+// Internal: the node handles of the associative containers
+// ([container.node]), which own one element that is in no container. `Node`
+// is the node of the container, with the element in its member `value`.
+
+#include "utility"
+
+namespace std {
+
+template<class Node, class Allocator>
+class __node_handle {
+    Node* node_ = nullptr;
+public:
+    using allocator_type = Allocator;
+    constexpr __node_handle() noexcept = default;
+    explicit __node_handle(Node* node) noexcept : node_(node) {}
+    __node_handle(__node_handle&& other) noexcept : node_(other.__release()) {}
+    __node_handle& operator=(__node_handle&& other) noexcept {
+        Node* const old = node_;
+        node_ = other.__release();
+        if (old != node_) delete old;
+        return *this;
+    }
+    ~__node_handle() { delete node_; }
+
+    [[nodiscard]] bool empty() const noexcept { return node_ == nullptr; }
+    explicit operator bool() const noexcept { return node_ != nullptr; }
+    allocator_type get_allocator() const { return allocator_type(); }
+
+    // For the containers.
+    Node* __get() const noexcept { return node_; }
+    Node* __release() noexcept {
+        Node* const node = node_;
+        node_ = nullptr;
+        return node;
+    }
+};
+
+// https://en.cppreference.com/w/cpp/container/node_handle
+template<class Key, class T, class Node, class Allocator>
+class __map_node_handle : public __node_handle<Node, Allocator> {
+public:
+    using key_type = Key;
+    using mapped_type = T;
+    constexpr __map_node_handle() noexcept = default;
+    explicit __map_node_handle(Node* node) noexcept : __node_handle<Node, Allocator>(node) {}
+    // The key of an element outside of a container may be changed.
+    key_type& key() const { return const_cast<key_type&>(this->__get()->value.first); }
+    mapped_type& mapped() const { return this->__get()->value.second; }
+    void swap(__map_node_handle& other) noexcept {
+        __map_node_handle t(static_cast<__map_node_handle&&>(other));
+        other = static_cast<__map_node_handle&&>(*this);
+        *this = static_cast<__map_node_handle&&>(t);
+    }
+    friend void swap(__map_node_handle& a, __map_node_handle& b) noexcept { a.swap(b); }
+};
+template<class Value, class Node, class Allocator>
+class __set_node_handle : public __node_handle<Node, Allocator> {
+public:
+    using value_type = Value;
+    constexpr __set_node_handle() noexcept = default;
+    explicit __set_node_handle(Node* node) noexcept : __node_handle<Node, Allocator>(node) {}
+    value_type& value() const { return const_cast<value_type&>(this->__get()->value); }
+    void swap(__set_node_handle& other) noexcept {
+        __set_node_handle t(static_cast<__set_node_handle&&>(other));
+        other = static_cast<__set_node_handle&&>(*this);
+        *this = static_cast<__set_node_handle&&>(t);
+    }
+    friend void swap(__set_node_handle& a, __set_node_handle& b) noexcept { a.swap(b); }
+};
+
+// [container.insert.return]
+template<class Iterator, class NodeType>
+struct __node_insert_return {
+    Iterator position;
+    bool inserted;
+    NodeType node;
+};
+
+}  // namespace std

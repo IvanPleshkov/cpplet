@@ -273,6 +273,12 @@ public:
     }
     Link* erase(Link* p) {
         Link* next = p->next;
+        delete detach(p);
+        return next;
+    }
+    // Takes a node out of the tree, with its value, for a node handle or
+    // another tree.
+    Node* detach(Link* p) {
         Link* repair;
         if (!p->left || !p->right) {
             repair = p->parent;
@@ -294,9 +300,40 @@ public:
         p->prev->next = p->next;
         p->next->prev = p->prev;
         --_size;
-        delete static_cast<Node*>(p);
         _rebalance(repair);
-        return next;
+        p->left = p->right = nullptr;
+        p->height = 1;
+        return static_cast<Node*>(p);
+    }
+    // The node of a handle; `false` and the node that is in its way, where
+    // there is one.
+    pair<Link*, bool> attach_unique(Node* n) {
+        Link* const pos = lower_bound(key(n));
+        if (pos != end_node() && !_comp(key(n), key(pos))) return pair<Link*, bool>(pos, false);
+        return pair<Link*, bool>(_attach_before(pos, n), true);
+    }
+    Link* attach_multi(Link* hint, Node* n) {
+        return _attach_before(hint ? hinted_position(hint, key(n)) : upper_bound(key(n)), n);
+    }
+    // [associative.reqmts.general]: moves the nodes of a tree with the same
+    // elements and maybe another order; into a unique one those whose key
+    // is not there yet. A comparison that throws leaves the node where it is.
+    template<class Tree2> void merge_unique(Tree2& from) {
+        for (Link* p = from.begin_node(); p != from.end_node();) {
+            Link* const next = p->next;
+            Link* const pos = lower_bound(key(p));
+            if (pos == end_node() || _comp(key(p), key(pos))) _attach_before(pos, from.detach(p));
+            p = next;
+        }
+    }
+    template<class Tree2> void merge_multi(Tree2& from) {
+        if (from.end_node() == end_node()) return;
+        for (Link* p = from.begin_node(); p != from.end_node();) {
+            Link* const next = p->next;
+            Link* const pos = upper_bound(key(p));
+            _attach_before(pos, from.detach(p));
+            p = next;
+        }
     }
 };
 

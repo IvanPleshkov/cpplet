@@ -1,0 +1,21 @@
+// [container.node], [associative.reqmts]: extract, insert of a node, merge.
+#include <functional>
+#include <iterator>
+#include <memory>
+#include <set>
+#include <string>
+#include <type_traits>
+int main() {
+    using S = std::set<std::string>; using MS = std::multiset<std::string>;
+    static_assert(std::is_same_v<S::node_type, MS::node_type> && std::is_same_v<S::node_type::value_type, std::string> && !std::is_copy_constructible_v<S::node_type>);
+    S s{"a", "b", "c"}; const std::string* where = &*s.find("b");
+    auto n = s.extract("b"); if (!n || n.value() != "b" || s.size() != 2) return 50; n.value() = "z"; auto r = s.insert(std::move(n));
+    if (!r.inserted || *r.position != "z" || r.node || &*r.position != where || *s.rbegin() != "z") return 51;
+    S o{"z"}; r = s.insert(o.extract(o.begin())); if (r.inserted || r.position != std::prev(s.end()) || r.node.value() != "z" || s.size() != 3) return 52;
+    if (s.extract("none") || s.insert(s.begin(), S::node_type()) != s.end()) return 53;
+    MS m{"b", "b", "x"}; auto i = m.insert(std::move(r.node)); if (*i != "z" || m.size() != 4 || m.insert(m.end(), m.extract("b")) == m.end() || m.count("b") != 2) return 54;
+    s.merge(m); if (s.size() != 5 || m.size() != 2 || !m.contains("b") || !m.contains("z")) return 55;   // a b c x z
+    std::multiset<std::string, std::greater<std::string>> g; g.merge(s); g.merge(std::move(m)); if (g.size() != 7 || !s.empty() || !m.empty() || *g.begin() != "z" || *g.rbegin() != "a") return 56;
+    std::set<std::unique_ptr<int>> u; u.insert(std::make_unique<int>(42)); auto p = std::move(u.extract(u.begin()).value()); if (!u.empty()) return 57;
+    return *p;
+}

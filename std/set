@@ -9,9 +9,12 @@
 #include "functional"
 #include "utility"
 #include "__ordered_tree"
+#include "__node_handle"
 #include "memory_resource"
 
 namespace std {
+
+template<class Key, class Compare, class Allocator> class multiset;
 
 // https://en.cppreference.com/w/cpp/container/set
 //
@@ -21,6 +24,8 @@ template<class Key, class Compare = less<Key>, class Allocator = allocator<Key>>
 class set {
     using Tree = __ordered_tree<Key, Key, __ordered_identity<Key>, Compare>;
     Tree _tree;
+    template<class, class, class> friend class set;
+    template<class, class, class> friend class multiset;
 public:
     using key_type = Key;
     using value_type = Key;
@@ -37,6 +42,8 @@ public:
     using const_iterator = iterator;
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+    using node_type = __set_node_handle<Key, __ordered_node<Key>, Allocator>;
+    using insert_return_type = __node_insert_return<iterator, node_type>;
     set() : _tree() {}
     explicit set(const Compare& c, const Allocator& = Allocator()) : _tree(c) {}
     explicit set(const Allocator&) : _tree() {}
@@ -84,6 +91,28 @@ public:
     template<class... Args> iterator emplace_hint(const_iterator, Args&&... args) {
         return emplace(static_cast<Args&&>(args)...).first;
     }
+    node_type extract(const_iterator pos) { return node_type(_tree.detach(pos._node)); }
+    node_type extract(const Key& k) {
+        auto pos = _tree.find(k);
+        return pos == _tree.end_node() ? node_type() : node_type(_tree.detach(pos));
+    }
+    insert_return_type insert(node_type&& nh) {
+        if (nh.empty()) return insert_return_type{end(), false, node_type()};
+        auto r = _tree.attach_unique(nh.__get());
+        if (!r.second) return insert_return_type{iterator(r.first), false, static_cast<node_type&&>(nh)};
+        nh.__release();
+        return insert_return_type{iterator(r.first), true, node_type()};
+    }
+    iterator insert(const_iterator, node_type&& nh) {
+        if (nh.empty()) return end();
+        auto r = _tree.attach_unique(nh.__get());
+        if (r.second) nh.__release();
+        return iterator(r.first);
+    }
+    template<class Compare2> void merge(set<Key, Compare2, Allocator>& source) { _tree.merge_unique(source._tree); }
+    template<class Compare2> void merge(set<Key, Compare2, Allocator>&& source) { _tree.merge_unique(source._tree); }
+    template<class Compare2> void merge(multiset<Key, Compare2, Allocator>& source) { _tree.merge_unique(source._tree); }
+    template<class Compare2> void merge(multiset<Key, Compare2, Allocator>&& source) { _tree.merge_unique(source._tree); }
     template<class InputIt> void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
     }
@@ -171,6 +200,8 @@ template<class Key, class Compare = less<Key>, class Allocator = allocator<Key>>
 class multiset {
     using Tree = __ordered_tree<Key, Key, __ordered_identity<Key>, Compare>;
     Tree _tree;
+    template<class, class, class> friend class set;
+    template<class, class, class> friend class multiset;
 public:
     using key_type = Key;
     using value_type = Key;
@@ -187,6 +218,7 @@ public:
     using const_iterator = iterator;
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+    using node_type = __set_node_handle<Key, __ordered_node<Key>, Allocator>;
     multiset() : _tree() {}
     explicit multiset(const Compare& c, const Allocator& = Allocator()) : _tree(c) {}
     explicit multiset(const Allocator&) : _tree() {}
@@ -236,6 +268,27 @@ public:
     template<class... Args> iterator emplace_hint(const_iterator hint, Args&&... args) {
         return iterator(_tree.emplace_multi(hint._node, static_cast<Args&&>(args)...));
     }
+    node_type extract(const_iterator pos) { return node_type(_tree.detach(pos._node)); }
+    node_type extract(const Key& k) {
+        auto pos = _tree.find(k);
+        return pos == _tree.end_node() ? node_type() : node_type(_tree.detach(pos));
+    }
+    iterator insert(node_type&& nh) {
+        if (nh.empty()) return end();
+        auto pos = _tree.attach_multi(nullptr, nh.__get());
+        nh.__release();
+        return iterator(pos);
+    }
+    iterator insert(const_iterator hint, node_type&& nh) {
+        if (nh.empty()) return end();
+        auto pos = _tree.attach_multi(hint._node, nh.__get());
+        nh.__release();
+        return iterator(pos);
+    }
+    template<class Compare2> void merge(multiset<Key, Compare2, Allocator>& source) { _tree.merge_multi(source._tree); }
+    template<class Compare2> void merge(multiset<Key, Compare2, Allocator>&& source) { _tree.merge_multi(source._tree); }
+    template<class Compare2> void merge(set<Key, Compare2, Allocator>& source) { _tree.merge_multi(source._tree); }
+    template<class Compare2> void merge(set<Key, Compare2, Allocator>&& source) { _tree.merge_multi(source._tree); }
     template<class InputIt> void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
     }
