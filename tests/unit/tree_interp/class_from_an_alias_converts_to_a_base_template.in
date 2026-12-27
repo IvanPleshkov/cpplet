@@ -1,0 +1,64 @@
+// `struct Line : Ostringstream`, where `Ostringstream` is an alias of a specialization: a `Line` is an
+// argument for `Os<char, T>&` ([temp.deduct.call]/4.3, [over.best.ics]/6), so the free `<<` for a `char`
+// is a candidate and wins over the member that takes an `int`. It was not one, and `l << 'c'` wrote 99.
+template <class C> struct Traits {};
+template <class C, class T = Traits<C>> struct Os {
+    int last = 0;
+    int count = 0;
+    Os& operator<<(int) { last = 1; ++count; return *this; }
+    Os& operator<<(const void*) { last = 2; ++count; return *this; }
+};
+template <class T> Os<char, T>& operator<<(Os<char, T>& o, char) { o.last = 3; ++o.count; return o; }
+template <class T> Os<char, T>& operator<<(Os<char, T>& o, const char*) { o.last = 4; ++o.count; return o; }
+template <class C, class T = Traits<C>> struct Oss : Os<C, T> {};
+using Ostringstream = Oss<char>;
+typedef Ostringstream Buffer;
+namespace io { using Text = Oss<char>; }
+
+template <class T> int named(Os<char, T>&) { return 1; }
+int named(...) { return 0; }
+template <class C, class T> int constant(const Os<C, T>&) { return 1; }
+int constant(...) { return 0; }
+
+struct Line : Ostringstream {};
+struct Direct : Oss<char> {};
+struct Again : Buffer {};
+struct Qualified : io::Text {};
+struct Below : Line {};
+template <class A> struct Owner : A {};
+struct Unrelated {};
+
+int main() {
+    Ostringstream plain;
+    plain << 'c';
+    if (plain.last != 3) return 50;
+    Line line;
+    line << 'c';
+    if (line.last != 3) return 51;
+    line << "text";
+    if (line.last != 4) return 52;
+    line << 7;
+    if (line.last != 1) return 53;
+    line << 1 << 'c' << "s";
+    if (line.last != 4 || line.count != 6) return 54;
+    Direct direct;
+    direct << 'c';
+    if (direct.last != 3) return 55;
+    Again again;
+    again << 'c';
+    if (again.last != 3) return 56;
+    Qualified qualified;
+    qualified << 'c';
+    if (qualified.last != 3) return 57;
+    Below below;
+    below << 'c';
+    if (below.last != 3) return 58;
+    Owner<Ostringstream> owner;
+    owner << 'c';
+    if (owner.last != 3) return 59;
+    if (named(line) != 1 || named(again) != 1 || named(below) != 1 || named(owner) != 1) return 60;
+    Unrelated other;
+    if (named(other) != 0 || constant(other) != 0) return 61;
+    if (constant(line) != 1 || constant(Line()) != 1 || constant(qualified) != 1) return 62;
+    return 42;
+}

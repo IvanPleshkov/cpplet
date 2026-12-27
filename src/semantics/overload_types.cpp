@@ -2195,6 +2195,11 @@ bool derives_from_spelled_base(const Declaration* derived, const Node& target,
         if (same_canonical_type(base_t, target, st.target_info())) return true;
         const Declaration* bd =
             class_decl_of_type(base_t, st, derived->owning_scope);
+        // `: std::ostringstream`: what an alias names is the class it stands for.
+        if (!bd || !bd->ast_node || bd->ast_node->kind != NodeKind::ClassDecl) {
+            if (const Declaration* made = class_instance_for_type(base_t, st, derived->owning_scope,
+                                                                  st.instance_registry())) bd = made;
+        }
         if (bd && derives_from_spelled_base(bd, target, st, depth + 1, seen)) {
             return true;
         }

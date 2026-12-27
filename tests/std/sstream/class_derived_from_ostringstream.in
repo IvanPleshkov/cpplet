@@ -1,0 +1,27 @@
+// A class of the program that derives from `std::ostringstream`: each `<<` takes the function that a
+// plain stream takes, on a variable and on a temporary, whose `<<` gives `Line&&` ([ostream.rvalue]).
+#include <sstream>
+#include <string>
+
+static std::string written;
+struct Line : std::ostringstream {
+    ~Line() { written += str(); written += '\n'; }
+};
+
+int main() {
+    {
+        Line line;
+        line << 'c';
+        if (line.str() != "c") return 50;
+        line << "text" << ' ' << 7 << std::string("s");
+        if (line.str() != "ctext 7s") return 51;
+    }
+    if (written != "ctext 7s\n") return 52;
+    written.clear();
+    Line() << 1 << 'c';
+    if (written != "1c\n") return 53;
+    written.clear();
+    Line() << 'a' << 'b' << " = " << 2.5 << '!';
+    if (written != "ab = 2.5!\n") return 54;
+    return 42;
+}
