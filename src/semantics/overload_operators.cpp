@@ -355,7 +355,17 @@ static bool has_base_named_by_parameter(const Declaration& cls, int depth = 0) {
     if (!def || def->kind != NodeKind::ClassDecl) return false;
     const auto named_by_parameter = [](const Node& n, auto&& self) -> bool {
         if (n.kind == NodeKind::NameRef) return n.is_dependent;
-        if (n.kind == NodeKind::TemplateId) return !n.children.empty() && n.children[0] && self(*n.children[0], self);
+        // `Select<T>::type`, and an alias template that may stand for it.
+        if (n.kind == NodeKind::QualifiedName) return tree_has_dependent_name_ref(n);
+        if (n.kind == NodeKind::TemplateId) {
+            const Node* const head = n.children.empty() ? nullptr : n.children[0].get();
+            const Declaration* d = head ? head->resolved_decl : nullptr;
+            if (head && !d && head->kind == NodeKind::QualifiedName && head->children.back())
+                d = head->children.back()->resolved_decl;
+            return head && (self(*head, self)
+                            || (d && d->ast_node && d->ast_node->kind == NodeKind::UsingAliasDecl
+                                && tree_has_dependent_name_ref(n)));
+        }
         return (n.kind == NodeKind::BaseSpec || n.kind == NodeKind::PackExpansion || n.kind == NodeKind::BaseSpecList)
             && std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && self(*c, self); });
     };

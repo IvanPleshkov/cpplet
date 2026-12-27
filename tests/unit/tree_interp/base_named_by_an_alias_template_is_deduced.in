@@ -1,0 +1,44 @@
+// `template <class T> struct Log : stream_t<T>`, where the base is an alias template: a `Log<char>` is an
+// argument for `Os<char, T>&` ([temp.deduct.call]/4.3, [temp.alias]/2). The base was read as written, the
+// free `<<` for a `char` was no candidate, and the member that takes an `int` was called.
+template <class C> struct Traits {};
+template <class C, class T = Traits<C>> struct Os {
+    int last = 0;
+    Os& operator<<(int) { last = 1; return *this; }
+};
+template <class T> Os<char, T>& operator<<(Os<char, T>& o, char) { o.last = 2; return o; }
+template <class C, class T = Traits<C>> struct Oss : Os<C, T> {};
+template <class C> using stream_t = Oss<C>;
+template <class C> struct Select { using type = Oss<C>; };
+template <class C> using select_t = typename Select<C>::type;
+
+template <class T> struct Log : stream_t<T> {};
+template <class T> struct Member : Select<T>::type {};
+template <class T> struct Chosen : select_t<T> {};
+struct Plain : stream_t<char> {};
+struct Outer { using In = Oss<char>; struct Inner : In {}; };
+template <class T> struct Owner { using In = Oss<T>; struct Inner : In {}; };
+
+template <class C, class T> int parts(const Os<C, T>&) { return sizeof(C); }
+int parts(...) { return 0; }
+template <class S> int written() { S s; s << 'c'; int first = s.last; s << 5; return first * 10 + s.last; }
+
+int main() {
+    if (written<Log<char>>() != 21) return 50;
+    if (written<Member<char>>() != 21) return 51;
+    if (written<Chosen<char>>() != 21) return 52;
+    if (written<Plain>() != 21) return 53;
+    if (written<Outer::Inner>() != 21) return 54;
+    if (written<Owner<char>::Inner>() != 21) return 55;
+    Log<char> log;
+    log << 'c';
+    if (log.last != 2) return 56;
+    Chosen<char> chosen;
+    chosen << 'c' << 'd';
+    if (chosen.last != 2) return 57;
+    if (parts(log) != 1 || parts(chosen) != 1 || parts(Log<wchar_t>()) != sizeof(wchar_t)) return 58;
+    Log<wchar_t> wide;
+    wide << 'c';
+    if (wide.last != 1) return 59;
+    return 42;
+}

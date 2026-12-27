@@ -14996,9 +14996,18 @@ bool deduce_from_derived_base(
                 if (bs.children.empty() || !bs.children[0]) return;
                 const Node* bt = strip_wrappers_and_aliases(
                     bs.children[0].get(), st, inner, nullptr);
+                // `: base_t<T>`, an alias template.
+                for (int hop = 0; hop < 8 && bt && bt->kind == NodeKind::TemplateId; ++hop) {
+                    NodePtr named = try_reduce_alias_template_id(*bt, st);
+                    if (!named) break;
+                    walk_storage.push_back(std::move(named));
+                    bt = strip_wrappers_and_aliases(walk_storage.back().get(), st, inner, nullptr);
+                }
                 if (!bt) return;
                 const Declaration* bcls =
                     resolve_class_decl_for_type(bt, st, inner, nullptr);
+                if (!bcls && !walk_storage.empty() && bt->kind == NodeKind::TemplateId)
+                    bcls = class_instance_for_type(*bt, st, inner, st.instance_registry());
                 if (bt->kind == NodeKind::TemplateId && !bt->children.empty()
                     && bt->children[0]
                     && class_template_primary(*bt->children[0]) == p_prim) {
@@ -15052,6 +15061,7 @@ bool deduce_from_derived_base(
     mapping = std::move(hit_mapping);
     if (pack_mapping) *pack_mapping = std::move(hit_pack);
     for (auto& n : hit_storage) owned_storage.push_back(std::move(n));
+    for (auto& n : walk_storage) owned_storage.push_back(std::move(n));
     return true;
 }
 
