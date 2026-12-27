@@ -1079,6 +1079,8 @@ struct SatisfactionCache {
     std::unordered_map<std::string, std::unique_ptr<Node>> questions;   // `expression_well_formed`
     struct KeptRefusal { bool refused = false, waits = false; std::size_t instances = 0; };
     std::unordered_map<std::string, KeptRefusal> refusals;   // `kept_refusal`
+    struct Associated { ConstraintResult result; std::size_t instances = 0; };
+    std::unordered_map<std::string, Associated> associated;   // `evaluate_associated_constraints`
 };
 
 SatisfactionCache& satisfaction_cache() {
@@ -5685,16 +5687,59 @@ void note_cut_evaluation() {
 }
 long cut_evaluation_count() { return g_cut_evaluations; }
 
-ConstraintResult evaluate_associated_constraints(
-        const AssociatedConstraints& c, const SubstitutionMap& mapping,
-        const SubstitutionPackMap& pack_mapping, SymbolTable& st,
-        const Scope* scope) {
+namespace {
+ConstraintResult judge_associated_constraints(const AssociatedConstraints& c, const SubstitutionMap& mapping,
+                                              const SubstitutionPackMap& pack_mapping, SymbolTable& st, const Scope* scope) {
     if (c.head && c.trailing)
         return kleene_logical(*c.head, *c.trailing, /*is_and=*/true,
                               mapping, pack_mapping, st, scope);
     if (const Node* only = c.first())
         return evaluate_constraint(*only, mapping, pack_mapping, st, scope);
     return {true, nullptr, false};
+}
+}  // namespace
+
+// Every candidate of a call asks, and the operators of the library have the same candidates each time: an answer is kept
+// for the same constraints, the same arguments and the same place. It is stale when an instance is added, and gone with
+// the pass (`clear_satisfaction_cache`): within a pass nobody rewrites a constraint. What is undecided, waits for a class
+// or was cut short is not kept.
+ConstraintResult evaluate_associated_constraints(
+        const AssociatedConstraints& c, const SubstitutionMap& mapping,
+        const SubstitutionPackMap& pack_mapping, SymbolTable& st,
+        const Scope* scope) {
+    const auto judge = [&] { return judge_associated_constraints(c, mapping, pack_mapping, st, scope); };
+    if (!c.first()) return judge();
+    const auto written = [](const Node* n) { return n ? address(n) + ':' + std::to_string(n->serial) : std::string(); };
+    const std::string key = satisfaction_key(written(c.head) + '&' + written(c.trailing) + ':'
+                                                 + address(current_substitution_scope()), mapping, pack_mapping, scope);
+    if (key.empty()) return judge();
+    const auto instances = [&] { return st.instance_registry() ? st.instance_registry()->entries().size() : 0; };
+    const std::size_t before = instances();
+    const long cuts = g_cut_evaluations, waits = class_requests_waited_for(), guesses = undecided_alias_pick_count(),
+        nameless = nameless_requests();
+    const auto final_answer = [&](const ConstraintResult& r) {
+        return !r.undecided && cuts == g_cut_evaluations && waits == class_requests_waited_for()
+            && guesses == undecided_alias_pick_count() && nameless == nameless_requests() && before == instances();
+    };
+    auto& kept = satisfaction_cache(st).associated;
+    if (const auto hit = kept.find(key); hit != kept.end() && hit->second.instances == before) {
+        const ConstraintResult answer = hit->second.result;
+        static bool checking = false;   // the second judgement takes the kept answers inside it as they are
+        if (semantics::fold_maps_checked() && !checking) {
+            checking = true;
+            const ConstraintResult now = judge();
+            checking = false;
+            if (final_answer(now) && (now.satisfied != answer.satisfied || now.ill_formed != answer.ill_formed)) {
+                std::fprintf(stderr, "cpplet: CPPLET_DBG_FOLD_MAPS: the kept satisfaction %d of the constraint at %u:%u is stale\n",
+                             answer.satisfied, c.first()->start_loc.line, c.first()->start_loc.column);
+                std::abort();
+            }
+        }
+        return answer;
+    }
+    const ConstraintResult result = judge();
+    if (final_answer(result)) satisfaction_cache(st).associated[key] = {result, before};
+    return result;
 }
 
 namespace {
