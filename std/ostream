@@ -390,12 +390,12 @@ basic_ostream<char, Traits>& operator<<(basic_ostream<char, Traits>& os, const u
     return os << reinterpret_cast<const char*>(s);
 }
 
-// [ostream.rvalue]
-template<class CharT, class Traits, class T>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&& os, const T& v) {
+// [ostream.rvalue]: `(std::ostringstream() << x).str()`, the result is the stream itself.
+template<class Ostream, class T>
+    requires (!is_reference_v<Ostream> && derived_from<Ostream, ios_base> && requires(Ostream& os, const T& v) { os << v; })
+Ostream&& operator<<(Ostream&& os, const T& v) {
     os << v;
-    // `return os;` would name an xvalue ([expr.prim.id.unqual]/4, P2266).
-    return static_cast<basic_ostream<CharT, Traits>&>(os);
+    return static_cast<Ostream&&>(os);
 }
 
 // [ostream.formatted.print]: `print(ostream&, format_string<Args...>, Args&&...)`, `println` alike and

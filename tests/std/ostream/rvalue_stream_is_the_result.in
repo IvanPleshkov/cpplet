@@ -1,0 +1,26 @@
+// [ostream.rvalue]: `std::ostringstream() << x` is the stream itself, not its base: `.str()` is there.
+#include <iomanip>
+#include <sstream>
+#include <string>
+#include <type_traits>
+#include <utility>
+struct P {
+    std::string t;
+    friend std::ostream& operator<<(std::ostream& o, const P& p) { return o << '<' << p.t << '>'; }
+};
+template <class T> std::string text(const T& v) { return (std::ostringstream() << v).str(); }
+
+int main() {
+    if ((std::ostringstream() << "a" << 5).str() != "a5") return 50;
+    if ((std::ostringstream{} << P{"x"}).str() != "<x>") return 51;
+    if (text(std::string("s")) != "s" || text(-7) != "-7" || text('c') != "c") return 52;
+    std::ostringstream o;
+    o << std::setw(5) << (std::ostringstream() << P{"y"}).str() << 1;
+    if (o.str() != "  <y>1") return 53;
+    if ((std::move(o) << 2).str() != "  <y>12") return 54;
+    if (!std::is_same_v<decltype(std::ostringstream() << 1), std::ostringstream&&>) return 55;
+    if (!std::is_same_v<decltype(o << 1), std::ostream&>) return 56;
+    const std::string s = static_cast<std::ostringstream&&>(std::ostringstream() << std::hex << 255).str();
+    if (s != "ff") return 57;
+    return 42;
+}
