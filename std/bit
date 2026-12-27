@@ -22,13 +22,17 @@ constexpr To bit_cast(const From& from) noexcept { return __builtin_bit_cast(To,
 
 // https://en.cppreference.com/w/cpp/numeric/byteswap
 template<class T> constexpr T byteswap(T n) noexcept {
-    T result = 0;
-    constexpr int bits = numeric_limits<T>::digits;
-    for (int i = 0; i < bits; i += 8) {
-        T byte = (n >> i) & 0xFFu;
-        result = result | (byte << (bits - 8 - i));
+    // `digits` leaves the sign bit out, so the width is that of the bytes.
+    constexpr int bits = int(sizeof(T)) * 8;
+    if constexpr (bits == 8) {
+        return n;
+    } else {
+        using U = make_unsigned_t<T>;
+        U from = static_cast<U>(n), to = 0;
+        for (int i = 0; i < bits; i += 8)
+            to = static_cast<U>(to | (static_cast<U>((from >> i) & 0xFFu) << (bits - 8 - i)));
+        return static_cast<T>(to);
     }
-    return result;
 }
 
 // https://en.cppreference.com/w/cpp/numeric/countl_zero

@@ -1,0 +1,23 @@
+// [bit.byteswap] of signed types, of `bool` and of the character types: the
+// width was that of `digits`, one bit short.
+#include <bit>
+#include <cstdint>
+#include <limits>
+
+static_assert(std::byteswap(std::int16_t{0x0102}) == 0x0201);
+static_assert(std::byteswap(std::int32_t{0x01020304}) == 0x04030201);
+
+int main() {
+    std::int16_t s = 0x00ff;
+    if (std::byteswap(s) != std::int16_t(-256)) return 50;
+    s = -2;
+    if (std::byteswap(s) != std::int16_t(0xfeff)) return 51;
+    std::int32_t i = -559038737;   // 0xdeadbeef
+    if (std::byteswap(i) != std::int32_t(0xefbeaddeu)) return 52;
+    std::int64_t l = std::numeric_limits<std::int64_t>::min();
+    if (std::byteswap(l) != 0x80 || std::byteswap(std::int64_t{0x80}) != l) return 53;
+    if (std::byteswap(std::int8_t{-3}) != -3 || std::byteswap('a') != 'a' || !std::byteswap(true)) return 54;
+    if (std::byteswap(u'\u0102') != u'\u0201' || std::byteswap(char32_t{0x01020304}) != char32_t{0x04030201}) return 55;
+    if (std::byteswap(0x0102030405060708ull) != 0x0807060504030201ull) return 56;
+    return 42;
+}
