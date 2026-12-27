@@ -8442,13 +8442,15 @@ template<class F> void for_each_value_argument(const Node& template_decl, const 
         if (args[i] && params[i] && !params[i]->is_pack && params[i]->kind == NodeKind::TemplateNonTypeParam) visit(args[i]);
 }
 
-// `S<u>` over such a constant becomes `S<true>`; what the values replace goes to `replaced`.
-bool fold_args_naming_local_requirements(const Node& template_decl, const Node& tid, SymbolTable& st,
-                                         const Node* tu_root, std::vector<NodePtr>& replaced) {
+// `S<u>` over such a constant, and `S<C<T> ? 1 : 2>`, become `S<true>` and `S<1>` when the requirement
+// has a value; what the values replace goes to `replaced`.
+bool fold_args_asking_requirements(const Node& template_decl, const Node& tid, SymbolTable& st,
+                                   const Node* tu_root, std::vector<NodePtr>& replaced) {
     bool changed = false;
     for_each_value_argument(template_decl, tid, [&](NodePtr& a) {
-        const Node* const init = tu_root ? requirement_of_local_constant(*a) : nullptr;
-        NodePtr value = init ? deep_copy(*init) : nullptr;
+        if (!tu_root || template_arg_is_default_filled(*a)) return;
+        const Node* const init = requirement_of_local_constant(*a);
+        NodePtr value = init ? deep_copy(*init) : asks_a_requirement(*a) ? deep_copy(*a) : nullptr;
         if (!value || !fold_nttp_slot_to_value(value, st, tu_root)) return;
         a->live_ticket_.edited();
         std::swap(a, value);
@@ -15813,7 +15815,7 @@ int instantiate_all(SymbolTable& st,
         }
         // G1 — a non-type default just appended is a VALUE in the key.
         if (fold_default_filled_nttp_args(*req.template_decl, *request_id, st, registry.root_ast(), alias_expanded_storage)
-            | fold_args_naming_local_requirements(*req.template_decl, *request_id, st, registry.root_ast(), alias_expanded_storage)) {
+            | fold_args_asking_requirements(*req.template_decl, *request_id, st, registry.root_ast(), alias_expanded_storage)) {
             mapping.clear();
             pack_mapping.clear();
             if (!build_mapping(*req.template_decl, *request_id,
@@ -16179,7 +16181,7 @@ void drain_pending_instances(SymbolTable& st,
                             mapping, pack_mapping, st)) continue;
         // G1 — see the main queue loop above.
         if (fold_default_filled_nttp_args(*req.template_decl, *request_id, st, registry.root_ast(), alias_expanded_storage)
-            | fold_args_naming_local_requirements(*req.template_decl, *request_id, st, registry.root_ast(), alias_expanded_storage)) {
+            | fold_args_asking_requirements(*req.template_decl, *request_id, st, registry.root_ast(), alias_expanded_storage)) {
             mapping.clear();
             pack_mapping.clear();
             if (!build_mapping(*req.template_decl, *request_id,
@@ -16314,7 +16316,7 @@ void read_requested_class(const Node& template_id, SymbolTable& st, const Instan
     if (!build_mapping(*decl, *out.id, out.mapping, out.packs, st)) return;
     std::vector<NodePtr> replaced;
     if (fold_default_filled_nttp_args(*decl, *out.id, st, registry.root_ast(), replaced)
-        | fold_args_naming_local_requirements(*decl, *out.id, st, registry.root_ast(), replaced)) {
+        | fold_args_asking_requirements(*decl, *out.id, st, registry.root_ast(), replaced)) {
         out.mapping.clear();
         out.packs.clear();
         if (!build_mapping(*decl, *out.id, out.mapping, out.packs, st)) return;

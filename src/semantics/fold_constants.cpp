@@ -7833,9 +7833,14 @@ void reduce_bound_to_value(NodePtr& bound, SymbolTable& st) {
 // a concept-id takes (`array<int, Big<char> + 4>`, `Y<(C<int>) * 2>`):
 // only these are walked for a concept-id SUB-expression, never a type
 // argument (a type-constraint `C<int> auto` names a concept too).
+// So is a conversion (`kind K = kind(sized<S, I>)`, `static_cast<kind>(…)`).
 bool is_operator_expression(const Node& n) {
+    if (n.kind == NodeKind::CallExpr) {
+        const Declaration* const to = n.children.empty() || !n.children[0] ? nullptr : n.children[0]->resolved_decl;
+        return to && (to->kind == DeclKind::Type || to->kind == DeclKind::TypeAlias);
+    }
     return n.kind == NodeKind::BinaryOp || n.kind == NodeKind::UnaryOp || n.kind == NodeKind::TernaryExpr
-           || n.kind == NodeKind::ParenExpr || n.kind == NodeKind::CastExpr;
+           || n.kind == NodeKind::ParenExpr || n.kind == NodeKind::CastExpr || n.kind == NodeKind::NamedCast;
 }
 
 // `Bo<noexcept(m())>` in a class template may mean another `m` in each instance, though no name in it

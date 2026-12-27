@@ -1,0 +1,58 @@
+// A concept-id inside a conversion or a conditional argument is `true` or `false` there: in a default
+// argument (`kind K = kind(sized<S, I>)`), in a written one and in a deduction guide.
+template<class S, class I> concept sized = requires(const S& s, const I& i) { s - i; };
+template<class T> concept large = sizeof(T) > 8;
+enum class kind : bool { unsized, measured };
+
+struct Step {
+    int n;
+    friend bool operator==(Step a, Step b) { return a.n == b.n; }
+};
+struct Wide { long a[4]; int begin() const { return 1; } };
+struct Slim { char a; int begin() const { return 2; } };
+
+template<class I, class S = I, kind K = kind(::sized<S, I>)> struct Sub {
+    static constexpr bool stores = K == kind::measured && !::sized<S, I>;
+    I b;
+    S e;
+    int n = 0;
+    constexpr Sub(I i, S s) requires (!stores) : b(i), e(s) {}
+    constexpr Sub(I i, S s, int n) requires (K == kind::measured) : b(i), e(s), n(n) {}
+    constexpr int size() const requires (K == kind::measured) {
+        if constexpr (stores) return n;
+        else return e - b;
+    }
+};
+template<class I, class S> Sub(I, S) -> Sub<I, S>;
+template<class I, class S> Sub(I, S, unsigned long) -> Sub<I, S, kind::measured>;
+
+template<class T, kind K = static_cast<kind>(large<T>)> struct Cast { static constexpr kind k = K; };
+template<class T, kind K> struct Q {
+    template<class U> Q(U&&) {}
+    static constexpr kind k = K;
+};
+template<class T> Q(T&&) -> Q<int, large<T> ? kind::measured : kind::unsized>;
+template<class T> int written() {
+    return (Q<T, static_cast<kind>(large<T>)>(0).k == kind::measured) + 2 * (Q<T, large<T> ? kind::unsized : kind::measured>(0).k == kind::measured);
+}
+
+int main() {
+    int a[4];
+    Sub s(a, a + 4);
+    if (s.size() != 4) return 50;
+    Sub t(Step{0}, Step{2});
+    if (t.n != 0) return 51;
+    Sub<Step> u(Step{0}, Step{2});
+    if (!(u.e == Step{2})) return 52;
+    Sub w(Step{0}, Step{3}, 3ul);
+    if (w.size() != 3) return 53;
+    if (Cast<Wide>::k != kind::measured) return 54;
+    if (Cast<Slim>::k != kind::unsized) return 55;
+    Q wide(Wide{});
+    if (wide.k != kind::measured) return 56;
+    Q slim(Slim{});
+    if (slim.k != kind::unsized) return 57;
+    if (written<Wide>() != 1) return 58;
+    if (written<Slim>() != 2) return 59;
+    return 42;
+}
