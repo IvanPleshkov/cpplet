@@ -3,7 +3,7 @@
 // https://en.cppreference.com/w/cpp/header/typeinfo
 
 #include "cstddef"
-#include "exception"
+#include "__exception_ptr"
 
 namespace std {
 

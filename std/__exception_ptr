@@ -1,0 +1,161 @@
+#pragma once
+
+// Internal: <exception> without the nested exceptions, for the headers that need `std::exception` or
+// `terminate` only. It includes no <type_traits>: tools/target-corpus-oracle.sh compiles <new> and
+// <typeinfo> with g++ and clang++, which do not know the intrinsics of that header.
+
+#include "cstddef"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/error/exception
+class exception {
+public:
+    exception() noexcept = default;
+    exception(const exception&) noexcept = default;
+    exception& operator=(const exception&) noexcept = default;
+    virtual ~exception() = default;
+    // https://en.cppreference.com/w/cpp/error/exception/what
+    virtual const char* what() const noexcept { return "exception"; }
+};
+
+// https://en.cppreference.com/w/cpp/error/bad_exception
+class bad_exception : public exception {
+public:
+    bad_exception() noexcept {}
+    const char* what() const noexcept override { return "bad_exception"; }
+};
+
+// Interpreter primitives backing the exception-propagation library.
+// Each is an ordinary call in the IR — the backend recognises it by
+// name — so nothing here depends on the CPS interpreter's private
+// unwind machinery.
+extern "C" int  __cpplet_uncaught_exceptions();
+extern "C" long __cpplet_current_exception();
+extern "C" void __cpplet_rethrow_exception(long __h);
+extern "C" void __cpplet_terminate();
+// #1149 — the exception object is refcounted: the handler activation
+// holding it and every live `exception_ptr` count as one holder each,
+// and the object is destroyed ([except.throw]/4) when the last of them
+// lets go. These two are how an `exception_ptr` says so; a null handle
+// (0) is a no-op in both.
+extern "C" void __cpplet_exception_ptr_addref(long __h);
+extern "C" void __cpplet_exception_ptr_release(long __h);
+
+// https://en.cppreference.com/w/cpp/error/terminate_handler
+using terminate_handler = void(*)();
+
+terminate_handler __terminate_handler = nullptr;
+
+// https://en.cppreference.com/w/cpp/error/get_terminate
+terminate_handler get_terminate() noexcept { return __terminate_handler; }
+// https://en.cppreference.com/w/cpp/error/set_terminate
+terminate_handler set_terminate(terminate_handler f) noexcept {
+    terminate_handler prev = __terminate_handler;
+    __terminate_handler = f;
+    return prev;
+}
+// https://en.cppreference.com/w/cpp/error/terminate
+// [except.terminate]/2: the current handler runs, and if it returns
+// the program still ends abnormally.
+[[noreturn]] void terminate() noexcept {
+    if (__terminate_handler != nullptr) __terminate_handler();
+    __cpplet_terminate();
+}
+
+// https://en.cppreference.com/w/cpp/error/uncaught_exceptions
+// [except.uncaught]/1: the number of exceptions that have been thrown
+// and whose handler has not yet been entered. The interpreter keeps
+// that count; a rethrow makes its exception uncaught again.
+int uncaught_exceptions() noexcept { return __cpplet_uncaught_exceptions(); }
+
+// https://en.cppreference.com/w/cpp/error/exception_ptr
+// The handle is a 1-based index into the interpreter's captured-
+// exception table (0 == null); copies share it. The captured entry
+// refers to the exception OBJECT and keeps its dynamic type, so
+// rethrowing through it matches handlers exactly as the original throw
+// did.
+//
+// #1149 — every live copy is one holder of that object: the
+// constructor from a handle ADOPTS the reference `current_exception()`
+// took, the copy constructor and copy assignment take one more, and
+// the destructor drops one. The object is destroyed when the last
+// holder — this class or the handler activation — lets go, which is
+// what makes `p = current_exception();` outliving its handler keep the
+// exception alive and then free it exactly once.
+class exception_ptr {
+    long __h;
+public:
+    exception_ptr() noexcept : __h(0) {}
+    exception_ptr(nullptr_t) noexcept : __h(0) {}
+    explicit exception_ptr(long h) noexcept : __h(h) {}
+    exception_ptr(const exception_ptr& o) noexcept : __h(o.__h) {
+        __cpplet_exception_ptr_addref(__h);
+    }
+    exception_ptr& operator=(const exception_ptr& o) noexcept {
+        // Addref FIRST: self-assignment, and assignment of another
+        // handle on the same object, must not drop the last reference
+        // before taking the new one.
+        __cpplet_exception_ptr_addref(o.__h);
+        __cpplet_exception_ptr_release(__h);
+        __h = o.__h;
+        return *this;
+    }
+    // [propagation]/2 — an `exception_ptr` is nullable: `p = nullptr;`
+    // makes it the null value. Spelled as its own overload rather than
+    // left to the `nullptr_t` constructor + copy assignment, so it
+    // drops this handle's reference directly instead of round-tripping
+    // through a temporary (and an addref/release pair on the null
+    // handle). #1157.
+    exception_ptr& operator=(nullptr_t) noexcept {
+        __cpplet_exception_ptr_release(__h);
+        __h = 0;
+        return *this;
+    }
+    ~exception_ptr() { __cpplet_exception_ptr_release(__h); }
+    explicit operator bool() const noexcept { return __h != 0; }
+    long __handle() const noexcept { return __h; }
+    friend bool operator==(const exception_ptr& a, const exception_ptr& b) noexcept {
+        return a.__h == b.__h;
+    }
+    // [propagation]/2 — comparable with the null pointer constant.
+    // Exact matches, so `p == nullptr` no longer builds a temporary.
+    friend bool operator==(const exception_ptr& a, nullptr_t) noexcept {
+        return a.__h == 0;
+    }
+    friend bool operator==(nullptr_t, const exception_ptr& a) noexcept {
+        return a.__h == 0;
+    }
+    friend bool operator!=(const exception_ptr& a, nullptr_t) noexcept {
+        return a.__h != 0;
+    }
+    friend bool operator!=(nullptr_t, const exception_ptr& a) noexcept {
+        return a.__h != 0;
+    }
+};
+
+// https://en.cppreference.com/w/cpp/error/current_exception
+// Null outside a handler; otherwise a handle on the exception being
+// handled, valid after the handler exits.
+exception_ptr current_exception() noexcept {
+    return exception_ptr(__cpplet_current_exception());
+}
+// https://en.cppreference.com/w/cpp/error/rethrow_exception
+[[noreturn]] void rethrow_exception(exception_ptr p) {
+    __cpplet_rethrow_exception(p.__handle());
+    // Unreachable: the call above re-raises. Keeps the [[noreturn]]
+    // contract honest for any reader (and any future validator).
+    __cpplet_terminate();
+}
+// https://en.cppreference.com/w/cpp/error/make_exception_ptr
+// The standard's own suggested implementation: throw and immediately
+// capture, so the object goes through the real throw path.
+template<class E> exception_ptr make_exception_ptr(E e) noexcept {
+    try {
+        throw e;
+    } catch (...) {
+        return current_exception();
+    }
+}
+
+}  // namespace std

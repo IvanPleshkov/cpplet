@@ -127,6 +127,9 @@ for triple in $triples; do
     grep -v -E '^#define (__cpplet__|__STDCPP_B?FLOAT[0-9]+_T__) ' "$tmp/all-$triple.h" \
         | sed -E 's/^#define ([A-Za-z_][A-Za-z0-9_]*)(.*)$/#ifndef \1\n#define \1\2\n#endif/' \
         >"$tmp/cpplet-$triple.h"
+    # The one intrinsic that a header the corpus includes calls outside of a template
+    # and cannot declare itself: `va_start` of std/cstdarg.
+    echo 'void* __cpplet_va_area();' >>"$tmp/cpplet-$triple.h"
 done
 # The hosted leg of each triple: its g++ (tools/target-oracles.txt) with
 # the triple's C library and libstdc++. In CI it is REQUIRED (the workflow
