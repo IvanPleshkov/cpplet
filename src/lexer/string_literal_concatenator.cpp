@@ -4,7 +4,9 @@
 
 #include "lexer/utf8_codec.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <iterator>
 
 namespace {
 
@@ -72,11 +74,35 @@ StringLiteralConcatenator::StringLiteralConcatenator(
     const target::TargetInfo& ti)
     : diagnostics_(diagnostics), file_path_(file_path), ti_(ti) {}
 
+namespace {
+// GNU: `__extension__` stands before a declaration or an operand and says nothing about it. Where none
+// can stand (`int __extension__ x;`) or none follows it stays, and is an error.
+bool is_extension_word(const PreprocessedToken& token, const PreprocessedToken* next,
+                       const std::vector<PreprocessedToken>& before) {
+    if (token.kind != PreprocessedTokenKind::Identifier || token.lexeme != "__extension__") return false;
+    static constexpr std::string_view kEnds[] = {";", ",", ")", "]", "}", ":", "?", "=", "."};
+    if (!next || next->kind == PreprocessedTokenKind::EndOfFile
+        || (next->kind == PreprocessedTokenKind::Punctuator
+            && std::find(std::begin(kEnds), std::end(kEnds), next->lexeme) != std::end(kEnds))) return false;
+    if (before.empty() || before.back().kind == PreprocessedTokenKind::Punctuator) return true;
+    if (before.back().kind == PreprocessedTokenKind::StringLiteral)
+        return before.size() > 1 && before[before.size() - 2].lexeme == "extern";
+    static constexpr std::string_view kBeforeAnOperand[] = {
+        "return", "else", "do", "case", "throw", "delete", "sizeof", "co_return", "co_yield", "co_await",
+        "and", "or", "not", "compl", "bitand", "bitor", "xor",
+    };
+    return std::find(std::begin(kBeforeAnOperand), std::end(kBeforeAnOperand), before.back().lexeme)
+        != std::end(kBeforeAnOperand);
+}
+}  // namespace
+
 std::vector<PreprocessedToken> StringLiteralConcatenator::run(
     const std::vector<PreprocessedToken>& input) {
     std::vector<PreprocessedToken> out;
     out.reserve(input.size());
-    for (const PreprocessedToken& token : input) {
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const PreprocessedToken& token = input[i];
+        if (is_extension_word(token, i + 1 < input.size() ? &input[i + 1] : nullptr, out)) continue;
         if (token.kind == PreprocessedTokenKind::StringLiteral
             && !out.empty()
             && out.back().kind == PreprocessedTokenKind::StringLiteral) {

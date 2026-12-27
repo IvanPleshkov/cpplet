@@ -13,6 +13,7 @@
 // Operates on lexemes shaped as `prefix + " + content + "` (i.e. the form
 // preserved through phase 5). The first literal of a run keeps its prefix and
 // location; the contents of the rest are appended inside its quotes.
+// GNU's `__extension__` ends here too: no later phase sees it.
 class StringLiteralConcatenator {
 public:
     // `ti`: the compilation's target — the code unit of each prefix (D12,

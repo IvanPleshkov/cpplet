@@ -1,0 +1,43 @@
+// GNU's `__extension__` says nothing about what follows it: a declaration, a member, an operand.
+__extension__ typedef long long wide;
+__extension__ typedef unsigned long long uwide;
+__extension__ __extension__ typedef short narrow;
+extern "C" __extension__ typedef int (*callback)(int);
+__extension__ extern int later;
+__extension__ enum { four = 4 };
+namespace n { __extension__ using U = int; }
+
+#define WORD(x) #x
+struct Value {
+    __extension__ union {
+        int i;
+        float f;
+    };
+    __extension__ struct { int low, high; };
+    __extension__ long long big;
+    int kind;
+};
+
+template <class T> T twice(T t) { __extension__ T u = t; return __extension__ (u + t); }
+int next(int k) { return __extension__ k + 1; }
+
+int main() {
+    __extension__ wide a = 40;
+    if (a + 2 != 42 || sizeof(uwide) != 8 || sizeof(narrow) != sizeof(short)) return 50;
+    Value v{};
+    v.i = 7; v.low = 1; v.high = 2; v.big = 1LL << 40;
+    if (v.i != 7 || v.low + v.high != 3 || v.big >> 40 != 1) return 51;
+    if (twice(4) != 8 || later != 3 || four != 4) return 52;
+    callback c = next;
+    if (c(1) != 2) return 53;
+    n::U k = 1;
+    if (k == 1) __extension__ k++;
+    if (k != 2) return 54;
+    k = __extension__ __extension__ 5 * (__extension__ 2);
+    if (k != 10 || -__extension__ k != -10) return 55;
+    if (sizeof __extension__ k != sizeof(int)) return 56;
+    if (next(__extension__ 3) != 4) return 57;
+    if (sizeof(WORD(__extension__)) != 14) return 58;   // the preprocessor keeps the word
+    return 42;
+}
+int later = 3;
