@@ -5171,6 +5171,19 @@ NodePtr infer_decltype_type(const Node& decltype_expr, SymbolTable& st, const Sc
     const long cuts = cut_evaluation_count(), waits = class_requests_waited_for();
     const long guesses = undecided_alias_pick_count();
     NodePtr type = decltype_type_now(decltype_expr, st, scope, registry);
+    // The `operator*` of an adaptor's iterator returns `decltype(*it)` for the iterator `it` below: it is no answer
+    // to this very question, as a pin left in the class of that operator says.
+    if (type && type->kind == NodeKind::ReferenceType && type->children.size() == 1 && type->children[0]
+        && type->children[0]->kind == NodeKind::DecltypeExpr) {
+        std::string asked, answered;
+        append_node_shape(decltype_expr, asked);
+        append_node_shape(*type->children[0], answered);
+        if (asked == answered) {
+            const NodePtr unpinned = deep_copy(decltype_expr);
+            unpinned->children[0]->resolved_decl = nullptr;
+            type = decltype_type_now(*unpinned, st, scope, registry);
+        }
+    }
     // `tuple_element_t<0, tuple<S&>>&`, what `std::get<0>(t)` returns, is `S&`.
     if (type && type->kind == NodeKind::ReferenceType)
         if (NodePtr collapsed = collapsed_reference_argument(*type, st, scope)) type = std::move(collapsed);
