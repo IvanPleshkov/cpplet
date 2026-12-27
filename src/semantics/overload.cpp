@@ -9781,6 +9781,33 @@ InjectedName injected_name_at(const Scope* scope) {
     return InjectedName::No;
 }
 
+// A value whatever its names turn out to be: `(int)X<T>::value`, `v<T> * 2`, `!v<T>`, `int(v<T> + 1)`,
+// `int{v<T>}`, `X<T>::enumerator`. Not `A(B)`, a function type where `A` and `B` are types ([temp.arg]/2).
+static bool is_never_a_type(const Node& arg) {
+    const Node& e = *ast_helpers::peel_parens(&arg);
+    switch (e.kind) {
+        case NodeKind::IntegerLit: case NodeKind::BoolLit: case NodeKind::FloatLit: case NodeKind::CharLit:
+        case NodeKind::CastExpr: case NodeKind::NamedCast: case NodeKind::TernaryExpr:
+            return true;
+        case NodeKind::BinaryOp:   // `A<B>` of a name nothing declares may have been read as one
+            return e.punct_id != PunctuatorId::Less && e.punct_id != PunctuatorId::Greater;
+        case NodeKind::UnaryOp:
+            return e.punct_id == PunctuatorId::Minus || e.punct_id == PunctuatorId::Plus
+                || e.punct_id == PunctuatorId::LogicalNot || e.punct_id == PunctuatorId::Tilde;
+        case NodeKind::CallExpr:
+            if (e.children.size() != 2 || !e.children[0] || !e.children[1]) return false;
+            return e.children[1]->kind == NodeKind::InitList
+                || (e.children[0]->kind == NodeKind::BuiltinType && e.children[1]->children.size() == 1
+                    && e.children[1]->children[0] && is_never_a_type(*e.children[1]->children[0]));
+        default: {
+            const Declaration* d = e.resolved_decl;
+            if (!d && e.kind == NodeKind::QualifiedName && !e.children.empty() && e.children.back())
+                d = e.children.back()->resolved_decl;
+            return semantics::names_a_variable(e) || (d && d->kind == DeclKind::Enumerator);
+        }
+    }
+}
+
 ExplicitArgFit explicit_template_arg_fit(const Node& tp, const Node& arg,
                                          InjectedName injected,
                                          const target::TargetInfo& ti) {
@@ -9827,14 +9854,7 @@ ExplicitArgFit explicit_template_arg_fit(const Node& tp, const Node& arg,
     // Kind check: type slot wants a type-shaped node;
     // value slot wants an integer-literal-shaped node.
     if (tp_is_type) {
-        if (arg.kind == NodeKind::IntegerLit
-            || arg.kind == NodeKind::BoolLit
-            || arg.kind == NodeKind::FloatLit
-            || arg.kind == NodeKind::CharLit
-            || semantics::names_a_variable(arg)) {
-            return ExplicitArgFit::Misfits;
-        }
-        return ExplicitArgFit::Fits;
+        return is_never_a_type(arg) ? ExplicitArgFit::Misfits : ExplicitArgFit::Fits;
     }
     // [temp.arg.nontype]/3 — a reference parameter binds an object, never
     // the temporary a literal would need (#2698).

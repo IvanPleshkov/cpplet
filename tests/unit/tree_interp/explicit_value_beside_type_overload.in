@@ -1,0 +1,45 @@
+// An explicit template argument that is an operation on a value of a
+// partial specialization is no type: `gt<v<B> * 2>(u)` calls the overload
+// with the value parameter where another one takes a type in its place.
+template<int N> struct Ph {};
+template<class T> struct isp { static constexpr int value = 0; static constexpr int f() { return 0; } enum { en = 0 }; };
+template<int N> struct isp<Ph<N>> { static constexpr int value = N; static constexpr int f() { return N; } enum { en = N }; };
+template<class T> constexpr int v = isp<T>::value;
+template<class U> struct tup { int e[5]; };
+template<unsigned long I, class U> int gt(tup<U>& t) { return t.e[I]; }
+template<class T, class U> int gt(tup<U>&) { return 7; }
+struct A {}; struct B1 {};
+
+template<class B, class U> struct bound {
+    static int casts(tup<U>& u) {
+        if (gt<(int)isp<B>::value>(u) != 42) return 50;
+        if (gt<static_cast<int>(isp<B>::value)>(u) != 42) return 51;
+        if (gt<int(isp<B>::value)>(u) != 42) return 52;
+        if (gt<int{v<B>}>(u) != 42) return 53;
+        if (gt<isp<B>::en>(u) != 42) return 54;
+        if (gt<(isp<B>::value)>(u) != 42 || gt<v<B>>(u) != 42 || gt<(v<B>)>(u) != 42) return 55;
+        return 0;
+    }
+    static int operations(tup<U>& u) {
+        if (gt<v<B> - 1>(u) != 11 || gt<v<B> * 2>(u) != 14 || gt<(v<B> & 3)>(u) != 42) return 56;
+        if (gt<!v<B>>(u) != 10 || gt<-(-v<B>)>(u) != 42 || gt<~~v<B>>(u) != 42 || gt<+v<B>>(u) != 42) return 57;
+        if (gt<v<B> == 2 ? 3 : 4>(u) != 13 || gt<v<B> == 2>(u) != 11 || gt<(v<B> > 1 && v<B> < 3)>(u) != 11) return 58;
+        if (gt<sizeof(char[v<B>])>(u) != 42 || gt<isp<B>::f()>(u) != 42 || gt<(v<B> << 1)>(u) != 14) return 59;
+        return 0;
+    }
+    // [temp.arg]/2: what may be a type is one.
+    static int types(tup<U>& u) {
+        if (gt<B>(u) != 7 || gt<B*>(u) != 7 || gt<const B&>(u) != 7 || gt<B&&>(u) != 7 || gt<isp<B>>(u) != 7) return 60;
+        if (gt<int()>(u) != 7 || gt<int(B)>(u) != 7 || gt<A(B1)>(u) != 7 || gt<A(B)>(u) != 7 || gt<B(A, int)>(u) != 7) return 61;
+        if (gt<int(*)(B)>(u) != 7 || gt<int B::*>(u) != 7 || gt<B[2]>(u) != 7 || gt<decltype(v<B> + 1)>(u) != 7) return 62;
+        return 0;
+    }
+};
+
+int main() {
+    tup<int> t{{10, 11, 42, 13, 14}};
+    if (int r = bound<Ph<2>, int>::casts(t)) return r;
+    if (int r = bound<Ph<2>, int>::operations(t)) return r;
+    if (int r = bound<Ph<2>, int>::types(t)) return r;
+    return 42;
+}
