@@ -680,6 +680,14 @@ NodePtr walk(const Node& subtree,
     // ONE predicate — does this pin stay inside its own template? — and
     // ONE switch saying which kinds are worth carrying when it does.
     const Declaration* rd = subtree.resolved_decl;
+    // `ranges::end(x)` that chose an `operator()`: the copy chooses again, and what it calls is still
+    // the object that the last name is.
+    if (subtree.kind == NodeKind::QualifiedName && rd && rd->kind == DeclKind::Function && rd->name == "operator()"
+        && !subtree.children.empty() && subtree.children.back()
+        && subtree.children.back()->kind == NodeKind::NameRef && subtree.children.back()->resolved_decl
+        && subtree.children.back()->resolved_decl->kind == DeclKind::Variable) {
+        rd = subtree.children.back()->resolved_decl;
+    }
     const bool pin_survives_boundary =
         rd && !rd->is_dependent && !scope_inside_template(rd->owning_scope);
     if (pin_survives_boundary) {
@@ -689,7 +697,7 @@ NodePtr walk(const Node& subtree,
             case DeclKind::Namespace:
             case DeclKind::Concept:
             case DeclKind::Enumerator:
-                out->resolved_decl = subtree.resolved_decl;
+                out->resolved_decl = rd;
                 break;
             case DeclKind::Variable:
                 // Namespace-scope inline-constexpr variables —
@@ -735,7 +743,7 @@ NodePtr walk(const Node& subtree,
                 // carrying the pin is strictly better than dropping
                 // it, at namespace, class (static data member) and
                 // block scope alike.
-                out->resolved_decl = subtree.resolved_decl;
+                out->resolved_decl = rd;
                 break;
             case DeclKind::Function:
                 // A namespace function's name retains the ordinary-lookup

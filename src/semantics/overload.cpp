@@ -18094,6 +18094,13 @@ void resolve_callee(SymbolTable& st,
     // overload case.
     if (picked) {
         callee.resolved_decl = picked;
+        // `ranges::end(x)`: the last name stays the object, see below.
+        if (went_callable_object && callee.kind == NodeKind::QualifiedName && callee.resolved_decl
+            && callee.resolved_decl->kind == DeclKind::Variable && !callee.children.empty()
+            && callee.children.back() && callee.children.back()->kind == NodeKind::NameRef
+            && !callee.children.back()->resolved_decl) {
+            callee.children.back()->resolved_decl = callee.resolved_decl;
+        }
         // For TemplateId callees, also pin `resolved_decl` on the
         // inner NameRef — `lower_call_expr` reads it from there to
         // keep the `callee.kind == NameRef` fast path uniform.

@@ -2576,7 +2576,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                         == ScopeKind::Global)
                 && !nm.empty()
                 && !has_plain_call_operator(callee);
-            if (is_cpo_object) {
+            // A string literal is an array, whatever type it is given here.
+            if (is_cpo_object && e.children[1]->children[0]->kind != NodeKind::StringLit) {
                 NodePtr arg_ty =
                     infer_operand_type(*e.children[1]->children[0], st, eval_scope);
                 if (!arg_ty
