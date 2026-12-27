@@ -21,7 +21,7 @@ struct Scope;
 struct Declaration;
 
 // #682 — point-of-declaration filtering of an UNQUALIFIED call's
-// function set (overload.cpp, where the full contract is written):
+// function set (overload_candidates.cpp, where the full contract is written):
 // a namespace-scope candidate declared after `call_site` is dropped
 // when an earlier one is visible (a late DEFINITION of an earlier-
 // declared function is kept). The picker and validate_ambiguous_calls
@@ -41,8 +41,8 @@ void drop_declarations_after(std::vector<const Declaration*>& functions,
 
 // Overload resolution — the "pin a declaration, instantiate what the
 // pin needs" half of `run_pipeline`'s resolve cascade. Subsystem map:
-// docs/maps/resolve.md (read it before opening overload.cpp, ~5k
-// lines).
+// docs/maps/resolve.md (read it before opening overload.cpp or one of
+// the overload_*.cpp files; it says what is in which).
 //
 // The pass post-order-walks the AST and dispatches by node shape;
 // each shape assembles its OWN candidate list (there is no shared
@@ -180,7 +180,7 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
 // elsewhere are ONE type here and two there. Hoisted to this header by
 // #1495 for `infer_type`'s conditional arm.
 //
-// H3 root 1 — widened past the named shapes by STRUCTURE (overload.cpp
+// H3 root 1 — widened past the named shapes by STRUCTURE (overload_types.cpp
 // `same_type_by_structure`): wrappers compared level by level, aliases
 // peeled at every position, named leaves by declaration identity. It
 // only ever confirms.
@@ -805,7 +805,7 @@ VariantFunSelection variant_fun_select(const Node& source,
 // unique winner supplies its declaration and second standard rank. A
 // conversion-template winner additionally supplies its substituted return
 // type and canonical argument identity; primary identity alone is insufficient.
-// Ranking-only viability does not produce this metadata. overload.cpp.
+// Ranking-only viability does not produce this metadata. overload_selection.cpp.
 bool user_conversion_exists(const Node& from_type,
                             const Declaration* from_cls,
                             const Node& to_type,
@@ -1177,7 +1177,7 @@ bool function_template_signature_prunes(const Node& template_decl,
 
 // Punctuator -> operator-function name (`PlusPlus` -> "operator++");
 // empty for a punctuator that names no overloadable operator. The ONE
-// spelling the operator resolver uses (overload.cpp); w118 r4 (#2136)
+// spelling the operator resolver uses (overload_operators.cpp); w118 r4 (#2136)
 // shares it with deduce.cpp's unevaluated operator arm.
 enum class PunctuatorId;
 std::string_view op_name_for_punct(PunctuatorId p);
