@@ -359,9 +359,30 @@ struct ExcObject {
     GuestAddr at;
     TypePtr type = nullptr;     // its dynamic type
     long refs = 0;              // holders: activations + unwind + exception_ptrs
-    long handle = 0;            // 1-based `exc().captured` slot, 0 = none
+    long handle = 0;            // 1-based `ExcObjects::captured` slot, 0 = none
     // (The temporary a `catch (B* const& e)` binds is the HANDLER's, not
     // the object's: #2300 T7d-4 review r1 S2, `KPopException`.)
+};
+
+// The exception objects of the program: another thread may hold one, or
+// rethrow it, through a `std::exception_ptr`.
+struct ExcObjects {
+    // #1149/#1155 — the exception objects alive; the record and its
+    // refcount contract live at file scope (`ExcObject`). Stable
+    // addresses (a `catch (S& r)` binds the object's address), so
+    // the slots are `unique_ptr`s and a released one is NULLED and
+    // reused rather than erased — `i_loop`'s 2500 throws must not
+    // grow this vector by 2500 entries.
+    std::vector<std::unique_ptr<ExcObject>> objects;
+    std::vector<std::size_t> free_objects;
+    // `std::exception_ptr` backing store: a handle is a 1-based
+    // index into this vector (0 == null) and names an `ExcObject`
+    // the ptr holds a REFERENCE on. A slot whose last reference died
+    // is nulled and reused. The guest side is std/exception's
+    // `exception_ptr`, whose copy constructor / assignment /
+    // destructor call `__cpplet_exception_ptr_addref` / `_release`.
+    std::vector<ExcObject*> captured;
+    std::vector<std::size_t> free_captured;
 };
 
 // One entry on the unified control stack: either a continuation to run, or
@@ -467,6 +488,7 @@ struct HostHandle {
 // nested — points at one of these; nested machines see the same globals,
 // heap, and string pool as the top-level run.
 struct Shared {
+    ExcObjects exceptions;
     // #2582 — std::terminate has been entered (`Machine::terminate_now`):
     // a terminate inside the terminate handler does not call it again.
     bool terminating = false;
@@ -1442,14 +1464,6 @@ private:
     // exception, and the object of an exception escaping it outlives it
     // (`propagate_nested_throw`).
     struct ExcState {
-        // #1149/#1155 — the exception objects alive; the record and its
-        // refcount contract live at file scope (`ExcObject`). Stable
-        // addresses (a `catch (S& r)` binds the object's address), so
-        // the slots are `unique_ptr`s and a released one is NULLED and
-        // reused rather than erased — `i_loop`'s 2500 throws must not
-        // grow this vector by 2500 entries.
-        std::vector<std::unique_ptr<ExcObject>> objects;
-        std::vector<std::size_t> free_objects;
         // The exception objects being HANDLED, innermost activation
         // last. A rethrow chain repeats the SAME pointer, once per
         // activation holding it ([except.throw]/4) — the object outlives
@@ -1465,14 +1479,6 @@ private:
         // of `active`, which counts the opposite population (the
         // exceptions currently BEING HANDLED, for `throw;`).
         int uncaught = 0;
-        // `std::exception_ptr` backing store: a handle is a 1-based
-        // index into this vector (0 == null) and names an `ExcObject`
-        // the ptr holds a REFERENCE on. A slot whose last reference died
-        // is nulled and reused. The guest side is std/exception's
-        // `exception_ptr`, whose copy constructor / assignment /
-        // destructor call `__cpplet_exception_ptr_addref` / `_release`.
-        std::vector<ExcObject*> captured;
-        std::vector<std::size_t> free_captured;
     };
     ExcState exc_state_;   // only ever touched through `exc()`
     ExcState& exc() { return tls_host().exc_state_; }
@@ -3737,13 +3743,13 @@ private:
             exc_addref(o);
             if (o->handle == 0) {
                 std::size_t slot;
-                if (!exc().free_captured.empty()) {
-                    slot = exc().free_captured.back();
-                    exc().free_captured.pop_back();
-                    exc().captured[slot] = o;
+                if (!shared_->exceptions.free_captured.empty()) {
+                    slot = shared_->exceptions.free_captured.back();
+                    shared_->exceptions.free_captured.pop_back();
+                    shared_->exceptions.captured[slot] = o;
                 } else {
-                    slot = exc().captured.size();
-                    exc().captured.push_back(o);
+                    slot = shared_->exceptions.captured.size();
+                    shared_->exceptions.captured.push_back(o);
                 }
                 o->handle = static_cast<long>(slot) + 1;
             }
@@ -3801,6 +3807,7 @@ private:
         }
         // ---- Phase 6 cooperative-scheduler intrinsics ----
         case Intrinsic::ThreadYield: {
+            if (sched_) (void)sched_clock(false);   // (it takes time, as asking for the time does)
             suspended_ = true; out = Value{}; return true;
         }
         case Intrinsic::ThreadCurrentTid: {
@@ -5612,7 +5619,7 @@ private:
             ms.live += e.live.size();
             ms.constructed += e.constructed.size();
         }
-        for (const auto& eo : exc().objects)
+        for (const auto& eo : shared_->exceptions.objects)
             if (eo) ++ms.exc_objects;
         return ms;
     }
@@ -7006,15 +7013,15 @@ private:
     // value carries the static image the unwind register held.
     ExcObject* new_exception_object(const Value& v, TypePtr dyn_t) {
         std::size_t idx;
-        if (!exc().free_objects.empty()) {
-            idx = exc().free_objects.back();
-            exc().free_objects.pop_back();
-            exc().objects[idx] = std::make_unique<ExcObject>();
+        if (!shared_->exceptions.free_objects.empty()) {
+            idx = shared_->exceptions.free_objects.back();
+            shared_->exceptions.free_objects.pop_back();
+            shared_->exceptions.objects[idx] = std::make_unique<ExcObject>();
         } else {
-            idx = exc().objects.size();
-            exc().objects.push_back(std::make_unique<ExcObject>());
+            idx = shared_->exceptions.objects.size();
+            shared_->exceptions.objects.push_back(std::make_unique<ExcObject>());
         }
-        ExcObject* o = exc().objects[idx].get();
+        ExcObject* o = shared_->exceptions.objects[idx].get();
         o->type = dyn_t;
         o->refs = 1;
         // A pointer to cv-qualified (`Type::exc_cv_of`) keeps its record
@@ -7074,17 +7081,17 @@ private:
         // one moment at which nothing can name the object any more.
         if (o->handle != 0) {
             const std::size_t slot = static_cast<std::size_t>(o->handle) - 1;
-            if (slot < exc().captured.size()
-                && exc().captured[slot] == o) {
-                exc().captured[slot] = nullptr;
-                exc().free_captured.push_back(slot);
+            if (slot < shared_->exceptions.captured.size()
+                && shared_->exceptions.captured[slot] == o) {
+                shared_->exceptions.captured[slot] = nullptr;
+                shared_->exceptions.free_captured.push_back(slot);
             }
             o->handle = 0;
         }
-        for (std::size_t i = 0; i < exc().objects.size(); ++i) {
-            if (exc().objects[i].get() == o) {
-                exc().objects[i].reset();
-                exc().free_objects.push_back(i);
+        for (std::size_t i = 0; i < shared_->exceptions.objects.size(); ++i) {
+            if (shared_->exceptions.objects[i].get() == o) {
+                shared_->exceptions.objects[i].reset();
+                shared_->exceptions.free_objects.push_back(i);
                 break;
             }
         }
@@ -7104,9 +7111,9 @@ private:
     // the object it holds a reference on, or null for a handle that is
     // null, out of range, or already released.
     ExcObject* captured_object(std::int64_t h) const {
-        if (h <= 0 || static_cast<std::size_t>(h) > exc().captured.size())
+        if (h <= 0 || static_cast<std::size_t>(h) > shared_->exceptions.captured.size())
             return nullptr;
-        return exc().captured[static_cast<std::size_t>(h) - 1];
+        return shared_->exceptions.captured[static_cast<std::size_t>(h) - 1];
     }
 
     void pop_handler_exception() {
@@ -11354,13 +11361,16 @@ private:
                 if (i != 0) m->end_thread();
             }
         }
+        while (run_out_first(time_)) any_progress = true;
         return any_progress;
     }
 
 public:
-    // Nothing can run: the wait that ends first runs out of time. Time
-    // passes only here, so the order never depends on the machine's speed.
-    bool run_out_first() {
+    // The wait that ends first runs out of time, if that is not after `limit`.
+    // Time passes when nothing can run (no limit), and a microsecond for each
+    // reading of a clock and each yield, so the order never depends on the
+    // machine's speed.
+    bool run_out_first(std::int64_t limit = INT64_MAX) {
         Machine* first = nullptr;
         for (const auto& t : threads_) {
             Machine* m = t->waiting();
@@ -11369,8 +11379,8 @@ public:
                 || (m->wait_deadline() == first->wait_deadline() && m->wait_turn() < first->wait_turn()))
                 first = m;
         }
-        if (!first) return false;
-        time_ = first->wait_deadline();
+        if (!first || first->wait_deadline() > limit) return false;
+        time_ = std::max(time_, first->wait_deadline());
         first->end_wait(true);
         return true;
     }

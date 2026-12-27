@@ -149,7 +149,9 @@ library are live; interleaving exploration is not.
   sleep.
 - **Virtual clock** — `sleep_for`/timed waits don't really sleep; they
   advance a logical clock (jump to the earliest wake when all runnable
-  threads are blocked). Deterministic and fast.
+  threads are blocked). A yield and a reading of the clock take a
+  microsecond each, so a timed wait also ends beside a thread that only
+  yields. Deterministic and fast.
 - **Deadlock detection** — all threads blocked with no wakeable → report.
 - **Interleaving exploration (the testing superpower)** — seeded
   scheduler; a check mode runs the program across many schedules

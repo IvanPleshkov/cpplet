@@ -1,0 +1,50 @@
+// An exception captured in one thread, handled and destroyed in others.
+#include <atomic>
+#include <exception>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+struct Tracked {
+    static std::atomic<int> alive;
+    int v;
+    explicit Tracked(int v) : v(v) { ++alive; }
+    Tracked(const Tracked& o) : v(o.v) { ++alive; }
+    ~Tracked() { --alive; }
+};
+std::atomic<int> Tracked::alive{0};
+
+int main() {
+    std::exception_ptr p;
+    std::thread([&] { try { throw std::runtime_error("theirs"); } catch (...) { p = std::current_exception(); } }).join();
+    if (p == nullptr) return 50;
+    try { std::rethrow_exception(p); } catch (const std::runtime_error& e) { if (std::string(e.what()) != "theirs") return 51; }
+    p = nullptr;
+    {
+        std::exception_ptr q;
+        std::thread([&] { q = std::make_exception_ptr(Tracked(7)); }).join();
+        if (Tracked::alive != 1) return 52;
+        std::atomic<int> sum{0};
+        std::vector<std::thread> readers;
+        for (int i = 0; i < 3; ++i)
+            readers.emplace_back([q, &sum] { try { std::rethrow_exception(q); } catch (const Tracked& t) { sum += t.v; } });
+        for (std::thread& t : readers) t.join();
+        if (sum != 21 || Tracked::alive != 1) return 53;
+        std::thread([&] { q = nullptr; }).join();
+        if (Tracked::alive != 0 || q != nullptr) return 54;
+    }
+    // Two threads with exceptions of their own at the same time.
+    std::exception_ptr a, b;
+    std::thread s([&] { try { throw Tracked(1); } catch (...) { std::this_thread::yield(); a = std::current_exception(); } });
+    std::thread t([&] { try { throw Tracked(2); } catch (...) { std::this_thread::yield(); b = std::current_exception(); } });
+    s.join();
+    t.join();
+    int got = 0;
+    try { std::rethrow_exception(b); } catch (const Tracked& x) { got = 10 * x.v; }
+    try { std::rethrow_exception(a); } catch (const Tracked& x) { got += x.v; }
+    if (got != 21) return 55;
+    a = b = nullptr;
+    if (Tracked::alive != 0) return 56;
+    return 42;
+}

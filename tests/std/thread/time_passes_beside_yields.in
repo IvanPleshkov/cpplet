@@ -1,0 +1,38 @@
+// A wait with a limit ends while other threads yield in a loop.
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+using namespace std::chrono_literals;
+
+int main() {
+    std::atomic<bool> stop{false};
+    std::thread busy([&] { while (!stop) std::this_thread::yield(); });
+    const auto t0 = std::chrono::steady_clock::now();
+    std::this_thread::sleep_for(2ms);
+    if (std::chrono::steady_clock::now() - t0 < 2ms) return 50;
+    std::mutex m;
+    std::condition_variable cv;
+    {
+        std::unique_lock<std::mutex> l(m);
+        if (cv.wait_for(l, 1ms) != std::cv_status::timeout) return 51;
+        if (cv.wait_for(l, 1ms, [] { return false; })) return 52;
+    }
+    // The one that yields waits for the one that sleeps.
+    std::atomic<bool> awake{false};
+    std::thread sleeper([&] { std::this_thread::sleep_for(1ms); awake = true; });
+    while (!awake) std::this_thread::yield();
+    // The shorter sleep ends first.
+    std::atomic<int> order{0};
+    int first = 0, second = 0;
+    std::thread longer([&] { std::this_thread::sleep_for(60ms); second = ++order; });
+    std::thread shorter([&] { std::this_thread::sleep_for(1ms); first = ++order; });
+    longer.join();
+    shorter.join();
+    if (first != 1 || second != 2) return 53;
+    stop = true;
+    busy.join();
+    sleeper.join();
+    return 42;
+}
