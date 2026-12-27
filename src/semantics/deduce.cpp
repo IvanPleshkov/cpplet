@@ -14506,10 +14506,13 @@ bool deduce_pattern(const Node& pattern,
             // incompatible, `f(const box<T>&)` lost to `f(...)`, and an
             // `operator==(const up<T, D>&, nullptr_t)` was never a
             // candidate for `up<int[]>` (#3038 round 2).
-            return deduce_pattern(*pp, *ap, type_param_names, mapping,
-                                  owned_storage, ti, false,
-                                  strict_partial_spec,
-                                  /*under_reference=*/true, pack_mapping);
+            if (deduce_pattern(*pp, *ap, type_param_names, mapping,
+                               owned_storage, ti, false,
+                               strict_partial_spec,
+                               /*under_reference=*/true, pack_mapping)) return true;
+            // `Str<char, T>` against `Str<ct>`, where `ct` is a member of an instance that ends in an alias
+            // template (`iterator_traits<const char*>::value_type`): the registry key reads what it names.
+            return !strict_partial_spec && same_canonical_type(*pp, *ap, ti);
         };
         const bool pattern_tail_is_pack = pn > 0
             && p_args.children[pn - 1]

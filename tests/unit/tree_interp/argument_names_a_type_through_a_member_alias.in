@@ -1,0 +1,56 @@
+// `Str<char, T>` deduces from `Str<typename Iter<It>::value>` where `value` ends in an alias template,
+// as `std::iterator_traits<const char*>::value_type` does (`remove_cv_t<T>`): the argument is `Str<char>`
+// ([temp.alias]/2). The slot was compared as written, the free `<<` for a string was no candidate, and
+// `out << m.str() << '.'` went on without it.
+template <class T> struct RemoveConst { using type = T; };
+template <class T> struct RemoveConst<const T> { using type = T; };
+template <class T> using remove_const_t = typename RemoveConst<T>::type;
+
+template <class It> struct Iter { using value = typename It::value; };
+template <class T> struct Iter<T*> { using value = remove_const_t<T>; };
+
+template <class C> struct Traits {};
+template <class C, class T = Traits<C>> struct Str { int size = 7; };
+template <class C, int N> struct Fixed {};
+
+template <class C, class T = Traits<C>> struct Os {
+    int log = 0;
+    Os& operator<<(int) { log = log * 10 + 1; return *this; }
+};
+template <class T> Os<char, T>& operator<<(Os<char, T>& o, char) { o.log = o.log * 10 + 2; return o; }
+template <class C, class T> Os<C, T>& operator<<(Os<C, T>& o, const Str<C, T>&) { o.log = o.log * 10 + 3; return o; }
+
+template <class It> struct Match {
+    using char_type = typename Iter<It>::value;
+    using string_type = Str<char_type>;
+    string_type whole;
+    Str<typename Iter<It>::value> direct;
+    Fixed<char_type, 3> fixed;
+    string_type str() const { return whole; }
+};
+
+template <class T> int narrow(const Str<char, T>&) { return 1; }
+int narrow(...) { return 0; }
+template <class T> int wide(const Str<wchar_t, T>&) { return 1; }
+int wide(...) { return 0; }
+template <int N> int length(const Fixed<char, N>&) { return N; }
+int length(...) { return 0; }
+
+int main() {
+    Match<const char*> m;
+    Os<char> out;
+    out << m.str() << '.';
+    if (out.log != 32) return 50;
+    out.log = 0;
+    out << m.whole << '.' << m.direct << 5;
+    if (out.log != 3231) return 51;
+    if (narrow(m.str()) != 1 || narrow(m.whole) != 1 || narrow(m.direct) != 1) return 52;
+    if (wide(m.str()) != 0 || wide(m.direct) != 0) return 53;
+    Match<const wchar_t*> w;
+    if (narrow(w.str()) != 0 || narrow(w.direct) != 0) return 54;
+    if (wide(w.str()) != 1 || wide(w.direct) != 1) return 55;
+    if (length(m.fixed) != 3 || length(w.fixed) != 0) return 56;
+    Match<int*> i;
+    if (narrow(i.str()) != 0 || wide(i.str()) != 0 || length(i.fixed) != 0) return 57;
+    return 42;
+}
