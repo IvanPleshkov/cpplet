@@ -1,0 +1,31 @@
+// [dcl.decl.general]/1: one declaration may define several members of
+// classes and of namespaces, each declarator with its own qualified name.
+struct C { static int alive, copies; static const char* name; static int table[3]; };
+template<class T> struct Counter { static int made; };
+namespace N { extern int a, b; extern int* p; extern int m[2]; int f(int); struct S { static long total; }; }
+struct Point { int x, y; Point(int a, int b) : x(a), y(b) {} };
+struct Points { static Point first, second; };
+
+int C::alive = 3, C::copies = C::alive + 1;
+int N::a = 1, N::b = 2;
+const char *C::name = "cd", *plain = "ef";
+int C::table[3] = {1, 2, 3}, N::m[2] = {4, 5}, *N::p = &N::b, unqualified = 6;
+int first = 7, N::f(int);
+long N::S::total{8}, after(9);
+Point Points::first(10, 11), Points::second{12, 13};
+int N::f(int i) { return i + a; }
+
+int main() {
+    if (C::alive != 3 || C::copies != 4) return 50;
+    if (N::a != 1 || N::b != 2) return 51;
+    if (C::name[1] != 'd' || plain[1] != 'f') return 52;
+    if (C::table[2] != 3 || N::m[1] != 5 || N::p != &N::b || unqualified != 6) return 53;
+    if (first != 7 || N::f(1) != 2) return 54;
+    if (N::S::total != 8 || after != 9) return 55;
+    if (Points::first.y != 11 || Points::second.x != 12) return 56;
+    // In a block these are the operands of a comma expression.
+    int local = 0;
+    local = 1, N::a = 5, N::b = 6;
+    if (N::a != 5 || N::b != 6 || local != 1) return 57;
+    return 42;
+}
