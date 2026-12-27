@@ -4016,19 +4016,22 @@ bool Lowerer::static_definition_on_use(const Scope* scope) {
         if (!instance) continue;
         if (!instance->specialization_of || !instance->specialization_args)
             return false;
+        const auto is_explicit = [](const Declaration* spec) {
+            const Node* const head = spec ? spec->template_decl_node : nullptr;
+            return head && !head->children.empty() && head->children[0]
+                && head->children[0]->kind == NodeKind::TemplateParamList && head->children[0]->children.empty();
+        };
+        // Which one is chosen matters only where an explicit specialization can be.
+        const auto& specs = st_.specializations_of(instance->specialization_of);
+        if (std::none_of(specs.begin(), specs.end(), is_explicit)
+            && st_.qualified_specializations_named(instance->specialization_of->name).empty()) return true;
         std::vector<const Node*> args;
         for (const auto& arg : instance->specialization_args->children)
             args.push_back(arg.get());
         SpecMatch match = select_specialization(st_, *instance->specialization_of,
                                                args);
         if (match.ambiguous || match.undecided) return false;
-        if (match.spec && match.spec->template_decl_node) {
-            const Node& head = *match.spec->template_decl_node;
-            if (!head.children.empty() && head.children[0]
-                && head.children[0]->kind == NodeKind::TemplateParamList
-                && head.children[0]->children.empty()) return false;
-        }
-        return true;
+        return !is_explicit(match.spec);
     }
     return false;
 }
