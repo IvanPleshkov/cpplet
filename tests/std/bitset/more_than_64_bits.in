@@ -1,0 +1,88 @@
+// std::bitset<N> of any width against a model of N bools (libstdc++ agrees with every check).
+#include <bitset>
+#include <stdexcept>
+#include <string>
+#include <functional>
+#include <sstream>
+
+template <std::size_t N>
+struct model {
+    bool b[N + 1] = {};
+    model shl(std::size_t n) const { model r; for (std::size_t i = n; i < N; ++i) r.b[i] = b[i - n]; return r; }
+    model shr(std::size_t n) const { model r; for (std::size_t i = 0; i + n < N; ++i) r.b[i] = b[i + n]; return r; }
+};
+
+template <std::size_t N>
+bool same(const std::bitset<N>& x, const model<N>& m) {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < N; ++i) { if (x[i] != m.b[i] || x.test(i) != m.b[i]) return false; n += m.b[i]; }
+    if (x.count() != n || x.any() != (n != 0) || x.none() != (n == 0) || x.all() != (n == N)) return false;
+    std::string s = x.to_string();
+    if (s.size() != N) return false;
+    for (std::size_t i = 0; i < N; ++i) if (s[N - 1 - i] != (m.b[i] ? '1' : '0')) return false;
+    return std::bitset<N>(s) == x;
+}
+
+template <std::size_t N>
+int check() {
+    std::bitset<N> x, y;
+    model<N> mx, my;
+    if (!same(x, mx) || x.size() != N) return 1;
+    unsigned seed = 12345;
+    for (std::size_t i = 0; i < N; ++i) {
+        seed = seed * 1103515245u + 12345u;
+        if (seed >> 16 & 1) { x.set(i); mx.b[i] = true; }
+        if (seed >> 17 & 1) { y[i] = true; my.b[i] = true; }
+    }
+    if (!same(x, mx) || !same(y, my)) return 2;
+    model<N> a, o, e, c;
+    for (std::size_t i = 0; i < N; ++i) {
+        a.b[i] = mx.b[i] && my.b[i]; o.b[i] = mx.b[i] || my.b[i]; e.b[i] = mx.b[i] != my.b[i]; c.b[i] = !mx.b[i];
+    }
+    if (!same(x & y, a) || !same(x | y, o) || !same(x ^ y, e) || !same(~x, c)) return 3;
+    const std::size_t shifts[] = {0, 1, 31, 32, 33, 63, 64, 65, N / 2, N - 1, N, N + 70};
+    for (std::size_t n : shifts) {
+        if (!same(x << n, mx.shl(n)) || !same(x >> n, mx.shr(n))) return 4;
+        std::bitset<N> z = x; z <<= n; if (z != x << n) return 5;
+        z = x; z >>= n; if (z != x >> n) return 6;
+    }
+    std::bitset<N> z = x; z.flip(); if (!same(z, c)) return 7;
+    z.set(); if (!z.all() || z.count() != N) return 8;
+    z.reset(); if (!z.none()) return 9;
+    z.set(N - 1); z.flip(0); z.reset(N - 1); if (z.count() != (N == 1 ? 0 : 1)) return 10;
+    try { x.set(N); return 11; } catch (const std::out_of_range&) {}
+    std::hash<std::bitset<N>> h; if (h(x) != h(std::bitset<N>(x.to_string()))) return 12;
+    std::stringstream s; s << x; std::bitset<N> r; s >> r; if (r != x) return 13;
+    return 0;
+}
+
+int main() {
+    if (int r = check<1>()) return 50 + r;
+    if (int r = check<65>()) return 64 + r;
+    if (int r = check<130>()) return 78 + r;
+    // The value of a wide set.
+    std::bitset<100> w(0xffffffffffffffffULL);
+    if (w.count() != 64 || w[64] || w.to_ullong() != 0xffffffffffffffffULL) return 106;
+    w[70] = true;
+    try { w.to_ullong(); return 107; } catch (const std::overflow_error&) {}
+    try { w.to_ulong(); return 108; } catch (const std::overflow_error&) {}
+    // A bit is assigned from another one, not rebound to it.
+    w[3] = false; w[5] = w[3]; if (w[5] || !w[4] || w.count() != 63) return 109;
+    std::bitset<100>::reference q = w[90]; q = true; if (!w[90] || ~q || !q) return 110;
+    q.flip(); if (w[90]) return 111;
+    if (std::bitset<4>(5).to_string('.', '#') != ".#.#" || std::bitset<3>(6).to_string<wchar_t>() != L"110") return 112;
+    if (std::bitset<0>().to_string() != "" || std::bitset<0>(7).any() || !std::bitset<0>().all()) return 113;
+    if (std::bitset<80>("1" + std::string(70, '0')).test(70) != true) return 114;
+    constexpr std::bitset<130> k = std::bitset<130>(9) << 100;
+    static_assert(k.test(100) && k.test(103) && k.count() == 2);
+    // libstdc++'s walk over the set bits.
+    std::size_t sum = 0;
+    for (std::size_t i = k._Find_first(); i < k.size(); i = k._Find_next(i)) sum += i;
+    if (sum != 203) return 115;
+    // The sieve of Eratosthenes.
+    std::bitset<1000> composite;
+    for (std::size_t i = 2; i * i < 1000; ++i)
+        if (!composite[i]) for (std::size_t j = i * i; j < 1000; j += i) composite[j] = 1;
+    if (1000 - 2 - composite.count() != 168) return 116;
+    return 42;
+}
