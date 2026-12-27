@@ -1,0 +1,25 @@
+// The names of <cmath> in the global namespace are those of C alone (`log(double)`), as in
+// libstdc++: a template of the program is not beaten by the overloads of `std::log`.
+#include <cmath>
+#include <cstring>
+#include <cstdlib>
+#include <string>
+template <class... A> int log(A&&... a) { return 100 + sizeof...(a); }
+int exp(const char*) { return 1; }
+int exp(const std::string&) { return 2; }
+template <class T> T max2(T a, T b) { return a < b ? b : a; }
+template <class T> T sqrt(T x) { return x * 1000; }
+int div(int a, const char*) { return a; }
+struct V { double x, y; };
+double abs(const V& v) { return std::sqrt(v.x * v.x + v.y * v.y); }
+V floor(V v) { return {std::floor(v.x), std::floor(v.y)}; }
+int main() {
+    if (log(5) != 101 || log("a", 2) != 102 || log() != 100) return 50;
+    if (log(1.0) != 0) return 51;
+    if (exp("a") != 1 || exp(std::string("a")) != 2 || exp(0.0) != 1.0) return 52;
+    if (sqrt(3) != 3000 || sqrt(4.0) != 2.0 || sqrt(4.0f) != 4000.0f) return 53;
+    if (div(7, "x") != 7 || div(7, 2).quot != 3) return 54;
+    if (abs(V{3, 4}) != 5 || abs(-5) != 5 || abs(-5.5) != 5.5) return 55;
+    if (floor(V{1.5, 2.5}).y != 2 || floor(3.7) != 3) return 56;
+    return 42;
+}

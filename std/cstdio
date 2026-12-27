@@ -422,6 +422,7 @@ inline int vformat(sink& out, const char* f, va_list ap) {
 }
 }  // namespace __cstdio_detail
 
+namespace __c {
 // https://en.cppreference.com/w/cpp/io/c/fopen
 inline FILE* fopen(const char* name, const char* mode) {
     const int bits = __cstdio_detail::open_mode(mode);
@@ -574,6 +575,17 @@ inline int rename(const char* from, const char* to) {
 }
 FILE* tmpfile() { throw 0; }
 char* tmpnam(char*) { throw 0; }
+}  // namespace __c
+using __c::remove; using __c::rename; using __c::tmpfile; using __c::tmpnam; using __c::fclose;
+using __c::fflush; using __c::fopen; using __c::freopen; using __c::setbuf; using __c::setvbuf;
+using __c::fprintf; using __c::fscanf; using __c::printf; using __c::scanf; using __c::snprintf;
+using __c::sprintf; using __c::sscanf; using __c::vfprintf; using __c::vfscanf;
+using __c::vprintf; using __c::vscanf; using __c::vsnprintf; using __c::vsprintf;
+using __c::vsscanf; using __c::fgetc; using __c::fgets; using __c::fputc; using __c::fputs;
+using __c::getc; using __c::getchar; using __c::putc; using __c::putchar; using __c::puts;
+using __c::ungetc; using __c::fread; using __c::fwrite; using __c::fgetpos; using __c::fseek;
+using __c::fsetpos; using __c::ftell; using __c::rewind; using __c::clearerr; using __c::feof;
+using __c::ferror; using __c::perror;
 
 }  // namespace std
 

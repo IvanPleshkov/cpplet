@@ -1,0 +1,28 @@
+#pragma once
+
+// [c.math.abs]/1: <cstdlib> and <cmath> both declare every overload of `abs`, so
+// `std::abs(-2.5)` after <cstdlib> alone is 2.5, never `abs(int)`.
+extern "C" float __cpplet_fmath(int op, float a, float b, float c, long long n);
+extern "C" double __cpplet_dmath(int op, double a, double b, double c, long long n);
+extern "C" long double __cpplet_ldmath(int op, long double a, long double b,
+                                       long double c, long long n);
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/numeric/math/abs
+// https://en.cppreference.com/w/cpp/numeric/math/fabs
+// 18 is `k_fabs` of <cmath>.
+namespace __c {
+inline int abs(int n) noexcept { return n < 0 ? -n : n; }
+inline long abs(long n) noexcept { return n < 0 ? -n : n; }
+inline long long abs(long long n) noexcept { return n < 0 ? -n : n; }
+inline float abs(float x) { return __cpplet_fmath(18, x, 0.0f, 0.0f, 0); }
+inline double abs(double x) { return __cpplet_dmath(18, x, 0.0, 0.0, 0); }
+inline long double abs(long double x) { return __cpplet_ldmath(18, x, 0.0L, 0.0L, 0); }
+}  // namespace __c
+using __c::abs;
+
+}  // namespace std
+
+// The global `abs` takes a `double` too: C's `abs(int)` alone would silently make 2 of 2.5.
+using std::__c::abs;

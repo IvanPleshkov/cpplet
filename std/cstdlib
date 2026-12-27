@@ -4,6 +4,7 @@
 
 #include "cstddef"
 #include "cstring"
+#include "__c_abs"
 #include "cerrno"
 
 // Bodyless compiler builtin — the cps_interp backend intercepts the
@@ -76,14 +77,18 @@ struct ldiv_t  { long quot; long rem; };
 struct lldiv_t { long long quot; long long rem; };
 
 // https://en.cppreference.com/w/cpp/utility/program/abort
+namespace __c {
 [[noreturn]] void abort() noexcept { __cpplet_exit(0, 2); }
 // https://en.cppreference.com/w/cpp/utility/program/exit
 [[noreturn]] void exit(int status) { __cpplet_exit(status, 0); }
 // https://en.cppreference.com/w/cpp/utility/program/_Exit
 [[noreturn]] void _Exit(int status) noexcept { __cpplet_exit(status, 1); }
+}  // namespace __c
+using __c::abort; using __c::exit; using __c::_Exit;
 // https://en.cppreference.com/w/cpp/utility/program/quick_exit
 struct __quick_exit_list { void (*func[32])(); int size; };   // [support.start.term]/8: at least 32
 __quick_exit_list& __quick_exit_functions() noexcept { static __quick_exit_list list{}; return list; }
+namespace __c {
 [[noreturn]] void quick_exit(int status) noexcept {
     __quick_exit_list& list = __quick_exit_functions();
     while (list.size > 0) list.func[--list.size]();
@@ -98,6 +103,8 @@ int at_quick_exit(void (*func)()) noexcept {
     list.func[list.size++] = func;
     return 0;
 }
+}  // namespace __c
+using __c::quick_exit; using __c::atexit; using __c::at_quick_exit;
 // getenv/setenv/putenv/unsetenv (the latter three are POSIX, not
 // standard C++, but glibc exposes them via <stdlib.h> and corpus C
 // code relies on them). Writes are sandboxed: setenv/putenv/unsetenv
@@ -172,6 +179,7 @@ inline char* host_get(const char* name) {
 
 // https://en.cppreference.com/w/cpp/utility/program/getenv
 // Overlay first (so a guest `setenv` shadows the host), host second.
+namespace __c {
 inline char* getenv(const char* name) {
     int idx = __env_detail::find(name);
     if (idx >= 0) return __env_detail::table[idx].value;
@@ -225,11 +233,14 @@ inline int unsetenv(const char* name) {
 }
 // https://en.cppreference.com/w/cpp/utility/program/system
 int system(const char* command) { throw 0; }
+}  // namespace __c
+using __c::getenv; using __c::setenv; using __c::putenv; using __c::unsetenv; using __c::system;
 
 // https://en.cppreference.com/w/cpp/memory/c/malloc
 // (`__cpplet_malloc`: <cstring>)
 extern "C" void* __cpplet_realloc(void* ptr, size_t size);
 extern "C" void __cpplet_free(void* ptr);
+namespace __c {
 inline void* malloc(size_t size) noexcept { return __cpplet_malloc(size, 0); }
 // https://en.cppreference.com/w/cpp/memory/c/calloc
 inline void* calloc(size_t num, size_t size) noexcept {
@@ -296,6 +307,9 @@ inline long long atoll(const char* str) {
     }
     return neg ? -n : n;
 }
+}  // namespace __c
+using __c::malloc; using __c::calloc; using __c::realloc; using __c::free;
+using __c::aligned_alloc; using __c::atoi; using __c::atol; using __c::atoll;
 // https://en.cppreference.com/w/cpp/string/byte/strtof
 // (strtod / strtof / strtold defined below alongside strtol family.)
 // https://en.cppreference.com/w/cpp/string/byte/strtol
@@ -372,6 +386,7 @@ inline unsigned long long __to_unsigned(const __scan_result& r, unsigned long lo
     return r.neg ? (unsigned long long)0 - r.mag : r.mag;
 }
 }  // namespace __strtoi_detail
+namespace __c {
 inline long long strtoll(const char* str, char** str_end, int base) {
     __strtoi_detail::__scan_result r = __strtoi_detail::__scan(str, base);
     __strtoi_detail::__set_end(str, str_end, r);
@@ -406,6 +421,8 @@ inline unsigned long strtoul(const char* str, char** str_end, int base) {
     if (range) errno = ERANGE;
     return (unsigned long)v;
 }
+}  // namespace __c
+using __c::strtoll; using __c::strtol; using __c::strtoull; using __c::strtoul;
 // https://en.cppreference.com/w/cpp/string/byte/strtof
 // C 7.24.1.5 (strtod / strtof / strtold), [cstdlib.syn]. ONE correctly
 // rounded conversion (#1975): leading white space (`isspace` in the C
@@ -460,6 +477,7 @@ inline F __strto(const char* str, char** str_end) {
     return v;
 }
 }  // namespace __strtod_detail
+namespace __c {
 inline double strtod(const char* str, char** str_end) {
     return __strtod_detail::__strto<double>(str, str_end);
 }
@@ -479,6 +497,9 @@ int mbtowc(wchar_t* pwc, const char* s, size_t n) { throw 0; }
 int wctomb(char* s, wchar_t wc) { throw 0; }
 size_t mbstowcs(wchar_t* dst, const char* src, size_t len) { throw 0; }
 size_t wcstombs(char* dst, const wchar_t* src, size_t len) { throw 0; }
+}  // namespace __c
+using __c::strtod; using __c::strtof; using __c::strtold; using __c::atof; using __c::mblen;
+using __c::mbtowc; using __c::wctomb; using __c::mbstowcs; using __c::wcstombs;
 
 // https://en.cppreference.com/w/cpp/numeric/random/rand
 // Linear-congruential PRNG (Numerical Recipes / glibc parameters).
@@ -486,6 +507,7 @@ size_t wcstombs(char* dst, const wchar_t* src, size_t len) { throw 0; }
 // required by the standard for `rand`/`srand`. Returns a value in
 // [0, RAND_MAX] = [0, 2^31 - 1].
 namespace __rand_detail { inline unsigned long long seed_ = 1; }
+namespace __c {
 inline int rand() {
     __rand_detail::seed_ = __rand_detail::seed_ * 6364136223846793005ull + 1442695040888963407ull;
     return (int)((__rand_detail::seed_ >> 33) & 0x7FFFFFFFu);
@@ -509,6 +531,8 @@ inline void* bsearch(const void* key, const void* base, size_t num, size_t size,
     }
     return nullptr;
 }
+}  // namespace __c
+using __c::rand; using __c::srand; using __c::bsearch;
 // https://en.cppreference.com/w/cpp/algorithm/qsort
 // Heapsort: in place, and no order of the input is a slow one.
 namespace __qsort_detail {
@@ -535,6 +559,7 @@ inline void sift(unsigned char* base, size_t from, size_t num, size_t size,
     }
 }
 }
+namespace __c {
 inline void qsort(void* base, size_t num, size_t size, int (*compar)(const void*, const void*)) {
     unsigned char* first = static_cast<unsigned char*>(base);
     for (size_t i = num / 2; i != 0; --i) __qsort_detail::sift(first, i - 1, num, size, compar);
@@ -545,9 +570,6 @@ inline void qsort(void* base, size_t num, size_t size, int (*compar)(const void*
 }
 
 // https://en.cppreference.com/w/cpp/numeric/math/abs
-inline int abs(int n) noexcept { return n < 0 ? -n : n; }
-inline long abs(long n) noexcept { return n < 0 ? -n : n; }
-inline long long abs(long long n) noexcept { return n < 0 ? -n : n; }
 inline long labs(long n) noexcept { return n < 0 ? -n : n; }
 inline long long llabs(long long n) noexcept { return n < 0 ? -n : n; }
 inline div_t div(int n, int d) noexcept { div_t r; r.quot = n / d; r.rem = n % d; return r; }
@@ -555,8 +577,23 @@ inline ldiv_t div(long n, long d) noexcept { ldiv_t r; r.quot = n / d; r.rem = n
 inline lldiv_t div(long long n, long long d) noexcept { lldiv_t r; r.quot = n / d; r.rem = n % d; return r; }
 inline ldiv_t ldiv(long n, long d) noexcept { ldiv_t r; r.quot = n / d; r.rem = n % d; return r; }
 inline lldiv_t lldiv(long long n, long long d) noexcept { lldiv_t r; r.quot = n / d; r.rem = n % d; return r; }
+}  // namespace __c
+using __c::qsort; using __c::labs; using __c::llabs; using __c::div; using __c::ldiv;
+using __c::lldiv;
 
 }  // namespace std
+
+// The headers of C declare the same functions in the global namespace.
+using std::size_t; using std::div_t; using std::ldiv_t; using std::lldiv_t;
+using std::abort; using std::atexit; using std::at_quick_exit; using std::exit; using std::_Exit;
+using std::quick_exit; using std::getenv; using std::setenv; using std::unsetenv;
+using std::putenv; using std::system; using std::aligned_alloc; using std::calloc;
+using std::free; using std::malloc; using std::realloc; using std::atof; using std::atoi;
+using std::atol; using std::atoll; using std::strtod; using std::strtof; using std::strtold;
+using std::strtol; using std::strtoll; using std::strtoul; using std::strtoull; using std::mblen;
+using std::mbtowc; using std::wctomb; using std::mbstowcs; using std::wcstombs;
+using std::bsearch; using std::qsort; using std::rand; using std::srand; using std::labs;
+using std::llabs; using std::div; using std::ldiv; using std::lldiv;
 
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1

@@ -254,6 +254,11 @@ void collapse_function_redeclarations(
 bool function_template_definition_of(const Declaration* decl,
                                      const Declaration* def);
 
+// Is `d` a function of the C library (std/ defines them in `std::__c`)? The program's own
+// definition in the global namespace replaces it: a lookup that finds both keeps that one.
+bool of_the_c_library(const Declaration* d);
+void drop_replaced_c_functions(std::vector<const Declaration*>& functions);
+
 // #1734 — [dcl.link]/6: is `d` a non-template namespace-scope function
 // with external linkage whose language linkage is C — spelled on `d`
 // itself or inherited from a redeclaration in the same scope

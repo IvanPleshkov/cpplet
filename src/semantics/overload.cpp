@@ -14191,6 +14191,7 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b,
         const Node* xa = pa->children[i].get();
         const Node* xb = pb->children[i].get();
         if (!xa || !xb) return false;
+        if (xa->kind == NodeKind::VariadicEllipsis && xb->kind == NodeKind::VariadicEllipsis) continue;
         if (xa->kind != NodeKind::ParamDecl
             || xb->kind != NodeKind::ParamDecl) return false;
         if (xa->children.empty() || xb->children.empty()) return false;
@@ -14471,6 +14472,46 @@ bool external_c_function(const Declaration* d, const target::TargetInfo* ti) {
         c_linkage = true;
     }
     return c_linkage;
+}
+
+// The headers define the functions of the C library in `std::__c` and bring them into `std` and,
+// as <cstring> does with `strlen`, into the global namespace.
+bool of_the_c_library(const Declaration* d) {
+    if (!d || d->kind != DeclKind::Function) return false;
+    const auto named = [](const Scope* s, std::string_view name) {
+        return s && s->kind == ScopeKind::Namespace && s->ast_node && !s->ast_node->children.empty()
+            && s->ast_node->children[0] && s->ast_node->children[0]->kind == NodeKind::NameRef
+            && s->ast_node->children[0]->text == name;
+    };
+    const Scope* const s = function_namespace_owner(d);
+    return named(s, "__c") && named(s->parent, "std") && s->parent->parent
+        && s->parent->parent->kind == ScopeKind::Global;
+}
+
+// `size_t strlen(const char*) { ... }` in the global namespace of a program that includes
+// <cstring> is the function the library declares there, not a second one ([dcl.link]/7: the
+// functions of the C library have C linkage): the program's definition is the one that is
+// called. A declaration of the program alone leaves the library's.
+void drop_replaced_c_functions(std::vector<const Declaration*>& functions) {
+    if (functions.size() < 2) return;
+    const auto of_the_program = [](const Declaration* d) {
+        return d && !d->is_template && d->owning_scope && d->owning_scope->kind == ScopeKind::Global;
+    };
+    if (std::none_of(functions.begin(), functions.end(), of_the_c_library)
+        || std::none_of(functions.begin(), functions.end(), of_the_program)) return;
+    const auto same = [](const Declaration* own, const Declaration* library) {
+        return function_param_lists_equal(own, library, own->owning_scope->target_info, /*returns_too=*/false);
+    };
+    const std::vector<const Declaration*> all = functions;
+    const auto replaced = [&](const Declaration* library) {
+        return std::any_of(all.begin(), all.end(), [&](const Declaration* own) {
+            return of_the_program(own) && function_has_body(own) && same(own, library); });
+    };
+    functions.erase(std::remove_if(functions.begin(), functions.end(), [&](const Declaration* d) {
+        if (of_the_c_library(d)) return replaced(d);
+        return of_the_program(d) && std::any_of(all.begin(), all.end(), [&](const Declaration* library) {
+            return of_the_c_library(library) && same(d, library) && !replaced(library); });
+    }), functions.end());
 }
 
 namespace {

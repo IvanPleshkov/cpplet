@@ -17,7 +17,7 @@ extern "C" void __cpplet_memmove(void* dest, const void* src, decltype(sizeof 0)
 extern "C" void __cpplet_memset(void* dest, int ch, decltype(sizeof 0) count);
 
 namespace std {
-
+namespace __c {
 // https://en.cppreference.com/w/cpp/string/byte/memcpy
 inline void* memcpy(void* dest, const void* src, size_t count) {
     __cpplet_memcpy(dest, src, count);
@@ -359,6 +359,12 @@ inline char* strerror(int errnum) {
     unknown[n] = '\0';
     return unknown;
 }
+}  // namespace __c
+using __c::memcpy; using __c::memmove; using __c::strcpy; using __c::strncpy; using __c::strcat;
+using __c::strncat; using __c::strxfrm; using __c::strlen; using __c::strcmp; using __c::strncmp;
+using __c::strcoll; using __c::strchr; using __c::strrchr; using __c::strspn; using __c::strcspn;
+using __c::strpbrk; using __c::strstr; using __c::strtok; using __c::memchr; using __c::memcmp;
+using __c::memset; using __c::strerror;
 
 }  // namespace std
 
@@ -371,6 +377,7 @@ namespace std {
 // https://man7.org/linux/man-pages/man3/strdup.3.html (POSIX, not
 // standard C++, but glibc exposes both via <string.h>). The result is
 // `std::malloc`'s storage: `std::free` takes it back.
+namespace __c {
 inline char* strdup(const char* str) {
     size_t n = strlen(str);
     char* p = static_cast<char*>(__cpplet_malloc(n + 1, 0));
@@ -387,5 +394,15 @@ inline char* strndup(const char* str, size_t n) {
     p[len] = '\0';
     return p;
 }
+}  // namespace __c
+using __c::strdup; using __c::strndup;
 
 }  // namespace std
+
+// The headers of C declare the same functions in the global namespace.
+using std::size_t;
+using std::memchr; using std::memcmp; using std::memcpy; using std::memmove; using std::memset;
+using std::strcat; using std::strchr; using std::strcmp; using std::strcoll; using std::strcpy;
+using std::strcspn; using std::strerror; using std::strlen; using std::strncat;
+using std::strncmp; using std::strncpy; using std::strpbrk; using std::strrchr; using std::strspn;
+using std::strstr; using std::strtok; using std::strxfrm; using std::strdup; using std::strndup;

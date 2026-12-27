@@ -1,0 +1,29 @@
+// A program may define a function that the C library has; its own one is called. (Of `abs` the
+// one with these parameters: the others stay.)
+#include <cstring>
+#include <cstdlib>
+#include <cmath>
+#include <cstdio>
+using std::size_t;
+size_t strlen(const char* s) { size_t n = 100; while (*s++) ++n; return n; }
+int abs(int x) { return x < 0 ? -x + 1000 : x + 1000; }
+double round(double x) { return x + 0.25; }
+char* strcpy(char* to, const char* from) { char* r = to; while ((*to++ = *from++)) {} r[0] = '!'; return r; }
+int puts(const char* s) { return 77; }
+int main() {
+    if (strlen("abc") != 103) return 50;
+    if (abs(-3) != 1003) return 51;
+    if (abs(-3L) != 3) return 52;
+    if (abs(-2.5) != 2.5) return 53;
+    if (round(2.0) != 2.25) return 54;
+    char b[8]; strcpy(b, "abc");
+    if (b[0] != '!' || b[1] != 'b') return 55;
+    if (::strlen("a") != 101 || ::abs(1) != 1001) return 56;
+    int (*p)(int) = abs; if (p(1) != 1001) return 57;
+    int (*q)(int) = &abs; if (q(1) != 1001) return 58;
+    double (*r)(double) = round; if (r(1) != 1.25) return 59;
+    size_t (*l)(const char*) = strlen; if (l("") != 100) return 60;
+    auto* a = strlen; if (a("") != 100) return 61;
+    if (puts("x") != 77) return 62;
+    return 42;
+}

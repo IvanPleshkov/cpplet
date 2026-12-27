@@ -12,6 +12,7 @@
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
 #include "semantics/deduce.h"
+#include "semantics/overload.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/constraint.h"
 #include "semantics/scope.h"
@@ -3202,6 +3203,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
             result.candidates.assign(nominated.begin(), nominated.end());
         }
         prefer_body_bearing_types(result.candidates);
+        drop_replaced_c_functions(result.candidates);
         result.is_ambiguous = qualified_mixed_ambiguity(result.candidates);
         return result;
     }
@@ -3296,6 +3298,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     if (req.path.size() == 1) {
         result.candidates.assign(first->begin(), first->end());
         prefer_body_bearing_types(result.candidates);
+        drop_replaced_c_functions(result.candidates);
         return result;
     }
 

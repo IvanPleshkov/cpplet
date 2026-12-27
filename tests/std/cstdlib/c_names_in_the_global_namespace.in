@@ -1,0 +1,41 @@
+// The functions of <cstring>, <cstdlib>, <cmath>, <cctype> and <ctime> without `std::`, as after
+// the headers of C. (`abs(-2.5)` is 2.5 as in libc++; libstdc++ declares `abs(int)` alone there.)
+#include <cstring>
+#include <cstdlib>
+#include <cmath>
+#include <cctype>
+#include <ctime>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <algorithm>
+#include <vector>
+int compare(const void* a, const void* b) { return *static_cast<const int*>(a) - *static_cast<const int*>(b); }
+int main() {
+    char buf[32];
+    if (strlen("hello") != 5 || strcmp(strcpy(buf, "abc"), "abc") != 0 || strcmp(strcat(buf, "d"), "abcd") != 0) return 50;
+    memset(buf, 'x', 3); if (buf[2] != 'x' || memcmp(buf, "xxxd", 5) != 0 || strchr(buf, 'd') != buf + 3) return 51;
+    if (strstr("a needle", "needle")[0] != 'n' || strncmp("abc", "abd", 2) != 0) return 52;
+    static_assert(sizeof(abs(1)) == sizeof(int) && sizeof(abs(1.0)) == sizeof(double) && sizeof(abs(1.0f)) == sizeof(float));
+    if (abs(-3) != 3 || abs(-2.5) != 2.5 || abs(-1.5f) != 1.5f || abs(-7L) != 7 || abs(-7LL) != 7 || fabs(-2.5) != 2.5 || abs(-0.5L) != 0.5L) return 53;
+    if (sqrt(16.0) != 4 || sqrt(16) != 4 || pow(2, 10) != 1024 || pow(2.0, 0.5) != std::sqrt(2.0) || floor(-1.5) != -2 || ceil(1.2) != 2 || round(2.5) != 3) return 54;
+    if (sin(0.0) != 0 || cos(0) != 1 || exp(0) != 1 || log(1) != 0 || fmod(7, 4) != 3 || hypot(3, 4) != 5 || atan2(0.0, 1.0) != 0) return 55;
+    int* p = static_cast<int*>(malloc(4 * sizeof(int))); p[0] = 3; p[1] = 1; p[2] = 2; p[3] = 0;
+    p = static_cast<int*>(realloc(p, 5 * sizeof(int))); p[4] = -1;
+    qsort(p, 5, sizeof(int), compare); for (int i = 0; i < 5; ++i) if (p[i] != i - 1) return 56;
+    int key = 2; if (bsearch(&key, p, 5, sizeof(int), compare) != p + 3) return 57;
+    free(p);
+    if (atoi("42") != 42 || atof("2.5") != 2.5 || strtol("ff", nullptr, 16) != 255 || div(7, 2).rem != 1) return 58;
+    srand(1); if (rand() < 0) return 59;
+    time_t t = time(nullptr); if (t < 1000000) return 60;
+    tm* g = gmtime(&t); if (g->tm_year < 120) return 61;
+    clock_t c = clock(); if (c < 0) return 62;
+    if (!isdigit('4') || !isalpha('q') || toupper('a') != 'A' || !isspace(' ')) return 63;
+    std::string s = "Hello"; std::transform(s.begin(), s.end(), s.begin(), ::toupper); if (s != "HELLO") return 64;
+    std::vector<char> v(3, '7'); if (!std::all_of(v.begin(), v.end(), ::isdigit)) return 65;
+    double (*f)(double) = sqrt; if (f(9) != 3) return 66;
+    int (*a)(int) = abs; if (a(-9) != 9) return 67;
+    if (getenv("NO_SUCH_VARIABLE_X") != nullptr) return 68;
+    uint8_t u = 200; int32_t w = u; size_t z = sizeof w; if (z != 4 || M_PI < 3.14) return 69;
+    return 42;
+}

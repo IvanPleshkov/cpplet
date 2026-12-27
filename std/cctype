@@ -11,6 +11,7 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/string/byte/isdigit
+namespace __c {
 inline int isdigit(int ch) {
     return ch >= '0' && ch <= '9';
 }
@@ -75,5 +76,16 @@ inline int toupper(int ch) {
     if (ch >= 'a' && ch <= 'z') return ch - 32;
     return ch;
 }
+}  // namespace __c
+using __c::isdigit; using __c::isxdigit; using __c::islower; using __c::isupper;
+using __c::isalpha; using __c::isalnum; using __c::isspace; using __c::isblank;
+using __c::iscntrl; using __c::isprint; using __c::isgraph; using __c::ispunct;
+using __c::tolower; using __c::toupper;
 
 }  // namespace std
+
+// The headers of C declare the same functions in the global namespace.
+using std::isalnum; using std::isalpha; using std::isblank; using std::iscntrl;
+using std::isdigit; using std::isgraph; using std::islower; using std::isprint;
+using std::ispunct; using std::isspace; using std::isupper; using std::isxdigit;
+using std::tolower; using std::toupper;

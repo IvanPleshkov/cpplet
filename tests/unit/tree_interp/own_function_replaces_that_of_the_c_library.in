@@ -1,0 +1,53 @@
+// The functions of the C library are declared in the global namespace too (`strlen` after
+// <cstring>). A program that defines `size_t strlen(const char*)` there defines the same
+// function, not a second one ([dcl.link]/7): its definition is called, whether the library's is
+// found through a using-declaration or a using-directive. g++ and clang++ agree about every
+// check, with <cstdlib>, <cmath> and <cstring> in place of these stand-ins.
+namespace std {
+using size_t = decltype(sizeof 0);
+namespace __c {
+inline int abs(int x) { return x < 0 ? -x : x; }
+inline double abs(double x) { return x < 0 ? -x : x; }
+inline double round(double x) { return static_cast<int>(x + 0.5); }
+inline size_t strlen(const char* s) { size_t n = 0; while (s[n]) ++n; return n; }
+inline int atoi(const char* s) { return *s - '0'; }
+inline int puts(const char*) { return 1; }
+}
+using __c::abs; using __c::round; using __c::strlen; using __c::atoi; using __c::puts;
+inline float round(float x) { return -1; }
+}
+using std::size_t; using std::abs; using std::__c::round; using std::strlen; using std::atoi; using std::puts;
+
+int abs(int x) { return x + 1000; }
+double round(double x) { return x + 0.25; }
+size_t strlen(const char*);
+size_t strlen(const char* s) { return *s ? 100 : 200; }
+// A declaration alone leaves the library's definition.
+extern "C" int puts(const char*);
+int atoi(const char*);
+// Other parameters: an overload.
+int atoi(const char*, int base) { return base; }
+template <class... A> int log(A&&...) { return sizeof...(A); }
+
+namespace directive {
+using namespace std;
+int f() { return abs(-1) == 999 && strlen("") == 200 && round(1.0) == 1.25 ? 1 : 0; }
+}
+
+int main() {
+    if (abs(-3) != 997) return 50;
+    if (abs(-2.5) != 2.5) return 51;
+    if (round(2.0) != 2.25) return 52;
+    if (strlen("abc") != 100) return 53;
+    if (::abs(1) != 1001 || ::strlen("") != 200) return 54;
+    if (std::abs(-3) != 3 || std::strlen("abc") != 3 || std::round(2.75) != 3) return 55;
+    int (*p)(int) = abs;
+    if (p(1) != 1001) return 56;
+    auto* q = &strlen;
+    if (q("") != 200) return 57;
+    if (puts("x") != 1 || atoi("7") != 7 || atoi("7", 5) != 5) return 58;
+    if (directive::f() != 1) return 59;
+    if (std::round(1.0f) != -1) return 60;
+    if (log(5) != 1 || log() != 0) return 61;
+    return 42;
+}

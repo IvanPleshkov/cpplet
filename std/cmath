@@ -3,6 +3,7 @@
 // https://en.cppreference.com/w/cpp/header/cmath
 
 #include "cstdint"
+#include "__c_abs"
 
 // #2300 T5 review rounds 1 (B1) and 2 (B5): every function of <cmath>
 // below, for `float`, `double` and `long double` alike, is computed IN
@@ -189,48 +190,57 @@ using float_t = float;
 using double_t = double;
 
 // https://en.cppreference.com/w/cpp/numeric/math/fabs
-inline long double abs(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_fabs, x); }
-inline double abs(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_fabs, x); }
-inline float abs(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_fabs, x); }
 inline long double fabs(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_fabs, x); }
-inline double fabs(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_fabs, x); }
+namespace __c { inline double fabs(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_fabs, x); } } using __c::fabs;
 inline float fabs(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_fabs, x); }
 // https://en.cppreference.com/w/cpp/numeric/math/fmod
 inline long double fmod(long double x, long double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmod, x, y); }
-inline double fmod(double x, double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmod, x, y); }
+namespace __c { inline double fmod(double x, double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmod, x, y); } }
+using __c::fmod;
 inline float fmod(float x, float y) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmod, x, y); }
 inline long double remainder(long double x, long double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_remainder, x, y); }
-inline double remainder(double x, double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_remainder, x, y); }
+namespace __c { inline double remainder(double x, double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_remainder, x, y); } }
+using __c::remainder;
 inline float remainder(float x, float y) { return __cpplet_ldm::m2(__cpplet_ldm::k_remainder, x, y); }
 inline long double remquo(long double x, long double y, int* quo) {
     *quo = (int)__cpplet_ldm::mi2(__cpplet_ldm::k_remquo, x, y);
     return __cpplet_ldm::m2(__cpplet_ldm::k_remquo, x, y);
 }
+namespace __c {
 inline double remquo(double x, double y, int* quo) {
     *quo = (int)__cpplet_ldm::mi2(__cpplet_ldm::k_remquo, x, y);
     return __cpplet_ldm::m2(__cpplet_ldm::k_remquo, x, y);
 }
+}  // namespace __c
+using __c::remquo;
 inline float remquo(float x, float y, int* quo) {
     *quo = (int)__cpplet_ldm::mi2(__cpplet_ldm::k_remquo, x, y);
     return __cpplet_ldm::m2(__cpplet_ldm::k_remquo, x, y);
 }
 inline long double fma(long double x, long double y, long double z) { return __cpplet_ldm::m3(__cpplet_ldm::k_fma, x, y, z); }
-inline double fma(double x, double y, double z) { return __cpplet_ldm::m3(__cpplet_ldm::k_fma, x, y, z); }
+namespace __c { inline double fma(double x, double y, double z) { return __cpplet_ldm::m3(__cpplet_ldm::k_fma, x, y, z); } }
+using __c::fma;
 inline float fma(float x, float y, float z) { return __cpplet_ldm::m3(__cpplet_ldm::k_fma, x, y, z); }
 inline long double fmax(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmax, a, b); }
-inline double fmax(double a, double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmax, a, b); }
+namespace __c { inline double fmax(double a, double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmax, a, b); } }
+using __c::fmax;
 inline float fmax(float a, float b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmax, a, b); }
 inline long double fmin(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmin, a, b); }
-inline double fmin(double a, double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmin, a, b); }
+namespace __c { inline double fmin(double a, double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmin, a, b); } }
+using __c::fmin;
 inline float fmin(float a, float b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmin, a, b); }
 inline long double fdim(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fdim, a, b); }
-inline double fdim(double a, double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fdim, a, b); }
+namespace __c { inline double fdim(double a, double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fdim, a, b); } }
+using __c::fdim;
 inline float fdim(float a, float b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fdim, a, b); }
 // A quiet NaN with glibc's payload (strtod("NAN(s)"), #2300 T5): the
 // sequence as strtoull(s, 0) when all of it is that number, else 0.
+namespace __c {
 inline double nan(const char* s) {
     return __cpplet_ldm::mn(__cpplet_ldm::k_nan, 0.0, (long long)__cpplet_ldm::nan_payload(s));
 }
+}  // namespace __c
+using __c::nan;
 inline float nanf(const char* s) {
     return __cpplet_ldm::mn(__cpplet_ldm::k_nan, 0.0f, (long long)__cpplet_ldm::nan_payload(s));
 }
@@ -240,42 +250,44 @@ inline long double nanl(const char* s) {
 
 // https://en.cppreference.com/w/cpp/numeric/math/exp
 inline long double exp(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_exp, x); }
-inline double exp(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_exp, x); }
+namespace __c { inline double exp(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_exp, x); } } using __c::exp;
 inline float exp(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_exp, x); }
 inline long double exp2(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_exp2, x); }
-inline double exp2(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_exp2, x); }
+namespace __c { inline double exp2(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_exp2, x); } } using __c::exp2;
 inline float exp2(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_exp2, x); }
 inline long double expm1(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_expm1, x); }
-inline double expm1(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_expm1, x); }
+namespace __c { inline double expm1(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_expm1, x); } } using __c::expm1;
 inline float expm1(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_expm1, x); }
 // https://en.cppreference.com/w/cpp/numeric/math/log
 inline long double log(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log, x); }
-inline double log(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log, x); }
+namespace __c { inline double log(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log, x); } } using __c::log;
 inline float log(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log, x); }
 inline long double log10(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log10, x); }
-inline double log10(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log10, x); }
+namespace __c { inline double log10(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log10, x); } } using __c::log10;
 inline float log10(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log10, x); }
 inline long double log2(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log2, x); }
-inline double log2(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log2, x); }
+namespace __c { inline double log2(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log2, x); } } using __c::log2;
 inline float log2(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log2, x); }
 inline long double log1p(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log1p, x); }
-inline double log1p(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log1p, x); }
+namespace __c { inline double log1p(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log1p, x); } } using __c::log1p;
 inline float log1p(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log1p, x); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/pow
 inline long double pow(long double x, long double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_pow, x, y); }
-inline double pow(double x, double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_pow, x, y); }
+namespace __c { inline double pow(double x, double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_pow, x, y); } }
+using __c::pow;
 inline float pow(float x, float y) { return __cpplet_ldm::m2(__cpplet_ldm::k_pow, x, y); }
 // https://en.cppreference.com/w/cpp/numeric/math/sqrt
 inline long double sqrt(long double a) { return __cpplet_ldm::m1(__cpplet_ldm::k_sqrt, a); }
-inline double sqrt(double a) { return __cpplet_ldm::m1(__cpplet_ldm::k_sqrt, a); }
+namespace __c { inline double sqrt(double a) { return __cpplet_ldm::m1(__cpplet_ldm::k_sqrt, a); } } using __c::sqrt;
 inline float sqrt(float a) { return __cpplet_ldm::m1(__cpplet_ldm::k_sqrt, a); }
 inline long double cbrt(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cbrt, x); }
-inline double cbrt(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cbrt, x); }
+namespace __c { inline double cbrt(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cbrt, x); } } using __c::cbrt;
 inline float cbrt(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cbrt, x); }
 // https://en.cppreference.com/w/cpp/numeric/math/hypot
 inline long double hypot(long double x, long double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_hypot, x, y); }
-inline double hypot(double x, double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_hypot, x, y); }
+namespace __c { inline double hypot(double x, double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_hypot, x, y); } }
+using __c::hypot;
 inline float hypot(float x, float y) { return __cpplet_ldm::m2(__cpplet_ldm::k_hypot, x, y); }
 // C++17's three-operand hypot is the C++ LIBRARY's code, not a C library
 // function, and its NaN and rounding behaviour is that code's: this is
@@ -294,58 +306,60 @@ inline float hypot(float x, float y, float z) { return __hypot3<float>(x, y, z);
 
 // https://en.cppreference.com/w/cpp/numeric/math/sin
 inline long double sin(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sin, x); }
-inline double sin(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sin, x); }
+namespace __c { inline double sin(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sin, x); } } using __c::sin;
 inline float sin(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sin, x); }
 // https://en.cppreference.com/w/cpp/numeric/math/cos
 inline long double cos(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cos, x); }
-inline double cos(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cos, x); }
+namespace __c { inline double cos(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cos, x); } } using __c::cos;
 inline float cos(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cos, x); }
 inline long double tan(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tan, x); }
-inline double tan(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tan, x); }
+namespace __c { inline double tan(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tan, x); } } using __c::tan;
 inline float tan(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tan, x); }
 inline long double atan(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_atan, x); }
-inline double atan(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_atan, x); }
+namespace __c { inline double atan(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_atan, x); } } using __c::atan;
 inline float atan(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_atan, x); }
 inline long double asin(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_asin, x); }
-inline double asin(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_asin, x); }
+namespace __c { inline double asin(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_asin, x); } } using __c::asin;
 inline float asin(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_asin, x); }
 inline long double acos(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_acos, x); }
-inline double acos(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_acos, x); }
+namespace __c { inline double acos(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_acos, x); } } using __c::acos;
 inline float acos(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_acos, x); }
 inline long double atan2(long double y, long double x) { return __cpplet_ldm::m2(__cpplet_ldm::k_atan2, y, x); }
-inline double atan2(double y, double x) { return __cpplet_ldm::m2(__cpplet_ldm::k_atan2, y, x); }
+namespace __c { inline double atan2(double y, double x) { return __cpplet_ldm::m2(__cpplet_ldm::k_atan2, y, x); } }
+using __c::atan2;
 inline float atan2(float y, float x) { return __cpplet_ldm::m2(__cpplet_ldm::k_atan2, y, x); }
 
 inline long double sinh(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sinh, x); }
-inline double sinh(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sinh, x); }
+namespace __c { inline double sinh(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sinh, x); } } using __c::sinh;
 inline float sinh(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sinh, x); }
 inline long double cosh(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cosh, x); }
-inline double cosh(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cosh, x); }
+namespace __c { inline double cosh(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cosh, x); } } using __c::cosh;
 inline float cosh(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cosh, x); }
 inline long double tanh(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tanh, x); }
-inline double tanh(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tanh, x); }
+namespace __c { inline double tanh(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tanh, x); } } using __c::tanh;
 inline float tanh(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tanh, x); }
 inline long double asinh(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_asinh, x); }
-inline double asinh(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_asinh, x); }
+namespace __c { inline double asinh(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_asinh, x); } } using __c::asinh;
 inline float asinh(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_asinh, x); }
 inline long double acosh(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_acosh, x); }
-inline double acosh(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_acosh, x); }
+namespace __c { inline double acosh(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_acosh, x); } } using __c::acosh;
 inline float acosh(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_acosh, x); }
 inline long double atanh(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_atanh, x); }
-inline double atanh(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_atanh, x); }
+namespace __c { inline double atanh(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_atanh, x); } } using __c::atanh;
 inline float atanh(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_atanh, x); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/erf
 inline long double erf(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_erf, x); }
-inline double erf(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_erf, x); }
+namespace __c { inline double erf(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_erf, x); } } using __c::erf;
 inline float erf(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_erf, x); }
 inline long double erfc(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_erfc, x); }
-inline double erfc(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_erfc, x); }
+namespace __c { inline double erfc(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_erfc, x); } } using __c::erfc;
 inline float erfc(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_erfc, x); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/tgamma
 inline long double tgamma(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tgamma, x); }
-inline double tgamma(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tgamma, x); }
+namespace __c { inline double tgamma(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tgamma, x); } }
+using __c::tgamma;
 inline float tgamma(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tgamma, x); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/lgamma
@@ -353,10 +367,13 @@ inline long double lgamma(long double x) {
     ::signgam = __cpplet_ldm::mi(__cpplet_ldm::k_gamma_sign, x, 0);
     return __cpplet_ldm::m1(__cpplet_ldm::k_lgamma, x);
 }
+namespace __c {
 inline double lgamma(double x) {
     ::signgam = __cpplet_ldm::mi(__cpplet_ldm::k_gamma_sign, x, 0);
     return __cpplet_ldm::m1(__cpplet_ldm::k_lgamma, x);
 }
+}  // namespace __c
+using __c::lgamma;
 inline float lgamma(float x) {
     ::signgam = __cpplet_ldm::mi(__cpplet_ldm::k_gamma_sign, x, 0);
     return __cpplet_ldm::m1(__cpplet_ldm::k_lgamma, x);
@@ -364,35 +381,40 @@ inline float lgamma(float x) {
 
 // https://en.cppreference.com/w/cpp/numeric/math/ceil
 inline long double ceil(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_ceil, x); }
-inline double ceil(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_ceil, x); }
+namespace __c { inline double ceil(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_ceil, x); } } using __c::ceil;
 inline float ceil(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_ceil, x); }
 // https://en.cppreference.com/w/cpp/numeric/math/floor
 inline long double floor(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_floor, x); }
-inline double floor(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_floor, x); }
+namespace __c { inline double floor(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_floor, x); } } using __c::floor;
 inline float floor(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_floor, x); }
 inline long double trunc(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_trunc, x); }
-inline double trunc(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_trunc, x); }
+namespace __c { inline double trunc(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_trunc, x); } } using __c::trunc;
 inline float trunc(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_trunc, x); }
 inline long double round(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_round, x); }
-inline double round(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_round, x); }
+namespace __c { inline double round(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_round, x); } } using __c::round;
 inline float round(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_round, x); }
 inline long lround(long double x) { return (long)__cpplet_ldm::mi(__cpplet_ldm::k_lround, x, 8 * (long long)sizeof(long)); }
-inline long lround(double x) { return (long)__cpplet_ldm::mi(__cpplet_ldm::k_lround, x, 8 * (long long)sizeof(long)); }
+namespace __c { inline long lround(double x) { return (long)__cpplet_ldm::mi(__cpplet_ldm::k_lround, x, 8 * (long long)sizeof(long)); } }
+using __c::lround;
 inline long lround(float x) { return (long)__cpplet_ldm::mi(__cpplet_ldm::k_lround, x, 8 * (long long)sizeof(long)); }
 inline long long llround(long double x) { return __cpplet_ldm::mi(__cpplet_ldm::k_lround, x, 64); }
-inline long long llround(double x) { return __cpplet_ldm::mi(__cpplet_ldm::k_lround, x, 64); }
+namespace __c { inline long long llround(double x) { return __cpplet_ldm::mi(__cpplet_ldm::k_lround, x, 64); } }
+using __c::llround;
 inline long long llround(float x) { return __cpplet_ldm::mi(__cpplet_ldm::k_lround, x, 64); }
 inline long double nearbyint(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_rint, x); }
-inline double nearbyint(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_rint, x); }
+namespace __c { inline double nearbyint(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_rint, x); } }
+using __c::nearbyint;
 inline float nearbyint(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_rint, x); }
 inline long double rint(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_rint, x); }
-inline double rint(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_rint, x); }
+namespace __c { inline double rint(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_rint, x); } } using __c::rint;
 inline float rint(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_rint, x); }
 inline long lrint(long double x) { return (long)__cpplet_ldm::mi(__cpplet_ldm::k_lrint, x, 8 * (long long)sizeof(long)); }
-inline long lrint(double x) { return (long)__cpplet_ldm::mi(__cpplet_ldm::k_lrint, x, 8 * (long long)sizeof(long)); }
+namespace __c { inline long lrint(double x) { return (long)__cpplet_ldm::mi(__cpplet_ldm::k_lrint, x, 8 * (long long)sizeof(long)); } }
+using __c::lrint;
 inline long lrint(float x) { return (long)__cpplet_ldm::mi(__cpplet_ldm::k_lrint, x, 8 * (long long)sizeof(long)); }
 inline long long llrint(long double x) { return __cpplet_ldm::mi(__cpplet_ldm::k_lrint, x, 64); }
-inline long long llrint(double x) { return __cpplet_ldm::mi(__cpplet_ldm::k_lrint, x, 64); }
+namespace __c { inline long long llrint(double x) { return __cpplet_ldm::mi(__cpplet_ldm::k_lrint, x, 64); } }
+using __c::llrint;
 inline long long llrint(float x) { return __cpplet_ldm::mi(__cpplet_ldm::k_lrint, x, 64); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/frexp
@@ -400,47 +422,60 @@ inline long double frexp(long double x, int* exp) {
     *exp = (int)__cpplet_ldm::mi(__cpplet_ldm::k_frexp, x, 0);
     return __cpplet_ldm::m1(__cpplet_ldm::k_frexp, x);
 }
+namespace __c {
 inline double frexp(double x, int* exp) {
     *exp = (int)__cpplet_ldm::mi(__cpplet_ldm::k_frexp, x, 0);
     return __cpplet_ldm::m1(__cpplet_ldm::k_frexp, x);
 }
+}  // namespace __c
+using __c::frexp;
 inline float frexp(float x, int* exp) {
     *exp = (int)__cpplet_ldm::mi(__cpplet_ldm::k_frexp, x, 0);
     return __cpplet_ldm::m1(__cpplet_ldm::k_frexp, x);
 }
 inline long double ldexp(long double x, int n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }
-inline double ldexp(double x, int n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }
+namespace __c { inline double ldexp(double x, int n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); } }
+using __c::ldexp;
 inline float ldexp(float x, int n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }
 inline long double modf(long double x, long double* iptr) {
     *iptr = __cpplet_ldm::m1(__cpplet_ldm::k_trunc, x);
     return __cpplet_ldm::m1(__cpplet_ldm::k_modf, x);
 }
+namespace __c {
 inline double modf(double x, double* iptr) {
     *iptr = __cpplet_ldm::m1(__cpplet_ldm::k_trunc, x);
     return __cpplet_ldm::m1(__cpplet_ldm::k_modf, x);
 }
+}  // namespace __c
+using __c::modf;
 inline float modf(float x, float* iptr) {
     *iptr = __cpplet_ldm::m1(__cpplet_ldm::k_trunc, x);
     return __cpplet_ldm::m1(__cpplet_ldm::k_modf, x);
 }
 inline long double scalbn(long double x, int n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }
-inline double scalbn(double x, int n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }
+namespace __c { inline double scalbn(double x, int n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); } }
+using __c::scalbn;
 inline float scalbn(float x, int n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }
 inline long double scalbln(long double x, long n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }
-inline double scalbln(double x, long n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }
+namespace __c { inline double scalbln(double x, long n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); } }
+using __c::scalbln;
 inline float scalbln(float x, long n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }
 inline int ilogb(long double x) { return (int)__cpplet_ldm::mi(__cpplet_ldm::k_ilogb, x, 0); }
-inline int ilogb(double x) { return (int)__cpplet_ldm::mi(__cpplet_ldm::k_ilogb, x, 0); }
+namespace __c { inline int ilogb(double x) { return (int)__cpplet_ldm::mi(__cpplet_ldm::k_ilogb, x, 0); } }
+using __c::ilogb;
 inline int ilogb(float x) { return (int)__cpplet_ldm::mi(__cpplet_ldm::k_ilogb, x, 0); }
 inline long double logb(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_logb, x); }
-inline double logb(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_logb, x); }
+namespace __c { inline double logb(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_logb, x); } } using __c::logb;
 inline float logb(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_logb, x); }
 inline long double nextafter(long double x, long double y) {
     return __cpplet_ldm::m2(__cpplet_ldm::k_nextafter, x, y);
 }
+namespace __c {
 inline double nextafter(double x, double y) {
     return __cpplet_ldm::m2(__cpplet_ldm::k_nextafter, x, y);
 }
+}  // namespace __c
+using __c::nextafter;
 inline float nextafter(float x, float y) {
     return __cpplet_ldm::m2(__cpplet_ldm::k_nextafter, x, y);
 }
@@ -462,12 +497,15 @@ inline long double __toward_nan(float x, long double y) {
     return __cpplet_ldmath(__cpplet_ldm::k_toward_nan, (long double)x, y, 0.0L,
                            __cpplet_ldm::mi(__cpplet_ldm::k_toward_signaling, x, 0));
 }
+namespace __c {
 inline double nexttoward(double x, long double y) {
     if (x != x || y != y) return (double)__toward_nan(x, y);
     if ((long double)x == y) return (double)y;
     return nextafter(x, (long double)x < y ? __builtin_huge_val()
                                            : -__builtin_huge_val());
 }
+}  // namespace __c
+using __c::nexttoward;
 inline float nexttoward(float x, long double y) {
     if (x != x || y != y) return (float)__toward_nan(x, y);
     if ((long double)x == y) return (float)y;
@@ -479,7 +517,8 @@ inline long double nexttoward(long double x, long double y) {
 }
 // https://en.cppreference.com/w/cpp/numeric/math/copysign
 inline long double copysign(long double x, long double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_copysign, x, y); }
-inline double copysign(double x, double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_copysign, x, y); }
+namespace __c { inline double copysign(double x, double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_copysign, x, y); } }
+using __c::copysign;
 inline float copysign(float x, float y) { return __cpplet_ldm::m2(__cpplet_ldm::k_copysign, x, y); }
 
 // glibc's values; the engine's fpclassify answers with them.
@@ -1424,7 +1463,23 @@ __CPPLET_CMATH_COMPARE(isunordered)
 
 }  // namespace std
 
-using std::lgamma;
+// The headers of C declare the same functions in the global namespace.
+using std::__c::fabs; using std::__c::fmod; using std::__c::remainder; using std::__c::remquo;
+using std::__c::fma; using std::__c::fmax; using std::__c::fmin; using std::__c::fdim;
+using std::__c::nan; using std::__c::exp; using std::__c::exp2; using std::__c::expm1;
+using std::__c::log; using std::__c::log10; using std::__c::log2; using std::__c::log1p;
+using std::__c::pow; using std::__c::sqrt; using std::__c::cbrt; using std::__c::hypot;
+using std::__c::sin; using std::__c::cos; using std::__c::tan; using std::__c::atan;
+using std::__c::asin; using std::__c::acos; using std::__c::atan2; using std::__c::sinh;
+using std::__c::cosh; using std::__c::tanh; using std::__c::asinh; using std::__c::acosh;
+using std::__c::atanh; using std::__c::erf; using std::__c::erfc; using std::__c::tgamma;
+using std::__c::lgamma; using std::__c::ceil; using std::__c::floor; using std::__c::trunc;
+using std::__c::round; using std::__c::lround; using std::__c::llround; using std::__c::nearbyint;
+using std::__c::rint; using std::__c::lrint; using std::__c::llrint; using std::__c::frexp;
+using std::__c::ldexp; using std::__c::modf; using std::__c::scalbn; using std::__c::scalbln;
+using std::__c::ilogb; using std::__c::logb; using std::__c::nextafter;
+using std::__c::nexttoward; using std::__c::copysign;
+
 using std::lgammaf;
 using std::lgammal;
 inline double lgamma_r(double x, int* signp) {
@@ -1455,3 +1510,18 @@ inline long double lgammal_r(long double x, int* signp) {
 #define MATH_ERRNO     1
 #define MATH_ERREXCEPT 2
 #define math_errhandling MATH_ERREXCEPT
+
+// The constants of POSIX and glibc's <math.h>.
+#define M_E        2.7182818284590452354
+#define M_LOG2E    1.4426950408890461907
+#define M_LOG10E   0.43429448190325182765
+#define M_LN2      0.69314718055994530942
+#define M_LN10     2.30258509299404568402
+#define M_PI       3.14159265358979323846
+#define M_PI_2     1.57079632679489661923
+#define M_PI_4     0.78539816339744830962
+#define M_1_PI     0.31830988618379067154
+#define M_2_PI     0.63661977236758134308
+#define M_2_SQRTPI 1.12837916709551257390
+#define M_SQRT2    1.41421356237309504880
+#define M_SQRT1_2  0.70710678118654752440

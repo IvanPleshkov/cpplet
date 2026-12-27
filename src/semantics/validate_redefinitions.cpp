@@ -1102,7 +1102,7 @@ struct Checker {
         if (!entries) return;
         for (const auto& origin : scope->using_origins) {
             const Declaration* imported = origin.declaration;
-            if (!imported || imported->name != spelling || imported->kind != DeclKind::Function
+            if (!imported || imported->name != spelling || imported->kind != DeclKind::Function || of_the_c_library(imported)
                 || imported->owning_scope == scope || origin.tu != n.tu_index
                 || origin.order != n.tu_order) continue;
             for (const Declaration* own : *entries) {

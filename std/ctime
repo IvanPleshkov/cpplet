@@ -248,6 +248,7 @@ inline void format_time(bounded_text& out, const char* format, const tm* t) {
 
 // https://en.cppreference.com/w/cpp/chrono/c/clock
 // The time since the first call: the host has no clock of processor time.
+namespace __c {
 inline clock_t clock() {
     static const long long start = __cpplet_clock_now(0);
     return static_cast<clock_t>((__cpplet_clock_now(0) - start) / 1000);
@@ -316,8 +317,18 @@ inline size_t strftime(char* str, size_t count, const char* format, const tm* ti
     str[out.pos] = '\0';
     return out.pos;
 }
+}  // namespace __c
+using __c::clock; using __c::time; using __c::difftime; using __c::mktime;
+using __c::timespec_get; using __c::asctime; using __c::gmtime; using __c::localtime;
+using __c::ctime; using __c::strftime;
 
 }  // namespace std
+
+// The headers of C declare the same functions in the global namespace.
+using std::size_t; using std::clock_t; using std::time_t; using std::tm; using std::timespec;
+using std::clock; using std::time; using std::difftime; using std::mktime;
+using std::timespec_get; using std::asctime; using std::ctime; using std::gmtime;
+using std::localtime; using std::strftime;
 
 // POSIX `localtime_r` — reentrant `localtime`, writing through the
 // caller's `tm` instead of the shared static. Lives in the global
