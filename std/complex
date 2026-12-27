@@ -4,6 +4,7 @@
 
 #include "cmath"
 #include "iosfwd"
+#include "type_traits"
 #include "__insert_as_one"
 
 namespace std {
@@ -272,29 +273,74 @@ template<class T> complex<T> log10(const complex<T>& z) {
     complex<T> denom(ten_log, T());
     return log(z) / denom;
 }
+// [complex.transcendentals]/11. log(0) has no finite value: 0 to a power is 0.
 template<class T> complex<T> pow(const complex<T>& x, const complex<T>& y) {
+    if (x == T()) return y == T() ? complex<T>(static_cast<T>(1)) : complex<T>();
     return exp(y * log(x));
 }
 template<class T> complex<T> pow(const complex<T>& x, const T& y) {
-    complex<T> ycz(y, T());
-    return pow(x, ycz);
+    if (x == T()) return y == T() ? complex<T>(static_cast<T>(1)) : complex<T>();
+    if (x.imag() == T() && x.real() > T()) return complex<T>(std::pow(x.real(), y));
+    complex<T> t = log(x);
+    return polar(static_cast<T>(std::exp(y * t.real())), static_cast<T>(y * t.imag()));
 }
 template<class T> complex<T> pow(const T& x, const complex<T>& y) {
-    complex<T> xcz(x, T());
-    return pow(xcz, y);
+    if (!(x > T())) return pow(complex<T>(x), y);
+    return polar(static_cast<T>(std::pow(x, y.real())), static_cast<T>(y.imag() * std::log(x)));
 }
-// sqrt via polar: sqrt(rho)·(cos(theta/2) + i·sin(theta/2))
+// [cmplx.over]/3: both arguments are cast to the common type, where an
+// integer counts as a double. An integer power is a product: `pow(z, 2)`
+// is `z * z` with no rounding of its own.
+template<class T, class U> struct __complex_pow_type { using type = common_type_t<T, U>; };
+template<class T, class U> requires is_integral_v<U>
+struct __complex_pow_type<T, U> { using type = common_type_t<T, double>; };
+template<class T, class U> requires is_integral_v<T>
+struct __complex_pow_type<T, U> { using type = common_type_t<double, U>; };
+template<class T, class U>
+    requires (is_arithmetic_v<U> && !is_same_v<T, U>)
+complex<typename __complex_pow_type<T, U>::type> pow(const complex<T>& x, const U& y) {
+    using R = typename __complex_pow_type<T, U>::type;
+    complex<R> base(static_cast<R>(x.real()), static_cast<R>(x.imag()));
+    if constexpr (is_integral_v<U>) {
+        const bool negative = y < U();
+        unsigned long long n = static_cast<unsigned long long>(y);
+        if (negative) n = 0ULL - n;
+        complex<R> r(static_cast<R>(1));
+        while (n != 0) {
+            if (n % 2 != 0) r *= base;
+            n /= 2;
+            if (n != 0) base *= base;
+        }
+        return negative ? complex<R>(static_cast<R>(1)) / r : r;
+    } else {
+        return pow(base, static_cast<R>(y));
+    }
+}
+template<class T, class U>
+    requires (is_arithmetic_v<T> && !is_same_v<T, U>)
+complex<typename __complex_pow_type<T, U>::type> pow(const T& x, const complex<U>& y) {
+    using R = typename __complex_pow_type<T, U>::type;
+    return pow(static_cast<R>(x), complex<R>(static_cast<R>(y.real()), static_cast<R>(y.imag())));
+}
+template<class T, class U>
+    requires (!is_same_v<T, U>)
+complex<common_type_t<T, U>> pow(const complex<T>& x, const complex<U>& y) {
+    using R = common_type_t<T, U>;
+    return pow(complex<R>(static_cast<R>(x.real()), static_cast<R>(x.imag())),
+               complex<R>(static_cast<R>(y.real()), static_cast<R>(y.imag())));
+}
+// [complex.transcendentals]/16: in the right half-plane, the cut along the
+// negative real axis. The larger part comes from |z| + |re|, the other from
+// 2 * re(r) * im(r) = im(z): no angle, so `sqrt(-16)` is exactly 4i.
 template<class T> complex<T> sqrt(const complex<T>& z) {
-    T r = abs(z);
-    T t = arg(z);
-    T sr = std::sqrt(r);
-    T half = t / static_cast<T>(2);
-    T c = std::cos(half);
-    T s = std::sin(half);
-    T re = sr * c;
-    T im = sr * s;
-    complex<T> out(re, im);
-    return out;
+    const T x = z.real();
+    const T y = z.imag();
+    if (std::isinf(y)) return complex<T>(std::fabs(y), y);
+    if (x == T() && y == T()) return complex<T>(T(), y);
+    const T larger = std::sqrt(abs(z) / static_cast<T>(2) + std::fabs(x) / static_cast<T>(2));
+    const T other = std::fabs(y) / (static_cast<T>(2) * larger);
+    if (x > T()) return complex<T>(larger, std::copysign(other, y));
+    return complex<T>(other, std::copysign(larger, y));
 }
 
 // Trig identities via cmath sin/cos/sinh/cosh.
