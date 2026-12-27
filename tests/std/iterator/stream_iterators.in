@@ -1,0 +1,154 @@
+// [stream.iterators] (#1986): istream_iterator, ostream_iterator,
+// istreambuf_iterator and ostreambuf_iterator over string streams.
+#include <algorithm>
+#include <cstddef>
+#include <iterator>
+#include <map>
+#include <numeric>
+#include <set>
+#include <sstream>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+struct Point { int x = 0, y = 0; };
+std::istream& operator>>(std::istream& is, Point& p) { return is >> p.x >> p.y; }
+std::ostream& operator<<(std::ostream& os, const Point& p) { return os << '(' << p.x << ' ' << p.y << ')'; }
+
+// A buffer that takes three characters.
+struct Three : std::streambuf {
+    std::string got;
+    int_type overflow(int_type c) override {
+        if (got.size() == 3) return traits_type::eof();
+        got += traits_type::to_char_type(c);
+        return c;
+    }
+};
+
+using In = std::istream_iterator<int>;
+using Out = std::ostream_iterator<int>;
+using InBuf = std::istreambuf_iterator<char>;
+using OutBuf = std::ostreambuf_iterator<char>;
+
+static_assert(std::is_same_v<In::iterator_category, std::input_iterator_tag>);
+static_assert(std::is_same_v<In::reference, const int&> && std::is_same_v<In::difference_type, std::ptrdiff_t>);
+static_assert(std::is_same_v<std::istream_iterator<int, char, std::char_traits<char>, short>::difference_type, short>);
+static_assert(std::is_same_v<Out::iterator_category, std::output_iterator_tag> && std::is_void_v<Out::value_type>);
+static_assert(std::is_same_v<InBuf::reference, char> && std::is_same_v<decltype(*InBuf()), char>);
+static_assert(std::is_nothrow_constructible_v<InBuf, std::istream&>);
+static_assert(std::is_nothrow_constructible_v<OutBuf, std::ostream&>);
+static_assert(noexcept(OutBuf(nullptr).failed()));
+static_assert(!std::is_default_constructible_v<Out>);
+
+int main() {
+    // istream_iterator
+    {
+        std::istringstream s("3 4 5");
+        const std::vector<int> v(In(s), {});
+        if (v != std::vector<int>{3, 4, 5}) return 50;
+        if (!s.eof() || !s.fail()) return 51;
+    }
+    {
+        std::istringstream s("1 2 x 4");
+        if (std::accumulate(In(s), In(), 10) != 13) return 52;
+        s.clear();
+        std::string rest;
+        s >> rest;
+        if (rest != "x") return 53;
+    }
+    {
+        // the first value is read by the constructor, the next by ++
+        std::istringstream s("7 8 9");
+        In it(s);
+        const In end;
+        if (it == end || *it != 7) return 54;
+        const In was = it++;
+        if (*was != 7 || *it != 8 || !(was == it)) return 55;
+        if (*++it != 9) return 56;
+        ++it;
+        if (it != end || it != std::default_sentinel) return 57;
+        std::istringstream none("");
+        if (In(none) != In(std::default_sentinel)) return 58;
+    }
+    {
+        std::istringstream s("b a b c a");
+        const std::set<std::string> words{std::istream_iterator<std::string>(s), {}};
+        if (words.size() != 3 || *words.begin() != "a") return 59;
+    }
+    {
+        std::istringstream s("1 2 3 4");
+        std::istream_iterator<Point> it(s);
+        if (it->x != 1 || it->y != 2) return 60;
+        ++it;
+        if ((*it).x != 3 || ++it != std::istream_iterator<Point>()) return 61;
+    }
+    // ostream_iterator
+    {
+        std::ostringstream o;
+        const std::vector<int> v{1, 2, 3};
+        std::copy(v.begin(), v.end(), Out(o, ", "));
+        if (o.str() != "1, 2, 3, ") return 62;
+        std::copy(v.begin(), v.end(), Out(o));
+        if (o.str() != "1, 2, 3, 123") return 63;
+        Out it(o, "|");
+        *it++ = 8;
+        *++it = 9;
+        it = 10;
+        if (o.str() != "1, 2, 3, 1238|9|10|") return 64;
+    }
+    {
+        std::istringstream s("5 3 4");
+        std::ostringstream o;
+        std::transform(In(s), In(), std::ostream_iterator<std::string>(o, " "),
+                       [](int n) { return std::string(static_cast<std::size_t>(n), '*'); });
+        std::fill_n(std::ostream_iterator<Point>(o, ";"), 2, Point{1, 2});
+        if (o.str() != "***** *** **** (1 2);(1 2);") return 65;
+    }
+    // istreambuf_iterator: every character, white space too
+    {
+        std::istringstream s("ab c\n");
+        const std::string t(InBuf(s), {});
+        if (t != "ab c\n") return 66;
+        if (InBuf(s) != InBuf() || !(InBuf(s) == std::default_sentinel)) return 67;
+    }
+    {
+        std::istringstream s("xyz");
+        InBuf it(s);
+        if (*it != 'x' || *it != 'x') return 68;
+        if (*it++ != 'x' || *it != 'y') return 69;
+        InBuf other(it++);   // from the proxy
+        if (*it != 'z' || !it.equal(other)) return 70;
+        ++it;
+        if (!it.equal(InBuf()) || s.eof()) return 71;
+        if (InBuf(static_cast<std::streambuf*>(nullptr)) != InBuf()) return 72;
+    }
+    {
+        std::istringstream s("a,b,,c");
+        if (std::count(InBuf(s.rdbuf()), InBuf(), ',') != 3) return 73;
+        std::istringstream again("hello");
+        std::string built = "> ";
+        built.append(InBuf(again), InBuf());
+        if (built != "> hello") return 74;
+        std::istringstream chars("hello");
+        std::map<char, int> seen;
+        for (InBuf it(chars), end; it != end; ++it) ++seen[*it];
+        if (seen.size() != 4 || seen['l'] != 2) return 75;
+    }
+    // ostreambuf_iterator
+    {
+        std::ostringstream o;
+        const std::string t = "copy";
+        const OutBuf end = std::copy(t.begin(), t.end(), OutBuf(o));
+        if (o.str() != "copy" || end.failed()) return 76;
+        Three three;
+        OutBuf it(&three);
+        for (char c = 'a'; c != 'f'; ++c) *it++ = c;
+        if (!it.failed() || three.got != "abc") return 77;
+    }
+    // wide characters
+    {
+        std::wstring w = L"wide text";
+        if (std::vector<wchar_t>(w.begin(), w.end()).size() != 9) return 78;
+    }
+    return 42;
+}
