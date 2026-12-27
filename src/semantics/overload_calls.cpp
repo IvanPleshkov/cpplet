@@ -1596,6 +1596,13 @@ RecvCv expr_object_cv_direct(const Node& e, const Scope* scope, bool pointee,
         const Declaration* d = object_name_decl(e, st, scope);
         NodePtr held;
         const Node* t = through_alias_template(declared_type_of(d), st, held);
+        // `auto&& q = r; auto b = q.begin();`: until `q` has its type, its initializer says whether it is const.
+        if (NodePtr type = st && t && type_contains_auto_anchor(*t)
+                ? infer_operand_type(e, *st, scope, st->instance_registry()) : nullptr;
+            type && !type_contains_auto_anchor(*type) && !tree_has_dependent_name_ref(*type)) {
+            held = std::move(type);
+            t = held.get();
+        }
         if (pointee) return declared_receiver_cv(t, true, st);
         // #2076 — a data member whose class name is unpinned
         // (`std::vector<Ctrl> ctrl_;`) is proven a class by lookup.
