@@ -1,0 +1,43 @@
+// Two function templates that take a `ns::Stream&` first, where `Stream` is an alias of a class template's
+// specialization: `show(os, pair)` prefers the one for a pair. Neither was more specialized than
+// the other, and inside the general one the call was the function itself, without end.
+namespace io {
+template <class C, class T = int> struct BasicStream { int n = 0; };
+using Stream = BasicStream<char>;
+}
+template <class A, class B> struct Pair { A first; B second; };
+template <class T> struct List {
+    T a[2];
+    const T* begin() const { return a; }
+    const T* end() const { return a + 2; }
+};
+template <class T> void show(io::Stream& os, const T& v);
+template <class A, class B> void show(io::Stream& os, const Pair<A, B>& p) {
+    show(os, p.first);
+    show(os, p.second);
+    os.n += 100;
+}
+template <class T> void show(io::Stream& os, const T& v) {
+    if constexpr (requires { v.begin(); }) {
+        for (const auto& e : v) show(os, e);
+    } else {
+        ++os.n;
+    }
+}
+template <class T> int kind(const io::Stream&, T) { return 1; }
+template <class T> int kind(const io::Stream&, T*) { return 2; }
+template <class T> int only(io::Stream*, const List<T>&) { return 3; }
+template <class T> int only(io::Stream*, const T&) { return 4; }
+
+int main() {
+    io::Stream o;
+    show(o, Pair<int, bool>{1, true});
+    if (o.n != 102) return 50;
+    o.n = 0;
+    show(o, List<Pair<int, List<int>>>{{{1, {{2, 3}}}, {4, {{5, 6}}}}});
+    if (o.n != 206) return 51;
+    int x = 0;
+    if (kind(o, x) != 1 || kind(o, &x) != 2) return 52;
+    if (only(&o, List<int>{}) != 3 || only(&o, 5) != 4) return 53;
+    return 42;
+}

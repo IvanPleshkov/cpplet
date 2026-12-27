@@ -14698,14 +14698,18 @@ bool deduce_pattern(const Node& pattern,
     // `D<I>` against the NAME `S` (and `long` against the name `I`)
     // structurally and missed — the identity check after it was never
     // reached.
-    if (pattern.kind == NodeKind::NameRef && arg.kind == NodeKind::NameRef
-        && pattern.resolved_decl && pattern.resolved_decl == arg.resolved_decl
-        && pattern.resolved_decl->ast_node
-        && (pattern.resolved_decl->ast_node->kind == NodeKind::UsingAliasDecl
-            || pattern.resolved_decl->ast_node->kind == NodeKind::TypedefDecl)
-        && pattern.resolved_decl->owning_scope
-        && (pattern.resolved_decl->owning_scope->kind == ScopeKind::Namespace
-            || pattern.resolved_decl->owning_scope->kind == ScopeKind::Global)
+    // `std::ostream` on both sides is the same case: its leaf holds the pin.
+    const auto is_name = [](const Node& n) {
+        return n.kind == NodeKind::NameRef || n.kind == NodeKind::QualifiedName;
+    };
+    const Declaration* const named = is_name(pattern) && is_name(arg) ? pinned_leaf_decl(pattern) : nullptr;
+    if (named && named == pinned_leaf_decl(arg)
+        && named->ast_node
+        && (named->ast_node->kind == NodeKind::UsingAliasDecl
+            || named->ast_node->kind == NodeKind::TypedefDecl)
+        && named->owning_scope
+        && (named->owning_scope->kind == ScopeKind::Namespace
+            || named->owning_scope->kind == ScopeKind::Global)
         && !deducible_parameter_name(pattern, type_param_names)) {
         return true;
     }
