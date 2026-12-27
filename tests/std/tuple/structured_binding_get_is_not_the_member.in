@@ -1,0 +1,41 @@
+// [dcl.struct.bind]/4: `get<I>(e)` is looked up in the associated namespaces
+// only — a member function `get` of the class around the declaration is not
+// found.
+#include <map>
+#include <string>
+#include <tuple>
+#include <utility>
+
+class Table {
+    std::map<std::string, int> m_{{"a", 1}, {"bc", 20}};
+
+public:
+    bool get(const std::string& k) const { return m_.find(k) != m_.end(); }
+    int in_a_range_for() const {
+        int n = 0;
+        for (const auto& [name, value] : m_) n += value + static_cast<int>(name.size()) * 100;
+        return n;
+    }
+    int of_a_tuple() const {
+        auto [x, y, z] = std::make_tuple(1, 2L, 'c');
+        return x + static_cast<int>(y) + (z == 'c' ? 10 : 0);
+    }
+    template <typename P> int of_a_dependent(P p) const {
+        auto& [x, y] = p;
+        x += 5;
+        return p.first + y;
+    }
+};
+
+int get(int) { return 7; }
+
+int main() {
+    Table t;
+    if (t.in_a_range_for() != 321) return 50;
+    if (t.of_a_tuple() != 13) return 51;
+    if (t.of_a_dependent(std::pair<int, int>(1, 2)) != 8) return 52;
+    if (!t.get("a") || t.get("b")) return 53;
+    auto [p, q] = std::pair<int, int>(3, 4);
+    if (p + q + get(0) != 14) return 54;
+    return 42;
+}

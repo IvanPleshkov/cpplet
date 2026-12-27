@@ -279,6 +279,7 @@ NodePtr tfor_make_get_call(std::int64_t i, std::string_view range_name,
                             const Node& src) {
     auto callee = tfor_make_node(NodeKind::TemplateId, src);
     callee->children.push_back(tfor_name_ref("get", src));
+    callee->children.back()->is_adl_only = true;
     auto args_t = tfor_make_node(NodeKind::TemplateArgList, src);
     args_t->children.push_back(tfor_int_lit(i, src));
     callee->children.push_back(std::move(args_t));

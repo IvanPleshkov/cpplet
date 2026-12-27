@@ -535,8 +535,12 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     // ([stmt.ranged]/1.3) is looked up in the associated namespaces
     // ONLY: no ordinary lookup, so an enclosing class's own `begin`
     // neither hides the ADL set nor joins it.
-    const bool adl_only = callee.kind == NodeKind::NameRef
-        && callee.is_adl_only && path.size() == 1 && !global_qualified;
+    // So is the `get<I>(e)` of a structured binding ([dcl.struct.bind]/4),
+    // whose callee is a template-id.
+    const Node& callee_name = callee.kind == NodeKind::TemplateId && !callee.children.empty() && callee.children[0]
+        ? *callee.children[0] : callee;
+    const bool adl_only = callee_name.kind == NodeKind::NameRef
+        && callee_name.is_adl_only && path.size() == 1 && !global_qualified;
     if (adl_only) {
         res = LookupResult{};
     } else {

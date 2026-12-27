@@ -143,10 +143,13 @@ NodePtr make_member_get_call(std::int64_t index, NodePtr arg,
 }
 
 // `get<I>(arg)` — CallExpr(TemplateId(NameRef get, TemplateArgList(I)),
-// ArgList(arg)), `arg` from `make_get_object`.
+// ArgList(arg)), `arg` from `make_get_object`. `get` is looked up in the
+// associated namespaces only ([dcl.struct.bind]/4): a member `get` of the
+// class around the declaration is not found.
 NodePtr make_get_call(std::int64_t index, NodePtr arg, const Node& src) {
     auto callee = make_node(NodeKind::TemplateId, src);
     callee->children.push_back(make_name_ref("get", src));
+    callee->children.back()->is_adl_only = true;
     auto args_t = make_node(NodeKind::TemplateArgList, src);
     args_t->children.push_back(make_int_lit(index, src));
     callee->children.push_back(std::move(args_t));
