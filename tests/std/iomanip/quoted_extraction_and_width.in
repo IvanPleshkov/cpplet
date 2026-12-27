@@ -1,0 +1,37 @@
+// [quoted.manip]: `in >> quoted(s)`, and the width of the stream around the quotes.
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+int fails = 0;
+template<class T, class S> void eq(const T& a, const S& b, int n) {
+    if (a == b) return;
+    std::cout << "check " << n << ": [" << a << "] [" << b << "]\n";
+    if (!fails) fails = n;
+}
+template<class T> std::string str(const T& x) { std::ostringstream o; o << x; return o.str(); }
+int main() {
+    using namespace std;
+    {
+        ostringstream o; o << setw(6) << quoted("ab") << '|' << left << setw(6) << quoted(string("c")) << '|';
+        eq(o.str(), "  \"ab\"|\"c\"   |", 50);
+    }
+    {
+        string a, b, c = "keep"; istringstream i(" \"he said \\\"hi\\\" \\\\ \"  word 'x y'"); i >> quoted(a) >> quoted(b) >> quoted(c, '\'');
+        eq(a, "he said \"hi\" \\ ", 51);
+        eq(b, "word", 52);
+        eq(c, "x y", 53);
+        eq(i.fail(), false, 54);
+        eq((i.flags() & ios::skipws) != 0, true, 55);
+    }
+    {
+        string a = "keep"; istringstream i("\"open"); i >> quoted(a);
+        eq(a, "open", 56);
+        eq(i.fail(), true, 57);
+    }
+    {
+        string a = "s p"; ostringstream o; o << quoted(a) << quoted(a, '$', '%');
+        eq(o.str(), "\"s p\"$s p$", 58);
+    }
+    return fails ? fails : 42;
+}

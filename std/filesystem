@@ -23,6 +23,7 @@
 #include "system_error"
 #include "chrono"
 #include "iosfwd"
+#include "iomanip"
 #include "iterator"
 #include "compare"
 
@@ -457,6 +458,19 @@ public:
     iterator end() const { throw 0; }
 
     friend bool operator==(const path& a, const path& b) noexcept { return a.compare(b) == 0; }
+    // [fs.path.io] — quoted, so that a name with a space reads back whole.
+    // Only for the streams of `char`: the others need the conversions of
+    // `string<CharT>()`.
+    template<class Traits>
+    friend basic_ostream<char, Traits>& operator<<(basic_ostream<char, Traits>& os, const path& p) {
+        return os << quoted(p.s_);
+    }
+    template<class Traits>
+    friend basic_istream<char, Traits>& operator>>(basic_istream<char, Traits>& is, path& p) {
+        std::string text;
+        if (is >> quoted(text)) p = path(text);
+        return is;
+    }
     friend strong_ordering operator<=>(const path& a, const path& b) noexcept { return a.compare(b) <=> 0; }
     // operator/ : standard hidden friend with `(const path&, const
     // path&)`. The natural body `lhs /= rhs` doesn't return through
@@ -1471,12 +1485,6 @@ inline bool status_known(file_status) noexcept { throw 0; }
 // void resize_file(const path&, uintmax_t, error_code&) noexcept { throw 0; }
 // space_info space(const path&, error_code&) noexcept { throw 0; }
 
-// CB-LATER: ostream / istream insertion. Need <iostream>-aware
-// printing on path string contents.
-// template<class CharT, class Traits>
-// basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const path&);
-// template<class CharT, class Traits>
-// basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, path&);
 
 inline void swap(path& lhs, path& rhs) noexcept { lhs.swap(rhs); }
 // Equal paths have equal hashes: over the elements, as `compare`.

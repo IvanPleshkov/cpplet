@@ -328,6 +328,20 @@ basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const
     if (s == nullptr) { os.setstate(ios_base::badbit); return os; }
     return __ostream_insert(os, s, static_cast<streamsize>(Traits::length(s)));
 }
+// A narrow character or string inserted into a stream of another character
+// type, `std::wcout << "text"`: each character through `os.widen()`.
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, char c) {
+    CharT wide = os.widen(c);
+    return __ostream_insert(os, &wide, 1);
+}
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const char* s) {
+    if (s == nullptr) { os.setstate(ios_base::badbit); return os; }
+    basic_string<CharT, Traits> wide;
+    for (; *s; ++s) wide.push_back(os.widen(*s));
+    return __ostream_insert(os, wide.data(), static_cast<streamsize>(wide.size()));
+}
 template<class Traits>
 basic_ostream<char, Traits>& operator<<(basic_ostream<char, Traits>& os, char c) {
     return __ostream_insert(os, &c, 1);

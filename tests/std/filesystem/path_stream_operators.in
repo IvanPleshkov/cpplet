@@ -1,0 +1,24 @@
+// [fs.path.io]: a path is written quoted and read back whole.
+#include <filesystem>
+#include <iostream>
+#include <sstream>
+#include <string>
+int fails = 0;
+template<class T, class S> void eq(const T& a, const S& b, int n) {
+    if (a == b) return;
+    std::cout << "check " << n << ": [" << a << "] [" << b << "]\n";
+    if (!fails) fails = n;
+}
+template<class T> std::string str(const T& x) { std::ostringstream o; o << x; return o.str(); }
+int main() {
+    using namespace std;
+    filesystem::path p("/tmp/a \"b\"");
+    eq(str(p), "\"/tmp/a \\\"b\\\"\"", 50);
+    {
+        istringstream i("\"x y/z\" plain 7"); filesystem::path a, b; int n; i >> a >> b >> n;
+        eq(a.string(), "x y/z", 51);
+        eq(b.string(), "plain", 52);
+        eq(n, 7, 53);
+    }
+    return fails ? fails : 42;
+}

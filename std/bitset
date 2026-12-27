@@ -191,10 +191,47 @@ constexpr bitset<N> operator^(const bitset<N>& lhs, const bitset<N>& rhs) noexce
 }
 
 // https://en.cppreference.com/w/cpp/utility/bitset/operator_ltltgtgt2
+// [bitset.operators]/4-6 — up to `N` digits; the first character that is
+// neither `is.widen('0')` nor `is.widen('1')` stays in the stream, and no
+// digit at all is a failure unless `N` is 0.
 template<class CharT, class Traits, size_t N>
-basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, bitset<N>& x);
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, bitset<N>& x) {
+    basic_string<CharT, Traits> digits;
+    CharT zero = is.widen('0');
+    CharT one = is.widen('1');
+    typename basic_istream<CharT, Traits>::sentry ok(is);
+    if (ok) {
+        ios_base::iostate state = ios_base::goodbit;
+        while (digits.size() < N) {
+            typename Traits::int_type c = is.rdbuf()->sgetc();
+            if (Traits::eq_int_type(c, Traits::eof())) {
+                state |= ios_base::eofbit;
+                break;
+            }
+            CharT ch = Traits::to_char_type(c);
+            if (!Traits::eq(ch, zero) && !Traits::eq(ch, one)) break;
+            digits.push_back(ch);
+            is.rdbuf()->sbumpc();
+        }
+        if (digits.empty() && N > 0) state |= ios_base::failbit;
+        else {
+            x.reset();
+            for (size_t i = 0; i < digits.size(); ++i)
+                if (Traits::eq(digits[i], one)) x.set(digits.size() - 1 - i);
+        }
+        if (state != ios_base::goodbit) is.setstate(state);
+    }
+    return is;
+}
+// [bitset.operators]/8
 template<class CharT, class Traits, size_t N>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const bitset<N>& x);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const bitset<N>& x) {
+    CharT zero = os.widen('0');
+    CharT one = os.widen('1');
+    basic_string<CharT, Traits> digits;
+    for (size_t i = N; i > 0; --i) digits.push_back(x[i - 1] ? one : zero);
+    return os << digits;
+}
 
 // https://en.cppreference.com/w/cpp/utility/bitset/hash
 template<class T> struct hash;

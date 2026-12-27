@@ -1,0 +1,22 @@
+// [ostream.inserters.character]: a `char` and a `const char*` inserted into a
+// stream of another character type go through `widen()`. They were taken for a
+// number and for a pointer: `std::wcout << "text"` printed `0x?`.
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+int main() {
+    std::wostringstream o;
+    o << "ab" << 'c' << L"d" << L'e' << 7;
+    if (o.str() != L"abcde7") return 50;
+    std::wostringstream p;
+    p << std::setfill(L'.') << std::setw(5) << "ab" << std::left << std::setw(3) << 'c' << '|';
+    if (p.str() != L"...abc..|") return 51;
+    std::wostringstream q;
+    q << static_cast<const char*>(nullptr);
+    if (!q.bad()) return 52;
+    std::ostringstream n;
+    n << "ab" << 'c' << std::setw(3) << "d" << static_cast<const void*>(nullptr);
+    if (n.str().substr(0, 6) != "abc  d") return 53;
+    return 42;
+}

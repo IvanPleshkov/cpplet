@@ -1,0 +1,49 @@
+// [time.duration.io], [time.clock.system.nonmembers]: durations and time points;
+// every text below is what libstdc++ 13 writes.
+#include <chrono>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+int fails = 0;
+template<class T, class S> void eq(const T& a, const S& b, int n) {
+    if (a == b) return;
+    std::cout << "check " << n << ": [" << a << "] [" << b << "]\n";
+    if (!fails) fails = n;
+}
+template<class T> std::string str(const T& x) { std::ostringstream o; o << x; return o.str(); }
+int main() {
+    using namespace std;
+    using namespace std::chrono;
+    eq(str(5s), "5s", 50);
+    eq(str(milliseconds(-7)), "-7ms", 51);
+    eq(str(microseconds(7)), "7us", 52);
+    eq(str(nanoseconds(7)), "7ns", 53);
+    eq(str(3min), "3min", 54);
+    eq(str(4h), "4h", 55);
+    eq(str(days(2)), "2d", 56);
+    eq(str(weeks(2)), "2[604800]s", 57);
+    eq(str(duration<int, ratio<1, 3>>(5)), "5[1/3]s", 58);
+    eq(str(duration<double>(1.5)), "1.5s", 59);
+    eq(str(duration<double, milli>(0.25)), "0.25ms", 60);
+    {
+        ostringstream o; o << fixed << setprecision(3) << setw(10) << duration<double>(1.5) << '|' << left << setw(6) << 5s << '|' << hex << 255s;
+        eq(o.str(), "    1.500s|5s    |ffs", 61);
+    }
+    sys_days d = 2024y / May / 7;
+    eq(str(d), "2024-05-07", 62);
+    eq(str(d + 3h + 4min + 5s), "2024-05-07 03:04:05", 63);
+    eq(str(d + 3h + 4min + 5s + 6ms), "2024-05-07 03:04:05.006", 64);
+    eq(str(d - 1ns), "2024-05-06 23:59:59.999999999", 65);
+    eq(str(sys_seconds(-1s)), "1969-12-31 23:59:59", 66);
+    eq(str(sys_time<minutes>(61min)), "1970-01-01 01:01:00", 67);
+    eq(str(sys_time<duration<int, ratio<1, 4>>>(duration<int, ratio<1, 4>>(5))), "1970-01-01 00:00:01.25", 68);
+    {
+        ostringstream o; o << setw(12) << setfill('.') << d;
+        eq(o.str(), "..2024-05-07", 69);
+    }
+    {
+        wostringstream o; o << d << L' ' << 5s << L' ' << May; if (o.str() != L"2024-05-07 5s May") fails = 70;
+    }
+    return fails ? fails : 42;
+}

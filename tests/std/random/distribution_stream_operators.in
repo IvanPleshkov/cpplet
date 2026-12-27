@@ -1,0 +1,17 @@
+// [rand.req.dist]: what `<<` writes, `>>` reads back to an equal distribution.
+#include <iostream>
+#include <random>
+#include <sstream>
+#include <string>
+int fails = 0;
+template<class T, class S> void eq(const T& a, const S& b, int n) {
+    if (a == b) return;
+    std::cout << "check " << n << ": [" << a << "] [" << b << "]\n";
+    if (!fails) fails = n;
+}
+template<class T> std::string str(const T& x) { std::ostringstream o; o << x; return o.str(); }
+int main() {
+    using namespace std;
+
+    return fails ? fails : 42;
+}

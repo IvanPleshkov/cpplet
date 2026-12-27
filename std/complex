@@ -4,6 +4,7 @@
 
 #include "cmath"
 #include "iosfwd"
+#include "__insert_as_one"
 
 namespace std {
 
@@ -407,10 +408,43 @@ template<class T> complex<T> atan(const complex<T>& z) {
     return halfi * ln;
 }
 
-template<class CharT, class Traits, class T>
-basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, complex<T>&);
-template<class CharT, class Traits, class T>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const complex<T>&);
+// https://en.cppreference.com/w/cpp/numeric/complex/operator_ltltgtgt
+// [complex.ops]/12-14 — `u`, `(u)` or `(u,v)`; anything else is a failure and
+// leaves `x` as it was.
+template<class T, class CharT, class Traits>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, complex<T>& x) {
+    CharT c;
+    if (!(is >> c)) return is;
+    T u;
+    if (!Traits::eq(c, is.widen('('))) {
+        is.putback(c);
+        if (is >> u) x = complex<T>(u);
+        return is;
+    }
+    if (!(is >> u >> c)) return is;
+    if (Traits::eq(c, is.widen(')'))) {
+        x = complex<T>(u);
+        return is;
+    }
+    T v;
+    if (Traits::eq(c, is.widen(','))) {
+        if (!(is >> v >> c)) return is;
+        if (Traits::eq(c, is.widen(')'))) {
+            x = complex<T>(u, v);
+            return is;
+        }
+    }
+    is.putback(c);
+    is.setstate(basic_ios<CharT, Traits>::failbit);
+    return is;
+}
+// [complex.ops]/15
+template<class T, class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const complex<T>& x) {
+    return __insert_as_one(os, [&x](basic_ostream<CharT, Traits>& s) {
+        s << s.widen('(') << x.real() << s.widen(',') << x.imag() << s.widen(')');
+    });
+}
 
 inline namespace literals {
 inline namespace complex_literals {

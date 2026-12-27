@@ -39,11 +39,7 @@ template<class CharT> auto put_time(const struct tm* tmb, const CharT* fmt) { th
 // https://en.cppreference.com/w/cpp/io/manip/quoted
 //
 // `quoted` returns a wrapper that streams `string` surrounded by
-// `delim` with internal `delim`/`escape` characters back-escaped.
-// The wrapped form here is a thin holder; the actual streaming
-// operator<< is defined below and routes one char at a time
-// through `os.put()` (runs on any `basic_ostream`, `std::cout`
-// included — #1515).
+// `delim`, with every `delim` and `escape` character in it escaped.
 template<class CharT>
 struct __quoted_proxy_ptr {
     const CharT* s;
@@ -54,6 +50,13 @@ template<class CharT>
 struct __quoted_proxy_str {
     const CharT* data;
     size_t len;
+    CharT delim;
+    CharT escape;
+};
+// A string that can be read into: `in >> quoted(s)`.
+template<class CharT, class Traits, class Allocator>
+struct __quoted_proxy_ref {
+    basic_string<CharT, Traits, Allocator>& s;
     CharT delim;
     CharT escape;
 };
@@ -68,9 +71,9 @@ quoted(const basic_string<CharT, Traits, Allocator>& s, CharT delim = CharT('"')
     return {s.c_str(), s.size(), delim, escape};
 }
 template<class CharT, class Traits, class Allocator>
-__quoted_proxy_str<CharT>
+__quoted_proxy_ref<CharT, Traits, Allocator>
 quoted(basic_string<CharT, Traits, Allocator>& s, CharT delim = CharT('"'), CharT escape = CharT('\\')) {
-    return {s.c_str(), s.size(), delim, escape};
+    return {s, delim, escape};
 }
 template<class CharT, class Traits>
 __quoted_proxy_str<CharT>
@@ -105,6 +108,10 @@ basic_string<CharT> __quoted_to_string(const __quoted_proxy_str<CharT>& q) {
     }
     r.push_back(q.delim);
     return r;
+}
+template<class CharT, class Traits, class Allocator>
+basic_string<CharT> __quoted_to_string(const __quoted_proxy_ref<CharT, Traits, Allocator>& q) {
+    return __quoted_to_string(__quoted_proxy_str<CharT>{q.s.data(), q.s.size(), q.delim, q.escape});
 }
 
 // [std.manip] — each manipulator object calls the named `ios_base` /
@@ -177,27 +184,46 @@ basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, const
     in.setf(f, ios_base::basefield);
     return in;
 }
+// [quoted.manip]/2-3 — one formatted insertion of the whole text, so the
+// width of the stream pads it from outside of the quotes.
 template<class CharT, class Traits>
 basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __quoted_proxy_ptr<CharT>& q) {
-    os.put(q.delim);
-    for (size_t i = 0; q.s[i]; ++i) {
-        CharT c = q.s[i];
-        if (c == q.delim || c == q.escape) os.put(q.escape);
-        os.put(c);
-    }
-    os.put(q.delim);
-    return os;
+    basic_string<CharT> text = __quoted_to_string(q);
+    return __ostream_insert(os, text.data(), static_cast<streamsize>(text.size()));
 }
 template<class CharT, class Traits>
 basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __quoted_proxy_str<CharT>& q) {
-    os.put(q.delim);
-    for (size_t i = 0; i < q.len; ++i) {
-        CharT c = q.data[i];
-        if (c == q.delim || c == q.escape) os.put(q.escape);
-        os.put(c);
+    basic_string<CharT> text = __quoted_to_string(q);
+    return __ostream_insert(os, text.data(), static_cast<streamsize>(text.size()));
+}
+template<class CharT, class Traits, class Allocator>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __quoted_proxy_ref<CharT, Traits, Allocator>& q) {
+    return os << __quoted_proxy_str<CharT>{q.s.data(), q.s.size(), q.delim, q.escape};
+}
+// [quoted.manip]/7 — a text that does not begin with `delim` is read as
+// `in >> s` reads it; otherwise everything up to the next unescaped `delim`,
+// white space included.
+template<class CharT, class Traits, class Allocator>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, const __quoted_proxy_ref<CharT, Traits, Allocator>& q) {
+    CharT c;
+    if (!(in >> c)) return in;
+    if (!Traits::eq(c, q.delim)) {
+        in.unget();
+        return in >> q.s;
     }
-    os.put(q.delim);
-    return os;
+    q.s.clear();
+    ios_base::fmtflags flags = in.flags();
+    in.unsetf(ios_base::skipws);
+    while (in >> c) {
+        if (Traits::eq(c, q.escape)) {
+            if (!(in >> c)) break;
+        } else if (Traits::eq(c, q.delim)) {
+            break;
+        }
+        q.s.push_back(c);
+    }
+    in.flags(flags);
+    return in;
 }
 
 }  // namespace std

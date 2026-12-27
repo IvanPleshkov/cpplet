@@ -1,0 +1,18 @@
+// [syserr.errcode.nonmembers]: `category:value`.
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <system_error>
+int fails = 0;
+template<class T, class S> void eq(const T& a, const S& b, int n) {
+    if (a == b) return;
+    std::cout << "check " << n << ": [" << a << "] [" << b << "]\n";
+    if (!fails) fails = n;
+}
+template<class T> std::string str(const T& x) { std::ostringstream o; o << x; return o.str(); }
+int main() {
+    using namespace std;
+    eq(str(make_error_code(errc::invalid_argument)), "generic:22", 50);
+    eq(str(error_code(2, system_category())), "system:2", 51);
+    return fails ? fails : 42;
+}

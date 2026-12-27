@@ -1,0 +1,54 @@
+#pragma once
+
+// Internal: the inserters whose text the standard builds in a
+// `basic_ostringstream` with the flags, the locale and the precision of `os`
+// and then inserts as ONE string — `complex` ([complex.ops]/15), `duration`
+// ([time.duration.io]/1) — so that `os.width()` pads the whole text and none
+// of its parts. The text is written straight to `os`; only when there is a
+// width to fill does a first pass count its characters. So a header with such
+// an inserter needs neither <sstream> nor <string>.
+
+#include "iosfwd"
+
+namespace std {
+
+// Keeps no character, only how many there were.
+template<class CharT, class Traits>
+class __counting_streambuf : public basic_streambuf<CharT, Traits> {
+    streamsize count_ = 0;
+protected:
+    typename Traits::int_type overflow(typename Traits::int_type c) override {
+        if (!Traits::eq_int_type(c, Traits::eof())) ++count_;
+        return Traits::not_eof(c);
+    }
+    streamsize xsputn(const CharT*, streamsize n) override {
+        count_ += n;
+        return n;
+    }
+public:
+    streamsize count() const { return count_; }
+};
+
+// `put(stream)` writes the text; it is called twice when `os` has a width.
+template<class CharT, class Traits, class Put>
+basic_ostream<CharT, Traits>& __insert_as_one(basic_ostream<CharT, Traits>& os, const Put& put) {
+    using ios_type = basic_ios<CharT, Traits>;
+    streamsize width = os.width(0);
+    if (width <= 0) {
+        put(os);
+        return os;
+    }
+    __counting_streambuf<CharT, Traits> counter;
+    basic_ostream<CharT, Traits> probe(&counter);
+    probe.flags(os.flags());
+    probe.precision(os.precision());
+    put(probe);
+    streamsize pad = width - counter.count();
+    bool left = (os.flags() & ios_type::adjustfield) == ios_type::left;
+    if (!left) for (streamsize i = 0; i < pad; ++i) os.put(os.fill());
+    put(os);
+    if (left) for (streamsize i = 0; i < pad; ++i) os.put(os.fill());
+    return os;
+}
+
+}  // namespace std

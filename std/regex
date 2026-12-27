@@ -847,26 +847,39 @@ using ssub_match = sub_match<string::const_iterator>;
 using wssub_match = sub_match<wstring::const_iterator>;
 
 // https://en.cppreference.com/w/cpp/regex/sub_match/operator_cmp
+// [re.submatch.op]
 template<class BidirIt>
-bool operator==(const sub_match<BidirIt>&, const sub_match<BidirIt>&) { throw 0; }
+bool operator==(const sub_match<BidirIt>& lhs, const sub_match<BidirIt>& rhs) { return lhs.compare(rhs) == 0; }
 template<class BidirIt>
-auto operator<=>(const sub_match<BidirIt>&, const sub_match<BidirIt>&) { throw 0; }
+auto operator<=>(const sub_match<BidirIt>& lhs, const sub_match<BidirIt>& rhs) { return lhs.str() <=> rhs.str(); }
 template<class BidirIt, class ST, class SA>
-bool operator==(const sub_match<BidirIt>&, const basic_string<typename iterator_traits<BidirIt>::value_type, ST, SA>&) { throw 0; }
+bool operator==(const sub_match<BidirIt>& lhs, const basic_string<typename iterator_traits<BidirIt>::value_type, ST, SA>& rhs) {
+    return lhs.compare(typename sub_match<BidirIt>::string_type(rhs.data(), rhs.size())) == 0;
+}
 template<class BidirIt, class ST, class SA>
-auto operator<=>(const sub_match<BidirIt>&, const basic_string<typename iterator_traits<BidirIt>::value_type, ST, SA>&) { throw 0; }
+auto operator<=>(const sub_match<BidirIt>& lhs, const basic_string<typename iterator_traits<BidirIt>::value_type, ST, SA>& rhs) {
+    return lhs.str() <=> typename sub_match<BidirIt>::string_type(rhs.data(), rhs.size());
+}
 template<class BidirIt>
-bool operator==(const sub_match<BidirIt>&, const typename iterator_traits<BidirIt>::value_type*) { throw 0; }
+bool operator==(const sub_match<BidirIt>& lhs, const typename iterator_traits<BidirIt>::value_type* rhs) { return lhs.compare(rhs) == 0; }
 template<class BidirIt>
-auto operator<=>(const sub_match<BidirIt>&, const typename iterator_traits<BidirIt>::value_type*) { throw 0; }
+auto operator<=>(const sub_match<BidirIt>& lhs, const typename iterator_traits<BidirIt>::value_type* rhs) {
+    return lhs.str() <=> typename sub_match<BidirIt>::string_type(rhs);
+}
 template<class BidirIt>
-bool operator==(const sub_match<BidirIt>&, const typename iterator_traits<BidirIt>::value_type&) { throw 0; }
+bool operator==(const sub_match<BidirIt>& lhs, const typename iterator_traits<BidirIt>::value_type& rhs) {
+    return lhs.compare(typename sub_match<BidirIt>::string_type(1, rhs)) == 0;
+}
 template<class BidirIt>
-auto operator<=>(const sub_match<BidirIt>&, const typename iterator_traits<BidirIt>::value_type&) { throw 0; }
+auto operator<=>(const sub_match<BidirIt>& lhs, const typename iterator_traits<BidirIt>::value_type& rhs) {
+    return lhs.str() <=> typename sub_match<BidirIt>::string_type(1, rhs);
+}
 
 // https://en.cppreference.com/w/cpp/regex/sub_match/operator_ltlt
 template<class CharT, class Traits, class BidirIt>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const sub_match<BidirIt>&);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const sub_match<BidirIt>& m) {
+    return os << m.str();
+}
 
 template<class BidirIt, class Allocator = allocator<sub_match<BidirIt>>> class match_results;
 

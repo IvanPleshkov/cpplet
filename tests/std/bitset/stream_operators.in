@@ -1,0 +1,45 @@
+// [bitset.operators]: `os << b`, padded as one text; `is >> b` stops after N digits
+// and leaves the first other character in the stream.
+#include <bitset>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+int fails = 0;
+template<class T, class S> void eq(const T& a, const S& b, int n) {
+    if (a == b) return;
+    std::cout << "check " << n << ": [" << a << "] [" << b << "]\n";
+    if (!fails) fails = n;
+}
+template<class T> std::string str(const T& x) { std::ostringstream o; o << x; return o.str(); }
+int main() {
+    using namespace std;
+    eq(str(bitset<8>(5)), "00000101", 50);
+    {
+        ostringstream o; o << setw(10) << setfill('*') << bitset<4>(9) << '|' << left << setw(6) << bitset<4>(6) << '|';
+        eq(o.str(), "******1001|0110**|", 51);
+    }
+    {
+        istringstream i("  10110x 11"); bitset<5> b; i >> b;
+        eq(b.to_ulong(), 22ul, 52); char c; i >> c;
+        eq(c, 'x', 53); bitset<4> d(9); i >> d;
+        eq(d.to_ulong(), 3ul, 54);
+        eq(i.eof(), true, 55);
+        eq(i.fail(), false, 56); i >> d;
+        eq(i.fail(), true, 57);
+    }
+    {
+        istringstream i("2"); bitset<4> d(9); i >> d;
+        eq(i.fail(), true, 58);
+        eq(d.to_ulong(), 9ul, 59);
+    }
+    {
+        istringstream i("101011"); bitset<3> a, b; i >> a >> b;
+        eq(a.to_ulong(), 5ul, 60);
+        eq(b.to_ulong(), 3ul, 61);
+    }
+    {
+        wostringstream o; o << bitset<3>(6); if (o.str() != L"110") fails = 62;
+    }
+    return fails ? fails : 42;
+}

@@ -16,6 +16,7 @@
 #include "stdexcept"
 #include "string_view"
 #include "string"
+#include "__insert_as_one"
 
 // Nanoseconds of a clock that never goes back (0), or since the Unix epoch
 // (1). The interpreter's clocks move when a reading is taken or every thread
@@ -1520,25 +1521,241 @@ constexpr year_month_weekday_last operator/(int y, const month_weekday_last& mwd
 constexpr year_month_weekday_last operator/(const month_weekday_last& mwdl, const year& y) noexcept { return {y, mwdl.month(), mwdl.weekday_last()}; }
 constexpr year_month_weekday_last operator/(const month_weekday_last& mwdl, int y) noexcept { return {year(y), mwdl.month(), mwdl.weekday_last()}; }
 
+// The texts of the calendar inserters below. All of them are templates over
+// the character type, so a program that prints no date pays for none.
+template<class CharT>
+void __append_ascii(basic_string<CharT>& out, const char* s) {
+    for (; *s; ++s) out.push_back(CharT(*s));
+}
+// `v` with at least `width` digits.
+template<class CharT>
+void __append_digits(basic_string<CharT>& out, unsigned long long v, int width) {
+    char digits[20];
+    int n = 0;
+    do {
+        digits[n++] = char('0' + v % 10);
+        v /= 10;
+    } while (v != 0);
+    for (int i = n; i < width; ++i) out.push_back(CharT('0'));
+    while (n > 0) out.push_back(CharT(digits[--n]));
+}
+// `%d`, `%Y`, `%b` and `%a` in the C locale, with the words of
+// [time.cal.day.nonmembers]/7 and its neighbours for a value that is no day.
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const day& d) {
+    __append_digits(out, unsigned(d), 2);
+    if (!d.ok()) __append_ascii(out, " is not a valid day");
+}
+template<class CharT>
+void __append_year_number(basic_string<CharT>& out, const year& y) {
+    int v = int(y);
+    if (v < 0) out.push_back(CharT('-'));
+    __append_digits(out, v < 0 ? 0ull - (unsigned long long)v : (unsigned long long)v, 4);
+}
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const year& y) {
+    __append_year_number(out, y);
+    if (!y.ok()) __append_ascii(out, " is not a valid year");
+}
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const month& m) {
+    if (!m.ok()) {
+        __append_digits(out, unsigned(m), 1);
+        __append_ascii(out, " is not a valid month");
+        return;
+    }
+    const char* names = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    for (unsigned i = 0; i < 3; ++i) out.push_back(CharT(names[(unsigned(m) - 1) * 3 + i]));
+}
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const weekday& wd) {
+    if (!wd.ok()) {
+        __append_digits(out, wd.c_encoding(), 1);
+        __append_ascii(out, " is not a valid weekday");
+        return;
+    }
+    const char* names = "SunMonTueWedThuFriSat";
+    for (unsigned i = 0; i < 3; ++i) out.push_back(CharT(names[wd.c_encoding() * 3 + i]));
+}
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const weekday_indexed& wdi) {
+    __append_calendar(out, wdi.weekday());
+    out.push_back(CharT('['));
+    __append_digits(out, wdi.index(), 1);
+    if (wdi.index() < 1 || wdi.index() > 5) __append_ascii(out, " is not a valid index");
+    out.push_back(CharT(']'));
+}
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const weekday_last& wdl) {
+    __append_calendar(out, wdl.weekday());
+    __append_ascii(out, "[last]");
+}
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const last_spec&) {
+    __append_ascii(out, "last");
+}
+template<class CharT, class A, class B>
+void __append_with_slash(basic_string<CharT>& out, const A& a, const B& b) {
+    __append_calendar(out, a);
+    out.push_back(CharT('/'));
+    __append_calendar(out, b);
+}
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const month_day& md) { __append_with_slash(out, md.month(), md.day()); }
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const month_day_last& mdl) { __append_with_slash(out, mdl.month(), last); }
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const month_weekday& mwd) { __append_with_slash(out, mwd.month(), mwd.weekday_indexed()); }
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const month_weekday_last& mwdl) { __append_with_slash(out, mwdl.month(), mwdl.weekday_last()); }
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const year_month& ym) { __append_with_slash(out, ym.year(), ym.month()); }
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const year_month_day& ymd) {
+    __append_year_number(out, ymd.year());
+    out.push_back(CharT('-'));
+    __append_digits(out, unsigned(ymd.month()), 2);
+    out.push_back(CharT('-'));
+    __append_digits(out, unsigned(ymd.day()), 2);
+    if (!ymd.ok()) __append_ascii(out, " is not a valid date");
+}
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const year_month_day_last& ymdl) { __append_with_slash(out, ymdl.year(), ymdl.month_day_last()); }
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const year_month_weekday& ymwd) {
+    __append_with_slash(out, ymwd.year(), month_weekday(ymwd.month(), ymwd.weekday_indexed()));
+}
+template<class CharT>
+void __append_calendar(basic_string<CharT>& out, const year_month_weekday_last& ymwdl) {
+    __append_with_slash(out, ymwdl.year(), month_weekday_last(ymwdl.month(), ymwdl.weekday_last()));
+}
+template<class CharT, class Traits, class T>
+basic_ostream<CharT, Traits>& __insert_calendar(basic_ostream<CharT, Traits>& os, const T& x) {
+    basic_string<CharT> text;
+    __append_calendar(text, x);
+    return __ostream_insert(os, text.data(), static_cast<streamsize>(text.size()));
+}
+
+// [time.duration.io]/2 — the suffix of a unit.
+template<class Period, class CharT, class Traits>
+void __insert_unit(basic_ostream<CharT, Traits>& os) {
+    using type = typename Period::type;
+    if constexpr (is_same_v<type, atto>) os << "as";
+    else if constexpr (is_same_v<type, femto>) os << "fs";
+    else if constexpr (is_same_v<type, pico>) os << "ps";
+    else if constexpr (is_same_v<type, nano>) os << "ns";
+    else if constexpr (is_same_v<type, micro>) os << "us";
+    else if constexpr (is_same_v<type, milli>) os << "ms";
+    else if constexpr (is_same_v<type, centi>) os << "cs";
+    else if constexpr (is_same_v<type, deci>) os << "ds";
+    else if constexpr (is_same_v<type, ratio<1>>) os << "s";
+    else if constexpr (is_same_v<type, deca>) os << "das";
+    else if constexpr (is_same_v<type, hecto>) os << "hs";
+    else if constexpr (is_same_v<type, kilo>) os << "ks";
+    else if constexpr (is_same_v<type, mega>) os << "Ms";
+    else if constexpr (is_same_v<type, giga>) os << "Gs";
+    else if constexpr (is_same_v<type, tera>) os << "Ts";
+    else if constexpr (is_same_v<type, peta>) os << "Ps";
+    else if constexpr (is_same_v<type, exa>) os << "Es";
+    else if constexpr (is_same_v<type, ratio<60>>) os << "min";
+    else if constexpr (is_same_v<type, ratio<3600>>) os << "h";
+    else if constexpr (is_same_v<type, ratio<86400>>) os << "d";
+    else {
+        basic_string<CharT> text;
+        text.push_back(CharT('['));
+        __append_digits(text, static_cast<unsigned long long>(type::num), 1);
+        if (type::den != 1) {
+            text.push_back(CharT('/'));
+            __append_digits(text, static_cast<unsigned long long>(type::den), 1);
+        }
+        text.push_back(CharT(']'));
+        text.push_back(CharT('s'));
+        os << text;
+    }
+}
+
 // https://en.cppreference.com/w/cpp/chrono/duration/operator_ltlt
 template<class CharT, class Traits, class Rep, class Period>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const duration<Rep, Period>&);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const duration<Rep, Period>& d) {
+    return __insert_as_one(os, [&d](basic_ostream<CharT, Traits>& s) {
+        s << d.count();
+        __insert_unit<Period>(s);
+    });
+}
+// https://en.cppreference.com/w/cpp/chrono/system_clock/operator_ltlt
+// The digits after the second are as many as `Duration` needs to be exact
+// ([time.hms.overview]/2), at most 18; 6 when no number of digits is.
+template<class Period>
+constexpr int __fractional_digits() {
+    long long rest = Period::num % Period::den;
+    for (int n = 0; n < 19; ++n) {
+        if (rest == 0) return n;
+        rest = rest % Period::den * 10 % Period::den;
+    }
+    return 6;
+}
 template<class CharT, class Traits, class Duration>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const sys_time<Duration>&);
+    requires (!treat_as_floating_point_v<typename Duration::rep> &&
+              ratio_less_v<typename Duration::period, days::period>)
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const sys_time<Duration>& tp) {
+    sys_days date = floor<days>(tp);
+    auto time = tp - date;
+    long long second = duration_cast<seconds>(time).count();
+    basic_string<CharT> text;
+    __append_calendar(text, year_month_day(date));
+    text.push_back(CharT(' '));
+    __append_digits(text, static_cast<unsigned long long>(second / 3600), 2);
+    text.push_back(CharT(':'));
+    __append_digits(text, static_cast<unsigned long long>(second / 60 % 60), 2);
+    text.push_back(CharT(':'));
+    __append_digits(text, static_cast<unsigned long long>(second % 60), 2);
+    constexpr int width = __fractional_digits<typename Duration::period>();
+    if constexpr (width > 0) {
+        constexpr long long scale = [] {
+            long long p = 1;
+            for (int i = 0; i < width; ++i) p *= 10;
+            return p;
+        }();
+        text.push_back(CharT('.'));
+        __append_digits(text, static_cast<unsigned long long>(
+            duration_cast<duration<long long, ratio<1, scale>>>(time - seconds(second)).count()), width);
+    }
+    return __ostream_insert(os, text.data(), static_cast<streamsize>(text.size()));
+}
 template<class CharT, class Traits>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const day&);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const sys_days& dp) {
+    return __insert_calendar(os, year_month_day(dp));
+}
 template<class CharT, class Traits>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const month&);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const day& x) { return __insert_calendar(os, x); }
 template<class CharT, class Traits>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const year&);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const month& x) { return __insert_calendar(os, x); }
 template<class CharT, class Traits>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const weekday&);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const year& x) { return __insert_calendar(os, x); }
 template<class CharT, class Traits>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const year_month_day&);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const weekday& x) { return __insert_calendar(os, x); }
 template<class CharT, class Traits>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const year_month&);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const weekday_indexed& x) { return __insert_calendar(os, x); }
 template<class CharT, class Traits>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const month_day&);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const weekday_last& x) { return __insert_calendar(os, x); }
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const month_day& x) { return __insert_calendar(os, x); }
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const month_day_last& x) { return __insert_calendar(os, x); }
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const month_weekday& x) { return __insert_calendar(os, x); }
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const month_weekday_last& x) { return __insert_calendar(os, x); }
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const year_month& x) { return __insert_calendar(os, x); }
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const year_month_day& x) { return __insert_calendar(os, x); }
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const year_month_day_last& x) { return __insert_calendar(os, x); }
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const year_month_weekday& x) { return __insert_calendar(os, x); }
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const year_month_weekday_last& x) { return __insert_calendar(os, x); }
 
 // https://en.cppreference.com/w/cpp/chrono/parse
 template<class CharT, class Traits, class Alloc, class Parsable>

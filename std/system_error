@@ -261,7 +261,9 @@ public:
 
 // https://en.cppreference.com/w/cpp/error/error_code/operator_ltlt
 template<class CharT, class Traits>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const error_code& ec);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const error_code& ec) {
+    return os << ec.category().name() << ':' << ec.value();
+}
 
 // https://en.cppreference.com/w/cpp/utility/hash
 template<class T> struct hash;

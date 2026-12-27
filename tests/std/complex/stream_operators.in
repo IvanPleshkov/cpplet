@@ -1,0 +1,45 @@
+// [complex.ops]/12-15: `(re,im)` with the flags and the precision of the stream, the
+// width around the whole text; `u`, `(u)` and `(u,v)` read back.
+#include <complex>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+int fails = 0;
+template<class T, class S> void eq(const T& a, const S& b, int n) {
+    if (a == b) return;
+    std::cout << "check " << n << ": [" << a << "] [" << b << "]\n";
+    if (!fails) fails = n;
+}
+template<class T> std::string str(const T& x) { std::ostringstream o; o << x; return o.str(); }
+int main() {
+    using namespace std;
+    eq(str(complex<double>(1.5, -2)), "(1.5,-2)", 50);
+    eq(str(complex<float>(0.1f, 3e20f)), "(0.1,3e+20)", 51);
+    {
+        ostringstream o; o << fixed << setprecision(2) << setw(16) << complex<double>(1, 2.345) << '|' << left << setfill('.') << setw(14) << complex<double>(-1, 0) << '|' << setw(3) << complex<double>(1, 1) << '|';
+        eq(o.str(), "     (1.00,2.35)|(-1.00,0.00)..|(1.00,1.00)|", 52);
+    }
+    {
+        ostringstream o; o << showpos << complex<double>(1, 2) << noshowpos << ' ' << complex<int>(3, 4);
+        eq(o.str(), "(+1,+2) (3,4)", 53);
+    }
+    {
+        istringstream i("3 (4) (5,6) ( 7 , 8 ) (9;1)"); complex<double> a, b, c, d, e(42, 1); i >> a >> b >> c >> d;
+        eq(a, complex<double>(3, 0), 54);
+        eq(b, complex<double>(4), 55);
+        eq(c, complex<double>(5, 6), 56);
+        eq(d, complex<double>(7, 8), 57); i >> e;
+        eq(i.fail(), true, 58);
+        eq(e, complex<double>(42, 1), 59);
+    }
+    {
+        istringstream i("x"); complex<double> a(1, 2); i >> a;
+        eq(i.fail(), true, 60);
+        eq(a, complex<double>(1, 2), 61);
+    }
+    {
+        wostringstream o; o << complex<double>(1, 2); if (o.str() != L"(1,2)") fails = 62;
+    }
+    return fails ? fails : 42;
+}

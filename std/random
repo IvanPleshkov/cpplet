@@ -492,8 +492,23 @@ public:
 private:
     IntType lo_, hi_;
 public:
-    template<class CharT, class Traits> friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const uniform_int_distribution&);
-    template<class CharT, class Traits> friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, uniform_int_distribution&);
+    // [rand.req.dist]: what `<<` writes, `>>` reads back to an equal
+    // distribution, whatever the flags of the stream, which both restore.
+    template<class CharT, class Traits> friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const uniform_int_distribution& x) {
+        using ios_type = basic_ios<CharT, Traits>;
+        typename ios_type::fmtflags flags = os.flags(ios_type::dec | ios_type::left);
+        os << x.lo_ << os.widen(' ') << x.hi_;
+        os.flags(flags);
+        return os;
+    }
+    template<class CharT, class Traits> friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, uniform_int_distribution& x) {
+        using ios_type = basic_ios<CharT, Traits>;
+        typename ios_type::fmtflags flags = is.flags(ios_type::dec | ios_type::skipws);
+        IntType lo, hi;
+        if (is >> lo >> hi) x.param(param_type(lo, hi));
+        is.flags(flags);
+        return is;
+    }
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/uniform_real_distribution
@@ -534,8 +549,25 @@ public:
 private:
     RealType lo_, hi_;
 public:
-    template<class CharT, class Traits> friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const uniform_real_distribution&);
-    template<class CharT, class Traits> friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, uniform_real_distribution&);
+    // [rand.req.dist]: what `<<` writes, `>>` reads back to an equal
+    // distribution, whatever the flags of the stream, which both restore.
+    template<class CharT, class Traits> friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const uniform_real_distribution& x) {
+        using ios_type = basic_ios<CharT, Traits>;
+        typename ios_type::fmtflags flags = os.flags(ios_type::scientific | ios_type::left);
+        streamsize precision = os.precision(numeric_limits<RealType>::max_digits10);
+        os << x.lo_ << os.widen(' ') << x.hi_;
+        os.precision(precision);
+        os.flags(flags);
+        return os;
+    }
+    template<class CharT, class Traits> friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, uniform_real_distribution& x) {
+        using ios_type = basic_ios<CharT, Traits>;
+        typename ios_type::fmtflags flags = is.flags(ios_type::dec | ios_type::skipws);
+        RealType lo, hi;
+        if (is >> lo >> hi) x.param(param_type(lo, hi));
+        is.flags(flags);
+        return is;
+    }
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/bernoulli_distribution
