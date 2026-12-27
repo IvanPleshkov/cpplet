@@ -10,25 +10,9 @@
 // `is_always_lock_free` answer: one definition, shared with <stdatomic.h>.
 #include "__atomic_lock_free"
 #include "__atomic_ops"
+#include "__memory_order"
 
 namespace std {
-
-// https://en.cppreference.com/w/cpp/atomic/memory_order
-enum class memory_order : int {
-    relaxed,
-    consume,
-    acquire,
-    release,
-    acq_rel,
-    seq_cst
-};
-
-inline constexpr memory_order memory_order_relaxed = memory_order::relaxed;
-inline constexpr memory_order memory_order_consume = memory_order::consume;
-inline constexpr memory_order memory_order_acquire = memory_order::acquire;
-inline constexpr memory_order memory_order_release = memory_order::release;
-inline constexpr memory_order memory_order_acq_rel = memory_order::acq_rel;
-inline constexpr memory_order memory_order_seq_cst = memory_order::seq_cst;
 
 // https://en.cppreference.com/w/cpp/atomic/atomic_thread_fence
 inline void atomic_thread_fence(memory_order order) noexcept { __cpplet_atomic_fence(static_cast<int>(order)); }
@@ -330,55 +314,7 @@ _STD_ATOMIC_FP_SPEC(double);
 _STD_ATOMIC_FP_SPEC(long double);
 #undef _STD_ATOMIC_FP_SPEC
 
-// https://en.cppreference.com/w/cpp/atomic/atomic for shared_ptr
-template<class T> class shared_ptr;
-template<class T> class weak_ptr;
-
-template<class T>
-struct atomic<shared_ptr<T>> {
-    using value_type = shared_ptr<T>;
-    static constexpr bool is_always_lock_free = false;
-    constexpr atomic() noexcept = default;
-    atomic(shared_ptr<T> desired) noexcept : value_(desired) {}
-    atomic(const atomic&) = delete;
-    void operator=(const atomic&) = delete;
-    bool is_lock_free() const noexcept { throw 0; }
-    void store(shared_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    shared_ptr<T> load(memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    operator shared_ptr<T>() const noexcept { throw 0; }
-    shared_ptr<T> exchange(shared_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    bool compare_exchange_weak(shared_ptr<T>&, shared_ptr<T>, memory_order success, memory_order failure) noexcept { throw 0; }
-    bool compare_exchange_weak(shared_ptr<T>&, shared_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    bool compare_exchange_strong(shared_ptr<T>&, shared_ptr<T>, memory_order success, memory_order failure) noexcept { throw 0; }
-    bool compare_exchange_strong(shared_ptr<T>&, shared_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    void wait(shared_ptr<T>, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    void notify_one() noexcept { throw 0; }
-    void notify_all() noexcept { throw 0; }
-private:
-    shared_ptr<T> value_;
-};
-
-template<class T>
-struct atomic<weak_ptr<T>> {
-    using value_type = weak_ptr<T>;
-    static constexpr bool is_always_lock_free = false;
-    constexpr atomic() noexcept = default;
-    atomic(weak_ptr<T> desired) noexcept : value_(desired) {}
-    atomic(const atomic&) = delete;
-    void operator=(const atomic&) = delete;
-    bool is_lock_free() const noexcept { throw 0; }
-    void store(weak_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    weak_ptr<T> load(memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    operator weak_ptr<T>() const noexcept { throw 0; }
-    weak_ptr<T> exchange(weak_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    bool compare_exchange_weak(weak_ptr<T>&, weak_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    bool compare_exchange_strong(weak_ptr<T>&, weak_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    void wait(weak_ptr<T>, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    void notify_one() noexcept { throw 0; }
-    void notify_all() noexcept { throw 0; }
-private:
-    weak_ptr<T> value_;
-};
+// `atomic<shared_ptr<T>>` and `atomic<weak_ptr<T>>` are in <memory>.
 
 // https://en.cppreference.com/w/cpp/atomic/atomic_ref
 // Non-owning atomic view of an existing T. Stores a `T*`; all

@@ -3,6 +3,7 @@
 // https://en.cppreference.com/w/cpp/header/memory
 
 #include "__atomic_ops"
+#include "__memory_order"
 #include "__pointer_traits"
 #include "cstddef"
 #include "type_traits"
@@ -1427,19 +1428,6 @@ basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const
 template<class T>
 void swap(shared_ptr<T>& a, shared_ptr<T>& b) noexcept { a.swap(b); }
 
-// https://en.cppreference.com/w/cpp/memory/shared_ptr/atomic (deprecated since C++20)
-template<class T> [[deprecated]] bool atomic_is_lock_free(const shared_ptr<T>* p) { throw 0; }
-template<class T> [[deprecated]] shared_ptr<T> atomic_load(const shared_ptr<T>* p) { throw 0; }
-template<class T> [[deprecated]] shared_ptr<T> atomic_load_explicit(const shared_ptr<T>* p, int order) { throw 0; }
-template<class T> [[deprecated]] void atomic_store(shared_ptr<T>* p, shared_ptr<T> r) { throw 0; }
-template<class T> [[deprecated]] void atomic_store_explicit(shared_ptr<T>* p, shared_ptr<T> r, int order) { throw 0; }
-template<class T> [[deprecated]] shared_ptr<T> atomic_exchange(shared_ptr<T>* p, shared_ptr<T> r) { throw 0; }
-template<class T> [[deprecated]] shared_ptr<T> atomic_exchange_explicit(shared_ptr<T>* p, shared_ptr<T> r, int order) { throw 0; }
-template<class T> [[deprecated]] bool atomic_compare_exchange_weak(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> desired) { throw 0; }
-template<class T> [[deprecated]] bool atomic_compare_exchange_strong(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> desired) { throw 0; }
-template<class T> [[deprecated]] bool atomic_compare_exchange_weak_explicit(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> desired, int success, int failure) { throw 0; }
-template<class T> [[deprecated]] bool atomic_compare_exchange_strong_explicit(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> desired, int success, int failure) { throw 0; }
-
 // https://en.cppreference.com/w/cpp/memory/weak_ptr
 template<class T>
 class weak_ptr {
@@ -1614,6 +1602,166 @@ template<class T> struct hash<shared_ptr<T>> {
         return hash<typename shared_ptr<T>::element_type*>()(p.get());
     }
 };
+
+// https://en.cppreference.com/w/cpp/memory/shared_ptr/atomic2
+// https://en.cppreference.com/w/cpp/memory/weak_ptr/atomic2
+//
+// A smart pointer is two words: a lock of one int guards them. `changes_` counts the values it had, for `wait`.
+template<class T> struct atomic;
+struct __pointer_lock {
+    int* held;
+    explicit __pointer_lock(int& word) noexcept : held(&word) {
+        for (;;) {
+            const int one = 1;
+            int before;
+            __cpplet_atomic_exchange(held, &one, &before, sizeof one, 2);   // acquire
+            if (before == 0) return;
+            __cpplet_wait(held, &one, sizeof one, -1, nullptr);
+        }
+    }
+    __pointer_lock(const __pointer_lock&) = delete;
+    ~__pointer_lock() {
+        const int none = 0;
+        __cpplet_atomic_store(held, &none, sizeof none, 3);   // release
+        __cpplet_wake(held, 0);
+    }
+};
+template<class P>
+class __atomic_smart_pointer {
+    P value_;
+    mutable int lock_ = 0;
+    int changes_ = 0;
+protected:
+    constexpr __atomic_smart_pointer() noexcept = default;
+    __atomic_smart_pointer(P p) noexcept : value_(static_cast<P&&>(p)) {}
+    static bool same(const P& a, const P& b) noexcept {
+        if constexpr (requires { a.get(); }) return a.get() == b.get() && a.owner_equal(b);
+        else return a.lock().get() == b.lock().get() && a.owner_equal(b);
+    }
+public:
+    using value_type = P;
+    static constexpr bool is_always_lock_free = false;
+    __atomic_smart_pointer(const __atomic_smart_pointer&) = delete;
+    __atomic_smart_pointer& operator=(const __atomic_smart_pointer&) = delete;
+    bool is_lock_free() const noexcept { return false; }
+    void store(P desired, memory_order = memory_order::seq_cst) noexcept { exchange(static_cast<P&&>(desired)); }
+    P load(memory_order = memory_order::seq_cst) const noexcept {
+        const __pointer_lock guard(lock_);
+        return value_;
+    }
+    operator P() const noexcept { return load(); }
+    // The old value leaves the lock before it ends: its deleter may use this object.
+    P exchange(P desired, memory_order = memory_order::seq_cst) noexcept {
+        const __pointer_lock guard(lock_);
+        value_.swap(desired);
+        ++changes_;
+        return desired;
+    }
+    bool compare_exchange_strong(P& expected, P desired, memory_order, memory_order) noexcept {
+        P now;
+        {
+            const __pointer_lock guard(lock_);
+            if (same(value_, expected)) {
+                value_.swap(desired);
+                ++changes_;
+                return true;
+            }
+            now = value_;
+        }
+        expected = static_cast<P&&>(now);
+        return false;
+    }
+    bool compare_exchange_strong(P& expected, P desired, memory_order = memory_order::seq_cst) noexcept {
+        return compare_exchange_strong(expected, static_cast<P&&>(desired), memory_order::seq_cst, memory_order::seq_cst);
+    }
+    bool compare_exchange_weak(P& expected, P desired, memory_order, memory_order) noexcept {
+        return compare_exchange_strong(expected, static_cast<P&&>(desired));
+    }
+    bool compare_exchange_weak(P& expected, P desired, memory_order = memory_order::seq_cst) noexcept {
+        return compare_exchange_strong(expected, static_cast<P&&>(desired));
+    }
+    void wait(P old, memory_order = memory_order::seq_cst) const noexcept {
+        for (;;) {
+            int seen;
+            {
+                const __pointer_lock guard(lock_);
+                if (!same(value_, old)) return;
+                seen = changes_;
+            }
+            __cpplet_wait(&changes_, &seen, sizeof seen, -1, nullptr);
+        }
+    }
+    void notify_one() noexcept { __cpplet_wake(&changes_, 0); }
+    void notify_all() noexcept { __cpplet_wake(&changes_, 1); }
+};
+template<class T>
+struct atomic<shared_ptr<T>> : __atomic_smart_pointer<shared_ptr<T>> {
+    constexpr atomic() noexcept = default;
+    constexpr atomic(nullptr_t) noexcept : atomic() {}
+    atomic(shared_ptr<T> desired) noexcept : __atomic_smart_pointer<shared_ptr<T>>(static_cast<shared_ptr<T>&&>(desired)) {}
+    void operator=(shared_ptr<T> desired) noexcept { this->store(static_cast<shared_ptr<T>&&>(desired)); }
+    void operator=(nullptr_t) noexcept { this->store(shared_ptr<T>()); }
+};
+template<class T>
+struct atomic<weak_ptr<T>> : __atomic_smart_pointer<weak_ptr<T>> {
+    constexpr atomic() noexcept = default;
+    atomic(weak_ptr<T> desired) noexcept : __atomic_smart_pointer<weak_ptr<T>>(static_cast<weak_ptr<T>&&>(desired)) {}
+    void operator=(weak_ptr<T> desired) noexcept { this->store(static_cast<weak_ptr<T>&&>(desired)); }
+};
+
+// https://en.cppreference.com/w/cpp/memory/shared_ptr/atomic (deprecated since C++20)
+//
+// On an ordinary `shared_ptr`: one lock guards them all.
+inline int __shared_ptr_word = 0;
+template<class T> [[deprecated]] bool atomic_is_lock_free(const shared_ptr<T>*) { return false; }
+template<class T> [[deprecated]] shared_ptr<T> atomic_load_explicit(const shared_ptr<T>* p, memory_order) {
+    const __pointer_lock guard(__shared_ptr_word);
+    return *p;
+}
+template<class T> [[deprecated]] shared_ptr<T> atomic_load(const shared_ptr<T>* p) {
+    const __pointer_lock guard(__shared_ptr_word);
+    return *p;
+}
+template<class T> [[deprecated]] shared_ptr<T> atomic_exchange_explicit(shared_ptr<T>* p, shared_ptr<T> r, memory_order) {
+    const __pointer_lock guard(__shared_ptr_word);
+    p->swap(r);
+    return r;
+}
+template<class T> [[deprecated]] shared_ptr<T> atomic_exchange(shared_ptr<T>* p, shared_ptr<T> r) {
+    const __pointer_lock guard(__shared_ptr_word);
+    p->swap(r);
+    return r;
+}
+template<class T> [[deprecated]] void atomic_store_explicit(shared_ptr<T>* p, shared_ptr<T> r, memory_order) {
+    const __pointer_lock guard(__shared_ptr_word);
+    p->swap(r);
+}
+template<class T> [[deprecated]] void atomic_store(shared_ptr<T>* p, shared_ptr<T> r) {
+    const __pointer_lock guard(__shared_ptr_word);
+    p->swap(r);
+}
+template<class T> [[deprecated]] bool atomic_compare_exchange_strong_explicit(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> desired, memory_order, memory_order) {
+    shared_ptr<T> now;
+    {
+        const __pointer_lock guard(__shared_ptr_word);
+        if (p->get() == expected->get() && p->owner_equal(*expected)) {
+            p->swap(desired);
+            return true;
+        }
+        now = *p;
+    }
+    *expected = static_cast<shared_ptr<T>&&>(now);
+    return false;
+}
+template<class T> [[deprecated]] bool atomic_compare_exchange_strong(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> desired) {
+    return atomic_compare_exchange_strong_explicit(p, expected, static_cast<shared_ptr<T>&&>(desired), memory_order::seq_cst, memory_order::seq_cst);
+}
+template<class T> [[deprecated]] bool atomic_compare_exchange_weak_explicit(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> desired, memory_order, memory_order) {
+    return atomic_compare_exchange_strong_explicit(p, expected, static_cast<shared_ptr<T>&&>(desired), memory_order::seq_cst, memory_order::seq_cst);
+}
+template<class T> [[deprecated]] bool atomic_compare_exchange_weak(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> desired) {
+    return atomic_compare_exchange_strong_explicit(p, expected, static_cast<shared_ptr<T>&&>(desired), memory_order::seq_cst, memory_order::seq_cst);
+}
 
 // https://en.cppreference.com/w/cpp/memory/align
 inline void* align(size_t alignment, size_t size, void*& ptr, size_t& space) {

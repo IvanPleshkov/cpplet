@@ -1,0 +1,82 @@
+// `std::atomic<std::shared_ptr<T>>` and `std::atomic<std::weak_ptr<T>>` ([util.smartptr.atomic]), and the functions for an
+// ordinary `shared_ptr`.
+#include <atomic>
+#include <memory>
+#include <thread>
+struct Counted {
+    static inline std::atomic<int> alive = 0;
+    int v;
+    explicit Counted(int x) : v(x) { ++alive; }
+    ~Counted() { --alive; }
+};
+struct Chain {
+    std::atomic<std::shared_ptr<int>>* slot;
+    ~Chain() { slot->store(std::make_shared<int>(9)); }
+};
+std::atomic<std::shared_ptr<int>> global;
+int main() {
+    {
+        std::atomic<std::shared_ptr<Counted>> a;
+        if (a.load() || a.is_lock_free() != a.is_always_lock_free) return 50;
+        a.store(std::make_shared<Counted>(1));
+        std::shared_ptr<Counted> one = a.load();
+        if (!one || one->v != 1 || one.use_count() != 2) return 51;
+        std::shared_ptr<Counted> old = a.exchange(std::make_shared<Counted>(2));
+        if (old != one || one.use_count() != 2 || Counted::alive != 2) return 52;
+        old.reset();
+        std::shared_ptr<Counted> expected = one;
+        if (a.compare_exchange_strong(expected, nullptr) || !expected || expected->v != 2) return 53;
+        if (!a.compare_exchange_strong(expected, std::make_shared<Counted>(3)) || a.load()->v != 3) return 54;
+        // 1. the same address with another owner is another value.
+        std::shared_ptr<Counted> alias(std::make_shared<int>(0), a.load().get());
+        if (a.compare_exchange_strong(alias, nullptr) || alias != a.load()) return 55;
+        a = nullptr;
+        if (static_cast<std::shared_ptr<Counted>>(a) != nullptr) return 56;
+        std::atomic<std::weak_ptr<Counted>> w(one);
+        if (w.load().lock() != one) return 57;
+        std::weak_ptr<Counted> we = w.load();
+        if (!w.compare_exchange_strong(we, std::weak_ptr<Counted>()) || w.load().lock()) return 58;
+    }
+    if (Counted::alive != 0) return 59;
+    // 2. the deleter of the old value may use the object.
+    std::atomic<std::shared_ptr<int>> slot;
+    {
+        std::atomic<std::shared_ptr<Chain>> c(std::make_shared<Chain>(Chain{&slot}));
+        c.store(nullptr);
+    }
+    if (!slot.load() || *slot.load() != 9) return 60;
+    // 3. `wait` returns when another thread has stored a new value.
+    {
+        std::thread t([] {
+            global.wait(nullptr);
+            const int v = *global.load();
+            global.store(std::make_shared<int>(v + 1));
+            global.notify_all();
+        });
+        std::shared_ptr<int> first = std::make_shared<int>(20);
+        global.store(first);
+        global.notify_one();
+        global.wait(first);
+        t.join();
+        if (*global.load() != 21) return 61;
+    }
+    // 4. what two threads add is not lost.
+    {
+        std::atomic<std::shared_ptr<int>> sum(std::make_shared<int>(0));
+        const auto add = [&sum] {
+            for (int i = 0; i < 50; ++i) {
+                std::shared_ptr<int> now = sum.load();
+                while (!sum.compare_exchange_weak(now, std::make_shared<int>(*now + 1))) {}
+            }
+        };
+        std::thread t(add), u(add);
+        t.join();
+        u.join();
+        if (*sum.load() != 100) return 62;
+    }
+    std::shared_ptr<int> p = std::make_shared<int>(1), q = std::atomic_load(&p);
+    std::atomic_store(&p, std::make_shared<int>(2));
+    if (*q != 1 || *std::atomic_exchange(&p, q) != 2 || p != q) return 63;
+    if (!std::atomic_compare_exchange_strong(&p, &q, std::shared_ptr<int>()) || p) return 64;
+    return 42;
+}
