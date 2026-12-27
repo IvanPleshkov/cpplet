@@ -740,11 +740,13 @@ bool guide_is_init_list_candidate(const Node& guide) {
 // tail of the call. After substitute, the result TemplateArgList may
 // contain `BinaryOp` / `SizeofPack` shapes referencing the pack;
 // `fold_template_arg_constants` (next pass) folds those to concrete
-// IntegerLits.
+// IntegerLits. Null with `waits` set: the guide is asked again in the next
+// round, and no other candidate is taken before.
 NodePtr try_apply_guide(SymbolTable& st,
                          const Scope* scope,
                          const Node& guide,
-                         const Node& args_holder) {
+                         const Node& args_holder,
+                         bool& waits) {
     if (guide.children.size() < 3) return nullptr;
     const Node& tpl_params = *guide.children[0];
     const Node& gparams = *guide.children[1];
@@ -930,7 +932,14 @@ NodePtr try_apply_guide(SymbolTable& st,
     // void>::value_type>>::construct`, which no longer existed.
     // One call, the same public reducer instantiate.cpp runs after its
     // own substitutions.
+    const long guesses = undecided_alias_pick_count(), asked = class_requests_waited_for();
     reduce_alias_types_deep(sr.tree, st);
+    // `cond_t<is_base_of<A, B>::value, X, Y>` before `is_base_of<A, B>` is
+    // made reads as `X`: a guess, and that class is asked for now.
+    if (undecided_alias_pick_count() != guesses && class_requests_waited_for() != asked) {
+        waits = true;
+        return nullptr;
+    }
     return std::move(sr.tree);
 }
 
@@ -1677,14 +1686,16 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
     //     `InputIt = int, Allocator = int`. Run the whole first phase —
     //     explicit initializer-list guides, then the initializer-list
     //     CTORS — ahead of every second-phase candidate. #1225.
+    bool waits = false;   // the type a guide gives is not known yet
     if (is_brace && !args_holder.children.empty()) {
         for (const Node* guide : d->deduction_guides) {
             if (!guide || !guide_is_init_list_candidate(*guide)) continue;
             if (NodePtr deduced = try_apply_guide(st, scope, *guide,
-                                                     args_holder)) {
+                                                     args_holder, waits)) {
                 rebind_head(deduced);
                 return deduced;
             }
+            if (waits) return nullptr;
         }
         if (NodePtr deduced = try_implicit_ctor_guide(
                 st, scope, *d, args_holder, is_brace,
@@ -1697,11 +1708,12 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
     // 1) Try explicit deduction guides.
     for (const Node* guide : d->deduction_guides) {
         if (!guide || (converting_only && declared_explicit(*guide))) continue;
-        NodePtr deduced = try_apply_guide(st, scope, *guide, args_holder);
+        NodePtr deduced = try_apply_guide(st, scope, *guide, args_holder, waits);
         if (deduced) {
             rebind_head(deduced);
             return deduced;
         }
+        if (waits) return nullptr;
     }
 
     // `S s;`, `S{}`, `new S`: nothing is deduced, by the guide of the default constructor or of

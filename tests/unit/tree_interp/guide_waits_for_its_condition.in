@@ -1,0 +1,43 @@
+// The type a deduction guide gives may depend on a class that is made only
+// when it is asked for: `cond_t<is_base<A, F>::value, X, Y>` is no `X`
+// before `is_base<A, F>` has its value.
+template<class T> struct id { using type = T; };
+template<class T, class U> constexpr bool same = false;
+template<class T> constexpr bool same<T, T> = true;
+template<bool B, class T, class U> struct cond { using type = T; };
+template<class T, class U> struct cond<false, T, U> { using type = U; };
+template<bool B, class T, class U> using cond_t = typename cond<B, T, U>::type;
+template<class B, class D> struct is_base { static constexpr bool value = __is_base_of(B, D); };
+
+template<class> class fn;
+template<class R, class... A> class fn<R(A...)> {
+public:
+    static constexpr int count = sizeof...(A);
+    template<class F> fn(F) {}
+};
+template<class F, class T> struct sig {};
+template<class F, class R> struct sig<F, R (*)()> { using type = R(); };
+template<class F, class R, class G, class... A> struct sig<F, R (*)(G, A...)> {
+    using type = typename cond_t<is_base<G, F>::value, id<R(A...)>, id<R(G, A...)>>::type;
+};
+template<class F> fn(F) -> fn<typename sig<F, decltype(&F::operator())>::type>;
+struct Plain { static int operator()(char c) { return c; } };
+struct Object { int operator()(this Object, char c) { return c; } };
+struct Base { int operator()(this Base, char c, int) { return c; } };
+struct Derived : Base {};
+
+template<class T> struct box { T v; template<class U> box(U u) : v(u) {} };
+template<class T> struct big { static constexpr bool value = sizeof(T) > 4; };
+template<class U> box(U) -> box<cond_t<big<U>::value, long long, char>>;
+struct S { char c[2]; operator char() const { return c[0]; } };
+
+int main() {
+    fn a = Plain{}; if (!same<decltype(a), fn<int(char)>> || a.count != 1) return 50;
+    fn b = Object{}; if (!same<decltype(b), fn<int(char)>> || b.count != 1) return 51;
+    fn c(Derived{}); if (!same<decltype(c), fn<int(char, int)>> || c.count != 2) return 52;
+    box d(S{{'a', 'b'}}); if (!same<decltype(d), box<char>> || d.v != 'a') return 53;
+    box e{5LL}; if (!same<decltype(e), box<long long>> || sizeof(e) != 8) return 54;
+    auto* p = new fn(Plain{}); if (!same<decltype(p), fn<int(char)>*>) return 55;
+    delete p;
+    return 42;
+}
