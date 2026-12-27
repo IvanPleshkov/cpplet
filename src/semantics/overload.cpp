@@ -10976,6 +10976,19 @@ static const Declaration* declaring_class_instance(
     return found.front();
 }
 
+// Whether `tmpl` is a member template of a class that is not a template, nor
+// inside one: it has no outer instance, whatever class the receiver is.
+static bool member_of_plain_class(const Declaration& tmpl) {
+    const Scope* s = tmpl.owning_scope;
+    if (!s || s->kind != ScopeKind::Class) return false;
+    for (; s; s = s->parent) {
+        if (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global) continue;
+        const Declaration* const cls = s->kind == ScopeKind::Class ? s->owning_decl : nullptr;
+        if (!cls || cls->is_template || cls->template_decl_node || cls->is_specialization) return false;
+    }
+    return true;
+}
+
 const Declaration* materialise_pick_with_outer(
     PickResult& pick,
     const Declaration* outer_class_inst,
@@ -10995,6 +11008,10 @@ const Declaration* materialise_pick_with_outer(
                 declaring_class_instance(st, pick.template_decl,
                                          outer_class_inst)) {
             outer_class_inst = own;
+        } else if (member_of_plain_class(*pick.template_decl)) {
+            // Filed in the receiver's instance, `DD<int>::size<int>` would
+            // hide `base::size` from the next call on a `DD<int>`.
+            outer_class_inst = nullptr;
         }
         // #1201 — same root, same question (see `materialise_pick`).
         // The outer instance binds the ENCLOSING class's parameters;
