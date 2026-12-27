@@ -1,0 +1,73 @@
+// `std::formatter<T>` of a program: with its own `parse`, on top of a standard
+// one, for an enumeration, a template, and with `std::format_to(ctx.out(), …)`.
+#include <format>
+#include <string>
+#include <string_view>
+
+struct Point { int x, y; };
+template<> struct std::formatter<Point> {
+    bool brackets = false;
+    constexpr auto parse(std::format_parse_context& ctx) {
+        auto it = ctx.begin();
+        if (it != ctx.end() && *it == 'b') { brackets = true; ++it; }
+        if (it != ctx.end() && *it != '}') throw std::format_error("bad format of a Point");
+        return it;
+    }
+    auto format(const Point& p, std::format_context& ctx) const {
+        return brackets ? std::format_to(ctx.out(), "[{}, {}]", p.x, p.y) : std::format_to(ctx.out(), "({}, {})", p.x, p.y);
+    }
+};
+
+struct Meters { double value; };
+template<> struct std::formatter<Meters> : std::formatter<double> {
+    auto format(Meters m, auto& ctx) const {
+        auto out = std::formatter<double>::format(m.value, ctx);
+        *out++ = 'm';
+        return out;
+    }
+};
+
+enum class Color { red, green };
+template<> struct std::formatter<Color> : std::formatter<std::string_view> {
+    template<class Context> auto format(Color c, Context& ctx) const {
+        return std::formatter<std::string_view>::format(c == Color::red ? "red" : "green", ctx);
+    }
+};
+
+struct Id { int n; };
+template<> struct std::formatter<Id> : std::formatter<int> {
+    auto format(const Id& id, std::format_context& ctx) const { return std::formatter<int>::format(id.n, ctx); }
+};
+
+template<class T> struct Box { T held; };
+template<class T> struct std::formatter<Box<T>> {
+    std::formatter<T> inner;
+    constexpr auto parse(auto& ctx) { return inner.parse(ctx); }
+    auto format(const Box<T>& b, auto& ctx) const {
+        ctx.advance_to(std::format_to(ctx.out(), "<"));
+        ctx.advance_to(inner.format(b.held, ctx));
+        return std::format_to(ctx.out(), ">");
+    }
+};
+
+int main() {
+    const Point p{1, -2};
+    if (std::format("{}", p) != "(1, -2)") return 50;
+    if (std::format("{:b} and {}", p, Point{3, 4}) != "[1, -2] and (3, 4)") return 51;
+    if (std::format("{0:b}{1}{0}", p, "-") != "[1, -2]-(1, -2)") return 52;
+    if (std::format("{:.2f} {:>8.1f}", Meters{1.234}, Meters{10}) != "1.23m     10.0m") return 53;
+    if (std::format("{:>6}|{:<6}|{}", Color::red, Color::green, Color::red) != "   red|green |red") return 54;
+    if (std::format("{:05}|{:#x}|{:>{}}", Id{42}, Id{255}, Id{7}, 4) != "00042|0xff|   7") return 55;
+    if (std::format("{} {:.1f} {:>4}", Box<int>{5}, Box<double>{2.55}, Box<std::string>{"ab"}) != "<5> <2.5> <  ab>") return 56;
+    if (std::format("{:b}", Box<Point>{{5, 6}}) != "<[5, 6]>") return 57;
+    std::string text;
+    std::format_to(std::back_inserter(text), "{} {}", p, Color::green);
+    if (text != "(1, -2) green") return 58;
+    try {
+        (void)std::vformat("{:z}", std::make_format_args(p));
+        return 59;
+    } catch (const std::format_error& e) {
+        if (std::string(e.what()) != "bad format of a Point") return 60;
+    }
+    return 42;
+}

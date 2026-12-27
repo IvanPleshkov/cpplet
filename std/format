@@ -2,27 +2,59 @@
 
 // https://en.cppreference.com/w/cpp/header/format
 
+#include "__monostate"
+#include "concepts"
 #include "iosfwd"
+#include "iterator"
+#include "stdexcept"
 #include "string"
 #include "string_view"
-#include "stdexcept"
-#include "memory"
 #include "type_traits"
-#include "iterator"
 
 namespace std {
 
-// https://en.cppreference.com/w/cpp/utility/format/basic_format_parse_context
+// https://en.cppreference.com/w/cpp/utility/format/format_error
+class format_error : public runtime_error {
+public:
+    explicit format_error(const string& what_arg) : runtime_error(what_arg) {}
+    explicit format_error(const char* what_arg) : runtime_error(what_arg) {}
+};
+
 template<class CharT> class basic_format_parse_context;
+template<class Out, class CharT> class basic_format_context;
+template<class Context> class basic_format_arg;
+template<class Context> class basic_format_args;
+
+// The output iterator of `format_context`: everything is formatted into a
+// string, and `format_to` copies the text to the iterator of the program.
+template<class CharT>
+class __format_appender {
+    basic_string<CharT>* text_ = nullptr;
+public:
+    using iterator_category = output_iterator_tag;
+    using value_type = void;
+    using difference_type = ptrdiff_t;
+    using pointer = void;
+    using reference = void;
+
+    constexpr __format_appender() = default;
+    constexpr explicit __format_appender(basic_string<CharT>& text) : text_(&text) {}
+    constexpr __format_appender& operator=(CharT c) { text_->push_back(c); return *this; }
+    constexpr __format_appender& operator*() { return *this; }
+    constexpr __format_appender& operator++() { return *this; }
+    constexpr __format_appender operator++(int) { return *this; }
+    constexpr basic_string<CharT>& __text() const { return *text_; }
+};
+
 using format_parse_context = basic_format_parse_context<char>;
 using wformat_parse_context = basic_format_parse_context<wchar_t>;
-
-// https://en.cppreference.com/w/cpp/utility/format/basic_format_context
-template<class Out, class CharT> class basic_format_context;
-using format_context = basic_format_context<void*, char>;
-using wformat_context = basic_format_context<void*, wchar_t>;
+using format_context = basic_format_context<__format_appender<char>, char>;
+using wformat_context = basic_format_context<__format_appender<wchar_t>, wchar_t>;
+using format_args = basic_format_args<format_context>;
+using wformat_args = basic_format_args<wformat_context>;
 
 // https://en.cppreference.com/w/cpp/utility/format/formatter
+// The primary template is a disabled formatter ([format.formatter.spec]/5).
 template<class T, class CharT = char>
 struct formatter {
     formatter() = delete;
@@ -30,69 +62,857 @@ struct formatter {
     formatter& operator=(const formatter&) = delete;
 };
 
-#define _STD_FORMATTER_SPEC(T) \
-template<class CharT> struct formatter<T, CharT> { \
-    constexpr auto parse(basic_format_parse_context<CharT>& pc) { throw 0; } \
-    template<class FormatContext> auto format(T, FormatContext& fc) const { throw 0; } \
+// https://en.cppreference.com/w/cpp/utility/format/basic_format_parse_context
+template<class CharT>
+class basic_format_parse_context {
+    const CharT* begin_;
+    const CharT* end_;
+    size_t next_ = 0;
+    size_t count_ = 0;
+    int indexing_ = 0;  // 1 after `{}`, 2 after `{0}`
+public:
+    using char_type = CharT;
+    using const_iterator = const CharT*;
+    using iterator = const_iterator;
+
+    constexpr explicit basic_format_parse_context(basic_string_view<CharT> fmt, size_t num_args = 0) noexcept
+        : begin_(fmt.data()), end_(fmt.data() + fmt.size()), count_(num_args) {}
+    basic_format_parse_context(const basic_format_parse_context&) = delete;
+    basic_format_parse_context& operator=(const basic_format_parse_context&) = delete;
+
+    constexpr const_iterator begin() const noexcept { return begin_; }
+    constexpr const_iterator end() const noexcept { return end_; }
+    constexpr void advance_to(const_iterator it) { begin_ = it; }
+    constexpr size_t next_arg_id() {
+        if (indexing_ == 2) throw format_error("format error: an automatic argument index after a manual one");
+        indexing_ = 1;
+        return next_++;
+    }
+    constexpr void check_arg_id(size_t) {
+        if (indexing_ == 1) throw format_error("format error: a manual argument index after an automatic one");
+        indexing_ = 2;
+    }
+};
+
+// What an argument is, and which format-spec it takes ([format.string.std]).
+enum class __format_kind : unsigned char {
+    none, boolean, character, int_, unsigned_, long_long, unsigned_long_long,
+    float_, double_, long_double, c_string, string, pointer, custom
+};
+
+// ---- the standard format-spec -------------------------------------------
+
+template<class CharT>
+struct __format_spec {
+    CharT fill[4] = {CharT(' ')};  // the code units of one character
+    unsigned char fill_size = 1;
+    char align = 0;                // '<' '>' '^', 0 without one
+    char sign = '-';
+    bool alternate = false;
+    bool zero = false;
+    char type = 0;
+    int width = 0;
+    int precision = -1;
+    int width_arg = -1;            // the index of a nested `{}`
+    int precision_arg = -1;
+};
+
+// The next character of a text: how many code units it has. `c` is -1 for a
+// code unit that is no part of a character.
+template<class CharT>
+constexpr int __format_decode(const CharT* s, const CharT* e, char32_t& c) {
+    if constexpr (sizeof(CharT) > 1) {
+        c = static_cast<char32_t>(*s);
+        return 1;
+    } else {
+        const unsigned lead = static_cast<unsigned char>(*s);
+        c = lead;
+        if (lead < 0x80) return 1;
+        const int n = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+        c = static_cast<char32_t>(-1);
+        if (lead < 0xC2 || lead > 0xF4 || e - s < n) return 1;
+        char32_t value = lead & (0x7Fu >> n);
+        for (int i = 1; i < n; ++i) {
+            const unsigned next = static_cast<unsigned char>(s[i]);
+            if ((next & 0xC0) != 0x80) return 1;
+            value = (value << 6) | (next & 0x3F);
+        }
+        if ((n == 3 && value < 0x800) || (n == 4 && (value < 0x10000 || value > 0x10FFFF))
+            || (value >= 0xD800 && value < 0xE000)) return 1;
+        c = value;
+        return n;
+    }
 }
 
-_STD_FORMATTER_SPEC(bool);
-_STD_FORMATTER_SPEC(char);
-_STD_FORMATTER_SPEC(wchar_t);
-_STD_FORMATTER_SPEC(signed char);
-_STD_FORMATTER_SPEC(unsigned char);
-_STD_FORMATTER_SPEC(short);
-_STD_FORMATTER_SPEC(unsigned short);
-_STD_FORMATTER_SPEC(int);
-_STD_FORMATTER_SPEC(unsigned int);
-_STD_FORMATTER_SPEC(long);
-_STD_FORMATTER_SPEC(unsigned long);
-_STD_FORMATTER_SPEC(long long);
-_STD_FORMATTER_SPEC(unsigned long long);
-_STD_FORMATTER_SPEC(float);
-_STD_FORMATTER_SPEC(double);
-_STD_FORMATTER_SPEC(long double);
+// The columns of a character ([format.string.std]/13); a combining mark
+// belongs to the character before it.
+constexpr int __format_columns(char32_t c) {
+    if (c < 0x300) return 1;
+    if (c < 0x370 || c == 0x200D || (c >= 0xFE00 && c <= 0xFE0F)) return 0;
+    if (c < 0x1100) return 1;
+    if (c == static_cast<char32_t>(-1)) return 1;
+    if (c <= 0x115F || (c >= 0x2E80 && c <= 0x303E) || (c >= 0x3041 && c <= 0xA4CF)
+        || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE6F)
+        || (c >= 0xFF00 && c <= 0xFF60) || (c >= 0xFFE0 && c <= 0xFFE6) || (c >= 0x1F300 && c <= 0x1F64F)
+        || (c >= 0x1F900 && c <= 0x1F9FF) || (c >= 0x20000 && c <= 0x3FFFD)) return 2;
+    return 1;
+}
 
-#undef _STD_FORMATTER_SPEC
+// The longest beginning of a text that has at most `limit` columns (any
+// number for -1): its length, and its width in `columns`.
+template<class CharT>
+constexpr size_t __format_measure(const CharT* s, size_t n, int limit, int& columns) {
+    const CharT* p = s;
+    const CharT* const e = s + n;
+    columns = 0;
+    while (p != e) {
+        char32_t c = 0;
+        const int units = std::__format_decode(p, e, c);
+        const int wide = std::__format_columns(c);
+        if (limit >= 0 && columns + wide > limit) break;
+        columns += wide;
+        p += units;
+    }
+    return static_cast<size_t>(p - s);
+}
 
-// https://en.cppreference.com/w/cpp/utility/format/formattable
+constexpr bool __format_is_digit(int c) { return c >= '0' && c <= '9'; }
+
+// A number of the format string; the caller has seen its first digit.
+template<class CharT>
+constexpr const CharT* __format_number(const CharT* p, const CharT* e, int& value) {
+    long long n = 0;
+    while (p != e && std::__format_is_digit(*p)) {
+        n = n * 10 + (*p - '0');
+        if (n > 2147483647) throw format_error("format error: a number is too large");
+        ++p;
+    }
+    value = static_cast<int>(n);
+    return p;
+}
+
+// An argument index: `0`, or a number that does not begin with 0.
+template<class CharT>
+constexpr const CharT* __format_index(const CharT* p, const CharT* e, int& id) {
+    if (*p != '0') return std::__format_number(p, e, id);
+    id = 0;
+    return p + 1;
+}
+
+// The `{}` or `{1}` of a width or a precision, from after the brace.
+template<class CharT>
+constexpr const CharT* __format_nested(const CharT* p, basic_format_parse_context<CharT>& pc, int& id) {
+    const CharT* const e = pc.end();
+    if (p != e && *p == '}') id = static_cast<int>(pc.next_arg_id());
+    else if (p != e && std::__format_is_digit(*p)) {
+        p = std::__format_index(p, e, id);
+        pc.check_arg_id(static_cast<size_t>(id));
+    }
+    if (p == e || *p != '}') throw format_error("format error: a nested replacement field is `{}` or `{n}`");
+    return p + 1;
+}
+
+template<class CharT>
+constexpr const CharT* __format_parse_align(const CharT* p, const CharT* e, __format_spec<CharT>& spec) {
+    if (p == e) return p;
+    char32_t c = 0;
+    const int units = std::__format_decode(p, e, c);
+    if (e - p > units && (p[units] == '<' || p[units] == '>' || p[units] == '^')) {
+        if (*p == '{' || *p == '}') throw format_error("format error: a brace is no fill character");
+        for (int i = 0; i < units; ++i) spec.fill[i] = p[i];
+        spec.fill_size = static_cast<unsigned char>(units);
+        spec.align = static_cast<char>(p[units]);
+        return p + units + 1;
+    }
+    if (*p == '<' || *p == '>' || *p == '^') {
+        spec.align = static_cast<char>(*p);
+        ++p;
+    }
+    return p;
+}
+
+template<class CharT>
+constexpr const CharT* __format_parse_width(const CharT* p, basic_format_parse_context<CharT>& pc,
+                                            __format_spec<CharT>& spec) {
+    if (p == pc.end()) return p;
+    if (*p == '{') return std::__format_nested(p + 1, pc, spec.width_arg);
+    if (*p == '0') throw format_error("format error: the width is 0");
+    if (std::__format_is_digit(*p)) return std::__format_number(p, pc.end(), spec.width);
+    return p;
+}
+
+template<class CharT>
+constexpr const CharT* __format_parse_precision(const CharT* p, basic_format_parse_context<CharT>& pc,
+                                                __format_spec<CharT>& spec) {
+    if (p == pc.end() || *p != '.') return p;
+    ++p;
+    if (p != pc.end() && *p == '{') return std::__format_nested(p + 1, pc, spec.precision_arg);
+    if (p == pc.end() || !std::__format_is_digit(*p)) throw format_error("format error: a precision is missing");
+    return std::__format_number(p, pc.end(), spec.precision);
+}
+
+constexpr bool __format_has(const char* types, int c) {
+    for (; *types; ++types)
+        if (*types == c) return true;
+    return false;
+}
+
+// [format.string.std]/1: the whole format-spec of an argument of kind `kind`.
+template<class CharT>
+constexpr const CharT* __format_parse(basic_format_parse_context<CharT>& pc, __format_spec<CharT>& spec,
+                                      __format_kind kind) {
+    using enum __format_kind;
+    const CharT* p = pc.begin();
+    const CharT* const e = pc.end();
+    if (p == e || *p == '}') return p;
+    const bool integer = kind >= int_ && kind <= unsigned_long_long;
+    const bool floating = kind >= float_ && kind <= long_double;
+    const bool text = kind == c_string || kind == string;
+    p = std::__format_parse_align(p, e, spec);
+    bool number_only = false;  // a sign, `#` or `0`
+    if (p != e && (*p == '+' || *p == '-' || *p == ' ')) {
+        spec.sign = static_cast<char>(*p);
+        ++p;
+        number_only = true;
+    }
+    if (p != e && *p == '#') { spec.alternate = true; ++p; number_only = true; }
+    if (number_only && kind == pointer) throw format_error("format error: a sign or `#` for a pointer");
+    if (p != e && *p == '0') { spec.zero = true; ++p; if (kind != pointer) number_only = true; }
+    p = std::__format_parse_width(p, pc, spec);
+    if (p != e && *p == '.') {
+        if (!floating && !text) throw format_error("format error: this argument takes no precision");
+        p = std::__format_parse_precision(p, pc, spec);
+    }
+    if (p != e && *p == 'L') {
+        if (text || kind == pointer) throw format_error("format error: this argument takes no `L`");
+        ++p;
+    }
+    if (p != e && *p != '}') {
+        const int c = static_cast<int>(*p);
+        const char* types = integer ? "bBdoxXc" : floating ? "aAeEfFgG" : text ? "s?"
+            : kind == boolean ? "sbBdoxX" : kind == character ? "c?bBdoxX" : "pP";
+        if (!std::__format_has(types, c)) throw format_error("format error: a wrong type for this argument");
+        spec.type = static_cast<char>(c);
+        ++p;
+    }
+    if (number_only && !floating
+        && (text || spec.type == 'c' || spec.type == 's' || spec.type == '?' || (spec.type == 0 && !integer)))
+        throw format_error("format error: a sign, `#` or `0` for a text");
+    if (p != e && *p != '}') throw format_error("format error: the format-spec does not end with `}`");
+    return p;
+}
+
+// ---- output --------------------------------------------------------------
+
+template<class Out, class CharT>
+constexpr Out __format_put(Out out, const CharT* s, size_t n) {
+    if constexpr (is_same_v<Out, __format_appender<CharT>>) {
+        out.__text().append(s, n);
+    } else {
+        for (size_t i = 0; i < n; ++i) { *out = s[i]; ++out; }
+    }
+    return out;
+}
+
+template<class Out, class CharT>
+constexpr Out __format_fill(Out out, const __format_spec<CharT>& spec, int count) {
+    if constexpr (is_same_v<Out, __format_appender<CharT>>) {
+        if (spec.fill_size == 1) {
+            if (count > 0) out.__text().append(static_cast<size_t>(count), spec.fill[0]);
+            return out;
+        }
+    }
+    for (; count > 0; --count) out = std::__format_put(out, spec.fill, static_cast<size_t>(spec.fill_size));
+    return out;
+}
+
+// `n` code units that take `columns` columns, padded to the width.
+template<class Out, class CharT>
+constexpr Out __format_pad(Out out, const CharT* s, size_t n, int columns, const __format_spec<CharT>& spec,
+                           char align) {
+    const int pad = spec.width - columns;
+    if (pad <= 0) return std::__format_put(out, s, n);
+    if (spec.align) align = spec.align;
+    const int before = align == '<' ? 0 : align == '>' ? pad : pad / 2;
+    out = std::__format_fill(out, spec, before);
+    out = std::__format_put(out, s, n);
+    return std::__format_fill(out, spec, pad - before);
+}
+
+// A number, whose first `lead` code units are its sign and its prefix.
+template<class Out, class CharT>
+constexpr Out __format_pad_number(Out out, const CharT* s, size_t n, size_t lead, const __format_spec<CharT>& spec) {
+    const int size = static_cast<int>(n);
+    if (spec.zero && !spec.align && spec.width > size) {
+        out = std::__format_put(out, s, lead);
+        for (int i = size; i < spec.width; ++i) { *out = CharT('0'); ++out; }
+        return std::__format_put(out, s + lead, n - lead);
+    }
+    return std::__format_pad(out, s, n, size, spec, '>');
+}
+
+// ---- text ----------------------------------------------------------------
+
+template<class CharT>
+constexpr void __format_put_hex(basic_string<CharT>& to, const char* start, unsigned value) {
+    for (; *start; ++start) to.push_back(static_cast<CharT>(*start));
+    CharT digits[8] = {};
+    int n = 0;
+    do {
+        digits[n++] = static_cast<CharT>("0123456789abcdef"[value & 15]);
+        value >>= 4;
+    } while (value);
+    while (n > 0) to.push_back(digits[--n]);
+    to.push_back(CharT('}'));
+}
+
+// [format.string.escaped]: the text between quotes, as in a C++ program.
+template<class CharT>
+constexpr void __format_escape(basic_string<CharT>& to, const CharT* s, size_t n, char quote) {
+    const CharT* const e = s + n;
+    to.push_back(static_cast<CharT>(quote));
+    while (s != e) {
+        char32_t c = 0;
+        const int units = std::__format_decode(s, e, c);
+        const char* named = c == '\t' ? "\\t" : c == '\n' ? "\\n" : c == '\r' ? "\\r" : c == '\\' ? "\\\\"
+            : c == static_cast<char32_t>(quote) ? (quote == '"' ? "\\\"" : "\\'") : nullptr;
+        if (named) {
+            to.push_back(static_cast<CharT>(named[0]));
+            to.push_back(static_cast<CharT>(named[1]));
+        } else if (c == static_cast<char32_t>(-1)) {
+            std::__format_put_hex(to, "\\x{", static_cast<unsigned>(static_cast<unsigned char>(*s)));
+        } else if (c < 0x20 || (c >= 0x7F && c <= 0xA0) || c == 0xAD || (c >= 0x2000 && c <= 0x200F)
+                   || (c >= 0x2028 && c <= 0x202F) || (c >= 0x205F && c <= 0x206F) || c == 0x3000 || c == 0xFEFF
+                   || (c >= 0xD800 && c < 0xF900)) {
+            std::__format_put_hex(to, "\\u{", static_cast<unsigned>(c));
+        } else {
+            to.append(s, static_cast<size_t>(units));
+        }
+        s += units;
+    }
+    to.push_back(static_cast<CharT>(quote));
+}
+
+template<class Out, class CharT>
+constexpr Out __format_text(Out out, const CharT* s, size_t n, const __format_spec<CharT>& spec) {
+    basic_string<CharT> escaped;
+    if (spec.type == '?') {
+        std::__format_escape(escaped, s, n, '"');
+        s = escaped.data();
+        n = escaped.size();
+    }
+    if (spec.width == 0 && spec.precision < 0) return std::__format_put(out, s, n);
+    int columns = 0;
+    n = std::__format_measure(s, n, spec.precision, columns);
+    return std::__format_pad(out, s, n, columns, spec, '<');
+}
+
+template<class Out, class CharT>
+constexpr Out __format_narrow(Out out, const char* s, const __format_spec<CharT>& spec) {
+    CharT text[8] = {};
+    int n = 0;
+    for (; s[n]; ++n) text[n] = static_cast<CharT>(s[n]);
+    return std::__format_pad(out, text, static_cast<size_t>(n), n, spec, '<');
+}
+
+// ---- numbers -------------------------------------------------------------
+
+template<class Out, class CharT>
+constexpr Out __format_integer(Out out, unsigned long long value, bool negative, const __format_spec<CharT>& spec) {
+    const char type = spec.type;
+    if (type == 'c') {
+        const bool with_sign = is_signed_v<CharT>;
+        const unsigned long long half = 1ull << (sizeof(CharT) * 8 - 1);
+        if (negative ? !with_sign || value > half : value >= (with_sign ? half : half * 2))
+            throw format_error("format error: the integer is no character");
+        const CharT c = static_cast<CharT>(negative ? 0 - value : value);
+        return std::__format_pad(out, &c, 1, 1, spec, '<');
+    }
+    CharT buffer[72] = {};
+    int at = 72;
+    if (type == 0 || type == 'd') {
+        do {
+            buffer[--at] = static_cast<CharT>('0' + static_cast<int>(value % 10));
+            value /= 10;
+        } while (value);
+    } else {
+        const int shift = type == 'x' || type == 'X' ? 4 : type == 'o' ? 3 : 1;
+        const char* digits = type == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+        const bool zero = value == 0;
+        do {
+            buffer[--at] = static_cast<CharT>(digits[value & ((1u << shift) - 1)]);
+            value >>= shift;
+        } while (value);
+        if (spec.alternate && !(type == 'o' && zero)) {
+            if (type != 'o') buffer[--at] = static_cast<CharT>(type);
+            buffer[--at] = CharT('0');
+        }
+    }
+    size_t lead = 0;
+    if (spec.alternate && type != 0 && type != 'd' && type != 'o') lead = 2;
+    if (negative) buffer[--at] = CharT('-');
+    else if (spec.sign != '-') buffer[--at] = static_cast<CharT>(spec.sign);
+    if (negative || spec.sign != '-') ++lead;
+    return std::__format_pad_number(out, buffer + at, static_cast<size_t>(72 - at), lead, spec);
+}
+
+template<class Out, class CharT>
+constexpr Out __format_character(Out out, CharT value, const __format_spec<CharT>& spec) {
+    if (spec.type == '?') {
+        basic_string<CharT> escaped;
+        std::__format_escape(escaped, &value, 1, '\'');
+        return std::__format_pad(out, escaped.data(), escaped.size(), static_cast<int>(escaped.size()), spec, '<');
+    }
+    if (spec.type == 0 || spec.type == 'c') return std::__format_pad(out, &value, 1, 1, spec, '<');
+    // [format.string.std]: as an integer it is one of the unsigned type.
+    return std::__format_integer(out, static_cast<unsigned long long>(static_cast<make_unsigned_t<CharT>>(value)),
+                                 false, spec);
+}
+
+template<class Out, class CharT>
+constexpr Out __format_boolean(Out out, bool value, const __format_spec<CharT>& spec) {
+    if (spec.type == 0 || spec.type == 's') return std::__format_narrow(out, value ? "true" : "false", spec);
+    return std::__format_integer(out, static_cast<unsigned long long>(value), false, spec);
+}
+
+template<class Out, class CharT>
+constexpr Out __format_pointer(Out out, const void* value, const __format_spec<CharT>& spec) {
+    __format_spec<CharT> hex = spec;
+    hex.alternate = true;
+    hex.type = spec.type == 'P' ? 'X' : 'x';
+    return std::__format_integer(out, static_cast<unsigned long long>(reinterpret_cast<__UINTPTR_TYPE__>(value)),
+                                 false, hex);
+}
+
+// A floating value as `to_chars` writes it ([format.string.std], table of
+// the floating-point types), in its own format: without a type the shortest
+// text that reads back as the value.
+template<class F>
+string __format_floating_text(F value, char type, int precision, char sign, bool alternate) {
+    // `#` keeps the zeros of `g` alone; `__format_floating` adds the point.
+    int flags = (alternate && type ? 1 : 0) | (sign == '+' ? 2 : sign == ' ' ? 4 : 0);
+    char conversion = 'g';
+    if (type == 0) conversion = precision < 0 ? 's' : 'g';
+    else {
+        if (type < 'a') { flags |= 8; type = static_cast<char>(type + ('a' - 'A')); }
+        conversion = type;
+        if (type != 'a') { if (precision < 0) precision = 6; }
+        else if (precision >= 0) flags |= 32;
+    }
+    char small[96];
+    const long long n = __cpplet_fmt(value, conversion, precision, flags, small, 96);
+    if (n <= 96) return string(small, static_cast<size_t>(n));
+    string text(static_cast<size_t>(n), '\0');
+    __cpplet_fmt(value, conversion, precision, flags, &text[0], n);
+    return text;
+}
+
+template<class Out, class CharT>
+Out __format_floating(Out out, string text, __format_spec<CharT> spec) {
+    const size_t lead = !text.empty() && (text[0] == '-' || text[0] == '+' || text[0] == ' ') ? 1 : 0;
+    const bool finite = lead < text.size() && std::__format_is_digit(text[lead]);
+    if (!finite) spec.zero = false;
+    else if (spec.alternate) {
+        // `#`: there is always a point.
+        size_t exponent = text.size();
+        bool point = false;
+        const bool hex = spec.type == 'a' || spec.type == 'A';
+        for (size_t i = lead; i < text.size(); ++i) {
+            const char c = text[i];
+            if (c == '.') point = true;
+            else if (c == 'p' || c == 'P' || (!hex && (c == 'e' || c == 'E'))) { exponent = i; break; }
+        }
+        if (!point) text.insert(exponent, 1, '.');
+    }
+    if constexpr (is_same_v<CharT, char>) {
+        return std::__format_pad_number(out, text.data(), text.size(), lead, spec);
+    } else {
+        basic_string<CharT> wide(text.begin(), text.end());
+        return std::__format_pad_number(out, wide.data(), wide.size(), lead, spec);
+    }
+}
+
+// ---- arguments -----------------------------------------------------------
+
+// https://en.cppreference.com/w/cpp/utility/format/basic_format_arg
+template<class Context>
+class basic_format_arg {
+    using char_type = typename Context::char_type;
+    using parse_context = basic_format_parse_context<char_type>;
+    using custom_function = void (*)(parse_context&, Context&, const void*);
+
+    struct text_value { const char_type* data; size_t size; };
+    struct custom_value { const void* object; custom_function format; };
+    union value_type {
+        bool boolean;
+        char_type character;
+        int int_;
+        unsigned unsigned_;
+        long long long_long;
+        unsigned long long unsigned_long_long;
+        float float_;
+        double double_;
+        long double long_double;
+        const char_type* c_string;
+        text_value string;
+        const void* pointer;
+        custom_value custom;
+    };
+    template<class T>
+    static void format_custom(parse_context& pc, Context& ctx, const void* object) {
+        typename Context::template formatter_type<remove_const_t<T>> f;
+        pc.advance_to(f.parse(pc));
+        ctx.advance_to(f.format(*const_cast<T*>(static_cast<const T*>(object)), ctx));
+    }
+
+public:
+    // https://en.cppreference.com/w/cpp/utility/format/basic_format_arg/handle
+    class handle {
+        custom_value value_;
+        friend class basic_format_arg;
+        explicit handle(const custom_value& value) noexcept : value_(value) {}
+    public:
+        void format(parse_context& pc, Context& ctx) const { value_.format(pc, ctx, value_.object); }
+    };
+
+    value_type __value;
+    __format_kind __kind;
+
+    basic_format_arg() noexcept : __kind(__format_kind::none) { __value.int_ = 0; }
+    explicit operator bool() const noexcept { return __kind != __format_kind::none; }
+
+    // [format.arg]: how `make_format_args` keeps an argument. Overloads, so that
+    // the usual arguments need no instance of a template.
+    void __set(bool x) noexcept { __kind = __format_kind::boolean; __value.boolean = x; }
+    void __set(char x) noexcept { __kind = __format_kind::character; __value.character = static_cast<char_type>(x); }
+    void __set(wchar_t x) noexcept requires is_same_v<char_type, wchar_t> {
+        __kind = __format_kind::character;
+        __value.character = x;
+    }
+    void __set(signed char x) noexcept { __set(static_cast<int>(x)); }
+    void __set(unsigned char x) noexcept { __set(static_cast<unsigned>(x)); }
+    void __set(short x) noexcept { __set(static_cast<int>(x)); }
+    void __set(unsigned short x) noexcept { __set(static_cast<unsigned>(x)); }
+    void __set(int x) noexcept { __kind = __format_kind::int_; __value.int_ = x; }
+    void __set(unsigned x) noexcept { __kind = __format_kind::unsigned_; __value.unsigned_ = x; }
+    void __set(long x) noexcept {
+        if constexpr (sizeof(long) == sizeof(int)) __set(static_cast<int>(x));
+        else __set(static_cast<long long>(x));
+    }
+    void __set(unsigned long x) noexcept {
+        if constexpr (sizeof(long) == sizeof(int)) __set(static_cast<unsigned>(x));
+        else __set(static_cast<unsigned long long>(x));
+    }
+    void __set(long long x) noexcept { __kind = __format_kind::long_long; __value.long_long = x; }
+    void __set(unsigned long long x) noexcept {
+        __kind = __format_kind::unsigned_long_long;
+        __value.unsigned_long_long = x;
+    }
+    void __set(float x) noexcept { __kind = __format_kind::float_; __value.float_ = x; }
+    void __set(double x) noexcept { __kind = __format_kind::double_; __value.double_ = x; }
+    void __set(long double x) noexcept { __kind = __format_kind::long_double; __value.long_double = x; }
+    void __set(char_type* x) noexcept { __kind = __format_kind::c_string; __value.c_string = x; }
+    void __set(const char_type* x) noexcept { __kind = __format_kind::c_string; __value.c_string = x; }
+    void __set(void* x) noexcept { __kind = __format_kind::pointer; __value.pointer = x; }
+    void __set(const void* x) noexcept { __kind = __format_kind::pointer; __value.pointer = x; }
+    void __set(nullptr_t) noexcept { __kind = __format_kind::pointer; __value.pointer = nullptr; }
+    template<class Traits, class Allocator>
+    void __set(const basic_string<char_type, Traits, Allocator>& x) noexcept {
+        __kind = __format_kind::string;
+        __value.string = text_value{x.data(), x.size()};
+    }
+    template<class Traits, class Allocator>
+    void __set(basic_string<char_type, Traits, Allocator>& x) noexcept {
+        __kind = __format_kind::string;
+        __value.string = text_value{x.data(), x.size()};
+    }
+    template<class Traits>
+    void __set(basic_string_view<char_type, Traits> x) noexcept {
+        __kind = __format_kind::string;
+        __value.string = text_value{x.data(), x.size()};
+    }
+    template<class T>
+    void __set(T& x) noexcept {
+        static_assert(is_default_constructible_v<typename Context::template formatter_type<remove_const_t<T>>>,
+                      "std::format: there is no std::formatter for the type of this argument");
+        __kind = __format_kind::custom;
+        __value.custom = custom_value{static_cast<const void*>(__builtin_addressof(x)), &format_custom<T>};
+    }
+
+    // https://en.cppreference.com/w/cpp/utility/format/basic_format_arg/visit
+    template<class Visitor>
+    decltype(auto) visit(this basic_format_arg arg, Visitor&& vis) {
+        using enum __format_kind;
+        switch (arg.__kind) {
+        case none: break;
+        case boolean: return std::forward<Visitor>(vis)(arg.__value.boolean);
+        case character: return std::forward<Visitor>(vis)(arg.__value.character);
+        case int_: return std::forward<Visitor>(vis)(arg.__value.int_);
+        case unsigned_: return std::forward<Visitor>(vis)(arg.__value.unsigned_);
+        case long_long: return std::forward<Visitor>(vis)(arg.__value.long_long);
+        case unsigned_long_long: return std::forward<Visitor>(vis)(arg.__value.unsigned_long_long);
+        case float_: return std::forward<Visitor>(vis)(arg.__value.float_);
+        case double_: return std::forward<Visitor>(vis)(arg.__value.double_);
+        case long_double: return std::forward<Visitor>(vis)(arg.__value.long_double);
+        case c_string: return std::forward<Visitor>(vis)(arg.__value.c_string);
+        case string: return std::forward<Visitor>(vis)(
+            basic_string_view<char_type>(arg.__value.string.data, arg.__value.string.size));
+        case pointer: return std::forward<Visitor>(vis)(arg.__value.pointer);
+        case custom: return std::forward<Visitor>(vis)(handle(arg.__value.custom));
+        }
+        return std::forward<Visitor>(vis)(monostate());
+    }
+
+    // The value of a nested width or precision.
+    int __as_size() const {
+        using enum __format_kind;
+        long long n = -1;
+        if (__kind == int_) n = __value.int_;
+        else if (__kind == unsigned_) n = __value.unsigned_;
+        else if (__kind == long_long) n = __value.long_long;
+        else if (__kind == unsigned_long_long && __value.unsigned_long_long < 2147483648u)
+            n = static_cast<long long>(__value.unsigned_long_long);
+        else if (__kind == none) throw format_error("format error: there are not so many arguments");
+        if (n < 0 || n > 2147483647) throw format_error("format error: a width or a precision is no such integer");
+        return static_cast<int>(n);
+    }
+};
+
+template<class Out, class CharT>
+constexpr Out __format_signed(Out out, long long value, const __format_spec<CharT>& spec) {
+    const unsigned long long bits = static_cast<unsigned long long>(value);
+    return std::__format_integer(out, value < 0 ? 0 - bits : bits, value < 0, spec);
+}
+
+template<class Out, class F, class CharT>
+Out __format_floating_value(Out out, F value, const __format_spec<CharT>& spec) {
+    return std::__format_floating(
+        out, std::__format_floating_text(value, spec.type, spec.precision, spec.sign, spec.alternate), spec);
+}
+
+// The nested width and precision take their values from the arguments.
+template<class CharT, class Context>
+void __format_resolve(__format_spec<CharT>& spec, Context& ctx) {
+    if (spec.width_arg >= 0) spec.width = ctx.arg(static_cast<size_t>(spec.width_arg)).__as_size();
+    if (spec.precision_arg >= 0) spec.precision = ctx.arg(static_cast<size_t>(spec.precision_arg)).__as_size();
+}
+
+// One replacement field; `pc` is after the `:` or at the `}`. Not a member, so
+// that the class `wformat_args` names has no instance of what is called here.
+template<class Context, class CharT>
+void __format_field(const basic_format_arg<Context>& arg, basic_format_parse_context<CharT>& pc, Context& ctx) {
+    using enum __format_kind;
+    const auto& value = arg.__value;
+    const __format_kind kind = arg.__kind;
+    if (kind == none) throw format_error("format error: there are not so many arguments");
+    if (kind == custom) {
+        value.custom.format(pc, ctx, value.custom.object);
+        return;
+    }
+    __format_spec<CharT> spec;
+    pc.advance_to(std::__format_parse(pc, spec, kind));
+    std::__format_resolve(spec, ctx);
+    auto out = ctx.out();
+    switch (kind) {
+    case boolean: out = std::__format_boolean(out, value.boolean, spec); break;
+    case character: out = std::__format_character(out, value.character, spec); break;
+    case int_: out = std::__format_signed(out, value.int_, spec); break;
+    case unsigned_: out = std::__format_integer(out, value.unsigned_, false, spec); break;
+    case long_long: out = std::__format_signed(out, value.long_long, spec); break;
+    case unsigned_long_long: out = std::__format_integer(out, value.unsigned_long_long, false, spec); break;
+    case float_: out = std::__format_floating_value(out, value.float_, spec); break;
+    case double_: out = std::__format_floating_value(out, value.double_, spec); break;
+    case long_double: out = std::__format_floating_value(out, value.long_double, spec); break;
+    case c_string:
+        if (!value.c_string) throw format_error("format error: a null pointer for a string");
+        out = std::__format_text(out, value.c_string, char_traits<CharT>::length(value.c_string), spec);
+        break;
+    case string: out = std::__format_text(out, value.string.data, value.string.size, spec); break;
+    default: out = std::__format_pointer(out, value.pointer, spec); break;
+    }
+    ctx.advance_to(out);
+}
+
+// https://en.cppreference.com/w/cpp/utility/format/visit_format_arg
+template<class Visitor, class Context>
+decltype(auto) visit_format_arg(Visitor&& vis, basic_format_arg<Context> arg) {
+    return arg.visit(std::forward<Visitor>(vis));
+}
+
+// https://en.cppreference.com/w/cpp/utility/format/basic_format_args
+template<class Context, size_t N>
+struct __format_arg_store {
+    basic_format_arg<Context> args[N ? N : 1];
+};
+
+template<class Context>
+class basic_format_args {
+    const basic_format_arg<Context>* args_ = nullptr;
+    size_t size_ = 0;
+public:
+    basic_format_args() noexcept = default;
+    basic_format_args(const basic_format_arg<Context>* args, size_t size) noexcept : args_(args), size_(size) {}
+    template<size_t N>
+    basic_format_args(const __format_arg_store<Context, N>& store) noexcept : args_(store.args), size_(N) {}
+    basic_format_arg<Context> get(size_t i) const noexcept {
+        return i < size_ ? args_[i] : basic_format_arg<Context>();
+    }
+};
+template<class Context, size_t N>
+basic_format_args(__format_arg_store<Context, N>) -> basic_format_args<Context>;
+
+// https://en.cppreference.com/w/cpp/utility/format/make_format_args
+template<class Context = format_context, class... Args>
+__format_arg_store<Context, sizeof...(Args)> make_format_args(Args&... args) {
+    __format_arg_store<Context, sizeof...(Args)> store;
+    size_t i = 0;
+    (store.args[i++].__set(args), ...);
+    return store;
+}
+template<class... Args>
+__format_arg_store<wformat_context, sizeof...(Args)> make_wformat_args(Args&... args) {
+    return std::make_format_args<wformat_context>(args...);
+}
+
+// https://en.cppreference.com/w/cpp/utility/format/basic_format_context
+template<class Out, class CharT>
+class basic_format_context {
+    Out out_;
+    basic_format_args<basic_format_context> args_;
+public:
+    using iterator = Out;
+    using char_type = CharT;
+    template<class T> using formatter_type = formatter<T, CharT>;
+
+    basic_format_context(Out out, basic_format_args<basic_format_context> args) : out_(std::move(out)), args_(args) {}
+    basic_format_context(const basic_format_context&) = delete;
+    basic_format_context& operator=(const basic_format_context&) = delete;
+
+    basic_format_arg<basic_format_context> arg(size_t id) const noexcept { return args_.get(id); }
+    // `locale()` needs <locale>, which <format> does not include.
+    iterator out() { return std::move(out_); }
+    void advance_to(iterator it) { out_ = std::move(it); }
+};
+
+// ---- the standard formatters ---------------------------------------------
+
+// https://en.cppreference.com/w/cpp/utility/format/formatter
+template<class CharT, __format_kind Kind>
+struct __format_base {
+    __format_spec<CharT> __spec;
+    constexpr const CharT* parse(basic_format_parse_context<CharT>& pc) {
+        return std::__format_parse(pc, __spec, Kind);
+    }
+protected:
+    template<class Context>
+    __format_spec<CharT> __resolved(Context& ctx) const {
+        __format_spec<CharT> spec = __spec;
+        std::__format_resolve(spec, ctx);
+        return spec;
+    }
+};
+
+template<class CharT>
+struct formatter<bool, CharT> : __format_base<CharT, __format_kind::boolean> {
+    template<class Context> typename Context::iterator format(bool value, Context& ctx) const {
+        return std::__format_boolean(ctx.out(), value, this->__resolved(ctx));
+    }
+};
+
+template<class CharT>
+struct __character_formatter : __format_base<CharT, __format_kind::character> {
+    constexpr void set_debug_format() noexcept { this->__spec.type = '?'; }
+    template<class Context> typename Context::iterator format(CharT value, Context& ctx) const {
+        return std::__format_character(ctx.out(), value, this->__resolved(ctx));
+    }
+};
+template<class CharT> struct formatter<char, CharT> : __character_formatter<CharT> {};
+template<class CharT> requires is_same_v<CharT, wchar_t>
+struct formatter<wchar_t, CharT> : __character_formatter<CharT> {};
+
 template<class T, class CharT>
-concept formattable = requires { typename formatter<remove_cvref_t<T>, CharT>; };
+struct __integer_formatter : __format_base<CharT, __format_kind::int_> {
+    template<class Context> typename Context::iterator format(T value, Context& ctx) const {
+        if constexpr (is_signed_v<T>) return std::__format_signed(ctx.out(), value, this->__resolved(ctx));
+        else return std::__format_integer(ctx.out(), value, false, this->__resolved(ctx));
+    }
+};
+template<class CharT> struct formatter<signed char, CharT> : __integer_formatter<signed char, CharT> {};
+template<class CharT> struct formatter<unsigned char, CharT> : __integer_formatter<unsigned char, CharT> {};
+template<class CharT> struct formatter<short, CharT> : __integer_formatter<short, CharT> {};
+template<class CharT> struct formatter<unsigned short, CharT> : __integer_formatter<unsigned short, CharT> {};
+template<class CharT> struct formatter<int, CharT> : __integer_formatter<int, CharT> {};
+template<class CharT> struct formatter<unsigned, CharT> : __integer_formatter<unsigned, CharT> {};
+template<class CharT> struct formatter<long, CharT> : __integer_formatter<long, CharT> {};
+template<class CharT> struct formatter<unsigned long, CharT> : __integer_formatter<unsigned long, CharT> {};
+template<class CharT> struct formatter<long long, CharT> : __integer_formatter<long long, CharT> {};
+template<class CharT> struct formatter<unsigned long long, CharT> : __integer_formatter<unsigned long long, CharT> {};
 
-template<class CharT> struct formatter<CharT*, CharT> {
-    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
-    template<class FormatContext> auto format(const CharT*, FormatContext&) const { throw 0; }
+template<class T, class CharT>
+struct __floating_formatter : __format_base<CharT, __format_kind::double_> {
+    template<class Context> typename Context::iterator format(T value, Context& ctx) const {
+        return std::__format_floating_value(ctx.out(), value, this->__resolved(ctx));
+    }
 };
-template<class CharT> struct formatter<const CharT*, CharT> {
-    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
-    template<class FormatContext> auto format(const CharT*, FormatContext&) const { throw 0; }
+template<class CharT> struct formatter<float, CharT> : __floating_formatter<float, CharT> {};
+template<class CharT> struct formatter<double, CharT> : __floating_formatter<double, CharT> {};
+template<class CharT> struct formatter<long double, CharT> : __floating_formatter<long double, CharT> {};
+
+template<class CharT>
+struct __text_formatter : __format_base<CharT, __format_kind::string> {
+    constexpr void set_debug_format() noexcept { this->__spec.type = '?'; }
+    template<class Context> typename Context::iterator format(basic_string_view<CharT> value, Context& ctx) const {
+        return std::__format_text(ctx.out(), value.data(), value.size(), this->__resolved(ctx));
+    }
 };
-template<class CharT, size_t N> struct formatter<const CharT[N], CharT> {
-    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
-    template<class FormatContext> auto format(const CharT*, FormatContext&) const { throw 0; }
+template<class CharT> struct formatter<CharT*, CharT> : __text_formatter<CharT> {};
+template<class CharT> struct formatter<const CharT*, CharT> : __text_formatter<CharT> {};
+template<class CharT, size_t N> struct formatter<CharT[N], CharT> : __text_formatter<CharT> {
+    // An array that a string literal or `snprintf` filled ends at its null character.
+    template<class Context> typename Context::iterator format(const CharT (&value)[N], Context& ctx) const {
+        return __text_formatter<CharT>::format(basic_string_view<CharT>(value), ctx);
+    }
 };
 template<class CharT, class Traits, class Allocator>
-struct formatter<basic_string<CharT, Traits, Allocator>, CharT> {
-    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
-    template<class FormatContext>
-    auto format(const basic_string<CharT, Traits, Allocator>&, FormatContext&) const { throw 0; }
+struct formatter<basic_string<CharT, Traits, Allocator>, CharT> : __text_formatter<CharT> {
+    template<class Context>
+    typename Context::iterator format(const basic_string<CharT, Traits, Allocator>& value, Context& ctx) const {
+        return __text_formatter<CharT>::format(basic_string_view<CharT>(value.data(), value.size()), ctx);
+    }
 };
 template<class CharT, class Traits>
-struct formatter<basic_string_view<CharT, Traits>, CharT> {
-    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
-    template<class FormatContext>
-    auto format(basic_string_view<CharT, Traits>, FormatContext&) const { throw 0; }
+struct formatter<basic_string_view<CharT, Traits>, CharT> : __text_formatter<CharT> {
+    template<class Context>
+    typename Context::iterator format(basic_string_view<CharT, Traits> value, Context& ctx) const {
+        return __text_formatter<CharT>::format(basic_string_view<CharT>(value.data(), value.size()), ctx);
+    }
 };
-template<class T, class CharT>
-struct formatter<T*, CharT> {
-    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
-    template<class FormatContext> auto format(T*, FormatContext&) const { throw 0; }
-};
+
 template<class CharT>
-struct formatter<nullptr_t, CharT> {
-    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
-    template<class FormatContext> auto format(nullptr_t, FormatContext&) const { throw 0; }
+struct __pointer_formatter : __format_base<CharT, __format_kind::pointer> {
+    template<class Context> typename Context::iterator format(const void* value, Context& ctx) const {
+        return std::__format_pointer(ctx.out(), value, this->__resolved(ctx));
+    }
 };
+template<class CharT> struct formatter<void*, CharT> : __pointer_formatter<CharT> {};
+template<class CharT> struct formatter<const void*, CharT> : __pointer_formatter<CharT> {};
+template<class CharT> struct formatter<nullptr_t, CharT> : __pointer_formatter<CharT> {};
+
+// https://en.cppreference.com/w/cpp/utility/format/formattable
+template<class T, class Context, class Formatter>
+concept __formattable_with = semiregular<Formatter>
+    && requires(Formatter& f, const Formatter& cf, T&& t, Context& ctx,
+                basic_format_parse_context<typename Context::char_type>& pc) {
+        { f.parse(pc) } -> same_as<typename basic_format_parse_context<typename Context::char_type>::iterator>;
+        { cf.format(t, ctx) } -> same_as<typename Context::iterator>;
+    };
+template<class T, class CharT>
+concept formattable = __formattable_with<remove_reference_t<T>, basic_format_context<__format_appender<CharT>, CharT>,
+                                         formatter<remove_cvref_t<T>, CharT>>;
+
+// https://en.cppreference.com/w/cpp/utility/format/enable_nonlocking_formatter_optimization
+template<class T>
+constexpr bool enable_nonlocking_formatter_optimization = false;
 
 // https://en.cppreference.com/w/cpp/utility/format/range_formatter
 enum class range_format { disabled, map, set, sequence, string, debug_string };
@@ -107,68 +927,6 @@ public:
     template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
     template<class R, class FormatContext> auto format(R&&, FormatContext&) const { throw 0; }
 };
-
-// https://en.cppreference.com/w/cpp/utility/format/format_error
-class format_error : public runtime_error {
-public:
-    explicit format_error(const string& what_arg) : runtime_error(what_arg) {}
-    explicit format_error(const char* what_arg) : runtime_error(what_arg) {}
-};
-
-template<class CharT>
-class basic_format_parse_context {
-    const CharT* begin_;
-    const CharT* end_;
-    size_t next_arg_id_;
-    bool indexing_locked_;  // true once explicit-index is used
-public:
-    using char_type = CharT;
-    using const_iterator = const CharT*;
-    using iterator = const_iterator;
-
-    constexpr explicit basic_format_parse_context(basic_string_view<CharT> fmt) noexcept
-        : begin_(fmt.data()), end_(fmt.data() + fmt.size()), next_arg_id_(0), indexing_locked_(false) {}
-    basic_format_parse_context(const basic_format_parse_context&) = delete;
-    basic_format_parse_context& operator=(const basic_format_parse_context&) = delete;
-
-    constexpr const_iterator begin() const noexcept { return begin_; }
-    constexpr const_iterator end() const noexcept { return end_; }
-    constexpr void advance_to(const_iterator it) { begin_ = it; }
-    constexpr size_t next_arg_id() {
-        size_t id = next_arg_id_;
-        next_arg_id_ = next_arg_id_ + 1;
-        return id;
-    }
-    constexpr void check_arg_id(size_t /*id*/) { indexing_locked_ = true; }
-};
-
-// https://en.cppreference.com/w/cpp/utility/format/basic_format_arg
-template<class Context>
-class basic_format_arg {
-public:
-    class handle {
-        const void* ptr_ = nullptr;
-        void (*format_)(basic_format_parse_context<typename Context::char_type>&, Context&, const void*) = nullptr;
-    public:
-        void format(basic_format_parse_context<typename Context::char_type>& pc, Context& fc) const { throw 0; }
-    };
-    basic_format_arg() noexcept = default;
-    explicit operator bool() const noexcept { throw 0; }
-};
-
-// https://en.cppreference.com/w/cpp/utility/format/basic_format_args
-template<class Context>
-class basic_format_args {
-public:
-    basic_format_args() noexcept = default;
-    template<class... Args>
-    basic_format_args(const format_arg_store<Context, Args...>&) noexcept { throw 0; }
-    basic_format_arg<Context> get(size_t i) const noexcept { throw 0; }
-};
-
-// https://en.cppreference.com/w/cpp/utility/format/enable_nonlocking_formatter_optimization
-template<class T>
-constexpr bool enable_nonlocking_formatter_optimization = false;
 
 // https://en.cppreference.com/w/cpp/utility/format/formatter (pair/tuple specializations, C++23 P2286)
 template<class CharT, class... Ts>
@@ -186,696 +944,218 @@ struct formatter<tuple<Ts...>, CharT> {
     constexpr void set_separator(basic_string_view<CharT>) { throw 0; }
     constexpr void set_brackets(basic_string_view<CharT>, basic_string_view<CharT>) { throw 0; }
 };
-using format_args = basic_format_args<format_context>;
-using wformat_args = basic_format_args<wformat_context>;
 
-template<class Visitor, class Context>
-decltype(auto) visit_format_arg(Visitor&& vis, basic_format_arg<Context> arg) { throw 0; }
+// ---- the format string ---------------------------------------------------
 
-template<class Out, class CharT>
-class basic_format_context {
-public:
-    using iterator = Out;
-    using char_type = CharT;
-    template<class T> using formatter_type = formatter<T, CharT>;
+// https://en.cppreference.com/w/cpp/utility/format/runtime_format
+template<class CharT> struct __runtime_format_string { basic_string_view<CharT> __str; };
+#ifdef CPPLET26
+inline __runtime_format_string<char> runtime_format(string_view fmt) noexcept { return {fmt}; }
+inline __runtime_format_string<wchar_t> runtime_format(wstring_view fmt) noexcept { return {fmt}; }
+#endif
 
-    iterator out() { throw 0; }
-    void advance_to(iterator it) { throw 0; }
-    basic_format_arg<basic_format_context> arg(size_t id) const noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/format/basic_format_string
+// The constructor of the standard is `consteval` and checks the string
+// against `Args`. Here a wrong string is a `format_error` of the call.
+template<class CharT, class... Args>
+struct basic_format_string {
+    constexpr basic_format_string(const CharT* s) : str_(s) {}
+    constexpr basic_format_string(basic_string_view<CharT> s) : str_(s) {}
+    constexpr basic_format_string(__runtime_format_string<CharT> s) : str_(s.__str) {}
+    constexpr basic_string_view<CharT> get() const noexcept { return str_; }
+private:
+    basic_string_view<CharT> str_;
 };
-
-template<class Context, class... Args>
-class format_arg_store {};
-
-template<class Context = format_context, class... Args>
-format_arg_store<Context, Args...> make_format_args(Args&&... args) { throw 0; }
-template<class... Args>
-format_arg_store<wformat_context, Args...> make_wformat_args(Args&&... args) { throw 0; }
-
-template<class CharT, class... Args> struct basic_format_string;
 template<class... Args> using format_string = basic_format_string<char, type_identity_t<Args>...>;
 template<class... Args> using wformat_string = basic_format_string<wchar_t, type_identity_t<Args>...>;
 
-template<class CharT, class... Args>
-struct basic_format_string {
-    // Spec uses `consteval` ctor for compile-time format-string check.
-    // cpplet drops the constexpr/consteval — runtime check is on the
-    // V1 format body, so cpplet's format-string is unchecked.
-    basic_format_string(const CharT* s) : str(s) {}
-    basic_format_string(basic_string_view<CharT> s) : str(s) {}
-    constexpr basic_string_view<CharT> get() const noexcept { return str; }
-    basic_string_view<CharT> str;
-};
+// ---- the functions -------------------------------------------------------
 
-// cpplet V1 format: supports `{}` placeholders with full format
-// spec: `[[fill]align][sign][#][0][width][.precision][type]`.
-// Brace escape `{{` / `}}`. Auto-index and explicit-index `{N}`.
-// Departure from spec — the formatter<T, CharT> machinery is
-// bypassed entirely (still stubbed). For user-defined types, no
-// `__fmt_format` overload exists → compile error.
-
-struct __fmt_spec {
-    char fill;
-    char align;       // '<' '>' '^' or 0
-    char sign;        // '+' ' ' or 0 ('-' implicit)
-    bool alt;
-    bool zero;
-    int width;
-    int precision;    // -1 if unset
-    char type;        // 0 if default
-};
-
-// Parse spec from `s` (first char after ':') to `e` (the closing '}').
-inline __fmt_spec __fmt_parse_spec(const char* s, const char* e) {
-    __fmt_spec sp;
-    sp.fill = ' ';
-    sp.align = 0;
-    sp.sign = 0;
-    sp.alt = false;
-    sp.zero = false;
-    sp.width = 0;
-    sp.precision = -1;
-    sp.type = 0;
-    const char* p = s;
-    if ((e - p) >= 2 && (p[1] == '<' || p[1] == '>' || p[1] == '^')) {
-        sp.fill = p[0];
-        sp.align = p[1];
-        p += 2;
-    } else if (p < e && (*p == '<' || *p == '>' || *p == '^')) {
-        sp.align = *p;
-        ++p;
-    }
-    if (p < e && (*p == '+' || *p == '-' || *p == ' ')) {
-        sp.sign = *p;
-        ++p;
-    }
-    if (p < e && *p == '#') { sp.alt = true; ++p; }
-    if (p < e && *p == '0') { sp.zero = true; ++p; }
-    while (p < e && *p >= '0' && *p <= '9') {
-        sp.width = (sp.width * 10) + (*p - '0');
-        ++p;
-    }
-    if (p < e && *p == '.') {
-        ++p;
-        sp.precision = 0;
-        while (p < e && *p >= '0' && *p <= '9') {
-            sp.precision = (sp.precision * 10) + (*p - '0');
-            ++p;
+template<class Context, class CharT>
+void __vformat_into(Context& ctx, basic_string_view<CharT> fmt) {
+    basic_format_parse_context<CharT> pc(fmt);
+    const CharT* p = pc.begin();
+    const CharT* const e = pc.end();
+    while (true) {
+        const CharT* q = p;
+        while (q != e && *q != '{' && *q != '}') ++q;
+        if (q != p) ctx.advance_to(std::__format_put(ctx.out(), p, static_cast<size_t>(q - p)));
+        if (q == e) return;
+        if (q + 1 != e && q[1] == *q) {
+            ctx.advance_to(std::__format_put(ctx.out(), q, 1));
+            p = q + 2;
+            continue;
         }
+        if (*q == '}') throw format_error("format error: a `}` without a `{`");
+        ++q;
+        int id = 0;
+        if (q != e && std::__format_is_digit(*q)) {
+            q = std::__format_index(q, e, id);
+            pc.check_arg_id(static_cast<size_t>(id));
+        } else if (q != e && (*q == '}' || *q == ':')) {
+            id = static_cast<int>(pc.next_arg_id());
+        }
+        if (q == e) throw format_error("format error: a `{` without a `}`");
+        if (*q == ':') ++q;
+        else if (*q != '}') throw format_error("format error: a wrong argument index");
+        pc.advance_to(q);
+        std::__format_field(ctx.arg(static_cast<size_t>(id)), pc, ctx);
+        q = pc.begin();
+        if (q == e || *q != '}') throw format_error("format error: a `{` without a `}`");
+        p = q + 1;
     }
-    if (p < e) sp.type = *p;
-    return sp;
 }
 
-// Pad `s` to spec.width using fill+align. `default_align` is used
-// when the spec leaves align unset (`>` for numbers, `<` for strings).
-inline string __fmt_pad(const string& s, const __fmt_spec& spec, char default_align) {
-    int len = (int)s.size();
-    if (spec.width <= len) return s;
-    int pad = spec.width - len;
-    char align = spec.align;
-    if (align == 0) align = default_align;
-    char fill = spec.fill;
-    string r;
-    if (align == '<') {
-        r = s;
-        for (int i = 0; i < pad; ++i) r.push_back(fill);
-    } else if (align == '^') {
-        int lp = pad / 2;
-        int rp = pad - lp;
-        for (int i = 0; i < lp; ++i) r.push_back(fill);
-        r += s;
-        for (int i = 0; i < rp; ++i) r.push_back(fill);
+template<class CharT>
+basic_string<CharT> __vformat(basic_string_view<CharT> fmt,
+                              basic_format_args<basic_format_context<__format_appender<CharT>, CharT>> args) {
+    basic_string<CharT> text;
+    basic_format_context<__format_appender<CharT>, CharT> ctx(__format_appender<CharT>(text), args);
+    std::__vformat_into(ctx, fmt);
+    return text;
+}
+
+template<class CharT> using __format_context_of = basic_format_context<__format_appender<CharT>, CharT>;
+
+// https://en.cppreference.com/w/cpp/utility/format/vformat
+// The functions for wide strings are templates: a program without wide
+// strings then has no instance of what they call.
+inline string vformat(string_view fmt, format_args args) { return std::__vformat<char>(fmt, args); }
+template<class CharT = wchar_t>
+wstring vformat(wstring_view fmt, wformat_args args) { return std::__vformat<CharT>(fmt, args); }
+// The text of the "C" locale is the only one there is.
+inline string vformat(const locale&, string_view fmt, format_args args) { return std::__vformat<char>(fmt, args); }
+template<class CharT = wchar_t>
+wstring vformat(const locale&, wstring_view fmt, wformat_args args) { return std::__vformat<CharT>(fmt, args); }
+
+template<class Out, class CharT>
+Out __vformat_to(Out out, basic_string_view<CharT> fmt, basic_format_args<__format_context_of<CharT>> args) {
+    if constexpr (is_same_v<Out, __format_appender<CharT>>) {
+        // In the `format` of a user's formatter: straight to the text.
+        basic_format_context<Out, CharT> ctx(out, args);
+        std::__vformat_into(ctx, fmt);
+        return ctx.out();
     } else {
-        for (int i = 0; i < pad; ++i) r.push_back(fill);
-        r += s;
+        const basic_string<CharT> text = std::__vformat<CharT>(fmt, args);
+        return std::__format_put(std::move(out), text.data(), text.size());
     }
-    return r;
 }
 
-inline string __fmt_to_base(unsigned long long v, int base, bool upper) {
-    if (v == 0) { string s; s.push_back('0'); return s; }
-    char buf[72];
-    int n = 0;
-    while (v > 0) {
-        unsigned long long ull_base = (unsigned long long)base;
-        int d = (int)(v % ull_base);
-        char c;
-        if (d < 10) c = (char)('0' + d);
-        else c = (char)((upper ? 'A' : 'a') + (d - 10));
-        buf[n++] = c;
-        v = v / ull_base;
-    }
-    string s;
-    for (int i = n - 1; i >= 0; --i) s.push_back(buf[i]);
-    return s;
+// https://en.cppreference.com/w/cpp/utility/format/vformat_to
+template<class Out>
+Out vformat_to(Out out, string_view fmt, format_args args) {
+    return std::__vformat_to<Out, char>(std::move(out), fmt, args);
+}
+template<class Out, class CharT = wchar_t>
+Out vformat_to(Out out, wstring_view fmt, wformat_args args) {
+    return std::__vformat_to<Out, CharT>(std::move(out), fmt, args);
+}
+template<class Out>
+Out vformat_to(Out out, const locale&, string_view fmt, format_args args) {
+    return std::__vformat_to<Out, char>(std::move(out), fmt, args);
+}
+template<class Out, class CharT = wchar_t>
+Out vformat_to(Out out, const locale&, wstring_view fmt, wformat_args args) {
+    return std::__vformat_to<Out, CharT>(std::move(out), fmt, args);
 }
 
-inline string __fmt_int_ll(long long v, const __fmt_spec& spec) {
-    char t = spec.type;
-    if (t == 'c') {
-        string s;
-        s.push_back((char)v);
-        return __fmt_pad(s, spec, '<');
-    }
-    bool neg = v < 0;
-    unsigned long long u;
-    if (neg) u = ((unsigned long long)0) - ((unsigned long long)v);
-    else u = (unsigned long long)v;
-    int base = 10;
-    bool upper = false;
-    if (t == 'x') { base = 16; }
-    else if (t == 'X') { base = 16; upper = true; }
-    else if (t == 'o') { base = 8; }
-    else if (t == 'b') { base = 2; }
-    else if (t == 'B') { base = 2; upper = true; }
-    string digits = __fmt_to_base(u, base, upper);
-    string prefix;
-    if (neg) prefix.push_back('-');
-    else if (spec.sign == '+') prefix.push_back('+');
-    else if (spec.sign == ' ') prefix.push_back(' ');
-    if (spec.alt) {
-        if (t == 'x') { prefix.push_back('0'); prefix.push_back('x'); }
-        else if (t == 'X') { prefix.push_back('0'); prefix.push_back('X'); }
-        else if (t == 'o') { if (digits[0] != '0') prefix.push_back('0'); }
-        else if (t == 'b') { prefix.push_back('0'); prefix.push_back('b'); }
-        else if (t == 'B') { prefix.push_back('0'); prefix.push_back('B'); }
-    }
-    int total = (int)prefix.size() + (int)digits.size();
-    if (spec.zero && spec.align == 0 && spec.width > total) {
-        int pad = spec.width - total;
-        string zeros;
-        for (int i = 0; i < pad; ++i) zeros.push_back('0');
-        return prefix + zeros + digits;
-    }
-    return __fmt_pad(prefix + digits, spec, '>');
+// The common part of the functions below. The arguments are in an array of
+// its own: a call then needs no instance of `make_format_args` and its class.
+template<class CharT, class... Args>
+basic_string<CharT> __format_all(basic_string_view<CharT> fmt, Args&... args) {
+    basic_format_arg<__format_context_of<CharT>> list[sizeof...(Args) + 1];
+    size_t n = 0;
+    (list[n++].__set(args), ...);
+    return std::__vformat<CharT>(fmt, basic_format_args<__format_context_of<CharT>>(list, n));
 }
 
-inline string __fmt_uint_ull(unsigned long long u, const __fmt_spec& spec) {
-    char t = spec.type;
-    if (t == 'c') {
-        string s;
-        s.push_back((char)u);
-        return __fmt_pad(s, spec, '<');
-    }
-    int base = 10;
-    bool upper = false;
-    if (t == 'x') { base = 16; }
-    else if (t == 'X') { base = 16; upper = true; }
-    else if (t == 'o') { base = 8; }
-    else if (t == 'b') { base = 2; }
-    else if (t == 'B') { base = 2; upper = true; }
-    string digits = __fmt_to_base(u, base, upper);
-    string prefix;
-    if (spec.sign == '+') prefix.push_back('+');
-    else if (spec.sign == ' ') prefix.push_back(' ');
-    if (spec.alt) {
-        if (t == 'x') { prefix.push_back('0'); prefix.push_back('x'); }
-        else if (t == 'X') { prefix.push_back('0'); prefix.push_back('X'); }
-        else if (t == 'o') { if (digits[0] != '0') prefix.push_back('0'); }
-        else if (t == 'b') { prefix.push_back('0'); prefix.push_back('b'); }
-        else if (t == 'B') { prefix.push_back('0'); prefix.push_back('B'); }
-    }
-    int total = (int)prefix.size() + (int)digits.size();
-    if (spec.zero && spec.align == 0 && spec.width > total) {
-        int pad = spec.width - total;
-        string zeros;
-        for (int i = 0; i < pad; ++i) zeros.push_back('0');
-        return prefix + zeros + digits;
-    }
-    return __fmt_pad(prefix + digits, spec, '>');
+// https://en.cppreference.com/w/cpp/utility/format/format
+template<class... Args>
+string format(format_string<Args...> fmt, Args&&... args) { return std::__format_all(fmt.get(), args...); }
+template<class... Args>
+wstring format(wformat_string<Args...> fmt, Args&&... args) { return std::__format_all(fmt.get(), args...); }
+template<class... Args>
+string format(const locale&, format_string<Args...> fmt, Args&&... args) {
+    return std::__format_all(fmt.get(), args...);
 }
-
-inline string __fmt_format(int v, const __fmt_spec& spec) { return __fmt_int_ll((long long)v, spec); }
-inline string __fmt_format(unsigned int v, const __fmt_spec& spec) { return __fmt_uint_ull((unsigned long long)v, spec); }
-inline string __fmt_format(long v, const __fmt_spec& spec) { return __fmt_int_ll((long long)v, spec); }
-inline string __fmt_format(unsigned long v, const __fmt_spec& spec) { return __fmt_uint_ull((unsigned long long)v, spec); }
-inline string __fmt_format(long long v, const __fmt_spec& spec) { return __fmt_int_ll(v, spec); }
-inline string __fmt_format(unsigned long long v, const __fmt_spec& spec) { return __fmt_uint_ull(v, spec); }
-inline string __fmt_format(short v, const __fmt_spec& spec) { return __fmt_int_ll((long long)v, spec); }
-inline string __fmt_format(unsigned short v, const __fmt_spec& spec) { return __fmt_uint_ull((unsigned long long)v, spec); }
-inline string __fmt_format(float v, const __fmt_spec& spec) { return __fmt_fp(v, spec); }
-inline string __fmt_format(double v, const __fmt_spec& spec) { return __fmt_fp(v, spec); }
-// A floating value ([format.string.std]), exact in its own format (#2300
-// T5 review B1; round 2 B5 for float / double, whose hand-rolled
-// formatter trapped on "{:.30g}" and printed "{:a}" as fixed): no type — to_chars(v) (with a precision, its 'g' form); a /
-// A — to_chars(v, hex[, p]); e / f / g (6 by default) — to_chars(v, fmt,
-// p); upper-case types spell "INF" / "NAN" / "E" / "P" / hex digits.
-// '#' keeps a decimal point (and %g's trailing zeros); '0' pads after the
-// sign, never a non-finite value.
-template<class F>
-inline string __fmt_fp(F v, const __fmt_spec& spec) {
-    char t = spec.type;
-    int prec = spec.precision;
-    int flags = 0;
-    if (spec.sign == '+') flags |= 2;
-    else if (spec.sign == ' ') flags |= 4;
-    if (spec.alt) flags |= 1;
-    if (t == 'A' || t == 'E' || t == 'F' || t == 'G') flags |= 8;
-    char conv = 'g';
-    if (t == 0) conv = prec < 0 ? 's' : 'g';
-    else if (t == 'a' || t == 'A') { conv = 'a'; if (prec >= 0) flags |= 32; }
-    else if (t == 'e' || t == 'E') { conv = 'e'; if (prec < 0) prec = 6; }
-    else if (t == 'f' || t == 'F') { conv = 'f'; if (prec < 0) prec = 6; }
-    else if (t == 'g' || t == 'G') { conv = 'g'; if (prec < 0) prec = 6; }
-    char small[96];
-    long long n = __cpplet_fmt(v, conv, prec, flags, small, 96);
-    string s;
-    if (n <= 96) s = string(small, (size_t)n);
-    else {
-        s = string((size_t)n, '\0');
-        __cpplet_fmt(v, conv, prec, flags, &s[0], n);
-    }
-    size_t lead = (!s.empty() && (s[0] == '-' || s[0] == '+' || s[0] == ' ')) ? 1 : 0;
-    bool finite = true;
-    for (size_t i = lead; i < s.size(); ++i)
-        if (s[i] == 'n' || s[i] == 'N' || s[i] == 'i' || s[i] == 'I') finite = false;
-    if (spec.alt && finite && (conv == 's' || conv == 'e' || conv == 'f')) {
-        bool point = false;
-        size_t ex = s.size();
-        for (size_t i = lead; i < s.size(); ++i) {
-            if (s[i] == '.') point = true;
-            if (s[i] == 'e' || s[i] == 'E') { ex = i; break; }
-        }
-        if (!point) s = s.substr(0, ex) + "." + s.substr(ex);
-    }
-    if (spec.zero && spec.align == 0 && finite && spec.width > (int)s.size()) {
-        s = s.substr(0, lead) + string((size_t)(spec.width - (int)s.size()), '0') + s.substr(lead);
-        return s;
-    }
-    return __fmt_pad(s, spec, '>');
-}
-inline string __fmt_format(long double v, const __fmt_spec& spec) { return __fmt_fp(v, spec); }
-inline string __fmt_format(bool v, const __fmt_spec& spec) {
-    if (spec.type == 'd' || spec.type == 'x' || spec.type == 'X' ||
-        spec.type == 'o' || spec.type == 'b' || spec.type == 'B') {
-        return __fmt_int_ll(v ? 1 : 0, spec);
-    }
-    string s;
-    if (v) { s.push_back('t'); s.push_back('r'); s.push_back('u'); s.push_back('e'); }
-    else   { s.push_back('f'); s.push_back('a'); s.push_back('l'); s.push_back('s'); s.push_back('e'); }
-    return __fmt_pad(s, spec, '<');
-}
-inline string __fmt_format(char v, const __fmt_spec& spec) {
-    if (spec.type == 'd' || spec.type == 'x' || spec.type == 'X' ||
-        spec.type == 'o' || spec.type == 'b' || spec.type == 'B') {
-        return __fmt_int_ll((long long)(unsigned char)v, spec);
-    }
-    string s;
-    s.push_back(v);
-    return __fmt_pad(s, spec, '<');
-}
-inline string __fmt_format(const char* v, const __fmt_spec& spec) {
-    string s(v);
-    if (spec.precision >= 0 && (int)s.size() > spec.precision) {
-        string trimmed;
-        for (int i = 0; i < spec.precision; ++i) trimmed.push_back(s[i]);
-        return __fmt_pad(trimmed, spec, '<');
-    }
-    return __fmt_pad(s, spec, '<');
-}
-inline string __fmt_format(const string_view& sv, const __fmt_spec& spec) {
-    string s;
-    size_t n = sv.size();
-    if (spec.precision >= 0 && (int)n > (int)spec.precision) n = (size_t)spec.precision;
-    for (size_t i = 0; i < n; ++i) s.push_back(sv[i]);
-    return __fmt_pad(s, spec, '<');
-}
-inline string __fmt_format(const string& v, const __fmt_spec& spec) {
-    if (spec.precision >= 0 && (int)v.size() > spec.precision) {
-        string trimmed;
-        for (int i = 0; i < spec.precision; ++i) trimmed.push_back(v[i]);
-        return __fmt_pad(trimmed, spec, '<');
-    }
-    return __fmt_pad(v, spec, '<');
-}
-
-// Find next placeholder. Walks `fmt` from `start`, appending literal
-// chars to `out` (handling `{{` / `}}`). Returns position of the `{`
-// of the next placeholder, or fmt's end. On return, *spec_start /
-// *spec_end / *placeholder_end point inside the `{...}` token, and
-// *arg_idx is set (auto-index increments *auto_idx; explicit index
-// is parsed if present).
-//
-// Returned `*placeholder_end` is one past the closing `}`.
-// `*arg_idx == -1` means no more placeholders (end of string).
-inline void __fmt_next(const char* fmt, int& cursor, string& out,
-                       int& auto_idx, int& arg_idx,
-                       __fmt_spec& spec) {
-    arg_idx = -1;
-    int i = cursor;
-    while (fmt[i]) {
-        if (fmt[i] == '{' && fmt[i+1] == '{') { out.push_back('{'); i += 2; continue; }
-        if (fmt[i] == '}' && fmt[i+1] == '}') { out.push_back('}'); i += 2; continue; }
-        if (fmt[i] == '{') {
-            int s = i + 1;
-            int e = s;
-            while (fmt[e] && fmt[e] != '}') ++e;
-            // Parse optional explicit index.
-            int idx = -1;
-            if (s < e && fmt[s] >= '0' && fmt[s] <= '9') {
-                idx = 0;
-                while (s < e && fmt[s] >= '0' && fmt[s] <= '9') {
-                    idx = (idx * 10) + (fmt[s] - '0');
-                    ++s;
-                }
-            }
-            if (idx < 0) { idx = auto_idx; auto_idx = auto_idx + 1; }
-            if (s < e && fmt[s] == ':') ++s;
-            spec = __fmt_parse_spec(&fmt[s], &fmt[e]);
-            arg_idx = idx;
-            cursor = (fmt[e] == '}') ? (e + 1) : e;
-            return;
-        }
-        out.push_back(fmt[i]);
-        ++i;
-    }
-    cursor = i;
-}
-
-// cpplet V1 format: fixed-arity overloads 0..8 args. CB-141 (the
-// variadic-recursive `template<T, Rest...> format(const char*, T,
-// Rest...)` failing to parse/dispatch with a `const char*` first
-// param) is now resolved, so the variadic shape would dispatch — but
-// `format` needs random access to the idx-th argument (`{1}` before
-// `{0}`), which a simple head/tail recursion can't provide without a
-// pack-indexing helper. The hand-unrolled overloads stay as the
-// clearer implementation; each walks the format string via
-// `__fmt_next` and applies the per-arg spec via `__fmt_format(arg,
-// spec)`.
-inline string format(const char* fmt) {
-    string out;
-    int i = 0;
-    while (fmt[i]) {
-        if (fmt[i] == '{' && fmt[i+1] == '{') { out.push_back('{'); i += 2; continue; }
-        if (fmt[i] == '}' && fmt[i+1] == '}') { out.push_back('}'); i += 2; continue; }
-        out.push_back(fmt[i]);
-        ++i;
-    }
-    return out;
-}
-template<class A1>
-string format(const char* fmt, A1 a1) {
-    string out;
-    int cursor = 0;
-    int auto_idx = 0;
-    while (true) {
-        int idx = -1;
-        __fmt_spec spec;
-        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
-        if (idx < 0) break;
-        if (idx == 0) out += __fmt_format(a1, spec);
-    }
-    return out;
-}
-template<class A1, class A2>
-string format(const char* fmt, A1 a1, A2 a2) {
-    string out;
-    int cursor = 0;
-    int auto_idx = 0;
-    while (true) {
-        int idx = -1;
-        __fmt_spec spec;
-        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
-        if (idx < 0) break;
-        if (idx == 0) out += __fmt_format(a1, spec);
-        else if (idx == 1) out += __fmt_format(a2, spec);
-    }
-    return out;
-}
-template<class A1, class A2, class A3>
-string format(const char* fmt, A1 a1, A2 a2, A3 a3) {
-    string out;
-    int cursor = 0;
-    int auto_idx = 0;
-    while (true) {
-        int idx = -1;
-        __fmt_spec spec;
-        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
-        if (idx < 0) break;
-        if (idx == 0) out += __fmt_format(a1, spec);
-        else if (idx == 1) out += __fmt_format(a2, spec);
-        else if (idx == 2) out += __fmt_format(a3, spec);
-    }
-    return out;
-}
-template<class A1, class A2, class A3, class A4>
-string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4) {
-    string out;
-    int cursor = 0;
-    int auto_idx = 0;
-    while (true) {
-        int idx = -1;
-        __fmt_spec spec;
-        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
-        if (idx < 0) break;
-        if (idx == 0) out += __fmt_format(a1, spec);
-        else if (idx == 1) out += __fmt_format(a2, spec);
-        else if (idx == 2) out += __fmt_format(a3, spec);
-        else if (idx == 3) out += __fmt_format(a4, spec);
-    }
-    return out;
-}
-template<class A1, class A2, class A3, class A4, class A5>
-string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5) {
-    string out;
-    int cursor = 0;
-    int auto_idx = 0;
-    while (true) {
-        int idx = -1;
-        __fmt_spec spec;
-        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
-        if (idx < 0) break;
-        if (idx == 0) out += __fmt_format(a1, spec);
-        else if (idx == 1) out += __fmt_format(a2, spec);
-        else if (idx == 2) out += __fmt_format(a3, spec);
-        else if (idx == 3) out += __fmt_format(a4, spec);
-        else if (idx == 4) out += __fmt_format(a5, spec);
-    }
-    return out;
-}
-template<class A1, class A2, class A3, class A4, class A5, class A6>
-string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6) {
-    string out;
-    int cursor = 0;
-    int auto_idx = 0;
-    while (true) {
-        int idx = -1;
-        __fmt_spec spec;
-        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
-        if (idx < 0) break;
-        if (idx == 0) out += __fmt_format(a1, spec);
-        else if (idx == 1) out += __fmt_format(a2, spec);
-        else if (idx == 2) out += __fmt_format(a3, spec);
-        else if (idx == 3) out += __fmt_format(a4, spec);
-        else if (idx == 4) out += __fmt_format(a5, spec);
-        else if (idx == 5) out += __fmt_format(a6, spec);
-    }
-    return out;
-}
-template<class A1, class A2, class A3, class A4, class A5, class A6, class A7>
-string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7) {
-    string out;
-    int cursor = 0;
-    int auto_idx = 0;
-    while (true) {
-        int idx = -1;
-        __fmt_spec spec;
-        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
-        if (idx < 0) break;
-        if (idx == 0) out += __fmt_format(a1, spec);
-        else if (idx == 1) out += __fmt_format(a2, spec);
-        else if (idx == 2) out += __fmt_format(a3, spec);
-        else if (idx == 3) out += __fmt_format(a4, spec);
-        else if (idx == 4) out += __fmt_format(a5, spec);
-        else if (idx == 5) out += __fmt_format(a6, spec);
-        else if (idx == 6) out += __fmt_format(a7, spec);
-    }
-    return out;
-}
-template<class A1, class A2, class A3, class A4, class A5, class A6, class A7, class A8>
-string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7, A8 a8) {
-    string out;
-    int cursor = 0;
-    int auto_idx = 0;
-    while (true) {
-        int idx = -1;
-        __fmt_spec spec;
-        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
-        if (idx < 0) break;
-        if (idx == 0) out += __fmt_format(a1, spec);
-        else if (idx == 1) out += __fmt_format(a2, spec);
-        else if (idx == 2) out += __fmt_format(a3, spec);
-        else if (idx == 3) out += __fmt_format(a4, spec);
-        else if (idx == 4) out += __fmt_format(a5, spec);
-        else if (idx == 5) out += __fmt_format(a6, spec);
-        else if (idx == 6) out += __fmt_format(a7, spec);
-        else if (idx == 7) out += __fmt_format(a8, spec);
-    }
-    return out;
+template<class... Args>
+wstring format(const locale&, wformat_string<Args...> fmt, Args&&... args) {
+    return std::__format_all(fmt.get(), args...);
 }
 
 // https://en.cppreference.com/w/cpp/utility/format/format_to
-// Variadic shape blocked by CB-141. Fixed-arity overloads 0..8
-// that write each char of `format(fmt, args...)` to `out` and
-// return the advanced iterator.
-template<class Out>
-Out format_to(Out out, const char* fmt) {
-    string s = format(fmt);
-    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
-    return out;
+template<class Out, class CharT, class... Args>
+Out __format_all_to(Out out, basic_string_view<CharT> fmt, Args&... args) {
+    basic_format_arg<__format_context_of<CharT>> list[sizeof...(Args) + 1];
+    size_t n = 0;
+    (list[n++].__set(args), ...);
+    return std::__vformat_to<Out, CharT>(std::move(out), fmt, basic_format_args<__format_context_of<CharT>>(list, n));
 }
-template<class Out, class A1>
-Out format_to(Out out, const char* fmt, A1 a1) {
-    string s = format(fmt, a1);
-    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
-    return out;
-}
-template<class Out, class A1, class A2>
-Out format_to(Out out, const char* fmt, A1 a1, A2 a2) {
-    string s = format(fmt, a1, a2);
-    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
-    return out;
-}
-template<class Out, class A1, class A2, class A3>
-Out format_to(Out out, const char* fmt, A1 a1, A2 a2, A3 a3) {
-    string s = format(fmt, a1, a2, a3);
-    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
-    return out;
-}
-template<class Out, class A1, class A2, class A3, class A4>
-Out format_to(Out out, const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4) {
-    string s = format(fmt, a1, a2, a3, a4);
-    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
-    return out;
-}
-template<class Out, class A1, class A2, class A3, class A4, class A5>
-Out format_to(Out out, const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5) {
-    string s = format(fmt, a1, a2, a3, a4, a5);
-    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
-    return out;
-}
-template<class Out, class A1, class A2, class A3, class A4, class A5, class A6>
-Out format_to(Out out, const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6) {
-    string s = format(fmt, a1, a2, a3, a4, a5, a6);
-    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
-    return out;
-}
-template<class Out, class A1, class A2, class A3, class A4, class A5, class A6, class A7>
-Out format_to(Out out, const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7) {
-    string s = format(fmt, a1, a2, a3, a4, a5, a6, a7);
-    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
-    return out;
-}
-template<class Out, class A1, class A2, class A3, class A4, class A5, class A6, class A7, class A8>
-Out format_to(Out out, const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7, A8 a8) {
-    string s = format(fmt, a1, a2, a3, a4, a5, a6, a7, a8);
-    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
-    return out;
-}
-
-// https://en.cppreference.com/w/cpp/utility/format/format_to_n_result
-template<class Out>
-struct format_to_n_result { Out out; ptrdiff_t size; };
-
-// `format_to_n` — blocked: the picker can't lower a call to a
-// function template that returns `format_to_n_result<Out>` with
-// Out deduced. Stays `throw 0` — call sites can use
-// `format(...).substr(0, n)` as a workaround.
 template<class Out, class... Args>
-format_to_n_result<Out> format_to_n(Out out, ptrdiff_t n, format_string<Args...> fmt, Args&&... args) { throw 0; }
+Out format_to(Out out, format_string<Args...> fmt, Args&&... args) {
+    return std::__format_all_to(std::move(out), fmt.get(), args...);
+}
+template<class Out, class... Args>
+Out format_to(Out out, wformat_string<Args...> fmt, Args&&... args) {
+    return std::__format_all_to(std::move(out), fmt.get(), args...);
+}
+template<class Out, class... Args>
+Out format_to(Out out, const locale&, format_string<Args...> fmt, Args&&... args) {
+    return std::__format_all_to(std::move(out), fmt.get(), args...);
+}
+template<class Out, class... Args>
+Out format_to(Out out, const locale&, wformat_string<Args...> fmt, Args&&... args) {
+    return std::__format_all_to(std::move(out), fmt.get(), args...);
+}
+
+// https://en.cppreference.com/w/cpp/utility/format/format_to_n
+template<class Out>
+struct format_to_n_result {
+    Out out;
+    iter_difference_t<Out> size;
+};
+
+template<class Out, class CharT>
+format_to_n_result<Out> __format_first(Out out, iter_difference_t<Out> n, const basic_string<CharT>& text) {
+    const iter_difference_t<Out> size = static_cast<iter_difference_t<Out>>(text.size());
+    const iter_difference_t<Out> kept = n < 0 ? 0 : n < size ? n : size;
+    return {std::__format_put(std::move(out), text.data(), static_cast<size_t>(kept)), size};
+}
+template<class Out, class... Args>
+format_to_n_result<Out> format_to_n(Out out, iter_difference_t<Out> n, format_string<Args...> fmt, Args&&... args) {
+    return std::__format_first(std::move(out), n, std::__format_all(fmt.get(), args...));
+}
+template<class Out, class... Args>
+format_to_n_result<Out> format_to_n(Out out, iter_difference_t<Out> n, wformat_string<Args...> fmt, Args&&... args) {
+    return std::__format_first(std::move(out), n, std::__format_all(fmt.get(), args...));
+}
+template<class Out, class... Args>
+format_to_n_result<Out> format_to_n(Out out, iter_difference_t<Out> n, const locale&, format_string<Args...> fmt,
+                                    Args&&... args) {
+    return std::__format_first(std::move(out), n, std::__format_all(fmt.get(), args...));
+}
+template<class Out, class... Args>
+format_to_n_result<Out> format_to_n(Out out, iter_difference_t<Out> n, const locale&, wformat_string<Args...> fmt,
+                                    Args&&... args) {
+    return std::__format_first(std::move(out), n, std::__format_all(fmt.get(), args...));
+}
 
 // https://en.cppreference.com/w/cpp/utility/format/formatted_size
-// Variadic shape blocked by CB-141 (same as `format` itself). Use
-// fixed-arity overloads 0..8 that wrap `format(...).size()`.
-inline size_t formatted_size(const char* fmt) {
-    return format(fmt).size();
-}
-template<class A1>
-size_t formatted_size(const char* fmt, A1 a1) {
-    return format(fmt, a1).size();
-}
-template<class A1, class A2>
-size_t formatted_size(const char* fmt, A1 a1, A2 a2) {
-    return format(fmt, a1, a2).size();
-}
-template<class A1, class A2, class A3>
-size_t formatted_size(const char* fmt, A1 a1, A2 a2, A3 a3) {
-    return format(fmt, a1, a2, a3).size();
-}
-template<class A1, class A2, class A3, class A4>
-size_t formatted_size(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4) {
-    return format(fmt, a1, a2, a3, a4).size();
-}
-template<class A1, class A2, class A3, class A4, class A5>
-size_t formatted_size(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5) {
-    return format(fmt, a1, a2, a3, a4, a5).size();
-}
-template<class A1, class A2, class A3, class A4, class A5, class A6>
-size_t formatted_size(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6) {
-    return format(fmt, a1, a2, a3, a4, a5, a6).size();
-}
-template<class A1, class A2, class A3, class A4, class A5, class A6, class A7>
-size_t formatted_size(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7) {
-    return format(fmt, a1, a2, a3, a4, a5, a6, a7).size();
-}
-template<class A1, class A2, class A3, class A4, class A5, class A6, class A7, class A8>
-size_t formatted_size(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7, A8 a8) {
-    return format(fmt, a1, a2, a3, a4, a5, a6, a7, a8).size();
-}
-
-string vformat(string_view fmt, format_args args) { throw 0; }
-string vformat(const locale& loc, string_view fmt, format_args args) { throw 0; }
-wstring vformat(wstring_view fmt, wformat_args args) { throw 0; }
-wstring vformat(const locale& loc, wstring_view fmt, wformat_args args) { throw 0; }
-template<class Out> Out vformat_to(Out out, string_view fmt, format_args args) { throw 0; }
-template<class Out> Out vformat_to(Out out, wstring_view fmt, wformat_args args) { throw 0; }
-template<class Out> Out vformat_to(Out out, const locale& loc, string_view fmt, format_args args) { throw 0; }
-template<class Out> Out vformat_to(Out out, const locale& loc, wstring_view fmt, wformat_args args) { throw 0; }
-
-// https://en.cppreference.com/w/cpp/utility/format/vformat_to_n
-template<class Out, class... Args>
-format_to_n_result<Out> vformat_to_n(Out out, ptrdiff_t n, string_view fmt, format_args args) { throw 0; }
-template<class Out, class... Args>
-format_to_n_result<Out> vformat_to_n(Out out, ptrdiff_t n, wstring_view fmt, wformat_args args) { throw 0; }
-
-// https://en.cppreference.com/w/cpp/utility/format/runtime_format (C++26 actually but often used)
-// Note: C++23 doesn't have runtime_format - users construct format_string{string_view} unchecked
-
-// https://en.cppreference.com/w/cpp/utility/format/format_to (with locale)
-template<class Out, class... Args>
-Out format_to(Out out, const locale& loc, format_string<Args...> fmt, Args&&... args) { throw 0; }
-template<class Out, class... Args>
-Out format_to(Out out, const locale& loc, wformat_string<Args...> fmt, Args&&... args) { throw 0; }
-
-// https://en.cppreference.com/w/cpp/utility/format/format_to_n (with locale)
-template<class Out, class... Args>
-format_to_n_result<Out> format_to_n(Out out, ptrdiff_t n, const locale& loc, format_string<Args...> fmt, Args&&... args) { throw 0; }
-
-// https://en.cppreference.com/w/cpp/utility/format/formatted_size (with locale)
 template<class... Args>
-size_t formatted_size(const locale& loc, format_string<Args...> fmt, Args&&... args) { throw 0; }
+size_t formatted_size(format_string<Args...> fmt, Args&&... args) {
+    return std::__format_all(fmt.get(), args...).size();
+}
 template<class... Args>
-size_t formatted_size(const locale& loc, wformat_string<Args...> fmt, Args&&... args) { throw 0; }
-
-#ifdef CPPLET26
-// https://en.cppreference.com/w/cpp/utility/format/runtime_format
-struct runtime_format_string {
-    string_view str;
-};
-inline runtime_format_string runtime_format(string_view fmt) noexcept { return {fmt}; }
-struct wruntime_format_string {
-    wstring_view str;
-};
-inline wruntime_format_string runtime_format(wstring_view fmt) noexcept { return {fmt}; }
-
-// https://en.cppreference.com/w/cpp/utility/format/formatter (enum default formatter, P3070)
-template<class E, class CharT>
-    requires is_enum_v<E>
-struct formatter<E, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(E, FormatContext&) const { throw 0; }
-};
-#endif
+size_t formatted_size(wformat_string<Args...> fmt, Args&&... args) {
+    return std::__format_all(fmt.get(), args...).size();
+}
+template<class... Args>
+size_t formatted_size(const locale&, format_string<Args...> fmt, Args&&... args) {
+    return std::__format_all(fmt.get(), args...).size();
+}
+template<class... Args>
+size_t formatted_size(const locale&, wformat_string<Args...> fmt, Args&&... args) {
+    return std::__format_all(fmt.get(), args...).size();
+}
 
 }  // namespace std

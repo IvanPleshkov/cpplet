@@ -1,0 +1,15 @@
+#pragma once
+
+// `monostate`, which <variant> declares and `visit_format_arg` of <format>
+// hands to its visitor.
+
+#include "compare"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/utility/variant/monostate
+struct monostate {};
+constexpr bool operator==(monostate, monostate) noexcept { return true; }
+constexpr strong_ordering operator<=>(monostate, monostate) noexcept { return strong_ordering::equal; }
+
+}  // namespace std

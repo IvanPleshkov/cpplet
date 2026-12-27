@@ -1,0 +1,25 @@
+// Any number of arguments, by position too, and a width or a precision that is
+// itself an argument.
+#include <format>
+#include <string>
+int main() {
+    if (std::format("{} {} {} {} {} {} {} {} {} {} {}", 1, 2u, 3l, 4ul, 5ll, 6ull, 'c', true, 2.5, 1.5f, "end")
+        != "1 2 3 4 5 6 c true 2.5 1.5 end") return 50;
+    if (std::format("{9}{8}{7}{6}{5}{4}{3}{2}{1}{0}", 0, 1, 2, 3, 4, 5, 6, 7, 8, 9) != "9876543210") return 51;
+    if (std::format("{:>{}}|{:<{}}|{:^{}}|", "ab", 5, "cd", 4, "ef", 6) != "   ab|cd  |  ef  |") return 52;
+    if (std::format("{:*^{}}", 7, 5) != "**7**") return 53;
+    if (std::format("{:.{}f}", 3.14159, 2) != "3.14") return 54;
+    if (std::format("{0:{1}.{2}f}", 3.14159, 8, 3) != "   3.142") return 55;
+    if (std::format("{:{}.{}}|", "abcdef", 5, 3) != "abc  |") return 56;
+    const std::string name = "lvalue";
+    std::string value = "changed";
+    if (std::format("{}={} {}", name, value, std::string("temporary")) != "lvalue=changed temporary") return 57;
+    char buffer[8] = "abc";
+    if (std::format("{}{:>5}", buffer, buffer) != "abc  abc") return 58;
+    if (std::format("{} {} {} {}", (short)-1, (unsigned char)200, (signed char)-3, (unsigned short)65535)
+        != "-1 200 -3 65535") return 59;
+    if (std::format("{} {}", nullptr, (const void*)0x1f) != "0x0 0x1f") return 60;
+    if (std::format("{:>6}|{:p}|{:<6}|", nullptr, (void*)255, nullptr) != "   0x0|0xff|0x0   |") return 61;
+    if (std::format("no argument is used: {{}}", 1, 2) != "no argument is used: {}") return 62;
+    return 42;
+}

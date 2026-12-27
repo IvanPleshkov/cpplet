@@ -1,0 +1,62 @@
+// `vformat` takes the format string at run time, and a wrong one is a
+// `format_error`. A width of the string is parsed as the standard says.
+#include <format>
+#include <string>
+#include <string_view>
+
+template<class... Args> std::string text(std::string_view fmt, const Args&... args) {
+    try {
+        return std::vformat(fmt, std::make_format_args(args...));
+    } catch (const std::format_error&) {
+        return "error";
+    }
+}
+
+int main() {
+    std::string fmt = "{:";
+    fmt += ">5}|";
+    if (text(fmt, 42) != "   42|") return 50;
+    if (text("{1}{0}", 'a', 'b') != "ba") return 51;
+    int check = 52;
+    for (std::string_view bad : {"{", "}", "{0", "{:", "{:>", "{0}{}", "{}{0}", "{2}", "{ }", "{a}", "{:.}", "{-1}",
+                                 "{:{{}", "{:.2}", "{:s}", "{00}", "{:99999999999}", "{:>5", "a}b", "{:5x5}"}) {
+        if (text(bad, 5, 6) != "error") return check;
+        ++check;
+    }
+    if (text("{:d}", "text") != "error") return 80;
+    if (text("{:+}", "text") != "error") return 81;
+    if (text("{:x}", 1.5) != "error") return 82;
+    if (text("{:+}", true) != "error") return 83;
+    if (text("{:{}}", 1, -1) != "error") return 84;
+    if (text("{:{}}", 1, 'a') != "error") return 85;
+    if (text("{:.{}f}", 1.0, 2.0) != "error") return 86;
+    if (text("{:c}", 100000) != "error") return 87;
+    if (text("{:.1}", nullptr) != "error") return 88;
+    if (text("}}{{{}}}{{", 1) != "}{1}{") return 89;
+    // What is kept in the arguments, and how a visitor sees it.
+    int i = 7;
+    std::string s = "seven";
+    auto store = std::make_format_args(i, s);
+    std::format_args args = store;
+    if (!args.get(1) || args.get(2)) return 90;
+    const auto what = [](auto x) -> int {
+        using T = decltype(x);
+        if constexpr (std::is_same_v<T, int>) return x;
+        else if constexpr (std::is_same_v<T, std::string_view>) return static_cast<int>(x.size());
+        else return -1;
+    };
+    if (std::visit_format_arg(what, args.get(0)) != 7) return 91;
+    if (std::visit_format_arg(what, args.get(1)) != 5) return 92;
+    if (std::visit_format_arg(what, args.get(2)) != -1) return 93;
+    std::string out;
+    std::vformat_to(std::back_inserter(out), "{1}:{0}", args);
+    if (out != "seven:7") return 94;
+    // The parse context: automatic and manual indexing do not mix.
+    std::format_parse_context automatic("");
+    if (automatic.next_arg_id() != 0 || automatic.next_arg_id() != 1) return 95;
+    try { automatic.check_arg_id(0); return 96; } catch (const std::format_error&) {}
+    std::format_parse_context manual("");
+    manual.check_arg_id(0);
+    try { (void)manual.next_arg_id(); return 97; } catch (const std::format_error&) {}
+    return 42;
+}

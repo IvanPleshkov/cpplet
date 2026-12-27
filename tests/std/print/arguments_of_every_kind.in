@@ -1,0 +1,35 @@
+// [print.fun]: `print` and `println` take what `format` takes — any number of
+// arguments, a formatter of the program — and `vprint_unicode` what `vformat` takes.
+#include <cstdio>
+#include <iostream>
+#include <print>
+#include <sstream>
+#include <string>
+struct Point { int x, y; };
+template<> struct std::formatter<Point> : std::formatter<int> {
+    auto format(const Point& p, auto& ctx) const {
+        ctx.advance_to(std::formatter<int>::format(p.x, ctx));
+        ctx.advance_to(std::format_to(ctx.out(), ";"));
+        return std::formatter<int>::format(p.y, ctx);
+    }
+};
+int main() {
+    std::print("{} {} {} {} {} {} {} {} {} {}\n", 1, 2, 3, 4, 5, 6, 7, 8, 9, "ten");
+    std::println("{:03} {:>{}}", Point{1, 2}, "right", 8);
+    std::println("{{}}");
+    std::println();
+    std::string s = "text";
+    const int n = 5;
+    std::println(stdout, "{1}{0}", s, n);
+    std::println(std::cout, "{:.2f}|{}", 1.005, Point{3, 4});
+    std::vprint_unicode("{}+{}\n", std::make_format_args(s, n));
+    std::vprint_nonunicode(stdout, "{0}{0}\n", std::make_format_args(n));
+    std::ostringstream o;
+    std::vprint_unicode(o, "<{:>6}>", std::make_format_args(s));
+    if (o.str() != "<  text>") return 50;
+    try {
+        std::vprint_unicode(o, "{}{}", std::make_format_args(n));
+        return 51;
+    } catch (const std::format_error&) {}
+    return o.str() == "<  text>" ? 42 : 52;
+}

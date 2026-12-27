@@ -8,159 +8,76 @@
 
 namespace std {
 
-// The byte-write hatches the tree-interp intercepts. Declared here
-// rather than pulled in from `<iostream>` so `<print>` does not bring
-// the standard stream objects with it ([print.syn] does not include
-// <iostream>); the signatures mirror the `<iostream>` declaration
-// exactly (same pattern as `<contracts>`). [print.fun]/2: `print(fmt,
-// args…)` writes to `stdout`, not through `std::cout` — both reach
-// the same unbuffered host stream, so their bytes interleave in
-// program order.
-
+// [print.fun]: the text goes to `stdout`, whose bytes the host does not keep
+// back: they come in program order with those of `std::cout`.
 inline void __print_out(const string& s) {
     __stdio_bytes::write(1, s.c_str(), (long)s.size());
 }
-
-// cpplet V1 print/println: `format(fmt, args...)` rendered into a
-// string and pushed through `__stdio_bytes::write`. The standard's
-// variadic `print(format_string<Args...>, Args&&...)` shape is not
-// spelled here for the same reason `format` itself isn't (see the
-// comment above `format`): the fixed-arity 0..8 overloads mirror the
-// arities `format` actually implements, and forwarding a pack into
-// them would need a variadic `format` to forward to. `std::print` /
-// `std::println` therefore take `const char* fmt` like `format`.
-inline void print(const char* fmt) {
-    __print_out(format(fmt));
+inline void __print_out(FILE* stream, const string& s) {
+    if (fwrite(s.data(), 1, s.size(), stream) != s.size())
+        throw system_error(EIO, generic_category(), "print");
 }
-template<class A1>
-void print(const char* fmt, A1 a1) {
-    __print_out(format(fmt, a1));
-}
-template<class A1, class A2>
-void print(const char* fmt, A1 a1, A2 a2) {
-    __print_out(format(fmt, a1, a2));
-}
-template<class A1, class A2, class A3>
-void print(const char* fmt, A1 a1, A2 a2, A3 a3) {
-    __print_out(format(fmt, a1, a2, a3));
-}
-template<class A1, class A2, class A3, class A4>
-void print(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4) {
-    __print_out(format(fmt, a1, a2, a3, a4));
-}
-template<class A1, class A2, class A3, class A4, class A5>
-void print(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5) {
-    __print_out(format(fmt, a1, a2, a3, a4, a5));
-}
-template<class A1, class A2, class A3, class A4, class A5, class A6>
-void print(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6) {
-    __print_out(format(fmt, a1, a2, a3, a4, a5, a6));
-}
-template<class A1, class A2, class A3, class A4, class A5, class A6, class A7>
-void print(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7) {
-    __print_out(format(fmt, a1, a2, a3, a4, a5, a6, a7));
-}
-template<class A1, class A2, class A3, class A4, class A5, class A6, class A7, class A8>
-void print(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7, A8 a8) {
-    __print_out(format(fmt, a1, a2, a3, a4, a5, a6, a7, a8));
+// [ostream.formatted.print] — the text goes out in one write, so the width of
+// the stream is not used.
+inline void __print_out(ostream& os, const string& s) {
+    os.write(s.data(), static_cast<streamsize>(s.size()));
 }
 
-// [print.fun]/3, [ostream.formatted.print] — the text goes out in one write,
-// so the width of the stream is not used. As many arguments as `format` takes.
+// https://en.cppreference.com/w/cpp/io/print
+template<class... Args>
+void print(format_string<Args...> fmt, Args&&... args) {
+    std::__print_out(std::__format_all(fmt.get(), args...));
+}
 template<class... Args>
 void print(FILE* stream, format_string<Args...> fmt, Args&&... args) {
-    string text = format(string(fmt.get()).c_str(), args...);
-    if (fwrite(text.data(), 1, text.size(), stream) != text.size())
-        throw system_error(EIO, generic_category(), "print");
+    std::__print_out(stream, std::__format_all(fmt.get(), args...));
 }
 template<class... Args>
 void print(ostream& os, format_string<Args...> fmt, Args&&... args) {
-    string text = format(string(fmt.get()).c_str(), args...);
-    os.write(text.data(), static_cast<streamsize>(text.size()));
+    std::__print_out(os, std::__format_all(fmt.get(), args...));
 }
 
 // https://en.cppreference.com/w/cpp/io/println
-inline void println() {
-    __stdio_bytes::write(1, "\n", 1);
+template<class... Args>
+void println(format_string<Args...> fmt, Args&&... args) {
+    string text = std::__format_all(fmt.get(), args...);
+    text.push_back('\n');
+    std::__print_out(text);
 }
-inline void println(const char* fmt) {
-    string s = format(fmt);
-    s.push_back('\n');
-    __print_out(s);
-}
-template<class A1>
-void println(const char* fmt, A1 a1) {
-    string s = format(fmt, a1);
-    s.push_back('\n');
-    __print_out(s);
-}
-template<class A1, class A2>
-void println(const char* fmt, A1 a1, A2 a2) {
-    string s = format(fmt, a1, a2);
-    s.push_back('\n');
-    __print_out(s);
-}
-template<class A1, class A2, class A3>
-void println(const char* fmt, A1 a1, A2 a2, A3 a3) {
-    string s = format(fmt, a1, a2, a3);
-    s.push_back('\n');
-    __print_out(s);
-}
-template<class A1, class A2, class A3, class A4>
-void println(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4) {
-    string s = format(fmt, a1, a2, a3, a4);
-    s.push_back('\n');
-    __print_out(s);
-}
-template<class A1, class A2, class A3, class A4, class A5>
-void println(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5) {
-    string s = format(fmt, a1, a2, a3, a4, a5);
-    s.push_back('\n');
-    __print_out(s);
-}
-template<class A1, class A2, class A3, class A4, class A5, class A6>
-void println(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6) {
-    string s = format(fmt, a1, a2, a3, a4, a5, a6);
-    s.push_back('\n');
-    __print_out(s);
-}
-template<class A1, class A2, class A3, class A4, class A5, class A6, class A7>
-void println(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7) {
-    string s = format(fmt, a1, a2, a3, a4, a5, a6, a7);
-    s.push_back('\n');
-    __print_out(s);
-}
-template<class A1, class A2, class A3, class A4, class A5, class A6, class A7, class A8>
-void println(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7, A8 a8) {
-    string s = format(fmt, a1, a2, a3, a4, a5, a6, a7, a8);
-    s.push_back('\n');
-    __print_out(s);
-}
-
 template<class... Args>
 void println(FILE* stream, format_string<Args...> fmt, Args&&... args) {
-    string text = format(string(fmt.get()).c_str(), args...);
+    string text = std::__format_all(fmt.get(), args...);
     text.push_back('\n');
-    if (fwrite(text.data(), 1, text.size(), stream) != text.size())
-        throw system_error(EIO, generic_category(), "println");
+    std::__print_out(stream, text);
 }
 template<class... Args>
 void println(ostream& os, format_string<Args...> fmt, Args&&... args) {
-    string text = format(string(fmt.get()).c_str(), args...);
+    string text = std::__format_all(fmt.get(), args...);
     text.push_back('\n');
-    os.write(text.data(), static_cast<streamsize>(text.size()));
+    std::__print_out(os, text);
 }
+inline void println() { __stdio_bytes::write(1, "\n", 1); }
 inline void println(FILE* stream) { fputc('\n', stream); }
 // `println(ostream&)` is in <ostream>.
 
 // https://en.cppreference.com/w/cpp/io/print/vprint_unicode
-void vprint_unicode(string_view fmt, format_args args) { throw 0; }
-void vprint_unicode(FILE* stream, string_view fmt, format_args args) { throw 0; }
-void vprint_unicode(ostream& os, string_view fmt, format_args args) { throw 0; }
-void vprint_unicode_buffered(FILE* stream, string_view fmt, format_args args) { throw 0; }
+inline void vprint_unicode(string_view fmt, format_args args) { std::__print_out(std::vformat(fmt, args)); }
+inline void vprint_unicode(FILE* stream, string_view fmt, format_args args) {
+    std::__print_out(stream, std::vformat(fmt, args));
+}
+inline void vprint_unicode(ostream& os, string_view fmt, format_args args) {
+    std::__print_out(os, std::vformat(fmt, args));
+}
+inline void vprint_unicode_buffered(FILE* stream, string_view fmt, format_args args) {
+    std::__print_out(stream, std::vformat(fmt, args));
+}
 // https://en.cppreference.com/w/cpp/io/print/vprint_nonunicode
-void vprint_nonunicode(string_view fmt, format_args args) { throw 0; }
-void vprint_nonunicode(FILE* stream, string_view fmt, format_args args) { throw 0; }
-void vprint_nonunicode(ostream& os, string_view fmt, format_args args) { throw 0; }
+inline void vprint_nonunicode(string_view fmt, format_args args) { std::__print_out(std::vformat(fmt, args)); }
+inline void vprint_nonunicode(FILE* stream, string_view fmt, format_args args) {
+    std::__print_out(stream, std::vformat(fmt, args));
+}
+inline void vprint_nonunicode(ostream& os, string_view fmt, format_args args) {
+    std::__print_out(os, std::vformat(fmt, args));
+}
 
 }  // namespace std

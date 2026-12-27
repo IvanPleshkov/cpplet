@@ -317,7 +317,7 @@ using std::formatter; using std::format_error; using std::format_parse_context; 
 using std::format_context; using std::wformat_context; using std::format_args; using std::wformat_args;
 using std::basic_format_string; using std::format_string; using std::wformat_string;
 using std::format; using std::vformat; using std::format_to; using std::vformat_to;
-using std::format_to_n; using std::vformat_to_n; using std::formatted_size;
+using std::format_to_n; using std::formatted_size;
 using std::make_format_args; using std::make_wformat_args; using std::visit_format_arg;
 using std::range_formatter; using std::range_format; using std::format_kind;
 
@@ -845,8 +845,6 @@ export namespace std {
     using std::polymorphic;
     // <format>
     using std::runtime_format;
-    using std::runtime_format_string;
-    using std::wruntime_format_string;
 }
 
 export namespace std::ranges {
