@@ -1,0 +1,33 @@
+// `std::format_string<Args...>` as the parameter of a program's own function,
+// the usual shape of a logger.
+#include <format>
+#include <iostream>
+#include <print>
+#include <sstream>
+#include <string>
+#include <utility>
+std::ostringstream sink;
+template<class... Args>
+void info(std::format_string<Args...> fmt, Args&&... args) {
+    std::println(sink, fmt, std::forward<Args>(args)...);
+}
+struct Logger {
+    std::string name;
+    template<class... Args>
+    void write(int level, std::format_string<Args...> fmt, Args&&... args) const {
+        std::print(sink, "[{}:{}] ", name, level);
+        std::println(sink, fmt, std::forward<Args>(args)...);
+    }
+};
+int main() {
+    std::string who = "world";
+    const double x = 2.5;
+    info("hello {}", who);
+    info("{} {:>5}", x, 42);
+    info("plain");
+    Logger("net").write(3, "{}-{}", who.size(), 'c');
+    if (sink.str() != "hello world\n2.5    42\nplain\n[net:3] 5-c\n") return 50;
+    std::println(stdout, "{}", who);
+    std::println(std::cout, "{:.2f}", x);
+    return 42;
+}

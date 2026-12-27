@@ -1,0 +1,28 @@
+// [print.fun]/3, [ostream.formatted.print]: `print` and `println` to an
+// `ostream&` and to a `FILE*`.
+#include <cstdio>
+#include <iomanip>
+#include <iostream>
+#include <print>
+#include <sstream>
+#include <string>
+int main() {
+    std::ostringstream o;
+    std::print(o, "{} + {} = {}", 1, 2.5, std::string("x"));
+    std::println(o, "|{:>4}|", 7);
+    std::println(o);
+    o << std::setw(6);
+    std::print(o, "ab");
+    std::println(o, "plain");
+    if (o.str() != "1 + 2.5 = x|   7|\n\nabplain\n") return 50;
+    std::string s = "lvalue";
+    const int k = 3;
+    std::ostringstream p;
+    std::print(p, "{1} {0} {1}", s, k);
+    if (p.str() != "3 lvalue 3") return 51;
+    std::print(stdout, "{}-", "out");
+    std::println(stdout, "{}", 1);
+    std::println(stdout);
+    std::println(std::cout, "{:#x}", 255);
+    return 42;
+}

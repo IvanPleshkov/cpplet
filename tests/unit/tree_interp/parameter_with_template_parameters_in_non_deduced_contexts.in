@@ -1,0 +1,68 @@
+// [temp.deduct.type]/5, [temp.deduct.call]/4: a parameter whose type names the
+// template parameters in non-deduced contexts alone takes no part in deduction;
+// its argument is converted. That is `std::format_string<Args...>`, an alias of
+// `basic_format_string<char, type_identity_t<Args>...>`: every call of a
+// function with such a parameter was unresolved.
+template<class T> struct identity { using type = T; };
+template<class T> using identity_t = typename identity<T>::type;
+template<class C, class... A> struct basic_format {
+    const C* s;
+    basic_format(const C* p) : s(p) {}
+    static constexpr int count = sizeof...(A);
+};
+template<class... A> using format = basic_format<char, identity_t<A>...>;
+template<class A> using format1 = basic_format<char, identity_t<A>>;
+template<class T> struct box { T v; box(T x) : v(x) {} };
+
+struct out { int n; };
+struct file { int n; };
+// the shapes of `print`
+template<class... A> int print(out& o, format<A...> f, A&&... a) { return o.n + 100 * format<A...>::count + (f.s[0] - 'a'); }
+template<class... A> int print(file* o, format<A...> f, A&&... a) { return 1000 + o->n + 100 * (int)sizeof...(a) + (f.s[0] - 'a'); }
+template<class... A> int print(format<A...> f, A&&... a) { return 2000 + 100 * (int)sizeof...(a) + (f.s[0] - 'a'); }
+// a wrapper hands both on
+template<class... A> int log(format<A...> f, A&&... a) { out o{7}; return print(o, f, static_cast<A&&>(a)...); }
+// one parameter; the alias written out; a qualified member; `decltype`
+template<class A> int one(format1<A> f, A a) { return f.s[0] - 'a' + a; }
+template<class A> int written(basic_format<char, typename identity<A>::type> f, A a) { return f.s[0] - 'a' + a; }
+template<class A> int boxed(box<identity_t<A>> b, A a) { return b.v * 10 + a; }
+template<class A> int by_reference(const box<identity_t<A>>& b, A a) { return b.v * 10 + a; }
+template<class A> int by_decltype(A a, box<decltype(A() + 0)> b) { return b.v * 10 + a; }
+// the last parameter, behind a pack
+template<class T, class... A> int behind(T t, format1<T> f) { return f.s[0] - 'a' + t; }
+// a parameter that does deduce keeps doing so, and refuses what does not match
+template<class A> int pick(box<A> b, A a) { return 1; }
+template<class A> int pick(int b, A a) { return 2; }
+// no conversion to the non-deduced parameter: the other candidate
+struct unrelated {};
+template<class A> int choose(box<identity_t<A>> b, A a) { return 1; }
+template<class A> int choose(unrelated b, A a) { return 2; }
+// members and constructors
+struct logger {
+    int seen;
+    template<class... A> logger(format<A...> f, A&&... a) : seen(10 * (int)sizeof...(A) + (f.s[0] - 'a')) {}
+    template<class... A> int write(format<A...> f, A&&... a) const { return seen + (int)sizeof...(A) + (f.s[0] - 'a'); }
+};
+
+int main() {
+    out o{3};
+    file f{4};
+    int k = 2;
+    const long c = 5;
+    if (print(o, "b", 1, k, c) != 304) return 50;
+    if (print(o, "c") != 5) return 51;
+    if (print(&f, "b", 1.5) != 1105) return 52;
+    if (print("d", k, k) != 2203) return 53;
+    if (log("b", 1, k) != 208) return 54;
+    if (one("b", 4) != 5 || written("c", 4) != 6) return 55;
+    if (boxed(3, 4) != 34 || boxed(box<int>(3), 4) != 34 || by_reference(5, 1) != 51) return 56;
+    if (by_decltype(4, 6) != 64) return 57;
+    if (behind(5, "b") != 6) return 58;
+    if (pick(box<int>(1), 1) != 1 || pick(1, 1) != 2) return 59;
+    if (choose(3, 1) != 1 || choose(unrelated(), 1) != 2) return 60;
+    logger l("c", 1, 2);
+    if (l.seen != 22 || l.write("b", k) != 24) return 61;
+    if (print<int, int>(o, "b", 1, 2) != 204) return 62;
+    if (print(o, format<int>("e"), 1) != 107) return 63;
+    return 42;
+}

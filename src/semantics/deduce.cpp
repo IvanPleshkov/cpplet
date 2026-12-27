@@ -13156,6 +13156,33 @@ bool qualified_pattern_is_dependent(
     return false;
 }
 
+// Can deduction from an argument bind a template parameter through `n`? Not
+// when every mention of one is in a non-deduced context ([temp.deduct.type]/5):
+// the scope of a qualified name, a `decltype`, or the like behind an alias
+// template, as in `basic_format_string<char, type_identity_t<Args>...>`. A form
+// this walk does not know counts as one that can.
+bool can_deduce_through(const Node& n, const std::unordered_set<std::string_view>& type_param_names) {
+    switch (n.kind) {
+        case NodeKind::DecltypeExpr:
+            return false;
+        case NodeKind::QualifiedName:
+            for (std::size_t i = 0; i + 1 < n.children.size(); ++i)
+                if (n.children[i] && qualified_pattern_is_dependent(*n.children[i], type_param_names)) return false;
+            return !n.children.empty() && n.children.back() && can_deduce_through(*n.children.back(), type_param_names);
+        case NodeKind::TemplateId:
+            if (const Declaration* const alias = alias_template_head_decl(n))
+                if (const NodePtr type = expand_alias_template_pattern(n, *alias))
+                    return can_deduce_through(*type, type_param_names);
+            break;
+        default:
+            if (deducible_parameter_name(n, type_param_names)) return true;
+            break;
+    }
+    for (const auto& c : n.children)
+        if (c && can_deduce_through(*c, type_param_names)) return true;
+    return false;
+}
+
 // True when `n` occupies a NON-DEDUCED context per [temp.deduct.type]/5
 // and therefore binds no template parameter: a dependent qualified name
 // (`typename E<sizeof(T) == 1>::type` — the nested-name-specifier bullet)
@@ -16087,8 +16114,12 @@ bool deduce_template_args(const Node& template_decl,
                              &position_packs)
             || !merge_deductions(position_mapping)
             || !merge_pack_deductions(position_packs)) {
+            // [temp.deduct.call]/4: a parameter that names template parameters
+            // in non-deduced contexts alone takes no part either; the ranker
+            // judges the conversion once the others are deduced.
             if (non_deduced_conversion(param_type, *inferred, arg_is_lvalue, *call_args.children[i])
-                || all_given_explicitly(param_type)) {
+                || all_given_explicitly(param_type)
+                || (mentions_deducible(param_type) && !can_deduce_through(param_type, type_param_names))) {
                 continue;
             }
             return false;
@@ -16140,7 +16171,8 @@ bool deduce_template_args(const Node& template_decl,
                 if (non_deduced_conversion(
                         param_type, *inferred,
                         arg_is_lvalue_for_deduction(targ, *inferred, st,
-                                                    scope), targ)) {
+                                                    scope), targ)
+                    || (mentions_deducible(param_type) && !can_deduce_through(param_type, type_param_names))) {
                     continue;
                 }
                 return false;
