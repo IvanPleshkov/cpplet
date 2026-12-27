@@ -3,7 +3,7 @@
 // https://en.cppreference.com/w/cpp/header/numeric
 
 #include "iterator"
-#include "functional"
+#include "__function_objects"
 #include "type_traits"
 #include "utility"
 #include "execution"

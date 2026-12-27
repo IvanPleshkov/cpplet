@@ -10,7 +10,7 @@
 #include "compare"
 #include "stdexcept"
 #include "type_traits"
-#include "ranges"
+#include "__range_access"
 #include "new"
 
 namespace std {

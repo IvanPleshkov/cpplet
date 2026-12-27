@@ -6,7 +6,7 @@
 #include "cstddef"
 #include "cstdint"
 #include "compare"
-#include "functional"
+#include "__function_objects"
 
 namespace std {
 

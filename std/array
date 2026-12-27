@@ -10,7 +10,7 @@
 #include "stdexcept"
 #include "compare"
 #include "initializer_list"
-#include "algorithm"
+#include "__algobase"
 
 namespace std {
 

@@ -11,7 +11,8 @@
 #include "exception"
 #include "compare"
 #include "initializer_list"
-#include "functional"
+#include "new"
+#include "__function_objects"
 
 namespace std {
 

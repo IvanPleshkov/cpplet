@@ -9,10 +9,10 @@
 #include "initializer_list"
 #include "compare"
 #include "stdexcept"
-#include "algorithm"
+#include "__algobase"
 #include "type_traits"
 #include "__memory_resource"
-#include "ranges"
+#include "__range_access"
 
 namespace std {
 

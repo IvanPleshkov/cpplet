@@ -1,0 +1,274 @@
+#pragma once
+
+// The part of <algorithm> that <vector> brings: what its own functions call, and the simple algorithms that a program
+// gets without <algorithm> from the other libraries, too (`std::max`, `std::copy`, `std::equal`). The whole of
+// <algorithm> is four thousand lines.
+
+#include "iterator"
+#include "utility"
+#include "initializer_list"
+#include "compare"
+#include "type_traits"
+#include "__function_objects"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/algorithm/min
+template<class T> constexpr const T& min(const T& a, const T& b) { return b < a ? b : a; }
+template<class T, class Compare> constexpr const T& min(const T& a, const T& b, Compare comp) { return comp(b, a) ? b : a; }
+template<class T> constexpr T min(initializer_list<T> il) {
+    auto it = il.begin();
+    T m = *it;
+    ++it;
+    for (; it != il.end(); ++it) if (*it < m) m = *it;
+    return m;
+}
+template<class T, class Compare> constexpr T min(initializer_list<T> il, Compare comp) {
+    auto it = il.begin();
+    T m = *it;
+    ++it;
+    for (; it != il.end(); ++it) if (comp(*it, m)) m = *it;
+    return m;
+}
+// https://en.cppreference.com/w/cpp/algorithm/max
+template<class T> constexpr const T& max(const T& a, const T& b) { return a < b ? b : a; }
+template<class T, class Compare> constexpr const T& max(const T& a, const T& b, Compare comp) { return comp(a, b) ? b : a; }
+template<class T> constexpr T max(initializer_list<T> il) {
+    auto it = il.begin();
+    T m = *it;
+    ++it;
+    for (; it != il.end(); ++it) if (m < *it) m = *it;
+    return m;
+}
+template<class T, class Compare> constexpr T max(initializer_list<T> il, Compare comp) {
+    auto it = il.begin();
+    T m = *it;
+    ++it;
+    for (; it != il.end(); ++it) if (comp(m, *it)) m = *it;
+    return m;
+}
+// https://en.cppreference.com/w/cpp/algorithm/mismatch
+template<class InputIt1, class InputIt2> constexpr pair<InputIt1, InputIt2> mismatch(InputIt1 first1, InputIt1 last1, InputIt2 first2) {
+    while (first1 != last1 && *first1 == *first2) {
+        ++first1;
+        ++first2;
+    }
+    return pair<InputIt1, InputIt2>(first1, first2);
+}
+template<class InputIt1, class InputIt2, class BinaryPredicate>
+constexpr pair<InputIt1, InputIt2> mismatch(InputIt1 first1, InputIt1 last1, InputIt2 first2, BinaryPredicate p) {
+    while (first1 != last1 && p(*first1, *first2)) { ++first1; ++first2; }
+    return pair<InputIt1, InputIt2>{first1, first2};
+}
+template<class InputIt1, class InputIt2> constexpr pair<InputIt1, InputIt2> mismatch(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2) {
+    while (first1 != last1 && first2 != last2 && *first1 == *first2) {
+        ++first1;
+        ++first2;
+    }
+    return pair<InputIt1, InputIt2>(first1, first2);
+}
+template<class InputIt1, class InputIt2, class BinaryPredicate>
+constexpr pair<InputIt1, InputIt2> mismatch(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2, BinaryPredicate p) {
+    while (first1 != last1 && first2 != last2 && p(*first1, *first2)) { ++first1; ++first2; }
+    return pair<InputIt1, InputIt2>{first1, first2};
+}
+// https://en.cppreference.com/w/cpp/algorithm/equal
+template<class InputIt1, class InputIt2> constexpr bool equal(InputIt1 first1, InputIt1 last1, InputIt2 first2) {
+    while (first1 != last1) {
+        if (!(*first1 == *first2)) return false;
+        ++first1;
+        ++first2;
+    }
+    return true;
+}
+template<class InputIt1, class InputIt2, class BinaryPredicate> constexpr bool equal(InputIt1 first1, InputIt1 last1, InputIt2 first2, BinaryPredicate p) {
+    while (first1 != last1) {
+        if (!p(*first1, *first2)) return false;
+        ++first1;
+        ++first2;
+    }
+    return true;
+}
+template<class InputIt1, class InputIt2> constexpr bool equal(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2) {
+    while (first1 != last1 && first2 != last2) {
+        if (!(*first1 == *first2)) return false;
+        ++first1;
+        ++first2;
+    }
+    return first1 == last1 && first2 == last2;
+}
+template<class InputIt1, class InputIt2, class BinaryPredicate> constexpr bool equal(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2, BinaryPredicate p) {
+    while (first1 != last1 && first2 != last2) {
+        if (!p(*first1, *first2)) return false;
+        ++first1;
+        ++first2;
+    }
+    return first1 == last1 && first2 == last2;
+}
+// https://en.cppreference.com/w/cpp/algorithm/copy
+template<class InputIt, class OutputIt> constexpr OutputIt copy(InputIt first, InputIt last, OutputIt d_first) {
+    while (first != last) {
+        *d_first = *first;
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
+// https://en.cppreference.com/w/cpp/algorithm/copy_backward
+// Copy elements in reverse, writing the last input to `d_last - 1`,
+// next-to-last to `d_last - 2`, and so on. Returns the new past-the-
+// beginning iterator (`d_last - (last - first)`).
+template<class BidirIt1, class BidirIt2> constexpr BidirIt2 copy_backward(BidirIt1 first, BidirIt1 last, BidirIt2 d_last) {
+    while (first != last) {
+        --last;
+        --d_last;
+        *d_last = *last;
+    }
+    return d_last;
+}
+// https://en.cppreference.com/w/cpp/algorithm/move
+// Moves elements via `std::move` (xvalue cast) — for trivial types
+// equivalent to `copy`.
+template<class InputIt, class OutputIt> constexpr OutputIt move(InputIt first, InputIt last, OutputIt d_first) {
+    using V = typename iterator_traits<InputIt>::value_type;
+    while (first != last) {
+        *d_first = static_cast<V&&>(*first);
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
+// https://en.cppreference.com/w/cpp/algorithm/move_backward
+template<class BidirIt1, class BidirIt2> constexpr BidirIt2 move_backward(BidirIt1 first, BidirIt1 last, BidirIt2 d_last) {
+    using V = typename iterator_traits<BidirIt1>::value_type;
+    while (first != last) {
+        --last;
+        --d_last;
+        *d_last = static_cast<V&&>(*last);
+    }
+    return d_last;
+}
+// https://en.cppreference.com/w/cpp/algorithm/fill
+template<class ForwardIt, class T> constexpr void fill(ForwardIt first, ForwardIt last, const T& value) {
+    while (first != last) {
+        *first = value;
+        ++first;
+    }
+}
+// https://en.cppreference.com/w/cpp/algorithm/fill_n
+template<class OutputIt, class Size, class T> constexpr OutputIt fill_n(OutputIt first, Size n, const T& value) {
+    for (Size i = 0; i < n; ++i) {
+        *first = value;
+        ++first;
+    }
+    return first;
+}
+// https://en.cppreference.com/w/cpp/algorithm/remove
+// Erase-by-shift: the surviving elements behind the first removed one are
+// moved forward ([alg.remove]/7); returns the new past-the-end iterator.
+template<class ForwardIt, class T> constexpr ForwardIt remove(ForwardIt first, ForwardIt last, const T& value) {
+    while (first != last && !(*first == value)) ++first;
+    if (first == last) return first;
+    ForwardIt write = first;
+    while (++first != last) {
+        if (!(*first == value)) {
+            *write = std::move(*first);
+            ++write;
+        }
+    }
+    return write;
+}
+template<class ForwardIt, class UnaryPredicate>
+constexpr ForwardIt remove_if(ForwardIt first, ForwardIt last, UnaryPredicate p) {
+    while (first != last && !p(*first)) ++first;
+    if (first == last) return first;
+    ForwardIt write = first;
+    while (++first != last) {
+        if (!p(*first)) {
+            *write = std::move(*first);
+            ++write;
+        }
+    }
+    return write;
+}
+// The elements change places; `*a` may be a proxy (`vector<bool>`).
+template<class It1, class It2>
+constexpr void __swap_elements(It1 a, It2 b) {
+    typename iterator_traits<It1>::value_type tmp = std::move(*a);
+    *a = std::move(*b);
+    *b = std::move(tmp);
+}
+// https://en.cppreference.com/w/cpp/algorithm/iter_swap
+template<class ForwardIt1, class ForwardIt2>
+constexpr void iter_swap(ForwardIt1 a, ForwardIt2 b) {
+    using T1 = typename iterator_traits<ForwardIt1>::reference;
+    using T2 = typename iterator_traits<ForwardIt2>::reference;
+    // `swap(*a, *b)`, which there need not be where the elements are of two types or behind a proxy.
+    if constexpr (is_lvalue_reference_v<T1> && is_same_v<T1, T2>) {
+        if constexpr (is_scalar_v<remove_reference_t<T1>>) __swap_elements(a, b);
+        else swap(*a, *b);
+    } else if constexpr (requires { swap(*a, *b); }) {
+        swap(*a, *b);
+    } else {
+        __swap_elements(a, b);
+    }
+}
+
+// https://en.cppreference.com/w/cpp/algorithm/swap_ranges
+template<class ForwardIt1, class ForwardIt2>
+constexpr ForwardIt2 swap_ranges(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2) {
+    while (first1 != last1) {
+        std::iter_swap(first1, first2);
+        ++first1;
+        ++first2;
+    }
+    return first2;
+}
+
+// https://en.cppreference.com/w/cpp/algorithm/lexicographical_compare_three_way
+// [alg.three.way]: the result type is `decltype(comp(*first1, *first2))`,
+// a comparison category; the length-based tail answers the
+// `strong_ordering` constants, converted to it. (#1635: this used to
+// return `int` -1 / 0 / 1 because cpplet's built-in `<=>` did; it now
+// yields the category class.)
+template<class InputIt1, class InputIt2, class Cmp>
+constexpr auto lexicographical_compare_three_way(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2, Cmp comp) -> decltype(comp(*first1, *first2)) {
+    while (first1 != last1 && first2 != last2) {
+        auto c = comp(*first1, *first2);
+        if (c != 0) return c;
+        ++first1;
+        ++first2;
+    }
+    if (first1 != last1) return strong_ordering::greater;
+    if (first2 != last2) return strong_ordering::less;
+    return strong_ordering::equal;
+}
+template<class InputIt1, class InputIt2>
+constexpr auto lexicographical_compare_three_way(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2) {
+    return std::lexicographical_compare_three_way(first1, last1, first2, last2, compare_three_way());
+}
+
+// https://en.cppreference.com/w/cpp/algorithm/lexicographical_compare
+template<class InputIt1, class InputIt2>
+constexpr bool lexicographical_compare(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2) {
+    while (first1 != last1 && first2 != last2) {
+        if (*first1 < *first2) return true;
+        if (*first2 < *first1) return false;
+        ++first1;
+        ++first2;
+    }
+    // first range is shorter than (or equal-to-prefix of) second.
+    return first1 == last1 && first2 != last2;
+}
+template<class InputIt1, class InputIt2, class Compare>
+constexpr bool lexicographical_compare(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2, Compare comp) {
+    while (first1 != last1 && first2 != last2) {
+        if (comp(*first1, *first2)) return true;
+        if (comp(*first2, *first1)) return false;
+        ++first1;
+        ++first2;
+    }
+    return first1 == last1 && first2 != last2;
+}
+
+}  // namespace std

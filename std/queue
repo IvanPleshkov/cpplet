@@ -5,10 +5,10 @@
 #include "deque"
 #include "vector"
 #include "list"
-#include "functional"
+#include "__function_objects"
 #include "compare"
 #include "memory"
-#include "algorithm"
+#include "__heap"
 
 namespace std {
 
