@@ -7993,6 +7993,8 @@ struct PickProbe {
     int substitution_fails = 0;
     // Candidates left out because the value of their associated constraints is not known.
     int constraint_undecided = 0;
+    // Those of the viable ones whose associated constraints nobody can judge yet.
+    int viable_on_trust = 0;
     // #2043 r2 — the pick returned "no unique best" because two maximal
     // candidates' conversion vectors cross ([over.match.best]/2).
     bool ambiguous = false;
@@ -11402,6 +11404,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                 ranks.insert(ranks.begin(), o);
                 if (o > 0) r += o;
             }
+            if (probe && constraint_undecided) ++probe->viable_on_trust;
             Candidate c;
             c.decl = d;
             c.rank = r;
@@ -11433,6 +11436,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             // swappable<T>` may ask about the very call that is resolved.
             std::vector<int> ranks;
             bool rank_undecided = false, ambiguous_conversion = false;
+            bool on_trust = false;
             int r = rank_args_vec(*d, args, st, scope, &ranks,
                                    &cached_arg_types, registry, &rank_undecided, &ambiguous_conversion);
             if (r == kRankIncompat && !rank_undecided
@@ -11451,6 +11455,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                                  d->associated_constraints().first()->start_loc.line,
                                  d->associated_constraints().first()->start_loc.column, (int)cr.satisfied);
                 }
+                on_trust = cr.undecided;
                 if (!cr.satisfied) {
                     if (probe) ++(cr.undecided ? probe->constraint_undecided : probe->substitution_fails);
                     if (probe && !cr.undecided
@@ -11470,6 +11475,7 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                 ranks.insert(ranks.begin(), o);
                 if (o > 0) r += o;
             }
+            if (probe && on_trust) ++probe->viable_on_trust;
             Candidate c;
             c.decl = d;
             c.rank = r;
@@ -32706,6 +32712,9 @@ static bool no_function_is_called(SymbolTable& st, const Node& call, const Node&
     }
     bool waiting = false;
     for (const NodePtr& t : arg_types) waiting |= waits && request_associated_classes(*t, st, scope);
+    // Nor is the answer known while the constraints of each function that takes the arguments wait for one:
+    // `auto size() requires requires(D& d) { d.end() - d.begin(); }` where `end()` has no type yet.
+    waiting |= waits && probe.viable > 0 && probe.viable_on_trust == probe.viable;
     if (waiting) {
         *waits = true;
         return false;

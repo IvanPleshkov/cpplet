@@ -1,0 +1,43 @@
+// A requirement with a call of a function declared `auto` has no answer before the body of the
+// function is read. The answer "yes" chose the wrong branch of `if constexpr`, without a word.
+template<class D> concept Minus = requires(D& d) { d.end() - d.end(); };
+template<class D> concept Size = requires(D& d) { d.size(); };
+template<class D> concept Deref = requires(D& d) { *d.end(); };
+template<class D> struct Face {
+    constexpr D& self() { return static_cast<D&>(*this); }
+    constexpr auto size() requires requires(D& d) { d.end() - d.end(); } { return self().end() - self().end(); }
+};
+template<class V> struct Filter : Face<Filter<V>> {   // its end is a class without operators
+    V v;
+    class sentinel {};
+    constexpr auto end() { return sentinel(); }
+};
+template<class V> struct Take : Face<Take<V>> {       // its end is a pointer
+    V v[2];
+    constexpr auto end() { return v + 2; }
+};
+template<class V> struct Either : Face<Either<V>> {
+    V v[2];
+    class sentinel {};
+    constexpr auto end() {
+        if constexpr (sizeof(V) == 1) return v + 2;
+        else return sentinel();
+    }
+};
+template<class B> constexpr int minus() { if constexpr (Minus<B>) return 1; else return 2; }
+template<class B> constexpr int size() { if constexpr (Size<B>) return 1; else return 2; }
+template<class B> constexpr int deref() { if constexpr (Deref<B>) return 1; else return 2; }
+static_assert(minus<Filter<int>>() == 2 && minus<Take<int>>() == 1);
+static_assert(size<Filter<int>>() == 2 && size<Take<int>>() == 1);
+static_assert(deref<Filter<int>>() == 2 && deref<Take<int>>() == 1);
+static_assert(minus<Either<int>>() == 2 && minus<Either<char>>() == 1);
+static_assert(size<Either<int>>() == 2 && size<Either<char>>() == 1);
+template<class T> int pick(T&) requires Size<T> { return 1; }
+template<class T> int pick(T&) { return 2; }
+int main() {
+    Filter<long> f{};
+    Take<long> t{};
+    if (pick(f) != 2) return 50;
+    if (pick(t) != 1) return 51;
+    return t.size() == 0 ? 42 : 52;
+}

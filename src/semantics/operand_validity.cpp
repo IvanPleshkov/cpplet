@@ -594,6 +594,16 @@ private:
         return (from.is_const && !to.is_const) || (from.is_volatile && !to.is_volatile);
     }
 
+    // `x.end()` of a function declared `auto end()`: nobody has read its body yet.
+    static bool return_type_not_known_yet(const Node& call, const Node& type) {
+        if (call.kind != NodeKind::CallExpr || call.children.empty() || !call.children[0]
+            || ast_helpers::is_auto_builtin(*call.children[0])) return false;
+        const Node* t = &type;
+        while ((t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType) && !t->children.empty() && t->children[0])
+            t = t->children[0].get();
+        return ast_helpers::is_auto_builtin(*t) || ast_helpers::is_decltype_auto(*t);
+    }
+
     Operand operand(const Node& e) {
         Operand out;
         const Node& bare = *ast_helpers::peel_parens(&e);
@@ -617,6 +627,7 @@ private:
             out.type = probed_operand_type(e, st_, scope_, &out.prvalue);
         }
         if (out.type) {
+            if (return_type_not_known_yet(bare, *out.type)) waits_ = true;
             out.view = view(*out.type);
         } else if (bare.kind == NodeKind::NameRef || bare.kind == NodeKind::QualifiedName) {
             out.function_set = names_no_one_function(bare);
@@ -1352,6 +1363,7 @@ private:
         UnevaluatedOperandScope unevaluated(scope_);
         NodePtr type = infer_operand_type(e, st_, scope_, registry_);
         if (!type || tree_has_dependent_name_ref(*type)) return {};
+        if (return_type_not_known_yet(*ast_helpers::peel_parens(&e), *type)) waits_ = true;
         kept_.push_back(std::move(type));
         TypeView out = view(*kept_.back());
         // Which of the conversion functions can be called.
