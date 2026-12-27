@@ -1,0 +1,41 @@
+// `auto(x)` of a reference is a value of its own ([expr.type.conv]/1): as an
+// argument for a `const T&` it is a temporary, and it does not follow `x`.
+struct Text {
+    char s[8] = {};
+    int copies = 0;
+    Text(const char* p) { int i = 0; for (; p[i] && i < 7; ++i) s[i] = p[i]; s[i] = 0; }
+    Text(const Text& o) : copies(o.copies + 1) { for (int i = 0; i < 8; ++i) s[i] = o.s[i]; }
+};
+template <typename T, typename U> int erase(T* a, int n, const U& value) {
+    int kept = 0;
+    for (int i = 0; i < n; ++i)
+        if (!(a[i] == value)) a[kept++] = a[i];
+    return kept;
+}
+int drop_all(int* a, int n, const int& x) { return erase(a, n, auto(x)); }
+int drop_brace(int* a, int n, int& x) { return erase(a, n, auto{x}); }
+template <typename T> int copies_of(const T& t) { return t.copies; }
+template <typename T> const T& same(const T& t) { return t; }
+int length(const char* const& p) { int n = 0; while (p[n]) ++n; return n; }
+
+int main() {
+    int a[5] = {3, 1, 3, 2, 3};
+    if (drop_all(a, 5, a[0]) != 2 || a[0] != 1 || a[1] != 2) return 50;
+    int b[5] = {3, 1, 3, 2, 3};
+    if (drop_brace(b, 5, b[2]) != 2 || b[1] != 2) return 51;
+    const Text t("abc");
+    const Text& r = t;
+    if (copies_of(auto(r)) != 1 || copies_of(r) != 0) return 52;
+    int k = 5;
+    int& kr = k;
+    const int& kept = auto(kr);
+    k = 6;
+    if (kept != 5 || same(auto(kr)) != 6 || &kept == &k) return 53;
+    char word[] = "four";
+    char (&w)[5] = word;
+    if (length(auto(w)) != 4) return 54;
+    double d = 1.5;
+    double&& dr = static_cast<double&&>(d);
+    auto twice = [](const auto& v) { return v + v; };
+    return twice(auto(dr)) == 3.0 ? 42 : 55;
+}
