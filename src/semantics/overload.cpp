@@ -14493,12 +14493,18 @@ bool of_the_c_library(const Declaration* d) {
 // functions of the C library have C linkage): the program's definition is the one that is
 // called. A declaration of the program alone leaves the library's.
 void drop_replaced_c_functions(std::vector<const Declaration*>& functions) {
-    if (functions.size() < 2) return;
+    if (functions.size() < 2 || std::none_of(functions.begin(), functions.end(), of_the_c_library)) return;
+    // `bool exit = false;`, `struct div { ... };`: the name may be there only because a header of std/
+    // includes <cstdlib> for its own use.
+    if (std::any_of(functions.begin(), functions.end(), [](const Declaration* d) {
+            return d && d->kind != DeclKind::Function && d->owning_scope && d->owning_scope->kind == ScopeKind::Global; })) {
+        functions.erase(std::remove_if(functions.begin(), functions.end(), of_the_c_library), functions.end());
+        return;
+    }
     const auto of_the_program = [](const Declaration* d) {
         return d && !d->is_template && d->owning_scope && d->owning_scope->kind == ScopeKind::Global;
     };
-    if (std::none_of(functions.begin(), functions.end(), of_the_c_library)
-        || std::none_of(functions.begin(), functions.end(), of_the_program)) return;
+    if (std::none_of(functions.begin(), functions.end(), of_the_program)) return;
     const auto same = [](const Declaration* own, const Declaration* library) {
         return function_param_lists_equal(own, library, own->owning_scope->target_info, /*returns_too=*/false);
     };

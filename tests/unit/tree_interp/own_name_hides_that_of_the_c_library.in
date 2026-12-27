@@ -1,0 +1,35 @@
+// A header of std/ may include another one for its own use, <vector> the functions of <cstdlib>. A
+// program that never asked for them may use their names for a variable, a class, an enumerator or a
+// namespace of its own. (With the function declared in the global namespace itself g++ refuses this;
+// there the program's headers would not have brought it.)
+namespace std {
+namespace __c {
+inline void exit(int) {}
+inline int div(int a, int b) { return a / b; }
+inline double log(double x) { return x; }
+inline int rand() { return 4; }
+inline double floor(double x) { return x; }
+}
+using __c::exit; using __c::div; using __c::log; using __c::rand; using __c::floor;
+}
+using std::exit; using std::div; using std::__c::log; using std::rand; using std::__c::floor;
+
+bool exit = false;
+struct div { int value; div(int v) : value(v) {} int operator()(int x) const { return x + value; } };
+namespace log { int level(int x) { return x + 1; } }
+enum Op { rand, other };
+template <class T> struct floor { T value; };
+
+int main() {
+    exit = true;
+    if (!exit) return 50;
+    div d(3);
+    if (d.value != 3 || d(4) != 7 || div(5).value != 5) return 51;
+    if (log::level(1) != 2) return 52;
+    Op o = rand;
+    switch (o) { case rand: break; case other: return 53; }
+    floor<int> f{6};
+    if (f.value != 6) return 54;
+    if (std::div(7, 2) != 3 || std::log(2.0) != 2 || std::rand() != 4 || std::floor(1.5) != 1.5) return 55;
+    return 42;
+}
