@@ -1,0 +1,19 @@
+// [fs.filesystem.error.members]: `what()` holds the text, the message of the
+// code and the paths, in the shape libstdc++ gives them.
+#include <filesystem>
+#include <string>
+#include <system_error>
+int main() {
+    using namespace std;
+    error_code ec = make_error_code(errc::no_such_file_or_directory);
+    if (string(filesystem::filesystem_error("look", ec).what()) != "filesystem error: look: No such file or directory") return 50;
+    if (string(filesystem::filesystem_error("look", "a/b", ec).what()) != "filesystem error: look: No such file or directory [a/b]") return 51;
+    if (string(filesystem::filesystem_error("move", "a", "b c", ec).what()) != "filesystem error: move: No such file or directory [a] [b c]") return 52;
+    try { throw filesystem::filesystem_error("look", "a", ec); } catch (const system_error& e) {
+        if (string(e.what()).find("[a]") == string::npos || e.code() != ec) return 53;
+    }
+    try { filesystem::file_size("/no/such/file"); return 54; } catch (const filesystem::filesystem_error& e) {
+        if (string(e.what()).find("No such file or directory [/no/such/file]") == string::npos) return 55;
+    }
+    return 42;
+}

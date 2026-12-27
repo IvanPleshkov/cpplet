@@ -1,0 +1,59 @@
+// [except.nested]: `throw_with_nested` keeps the exception being handled inside
+// the one it throws; `rethrow_if_nested` throws it again.
+#include <exception>
+#include <stdexcept>
+#include <string>
+struct plain { int v; };
+struct last_word final { int v; };
+struct own : std::exception, std::nested_exception { int v = 5; };
+struct twice_a : std::nested_exception {};
+struct twice_b : std::nested_exception {};
+struct twice : twice_a, twice_b {};
+void inner() { throw std::out_of_range("inner"); }
+void middle() {
+    try { inner(); } catch (...) { std::throw_with_nested(std::runtime_error("middle")); }
+}
+void outer() {
+    try { middle(); } catch (...) { std::throw_with_nested(std::logic_error("outer")); }
+}
+std::string chain(const std::exception& e) {
+    std::string s = e.what();
+    try { std::rethrow_if_nested(e); } catch (const std::exception& n) { s += " <- " + chain(n); }
+    return s;
+}
+int main() {
+    try { outer(); return 50; } catch (const std::exception& e) {
+        if (chain(e) != "outer <- middle <- inner") return 51;
+    }
+    // still the type that was given, and a nested_exception too
+    try { middle(); return 52; } catch (const std::nested_exception& e) {
+        if (e.nested_ptr() == nullptr) return 53;
+        try { e.rethrow_nested(); return 54; } catch (const std::out_of_range& o) {
+            if (std::string(o.what()) != "inner") return 55;
+        }
+    }
+    // outside of a handler nothing is kept, and nothing is thrown again
+    try { std::throw_with_nested(plain{7}); return 56; } catch (const plain& p) {
+        if (p.v != 7) return 57;
+        const std::nested_exception* n = nullptr;
+        try { throw; } catch (const std::nested_exception& e) { n = &e; }
+        if (n == nullptr || n->nested_ptr() != nullptr) return 58;
+    }
+    // a final class, a type that has a nested_exception already and one that is
+    // no class are thrown as they are
+    try { std::throw_with_nested(last_word{8}); return 59; } catch (last_word& w) { if (w.v != 8) return 60; }
+    try { std::throw_with_nested(9); return 61; } catch (int i) { if (i != 9) return 62; }
+    try { std::throw_with_nested("text"); return 63; } catch (const char* s) { if (std::string(s) != "text") return 64; }
+    try { own o; std::throw_with_nested(o); return 65; } catch (const own& o) { if (o.v != 5) return 66; }
+    // no effect: not polymorphic, no nested exception, an ambiguous base
+    std::rethrow_if_nested(3);
+    std::rethrow_if_nested(plain{1});
+    std::rethrow_if_nested(std::runtime_error("x"));
+    std::rethrow_if_nested(twice());
+    // a copy of the exception keeps the same nested one
+    try { middle(); } catch (std::nested_exception e) {
+        std::nested_exception f = e;
+        if (f.nested_ptr() != e.nested_ptr() || !f.nested_ptr()) return 67;
+    }
+    return 42;
+}

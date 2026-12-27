@@ -503,10 +503,19 @@ private:
 // https://en.cppreference.com/w/cpp/filesystem/filesystem_error
 class filesystem_error : public system_error {
     path path1_, path2_;
+    string what_;
 public:
-    filesystem_error(const string& msg, error_code ec) : system_error(ec, msg) {}
-    filesystem_error(const string& msg, const path& p1, error_code ec) : system_error(ec, msg), path1_(p1) {}
-    filesystem_error(const string& msg, const path& p1, const path& p2, error_code ec) : system_error(ec, msg), path1_(p1), path2_(p2) {}
+    // `what()` in the shape of libstdc++: `filesystem error: remove: No such
+    // file or directory [a] [b]`.
+    filesystem_error(const string& msg, error_code ec)
+        : system_error(ec, msg), what_(string("filesystem error: ") + system_error::what()) {}
+    filesystem_error(const string& msg, const path& p1, error_code ec)
+        : system_error(ec, msg), path1_(p1),
+          what_(string("filesystem error: ") + system_error::what() + " [" + p1.string() + "]") {}
+    filesystem_error(const string& msg, const path& p1, const path& p2, error_code ec)
+        : system_error(ec, msg), path1_(p1), path2_(p2),
+          what_(string("filesystem error: ") + system_error::what() + " [" + p1.string() + "] [" + p2.string() + "]") {}
+    const char* what() const noexcept override { return what_.c_str(); }
     const path& path1() const noexcept { return path1_; }
     const path& path2() const noexcept { return path2_; }
 };

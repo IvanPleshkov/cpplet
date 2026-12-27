@@ -1,0 +1,30 @@
+// [syserr.syserr.members]: `what()` ends in the message of the code; the
+// numbers and the texts are those of Linux and glibc.
+#include <cerrno>
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <system_error>
+#include <unordered_set>
+using namespace std;
+int main() {
+    if (string(system_error(make_error_code(errc::invalid_argument), "open").what()) != "open: Invalid argument") return 50;
+    if (string(system_error(ENOENT, generic_category(), string("f")).what()) != "f: No such file or directory") return 51;
+    if (string(system_error(error_code(EACCES, system_category())).what()) != "Permission denied") return 52;
+    if (string(system_error(EAGAIN, generic_category()).what()) != "Resource temporarily unavailable") return 53;
+    if (make_error_code(errc::directory_not_empty).message() != "Directory not empty") return 54;
+    if (generic_category().message(0) != "Success") return 55;
+    if (EAGAIN != 11 || EWOULDBLOCK != EAGAIN || ENAMETOOLONG != 36 || ELOOP != 40 || ENOTSUP != 95) return 56;
+    if (EINPROGRESS != 115 || EDEADLK != 35 || ENOTRECOVERABLE != 131 || EOVERFLOW != 75) return 57;
+    if (string(strerror(EHWPOISON)) != "Memory page has hardware error") return 58;
+    if (string(strerror(41)) != "Unknown error 41" || string(strerror(134)) != "Unknown error 134") return 59;
+    if (string(strerror(-5)) != "Unknown error -5" || string(strerror(ERANGE)) != "Numerical result out of range") return 60;
+    error_code a(1, generic_category()), b(2, generic_category()), c(1, system_category());
+    if (!(a < b) || a == b || (a <=> a) != 0 || (a < c) == (c < a)) return 61;
+    if (hash<error_code>()(a) != hash<error_code>()(error_code(1, generic_category()))) return 62;
+    if (hash<error_code>()(a) == hash<error_code>()(b)) return 63;
+    if (!(error_condition(1, generic_category()) < error_condition(2, generic_category()))) return 64;
+    unordered_set<error_code> s{a, b, c, a};
+    if (s.size() != 3) return 65;
+    return 42;
+}

@@ -3,6 +3,7 @@
 // https://en.cppreference.com/w/cpp/header/exception
 
 #include "cstddef"
+#include "type_traits"
 
 namespace std {
 
@@ -22,19 +23,6 @@ class bad_exception : public exception {
 public:
     bad_exception() noexcept {}
     const char* what() const noexcept override { return "bad_exception"; }
-};
-
-// https://en.cppreference.com/w/cpp/error/nested_exception
-class nested_exception {
-public:
-    nested_exception() noexcept = default;
-    nested_exception(const nested_exception&) noexcept = default;
-    nested_exception& operator=(const nested_exception&) noexcept = default;
-    virtual ~nested_exception() = default;
-    // https://en.cppreference.com/w/cpp/error/nested_exception/rethrow_nested
-    [[noreturn]] void rethrow_nested() const { throw 0; }
-    // https://en.cppreference.com/w/cpp/error/nested_exception/nested_ptr
-    void* nested_ptr() const noexcept { throw 0; }
 };
 
 // Interpreter primitives backing the exception-propagation library.
@@ -169,9 +157,50 @@ template<class E> exception_ptr make_exception_ptr(E e) noexcept {
     }
 }
 
+// https://en.cppreference.com/w/cpp/error/nested_exception
+// [except.nested] — keeps the exception being handled when it is built.
+class nested_exception {
+    exception_ptr __p;
+public:
+    nested_exception() noexcept : __p(current_exception()) {}
+    nested_exception(const nested_exception&) noexcept = default;
+    nested_exception& operator=(const nested_exception&) noexcept = default;
+    virtual ~nested_exception() = default;
+    // https://en.cppreference.com/w/cpp/error/nested_exception/rethrow_nested
+    [[noreturn]] void rethrow_nested() const {
+        if (!__p) terminate();
+        rethrow_exception(__p);
+    }
+    // https://en.cppreference.com/w/cpp/error/nested_exception/nested_ptr
+    exception_ptr nested_ptr() const noexcept { return __p; }
+};
+
+// What `throw_with_nested` throws for a class type. The `int` keeps the
+// constructor from standing in for the copy constructor.
+template<class U>
+struct __with_nested : public U, public nested_exception {
+    template<class T>
+    __with_nested(int, T&& t) : U(static_cast<T&&>(t)) {}
+};
+
 // https://en.cppreference.com/w/cpp/error/throw_with_nested
-template<class T> [[noreturn]] void throw_with_nested(T&& t) { throw 0; }
+// [except.nested]/6-7
+template<class T> [[noreturn]] void throw_with_nested(T&& t) {
+    using U = decay_t<T>;
+    if constexpr (is_class_v<U> && !is_final_v<U> && !is_base_of_v<nested_exception, U>)
+        throw __with_nested<U>(0, static_cast<T&&>(t));
+    else
+        throw static_cast<T&&>(t);
+}
 // https://en.cppreference.com/w/cpp/error/rethrow_if_nested
-template<class E> void rethrow_if_nested(const E& e) { throw 0; }
+// [except.nested]/9 — nothing happens when `E` is not polymorphic, or has
+// `nested_exception` as an ambiguous or inaccessible base.
+template<class E> void rethrow_if_nested(const E& e) {
+    if constexpr (is_polymorphic_v<E> &&
+                  (!is_base_of_v<nested_exception, E> || is_convertible_v<const E*, const nested_exception*>)) {
+        if (const nested_exception* p = dynamic_cast<const nested_exception*>(__builtin_addressof(e)))
+            p->rethrow_nested();
+    }
+}
 
 }  // namespace std
