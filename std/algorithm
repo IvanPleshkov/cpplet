@@ -3013,8 +3013,15 @@ inline constexpr __fold_left_first_with_iter_fn fold_left_first_with_iter{};
 // <numeric> and <algorithm>.
 struct __swap_ranges_fn {
     template<class It1, class S1, class It2, class S2>
-    constexpr It2 operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
-        return std::swap_ranges(f1, l1, f2);
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr swap_ranges_result<It1, It2> operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
+        for (; !(f1 == l1) && !(f2 == l2); ++f1, ++f2) std::iter_swap(f1, f2);
+        return {std::move(f1), std::move(f2)};
+    }
+    template<class R1, class R2>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr auto operator()(R1&& r1, R2&& r2) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2));
     }
 };
 struct __lexicographical_compare_three_way_fn {
@@ -3023,10 +3030,34 @@ struct __lexicographical_compare_three_way_fn {
         return std::lexicographical_compare_three_way(f1, l1, f2, l2);
     }
 };
+// The two projections differ in general, so the heap in the destination is
+// ordered by `p2` and an element of the source is compared with its top.
 struct __partial_sort_copy_fn {
-    template<class It1, class S1, class It2, class S2>
-    constexpr It2 operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
-        return std::partial_sort_copy(f1, l1, f2, l2);
+    template<class It1, class S1, class It2, class S2, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr partial_sort_copy_result<It1, It2> operator()(It1 f1, S1 l1, It2 f2, S2 l2, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        It2 out = f2;
+        for (; !(f1 == l1) && !(out == l2); ++f1, ++out) *out = *f1;
+        if (out == f2) {
+            while (!(f1 == l1)) ++f1;
+            return {std::move(f1), std::move(out)};
+        }
+        auto by = __cpo_comp(comp, p2);
+        std::make_heap(f2, out, by);
+        using D = iter_difference_t<It2>;
+        const D size = out - f2;
+        for (; !(f1 == l1); ++f1) {
+            if (!std::invoke(comp, std::invoke(p1, *f1), std::invoke(p2, *f2))) continue;
+            *f2 = *f1;
+            __heap_sift_down(f2, D(0), size, by);
+        }
+        std::sort_heap(f2, out, by);
+        return {std::move(f1), std::move(out)};
+    }
+    template<class R1, class R2, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr auto operator()(R1&& r1, R2&& r2, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), comp, p1, p2);
     }
 };
 inline constexpr __swap_ranges_fn swap_ranges{};

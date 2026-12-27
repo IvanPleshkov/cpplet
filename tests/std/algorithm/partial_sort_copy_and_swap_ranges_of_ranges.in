@@ -1,0 +1,34 @@
+// ranges::partial_sort_copy and ranges::swap_ranges of two ranges, with a comparator and with
+// projections ([partial.sort.copy], [alg.swap]); the results name both positions.
+#include <algorithm>
+#include <functional>
+#include <list>
+#include <string>
+#include <vector>
+struct Row { std::string name; int score; };
+int main() {
+    std::vector<int> v{5, 1, 4, 2, 3};
+    std::vector<int> out(3);
+    auto r = std::ranges::partial_sort_copy(v, out);
+    if (out != std::vector<int>{1, 2, 3} || r.in != v.end() || r.out != out.end()) return 50;
+    std::ranges::partial_sort_copy(v, out, std::greater<>{});
+    if (out != std::vector<int>{5, 4, 3}) return 51;
+    std::list<Row> rows{{"a", 3}, {"b", 9}, {"c", 7}};
+    std::vector<Row> best(2);
+    std::ranges::partial_sort_copy(rows, best, std::ranges::greater{}, &Row::score, &Row::score);
+    if (best[0].name != "b" || best[1].name != "c") return 52;
+    std::vector<int> big(8, -1);
+    auto q = std::ranges::partial_sort_copy(v.begin(), v.end(), big.begin(), big.end());
+    if (q.out - big.begin() != 5 || big[4] != 5 || big[5] != -1) return 53;
+    int a[4]{4, 3, 2, 1}, b[2]{};
+    std::ranges::partial_sort_copy(a, b);
+    if (b[0] != 1 || b[1] != 2) return 54;
+    std::vector<std::string> x{"p", "q", "r"}, y{"1", "2"};
+    auto s = std::ranges::swap_ranges(x, y);
+    if (x[0] != "1" || x[1] != "2" || x[2] != "r" || y[1] != "q" || s.in1 - x.begin() != 2 || s.in2 != y.end()) return 55;
+    std::ranges::swap_ranges(x.begin(), x.begin() + 1, x.begin() + 1, x.end());
+    if (x[0] != "2" || x[1] != "1") return 56;
+    std::vector<int> none;
+    if (std::ranges::partial_sort_copy(v, none).in != v.end()) return 57;
+    return 42;
+}
