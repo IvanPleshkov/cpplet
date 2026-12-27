@@ -25,8 +25,10 @@
 // and the wholesale mask are both useless).
 struct PositionDispatch {
     // Sized by `kNodeKindSlots` (parser/ast.h), NOT by a literal —
-    // these rows and the enum have to grow together (#1064).
-    std::array<std::uint8_t, kNodeKindSlots> kind_accept{};
+    // these rows and the enum have to grow together (#1064). A row has a
+    // slot for every byte, so that a tombstone (0xFF) reads as refused.
+    static_assert(kNodeKindSlots <= 256);
+    std::array<std::uint8_t, 256> kind_accept{};
     std::array<std::uint64_t, kNodeKindMaskWords> kind_mask{};
     std::array<std::uint8_t, 128> punct_accept{};
     std::array<std::uint64_t, 2>  punct_mask{};

@@ -514,6 +514,15 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
             }
         }
         while (i < scan_end) {
+            // Most children of a wide block are nothing the rule starts
+            // with: pass over them by their kind bytes alone.
+            if (!use_pos_jump && !accept_row[kinds[i]]) {
+                const std::size_t from = i;
+                do ++i; while (i < scan_end && !accept_row[kinds[i]]);
+                inner_iters += i - from;
+                per_rule_iters[ri] += i - from;
+                continue;
+            }
             ++inner_iters;
             ++per_rule_iters[ri];
             // Fast-path: jump from one positions_[K] entry to the next
