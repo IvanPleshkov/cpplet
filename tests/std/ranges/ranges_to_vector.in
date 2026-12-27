@@ -1,0 +1,13 @@
+// `ranges::to` makes a vector of the elements of a view, by name or by template.
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{3, 1, 2};
+    const auto odd = v | std::views::filter([](int x) { return x % 2 != 0; }) | std::ranges::to<std::vector<long>>();
+    if (odd != std::vector<long>{3, 1}) return 50;
+    const auto twice = std::ranges::to<std::vector>(v | std::views::transform([](int x) { return x * 2L; }));
+    static_assert(std::is_same_v<decltype(twice), const std::vector<long>>);
+    if (twice != std::vector<long>{6, 2, 4}) return 51;
+    return 42;
+}

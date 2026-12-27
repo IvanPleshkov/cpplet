@@ -623,8 +623,8 @@ private:
 
 template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 vector(InputIt, InputIt, Allocator = Allocator()) -> vector<typename iterator_traits<InputIt>::value_type, Allocator>;
-template<class R, class Allocator = allocator<typename R::value_type>>
-vector(from_range_t, R&&, Allocator = Allocator()) -> vector<typename R::value_type, Allocator>;
+template<class R, class Allocator = allocator<iter_value_t<decltype(ranges::begin(declval<R&>()))>>>
+vector(from_range_t, R&&, Allocator = Allocator()) -> vector<iter_value_t<decltype(ranges::begin(declval<R&>()))>, Allocator>;
 
 // https://en.cppreference.com/w/cpp/container/vector/operator_cmp
 template<class T, class Allocator>

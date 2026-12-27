@@ -1,0 +1,11 @@
+// `ranges::to<vector<string>>` of a range of ranges: each element is made by `to` as well.
+#include <ranges>
+#include <string>
+#include <vector>
+
+int main() {
+    const std::string line = "to be or";
+    const auto words = line | std::views::split(' ') | std::ranges::to<std::vector<std::string>>();
+    if (words.size() != 3 || words[0] != "to" || words[1] != "be" || words[2] != "or") return 50;
+    return 42;
+}

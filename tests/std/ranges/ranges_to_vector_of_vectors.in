@@ -1,0 +1,10 @@
+// `ranges::to<vector<vector<int>>>` of the chunks of a vector: each of them is made by `to` as well.
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{3, 1, 2};
+    const auto two = v | std::views::chunk(2) | std::ranges::to<std::vector<std::vector<int>>>();
+    if (two.size() != 2 || two[0] != std::vector<int>{3, 1} || two[1] != std::vector<int>{2}) return 50;
+    return 42;
+}

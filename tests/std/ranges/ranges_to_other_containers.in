@@ -1,0 +1,17 @@
+// `ranges::to` makes a set, a list and a string: from the range, from its iterators, or element by element.
+#include <list>
+#include <ranges>
+#include <set>
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<int> v{3, 1, 2};
+    const auto s = v | std::ranges::to<std::set<int>>();
+    if (s.size() != 3 || *s.begin() != 1) return 50;
+    const auto l = std::ranges::to<std::list>(v);
+    if (l.size() != 3 || l.front() != 3 || l.back() != 2) return 51;
+    const auto text = std::views::iota('a', 'f') | std::ranges::to<std::string>();
+    if (text != "abcde") return 52;
+    return 42;
+}

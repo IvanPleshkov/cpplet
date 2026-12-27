@@ -2970,12 +2970,85 @@ using namespace views;
 // `throw 0` instead of returning the view.
 
 // https://en.cppreference.com/w/cpp/ranges/to
-template<class R, class T>
-constexpr auto to(R&& r) { throw 0; }
-template<class C, class R, class... Args>
-constexpr C to(R&& r, Args&&... args) { throw 0; }
-template<template<class...> class C, class R, class... Args>
-constexpr auto to(R&& r, Args&&... args) { throw 0; }
+template<class C, class T> constexpr void __append(C& c, T&& t) {
+    if constexpr (requires { c.emplace_back(static_cast<T&&>(t)); }) c.emplace_back(static_cast<T&&>(t));
+    else if constexpr (requires { c.push_back(static_cast<T&&>(t)); }) c.push_back(static_cast<T&&>(t));
+    else if constexpr (requires { c.emplace(c.end(), static_cast<T&&>(t)); }) c.emplace(c.end(), static_cast<T&&>(t));
+    else c.insert(c.end(), static_cast<T&&>(t));
+}
+// Are the elements of `r` made by `ranges::to` as well: `vector<string>` of the parts of a string?
+template<class C, class R> concept __to_nested = input_range<range_value_t<C>> && !convertible_to<range_reference_t<R>, range_value_t<C>>;
+template<class C> struct __to_element;
+// The iterators of `r` are what the constructor of a container takes a pair of.
+template<class R> concept __has_cpp17_iterators = common_range<R>
+    && requires { requires derived_from<typename iterator_traits<iterator_t<R>>::iterator_category, input_iterator_tag>; };
+
+template<class C, input_range R, class... Args> requires (!view<C>)
+constexpr C to(R&& r, Args&&... args) {
+    if constexpr (__to_nested<C, R>)
+        return ranges::to<C>(ref_view(r) | views::transform(__to_element<range_value_t<C>>()), static_cast<Args&&>(args)...);
+    else if constexpr (constructible_from<C, R, Args...>) return C(static_cast<R&&>(r), static_cast<Args&&>(args)...);
+    else if constexpr (constructible_from<C, from_range_t, R, Args...>) return C(from_range, static_cast<R&&>(r), static_cast<Args&&>(args)...);
+    else if constexpr (__has_cpp17_iterators<R> && constructible_from<C, iterator_t<R>, sentinel_t<R>, Args...>)
+        return C(ranges::begin(r), ranges::end(r), static_cast<Args&&>(args)...);
+    else {
+        C c(static_cast<Args&&>(args)...);
+        if constexpr (sized_range<R> && requires { c.reserve(ranges::size(r)); }) c.reserve(static_cast<range_size_t<C>>(ranges::size(r)));
+        for (auto&& x : r) ranges::__append(c, static_cast<decltype(x)&&>(x));
+        return c;
+    }
+}
+template<class C> struct __to_element {
+    template<class T> constexpr C operator()(T&& t) const { return ranges::to<C>(static_cast<T&&>(t)); }
+};
+// `to<vector>(r)`: the arguments of the template are deduced from the range, or from iterators of its elements.
+template<class R> struct __to_iterator {
+    using iterator_category = input_iterator_tag;
+    using value_type = range_value_t<R>;
+    using difference_type = ptrdiff_t;
+    using pointer = add_pointer_t<range_reference_t<R>>;
+    using reference = range_reference_t<R>;
+    reference operator*() const;
+    pointer operator->() const;
+    __to_iterator& operator++();
+    __to_iterator operator++(int);
+    bool operator==(const __to_iterator&) const;
+};
+template<template<class...> class C, input_range R, class... Args>
+constexpr auto to(R&& r, Args&&... args) {
+    if constexpr (requires { C(declval<R>(), declval<Args>()...); })
+        return ranges::to<decltype(C(declval<R>(), declval<Args>()...))>(static_cast<R&&>(r), static_cast<Args&&>(args)...);
+    else if constexpr (requires { C(from_range, declval<R>(), declval<Args>()...); })
+        return ranges::to<decltype(C(from_range, declval<R>(), declval<Args>()...))>(static_cast<R&&>(r), static_cast<Args&&>(args)...);
+    else
+        return ranges::to<decltype(C(declval<__to_iterator<R>>(), declval<__to_iterator<R>>(), declval<Args>()...))>(
+            static_cast<R&&>(r), static_cast<Args&&>(args)...);
+}
+// `r | to<vector<int>>()`, `r | to<vector>()`
+template<class C, class... Args>
+class __to_closure : public range_adaptor_closure<__to_closure<C, Args...>> {
+    [[no_unique_address]] tuple<Args...> args_;
+public:
+    template<class... Ts> constexpr explicit __to_closure(in_place_t, Ts&&... args) : args_(static_cast<Ts&&>(args)...) {}
+    template<class R> constexpr auto operator()(R&& r) const {
+        if constexpr (sizeof...(Args) == 0) return ranges::to<C>(static_cast<R&&>(r));
+        else return std::apply([&](const Args&... args) { return ranges::to<C>(static_cast<R&&>(r), args...); }, args_);
+    }
+};
+template<template<class...> class C, class... Args>
+class __to_deduced_closure : public range_adaptor_closure<__to_deduced_closure<C, Args...>> {
+    [[no_unique_address]] tuple<Args...> args_;
+public:
+    template<class... Ts> constexpr explicit __to_deduced_closure(in_place_t, Ts&&... args) : args_(static_cast<Ts&&>(args)...) {}
+    template<class R> constexpr auto operator()(R&& r) const {
+        if constexpr (sizeof...(Args) == 0) return ranges::to<C>(static_cast<R&&>(r));
+        else return std::apply([&](const Args&... args) { return ranges::to<C>(static_cast<R&&>(r), args...); }, args_);
+    }
+};
+template<class C, class... Args> requires (!view<C>)
+constexpr auto to(Args&&... args) { return __to_closure<C, decay_t<Args>...>(in_place, static_cast<Args&&>(args)...); }
+template<template<class...> class C, class... Args>
+constexpr auto to(Args&&... args) { return __to_deduced_closure<C, decay_t<Args>...>(in_place, static_cast<Args&&>(args)...); }
 
 // https://en.cppreference.com/w/cpp/ranges/dangling
 struct dangling {
