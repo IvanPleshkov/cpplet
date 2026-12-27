@@ -8,6 +8,7 @@
 #include "functional"
 #include "utility"
 #include "memory_resource"
+#include "__node_handle"
 
 namespace std {
 
@@ -76,8 +77,12 @@ constexpr bool operator!=(const __uset_iterator<Key>& a, const __uset_iterator<K
 // Std-departure: drop the `Allocator` template parameter — the
 // 4-template-param shape triggers the picker confusion. Public API
 // stays identical; `allocator_type` typedef is `allocator<Key>`.
+template<class Key, class Hash, class Pred> class unordered_multiset;
+
 template<class Key, class Hash = hash<Key>, class Pred = equal_to<Key>>
 class unordered_set {
+    template<class, class, class> friend class unordered_set;
+    template<class, class, class> friend class unordered_multiset;
     using Node = __uset_node<Key>;
     using Bucket = __uset_bucket<Key>;
 
@@ -123,6 +128,15 @@ class unordered_set {
         _buckets = new_buckets;
         _bcap = new_count;
     }
+    // Takes a node out of the table, with its element.
+    Node* _detach(Node* n) {
+        Node** link = &_buckets[_hash(n->value) % _bcap].head;
+        while (*link && *link != n) link = &(*link)->next;
+        if (*link) *link = n->next;
+        n->next = nullptr;
+        --_size;
+        return n;
+    }
 public:
     using key_type = Key;
     using value_type = Key;
@@ -144,6 +158,8 @@ public:
     using const_iterator = iterator;
     using local_iterator = iterator;
     using const_local_iterator = const_iterator;
+    using node_type = __set_node_handle<Key, Node, allocator_type>;
+    using insert_return_type = __node_insert_return<iterator, node_type>;
 
     // Helper to build an iterator with `_buckets`/`_bcap` snapshot.
     iterator _make_it(size_t bi, Node* n) noexcept {
@@ -357,6 +373,51 @@ public:
         }
         return 0;
     }
+    iterator erase(const_iterator pos) {
+        iterator next = pos;
+        ++next;
+        delete _detach(pos._n);
+        return next;
+    }
+    iterator erase(const_iterator first, const_iterator last) {
+        while (first != last) first = erase(first);
+        return last;
+    }
+
+    // [unord.req.general]: the node handles.
+    node_type extract(const_iterator pos) { return node_type(_detach(pos._n)); }
+    node_type extract(const Key& k) {
+        Node* n = find(k)._n;
+        return n ? node_type(_detach(n)) : node_type();
+    }
+    insert_return_type insert(node_type&& nh) {
+        if (nh.empty()) return insert_return_type{end(), false, node_type()};
+        iterator found = find(nh.value());
+        if (found._n) return insert_return_type{found, false, static_cast<node_type&&>(nh)};
+        size_t bi = _bucket_of(nh.value());
+        return insert_return_type{_link(nh.__release(), bi).first, true, node_type()};
+    }
+    iterator insert(const_iterator, node_type&& nh) {
+        if (nh.empty()) return end();
+        iterator found = find(nh.value());
+        if (found._n) return found;
+        size_t bi = _bucket_of(nh.value());
+        return _link(nh.__release(), bi).first;
+    }
+    template<class Table> void _merge(Table& source) {
+        for (iterator it = source.begin(); it._n;) {
+            Node* p = it._n;
+            ++it;
+            if (!find(p->value)._n) {
+                size_t bi = _bucket_of(p->value);
+                _link(source._detach(p), bi);
+            }
+        }
+    }
+    template<class H2, class P2> void merge(unordered_set<Key, H2, P2>& source) { _merge(source); }
+    template<class H2, class P2> void merge(unordered_set<Key, H2, P2>&& source) { _merge(source); }
+    template<class H2, class P2> void merge(unordered_multiset<Key, H2, P2>& source) { _merge(source); }
+    template<class H2, class P2> void merge(unordered_multiset<Key, H2, P2>&& source) { _merge(source); }
     void clear() noexcept {
         if (!_buckets) return;
         for (size_t bi = 0; bi < _bcap; ++bi) {
@@ -391,6 +452,12 @@ public:
     const_iterator find(const Key& k) const { return const_cast<unordered_set*>(this)->find(k); }
     size_type count(const Key& k) const { return find(k) != end() ? 1 : 0; }
     bool contains(const Key& k) const { return find(k) != end(); }
+    pair<iterator, iterator> equal_range(const Key& k) {
+        iterator first = find(k), last = first;
+        if (last._n) ++last;
+        return pair<iterator, iterator>(first, last);
+    }
+    pair<const_iterator, const_iterator> equal_range(const Key& k) const { return const_cast<unordered_set*>(this)->equal_range(k); }
 
     size_type bucket_count() const noexcept { return _bcap; }
     size_type bucket_size(size_type bi) const {
@@ -467,6 +534,8 @@ typename unordered_set<Key, Hash, Pred>::size_type erase_if(unordered_set<Key, H
 // all occurrences.
 template<class Key, class Hash = hash<Key>, class Pred = equal_to<Key>>
 class unordered_multiset {
+    template<class, class, class> friend class unordered_set;
+    template<class, class, class> friend class unordered_multiset;
     using Node = __uset_node<Key>;
     using Bucket = __uset_bucket<Key>;
 
@@ -504,6 +573,23 @@ class unordered_multiset {
         _buckets = nb;
         _bcap = new_count;
     }
+    // Takes a node out of the table, with its element.
+    Node* _detach(Node* n) {
+        Node** link = &_buckets[_hash(n->value) % _bcap].head;
+        while (*link && *link != n) link = &(*link)->next;
+        if (*link) *link = n->next;
+        n->next = nullptr;
+        --_size;
+        return n;
+    }
+    // The last of the elements equal to `k`, which stand together
+    // ([unord.req.general]/6), or null.
+    Node* _last_of(const Key& k, size_t bi) const {
+        Node* n = _buckets[bi].head;
+        while (n && !_eq(n->value, k)) n = n->next;
+        while (n && n->next && _eq(n->next->value, k)) n = n->next;
+        return n;
+    }
 public:
     using key_type = Key;
     using value_type = Key;
@@ -514,6 +600,7 @@ public:
     using difference_type = ptrdiff_t;
     using iterator = __uset_iterator<Key>;
     using const_iterator = iterator;
+    using node_type = __set_node_handle<Key, Node, allocator_type>;
 
     iterator _make_it(size_t bi, Node* n) noexcept {
         iterator it;
@@ -638,11 +725,13 @@ public:
     template<class U> iterator _insert(U&& v) {
         _ensure();
         size_t bi = _hash(v) % _bcap;
-        return _link(new Node(static_cast<U&&>(v), nullptr), bi);
+        Node* after = _last_of(v, bi);
+        return _link(new Node(static_cast<U&&>(v), nullptr), bi, after);
     }
-    iterator _link(Node* nn, size_t bi) {
-        nn->next = _buckets[bi].head;
-        _buckets[bi].head = nn;
+    iterator _link(Node* nn, size_t bi, Node* after) {
+        Node*& place = after ? after->next : _buckets[bi].head;
+        nn->next = place;
+        place = nn;
         ++_size;
         if (_size * 100 > _max_load_pct * _bcap) {
             _rehash_to(_bcap * 2);
@@ -654,15 +743,45 @@ public:
     template<class... Args> iterator emplace(Args&&... args) {
         Node* nn = new Node(in_place, static_cast<Args&&>(args)...);
         size_t bi = 0;
+        Node* after = nullptr;
         try {
             _ensure();
             bi = _hash(nn->value) % _bcap;
+            after = _last_of(nn->value, bi);
         } catch (...) { delete nn; throw; }
-        return _link(nn, bi);
+        return _link(nn, bi, after);
     }
 
     iterator insert(const Key& v) { return _insert(v); }
     iterator insert(Key&& v) { return _insert(static_cast<Key&&>(v)); }
+
+    template<class InputIt> void insert(InputIt first, InputIt last) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    void insert(initializer_list<Key> il) { insert(il.begin(), il.end()); }
+    iterator insert(node_type&& nh) {
+        if (nh.empty()) return end();
+        _ensure();
+        size_t bi = _hash(nh.value()) % _bcap;
+        Node* after = _last_of(nh.value(), bi);
+        return _link(nh.__release(), bi, after);
+    }
+    iterator insert(const_iterator, node_type&& nh) { return insert(static_cast<node_type&&>(nh)); }
+    template<class Table> void _merge(Table& source) {
+        if (static_cast<const void*>(__builtin_addressof(source)) == this) return;
+        for (iterator it = source.begin(); it._n;) {
+            Node* p = it._n;
+            ++it;
+            _ensure();
+            size_t bi = _hash(p->value) % _bcap;
+            Node* after = _last_of(p->value, bi);
+            _link(source._detach(p), bi, after);
+        }
+    }
+    template<class H2, class P2> void merge(unordered_multiset<Key, H2, P2>& source) { _merge(source); }
+    template<class H2, class P2> void merge(unordered_multiset<Key, H2, P2>&& source) { _merge(source); }
+    template<class H2, class P2> void merge(unordered_set<Key, H2, P2>& source) { _merge(source); }
+    template<class H2, class P2> void merge(unordered_set<Key, H2, P2>&& source) { _merge(source); }
 
     // count returns the actual multiplicity.
     size_type count(const Key& k) const {
@@ -684,6 +803,32 @@ public:
             n = n->next;
         }
         return end();
+    }
+
+    const_iterator find(const Key& k) const { return const_cast<unordered_multiset*>(this)->find(k); }
+    pair<iterator, iterator> equal_range(const Key& k) {
+        iterator first = find(k), last = first;
+        while (last._n && _eq(last._n->value, k)) ++last;
+        return pair<iterator, iterator>(first, last);
+    }
+    pair<const_iterator, const_iterator> equal_range(const Key& k) const { return const_cast<unordered_multiset*>(this)->equal_range(k); }
+
+    iterator erase(const_iterator pos) {
+        iterator next = pos;
+        ++next;
+        delete _detach(pos._n);
+        return next;
+    }
+    iterator erase(const_iterator first, const_iterator last) {
+        while (first != last) first = erase(first);
+        return last;
+    }
+
+    // [unord.req.general]: the node handles.
+    node_type extract(const_iterator pos) { return node_type(_detach(pos._n)); }
+    node_type extract(const Key& k) {
+        Node* n = find(k)._n;
+        return n ? node_type(_detach(n)) : node_type();
     }
 
     // erase(key) removes ALL occurrences and returns the count.

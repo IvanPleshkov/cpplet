@@ -1,0 +1,30 @@
+// [container.node], [unord.req]: extract, insert of a node, merge, equal_range, erase of an iterator.
+#include <iterator>
+#include <memory>
+#include <string>
+#include <type_traits>
+#include <unordered_set>
+struct Mod { std::size_t operator()(int k) const noexcept { return k % 4; } };
+template<class S> bool consistent(const S& s) {
+    std::size_t n = 0; for (auto& e : s) { if (!s.contains(e)) return false; ++n; }
+    return n == s.size();
+}
+int main() {
+    using S = std::unordered_set<std::string>; using MS = std::unordered_multiset<std::string>;
+    static_assert(std::is_same_v<S::node_type, MS::node_type> && !std::is_copy_constructible_v<S::node_type>);
+    S s{"a", "b", "c"}; const std::string* where = &*s.find("b"); auto n = s.extract("b"); if (!n || n.value() != "b" || s.size() != 2 || s.contains("b")) return 50;
+    n.value() = "z"; auto r = s.insert(std::move(n)); if (!r.inserted || *r.position != "z" || r.node || &*s.find("z") != where) return 51;
+    S o{"z"}; r = s.insert(o.extract(o.begin())); if (r.inserted || r.node.value() != "z" || !o.empty() || s.extract("none") || s.insert(S::node_type()).inserted) return 52;
+    if (*s.insert(s.end(), std::move(r.node)) != "z" || s.size() != 3 || std::distance(s.equal_range("a").first, s.equal_range("a").second) != 1) return 53;
+
+    std::unordered_multiset<int, Mod> m; for (int i = 0; i < 90; ++i) m.insert(i % 30); if (m.size() != 90) return 54;
+    for (int k = 0; k < 30; ++k) { auto [f, l] = m.equal_range(k); int c = 0; for (; f != l; ++f, ++c) if (*f != k) return 55; if (c != 3) return 56; }
+    int runs = 0, last = -1; for (int e : m) if (e != last) { ++runs; last = e; } if (runs != 30) return 57;
+    auto mn = m.extract(5); mn.value() = 6; m.insert(std::move(mn)); if (m.count(5) != 2 || m.count(6) != 4 || !consistent(m)) return 58;
+
+    std::unordered_set<int> x{1, 2, 3}, y{3, 4}; const int* four = &*y.find(4); x.merge(y); if (x.size() != 4 || y.size() != 1 || &*x.find(4) != four || !consistent(x)) return 59;
+    x.merge(m); if (x.size() != 30 || m.size() != 64 || !consistent(x) || !consistent(m)) return 60; m.merge(std::move(x)); if (m.size() != 94 || !x.empty() || m.count(6) != 4 || !consistent(m)) return 61;
+    int left = 0; for (auto it = m.begin(); it != m.end();) if (*it % 2) it = m.erase(it); else { ++left; ++it; } if (m.size() != (std::size_t)left || m.count(7) || !m.count(8) || !consistent(m)) return 62;
+    std::unordered_set<std::unique_ptr<int>> u; u.insert(std::make_unique<int>(42)); auto p = std::move(u.extract(u.begin()).value()); if (!u.empty()) return 63;
+    return *p;
+}

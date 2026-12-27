@@ -1,0 +1,34 @@
+// [container.node], [unord.req]: extract, insert of a node, merge, equal_range.
+#include <iterator>
+#include <memory>
+#include <string>
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
+struct Mod { std::size_t operator()(int k) const noexcept { return k % 4; } };
+template<class M> bool consistent(const M& m) {
+    std::size_t n = 0; for (auto& e : m) { if (m.find(e.first) == m.end()) return false; ++n; }
+    return n == m.size();
+}
+int main() {
+    using M = std::unordered_map<int, std::string>; using MM = std::unordered_multimap<int, std::string>;
+    static_assert(std::is_same_v<M::node_type, MM::node_type> && std::is_same_v<M::node_type, std::unordered_map<int, std::string, Mod>::node_type> && !std::is_copy_constructible_v<M::node_type>);
+    M m{{1, "one"}, {2, "two"}, {3, "three"}}; const std::string* where = &m.at(2);
+    auto n = m.extract(2); if (!n || n.key() != 2 || n.mapped() != "two" || m.size() != 2 || m.contains(2)) return 50;
+    n.key() = 7; auto r = m.insert(std::move(n)); if (!r.inserted || r.position->first != 7 || r.node || &m.at(7) != where || !consistent(m)) return 51;
+    M o{{7, "other"}}; r = m.insert(o.extract(o.begin())); if (r.inserted || r.position->second != "two" || r.node.mapped() != "other" || !o.empty() || m.extract(99)) return 52;
+    if (m.insert(m.end(), std::move(r.node))->second != "two" || m.insert(m.end(), M::node_type()) != m.end() || m.insert(M::node_type()).inserted) return 53;
+    auto er = m.equal_range(3); if (std::distance(er.first, er.second) != 1 || er.first->second != "three" || m.equal_range(4).first != m.equal_range(4).second) return 54;
+
+    std::unordered_multimap<int, int, Mod> mm; for (int i = 0; i < 60; ++i) mm.emplace(i % 20, i);
+    for (int k = 0; k < 20; ++k) { auto [f, l] = mm.equal_range(k); int c = 0; for (; f != l; ++f, ++c) if (f->first != k) return 55; if (c != 3 || mm.count(k) != 3) return 56; }
+    int runs = 0, last = -1; for (auto& e : mm) if (e.first != last) { ++runs; last = e.first; } if (runs != 20) return 57;   // equal keys stand together
+    auto mn = mm.extract(5); if (mn.key() != 5 || mm.count(5) != 2) return 58; mn.key() = 6; mm.insert(std::move(mn)); auto s = std::as_const(mm).equal_range(6); if (std::distance(s.first, s.second) != 4) return 59;
+
+    std::unordered_map<int, int> x{{1, 1}, {3, 3}}, y{{2, 20}, {3, 30}, {4, 40}}; const int* four = &y.at(4);
+    x.merge(y); if (x.size() != 4 || y.size() != 1 || y.at(3) != 30 || x.at(3) != 3 || &x.at(4) != four || !consistent(x) || !consistent(y)) return 60;
+    std::size_t before = mm.size(); x.merge(mm); if (x.size() != 20 || mm.size() + 16 != before || !consistent(x) || !consistent(mm) || x.at(2) != 20) return 61;
+    mm.merge(std::move(x)); if (mm.size() != before + 4 || !x.empty() || !consistent(mm)) return 62; mm.erase(mm.begin(), mm.end()); if (!mm.empty() || mm.begin() != mm.end()) return 63;
+    std::unordered_map<std::string, std::unique_ptr<int>> u; u.emplace("a", std::make_unique<int>(42)); auto h = u.extract("a"); h.key() = "b"; u.insert(std::move(h)); if (u.contains("a")) return 64;
+    return *u.at("b");
+}

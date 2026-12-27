@@ -9,20 +9,21 @@
 #include "utility"
 #include "stdexcept"
 #include "memory_resource"
+#include "__node_handle"
 
 namespace std {
 
 // Top-level wrapper structs (nesting in class template trips
 // CB-115 / CB-119 / CB-121 family).
 //
-// The element lives in `kv`, a real `pair<Key, T>` — #804. Each node
+// The element lives in `value`, a real `pair<Key, T>` — #804. Each node
 // also lives on TWO linked lists at once:
 //   - `bnext`: the bucket's collision chain (singly-linked).
 //   - `tprev`/`tnext`: a global doubly-linked chain through ALL live
 //     nodes in the table, which is what the iterator walks.
 template<class Key, class T>
 struct __umap_node {
-    pair<Key, T> kv;
+    pair<Key, T> value;
     __umap_node<Key, T>* bnext;
     __umap_node<Key, T>* tprev;
     __umap_node<Key, T>* tnext;
@@ -31,7 +32,7 @@ struct __umap_node {
     // call ([unord.req]: Cpp17EmplaceConstructible), never assigned (#1246).
     template<class... Args>
     __umap_node(in_place_t, Args&&... args)
-        : kv(static_cast<Args&&>(args)...), bnext(nullptr), tprev(nullptr), tnext(nullptr) {}
+        : value(static_cast<Args&&>(args)...), bnext(nullptr), tprev(nullptr), tnext(nullptr) {}
 };
 template<class Key, class T>
 struct __umap_bucket {
@@ -64,10 +65,10 @@ public:
     using iterator_category = forward_iterator_tag;
 
     pair<const Key, T>& operator*() const {
-        return *reinterpret_cast<pair<const Key, T>*>(&_n->kv);
+        return *reinterpret_cast<pair<const Key, T>*>(&_n->value);
     }
     pair<const Key, T>* operator->() const {
-        return reinterpret_cast<pair<const Key, T>*>(&_n->kv);
+        return reinterpret_cast<pair<const Key, T>*>(&_n->value);
     }
     __umap_iterator& operator++() { _n = _n->tnext; return *this; }
     __umap_iterator operator++(int) { __umap_iterator t = *this; ++(*this); return t; }
@@ -80,6 +81,8 @@ template<class Key, class T>
 bool operator!=(const __umap_iterator<Key, T>& a, const __umap_iterator<Key, T>& b) {
     return a._n != b._n;
 }
+
+template<class Key, class T, class Hash, class Pred> class unordered_multimap;
 
 // https://en.cppreference.com/w/cpp/container/unordered_map
 //
@@ -110,6 +113,8 @@ bool operator!=(const __umap_iterator<Key, T>& a, const __umap_iterator<Key, T>&
 // `for (auto& kv : m)`.
 template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>>
 class unordered_map {
+    template<class, class, class, class> friend class unordered_map;
+    template<class, class, class, class> friend class unordered_multimap;
     using Node = __umap_node<Key, T>;
     using Bucket = __umap_bucket<Key, T>;
 
@@ -142,7 +147,7 @@ class unordered_map {
         // Rebuild bucket chains; global tprev/tnext unaffected.
         Node* p = _head;
         while (p) {
-            size_t new_bi = _hash(p->kv.first) % new_count;
+            size_t new_bi = _hash(p->value.first) % new_count;
             p->bnext = new_buckets[new_bi].head;
             new_buckets[new_bi].head = p;
             p = p->tnext;
@@ -156,7 +161,7 @@ class unordered_map {
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
         while (n) {
-            if (_eq(n->kv.first, k)) return n;
+            if (_eq(n->value.first, k)) return n;
             n = n->bnext;
         }
         return nullptr;
@@ -175,6 +180,15 @@ class unordered_map {
         else _head = n->tnext;
         if (n->tnext) n->tnext->tprev = n->tprev;
         else _tail = n->tprev;
+    }
+    // Takes a node out of the table, with its element.
+    Node* _detach(Node* n) {
+        Node** link = &_buckets[_hash(n->value.first) % _bcap].head;
+        while (*link && *link != n) link = &(*link)->bnext;
+        if (*link) *link = n->bnext;
+        _chain_unlink(n);
+        --_size;
+        return n;
     }
 public:
     using key_type = Key;
@@ -198,6 +212,8 @@ public:
     using const_iterator = iterator;
     using local_iterator = iterator;
     using const_local_iterator = const_iterator;
+    using node_type = __map_node_handle<Key, T, Node, allocator_type>;
+    using insert_return_type = __node_insert_return<iterator, node_type>;
 
     // Build an iterator over `n` (nullptr => end()). `const` so the
     // const-qualified begin()/find() can use it too.
@@ -259,7 +275,7 @@ public:
         : unordered_map(0, other._hash, other._eq) {
         _max_load_pct = other._max_load_pct;
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
-            _emplace_el(p->kv);
+            _emplace_el(p->value);
         }
     }
     // Init-list stays zero-filled (CB-116 family); the steal happens
@@ -285,7 +301,7 @@ public:
         _eq = other._eq;
         _max_load_pct = other._max_load_pct;
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
-            _emplace_el(p->kv);
+            _emplace_el(p->value);
         }
         return *this;
     }
@@ -328,23 +344,23 @@ public:
         size_t bi = 0;
         Node* n = _probe(k, bi);
         if (!n) n = _link(new Node(in_place, __mapped_in_place_t{}, k), bi).first._n;
-        return n->kv.second;
+        return n->value.second;
     }
     T& operator[](Key&& k) {
         size_t bi = 0;
         Node* n = _probe(k, bi);
         if (!n) n = _link(new Node(in_place, __mapped_in_place_t{}, static_cast<Key&&>(k)), bi).first._n;
-        return n->kv.second;
+        return n->value.second;
     }
     T& at(const Key& k) {
         Node* n = _find_node(k);
         if (!n) throw out_of_range("unordered_map::at");
-        return n->kv.second;
+        return n->value.second;
     }
     const T& at(const Key& k) const {
         Node* n = _find_node(k);
         if (!n) throw out_of_range("unordered_map::at");
-        return n->kv.second;
+        return n->value.second;
     }
 
     // [unord.req] `a.emplace(args)`: the node makes its element in place from
@@ -355,7 +371,7 @@ public:
         size_t bi = 0;
         Node* n = nullptr;
         try {
-            n = _probe(nn->kv.first, bi);
+            n = _probe(nn->value.first, bi);
         } catch (...) { delete nn; throw; }
         if (!n) return _link(nn, bi);
         delete nn;
@@ -368,7 +384,7 @@ public:
         bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
         while (n) {
-            if (_eq(n->kv.first, k)) return n;
+            if (_eq(n->value.first, k)) return n;
             n = n->bnext;
         }
         return nullptr;
@@ -448,7 +464,7 @@ public:
     // The spec's `template<class M> (const Key&, M&&)` form. It was a
     // `(const T&)` / `(T&&)` overload PAIR between 88f77f8f and
     // e35747ad because cpplet applied no user-defined conversion when
-    // `kv.second = static_cast<M&&>(v)` assigned from a REFERENCE to a
+    // `value.second = static_cast<M&&>(v)` assigned from a REFERENCE to a
     // non-class type (#1269: `unordered_map<int, S>` +
     // `insert_or_assign(1, 5)` with `S(int)` trapped "FieldAccess
     // parent is not a struct value"). #1269 closed, so the departure
@@ -458,7 +474,7 @@ public:
         size_t bi = 0;
         Node* n = _probe(k, bi);
         if (!n) return _link(new Node(in_place, k, static_cast<M&&>(v)), bi);
-        n->kv.second = static_cast<M&&>(v);
+        n->value.second = static_cast<M&&>(v);
         return _found(n);
     }
 
@@ -467,7 +483,7 @@ public:
         size_t bi = _hash(k) % _bcap;
         Node** link = &_buckets[bi].head;
         while (*link) {
-            if (_eq((*link)->kv.first, k)) {
+            if (_eq((*link)->value.first, k)) {
                 Node* dead = *link;
                 *link = dead->bnext;
                 _chain_unlink(dead);
@@ -491,19 +507,44 @@ public:
         Node* n = pos._n;
         if (!n) return pos;
         Node* next = n->tnext;
-        size_t bi = _hash(n->kv.first) % _bcap;
-        Node** link = &_buckets[bi].head;
-        while (*link && *link != n) link = &(*link)->bnext;
-        if (*link) *link = n->bnext;
-        _chain_unlink(n);
-        delete n;
-        --_size;
+        delete _detach(n);
         return _make_it(next);
     }
     iterator erase(const_iterator first, const_iterator last) {
         while (first != last) first = erase(first);
         return _make_it(last._n);
     }
+    // [unord.req.general]: the node handles.
+    node_type extract(const_iterator pos) { return node_type(_detach(pos._n)); }
+    node_type extract(const Key& k) {
+        Node* n = _find_node(k);
+        return n ? node_type(_detach(n)) : node_type();
+    }
+    insert_return_type insert(node_type&& nh) {
+        if (nh.empty()) return insert_return_type{end(), false, node_type()};
+        size_t bi = 0;
+        if (Node* n = _probe(nh.__get()->value.first, bi))
+            return insert_return_type{_make_it(n), false, static_cast<node_type&&>(nh)};
+        return insert_return_type{_link(nh.__release(), bi).first, true, node_type()};
+    }
+    iterator insert(const_iterator, node_type&& nh) {
+        if (nh.empty()) return end();
+        size_t bi = 0;
+        if (Node* n = _probe(nh.__get()->value.first, bi)) return _make_it(n);
+        return _link(nh.__release(), bi).first;
+    }
+    template<class Table> void _merge(Table& source) {
+        for (Node* p = source._head; p;) {
+            Node* next = p->tnext;
+            size_t bi = 0;
+            if (!_probe(p->value.first, bi)) _link(source._detach(p), bi);
+            p = next;
+        }
+    }
+    template<class H2, class P2> void merge(unordered_map<Key, T, H2, P2>& source) { _merge(source); }
+    template<class H2, class P2> void merge(unordered_map<Key, T, H2, P2>&& source) { _merge(source); }
+    template<class H2, class P2> void merge(unordered_multimap<Key, T, H2, P2>& source) { _merge(source); }
+    template<class H2, class P2> void merge(unordered_multimap<Key, T, H2, P2>&& source) { _merge(source); }
     void clear() noexcept {
         Node* p = _head;
         while (p) { Node* nx = p->tnext; delete p; p = nx; }
@@ -532,6 +573,14 @@ public:
     const_iterator find(const Key& k) const { return _make_it(_find_node(k)); }
     size_type count(const Key& k) const { return _find_node(k) != nullptr ? 1 : 0; }
     bool contains(const Key& k) const { return _find_node(k) != nullptr; }
+    pair<iterator, iterator> equal_range(const Key& k) {
+        Node* n = _find_node(k);
+        return pair<iterator, iterator>(_make_it(n), _make_it(n ? n->tnext : nullptr));
+    }
+    pair<const_iterator, const_iterator> equal_range(const Key& k) const {
+        Node* n = _find_node(k);
+        return pair<const_iterator, const_iterator>(_make_it(n), _make_it(n ? n->tnext : nullptr));
+    }
 
     size_type bucket_count() const noexcept { return _bcap; }
     size_type bucket_size(size_type bi) const {
@@ -589,6 +638,8 @@ void swap(unordered_map<Key, T, Hash, Pred>& x, unordered_map<Key, T, Hash, Pred
 // `it->first` / `it->second` / `++it` / `it != m.end()` are conforming.
 template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>>
 class unordered_multimap {
+    template<class, class, class, class> friend class unordered_map;
+    template<class, class, class, class> friend class unordered_multimap;
     using Node = __umap_node<Key, T>;
     using Bucket = __umap_bucket<Key, T>;
 
@@ -615,7 +666,7 @@ class unordered_multimap {
         for (size_t i = 0; i < new_count; ++i) nb[i].head = nullptr;
         Node* p = _head;
         while (p) {
-            size_t new_bi = _hash(p->kv.first) % new_count;
+            size_t new_bi = _hash(p->value.first) % new_count;
             p->bnext = nb[new_bi].head;
             nb[new_bi].head = p;
             p = p->tnext;
@@ -637,6 +688,24 @@ class unordered_multimap {
         if (n->tnext) n->tnext->tprev = n->tprev;
         else _tail = n->tprev;
     }
+    // Takes a node out of the table, with its element.
+    Node* _detach(Node* n) {
+        Node** link = &_buckets[_hash(n->value.first) % _bcap].head;
+        while (*link && *link != n) link = &(*link)->bnext;
+        if (*link) *link = n->bnext;
+        _chain_unlink(n);
+        --_size;
+        return n;
+    }
+    bool _same_key(const Node* a, const Key& k) const { return a && _eq(a->value.first, k); }
+    // The last of the elements with the key `k`, which stand together
+    // ([unord.req.general]/6), or null.
+    Node* _last_with(const Key& k, size_t bi) const {
+        Node* n = _buckets[bi].head;
+        while (n && !_eq(n->value.first, k)) n = n->bnext;
+        while (n && _same_key(n->tnext, k)) n = n->tnext;
+        return n;
+    }
 public:
     using key_type = Key;
     using mapped_type = T;
@@ -647,6 +716,8 @@ public:
     using difference_type = ptrdiff_t;
     using iterator = __umap_iterator<Key, T>;
     using const_iterator = iterator;
+    using allocator_type = allocator<pair<const Key, T>>;
+    using node_type = __map_node_handle<Key, T, Node, allocator_type>;
 
     iterator _make_it(Node* n) const noexcept {
         iterator it;
@@ -698,7 +769,7 @@ public:
         : unordered_multimap(0, other._hash, other._eq) {
         _max_load_pct = other._max_load_pct;
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
-            _emplace_el(p->kv);
+            _emplace_el(p->value);
         }
     }
     // [unord.req] leaves the move constructor's exception specification
@@ -722,7 +793,7 @@ public:
         _eq = other._eq;
         _max_load_pct = other._max_load_pct;
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
-            _emplace_el(p->kv);
+            _emplace_el(p->value);
         }
         return *this;
     }
@@ -764,25 +835,36 @@ public:
         _ensure();
         Node* nn = new Node(in_place, static_cast<Args&&>(args)...);
         size_t bi = 0;
+        Node* after = nullptr;
         try {
-            bi = _hash(nn->kv.first) % _bcap;
+            bi = _hash(nn->value.first) % _bcap;
+            after = _last_with(nn->value.first, bi);
         } catch (...) { delete nn; throw; }
-        return _link(nn, bi);
+        return _link(nn, bi, after);
     }
     iterator _emplace_el(const pair<Key, T>& el) {
         _ensure();
         size_t bi = _hash(el.first) % _bcap;
-        return _link(new Node(in_place, el), bi);
+        Node* after = _last_with(el.first, bi);
+        return _link(new Node(in_place, el), bi, after);
     }
     iterator _emplace_el(pair<Key, T>&& el) {
         _ensure();
         size_t bi = _hash(el.first) % _bcap;
-        return _link(new Node(in_place, static_cast<pair<Key, T>&&>(el)), bi);
+        Node* after = _last_with(el.first, bi);
+        return _link(new Node(in_place, static_cast<pair<Key, T>&&>(el)), bi, after);
     }
-    iterator _link(Node* nn, size_t bi) {
+    iterator _link(Node* nn, size_t bi, Node* after) {
         nn->bnext = _buckets[bi].head;
         _buckets[bi].head = nn;
-        _chain_push_back(nn);
+        if (after && after->tnext) {
+            nn->tprev = after;
+            nn->tnext = after->tnext;
+            after->tnext->tprev = nn;
+            after->tnext = nn;
+        } else {
+            _chain_push_back(nn);
+        }
         ++_size;
         if (_size * 100 > _max_load_pct * _bcap) {
             _rehash_to(_bcap * 2);
@@ -797,6 +879,44 @@ public:
         return _emplace_el(static_cast<pair<Key, T>&&>(p));
     }
 
+    template<class InputIt>
+        requires (!is_integral_v<InputIt>)
+    void insert(InputIt first, InputIt last) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    void insert(initializer_list<pair<Key, T>> il) { insert(il.begin(), il.end()); }
+
+    // [unord.req.general]: the node handles.
+    node_type extract(const_iterator pos) { return node_type(_detach(pos._n)); }
+    node_type extract(const Key& k) {
+        Node* n = equal_range(k).first._n;
+        return n ? node_type(_detach(n)) : node_type();
+    }
+    iterator insert(node_type&& nh) {
+        if (nh.empty()) return end();
+        _ensure();
+        const Key& k = nh.__get()->value.first;
+        size_t bi = _hash(k) % _bcap;
+        Node* after = _last_with(k, bi);
+        return _link(nh.__release(), bi, after);
+    }
+    iterator insert(const_iterator, node_type&& nh) { return insert(static_cast<node_type&&>(nh)); }
+    template<class Table> void _merge(Table& source) {
+        if (static_cast<const void*>(__builtin_addressof(source)) == this) return;
+        for (Node* p = source._head; p;) {
+            Node* next = p->tnext;
+            _ensure();
+            size_t bi = _hash(p->value.first) % _bcap;
+            Node* after = _last_with(p->value.first, bi);
+            _link(source._detach(p), bi, after);
+            p = next;
+        }
+    }
+    template<class H2, class P2> void merge(unordered_multimap<Key, T, H2, P2>& source) { _merge(source); }
+    template<class H2, class P2> void merge(unordered_multimap<Key, T, H2, P2>&& source) { _merge(source); }
+    template<class H2, class P2> void merge(unordered_map<Key, T, H2, P2>& source) { _merge(source); }
+    template<class H2, class P2> void merge(unordered_map<Key, T, H2, P2>&& source) { _merge(source); }
+
     // erase(key) removes ALL occurrences with that key. By value: `k` may be
     // the key of an element that goes.
     size_type erase(Key k) {
@@ -805,7 +925,7 @@ public:
         size_type removed = 0;
         Node** link = &_buckets[bi].head;
         while (*link) {
-            if (_eq((*link)->kv.first, k)) {
+            if (_eq((*link)->value.first, k)) {
                 Node* dead = *link;
                 *link = dead->bnext;
                 _chain_unlink(dead);
@@ -830,13 +950,7 @@ public:
         Node* n = pos._n;
         if (!n) return pos;
         Node* next = n->tnext;
-        size_t bi = _hash(n->kv.first) % _bcap;
-        Node** link = &_buckets[bi].head;
-        while (*link && *link != n) link = &(*link)->bnext;
-        if (*link) *link = n->bnext;
-        _chain_unlink(n);
-        delete n;
-        --_size;
+        delete _detach(n);
         return _make_it(next);
     }
     iterator erase(const_iterator first, const_iterator last) {
@@ -859,7 +973,7 @@ public:
         if (!_buckets) return nullptr;
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
-        while (n) { if (_eq(n->kv.first, k)) return n; n = n->bnext; }
+        while (n) { if (_eq(n->value.first, k)) return n; n = n->bnext; }
         return nullptr;
     }
     iterator find(const Key& k) { return _make_it(_find_node(k)); }
@@ -869,10 +983,18 @@ public:
         size_t bi = _hash(k) % _bcap;
         size_type c = 0;
         Node* n = _buckets[bi].head;
-        while (n) { if (_eq(n->kv.first, k)) ++c; n = n->bnext; }
+        while (n) { if (_eq(n->value.first, k)) ++c; n = n->bnext; }
         return c;
     }
     bool contains(const Key& k) const { return _find_node(k) != nullptr; }
+    pair<iterator, iterator> equal_range(const Key& k) const {
+        Node* first = _find_node(k);
+        if (!first) return pair<iterator, iterator>(_make_it(nullptr), _make_it(nullptr));
+        Node* last = first->tnext;
+        while (_same_key(first->tprev, k)) first = first->tprev;
+        while (_same_key(last, k)) last = last->tnext;
+        return pair<iterator, iterator>(_make_it(first), _make_it(last));
+    }
     size_type bucket_count() const noexcept { return _bcap; }
     // [unord.multimap.overview] / [unord.multiset.overview]
     // observers, as the unique-key containers have them.
