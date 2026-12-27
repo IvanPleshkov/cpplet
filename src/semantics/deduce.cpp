@@ -1042,6 +1042,18 @@ const Node* member_alias_in_class(const Declaration& cls, const Node& name, Symb
         ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
 }
 
+// The class that `name`, bound to `pin` or found from `from`, stands for, one a `decltype` computes too
+// (`using R = decltype(f());`).
+const Declaration* class_of_named_type(const Node& name, const Declaration& pin, SymbolTable& st, const Scope* from,
+                                       const InstanceRegistry* registry) {
+    if (const Declaration* const cls = resolve_class_decl_for_type(&name, st, from, registry)) return cls;
+    const Node* const named = peel_type_alias_chain(&name, st, from, registry);
+    const NodePtr denoted = named && named->kind == NodeKind::DecltypeExpr
+        ? infer_decltype_type(*named, st, pin.owning_scope, registry) : nullptr;
+    return denoted && denoted->kind != NodeKind::ReferenceType
+        ? resolve_class_decl_for_type(denoted.get(), st, pin.owning_scope, registry) : nullptr;
+}
+
 // `V::t` where a class `A` has taken the place of `V`: what the alias `t` of
 // `A`, or of a base, stands for. Null when `t` is bound already or no alias.
 // `home`: the scope `t` is written in, where a `V` nothing has bound yet is looked up
@@ -1060,15 +1072,7 @@ const Node* member_alias_of_named_class(const Node& t, SymbolTable& st,
     }
     if (!pin || (pin->kind != DeclKind::Type && pin->kind != DeclKind::TypeAlias)
         || pin->is_template) return nullptr;
-    const Declaration* cls = resolve_class_decl_for_type(t.children[0].get(), st, from, registry);
-    // `using R = decltype(f());` then `R::type`.
-    if (!cls) {
-        const Node* named = peel_type_alias_chain(t.children[0].get(), st, from, registry);
-        const NodePtr denoted = named && named->kind == NodeKind::DecltypeExpr
-            ? infer_decltype_type(*named, st, pin->owning_scope, registry) : nullptr;
-        if (denoted && denoted->kind != NodeKind::ReferenceType)
-            cls = resolve_class_decl_for_type(denoted.get(), st, pin->owning_scope, registry);
-    }
+    const Declaration* const cls = class_of_named_type(*t.children[0], *pin, st, from, registry);
     return cls ? member_alias_in_class(*cls, *t.children[1], st) : nullptr;
 }
 
@@ -7517,6 +7521,18 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             const Declaration* d = expr.resolved_decl;
             if (!d && !expr.children.empty() && expr.children.back()) {
                 d = expr.children.back()->resolved_decl;
+            }
+            // `using M = decltype(m);` then `M::name`: a static member, which nothing has bound. A member of the
+            // object is left without a type: under `&` it would make a plain pointer of `&T::m`.
+            if (!d && expr.children.size() == 2 && expr.children[0] && expr.children[1]
+                && expr.children[0]->kind == NodeKind::NameRef && expr.children[1]->kind == NodeKind::NameRef) {
+                const Declaration* const alias = expr.children[0]->resolved_decl;
+                const Declaration* const cls = alias && alias->kind == DeclKind::Type && !alias->is_template
+                    ? class_of_named_type(*expr.children[0], *alias, st, scope, registry) : nullptr;
+                const Scope* const in = cls ? class_scope_of(*cls) : nullptr;
+                const auto* const found = in ? in->find_direct(expr.children[1]->text) : nullptr;
+                if (found && found->size() == 1 && found->front()->kind == DeclKind::Variable
+                    && found->front()->is_static_member) d = found->front();
             }
             // `V<int>::e`, named before there was `V<int>`: its pin is the enumerator of the
             // template, and the enumeration of the instance is another type.

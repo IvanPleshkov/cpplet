@@ -1,0 +1,43 @@
+// `using M = decltype(m); out << M::name;` in a generic lambda: the operand had no type, and the
+// operator was the built-in one.
+struct Out {
+    int n = 0;
+    explicit operator bool() const { return true; }
+    Out& operator<<(int v) { n = n * 10 + v; return *this; }
+};
+Out& operator<<(Out& o, const char* s) { return o << (s[0] - '0'); }
+struct Kind { int k; };
+Out& operator<<(Out& o, const Kind& k) { return o << k.k; }
+struct One { static constexpr const char* name = "1"; static constexpr Kind kind{3}; static constexpr int size = 5; };
+struct Two { static constexpr const char* name = "2"; static constexpr Kind kind{4}; static constexpr int size = 6; };
+template <class T> struct Of { static constexpr const char* name = "7"; static inline T count = 8; };
+template <class... Ms, class F> void each(F f) { (f(Ms{}), ...); }
+int pick(const char*) { return 1; }
+int pick(const Kind&) { return 2; }
+int pick(int) { return 3; }
+
+int main() {
+    Out o;
+    each<One, Two>([&](auto m) {
+        using M = decltype(m);
+        o << 9 << M::name << M::kind;
+    });
+    if (o.n != 913924) return 50;
+    int n = 0;
+    each<One, Two>([&](auto m) {
+        using M = decltype(m);
+        n = n * 1000 + pick(M::name) * 100 + pick(M::kind) * 10 + pick(M::size);
+    });
+    if (n != 123123) return 51;
+    o.n = 0;
+    each<Of<int>, Of<long>>([&](auto m) {
+        using M = decltype(m);
+        o << M::name << static_cast<int>(M::count);
+    });
+    if (o.n != 7878) return 52;
+    One one;
+    using W = decltype(one);
+    o.n = 0;
+    o << W::name << W::kind;
+    return o.n == 13 ? 42 : 53;
+}
