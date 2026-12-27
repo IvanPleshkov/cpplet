@@ -1772,34 +1772,51 @@ template<class CharT, class Parsable, class Alloc>
 auto parse(const CharT* fmt, Parsable& tp, basic_string<CharT, char_traits<CharT>, Alloc>& abbrev) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/chrono/hh_mm_ss
-// Stores total nanoseconds; accessors decompose into h/m/s/sub.
+// [time.hms.members]/1: the smallest number of decimal digits, 0..18, with
+// which every value of a duration with this period is exact (10^w is a
+// multiple of the period's reduced denominator); 6 when there is none.
+constexpr unsigned __hms_digits(unsigned long long den) noexcept {
+    unsigned long long rest = 1 % den;
+    unsigned w = 0;
+    for (; rest != 0 && w < 18; ++w) rest = rest * 10 % den;
+    return rest == 0 ? w : 6;
+}
+constexpr intmax_t __hms_pow10(unsigned w) noexcept {
+    intmax_t p = 1;
+    for (; w != 0; --w) p *= 10;
+    return p;
+}
+
 template<class Duration>
 class hh_mm_ss {
-    int64_t ns_;  // total in nanoseconds (signed for negative durations)
 public:
-    static constexpr unsigned fractional_width = 0;
-    using precision = duration<int64_t, nano>;
-    constexpr hh_mm_ss() noexcept : ns_(0) {}
+    static constexpr unsigned fractional_width = __hms_digits(Duration::period::type::den);
+    using precision = duration<common_type_t<typename Duration::rep, chrono::seconds::rep>,
+                               ratio<1, __hms_pow10(fractional_width)>>;
+private:
+    bool neg_;
+    chrono::hours h_;
+    chrono::minutes m_;
+    chrono::seconds s_;
+    precision ss_;
+public:
+    constexpr hh_mm_ss() noexcept : hh_mm_ss(Duration::zero()) {}
     constexpr explicit hh_mm_ss(Duration d) noexcept
-        : ns_(duration_cast<nanoseconds>(d).count()) {}
-    constexpr bool is_negative() const noexcept { return ns_ < 0; }
-    constexpr chrono::hours hours() const noexcept {
-        int64_t abs_ns = ns_ < 0 ? -ns_ : ns_;
-        return chrono::hours(abs_ns / 3600000000000ll);
+        : neg_(d < Duration::zero()),
+          h_(duration_cast<chrono::hours>(neg_ ? -d : +d)),
+          m_(duration_cast<chrono::minutes>((neg_ ? -d : +d) - h_)),
+          s_(duration_cast<chrono::seconds>((neg_ ? -d : +d) - h_ - m_)),
+          ss_(duration_cast<precision>((neg_ ? -d : +d) - h_ - m_ - s_)) {}
+    constexpr bool is_negative() const noexcept { return neg_; }
+    constexpr chrono::hours hours() const noexcept { return h_; }
+    constexpr chrono::minutes minutes() const noexcept { return m_; }
+    constexpr chrono::seconds seconds() const noexcept { return s_; }
+    constexpr precision subseconds() const noexcept { return ss_; }
+    constexpr explicit operator precision() const noexcept { return to_duration(); }
+    constexpr precision to_duration() const noexcept {
+        const precision whole = h_ + m_ + s_ + ss_;
+        return neg_ ? -whole : whole;
     }
-    constexpr chrono::minutes minutes() const noexcept {
-        int64_t abs_ns = ns_ < 0 ? -ns_ : ns_;
-        return chrono::minutes((abs_ns / 60000000000ll) % 60);
-    }
-    constexpr chrono::seconds seconds() const noexcept {
-        int64_t abs_ns = ns_ < 0 ? -ns_ : ns_;
-        return chrono::seconds((abs_ns / 1000000000ll) % 60);
-    }
-    constexpr precision subseconds() const noexcept {
-        int64_t abs_ns = ns_ < 0 ? -ns_ : ns_;
-        return precision(abs_ns % 1000000000ll);
-    }
-    constexpr precision to_duration() const noexcept { return precision(ns_); }
 };
 
 // https://en.cppreference.com/w/cpp/chrono/time_zone
