@@ -5335,6 +5335,7 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
     semantics::NttpArgEvaluationForeignQuestion foreign_question;
     if (assignment_provably_deleted(*inner, st, scope)) return nullptr;
     NodePtr ty = infer_type(*inner, st, scope, registry);
+    bool typed_without_scope = false;
     // A `decltype` operand inside a SUBSTITUTED instance body was
     // copied from wherever the use site wrote it — `array<decltype
     // (p.i), 3>` puts `p`, a local of `main`, inside `array`'s class
@@ -5359,6 +5360,7 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
             ? decltype_expr.decltype_definition_scope : scope;
         UnevaluatedOperandScope relexed(own);
         ty = infer_type(*inner, st, nullptr, registry);
+        typed_without_scope = ty != nullptr;
     }
     // A bare name whose declaration `infer_type` could not reach (no
     // scope, no usable type slot) still has its declared type hanging
@@ -5531,6 +5533,14 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
         copy->end_loc = ty->end_loc;
         copy->children.push_back(std::move(ty));
         ty = std::move(copy);
+    }
+    // From a scope that does not see `it`, `*it` has no operator, and what a
+    // `operator*` returns by value would be read as the lvalue of a pointer.
+    if (typed_without_scope && inner->kind == NodeKind::UnaryOp && inner->punct_id == PunctuatorId::Star) {
+        UnevaluatedOperandScope nowhere(nullptr);
+        return apply_decltype_category(
+            std::move(ty), operand,
+            DecltypeCategoryContext{&st, nullptr, registry, decltype_expr.decltype_definition_scope});
     }
     // w118 r5 — with the context, so an operator over a class / enum
     // operand reads as the CALL it is (`operator_expr_category`).

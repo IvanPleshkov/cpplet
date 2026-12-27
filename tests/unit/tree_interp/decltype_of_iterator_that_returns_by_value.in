@@ -1,0 +1,59 @@
+// `std::decay_t<decltype(*it)>` in a function template, where `it` iterates over a container whose
+// `const` iterator returns by value and the other one a reference: a const `begin` and a plain one
+// have different iterators, and the type of `*it` is that of the operator which the object calls.
+template<class T> struct dec { using type = T; };
+template<class T> struct dec<const T> { using type = T; };
+template<class T> struct dec<T&> { using type = typename dec<T>::type; };
+template<class T> using dec_t = typename dec<T>::type;
+
+template<class T> struct show { static constexpr int v = 1; };
+template<> struct show<bool> { static constexpr int v = 2; };
+template<> struct show<bool&> { static constexpr int v = 3; };
+
+struct Bits {
+    bool data[3] = {true, false, true};
+    struct ref {
+        bool* p;
+        operator bool() const { return *p; }
+    };
+    struct iterator {
+        bool* p;
+        ref operator*() const { return {p}; }
+        iterator& operator++() { ++p; return *this; }
+        bool operator==(const iterator&) const = default;
+    };
+    struct const_iterator {
+        const bool* p;
+        bool operator*() const { return *p; }
+        const_iterator& operator++() { ++p; return *this; }
+        bool operator==(const const_iterator&) const = default;
+    };
+    iterator begin() { return {data}; }
+    iterator end() { return {data + 3}; }
+    const_iterator begin() const { return {data}; }
+    const_iterator end() const { return {data + 3}; }
+};
+
+template<class T> int alias_of_it(const T& v) { auto it = v.begin(); return show<dec_t<decltype(*it)>>::v; }
+template<class T> int type_of_it(const T& v) { auto it = v.begin(); return show<decltype(*it)>::v; }
+template<class T> int named(const T& v) { auto it = v.begin(); using X = decltype(*it); return show<dec_t<X>>::v; }
+template<class T> int plain(T& v) { auto it = v.begin(); return show<dec_t<decltype(*it)>>::v; }
+
+template<class T> int print(const T& v) {
+    if constexpr (show<T>::v == 2) return v ? 1 : 0;
+    else {
+        int n = 0;
+        for (auto it = v.begin(); it != v.end(); ++it) n = n * 2 + print<dec_t<decltype(*it)>>(*it);
+        return n;
+    }
+}
+
+int main() {
+    Bits b;
+    if (type_of_it(b) != 2) return 50;
+    if (alias_of_it(b) != 2) return 51;
+    if (named(b) != 2) return 52;
+    if (plain(b) != 1) return 53;
+    if (print(b) != 5) return 54;
+    return 42;
+}
