@@ -1,0 +1,80 @@
+// Template parameters of class type ([temp.param]/8): the argument is a value of the class, the
+// parameter names a constant object with it, and equal values make one specialization.
+template<unsigned N> struct FixedString {
+    char data[N]{};
+    constexpr FixedString(const char (&s)[N]) { for (unsigned i = 0; i < N; ++i) data[i] = s[i]; }
+    constexpr unsigned size() const { return N - 1; }
+    constexpr bool operator==(const FixedString&) const = default;
+};
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+
+template<FixedString Name, typename T> struct Field {
+    static constexpr unsigned length = Name.size();
+    T value{};
+    const char* name() const { return Name.data; }
+};
+template<typename... Fields> struct Record : Fields... {
+    unsigned lengths() const { return (Fields::length + ... + 0); }
+};
+template<FixedString S> constexpr int first() { return S.data[0]; }
+template<FixedString S = "standard"> constexpr unsigned with_default() { return S.size(); }
+template<FixedString... S> constexpr unsigned all() { return (S.size() + ... + 0); }
+
+template<FixedString S> struct Tag { static constexpr int k = 1; };
+template<> struct Tag<"special"> { static constexpr int k = 2; };
+
+template<FixedString S> constexpr auto operator""_len() { return S.size(); }
+template<FixedString S> constexpr auto operator""_reversed() {
+    struct { char d[sizeof(S.data)]{}; } r;
+    for (unsigned i = 0; i < S.size(); ++i) r.d[i] = S.data[S.size() - 1 - i];
+    return r;
+}
+
+namespace shapes {
+struct Size { int w, h; constexpr int area() const { return w * h; } };
+template<Size S> struct Grid {
+    int cells[S.area()];
+    static constexpr int width = S.w;
+    int count() const { return sizeof(cells) / sizeof(int); }
+};
+constexpr int kTall = 5;
+template<Size S> constexpr int area() { return S.area(); }
+}
+
+struct Name {   // no template: the constructor takes a pointer
+    char d[8]{};
+    int n = 0;
+    constexpr Name(const char* s) { for (; s[n]; ++n) d[n] = s[n]; }
+};
+template<Name N> int name_length() { return N.n; }
+
+template<class T> int in_a_template(T t) {
+    Field<"count", T> f;
+    f.value = t;
+    return f.value + f.name()[0];
+}
+
+int main() {
+    Record<Field<"id", int>, Field<"name", long>> r;
+    static_cast<Field<"id", int>&>(r).value = 7;
+    static_cast<Field<"name", long>&>(r).value = 8;
+    if (r.lengths() != 6) return 50;
+    if (static_cast<Field<"id", int>&>(r).value + static_cast<Field<"name", long>&>(r).value != 15) return 51;
+    if (static_cast<Field<"name", long>&>(r).name()[3] != 'e') return 52;
+    if (!same<Field<"id", int>, Field<"id", int>>::value || same<Field<"id", int>, Field<"ie", int>>::value) return 53;
+    if (first<"drawer">() != 'd' || with_default() != 8 || with_default<"ab">() != 2) return 54;
+    if (all<"a", "bc", "def">() != 6 || all<>() != 0) return 55;
+    if (Tag<"other">::k != 1 || Tag<"special">::k != 2) return 56;
+    if ("drawer"_len != 6 || ""_len != 0 || operator""_len<"abc">() != 3) return 57;
+    if ("drawer"_reversed.d[0] != 'r' || "drawer"_reversed.d[5] != 'd') return 58;
+    shapes::Grid<shapes::Size{3, 4}> g;
+    if (g.count() != 12 || g.width != 3) return 59;
+    if (shapes::area<shapes::Size{2, shapes::kTall}>() != 10 || shapes::area<shapes::Size(6, 7)>() != 42) return 60;
+    if (name_length<"hello">() != 5) return 62;
+    if (in_a_template(1) != 1 + 'c') return 63;
+    constexpr shapes::Size named{4, 4};
+    if (shapes::area<named>() != 16) return 64;
+    if (Field<FixedString("id"), int>::length != 2 || !same<Field<FixedString("id"), int>, Field<"id", int>>::value) return 65;
+    return 42;
+}

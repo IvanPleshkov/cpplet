@@ -2,6 +2,7 @@
 // the class or enumeration behind a type, parameter counts.
 // The other files of the resolver: docs/maps/resolve.md.
 
+#include "semantics/scope_builder.h"
 #include "semantics/overload_internal.h"
 
 // Hoisted out of this file's anonymous namespace by #1495: the
@@ -1305,6 +1306,9 @@ std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
         // `f<args>(call_args)` — unqualified function template name.
         if (head.kind == NodeKind::NameRef) {
             return {head.text};
+        }
+        if (head.kind == NodeKind::OperatorName && !head.ud_suffix.empty()) {   // `operator""_x<args>()`
+            return {declared_name_of(head, st)};
         }
         // `n::f<args>(call_args)` — qualified function template name.
         // Walk the QualifiedName components into the path so
