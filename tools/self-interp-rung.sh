@@ -127,7 +127,7 @@ scopes) probe=$probes/scopes_build.cpp
              src/semantics/deduce*.cpp
              src/semantics/fold_constants.cpp
              src/semantics/fold_variable_templates.cpp
-             src/semantics/instantiate.cpp
+             src/semantics/instantiate*.cpp
              src/semantics/intrinsics.cpp
              src/semantics/lookup.cpp
              src/semantics/lower_coroutines.cpp
@@ -181,7 +181,7 @@ resolve) probe=$probes/resolve_overloads.cpp
              src/semantics/deduce*.cpp
              src/semantics/fold_constants.cpp
              src/semantics/fold_variable_templates.cpp
-             src/semantics/instantiate.cpp
+             src/semantics/instantiate*.cpp
              src/semantics/intrinsics.cpp
              src/semantics/lookup.cpp
              src/semantics/lower_coroutines.cpp
@@ -234,7 +234,7 @@ instantiate) probe=$probes/instantiate_templates.cpp
              src/semantics/deduce*.cpp
              src/semantics/fold_constants.cpp
              src/semantics/fold_variable_templates.cpp
-             src/semantics/instantiate.cpp
+             src/semantics/instantiate*.cpp
              src/semantics/intrinsics.cpp
              src/semantics/lookup.cpp
              src/semantics/lower_coroutines.cpp
@@ -289,7 +289,7 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/semantics/deduce*.cpp
              src/semantics/fold_constants.cpp
              src/semantics/fold_variable_templates.cpp
-             src/semantics/instantiate.cpp
+             src/semantics/instantiate*.cpp
              src/semantics/intrinsics.cpp
              src/semantics/lookup.cpp
              src/semantics/lower_coroutines.cpp
@@ -346,7 +346,7 @@ execute) probe=$probes/execute_program.cpp
              src/semantics/deduce*.cpp
              src/semantics/fold_constants.cpp
              src/semantics/fold_variable_templates.cpp
-             src/semantics/instantiate.cpp
+             src/semantics/instantiate*.cpp
              src/semantics/intrinsics.cpp
              src/semantics/lookup.cpp
              src/semantics/lower_coroutines.cpp
