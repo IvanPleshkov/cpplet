@@ -146,6 +146,21 @@ public:
     const_iterator upper_bound(const Key& k) const { return const_iterator(_tree.upper_bound(k)); }
     pair<iterator, iterator> equal_range(const Key& k) { return pair<iterator, iterator>(lower_bound(k), upper_bound(k)); }
     pair<const_iterator, const_iterator> equal_range(const Key& k) const { return pair<const_iterator, const_iterator>(lower_bound(k), upper_bound(k)); }
+    // [associative.reqmts.general]: the lookups by any type of a transparent comparison.
+    template<class K> requires __transparent<Compare> iterator find(const K& k) { return iterator(_tree.find(k)); }
+    template<class K> requires __transparent<Compare> const_iterator find(const K& k) const { return const_iterator(_tree.find(k)); }
+    template<class K> requires __transparent<Compare> size_type count(const K& k) const {
+        size_type n = 0;
+        for (auto it = lower_bound(k), last = upper_bound(k); it != last; ++it) ++n;
+        return n;
+    }
+    template<class K> requires __transparent<Compare> bool contains(const K& k) const { return find(k) != end(); }
+    template<class K> requires __transparent<Compare> iterator lower_bound(const K& k) { return iterator(_tree.lower_bound(k)); }
+    template<class K> requires __transparent<Compare> const_iterator lower_bound(const K& k) const { return const_iterator(_tree.lower_bound(k)); }
+    template<class K> requires __transparent<Compare> iterator upper_bound(const K& k) { return iterator(_tree.upper_bound(k)); }
+    template<class K> requires __transparent<Compare> const_iterator upper_bound(const K& k) const { return const_iterator(_tree.upper_bound(k)); }
+    template<class K> requires __transparent<Compare> pair<iterator, iterator> equal_range(const K& k) { return pair<iterator, iterator>(lower_bound(k), upper_bound(k)); }
+    template<class K> requires __transparent<Compare> pair<const_iterator, const_iterator> equal_range(const K& k) const { return pair<const_iterator, const_iterator>(lower_bound(k), upper_bound(k)); }
 };
 
 // https://en.cppreference.com/w/cpp/container/set/deduction_guides
@@ -322,6 +337,21 @@ public:
     const_iterator upper_bound(const Key& k) const { return const_iterator(_tree.upper_bound(k)); }
     pair<iterator, iterator> equal_range(const Key& k) { return pair<iterator, iterator>(lower_bound(k), upper_bound(k)); }
     pair<const_iterator, const_iterator> equal_range(const Key& k) const { return pair<const_iterator, const_iterator>(lower_bound(k), upper_bound(k)); }
+    // [associative.reqmts.general]: the lookups by any type of a transparent comparison.
+    template<class K> requires __transparent<Compare> iterator find(const K& k) { return iterator(_tree.find(k)); }
+    template<class K> requires __transparent<Compare> const_iterator find(const K& k) const { return const_iterator(_tree.find(k)); }
+    template<class K> requires __transparent<Compare> size_type count(const K& k) const {
+        size_type n = 0;
+        for (auto it = lower_bound(k), last = upper_bound(k); it != last; ++it) ++n;
+        return n;
+    }
+    template<class K> requires __transparent<Compare> bool contains(const K& k) const { return find(k) != end(); }
+    template<class K> requires __transparent<Compare> iterator lower_bound(const K& k) { return iterator(_tree.lower_bound(k)); }
+    template<class K> requires __transparent<Compare> const_iterator lower_bound(const K& k) const { return const_iterator(_tree.lower_bound(k)); }
+    template<class K> requires __transparent<Compare> iterator upper_bound(const K& k) { return iterator(_tree.upper_bound(k)); }
+    template<class K> requires __transparent<Compare> const_iterator upper_bound(const K& k) const { return const_iterator(_tree.upper_bound(k)); }
+    template<class K> requires __transparent<Compare> pair<iterator, iterator> equal_range(const K& k) { return pair<iterator, iterator>(lower_bound(k), upper_bound(k)); }
+    template<class K> requires __transparent<Compare> pair<const_iterator, const_iterator> equal_range(const K& k) const { return pair<const_iterator, const_iterator>(lower_bound(k), upper_bound(k)); }
 };
 
 // https://en.cppreference.com/w/cpp/container/multiset/deduction_guides

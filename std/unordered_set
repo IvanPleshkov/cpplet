@@ -9,6 +9,7 @@
 #include "utility"
 #include "__memory_resource"
 #include "__node_handle"
+#include "__transparent"
 
 namespace std {
 
@@ -439,7 +440,7 @@ public:
     hasher hash_function() const { return _hash; }
     key_equal key_eq() const { return _eq; }
 
-    iterator find(const Key& k) {
+    template<class K> iterator _find(const K& k) {
         _ensure();
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
@@ -449,6 +450,7 @@ public:
         }
         return end();
     }
+    iterator find(const Key& k) { return _find(k); }
     const_iterator find(const Key& k) const { return const_cast<unordered_set*>(this)->find(k); }
     size_type count(const Key& k) const { return find(k) != end() ? 1 : 0; }
     bool contains(const Key& k) const { return find(k) != end(); }
@@ -458,6 +460,17 @@ public:
         return pair<iterator, iterator>(first, last);
     }
     pair<const_iterator, const_iterator> equal_range(const Key& k) const { return const_cast<unordered_set*>(this)->equal_range(k); }
+    // [unord.req.general]: the lookups by any type of a transparent hash and equality.
+    template<class K> requires __transparent<Hash, Pred> iterator find(const K& k) { return _find(k); }
+    template<class K> requires __transparent<Hash, Pred> const_iterator find(const K& k) const { return const_cast<unordered_set*>(this)->_find(k); }
+    template<class K> requires __transparent<Hash, Pred> size_type count(const K& k) const { return find(k) != end() ? 1 : 0; }
+    template<class K> requires __transparent<Hash, Pred> bool contains(const K& k) const { return find(k) != end(); }
+    template<class K> requires __transparent<Hash, Pred> pair<iterator, iterator> equal_range(const K& k) {
+        iterator first = _find(k), last = first;
+        if (last._n) ++last;
+        return pair<iterator, iterator>(first, last);
+    }
+    template<class K> requires __transparent<Hash, Pred> pair<const_iterator, const_iterator> equal_range(const K& k) const { return const_cast<unordered_set*>(this)->equal_range(k); }
 
     size_type bucket_count() const noexcept { return _bcap; }
     size_type bucket_size(size_type bi) const {
@@ -784,7 +797,7 @@ public:
     template<class H2, class P2> void merge(unordered_set<Key, H2, P2>&& source) { _merge(source); }
 
     // count returns the actual multiplicity.
-    size_type count(const Key& k) const {
+    template<class K> size_type _count(const K& k) const {
         if (!_buckets) return 0;
         size_t bi = _hash(k) % _bcap;
         size_type c = 0;
@@ -792,9 +805,10 @@ public:
         while (n) { if (_eq(n->value, k)) ++c; n = n->next; }
         return c;
     }
+    size_type count(const Key& k) const { return _count(k); }
     bool contains(const Key& k) const { return count(k) > 0; }
 
-    iterator find(const Key& k) {
+    template<class K> iterator _find(const K& k) {
         _ensure();
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
@@ -805,6 +819,7 @@ public:
         return end();
     }
 
+    iterator find(const Key& k) { return _find(k); }
     const_iterator find(const Key& k) const { return const_cast<unordered_multiset*>(this)->find(k); }
     pair<iterator, iterator> equal_range(const Key& k) {
         iterator first = find(k), last = first;
@@ -812,6 +827,17 @@ public:
         return pair<iterator, iterator>(first, last);
     }
     pair<const_iterator, const_iterator> equal_range(const Key& k) const { return const_cast<unordered_multiset*>(this)->equal_range(k); }
+    // [unord.req.general]: the lookups by any type of a transparent hash and equality.
+    template<class K> requires __transparent<Hash, Pred> iterator find(const K& k) { return _find(k); }
+    template<class K> requires __transparent<Hash, Pred> const_iterator find(const K& k) const { return const_cast<unordered_multiset*>(this)->_find(k); }
+    template<class K> requires __transparent<Hash, Pred> size_type count(const K& k) const { return _count(k); }
+    template<class K> requires __transparent<Hash, Pred> bool contains(const K& k) const { return find(k) != end(); }
+    template<class K> requires __transparent<Hash, Pred> pair<iterator, iterator> equal_range(const K& k) {
+        iterator first = _find(k), last = first;
+        while (last._n && _eq(last._n->value, k)) ++last;
+        return pair<iterator, iterator>(first, last);
+    }
+    template<class K> requires __transparent<Hash, Pred> pair<const_iterator, const_iterator> equal_range(const K& k) const { return const_cast<unordered_multiset*>(this)->equal_range(k); }
 
     iterator erase(const_iterator pos) {
         iterator next = pos;

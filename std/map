@@ -84,8 +84,9 @@ public:
     size_type size() const noexcept { return _tree.size(); }
     size_type max_size() const noexcept { return size_type(-1) / sizeof(__ordered_node<value_type>); }
     template<class P> pair<iterator, bool> _insert(P&& v) {
-        auto pos = _tree.lower_bound(v.first);
-        if (pos != _tree.end_node() && _tree.equivalent(v.first, _tree.key(pos)))
+        const Key& k = v.first;
+        auto pos = _tree.lower_bound(k);
+        if (pos != _tree.end_node() && _tree.equivalent(k, _tree.key(pos)))
             return pair<iterator, bool>(iterator(pos), false);
         return pair<iterator, bool>(iterator(_tree.emplace_before(pos, static_cast<P&&>(v))), true);
     }
@@ -199,6 +200,21 @@ public:
     const_iterator upper_bound(const Key& k) const { return const_iterator(_tree.upper_bound(k)); }
     pair<iterator, iterator> equal_range(const Key& k) { return pair<iterator, iterator>(lower_bound(k), upper_bound(k)); }
     pair<const_iterator, const_iterator> equal_range(const Key& k) const { return pair<const_iterator, const_iterator>(lower_bound(k), upper_bound(k)); }
+    // [associative.reqmts.general]: the lookups by any type of a transparent comparison.
+    template<class K> requires __transparent<Compare> iterator find(const K& k) { return iterator(_tree.find(k)); }
+    template<class K> requires __transparent<Compare> const_iterator find(const K& k) const { return const_iterator(_tree.find(k)); }
+    template<class K> requires __transparent<Compare> size_type count(const K& k) const {
+        size_type n = 0;
+        for (auto it = lower_bound(k), last = upper_bound(k); it != last; ++it) ++n;
+        return n;
+    }
+    template<class K> requires __transparent<Compare> bool contains(const K& k) const { return find(k) != end(); }
+    template<class K> requires __transparent<Compare> iterator lower_bound(const K& k) { return iterator(_tree.lower_bound(k)); }
+    template<class K> requires __transparent<Compare> const_iterator lower_bound(const K& k) const { return const_iterator(_tree.lower_bound(k)); }
+    template<class K> requires __transparent<Compare> iterator upper_bound(const K& k) { return iterator(_tree.upper_bound(k)); }
+    template<class K> requires __transparent<Compare> const_iterator upper_bound(const K& k) const { return const_iterator(_tree.upper_bound(k)); }
+    template<class K> requires __transparent<Compare> pair<iterator, iterator> equal_range(const K& k) { return pair<iterator, iterator>(lower_bound(k), upper_bound(k)); }
+    template<class K> requires __transparent<Compare> pair<const_iterator, const_iterator> equal_range(const K& k) const { return pair<const_iterator, const_iterator>(lower_bound(k), upper_bound(k)); }
 };
 
 // https://en.cppreference.com/w/cpp/container/map/deduction_guides
@@ -311,7 +327,8 @@ public:
     size_type size() const noexcept { return _tree.size(); }
     size_type max_size() const noexcept { return size_type(-1) / sizeof(__ordered_node<value_type>); }
     template<class P> iterator _insert(P&& v) {
-        auto pos = _tree.upper_bound(v.first);
+        const Key& k = v.first;
+        auto pos = _tree.upper_bound(k);
         return iterator(_tree.emplace_before(pos, static_cast<P&&>(v)));
     }
     iterator insert(const value_type& v) { return _insert(v); }
@@ -387,6 +404,21 @@ public:
     const_iterator upper_bound(const Key& k) const { return const_iterator(_tree.upper_bound(k)); }
     pair<iterator, iterator> equal_range(const Key& k) { return pair<iterator, iterator>(lower_bound(k), upper_bound(k)); }
     pair<const_iterator, const_iterator> equal_range(const Key& k) const { return pair<const_iterator, const_iterator>(lower_bound(k), upper_bound(k)); }
+    // [associative.reqmts.general]: the lookups by any type of a transparent comparison.
+    template<class K> requires __transparent<Compare> iterator find(const K& k) { return iterator(_tree.find(k)); }
+    template<class K> requires __transparent<Compare> const_iterator find(const K& k) const { return const_iterator(_tree.find(k)); }
+    template<class K> requires __transparent<Compare> size_type count(const K& k) const {
+        size_type n = 0;
+        for (auto it = lower_bound(k), last = upper_bound(k); it != last; ++it) ++n;
+        return n;
+    }
+    template<class K> requires __transparent<Compare> bool contains(const K& k) const { return find(k) != end(); }
+    template<class K> requires __transparent<Compare> iterator lower_bound(const K& k) { return iterator(_tree.lower_bound(k)); }
+    template<class K> requires __transparent<Compare> const_iterator lower_bound(const K& k) const { return const_iterator(_tree.lower_bound(k)); }
+    template<class K> requires __transparent<Compare> iterator upper_bound(const K& k) { return iterator(_tree.upper_bound(k)); }
+    template<class K> requires __transparent<Compare> const_iterator upper_bound(const K& k) const { return const_iterator(_tree.upper_bound(k)); }
+    template<class K> requires __transparent<Compare> pair<iterator, iterator> equal_range(const K& k) { return pair<iterator, iterator>(lower_bound(k), upper_bound(k)); }
+    template<class K> requires __transparent<Compare> pair<const_iterator, const_iterator> equal_range(const K& k) const { return pair<const_iterator, const_iterator>(lower_bound(k), upper_bound(k)); }
 };
 
 template<class InputIt, class Compare = less<remove_const_t<typename iterator_traits<InputIt>::value_type::first_type>>, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>

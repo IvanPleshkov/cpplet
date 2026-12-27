@@ -1,0 +1,63 @@
+// [unord.map.cnstr], [unord.map.modifiers]: the element type is
+// `pair<const Key, T>` — an `initializer_list` of it that has a name is taken
+// by the constructor and by `insert`, as is any pair the element is made from.
+#include <initializer_list>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <variant>
+#include <vector>
+
+using Value = std::variant<bool, int, std::string>;
+struct Settings {
+    std::unordered_map<std::string, Value> values;
+    Settings(std::initializer_list<std::pair<const std::string, Value>> i) : values(i) {}
+};
+
+struct Counted {
+    static inline int copies = 0;
+    int v;
+    Counted(int n) : v(n) {}
+    Counted(const Counted& o) : v(o.v) { ++copies; }
+    Counted(Counted&& o) noexcept : v(o.v) {}
+    Counted& operator=(const Counted&) = default;
+};
+
+int main() {
+    Settings s{{"power", false}, {"level", 3}};
+    if (s.values.size() != 2 || std::get<int>(s.values.at("level")) != 3) return 50;
+
+    std::initializer_list<std::pair<const int, int>> named{{1, 10}, {2, 20}};
+    std::unordered_map<int, int> m(named);
+    std::unordered_multimap<int, int> mm(named);
+    m.insert({{3, 30}, {1, 99}});
+    mm.insert(named);
+    if (m.size() != 3 || m.at(1) != 10 || mm.count(2) != 2) return 51;
+
+    std::unordered_map<std::string, int> names;
+    std::pair<const char*, short> raw("x", static_cast<short>(4));
+    if (!names.insert(raw).second || names.insert(std::make_pair("x", 5)).second) return 52;
+    if (names.insert(names.begin(), {"y", 6})->second != 6 || names.at("x") != 4) return 53;
+    std::pair<std::string, int> moved("a key that is longer than a short string", 7);
+    names.insert(std::move(moved));
+    if (!moved.first.empty() || names.size() != 3) return 54;
+
+    std::unordered_map<int, Counted> c;
+    c.insert({1, 5});
+    c.insert(std::make_pair(2, 6));
+    if (Counted::copies != 0) return 55;
+    const std::pair<const int, Counted> kept(3, 7);
+    c.insert(kept);
+    if (Counted::copies != 1 || c.at(3).v != 7) return 56;
+    std::unordered_map<int, Counted> copy(c);
+    if (Counted::copies != 4 || copy.size() != 3) return 57;
+    std::vector<std::pair<int, std::string>> v{{1, "one"}, {2, "two"}};
+    std::unordered_map<int, std::string> from(v.begin(), v.end());
+    if (from.at(2) != "two" || v[1].second != "two") return 58;
+    std::unordered_map<std::string, std::unique_ptr<int>> owners;
+    owners.insert({"p", std::make_unique<int>(8)});
+    owners.insert(std::make_pair("q", std::make_unique<int>(9)));
+    if (*owners.at("p") + *owners.at("q") != 17) return 59;
+    return 42;
+}

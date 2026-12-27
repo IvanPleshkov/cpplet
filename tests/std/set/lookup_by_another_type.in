@@ -1,0 +1,71 @@
+// [associative.reqmts.general], [unord.req.general]: a container whose
+// comparison (hash and equality) says `is_transparent` is searched by any
+// type it compares, with no key made for it.
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+
+struct Person { int age; std::string name; };
+struct ByAge {
+    using is_transparent = void;
+    bool operator()(const Person& a, const Person& b) const { return a.age < b.age; }
+    bool operator()(const Person& a, int b) const { return a.age < b; }
+    bool operator()(int a, const Person& b) const { return a < b.age; }
+};
+struct Hash {
+    using is_transparent = void;
+    std::size_t operator()(std::string_view s) const { return std::hash<std::string_view>{}(s); }
+};
+// The set keeps the plain lookups when there is no `is_transparent`.
+template <typename C, typename K> concept finds = requires(const C& c, K k) { c.find(k); };
+static_assert(!finds<std::set<std::string>, std::string_view>);
+static_assert(finds<std::set<std::string, std::less<>>, std::string_view>);
+static_assert(!finds<std::unordered_set<std::string, Hash>, std::string_view>);
+static_assert(finds<std::unordered_set<std::string, Hash, std::equal_to<>>, std::string_view>);
+
+int main() {
+    std::set<Person, ByAge> s{{30, "c"}, {10, "a"}, {20, "b"}};
+    const auto& cs = s;
+    if (s.find(20)->name != "b" || cs.find(21) != cs.end()) return 50;
+    if (s.lower_bound(15)->age != 20 || cs.lower_bound(20)->age != 20) return 51;
+    if (s.upper_bound(20)->age != 30 || cs.upper_bound(30) != cs.end()) return 52;
+    if (!cs.contains(10) || cs.contains(11) || cs.count(30) != 1) return 53;
+    auto [lo, hi] = cs.equal_range(20);
+    if (lo->name != "b" || hi->name != "c") return 54;
+    if (s.find(Person{10, ""})->name != "a") return 55;
+
+    std::multiset<Person, ByAge> ms{{1, "x"}, {2, "y"}, {2, "z"}};
+    if (ms.count(2) != 2 || ms.find(2)->name != "y" || ms.contains(3)) return 56;
+
+    std::map<std::string, int, std::less<>> m{{"one", 1}, {"two", 2}};
+    const auto& cm = m;
+    std::string_view two = "two";
+    if (m.find(two)->second != 2 || cm.find("one")->second != 1) return 57;
+    if (m.count("zero") || !cm.contains(two) || cm.lower_bound("p")->first != "two") return 58;
+    m.find("one")->second = 11;
+    if (m.at("one") != 11) return 59;
+    std::multimap<std::string, int, std::less<>> mm{{"k", 1}, {"k", 2}, {"l", 3}};
+    int sum = 0;
+    for (auto [i, e] = mm.equal_range(std::string_view("k")); i != e; ++i) sum += i->second;
+    if (sum != 3 || mm.count("k") != 2) return 60;
+
+    std::unordered_map<std::string, int, Hash, std::equal_to<>> um{{"one", 1}, {"two", 2}};
+    const auto& cum = um;
+    if (um.find(two)->second != 2 || cum.find("three") != cum.end()) return 61;
+    if (cum.count("one") != 1 || cum.contains("none") || cum.equal_range(two).first->second != 2) return 62;
+    std::unordered_set<std::string, Hash, std::equal_to<>> us{"a", "b"};
+    const auto& cus = us;
+    if (!cus.contains(std::string_view("a")) || us.find("c") != us.end() || cus.count("b") != 1) return 63;
+    if (*us.equal_range(std::string_view("b")).first != "b") return 64;
+    std::unordered_multimap<std::string, int, Hash, std::equal_to<>> umm{{"a", 1}, {"a", 2}, {"b", 3}};
+    sum = 0;
+    for (auto [i, e] = umm.equal_range(std::string_view("a")); i != e; ++i) sum += i->second;
+    if (sum != 3 || umm.count("a") != 2 || !umm.contains("b")) return 65;
+    std::unordered_multiset<std::string, Hash, std::equal_to<>> ums{"a", "a", "b"};
+    if (ums.count(std::string_view("a")) != 2 || ums.contains("z") || *ums.find("b") != "b") return 66;
+    return 42;
+}

@@ -10,6 +10,7 @@
 #include "stdexcept"
 #include "__memory_resource"
 #include "__node_handle"
+#include "__transparent"
 
 namespace std {
 
@@ -90,13 +91,7 @@ template<class Key, class T, class Hash, class Pred> class unordered_multimap;
 //      `allocator<value_type>` for source-compat.
 //   2. Bucket storage is a bare `__umap_bucket<Key, T>*` heap
 //      allocation (NOT `vector<...>`); same CB-120 family reason.
-//   3. `insert` takes `const pair<Key, T>&` / `pair<Key, T>&&` rather
-//      than `const value_type&` / `value_type&&`; a `value_type`
-//      (= `pair<const Key, T>`) argument converts through pair's
-//      converting ctor, so `insert(*it)` works either way. (#1246 —
-//      it used to take `pair<Key, T>` BY VALUE, which demanded a
-//      callable copy ctor on the mapped type.)
-//   4. `unordered_map(first, last)` fed with ANOTHER unordered_map's
+//   3. `unordered_map(first, last)` fed with ANOTHER unordered_map's
 //      iterators yields an empty map — #827 (the member
 //      `insert(first, last)` and a pointer-iterator range are fine).
 // The old "iterator yields the bare node (`it->key`/`it->value`)"
@@ -148,7 +143,7 @@ class unordered_map {
         _buckets = new_buckets;
         _bcap = new_count;
     }
-    Node* _find_node(const Key& k) const {
+    template<class K> Node* _find_node(const K& k) const {
         if (!_buckets) return nullptr;
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
@@ -224,10 +219,10 @@ public:
     // in, so a stateful one hashes and compares from the first
     // insertion on. No allocator forms: these containers take no
     // allocator parameter.
-    unordered_map(initializer_list<pair<Key, T>> il, size_type n = 0,
+    unordered_map(initializer_list<value_type> il, size_type n = 0,
           const hasher& hf = hasher(), const key_equal& eql = key_equal())
         : unordered_map(n, hf, eql) {
-        const pair<Key, T>* src = il.begin();
+        const value_type* src = il.begin();
         size_t sz = il.size();
         for (size_t i = 0; i < sz; ++i) insert(src[i]);
     }
@@ -389,17 +384,12 @@ public:
         r.second = false;
         return r;
     }
-    pair<iterator, bool> _emplace_el(const pair<Key, T>& el) {
+    template<class P> pair<iterator, bool> _emplace_el(P&& el) {
         size_t bi = 0;
-        Node* n = _probe(el.first, bi);
+        const Key& k = el.first;
+        Node* n = _probe(k, bi);
         if (n) return _found(n);
-        return _link(new Node(in_place, el), bi);
-    }
-    pair<iterator, bool> _emplace_el(pair<Key, T>&& el) {
-        size_t bi = 0;
-        Node* n = _probe(el.first, bi);
-        if (n) return _found(n);
-        return _link(new Node(in_place, static_cast<pair<Key, T>&&>(el)), bi);
+        return _link(new Node(in_place, static_cast<P&&>(el)), bi);
     }
     // https://en.cppreference.com/w/cpp/container/unordered_map/try_emplace
     // Unlike `emplace`, nothing is made and the key is not moved from
@@ -419,24 +409,20 @@ public:
         return _link(new Node(in_place, __mapped_in_place_t{}, static_cast<Key&&>(k),
                               static_cast<Args&&>(args)...), bi);
     }
-    pair<iterator, bool> insert(const pair<Key, T>& p) {
-        return _emplace_el(p);
-    }
-    // #1246 — an rvalue `pair` (the shape `insert(make_pair(...))`
-    // and an explicitly moved named pair produce) moves into the node.
-    pair<iterator, bool> insert(pair<Key, T>&& p) {
-        return _emplace_el(static_cast<pair<Key, T>&&>(p));
-    }
+    pair<iterator, bool> insert(const value_type& p) { return _emplace_el(p); }
+    pair<iterator, bool> insert(value_type&& p) { return _emplace_el(static_cast<value_type&&>(p)); }
+    template<class P> requires is_constructible_v<value_type, P&&>
+    pair<iterator, bool> insert(P&& p) { return _emplace_el(static_cast<P&&>(p)); }
+    iterator insert(const_iterator, const value_type& p) { return insert(p).first; }
+    iterator insert(const_iterator, value_type&& p) { return insert(static_cast<value_type&&>(p)).first; }
+    template<class P> requires is_constructible_v<value_type, P&&>
+    iterator insert(const_iterator, P&& p) { return insert(static_cast<P&&>(p)).first; }
     template<class InputIt>
         requires (!is_integral_v<InputIt>)
     void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
     }
-    void insert(initializer_list<pair<Key, T>> il) {
-        const pair<Key, T>* src = il.begin();
-        size_t n = il.size();
-        for (size_t i = 0; i < n; ++i) insert(src[i]);
-    }
+    void insert(initializer_list<value_type> il) { insert(il.begin(), il.end()); }
 
     // #1246 — the mapped value is never taken BY VALUE (that demanded
     // a callable copy constructor, so a move-only mapped type could
@@ -559,6 +545,19 @@ public:
         Node* n = _find_node(k);
         return pair<const_iterator, const_iterator>(iterator(n), iterator(n ? n->tnext : nullptr));
     }
+    // [unord.req.general]: the lookups by any type of a transparent hash and equality.
+    template<class K> requires __transparent<Hash, Pred> iterator find(const K& k) { return iterator(_find_node(k)); }
+    template<class K> requires __transparent<Hash, Pred> const_iterator find(const K& k) const { return const_iterator(_find_node(k)); }
+    template<class K> requires __transparent<Hash, Pred> size_type count(const K& k) const { return _find_node(k) != nullptr ? 1 : 0; }
+    template<class K> requires __transparent<Hash, Pred> bool contains(const K& k) const { return _find_node(k) != nullptr; }
+    template<class K> requires __transparent<Hash, Pred> pair<iterator, iterator> equal_range(const K& k) {
+        Node* n = _find_node(k);
+        return pair<iterator, iterator>(iterator(n), iterator(n ? n->tnext : nullptr));
+    }
+    template<class K> requires __transparent<Hash, Pred> pair<const_iterator, const_iterator> equal_range(const K& k) const {
+        Node* n = _find_node(k);
+        return pair<const_iterator, const_iterator>(iterator(n), iterator(n ? n->tnext : nullptr));
+    }
 
     size_type bucket_count() const noexcept { return _bcap; }
     size_type bucket_size(size_type bi) const {
@@ -673,7 +672,7 @@ class unordered_multimap {
         --_size;
         return n;
     }
-    bool _same_key(const Node* a, const Key& k) const { return a && _eq(a->value.first, k); }
+    template<class K> bool _same_key(const Node* a, const K& k) const { return a && _eq(a->value.first, k); }
     // The last of the elements with the key `k`, which stand together
     // ([unord.req.general]/6), or null.
     Node* _last_with(const Key& k, size_t bi) const {
@@ -708,10 +707,10 @@ public:
     // in, so a stateful one hashes and compares from the first
     // insertion on. No allocator forms: these containers take no
     // allocator parameter.
-    unordered_multimap(initializer_list<pair<Key, T>> il, size_type n = 0,
+    unordered_multimap(initializer_list<value_type> il, size_type n = 0,
           const hasher& hf = hasher(), const key_equal& eql = key_equal())
         : unordered_multimap(n, hf, eql) {
-        const pair<Key, T>* src = il.begin();
+        const value_type* src = il.begin();
         size_t sz = il.size();
         for (size_t i = 0; i < sz; ++i) insert(src[i]);
     }
@@ -812,17 +811,12 @@ public:
         } catch (...) { delete nn; throw; }
         return _link(nn, bi, after);
     }
-    iterator _emplace_el(const pair<Key, T>& el) {
+    template<class P> iterator _emplace_el(P&& el) {
         _ensure();
-        size_t bi = _hash(el.first) % _bcap;
-        Node* after = _last_with(el.first, bi);
-        return _link(new Node(in_place, el), bi, after);
-    }
-    iterator _emplace_el(pair<Key, T>&& el) {
-        _ensure();
-        size_t bi = _hash(el.first) % _bcap;
-        Node* after = _last_with(el.first, bi);
-        return _link(new Node(in_place, static_cast<pair<Key, T>&&>(el)), bi, after);
+        const Key& k = el.first;
+        size_t bi = _hash(k) % _bcap;
+        Node* after = _last_with(k, bi);
+        return _link(new Node(in_place, static_cast<P&&>(el)), bi, after);
     }
     iterator _link(Node* nn, size_t bi, Node* after) {
         nn->bnext = _buckets[bi].head;
@@ -841,20 +835,21 @@ public:
         }
         return iterator(nn);
     }
-    iterator insert(const pair<Key, T>& p) {
-        return _emplace_el(p);
-    }
-    // #1246 — an rvalue `pair` moves into the node.
-    iterator insert(pair<Key, T>&& p) {
-        return _emplace_el(static_cast<pair<Key, T>&&>(p));
-    }
+    iterator insert(const value_type& p) { return _emplace_el(p); }
+    iterator insert(value_type&& p) { return _emplace_el(static_cast<value_type&&>(p)); }
+    template<class P> requires is_constructible_v<value_type, P&&>
+    iterator insert(P&& p) { return _emplace_el(static_cast<P&&>(p)); }
+    iterator insert(const_iterator, const value_type& p) { return insert(p); }
+    iterator insert(const_iterator, value_type&& p) { return insert(static_cast<value_type&&>(p)); }
+    template<class P> requires is_constructible_v<value_type, P&&>
+    iterator insert(const_iterator, P&& p) { return insert(static_cast<P&&>(p)); }
 
     template<class InputIt>
         requires (!is_integral_v<InputIt>)
     void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
     }
-    void insert(initializer_list<pair<Key, T>> il) { insert(il.begin(), il.end()); }
+    void insert(initializer_list<value_type> il) { insert(il.begin(), il.end()); }
 
     // [unord.req.general]: the node handles.
     node_type extract(const_iterator pos) { return node_type(_detach(pos._n)); }
@@ -936,7 +931,7 @@ public:
         _size = 0;
     }
 
-    Node* _find_node(const Key& k) const {
+    template<class K> Node* _find_node(const K& k) const {
         if (!_buckets) return nullptr;
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
@@ -945,7 +940,7 @@ public:
     }
     iterator find(const Key& k) { return iterator(_find_node(k)); }
     const_iterator find(const Key& k) const { return const_iterator(_find_node(k)); }
-    size_type count(const Key& k) const {
+    template<class K> size_type _count(const K& k) const {
         if (!_buckets) return 0;
         size_t bi = _hash(k) % _bcap;
         size_type c = 0;
@@ -953,8 +948,9 @@ public:
         while (n) { if (_eq(n->value.first, k)) ++c; n = n->bnext; }
         return c;
     }
+    size_type count(const Key& k) const { return _count(k); }
     bool contains(const Key& k) const { return _find_node(k) != nullptr; }
-    pair<iterator, iterator> equal_range(const Key& k) const {
+    template<class K> pair<iterator, iterator> _equal_range(const K& k) const {
         Node* first = _find_node(k);
         if (!first) return pair<iterator, iterator>(iterator(nullptr), iterator(nullptr));
         Node* last = first->tnext;
@@ -962,6 +958,13 @@ public:
         while (_same_key(last, k)) last = last->tnext;
         return pair<iterator, iterator>(iterator(first), iterator(last));
     }
+    pair<iterator, iterator> equal_range(const Key& k) const { return _equal_range(k); }
+    // [unord.req.general]: the lookups by any type of a transparent hash and equality.
+    template<class K> requires __transparent<Hash, Pred> iterator find(const K& k) { return iterator(_find_node(k)); }
+    template<class K> requires __transparent<Hash, Pred> const_iterator find(const K& k) const { return const_iterator(_find_node(k)); }
+    template<class K> requires __transparent<Hash, Pred> size_type count(const K& k) const { return _count(k); }
+    template<class K> requires __transparent<Hash, Pred> bool contains(const K& k) const { return _find_node(k) != nullptr; }
+    template<class K> requires __transparent<Hash, Pred> pair<iterator, iterator> equal_range(const K& k) const { return _equal_range(k); }
     size_type bucket_count() const noexcept { return _bcap; }
     // [unord.multimap.overview] / [unord.multiset.overview]
     // observers, as the unique-key containers have them.

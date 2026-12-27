@@ -1,0 +1,10 @@
+#pragma once
+
+namespace std {
+
+// [associative.reqmts.general]/[unord.req.general]: a container has the
+// lookups by another type (`s.find(x)`, x no key) when its comparison — the
+// hash AND the equality of an unordered one — says `is_transparent`.
+template<class... F> concept __transparent = (requires { typename F::is_transparent; } && ...);
+
+}  // namespace std

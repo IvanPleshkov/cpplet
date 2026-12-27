@@ -4,6 +4,7 @@
 #include "iterator"
 #include "utility"
 #include "type_traits"
+#include "__transparent"
 
 namespace std {
 
@@ -207,7 +208,8 @@ public:
     bool empty() const { return _size == 0; }
     Link* begin_node() const { return _head.next; }
     Link* end_node() const { return const_cast<Link*>(&_head); }
-    Link* lower_bound(const Key& k) const {
+    // `K` is `Key`, or any type for a transparent comparison.
+    template<class K> Link* lower_bound(const K& k) const {
         Link* p = _head.parent;
         Link* found = end_node();
         while (p) {
@@ -216,7 +218,7 @@ public:
         }
         return found;
     }
-    Link* upper_bound(const Key& k) const {
+    template<class K> Link* upper_bound(const K& k) const {
         Link* p = _head.parent;
         Link* found = end_node();
         while (p) {
@@ -225,7 +227,7 @@ public:
         }
         return found;
     }
-    Link* find(const Key& k) const {
+    template<class K> Link* find(const K& k) const {
         Link* p = lower_bound(k);
         return p != end_node() && !_comp(k, key(p)) ? p : end_node();
     }
