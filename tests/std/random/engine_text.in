@@ -1,0 +1,39 @@
+// `<<` writes the state of an engine and `>>` reads it back to an equal one ([rand.req.eng]), whatever the flags of the
+// stream, which stay what they were. What cannot be read leaves the engine as it is.
+#include <random>
+#include <sstream>
+#include <iomanip>
+
+template <class E> bool comes_back(int calls) {
+    E e(17);
+    for (int i = 0; i < calls; ++i) e();
+    std::stringstream s;
+    s << std::hex << std::showbase << std::setfill('*') << e;
+    if (s.fill() != '*' || !(s.flags() & std::ios_base::hex)) return false;
+    E other;
+    s >> other;
+    if (!s || !(other == e)) return false;
+    for (int i = 0; i < 40; ++i)
+        if (other() != e()) return false;
+    return true;
+}
+
+int main() {
+    std::ostringstream one;
+    one << std::minstd_rand(17);
+    if (one.str() != "17") return 50;
+    if (!comes_back<std::minstd_rand0>(3)) return 51;
+    if (!comes_back<std::mt19937>(700)) return 52;
+    if (!comes_back<std::mt19937_64>(5)) return 53;
+    if (!comes_back<std::ranlux24_base>(30)) return 54;
+    if (!comes_back<std::ranlux48>(12)) return 55;
+    if (!comes_back<std::knuth_b>(9)) return 56;
+    if (!comes_back<std::independent_bits_engine<std::mt19937, 10, unsigned>>(9)) return 57;
+#ifndef __GLIBCXX__   // it reads into the engine itself
+    std::mt19937 e(5), kept(5);
+    std::istringstream bad("12 x");
+    bad >> e;
+    if (bad || !(e == kept)) return 58;
+#endif
+    return 42;
+}

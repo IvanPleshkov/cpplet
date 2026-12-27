@@ -1,0 +1,34 @@
+// `std::random_device` gives numbers of the operating system, and seeds an engine as in nearly every program that
+// uses <random>. A token that names no source is refused.
+#include <random>
+#include <stdexcept>
+#include <type_traits>
+
+int main() {
+    std::random_device rd;
+    static_assert(std::random_device::min() == 0 && std::random_device::max() == 0xFFFFFFFFu);
+    static_assert(!std::is_copy_constructible_v<std::random_device>);
+    unsigned all_or = 0, all_and = ~0u;
+    for (int i = 0; i < 64; ++i) {
+        const unsigned x = rd();
+        all_or |= x;
+        all_and &= x;
+    }
+    if (all_or != 0xFFFFFFFFu || all_and != 0) return 50;   // a bit that never changes: one in 2^58
+    std::mt19937 a(rd()), b(std::random_device{}());
+    if (a == b) return 51;
+    std::uniform_int_distribution<int> die(1, 6);
+    for (int i = 0; i < 100; ++i)
+        if (const int d = die(a); d < 1 || d > 6) return 52;
+    std::random_device named("/dev/urandom");
+    if (named() == named() && named() == named()) return 53;
+    try {
+        std::random_device none("no such source");
+        return 54;
+    } catch (const std::exception&) {
+    }
+    std::seed_seq several{rd(), rd(), rd()};
+    std::mt19937_64 c(several);
+    if (c() == c()) return 55;
+    return rd.entropy() >= 0 ? 42 : 56;
+}

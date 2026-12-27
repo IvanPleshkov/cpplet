@@ -1,0 +1,54 @@
+// The numbers of every engine of the library are fixed by the standard ([rand.predef], [rand.adapt.ibits]) for the
+// default seed and for a seed sequence ([rand.util.seedseq]). The values are those of libstdc++ and libc++.
+#include <random>
+#include <cstdint>
+#include <type_traits>
+
+// The call number `n` after the default seed; the first one after a seed sequence, and the 52nd.
+template <class E> bool gives(int n, std::uint64_t nth, std::uint64_t first, std::uint64_t later) {
+    E e;
+    e.discard(n - 1);
+    if (e() != nth) return false;
+    std::seed_seq q{1, 2, 3};
+    E f(q);
+    e.seed(q);
+    if (!(e == f) || f() != first || e() != first) return false;
+    f.discard(50);
+    return f() == later;
+}
+
+int main() {
+    if (!gives<std::minstd_rand0>(1000, 522329230u, 811880761u, 1212557900u)) return 50;
+    if (!gives<std::minstd_rand>(1000, 429183498u, 504372291u, 1366394602u)) return 51;
+    if (!gives<std::mt19937>(1000, 1341017984u, 1710881851u, 283361858u)) return 52;
+    if (!gives<std::mt19937_64>(500, 2445407445757699168u, 1831209241179374162u, 16314338362230199100u)) return 53;
+    if (!gives<std::ranlux24_base>(1000, 10303422u, 8501084u, 11788083u)) return 54;
+    if (!gives<std::ranlux48_base>(1000, 86489235422157u, 189958711261020u, 174082091380523u)) return 55;
+    if (!gives<std::ranlux24>(100, 4076288u, 8501084u, 9502131u)) return 56;
+    if (!gives<std::ranlux48>(100, 219340226531649u, 189958711261020u, 53745965709447u)) return 57;
+    if (!gives<std::knuth_b>(1000, 278333842u, 1583489725u, 1588593605u)) return 58;
+    if (!gives<std::independent_bits_engine<std::mt19937, 10, unsigned>>(100, 624u, 59u, 578u)) return 59;
+    if (!gives<std::independent_bits_engine<std::minstd_rand, 32, unsigned>>(100, 2238573160u, 474098101u, 3413335166u)) return 60;
+    if (!gives<std::independent_bits_engine<std::mt19937, 64, std::uint64_t>>(100, 6218815181136940951u, 7348181598068725948u, 12017252520061118027u)) return 61;
+    if (!gives<std::independent_bits_engine<std::minstd_rand0, 64, std::uint64_t>>(100, 15574361888528554487u, 2488735925851056335u, 9581299325205157377u)) return 62;
+    if (!gives<std::independent_bits_engine<std::mt19937_64, 40, std::uint64_t>>(100, 1061396956934u, 112909140562u, 333568955196u)) return 63;
+    if (!gives<std::linear_congruential_engine<std::uint64_t, 6364136223846793005u, 1442695040888963407u, 0>>(100, 8413008054331981093u, 12341909133167622340u, 9489447328698282845u)) return 64;
+    if (!gives<std::linear_congruential_engine<std::uint64_t, 25214903917u, 11, (1ull << 48)>>(100, 78288464413941u, 76211783487680u, 143202669035885u)) return 65;
+    if (!gives<std::linear_congruential_engine<std::uint32_t, 1664525u, 1013904223u, 0>>(100, 2146152485u, 3746855337u, 2461406646u)) return 66;
+    // A number of another type is a seed, and an engine that is not const is copied.
+    int seed = 5;
+    std::mt19937 g(seed);
+    std::mt19937 copy(g);
+    if (g() != 953453411u || copy() != 953453411u) return 67;
+    unsigned seven = 7;
+    std::minstd_rand m(seven);
+    if (m() != 337897u) return 68;
+    std::minstd_rand0 base;
+    std::knuth_b table(base), same;
+    if (!(table == same)) return 69;
+    static_assert(!std::is_convertible_v<std::seed_seq&, std::mt19937>);
+    static_assert(std::mt19937::state_size == 624 && std::ranlux24_base::long_lag == 24);
+    std::seed_seq again{seed};
+    if (again.size() != 1) return 70;
+    return 42;
+}

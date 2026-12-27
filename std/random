@@ -10,8 +10,43 @@
 #include "cmath"
 #include "limits"
 #include "numbers"
+#include "string"
+#include "stdexcept"
+#include "__cpplet_host"
 
 namespace std {
+
+// What a constructor and `seed` of an engine take as a seed sequence: neither a number nor an engine of the
+// same type, which is copied ([rand.req.eng], [rand.eng]/2).
+template<class Sseq, class Engine, class Result>
+concept __seed_sequence = !is_convertible_v<Sseq&, Result> && !is_same_v<remove_cv_t<Sseq>, Engine>;
+
+// `count` numbers of `bits` bits from a seed sequence, the low 32 bits of each first ([rand.eng.mers]/7).
+template<class UIntType, class Sseq> void __seed_numbers(Sseq& q, UIntType* to, size_t count, size_t bits) {
+    const size_t words = (bits + 31) / 32;
+    vector<uint_least32_t> a(count * words);
+    q.generate(a.begin(), a.end());
+    for (size_t i = 0; i < count; ++i) {
+        unsigned long long sum = 0;
+        for (size_t j = 0; j < words && j < 2; ++j)
+            sum |= static_cast<unsigned long long>(a[i * words + j]) << (32 * j);
+        to[i] = static_cast<UIntType>(bits < 64 ? sum & ((1ull << bits) - 1) : sum);
+    }
+}
+
+// The text of an engine is written in decimal without padding, and read that way whatever the flags of the
+// stream are; it has them back afterwards ([rand.req.eng]).
+template<class CharT, class Traits> class __engine_text {
+    using ios_type = basic_ios<CharT, Traits>;
+    ios_type& s_;
+    typename ios_type::fmtflags flags_;
+    CharT fill_;
+public:
+    explicit __engine_text(ios_type& s)
+        : s_(s), flags_(s.flags(ios_type::dec | ios_type::left | ios_type::skipws)), fill_(s.fill(s.widen(' '))) {}
+    __engine_text(const __engine_text&) = delete;
+    ~__engine_text() { s_.flags(flags_); s_.fill(fill_); }
+};
 
 // https://en.cppreference.com/w/cpp/numeric/random/linear_congruential_engine
 template<class UIntType, UIntType a, UIntType c, UIntType m>
@@ -25,56 +60,100 @@ public:
     static constexpr result_type max() noexcept { return m - 1; }
     static constexpr result_type default_seed = 1;
 
-    linear_congruential_engine() : state_(default_seed) {}
-    explicit linear_congruential_engine(result_type s) : state_(((m == 0 ? c : c % m) == 0 && (m == 0 ? s : s % m) == 0) ? 1 : (m == 0 ? s : s % m)) {}
-    template<class Sseq> explicit linear_congruential_engine(Sseq& q) : state_(default_seed) {}
-    void seed(result_type s = default_seed) { state_ = ((m == 0 ? c : c % m) == 0 && (m == 0 ? s : s % m) == 0) ? 1 : (m == 0 ? s : s % m); }
-    template<class Sseq> void seed(Sseq&) { state_ = default_seed; }
-    // The transition is `state = (a*state + c) mod m`. Computed in a
-    // 64-bit intermediate so the `a*state` product cannot overflow when
-    // result_type is only 32 bits wide (e.g. uint_fast32_t == unsigned
-    // int) — a*state can reach ~2^46 for the standard minstd parameters.
-    // A naive `(a*state+c) % m` in result_type would wrap mod 2^32 first
-    // and corrupt the sequence; libstdc++ uses Schrage's algorithm for
-    // the same reason. The wide local is seeded by assignment (not a
-    // cast) so the product is genuinely evaluated in 64 bits.
+    linear_congruential_engine() : linear_congruential_engine(default_seed) {}
+    explicit linear_congruential_engine(result_type s) { seed(s); }
+    template<class Sseq> requires __seed_sequence<Sseq, linear_congruential_engine, UIntType>
+    explicit linear_congruential_engine(Sseq& q) { seed(q); }
+    void seed(result_type s = default_seed) { start(s); }
+    template<class Sseq> requires __seed_sequence<Sseq, linear_congruential_engine, UIntType>
+    void seed(Sseq& q) {
+        size_t bits = 0;   // ceil(log2(m)), and m == 0 stands for 2^digits
+        for (result_type r = m - 1; r != 0; r = r / 2) ++bits;
+        const size_t words = bits == 0 ? 1 : (bits + 31) / 32;
+        vector<uint_least32_t> words_of(words + 3);
+        q.generate(words_of.begin(), words_of.end());
+        result_type sum = 0;
+        for (size_t j = words; j-- > 0;) {
+            // sum * 2^32 + the next word, modulo m
+            for (int shift = 0; shift < 2; ++shift) sum = times(sum, reduced(65536));
+            sum = plus(sum, reduced(words_of[j + 3]));
+        }
+        start(sum);
+    }
+    // `state = (a * state + c) mod m`
     result_type operator()() {
-        unsigned long long p = a;
-        p = p * state_ + c;
-        state_ = p % m;
+        state_ = plus(times(reduced(a), state_), reduced(c));
         return state_;
     }
     void discard(unsigned long long n) {
-        for (unsigned long long i = 0; i < n; ++i) {
-            unsigned long long p = a;
-            p = p * state_ + c;
-            state_ = p % m;
-        }
+        for (; n != 0; --n) (*this)();
     }
-    // [rand.req.eng] `x == y`: the two engines will produce the same
-    // infinite sequence — for an LCG the whole state is the one word.
-    // `!=` is the C++20 rewritten form of this operator.
-    friend bool operator==(const linear_congruential_engine& x,
-                           const linear_congruential_engine& y) {
+    friend bool operator==(const linear_congruential_engine& x, const linear_congruential_engine& y) {
         return x.state_ == y.state_;
     }
+    template<class CharT, class Traits>
+    friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const linear_congruential_engine& x) {
+        const __engine_text<CharT, Traits> plain(os);
+        return os << x.state_;
+    }
+    template<class CharT, class Traits>
+    friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, linear_congruential_engine& x) {
+        const __engine_text<CharT, Traits> plain(is);
+        result_type state;
+        if (is >> state) x.state_ = state;
+        return is;
+    }
 private:
+    template<class T> static constexpr result_type reduced(T x) {
+        if constexpr (m == 0) return static_cast<result_type>(x);
+        else return static_cast<result_type>(x % m);
+    }
+    static constexpr result_type plus(result_type x, result_type y) {
+        const result_type sum = static_cast<result_type>(x + y);
+        if constexpr (m == 0) return sum;
+        else return sum < x || sum >= m ? static_cast<result_type>(sum - m) : sum;
+    }
+    // The product of two numbers below m: it fits into 64 bits when m has at most 32.
+    static constexpr result_type times(result_type x, result_type y) {
+        if constexpr (m == 0) return static_cast<result_type>(static_cast<unsigned long long>(x) * y);
+        else if constexpr (m <= 0xFFFFFFFFu) return static_cast<result_type>(static_cast<unsigned long long>(x) * y % m);
+        else {
+            result_type product = 0;
+            for (; y != 0; y /= 2) {
+                if (y % 2 != 0) product = plus(product, x);
+                x = plus(x, x);
+            }
+            return product;
+        }
+    }
+    void start(result_type s) {
+        state_ = reduced(s);
+        if (reduced(c) == 0 && state_ == 0) state_ = 1;
+    }
     result_type state_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/mersenne_twister_engine
 //
-// Standard Mersenne-Twister: n-word state, generate-N-from-N
-// recurrence with feedback (a), then per-output tempering with
-// (u, d, s, b, t, c, l). Init via `state[0]=seed; state[i] = f *
-// (state[i-1] ^ (state[i-1] >> (w-2))) + i` per [rand.eng.mers].
+// The state is X(i-n) … X(i-1), a ring whose oldest number stands at `at_`; each call replaces that one by X(i).
 template<class UIntType, size_t w, size_t n, size_t m, size_t r, UIntType a, size_t u, UIntType d, size_t s, UIntType b, size_t t, UIntType c, size_t l, UIntType f>
 class mersenne_twister_engine {
 public:
     using result_type = UIntType;
+    static constexpr size_t word_size = w;
+    static constexpr size_t state_size = n;
+    static constexpr size_t shift_size = m;
+    static constexpr size_t mask_bits = r;
+    static constexpr UIntType xor_mask = a;
+    static constexpr size_t tempering_u = u;
+    static constexpr UIntType tempering_d = d;
+    static constexpr size_t tempering_s = s;
+    static constexpr UIntType tempering_b = b;
+    static constexpr size_t tempering_t = t;
+    static constexpr UIntType tempering_c = c;
+    static constexpr size_t tempering_l = l;
+    static constexpr UIntType initialization_multiplier = f;
     static constexpr result_type min() noexcept { return 0; }
-    // (1 << w) - 1; for `w == bit-width(UIntType)` we'd shift by the
-    // type width (UB), so special-case via `UIntType(-1)`.
     static constexpr result_type max() noexcept {
         return w >= sizeof(UIntType) * 8
             ? static_cast<result_type>(-1)
@@ -84,27 +163,27 @@ public:
 
     mersenne_twister_engine() : mersenne_twister_engine(default_seed) {}
     explicit mersenne_twister_engine(result_type sv) { seed(sv); }
-    template<class Sseq> explicit mersenne_twister_engine(Sseq& q) {
-        // Spec generates n words via q.generate then packs to width w.
-        // V1: just consume the first word as a scalar seed.
-        result_type buf[1];
-        buf[0] = 0;
-        q.generate(buf, buf + 1);
-        seed(buf[0]);
-    }
+    template<class Sseq> requires __seed_sequence<Sseq, mersenne_twister_engine, UIntType>
+    explicit mersenne_twister_engine(Sseq& q) { seed(q); }
     void seed(result_type sv = default_seed) {
-        result_type wmask = max();
+        const result_type wmask = max();
         state_[0] = sv & wmask;
         for (size_t i = 1; i < n; ++i) {
-            result_type prev = state_[i - 1];
-            result_type tmp = prev ^ (prev >> (w - 2));
-            state_[i] = (f * tmp + static_cast<result_type>(i)) & wmask;
+            const result_type prev = state_[i - 1];
+            state_[i] = (f * (prev ^ (prev >> (w - 2))) + static_cast<result_type>(i)) & wmask;
         }
-        idx_ = n;
+        at_ = 0;
+    }
+    template<class Sseq> requires __seed_sequence<Sseq, mersenne_twister_engine, UIntType>
+    void seed(Sseq& q) {
+        __seed_numbers(q, state_, n, w);
+        bool zero = (state_[0] & ~lower_mask & max()) == 0;
+        for (size_t i = 1; i < n && zero; ++i) zero = state_[i] == 0;
+        if (zero) state_[0] = static_cast<result_type>(1) << (w - 1);
+        at_ = 0;
     }
     result_type operator()() {
-        if (idx_ >= n) _twist();
-        result_type y = state_[idx_++];
+        result_type y = next();
         // Tempering per [rand.eng.mers].
         y ^= (y >> u) & d;
         y ^= (y << s) & b;
@@ -113,142 +192,122 @@ public:
         return y & max();
     }
     void discard(unsigned long long z) {
-        // Inline operator() rather than recursing through `(*this)()`
-        // — the picker doesn't dispatch self-operator() calls in
-        // template-class member fn bodies.
-        for (unsigned long long iter = 0; iter < z; ++iter) {
-            if (idx_ >= n) _twist();
-            ++idx_;
-        }
+        for (; z != 0; --z) next();
     }
-    // [rand.req.eng] `x == y`: equal states. The state is the n-word
-    // buffer plus the read index (libstdc++ compares the same pair):
-    // seeding / drawing / `discard` keep the index in 1..n after a twist
-    // and at n before the first one, so two engines that will produce
-    // the same sequence by any of those routes hold the same pair.
-    friend bool operator==(const mersenne_twister_engine& x,
-                           const mersenne_twister_engine& y) {
-        if (x.idx_ != y.idx_) return false;
+    friend bool operator==(const mersenne_twister_engine& x, const mersenne_twister_engine& y) {
         for (size_t i = 0; i < n; ++i)
-            if (x.state_[i] != y.state_[i]) return false;
+            if (x.state_[(x.at_ + i) % n] != y.state_[(y.at_ + i) % n]) return false;
         return true;
+    }
+    template<class CharT, class Traits>
+    friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const mersenne_twister_engine& x) {
+        const __engine_text<CharT, Traits> plain(os);
+        os << x.state_[x.at_];
+        for (size_t i = 1; i < n; ++i) os << os.widen(' ') << x.state_[(x.at_ + i) % n];
+        return os;
+    }
+    template<class CharT, class Traits>
+    friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, mersenne_twister_engine& x) {
+        const __engine_text<CharT, Traits> plain(is);
+        mersenne_twister_engine read;
+        for (size_t i = 0; i < n; ++i) is >> read.state_[i];
+        read.at_ = 0;
+        if (is) x = read;
+        return is;
     }
 
 private:
-    void _twist() {
-        result_type upper = (static_cast<result_type>(1) << r) - 1;
-        result_type wmask = max();
-        result_type upper_mask = (~upper) & wmask;
-        result_type lower_mask = upper;
-        for (size_t i = 0; i < n; ++i) {
-            size_t i1 = (i + 1) % n;
-            size_t im = (i + m) % n;
-            result_type y = (state_[i] & upper_mask) | (state_[i1] & lower_mask);
-            result_type yshift = y >> 1;
-            result_type xor_a = (y & 1) ? a : 0;
-            state_[i] = (state_[im] ^ yshift ^ xor_a) & wmask;
-        }
-        idx_ = 0;
+    static constexpr result_type lower_mask = (static_cast<result_type>(1) << r) - 1;
+    result_type next() {
+        const result_type y = (state_[at_] & ~lower_mask & max()) | (state_[at_ + 1 < n ? at_ + 1 : 0] & lower_mask);
+        const size_t other = at_ + m < n ? at_ + m : at_ + m - n;
+        const result_type x = (state_[other] ^ (y >> 1) ^ ((y & 1) != 0 ? a : 0)) & max();
+        state_[at_] = x;
+        at_ = at_ + 1 < n ? at_ + 1 : 0;
+        return x;
     }
     result_type state_[n];
-    size_t idx_;
+    size_t at_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/subtract_with_carry_engine
 //
-// Marsaglia's lagged-Fibonacci with carry. State is r words of width
-// w; recurrence x[i] = (x[i-s] - x[i-r] - carry) mod (2^w). Init via
-// a 32-bit linear_congruential_engine (Knuth's seed scheme).
-template<class UIntType, size_t w, size_t sl, size_t rl>
+// X(i) = (X(i-s) - X(i-r) - carry) mod 2^w. The state is the ring X(i-r) … X(i-1), its oldest number at `at_`, and
+// the carry.
+template<class UIntType, size_t w, size_t s, size_t r>
 class subtract_with_carry_engine {
 public:
     using result_type = UIntType;
+    static constexpr size_t word_size = w;
+    static constexpr size_t short_lag = s;
+    static constexpr size_t long_lag = r;
     static constexpr result_type min() noexcept { return 0; }
     static constexpr result_type max() noexcept {
         return w >= sizeof(UIntType) * 8
             ? static_cast<result_type>(-1)
             : (static_cast<result_type>(1) << w) - 1;
     }
-    static constexpr result_type default_seed = 19780503u;
+    static constexpr uint_least32_t default_seed = 19780503u;
 
-    subtract_with_carry_engine() : subtract_with_carry_engine(default_seed) {}
+    subtract_with_carry_engine() : subtract_with_carry_engine(0u) {}
     explicit subtract_with_carry_engine(result_type sv) { seed(sv); }
-    template<class Sseq> explicit subtract_with_carry_engine(Sseq& q) {
-        result_type buf[1];
-        buf[0] = 0;
-        q.generate(buf, buf + 1);
-        seed(buf[0]);
-    }
-    void seed(result_type sv = default_seed) {
-        // Spec: drive an internal LCG (a=40014, c=0, m=2^31-1) at seed
-        // value `e = sv == 0 ? default_seed : sv`, then collect r*w
-        // bits in r words. For w <= 32, one LCG output per word.
-        result_type wmask = max();
-        unsigned long long e = sv;
-        if (e == 0) e = default_seed;
-        for (size_t i = 0; i < rl; ++i) {
-            // Pack w bits via up to two 31-bit LCG draws.
-            unsigned long long acc = 0;
-            unsigned bits = 0;
-            while (bits < w) {
-                e = (40014ULL * e) % 2147483563ULL;
-                unsigned chunk = (unsigned)(e & 0xFFFFFFFFULL);
-                unsigned take = w - bits >= 32 ? 32 : (w - bits);
-                acc |= ((unsigned long long)chunk & ((1ULL << take) - 1)) << bits;
-                bits += take;
-            }
-            state_[i] = static_cast<result_type>(acc) & wmask;
+    template<class Sseq> requires __seed_sequence<Sseq, subtract_with_carry_engine, UIntType>
+    explicit subtract_with_carry_engine(Sseq& q) { seed(q); }
+    void seed(result_type sv = 0u) {
+        linear_congruential_engine<uint_least32_t, 40014u, 0u, 2147483563u> e(
+            sv == 0 ? default_seed : static_cast<uint_least32_t>(sv % 2147483563u));
+        for (size_t i = 0; i < r; ++i) {
+            unsigned long long sum = 0;
+            for (size_t j = 0; j < (w + 31) / 32; ++j) sum |= static_cast<unsigned long long>(e()) << (32 * j);
+            state_[i] = static_cast<result_type>(sum) & max();
         }
-        carry_ = (state_[rl - 1] == 0) ? 1 : 0;
-        idx_ = 0;
+        at_ = 0;
+        carry_ = state_[r - 1] == 0 ? 1 : 0;
+    }
+    template<class Sseq> requires __seed_sequence<Sseq, subtract_with_carry_engine, UIntType>
+    void seed(Sseq& q) {
+        __seed_numbers(q, state_, r, w);
+        at_ = 0;
+        carry_ = state_[r - 1] == 0 ? 1 : 0;
     }
     result_type operator()() {
-        size_t ps = (idx_ + rl - sl) % rl;
-        long long xs = (long long)state_[ps];
-        long long xr = (long long)state_[idx_];
-        long long y = xs - xr - (long long)carry_;
-        result_type wmask = max();
-        result_type modv = wmask;  // 2^w - 1 ≡ -1 mod 2^w; need 2^w.
-        // Use modular arithmetic via wmask + 1.
-        long long M = (long long)modv + 1;
-        if (y < 0) { y += M; carry_ = 1; } else { carry_ = 0; }
-        result_type new_val = static_cast<result_type>(y) & wmask;
-        state_[idx_] = new_val;
-        idx_ = (idx_ + 1) % rl;
-        return new_val;
+        const result_type xs = state_[at_ + r - s < r ? at_ + r - s : at_ - s];
+        const result_type xr = state_[at_];
+        const result_type x = static_cast<result_type>(xs - xr - carry_) & max();
+        carry_ = xs < xr || (xs == xr && carry_ != 0) ? 1 : 0;
+        state_[at_] = x;
+        at_ = at_ + 1 < r ? at_ + 1 : 0;
+        return x;
     }
     void discard(unsigned long long z) {
-        // Inline operator() rather than recursing through `(*this)()`
-        // — picker doesn't dispatch self-operator() in template-class
-        // member fn bodies (CB-139).
-        for (unsigned long long iter = 0; iter < z; ++iter) {
-            size_t ps = (idx_ + rl - sl) % rl;
-            long long xs = (long long)state_[ps];
-            long long xr = (long long)state_[idx_];
-            long long y = xs - xr - (long long)carry_;
-            result_type wmask = max();
-            long long M = (long long)wmask + 1;
-            if (y < 0) { y += M; carry_ = 1; } else { carry_ = 0; }
-            state_[idx_] = static_cast<result_type>(y) & wmask;
-            idx_ = (idx_ + 1) % rl;
-        }
+        for (; z != 0; --z) (*this)();
     }
-    // [rand.req.eng] `x == y`: equal states. The state is the r words
-    // read in ring order from the current index, plus the carry — two
-    // engines whose rings are rotated against each other but hold the
-    // same words from their own index on produce the same sequence.
-    friend bool operator==(const subtract_with_carry_engine& x,
-                           const subtract_with_carry_engine& y) {
+    friend bool operator==(const subtract_with_carry_engine& x, const subtract_with_carry_engine& y) {
         if (x.carry_ != y.carry_) return false;
-        for (size_t i = 0; i < rl; ++i)
-            if (x.state_[(x.idx_ + i) % rl] != y.state_[(y.idx_ + i) % rl])
-                return false;
+        for (size_t i = 0; i < r; ++i)
+            if (x.state_[(x.at_ + i) % r] != y.state_[(y.at_ + i) % r]) return false;
         return true;
+    }
+    template<class CharT, class Traits>
+    friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const subtract_with_carry_engine& x) {
+        const __engine_text<CharT, Traits> plain(os);
+        for (size_t i = 0; i < r; ++i) os << x.state_[(x.at_ + i) % r] << os.widen(' ');
+        return os << x.carry_;
+    }
+    template<class CharT, class Traits>
+    friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, subtract_with_carry_engine& x) {
+        const __engine_text<CharT, Traits> plain(is);
+        subtract_with_carry_engine read;
+        for (size_t i = 0; i < r; ++i) is >> read.state_[i];
+        is >> read.carry_;
+        read.at_ = 0;
+        if (is) x = read;
+        return is;
     }
 
 private:
-    result_type state_[rl];
-    size_t idx_;
+    result_type state_[r];
+    size_t at_;
     unsigned carry_;
 };
 
@@ -269,17 +328,40 @@ using knuth_b = shuffle_order_engine<minstd_rand0, 256>;
 using default_random_engine = minstd_rand;
 
 // https://en.cppreference.com/w/cpp/numeric/random/random_device
+//
+// The random numbers of the operating system: the file that the token names is read.
 class random_device {
+    FILE* source_;
+    static FILE* opened(const string& token) {
+        const bool blocking = token == "/dev/random";
+        if (!blocking && token != "default" && token != "/dev/urandom")
+            throw runtime_error("random_device::random_device(const std::string&): unsupported token");
+        FILE* const f = blocking ? __cpplet_fs_file_open("/dev/random", 11, 0x08 | 0x04)
+                                 : __cpplet_fs_file_open("/dev/urandom", 12, 0x08 | 0x04);   // in | binary
+        if (!f) throw runtime_error("random_device could not be opened");
+        return f;
+    }
 public:
     using result_type = unsigned int;
-    random_device() {}
-    explicit random_device(const string&) { throw 0; }
+    random_device() : random_device("default") {}
+    explicit random_device(const string& token) : source_(opened(token)) {}
     random_device(const random_device&) = delete;
     random_device& operator=(const random_device&) = delete;
+    ~random_device() { __cpplet_fs_file_close(source_); }
     static constexpr result_type min() noexcept { return 0; }
     static constexpr result_type max() noexcept { return -1U; }
-    result_type operator()() { throw 0; }
-    double entropy() const noexcept { throw 0; }
+    result_type operator()() {
+        char bytes[sizeof(result_type)];
+        for (ptrdiff_t have = 0; have < static_cast<ptrdiff_t>(sizeof(bytes));) {
+            const ptrdiff_t got = __cpplet_fs_file_read(source_, bytes + have, sizeof(bytes) - have);
+            if (got <= 0) throw runtime_error("random_device could not be read");
+            have += got;
+        }
+        result_type x = 0;
+        for (const char byte : bytes) x = x << 8 | static_cast<unsigned char>(byte);
+        return x;
+    }
+    double entropy() const noexcept { return 32; }
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/seed_seq
@@ -1604,42 +1686,72 @@ public:
     explicit discard_block_engine(const Engine& e) : base_(e), n_(0) {}
     explicit discard_block_engine(Engine&& e) : base_(static_cast<Engine&&>(e)), n_(0) {}
     explicit discard_block_engine(result_type sv) : base_(sv), n_(0) {}
-    template<class Sseq> explicit discard_block_engine(Sseq& q) : base_(q), n_(0) {}
+    template<class Sseq>
+        requires (__seed_sequence<Sseq, discard_block_engine, result_type> && !is_same_v<remove_cv_t<Sseq>, Engine>)
+    explicit discard_block_engine(Sseq& q) : base_(q), n_(0) {}
     void seed() { base_.seed(); n_ = 0; }
     void seed(result_type sv) { base_.seed(sv); n_ = 0; }
-    template<class Sseq> void seed(Sseq& q) { base_.seed(q); n_ = 0; }
+    template<class Sseq> requires __seed_sequence<Sseq, discard_block_engine, result_type>
+    void seed(Sseq& q) { base_.seed(q); n_ = 0; }
     const Engine& base() const noexcept { return base_; }
     result_type operator()() {
         if (n_ >= R) {
-            for (size_t i = R; i < P; ++i) (void)base_();
+            base_.discard(P - R);
             n_ = 0;
         }
         ++n_;
         return base_();
     }
     void discard(unsigned long long z) {
-        for (unsigned long long iter = 0; iter < z; ++iter) {
-            if (n_ >= R) {
-                for (size_t i = R; i < P; ++i) (void)base_();
-                n_ = 0;
-            }
-            ++n_;
-            (void)base_();
-        }
+        for (; z != 0; --z) (*this)();
     }
     friend bool operator==(const discard_block_engine&, const discard_block_engine&) = default;
+    template<class CharT, class Traits>
+    friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const discard_block_engine& x) {
+        const __engine_text<CharT, Traits> plain(os);
+        return os << x.base_ << os.widen(' ') << x.n_;
+    }
+    template<class CharT, class Traits>
+    friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, discard_block_engine& x) {
+        const __engine_text<CharT, Traits> plain(is);
+        discard_block_engine read;
+        if (is >> read.base_ >> read.n_) x = read;
+        return is;
+    }
 
 private:
     Engine base_;
     size_t n_;
 };
 
+// How `n` numbers from [0, range] make one of W bits ([rand.adapt.ibits]/2): the first n0 of them give w0 bits each,
+// the others w0 + 1. One above its limit is thrown away, or some results would be more frequent than others.
+struct __bit_shares {
+    size_t n, n0, w0;
+    unsigned long long limit0, limit1;
+    constexpr __bit_shares(size_t w, unsigned long long range) : n(0), n0(0), w0(0), limit0(0), limit1(0) {
+        size_t m = 0;   // floor(log2(range + 1))
+        if (range == static_cast<unsigned long long>(-1)) m = 64;
+        else for (unsigned long long r = range + 1; r > 1; r /= 2) ++m;
+        for (n = (w + m - 1) / m;; ++n) {
+            w0 = w / n;
+            limit0 = limit(w0, range);
+            if (range == limit0 || range - limit0 <= (limit0 + 1) / n || n > (w + m - 1) / m) break;
+        }
+        n0 = n - w % n;
+        limit1 = limit(w0 + 1, range);
+    }
+    static constexpr unsigned long long low_bits(size_t bits) {
+        return bits >= 64 ? static_cast<unsigned long long>(-1) : (1ull << bits) - 1;
+    }
+    // The largest number below the last multiple of 2^bits in range + 1.
+    static constexpr unsigned long long limit(size_t bits, unsigned long long range) {
+        const unsigned long long mask = low_bits(bits);
+        return range - (((range & mask) + 1) & mask);
+    }
+};
+
 // https://en.cppreference.com/w/cpp/numeric/random/independent_bits_engine
-//
-// Gather W bits from the base engine into a UIntType result. Simple
-// V1 impl: consume base() until accumulated bits >= W, take the
-// low W bits. Spec uses a precise balanced split — V1 is biased for
-// non-power-of-2 base ranges but otherwise correct.
 template<class Engine, size_t W, class UIntType>
 class independent_bits_engine {
 public:
@@ -1655,37 +1767,38 @@ public:
     explicit independent_bits_engine(const Engine& e) : base_(e) {}
     explicit independent_bits_engine(Engine&& e) : base_(static_cast<Engine&&>(e)) {}
     explicit independent_bits_engine(result_type sv) : base_(sv) {}
-    template<class Sseq> explicit independent_bits_engine(Sseq& q) : base_(q) {}
+    template<class Sseq>
+        requires (__seed_sequence<Sseq, independent_bits_engine, result_type> && !is_same_v<remove_cv_t<Sseq>, Engine>)
+    explicit independent_bits_engine(Sseq& q) : base_(q) {}
     void seed() { base_.seed(); }
     void seed(result_type sv) { base_.seed(sv); }
-    template<class Sseq> void seed(Sseq& q) { base_.seed(q); }
+    template<class Sseq> requires __seed_sequence<Sseq, independent_bits_engine, result_type>
+    void seed(Sseq& q) { base_.seed(q); }
     const Engine& base() const noexcept { return base_; }
     result_type operator()() {
-        result_type acc = 0;
-        size_t bits = 0;
-        // How many bits per base() call. For 32-bit engines: 32.
-        size_t per = sizeof(typename Engine::result_type) * 8;
-        while (bits < W) {
-            typename Engine::result_type v = base_();
-            size_t take = (W - bits) < per ? (W - bits) : per;
-            result_type chunk = static_cast<result_type>(v) & (((static_cast<result_type>(1) << take) - 1));
-            acc |= chunk << bits;
-            bits += take;
+        constexpr __bit_shares shares(W, Engine::max() - Engine::min());
+        unsigned long long sum = 0;
+        for (size_t k = 0; k < shares.n; ++k) {
+            const size_t bits = k < shares.n0 ? shares.w0 : shares.w0 + 1;
+            const unsigned long long limit = k < shares.n0 ? shares.limit0 : shares.limit1;
+            unsigned long long u;
+            do u = static_cast<unsigned long long>(base_() - Engine::min()); while (u > limit);
+            sum = (bits >= 64 ? 0 : sum << bits) + (u & __bit_shares::low_bits(bits));
         }
-        return acc & max();
+        return static_cast<result_type>(sum);
     }
     void discard(unsigned long long z) {
-        size_t per = sizeof(typename Engine::result_type) * 8;
-        for (unsigned long long iter = 0; iter < z; ++iter) {
-            size_t bits = 0;
-            while (bits < W) {
-                (void)base_();
-                size_t take = (W - bits) < per ? (W - bits) : per;
-                bits += take;
-            }
-        }
+        for (; z != 0; --z) (*this)();
     }
     friend bool operator==(const independent_bits_engine&, const independent_bits_engine&) = default;
+    template<class CharT, class Traits>
+    friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const independent_bits_engine& x) {
+        return os << x.base_;
+    }
+    template<class CharT, class Traits>
+    friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, independent_bits_engine& x) {
+        return is >> x.base_;
+    }
 
 private:
     Engine base_;
@@ -1695,8 +1808,8 @@ private:
 //
 // Bays-Durham table-shuffling adapter. Maintains a K-entry table
 // V[] pre-loaded with base outputs + a sentinel Y. Each call picks
-// V[j] for j = K * (Y - min) / (max - min + 1), returns V[j], then
-// refills V[j] from base() and stores it as the new Y.
+// V[j] for j = K * (Y - min) / (max - min + 1), makes it the new Y,
+// and refills V[j] from base().
 template<class Engine, size_t K>
 class shuffle_order_engine {
 public:
@@ -1705,41 +1818,51 @@ public:
     static constexpr result_type min() { return Engine::min(); }
     static constexpr result_type max() { return Engine::max(); }
 
-    shuffle_order_engine() : base_() { _refill(); }
-    explicit shuffle_order_engine(const Engine& e) : base_(e) { _refill(); }
-    explicit shuffle_order_engine(Engine&& e) : base_(static_cast<Engine&&>(e)) { _refill(); }
-    explicit shuffle_order_engine(result_type sv) : base_(sv) { _refill(); }
-    template<class Sseq> explicit shuffle_order_engine(Sseq& q) : base_(q) { _refill(); }
-    void seed() { base_.seed(); _refill(); }
-    void seed(result_type sv) { base_.seed(sv); _refill(); }
-    template<class Sseq> void seed(Sseq& q) { base_.seed(q); _refill(); }
+    shuffle_order_engine() : base_() { refill(); }
+    explicit shuffle_order_engine(const Engine& e) : base_(e) { refill(); }
+    explicit shuffle_order_engine(Engine&& e) : base_(static_cast<Engine&&>(e)) { refill(); }
+    explicit shuffle_order_engine(result_type sv) : base_(sv) { refill(); }
+    template<class Sseq>
+        requires (__seed_sequence<Sseq, shuffle_order_engine, result_type> && !is_same_v<remove_cv_t<Sseq>, Engine>)
+    explicit shuffle_order_engine(Sseq& q) : base_(q) { refill(); }
+    void seed() { base_.seed(); refill(); }
+    void seed(result_type sv) { base_.seed(sv); refill(); }
+    template<class Sseq> requires __seed_sequence<Sseq, shuffle_order_engine, result_type>
+    void seed(Sseq& q) { base_.seed(q); refill(); }
     const Engine& base() const noexcept { return base_; }
     result_type operator()() {
-        // index = K * (y_ - min) / (max - min + 1)
-        unsigned long long span = (unsigned long long)max() - (unsigned long long)min() + 1ULL;
-        unsigned long long offs = (unsigned long long)y_ - (unsigned long long)min();
-        size_t j = (size_t)((unsigned long long)K * offs / span);
-        if (j >= K) j = K - 1;
-        result_type out = table_[j];
+        constexpr unsigned long long range = static_cast<unsigned long long>(max()) - min();
+        const unsigned long long above = static_cast<unsigned long long>(y_) - min();
+        size_t j;
+        if constexpr (range < static_cast<unsigned long long>(-1) / K) j = static_cast<size_t>(K * above / (range + 1));
+        else j = static_cast<size_t>(static_cast<long double>(K) * above / (static_cast<long double>(range) + 1));
+        y_ = table_[j];
         table_[j] = base_();
-        y_ = out;
-        return out;
+        return y_;
     }
     void discard(unsigned long long z) {
-        for (unsigned long long iter = 0; iter < z; ++iter) {
-            unsigned long long span = (unsigned long long)max() - (unsigned long long)min() + 1ULL;
-            unsigned long long offs = (unsigned long long)y_ - (unsigned long long)min();
-            size_t j = (size_t)((unsigned long long)K * offs / span);
-            if (j >= K) j = K - 1;
-            result_type out = table_[j];
-            table_[j] = base_();
-            y_ = out;
-        }
+        for (; z != 0; --z) (*this)();
     }
     friend bool operator==(const shuffle_order_engine&, const shuffle_order_engine&) = default;
+    template<class CharT, class Traits>
+    friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const shuffle_order_engine& x) {
+        const __engine_text<CharT, Traits> plain(os);
+        os << x.base_;
+        for (const result_type v : x.table_) os << os.widen(' ') << v;
+        return os << os.widen(' ') << x.y_;
+    }
+    template<class CharT, class Traits>
+    friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, shuffle_order_engine& x) {
+        const __engine_text<CharT, Traits> plain(is);
+        shuffle_order_engine read;
+        is >> read.base_;
+        for (result_type& v : read.table_) is >> v;
+        if (is >> read.y_) x = read;
+        return is;
+    }
 
 private:
-    void _refill() {
+    void refill() {
         for (size_t i = 0; i < K; ++i) table_[i] = base_();
         y_ = base_();
     }
