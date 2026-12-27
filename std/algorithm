@@ -10,6 +10,7 @@
 #include "initializer_list"
 #include "type_traits"
 #include "execution"
+#include "optional"
 // The `ranges::` niebloids below call `std::ranges::begin` / `end` (#495) and return a `subrange`; they need no view.
 #include "__range_access"
 #include "__subrange"
@@ -1679,24 +1680,22 @@ constexpr T fold_right(InputIt first, InputIt last, T init, F f) {
     for (auto i = n; i > 0; --i) { acc = f(*(first + (i - 1)), acc); }
     return acc;
 }
-// Left-fold using the first element as the init; returns optional-like
-// — we don't have optional here yet; return T directly (UB on empty).
-// Per [alg.fold]/4 this returns optional<U>. Implementing the empty
-// case via throw 0 until we route through <optional>.
+// Left-fold with the first element as the init, right-fold with the last one:
+// an empty range has no value ([alg.fold]).
 template<class InputIt, class F>
 constexpr auto fold_left_first(InputIt first, InputIt last, F f) {
-    if (first == last) throw 0;
-    typename iterator_traits<InputIt>::value_type acc = *first;
-    ++first;
-    while (first != last) { acc = f(acc, *first); ++first; }
+    optional<typename iterator_traits<InputIt>::value_type> acc;
+    if (first == last) return acc;
+    acc.emplace(*first);
+    while (++first != last) *acc = f(std::move(*acc), *first);
     return acc;
 }
 template<class InputIt, class F>
 constexpr auto fold_right_last(InputIt first, InputIt last, F f) {
-    if (first == last) throw 0;
-    auto n = last - first;
-    typename iterator_traits<InputIt>::value_type acc = *(first + (n - 1));
-    for (auto i = n - 1; i > 0; --i) { acc = f(*(first + (i - 1)), acc); }
+    optional<typename iterator_traits<InputIt>::value_type> acc;
+    if (first == last) return acc;
+    acc.emplace(*--last);
+    while (first != last) *acc = f(*--last, std::move(*acc));
     return acc;
 }
 
@@ -3261,102 +3260,102 @@ struct __lexicographical_compare_fn {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), comp, p1, p2);
     }
 };
-struct __fold_left_fn {
+// [alg.fold]. The value has the type that the operation gives, not that of the
+// initial value: `fold_left(doubles, 0, plus<>())` is a double.
+template<class F, class T, class It>
+using __fold_left_value = decay_t<invoke_result_t<F&, T, iter_reference_t<It>>>;
+template<class F, class T, class It>
+using __fold_right_value = decay_t<invoke_result_t<F&, iter_reference_t<It>, T>>;
+
+struct __fold_left_with_iter_fn {
     template<class It, class S, class T, class F>
         requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, T init, F f) const {
-        return std::fold_left(first, __cpo_last(first, last), std::move(init), f);
+        using U = __fold_left_value<F, T, It>;
+        if (first == last) return in_value_result<It, U>{std::move(first), U(std::move(init))};
+        U acc = std::invoke(f, std::move(init), *first);
+        for (++first; !(first == last); ++first) acc = std::invoke(f, std::move(acc), *first);
+        return in_value_result<It, U>{std::move(first), std::move(acc)};
     }
     template<class R, class T, class F>
         requires __cpo_rangeish<R>
     constexpr auto operator()(R&& r, T init, F f) const {
-        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(init), f);
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(init), std::move(f));
+    }
+};
+struct __fold_left_fn {
+    template<class It, class S, class T, class F>
+        requires __cpo_common_pair<S, It>
+    constexpr auto operator()(It first, S last, T init, F f) const {
+        return __fold_left_with_iter_fn{}(std::move(first), last, std::move(init), std::move(f)).value;
+    }
+    template<class R, class T, class F>
+        requires __cpo_rangeish<R>
+    constexpr auto operator()(R&& r, T init, F f) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(init), std::move(f));
     }
 };
 struct __fold_right_fn {
     template<class It, class S, class T, class F>
         requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, T init, F f) const {
-        return std::fold_right(first, __cpo_last(first, last), std::move(init), f);
+        using U = __fold_right_value<F, T, It>;
+        if (first == last) return U(std::move(init));
+        It tail = __cpo_last(first, last);
+        U acc = std::invoke(f, *--tail, std::move(init));
+        while (!(first == tail)) acc = std::invoke(f, *--tail, std::move(acc));
+        return acc;
     }
     template<class R, class T, class F>
         requires __cpo_rangeish<R>
     constexpr auto operator()(R&& r, T init, F f) const {
-        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(init), f);
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(init), std::move(f));
+    }
+};
+// The first element is the initial value; an empty range has none.
+struct __fold_left_first_with_iter_fn {
+    template<class It, class S, class F>
+        requires __cpo_common_pair<S, It>
+    constexpr auto operator()(It first, S last, F f) const {
+        using U = __fold_left_value<F, iter_value_t<It>, It>;
+        using Result = in_value_result<It, optional<U>>;
+        if (first == last) return Result{std::move(first), optional<U>()};
+        optional<U> acc(in_place, *first);
+        for (++first; !(first == last); ++first) *acc = std::invoke(f, std::move(*acc), *first);
+        return Result{std::move(first), std::move(acc)};
+    }
+    template<class R, class F>
+        requires __cpo_rangeish<R>
+    constexpr auto operator()(R&& r, F f) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(f));
     }
 };
 struct __fold_left_first_fn {
     template<class It, class S, class F>
         requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, F f) const {
-        return std::fold_left_first(first, __cpo_last(first, last), f);
+        return __fold_left_first_with_iter_fn{}(std::move(first), last, std::move(f)).value;
     }
     template<class R, class F>
         requires __cpo_rangeish<R>
     constexpr auto operator()(R&& r, F f) const {
-        return (*this)(std::ranges::begin(r), __cpo_end(r), f);
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(f));
     }
 };
 struct __fold_right_last_fn {
     template<class It, class S, class F>
         requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, F f) const {
-        return std::fold_right_last(first, __cpo_last(first, last), f);
+        using U = __fold_right_value<F, iter_value_t<It>, It>;
+        if (first == last) return optional<U>();
+        It tail = __cpo_last(first, last);
+        --tail;
+        return optional<U>(in_place, __fold_right_fn{}(first, tail, iter_value_t<It>(*tail), std::move(f)));
     }
     template<class R, class F>
         requires __cpo_rangeish<R>
     constexpr auto operator()(R&& r, F f) const {
-        return (*this)(std::ranges::begin(r), __cpo_end(r), f);
-    }
-};
-// fold_left_with_iter returns {final iterator, accumulated value}.
-// Threads the iterator through the fold so callers that need both
-// the resulting position and the value get them in one pass —
-// observable in `std::ranges::fold_left_with_iter` per [alg.fold].
-struct __fold_left_with_iter_fn {
-    template<class It, class S, class T, class F>
-        requires __cpo_common_pair<S, It>
-    constexpr auto operator()(It first, S last, T init, F f) const {
-        T acc = init;
-        while (first != last) {
-            acc = f(acc, *first);
-            ++first;
-        }
-        in_value_result<It, T> r;
-        r.in = first;
-        r.value = acc;
-        return r;
-    }
-};
-// fold_left_first_with_iter uses the first element as init. Per
-// [alg.fold]/13 the standard returns
-// `fold_left_first_with_iter_result<I, optional<U>>` so the empty
-// case is observable without throwing; cpplet's `<optional>` body
-// isn't wired through yet, so this overload throws on empty (same
-// shape as the plain `fold_left_first` body above) and otherwise
-// returns the iterator-plus-value pair without an optional wrapper.
-// Helper-fn shape lets `decltype(acc)` drive the in_value_result
-// instantiation in an expression context — used directly in the
-// return-type slot it trips the `typename …::type` parser path.
-template<class It, class T>
-constexpr auto __fold_left_first_with_iter_pack(It final, T value) {
-    in_value_result<It, T> r;
-    r.in = final;
-    r.value = value;
-    return r;
-}
-struct __fold_left_first_with_iter_fn {
-    template<class It, class S, class F>
-        requires __cpo_common_pair<S, It>
-    constexpr auto operator()(It first, S last, F f) const {
-        if (first == last) throw 0;
-        typename iterator_traits<It>::value_type acc = *first;
-        ++first;
-        while (first != last) {
-            acc = f(acc, *first);
-            ++first;
-        }
-        return __fold_left_first_with_iter_pack(first, acc);
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(f));
     }
 };
 

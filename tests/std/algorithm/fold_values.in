@@ -1,0 +1,47 @@
+// [alg.fold]: the value has the type of the operation, and a fold without an
+// initial value gives an optional, empty for an empty range.
+#include <algorithm>
+#include <array>
+#include <functional>
+#include <optional>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+constexpr std::array<int, 4> four{1, 2, 3, 4};
+static_assert(std::ranges::fold_left_first(four, std::plus<>()) == 10);
+static_assert(*std::ranges::fold_right_last(four, std::minus<>()) == 1 - (2 - (3 - 4)));
+static_assert(!std::ranges::fold_left_first(four.begin(), four.begin(), std::plus<>()).has_value());
+
+int main() {
+    const std::vector<double> halves{0.5, 0.5, 0.25};
+    auto sum = std::ranges::fold_left(halves, 0, std::plus<>());
+    static_assert(std::is_same_v<decltype(sum), double>);
+    if (sum != 1.25) return 50;
+    auto back = std::ranges::fold_right(halves, 0, std::plus<>());
+    static_assert(std::is_same_v<decltype(back), double>);
+    if (back != 1.25) return 51;
+
+    const std::vector<std::string> words{"a", "b", "c"};
+    const auto joined = std::ranges::fold_left_first(words, [](std::string x, const std::string& y) { return x + "-" + y; });
+    static_assert(std::is_same_v<decltype(joined), const std::optional<std::string>>);
+    if (!joined || *joined != "a-b-c") return 52;
+    const auto nested = std::ranges::fold_right_last(words, [](const std::string& x, std::string y) { return "(" + x + y + ")"; });
+    if (nested.value_or("") != "(a(bc))") return 53;
+
+    const std::vector<int> none;
+    if (std::ranges::fold_left_first(none, std::plus<>()).has_value()) return 54;
+    if (std::ranges::fold_right_last(none, std::plus<>()).value_or(-1) != -1) return 55;
+    if (std::ranges::fold_left(none, 7, std::plus<>()) != 7) return 56;
+    if (std::ranges::fold_right(none, 7L, std::plus<>()) != 7) return 57;
+
+    const std::vector<int> v{8, 4, 2};
+    const auto from = std::ranges::fold_left_with_iter(v, 100, std::minus<>());
+    if (from.in != v.end() || from.value != 86) return 58;
+    const auto first = std::ranges::fold_left_first_with_iter(v, std::minus<>());
+    if (first.in != v.end() || first.value != 2) return 59;
+    if (std::ranges::fold_right(v, 1, std::minus<>()) != 8 - (4 - (2 - 1))) return 60;
+    const std::vector<int> one{5};
+    if (std::ranges::fold_right_last(one, std::minus<>()) != 5) return 61;
+    return 42;
+}

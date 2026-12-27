@@ -1,8 +1,6 @@
 // `std::ranges::fold_left_with_iter` — accumulating fold that also
 // returns the final iterator, packaged in `in_value_result`.
-// `fold_left_first_with_iter` mirrors `fold_left_first`'s behaviour
-// (UB on empty per cpplet's pending `<optional>` integration), and
-// here is exercised on non-empty input only.
+// The value of `fold_left_first_with_iter` is an optional.
 
 #include <algorithm>
 

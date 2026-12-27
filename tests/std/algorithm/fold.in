@@ -30,11 +30,11 @@ int main() {
     if (sr != 3) return 5;
 
     // fold_left_first: first elem as seed → (((1+2)+3)+4)+5 = 15
-    int sf = std::fold_left_first(a, a + 5, add);
+    int sf = *std::fold_left_first(a, a + 5, add);
     if (sf != 15) return 6;
 
     // fold_right_last.
-    int srf = std::fold_right_last(a, a + 5, add);
+    int srf = *std::fold_right_last(a, a + 5, add);
     if (srf != 15) return 7;
 
     return 0;
