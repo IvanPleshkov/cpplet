@@ -1,0 +1,116 @@
+// The eight functions of the printf family (C 7.21.6, #2197) and what glibc
+// chooses where C leaves it open.
+#include <cstdarg>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+
+static bool same(const char* a, const char* b) { return std::strcmp(a, b) == 0; }
+
+int v_out(const char* format, ...) {
+    std::va_list ap;
+    va_start(ap, format);
+    const int r = std::vprintf(format, ap);
+    va_end(ap);
+    return r;
+}
+int v_file(std::FILE* f, const char* format, ...) {
+    std::va_list ap;
+    va_start(ap, format);
+    const int r = std::vfprintf(f, format, ap);
+    va_end(ap);
+    return r;
+}
+int v_text(char* s, const char* format, ...) {
+    std::va_list ap;
+    va_start(ap, format);
+    const int r = std::vsprintf(s, format, ap);
+    va_end(ap);
+    return r;
+}
+int v_text_n(char* s, std::size_t n, const char* format, ...) {
+    std::va_list ap;
+    va_start(ap, format);
+    const int r = std::vsnprintf(s, n, format, ap);
+    va_end(ap);
+    return r;
+}
+
+int main() {
+    char b[1024];
+    // what is returned, and where it goes
+    if (std::printf("%s %d\n", "one", 1) != 6) return 50;
+    if (std::fprintf(stdout, "%c%c\n", 'a', 98) != 3) return 51;
+    if (v_out("%05.1f|%-4d|\n", 2.25, 7) != 12) return 52;
+    if (v_file(stdout, "%#x %lld\n", 255, 1ll << 40) != 19) return 53;
+    if (std::sprintf(b, "%d-%d", 12, 34) != 5 || !same(b, "12-34")) return 54;
+    if (v_text(b, "%s", "text") != 4 || !same(b, "text")) return 55;
+    // the length of the whole text, and never past the end
+    std::strcpy(b, "........");
+    if (std::snprintf(b, 4, "%d", 1234567) != 7 || !same(b, "123") || b[4] != '.') return 56;
+    if (std::snprintf(nullptr, 0, "%s!", "abc") != 4) return 57;
+    if (std::snprintf(b, 1, "abc") != 3 || b[0] != '\0') return 58;
+    if (v_text_n(b, 6, "%s%s", "abc", "defg") != 7 || !same(b, "abcde")) return 59;
+    if (std::snprintf(b, sizeof b, "%.700f", 1.0) != 702 || std::strlen(b) != 702 || b[701] != '0') return 60;
+    // in order with the other output functions and with std::cout
+    std::cout << "1 ";
+    std::printf("%d ", 2);
+    std::fputs("3 ", stdout);
+    std::cout << 4 << '\n';
+    // %n
+    int n = 0;
+    long long q = 0;
+    signed char hh = 0;
+    short h = 0;
+    std::ptrdiff_t t = 0;
+    long l = 0;
+    std::snprintf(b, sizeof b, "ab%nc%lln%hhn%hn%tn%ln", &n, &q, &hh, &h, &t, &l);
+    if (n != 2 || q != 3 || hh != 3 || h != 3 || t != 3 || l != 3) return 61;
+    // %s, %c, %p
+    const char open[3] = {'x', 'y', 'z'};   // no terminator: the precision ends it
+    std::sprintf(b, "[%.3s][%.1s][%5.2s][%-5s][%*s]", open, open, "abc", "ab", -3, "c");
+    if (!same(b, "[xyz][x][   ab][ab   ][c  ]")) return 62;
+    const char* none = nullptr;
+    void* nowhere = nullptr;
+    std::sprintf(b, "[%s][%.3s][%8s][%p][%7p]", none, none, none, nowhere, nowhere);
+    if (!same(b, "[(null)][][  (null)][(nil)][  (nil)]")) return 63;
+    std::sprintf(b, "[%p][%10p][%-8p]", reinterpret_cast<void*>(0x12ab), reinterpret_cast<void*>(0x12ab),
+                 reinterpret_cast<void*>(0x1));
+    if (!same(b, "[0x12ab][    0x12ab][0x1     ]")) return 64;
+    std::sprintf(b, "[%ls][%lc][%6.2ls]", L"wide", static_cast<std::wint_t>(L'w'), L"abc");
+    if (!same(b, "[wide][w][    ab]")) return 65;
+    if (std::snprintf(b, sizeof b, "%ls", L"\u00e9") != -1) return 66;
+    // binary (C23), an unknown conversion, a format that ends too early
+    std::sprintf(b, "%b %#B %#b %08b", 5u, 5u, 0u, 9u);
+    if (!same(b, "101 0B101 0 00001001")) return 67;
+    if (std::sprintf(b, "%y|%5k|%%") != 8 || !same(b, "%y|%5k|%")) return 68;
+    if (std::snprintf(b, sizeof b, "abc%-5") != -1 || std::snprintf(b, sizeof b, "abc%") != -1) return 69;
+    // long double
+    std::sprintf(b, "%.3Lf %Lg %Le", 2.0625L, 1e100L, -0.5L);
+    if (!same(b, "2.062 1e+100 -5.000000e-01")) return 70;
+    // through a pointer; an extra argument is evaluated and ignored
+    int (*const to_text)(char*, const char*, ...) = std::sprintf;
+    if (to_text(b, "%d/%d", 3, 4) != 3 || !same(b, "3/4")) return 71;
+    if (to_text(b, "plain") != 5 || !same(b, "plain")) return 72;
+    int evaluated = 0;
+    if (std::sprintf(b, "%d", 5, ++evaluated) != 1 || evaluated != 1) return 73;
+    // a stream that cannot be written
+    if (std::fprintf(stdin, "x") != -1 || !std::ferror(stdin)) return 74;
+    // a file, more than the buffer of a stream holds
+    std::FILE* f = std::fopen("/tmp/cpplet_printf_family.txt", "w");
+    if (!f) return 75;
+    int total = 0;
+    for (int i = 0; i < 100; ++i) total += std::fprintf(f, "%3d %s\n", i, "line");
+    total += std::fprintf(f, "%600d\n", 1);
+    std::fclose(f);
+    if (total != 100 * 9 + 601) return 76;
+    f = std::fopen("/tmp/cpplet_printf_family.txt", "r");
+    std::size_t got = std::fread(b, 1, sizeof b, f);
+    if (got != 1024 || std::memcmp(b + 90, " 10 line\n 11 line\n", 18) != 0) return 77;
+    got += std::fread(b, 1, sizeof b, f);
+    std::fclose(f);
+    std::remove("/tmp/cpplet_printf_family.txt");
+    if (got != static_cast<std::size_t>(total)) return 78;
+    return 42;
+}

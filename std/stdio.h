@@ -1,8 +1,7 @@
 #pragma once
 
-// C-compatibility header. Per [depr.c.headers] each <name.h> shall
-// behave as if it imported all of <cname>'s declarations into the
-// global namespace. Macros from <cname> are already global.
+// C-compatibility header ([support.c.headers]): the names of <cstdio> in the
+// global namespace. std/cstdio puts them there itself.
 
 #include "cstdio"
-using namespace std;
+using std::size_t;

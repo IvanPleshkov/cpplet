@@ -4,12 +4,17 @@
 
 #include "cstddef"
 #include "cstdarg"
+#include "cstring"
+#include "cerrno"
 #include "__cpplet_host"
 
 // The standard streams of the host (std/iostream declares them too).
 extern "C" void __cpplet_write_stdout(const char* bytes, long count);
 extern "C" void __cpplet_write_stderr(const char* bytes, long count);
 extern "C" int __cpplet_read_stdin_byte();
+// The correctly rounded text of a floating number (std/cstdlib describes it).
+extern "C" long long __cpplet_format_double(double v, int conv, int prec, int flags, char* out, long long cap);
+extern "C" long long __cpplet_format_long_double(long double v, int conv, int prec, int flags, char* out, long long cap);
 
 namespace std {
 
@@ -112,6 +117,309 @@ inline int open_mode(const char* mode) {
     }
     return bits;
 }
+// Formatted output (docs/design/cstdio.md). Where it goes: a stream, through
+// a buffer, or the first `room` places of an array.
+struct sink {
+    FILE* file;
+    char* to;
+    size_t room;
+    long long count = 0;
+    size_t held = 0;
+    bool failed = false;
+    char buffer[256];
+
+    void flush() {
+        if (held != 0 && __cstdio_detail::write(file, buffer, held) != held) failed = true;
+        held = 0;
+    }
+    void put(const char* p, size_t n) {
+        count += static_cast<long long>(n);
+        if (!file) {
+            if (n > room) n = room;
+            __cpplet_memcpy(to, p, n);
+            to += n;
+            room -= n;
+            return;
+        }
+        if (n > sizeof(buffer) - held) flush();
+        if (n > sizeof(buffer)) {
+            if (__cstdio_detail::write(file, p, n) != n) failed = true;
+            return;
+        }
+        __cpplet_memcpy(buffer + held, p, n);
+        held += n;
+    }
+    void pad(char c, long long n) {
+        char run[32];
+        if (n > 0) __cpplet_memset(run, c, sizeof(run));
+        for (; n > 0; n -= 32) put(run, n < 32 ? static_cast<size_t>(n) : sizeof(run));
+    }
+    int result(int status) {
+        if (file) flush();
+        if (status < 0 || failed) return -1;
+        if (count > __INT_MAX__) {
+            errno = EOVERFLOW;
+            return -1;
+        }
+        return static_cast<int>(count);
+    }
+};
+
+// A conversion specification (C 7.21.6.1/4) without its last character.
+struct spec {
+    bool left = false;
+    bool plus = false;
+    bool space = false;
+    bool alt = false;
+    bool zero = false;
+    int width = 0;
+    int precision = -1;   // none
+    char length = 0;      // 'H' is hh, 'q' ll
+
+    const char* sign() const { return plus ? "+" : space ? " " : ""; }
+};
+
+// `prefix` (a sign, `0x`), `zeros` zeros and `n` characters, in the field.
+inline void field(sink& out, const spec& s, const char* prefix, size_t n_prefix, long long zeros,
+                  const char* p, size_t n) {
+    const long long pad = s.width - static_cast<long long>(n_prefix) - zeros - static_cast<long long>(n);
+    if (!s.left) out.pad(' ', pad);
+    if (n_prefix != 0) out.put(prefix, n_prefix);
+    out.pad('0', zeros);
+    out.put(p, n);
+    if (s.left) out.pad(' ', pad);
+}
+
+inline void integer(sink& out, const spec& s, unsigned long long v, char conv, const char* sign) {
+    char digits[64];
+    char* const end = digits + sizeof(digits);
+    char* p = end;
+    const char* const letters = conv == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+    const unsigned base = conv == 'x' || conv == 'X' ? 16 : conv == 'o' ? 8 : conv == 'b' || conv == 'B' ? 2 : 10;
+    char prefix[3];
+    size_t n_prefix = 0;
+    if (*sign) prefix[n_prefix++] = *sign;
+    if (s.alt && v != 0 && (base == 16 || base == 2)) {
+        prefix[n_prefix++] = '0';
+        prefix[n_prefix++] = conv;
+    }
+    for (; v > 0xffffffffu; v /= base) *--p = letters[v % base];
+    for (unsigned w = static_cast<unsigned>(v); w != 0; w /= base) *--p = letters[w % base];
+    if (p == end && s.precision != 0) *--p = '0';
+    long long zeros = s.precision - (end - p);
+    if (conv == 'o' && s.alt && zeros <= 0 && (p == end || *p != '0')) zeros = 1;
+    if (zeros < 0) zeros = 0;
+    if (s.precision < 0 && s.zero && !s.left) {
+        const long long fill = s.width - static_cast<long long>(n_prefix) - (end - p);
+        if (fill > zeros) zeros = fill;
+    }
+    field(out, s, prefix, n_prefix, zeros, p, static_cast<size_t>(end - p));
+}
+
+inline void floating_text(sink& out, const spec& s, const char* p, size_t n) {
+    size_t n_prefix = *p == '-' || *p == '+' || *p == ' ' ? 1 : 0;
+    const bool number = p[n_prefix] >= '0' && p[n_prefix] <= '9';
+    if (number && n > n_prefix + 1 && (p[n_prefix + 1] == 'x' || p[n_prefix + 1] == 'X')) n_prefix += 2;
+    const long long zeros = number && s.zero && !s.left && s.width > static_cast<long long>(n)
+                                ? s.width - static_cast<long long>(n) : 0;
+    field(out, s, p, n_prefix, zeros, p + n_prefix, n - n_prefix);
+}
+// `write(buffer, capacity)` gives the length of the whole text.
+template<class F>
+inline void floating(sink& out, const spec& s, const F& write) {
+    char small[128];
+    const long long n = write(small, 128);
+    if (n <= 128) {
+        floating_text(out, s, small, static_cast<size_t>(n));
+        return;
+    }
+    char* const big = new char[static_cast<size_t>(n)];
+    write(big, n);
+    floating_text(out, s, big, static_cast<size_t>(n));
+    delete[] big;
+}
+
+// The digits at `p`; false when they are no `int`.
+inline bool number(const char*& p, int& out) {
+    long long v = 0;
+    for (; *p >= '0' && *p <= '9'; ++p)
+        if (v <= __INT_MAX__) v = v * 10 + (*p - '0');
+    out = static_cast<int>(v);
+    return v < __INT_MAX__;
+}
+
+inline int vformat(sink& out, const char* f, va_list ap) {
+    while (true) {
+        const char* p = f;
+        while (*p && *p != '%') ++p;
+        if (p != f) out.put(f, static_cast<size_t>(p - f));
+        if (!*p) return 0;
+        const char* const start = p++;
+        spec s;
+        for (bool flags = true; flags;) {
+            switch (*p) {
+                case '-': s.left = true; break;
+                case '+': s.plus = true; break;
+                case ' ': s.space = true; break;
+                case '#': s.alt = true; break;
+                case '0': s.zero = true; break;
+                case '\'': break;
+                default: flags = false;
+            }
+            if (flags) ++p;
+        }
+        bool fits = true;
+        if (*p == '*') {
+            ++p;
+            s.width = va_arg(ap, int);
+            if (s.width < 0) {
+                s.left = true;
+                fits = s.width != -__INT_MAX__ - 1;
+                if (fits) s.width = -s.width;
+            }
+        } else {
+            fits = number(p, s.width);
+        }
+        if (*p == '.') {
+            if (*++p == '*') {
+                ++p;
+                s.precision = va_arg(ap, int);
+                if (s.precision < 0) s.precision = -1;
+            } else if (!number(p, s.precision)) {
+                fits = false;
+            }
+        }
+        if (!fits) {
+            errno = EOVERFLOW;
+            return -1;
+        }
+        switch (*p) {
+            case 'h': s.length = p[1] == 'h' ? 'H' : 'h'; p += p[1] == 'h' ? 2 : 1; break;
+            case 'l': s.length = p[1] == 'l' ? 'q' : 'l'; p += p[1] == 'l' ? 2 : 1; break;
+            case 'j': case 'z': case 't': case 'L': s.length = *p++; break;
+        }
+        char conv = *p;
+        if (!conv) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (conv == 'C' || conv == 'S') {   // POSIX: %lc, %ls
+            conv = conv == 'C' ? 'c' : 's';
+            s.length = 'l';
+        }
+        f = ++p;
+        switch (conv) {
+            case '%': out.put("%", 1); break;
+            case 'd': case 'i': {
+                long long v;
+                switch (s.length) {
+                    case 'H': v = static_cast<signed char>(va_arg(ap, int)); break;
+                    case 'h': v = static_cast<short>(va_arg(ap, int)); break;
+                    case 'l': v = va_arg(ap, long); break;
+                    case 'z': case 't': v = va_arg(ap, ptrdiff_t); break;
+                    case 'q': case 'j': case 'L': v = va_arg(ap, long long); break;
+                    default: v = va_arg(ap, int);
+                }
+                const unsigned long long u = static_cast<unsigned long long>(v);
+                integer(out, s, v < 0 ? 0 - u : u, conv, v < 0 ? "-" : s.sign());
+                break;
+            }
+            case 'u': case 'o': case 'x': case 'X': case 'b': case 'B': {
+                unsigned long long v;
+                switch (s.length) {
+                    case 'H': v = static_cast<unsigned char>(va_arg(ap, unsigned)); break;
+                    case 'h': v = static_cast<unsigned short>(va_arg(ap, unsigned)); break;
+                    case 'l': v = va_arg(ap, unsigned long); break;
+                    case 'z': case 't': v = va_arg(ap, size_t); break;
+                    case 'q': case 'j': case 'L': v = va_arg(ap, unsigned long long); break;
+                    default: v = va_arg(ap, unsigned);
+                }
+                integer(out, s, v, conv, "");
+                break;
+            }
+            case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {
+                const bool upper = conv < 'a';
+                const char style = upper ? static_cast<char>(conv + ('a' - 'A')) : conv;
+                const int flags = (s.alt ? 1 : 0) | (s.plus ? 2 : s.space ? 4 : 0) | (upper ? 8 : 0)
+                                | (style == 'a' ? 16 | 32 : 0);
+                const int precision = s.precision < 0 && style != 'a' ? 6 : s.precision;
+                if (s.length == 'L') {
+                    const long double v = va_arg(ap, long double);
+                    floating(out, s, [&](char* to, long long cap) {
+                        return __cpplet_format_long_double(v, style, precision, flags, to, cap);
+                    });
+                } else {
+                    const double v = va_arg(ap, double);
+                    floating(out, s, [&](char* to, long long cap) {
+                        return __cpplet_format_double(v, style, precision, flags, to, cap);
+                    });
+                }
+                break;
+            }
+            case 'c': {
+                const int v = va_arg(ap, int);
+                const char c = static_cast<char>(v);
+                if (s.length == 'l' && (v < 0 || v > 0x7f)) {
+                    errno = EILSEQ;
+                    return -1;
+                }
+                field(out, s, "", 0, 0, &c, 1);
+                break;
+            }
+            case 's': {
+                if (s.length == 'l') {
+                    const wchar_t* const w = va_arg(ap, const wchar_t*);
+                    if (w) {
+                        size_t n = 0;
+                        for (; (s.precision < 0 || n < static_cast<size_t>(s.precision)) && w[n]; ++n) {
+                            if (static_cast<unsigned>(w[n]) > 0x7f) {
+                                errno = EILSEQ;
+                                return -1;
+                            }
+                        }
+                        const long long pad = s.width - static_cast<long long>(n);
+                        if (!s.left) out.pad(' ', pad);
+                        for (size_t i = 0; i < n; ++i) {
+                            const char c = static_cast<char>(w[i]);
+                            out.put(&c, 1);
+                        }
+                        if (s.left) out.pad(' ', pad);
+                        break;
+                    }
+                }
+                const char* t = s.length == 'l' ? nullptr : va_arg(ap, const char*);
+                if (!t) t = s.precision < 0 || s.precision > 5 ? "(null)" : "";
+                size_t n = 0;
+                while ((s.precision < 0 || n < static_cast<size_t>(s.precision)) && t[n]) ++n;
+                field(out, s, "", 0, 0, t, n);
+                break;
+            }
+            case 'p': {
+                void* const v = va_arg(ap, void*);
+                if (!v) {
+                    field(out, s, "", 0, 0, "(nil)", 5);
+                    break;
+                }
+                s.alt = true;
+                integer(out, s, reinterpret_cast<__UINTPTR_TYPE__>(v), 'x', s.sign());
+                break;
+            }
+            case 'n': {
+                void* const to = va_arg(ap, void*);
+                switch (s.length) {
+                    case 'H': *static_cast<signed char*>(to) = static_cast<signed char>(out.count); break;
+                    case 'h': *static_cast<short*>(to) = static_cast<short>(out.count); break;
+                    case 'l': *static_cast<long*>(to) = static_cast<long>(out.count); break;
+                    case 'z': case 't': *static_cast<ptrdiff_t*>(to) = static_cast<ptrdiff_t>(out.count); break;
+                    case 'q': case 'j': case 'L': *static_cast<long long*>(to) = out.count; break;
+                    default: *static_cast<int*>(to) = static_cast<int>(out.count);
+                }
+                break;
+            }
+            default: out.put(start, static_cast<size_t>(p - start));
+        }
+    }
+}
 }  // namespace __cstdio_detail
 
 // https://en.cppreference.com/w/cpp/io/c/fopen
@@ -186,14 +494,46 @@ int vscanf(const char*, va_list) { throw 0; }
 int vfscanf(FILE*, const char*, va_list) { throw 0; }
 int vsscanf(const char*, const char*, va_list) { throw 0; }
 // https://en.cppreference.com/w/cpp/io/c/fprintf
-int printf(const char*, ...) { throw 0; }
-int fprintf(FILE*, const char*, ...) { throw 0; }
-int sprintf(char*, const char*, ...) { throw 0; }
-int snprintf(char*, size_t, const char*, ...) { throw 0; }
-int vprintf(const char*, va_list) { throw 0; }
-int vfprintf(FILE*, const char*, va_list) { throw 0; }
-int vsprintf(char*, const char*, va_list) { throw 0; }
-int vsnprintf(char*, size_t, const char*, va_list) { throw 0; }
+inline int vfprintf(FILE* f, const char* format, va_list ap) {
+    __cstdio_detail::sink out{f, nullptr, 0};
+    return out.result(__cstdio_detail::vformat(out, format, ap));
+}
+inline int vprintf(const char* format, va_list ap) { return vfprintf(stdout, format, ap); }
+inline int vsnprintf(char* s, size_t n, const char* format, va_list ap) {
+    __cstdio_detail::sink out{nullptr, s, n == 0 ? 0 : n - 1};
+    const int r = out.result(__cstdio_detail::vformat(out, format, ap));
+    if (n != 0) *out.to = '\0';
+    return r;
+}
+inline int vsprintf(char* s, const char* format, va_list ap) { return vsnprintf(s, static_cast<size_t>(-1), format, ap); }
+inline int printf(const char* format, ...) {
+    va_list ap;
+    va_start(ap, format);
+    const int r = vfprintf(stdout, format, ap);
+    va_end(ap);
+    return r;
+}
+inline int fprintf(FILE* f, const char* format, ...) {
+    va_list ap;
+    va_start(ap, format);
+    const int r = vfprintf(f, format, ap);
+    va_end(ap);
+    return r;
+}
+inline int sprintf(char* s, const char* format, ...) {
+    va_list ap;
+    va_start(ap, format);
+    const int r = vsprintf(s, format, ap);
+    va_end(ap);
+    return r;
+}
+inline int snprintf(char* s, size_t n, const char* format, ...) {
+    va_list ap;
+    va_start(ap, format);
+    const int r = vsnprintf(s, n, format, ap);
+    va_end(ap);
+    return r;
+}
 inline long ftell(FILE* f) { return static_cast<long>(__cpplet_fs_file_tell(f)); }
 inline int fgetpos(FILE* f, fpos_t* pos) {
     const int64_t at = __cpplet_fs_file_tell(f);
@@ -231,20 +571,60 @@ char* tmpnam(char*) { throw 0; }
 
 }  // namespace std
 
-// #877 — the three C stream objects at GLOBAL scope. [cstdio.syn] leaves
-// it unspecified whether <cstdio> also declares the C names globally, but
-// every real implementation does (C code universally relies on unqualified
-// `stderr`), so unqualified `stderr` compiles everywhere else and used to
-// Placeholder here. These are using-DECLARATIONS, never a second `extern`:
-// there must be exactly ONE object per stream, so `&::stderr ==
-// &std::stderr` and a runtime binding by declaration cannot be split in
-// two. Deliberately only these three names — the rest of the <cstdio> name
-// set stays qualified until the C surface has a design (#603 was reverted
-// for doing that piecemeal). `<stdio.h>` gets both spellings through its
-// own `using namespace std;`.
+// The names at global scope too (#877, docs/design/cstdio.md). [headers]/4
+// leaves that open, but every implementation does it and C code relies on it.
+// Using-declarations, never a second declaration: there is one object per
+// stream and one function per name.
+using std::FILE;
+using std::fpos_t;
 using std::stdin;
 using std::stdout;
 using std::stderr;
+using std::remove;
+using std::rename;
+using std::tmpfile;
+using std::tmpnam;
+using std::fclose;
+using std::fflush;
+using std::fopen;
+using std::freopen;
+using std::setbuf;
+using std::setvbuf;
+using std::fprintf;
+using std::fscanf;
+using std::printf;
+using std::scanf;
+using std::snprintf;
+using std::sprintf;
+using std::sscanf;
+using std::vfprintf;
+using std::vfscanf;
+using std::vprintf;
+using std::vscanf;
+using std::vsnprintf;
+using std::vsprintf;
+using std::vsscanf;
+using std::fgetc;
+using std::fgets;
+using std::fputc;
+using std::fputs;
+using std::getc;
+using std::getchar;
+using std::putc;
+using std::putchar;
+using std::puts;
+using std::ungetc;
+using std::fread;
+using std::fwrite;
+using std::fgetpos;
+using std::fseek;
+using std::fsetpos;
+using std::ftell;
+using std::rewind;
+using std::clearerr;
+using std::feof;
+using std::ferror;
+using std::perror;
 
 #define EOF (-1)
 #define BUFSIZ 8192
