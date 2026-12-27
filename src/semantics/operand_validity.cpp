@@ -189,11 +189,16 @@ public:
                 return d->is_template
                     || (d != found.front() && !same_parameters(*d, *found.front())); });
         };
+        // `operator T`, `operator new`: not looked up by this spelling, as `operator()` and `operator+` are.
+        const auto other_operator = [](std::string_view name) {
+            return name.substr(0, 8) == "operator"
+                && (name.size() == 8 || std::string_view("([+-*/%^&|~!=<>,").find(name[8]) == std::string_view::npos);
+        };
         const auto member = [&](const TypeView& cls, const Node& written, bool object) {
             const bool one = written.kind == NodeKind::TemplateId && !written.children.empty() && written.children[0];
             const Node& name = one ? *written.children[0] : written;
             if (cls.kind != Kind::Class || name.kind != NodeKind::NameRef || name.text.empty()
-                || name.text[0] == '~' || name.text.substr(0, 8) == "operator") return false;
+                || name.text[0] == '~' || other_operator(name.text)) return false;
             const ClassMembers members = class_member_lookup(*cls.named, name, st_);
             if (!members.found || members.unknown) return false;
             const std::vector<const Declaration*> found(members.found->begin(), members.found->end());
@@ -232,6 +237,10 @@ public:
             }
             return member(object, *bare.children[1], true);
         }
+        case NodeKind::CastExpr:   // `(void)&C::f`: no target chooses one
+            return alone && bare.children.size() == 2 && bare.children[0] && bare.children[1]
+                && bare.children[0]->kind == NodeKind::BuiltinType && bare.children[0]->keyword_id == KeywordId::Void
+                && names_no_one_function(*bare.children[1], alone, address);
         case NodeKind::UnaryOp:
             return alone && bare.punct_id == PunctuatorId::Amp && bare.children.size() == 1 && bare.children[0]
                 && (bare.children[0]->kind == NodeKind::NameRef || bare.children[0]->kind == NodeKind::QualifiedName

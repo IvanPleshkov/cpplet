@@ -101,7 +101,8 @@ public:
         // sits above member-access in priority), so without accepting it
         // in the member slot the `recv . operator@` triple never folded
         // and the enclosing statement was left as loose tokens. Gated on
-        // a call tail like the TemplateId case: an OperatorName member
+        // a call tail like the TemplateId case, or on the end of the
+        // statement, `requires { f.operator(); }`: a non-static member
         // is only ever usable as the callee of a call, and the gate
         // keeps us clear of any declarator shape.
         if (!member) return {};
@@ -163,7 +164,9 @@ public:
                     || obj->kind == NodeKind::ThisExpr
                     || obj->kind == NodeKind::MemberAccess
                     || member->names_variable_template);
-            if (!whole_paren_group && !dot_template_id
+            const bool ends_statement = member->kind == NodeKind::OperatorName
+                && (!after_member || is_punct(after_member, PunctuatorId::Semicolon));
+            if (!whole_paren_group && !dot_template_id && !ends_statement
                 && (!after_member
                     || (after_member->kind != NodeKind::ParenGroup
                          && after_member->kind != NodeKind::ParenExpr))) {

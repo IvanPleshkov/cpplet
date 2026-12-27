@@ -1,0 +1,34 @@
+// A member function that is named in a requirement and not called
+// ([expr.ref]/7.3.2): well-formed for one static function only. `&T::m` is
+// well-formed where it names one function ([over.over]). `operator()` is a name
+// as any other.
+struct F { int operator()(int) const { return 1; } int m() { return 1; } static int s(); int d; template<class U> int t(U); };
+struct H { void operator()(int); void operator()(char); void m(); void m(int); static int s(); static int s(int); };
+struct S { static int operator()(int x) { return x; } int operator+(int) const; };
+struct N {};
+template<class T> concept op = requires(T f) { f.operator(); };
+template<class T> concept vop = requires(T f) { (void)f.operator(); };
+template<class T> concept plus = requires(T f) { f.operator+; };
+template<class T> concept called = requires(T f) { f.operator()(1); };
+template<class T> concept m = requires(T f) { f.m; };
+template<class T> concept vm = requires(T f) { (void)f.m; };
+template<class T> concept s = requires(T f) { f.s; };
+template<class T> concept vs = requires(T f) { (void)f.s; };
+template<class T> concept d = requires(T f) { f.d; };
+template<class T> concept aop = requires { &T::operator(); };
+template<class T> concept vaop = requires { (void)&T::operator(); };
+template<class T> concept am = requires { &T::m; };
+template<class T> concept vam = requires { (void)&T::m; };
+template<class T> concept as = requires { &T::s; };
+template<class T> concept at = requires { &T::t; };
+
+int main() {
+    if (op<F> || vop<F> || op<N> || vop<N> || op<H> || vop<H>) return 50;
+    if (!op<S> || !vop<S> || plus<S> || plus<N>) return 51;
+    if (!called<F> || !called<H> || !called<S> || called<N>) return 52;
+    if (m<F> || vm<F> || m<N> || m<H> || vm<H>) return 53;
+    if (!s<F> || !vs<F> || s<H> || vs<H> || !d<F> || d<N>) return 54;
+    if (!aop<F> || aop<H> || aop<N> || !aop<S> || !vaop<F> || vaop<H>) return 55;
+    if (!am<F> || am<H> || !vam<F> || vam<H> || !as<F> || as<H> || at<F>) return 56;
+    return 42;
+}
