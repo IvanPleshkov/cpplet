@@ -27492,6 +27492,11 @@ void walk(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics,
     const bool function = g_function_depth == 0
         && (node.kind == NodeKind::FuncDef || node.kind == NodeKind::CtorDef || node.kind == NodeKind::DtorDef
             || node.kind == NodeKind::OutOfLineDtorDef || node.kind == NodeKind::TemplateDecl);
+    auto& settled = st.settled_functions();
+    if (function && g_unsettled_only) {
+        const auto it = settled.find(node.serial);
+        if (it != settled.end() && it->second == fingerprint(node)) return;
+    }
     if (g_instance_body_depth > 0
         && (function || node.kind == NodeKind::FuncDecl || node.kind == NodeKind::CtorDecl)
         && member_is_refused(node, st)) return;
@@ -27503,11 +27508,6 @@ void walk(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics,
             if (site_is_open(node, st, own ? own : current, registry)) ++g_open_sites;
         }
         return;
-    }
-    auto& settled = st.settled_functions();
-    if (g_unsettled_only) {
-        const auto it = settled.find(node.serial);
-        if (it != settled.end() && it->second == fingerprint(node)) return;
     }
     const std::size_t open_before = g_open_sites;
     {
