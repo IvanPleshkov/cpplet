@@ -1,0 +1,25 @@
+// [time.format]: a duration without conversions is the count and the unit; `%H %M %S %T %j
+// %p %I %Q %q` take its parts, and the sign is written once, in front.
+#include <chrono>
+#include <format>
+#include <string>
+
+int main() {
+    using namespace std::chrono;
+    if (std::format("{} {} {} {}", 5s, 1500ms, 7min, days(3)) != "5s 1500ms 7min 3d") return 50;
+    if (std::format("{} {}", duration<int, std::ratio<1, 3>>(4), duration<double>(2.5)) != "4[1/3]s 2.5s") return 51;
+    if (std::format("{:%T}", 3661s) != "01:01:01" || std::format("{:%H:%M:%S}", 3661042ms) != "01:01:01.042") return 52;
+    if (std::format("{:%T}", -3661s) != "-01:01:01" || std::format("{:%Mm %Ss}", -61s) != "-01m 01s") return 53;
+    if (std::format("{:%Q|%q|%%}", 1500ms) != "1500|ms|%" || std::format("{:%Q%q}", -5us) != "-5us") return 54;
+    if (std::format("{:%I %p}", 13h + 5min) != "01 PM" || std::format("{:%j}", days(3)) != "3") return 55;
+    if (std::format("{:>8}|{:*^9%M:%S}|{:{}}|", 5s, 65s, 5ms, 6) != "      5s|**01:05**|5ms   |") return 56;
+    if (std::format("{} {:%M}", hh_mm_ss(-1500ms), hh_mm_ss(3661s)) != "-00:00:01.500 01") return 57;
+    const auto d = 5s;
+    for (const char* f : {"{:%Y}", "{:%a}", "{:%}", "{:%k}", "{:d}", "{:.2}"}) {
+        bool thrown = false;
+        try { (void)std::vformat(f, std::make_format_args(d)); } catch (const std::format_error&) { thrown = true; }
+        if (!thrown) return 58;
+    }
+    if (std::format(L"{:%T} {}", 61s, 5ms) != L"00:01:01 5ms") return 59;
+    return 42;
+}

@@ -1401,3 +1401,8 @@ size_t formatted_size(const locale&, wformat_string<Args...> fmt, Args&&... args
 }
 
 }  // namespace std
+
+#define __CPPLET_FORMAT_IS_HERE 1
+#ifdef __CPPLET_CHRONO_IS_HERE
+#include "__format_chrono"
+#endif

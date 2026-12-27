@@ -1,0 +1,25 @@
+// [time.format]: the calendar types and the points of time, with the conversions of strftime.
+#include <chrono>
+#include <format>
+#include <string>
+
+int main() {
+    using namespace std::chrono;
+    constexpr year_month_day date = 2024y / February / 29;
+    if (std::format("{} {:%d.%m.%Y}", date, date) != "2024-02-29 29.02.2024") return 50;
+    if (std::format("{:%F|%D|%y|%C|%e|%b|%B}", date) != "2024-02-29|02/29/24|24|20|29|Feb|February") return 51;
+    if (std::format("{:%a %A %u %w %j}", sys_days(date)) != "Thu Thursday 4 4 060") return 52;
+    if (std::format("{:%G-W%V}", sys_days(2024y / 12 / 30)) != "2025-W01") return 53;
+    if (std::format("{} {} {} {}", Monday, March, 7d, 2024y) != "Mon Mar 07 2024") return 54;
+    if (std::format("{} {}", weekday(9), 2023y / 2 / 30) != "9 is not a valid weekday 2023-02-30 is not a valid date") return 55;
+    const auto t = sys_days(date) + 13h + 5min + 9s;
+    if (std::format("{}", t) != "2024-02-29 13:05:09" || std::format("{:%F %T %Z}", t + 7ms) != "2024-02-29 13:05:09.007 UTC") return 56;
+    if (std::format("{:%Y-%m-%d %I:%M %p}", t) != "2024-02-29 01:05 PM") return 57;
+    if (std::format("{}|{:>12}|{:%H:%M}", sys_days(date), sys_days(date), local_days(date) + 90min) != "2024-02-29|  2024-02-29|01:30") return 58;
+    if (std::format("{}", sys_days(1969y / 12 / 31) + 23h) != "1969-12-31 23:00:00") return 59;
+    bool thrown = false;
+    const month m = March;
+    try { (void)std::vformat("{:%d}", std::make_format_args(m)); } catch (const std::format_error&) { thrown = true; }
+    if (!thrown) return 60;
+    return 42;
+}

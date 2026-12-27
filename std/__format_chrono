@@ -1,0 +1,468 @@
+#pragma once
+
+// The formatters of <chrono> ([time.format]). <format> and <chrono> include
+// this header at their end when the other one is there: a program with only
+// one of them does not pay for it.
+
+#include "chrono"
+#include "format"
+
+namespace std {
+
+// The parts of a value that a conversion needs.
+enum __chrono_part : int {
+    __chrono_year = 1, __chrono_month = 2, __chrono_day = 4, __chrono_weekday = 8,
+    __chrono_time = 16, __chrono_duration = 32, __chrono_zone = 64,
+    __chrono_date = 1 | 2 | 4,
+    __chrono_calendar = 1 | 2 | 4 | 8
+};
+
+struct __chrono_fields {
+    int year = 0;
+    unsigned month = 0;
+    unsigned day = 0;
+    unsigned weekday = 0;  // Sunday is 0
+    int day_of_year = 0;   // January 1 is 0
+    bool negative = false; // of the time and of the count
+    unsigned long long hours = 0;
+    unsigned minutes = 0;
+    unsigned seconds = 0;
+    unsigned long long fraction = 0;
+    int digits = 0;        // of the fraction
+    const char* zone = "UTC";
+    string count;          // of a duration, without a sign
+    string unit;
+};
+
+// ---- the chrono-format-spec ----------------------------------------------
+
+// The parts for the conversion `c`, -1 when there is none.
+constexpr int __chrono_needs(int c) {
+    switch (c) {
+    case 'n': case 't': case '%': return 0;
+    case 'C': case 'y': case 'Y': return __chrono_year;
+    case 'b': case 'B': case 'h': case 'm': return __chrono_month;
+    case 'd': case 'e': return __chrono_day;
+    case 'a': case 'A': case 'u': case 'w': return __chrono_weekday;
+    case 'D': case 'F': case 'x': case 'j': return __chrono_date;
+    case 'g': case 'G': case 'U': case 'V': case 'W': return __chrono_calendar;
+    case 'c': return __chrono_calendar | __chrono_time;
+    case 'H': case 'I': case 'M': case 'S': case 'p': case 'r': case 'R': case 'T': case 'X': return __chrono_time;
+    case 'q': case 'Q': return __chrono_duration;
+    case 'z': case 'Z': return __chrono_zone;
+    }
+    return -1;
+}
+
+template<class CharT>
+struct __chrono_spec {
+    __format_spec<CharT> box;
+    const CharT* first = nullptr;  // the conversions, in the format string
+    const CharT* last = nullptr;
+};
+
+template<class CharT>
+constexpr const CharT* __format_parse_chrono(basic_format_parse_context<CharT>& pc, __chrono_spec<CharT>& spec,
+                                             int parts, bool floating) {
+    const CharT* p = std::__format_parse_box(pc, spec.box);
+    const CharT* const e = pc.end();
+    if (p != e && *p == '.') {
+        if (!floating) throw format_error("format error: only a duration of floating type takes a precision");
+        p = std::__format_parse_precision(p, pc, spec.box);
+    }
+    if (p != e && *p == 'L') ++p;
+    if (p == e || *p == '}') return p;
+    if (*p != '%') throw format_error("format error: a time is formatted by conversions with `%`");
+    spec.first = p;
+    while (p != e && *p != '}') {
+        if (*p == '{') throw format_error("format error: a `{` in the format-spec of a time");
+        if (*p++ != '%') continue;
+        int modifier = 0;
+        if (p != e && (*p == 'E' || *p == 'O')) modifier = *p++;
+        const int c = p == e ? 0 : static_cast<int>(*p);
+        const int needs = std::__chrono_needs(c);
+        if (needs < 0 || (modifier == 'E' && !std::__format_has("cCxXyYz", c))
+            || (modifier == 'O' && !std::__format_has("deHImMSuUVwWyz", c)))
+            throw format_error("format error: an unknown conversion for a time");
+        if ((parts & needs) != needs && !(c == 'j' && (parts & __chrono_duration)))
+            throw format_error("format error: the value has not what this conversion writes");
+        ++p;
+    }
+    spec.last = p;
+    return p;
+}
+
+// ---- output --------------------------------------------------------------
+
+template<class CharT>
+struct __chrono_writer {
+    basic_string<CharT>& text;
+    const __chrono_fields& v;
+    bool negative;
+
+    void digits(unsigned long long value, int width) { chrono::__append_digits(text, value, width); }
+    // A minus comes once, before the first number of a time or a duration.
+    void sign() {
+        if (negative) text.push_back(CharT('-'));
+        negative = false;
+    }
+    void with_sign(int value, int width) {
+        if (value < 0) text.push_back(CharT('-'));
+        digits(static_cast<unsigned long long>(value < 0 ? -static_cast<long long>(value) : value), width);
+    }
+    void name(const char* names, unsigned index, unsigned count, bool whole) {
+        if (index >= count) throw format_error("format error: a month or a weekday that does not exist");
+        for (; index > 0; --index) while (*names++ != ' ') {}
+        for (int i = 0; names[i] != ' ' && (whole || i < 3); ++i) text.push_back(static_cast<CharT>(names[i]));
+    }
+    // ISO 8601: week 1 is the one with the first Thursday of the year.
+    static int weeks(int year) {
+        const auto december_31 = [](int y) { return (y + y / 4 - y / 100 + y / 400) % 7; };
+        const int y = (year % 400 + 400) % 400 + 400;
+        return december_31(y) == 4 || december_31(y - 1) == 3 ? 53 : 52;
+    }
+    int iso_week(int& year) const {
+        year = v.year;
+        const int week = (v.day_of_year + 1 - static_cast<int>(v.weekday ? v.weekday : 7) + 10) / 7;
+        if (week < 1) return weeks(--year);
+        if (week <= weeks(year)) return week;
+        ++year;
+        return 1;
+    }
+    // Letters are conversions, the rest is copied; `s` is `%S` without a fraction.
+    void several(const char* s) {
+        for (; *s; ++s) {
+            if ((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z')) convert(*s, 0);
+            else text.push_back(static_cast<CharT>(*s));
+        }
+    }
+    void convert(int c, int modifier) {
+        int year = 0;
+        switch (c) {
+        case 'n': text.push_back(CharT('\n')); break;
+        case 't': text.push_back(CharT('\t')); break;
+        case '%': text.push_back(CharT('%')); break;
+        case 'Y': with_sign(v.year, 4); break;
+        case 'y': digits(static_cast<unsigned long long>((v.year < 0 ? -v.year : v.year) % 100), 2); break;
+        case 'C': with_sign(v.year < 0 ? -((99 - v.year) / 100) : v.year / 100, 2); break;
+        case 'm': digits(v.month, 2); break;
+        case 'b': case 'h': case 'B':
+            name("January February March April May June July August September October November December ",
+                 v.month - 1, 12, c == 'B');
+            break;
+        case 'd': digits(v.day, 2); break;
+        case 'e': if (v.day < 10) text.push_back(CharT(' ')); digits(v.day, 1); break;
+        case 'a': case 'A':
+            name("Sunday Monday Tuesday Wednesday Thursday Friday Saturday ", v.weekday, 7, c == 'A');
+            break;
+        case 'u': digits(v.weekday ? v.weekday : 7, 1); break;
+        case 'w': digits(v.weekday, 1); break;
+        case 'F': several("Y-m-d"); break;
+        case 'D': case 'x': several("m/d/y"); break;
+        case 'c': several("a b e H:M:s Y"); break;
+        case 'j':
+            if (v.count.empty()) digits(static_cast<unsigned long long>(v.day_of_year + 1), 3);
+            else { sign(); digits(v.hours / 24, 1); }
+            break;
+        case 'U': digits(static_cast<unsigned>(v.day_of_year + 7 - static_cast<int>(v.weekday)) / 7, 2); break;
+        case 'W': digits(static_cast<unsigned>(v.day_of_year + 7 - static_cast<int>((v.weekday + 6) % 7)) / 7, 2); break;
+        case 'V': digits(static_cast<unsigned long long>(iso_week(year)), 2); break;
+        case 'G': iso_week(year); with_sign(year, 4); break;
+        case 'g': iso_week(year); digits(static_cast<unsigned long long>((year < 0 ? -year : year) % 100), 2); break;
+        case 'H': sign(); digits(v.hours, 2); break;
+        case 'I': sign(); digits(v.hours % 12 ? v.hours % 12 : 12, 2); break;
+        case 'M': sign(); digits(v.minutes, 2); break;
+        case 'S': case 's':
+            sign();
+            digits(v.seconds, 2);
+            if (v.digits > 0 && c == 'S' && !modifier) {
+                text.push_back(CharT('.'));
+                digits(v.fraction, v.digits);
+            }
+            break;
+        case 'p': chrono::__append_ascii(text, v.hours % 24 < 12 ? "AM" : "PM"); break;
+        case 'R': several("H:M"); break;
+        case 'T': several("H:M:S"); break;
+        case 'X': several("H:M:s"); break;
+        case 'r': several("I:M:s p"); break;
+        case 'Q': sign(); chrono::__append_ascii(text, v.count.c_str()); break;
+        case 'q': chrono::__append_ascii(text, v.unit.c_str()); break;
+        case 'z': chrono::__append_ascii(text, modifier ? "+00:00" : "+0000"); break;
+        case 'Z': chrono::__append_ascii(text, v.zone); break;
+        }
+    }
+    void all(const CharT* p, const CharT* e) {
+        while (p != e) {
+            if (*p != '%') { text.push_back(*p++); continue; }
+            ++p;
+            int modifier = 0;
+            if (*p == 'E' || *p == 'O') modifier = static_cast<int>(*p++);
+            convert(static_cast<int>(*p++), modifier);
+        }
+    }
+};
+
+// ---- the fields of a value -----------------------------------------------
+
+inline void __chrono_fill(__chrono_fields& v, const chrono::day& x) { v.day = unsigned(x); }
+inline void __chrono_fill(__chrono_fields& v, const chrono::month& x) { v.month = unsigned(x); }
+inline void __chrono_fill(__chrono_fields& v, const chrono::year& x) { v.year = int(x); }
+inline void __chrono_fill(__chrono_fields& v, const chrono::weekday& x) { v.weekday = x.c_encoding(); }
+inline void __chrono_fill(__chrono_fields& v, const chrono::weekday_indexed& x) { __chrono_fill(v, x.weekday()); }
+inline void __chrono_fill(__chrono_fields& v, const chrono::weekday_last& x) { __chrono_fill(v, x.weekday()); }
+inline void __chrono_fill(__chrono_fields& v, const chrono::month_day& x) {
+    __chrono_fill(v, x.month());
+    __chrono_fill(v, x.day());
+}
+inline void __chrono_fill(__chrono_fields& v, const chrono::month_day_last& x) { __chrono_fill(v, x.month()); }
+inline void __chrono_fill(__chrono_fields& v, const chrono::month_weekday& x) {
+    __chrono_fill(v, x.month());
+    __chrono_fill(v, x.weekday_indexed());
+}
+inline void __chrono_fill(__chrono_fields& v, const chrono::month_weekday_last& x) {
+    __chrono_fill(v, x.month());
+    __chrono_fill(v, x.weekday_last());
+}
+inline void __chrono_fill(__chrono_fields& v, const chrono::year_month& x) {
+    __chrono_fill(v, x.year());
+    __chrono_fill(v, x.month());
+}
+inline void __chrono_fill(__chrono_fields& v, const chrono::year_month_day& x) {
+    v.year = int(x.year());
+    v.month = unsigned(x.month());
+    v.day = unsigned(x.day());
+    v.weekday = 7;
+    if (!x.month().ok()) return;
+    const chrono::sys_days date = chrono::sys_days(x.year() / x.month() / 1) + chrono::days(int(v.day) - 1);
+    v.weekday = chrono::weekday(date).c_encoding();
+    v.day_of_year = static_cast<int>((date - chrono::sys_days(x.year() / 1 / 1)).count());
+}
+inline void __chrono_fill(__chrono_fields& v, const chrono::year_month_day_last& x) {
+    __chrono_fill(v, chrono::year_month_day(chrono::sys_days(x)));
+}
+inline void __chrono_fill(__chrono_fields& v, const chrono::year_month_weekday& x) {
+    __chrono_fill(v, chrono::year_month_day(chrono::sys_days(x)));
+}
+inline void __chrono_fill(__chrono_fields& v, const chrono::year_month_weekday_last& x) {
+    __chrono_fill(v, chrono::year_month_day(chrono::sys_days(x)));
+}
+
+constexpr long long __chrono_power(int digits) {
+    long long p = 1;
+    for (; digits > 0; --digits) p *= 10;
+    return p;
+}
+// The hours, minutes and seconds of a duration.
+template<class Rep, class Period>
+void __chrono_fill_time(__chrono_fields& v, const chrono::duration<Rep, Period>& d) {
+    v.negative = d.count() < 0;
+    const auto whole = chrono::duration_cast<chrono::duration<long long>>(d);
+    const long long count = whole.count();
+    const unsigned long long seconds = count < 0 ? 0 - static_cast<unsigned long long>(count)
+                                                 : static_cast<unsigned long long>(count);
+    v.hours = seconds / 3600;
+    v.minutes = static_cast<unsigned>(seconds / 60 % 60);
+    v.seconds = static_cast<unsigned>(seconds % 60);
+    constexpr int digits = chrono::__fractional_digits<typename chrono::duration<Rep, Period>::period>();
+    v.digits = digits;
+    if constexpr (digits > 0) {
+        const long long rest = chrono::duration_cast<chrono::duration<long long, ratio<1, std::__chrono_power(digits)>>>(
+            d - whole).count();
+        v.fraction = static_cast<unsigned long long>(rest < 0 ? -rest : rest);
+    }
+}
+
+template<class Duration>
+void __chrono_fill_point(__chrono_fields& v, const chrono::sys_time<Duration>& t) {
+    const chrono::sys_days date = chrono::floor<chrono::days>(t);
+    __chrono_fill(v, chrono::year_month_day(date));
+    __chrono_fill_time(v, t - date);
+}
+
+// ---- the formatters ------------------------------------------------------
+
+template<class CharT, int Parts, bool Floating = false>
+class __chrono_formatter {
+protected:
+    __chrono_spec<CharT> spec_;
+
+    template<class Context, class Default>
+    typename Context::iterator write(Context& ctx, const __format_spec<CharT>& box, const __chrono_fields& v,
+                                     const Default& by_default) const {
+        auto out = ctx.out();
+        basic_string<CharT>& text = out.__text();
+        const size_t at = text.size();
+        __chrono_writer<CharT> writer{text, v, v.negative};
+        if (spec_.first == spec_.last) by_default(text, writer);
+        else writer.all(spec_.first, spec_.last);
+        std::__format_pad_since(text, at, box, '<');
+        return out;
+    }
+    template<class Context>
+    __format_spec<CharT> box(Context& ctx) const {
+        __format_spec<CharT> box = spec_.box;
+        std::__format_resolve(box, ctx);
+        return box;
+    }
+public:
+    constexpr const CharT* parse(basic_format_parse_context<CharT>& pc) {
+        return std::__format_parse_chrono(pc, spec_, Parts, Floating);
+    }
+};
+
+// https://en.cppreference.com/w/cpp/chrono/formatter
+template<class T, class CharT, int Parts>
+struct __calendar_formatter : __chrono_formatter<CharT, Parts> {
+    template<class Context>
+    typename Context::iterator format(const T& x, Context& ctx) const {
+        __chrono_fields v;
+        std::__chrono_fill(v, x);
+        return this->write(ctx, this->box(ctx), v, [&x](auto& text, auto&) { chrono::__append_calendar(text, x); });
+    }
+};
+#define _STD_CHRONO_FORMATTER(T, PARTS) \
+template<class CharT> struct formatter<chrono::T, CharT> : __calendar_formatter<chrono::T, CharT, PARTS> {}
+_STD_CHRONO_FORMATTER(day, __chrono_day);
+_STD_CHRONO_FORMATTER(month, __chrono_month);
+_STD_CHRONO_FORMATTER(year, __chrono_year);
+_STD_CHRONO_FORMATTER(weekday, __chrono_weekday);
+_STD_CHRONO_FORMATTER(weekday_indexed, __chrono_weekday);
+_STD_CHRONO_FORMATTER(weekday_last, __chrono_weekday);
+_STD_CHRONO_FORMATTER(month_day, __chrono_month | __chrono_day);
+_STD_CHRONO_FORMATTER(month_day_last, __chrono_month);
+_STD_CHRONO_FORMATTER(month_weekday, __chrono_month | __chrono_weekday);
+_STD_CHRONO_FORMATTER(month_weekday_last, __chrono_month | __chrono_weekday);
+_STD_CHRONO_FORMATTER(year_month, __chrono_year | __chrono_month);
+_STD_CHRONO_FORMATTER(year_month_day, __chrono_calendar);
+_STD_CHRONO_FORMATTER(year_month_day_last, __chrono_calendar);
+_STD_CHRONO_FORMATTER(year_month_weekday, __chrono_calendar);
+_STD_CHRONO_FORMATTER(year_month_weekday_last, __chrono_calendar);
+#undef _STD_CHRONO_FORMATTER
+
+template<class Rep, class Period, class CharT>
+struct formatter<chrono::duration<Rep, Period>, CharT>
+    : __chrono_formatter<CharT, __chrono_time | __chrono_duration, chrono::treat_as_floating_point_v<Rep>> {
+    template<class Context>
+    typename Context::iterator format(const chrono::duration<Rep, Period>& d, Context& ctx) const {
+        const __format_spec<CharT> box = this->box(ctx);
+        __chrono_fields v;
+        std::__chrono_fill_time(v, d);
+        chrono::__append_unit<Period>(v.unit);
+        if constexpr (is_floating_point_v<Rep>) {
+            // Without a conversion the text is that of `<<`, with six digits.
+            const Rep count = v.negative ? -d.count() : d.count();
+            if (box.precision >= 0) v.count = std::__format_floating_text(count, 'f', box.precision, '-', false);
+            else if (this->spec_.first == this->spec_.last) v.count = std::__format_floating_text(count, 'g', 6, '-', false);
+            else v.count = std::__format_floating_text(count, char(0), -1, '-', false);
+        } else if constexpr (is_integral_v<Rep>) {
+            const unsigned long long count = static_cast<unsigned long long>(d.count());
+            chrono::__append_digits(v.count, v.negative ? 0 - count : count, 1);
+        } else {
+            v.count = std::format("{}", v.negative ? -d.count() : d.count());
+        }
+        return this->write(ctx, box, v, [](auto&, auto& writer) { writer.several("Qq"); });
+    }
+};
+
+template<class Duration, class CharT>
+struct formatter<chrono::hh_mm_ss<Duration>, CharT> : __chrono_formatter<CharT, __chrono_time> {
+    template<class Context>
+    typename Context::iterator format(const chrono::hh_mm_ss<Duration>& x, Context& ctx) const {
+        __chrono_fields v;
+        const Duration d = chrono::duration_cast<Duration>(x.to_duration());
+        std::__chrono_fill_time(v, d);
+        return this->write(ctx, this->box(ctx), v, [](auto&, auto& writer) { writer.several("T"); });
+    }
+};
+
+// A point of time: `%F %T`, and `%F` alone when it counts days or more.
+template<class CharT, class Duration, int Parts>
+struct __time_point_formatter : __chrono_formatter<CharT, Parts> {
+protected:
+    template<class Context>
+    typename Context::iterator write_point(const __chrono_fields& v, Context& ctx) const {
+        return this->write(ctx, this->box(ctx), v, [](auto&, auto& writer) {
+            writer.several(ratio_less_v<typename Duration::period, chrono::days::period> ? "F T" : "F");
+        });
+    }
+};
+template<class Duration, class CharT>
+struct formatter<chrono::sys_time<Duration>, CharT>
+    : __time_point_formatter<CharT, Duration, __chrono_calendar | __chrono_time | __chrono_zone> {
+    template<class Context>
+    typename Context::iterator format(const chrono::sys_time<Duration>& t, Context& ctx) const {
+        __chrono_fields v;
+        std::__chrono_fill_point(v, t);
+        return this->write_point(v, ctx);
+    }
+};
+template<class Duration, class CharT>
+struct formatter<chrono::local_time<Duration>, CharT>
+    : __time_point_formatter<CharT, Duration, __chrono_calendar | __chrono_time> {
+    template<class Context>
+    typename Context::iterator format(const chrono::local_time<Duration>& t, Context& ctx) const {
+        __chrono_fields v;
+        std::__chrono_fill_point(v, chrono::sys_time<Duration>(t.time_since_epoch()));
+        return this->write_point(v, ctx);
+    }
+};
+template<class Duration, class CharT>
+struct formatter<chrono::utc_time<Duration>, CharT>
+    : __time_point_formatter<CharT, chrono::seconds, __chrono_calendar | __chrono_time | __chrono_zone> {
+    template<class Context>
+    typename Context::iterator format(const chrono::utc_time<Duration>& t, Context& ctx) const {
+        __chrono_fields v;
+        std::__chrono_fill_point(v, chrono::utc_clock::to_sys(t));
+        if (chrono::get_leap_second_info(t).is_leap_second) v.seconds = 60;
+        return this->write_point(v, ctx);
+    }
+};
+template<class Duration, class CharT>
+struct formatter<chrono::tai_time<Duration>, CharT>
+    : __time_point_formatter<CharT, chrono::seconds, __chrono_calendar | __chrono_time | __chrono_zone> {
+    template<class Context>
+    typename Context::iterator format(const chrono::tai_time<Duration>& t, Context& ctx) const {
+        __chrono_fields v;
+        std::__chrono_fill_point(v, chrono::sys_days(chrono::days(-4383)) + t.time_since_epoch());  // from 1958
+        v.zone = "TAI";
+        return this->write_point(v, ctx);
+    }
+};
+template<class Duration, class CharT>
+struct formatter<chrono::gps_time<Duration>, CharT>
+    : __time_point_formatter<CharT, chrono::seconds, __chrono_calendar | __chrono_time | __chrono_zone> {
+    template<class Context>
+    typename Context::iterator format(const chrono::gps_time<Duration>& t, Context& ctx) const {
+        __chrono_fields v;
+        std::__chrono_fill_point(v, chrono::sys_days(chrono::days(3657)) + t.time_since_epoch());  // from 1980-01-06
+        v.zone = "GPS";
+        return this->write_point(v, ctx);
+    }
+};
+template<class Duration, class CharT>
+struct formatter<chrono::file_time<Duration>, CharT>
+    : __time_point_formatter<CharT, Duration, __chrono_calendar | __chrono_time | __chrono_zone> {
+    template<class Context>
+    typename Context::iterator format(const chrono::file_time<Duration>& t, Context& ctx) const {
+        __chrono_fields v;
+        std::__chrono_fill_point(v, chrono::file_clock::to_sys(t));
+        return this->write_point(v, ctx);
+    }
+};
+
+// These need the time zones, which <chrono> has only as stubs.
+template<class CharT> struct formatter<chrono::sys_info, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const chrono::sys_info&, FormatContext&) const { throw 0; }
+};
+template<class CharT> struct formatter<chrono::local_info, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const chrono::local_info&, FormatContext&) const { throw 0; }
+};
+template<class Duration, class TimeZonePtr, class CharT>
+struct formatter<chrono::zoned_time<Duration, TimeZonePtr>, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const chrono::zoned_time<Duration, TimeZonePtr>&, FormatContext&) const { throw 0; }
+};
+
+}  // namespace std

@@ -2,7 +2,6 @@
 
 // https://en.cppreference.com/w/cpp/header/chrono
 
-#include "__formatter"
 #include "cstdint"
 #include "ratio"
 #include "limits"
@@ -1638,41 +1637,45 @@ basic_ostream<CharT, Traits>& __insert_calendar(basic_ostream<CharT, Traits>& os
 }
 
 // [time.duration.io]/2 — the suffix of a unit.
+template<class Period, class CharT>
+void __append_unit(basic_string<CharT>& out) {
+    using type = typename Period::type;
+    if constexpr (is_same_v<type, atto>) __append_ascii(out, "as");
+    else if constexpr (is_same_v<type, femto>) __append_ascii(out, "fs");
+    else if constexpr (is_same_v<type, pico>) __append_ascii(out, "ps");
+    else if constexpr (is_same_v<type, nano>) __append_ascii(out, "ns");
+    else if constexpr (is_same_v<type, micro>) __append_ascii(out, "us");
+    else if constexpr (is_same_v<type, milli>) __append_ascii(out, "ms");
+    else if constexpr (is_same_v<type, centi>) __append_ascii(out, "cs");
+    else if constexpr (is_same_v<type, deci>) __append_ascii(out, "ds");
+    else if constexpr (is_same_v<type, ratio<1>>) __append_ascii(out, "s");
+    else if constexpr (is_same_v<type, deca>) __append_ascii(out, "das");
+    else if constexpr (is_same_v<type, hecto>) __append_ascii(out, "hs");
+    else if constexpr (is_same_v<type, kilo>) __append_ascii(out, "ks");
+    else if constexpr (is_same_v<type, mega>) __append_ascii(out, "Ms");
+    else if constexpr (is_same_v<type, giga>) __append_ascii(out, "Gs");
+    else if constexpr (is_same_v<type, tera>) __append_ascii(out, "Ts");
+    else if constexpr (is_same_v<type, peta>) __append_ascii(out, "Ps");
+    else if constexpr (is_same_v<type, exa>) __append_ascii(out, "Es");
+    else if constexpr (is_same_v<type, ratio<60>>) __append_ascii(out, "min");
+    else if constexpr (is_same_v<type, ratio<3600>>) __append_ascii(out, "h");
+    else if constexpr (is_same_v<type, ratio<86400>>) __append_ascii(out, "d");
+    else {
+        out.push_back(CharT('['));
+        __append_digits(out, static_cast<unsigned long long>(type::num), 1);
+        if (type::den != 1) {
+            out.push_back(CharT('/'));
+            __append_digits(out, static_cast<unsigned long long>(type::den), 1);
+        }
+        out.push_back(CharT(']'));
+        out.push_back(CharT('s'));
+    }
+}
 template<class Period, class CharT, class Traits>
 void __insert_unit(basic_ostream<CharT, Traits>& os) {
-    using type = typename Period::type;
-    if constexpr (is_same_v<type, atto>) os << "as";
-    else if constexpr (is_same_v<type, femto>) os << "fs";
-    else if constexpr (is_same_v<type, pico>) os << "ps";
-    else if constexpr (is_same_v<type, nano>) os << "ns";
-    else if constexpr (is_same_v<type, micro>) os << "us";
-    else if constexpr (is_same_v<type, milli>) os << "ms";
-    else if constexpr (is_same_v<type, centi>) os << "cs";
-    else if constexpr (is_same_v<type, deci>) os << "ds";
-    else if constexpr (is_same_v<type, ratio<1>>) os << "s";
-    else if constexpr (is_same_v<type, deca>) os << "das";
-    else if constexpr (is_same_v<type, hecto>) os << "hs";
-    else if constexpr (is_same_v<type, kilo>) os << "ks";
-    else if constexpr (is_same_v<type, mega>) os << "Ms";
-    else if constexpr (is_same_v<type, giga>) os << "Gs";
-    else if constexpr (is_same_v<type, tera>) os << "Ts";
-    else if constexpr (is_same_v<type, peta>) os << "Ps";
-    else if constexpr (is_same_v<type, exa>) os << "Es";
-    else if constexpr (is_same_v<type, ratio<60>>) os << "min";
-    else if constexpr (is_same_v<type, ratio<3600>>) os << "h";
-    else if constexpr (is_same_v<type, ratio<86400>>) os << "d";
-    else {
-        basic_string<CharT> text;
-        text.push_back(CharT('['));
-        __append_digits(text, static_cast<unsigned long long>(type::num), 1);
-        if (type::den != 1) {
-            text.push_back(CharT('/'));
-            __append_digits(text, static_cast<unsigned long long>(type::den), 1);
-        }
-        text.push_back(CharT(']'));
-        text.push_back(CharT('s'));
-        os << text;
-    }
+    basic_string<CharT> text;
+    __append_unit<Period>(text);
+    os << text;
 }
 
 // https://en.cppreference.com/w/cpp/chrono/duration/operator_ltlt
@@ -2039,94 +2042,7 @@ using namespace literals::chrono_literals;
 }
 
 
-// https://en.cppreference.com/w/cpp/chrono/formatter
-#define _STD_CHRONO_FORMATTER(T) \
-template<class CharT> struct formatter<chrono::T, CharT> { \
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; } \
-    template<class FormatContext> auto format(const chrono::T&, FormatContext&) const { throw 0; } \
-}
-
-_STD_CHRONO_FORMATTER(day);
-_STD_CHRONO_FORMATTER(month);
-_STD_CHRONO_FORMATTER(year);
-_STD_CHRONO_FORMATTER(weekday);
-_STD_CHRONO_FORMATTER(weekday_indexed);
-_STD_CHRONO_FORMATTER(weekday_last);
-_STD_CHRONO_FORMATTER(month_day);
-_STD_CHRONO_FORMATTER(month_day_last);
-_STD_CHRONO_FORMATTER(month_weekday);
-_STD_CHRONO_FORMATTER(month_weekday_last);
-_STD_CHRONO_FORMATTER(year_month);
-_STD_CHRONO_FORMATTER(year_month_day);
-_STD_CHRONO_FORMATTER(year_month_day_last);
-_STD_CHRONO_FORMATTER(year_month_weekday);
-_STD_CHRONO_FORMATTER(year_month_weekday_last);
-
-#undef _STD_CHRONO_FORMATTER
-
-template<class Rep, class Period, class CharT>
-struct formatter<chrono::duration<Rep, Period>, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const chrono::duration<Rep, Period>&, FormatContext&) const { throw 0; }
-};
-
-template<class Duration, class CharT>
-struct formatter<chrono::hh_mm_ss<Duration>, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const chrono::hh_mm_ss<Duration>&, FormatContext&) const { throw 0; }
-};
-
-template<class Duration, class CharT>
-struct formatter<chrono::sys_time<Duration>, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const chrono::sys_time<Duration>&, FormatContext&) const { throw 0; }
-};
-
-template<class Duration, class CharT>
-struct formatter<chrono::utc_time<Duration>, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const chrono::utc_time<Duration>&, FormatContext&) const { throw 0; }
-};
-
-template<class Duration, class CharT>
-struct formatter<chrono::tai_time<Duration>, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const chrono::tai_time<Duration>&, FormatContext&) const { throw 0; }
-};
-
-template<class Duration, class CharT>
-struct formatter<chrono::gps_time<Duration>, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const chrono::gps_time<Duration>&, FormatContext&) const { throw 0; }
-};
-
-template<class Duration, class CharT>
-struct formatter<chrono::file_time<Duration>, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const chrono::file_time<Duration>&, FormatContext&) const { throw 0; }
-};
-
-template<class Duration, class CharT>
-struct formatter<chrono::local_time<Duration>, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const chrono::local_time<Duration>&, FormatContext&) const { throw 0; }
-};
-
-template<class CharT> struct formatter<chrono::sys_info, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const chrono::sys_info&, FormatContext&) const { throw 0; }
-};
-
-template<class CharT> struct formatter<chrono::local_info, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const chrono::local_info&, FormatContext&) const { throw 0; }
-};
-
-template<class Duration, class TimeZonePtr, class CharT>
-struct formatter<chrono::zoned_time<Duration, TimeZonePtr>, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const chrono::zoned_time<Duration, TimeZonePtr>&, FormatContext&) const { throw 0; }
-};
+// The formatters are in `std/__format_chrono`, included at the end.
 
 // https://en.cppreference.com/w/cpp/chrono/duration/hash
 template<class Rep, class Period> struct hash<chrono::duration<Rep, Period>> {
@@ -2205,3 +2121,8 @@ template<> struct hash<chrono::year_month_weekday_last> {
     }
 };
 }
+
+#define __CPPLET_CHRONO_IS_HERE 1
+#ifdef __CPPLET_FORMAT_IS_HERE
+#include "__format_chrono"
+#endif
