@@ -1,0 +1,58 @@
+// [valarray.transcend] and [valarray.range]: the functions of <cmath> for
+// each element, and `begin` and `end`, which a range-based `for` finds.
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <type_traits>
+#include <valarray>
+
+using Reals = std::valarray<double>;
+
+bool near(const Reals& v, std::initializer_list<double> want) {
+    if (v.size() != want.size()) return false;
+    std::size_t i = 0;
+    for (double w : want) if (std::fabs(v[i++] - w) > 1e-9) return false;
+    return true;
+}
+
+struct Money {
+    int cents;
+    friend Money abs(Money m) { return {m.cents < 0 ? -m.cents : m.cents}; }
+};
+
+int main() {
+    const Reals q{1, 4, 9};
+    if (!near(sqrt(q), {1, 2, 3})) return 50;
+    if (!near(std::abs(Reals{-1.5, 2}), {1.5, 2})) return 51;
+    if (!near(pow(q, 2), {1, 16, 81})) return 52;
+    if (!near(pow(2, Reals{1, 3}), {2, 8})) return 53;
+    if (!near(pow(q, Reals{3, 2, 0.5}), {1, 16, 3})) return 54;
+    const Reals x{0, 0.5};
+    if (!near(sin(x) * sin(x) + cos(x) * cos(x), {1, 1})) return 55;
+    if (!near(tan(x) - sin(x) / cos(x), {0, 0})) return 56;
+    if (!near(asin(sin(x)), {0, 0.5}) || !near(acos(cos(x)), {0, 0.5})) return 57;
+    if (!near(atan(tan(x)), {0, 0.5})) return 58;
+    if (!near(log(exp(x)), {0, 0.5}) || !near(log10(Reals{1, 1000}), {0, 3})) return 59;
+    if (!near(cosh(x) * cosh(x) - sinh(x) * sinh(x), {1, 1})) return 60;
+    if (!near(tanh(x), {0, std::tanh(0.5)})) return 61;
+    if (!near(atan2(Reals{0, 1}, Reals{1, 1}), {0, std::atan(1.0)})) return 62;
+    if (!near(atan2(1, Reals{1}), {std::atan(1.0)}) || !near(atan2(Reals{0}, 1), {0})) return 63;
+    // The function of a class of the program
+    if (std::abs(std::valarray<Money>{{-3}, {4}})[0].cents != 3) return 64;
+
+    // begin and end
+    std::valarray<int> v{3, 1, 2};
+    static_assert(std::is_same_v<std::iter_value_t<decltype(begin(v))>, int>);
+    if (end(v) - begin(v) != 3) return 65;
+    std::sort(begin(v), end(v));
+    if (v[0] != 1 || v[1] != 2 || v[2] != 3) return 66;
+    for (int& e : v) e *= 2;
+    const std::valarray<int>& c = v;
+    int total = 0;
+    for (int e : c) total += e;
+    if (total != 12) return 67;
+    if (std::accumulate(std::begin(c), std::end(c), 1) != 13) return 68;
+    static_assert(std::is_const_v<std::remove_reference_t<decltype(*std::begin(c))>>);
+    return 42;
+}

@@ -1,15 +1,5 @@
-// `std::valarray<T>` — numeric array with element-wise arithmetic.
-// cpplet impl stores a bare `T*` heap allocation (vector member trips
-// CB-120 family for class templates).
-//
-// std-departures:
-//   - Scalar `op=(const T&)` overloads omitted — coexisting with
-//     valarray-valarray overload trips picker ambiguity (CB-105).
-//     Use `v += valarray(s, v.size())` for scalar broadcast.
-//   - Slice / gslice / mask / indirect element-access overloads
-//     omitted — overloading on `v[N]` ambiguity (CB-105).
-//   - Array-to-pointer decay in `valarray(arr, n)` faults — pass
-//     `&arr[0]` explicitly.
+// `std::valarray<T>`: constructors, reductions, compound assignment between
+// arrays, shift, resize, swap.
 
 #include <valarray>
 

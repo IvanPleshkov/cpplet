@@ -1,0 +1,108 @@
+// [valarray.binary], [valarray.comparison], [valarray.unary],
+// [valarray.cassign]: element by element, of two arrays and of an array and a
+// value on either side. The value does not take part in deduction, so
+// `valarray<double> * 2` is one of doubles.
+
+#include <type_traits>
+#include <utility>
+#include <valarray>
+
+template<class T>
+bool same(const std::valarray<T>& v, std::initializer_list<T> want) {
+    if (v.size() != want.size()) return false;
+    std::size_t i = 0;
+    for (const T& w : want) if (v[i++] != w) return false;
+    return true;
+}
+// Not templates: [valarray.syn]/3 lets an operator return another type that
+// converts to the valarray.
+bool is(const std::valarray<int>& v, std::initializer_list<int> want) { return same(v, want); }
+bool is(const std::valarray<double>& v, std::initializer_list<double> want) { return same(v, want); }
+bool holds(const std::valarray<bool>& v, std::initializer_list<bool> want) { return same(v, want); }
+
+int main() {
+    const std::valarray<int> a{1, 2, 3, 4}, b{5, 6, 7, 8};
+
+    // Two arrays
+    if (!is(a + b, {6, 8, 10, 12})) return 50;
+    if (!is(b - a, {4, 4, 4, 4})) return 51;
+    if (!is(a * b, {5, 12, 21, 32})) return 52;
+    if (!is(b / a, {5, 3, 2, 2})) return 53;
+    if (!is(b % a, {0, 0, 1, 0})) return 54;
+    if (!is(a & b, {1, 2, 3, 0})) return 55;
+    if (!is(a | b, {5, 6, 7, 12})) return 56;
+    if (!is(a ^ b, {4, 4, 4, 12})) return 57;
+    if (!is(a << a, {2, 8, 24, 64})) return 58;
+    if (!is(b >> a, {2, 1, 0, 0})) return 59;
+
+    // An array and a value
+    if (!is(a + 10, {11, 12, 13, 14})) return 60;
+    if (!is(10 - a, {9, 8, 7, 6})) return 61;
+    if (!is(12 / a, {12, 6, 4, 3})) return 62;
+    if (!is(b % 3, {2, 0, 1, 2})) return 63;
+    if (!is(1 << a, {2, 4, 8, 16})) return 64;
+    if (!is(b >> 1, {2, 3, 3, 4})) return 65;
+    if (!is(6 & b, {4, 6, 6, 0})) return 66;
+    std::valarray<double> d{0.5, 1.5};
+    static_assert(std::is_same_v<decltype(d * 2)::value_type, double>);
+    if (!is(d * 2, {1.0, 3.0})) return 67;
+    if (!is(2 * d + 1, {2.0, 4.0})) return 68;
+
+    // Comparisons and logical operators give an array of bool
+    static_assert(std::is_same_v<decltype(a == b)::value_type, bool>);
+    if (!holds(a == std::valarray<int>{1, 0, 3, 0}, {true, false, true, false})) return 69;
+    if (!holds(a != 2, {true, false, true, true})) return 70;
+    if (!holds(a < 3, {true, true, false, false})) return 71;
+    if (!holds(3 <= a, {false, false, true, true})) return 72;
+    if (!holds(a > b - 4, {false, false, false, false})) return 73;
+    if (!holds(a >= b - 4, {true, true, true, true})) return 74;
+    if (!holds(a > 1 && a < 4, {false, true, true, false})) return 75;
+    if (!holds(a == 1 || a == 4, {true, false, false, true})) return 76;
+
+    // Unary
+    if (!is(-a, {-1, -2, -3, -4})) return 77;
+    if (!is(+a, {1, 2, 3, 4})) return 78;
+    if (!is(~a, {-2, -3, -4, -5})) return 79;
+    if (!holds(!(a - 2), {false, true, false, false})) return 80;
+
+    // Compound assignment, by an array and by a value; the array itself is
+    // the result
+    std::valarray<int> c = a;
+    if (&(c += b) != &c || !is(c, {6, 8, 10, 12})) return 81;
+    if (&(c -= 5) != &c || !is(c, {1, 3, 5, 7})) return 82;
+    c *= 3;
+    c /= 2;
+    if (!is(c, {1, 4, 7, 10})) return 83;
+    c %= 4;
+    c <<= 2;
+    if (!is(c, {4, 0, 12, 8})) return 84;
+    c |= 1;
+    c ^= a;
+    if (!is(c, {4, 3, 14, 13})) return 85;
+    c &= 6;
+    c >>= 1;
+    if (!is(c, {2, 1, 3, 2})) return 86;
+
+    // Assignment: of a value to every element, of a list, of an array of
+    // another size; a moved-from array gives its elements away
+    c = 9;
+    if (!is(c, {9, 9, 9, 9})) return 87;
+    c = {1, 2};
+    if (!is(c, {1, 2})) return 88;
+    c = a;
+    if (!is(c, {1, 2, 3, 4})) return 89;
+    std::valarray<int> m = std::move(c);
+    if (!is(m, {1, 2, 3, 4})) return 90;
+    c = std::move(m);
+    if (!is(c, {1, 2, 3, 4})) return 91;
+    std::swap(c, m);
+    if (!is(m, {1, 2, 3, 4}) || c.size() != 0) return 92;
+
+    // The array and its size are deduced from a built-in array
+    const int raw[3] = {7, 8, 9};
+    std::valarray from(raw, 3);
+    static_assert(std::is_same_v<decltype(from), std::valarray<int>>);
+    if (!is(from, {7, 8, 9})) return 93;
+    if (!is(a.apply([](int x) { return x * x; }), {1, 4, 9, 16})) return 94;
+    return 42;
+}
