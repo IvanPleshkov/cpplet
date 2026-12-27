@@ -435,10 +435,36 @@ inline namespace __ranges_cpos {
 // from the standard CPO call path. When the CPO-dispatch gap lifts,
 // these implementations come online without further work.
 struct __advance_fn {
-    template<class I, class D>
+    template<class I, class D> requires (!same_as<I, remove_cvref_t<D>>) && is_integral_v<D>
     constexpr void operator()(I& it, D n) const {
-        if (n > 0) { while (n > 0) { ++it; --n; } }
-        else { while (n < 0) { --it; ++n; } }
+        if constexpr (requires { it += n; }) it += n;
+        else {
+            while (n > 0) { ++it; --n; }
+            while (n < 0) { --it; ++n; }
+        }
+    }
+    template<class I, class S> requires (!is_integral_v<S>)
+    constexpr void operator()(I& it, S bound) const {
+        if constexpr (assignable_from<I&, S>) it = std::move(bound);
+        else if constexpr (requires { it += bound - it; }) it += bound - it;
+        else while (!(it == bound)) ++it;
+    }
+    // [range.iter.op.advance]/7: what is left of `n` at the bound.
+    template<class I, class S>
+    constexpr iter_difference_t<I> operator()(I& it, iter_difference_t<I> n, S bound) const {
+        if constexpr (requires { it += bound - it; }) {
+            const iter_difference_t<I> to_bound = bound - it;
+            if (n < 0 ? to_bound > n && to_bound <= 0 : to_bound < n) {
+                (*this)(it, bound);
+                return n - to_bound;
+            }
+            if (n != 0) it += n;
+            return 0;
+        } else {
+            while (n > 0 && !(it == bound)) { ++it; --n; }
+            if constexpr (requires { --it; }) while (n < 0 && !(it == bound)) { --it; ++n; }
+            return n;
+        }
     }
 };
 struct __distance_fn {
@@ -455,19 +481,17 @@ struct __distance_fn {
 };
 struct __next_fn {
     template<class I> constexpr I operator()(I i) const { ++i; return i; }
-    template<class I, class D> constexpr I operator()(I i, D n) const {
-        while (n > 0) { ++i; --n; }
-        while (n < 0) { --i; ++n; }
-        return i;
-    }
+    template<class I, class D> requires is_integral_v<D>
+    constexpr I operator()(I i, D n) const { __advance_fn()(i, n); return i; }
+    template<class I, class S> requires (!is_integral_v<S>)
+    constexpr I operator()(I i, S bound) const { __advance_fn()(i, bound); return i; }
+    template<class I, class S>
+    constexpr I operator()(I i, iter_difference_t<I> n, S bound) const { __advance_fn()(i, n, bound); return i; }
 };
 struct __prev_fn {
     template<class I> constexpr I operator()(I i) const { --i; return i; }
-    template<class I, class D> constexpr I operator()(I i, D n) const {
-        while (n > 0) { --i; --n; }
-        while (n < 0) { ++i; ++n; }
-        return i;
-    }
+    template<class I> constexpr I operator()(I i, iter_difference_t<I> n) const { __advance_fn()(i, -n); return i; }
+    template<class I> constexpr I operator()(I i, iter_difference_t<I> n, I bound) const { __advance_fn()(i, -n, bound); return i; }
 };
 inline constexpr __advance_fn advance{};
 inline constexpr __distance_fn distance{};

@@ -163,35 +163,88 @@ public:
 // https://en.cppreference.com/w/cpp/ranges/subrange
 enum class subrange_kind : bool { unsized, sized };
 
-template<class I, class S = I, subrange_kind K = subrange_kind::sized>
+template<subrange_kind K> struct __kind { static constexpr subrange_kind value = K; };
+template<class I, class S> struct __kind_by_ends : __kind<subrange_kind::unsized> {};
+template<class I, class S> requires sized_sentinel_for<S, I> struct __kind_by_ends<I, S> : __kind<subrange_kind::sized> {};
+template<class R> struct __kind_of_range : __kind_by_ends<iterator_t<R>, sentinel_t<R>> {};
+template<sized_range R> struct __kind_of_range<R> : __kind<subrange_kind::sized> {};
+
+template<class I, class S = I, subrange_kind K = __kind_by_ends<I, S>::value>
 class subrange : public view_interface<subrange<I, S, K>> {
-    I begin_{};
-    S end_{};
+    // A size that the ends do not tell is stored.
+    static constexpr bool __stores_size = K == subrange_kind::sized && !sized_sentinel_for<S, I>;
+    using __size_type = make_unsigned_t<iter_difference_t<I>>;
+    I begin_ = I();
+    S end_ = S();
+    __size_type size_ = 0;
 public:
-    constexpr subrange() = default;
-    constexpr subrange(I i, S s) : begin_(i), end_(s) {}
-    template<class R> constexpr subrange(R&& r) : begin_(ranges::begin(r)), end_(ranges::end(r)) {}
-    constexpr I begin() const { return begin_; }
+    subrange() requires default_initializable<I> = default;
+    constexpr subrange(I i, S s) requires (K == subrange_kind::unsized || sized_sentinel_for<S, I>) : begin_(std::move(i)), end_(s) {}
+    constexpr subrange(I i, S s, __size_type n) requires (K == subrange_kind::sized) : begin_(std::move(i)), end_(s), size_(n) {}
+    template<different_from<subrange> R> requires borrowed_range<R> && convertible_to<iterator_t<R>, I> && convertible_to<sentinel_t<R>, S>
+    constexpr subrange(R&& r) : begin_(ranges::begin(r)), end_(ranges::end(r)) {
+        if constexpr (__stores_size) size_ = static_cast<__size_type>(ranges::size(r));
+    }
+    template<borrowed_range R> requires (K == subrange_kind::sized) && convertible_to<iterator_t<R>, I> && convertible_to<sentinel_t<R>, S>
+    constexpr subrange(R&& r, __size_type n) : begin_(ranges::begin(r)), end_(ranges::end(r)), size_(n) {}
+    constexpr I begin() const requires copyable<I> { return begin_; }
+    [[nodiscard]] constexpr I begin() requires (!copyable<I>) { return std::move(begin_); }
     constexpr S end() const { return end_; }
     constexpr bool empty() const { return begin_ == end_; }
-    constexpr auto size() const { return end_ - begin_; }
-    constexpr subrange next(iter_difference_t<I> n = 1) const {
+    constexpr __size_type size() const requires (K == subrange_kind::sized) {
+        if constexpr (__stores_size) return size_;
+        else return static_cast<__size_type>(end_ - begin_);
+    }
+    [[nodiscard]] constexpr subrange next(iter_difference_t<I> n = 1) const {
         subrange r = *this;
         r.advance(n);
         return r;
     }
-    constexpr subrange prev(iter_difference_t<I> n = 1) const {
+    [[nodiscard]] constexpr subrange prev(iter_difference_t<I> n = 1) const requires bidirectional_iterator<I> {
         subrange r = *this;
         r.advance(-n);
         return r;
     }
+    // Stops at the end; back it goes as far as it is told to.
     constexpr subrange& advance(iter_difference_t<I> n) {
-        begin_ = begin_ + n;
+        if constexpr (bidirectional_iterator<I>) {
+            if (n < 0) {
+                ranges::advance(begin_, n);
+                if constexpr (__stores_size) size_ += static_cast<__size_type>(-n);
+                return *this;
+            }
+        }
+        const auto went = n - ranges::advance(begin_, n, end_);
+        if constexpr (__stores_size) size_ -= static_cast<__size_type>(went);
         return *this;
     }
 };
 template<class I, class S> subrange(I, S) -> subrange<I, S>;
-template<class R> subrange(R&&) -> subrange<iterator_t<R>, sentinel_t<R>>;
+template<class I, class S> subrange(I, S, make_unsigned_t<iter_difference_t<I>>) -> subrange<I, S, subrange_kind::sized>;
+template<borrowed_range R> subrange(R&&) -> subrange<iterator_t<R>, sentinel_t<R>, __kind_of_range<R>::value>;
+template<borrowed_range R> subrange(R&&, make_unsigned_t<range_difference_t<R>>) -> subrange<iterator_t<R>, sentinel_t<R>, subrange_kind::sized>;
+template<class I, class S, subrange_kind K> inline constexpr bool enable_borrowed_range<subrange<I, S, K>> = true;
+// https://en.cppreference.com/w/cpp/ranges/subrange/get
+template<size_t N, class I, class S, subrange_kind K> requires (N < 2)
+constexpr auto get(const subrange<I, S, K>& r) {
+    if constexpr (N == 0) return r.begin();
+    else return r.end();
+}
+template<size_t N, class I, class S, subrange_kind K> requires (N < 2)
+constexpr auto get(subrange<I, S, K>&& r) {
+    if constexpr (N == 0) return r.begin();
+    else return r.end();
+}
+}
+namespace std {
+using ranges::get;
+template<class I, class S, ranges::subrange_kind K> struct tuple_size<ranges::subrange<I, S, K>> : integral_constant<size_t, 2> {};
+template<class I, class S, ranges::subrange_kind K> struct tuple_element<0, ranges::subrange<I, S, K>> { using type = I; };
+template<class I, class S, ranges::subrange_kind K> struct tuple_element<1, ranges::subrange<I, S, K>> { using type = S; };
+template<class I, class S, ranges::subrange_kind K> struct tuple_element<0, const ranges::subrange<I, S, K>> { using type = I; };
+template<class I, class S, ranges::subrange_kind K> struct tuple_element<1, const ranges::subrange<I, S, K>> { using type = S; };
+}
+namespace std::ranges {
 
 // https://en.cppreference.com/w/cpp/ranges/single_view
 template<class T>
@@ -1027,7 +1080,7 @@ class split_view : public view_interface<split_view<V, Pattern>> {
     Pattern pattern_ = Pattern();
     // begin() has to be amortized constant ([range.range]): the first separator is looked for once.
     // A copy of the view looks for its own.
-    __non_propagating_cache<subrange<iterator_t<V>>> first_;
+    __non_propagating_cache<iterator_t<V>> first_, first_end_;
     // [range.split.view]/5: the first separator at or after `it`. The search is that of
     // `ranges::search`, written out here because <algorithm> includes this header.
     constexpr subrange<iterator_t<V>> find_next(iterator_t<V> it) {
@@ -1105,8 +1158,13 @@ public:
     constexpr V base() const& requires copy_constructible<V> { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
     constexpr iterator begin() {
-        if (!first_.known) { first_.value = find_next(ranges::begin(base_)); first_.known = true; }
-        return {*this, ranges::begin(base_), first_.value};
+        if (!first_.known) {
+            auto first = find_next(ranges::begin(base_));
+            first_.value = first.begin();
+            first_end_.value = first.end();
+            first_.known = true;
+        }
+        return {*this, ranges::begin(base_), {first_.value, first_end_.value}};
     }
     constexpr auto end() {
         if constexpr (common_range<V>) return iterator{*this, ranges::end(base_), {}};

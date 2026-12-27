@@ -1,0 +1,38 @@
+// `ranges::subrange` stores a size only where its ends do not give one, and `ranges::advance`, `next` and `prev` stop
+// at a bound: `advance(it, n, last)` returns what is left of `n`.
+#include <forward_list>
+#include <list>
+#include <ranges>
+#include <vector>
+namespace R = std::ranges;
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    R::subrange s(v);
+    if (s.size() != 5 || s.front() != 1 || s[2] != 3) return 50;
+    auto [b, e] = s;
+    if (e - b != 5 || *b != 1) return 51;
+    static_assert(R::sized_range<decltype(s)>);
+    std::list<int> l{1, 2, 3};
+    R::subrange t(l.begin(), l.end());
+    static_assert(!R::sized_range<decltype(t)>);
+    int sum = 0;
+    for (int x : t.next()) sum += x;
+    if (sum != 5) return 52;
+    R::subrange u(l);
+    if (u.size() != 3 || u.next(2).size() != 1 || u.next(2).front() != 3 || !u.next(7).empty()) return 54;
+    R::subrange w(l.begin(), l.end(), 3);
+    if (w.size() != 3 || w.advance(1).size() != 2 || *w.begin() != 2) return 55;
+    std::forward_list<int> f{7, 8};
+    R::subrange x(f);
+    if (x.front() != 7 || *x.next().begin() != 8 || !x.next(5).empty()) return 56;
+    auto it = v.begin();
+    if (R::advance(it, 7, v.end()) != 2 || it != v.end()) return 57;
+    if (R::advance(it, -7, v.begin()) != -2 || it != v.begin()) return 58;
+    if (*R::next(v.begin(), 2) != 3 || R::next(v.begin(), 9, v.end()) != v.end() || *R::prev(v.end(), 2) != 4) return 59;
+    auto lt = l.begin();
+    if (R::advance(lt, 5, l.end()) != 2 || lt != l.end()) return 60;
+    if (R::advance(lt, -1, l.begin()) != 0 || *lt != 3) return 61;
+    R::advance(lt, l.end());
+    if (lt != l.end() || R::next(l.begin(), l.end()) != l.end()) return 62;
+    return 42;
+}
