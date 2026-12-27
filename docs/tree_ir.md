@@ -499,7 +499,7 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   `sum(a, n)` all work without an explicit `&a[0]`. Overload
   resolution recognises `T[N]` → `T*` as an exact-match conversion
   via a new branch in `conversion_rank`
-  ([src/semantics/overload.cpp](../src/semantics/overload.cpp)),
+  ([src/semantics/overload_conversions.cpp](../src/semantics/overload_conversions.cpp)),
   matching [over.ics.scs]'s lvalue-transformation rank.
   Tests under `tests/unit/tree_interp/`: `array_basic`,
   `pointer_arith_add`, `pointer_iterate` (canonical `while (p <

@@ -1,6 +1,6 @@
 # cpplet — agent guide
 
-Self-hosting C++ compiler (~80K lines of C++17 in src/, own std/ headers).
+Self-hosting C++ compiler (~388K lines of C++17 in src/, own std/ headers).
 Reality check: programs run in a CPS **interpreter** (`--execute`). A second
 backend generates **C** (#303, docs/design/codegen.md;
 `--execute --backend=c`), with real OS threads. WASM codegen does not
@@ -366,7 +366,7 @@ by default because the golden protocol asserts on combined stdout+stderr),
 `CPPLET_DBG_KEYS=1` (instance-key miss explainer, #1049 A7: when a
 registry lookup ladder ends WITHOUT an instance, re-spell the same node
 under every other contract in the tree — engine `canonical::spell` ±the
-CB-212 hook, overload.cpp's scope-walk `spell_tid_canonical` at both
+CB-212 hook, overload_types.cpp's scope-walk `spell_tid_canonical` at both
 `allow_ns_prefix` values plus its fill-defaults retry, deduce.cpp's
 as-registered `spell_as_registered` — and print each with `HIT`/`miss`
 plus the registered keys sharing that head; a `>>> DRIFT` line names the
@@ -394,7 +394,7 @@ the go-to tool for the "ambiguous member … multiple subobjects"
 `CPPLET_DBG_SFINAE=1` (signature-SFINAE probe trace: one line per
 qualified-member probe — leg, member, what the qualifier was bound to,
 `PRUNE`/`keep` — the go-to tool when an `enable_if` / `typename T::x`
-overload picks the wrong arm or resolves to nothing, overload.cpp
+overload picks the wrong arm or resolves to nothing, overload_signature.cpp
 `qualified_member_provably_missing`, #742) ·
 `CPPLET_TRACE=1` (write `<input>.trace` parser step-trace next to the
 input; off by default) ·
@@ -459,7 +459,7 @@ never an argv flag (#901); docs/design/consolidation.md §5 C6).
 | lex phases 1–7 | src/lexer/, src/preprocessor/ | the 5 token dump flags |
 | parse (rule-rewriting fixpoint) | src/parser/ (driver.cpp, skeleton.cpp, rules/*.cpp — 1 file per grammar rule, priority = registration order in spike_rules.cpp) | --dump-ast |
 | scopes/lookup | src/semantics/scope_builder.cpp, lookup.cpp | --dump-symbols |
-| resolve/overloads/templates | overload.cpp, deduce.cpp, instantiate.cpp, constraint.cpp, apply_ctad.cpp, fold_variable_templates.cpp | --dump-resolved-ast, --dump-instantiations |
+| resolve/overloads/templates | overload.cpp (the walk) + overload_*.cpp (one subject each, docs/maps/resolve.md), deduce.cpp, instantiate.cpp, constraint.cpp, apply_ctad.cpp, fold_variable_templates.cpp | --dump-resolved-ast, --dump-instantiations |
 | coroutines/lambdas desugar | lower_coroutines.cpp, lower_lambdas.cpp, bind_capture_types.cpp | (resolved-ast) |
 | AST → Tree IR | src/ir/ (Lowerer class spread over 9 files; lower_internal.h documents phase order A/B/C in `lower()`) | --dump-tree-ir |
 | run | src/backends/cps_interp/ | --execute |
@@ -510,7 +510,7 @@ docs/pipeline-inventory.md.
   — THREE contracts now, all one engine).
   `registry_key()` spells TYPE IDENTITY (peels ANY non-dependent alias;
   instantiate.cpp, lookup.cpp, lower_type.cpp, resolver.cpp);
-  `scope_walk_path()` spells SCOPE-WALK PATH COMPONENTS (overload.cpp's
+  `scope_walk_path()` spells SCOPE-WALK PATH COMPONENTS (overload_types.cpp's
   `spell_tid_canonical` is a wrapper mapping its two flags onto `Pos`)
   and differs in exactly one datum, `Alias::PeelNamespaceScope`: a
   CLASS-scope alias stays literal because instance member keys use the
@@ -623,10 +623,16 @@ inventories live under docs/design/consolidation/.
 **src/parser/README.md** (#323) is the parser's orientation layer — phase
 model, file layout, rule registration/priority, every trace knob, how to
 add a rule; docs/maps/parser.md stays the deep reference.
-Files >2000 lines — never read whole, use Grep/offsets, or send a subagent:
-overload.cpp 5085 · instantiate.cpp 3227 · deduce.cpp 2992 · intrinsics.cpp
-2884 · lower_call.cpp 2664 · cps_interp.cpp 2495 · lower_type.cpp 2406 ·
-scope_builder.cpp 2256 · lower_stmt.cpp 2242.
+Files >2000 lines — never read whole, use Grep/offsets, or send a subagent.
+Over 5000: deduce.cpp 17476 · instantiate.cpp 16334 · cps_interp.cpp 11737 ·
+lower_collect.cpp 11491 · lower_class_init.cpp 11450 · fold_constants.cpp
+10194 · fold_variable_templates.cpp 10070 · lower_internal.h 9414 ·
+lower_call.cpp 8907 · lower_stmt.cpp 8602 · lower_coroutines.cpp 8343 ·
+scope_builder.cpp 8266 · intrinsics.cpp 8183 · constraint.cpp 6387 ·
+named_character_table_data.cpp 6302 · lower_expr.cpp 6170 ·
+lower_operators.cpp 5675 · specialize.cpp 5495 · callable_select.cpp 5387 ·
+lower_byval.cpp 5327. Another 28 have 2000 to 5000 lines, among them 11 of
+the overload resolver (table in docs/maps/resolve.md).
 Module header docs (.h) are frequently **stale or wrong** (overload.h,
 constraint.h, apply_ctad.h, lower_coroutines.h) — trust code and
 docs/audit-2026-07-06.md over headers.

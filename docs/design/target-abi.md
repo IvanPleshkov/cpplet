@@ -84,7 +84,7 @@ its own context holds — never a default:
   is always spelled for the compilation that asks; the per-argument
   spellers (`SpellRef`) receive it;
 - `substitute(…, ti)`; fold_variable_templates' `TargetMaps` and
-  overload.cpp's `StructuralTypeIdentity` are built from a target;
+  overload_types.cpp's `StructuralTypeIdentity` are built from a target;
 - the IR lowering: `module_->target.info`.
 
 ## 3. `TargetInfo` — the language-neutral layer## 3. `TargetInfo` — the language-neutral layer
@@ -206,7 +206,7 @@ semantics over `IntKind` that asks `TargetInfo` only for widths.
   rules, deleted and routed: deduce.cpp's keyword-ordinal ladder
   (`arith_rank_of` / `arith_stays_unsigned` / `make_canonical_arith` —
   its 1.5.4 leg was "higher rank wins", wrong even on LP64 for `long long
-  + unsigned long`) and its literal typing; overload.cpp's
+  + unsigned long`) and its literal typing; overload_conversions.cpp's
   `is_integral_promotion` / `is_unsigned_int` (plain `char` hard-wired
   signed) and its static `unsigned long` size_t node;
   validate_ambiguous_calls.cpp's `Arith` table with its own promotion and
@@ -2444,7 +2444,7 @@ push (branch wip/t6-s45).
     `Float64` (each target states them; `float` / `double`'s format and
     layout), `float_kind_of` names them, the rank algebra gives them
     `float` / `double`'s rank with the greater subrank, the overload
-    ranking applies [over.ics.rank]/4.3 (overload.cpp
+    ranking applies [over.ics.rank]/4.3 (overload_internal.h
     `kSubConvFloatingOtherRank`), and `TargetInfo::
     evaluation_float_kind` widens them under FLT_EVAL_METHOD as g++'s
     mode-based rule does; pinned by tree_interp/ext_float_{arith_type,

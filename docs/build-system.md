@@ -642,9 +642,9 @@ all fixed under #291, listed for the record.
   `flatten_label_counter` (623, reset 1985), `yield_spill_field` (429,
   a `string_view` cleared after each walk at 2001).
 - **Per-call scratch / caches, cleared at every entry**:
-  `g_drop_fwd_cache` (src/semantics/overload.cpp:3611, cleared at each
-  `resolve_overloads` entry, line 6243) and
-  `resolve_overloads_change_count` (5702, zeroed at 6239);
+  `g_drop_fwd_cache` (src/semantics/overload_candidates.cpp, cleared at each
+  `resolve_overloads` entry) and `resolve_overloads_change_count`
+  (src/semantics/overload.cpp, zeroed there);
   the lookup result buffers `tls_union` / `tls_direct_nodtor`
   (src/semantics/lookup.cpp:629/648) — `thread_local` scratch
   overwritten by the next lookup before any read, per the documented
@@ -655,7 +655,7 @@ all fixed under #291, listed for the record.
   CPPLET_PARSER_STATS.
 - **Self-balancing recursion guards**: `depth`
   (src/semantics/deduce.cpp:281), `peel_depth`
-  (src/semantics/overload.cpp:1373), `g_udc_probe_depth`
+  (src/semantics/overload_conversions.cpp), `g_udc_probe_depth`
   (src/ir/callable_select.cpp:124), and the RAII-guarded `depth`
   (src/ir/lower_type.cpp:187). The three manual ones bracket a single
   call with no early return in between; the only imbalance path is an
@@ -674,7 +674,7 @@ all fixed under #291, listed for the record.
 
 ### (a) — immutable after initialization
 
-- `size_t_builtin_node()` (src/semantics/overload.cpp): one synthesized
+- `size_t_builtin_node()` (src/semantics/overload_types.cpp): one synthesized
   `BuiltinType` per integer KIND (the compilation target's `size_type`
   picks the slot, #2300 T2), each built once and read-only thereafter —
   the node depends on the kind only, so no target's answer leaks into

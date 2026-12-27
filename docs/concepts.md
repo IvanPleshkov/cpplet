@@ -120,7 +120,7 @@ turn those on in Tiers 3-4.
 
 ### Picker hookup
 
-In [`overload.cpp`](../src/semantics/overload.cpp) `pick_best`:
+In [`overload_candidates.cpp`](../src/semantics/overload_candidates.cpp) `pick_best`:
 
 - After argument-count match and deduction, but before ranking,
   call `evaluate_constraint` on each candidate's
@@ -264,7 +264,7 @@ constraints.
 | [`semantics/scope_builder.cpp`](../src/semantics/scope_builder.cpp) | 1 | Register ConceptDecl; attach constraint_expr to template-wrapped decls. |
 | [`semantics/declaration.h`](../src/semantics/declaration.h) | 1 | Add `constraint_expr` slot. |
 | `semantics/constraint.cpp` (new) | 2-4 | `evaluate_constraint` + atomic / requirement handlers. |
-| [`semantics/overload.cpp`](../src/semantics/overload.cpp) | 2, 5 | Prune candidates whose constraints fail; subsumption tie-break. |
+| [`semantics/overload_signature.cpp`](../src/semantics/overload_signature.cpp), [`semantics/overload_candidates.cpp`](../src/semantics/overload_candidates.cpp) | 2, 5 | Prune candidates whose constraints fail; subsumption tie-break. |
 | [`semantics/substitute.cpp`](../src/semantics/substitute.cpp) | 3, 4 | (Likely unchanged — Tier 3+ piggy-back on existing SFINAE `ok` flag.) |
 
 ## What we deliberately defer
