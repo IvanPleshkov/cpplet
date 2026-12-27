@@ -472,111 +472,105 @@ template<class InputIt, class Size> constexpr InputIt destroy_n(InputIt first, S
     return first;
 }
 
+// [specialized.algorithms.general]: the elements are CONSTRUCTED in raw
+// storage, `::new (voidify(*result)) V(...)`; when a constructor throws, the
+// ones already there are destroyed.
+template<class ForwardIt> struct __constructed_elements {
+    ForwardIt first;
+    ForwardIt last;
+    bool complete = false;
+    constexpr explicit __constructed_elements(ForwardIt it) : first(it), last(it) {}
+    __constructed_elements(const __constructed_elements&) = delete;
+    __constructed_elements& operator=(const __constructed_elements&) = delete;
+    constexpr ~__constructed_elements() { if (!complete) destroy(first, last); }
+    constexpr ForwardIt finish() { complete = true; return last; }
+};
+template<class T> constexpr void* __voidify(T& obj) noexcept {
+    return const_cast<void*>(static_cast<const volatile void*>(__builtin_addressof(obj)));
+}
+
 // https://en.cppreference.com/w/cpp/memory/uninitialized_copy
-//
-// cpplet's allocator yields slots already valid as T, so the
-// "construct via placement-new" half of the canonical impl collapses
-// to a plain copy-assign.
 template<class InputIt, class ForwardIt>
 ForwardIt uninitialized_copy(InputIt first, InputIt last, ForwardIt d_first) {
-    while (first != last) {
-        *d_first = *first;
-        ++first;
-        ++d_first;
-    }
-    return d_first;
+    using V = typename iterator_traits<ForwardIt>::value_type;
+    __constructed_elements<ForwardIt> made(d_first);
+    for (; first != last; ++first, (void)++made.last)
+        ::new (__voidify(*made.last)) V(*first);
+    return made.finish();
 }
 // https://en.cppreference.com/w/cpp/memory/uninitialized_copy_n
 template<class InputIt, class Size, class ForwardIt>
 ForwardIt uninitialized_copy_n(InputIt first, Size count, ForwardIt d_first) {
-    while (count > 0) {
-        *d_first = *first;
-        ++first;
-        ++d_first;
-        --count;
-    }
-    return d_first;
-}
-// Helper: move-assign via T* deduction (T deduced from the pointee
-// avoids the `iterator_traits<It>::value_type` alias path that
-// doesn't fold for built-in pointer iterators inside templates).
-template<class TIn, class TOut> constexpr void __move_assign(TIn* src, TOut* dst) {
-    *dst = static_cast<TIn&&>(*src);
+    using V = typename iterator_traits<ForwardIt>::value_type;
+    __constructed_elements<ForwardIt> made(d_first);
+    for (; count > 0; ++first, (void)++made.last, --count)
+        ::new (__voidify(*made.last)) V(*first);
+    return made.finish();
 }
 
 // https://en.cppreference.com/w/cpp/memory/uninitialized_move
 template<class InputIt, class ForwardIt>
 ForwardIt uninitialized_move(InputIt first, InputIt last, ForwardIt d_first) {
-    while (first != last) {
-        __move_assign(__builtin_addressof(*first), __builtin_addressof(*d_first));
-        ++first;
-        ++d_first;
-    }
-    return d_first;
+    using V = typename iterator_traits<ForwardIt>::value_type;
+    __constructed_elements<ForwardIt> made(d_first);
+    for (; first != last; ++first, (void)++made.last)
+        ::new (__voidify(*made.last)) V(std::move(*first));
+    return made.finish();
 }
 // https://en.cppreference.com/w/cpp/memory/uninitialized_move_n
 template<class InputIt, class Size, class ForwardIt>
 pair<InputIt, ForwardIt> uninitialized_move_n(InputIt first, Size count, ForwardIt d_first) {
-    while (count > 0) {
-        __move_assign(__builtin_addressof(*first), __builtin_addressof(*d_first));
-        ++first;
-        ++d_first;
-        --count;
-    }
-    return pair<InputIt, ForwardIt>{first, d_first};
+    using V = typename iterator_traits<ForwardIt>::value_type;
+    __constructed_elements<ForwardIt> made(d_first);
+    for (; count > 0; ++first, (void)++made.last, --count)
+        ::new (__voidify(*made.last)) V(std::move(*first));
+    return pair<InputIt, ForwardIt>{first, made.finish()};
 }
-// Helper: value-initialise via T* deduction (works regardless of
-// whether the iterator exposes value_type since T is deduced from
-// the pointee).
-template<class T> constexpr void __value_init(T* p) { *p = T(); }
 
 // https://en.cppreference.com/w/cpp/memory/uninitialized_default_construct
-//
-// Standard: default-initialise each slot. For trivial T this is a
-// no-op (leaves indeterminate); for class T it default-constructs.
-// cpplet's tree-interp allocator returns slots already in default
-// state, so for both paths the loop runs as a tagging walk.
 template<class ForwardIt> void uninitialized_default_construct(ForwardIt first, ForwardIt last) {
-    while (first != last) ++first;
+    using V = typename iterator_traits<ForwardIt>::value_type;
+    __constructed_elements<ForwardIt> made(first);
+    for (; made.last != last; ++made.last)
+        ::new (__voidify(*made.last)) V;
+    made.finish();
 }
 template<class ForwardIt, class Size> ForwardIt uninitialized_default_construct_n(ForwardIt first, Size n) {
-    while (n > 0) { ++first; --n; }
-    return first;
+    using V = typename iterator_traits<ForwardIt>::value_type;
+    __constructed_elements<ForwardIt> made(first);
+    for (; n > 0; (void)++made.last, --n)
+        ::new (__voidify(*made.last)) V;
+    return made.finish();
 }
 // https://en.cppreference.com/w/cpp/memory/uninitialized_value_construct
-//
-// Standard: value-initialise each slot. For primitive T zero-inits;
-// for class T default-constructs. Deduce T from the pointee via a
-// helper to avoid the `typename iterator_traits<It>::value_type T;
-// T()` shape that doesn't fold for built-in pointer iterators.
 template<class ForwardIt> void uninitialized_value_construct(ForwardIt first, ForwardIt last) {
-    while (first != last) {
-        __value_init(__builtin_addressof(*first));
-        ++first;
-    }
+    using V = typename iterator_traits<ForwardIt>::value_type;
+    __constructed_elements<ForwardIt> made(first);
+    for (; made.last != last; ++made.last)
+        ::new (__voidify(*made.last)) V();
+    made.finish();
 }
 template<class ForwardIt, class Size> ForwardIt uninitialized_value_construct_n(ForwardIt first, Size n) {
-    while (n > 0) {
-        __value_init(__builtin_addressof(*first));
-        ++first;
-        --n;
-    }
-    return first;
+    using V = typename iterator_traits<ForwardIt>::value_type;
+    __constructed_elements<ForwardIt> made(first);
+    for (; n > 0; (void)++made.last, --n)
+        ::new (__voidify(*made.last)) V();
+    return made.finish();
 }
 // https://en.cppreference.com/w/cpp/memory/uninitialized_fill
 template<class ForwardIt, class T> void uninitialized_fill(ForwardIt first, ForwardIt last, const T& x) {
-    while (first != last) {
-        *first = x;
-        ++first;
-    }
+    using V = typename iterator_traits<ForwardIt>::value_type;
+    __constructed_elements<ForwardIt> made(first);
+    for (; made.last != last; ++made.last)
+        ::new (__voidify(*made.last)) V(x);
+    made.finish();
 }
 template<class ForwardIt, class Size, class T> ForwardIt uninitialized_fill_n(ForwardIt first, Size n, const T& x) {
-    while (n > 0) {
-        *first = x;
-        ++first;
-        --n;
-    }
-    return first;
+    using V = typename iterator_traits<ForwardIt>::value_type;
+    __constructed_elements<ForwardIt> made(first);
+    for (; n > 0; (void)++made.last, --n)
+        ::new (__voidify(*made.last)) V(x);
+    return made.finish();
 }
 
 // https://en.cppreference.com/w/cpp/memory/default_delete

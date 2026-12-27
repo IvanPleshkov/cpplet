@@ -1,0 +1,112 @@
+// [specialized.algorithms]: the elements are constructed in raw storage, with
+// the constructor each algorithm names — not assigned to objects that are not
+// there — and destroyed again when a constructor throws.
+#include <list>
+#include <memory>
+#include <new>
+#include <string>
+#include <utility>
+#include <vector>
+
+int made, copied, moved, assigned, gone;
+
+struct Part {
+    int id;
+    std::string name;
+    static inline int throw_at = -1;
+    Part() : id(7), name("default") { ++made; }
+    Part(int i, std::string n) : id(i), name(std::move(n)) { ++made; }
+    Part(const Part& o) : id(o.id), name(o.name) {
+        if (copied == throw_at) throw 1;
+        ++copied;
+    }
+    Part(Part&& o) noexcept : id(o.id), name(std::move(o.name)) { o.id = -1; ++moved; }
+    Part& operator=(const Part& o) { id = o.id; name = o.name; ++assigned; return *this; }
+    ~Part() { ++gone; }
+};
+struct Plain { int a; int b; };
+
+void reset() { made = copied = moved = assigned = gone = 0; }
+
+template <typename T>
+struct Raw {
+    T* p;
+    explicit Raw(int n) : p(static_cast<T*>(::operator new(sizeof(T) * static_cast<unsigned>(n)))) {}
+    ~Raw() { ::operator delete(p); }
+};
+
+int main() {
+    std::vector<Part> src;
+    src.reserve(3);
+    src.emplace_back(1, "a name that is longer than a short string");
+    src.emplace_back(2, "two");
+    src.emplace_back(3, "three");
+    {
+        Raw<Part> r(3);
+        reset();
+        Part* end = std::uninitialized_copy(src.begin(), src.end(), r.p);
+        if (end != r.p + 3 || copied != 3 || assigned || gone) return 50;
+        if (r.p[0].name != src[0].name || r.p[2].id != 3) return 51;
+        std::destroy(r.p, end);
+        if (gone != 3) return 52;
+        if (std::uninitialized_copy_n(src.begin(), 2, r.p) != r.p + 2 || copied != 5) return 53;
+        std::destroy_n(r.p, 2);
+    }
+    {
+        Raw<Part> r(3);
+        std::list<Part> other(src.begin(), src.end());
+        reset();
+        Part* end = std::uninitialized_move(other.begin(), other.end(), r.p);
+        if (end != r.p + 3 || moved != 3 || copied || assigned) return 54;
+        if (other.front().id != -1 || r.p[0].name != src[0].name) return 55;
+        std::destroy(r.p, end);
+        auto [in, out] = std::uninitialized_move_n(other.begin(), 1, r.p);
+        if (in != std::next(other.begin()) || out != r.p + 1 || moved != 4) return 56;
+        std::destroy(r.p, out);
+    }
+    {
+        Raw<Part> r(3);
+        reset();
+        std::uninitialized_default_construct(r.p, r.p + 3);
+        if (made != 3 || r.p[1].name != "default" || r.p[2].id != 7) return 57;
+        std::destroy(r.p, r.p + 3);
+        if (std::uninitialized_default_construct_n(r.p, 2) != r.p + 2 || made != 5) return 58;
+        std::destroy_n(r.p, 2);
+        std::uninitialized_value_construct(r.p, r.p + 3);
+        if (made != 8 || assigned || copied) return 59;
+        std::destroy(r.p, r.p + 3);
+        std::uninitialized_fill(r.p, r.p + 3, src[1]);
+        if (copied != 3 || assigned || r.p[2].name != "two") return 60;
+        std::destroy(r.p, r.p + 3);
+        if (std::uninitialized_fill_n(r.p, 3, src[2]) != r.p + 3 || r.p[0].name != "three") return 61;
+        std::destroy(r.p, r.p + 3);
+    }
+    {
+        Raw<Plain> r(2);
+        std::uninitialized_value_construct_n(r.p, 2);
+        if (r.p[0].a || r.p[0].b || r.p[1].a || r.p[1].b) return 62;
+        Raw<std::string> s(2);
+        const char* words[] = {"one", "another word, long enough for the heap"};
+        std::uninitialized_copy(words, words + 2, s.p);
+        if (s.p[0] != "one" || s.p[1].size() != 38) return 63;
+        std::destroy(s.p, s.p + 2);
+        Raw<std::unique_ptr<int>> u(1);
+        std::unique_ptr<int> one = std::make_unique<int>(5);
+        std::uninitialized_move(&one, &one + 1, u.p);
+        if (one || **u.p != 5) return 64;
+        std::destroy_at(u.p);
+    }
+    {
+        Raw<Part> r(3);
+        reset();
+        Part::throw_at = 2;
+        bool caught = false;
+        try {
+            std::uninitialized_copy(src.begin(), src.end(), r.p);
+        } catch (int) {
+            caught = true;
+        }
+        if (!caught || copied != 2 || gone != 2) return 65;
+    }
+    return 42;
+}
