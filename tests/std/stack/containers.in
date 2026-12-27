@@ -1,0 +1,83 @@
+// [stack]: the container is the one the program names; `stack<bool>` stands on
+// a deque, whose elements have addresses.
+#include <deque>
+#include <list>
+#include <memory>
+#include <stack>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+template <typename T> struct Open : std::stack<T> {
+    const T& bottom() const { return this->c.front(); }
+    auto begin() const { return this->c.begin(); }
+    auto end() const { return this->c.end(); }
+};
+struct Marks {
+    std::stack<bool> open;
+    bool now = true;
+    void enter(bool b) { open.push(now); now = now && b; }
+    void leave() { now = open.top(); open.pop(); }
+};
+
+int main() {
+    std::stack<bool> flags;
+    for (int i = 0; i < 700; ++i) flags.push(i % 3 == 0);
+    flags.top() = !flags.top();
+    if (flags.size() != 700 || flags.top() || !flags.emplace(true)) return 50;
+    int set = 0;
+    for (; !flags.empty(); flags.pop()) set += flags.top();
+    if (set != 234) return 51;
+    Marks m;
+    m.enter(true); m.enter(false); m.enter(true);
+    if (m.now) return 52;
+    m.leave(); m.leave();
+    if (!m.now) return 53;
+
+    static_assert(std::is_same_v<std::stack<int>::container_type, std::deque<int>>);
+    static_assert(std::is_same_v<std::stack<int, std::vector<int>>::container_type, std::vector<int>>);
+    std::stack<int, std::vector<int>> v(std::vector<int>{1, 2, 3});
+    v.push(4);
+    v.emplace(5) += 10;
+    if (v.top() != 15 || v.size() != 5) return 54;
+    std::stack<bool, std::vector<bool>> bits;
+    bits.push(true);
+    bits.push(false);
+    bits.top() = true;
+    if (!bits.top()) return 55;
+    std::stack<std::string, std::list<std::string>> l;
+    l.push("one");
+    l.emplace(3, 'x');
+    if (l.top() != "xxx") return 56;
+    l.pop();
+    if (l.top() != "one") return 57;
+
+    const std::deque<int> d{7, 8, 9};
+    std::stack s(d);
+    static_assert(std::is_same_v<decltype(s), std::stack<int>>);
+    std::stack w(std::vector<long>{1, 2});
+    static_assert(std::is_same_v<decltype(w), std::stack<long, std::vector<long>>>);
+    std::stack i(d.begin(), d.end());
+    static_assert(std::is_same_v<decltype(i), std::stack<int>>);
+    if (s.top() != 9 || w.top() != 2 || !(s == i)) return 58;
+    i.pop();
+    if (!(i < s) || s <= i || i == s || (s <=> i) <= 0) return 59;
+    std::swap(s, i);
+    if (s.size() != 2 || i.size() != 3) return 60;
+    std::stack<int> copy = i, moved = std::move(i);
+    if (copy != moved || moved.top() != 9) return 61;
+
+    Open<char> o;
+    for (char c : {'(', '[', '{'}) o.push(c);
+    if (std::string(o.begin(), o.end()) != "([{" || o.bottom() != '(') return 62;
+    std::stack<std::unique_ptr<int>> p;
+    p.push(std::make_unique<int>(1));
+    p.emplace(new int(2));
+    const auto last = std::move(p.top());
+    p.pop();
+    if (*last != 2 || *p.top() != 1) return 63;
+    static_assert(std::uses_allocator_v<std::stack<int>, std::allocator<int>>);
+    const std::stack<int> a(d, std::allocator<int>());
+    return a.top() == 9 ? 42 : 64;
+}

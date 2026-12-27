@@ -2,62 +2,85 @@
 
 // https://en.cppreference.com/w/cpp/header/stack
 
-#include "vector"
 #include "deque"
 #include "compare"
 #include "memory"
+#include "iterator"
+#include "type_traits"
 
 namespace std {
 
 // https://en.cppreference.com/w/cpp/container/stack
 //
-// LIFO adapter. The standard spells it as a class template with a
-// `Container` parameter (defaulting to `deque<T>`) so users can
-// substitute their own backing container. cpplet's picker can't
-// dispatch member calls on a class-template member that's declared
-// via a dependent default template arg (CB-119 / CB-120). To keep
-// `std::stack<int>` usable, we drop the `Container` template
-// parameter entirely and hardcode the backing to `vector<T>`. Std-
-// Container parameter still ignored at storage — spec'd default
-// is `deque<T>` and CB-119/120 now allow it as a dependent default,
-// but flipping the storage from `vector<T>` to `deque<T>` would
-// invalidate existing tests that rely on contiguous storage
-// addresses. Public API matches spec.
+// [stack.defn]: the last element first, in a container of the program's choice.
 template<class T, class Container = deque<T>>
 class stack {
 public:
-    using value_type = T;
-    using reference = value_type&;
-    using const_reference = const value_type&;
-    using size_type = size_t;
-    using container_type = vector<T>;
+    using value_type = typename Container::value_type;
+    using reference = typename Container::reference;
+    using const_reference = typename Container::const_reference;
+    using size_type = typename Container::size_type;
+    using container_type = Container;
 
     stack() : c() {}
-    explicit stack(const vector<T>& cc) : c(cc) {}
-    explicit stack(vector<T>&& cc) : c(static_cast<vector<T>&&>(cc)) {}
+    explicit stack(const Container& from) : c(from) {}
+    explicit stack(Container&& from) : c(static_cast<Container&&>(from)) {}
+    // No integral type is an iterator ([container.adaptors.general]/6.1).
+    template<class InputIt>
+        requires (!is_integral_v<InputIt>)
+    stack(InputIt first, InputIt last) : c(first, last) {}
+    template<class R> stack(from_range_t, R&& rg) : c() { push_range(static_cast<R&&>(rg)); }
+    template<class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    explicit stack(const Alloc& a) : c(a) {}
+    template<class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    stack(const Container& from, const Alloc& a) : c(from, a) {}
+    template<class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    stack(Container&& from, const Alloc& a) : c(static_cast<Container&&>(from), a) {}
+    template<class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    stack(const stack& from, const Alloc& a) : c(from.c, a) {}
+    template<class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    stack(stack&& from, const Alloc& a) : c(static_cast<Container&&>(from.c), a) {}
 
     [[nodiscard]] bool empty() const { return c.empty(); }
     size_type size() const { return c.size(); }
     reference top() { return c.back(); }
     const_reference top() const { return c.back(); }
-    void push(const value_type& v) { c.push_back(v); }
-    void push(value_type&& v) { c.push_back(static_cast<value_type&&>(v)); }
-    template<class... Args> reference emplace(Args&&... args) {
-        c.emplace_back(static_cast<Args&&>(args)...);
-        return c.back();
+    void push(const value_type& x) { c.push_back(x); }
+    void push(value_type&& x) { c.push_back(static_cast<value_type&&>(x)); }
+    template<class R> void push_range(R&& rg) {
+        auto last = ranges::end(rg);
+        for (auto it = ranges::begin(rg); it != last; ++it) c.emplace_back(*it);
+    }
+    template<class... Args> decltype(auto) emplace(Args&&... args) {
+        return c.emplace_back(static_cast<Args&&>(args)...);
     }
     void pop() { c.pop_back(); }
     void swap(stack& other) noexcept(is_nothrow_swappable_v<Container>) { c.swap(other.c); }
 
-    // Friend free comparisons need access to `c` per spec.
-    template<class T2, class C2>
-    friend bool operator==(const stack<T2, C2>& a, const stack<T2, C2>& b);
-    template<class T2, class C2>
-    friend auto operator<=>(const stack<T2, C2>& a, const stack<T2, C2>& b);
+    template<class U, class C>
+    friend bool operator==(const stack<U, C>&, const stack<U, C>&);
+    template<class U, class C>
+    friend auto operator<=>(const stack<U, C>&, const stack<U, C>&);
 
 protected:
-    vector<T> c;
+    Container c;
 };
+
+template<class Container>
+stack(Container) -> stack<typename Container::value_type, Container>;
+template<class Container, class Alloc>
+    requires uses_allocator_v<Container, Alloc>
+stack(Container, Alloc) -> stack<typename Container::value_type, Container>;
+template<class InputIt>
+    requires (!is_integral_v<InputIt>)
+stack(InputIt, InputIt) -> stack<typename iterator_traits<InputIt>::value_type>;
+template<class R>
+stack(from_range_t, R&&) -> stack<ranges::range_value_t<R>>;
 
 template<class T, class Container>
 bool operator==(const stack<T, Container>& a, const stack<T, Container>& b) {
@@ -65,15 +88,11 @@ bool operator==(const stack<T, Container>& a, const stack<T, Container>& b) {
 }
 template<class T, class Container>
 auto operator<=>(const stack<T, Container>& a, const stack<T, Container>& b) {
-    if (a.size() < b.size()) return strong_ordering::less;
-    if (b.size() < a.size()) return strong_ordering::greater;
-    for (size_t i = 0; i < a.size(); ++i) {
-        if (a.c[i] < b.c[i]) return strong_ordering::less;
-        if (b.c[i] < a.c[i]) return strong_ordering::greater;
-    }
-    return strong_ordering::equal;
+    return a.c <=> b.c;
 }
 template<class T, class Container>
 enable_if_t<is_swappable_v<Container>> swap(stack<T, Container>& x, stack<T, Container>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+template<class T, class Container, class Alloc>
+struct uses_allocator<stack<T, Container>, Alloc> : uses_allocator<Container, Alloc>::type {};
 
 }  // namespace std

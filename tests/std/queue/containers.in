@@ -1,0 +1,75 @@
+// [queue]: the container is the one the program names.
+#include <array>
+#include <deque>
+#include <list>
+#include <memory>
+#include <queue>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+struct Window : std::queue<int> {
+    int sum() const { int s = 0; for (int x : c) s += x; return s; }
+};
+template <typename T> struct Ring {   // a container of the program
+    using value_type = T;
+    using reference = T&;
+    using const_reference = const T&;
+    using size_type = unsigned;
+    std::array<T, 8> a{};
+    unsigned first = 0, n = 0;
+    bool empty() const { return n == 0; }
+    unsigned size() const { return n; }
+    T& front() { return a[first]; }
+    const T& front() const { return a[first]; }
+    T& back() { return a[(first + n - 1) % 8]; }
+    void push_back(const T& x) { a[(first + n++) % 8] = x; }
+    void pop_front() { first = (first + 1) % 8; --n; }
+};
+
+int main() {
+    static_assert(std::is_same_v<std::queue<int>::container_type, std::deque<int>>);
+    std::queue<bool> flags;
+    for (int i = 0; i < 700; ++i) flags.push(i % 3 == 0);
+    flags.front() = false;
+    flags.back() = true;
+    int set = 0;
+    for (; !flags.empty(); flags.pop()) set += flags.front();
+    if (set != 233) return 50;
+
+    std::queue<std::string, std::list<std::string>> l(std::list<std::string>{"a", "b"});
+    l.emplace(2, 'c') += "!";
+    if (l.front() != "a" || l.back() != "cc!" || l.size() != 3) return 51;
+    std::queue<int, Ring<int>> r;
+    for (int i = 0; i < 30; ++i) {
+        r.push(i);
+        if (r.size() > 5) r.pop();
+    }
+    if (r.front() != 25 || r.back() != 29) return 52;
+
+    const std::deque<int> d{7, 8, 9};
+    std::queue q(d);
+    static_assert(std::is_same_v<decltype(q), std::queue<int>>);
+    std::queue i(d.begin(), d.end());
+    static_assert(std::is_same_v<decltype(i), std::queue<int>>);
+    if (q != i || q.front() != 7) return 53;
+    i.pop();
+    if (!(q < i) || q == i || (i <=> q) <= 0) return 54;
+    std::swap(q, i);
+    if (q.size() != 2 || i.size() != 3) return 55;
+
+    Window w;
+    for (int x : {1, 2, 3, 4}) w.push(x);
+    w.pop();
+    if (w.sum() != 9) return 56;
+    std::queue<std::pair<int, std::unique_ptr<int>>> p;
+    p.emplace(1, std::make_unique<int>(5));
+    p.push({2, std::make_unique<int>(6)});
+    auto [n, first] = std::move(p.front());
+    p.pop();
+    if (n != 1 || *first != 5 || *p.front().second != 6) return 57;
+    static_assert(std::uses_allocator_v<std::queue<int>, std::allocator<int>>);
+    const std::queue<int> a(d, std::allocator<int>());
+    return a.back() == 9 ? 42 : 58;
+}

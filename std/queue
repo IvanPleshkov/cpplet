@@ -4,32 +4,50 @@
 
 #include "deque"
 #include "vector"
-#include "list"
 #include "__function_objects"
 #include "compare"
 #include "memory"
+#include "iterator"
+#include "type_traits"
 #include "__heap"
 
 namespace std {
 
 // https://en.cppreference.com/w/cpp/container/queue
 //
-// FIFO adapter. Container template param restored (CB-119/120 now
-// fixed), spec'd default `deque<T>`. Internal storage still uses
-// `list<T>` because that's what existing tests are written against;
-// `Container` is type-name-compat only.
+// [queue.defn]: the first element first, in a container of the program's choice.
 template<class T, class Container = deque<T>>
 class queue {
 public:
-    using value_type = T;
-    using reference = value_type&;
-    using const_reference = const value_type&;
-    using size_type = size_t;
-    using container_type = list<T>;
+    using value_type = typename Container::value_type;
+    using reference = typename Container::reference;
+    using const_reference = typename Container::const_reference;
+    using size_type = typename Container::size_type;
+    using container_type = Container;
 
     queue() : c() {}
-    explicit queue(const list<T>& cc) : c(cc) {}
-    explicit queue(list<T>&& cc) : c(static_cast<list<T>&&>(cc)) {}
+    explicit queue(const Container& from) : c(from) {}
+    explicit queue(Container&& from) : c(static_cast<Container&&>(from)) {}
+    // No integral type is an iterator ([container.adaptors.general]/6.1).
+    template<class InputIt>
+        requires (!is_integral_v<InputIt>)
+    queue(InputIt first, InputIt last) : c(first, last) {}
+    template<class R> queue(from_range_t, R&& rg) : c() { push_range(static_cast<R&&>(rg)); }
+    template<class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    explicit queue(const Alloc& a) : c(a) {}
+    template<class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    queue(const Container& from, const Alloc& a) : c(from, a) {}
+    template<class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    queue(Container&& from, const Alloc& a) : c(static_cast<Container&&>(from), a) {}
+    template<class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    queue(const queue& from, const Alloc& a) : c(from.c, a) {}
+    template<class Alloc>
+        requires uses_allocator_v<Container, Alloc>
+    queue(queue&& from, const Alloc& a) : c(static_cast<Container&&>(from.c), a) {}
 
     [[nodiscard]] bool empty() const { return c.empty(); }
     size_type size() const { return c.size(); }
@@ -39,31 +57,35 @@ public:
     const_reference back() const { return c.back(); }
     void push(const value_type& x) { c.push_back(x); }
     void push(value_type&& x) { c.push_back(static_cast<value_type&&>(x)); }
-    template<class... Args> reference emplace(Args&&... args) {
-        c.emplace_back(static_cast<Args&&>(args)...);
-        return c.back();
-    }
-    // Spec uses ranges::begin/end; ranges aren't wired so this
-    // delegates to push on each element of an R that exposes
-    // .begin()/.end().
     template<class R> void push_range(R&& rg) {
-        for (auto it = rg.begin(); it != rg.end(); ++it) c.push_back(*it);
+        auto last = ranges::end(rg);
+        for (auto it = ranges::begin(rg); it != last; ++it) c.emplace_back(*it);
+    }
+    template<class... Args> decltype(auto) emplace(Args&&... args) {
+        return c.emplace_back(static_cast<Args&&>(args)...);
     }
     void pop() { c.pop_front(); }
-    void swap(queue& q) noexcept(is_nothrow_swappable_v<Container>) { c.swap(q.c); }
+    void swap(queue& other) noexcept(is_nothrow_swappable_v<Container>) { c.swap(other.c); }
 
-    // Standard shape (CB-167 fully lifted): `c` is `protected` and the
-    // free-fn `operator==` / `operator<=>` reach it via friend template
-    // declarations. The declaration no longer shadows the out-of-line
-    // definition — the picker collapses the friend-decl + free-def pair
-    // modulo template-parameter renaming.
     template<class U, class C>
     friend bool operator==(const queue<U, C>&, const queue<U, C>&);
     template<class U, class C>
     friend auto operator<=>(const queue<U, C>&, const queue<U, C>&);
+
 protected:
-    list<T> c;
+    Container c;
 };
+
+template<class Container>
+queue(Container) -> queue<typename Container::value_type, Container>;
+template<class Container, class Alloc>
+    requires uses_allocator_v<Container, Alloc>
+queue(Container, Alloc) -> queue<typename Container::value_type, Container>;
+template<class InputIt>
+    requires (!is_integral_v<InputIt>)
+queue(InputIt, InputIt) -> queue<typename iterator_traits<InputIt>::value_type>;
+template<class R>
+queue(from_range_t, R&&) -> queue<ranges::range_value_t<R>>;
 
 template<class T, class Container>
 bool operator==(const queue<T, Container>& a, const queue<T, Container>& b) {
@@ -75,6 +97,8 @@ auto operator<=>(const queue<T, Container>& a, const queue<T, Container>& b) {
 }
 template<class T, class Container>
 enable_if_t<is_swappable_v<Container>> swap(queue<T, Container>& x, queue<T, Container>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+template<class T, class Container, class Alloc>
+struct uses_allocator<queue<T, Container>, Alloc> : uses_allocator<Container, Alloc>::type {};
 
 // https://en.cppreference.com/w/cpp/container/priority_queue
 template<class T, class Container = vector<T>, class Compare = less<typename Container::value_type>>
