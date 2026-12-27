@@ -4,6 +4,7 @@
 
 #include "__atomic_ops"
 #include "__memory_order"
+#include "__function_objects"
 #include "__pointer_traits"
 #include "cstddef"
 #include "type_traits"

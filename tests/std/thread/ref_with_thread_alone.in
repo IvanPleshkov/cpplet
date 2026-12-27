@@ -1,0 +1,15 @@
+// `std::thread t(f, std::ref(v))` needs no header but <thread>, as with g++ and clang++.
+#include <thread>
+void add(int& out, int n) { out += n; }
+struct Sum { int& to; void operator()(int a, int b) const { to = a + b; } };
+int main() {
+    int v = 1;
+    std::thread t(add, std::ref(v), 4);
+    t.join();
+    if (v != 5) return 50;
+    int s = 0;
+    Sum sum{s};
+    std::thread u(std::cref(sum), 20, 22);
+    u.join();
+    return s;
+}

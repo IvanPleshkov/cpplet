@@ -1,0 +1,4 @@
+// `<memory>` alone gives `std::ref`, `std::less` and `std::hash`, as it does with g++ and clang++.
+#include <memory>
+struct S { int a; };
+int main() { int v = 1; auto r = std::ref(v); r.get() = 40; std::unique_ptr<S> p(new S{2}); std::less<int> l; std::hash<std::unique_ptr<S>> h; return h(p) == std::hash<S*>()(p.get()) && l(1, 2) ? v + p->a : 1; }
