@@ -14,6 +14,7 @@
 #include "ir/lower_internal.h"
 #include "parser/ast.h"
 #include "semantics/intrinsics.h"
+#include "semantics/operand_validity.h"
 #include "semantics/symbol_table.h"
 #include "semantics/validate_member_access.h"
 
@@ -90,6 +91,13 @@ struct DestructionCheck {
         }
     }
 
+    bool of_abstract_class() {
+        const Class* const c = fn ? fn->owning_class : nullptr;
+        const Declaration* const cls = c ? verdict(*c).cls : nullptr;
+        bool waits = false;
+        return cls && (semantics::class_is_abstract(*cls, st, waits) || waits);
+    }
+
     // `~C(&object)`
     void call(const IrNode& n) {
         const Class* const c = n.callee->owning_class;
@@ -148,6 +156,9 @@ struct DestructionCheck {
                     destroyed(n.class_ref->fields[i].type, n, !n.class_ref->fields[i].type_ast);
             break;
         case IrKind::If:
+            // The virtual bases of an abstract class belong to the object that it is a base of ([class.dtor]/15).
+            if (!n.children.empty() && n.children[0] && n.children[0]->kind == IrKind::VarRef && n.children[0]->var_ref
+                && n.children[0]->var_ref->name == "__most_derived" && of_abstract_class()) return;
             // The arms of an `if constexpr` that are, or may be, discarded.
             for (std::size_t i = 0; i < n.children.size(); ++i)
                 if (n.children[i] && (i == 0 || i > 2 || !(n.int_value & (std::int64_t{1} << (i - 1))))) walk(*n.children[i]);

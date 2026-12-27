@@ -1,0 +1,14 @@
+// The constructor and the destructor of an abstract class neither make nor destroy its virtual bases: that is
+// done for the object it is a base of ([class.dtor]/15). A deleted destructor of such a base was an error.
+struct Ds { int n = 5; ~Ds() = delete; };
+struct D1 : virtual Ds { D1() {} virtual int v() = 0; };
+struct D2 : virtual Ds { D2() {} virtual ~D2() {} virtual int v() = 0; };
+int made = 0, gone = 0;
+struct Count { Count() { ++made; } ~Count() { ++gone; } };
+struct A : virtual Count { A() {} ~A() {} virtual int v() = 0; };
+struct B : A { int v() override { return 3; } };
+int main() {
+    { B b; A& a = b; if (a.v() != 3) return 50; if (made != 1 || gone != 0) return 51; }
+    if (gone != 1) return 52;
+    return 42;
+}
