@@ -1,0 +1,28 @@
+// [range.split.view], [range.split.iterator]: the deduction guides of the view, and what a forward iterator can do.
+#include <ranges>
+#include <type_traits>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 0, 2, 3, 0, 4};
+    std::ranges::split_view parts(v, 0);
+    static_assert(std::is_same_v<decltype(parts),
+                                 std::ranges::split_view<std::ranges::ref_view<std::vector<int>>, std::ranges::single_view<int>>>);
+    int sum = 0;
+    for (auto p : parts) {
+        int product = 1;
+        for (int x : p) product *= x;
+        sum += product;
+    }
+    if (sum != 1 + 6 + 4) return 50;
+    auto it = parts.begin();
+    auto old = it++;
+    if (!(old == parts.begin()) || it == old) return 51;
+    if ((*it).size() != 2 || (*it)[0] != 2) return 52;
+    auto copy = parts;   // looks for its first separator itself
+    if (copy.begin() == copy.end() || (*copy.begin()).size() != 1) return 53;
+    int n = 0;
+    for (auto p : v | std::views::reverse | std::views::split(0)) n = n * 10 + *p.begin();
+    if (n != 431) return 54;
+    return 42;
+}

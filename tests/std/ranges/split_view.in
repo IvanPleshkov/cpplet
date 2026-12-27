@@ -1,0 +1,33 @@
+// [range.split]: `views::split` and the functions of its iterator were `throw 0;`.
+#include <ranges>
+#include <string>
+#include <string_view>
+using namespace std::string_view_literals;
+
+template <class V> std::string joined(V&& v) {
+    std::string out;
+    for (auto part : v) {
+        out += '[';
+        for (char c : part) out += c;
+        out += ']';
+    }
+    return out;
+}
+
+int main() {
+    std::string_view s = "a,bc,,d,";
+    if (joined(s | std::views::split(',')) != "[a][bc][][d][]") return 50;
+    if (joined(""sv | std::views::split(',')) != "") return 51;
+    if (joined("abc"sv | std::views::split(',')) != "[abc]") return 52;
+    if (joined(std::views::split("one, two, three"sv, ", "sv)) != "[one][two][three]") return 53;
+    if (joined(std::views::split("abc"sv, ""sv)) != "[a][b][c]") return 54;
+    // Its parts are parts of the string itself.
+    std::string own = "x y";
+    int n = 0;
+    for (auto w : own | std::views::split(' ')) {
+        *w.begin() = 'Z';
+        ++n;
+    }
+    if (n != 2 || own != "Z Z") return 55;
+    return 42;
+}

@@ -1,0 +1,36 @@
+// [range.adaptors]: `take_view(v, 2)` is `take_view<ref_view<vector<int>>>`; the views had no deduction guides.
+#include <ranges>
+#include <type_traits>
+#include <vector>
+
+using V = std::vector<int>;
+using R = std::ranges::ref_view<V>;
+
+int main() {
+    V v{1, 2, 3, 4};
+    std::ranges::take_view t(v, 2);
+    static_assert(std::is_same_v<decltype(t), std::ranges::take_view<R>>);
+    int n = 0;
+    for (int x : t) n = n * 10 + x;
+    if (n != 12) return 50;
+    std::ranges::drop_view d(v, 2);
+    static_assert(std::is_same_v<decltype(d), std::ranges::drop_view<R>>);
+    n = 0;
+    for (int x : d) n = n * 10 + x;
+    if (n != 34) return 51;
+    std::ranges::reverse_view r(v);
+    static_assert(std::is_same_v<decltype(r), std::ranges::reverse_view<R>>);
+    n = 0;
+    for (int x : r) n = n * 10 + x;
+    if (n != 4321) return 52;
+    const auto odd = [](int i) { return i % 2 == 1; };
+    std::ranges::filter_view f(v, odd);
+    n = 0;
+    for (int x : f) n = n * 10 + x;
+    if (n != 13) return 53;
+    std::ranges::transform_view w(v, [](int i) { return i + 1; });
+    n = 0;
+    for (int x : w) n = n * 10 + x;
+    if (n != 2345) return 54;
+    return 42;
+}

@@ -1,0 +1,16 @@
+// A view that has no end, cut by a view behind another one, and the members of a view of a view: `transform`
+// compared its iterator with the end of `iota(1)` by the built-in `==`.
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{5, 2, 8, 1, 9, 4, 6};
+    int n = 0;
+    auto big = std::views::iota(1) | std::views::transform([](int i) { return i * i; })
+                                   | std::views::take_while([](int i) { return i < 50; });
+    for (int x : big) n += x;
+    if (n != 1 + 4 + 9 + 16 + 25 + 36 + 49) return 50;
+    auto t = v | std::views::transform([](int i) { return i; }) | std::views::take(4);
+    if (t.size() != 4 || t[2] != 8 || t.front() != 5 || t.back() != 1) return 51;
+    return 42;
+}

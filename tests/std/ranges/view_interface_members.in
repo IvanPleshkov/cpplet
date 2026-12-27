@@ -1,0 +1,44 @@
+// The members of `view_interface` give what the iterator gives: a value for a computed element, a reference
+// for a stored one ([view.interface.members]). A view has only those that its iterators allow.
+#include <ranges>
+#include <vector>
+#include <list>
+struct My : std::ranges::view_interface<My> {
+    int a[4] = {3, 1, 4, 1};
+    constexpr const int* begin() const { return a; }
+    constexpr const int* end() const { return a + 4; }
+};
+struct Odd : std::ranges::view_interface<Odd> {
+    std::list<int>* l;
+    auto begin() { return l->begin(); }
+    auto end() { return l->end(); }
+};
+template<class T> concept has_size = requires(T& v) { v.size(); };
+template<class T> concept has_data = requires(T& v) { v.data(); };
+template<class T> concept has_index = requires(T& v) { v[0]; };
+template<class T> concept has_front = requires(T& v) { v.front(); };
+int main() {
+    My m;
+    if (m.empty() || !m) return 50;
+    if (m.size() != 4 || m.front() != 3 || m.back() != 1 || m[2] != 4) return 51;
+    if (m.data() != m.a) return 52;
+    static_assert(std::is_same_v<decltype(m.front()), const int&>);
+    static_assert(sizeof(m.size()) == sizeof(long));
+    std::list<int> l{7, 8, 9};
+    Odd o; o.l = &l;
+    if (o.empty() || !o) return 53;
+    if (o.front() != 7 || o.back() != 9) return 54;
+    o.front() = 1; if (l.front() != 1) return 55;
+    static_assert(!has_size<Odd>);
+    static_assert(!has_data<Odd>);
+    static_assert(!has_index<Odd>);
+    static_assert(!has_front<const Odd>);
+    std::vector<int> v{1, 2, 3, 4};
+    auto t = v | std::views::transform([](int i) { return i * i; });
+    if (t.front() != 1 || t.back() != 16 || t[2] != 9 || t.size() != 4) return 56;
+    static_assert(std::is_same_v<decltype(t.front()), int>);
+    auto f = v | std::views::filter([](int i) { return i % 2 == 0; });
+    if (f.front() != 2 || f.back() != 4 || f.empty()) return 57;
+    f.front() = 20; if (v[1] != 20) return 58;
+    return 42;
+}

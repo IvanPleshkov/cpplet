@@ -1,0 +1,19 @@
+// A view over a view over a view: each step was a copy of what stood before it, and `filter | transform | take` had no
+// end of the type that `take` asks for.
+#include <ranges>
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<int> v{5, 2, 8, 1, 9, 4, 6};
+    int n = 0;
+    for (int x : v | std::views::filter([](int i) { return i % 2 == 0; }) | std::views::transform([](int i) { return i * 10; })
+                   | std::views::take(3))
+        n = n * 100 + x;
+    if (n != 208040) return 50;
+    n = 0;
+    for (int x : v | std::views::transform([](int i) { return i + 1; }) | std::views::drop(5) | std::views::reverse)
+        n = n * 10 + x;
+    if (n != 75) return 51;
+    return 42;
+}

@@ -1,0 +1,38 @@
+// [range.all]: an adaptor holds a view of a container that has a name, never a copy of it; one without a name is
+// moved into the view. `for (int& x : v | std::views::take(3)) x = 0;` left `v` as it was.
+#include <ranges>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+using V = std::vector<int>;
+static_assert(std::is_same_v<std::views::all_t<V&>, std::ranges::ref_view<V>>);
+static_assert(std::is_same_v<std::views::all_t<const V&>, std::ranges::ref_view<const V>>);
+static_assert(std::is_same_v<std::views::all_t<V>, std::ranges::owning_view<V>>);
+static_assert(std::is_same_v<std::views::all_t<std::string_view&>, std::string_view>);
+static_assert(!std::ranges::viewable_range<int>);
+static_assert(std::ranges::viewable_range<V> && std::ranges::viewable_range<V&>);
+
+int main() {
+    V v{1, 2, 3, 4, 5, 6};
+    for (int& x : v | std::views::take(3)) x = 0;
+    if (v[0] != 0 || v[2] != 0 || v[3] != 4) return 50;
+    for (int& x : v | std::views::filter([](int i) { return i % 2 == 0; })) x += 10;
+    if (v[0] != 10 || v[3] != 14 || v[4] != 5) return 51;
+    for (int& x : v | std::views::reverse) { x = 7; break; }
+    if (v[5] != 7) return 52;
+    for (int& x : v | std::views::drop(4)) x = 1;
+    if (v[4] != 1 || v[5] != 1) return 53;
+    // The view sees what happens to the container later.
+    auto first = v | std::views::take(2);
+    static_assert(std::is_same_v<decltype(first), std::ranges::take_view<std::ranges::ref_view<V>>>);
+    v[1] = 99;
+    int sum = 0;
+    for (int x : first) sum += x;
+    if (sum != 10 + 99) return 54;
+    // A container without a name lives in the view.
+    int digits = 0;
+    for (int x : V{1, 2, 3} | std::views::reverse) digits = digits * 10 + x;
+    if (digits != 321) return 55;
+    return 42;
+}

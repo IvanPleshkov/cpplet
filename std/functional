@@ -10,39 +10,9 @@
 #include "tuple"
 #include "compare"
 #include "__fnv1a"
+#include "__functional_base"
 
 namespace std {
-
-// https://en.cppreference.com/w/cpp/utility/functional/invoke
-// [func.invoke]: INVOKE(std::forward<F>(f), std::forward<Args>(args)...)
-// ([func.require]) — the callable and the arguments are forwarded, and a
-// pointer to member takes its object from the first argument. The
-// dispatch over the seven INVOKE forms is <type_traits>'
-// `__invoke_detail::call`.
-template<class F, class... Args>
-    requires is_invocable_v<F, Args...>
-constexpr invoke_result_t<F, Args...> invoke(F&& f, Args&&... args)
-    noexcept(is_nothrow_invocable_v<F, Args...>) {
-    return __invoke_detail::call<__invoke_detail::form_v<F, Args...>>
-        ::template run<invoke_result_t<F, Args...>>(
-            static_cast<F&&>(f), static_cast<Args&&>(args)...);
-}
-
-// https://en.cppreference.com/w/cpp/utility/functional/invoke_r
-// [func.invoke]/3: INVOKE<R>(…) ([func.require]/2) — the result
-// discarded for a cv `void` `R`, otherwise IMPLICITLY converted to `R`,
-// so a type reachable only through an `explicit` constructor removes the
-// candidate (#3117).
-template<class R, class F, class... Args>
-    requires is_invocable_r_v<R, F, Args...>
-constexpr R invoke_r(F&& f, Args&&... args)
-    noexcept(is_nothrow_invocable_r_v<R, F, Args...>) {
-    if constexpr (is_void_v<R>) {
-        static_cast<void>(std::invoke(static_cast<F&&>(f), static_cast<Args&&>(args)...));
-    } else {
-        return std::invoke(static_cast<F&&>(f), static_cast<Args&&>(args)...);
-    }
-}
 
 // https://en.cppreference.com/w/cpp/utility/functional/plus
 template<class T = void>
@@ -439,16 +409,6 @@ constexpr __mem_fn<R T::*> mem_fn(R T::*pm) noexcept { return __mem_fn<R T::*>(p
 // https://en.cppreference.com/w/cpp/utility/functional/not_fn
 template<class F>
 auto not_fn(F&& f) { throw 0; }
-
-// https://en.cppreference.com/w/cpp/utility/functional/ranges/equal_to
-namespace ranges {
-struct equal_to { template<class T, class U> constexpr bool operator()(T&& t, U&& u) const { return static_cast<T&&>(t) == static_cast<U&&>(u); } using is_transparent = void; };
-struct not_equal_to { template<class T, class U> constexpr bool operator()(T&& t, U&& u) const { return static_cast<T&&>(t) != static_cast<U&&>(u); } using is_transparent = void; };
-struct less { template<class T, class U> constexpr bool operator()(T&& t, U&& u) const { return static_cast<T&&>(t) < static_cast<U&&>(u); } using is_transparent = void; };
-struct greater { template<class T, class U> constexpr bool operator()(T&& t, U&& u) const { return static_cast<T&&>(t) > static_cast<U&&>(u); } using is_transparent = void; };
-struct less_equal { template<class T, class U> constexpr bool operator()(T&& t, U&& u) const { return static_cast<T&&>(t) <= static_cast<U&&>(u); } using is_transparent = void; };
-struct greater_equal { template<class T, class U> constexpr bool operator()(T&& t, U&& u) const { return static_cast<T&&>(t) >= static_cast<U&&>(u); } using is_transparent = void; };
-}
 
 #ifdef CPPLET26
 // https://en.cppreference.com/w/cpp/utility/functional/function_ref

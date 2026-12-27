@@ -9,6 +9,7 @@
 #include "tuple"
 #include "utility"
 #include "type_traits"
+#include "__functional_base"
 
 namespace std { template<class T, size_t N> struct array; }   // of adjacent_view
 
@@ -17,7 +18,11 @@ namespace std::ranges {
 // https://en.cppreference.com/w/cpp/ranges/borrowed_range
 template<class T> inline constexpr bool enable_borrowed_range = false;
 // https://en.cppreference.com/w/cpp/ranges/view
-template<class T> inline constexpr bool enable_view = false;
+struct view_base;
+template<class D> class view_interface;
+template<class D> void __is_view_interface(const view_interface<D>&);
+template<class T> inline constexpr bool enable_view = derived_from<T, view_base>
+    || requires(const T& t) { ranges::__is_view_interface(t); };
 // https://en.cppreference.com/w/cpp/ranges/sized_range
 template<class T> inline constexpr bool disable_sized_range = false;
 
@@ -72,7 +77,7 @@ concept contiguous_range = random_access_range<T> && contiguous_iterator<iterato
 
 // https://en.cppreference.com/w/cpp/ranges/common_range
 template<class T>
-concept common_range = range<T>;
+concept common_range = range<T> && same_as<iterator_t<T>, sentinel_t<T>>;
 
 // https://en.cppreference.com/w/cpp/ranges/view
 template<class T>
@@ -80,7 +85,9 @@ concept view = range<T> && movable<T> && enable_view<T>;
 
 // https://en.cppreference.com/w/cpp/ranges/viewable_range
 template<class T>
-concept viewable_range = range<T>;
+concept viewable_range = range<T>
+    && ((view<remove_cvref_t<T>> && constructible_from<remove_cvref_t<T>, T>)
+        || (!view<remove_cvref_t<T>> && (is_lvalue_reference_v<T> || movable<remove_reference_t<T>>)));
 
 // https://en.cppreference.com/w/cpp/ranges/constant_range
 template<class T>
@@ -97,17 +104,15 @@ template<class T, class U>
 concept different_from = !same_as<remove_cvref_t<T>, remove_cvref_t<U>>;
 
 // https://en.cppreference.com/w/cpp/ranges/view_interface
-// CRTP helper: provides default empty/operator-bool/data/size/
-// front/back/operator[] by delegating to the derived view's
-// begin/end. Per spec each accessor is enabled only when the
-// derived's iterator/range supports the operation; cpplet expresses
-// the gating via `requires` on the member templates so the picker
-// drops them for derived types whose iterators don't support the
-// underlying op.
+// The members ask for the operation that they use, not for the concepts of the standard over the derived
+// view: its members are not all known while this base is made.
+template<class I> concept __contiguous_by_tag = is_pointer_v<I>
+    || requires { requires derived_from<typename I::iterator_concept, contiguous_iterator_tag>; };
 template<class D>
 class view_interface {
     constexpr D& __derived() noexcept { return static_cast<D&>(*this); }
     constexpr const D& __derived() const noexcept { return static_cast<const D&>(*this); }
+    template<class N> static constexpr make_unsigned_t<N> __count(N n) { return static_cast<make_unsigned_t<N>>(n); }
 public:
     constexpr bool empty()
         requires requires(D& d) { ranges::begin(d) == ranges::end(d); }
@@ -116,41 +121,41 @@ public:
         requires requires(const D& d) { ranges::begin(d) == ranges::end(d); }
     { return ranges::begin(__derived()) == ranges::end(__derived()); }
     constexpr explicit operator bool()
-        requires requires { empty(); }
-    { return !empty(); }
+        requires requires(D& d) { d.empty(); }
+    { return !__derived().empty(); }
     constexpr explicit operator bool() const
-        requires requires { empty(); }
-    { return !empty(); }
+        requires requires(const D& d) { d.empty(); }
+    { return !__derived().empty(); }
     constexpr auto data()
-        requires requires(D& d) { ranges::begin(d); }
-    { return ranges::begin(__derived()); }
+        requires __contiguous_by_tag<iterator_t<D>>
+    { return std::to_address(ranges::begin(__derived())); }
     constexpr auto data() const
-        requires requires(const D& d) { ranges::begin(d); }
-    { return ranges::begin(__derived()); }
+        requires __contiguous_by_tag<iterator_t<const D>>
+    { return std::to_address(ranges::begin(__derived())); }
     constexpr auto size()
         requires requires(D& d) { ranges::end(d) - ranges::begin(d); }
-    { return ranges::end(__derived()) - ranges::begin(__derived()); }
+    { return __count(ranges::end(__derived()) - ranges::begin(__derived())); }
     constexpr auto size() const
         requires requires(const D& d) { ranges::end(d) - ranges::begin(d); }
-    { return ranges::end(__derived()) - ranges::begin(__derived()); }
-    constexpr auto& front()
+    { return __count(ranges::end(__derived()) - ranges::begin(__derived())); }
+    constexpr decltype(auto) front()
         requires requires(D& d) { *ranges::begin(d); }
     { return *ranges::begin(__derived()); }
-    constexpr auto& front() const
+    constexpr decltype(auto) front() const
         requires requires(const D& d) { *ranges::begin(d); }
     { return *ranges::begin(__derived()); }
-    constexpr auto& back()
-        requires requires(D& d) { *(ranges::end(d) - 1); }
-    { return *(ranges::end(__derived()) - 1); }
-    constexpr auto& back() const
-        requires requires(const D& d) { *(ranges::end(d) - 1); }
-    { return *(ranges::end(__derived()) - 1); }
+    constexpr decltype(auto) back()
+        requires requires(D& d) { *--ranges::end(d); }
+    { return *ranges::prev(ranges::end(__derived())); }
+    constexpr decltype(auto) back() const
+        requires requires(const D& d) { *--ranges::end(d); }
+    { return *ranges::prev(ranges::end(__derived())); }
     template<class T>
-    constexpr auto& operator[](T&& t)
+    constexpr decltype(auto) operator[](T&& t)
         requires requires(D& d) { ranges::begin(d)[t]; }
     { return ranges::begin(__derived())[t]; }
     template<class T>
-    constexpr auto& operator[](T&& t) const
+    constexpr decltype(auto) operator[](T&& t) const
         requires requires(const D& d) { ranges::begin(d)[t]; }
     { return ranges::begin(__derived())[t]; }
 };
@@ -232,6 +237,15 @@ concept __advanceable = __decrementable<I> && totally_ordered<I> && requires(I i
 };
 template<class W> struct __iota_category {};
 template<class W> requires incrementable<W> struct __iota_category<W> { using iterator_category = input_iterator_tag; };
+
+namespace views {
+struct __single_fn {
+    template<class T> constexpr auto operator()(T&& t) const {
+        return single_view<remove_cvref_t<T>>(static_cast<T&&>(t));
+    }
+};
+inline constexpr __single_fn single{};
+}
 
 // https://en.cppreference.com/w/cpp/ranges/iota_view
 template<class W, class Bound = unreachable_sentinel_t>
@@ -442,6 +456,45 @@ public:
     constexpr auto data() const requires contiguous_range<const R> { return ranges::data(r_); }
 };
 
+// https://en.cppreference.com/w/cpp/ranges/range_adaptor_closure
+// CRTP base class for range adaptor closure objects. Derived types
+// must implement `operator()(R&&)` for a single range argument.
+// Provides the pipe operator `R | closure` and closure-composition
+// `closure1 | closure2`.
+template<class D>
+class range_adaptor_closure {
+public:
+    // Pipe: R | closure  =>  closure(R)
+    template<class R>
+        requires (range<R>)
+    friend constexpr auto operator|(R&& r, const D& closure) {
+        return closure(static_cast<R&&>(r));
+    }
+    template<class R>
+        requires (range<R>)
+    friend constexpr auto operator|(R&& r, D&& closure) {
+        return static_cast<D&&>(closure)(static_cast<R&&>(r));
+    }
+
+    // Composition: closure1 | closure2  =>  new closure that applies closure1 then closure2
+    template<class E>
+        requires (different_from<E, range_adaptor_closure>)
+    friend constexpr auto operator|(const D& lhs, const E& rhs) { throw 0; }
+};
+
+namespace views {
+// https://en.cppreference.com/w/cpp/ranges/all_view
+struct __all_fn : range_adaptor_closure<__all_fn> {
+    template<viewable_range R> constexpr auto operator()(R&& r) const {
+        if constexpr (view<remove_cvref_t<R>>) return remove_cvref_t<R>(static_cast<R&&>(r));
+        else if constexpr (is_lvalue_reference_v<R>) return ref_view<remove_reference_t<R>>(r);
+        else return owning_view<remove_cvref_t<R>>(static_cast<R&&>(r));
+    }
+};
+inline constexpr __all_fn all{};
+template<viewable_range R> using all_t = decltype(views::all(declval<R>()));
+}
+
 // https://en.cppreference.com/w/cpp/ranges/common_view
 template<class V>
 class common_view : public view_interface<common_view<V>> {
@@ -504,157 +557,254 @@ public:
     constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); }
 };
 
+template<bool Const, class T> using __maybe_const = conditional_t<Const, const T, T>;
+template<class I> using __iter_category_t = typename iterator_traits<I>::iterator_category;
+// The strongest of the first four concepts that a range models.
+template<class V> using __range_concept_t =
+    conditional_t<random_access_range<V>, random_access_iterator_tag,
+        conditional_t<bidirectional_range<V>, bidirectional_iterator_tag,
+            conditional_t<forward_range<V>, forward_iterator_tag, input_iterator_tag>>>;
+
+template<class V, bool = forward_range<V>> struct __filter_category {};
+template<class V> struct __filter_category<V, true> {
+    using iterator_category = conditional_t<derived_from<__iter_category_t<iterator_t<V>>, bidirectional_iterator_tag>, bidirectional_iterator_tag,
+        conditional_t<derived_from<__iter_category_t<iterator_t<V>>, forward_iterator_tag>, forward_iterator_tag, __iter_category_t<iterator_t<V>>>>;
+};
 // https://en.cppreference.com/w/cpp/ranges/filter_view
 template<class V, class Pred>
 class filter_view : public view_interface<filter_view<V, Pred>> {
-    V base_;
-    Pred pred_;
+    V base_ = V();
+    [[no_unique_address]] Pred pred_;
+    class sentinel;
 public:
     // https://en.cppreference.com/w/cpp/ranges/filter_view/iterator
-    class iterator {
-        iterator_t<V> current_;
-        filter_view* parent_;
+    class iterator : public __filter_category<V> {
+        iterator_t<V> current_ = iterator_t<V>();
+        filter_view* parent_ = nullptr;
+        friend sentinel;
     public:
-        using iterator_concept = forward_iterator_tag;
-        using iterator_category = forward_iterator_tag;
+        using iterator_concept = conditional_t<bidirectional_range<V>, bidirectional_iterator_tag,
+            conditional_t<forward_range<V>, forward_iterator_tag, input_iterator_tag>>;
         using value_type = range_value_t<V>;
         using difference_type = range_difference_t<V>;
-        iterator() = default;
-        constexpr iterator(filter_view& parent, iterator_t<V> current) : current_(current), parent_(&parent) {}
+        iterator() requires default_initializable<iterator_t<V>> = default;
+        constexpr iterator(filter_view& parent, iterator_t<V> current) : current_(std::move(current)), parent_(__builtin_addressof(parent)) {}
         constexpr const iterator_t<V>& base() const& noexcept { return current_; }
-        constexpr iterator_t<V> base() && { return static_cast<iterator_t<V>&&>(current_); }
+        constexpr iterator_t<V> base() && { return std::move(current_); }
         constexpr range_reference_t<V> operator*() const { return *current_; }
-        constexpr iterator_t<V> operator->() const { return current_; }
+        constexpr iterator_t<V> operator->() const requires has_arrow<iterator_t<V>> && copyable<iterator_t<V>> { return current_; }
         constexpr iterator& operator++() {
             auto e = ranges::end(parent_->base_);
-            ++current_;
-            while (current_ != e && !parent_->pred_(*current_)) ++current_;
+            do { ++current_; } while (current_ != e && !std::invoke(parent_->pred_, *current_));
             return *this;
         }
         constexpr void operator++(int) { ++*this; }
         constexpr iterator operator++(int) requires forward_range<V> { auto t = *this; ++*this; return t; }
-        friend constexpr bool operator==(const iterator& x, const iterator& y) {
+        constexpr iterator& operator--() requires bidirectional_range<V> {
+            do { --current_; } while (!std::invoke(parent_->pred_, *current_));
+            return *this;
+        }
+        constexpr iterator operator--(int) requires bidirectional_range<V> { auto t = *this; --*this; return t; }
+        friend constexpr bool operator==(const iterator& x, const iterator& y) requires equality_comparable<iterator_t<V>> {
             return x.current_ == y.current_;
         }
+        friend constexpr range_rvalue_reference_t<V> iter_move(const iterator& i) noexcept(noexcept(ranges::iter_move(i.current_))) {
+            return ranges::iter_move(i.current_);
+        }
+        friend constexpr void iter_swap(const iterator& x, const iterator& y) noexcept(noexcept(ranges::iter_swap(x.current_, y.current_)))
+            requires indirectly_swappable<iterator_t<V>> {
+            ranges::iter_swap(x.current_, y.current_);
+        }
     };
+private:
     // https://en.cppreference.com/w/cpp/ranges/filter_view/sentinel
     class sentinel {
-        sentinel_t<V> end_;
+        sentinel_t<V> end_ = sentinel_t<V>();
     public:
         sentinel() = default;
         constexpr explicit sentinel(filter_view& parent) : end_(ranges::end(parent.base_)) {}
         constexpr sentinel_t<V> base() const { return end_; }
-        friend constexpr bool operator==(const iterator& x, const sentinel& y) {
-            return x.base() == y.end_;
-        }
+        friend constexpr bool operator==(const iterator& x, const sentinel& y) { return x.current_ == y.end_; }
     };
-    filter_view() = default;
-    constexpr filter_view(V v, Pred p) : base_(static_cast<V&&>(v)), pred_(static_cast<Pred&&>(p)) {}
-    constexpr V base() const& { return base_; }
-    constexpr V base() && { return static_cast<V&&>(base_); }
+public:
+    filter_view() requires default_initializable<V> && default_initializable<Pred> = default;
+    constexpr explicit filter_view(V v, Pred p) : base_(std::move(v)), pred_(std::move(p)) {}
+    constexpr V base() const& requires copy_constructible<V> { return base_; }
+    constexpr V base() && { return std::move(base_); }
     constexpr const Pred& pred() const { return pred_; }
     constexpr iterator begin() {
         auto it = ranges::begin(base_);
         auto e = ranges::end(base_);
-        while (it != e && !pred_(*it)) ++it;
-        return iterator(*this, it);
+        while (it != e && !std::invoke(pred_, *it)) ++it;
+        return iterator(*this, std::move(it));
     }
-    constexpr auto end() { return sentinel(*this); }
+    constexpr auto end() {
+        if constexpr (common_range<V>) return iterator(*this, ranges::end(base_));
+        else return sentinel(*this);
+    }
+};
+
+// The category of the iterators that call a function of each element
+// ([range.transform.iterator]/2): one that gives no reference has none of C++17.
+template<class C, class R>
+using __call_category_t = conditional_t<is_reference_v<R>,
+    conditional_t<derived_from<C, contiguous_iterator_tag>, random_access_iterator_tag, C>, input_iterator_tag>;
+template<class Base, class R, bool = forward_range<Base>> struct __transform_category {};
+template<class Base, class R> struct __transform_category<Base, R, true> {
+    using iterator_category = __call_category_t<__iter_category_t<iterator_t<Base>>, R>;
 };
 
 // https://en.cppreference.com/w/cpp/ranges/transform_view
 template<class V, class F>
 class transform_view : public view_interface<transform_view<V, F>> {
-    V base_;
-    F fun_;
+    V base_ = V();
+    [[no_unique_address]] F fun_;
+    template<bool Const> class sentinel;
 public:
     // https://en.cppreference.com/w/cpp/ranges/transform_view/iterator
     template<bool Const>
-    class iterator_impl {
-        using Parent = conditional_t<Const, const transform_view, transform_view>;
-        using Base = conditional_t<Const, const V, V>;
-        iterator_t<Base> current_;
-        Parent* parent_;
+    class iterator : public __transform_category<__maybe_const<Const, V>,
+                                                 invoke_result_t<__maybe_const<Const, F>&, range_reference_t<__maybe_const<Const, V>>>> {
+        using Parent = __maybe_const<Const, transform_view>;
+        using Base = __maybe_const<Const, V>;
+        iterator_t<Base> current_ = iterator_t<Base>();
+        Parent* parent_ = nullptr;
+        friend iterator<!Const>;
+        template<bool> friend class sentinel;
     public:
-        using iterator_concept = forward_iterator_tag;
-        using iterator_category = forward_iterator_tag;
-        using value_type = remove_cvref_t<invoke_result_t<F&, range_reference_t<Base>>>;
+        using iterator_concept = __range_concept_t<Base>;
+        using value_type = remove_cvref_t<invoke_result_t<__maybe_const<Const, F>&, range_reference_t<Base>>>;
         using difference_type = range_difference_t<Base>;
-        iterator_impl() = default;
-        constexpr iterator_impl(Parent& parent, iterator_t<Base> current) : current_(current), parent_(&parent) {}
+        iterator() requires default_initializable<iterator_t<Base>> = default;
+        constexpr iterator(Parent& parent, iterator_t<Base> current) : current_(std::move(current)), parent_(__builtin_addressof(parent)) {}
+        constexpr iterator(iterator<!Const> i) requires Const && convertible_to<iterator_t<V>, iterator_t<Base>>
+            : current_(std::move(i.current_)), parent_(i.parent_) {}
         constexpr const iterator_t<Base>& base() const& noexcept { return current_; }
-        constexpr iterator_t<Base> base() && { return static_cast<iterator_t<Base>&&>(current_); }
-        constexpr decltype(auto) operator*() const { return parent_->fun_(*current_); }
-        constexpr iterator_impl& operator++() { ++current_; return *this; }
-        constexpr void operator++(int) { ++*this; }
-        constexpr iterator_impl operator++(int) requires forward_range<Base> { auto t = *this; ++*this; return t; }
-        friend constexpr bool operator==(const iterator_impl&, const iterator_impl&) = default;
+        constexpr iterator_t<Base> base() && { return std::move(current_); }
+        constexpr decltype(auto) operator*() const noexcept(noexcept(std::invoke(parent_->fun_, *current_))) {
+            return std::invoke(parent_->fun_, *current_);
+        }
+        constexpr iterator& operator++() { ++current_; return *this; }
+        constexpr void operator++(int) { ++current_; }
+        constexpr iterator operator++(int) requires forward_range<Base> { auto t = *this; ++*this; return t; }
+        constexpr iterator& operator--() requires bidirectional_range<Base> { --current_; return *this; }
+        constexpr iterator operator--(int) requires bidirectional_range<Base> { auto t = *this; --*this; return t; }
+        constexpr iterator& operator+=(difference_type n) requires random_access_range<Base> { current_ += n; return *this; }
+        constexpr iterator& operator-=(difference_type n) requires random_access_range<Base> { current_ -= n; return *this; }
+        constexpr decltype(auto) operator[](difference_type n) const requires random_access_range<Base> {
+            return std::invoke(parent_->fun_, current_[n]);
+        }
+        friend constexpr bool operator==(const iterator& x, const iterator& y) requires equality_comparable<iterator_t<Base>> { return x.current_ == y.current_; }
+        friend constexpr bool operator<(const iterator& x, const iterator& y) requires random_access_range<Base> { return x.current_ < y.current_; }
+        friend constexpr bool operator>(const iterator& x, const iterator& y) requires random_access_range<Base> { return y < x; }
+        friend constexpr bool operator<=(const iterator& x, const iterator& y) requires random_access_range<Base> { return !(y < x); }
+        friend constexpr bool operator>=(const iterator& x, const iterator& y) requires random_access_range<Base> { return !(x < y); }
+        friend constexpr auto operator<=>(const iterator& x, const iterator& y)
+            requires random_access_range<Base> && three_way_comparable<iterator_t<Base>> { return x.current_ <=> y.current_; }
+        friend constexpr iterator operator+(iterator i, difference_type n) requires random_access_range<Base> { return iterator(*i.parent_, i.current_ + n); }
+        friend constexpr iterator operator+(difference_type n, iterator i) requires random_access_range<Base> { return iterator(*i.parent_, i.current_ + n); }
+        friend constexpr iterator operator-(iterator i, difference_type n) requires random_access_range<Base> { return iterator(*i.parent_, i.current_ - n); }
+        friend constexpr difference_type operator-(const iterator& x, const iterator& y)
+            requires sized_sentinel_for<iterator_t<Base>, iterator_t<Base>> { return x.current_ - y.current_; }
     };
-    using iterator = iterator_impl<false>;
-    using const_iterator = iterator_impl<true>;
-
-    transform_view() = default;
-    constexpr transform_view(V v, F f) : base_(static_cast<V&&>(v)), fun_(static_cast<F&&>(f)) {}
-    constexpr V base() const& { return base_; }
-    constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr iterator begin() { return iterator(*this, ranges::begin(base_)); }
-    constexpr const_iterator begin() const { return const_iterator(*this, ranges::begin(base_)); }
-    constexpr iterator end() { return iterator(*this, ranges::end(base_)); }
-    constexpr const_iterator end() const { return const_iterator(*this, ranges::end(base_)); }
+private:
+    // https://en.cppreference.com/w/cpp/ranges/transform_view/sentinel
+    template<bool Const>
+    class sentinel {
+        using Base = __maybe_const<Const, V>;
+        sentinel_t<Base> end_ = sentinel_t<Base>();
+        friend sentinel<!Const>;
+        template<bool C> static constexpr const iterator_t<__maybe_const<C, V>>& __current(const iterator<C>& i) { return i.current_; }
+    public:
+        sentinel() = default;
+        constexpr explicit sentinel(sentinel_t<Base> end) : end_(std::move(end)) {}
+        constexpr sentinel(sentinel<!Const> i) requires Const && convertible_to<sentinel_t<V>, sentinel_t<Base>> : end_(std::move(i.end_)) {}
+        constexpr sentinel_t<Base> base() const { return end_; }
+        template<bool C> requires sentinel_for<sentinel_t<Base>, iterator_t<__maybe_const<C, V>>>
+        friend constexpr bool operator==(const iterator<C>& x, const sentinel& y) { return __current(x) == y.end_; }
+        template<bool C> requires sized_sentinel_for<sentinel_t<Base>, iterator_t<__maybe_const<C, V>>>
+        friend constexpr range_difference_t<__maybe_const<C, V>> operator-(const iterator<C>& x, const sentinel& y) { return __current(x) - y.end_; }
+        template<bool C> requires sized_sentinel_for<sentinel_t<Base>, iterator_t<__maybe_const<C, V>>>
+        friend constexpr range_difference_t<__maybe_const<C, V>> operator-(const sentinel& y, const iterator<C>& x) { return y.end_ - __current(x); }
+    };
+public:
+    transform_view() requires default_initializable<V> && default_initializable<F> = default;
+    constexpr explicit transform_view(V v, F f) : base_(std::move(v)), fun_(std::move(f)) {}
+    constexpr V base() const& requires copy_constructible<V> { return base_; }
+    constexpr V base() && { return std::move(base_); }
+    constexpr iterator<false> begin() { return iterator<false>(*this, ranges::begin(base_)); }
+    constexpr iterator<true> begin() const requires range<const V> && regular_invocable<const F&, range_reference_t<const V>> {
+        return iterator<true>(*this, ranges::begin(base_));
+    }
+    constexpr auto end() {
+        if constexpr (common_range<V>) return iterator<false>(*this, ranges::end(base_));
+        else return sentinel<false>(ranges::end(base_));
+    }
+    constexpr auto end() const requires range<const V> && regular_invocable<const F&, range_reference_t<const V>> {
+        if constexpr (common_range<const V>) return iterator<true>(*this, ranges::end(base_));
+        else return sentinel<true>(ranges::end(base_));
+    }
     constexpr auto size() requires sized_range<V> { return ranges::size(base_); }
     constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); }
 };
 
+template<class T> constexpr T __least(T a, T b) { return b < a ? b : a; }
 // https://en.cppreference.com/w/cpp/ranges/take_view
 template<class V>
 class take_view : public view_interface<take_view<V>> {
-    V base_;
-    range_difference_t<V> count_;
-public:
+    V base_ = V();
+    range_difference_t<V> count_ = 0;
     // https://en.cppreference.com/w/cpp/ranges/take_view/sentinel
     template<bool Const>
     class sentinel {
-        using Base = conditional_t<Const, const V, V>;
-        sentinel_t<Base> end_;
+        using Base = __maybe_const<Const, V>;
+        template<bool C> using __counted = counted_iterator<iterator_t<__maybe_const<C, V>>>;
+        sentinel_t<Base> end_ = sentinel_t<Base>();
+        friend sentinel<!Const>;
     public:
         sentinel() = default;
-        constexpr explicit sentinel(sentinel_t<Base> end) : end_(end) {}
+        constexpr explicit sentinel(sentinel_t<Base> end) : end_(std::move(end)) {}
+        constexpr sentinel(sentinel<!Const> s) requires Const && convertible_to<sentinel_t<V>, sentinel_t<Base>> : end_(std::move(s.end_)) {}
         constexpr sentinel_t<Base> base() const { return end_; }
-        template<bool OtherConst> friend constexpr bool operator==(const counted_iterator<iterator_t<conditional_t<OtherConst, const V, V>>>&, const sentinel&) { throw 0; }
+        friend constexpr bool operator==(const __counted<Const>& x, const sentinel& y) { return x.count() == 0 || x.base() == y.end_; }
+        template<bool C = !Const> requires sentinel_for<sentinel_t<Base>, iterator_t<__maybe_const<C, V>>>
+        friend constexpr bool operator==(const __counted<C>& x, const sentinel& y) { return x.count() == 0 || x.base() == y.end_; }
     };
-    take_view() = default;
-    constexpr take_view(V v, range_difference_t<V> n) : base_(static_cast<V&&>(v)), count_(n) {}
-    constexpr V base() const& { return base_; }
-    constexpr V base() && { return static_cast<V&&>(base_); }
-    // Simplified begin/end: for sized random-access ranges (the only
-    // shape cpplet currently exercises) we can return iterator
-    // bounds directly without a counted_iterator wrapper. CB-202:
-    // call CPOs via the fully-qualified `std::ranges::...` form
-    // since the partial-qualifier `ranges::...` lookup from a class
-    // body inside `std::ranges` triggers an interpreter
-    // uninitialised-reference fault.
-    constexpr auto begin() { return ranges::begin(base_); }
-    constexpr auto begin() const { return ranges::begin(base_); }
-    constexpr auto end() {
-        auto b = ranges::begin(base_);
-        auto e = ranges::end(base_);
-        auto avail = e - b;
-        return b + (count_ < avail ? count_ : avail);
+    template<class B, class Self> static constexpr auto __begin(Self& self) {
+        if constexpr (sized_range<B>) {
+            if constexpr (random_access_range<B>) return ranges::begin(self.base_);
+            else {
+                auto sz = range_difference_t<B>(self.size());
+                return counted_iterator(ranges::begin(self.base_), sz);
+            }
+        } else if constexpr (sized_sentinel_for<sentinel_t<B>, iterator_t<B>>) {
+            auto it = ranges::begin(self.base_);
+            auto sz = ranges::__least<range_difference_t<B>>(self.count_, ranges::end(self.base_) - it);
+            return counted_iterator(std::move(it), sz);
+        } else return counted_iterator(ranges::begin(self.base_), range_difference_t<B>(self.count_));
     }
-    constexpr auto end() const {
-        auto b = ranges::begin(base_);
-        auto e = ranges::end(base_);
-        auto avail = e - b;
-        return b + (count_ < avail ? count_ : avail);
+    template<class B, bool Const, class Self> static constexpr auto __end(Self& self) {
+        if constexpr (sized_range<B>) {
+            if constexpr (random_access_range<B>) return ranges::begin(self.base_) + range_difference_t<B>(self.size());
+            else return default_sentinel;
+        } else if constexpr (sized_sentinel_for<sentinel_t<B>, iterator_t<B>>) return default_sentinel;
+        else return sentinel<Const>(ranges::end(self.base_));
     }
-    constexpr auto size() requires sized_range<V> {
-        auto s = ranges::size(base_);
-        return count_ < (range_difference_t<V>)s ? (range_difference_t<V>)count_ : (range_difference_t<V>)s;
+    template<class N> constexpr auto __size(N n) const {
+        auto c = static_cast<N>(count_);
+        return n < c ? n : c;
     }
-    constexpr auto size() const requires sized_range<const V> {
-        auto s = ranges::size(base_);
-        return count_ < (range_difference_t<V>)s ? (range_difference_t<V>)count_ : (range_difference_t<V>)s;
-    }
+public:
+    take_view() requires default_initializable<V> = default;
+    constexpr explicit take_view(V v, range_difference_t<V> n) : base_(std::move(v)), count_(n) {}
+    constexpr V base() const& requires copy_constructible<V> { return base_; }
+    constexpr V base() && { return std::move(base_); }
+    constexpr auto begin() requires (!simple_view<V>) { return __begin<V>(*this); }
+    constexpr auto begin() const requires range<const V> { return __begin<const V>(*this); }
+    constexpr auto end() requires (!simple_view<V>) { return __end<V, false>(*this); }
+    constexpr auto end() const requires range<const V> { return __end<const V, true>(*this); }
+    constexpr auto size() requires sized_range<V> { return __size(ranges::size(base_)); }
+    constexpr auto size() const requires sized_range<const V> { return __size(ranges::size(base_)); }
 };
 
 // https://en.cppreference.com/w/cpp/ranges/take_while_view
@@ -838,17 +988,61 @@ public:
     constexpr auto begin() { return iterator(*this, ranges::begin(base_)); }
     constexpr auto end() { return sentinel(*this); }
 };
+// [range.nonprop.cache]
+template<class T>
+struct __non_propagating_cache {
+    T value = T();
+    bool known = false;
+    __non_propagating_cache() = default;
+    constexpr __non_propagating_cache(const __non_propagating_cache&) noexcept {}
+    constexpr __non_propagating_cache(__non_propagating_cache&& other) noexcept { other.known = false; }
+    constexpr __non_propagating_cache& operator=(const __non_propagating_cache& other) noexcept {
+        if (this != __builtin_addressof(other)) known = false;
+        return *this;
+    }
+    constexpr __non_propagating_cache& operator=(__non_propagating_cache&& other) noexcept {
+        known = false;
+        other.known = false;
+        return *this;
+    }
+};
 // https://en.cppreference.com/w/cpp/ranges/split_view
-template<class V, class Pattern>
+template<forward_range V, forward_range Pattern>
+    requires view<V> && view<Pattern> && indirectly_comparable<iterator_t<V>, iterator_t<Pattern>, equal_to>
 class split_view : public view_interface<split_view<V, Pattern>> {
-    V base_;
-    Pattern pattern_;
+    V base_ = V();
+    Pattern pattern_ = Pattern();
+    // begin() has to be amortized constant ([range.range]): the first separator is looked for once.
+    // A copy of the view looks for its own.
+    __non_propagating_cache<subrange<iterator_t<V>>> first_;
+    // [range.split.view]/5: the first separator at or after `it`. The search is that of
+    // `ranges::search`, written out here because <algorithm> includes this header.
+    constexpr subrange<iterator_t<V>> find_next(iterator_t<V> it) {
+        auto last = ranges::end(base_);
+        for (;; ++it) {
+            auto b = it;
+            auto p = ranges::begin(pattern_);
+            for (;; ++b, ++p) {
+                if (p == ranges::end(pattern_)) {
+                    // An empty separator divides after every element.
+                    if (it != last && b == it) { ++it; b = it; }
+                    return {it, b};
+                }
+                if (b == last) {
+                    while (it != last) ++it;
+                    return {it, it};
+                }
+                if (!(*b == *p)) break;
+            }
+        }
+    }
 public:
     // https://en.cppreference.com/w/cpp/ranges/split_view/iterator
     class iterator {
+        friend class split_view;
         split_view* parent_ = nullptr;
-        iterator_t<V> current_{};
-        subrange<iterator_t<V>> next_{};
+        iterator_t<V> cur_ = iterator_t<V>();
+        subrange<iterator_t<V>> next_ = subrange<iterator_t<V>>();
         bool trailing_empty_ = false;
     public:
         using iterator_concept = forward_iterator_tag;
@@ -856,29 +1050,58 @@ public:
         using value_type = subrange<iterator_t<V>>;
         using difference_type = range_difference_t<V>;
         iterator() = default;
-        constexpr iterator(split_view& parent, iterator_t<V> current, subrange<iterator_t<V>> next) : parent_(&parent), current_(current), next_(next) {}
-        constexpr iterator_t<V> base() const { return current_; }
-        constexpr value_type operator*() const { return {current_, next_.begin()}; }
-        constexpr iterator& operator++() { throw 0; }
+        constexpr iterator(split_view& parent, iterator_t<V> current, subrange<iterator_t<V>> next)
+            : parent_(&parent), cur_(static_cast<iterator_t<V>&&>(current)), next_(static_cast<subrange<iterator_t<V>>&&>(next)) {}
+        constexpr iterator_t<V> base() const { return cur_; }
+        constexpr value_type operator*() const { return {cur_, next_.begin()}; }
+        constexpr iterator& operator++() {
+            cur_ = next_.begin();
+            if (cur_ != ranges::end(parent_->base_)) {
+                cur_ = next_.end();
+                if (cur_ == ranges::end(parent_->base_)) {
+                    trailing_empty_ = true;
+                    next_ = {cur_, cur_};
+                } else {
+                    next_ = parent_->find_next(cur_);
+                }
+            } else {
+                trailing_empty_ = false;
+            }
+            return *this;
+        }
         constexpr iterator operator++(int) { auto t = *this; ++*this; return t; }
-        friend constexpr bool operator==(const iterator&, const iterator&) { throw 0; }
+        friend constexpr bool operator==(const iterator& x, const iterator& y) {
+            return x.cur_ == y.cur_ && x.trailing_empty_ == y.trailing_empty_;
+        }
     };
     // https://en.cppreference.com/w/cpp/ranges/split_view/sentinel
     class sentinel {
-        sentinel_t<V> end_{};
+        sentinel_t<V> end_ = sentinel_t<V>();
+        constexpr bool reached_by(const iterator& x) const { return x.cur_ == end_ && !x.trailing_empty_; }
     public:
         sentinel() = default;
         constexpr explicit sentinel(split_view& parent) : end_(ranges::end(parent.base_)) {}
-        friend constexpr bool operator==(const iterator&, const sentinel&) { throw 0; }
+        friend constexpr bool operator==(const iterator& x, const sentinel& y) { return y.reached_by(x); }
     };
-    split_view() = default;
-    constexpr split_view(V v, Pattern p) : base_(static_cast<V&&>(v)), pattern_(static_cast<Pattern&&>(p)) {}
-    template<class R> constexpr split_view(R&& r, range_value_t<R>) { throw 0; }
-    constexpr V base() const& { return base_; }
+    split_view() requires default_initializable<V> && default_initializable<Pattern> = default;
+    constexpr explicit split_view(V v, Pattern p) : base_(static_cast<V&&>(v)), pattern_(static_cast<Pattern&&>(p)) {}
+    template<forward_range R>
+        requires constructible_from<V, views::all_t<R>> && constructible_from<Pattern, single_view<range_value_t<R>>>
+    constexpr explicit split_view(R&& r, range_value_t<R> e)
+        : base_(views::all(static_cast<R&&>(r))), pattern_(views::single(static_cast<range_value_t<R>&&>(e))) {}
+    constexpr V base() const& requires copy_constructible<V> { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr iterator begin() { throw 0; }
-    constexpr auto end() { throw 0; }
+    constexpr iterator begin() {
+        if (!first_.known) { first_.value = find_next(ranges::begin(base_)); first_.known = true; }
+        return {*this, ranges::begin(base_), first_.value};
+    }
+    constexpr auto end() {
+        if constexpr (common_range<V>) return iterator{*this, ranges::end(base_), {}};
+        else return sentinel{*this};
+    }
 };
+template<class R, class P> split_view(R&&, P&&) -> split_view<views::all_t<R>, views::all_t<P>>;
+template<forward_range R> split_view(R&&, range_value_t<R>) -> split_view<views::all_t<R>, single_view<range_value_t<R>>>;
 
 // https://en.cppreference.com/w/cpp/ranges/elements_view
 template<class V, size_t N>
@@ -1878,14 +2101,6 @@ basic_istream_view<Val, CharT, Traits> istream_view(basic_istream<CharT, Traits>
 
 #undef _STD_DEFINE_TRIVIAL_VIEW
 
-// CB-211: forward declaration so the CRTP-derived `__*_fn`
-// structs below can resolve their `range_adaptor_closure<…>`
-// base at scope-build time. The full definition lives further
-// down (after the `__*_fn` types and the view-alias namespace)
-// because it depends on `range<R>` which itself sits in the
-// concepts block above this point.
-template<class D> class range_adaptor_closure;
-
 namespace views {
 
 // https://en.cppreference.com/w/cpp/ranges/range_adaptor_closure
@@ -1902,14 +2117,6 @@ public:
     template<class R> constexpr auto operator()(R&&) const { throw 0; }
     template<class R> constexpr auto operator()(R&&) && { throw 0; }
 };
-
-// https://en.cppreference.com/w/cpp/ranges/all_view
-struct __all_fn : range_adaptor_closure<__all_fn> {
-    template<class R> constexpr auto operator()(R&& r) const {
-        return ref_view<remove_cvref_t<R>>(static_cast<R&&>(r));
-    }
-};
-inline constexpr __all_fn all{};
 
 // dummy old lambda kept for back-compat with views::all type aliases above
 inline constexpr auto __all_legacy = [](auto&& r) { throw 0; };
@@ -1929,7 +2136,7 @@ struct __filter_closure : range_adaptor_closure<__filter_closure<Pred>> {
     Pred pred_;
     constexpr explicit __filter_closure(Pred p) : pred_(static_cast<Pred&&>(p)) {}
     template<class R> constexpr auto operator()(R&& r) const {
-        return filter_view<remove_cvref_t<R>, Pred>(static_cast<R&&>(r), pred_);
+        return filter_view<all_t<R>, Pred>(views::all(static_cast<R&&>(r)), pred_);
     }
 };
 struct __filter_fn {
@@ -1939,7 +2146,7 @@ struct __filter_fn {
     }
     template<class R, class Pred>
     constexpr auto operator()(R&& r, Pred pred) const {
-        return filter_view<remove_cvref_t<R>, Pred>(static_cast<R&&>(r), pred);
+        return filter_view<all_t<R>, Pred>(views::all(static_cast<R&&>(r)), pred);
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/transform_view
@@ -1948,7 +2155,7 @@ struct __transform_closure : range_adaptor_closure<__transform_closure<F>> {
     F f_;
     constexpr explicit __transform_closure(F f) : f_(static_cast<F&&>(f)) {}
     template<class R> constexpr auto operator()(R&& r) const {
-        return transform_view<remove_cvref_t<R>, F>(static_cast<R&&>(r), f_);
+        return transform_view<all_t<R>, F>(views::all(static_cast<R&&>(r)), f_);
     }
 };
 struct __transform_fn {
@@ -1958,7 +2165,7 @@ struct __transform_fn {
     }
     template<class R, class F>
     constexpr auto operator()(R&& r, F f) const {
-        return transform_view<remove_cvref_t<R>, F>(static_cast<R&&>(r), f);
+        return transform_view<all_t<R>, F>(views::all(static_cast<R&&>(r)), f);
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/take_view
@@ -1967,7 +2174,7 @@ struct __take_closure : range_adaptor_closure<__take_closure<D>> {
     D count_;
     constexpr explicit __take_closure(D c) : count_(c) {}
     template<class R> constexpr auto operator()(R&& r) const {
-        return take_view<remove_cvref_t<R>>(static_cast<R&&>(r), count_);
+        return take_view<all_t<R>>(views::all(static_cast<R&&>(r)), count_);
     }
 };
 struct __take_fn {
@@ -1977,7 +2184,7 @@ struct __take_fn {
     }
     template<class R, class D>
     constexpr auto operator()(R&& r, D count) const {
-        return take_view<remove_cvref_t<R>>(static_cast<R&&>(r), count);
+        return take_view<all_t<R>>(views::all(static_cast<R&&>(r)), count);
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/take_while_view
@@ -1986,7 +2193,7 @@ struct __take_while_closure : range_adaptor_closure<__take_while_closure<Pred>> 
     Pred pred_;
     constexpr explicit __take_while_closure(Pred p) : pred_(static_cast<Pred&&>(p)) {}
     template<class R> constexpr auto operator()(R&& r) const {
-        return take_while_view<remove_cvref_t<R>, Pred>(static_cast<R&&>(r), pred_);
+        return take_while_view<all_t<R>, Pred>(views::all(static_cast<R&&>(r)), pred_);
     }
 };
 struct __take_while_fn {
@@ -1996,7 +2203,7 @@ struct __take_while_fn {
     }
     template<class R, class Pred>
     constexpr auto operator()(R&& r, Pred pred) const {
-        return take_while_view<remove_cvref_t<R>, Pred>(static_cast<R&&>(r), pred);
+        return take_while_view<all_t<R>, Pred>(views::all(static_cast<R&&>(r)), pred);
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/drop_view
@@ -2005,7 +2212,7 @@ struct __drop_closure : range_adaptor_closure<__drop_closure<D>> {
     D count_;
     constexpr explicit __drop_closure(D c) : count_(c) {}
     template<class R> constexpr auto operator()(R&& r) const {
-        return drop_view<remove_cvref_t<R>>(static_cast<R&&>(r), count_);
+        return drop_view<all_t<R>>(views::all(static_cast<R&&>(r)), count_);
     }
 };
 struct __drop_fn {
@@ -2015,7 +2222,7 @@ struct __drop_fn {
     }
     template<class R, class D>
     constexpr auto operator()(R&& r, D count) const {
-        return drop_view<remove_cvref_t<R>>(static_cast<R&&>(r), count);
+        return drop_view<all_t<R>>(views::all(static_cast<R&&>(r)), count);
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/drop_while_view
@@ -2024,7 +2231,7 @@ struct __drop_while_closure : range_adaptor_closure<__drop_while_closure<Pred>> 
     Pred pred_;
     constexpr explicit __drop_while_closure(Pred p) : pred_(static_cast<Pred&&>(p)) {}
     template<class R> constexpr auto operator()(R&& r) const {
-        return drop_while_view<remove_cvref_t<R>, Pred>(static_cast<R&&>(r), pred_);
+        return drop_while_view<all_t<R>, Pred>(views::all(static_cast<R&&>(r)), pred_);
     }
 };
 struct __drop_while_fn {
@@ -2034,7 +2241,7 @@ struct __drop_while_fn {
     }
     template<class R, class Pred>
     constexpr auto operator()(R&& r, Pred pred) const {
-        return drop_while_view<remove_cvref_t<R>, Pred>(static_cast<R&&>(r), pred);
+        return drop_while_view<all_t<R>, Pred>(views::all(static_cast<R&&>(r)), pred);
     }
 };
 struct __join_fn : range_adaptor_closure<__join_fn> {
@@ -2044,9 +2251,19 @@ struct __join_with_fn {
     template<class P> constexpr auto operator()(P pattern) const { throw 0; }
     template<class R, class P> constexpr auto operator()(R&& r, P pattern) const { throw 0; }
 };
+template<class P>
+struct __split_closure : range_adaptor_closure<__split_closure<P>> {
+    P pattern_;
+    constexpr explicit __split_closure(P p) : pattern_(static_cast<P&&>(p)) {}
+    template<class R> constexpr auto operator()(R&& r) const { return split_view(static_cast<R&&>(r), pattern_); }
+};
 struct __split_fn {
-    template<class P> constexpr auto operator()(P pattern) const { throw 0; }
-    template<class R, class P> constexpr auto operator()(R&& r, P pattern) const { throw 0; }
+    template<class P> constexpr auto operator()(P&& pattern) const {
+        return __split_closure<decay_t<P>>(static_cast<P&&>(pattern));
+    }
+    template<class R, class P> constexpr auto operator()(R&& r, P&& pattern) const {
+        return split_view(static_cast<R&&>(r), static_cast<P&&>(pattern));
+    }
 };
 struct __lazy_split_fn {
     template<class P> constexpr auto operator()(P pattern) const { throw 0; }
@@ -2054,22 +2271,23 @@ struct __lazy_split_fn {
 };
 struct __common_fn : range_adaptor_closure<__common_fn> {
     template<class R> constexpr auto operator()(R&& r) const {
-        return common_view<remove_cvref_t<R>>(static_cast<R&&>(r));
+        if constexpr (common_range<all_t<R>>) return views::all(static_cast<R&&>(r));
+        else return common_view<all_t<R>>(views::all(static_cast<R&&>(r)));
     }
 };
 struct __reverse_fn : range_adaptor_closure<__reverse_fn> {
     template<class R> constexpr auto operator()(R&& r) const {
-        return reverse_view<remove_cvref_t<R>>(static_cast<R&&>(r));
+        return reverse_view<all_t<R>>(views::all(static_cast<R&&>(r)));
     }
 };
 struct __as_const_fn : range_adaptor_closure<__as_const_fn> {
     template<class R> constexpr auto operator()(R&& r) const {
-        return as_const_view<remove_cvref_t<R>>(static_cast<R&&>(r));
+        return as_const_view<all_t<R>>(views::all(static_cast<R&&>(r)));
     }
 };
 struct __as_rvalue_fn : range_adaptor_closure<__as_rvalue_fn> {
     template<class R> constexpr auto operator()(R&& r) const {
-        return as_rvalue_view<remove_cvref_t<R>>(static_cast<R&&>(r));
+        return as_rvalue_view<all_t<R>>(views::all(static_cast<R&&>(r)));
     }
 };
 struct __enumerate_fn : range_adaptor_closure<__enumerate_fn> {
@@ -2078,17 +2296,17 @@ struct __enumerate_fn : range_adaptor_closure<__enumerate_fn> {
 template<size_t N>
 struct __elements_fn : range_adaptor_closure<__elements_fn<N>> {
     template<class R> constexpr auto operator()(R&& r) const {
-        return elements_view<remove_cvref_t<R>, N>(static_cast<R&&>(r));
+        return elements_view<all_t<R>, N>(views::all(static_cast<R&&>(r)));
     }
 };
 struct __keys_fn : range_adaptor_closure<__keys_fn> {
     template<class R> constexpr auto operator()(R&& r) const {
-        return elements_view<remove_cvref_t<R>, 0>(static_cast<R&&>(r));
+        return elements_view<all_t<R>, 0>(views::all(static_cast<R&&>(r)));
     }
 };
 struct __values_fn : range_adaptor_closure<__values_fn> {
     template<class R> constexpr auto operator()(R&& r) const {
-        return elements_view<remove_cvref_t<R>, 1>(static_cast<R&&>(r));
+        return elements_view<all_t<R>, 1>(views::all(static_cast<R&&>(r)));
     }
 };
 struct __zip_fn {
@@ -2130,11 +2348,6 @@ struct __counted_fn {
         return subrange<I>(i, i + n);
     }
 };
-struct __single_fn {
-    template<class T> constexpr auto operator()(T&& t) const {
-        return single_view<remove_cvref_t<T>>(static_cast<T&&>(t));
-    }
-};
 struct __iota_fn {
     template<class W> constexpr auto operator()(W w) const {
         return iota_view<W>(w);
@@ -2157,8 +2370,6 @@ struct __istream_fn {
 };
 // https://en.cppreference.com/w/cpp/ranges/empty_view
 template<class T> inline constexpr empty_view<T> empty{};
-// https://en.cppreference.com/w/cpp/ranges/single_view
-inline constexpr __single_fn single{};
 // https://en.cppreference.com/w/cpp/ranges/iota_view
 inline constexpr __iota_fn iota{};
 // https://en.cppreference.com/w/cpp/ranges/repeat_view
@@ -2186,7 +2397,7 @@ inline constexpr auto join = []() { throw 0; };
 // https://en.cppreference.com/w/cpp/ranges/join_with_view
 inline constexpr auto join_with = [](auto p) { throw 0; };
 // https://en.cppreference.com/w/cpp/ranges/split_view
-inline constexpr auto split = [](auto p) { throw 0; };
+inline constexpr __split_fn split{};
 // https://en.cppreference.com/w/cpp/ranges/lazy_split_view
 inline constexpr auto lazy_split = [](auto p) { throw 0; };
 // https://en.cppreference.com/w/cpp/ranges/common_view
@@ -2227,10 +2438,21 @@ inline constexpr __as_rvalue_fn as_rvalue{};
 inline constexpr auto istream = [](auto& s) { throw 0; };
 }
 
+// [range.adaptors]: the view of a range that is not one is made by `views::all`.
+template<class R, class Pred> filter_view(R&&, Pred) -> filter_view<views::all_t<R>, Pred>;
+template<class R, class F> transform_view(R&&, F) -> transform_view<views::all_t<R>, F>;
+template<class R> take_view(R&&, range_difference_t<R>) -> take_view<views::all_t<R>>;
+template<class R, class Pred> take_while_view(R&&, Pred) -> take_while_view<views::all_t<R>, Pred>;
+template<class R> drop_view(R&&, range_difference_t<R>) -> drop_view<views::all_t<R>>;
+template<class R, class Pred> drop_while_view(R&&, Pred) -> drop_while_view<views::all_t<R>, Pred>;
+template<class R> common_view(R&&) -> common_view<views::all_t<R>>;
+template<class R> reverse_view(R&&) -> reverse_view<views::all_t<R>>;
+template<class R> as_const_view(R&&) -> as_const_view<views::all_t<R>>;
+template<class R> as_rvalue_view(R&&) -> as_rvalue_view<views::all_t<R>>;
+
 // View type aliases (views::all_t<R>, views::keys_t<R>, etc.)
 namespace views {
 // https://en.cppreference.com/w/cpp/ranges/all_view
-template<class R> using all_t = decltype(views::all(declval<R>()));
 template<class R> using join_t = decltype(declval<R>() | views::join);
 template<class R> using common_t = decltype(declval<R>() | views::common);
 template<class R> using reverse_t = decltype(declval<R>() | views::reverse);
@@ -2251,32 +2473,6 @@ template<class R> using enumerate_t = decltype(declval<R>() | views::enumerate);
 // names into ranges explicitly — narrower than the old std-wide
 // leak.
 using namespace views;
-
-// https://en.cppreference.com/w/cpp/ranges/range_adaptor_closure
-// CRTP base class for range adaptor closure objects. Derived types
-// must implement `operator()(R&&)` for a single range argument.
-// Provides the pipe operator `R | closure` and closure-composition
-// `closure1 | closure2`.
-template<class D>
-class range_adaptor_closure {
-public:
-    // Pipe: R | closure  =>  closure(R)
-    template<class R>
-        requires (range<R>)
-    friend constexpr auto operator|(R&& r, const D& closure) {
-        return closure(static_cast<R&&>(r));
-    }
-    template<class R>
-        requires (range<R>)
-    friend constexpr auto operator|(R&& r, D&& closure) {
-        return static_cast<D&&>(closure)(static_cast<R&&>(r));
-    }
-
-    // Composition: closure1 | closure2  =>  new closure that applies closure1 then closure2
-    template<class E>
-        requires (different_from<E, range_adaptor_closure>)
-    friend constexpr auto operator|(const D& lhs, const E& rhs) { throw 0; }
-};
 
 // https://en.cppreference.com/w/cpp/ranges#Range_adaptors (pipe
 // operator). The range-side pipe (`R | closure`) and closure
