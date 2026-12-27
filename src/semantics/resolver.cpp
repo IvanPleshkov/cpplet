@@ -3258,6 +3258,9 @@ bool names_member_variable_template(const Node& n, const SymbolTable& st) {
 void mark_dependent_names_in_registry_tail(SymbolTable& st,
                                            InstanceRegistry& registry,
                                            std::size_t from) {
+    // This writes into the bodies of instances only: the declarations of the program are the same from the first
+    // to the last. Each alias or specialization that a name goes through asked for a fresh collection of them.
+    const semantics::FoldMapWindow fold_maps(st, "mark_dependent_names_in_registry_tail");
     // Iterate by index rather than range-for so we still cover any
     // instance entries appended during the walk (none today, but
     // future passes that lazily materialise from the resolver
