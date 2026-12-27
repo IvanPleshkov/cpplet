@@ -126,10 +126,20 @@ template<class T> constexpr reference_wrapper<T> ref(reference_wrapper<T> t) noe
 template<class T> constexpr reference_wrapper<const T> cref(reference_wrapper<T> t) noexcept { return cref(t.get()); }
 
 // https://en.cppreference.com/w/cpp/utility/hash
-template<class T> class hash {
-public:
-    size_t operator()(const T& key) const noexcept { throw 0; }
+// [unord.hash]: an enumeration has the hash of its value; for a type without a hash the specialization is disabled.
+template<class T> struct hash;
+template<class T, bool = __is_enum(T)> struct __hash_of_value {
+    __hash_of_value() = delete;
+    __hash_of_value(const __hash_of_value&) = delete;
+    __hash_of_value& operator=(const __hash_of_value&) = delete;
 };
+template<class T> struct __hash_of_value<T, true> {
+    size_t operator()(T v) const noexcept {
+        using U = underlying_type_t<T>;
+        return hash<U>()(static_cast<U>(v));
+    }
+};
+template<class T> struct hash : __hash_of_value<T> {};
 template<> struct hash<bool> { size_t operator()(bool v) const noexcept { return v; } };
 template<> struct hash<char> { size_t operator()(char v) const noexcept { return v; } };
 template<> struct hash<signed char> { size_t operator()(signed char v) const noexcept { return v; } };

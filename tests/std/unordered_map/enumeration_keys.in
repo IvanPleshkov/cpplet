@@ -1,0 +1,41 @@
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+enum class Color { Red, Green, Blue };
+enum Level : unsigned char { low = 1, high = 200 };
+namespace app { enum class Op : long long { add = 1, big = 1LL << 40 }; }
+struct Shape { enum class Kind { circle, square }; Kind kind; };
+struct P { int x, y; bool operator==(const P&) const = default; };
+template<> struct std::hash<P> { std::size_t operator()(const P& p) const noexcept { return p.x * 31 + p.y; } };
+enum class Own { a, b };
+template<> struct std::hash<Own> { std::size_t operator()(Own) const noexcept { return 7; } };
+struct NoHash { int v; bool operator==(const NoHash&) const = default; };
+struct ByHand { std::size_t operator()(const NoHash& n) const { return n.v; } };
+int main() {
+    std::unordered_map<Color, int> m;
+    m[Color::Red] = 3;
+    m[Color::Blue] += 4;
+    ++m[Color::Blue];
+    if (m.size() != 2 || m.at(Color::Red) != 3 || m[Color::Blue] != 5) return 50;
+    std::unordered_map<Color, std::string> names{{Color::Red, "red"}, {Color::Green, "green"}};
+    if (names.at(Color::Green) != "green" || names.count(Color::Blue)) return 51;
+    std::unordered_set<Level> s{low, high, low};
+    if (s.size() != 2 || !s.contains(high)) return 52;
+    std::unordered_set<app::Op> ops;
+    ops.insert(app::Op::big);
+    if (!ops.count(app::Op::big) || ops.count(app::Op::add)) return 53;
+    std::unordered_map<Shape::Kind, int> k{{Shape::Kind::square, 4}};
+    if (k[Shape::Kind::square] != 4) return 54;
+    if (std::hash<Color>{}(Color::Blue) != std::hash<int>()(2)) return 55;
+    if (std::hash<Own>()(Own::a) != 7) return 56;
+    std::unordered_set<P> ps{{1, 2}, {1, 2}};
+    if (ps.size() != 1) return 57;
+    std::unordered_map<NoHash, int, ByHand> nh;
+    nh[NoHash{3}] = 1;
+    if (nh.size() != 1) return 58;
+    static_assert(std::is_default_constructible_v<std::hash<Color>>);
+    static_assert(!std::is_default_constructible_v<std::hash<NoHash>>);
+    static_assert(!std::is_copy_constructible_v<std::hash<NoHash>>);
+    static_assert(noexcept(std::hash<Color>()(Color::Red)));
+    return 42;
+}
