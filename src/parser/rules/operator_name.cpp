@@ -284,7 +284,7 @@ public:
                 || (tail && (tail->kind == NodeKind::ParenGroup
                           || tail->kind == NodeKind::ParenExpr
                           || is_punct(tail, PunctuatorId::LeftParen))
-                && explicit_call_pin(p, i))) {
+                && (explicit_call_pin(p, i) || expression_frame_call_pin(p, i, tail)))) {
                 auto nr = fresh(NodeKind::NameRef, *kw, *peek(p, i, alive - 1));
                 nr->text = rep->keyword_id == KeywordId::New
                                ? (alive == 3 ? "operator new[]" : "operator new")
@@ -306,7 +306,7 @@ public:
             if (tail && (tail->kind == NodeKind::ParenGroup
                           || tail->kind == NodeKind::ParenExpr
                           || is_punct(tail, PunctuatorId::LeftParen))
-                && explicit_call_pin(p, i)) {
+                && (explicit_call_pin(p, i) || expression_frame_call_pin(p, i, tail))) {
                 auto nr = fresh(NodeKind::NameRef, *kw, *arg);
                 nr->text = "operator co_await";
                 const std::size_t span = raw_span(p, i, 2);

@@ -1,0 +1,40 @@
+// A call of `operator new` / `operator delete`, or of an operator function with the global qualifier, is an
+// expression behind the `:` of a conditional and behind a label too.
+#include <new>
+void* get(std::size_t n, std::size_t a) { return a > 16 ? ::operator new(n, std::align_val_t{a}) : ::operator new(n); }
+void put(void* p, std::size_t n, std::size_t a) { a > 16 ? ::operator delete(p, n, std::align_val_t{a}) : ::operator delete(p, n); }
+void* unqualified(std::size_t n, bool b) { return b ? nullptr : operator new[](n); }
+struct A {
+    int v;
+    int operator()(int k) const { return v + k; }
+    int call(bool b) const { return b ? 0 : operator()(1); }
+    operator int() const { return v; }
+    int convert(bool b) { return b ? 0 : operator int(); }
+    int operator-() const { return -v; }
+    int minus(bool b) { return b ? 7 : operator-(); }
+};
+int adds = 0;
+A operator+(A a, A b) { ++adds; return A{a.v + b.v}; }
+A sum(bool b) { return b ? A{0} : ::operator+(A{1}, A{2}); }
+int labels(int k) {
+    switch (k) {
+    case 1: ::operator+(A{1}, A{2}); return 1;
+    default: ::operator+(A{1}, A{2});
+    }
+    goto l;
+l:  ::operator+(A{1}, A{2});
+    return 2;
+}
+int main() {
+    void* p = get(8, 32);
+    put(p, 8, 32);
+    p = get(8, 8);
+    put(p, 8, 8);
+    p = unqualified(4, false);
+    if (p == nullptr || unqualified(4, true) != nullptr) return 50;
+    ::operator delete[](p);
+    if (A{1}.call(false) != 2 || A{3}.convert(false) != 3 || A{4}.minus(false) != -4) return 51;
+    if (sum(false).v != 3 || adds != 1) return 52;
+    if (labels(1) != 1 || adds != 2 || labels(3) != 2 || adds != 4) return 53;
+    return 42;
+}

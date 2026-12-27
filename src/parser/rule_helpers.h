@@ -3083,6 +3083,12 @@ inline bool explicit_call_pin(const Node& p, std::size_t i, int back = 1) {
 inline bool expression_frame_call_pin(const Node& p, std::size_t i,
                                       const Node* tail) {
     const Node* prev = peek(p, i, -1);
+    // `b ? f : ::operator new(n)`: what precedes the global qualifier decides, as in close_frame.
+    // The `>` before a `::` ends a template-id that qualifies the name, `q.P<int>::operator int()`.
+    if (is_punct(prev, PunctuatorId::ScopeResolution)) {
+        prev = peek(p, i, -2);
+        if (is_punct(prev, PunctuatorId::Greater) || is_punct(prev, PunctuatorId::RightShift)) return false;
+    }
     if (!prev || prev->kind != NodeKind::TokenPunct
         || !punct_pins_operator_call_in_expression_frame(prev->punct_id))
         return false;
