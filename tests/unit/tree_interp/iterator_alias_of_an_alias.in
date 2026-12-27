@@ -1,0 +1,44 @@
+// `using List = L<T>; using iterator = typename List::iterator;` in a class template: `a != b` on such an
+// iterator, with only `==` declared, compared the bytes of the objects as numbers.
+template <class T, class R> struct It {
+    R* p;
+    R& operator*() const { return *p; }
+    It& operator++() { ++p; return *this; }
+    bool operator==(const It& o) const { return p == o.p; }
+};
+template <class T> struct List {
+    using iterator = It<T, T>;
+    using const_iterator = It<T, const T>;
+    T a[2]{40, 2};
+    iterator begin() { return {a}; }
+    iterator end() { return {a + 2}; }
+    const_iterator begin() const { return {a}; }
+    const_iterator end() const { return {a + 2}; }
+};
+template <class T> struct Cache {
+    using Node = T;
+    using Items = List<Node>;
+    using iterator = typename Items::iterator;
+    using const_iterator = typename Items::const_iterator;
+    Items items;
+    iterator begin() { return items.begin(); }
+    iterator end() { return items.end(); }
+    const_iterator begin() const { return items.begin(); }
+    const_iterator end() const { return items.end(); }
+};
+
+int main() {
+    Cache<int> c;
+    const Cache<int>& k = c;
+    if (c.begin() != c.begin()) return 50;
+    if (!(c.begin() != c.end())) return 51;
+    if (!(k.begin() == k.begin())) return 52;
+    auto i = k.begin(), e = k.end();
+    int n = 0;
+    for (; i != e; ++i) n += *i;
+    if (n != 42) return 53;
+    for (int& x : c) x /= 2;
+    int s = 0;
+    for (const auto& x : k) s += x;
+    return s * 2;
+}

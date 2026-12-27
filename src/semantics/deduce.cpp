@@ -1044,19 +1044,26 @@ const Node* member_alias_in_class(const Declaration& cls, const Node& name, Symb
 
 // `V::t` where a class `A` has taken the place of `V`: what the alias `t` of
 // `A`, or of a base, stands for. Null when `t` is bound already or no alias.
+// `home`: the scope `t` is written in, where a `V` nothing has bound yet is looked up
+// (`using const_iterator = typename List::const_iterator;` in a class with `using List = …;`).
 const Node* member_alias_of_named_class(const Node& t, SymbolTable& st,
-                                        const InstanceRegistry* registry) {
+                                        const InstanceRegistry* registry, const Scope* home) {
     if (t.kind != NodeKind::QualifiedName || t.children.size() != 2 || t.resolved_decl
         || !t.children[0] || t.children[0]->kind != NodeKind::NameRef
         || !t.children[1] || t.children[1]->kind != NodeKind::NameRef
         || t.children[1]->resolved_decl) return nullptr;
     const Declaration* pin = t.children[0]->resolved_decl;
+    const Scope* from = &st.root();
+    if (!pin && home && !scope_inside_template(home)) {
+        pin = lookup_single_decl(t.children[0]->text, st, home, t.children[0].get());
+        from = home;
+    }
     if (!pin || (pin->kind != DeclKind::Type && pin->kind != DeclKind::TypeAlias)
         || pin->is_template) return nullptr;
-    const Declaration* cls = resolve_class_decl_for_type(t.children[0].get(), st, &st.root(), registry);
+    const Declaration* cls = resolve_class_decl_for_type(t.children[0].get(), st, from, registry);
     // `using R = decltype(f());` then `R::type`.
     if (!cls) {
-        const Node* named = peel_type_alias_chain(t.children[0].get(), st, &st.root(), registry);
+        const Node* named = peel_type_alias_chain(t.children[0].get(), st, from, registry);
         const NodePtr denoted = named && named->kind == NodeKind::DecltypeExpr
             ? infer_decltype_type(*named, st, pin->owning_scope, registry) : nullptr;
         if (denoted && denoted->kind != NodeKind::ReferenceType)
@@ -1075,6 +1082,7 @@ const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
                                const Scope* scope,
                                const InstanceRegistry* registry = nullptr) {
     static const bool dbg = std::getenv("CPPLET_DBG_PEEL") != nullptr;
+    const Scope* home = nullptr;   // where the alias `t` was the target of is declared
     for (int i = 0; t && i < 10; ++i) {
         if (dbg) {
             std::fprintf(stderr, "[peel] hop %d kind=%d text='%.*s'\n", i,
@@ -1082,6 +1090,7 @@ const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
                          static_cast<int>(t->text.size()), t->text.data());
         }
         if (const Node* u = unwrap_alias(t); u && u != t) {
+            home = t->resolved_decl ? t->resolved_decl->owning_scope : nullptr;
             t = u;
             continue;
         }
@@ -1099,10 +1108,12 @@ const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
                 target = decl.children[0].get();
             }
             if (!target || target == t) return t;
+            home = d->owning_scope;
             t = target;
             continue;
         }
-        if (const Node* u = member_alias_of_named_class(*t, st, registry)) {
+        if (const Node* u = member_alias_of_named_class(*t, st, registry, home)) {
+            home = nullptr;
             t = u;
             continue;
         }

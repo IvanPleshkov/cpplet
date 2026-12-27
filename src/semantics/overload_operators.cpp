@@ -111,6 +111,12 @@ bool operand_is_class_typed(const Node& expr, SymbolTable& st,
             && ad.children[1]->kind == NodeKind::TemplateId) {
             return true;
         }
+        // `using List = std::list<T>; using iterator = typename List::iterator;`
+        if (ad.children.size() >= 2 && ad.children[1]
+            && ad.children[1]->kind == NodeKind::QualifiedName) {
+            const Declaration* const named = class_decl_for_type(*probe, st, scope, registry);
+            if (named && named->kind == DeclKind::Type) return true;
+        }
     }
     // Auto-deduction may stash a NameRef whose `resolved_decl` is
     // pinned to a nested ClassDecl (e.g. `auto it = w.begin()`
