@@ -1,0 +1,47 @@
+// std::chrono::hh_mm_ss: the subseconds have the precision of the duration, and `os << t`.
+#include <chrono>
+#include <ratio>
+#include <sstream>
+#include <string>
+#include <type_traits>
+
+using namespace std::chrono;
+using namespace std::chrono_literals;
+
+template <typename T>
+std::string text(const T& t) {
+    std::ostringstream os;
+    os << t;
+    return os.str();
+}
+
+static_assert(hh_mm_ss<seconds>::fractional_width == 0 && hh_mm_ss<milliseconds>::fractional_width == 3);
+static_assert(hh_mm_ss<hours>::fractional_width == 0 && hh_mm_ss<nanoseconds>::fractional_width == 9);
+static_assert(hh_mm_ss<duration<int, std::ratio<1, 4>>>::fractional_width == 2);
+static_assert(hh_mm_ss<duration<int, std::ratio<1, 3>>>::fractional_width == 6);
+static_assert(std::is_same_v<hh_mm_ss<milliseconds>::precision::period, std::milli>);
+static_assert(hh_mm_ss{1500ms}.subseconds() == 500ms);
+
+int main() {
+    const hh_mm_ss t{3h + 25min + 45s + 78ms};
+    if (t.hours().count() != 3 || t.minutes().count() != 25 || t.seconds().count() != 45) return 50;
+    if (t.subseconds().count() != 78) return 51;
+    if (t.is_negative() || t.to_duration() != 12345078ms) return 52;
+    const hh_mm_ss back{-90min};
+    if (!back.is_negative() || back.hours().count() != 1 || back.minutes().count() != 30) return 53;
+    if (back.to_duration() != -5400s) return 54;
+    if (static_cast<seconds>(hh_mm_ss{-75s}) != -75s) return 55;
+    if (text(hh_mm_ss{3723s}) != "01:02:03") return 56;
+    if (text(back) != "-01:30:00") return 57;
+    if (text(t) != "03:25:45.078") return 58;
+    if (text(hh_mm_ss{1500us}) != "00:00:00.001500") return 59;
+    if (text(hh_mm_ss{100h}) != "100:00:00") return 60;
+    if (text(hh_mm_ss<seconds>{}) != "00:00:00") return 61;
+    if (text(hh_mm_ss{duration<int, std::ratio<1, 4>>(7)}) != "00:00:01.75") return 62;
+    const hh_mm_ss real{duration<double>(61.5)};
+    if (real.minutes().count() != 1 || real.seconds().count() != 1 || real.subseconds().count() != 0.5) return 63;
+    // The time of day of a point of time.
+    const sys_seconds at = sys_days(2024y / July / 4) + 15h + 7min + 9s;
+    if (text(hh_mm_ss{at - floor<days>(at)}) != "15:07:09") return 64;
+    return 42;
+}

@@ -1819,6 +1819,24 @@ public:
     }
 };
 
+// https://en.cppreference.com/w/cpp/chrono/hh_mm_ss/operator_ltlt
+template<class CharT, class Traits, class Duration>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const hh_mm_ss<Duration>& t) {
+    basic_string<CharT> text;
+    if (t.is_negative()) text.push_back(CharT('-'));
+    __append_digits(text, static_cast<unsigned long long>(t.hours().count()), 2);
+    text.push_back(CharT(':'));
+    __append_digits(text, static_cast<unsigned long long>(t.minutes().count()), 2);
+    text.push_back(CharT(':'));
+    __append_digits(text, static_cast<unsigned long long>(t.seconds().count()), 2);
+    if constexpr (hh_mm_ss<Duration>::fractional_width > 0) {
+        text.push_back(CharT('.'));
+        __append_digits(text, static_cast<unsigned long long>(t.subseconds().count()),
+                        static_cast<int>(hh_mm_ss<Duration>::fractional_width));
+    }
+    return __ostream_insert(os, text.data(), static_cast<streamsize>(text.size()));
+}
+
 // https://en.cppreference.com/w/cpp/chrono/time_zone
 class time_zone {
 public:
