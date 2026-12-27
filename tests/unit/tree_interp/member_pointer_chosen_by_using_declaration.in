@@ -1,0 +1,34 @@
+// `&D::f` with two bases that declare `f`: the using-declaration of `D` chooses.
+template<int N> struct A { int f() const { return N; } int d = N; };
+template<int N> struct Mid : A<N * 10> {};
+template<int N> using Ten = A<N * 10>;
+struct D : A<1>, A<2> { using A<2>::f; using A<2>::d; };
+struct E : Mid<1>, Mid<2> { using Mid<2>::f; };
+struct F : A<1>, Ten<3> { using Ten<3>::f; };
+struct One : A<4> {};
+struct Two : A<5> {};
+struct G : One, Two { using Two::f; };
+struct H : G {};
+struct K : A<6>, One { using One::f; using A<6>::d; };
+template<class T> int call(const T& t) { auto p = &T::f; return (t.*p)(); }
+
+int main() {
+    D d; E e; F f; G g; H h; K k;
+    auto p = &D::f;
+    if ((d.*p)() != 2) return 50;
+    auto q = &D::d;
+    if (d.*q != 2) return 51;
+    auto r = &E::f;
+    if ((e.*r)() != 20) return 52;
+    auto s = &F::f;
+    if ((f.*s)() != 30) return 53;
+    auto t = &G::f;
+    if ((g.*t)() != 5) return 54;
+    auto u = &H::f;
+    if ((h.*u)() != 5) return 55;
+    auto v = &K::f;
+    auto w = &K::d;
+    if ((k.*v)() != 4 || k.*w != 6) return 56;
+    if (call(d) != 2 || call(e) != 20) return 57;
+    return 42;
+}

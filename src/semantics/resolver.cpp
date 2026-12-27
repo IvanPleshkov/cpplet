@@ -17,6 +17,7 @@
 #include "semantics/scope_predicates.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
+#include "semantics/using_declarations.h"
 
 #include <algorithm>
 #include <string>
@@ -2157,44 +2158,80 @@ bool class_or_base_has_scope(const Declaration& d, const Scope* members, int dep
     });
 }
 
+// Does the class `d`, a template or not, or a base of it declare `name`?
+bool class_or_base_declares(const Declaration& d, std::string_view name, int depth = 0) {
+    const Scope* const members = class_scope_of(d);
+    const auto* const own = members ? members->find_direct(name) : nullptr;
+    if (own && !own->empty()) return true;
+    return depth < 16 && std::any_of(d.bases.begin(), d.bases.end(), [&](const Declaration* base) {
+        return base && class_or_base_declares(*base, name, depth + 1);
+    });
+}
+
 // `&S::size` with `using S = Str<char>;`, or with `struct S : Str<char> {}`: the lookup finds the
-// `size` of the template. The class to write for `S`, `Str<char>`; null if there is none.
+// `size` of the template. The class to write for `S`, `Str<char>`; null if there is none, or if
+// two bases declare the name and no using-declaration chooses ([class.member.lookup]/6).
 const Node* instance_that_declares(const Declaration& cls, const Declaration& member, NodePtr& keep, int depth = 0) {
     if (depth > 16 || !cls.ast_node) return nullptr;
-    const auto declares = [&](const Node& id) {
-        const Declaration* const head = id.kind == NodeKind::TemplateId && !id.is_dependent && !id.children.empty()
-            && id.children[0] ? id.children[0]->resolved_decl : nullptr;
-        return head && head->is_template && class_or_base_has_scope(*head, member.owning_scope);
+    const auto template_named = [](const Node& id) {
+        return id.kind == NodeKind::TemplateId && !id.is_dependent && !id.children.empty() && id.children[0]
+            ? id.children[0]->resolved_decl : nullptr;
     };
-    Node name;
-    name.kind = NodeKind::NameRef;
-    name.text = cls.name;
-    name.resolved_decl = const_cast<Declaration*>(&cls);
+    // In the class that `written` names, itself or through its bases.
+    const auto in_class = [&](const Node& written, NodePtr& own) -> const Node* {
+        const Node* const named = written_class(written, own);
+        if (!named || tree_has_dependent_name_ref(*named)) return nullptr;
+        if (named->kind == NodeKind::TemplateId) {
+            const Declaration* const head = template_named(*named);
+            return head && head->is_template && class_or_base_has_scope(*head, member.owning_scope) ? named : nullptr;
+        }
+        const Declaration* target = named->resolved_decl;
+        if (!target && named->kind == NodeKind::QualifiedName && named->children.back())
+            target = named->children.back()->resolved_decl;
+        return target && target != &cls ? instance_that_declares(*target, member, own, depth + 1) : nullptr;
+    };
     if (ast_helpers::alias_target_of(*cls.ast_node)) {
-        const Node* const named = written_class(name, keep);
-        if (!named || named == &name || tree_has_dependent_name_ref(*named)) return nullptr;
-        if (named->kind == NodeKind::TemplateId) return named;
-        const Declaration* const target = named->resolved_decl;
-        return target && target != &cls ? instance_that_declares(*target, member, keep, depth + 1) : nullptr;
+        Node name;
+        name.kind = NodeKind::NameRef;
+        name.text = cls.name;
+        name.resolved_decl = const_cast<Declaration*>(&cls);
+        return in_class(name, keep);
     }
     if (cls.is_template || cls.ast_node->kind != NodeKind::ClassDecl) return nullptr;
-    for (const Declaration* const base : cls.bases)
-        if (base && !base->is_template)
-            if (const Node* const found = instance_that_declares(*base, member, keep, depth + 1)) return found;
-    const auto named_by = [&](const Node& spec) -> const Node* {
-        if (spec.kind != NodeKind::BaseSpec || spec.children.empty() || !spec.children[0]) return nullptr;
-        const Node* const named = written_class(*spec.children[0], keep);
-        return named && declares(*named) ? named : nullptr;
+    if (const Node* const chosen = using_declared_name(cls, member.name))
+        return in_class(*chosen->children[chosen->children.size() - 2], keep);
+    if (const Scope* const own = class_scope_of(cls); depth > 0 && own && own->find_direct(member.name)
+        && !own->find_direct(member.name)->empty()) return nullptr;   // a member of `cls` itself
+    const Node* found = nullptr;
+    bool others = false;
+    const auto add = [&](const Node* one, NodePtr own, bool declares) {
+        if (!one || (found && !types_equal(*found, *one))) others |= one || declares;
+        if (!one || found) return;
+        found = one;
+        keep = std::move(own);
+    };
+    for (const Declaration* const base : cls.bases) {
+        if (!base || base->is_template) continue;
+        NodePtr own;
+        const Node* const one = instance_that_declares(*base, member, own, depth + 1);
+        add(one, std::move(own), class_or_base_declares(*base, member.name));
+    }
+    const auto look_in = [&](const Node& spec) {
+        if (spec.kind != NodeKind::BaseSpec || spec.children.empty() || !spec.children[0]) return;
+        NodePtr own;
+        const Node* const named = written_class(*spec.children[0], own);
+        const Declaration* const head = named ? template_named(*named) : nullptr;
+        if (!head || !head->is_template) return;
+        add(class_or_base_has_scope(*head, member.owning_scope) ? named : nullptr, std::move(own),
+            class_or_base_declares(*head, member.name));
     };
     for (const NodePtr& c : cls.ast_node->children) {
         if (!c) continue;
-        if (const Node* const found = named_by(*c)) return found;
-        if (c->kind != NodeKind::BaseSpecList) continue;
-        for (const NodePtr& spec : c->children)
-            if (spec)
-                if (const Node* const found = named_by(*spec)) return found;
+        look_in(*c);
+        if (c->kind == NodeKind::BaseSpecList)
+            for (const NodePtr& spec : c->children) if (spec) look_in(*spec);
     }
-    return nullptr;
+    return others ? nullptr : found;
 }
 
 // A template argument's value is asked for before overload resolution runs
