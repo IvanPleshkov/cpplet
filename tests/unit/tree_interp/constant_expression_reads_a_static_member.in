@@ -1,0 +1,66 @@
+// A constexpr static data member is usable in constant expressions
+// ([expr.const]/4), wherever it is defined and whatever its type: each is read
+// by the initializer of a constexpr variable, by a static_assert and by a
+// template argument.
+struct P { int o[2]; int n; constexpr int sum() const { return o[0] + o[1] + n; } };
+template <int N> constexpr int num = N;
+
+struct Plain {
+    static constexpr P p = {{40, 1}, 1};
+    static constexpr int a[] = {40, 2};
+    static constexpr double d = 1.5;
+    static constexpr const P& r = p;
+    static constexpr const int* q = &a[1];
+    static constexpr P later{{40, 1}, 1};
+    static int in_a_member() { constexpr int k = p.o[0] + a[1]; return k; }
+    static int outside();
+    static const P defined_outside;
+};
+constexpr P Plain::defined_outside = {{4, 2}, 0};
+constexpr P Plain::later;                     // [depr.static.constexpr]
+int Plain::outside() { constexpr int k = p.sum() + r.n - *q + a[1] - 1; return k; }
+constexpr int at_namespace_scope = Plain::p.o[0] + Plain::a[1];
+static_assert(Plain::p.sum() == 42 && Plain::a[0] == 40 && Plain::r.n == 1 && *Plain::q == 2);
+static_assert(Plain::defined_outside.n == 0);
+static_assert(num<Plain::p.sum()> == 42 && num<Plain::later.o[1]> == 1);
+
+template <class T> struct Of {
+    static constexpr P p = {{40, 2}, sizeof(T)};
+    static constexpr T a[] = {T(40), T(2)};
+    template <int K> static int element() { constexpr int k = p.o[K]; return k; }
+    template <int K> struct Inner { static constexpr P p = {{K, K}, 0}; static int both() { constexpr int k = p.sum() + 2; return k; } };
+    static int size() { constexpr int k = p.n; return k; }
+};
+template <> struct Of<char> { static constexpr P p = {{7, 7}, 7}; static int size() { constexpr int k = p.n; return k; } };
+
+template <int N> constexpr P var = {{N, N}, N};
+struct WithTemplate { template <int N> static constexpr P var = {{N, 0}, 1}; };
+
+extern const P declared_first;
+constexpr P declared_first = {{3, 4}, 5};
+inline constexpr P shared = {{6, 7}, 8};
+
+struct Base { static constexpr P p = {{1, 2}, 3}; };
+struct Derived : Base { static int inherited() { constexpr int k = p.sum(); return k; } };
+
+int in_a_function() {
+    static constexpr P p = {{10, 20}, 12};
+    constexpr int k = p.sum();
+    return k;
+}
+
+int main() {
+    if (Plain::in_a_member() != 42 || Plain::outside() != 42 || at_namespace_scope != 42) return 50;
+    constexpr double twice = Plain::d * 2;
+    if (twice != 3.0) return 51;
+    if (Of<int>::element<0>() + Of<int>::element<1>() != 42 || Of<long>::element<1>() != 2) return 52;
+    if (Of<int>::Inner<5>::both() != 12 || Of<int>::size() != sizeof(int) || Of<char>::size() != 7) return 53;
+    constexpr int outside = Plain::defined_outside.o[0];
+    if (outside != 4) return 54;
+    constexpr int from_templates = var<3>.sum() + WithTemplate::var<4>.sum();
+    if (from_templates != 14) return 55;
+    constexpr int others = declared_first.sum() + shared.sum();
+    if (others != 33) return 56;
+    if (Derived::inherited() != 6 || in_a_function() != 42) return 57;
+    return 42;
+}

@@ -2206,6 +2206,9 @@ struct GlobalVar {
     // constant-evaluated, so the sub-Machine that computes it runs in
     // constant-evaluation mode.
     bool is_constexpr = false;
+    // A static data member (`is_constexpr` stays false for one) that is declared `constexpr`, or that
+    // a definition outside a class template may make so: `template <class T> constexpr P C<T>::p = …;`.
+    bool maybe_constexpr = false;
     // constinit requires constant initialization without making the object const.
     bool is_constinit = false;
     // No constant expression reads or changes it (`semantics::is_run_time_variable`). Not for a

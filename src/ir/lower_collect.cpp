@@ -4196,6 +4196,8 @@ void Lowerer::collect_static_data_members(const Node& root, std::size_t from) {
                 gv->start_loc = vd->start_loc;
                 gv->ast_back = def;
                 gv->definition_on_use = definition_on_use;
+                gv->maybe_constexpr = d->is_constexpr
+                    || (definition_on_use && (def != vd || def->is_out_of_line_static_def));
                 // #3231 — `static inline thread_local int n = 6;`: the
                 // storage duration of the in-class declaration is the
                 // variable's ([dcl.stc]/1 puts `thread_local` on every
@@ -5454,7 +5456,7 @@ void Lowerer::stamp_run_time_functions(const Node& root) {
         f->never_constant = callee_proven_non_constexpr(*f, instance_roots) && !library.count(f->ast_back)
                             && !allocates(*f);
     for (const auto& g : module_->globals)
-        g->never_constant = !g->is_constexpr && !g->part_of_initializer && g->ast_back
+        g->never_constant = !g->is_constexpr && !g->maybe_constexpr && !g->part_of_initializer && g->ast_back
                             && semantics::is_run_time_variable(*g->ast_back) && !library.count(g->ast_back)
                             && g->name.substr(0, 2) != "__";
 }
