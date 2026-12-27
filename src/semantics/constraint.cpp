@@ -5272,13 +5272,6 @@ void append_values(std::string& out, const Values&... values) {
 
 // See constraint.h.
 void append_exact(const Node& n, std::string& out) {
-    append_values(out, n.kind, n.start_loc.offset, n.start_loc.line, n.start_loc.column, n.end_loc.offset, n.tu_order,
-                  n.tu_index, n.lambda_pointer_conversion, n.float_ext(), n.float_ext_sig(), n.float_ext_sig_hi(),
-                  n.float_ext_se(), n.float_spelling().size(), n.deleted_reason.size(),
-                  n.keyword_id, n.punct_id, n.int_value, n.float_value, n.type_modifiers, n.int_literal_form,
-                  n.resolved_decl, n.requires_definition_scope, n.ordinary_lookup_scope, n.decltype_definition_scope,
-                  n.rewritten_zero_cmp, n.excess_template_args_accepted, n.arrow_chain_error, n.captured_as,
-                  n.text.size(), n.ud_suffix.size(), n.children.size());
     std::uint64_t flags = 0;
     for (const bool flag : {n.is_dependent, n.is_global_qualified, n.constant_evaluated, n.ambig_rel_chain, n.is_pack,
                             n.paren_decl_ambiguous, n.call_arguments, n.is_noexcept, n.is_volatile_method,
@@ -5295,11 +5288,19 @@ void append_exact(const Node& n, std::string& out) {
                             n.iife_return_per_specialization, n.is_explicit_class_instantiation,
                             n.is_concrete_member_specialization, n.is_linkage_spec, n.is_c_linkage_spec})
         flags = flags * 2 + flag;
-    append_values(out, flags);
-    out += n.float_spelling();
-    out += n.deleted_reason;
-    out += n.text;
-    out += n.ud_suffix;
+    append_values(out, n.kind, n.start_loc.offset, n.start_loc.line, n.start_loc.column, n.end_loc.offset, n.tu_order,
+                  n.tu_index, n.lambda_pointer_conversion, n.float_wide ? 1 : 0, n.deleted_reason.size(),
+                  n.keyword_id, n.punct_id, n.int_value, n.float_value, n.type_modifiers, n.int_literal_form,
+                  n.resolved_decl, n.requires_definition_scope, n.ordinary_lookup_scope, n.decltype_definition_scope,
+                  n.rewritten_zero_cmp, n.excess_template_args_accepted, n.arrow_chain_error, n.captured_as,
+                  n.text.size(), n.ud_suffix.size(), n.children.size(), flags);
+    if (n.float_wide) {
+        append_values(out, n.float_ext(), n.float_ext_sig(), n.float_ext_sig_hi(), n.float_ext_se(), n.float_spelling().size());
+        out += n.float_spelling();
+    }
+    // Most of these are empty, and nearly every node has a short name or none.
+    for (const std::string_view text : {n.deleted_reason, n.text, n.ud_suffix})
+        if (!text.empty()) out += text;
     for (const NodePtr& c : n.children) {
         out += c ? '(' : ')';
         if (c) append_exact(*c, out);

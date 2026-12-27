@@ -1149,31 +1149,50 @@ static thread_local SignatureAnswers g_signature_answers;
 static std::string signature_question(const Node& t, const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping, const SymbolTable& st,
                                       const Scope* scope, const Node* param_list, MemberWanted wanted) {
-    std::string key;
-    append_exact(t, key);
-    std::vector<std::string> bound;
+    // The parts are written one behind the other into a buffer that keeps its size: a key has some kilobytes.
+    static thread_local std::string parts;
+    parts.clear();
+    std::vector<std::pair<std::size_t, std::size_t>> bound;   // where each name with its arguments begins and ends
     for (const auto& [name, arg] : mapping) {
-        bound.push_back(std::string(name) + '=');
-        if (arg) append_exact(*arg, bound.back());
+        const std::size_t from = parts.size();
+        parts += name;
+        parts += '=';
+        if (arg) append_exact(*arg, parts);
+        bound.push_back({from, parts.size()});
     }
     for (const auto& [name, args] : pack_mapping) {
-        bound.push_back(std::string(name) + "...");
+        const std::size_t from = parts.size();
+        parts += name;
+        parts += "...";
         for (const Node* arg : args) {
-            bound.back() += ',';
-            if (arg) append_exact(*arg, bound.back());
+            parts += ',';
+            if (arg) append_exact(*arg, parts);
         }
+        bound.push_back({from, parts.size()});
     }
-    std::sort(bound.begin(), bound.end());
-    for (const std::string& b : bound) key += '|' + b;
-    key += '|';
-    if (param_list) append_exact(*param_list, key);
+    const std::size_t question = parts.size();
+    append_exact(t, parts);
+    parts += '|';
+    if (param_list) append_exact(*param_list, parts);
     const InstanceRegistry* const made = st.instance_registry();
     for (const std::size_t part : {reinterpret_cast<std::size_t>(scope), reinterpret_cast<std::size_t>(g_substitution_scope),
                                    static_cast<std::size_t>(wanted), made ? made->entries().size() : 0,
                                    static_cast<std::size_t>(g_type_trait_default_probe > 0),
                                    static_cast<std::size_t>(g_ranker_proofs_only), static_cast<std::size_t>(g_record_unviable),
-                                   static_cast<std::size_t>(selection_counts().proofs_on)})
-        key += '|' + std::to_string(part);
+                                   static_cast<std::size_t>(selection_counts().proofs_on)}) {
+        parts += '|';
+        parts.append(reinterpret_cast<const char*>(&part), sizeof part);
+    }
+    const std::string_view all = parts;
+    const auto text = [&](const std::pair<std::size_t, std::size_t>& b) { return all.substr(b.first, b.second - b.first); };
+    std::sort(bound.begin(), bound.end(), [&](const auto& x, const auto& y) { return text(x) < text(y); });
+    std::string key;
+    key.reserve(parts.size() + bound.size());
+    key += all.substr(question);
+    for (const auto& b : bound) {
+        key += '|';
+        key += text(b);
+    }
     return key;
 }
 
