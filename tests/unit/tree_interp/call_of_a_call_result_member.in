@@ -1,0 +1,22 @@
+// `make()(4).x`, `make()(4)->f()`: the second argument list was read as a parenthesised expression.
+struct R { int x; int f() const { return x; } R operator+(int d) const { return {x + d}; } };
+R rs[8]{{0}, {1}, {2}, {3}, {4}, {5}, {6}, {42}};
+R at(int i) { return rs[i]; }
+const R* ptr(int i) { return &rs[i]; }
+auto make() { return at; }
+auto make_ptr() { return ptr; }
+struct Adder { int base; Adder operator()(int d) const { return {base + d}; } Adder get() const { return *this; } int v() const { return base; } };
+Adder adder() { return {1}; }
+template <class T> struct Table { static auto of() { return ptr; } };
+
+int main() {
+    int n = 3;
+    if (make()(4).x != 4) return 50;
+    if (make()(n).f() != 3) return 51;
+    if (make_ptr()(5)->x != 5) return 52;
+    if (make_ptr()(n)->f() + 1 != 4) return 53;
+    if (adder()(2).get()(3).v() != 6) return 54;
+    if (adder().get()(n).base != 4) return 55;
+    if ((make()(4) + 1).x != 5) return 56;
+    return Table<int>::of()(7)->f();
+}

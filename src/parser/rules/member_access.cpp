@@ -198,6 +198,8 @@ public:
             const Node* prev = peek(p, i, -1);
             if (prev && (is_expr_kind(prev->kind) || prev->kind == NodeKind::OperatorName)
                 && !opens_braceless_body(p, i, -1)) return {};
+            // `make()(4).x`, with `make()` still to be folded.
+            if (prev && prev->kind == NodeKind::ParenGroup && prev->children.empty()) return {};
         }
         // The paren to our left may still BELONG to an unfolded
         // `typeid` — `typeid (D) . name()` must fold as
