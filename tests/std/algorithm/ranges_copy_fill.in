@@ -14,7 +14,7 @@ int main() {
     // copy_if.
     int out[5] = {0};
     auto big = [](int x) { return x >= 30; };
-    int* end = std::ranges::copy_if(src, src + 5, out, big);
+    int* end = std::ranges::copy_if(src, src + 5, out, big).out;
     if (end - out != 3) return 3;
     if (out[0] != 30 || out[1] != 40 || out[2] != 50) return 4;
 

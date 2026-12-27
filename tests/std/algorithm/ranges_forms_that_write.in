@@ -1,0 +1,108 @@
+// The algorithms of std::ranges that write take a range and projections too
+// and return where they stopped: `ranges::transform(s, s.begin(), f)` had no
+// form for a range, `ranges::remove(v, x)` returned one iterator.
+#include <algorithm>
+#include <functional>
+#include <iterator>
+#include <string>
+#include <vector>
+
+namespace r = std::ranges;
+using V = std::vector<int>;
+struct P { std::string name; int n; };
+
+int main() {
+    std::string s = "abc";
+    r::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(c + 1); });
+    if (s != "bcd") return 50;
+    const std::vector<P> ps{{"x", 3}, {"y", 1}, {"z", 2}};
+    V out;
+    const auto t = r::transform(ps, std::back_inserter(out), [](int n) { return n * 10; }, &P::n);
+    if (out != V{30, 10, 20} || t.in != ps.end()) return 51;
+    const V a{1, 2, 3}, b{10, 20};
+    out.clear();
+    r::transform(a, b, std::back_inserter(out), std::plus{});
+    if (out != V{11, 22}) return 52;
+    r::transform(a.begin(), a.end(), out.begin(), [](int x) { return -x; });
+    if (out != V{-1, -2}) return 53;
+
+    V v{3, 1, 3, 2, 3};
+    const auto gone = r::remove(v, 3);
+    v.erase(gone.begin(), gone.end());
+    if (v != V{1, 2}) return 54;
+    std::vector<P> q = ps;
+    const auto rest = r::remove_if(q, [](int n) { return n > 1; }, &P::n);
+    if (r::distance(rest) != 2 || q[0].name != "y") return 55;
+    V u{1, 1, 2, 2, 1};
+    u.erase(r::unique(u).begin(), u.end());
+    if (u != V{1, 2, 1}) return 56;
+
+    V c(3);
+    if (r::copy(a, c.begin()).out != c.end() || c != a) return 57;
+    out.clear();
+    r::copy_if(ps, std::back_inserter(q), [](int n) { return n == 2; }, &P::n);
+    if (q.size() != 4 || q.back().name != "z") return 58;
+    if (r::copy_n(a.begin(), 2, c.begin()).in != a.begin() + 2) return 59;
+    r::copy_backward(b, c.end());
+    if (c != V{1, 10, 20}) return 60;
+    std::vector<std::string> from{"one", "two"}, to(2);
+    r::move(from, to.begin());
+    if (to[1] != "two" || !from[1].empty()) return 61;
+
+    if (r::reverse(c) != c.end() || c != V{20, 10, 1}) return 62;
+    if (r::rotate(c, c.begin() + 1).begin() != c.begin() + 2 || c != V{10, 1, 20}) return 63;
+    out.clear();
+    r::reverse_copy(c, std::back_inserter(out));
+    r::remove_copy(a, std::back_inserter(out), 2);
+    if (out != V{20, 1, 10, 1, 3}) return 64;
+    r::replace(out, 1, 7);
+    r::replace_if(out, [](int x) { return x >= 10; }, 0);
+    if (out != V{0, 7, 0, 7, 3}) return 65;
+    V w;
+    r::replace_copy(out, std::back_inserter(w), 7, 8);
+    r::unique_copy(V{4, 4, 5}, std::back_inserter(w));
+    if (w != V{0, 8, 0, 8, 3, 4, 5}) return 66;
+
+    const V x{1, 3, 5}, y{2, 3, 6};
+    V m, un, in, di, sy;
+    r::merge(x, y, std::back_inserter(m));
+    r::set_union(x, y, std::back_inserter(un));
+    r::set_intersection(x, y, std::back_inserter(in));
+    r::set_difference(x, y, std::back_inserter(di));
+    r::set_symmetric_difference(x, y, std::back_inserter(sy));
+    if (m != V{1, 2, 3, 3, 5, 6} || un != V{1, 2, 3, 5, 6}) return 67;
+    if (in != V{3} || di != V{1, 5} || sy != V{1, 2, 5, 6}) return 68;
+    V down;
+    r::merge(V{5, 1}, V{4}, std::back_inserter(down), r::greater{});
+    if (down != V{5, 4, 1}) return 69;
+    V halves{1, 4, 2, 3};
+    r::inplace_merge(halves, halves.begin() + 2);
+    if (halves != V{1, 2, 3, 4}) return 70;
+
+    const auto odd = [](int n) { return n % 2 != 0; };
+    const auto evens = r::stable_partition(halves, odd);
+    if (halves != V{1, 3, 2, 4} || evens.begin() != halves.begin() + 2 || evens.end() != halves.end()) return 71;
+    if (r::partition_point(halves, odd) != halves.begin() + 2 || !r::is_partitioned(halves, odd)) return 72;
+    V yes, no;
+    r::partition_copy(halves, std::back_inserter(yes), std::back_inserter(no), odd);
+    if (yes != V{1, 3} || no != V{2, 4}) return 73;
+
+    V h{3, 9, 4};
+    r::make_heap(h);
+    if (h.front() != 9 || !r::is_heap(h)) return 74;
+    r::pop_heap(h);
+    h.pop_back();
+    h.push_back(7);
+    r::push_heap(h);
+    r::sort_heap(h);
+    if (h != V{3, 4, 7}) return 75;
+    r::make_heap(h, r::greater{});
+    if (h.front() != 3) return 76;
+    V p{1, 2, 3};
+    if (!r::next_permutation(p).found || p != V{1, 3, 2}) return 77;
+    if (!r::prev_permutation(p).found || r::prev_permutation(p).found || p != V{3, 2, 1}) return 78;
+    r::fill(p, 5);
+    int k = 0;
+    r::generate(c, [&] { return ++k; });
+    return p == V{5, 5, 5} && c == V{1, 2, 3} ? 42 : 79;
+}

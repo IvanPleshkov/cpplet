@@ -29,6 +29,7 @@ template<class I, class O1, class O2> struct in_out_out_result { I in; O1 out1; 
 template<class I1, class I2, class O> struct in_in_out_result { I1 in1; I2 in2; O out; };
 template<class I, class F> struct in_fun_result { I in; F fun; };
 template<class I, class T> struct in_value_result { I in; T value; };
+template<class I> struct in_found_result { I in; bool found; };
 
 namespace ranges {
 template<class I, class F> using for_each_result = in_fun_result<I, F>;
@@ -60,8 +61,8 @@ template<class I1, class I2, class O> using set_symmetric_difference_result = in
 template<class T> using min_max_result = std::min_max_result<T>;
 template<class T> using minmax_result = std::min_max_result<T>;
 template<class I> using minmax_element_result = std::min_max_result<I>;
-template<class I> using next_permutation_result = in_fun_result<I, bool>;
-template<class I> using prev_permutation_result = in_fun_result<I, bool>;
+template<class I> using next_permutation_result = in_found_result<I>;
+template<class I> using prev_permutation_result = in_found_result<I>;
 template<class I, class T> using fold_left_with_iter_result = in_value_result<I, T>;
 template<class I, class T> using fold_left_first_with_iter_result = in_value_result<I, T>;
 }
@@ -2096,12 +2097,22 @@ template<class T> concept __cpo_rangeish =
 // range itself — as before, when they were unconstrained (a
 // `__cpo_rangeish<R>` there reads false for a class whose begin / end
 // are hidden friends taking it by non-const reference, and would lose
-// such ranges). Same-type is narrower than
-// [iterator.concept.sentinel]'s `sentinel_for<S, It>`, but it is
-// exactly what the bodies can take: every std:: form they delegate to
-// deduces ONE iterator type from both ends, so a pair with a distinct
-// sentinel type never compiled through them.
-template<class S, class It> concept __cpo_common_pair = is_same_v<S, It>;
+// such ranges). Same-type is narrower than [iterator.concept.sentinel]'s
+// `sentinel_for<S, It>`; a range form whose range ends in another type
+// (`take_while`) passes that end as a `__cpo_sentinel`.
+template<class It, class E> struct __cpo_sentinel {
+    E end;
+    friend constexpr bool operator==(const It& i, const __cpo_sentinel& s) { return i == s.end; }
+};
+template<class S> inline constexpr bool __is_cpo_sentinel = false;
+template<class It, class E> inline constexpr bool __is_cpo_sentinel<__cpo_sentinel<It, E>> = true;
+template<class S, class It> concept __cpo_common_pair = is_same_v<S, It> || __is_cpo_sentinel<S>;
+template<class R> constexpr auto __cpo_end(R& r) {
+    using It = decltype(std::ranges::begin(r));
+    using E = decltype(std::ranges::end(r));
+    if constexpr (is_same_v<It, E>) return std::ranges::end(r);
+    else return __cpo_sentinel<It, E>{std::ranges::end(r)};
+}
 template<class F, class R> concept __cpo_fn_arg =
     !is_same_v<F, remove_cvref_t<R>>
     && !(is_pointer_v<F> && !is_function_v<remove_pointer_t<F>>);
@@ -2156,85 +2167,157 @@ constexpr auto __cpo_comp(Comp& comp, Proj& proj) {
 // former's third argument can be invoked with an element of the first.
 template<class Proj, class R>
 concept __cpo_projection = is_invocable_v<Proj&, range_reference_t<R>>;
+// `copy_if(r, out, pred, proj)` against `copy_if(array, array + n, out, pred)`.
+template<class F, class Proj, class R>
+concept __cpo_element_fn = __cpo_projection<Proj, R> && is_invocable_v<F&, invoke_result_t<Proj&, range_reference_t<R>>>;
+// `equal_range(r, value)` against `equal_range(array, array + n, value)`.
+template<class F, class Proj, class R, class T>
+concept __cpo_value_relation = __cpo_projection<Proj, R> && is_invocable_v<F&, invoke_result_t<Proj&, range_reference_t<R>>, const T&>;
+template<class F, class Proj, class R>
+concept __cpo_element_relation = __cpo_projection<Proj, R>
+    && is_invocable_v<F&, invoke_result_t<Proj&, range_reference_t<R>>, invoke_result_t<Proj&, range_reference_t<R>>>;
 template<class T, class Proj>
 constexpr auto __cpo_equal(const T& value, Proj& proj) {
     return __cpo_projected_equal<T, Proj>{value, proj};
 }
 
+// The end of [first, last) as an iterator, for the std:: forms, which take two
+// of one type.
+template<class It, class S>
+constexpr It __cpo_last(It first, S last) {
+    if constexpr (is_same_v<It, S>) return last;
+    else {
+        while (!(first == last)) ++first;
+        return first;
+    }
+}
+
 // https://en.cppreference.com/w/cpp/algorithm/ranges/find
 struct __find_fn {
-    template<class It, class S, class T>
+    template<class It, class S, class T, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, const T& v) const {
-        return std::find(first, last, v);
+    constexpr It operator()(It first, S last, const T& v, Proj proj = {}) const {
+        for (; !(first == last); ++first)
+            if (std::invoke(proj, *first) == v) break;
+        return first;
     }
-    template<class R, class T>
-    constexpr auto operator()(R&& r, const T& v) const {
-        return std::find(std::ranges::begin(r), std::ranges::end(r), v);
-    }
-    template<class It, class S, class T, class Proj>
-        requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, const T& v, Proj proj) const {
-        return std::find_if(first, last, __cpo_equal(v, proj));
-    }
-    template<class R, class T, class Proj>
+    template<class R, class T, class Proj = identity>
         requires __cpo_projection<Proj, R>
-    constexpr auto operator()(R&& r, const T& v, Proj proj) const {
-        return std::find_if(std::ranges::begin(r), std::ranges::end(r),
-                           __cpo_equal(v, proj));
+    constexpr auto operator()(R&& r, const T& v, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), v, proj);
     }
 };
 struct __find_if_fn {
     template<class It, class S, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, Pred pred, Proj proj = {}) const {
-        return std::find_if(first, last, __cpo_pred(pred, proj));
+        for (; !(first == last); ++first)
+            if (std::invoke(pred, std::invoke(proj, *first))) break;
+        return first;
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
     constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
-        return std::find_if(std::ranges::begin(r), std::ranges::end(r),
-                            __cpo_pred(pred, proj));
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
 struct __find_if_not_fn {
     template<class It, class S, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, Pred pred, Proj proj = {}) const {
-        return std::find_if_not(first, last, __cpo_pred(pred, proj));
+        for (; !(first == last); ++first)
+            if (!std::invoke(pred, std::invoke(proj, *first))) break;
+        return first;
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
     constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
-        return std::find_if_not(std::ranges::begin(r), std::ranges::end(r),
-                                __cpo_pred(pred, proj));
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
+    }
+};
+// The rest of the range from the last match on, empty when there is none.
+struct __find_last_if_fn {
+    template<class It, class S, class Pred, class Proj = identity>
+        requires __cpo_common_pair<S, It>
+    constexpr subrange<It> operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        It found = first;
+        bool any = false;
+        for (; !(first == last); ++first) {
+            if (!std::invoke(pred, std::invoke(proj, *first))) continue;
+            found = first;
+            any = true;
+        }
+        return subrange<It>(any ? found : first, first);
+    }
+    template<class R, class Pred, class Proj = identity>
+        requires __cpo_fn_arg<Pred, R>
+    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
 struct __find_last_fn {
-    template<class It, class S, class T>
+    template<class It, class S, class T, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, const T& v) const {
-        return std::find_last(first, last, v);
+    constexpr subrange<It> operator()(It first, S last, const T& v, Proj proj = {}) const {
+        return __find_last_if_fn{}(first, last, __cpo_equal(v, proj));
     }
-};
-struct __find_last_if_fn {
-    template<class It, class S, class Pred>
-        requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, Pred pred) const {
-        return std::find_last_if(first, last, pred);
+    template<class R, class T, class Proj = identity>
+        requires __cpo_projection<Proj, R>
+    constexpr auto operator()(R&& r, const T& v, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), v, proj);
     }
 };
 struct __find_last_if_not_fn {
-    template<class It, class S, class Pred>
+    template<class It, class S, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, Pred pred) const {
-        return std::find_last_if_not(first, last, pred);
+    constexpr subrange<It> operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        return __find_last_if_fn{}(first, last, [&](auto&& e) -> bool { return !std::invoke(pred, e); }, proj);
+    }
+    template<class R, class Pred, class Proj = identity>
+        requires __cpo_fn_arg<Pred, R>
+    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
+    }
+};
+struct __search_fn {
+    template<class It1, class S1, class It2, class S2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr subrange<It1> operator()(It1 f1, S1 l1, It2 f2, S2 l2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        for (;; ++f1) {
+            It1 a = f1;
+            It2 b = f2;
+            for (;; ++a, ++b) {
+                if (b == l2) return subrange<It1>(f1, a);
+                if (a == l1) return subrange<It1>(a, a);
+                if (!std::invoke(pred, std::invoke(p1, *a), std::invoke(p2, *b))) break;
+            }
+        }
+    }
+    template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr auto operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };
 struct __find_end_fn {
-    template<class It1, class S1, class It2, class S2>
-    constexpr It1 operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
-        return std::find_end(f1, l1, f2, l2);
+    template<class It1, class S1, class It2, class S2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr subrange<It1> operator()(It1 f1, S1 l1, It2 f2, S2 l2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        const It1 end = __cpo_last(f1, l1);
+        subrange<It1> found(end, end);
+        if (f2 == l2) return found;
+        for (;;) {
+            const subrange<It1> next = __search_fn{}(f1, end, f2, l2, pred, p1, p2);
+            if (next.begin() == end) return found;
+            found = next;
+            f1 = next.begin();
+            ++f1;
+        }
+    }
+    template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr auto operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };
 // `ranges::find_first_of(R1&&, R2&&, Pred = {})` returns
@@ -2391,10 +2474,15 @@ struct __is_sorted_fn {
     }
 };
 struct __is_sorted_until_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last) const {
-        return std::is_sorted_until(first, last);
+    constexpr It operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        return std::is_sorted_until(first, __cpo_last(first, last), __cpo_comp(comp, proj));
+    }
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __nth_element_fn {
@@ -2420,115 +2508,137 @@ struct __nth_element_fn {
     }
 };
 struct __for_each_fn {
-    template<class It, class S, class F>
+    template<class It, class S, class F, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr auto operator()(It first, S last, F f) const {
-        return std::for_each(first, last, f);
+    constexpr in_fun_result<It, F> operator()(It first, S last, F f, Proj proj = {}) const {
+        for (; !(first == last); ++first) std::invoke(f, std::invoke(proj, *first));
+        return {std::move(first), std::move(f)};
     }
-    template<class R, class F>
-    constexpr auto operator()(R&& r, F f) const {
-        return std::for_each(std::ranges::begin(r), std::ranges::end(r), f);
+    template<class R, class F, class Proj = identity>
+        requires __cpo_fn_arg<F, R>
+    constexpr auto operator()(R&& r, F f, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(f), proj);
     }
 };
 struct __for_each_n_fn {
-    template<class It, class Size, class F>
-    constexpr It operator()(It first, Size n, F f) const {
-        return std::for_each_n(first, n, f);
+    template<class It, class Size, class F, class Proj = identity>
+    constexpr in_fun_result<It, F> operator()(It first, Size n, F f, Proj proj = {}) const {
+        for (; n > 0; --n, ++first) std::invoke(f, std::invoke(proj, *first));
+        return {std::move(first), std::move(f)};
     }
 };
 struct __copy_fn {
     template<class It, class S, class Out>
         requires __cpo_common_pair<S, It>
-    constexpr Out operator()(It first, S last, Out out) const {
-        return std::copy(first, last, out);
+    constexpr in_out_result<It, Out> operator()(It first, S last, Out out) const {
+        for (; !(first == last); ++first, ++out) *out = *first;
+        return {std::move(first), std::move(out)};
     }
     template<class R, class Out>
     constexpr auto operator()(R&& r, Out out) const {
-        return std::copy(std::ranges::begin(r), std::ranges::end(r), out);
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out));
     }
 };
 struct __copy_if_fn {
-    template<class It, class S, class Out, class Pred>
+    template<class It, class S, class Out, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr Out operator()(It first, S last, Out out, Pred pred) const {
-        return std::copy_if(first, last, out, pred);
+    constexpr in_out_result<It, Out> operator()(It first, S last, Out out, Pred pred, Proj proj = {}) const {
+        for (; !(first == last); ++first) {
+            if (!std::invoke(pred, std::invoke(proj, *first))) continue;
+            *out = *first;
+            ++out;
+        }
+        return {std::move(first), std::move(out)};
     }
-    template<class R, class Out, class Pred>
-    constexpr auto operator()(R&& r, Out out, Pred pred) const {
-        return std::copy_if(std::ranges::begin(r), std::ranges::end(r), out, pred);
+    template<class R, class Out, class Pred, class Proj = identity>
+        requires __cpo_element_fn<Pred, Proj, R>
+    constexpr auto operator()(R&& r, Out out, Pred pred, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), pred, proj);
     }
 };
 struct __copy_n_fn {
     template<class It, class Size, class Out>
-    constexpr Out operator()(It first, Size n, Out out) const {
-        return std::copy_n(first, n, out);
+    constexpr in_out_result<It, Out> operator()(It first, Size n, Out out) const {
+        for (; n > 0; --n, ++first, ++out) *out = *first;
+        return {std::move(first), std::move(out)};
     }
 };
 struct __copy_backward_fn {
     template<class It, class S, class Out>
         requires __cpo_common_pair<S, It>
-    constexpr Out operator()(It first, S last, Out out) const {
-        return std::copy_backward(first, last, out);
+    constexpr in_out_result<It, Out> operator()(It first, S last, Out out) const {
+        It end = __cpo_last(first, last);
+        return {end, std::copy_backward(first, end, out)};
+    }
+    template<class R, class Out>
+    constexpr auto operator()(R&& r, Out out) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out));
     }
 };
 struct __move_fn {
     template<class It, class S, class Out>
         requires __cpo_common_pair<S, It>
-    constexpr Out operator()(It first, S last, Out out) const {
-        return std::move(first, last, out);
+    constexpr in_out_result<It, Out> operator()(It first, S last, Out out) const {
+        for (; !(first == last); ++first, ++out) *out = std::ranges::iter_move(first);
+        return {std::move(first), std::move(out)};
+    }
+    template<class R, class Out>
+    constexpr auto operator()(R&& r, Out out) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out));
     }
 };
 struct __move_backward_fn {
     template<class It, class S, class Out>
         requires __cpo_common_pair<S, It>
-    constexpr Out operator()(It first, S last, Out out) const {
-        return std::move_backward(first, last, out);
+    constexpr in_out_result<It, Out> operator()(It first, S last, Out out) const {
+        It end = __cpo_last(first, last);
+        return {end, std::move_backward(first, end, out)};
+    }
+    template<class R, class Out>
+    constexpr auto operator()(R&& r, Out out) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out));
     }
 };
 struct __count_fn {
-    template<class It, class S, class T>
+    template<class It, class S, class T, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr auto operator()(It first, S last, const T& v) const {
-        return std::count(first, last, v);
+    constexpr iter_difference_t<It> operator()(It first, S last, const T& v, Proj proj = {}) const {
+        iter_difference_t<It> n = 0;
+        for (; !(first == last); ++first)
+            if (std::invoke(proj, *first) == v) ++n;
+        return n;
     }
-    template<class R, class T>
-    constexpr auto operator()(R&& r, const T& v) const {
-        return std::count(std::ranges::begin(r), std::ranges::end(r), v);
-    }
-    template<class It, class S, class T, class Proj>
-        requires __cpo_common_pair<S, It>
-    constexpr auto operator()(It first, S last, const T& v, Proj proj) const {
-        return std::count_if(first, last, __cpo_equal(v, proj));
-    }
-    template<class R, class T, class Proj>
+    template<class R, class T, class Proj = identity>
         requires __cpo_projection<Proj, R>
-    constexpr auto operator()(R&& r, const T& v, Proj proj) const {
-        return std::count_if(std::ranges::begin(r), std::ranges::end(r),
-                           __cpo_equal(v, proj));
+    constexpr auto operator()(R&& r, const T& v, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), v, proj);
     }
 };
 struct __count_if_fn {
     template<class It, class S, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr auto operator()(It first, S last, Pred pred, Proj proj = {}) const {
-        return std::count_if(first, last, __cpo_pred(pred, proj));
+    constexpr iter_difference_t<It> operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        iter_difference_t<It> n = 0;
+        for (; !(first == last); ++first)
+            if (std::invoke(pred, std::invoke(proj, *first))) ++n;
+        return n;
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
     constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
-        return std::count_if(std::ranges::begin(r), std::ranges::end(r),
-                             __cpo_pred(pred, proj));
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
 struct __fill_fn {
     template<class It, class S, class T>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, S last, const T& v) const {
-        std::fill(first, last, v);
+    constexpr It operator()(It first, S last, const T& v) const {
+        for (; !(first == last); ++first) *first = v;
+        return first;
     }
     template<class R, class T>
-    constexpr void operator()(R&& r, const T& v) const {
-        std::fill(std::ranges::begin(r), std::ranges::end(r), v);
+    constexpr auto operator()(R&& r, const T& v) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), v);
     }
 };
 struct __fill_n_fn {
@@ -2540,12 +2650,13 @@ struct __fill_n_fn {
 struct __generate_fn {
     template<class It, class S, class F>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, S last, F gen) const {
-        std::generate(first, last, gen);
+    constexpr It operator()(It first, S last, F gen) const {
+        for (; !(first == last); ++first) *first = std::invoke(gen);
+        return first;
     }
     template<class R, class F>
-    constexpr void operator()(R&& r, F gen) const {
-        std::generate(std::ranges::begin(r), std::ranges::end(r), gen);
+    constexpr auto operator()(R&& r, F gen) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(gen));
     }
 };
 struct __generate_n_fn {
@@ -2679,466 +2790,754 @@ private:
     }
 };
 struct __min_element_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last) const {
-        return std::min_element(first, last);
+    constexpr It operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        return std::min_element(first, __cpo_last(first, last), __cpo_comp(comp, proj));
     }
-    template<class R>
-    constexpr auto operator()(R&& r) const {
-        return std::min_element(std::ranges::begin(r), std::ranges::end(r));
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __max_element_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last) const {
-        return std::max_element(first, last);
+    constexpr It operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        return std::max_element(first, __cpo_last(first, last), __cpo_comp(comp, proj));
     }
-    template<class R>
-    constexpr auto operator()(R&& r) const {
-        return std::max_element(std::ranges::begin(r), std::ranges::end(r));
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __minmax_element_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr auto operator()(It first, S last) const {
-        return std::minmax_element(first, last);
+    constexpr minmax_result<It> operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        const auto both = std::minmax_element(first, __cpo_last(first, last), __cpo_comp(comp, proj));
+        return {both.first, both.second};
     }
-    template<class R>
-    constexpr auto operator()(R&& r) const {
-        return std::minmax_element(std::ranges::begin(r), std::ranges::end(r));
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __clamp_fn {
-    template<class T>
-    constexpr const T& operator()(const T& v, const T& lo, const T& hi) const {
-        return std::clamp(v, lo, hi);
+    template<class T, class Comp = ranges::less, class Proj = identity>
+    constexpr const T& operator()(const T& v, const T& lo, const T& hi, Comp comp = {}, Proj proj = {}) const {
+        if (std::invoke(comp, std::invoke(proj, v), std::invoke(proj, lo))) return lo;
+        return std::invoke(comp, std::invoke(proj, hi), std::invoke(proj, v)) ? hi : v;
     }
 };
 struct __equal_fn {
-    template<class It1, class S1, class It2, class S2>
-    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
-        return std::equal(f1, l1, f2, l2);
+    template<class It1, class S1, class It2, class S2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        for (; !(f1 == l1) && !(f2 == l2); ++f1, ++f2)
+            if (!std::invoke(pred, std::invoke(p1, *f1), std::invoke(p2, *f2))) return false;
+        return f1 == l1 && f2 == l2;
     }
-    template<class R1, class R2>
-    constexpr bool operator()(R1&& r1, R2&& r2) const {
-        return std::equal(std::ranges::begin(r1), std::ranges::end(r1),
-                          std::ranges::begin(r2), std::ranges::end(r2));
+    template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr bool operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };
 struct __all_of_fn {
     template<class It, class S, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
     constexpr bool operator()(It first, S last, Pred pred, Proj proj = {}) const {
-        return std::all_of(first, last, __cpo_pred(pred, proj));
+        for (; !(first == last); ++first)
+            if (!std::invoke(pred, std::invoke(proj, *first))) return false;
+        return true;
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
     constexpr bool operator()(R&& r, Pred pred, Proj proj = {}) const {
-        return std::all_of(std::ranges::begin(r), std::ranges::end(r),
-                           __cpo_pred(pred, proj));
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
 struct __any_of_fn {
     template<class It, class S, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
     constexpr bool operator()(It first, S last, Pred pred, Proj proj = {}) const {
-        return std::any_of(first, last, __cpo_pred(pred, proj));
+        for (; !(first == last); ++first)
+            if (std::invoke(pred, std::invoke(proj, *first))) return true;
+        return false;
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
     constexpr bool operator()(R&& r, Pred pred, Proj proj = {}) const {
-        return std::any_of(std::ranges::begin(r), std::ranges::end(r),
-                           __cpo_pred(pred, proj));
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
 struct __none_of_fn {
     template<class It, class S, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
     constexpr bool operator()(It first, S last, Pred pred, Proj proj = {}) const {
-        return std::none_of(first, last, __cpo_pred(pred, proj));
+        for (; !(first == last); ++first)
+            if (std::invoke(pred, std::invoke(proj, *first))) return false;
+        return true;
     }
     template<class R, class Pred, class Proj = identity>
         requires __cpo_fn_arg<Pred, R>
     constexpr bool operator()(R&& r, Pred pred, Proj proj = {}) const {
-        return std::none_of(std::ranges::begin(r), std::ranges::end(r),
-                            __cpo_pred(pred, proj));
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
 struct __contains_fn {
-    template<class It, class S, class T>
+    template<class It, class S, class T, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr bool operator()(It first, S last, const T& v) const {
-        return std::contains(first, last, v);
+    constexpr bool operator()(It first, S last, const T& v, Proj proj = {}) const {
+        return !(__find_fn{}(first, last, v, proj) == last);
     }
-    template<class R, class T>
-    constexpr bool operator()(R&& r, const T& v) const {
-        return std::contains(std::ranges::begin(r), std::ranges::end(r), v);
-    }
-    template<class It, class S, class T, class Proj>
-        requires __cpo_common_pair<S, It>
-    constexpr bool operator()(It first, S last, const T& v, Proj proj) const {
-        return std::any_of(first, last, __cpo_equal(v, proj));
-    }
-    template<class R, class T, class Proj>
+    template<class R, class T, class Proj = identity>
         requires __cpo_projection<Proj, R>
-    constexpr bool operator()(R&& r, const T& v, Proj proj) const {
-        return std::any_of(std::ranges::begin(r), std::ranges::end(r),
-                           __cpo_equal(v, proj));
+    constexpr bool operator()(R&& r, const T& v, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), v, proj);
     }
 };
 struct __contains_subrange_fn {
-    template<class It1, class S1, class It2, class S2>
-    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
-        return std::contains_subrange(f1, l1, f2, l2);
+    template<class It1, class S1, class It2, class S2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return f2 == l2 || !__search_fn{}(f1, l1, f2, l2, pred, p1, p2).empty();
+    }
+    template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr bool operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };
+// The second argument tells the forms apart: the end of the first one, a
+// second range, or neither: the output.
 struct __transform_fn {
-    template<class It, class S, class Out, class F>
-        requires __cpo_common_pair<S, It>
-    constexpr Out operator()(It first, S last, Out out, F f) const {
-        return std::transform(first, last, out, f);
+    template<class It, class S, class Out, class F, class Proj = identity>
+        requires (__cpo_common_pair<S, It> && !__cpo_rangeish<It&>)
+    constexpr in_out_result<It, Out> operator()(It first, S last, Out out, F f, Proj proj = {}) const {
+        for (; !(first == last); ++first, ++out) *out = std::invoke(f, std::invoke(proj, *first));
+        return {std::move(first), std::move(out)};
+    }
+    template<class R, class Out, class F, class Proj = identity>
+        requires (!__cpo_rangeish<Out&> && __cpo_element_fn<F, Proj, R>)
+    constexpr auto operator()(R&& r, Out out, F f, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), std::move(f), proj);
+    }
+    template<class It1, class S1, class It2, class S2, class Out, class F, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr in_in_out_result<It1, It2, Out> operator()(It1 f1, S1 l1, It2 f2, S2 l2, Out out, F f, P1 p1 = {}, P2 p2 = {}) const {
+        for (; !(f1 == l1) && !(f2 == l2); ++f1, ++f2, ++out)
+            *out = std::invoke(f, std::invoke(p1, *f1), std::invoke(p2, *f2));
+        return {std::move(f1), std::move(f2), std::move(out)};
+    }
+    template<class R1, class R2, class Out, class F, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr auto operator()(R1&& r1, R2&& r2, Out out, F f, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2),
+                       std::move(out), std::move(f), p1, p2);
     }
 };
 struct __reverse_fn {
     template<class It, class S>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, S last) const {
-        std::reverse(first, last);
+    constexpr It operator()(It first, S last) const {
+        It end = __cpo_last(first, last);
+        std::reverse(first, end);
+        return end;
     }
     template<class R>
-    constexpr void operator()(R&& r) const {
-        std::reverse(std::ranges::begin(r), std::ranges::end(r));
+    constexpr auto operator()(R&& r) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r));
     }
 };
 struct __reverse_copy_fn {
     template<class It, class S, class Out>
         requires __cpo_common_pair<S, It>
-    constexpr Out operator()(It first, S last, Out out) const {
-        return std::reverse_copy(first, last, out);
+    constexpr in_out_result<It, Out> operator()(It first, S last, Out out) const {
+        It end = __cpo_last(first, last);
+        return {end, std::reverse_copy(first, end, out)};
+    }
+    template<class R, class Out>
+    constexpr auto operator()(R&& r, Out out) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out));
     }
 };
 struct __rotate_fn {
     template<class It, class S>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, It middle, S last) const {
-        return std::rotate(first, middle, last);
+    constexpr subrange<It> operator()(It first, It middle, S last) const {
+        It end = __cpo_last(middle, last);
+        return subrange<It>(std::rotate(first, middle, end), end);
+    }
+    template<class R, class It>
+    constexpr auto operator()(R&& r, It middle) const {
+        return (*this)(std::ranges::begin(r), middle, __cpo_end(r));
     }
 };
 struct __rotate_copy_fn {
     template<class It, class S, class Out>
         requires __cpo_common_pair<S, It>
-    constexpr Out operator()(It first, It middle, S last, Out out) const {
-        return std::rotate_copy(first, middle, last, out);
+    constexpr in_out_result<It, Out> operator()(It first, It middle, S last, Out out) const {
+        It end = __cpo_last(middle, last);
+        return {end, std::rotate_copy(first, middle, end, out)};
+    }
+    template<class R, class It, class Out>
+    constexpr auto operator()(R&& r, It middle, Out out) const {
+        return (*this)(std::ranges::begin(r), middle, __cpo_end(r), std::move(out));
     }
 };
 struct __remove_fn {
-    template<class It, class S, class T>
+    template<class It, class S, class T, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, const T& v) const {
-        return std::remove(first, last, v);
+    constexpr subrange<It> operator()(It first, S last, const T& v, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        return subrange<It>(std::remove_if(first, end, __cpo_equal(v, proj)), end);
     }
-    template<class R, class T>
-    constexpr auto operator()(R&& r, const T& v) const {
-        return std::remove(std::ranges::begin(r), std::ranges::end(r), v);
+    template<class R, class T, class Proj = identity>
+        requires __cpo_projection<Proj, R>
+    constexpr auto operator()(R&& r, const T& v, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), v, proj);
     }
 };
+// The removing algorithms return what is left over, [new end, end).
 struct __remove_if_fn {
-    template<class It, class S, class Pred>
+    template<class It, class S, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, Pred pred) const {
-        return std::remove_if(first, last, pred);
+    constexpr subrange<It> operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        return subrange<It>(std::remove_if(first, end, __cpo_pred(pred, proj)), end);
     }
-    template<class R, class Pred>
-    constexpr auto operator()(R&& r, Pred pred) const {
-        return std::remove_if(std::ranges::begin(r), std::ranges::end(r), pred);
+    template<class R, class Pred, class Proj = identity>
+        requires __cpo_fn_arg<Pred, R>
+    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
 struct __remove_copy_fn {
-    template<class It, class S, class Out, class T>
+    template<class It, class S, class Out, class T, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr Out operator()(It first, S last, Out out, const T& v) const {
-        return std::remove_copy(first, last, out, v);
+    constexpr in_out_result<It, Out> operator()(It first, S last, Out out, const T& v, Proj proj = {}) const {
+        return __copy_if_fn{}(first, last, std::move(out), [&](auto&& e) -> bool { return !(e == v); }, proj);
+    }
+    template<class R, class Out, class T, class Proj = identity>
+        requires __cpo_projection<Proj, R>
+    constexpr auto operator()(R&& r, Out out, const T& v, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), v, proj);
     }
 };
 struct __remove_copy_if_fn {
-    template<class It, class S, class Out, class Pred>
+    template<class It, class S, class Out, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr Out operator()(It first, S last, Out out, Pred pred) const {
-        return std::remove_copy_if(first, last, out, pred);
+    constexpr in_out_result<It, Out> operator()(It first, S last, Out out, Pred pred, Proj proj = {}) const {
+        return __copy_if_fn{}(first, last, std::move(out), [&](auto&& e) -> bool { return !std::invoke(pred, e); }, proj);
+    }
+    template<class R, class Out, class Pred, class Proj = identity>
+        requires __cpo_element_fn<Pred, Proj, R>
+    constexpr auto operator()(R&& r, Out out, Pred pred, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), pred, proj);
     }
 };
 struct __replace_fn {
-    template<class It, class S, class T>
+    template<class It, class S, class T1, class T2, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, S last, const T& old, const T& neu) const {
-        std::replace(first, last, old, neu);
+    constexpr It operator()(It first, S last, const T1& old, const T2& neu, Proj proj = {}) const {
+        for (; !(first == last); ++first)
+            if (std::invoke(proj, *first) == old) *first = neu;
+        return first;
     }
-    template<class R, class T>
-    constexpr void operator()(R&& r, const T& old, const T& neu) const {
-        std::replace(std::ranges::begin(r), std::ranges::end(r), old, neu);
+    template<class R, class T1, class T2, class Proj = identity>
+        requires __cpo_projection<Proj, R>
+    constexpr auto operator()(R&& r, const T1& old, const T2& neu, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), old, neu, proj);
     }
 };
 struct __replace_if_fn {
-    template<class It, class S, class Pred, class T>
+    template<class It, class S, class Pred, class T, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, S last, Pred pred, const T& neu) const {
-        std::replace_if(first, last, pred, neu);
+    constexpr It operator()(It first, S last, Pred pred, const T& neu, Proj proj = {}) const {
+        for (; !(first == last); ++first)
+            if (std::invoke(pred, std::invoke(proj, *first))) *first = neu;
+        return first;
     }
-    template<class R, class Pred, class T>
-    constexpr void operator()(R&& r, Pred pred, const T& neu) const {
-        std::replace_if(std::ranges::begin(r), std::ranges::end(r), pred, neu);
-    }
-};
-struct __replace_copy_fn {
-    template<class It, class S, class Out, class T>
-        requires __cpo_common_pair<S, It>
-    constexpr Out operator()(It first, S last, Out out, const T& old, const T& neu) const {
-        return std::replace_copy(first, last, out, old, neu);
+    template<class R, class Pred, class T, class Proj = identity>
+        requires __cpo_projection<Proj, R>
+    constexpr auto operator()(R&& r, Pred pred, const T& neu, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, neu, proj);
     }
 };
 struct __replace_copy_if_fn {
-    template<class It, class S, class Out, class Pred, class T>
+    template<class It, class S, class Out, class Pred, class T, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr Out operator()(It first, S last, Out out, Pred pred, const T& neu) const {
-        return std::replace_copy_if(first, last, out, pred, neu);
+    constexpr in_out_result<It, Out> operator()(It first, S last, Out out, Pred pred, const T& neu, Proj proj = {}) const {
+        for (; !(first == last); ++first, ++out) {
+            if (std::invoke(pred, std::invoke(proj, *first))) *out = neu;
+            else *out = *first;
+        }
+        return {std::move(first), std::move(out)};
+    }
+    template<class R, class Out, class Pred, class T, class Proj = identity>
+        requires __cpo_projection<Proj, R>
+    constexpr auto operator()(R&& r, Out out, Pred pred, const T& neu, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), pred, neu, proj);
+    }
+};
+struct __replace_copy_fn {
+    template<class It, class S, class Out, class T1, class T2, class Proj = identity>
+        requires __cpo_common_pair<S, It>
+    constexpr in_out_result<It, Out> operator()(It first, S last, Out out, const T1& old, const T2& neu, Proj proj = {}) const {
+        return __replace_copy_if_fn{}(first, last, std::move(out), [&](auto&& e) -> bool { return e == old; }, neu, proj);
+    }
+    template<class R, class Out, class T1, class T2, class Proj = identity>
+        requires __cpo_projection<Proj, R>
+    constexpr auto operator()(R&& r, Out out, const T1& old, const T2& neu, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), old, neu, proj);
     }
 };
 struct __unique_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::equal_to, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last) const {
-        return std::unique(first, last);
+    constexpr subrange<It> operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        return subrange<It>(std::unique(first, end, __cpo_comp(comp, proj)), end);
     }
-    template<class R>
-    constexpr auto operator()(R&& r) const {
-        return std::unique(std::ranges::begin(r), std::ranges::end(r));
+    template<class R, class Comp = ranges::equal_to, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __unique_copy_fn {
-    template<class It, class S, class Out>
+    template<class It, class S, class Out, class Comp = ranges::equal_to, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr Out operator()(It first, S last, Out out) const {
-        return std::unique_copy(first, last, out);
+    constexpr in_out_result<It, Out> operator()(It first, S last, Out out, Comp comp = {}, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        return {end, std::unique_copy(first, end, out, __cpo_comp(comp, proj))};
+    }
+    template<class R, class Out, class Comp = ranges::equal_to, class Proj = identity>
+        requires __cpo_element_relation<Comp, Proj, R>
+    constexpr auto operator()(R&& r, Out out, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), comp, proj);
     }
 };
+// The value is compared as it is, the elements projected ([alg.binary.search]).
 struct __lower_bound_fn {
-    template<class It, class S, class T>
+    template<class It, class S, class T, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, const T& v) const {
-        return std::lower_bound(first, last, v);
+    constexpr It operator()(It first, S last, const T& v, Comp comp = {}, Proj proj = {}) const {
+        return std::lower_bound(first, __cpo_last(first, last), v,
+            [&](auto&& e, const T& value) -> bool { return std::invoke(comp, std::invoke(proj, e), value); });
     }
-    template<class R, class T>
-    constexpr auto operator()(R&& r, const T& v) const {
-        return std::lower_bound(std::ranges::begin(r), std::ranges::end(r), v);
+    template<class R, class T, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_value_relation<Comp, Proj, R, T>
+    constexpr auto operator()(R&& r, const T& v, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), v, comp, proj);
     }
 };
 struct __upper_bound_fn {
-    template<class It, class S, class T>
+    template<class It, class S, class T, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, const T& v) const {
-        return std::upper_bound(first, last, v);
+    constexpr It operator()(It first, S last, const T& v, Comp comp = {}, Proj proj = {}) const {
+        return std::upper_bound(first, __cpo_last(first, last), v,
+            [&](const T& value, auto&& e) -> bool { return std::invoke(comp, value, std::invoke(proj, e)); });
     }
-    template<class R, class T>
-    constexpr auto operator()(R&& r, const T& v) const {
-        return std::upper_bound(std::ranges::begin(r), std::ranges::end(r), v);
+    template<class R, class T, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_value_relation<Comp, Proj, R, T>
+    constexpr auto operator()(R&& r, const T& v, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), v, comp, proj);
     }
 };
 struct __equal_range_fn {
-    template<class It, class S, class T>
+    template<class It, class S, class T, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr auto operator()(It first, S last, const T& v) const {
-        return std::equal_range(first, last, v);
+    constexpr subrange<It> operator()(It first, S last, const T& v, Comp comp = {}, Proj proj = {}) const {
+        return subrange<It>(__lower_bound_fn{}(first, last, v, comp, proj),
+                            __upper_bound_fn{}(first, last, v, comp, proj));
     }
-    template<class R, class T>
-    constexpr auto operator()(R&& r, const T& v) const {
-        return std::equal_range(std::ranges::begin(r), std::ranges::end(r), v);
+    template<class R, class T, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_value_relation<Comp, Proj, R, T>
+    constexpr auto operator()(R&& r, const T& v, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), v, comp, proj);
     }
 };
 struct __binary_search_fn {
-    template<class It, class S, class T>
+    template<class It, class S, class T, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr bool operator()(It first, S last, const T& v) const {
-        return std::binary_search(first, last, v);
+    constexpr bool operator()(It first, S last, const T& v, Comp comp = {}, Proj proj = {}) const {
+        const It at = __lower_bound_fn{}(first, last, v, comp, proj);
+        return !(at == last) && !std::invoke(comp, v, std::invoke(proj, *at));
     }
-    template<class R, class T>
-    constexpr bool operator()(R&& r, const T& v) const {
-        return std::binary_search(std::ranges::begin(r), std::ranges::end(r), v);
+    template<class R, class T, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_value_relation<Comp, Proj, R, T>
+    constexpr bool operator()(R&& r, const T& v, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), v, comp, proj);
     }
 };
 struct __merge_fn {
-    template<class It1, class S1, class It2, class S2, class Out>
-    constexpr Out operator()(It1 f1, S1 l1, It2 f2, S2 l2, Out out) const {
-        return std::merge(f1, l1, f2, l2, out);
+    template<class It1, class S1, class It2, class S2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr in_in_out_result<It1, It2, Out> operator()(It1 f1, S1 l1, It2 f2, S2 l2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        while (!(f1 == l1) && !(f2 == l2)) {
+            if (std::invoke(comp, std::invoke(p2, *f2), std::invoke(p1, *f1))) { *out = *f2; ++f2; ++out; }
+            else { *out = *f1; ++f1; ++out; }
+        }
+        for (; !(f1 == l1); ++f1, ++out) *out = *f1;
+        for (; !(f2 == l2); ++f2, ++out) *out = *f2;
+        return {std::move(f1), std::move(f2), std::move(out)};
+    }
+    template<class R1, class R2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr auto operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), std::move(out), comp, p1, p2);
     }
 };
 struct __inplace_merge_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, It middle, S last) const {
-        std::inplace_merge(first, middle, last);
+    constexpr It operator()(It first, It middle, S last, Comp comp = {}, Proj proj = {}) const {
+        It end = __cpo_last(middle, last);
+        std::inplace_merge(first, middle, end, __cpo_comp(comp, proj));
+        return end;
+    }
+    template<class R, class It, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr auto operator()(R&& r, It middle, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), middle, __cpo_end(r), comp, proj);
     }
 };
 struct __includes_fn {
-    template<class It1, class S1, class It2, class S2>
-    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
-        return std::includes(f1, l1, f2, l2);
+    template<class It1, class S1, class It2, class S2, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        for (; !(f2 == l2); ++f1) {
+            if (f1 == l1 || std::invoke(comp, std::invoke(p2, *f2), std::invoke(p1, *f1))) return false;
+            if (!std::invoke(comp, std::invoke(p1, *f1), std::invoke(p2, *f2))) ++f2;
+        }
+        return true;
     }
-    template<class It1, class S1, class It2, class S2, class Compare>
-    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2, Compare comp) const {
-        return std::includes(f1, l1, f2, l2, comp);
-    }
-    template<class R1, class R2>
-    constexpr bool operator()(R1&& r1, R2&& r2) const {
-        return std::includes(std::ranges::begin(r1), std::ranges::end(r1),
-                             std::ranges::begin(r2), std::ranges::end(r2));
-    }
-    template<class R1, class R2, class Compare>
-    constexpr bool operator()(R1&& r1, R2&& r2, Compare comp) const {
-        return std::includes(std::ranges::begin(r1), std::ranges::end(r1),
-                             std::ranges::begin(r2), std::ranges::end(r2), comp);
+    template<class R1, class R2, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr bool operator()(R1&& r1, R2&& r2, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), comp, p1, p2);
     }
 };
 struct __set_union_fn {
-    template<class It1, class S1, class It2, class S2, class Out>
-    constexpr Out operator()(It1 f1, S1 l1, It2 f2, S2 l2, Out out) const {
-        return std::set_union(f1, l1, f2, l2, out);
+    template<class It1, class S1, class It2, class S2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr in_in_out_result<It1, It2, Out> operator()(It1 f1, S1 l1, It2 f2, S2 l2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        while (!(f1 == l1) && !(f2 == l2)) {
+            if (std::invoke(comp, std::invoke(p1, *f1), std::invoke(p2, *f2))) { *out = *f1; ++f1; ++out; }
+            else if (std::invoke(comp, std::invoke(p2, *f2), std::invoke(p1, *f1))) { *out = *f2; ++f2; ++out; }
+            else { *out = *f1; ++f1; ++out; ++f2; }
+        }
+        for (; !(f1 == l1); ++f1, ++out) *out = *f1;
+        for (; !(f2 == l2); ++f2, ++out) *out = *f2;
+        return {std::move(f1), std::move(f2), std::move(out)};
+    }
+    template<class R1, class R2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr auto operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), std::move(out), comp, p1, p2);
     }
 };
 struct __set_intersection_fn {
-    template<class It1, class S1, class It2, class S2, class Out>
-    constexpr Out operator()(It1 f1, S1 l1, It2 f2, S2 l2, Out out) const {
-        return std::set_intersection(f1, l1, f2, l2, out);
+    template<class It1, class S1, class It2, class S2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr in_in_out_result<It1, It2, Out> operator()(It1 f1, S1 l1, It2 f2, S2 l2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        while (!(f1 == l1) && !(f2 == l2)) {
+            if (std::invoke(comp, std::invoke(p1, *f1), std::invoke(p2, *f2))) ++f1;
+            else if (std::invoke(comp, std::invoke(p2, *f2), std::invoke(p1, *f1))) ++f2;
+            else { *out = *f1; ++f1; ++out; ++f2; }
+        }
+        while (!(f1 == l1)) ++f1;
+        while (!(f2 == l2)) ++f2;
+        return {std::move(f1), std::move(f2), std::move(out)};
+    }
+    template<class R1, class R2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr auto operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), std::move(out), comp, p1, p2);
     }
 };
 struct __set_difference_fn {
-    template<class It1, class S1, class It2, class S2, class Out>
-    constexpr Out operator()(It1 f1, S1 l1, It2 f2, S2 l2, Out out) const {
-        return std::set_difference(f1, l1, f2, l2, out);
+    template<class It1, class S1, class It2, class S2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr in_out_result<It1, Out> operator()(It1 f1, S1 l1, It2 f2, S2 l2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        while (!(f1 == l1) && !(f2 == l2)) {
+            if (std::invoke(comp, std::invoke(p1, *f1), std::invoke(p2, *f2))) { *out = *f1; ++f1; ++out; }
+            else if (std::invoke(comp, std::invoke(p2, *f2), std::invoke(p1, *f1))) ++f2;
+            else { ++f1; ++f2; }
+        }
+        for (; !(f1 == l1); ++f1, ++out) *out = *f1;
+        return {std::move(f1), std::move(out)};
+    }
+    template<class R1, class R2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr auto operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), std::move(out), comp, p1, p2);
     }
 };
 struct __set_symmetric_difference_fn {
-    template<class It1, class S1, class It2, class S2, class Out>
-    constexpr Out operator()(It1 f1, S1 l1, It2 f2, S2 l2, Out out) const {
-        return std::set_symmetric_difference(f1, l1, f2, l2, out);
+    template<class It1, class S1, class It2, class S2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr in_in_out_result<It1, It2, Out> operator()(It1 f1, S1 l1, It2 f2, S2 l2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        while (!(f1 == l1) && !(f2 == l2)) {
+            if (std::invoke(comp, std::invoke(p1, *f1), std::invoke(p2, *f2))) { *out = *f1; ++f1; ++out; }
+            else if (std::invoke(comp, std::invoke(p2, *f2), std::invoke(p1, *f1))) { *out = *f2; ++f2; ++out; }
+            else { ++f1; ++f2; }
+        }
+        for (; !(f1 == l1); ++f1, ++out) *out = *f1;
+        for (; !(f2 == l2); ++f2, ++out) *out = *f2;
+        return {std::move(f1), std::move(f2), std::move(out)};
     }
-};
-struct __search_fn {
-    template<class It1, class S1, class It2, class S2>
-    constexpr It1 operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
-        return std::search(f1, l1, f2, l2);
+    template<class R1, class R2, class Out, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr auto operator()(R1&& r1, R2&& r2, Out out, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), std::move(out), comp, p1, p2);
     }
 };
 struct __search_n_fn {
-    template<class It, class S, class Size, class T>
+    template<class It, class S, class Size, class T, class Pred = ranges::equal_to, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, Size n, const T& v) const {
-        return std::search_n(first, last, n, v);
+    constexpr subrange<It> operator()(It first, S last, Size n, const T& v, Pred pred = {}, Proj proj = {}) const {
+        It run = first;
+        Size found = 0;
+        for (; found < n && !(first == last); ++first) {
+            if (std::invoke(pred, std::invoke(proj, *first), v)) {
+                if (found == 0) run = first;
+                ++found;
+            } else {
+                found = 0;
+            }
+        }
+        return subrange<It>(found < n || n <= 0 ? first : run, first);
+    }
+    template<class R, class Size, class T, class Pred = ranges::equal_to, class Proj = identity>
+        requires __cpo_value_relation<Pred, Proj, R, T>
+    constexpr auto operator()(R&& r, Size n, const T& v, Pred pred = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), n, v, pred, proj);
+    }
+};
+struct __mismatch_fn {
+    template<class It1, class S1, class It2, class S2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr in_in_result<It1, It2> operator()(It1 f1, S1 l1, It2 f2, S2 l2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        while (!(f1 == l1) && !(f2 == l2) && std::invoke(pred, std::invoke(p1, *f1), std::invoke(p2, *f2))) {
+            ++f1;
+            ++f2;
+        }
+        return {std::move(f1), std::move(f2)};
+    }
+    template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr auto operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };
 struct __starts_with_fn {
-    template<class It1, class S1, class It2, class S2>
-    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
-        return std::starts_with(f1, l1, f2, l2);
+    template<class It1, class S1, class It2, class S2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return __mismatch_fn{}(f1, l1, f2, l2, pred, p1, p2).in2 == l2;
+    }
+    template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr bool operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };
 struct __ends_with_fn {
-    template<class It1, class S1, class It2, class S2>
-    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
-        return std::ends_with(f1, l1, f2, l2);
+    template<class It1, class S1, class It2, class S2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        iter_difference_t<It1> skip = 0;
+        for (It1 i = f1; !(i == l1); ++i) ++skip;
+        for (It2 i = f2; !(i == l2); ++i) --skip;
+        if (skip < 0) return false;
+        for (; skip > 0; --skip) ++f1;
+        return __equal_fn{}(f1, l1, f2, l2, pred, p1, p2);
+    }
+    template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr bool operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };
 struct __partition_fn {
-    template<class It, class S, class Pred>
+    template<class It, class S, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, Pred pred) const {
-        return std::partition(first, last, pred);
+    constexpr subrange<It> operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        return subrange<It>(std::partition(first, end, __cpo_pred(pred, proj)), end);
+    }
+    template<class R, class Pred, class Proj = identity>
+        requires __cpo_fn_arg<Pred, R>
+    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
 struct __stable_partition_fn {
-    template<class It, class S, class Pred>
+    template<class It, class S, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, Pred pred) const {
-        return std::stable_partition(first, last, pred);
+    constexpr subrange<It> operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        return subrange<It>(std::stable_partition(first, end, __cpo_pred(pred, proj)), end);
+    }
+    template<class R, class Pred, class Proj = identity>
+        requires __cpo_fn_arg<Pred, R>
+    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
 struct __is_partitioned_fn {
-    template<class It, class S, class Pred>
+    template<class It, class S, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr bool operator()(It first, S last, Pred pred) const {
-        return std::is_partitioned(first, last, pred);
+    constexpr bool operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        return std::is_partitioned(first, __cpo_last(first, last), __cpo_pred(pred, proj));
+    }
+    template<class R, class Pred, class Proj = identity>
+        requires __cpo_fn_arg<Pred, R>
+    constexpr bool operator()(R&& r, Pred pred, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
 struct __partition_copy_fn {
-    template<class It, class S, class O1, class O2, class Pred>
+    template<class It, class S, class O1, class O2, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr auto operator()(It first, S last, O1 d_true, O2 d_false, Pred pred) const {
-        return std::partition_copy(first, last, d_true, d_false, pred);
+    constexpr in_out_out_result<It, O1, O2> operator()(It first, S last, O1 yes, O2 no, Pred pred, Proj proj = {}) const {
+        for (; !(first == last); ++first) {
+            if (std::invoke(pred, std::invoke(proj, *first))) { *yes = *first; ++yes; }
+            else { *no = *first; ++no; }
+        }
+        return {std::move(first), std::move(yes), std::move(no)};
+    }
+    template<class R, class O1, class O2, class Pred, class Proj = identity>
+        requires __cpo_element_fn<Pred, Proj, R>
+    constexpr auto operator()(R&& r, O1 yes, O2 no, Pred pred, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(yes), std::move(no), pred, proj);
     }
 };
 struct __partition_point_fn {
-    template<class It, class S, class Pred>
+    template<class It, class S, class Pred, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, Pred pred) const {
-        return std::partition_point(first, last, pred);
+    constexpr It operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        return std::partition_point(first, __cpo_last(first, last), __cpo_pred(pred, proj));
+    }
+    template<class R, class Pred, class Proj = identity>
+        requires __cpo_fn_arg<Pred, R>
+    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
     }
 };
 struct __push_heap_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, S last) const {
-        std::push_heap(first, last);
+    constexpr It operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        std::push_heap(first, end, __cpo_comp(comp, proj));
+        return end;
+    }
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __pop_heap_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, S last) const {
-        std::pop_heap(first, last);
+    constexpr It operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        std::pop_heap(first, end, __cpo_comp(comp, proj));
+        return end;
+    }
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __make_heap_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, S last) const {
-        std::make_heap(first, last);
+    constexpr It operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        std::make_heap(first, end, __cpo_comp(comp, proj));
+        return end;
+    }
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __sort_heap_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr void operator()(It first, S last) const {
-        std::sort_heap(first, last);
+    constexpr It operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        std::sort_heap(first, end, __cpo_comp(comp, proj));
+        return end;
+    }
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __is_heap_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr bool operator()(It first, S last) const {
-        return std::is_heap(first, last);
+    constexpr bool operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        return std::is_heap(first, __cpo_last(first, last), __cpo_comp(comp, proj));
+    }
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr bool operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __is_heap_until_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last) const {
-        return std::is_heap_until(first, last);
+    constexpr It operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        return std::is_heap_until(first, __cpo_last(first, last), __cpo_comp(comp, proj));
+    }
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __next_permutation_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr bool operator()(It first, S last) const {
-        return std::next_permutation(first, last);
+    constexpr next_permutation_result<It> operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        const bool found = std::next_permutation(first, end, __cpo_comp(comp, proj));
+        return {end, found};
+    }
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __prev_permutation_fn {
-    template<class It, class S>
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
         requires __cpo_common_pair<S, It>
-    constexpr bool operator()(It first, S last) const {
-        return std::prev_permutation(first, last);
+    constexpr prev_permutation_result<It> operator()(It first, S last, Comp comp = {}, Proj proj = {}) const {
+        It end = __cpo_last(first, last);
+        const bool found = std::prev_permutation(first, end, __cpo_comp(comp, proj));
+        return {end, found};
+    }
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr auto operator()(R&& r, Comp comp = {}, Proj proj = {}) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), comp, proj);
     }
 };
 struct __is_permutation_fn {
@@ -3165,86 +3564,117 @@ struct __is_permutation_fn {
                                    std::ranges::begin(r2), pred);
     }
 };
-struct __mismatch_fn {
-    template<class It1, class It2>
-    constexpr auto operator()(It1 f1, It1 l1, It2 f2) const {
-        return std::mismatch(f1, l1, f2);
-    }
-};
 struct __shuffle_fn {
     template<class It, class S, class URBG>
-    void operator()(It first, S last, URBG&& g) const {
-        std::shuffle(first, last, g);
+        requires __cpo_common_pair<S, It>
+    It operator()(It first, S last, URBG&& g) const {
+        It end = __cpo_last(first, last);
+        std::shuffle(first, end, g);
+        return end;
+    }
+    template<class R, class URBG>
+        requires __cpo_rangeish<R>
+    auto operator()(R&& r, URBG&& g) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), g);
     }
 };
 struct __sample_fn {
     template<class It, class S, class Out, class N, class URBG>
+        requires __cpo_common_pair<S, It>
     Out operator()(It first, S last, Out out, N n, URBG&& g) const {
-        return std::sample(first, last, out, n, g);
+        return std::sample(first, __cpo_last(first, last), out, n, g);
+    }
+    template<class R, class Out, class N, class URBG>
+        requires __cpo_rangeish<R>
+    auto operator()(R&& r, Out out, N n, URBG&& g) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(out), n, g);
     }
 };
 struct __shift_left_fn {
     template<class It, class S, class D>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, D n) const {
-        return std::shift_left(first, last, n);
+    constexpr subrange<It> operator()(It first, S last, D n) const {
+        return subrange<It>(first, std::shift_left(first, __cpo_last(first, last), n));
+    }
+    template<class R, class D>
+    constexpr auto operator()(R&& r, D n) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), n);
     }
 };
 struct __shift_right_fn {
     template<class It, class S, class D>
         requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, D n) const {
-        return std::shift_right(first, last, n);
+    constexpr subrange<It> operator()(It first, S last, D n) const {
+        It end = __cpo_last(first, last);
+        return subrange<It>(std::shift_right(first, end, n), end);
+    }
+    template<class R, class D>
+    constexpr auto operator()(R&& r, D n) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), n);
     }
 };
 struct __lexicographical_compare_fn {
-    template<class It1, class S1, class It2, class S2>
-    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
-        return std::lexicographical_compare(f1, l1, f2, l2);
+    template<class It1, class S1, class It2, class S2, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        for (; !(f1 == l1) && !(f2 == l2); ++f1, ++f2) {
+            if (std::invoke(comp, std::invoke(p1, *f1), std::invoke(p2, *f2))) return true;
+            if (std::invoke(comp, std::invoke(p2, *f2), std::invoke(p1, *f1))) return false;
+        }
+        return f1 == l1 && !(f2 == l2);
     }
-    template<class It1, class S1, class It2, class S2, class Compare>
-    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2, Compare comp) const {
-        return std::lexicographical_compare(f1, l1, f2, l2, comp);
-    }
-    template<class R1, class R2>
-    constexpr bool operator()(R1&& r1, R2&& r2) const {
-        return std::lexicographical_compare(
-            std::ranges::begin(r1), std::ranges::end(r1),
-            std::ranges::begin(r2), std::ranges::end(r2));
-    }
-    template<class R1, class R2, class Compare>
-    constexpr bool operator()(R1&& r1, R2&& r2, Compare comp) const {
-        return std::lexicographical_compare(
-            std::ranges::begin(r1), std::ranges::end(r1),
-            std::ranges::begin(r2), std::ranges::end(r2), comp);
+    template<class R1, class R2, class Comp = ranges::less, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr bool operator()(R1&& r1, R2&& r2, Comp comp = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), comp, p1, p2);
     }
 };
 struct __fold_left_fn {
     template<class It, class S, class T, class F>
         requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, T init, F f) const {
-        return std::fold_left(first, last, init, f);
+        return std::fold_left(first, __cpo_last(first, last), std::move(init), f);
+    }
+    template<class R, class T, class F>
+        requires __cpo_rangeish<R>
+    constexpr auto operator()(R&& r, T init, F f) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(init), f);
     }
 };
 struct __fold_right_fn {
     template<class It, class S, class T, class F>
         requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, T init, F f) const {
-        return std::fold_right(first, last, init, f);
+        return std::fold_right(first, __cpo_last(first, last), std::move(init), f);
+    }
+    template<class R, class T, class F>
+        requires __cpo_rangeish<R>
+    constexpr auto operator()(R&& r, T init, F f) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), std::move(init), f);
     }
 };
 struct __fold_left_first_fn {
     template<class It, class S, class F>
         requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, F f) const {
-        return std::fold_left_first(first, last, f);
+        return std::fold_left_first(first, __cpo_last(first, last), f);
+    }
+    template<class R, class F>
+        requires __cpo_rangeish<R>
+    constexpr auto operator()(R&& r, F f) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), f);
     }
 };
 struct __fold_right_last_fn {
     template<class It, class S, class F>
         requires __cpo_common_pair<S, It>
     constexpr auto operator()(It first, S last, F f) const {
-        return std::fold_right_last(first, last, f);
+        return std::fold_right_last(first, __cpo_last(first, last), f);
+    }
+    template<class R, class F>
+        requires __cpo_rangeish<R>
+    constexpr auto operator()(R&& r, F f) const {
+        return (*this)(std::ranges::begin(r), __cpo_end(r), f);
     }
 };
 // fold_left_with_iter returns {final iterator, accumulated value}.

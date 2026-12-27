@@ -18,7 +18,7 @@ int main() {
     // partition.
     int p[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     auto is_odd = [](int x) { return x % 2 != 0; };
-    int* mid = std::ranges::partition(p, p + 8, is_odd);
+    int* mid = std::ranges::partition(p, p + 8, is_odd).begin();
     // After: odds first then evens. mid is first even.
     if (mid - p != 4) return 5;
     for (int* it = p; it != mid; ++it) {

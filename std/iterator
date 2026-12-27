@@ -9,6 +9,7 @@
 #include "compare"
 #include "__pointer_traits"
 #include "iosfwd"
+#include "__range_access"
 
 namespace std {
 
@@ -429,11 +430,7 @@ template<class I, class R = ranges::less, class P = identity> concept sortable =
 // https://en.cppreference.com/w/cpp/iterator/ranges/prev
 namespace ranges {
 inline namespace __ranges_cpos {
-// Bodies are written canonically below — CPO invocation (calling
-// `ranges::foo(args)` via `inline constexpr foo_fn foo{};`) is
-// itself not yet wired in tree-interp, so these are unreachable
-// from the standard CPO call path. When the CPO-dispatch gap lifts,
-// these implementations come online without further work.
+// The second argument is a count or, where it is no number, the end to go to.
 struct __advance_fn {
     template<class I, class D> requires (!same_as<I, remove_cvref_t<D>>) && is_integral_v<D>
     constexpr void operator()(I& it, D n) const {
@@ -477,6 +474,10 @@ struct __distance_fn {
             while (first != last) { ++first; ++n; }
             return n;
         }
+    }
+    template<class R>
+    constexpr auto operator()(R&& r) const {
+        return (*this)(std::ranges::begin(r), std::ranges::end(r));
     }
 };
 struct __next_fn {

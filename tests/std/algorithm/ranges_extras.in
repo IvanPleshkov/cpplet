@@ -12,12 +12,12 @@ int main() {
     if (std::ranges::contains(a, a + 10, 99)) return 2;
 
     // find_last
-    int* lp = std::ranges::find_last(a, a + 10, 3);
+    int* lp = std::ranges::find_last(a, a + 10, 3).begin();
     if (lp - a != 7) return 3;
 
     // find_last_if
     auto big = [](int x) { return x > 3; };
-    int* lf = std::ranges::find_last_if(a, a + 10, big);
+    int* lf = std::ranges::find_last_if(a, a + 10, big).begin();
     if (lf - a != 9) return 4;
 
     // starts_with / ends_with
@@ -28,7 +28,7 @@ int main() {
 
     // find_end: last occurrence of needle
     int needle[2] = {2, 3};
-    int* fe = std::ranges::find_end(a, a + 10, needle, needle + 2);
+    int* fe = std::ranges::find_end(a, a + 10, needle, needle + 2).begin();
     if (fe - a != 6) return 7;
 
     // find_first_of
@@ -38,8 +38,8 @@ int main() {
 
     // minmax_element
     auto mm = std::ranges::minmax_element(a, a + 10);
-    if (*mm.first != 1) return 9;
-    if (*mm.second != 5) return 10;
+    if (*mm.min != 1) return 9;
+    if (*mm.max != 5) return 10;
 
     // contains_subrange
     int sub[3] = {3, 4, 5};
@@ -48,12 +48,12 @@ int main() {
     // equal_range
     int s[6] = {1, 2, 2, 2, 3, 4};
     auto er = std::ranges::equal_range(s, s + 6, 2);
-    if (er.first - s != 1) return 12;
-    if (er.second - s != 4) return 13;
+    if (er.begin() - s != 1) return 12;
+    if (er.end() - s != 4) return 13;
 
     // shift_left
     int sl[5] = {1, 2, 3, 4, 5};
-    auto end1 = std::ranges::shift_left(sl, sl + 5, 2);
+    auto end1 = std::ranges::shift_left(sl, sl + 5, 2).end();
     if (sl[0] != 3 || sl[1] != 4 || sl[2] != 5) return 14;
     if (end1 - sl != 3) return 15;
 

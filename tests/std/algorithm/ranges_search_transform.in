@@ -7,16 +7,16 @@ int main() {
     // search: find subseq.
     int hay[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
     int needle[3] = {4, 5, 6};
-    int* s = std::ranges::search(hay, hay + 10, needle, needle + 3);
+    int* s = std::ranges::search(hay, hay + 10, needle, needle + 3).begin();
     if (s - hay != 3) return 1;
 
     // search_n: find n consecutive equal.
     int rep[8] = {1, 2, 2, 2, 3, 4, 4, 5};
-    int* s2 = std::ranges::search_n(rep, rep + 8, 3, 2);
+    int* s2 = std::ranges::search_n(rep, rep + 8, 3, 2).begin();
     if (s2 - rep != 1) return 2;
 
     // search_n: not enough.
-    int* s3 = std::ranges::search_n(rep, rep + 8, 4, 2);
+    int* s3 = std::ranges::search_n(rep, rep + 8, 4, 2).begin();
     if (s3 != rep + 8) return 3;
 
     // transform.
@@ -29,10 +29,10 @@ int main() {
     // mismatch.
     int x[5] = {1, 2, 3, 4, 5};
     int y[5] = {1, 2, 9, 4, 5};
-    auto mm = std::ranges::mismatch(x, x + 5, y);
-    if (mm.first - x != 2) return 5;
-    if (*mm.first != 3) return 6;
-    if (*mm.second != 9) return 7;
+    auto mm = std::ranges::mismatch(x, x + 5, y, y + 5);
+    if (mm.in1 - x != 2) return 5;
+    if (*mm.in1 != 3) return 6;
+    if (*mm.in2 != 9) return 7;
 
     // adjacent_find.
     int aj[5] = {1, 2, 2, 3, 4};

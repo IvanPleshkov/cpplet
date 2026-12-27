@@ -1,0 +1,31 @@
+// `ranges::distance(r)` takes a range, and `next`, `prev` and `advance` an end
+// that they do not pass; there was only `distance(first, last)`.
+#include <forward_list>
+#include <iterator>
+#include <list>
+#include <ranges>
+#include <vector>
+
+std::vector<int> made() { return {1, 2}; }
+
+int main() {
+    namespace r = std::ranges;
+    const std::vector<int> v{1, 2, 3, 4};
+    const std::list<int> l{5, 6, 7};
+    const int arr[] = {1, 2, 3};
+    if (r::distance(v) != 4 || r::distance(l) != 3 || r::distance(arr) != 3 || r::distance(made()) != 2) return 50;
+    if (r::distance(v | std::views::filter([](int x) { return x > 2; })) != 2) return 51;
+    if (r::distance(v.begin() + 1, v.end()) != 3) return 52;
+    if (*r::next(l.begin()) != 6 || *r::next(l.begin(), 2) != 7 || r::next(l.begin(), l.end()) != l.end()) return 53;
+    if (r::next(v.begin(), 9, v.end()) != v.end() || *r::next(v.begin(), 2, v.end()) != 3) return 54;
+    if (*r::prev(v.end()) != 4 || *r::prev(l.end(), 2) != 6 || r::prev(v.end(), 9, v.begin()) != v.begin()) return 55;
+    auto it = v.begin();
+    r::advance(it, 3);
+    if (*it != 4) return 56;
+    r::advance(it, -2);
+    if (*it != 2 || r::advance(it, 5, v.end()) != 2 || it != v.end()) return 57;
+    std::forward_list<int> f{1, 2, 3};
+    auto at = f.begin();
+    r::advance(at, 2);
+    return *at == 3 ? 42 : 58;
+}

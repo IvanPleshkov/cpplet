@@ -1,0 +1,64 @@
+// The algorithms of std::ranges that read take a range, a comparison and
+// projections: `ranges::max_element(v, {}, &S::score)` and
+// `ranges::lower_bound(v, 3, {}, &S::id)` had no such form.
+#include <algorithm>
+#include <functional>
+#include <list>
+#include <ranges>
+#include <string>
+#include <vector>
+
+namespace r = std::ranges;
+using V = std::vector<int>;
+struct S { int id; std::string name; double score; };
+
+int main() {
+    const std::vector<S> v{{1, "ann", 2.5}, {3, "bob", 4.0}, {5, "cid", 0.5}};
+    if (r::max_element(v, {}, &S::score)->name != "bob") return 50;
+    if (r::min_element(v, {}, &S::score)->name != "cid") return 51;
+    if (r::max_element(v, r::greater{}, &S::id)->id != 1) return 52;
+    const auto mm = r::minmax_element(v, {}, &S::score);
+    if (mm.min->id != 5 || mm.max->id != 3) return 53;
+    const V a{4, 1, 3};
+    const auto [lo, hi] = r::minmax_element(a);
+    if (*lo != 1 || *hi != 4 || *r::max_element(a) != 4 || *r::min_element(a.begin(), a.end()) != 1) return 54;
+
+    if (r::lower_bound(v, 3, {}, &S::id)->name != "bob") return 55;
+    if (r::upper_bound(v, 3, {}, &S::id)->name != "cid") return 56;
+    if (r::equal_range(v, 3, {}, &S::id).size() != 1) return 57;
+    if (!r::binary_search(v, 5, {}, &S::id) || r::binary_search(v, 4, {}, &S::id)) return 58;
+    const V down{9, 5, 2};
+    if (r::lower_bound(down, 5, r::greater{}) != down.begin() + 1 || !r::binary_search(down, 2, std::greater<>{})) return 59;
+
+    int sum = 0;
+    const auto done = r::for_each(v, [&sum](int id) { sum += id; }, &S::id);
+    if (sum != 9 || done.in != v.end()) return 60;
+    if (!r::equal(v, V{1, 3, 5}, {}, &S::id)) return 61;
+    if (r::equal(a, V{4, 1}) || !r::equal(a, V{5, 2, 4}, [](int x, int y) { return x + 1 == y; })) return 62;
+    const auto [m1, m2] = r::mismatch(a, V{4, 1, 9});
+    if (*m1 != 3) return 63;
+    if (!r::lexicographical_compare(V{1, 2}, V{1, 3}) || r::lexicographical_compare(V{2}, V{1, 3})) return 64;
+    if (!r::includes(V{1, 2, 3, 4}, V{2, 4}) || r::includes(V{1, 2}, V{2, 4})) return 65;
+
+    const V w{1, 2, 3, 1, 2, 4};
+    const auto found = r::search(w, V{1, 2, 4});
+    if (found.begin() != w.begin() + 3 || found.empty()) return 66;
+    if (!r::search(w, V{4, 1}).empty() || r::find_end(w, V{1, 2}).begin() != w.begin() + 3) return 67;
+    const V ones{1, 0, 0, 1, 1, 1};
+    if (r::search_n(ones, 3, 1).begin() != ones.begin() + 3 || !r::search_n(ones, 4, 1).empty()) return 68;
+    if (r::adjacent_find(ones) != ones.begin() + 1 || r::is_sorted_until(w) != w.begin() + 3) return 69;
+    if (r::count(v, 3, &S::id) != 1 || r::count_if(v, [](double x) { return x > 1; }, &S::score) != 2) return 70;
+    if (r::find(v, "bob", &S::name) != v.begin() + 1) return 71;
+    if (r::clamp(7, 1, 5) != 5 || r::clamp(3, 5, 1, r::greater{}) != 3) return 72;
+
+    // An end of another type than begin.
+    auto small = w | std::views::take_while([](int x) { return x < 4; });
+    if (r::count(small, 2) != 2 || r::find(small, 3) == small.end() || *r::max_element(small) != 3) return 73;
+    V copied;
+    r::copy(small, std::back_inserter(copied));
+    if (copied.size() != 5 || !r::all_of(small, [](int x) { return x < 4; })) return 74;
+    std::list<int> l{1, 2, 3};
+    if (r::find_if(l, [](int x) { return x > 1; }) != std::next(l.begin())) return 75;
+    const int arr[] = {3, 8, 5};
+    return r::max_element(arr) == arr + 1 && r::any_of(arr, [](int x) { return x == 5; }) ? 42 : 76;
+}

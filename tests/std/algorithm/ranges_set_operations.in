@@ -9,7 +9,7 @@ int main() {
 
     // merge.
     int m[10] = {0};
-    auto* m_end = std::ranges::merge(a, a + 5, b, b + 5, m);
+    auto* m_end = std::ranges::merge(a, a + 5, b, b + 5, m).out;
     if (m_end - m != 10) return 1;
     int expected_merge[10] = {1, 2, 3, 3, 5, 5, 7, 8, 9, 9};
     for (int i = 0; i < 10; ++i) {
@@ -18,7 +18,7 @@ int main() {
 
     // set_union.
     int u[10] = {0};
-    auto* u_end = std::ranges::set_union(a, a + 5, b, b + 5, u);
+    auto* u_end = std::ranges::set_union(a, a + 5, b, b + 5, u).out;
     int u_count = u_end - u;
     if (u_count != 7) return 3;
     int expected_union[7] = {1, 2, 3, 5, 7, 8, 9};
@@ -28,14 +28,14 @@ int main() {
 
     // set_intersection.
     int x[10] = {0};
-    auto* x_end = std::ranges::set_intersection(a, a + 5, b, b + 5, x);
+    auto* x_end = std::ranges::set_intersection(a, a + 5, b, b + 5, x).out;
     int x_count = x_end - x;
     if (x_count != 3) return 5;
     if (x[0] != 3 || x[1] != 5 || x[2] != 9) return 6;
 
     // set_difference (a - b).
     int d[10] = {0};
-    auto* d_end = std::ranges::set_difference(a, a + 5, b, b + 5, d);
+    auto* d_end = std::ranges::set_difference(a, a + 5, b, b + 5, d).out;
     int d_count = d_end - d;
     if (d_count != 2) return 7;
     if (d[0] != 1 || d[1] != 7) return 8;

@@ -23,8 +23,8 @@ int main() {
 
     // ranges::minmax_element.
     auto pe2 = std::ranges::minmax_element(v, v + 6);
-    if (*pe2.first != 1) return 9;
-    if (*pe2.second != 9) return 10;
+    if (*pe2.min != 1) return 9;
+    if (*pe2.max != 9) return 10;
 
     return 0;
 }
