@@ -320,6 +320,7 @@ template<class T> struct tuple_size<const T> : tuple_size<T> {};
 template<class T> struct tuple_size<volatile T> : tuple_size<T> {};
 template<class T> struct tuple_size<const volatile T> : tuple_size<T> {};
 template<class T1, class T2> struct tuple_size<pair<T1, T2>> : integral_constant<size_t, 2> {};
+template<class T> inline constexpr size_t tuple_size_v = tuple_size<T>::value;
 // https://en.cppreference.com/w/cpp/utility/tuple_element
 template<size_t I, class T> struct tuple_element;
 template<size_t I, class T> struct tuple_element<I, const T> { using type = const typename tuple_element<I, T>::type; };

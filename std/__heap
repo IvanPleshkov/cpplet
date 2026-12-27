@@ -6,13 +6,6 @@
 
 namespace std {
 
-// The comparison of the forms that take no comparator.
-struct __less_fn {
-    template<class T, class U> constexpr bool operator()(T&& a, U&& b) const {
-        return static_cast<T&&>(a) < static_cast<U&&>(b);
-    }
-};
-
 // Binary max-heap on a random-access range. `first` is the root;
 // node at index `i` has children at `2i+1` and `2i+2`.
 
@@ -95,6 +88,35 @@ constexpr void sort_heap(RandomIt first, RandomIt last, Compare comp) {
 template<class RandomIt>
 constexpr void sort_heap(RandomIt first, RandomIt last) {
     sort_heap(first, last, __less_fn());
+}
+// https://en.cppreference.com/w/cpp/algorithm/is_heap
+template<class RandomIt, class Compare>
+constexpr bool is_heap(RandomIt first, RandomIt last, Compare comp) {
+    using D = typename iterator_traits<RandomIt>::difference_type;
+    D n = last - first;
+    for (D i = 1; i < n; ++i) {
+        D parent = (i - 1) / 2;
+        if (comp(*(first + parent), *(first + i))) return false;
+    }
+    return true;
+}
+template<class RandomIt>
+constexpr bool is_heap(RandomIt first, RandomIt last) {
+    return is_heap(first, last, __less_fn());
+}
+template<class RandomIt, class Compare>
+constexpr RandomIt is_heap_until(RandomIt first, RandomIt last, Compare comp) {
+    using D = typename iterator_traits<RandomIt>::difference_type;
+    D n = last - first;
+    for (D i = 1; i < n; ++i) {
+        D parent = (i - 1) / 2;
+        if (comp(*(first + parent), *(first + i))) return first + i;
+    }
+    return last;
+}
+template<class RandomIt>
+constexpr RandomIt is_heap_until(RandomIt first, RandomIt last) {
+    return is_heap_until(first, last, __less_fn());
 }
 
 }  // namespace std

@@ -12,6 +12,10 @@
 #include "compare"
 #include "initializer_list"
 #include "new"
+#include "concepts"
+#include "iterator"
+#include "typeinfo"
+#include "__construct"
 #include "__function_objects"
 
 namespace std {

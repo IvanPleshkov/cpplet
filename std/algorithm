@@ -4,6 +4,7 @@
 
 #include "__algobase"
 #include "__heap"
+#include "__construct"
 #include "iterator"
 #include "__function_objects"
 #include "utility"
@@ -14,6 +15,7 @@
 // The `ranges::` niebloids below call `std::ranges::begin` / `end` (#495) and return a `subrange`; they need no view.
 #include "__range_access"
 #include "__subrange"
+#include "__ranges_find"
 
 namespace std {
 
@@ -21,7 +23,6 @@ template<class T1, class T2> struct pair;
 
 template<class T, class Proj = identity, class Comp = ranges::less>
 struct min_max_result { T min; T max; };
-template<class I1, class I2 = I1> struct in_in_result { I1 in1; I2 in2; };
 template<class I, class O> struct in_out_result { I in; O out; };
 template<class I, class O1, class O2> struct in_out_out_result { I in; O1 out1; O2 out2; };
 template<class I1, class I2, class O> struct in_in_out_result { I1 in1; I2 in2; O out; };
@@ -32,7 +33,6 @@ template<class I> struct in_found_result { I in; bool found; };
 namespace ranges {
 template<class I, class F> using for_each_result = in_fun_result<I, F>;
 template<class I, class F> using for_each_n_result = in_fun_result<I, F>;
-template<class I1, class I2> using mismatch_result = in_in_result<I1, I2>;
 template<class I, class O> using copy_result = in_out_result<I, O>;
 template<class I, class O> using copy_n_result = in_out_result<I, O>;
 template<class I, class O> using copy_if_result = in_out_result<I, O>;
@@ -166,30 +166,6 @@ constexpr InputIt find_first_of(InputIt first, InputIt last, ForwardIt s_first, 
             if (pred(*first, *s_it)) return first;
         }
         ++first;
-    }
-    return last;
-}
-// https://en.cppreference.com/w/cpp/algorithm/adjacent_find
-template<class ForwardIt> constexpr ForwardIt adjacent_find(ForwardIt first, ForwardIt last) {
-    if (first == last) return last;
-    ForwardIt next = first;
-    ++next;
-    while (next != last) {
-        if (*first == *next) return first;
-        first = next;
-        ++next;
-    }
-    return last;
-}
-template<class ForwardIt, class BinaryPredicate>
-constexpr ForwardIt adjacent_find(ForwardIt first, ForwardIt last, BinaryPredicate p) {
-    if (first == last) return last;
-    ForwardIt next = first;
-    ++next;
-    while (next != last) {
-        if (p(*first, *next)) return first;
-        first = next;
-        ++next;
     }
     return last;
 }
@@ -712,24 +688,7 @@ template<class RandomIt>
 constexpr void sort(RandomIt first, RandomIt last) {
     std::sort(first, last, __less_fn());
 }
-// The first position in the sorted range where `value` can be put, and the last.
-template<class ForwardIt, class T, class Compare>
-constexpr ForwardIt __lower_bound(ForwardIt first, ForwardIt last, const T& value, Compare& comp) {
-    auto n = std::distance(first, last);
-    while (n > 0) {
-        const auto half = n / 2;
-        ForwardIt middle = first;
-        std::advance(middle, half);
-        if (comp(*middle, value)) {
-            first = middle;
-            ++first;
-            n -= half + 1;
-        } else {
-            n = half;
-        }
-    }
-    return first;
-}
+// The last position in the sorted range where `value` can be put.
 template<class ForwardIt, class T, class Compare>
 constexpr ForwardIt __upper_bound(ForwardIt first, ForwardIt last, const T& value, Compare& comp) {
     auto n = std::distance(first, last);
@@ -913,16 +872,6 @@ constexpr void nth_element(RandomIt first, RandomIt nth, RandomIt last) {
     std::nth_element(first, nth, last, __less_fn());
 }
 
-// https://en.cppreference.com/w/cpp/algorithm/lower_bound
-template<class ForwardIt, class T, class Compare>
-constexpr ForwardIt lower_bound(ForwardIt first, ForwardIt last, const T& value, Compare comp) {
-    return __lower_bound(first, last, value, comp);
-}
-template<class ForwardIt, class T>
-constexpr ForwardIt lower_bound(ForwardIt first, ForwardIt last, const T& value) {
-    __less_fn comp;
-    return __lower_bound(first, last, value, comp);
-}
 // https://en.cppreference.com/w/cpp/algorithm/upper_bound
 template<class ForwardIt, class T, class Compare>
 constexpr ForwardIt upper_bound(ForwardIt first, ForwardIt last, const T& value, Compare comp) {
@@ -1104,36 +1053,6 @@ constexpr OutputIt set_symmetric_difference(InputIt1 first1, InputIt1 last1, Inp
     return d_first;
 }
 
-// https://en.cppreference.com/w/cpp/algorithm/is_heap
-template<class RandomIt, class Compare>
-constexpr bool is_heap(RandomIt first, RandomIt last, Compare comp) {
-    using D = typename iterator_traits<RandomIt>::difference_type;
-    D n = last - first;
-    for (D i = 1; i < n; ++i) {
-        D parent = (i - 1) / 2;
-        if (comp(*(first + parent), *(first + i))) return false;
-    }
-    return true;
-}
-template<class RandomIt>
-constexpr bool is_heap(RandomIt first, RandomIt last) {
-    return is_heap(first, last, __less_fn());
-}
-template<class RandomIt, class Compare>
-constexpr RandomIt is_heap_until(RandomIt first, RandomIt last, Compare comp) {
-    using D = typename iterator_traits<RandomIt>::difference_type;
-    D n = last - first;
-    for (D i = 1; i < n; ++i) {
-        D parent = (i - 1) / 2;
-        if (comp(*(first + parent), *(first + i))) return first + i;
-    }
-    return last;
-}
-template<class RandomIt>
-constexpr RandomIt is_heap_until(RandomIt first, RandomIt last) {
-    return is_heap_until(first, last, __less_fn());
-}
-
 // https://en.cppreference.com/w/cpp/algorithm/minmax
 template<class T> constexpr pair<const T&, const T&> minmax(const T& a, const T& b) {
     return b < a ? pair<const T&, const T&>{b, a} : pair<const T&, const T&>{a, b};
@@ -1160,26 +1079,6 @@ template<class T, class Compare> constexpr pair<T, T> minmax(initializer_list<T>
         if (comp(mx, *it)) mx = *it;
     }
     return pair<T, T>{mn, mx};
-}
-template<class ForwardIt> constexpr ForwardIt min_element(ForwardIt first, ForwardIt last) {
-    if (first == last) return last;
-    ForwardIt smallest = first;
-    ++first;
-    while (first != last) {
-        if (*first < *smallest) smallest = first;
-        ++first;
-    }
-    return smallest;
-}
-template<class ForwardIt, class Compare> constexpr ForwardIt min_element(ForwardIt first, ForwardIt last, Compare comp) {
-    if (first == last) return last;
-    ForwardIt smallest = first;
-    ++first;
-    while (first != last) {
-        if (comp(*first, *smallest)) smallest = first;
-        ++first;
-    }
-    return smallest;
 }
 template<class ForwardIt> constexpr ForwardIt max_element(ForwardIt first, ForwardIt last) {
     if (first == last) return last;
@@ -1386,92 +1285,6 @@ constexpr bool prev_permutation(BidirIt first, BidirIt last, Compare comp) {
             return false;
         }
     }
-}
-// https://en.cppreference.com/w/cpp/algorithm/is_permutation
-// True iff [first2, ...) is a permutation of [first1, last1). O(n^2)
-// per-value count comparison — correctness over speed.
-template<class ForwardIt1, class ForwardIt2>
-constexpr bool is_permutation(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2, ForwardIt2 last2) {
-    ForwardIt1 i1 = first1; ForwardIt2 i2 = first2;
-    while (i1 != last1 && i2 != last2) { ++i1; ++i2; }
-    if (i1 != last1 || i2 != last2) return false;
-    for (ForwardIt1 it = first1; it != last1; ++it) {
-        bool seen = false;
-        for (ForwardIt1 k = first1; k != it; ++k) {
-            if (*k == *it) { seen = true; break; }
-        }
-        if (seen) continue;
-        int c1 = 0;
-        for (ForwardIt1 k = it; k != last1; ++k) if (*k == *it) ++c1;
-        int c2 = 0;
-        for (ForwardIt2 k = first2; k != last2; ++k) if (*k == *it) ++c2;
-        if (c1 != c2) return false;
-    }
-    return true;
-}
-template<class ForwardIt1, class ForwardIt2>
-constexpr bool is_permutation(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2) {
-    // Compute matching last2 via element-by-element walk.
-    ForwardIt2 last2 = first2;
-    ForwardIt1 it = first1;
-    while (it != last1) { ++it; ++last2; }
-    // Inline the 4-arg algorithm to avoid an extra template lookup.
-    for (ForwardIt1 j = first1; j != last1; ++j) {
-        bool seen = false;
-        for (ForwardIt1 k = first1; k != j; ++k) {
-            if (*k == *j) { seen = true; break; }
-        }
-        if (seen) continue;
-        int c1 = 0;
-        for (ForwardIt1 k = j; k != last1; ++k) if (*k == *j) ++c1;
-        int c2 = 0;
-        for (ForwardIt2 k = first2; k != last2; ++k) if (*k == *j) ++c2;
-        if (c1 != c2) return false;
-    }
-    return true;
-}
-template<class ForwardIt1, class ForwardIt2, class BinaryPredicate>
-constexpr bool is_permutation(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2, ForwardIt2 last2, BinaryPredicate eq) {
-    ForwardIt1 i1 = first1; ForwardIt2 i2 = first2;
-    while (i1 != last1 && i2 != last2) { ++i1; ++i2; }
-    if (i1 != last1 || i2 != last2) return false;
-    for (ForwardIt1 it = first1; it != last1; ++it) {
-        bool seen = false;
-        for (ForwardIt1 k = first1; k != it; ++k) {
-            if (eq(*k, *it)) { seen = true; break; }
-        }
-        if (seen) continue;
-        int c1 = 0;
-        for (ForwardIt1 k = it; k != last1; ++k) if (eq(*k, *it)) ++c1;
-        int c2 = 0;
-        for (ForwardIt2 k = first2; k != last2; ++k) if (eq(*k, *it)) ++c2;
-        if (c1 != c2) return false;
-    }
-    return true;
-}
-// 3-iter + predicate: SFINAE-guard against the BinaryPredicate slot
-// being mistaken for a 4th iterator (both are pointers / structs in
-// the picker's view). Standard requires this; cpplet's picker can't
-// distinguish iterator from invocable without a hint.
-template<class ForwardIt1, class ForwardIt2, class BinaryPredicate>
-requires (!is_same_v<ForwardIt2, BinaryPredicate>)
-constexpr bool is_permutation(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2, BinaryPredicate eq) {
-    ForwardIt2 last2 = first2;
-    ForwardIt1 it = first1;
-    while (it != last1) { ++it; ++last2; }
-    for (ForwardIt1 j = first1; j != last1; ++j) {
-        bool seen = false;
-        for (ForwardIt1 k = first1; k != j; ++k) {
-            if (eq(*k, *j)) { seen = true; break; }
-        }
-        if (seen) continue;
-        int c1 = 0;
-        for (ForwardIt1 k = j; k != last1; ++k) if (eq(*k, *j)) ++c1;
-        int c2 = 0;
-        for (ForwardIt2 k = first2; k != last2; ++k) if (eq(*k, *j)) ++c2;
-        if (c1 != c2) return false;
-    }
-    return true;
 }
 // https://en.cppreference.com/w/cpp/algorithm/unique_copy
 template<class InputIt, class OutputIt, class BinaryPredicate>
@@ -1705,167 +1518,6 @@ namespace ranges {
 // form (the C++20 `range` overload) need view-machinery and stay
 // `throw 0` until iterator/sentinel + range concepts land.
 
-// A "range-ish" first argument for CPO overload splitting: the range
-// forms of min / max, adjacent_find and is_permutation ask for one.
-// Leading requires-clause position is a stylistic choice (trailing
-// works too since #569).
-template<class T> concept __cpo_rangeish =
-    requires(T&& t) { std::ranges::begin(t); std::ranges::end(t); };
-// The comparator / predicate / projection forms ([alg.sort],
-// [alg.min.max], [alg.all.of], [alg.find], #3030) collide on arity
-// with the iterator-pair forms too: `sort(r, comp, proj)` against
-// `sort(first, last, comp)`, and with a raw array `sort(arr, comp)`
-// against `sort(first, last)` — the array decays, so `!__cpo_rangeish`
-// on the first argument cannot tell them apart. So the iterator-pair
-// forms ask that the second argument be an iterator of the SAME type
-// as the first, which a comparator or predicate is not; and the range
-// forms ask that the callable slot hold neither the first argument's
-// own type nor an OBJECT pointer — exactly the second argument of a
-// pair whose first is a class iterator or a decayed array — so
-// `sort(first, last)` and `sort(arr, arr + n)` keep the pair form
-// while a function-pointer comparator still binds. The two conditions
-// leave every call one form, so the range forms ask nothing of the
-// range itself — as before, when they were unconstrained (a
-// `__cpo_rangeish<R>` there reads false for a class whose begin / end
-// are hidden friends taking it by non-const reference, and would lose
-// such ranges). Same-type is narrower than [iterator.concept.sentinel]'s
-// `sentinel_for<S, It>`; a range form whose range ends in another type
-// (`take_while`) passes that end as a `__cpo_sentinel`.
-template<class It, class E> struct __cpo_sentinel {
-    E end;
-    friend constexpr bool operator==(const It& i, const __cpo_sentinel& s) { return i == s.end; }
-};
-template<class S> inline constexpr bool __is_cpo_sentinel = false;
-template<class It, class E> inline constexpr bool __is_cpo_sentinel<__cpo_sentinel<It, E>> = true;
-template<class S, class It> concept __cpo_common_pair = is_same_v<S, It> || __is_cpo_sentinel<S>;
-template<class R> constexpr auto __cpo_end(R& r) {
-    using It = decltype(std::ranges::begin(r));
-    using E = decltype(std::ranges::end(r));
-    if constexpr (is_same_v<It, E>) return std::ranges::end(r);
-    else return __cpo_sentinel<It, E>{std::ranges::end(r)};
-}
-template<class F, class R> concept __cpo_fn_arg =
-    !is_same_v<F, remove_cvref_t<R>>
-    && !(is_pointer_v<F> && !is_function_v<remove_pointer_t<F>>);
-// A ranges:: algorithm tests and compares PROJECTED elements:
-// `invoke(pred, invoke(proj, e))`, `invoke(comp, invoke(proj, a),
-// invoke(proj, b))`, `invoke(proj, e) == value`
-// ([algorithms.requirements]/16). These adaptors turn a (Pred, Proj) /
-// (Comp, Proj) / (value, Proj) triple into the plain predicate /
-// comparator the iterator-pair std:: forms take; `invoke` is what lets a
-// pointer to member be a projection, a predicate or a comparator.
-// `__cpo_pred` / `__cpo_comp` hand a callable that is not a pointer to
-// member through unchanged for the identity projection.
-template<class Pred, class Proj>
-struct __cpo_projected_pred {
-    Pred pred;
-    Proj proj;
-    template<class A>
-    constexpr bool operator()(A&& a) {
-        return bool(std::invoke(pred, std::invoke(proj, static_cast<A&&>(a))));
-    }
-};
-template<class Comp, class Proj>
-struct __cpo_projected_comp {
-    Comp comp;
-    Proj proj;
-    template<class A, class B>
-    constexpr bool operator()(A&& a, B&& b) {
-        return bool(std::invoke(comp, std::invoke(proj, static_cast<A&&>(a)),
-                                std::invoke(proj, static_cast<B&&>(b))));
-    }
-};
-template<class T, class Proj>
-struct __cpo_projected_equal {
-    const T& value;
-    Proj proj;
-    template<class A>
-    constexpr bool operator()(A&& a) {
-        return bool(std::invoke(proj, static_cast<A&&>(a)) == value);
-    }
-};
-template<class Pred, class Proj>
-constexpr auto __cpo_pred(Pred& pred, Proj& proj) {
-    if constexpr (is_same_v<Proj, identity> && !is_member_pointer_v<Pred>) return pred;
-    else return __cpo_projected_pred<Pred, Proj>{pred, proj};
-}
-template<class Comp, class Proj>
-constexpr auto __cpo_comp(Comp& comp, Proj& proj) {
-    if constexpr (is_same_v<Proj, identity> && !is_member_pointer_v<Comp>) return comp;
-    else return __cpo_projected_comp<Comp, Proj>{comp, proj};
-}
-// `find(r, value, proj)` against `find(first, last, value)`: only the
-// former's third argument can be invoked with an element of the first.
-template<class Proj, class R>
-concept __cpo_projection = is_invocable_v<Proj&, range_reference_t<R>>;
-// `copy_if(r, out, pred, proj)` against `copy_if(array, array + n, out, pred)`.
-template<class F, class Proj, class R>
-concept __cpo_element_fn = __cpo_projection<Proj, R> && is_invocable_v<F&, invoke_result_t<Proj&, range_reference_t<R>>>;
-// `equal_range(r, value)` against `equal_range(array, array + n, value)`.
-template<class F, class Proj, class R, class T>
-concept __cpo_value_relation = __cpo_projection<Proj, R> && is_invocable_v<F&, invoke_result_t<Proj&, range_reference_t<R>>, const T&>;
-template<class F, class Proj, class R>
-concept __cpo_element_relation = __cpo_projection<Proj, R>
-    && is_invocable_v<F&, invoke_result_t<Proj&, range_reference_t<R>>, invoke_result_t<Proj&, range_reference_t<R>>>;
-template<class T, class Proj>
-constexpr auto __cpo_equal(const T& value, Proj& proj) {
-    return __cpo_projected_equal<T, Proj>{value, proj};
-}
-
-// The end of [first, last) as an iterator, for the std:: forms, which take two
-// of one type.
-template<class It, class S>
-constexpr It __cpo_last(It first, S last) {
-    if constexpr (is_same_v<It, S>) return last;
-    else {
-        while (!(first == last)) ++first;
-        return first;
-    }
-}
-
-// https://en.cppreference.com/w/cpp/algorithm/ranges/find
-struct __find_fn {
-    template<class It, class S, class T, class Proj = identity>
-        requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, const T& v, Proj proj = {}) const {
-        for (; !(first == last); ++first)
-            if (std::invoke(proj, *first) == v) break;
-        return first;
-    }
-    template<class R, class T, class Proj = identity>
-        requires __cpo_projection<Proj, R>
-    constexpr auto operator()(R&& r, const T& v, Proj proj = {}) const {
-        return (*this)(std::ranges::begin(r), __cpo_end(r), v, proj);
-    }
-};
-struct __find_if_fn {
-    template<class It, class S, class Pred, class Proj = identity>
-        requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, Pred pred, Proj proj = {}) const {
-        for (; !(first == last); ++first)
-            if (std::invoke(pred, std::invoke(proj, *first))) break;
-        return first;
-    }
-    template<class R, class Pred, class Proj = identity>
-        requires __cpo_fn_arg<Pred, R>
-    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
-        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
-    }
-};
-struct __find_if_not_fn {
-    template<class It, class S, class Pred, class Proj = identity>
-        requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, Pred pred, Proj proj = {}) const {
-        for (; !(first == last); ++first)
-            if (!std::invoke(pred, std::invoke(proj, *first))) break;
-        return first;
-    }
-    template<class R, class Pred, class Proj = identity>
-        requires __cpo_fn_arg<Pred, R>
-    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
-        return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
-    }
-};
 // The rest of the range from the last match on, empty when there is none.
 struct __find_last_if_fn {
     template<class It, class S, class Pred, class Proj = identity>
@@ -1908,26 +1560,6 @@ struct __find_last_if_not_fn {
         requires __cpo_fn_arg<Pred, R>
     constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
         return (*this)(std::ranges::begin(r), __cpo_end(r), pred, proj);
-    }
-};
-struct __search_fn {
-    template<class It1, class S1, class It2, class S2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
-        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
-    constexpr subrange<It1> operator()(It1 f1, S1 l1, It2 f2, S2 l2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
-        for (;; ++f1) {
-            It1 a = f1;
-            It2 b = f2;
-            for (;; ++a, ++b) {
-                if (b == l2) return subrange<It1>(f1, a);
-                if (a == l1) return subrange<It1>(a, a);
-                if (!std::invoke(pred, std::invoke(p1, *a), std::invoke(p2, *b))) break;
-            }
-        }
-    }
-    template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
-        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
-        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };
 struct __find_end_fn {
@@ -1975,32 +1607,6 @@ struct __find_first_of_fn {
         return std::find_first_of(std::ranges::begin(r1), std::ranges::end(r1),
                                   std::ranges::begin(r2), std::ranges::end(r2),
                                   pred);
-    }
-};
-// Split as for the comparator forms below (see `__cpo_common_pair` /
-// `__cpo_fn_arg` above): `adjacent_find(arr, arr + N)` keeps the pair
-// form, and `adjacent_find(arr, pred)` — whose decayed `arr` is no
-// range — the range form.
-struct __adjacent_find_fn {
-    template<class It, class S>
-        requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last) const {
-        return std::adjacent_find(first, last);
-    }
-    template<class It, class S, class Pred>
-        requires __cpo_common_pair<S, It>
-    constexpr It operator()(It first, S last, Pred pred) const {
-        return std::adjacent_find(first, last, pred);
-    }
-    template<class R>
-        requires __cpo_rangeish<R>
-    constexpr auto operator()(R&& r) const {
-        return std::adjacent_find(std::ranges::begin(r), std::ranges::end(r));
-    }
-    template<class R, class Pred>
-        requires (__cpo_rangeish<R> && __cpo_fn_arg<Pred, R>)
-    constexpr auto operator()(R&& r, Pred pred) const {
-        return std::adjacent_find(std::ranges::begin(r), std::ranges::end(r), pred);
     }
 };
 // The sorting CPOs ([alg.sort], [alg.nth.element]): the comparator
@@ -2316,42 +1922,6 @@ struct __generate_n_fn {
 // The `initializer_list` overloads must stay: a braced-init-list
 // argument only ever deduces against an `initializer_list<T>`
 // parameter, never against `R&&`.
-struct __min_fn {
-    template<class T>
-    constexpr const T& operator()(const T& a, const T& b) const {
-        return std::min(a, b);
-    }
-    template<class T, class Compare>
-        requires (!__cpo_rangeish<Compare> && !is_pointer_v<Compare>
-                  && invocable<Compare&, const T&, const T&>)
-    constexpr const T& operator()(const T& a, const T& b, Compare comp) const {
-        return std::min(a, b, comp);
-    }
-    template<class T, class Compare = ranges::less, class Proj = identity>
-    constexpr const T& operator()(const T& a, const T& b, Compare comp, Proj proj) const {
-        return std::invoke(comp, std::invoke(proj, b), std::invoke(proj, a)) ? b : a;
-    }
-    template<class T>
-    constexpr T operator()(initializer_list<T> il) const {
-        return std::min(il);
-    }
-    template<class T, class Compare = ranges::less, class Proj = identity>
-    constexpr T operator()(initializer_list<T> il, Compare comp, Proj proj = {}) const {
-        return std::min(il, __cpo_comp(comp, proj));
-    }
-    template<class R>
-        requires __cpo_rangeish<R>
-    constexpr range_value_t<R> operator()(R&& r) const {
-        return *std::min_element(std::ranges::begin(r), std::ranges::end(r));
-    }
-    template<class R, class Compare = ranges::less, class Proj = identity>
-        requires (__cpo_rangeish<R> && !__cpo_rangeish<Compare>
-                  && !is_pointer_v<Compare>)
-    constexpr range_value_t<R> operator()(R&& r, Compare comp, Proj proj = {}) const {
-        return *std::min_element(std::ranges::begin(r), std::ranges::end(r),
-                                  __cpo_comp(comp, proj));
-    }
-};
 struct __max_fn {
     template<class T>
     constexpr const T& operator()(const T& a, const T& b) const {
@@ -2952,22 +2522,6 @@ struct __search_n_fn {
         return (*this)(std::ranges::begin(r), __cpo_end(r), n, v, pred, proj);
     }
 };
-struct __mismatch_fn {
-    template<class It1, class S1, class It2, class S2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
-        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
-    constexpr in_in_result<It1, It2> operator()(It1 f1, S1 l1, It2 f2, S2 l2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
-        while (!(f1 == l1) && !(f2 == l2) && std::invoke(pred, std::invoke(p1, *f1), std::invoke(p2, *f2))) {
-            ++f1;
-            ++f2;
-        }
-        return {std::move(f1), std::move(f2)};
-    }
-    template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
-        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
-    constexpr auto operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
-        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
-    }
-};
 struct __starts_with_fn {
     template<class It1, class S1, class It2, class S2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
         requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
@@ -3359,15 +2913,11 @@ struct __fold_right_last_fn {
     }
 };
 
-inline constexpr __find_fn find{};
-inline constexpr __find_if_fn find_if{};
-inline constexpr __find_if_not_fn find_if_not{};
 inline constexpr __find_last_fn find_last{};
 inline constexpr __find_last_if_fn find_last_if{};
 inline constexpr __find_last_if_not_fn find_last_if_not{};
 inline constexpr __find_end_fn find_end{};
 inline constexpr __find_first_of_fn find_first_of{};
-inline constexpr __adjacent_find_fn adjacent_find{};
 inline constexpr __sort_fn sort{};
 inline constexpr __stable_sort_fn stable_sort{};
 inline constexpr __partial_sort_fn partial_sort{};
@@ -3388,7 +2938,6 @@ inline constexpr __fill_fn fill{};
 inline constexpr __fill_n_fn fill_n{};
 inline constexpr __generate_fn generate{};
 inline constexpr __generate_n_fn generate_n{};
-inline constexpr __min_fn min{};
 inline constexpr __max_fn max{};
 inline constexpr __minmax_fn minmax{};
 inline constexpr __min_element_fn min_element{};
@@ -3427,7 +2976,6 @@ inline constexpr __set_union_fn set_union{};
 inline constexpr __set_intersection_fn set_intersection{};
 inline constexpr __set_difference_fn set_difference{};
 inline constexpr __set_symmetric_difference_fn set_symmetric_difference{};
-inline constexpr __search_fn search{};
 inline constexpr __search_n_fn search_n{};
 inline constexpr __starts_with_fn starts_with{};
 inline constexpr __ends_with_fn ends_with{};
@@ -3445,7 +2993,6 @@ inline constexpr __is_heap_until_fn is_heap_until{};
 inline constexpr __next_permutation_fn next_permutation{};
 inline constexpr __prev_permutation_fn prev_permutation{};
 inline constexpr __is_permutation_fn is_permutation{};
-inline constexpr __mismatch_fn mismatch{};
 inline constexpr __shuffle_fn shuffle{};
 inline constexpr __sample_fn sample{};
 inline constexpr __shift_left_fn shift_left{};

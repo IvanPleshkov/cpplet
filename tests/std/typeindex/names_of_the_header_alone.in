@@ -1,0 +1,14 @@
+// <typeindex> alone gives the concepts, as with g++ and clang++ over libstdc++.
+#include <typeindex>
+
+template<std::integral T> int kind(T) { return 1; }
+template<class T> int kind(T) { return 0; }
+
+int main() {
+    std::type_index a = typeid(int), b = typeid(long);
+    if (a == b) return 50;
+    if (b != std::type_index(typeid(long))) return 51;
+    if (kind(1) != 1 || kind(a) != 0) return 52;
+    if (!std::totally_ordered<std::type_index> || !std::copyable<std::type_index>) return 53;
+    return 42;
+}

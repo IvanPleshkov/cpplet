@@ -17832,6 +17832,22 @@
           (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (DeclModifierList
+          (TokenKw inline)
+          (TokenKw constexpr)
+          (VarDecl
+            (NameRef size_t)
+            (NameRef tuple_size_v)
+            (QualifiedName
+              (TemplateId
+                (NameRef tuple_size)
+                (TemplateArgList
+                  (NameRef T)))
+              (NameRef value)))))
+      (TemplateDecl
+        (TemplateParamList
           (TemplateNonTypeParam
             (NameRef size_t)
             (NameRef I))

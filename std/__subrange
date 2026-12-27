@@ -1,6 +1,7 @@
 #pragma once
 
-// The part of <ranges> that <algorithm> needs: `view_interface` and `subrange`, without the views.
+// The part of <ranges> that <algorithm> needs and that every container gives: the concepts and types of ranges,
+// `view_interface`, `subrange` and `dangling`, without the views.
 
 #include "iterator"
 #include "__range_access"
@@ -220,6 +221,14 @@ template<class I, class S> subrange(I, S, make_unsigned_t<iter_difference_t<I>>)
 template<borrowed_range R> subrange(R&&) -> subrange<iterator_t<R>, sentinel_t<R>, __kind_of_range<R>::value>;
 template<borrowed_range R> subrange(R&&, make_unsigned_t<range_difference_t<R>>) -> subrange<iterator_t<R>, sentinel_t<R>, subrange_kind::sized>;
 template<class I, class S, subrange_kind K> inline constexpr bool enable_borrowed_range<subrange<I, S, K>> = true;
+
+// https://en.cppreference.com/w/cpp/ranges/dangling
+struct dangling {
+    constexpr dangling() noexcept = default;
+    template<class... Args> constexpr dangling(Args&&...) noexcept {}
+};
+template<class R> using borrowed_iterator_t = conditional_t<borrowed_range<R>, iterator_t<R>, dangling>;
+template<class R> using borrowed_subrange_t = conditional_t<borrowed_range<R>, subrange<iterator_t<R>>, dangling>;
 // https://en.cppreference.com/w/cpp/ranges/subrange/get
 template<size_t N, class I, class S, subrange_kind K> requires (N < 2)
 constexpr auto get(const subrange<I, S, K>& r) {

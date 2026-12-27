@@ -1,0 +1,22 @@
+// <stack> alone gives lower_bound, is_permutation, the concepts of ranges and `ranges::find`, as with g++ and clang++ over libstdc++.
+#include <stack>
+
+template<std::ranges::range R> int is_range(const R&) { return 1; }
+template<class T> int is_range(const T&) { return 0; }
+template<class T> constexpr int sized() { if constexpr (std::ranges::sized_range<T>) return 1; else return 0; }
+template<std::ranges::random_access_range R> std::ranges::range_value_t<R> last(const R& r) {
+    std::ranges::iterator_t<const R> it = std::ranges::begin(r);
+    return it[std::ranges::size(r) - 1];
+}
+
+int main() {
+    std::stack<int> s; s.push(7);
+    if (s.top() != 7) return 50;
+    std::deque<int> v{1, 2, 4};
+    if (std::lower_bound(v.begin(), v.end(), 3) - v.begin() != 2) return 51;
+    if (!std::is_permutation(v.begin(), v.end(), v.begin())) return 52;
+    if (is_range(v) != 1 || is_range(5) != 0 || last(v) != 4) return 53;
+    if (std::ranges::find(v, 2) != v.begin() + 1) return 54;
+    if (std::ranges::min(v) != 1) return 55;
+    return 42;
+}

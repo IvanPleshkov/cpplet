@@ -8,6 +8,10 @@
 #include "initializer_list"
 #include "__function_objects"
 #include "new"
+#include "concepts"
+#include "iterator"
+#include "typeinfo"
+#include "__construct"
 
 namespace std {
 

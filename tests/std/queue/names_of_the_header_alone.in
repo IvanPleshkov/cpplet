@@ -1,0 +1,30 @@
+// <queue> alone gives the heap functions, lower_bound, is_permutation, the concepts of ranges and `ranges::find`, as with g++
+// and clang++ over libstdc++.
+#include <queue>
+
+template<std::ranges::range R> int is_range(const R&) { return 1; }
+template<class T> int is_range(const T&) { return 0; }
+template<class T> constexpr int sized() { if constexpr (std::ranges::sized_range<T>) return 1; else return 0; }
+template<std::ranges::random_access_range R> std::ranges::range_value_t<R> last(const R& r) {
+    std::ranges::iterator_t<const R> it = std::ranges::begin(r);
+    return it[std::ranges::size(r) - 1];
+}
+
+int main() {
+    std::priority_queue<int, std::vector<int>, std::greater<int>> q;
+    q.push(3); q.push(1);
+    if (q.top() != 1) return 50;
+    std::vector<int> v{3, 1, 4, 2};
+    if (std::is_heap(v.begin(), v.end())) return 51;
+    if (std::is_heap_until(v.begin(), v.end()) != v.begin() + 2) return 52;
+    std::make_heap(v.begin(), v.end());
+    if (!std::is_heap(v.begin(), v.end())) return 53;
+    std::pop_heap(v.begin(), v.end());
+    std::sort_heap(v.begin(), v.end() - 1);
+    if (v != std::vector<int>{1, 2, 3, 4}) return 54;
+    if (std::lower_bound(v.begin(), v.end(), 3) - v.begin() != 2) return 55;
+    if (!std::is_permutation(v.begin(), v.end(), v.begin())) return 56;
+    if (is_range(v) != 1 || is_range(5) != 0 || last(v) != 4) return 57;
+    if (std::ranges::find_if(v, [](int i) { return i > 2; }) != v.begin() + 2) return 58;
+    return 42;
+}

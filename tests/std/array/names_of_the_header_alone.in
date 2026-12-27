@@ -1,0 +1,11 @@
+// <array> alone gives lower_bound and is_permutation, as with g++ and clang++ over libstdc++.
+#include <array>
+
+int main() {
+    std::array<int, 3> a{1, 2, 4}, b{2, 4, 1};
+    if (std::lower_bound(a.begin(), a.end(), 3) - a.begin() != 2) return 50;
+    if (!std::is_permutation(a.begin(), a.end(), b.begin())) return 51;
+    b[0] = 3;
+    if (std::is_permutation(a.begin(), a.end(), b.begin())) return 52;
+    return 42;
+}

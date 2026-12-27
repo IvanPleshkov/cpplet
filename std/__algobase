@@ -1,7 +1,7 @@
 #pragma once
 
 // The part of <algorithm> that <vector> brings: what its own functions call, and the simple algorithms that a program
-// gets without <algorithm> from the other libraries, too (`std::max`, `std::copy`, `std::equal`). The whole of
+// gets without <algorithm> from the other libraries, too (`std::max`, `std::copy`, `std::lower_bound`). The whole of
 // <algorithm> is four thousand lines.
 
 #include "iterator"
@@ -269,6 +269,128 @@ constexpr bool lexicographical_compare(InputIt1 first1, InputIt1 last1, InputIt2
         ++first2;
     }
     return first1 == last1 && first2 != last2;
+}
+
+// The comparison of the forms that take no comparator.
+struct __less_fn {
+    template<class T, class U> constexpr bool operator()(T&& a, U&& b) const {
+        return static_cast<T&&>(a) < static_cast<U&&>(b);
+    }
+};
+
+// The first position in the sorted range where `value` can be put.
+template<class ForwardIt, class T, class Compare>
+constexpr ForwardIt __lower_bound(ForwardIt first, ForwardIt last, const T& value, Compare& comp) {
+    auto n = std::distance(first, last);
+    while (n > 0) {
+        const auto half = n / 2;
+        ForwardIt middle = first;
+        std::advance(middle, half);
+        if (comp(*middle, value)) {
+            first = middle;
+            ++first;
+            n -= half + 1;
+        } else {
+            n = half;
+        }
+    }
+    return first;
+}
+// https://en.cppreference.com/w/cpp/algorithm/lower_bound
+template<class ForwardIt, class T, class Compare>
+constexpr ForwardIt lower_bound(ForwardIt first, ForwardIt last, const T& value, Compare comp) {
+    return __lower_bound(first, last, value, comp);
+}
+template<class ForwardIt, class T>
+constexpr ForwardIt lower_bound(ForwardIt first, ForwardIt last, const T& value) {
+    __less_fn comp;
+    return __lower_bound(first, last, value, comp);
+}
+// https://en.cppreference.com/w/cpp/algorithm/is_permutation
+// True iff [first2, ...) is a permutation of [first1, last1). O(n^2)
+// per-value count comparison — correctness over speed.
+template<class ForwardIt1, class ForwardIt2>
+constexpr bool is_permutation(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2, ForwardIt2 last2) {
+    ForwardIt1 i1 = first1; ForwardIt2 i2 = first2;
+    while (i1 != last1 && i2 != last2) { ++i1; ++i2; }
+    if (i1 != last1 || i2 != last2) return false;
+    for (ForwardIt1 it = first1; it != last1; ++it) {
+        bool seen = false;
+        for (ForwardIt1 k = first1; k != it; ++k) {
+            if (*k == *it) { seen = true; break; }
+        }
+        if (seen) continue;
+        int c1 = 0;
+        for (ForwardIt1 k = it; k != last1; ++k) if (*k == *it) ++c1;
+        int c2 = 0;
+        for (ForwardIt2 k = first2; k != last2; ++k) if (*k == *it) ++c2;
+        if (c1 != c2) return false;
+    }
+    return true;
+}
+template<class ForwardIt1, class ForwardIt2>
+constexpr bool is_permutation(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2) {
+    // Compute matching last2 via element-by-element walk.
+    ForwardIt2 last2 = first2;
+    ForwardIt1 it = first1;
+    while (it != last1) { ++it; ++last2; }
+    // Inline the 4-arg algorithm to avoid an extra template lookup.
+    for (ForwardIt1 j = first1; j != last1; ++j) {
+        bool seen = false;
+        for (ForwardIt1 k = first1; k != j; ++k) {
+            if (*k == *j) { seen = true; break; }
+        }
+        if (seen) continue;
+        int c1 = 0;
+        for (ForwardIt1 k = j; k != last1; ++k) if (*k == *j) ++c1;
+        int c2 = 0;
+        for (ForwardIt2 k = first2; k != last2; ++k) if (*k == *j) ++c2;
+        if (c1 != c2) return false;
+    }
+    return true;
+}
+template<class ForwardIt1, class ForwardIt2, class BinaryPredicate>
+constexpr bool is_permutation(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2, ForwardIt2 last2, BinaryPredicate eq) {
+    ForwardIt1 i1 = first1; ForwardIt2 i2 = first2;
+    while (i1 != last1 && i2 != last2) { ++i1; ++i2; }
+    if (i1 != last1 || i2 != last2) return false;
+    for (ForwardIt1 it = first1; it != last1; ++it) {
+        bool seen = false;
+        for (ForwardIt1 k = first1; k != it; ++k) {
+            if (eq(*k, *it)) { seen = true; break; }
+        }
+        if (seen) continue;
+        int c1 = 0;
+        for (ForwardIt1 k = it; k != last1; ++k) if (eq(*k, *it)) ++c1;
+        int c2 = 0;
+        for (ForwardIt2 k = first2; k != last2; ++k) if (eq(*k, *it)) ++c2;
+        if (c1 != c2) return false;
+    }
+    return true;
+}
+// 3-iter + predicate: SFINAE-guard against the BinaryPredicate slot
+// being mistaken for a 4th iterator (both are pointers / structs in
+// the picker's view). Standard requires this; cpplet's picker can't
+// distinguish iterator from invocable without a hint.
+template<class ForwardIt1, class ForwardIt2, class BinaryPredicate>
+requires (!is_same_v<ForwardIt2, BinaryPredicate>)
+constexpr bool is_permutation(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2, BinaryPredicate eq) {
+    ForwardIt2 last2 = first2;
+    ForwardIt1 it = first1;
+    while (it != last1) { ++it; ++last2; }
+    for (ForwardIt1 j = first1; j != last1; ++j) {
+        bool seen = false;
+        for (ForwardIt1 k = first1; k != j; ++k) {
+            if (eq(*k, *j)) { seen = true; break; }
+        }
+        if (seen) continue;
+        int c1 = 0;
+        for (ForwardIt1 k = j; k != last1; ++k) if (eq(*k, *j)) ++c1;
+        int c2 = 0;
+        for (ForwardIt2 k = first2; k != last2; ++k) if (eq(*k, *j)) ++c2;
+        if (c1 != c2) return false;
+    }
+    return true;
 }
 
 }  // namespace std

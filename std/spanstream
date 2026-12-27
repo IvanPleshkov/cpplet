@@ -7,6 +7,7 @@
 #include "ostream"
 #include "streambuf"
 #include "span"
+#include "__ranges_find"
 #include "string_view"
 
 namespace std {

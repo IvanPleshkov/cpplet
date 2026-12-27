@@ -1,0 +1,25 @@
+// <algorithm> alone gives the functions that make and end an object in given storage, and the types of a borrowed range, as
+// with g++ and clang++ over libstdc++.
+#include <algorithm>
+
+int ended = 0;
+struct S { int v; explicit S(int i) : v(i) {} ~S() { ++ended; } };
+
+int main() {
+    alignas(S) char cells[3 * sizeof(S)];
+    S* const p = reinterpret_cast<S*>(cells);
+    for (int i = 0; i < 3; ++i) std::construct_at(p + i, i + 5);
+    if (p[2].v != 7) return 50;
+    std::destroy_at(p);
+    if (ended != 1) return 51;
+    std::destroy_n(p + 1, 1);
+    std::destroy(p + 2, p + 3);
+    if (ended != 3) return 52;
+    int a[] = {3, 1, 2};
+    if (!std::is_same_v<std::ranges::borrowed_iterator_t<int(&)[3]>, int*>) return 53;
+    if (!std::is_same_v<std::ranges::borrowed_subrange_t<int(&)[3]>, std::ranges::subrange<int*>>) return 54;
+    if (std::ranges::min(a) != 1 || std::ranges::find(a, 2) != a + 2) return 55;
+    std::ranges::dangling nothing;
+    (void)nothing;
+    return 42;
+}

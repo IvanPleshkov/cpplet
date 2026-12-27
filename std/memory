@@ -14,6 +14,7 @@
 #include "limits"
 #include "exception"
 #include "typeinfo"
+#include "__construct"
 
 namespace std {
 
@@ -441,45 +442,6 @@ constexpr T make_obj_using_allocator(const Alloc& alloc, Args&&... args) {
     return make_from_tuple<T>(uses_allocator_construction_args<T>(alloc, static_cast<Args&&>(args)...));
 }
 
-// https://en.cppreference.com/w/cpp/memory/destroy_at
-template<class T> constexpr void destroy_at(T* p) { p->~T(); }
-// https://en.cppreference.com/w/cpp/memory/construct_at
-//
-// Standard impl: placement-new `::new (p) T(args...)`. CB-128 +
-// CB-136 closed; both empty and non-empty pack forms ship the
-// canonical placement-new shape.
-template<class T, class... Args> constexpr T* construct_at(T* p, Args&&... args) {
-    return ::new ((void*)p) T(static_cast<Args&&>(args)...);
-}
-namespace ranges {
-struct __construct_at_fn {
-    template<class T, class... A>
-    constexpr T* operator()(T* p, A&&... args) const {
-        return std::construct_at(p, static_cast<A&&>(args)...);
-    }
-};
-inline constexpr __construct_at_fn construct_at{};
-}
-// https://en.cppreference.com/w/cpp/memory/destroy
-//
-// [specialized.algorithms] act on `voidify(*first)`, the element's real
-// address: every element address below is `__builtin_addressof(*it)`,
-// never `&*it`, which would call a user `operator&` (#2765).
-template<class InputIt> constexpr void destroy(InputIt first, InputIt last) {
-    while (first != last) {
-        destroy_at(__builtin_addressof(*first));
-        ++first;
-    }
-}
-// https://en.cppreference.com/w/cpp/memory/destroy_n
-template<class InputIt, class Size> constexpr InputIt destroy_n(InputIt first, Size n) {
-    while (n > 0) {
-        destroy_at(__builtin_addressof(*first));
-        ++first;
-        --n;
-    }
-    return first;
-}
 
 // [specialized.algorithms.general]: the elements are CONSTRUCTED in raw
 // storage, `::new (voidify(*result)) V(...)`; when a constructor throws, the

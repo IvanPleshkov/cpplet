@@ -280,7 +280,6 @@ inline constexpr ignore_t ignore{};
 // https://en.cppreference.com/w/cpp/utility/tuple_size
 template<class T> struct tuple_size;
 template<class... Types> struct tuple_size<tuple<Types...>> : integral_constant<size_t, sizeof...(Types)> {};
-template<class T> inline constexpr size_t tuple_size_v = tuple_size<T>::value;
 
 // https://en.cppreference.com/w/cpp/utility/tuple_element
 template<size_t I, class T> struct tuple_element;

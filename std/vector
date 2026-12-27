@@ -13,6 +13,7 @@
 #include "type_traits"
 #include "__memory_resource"
 #include "__range_access"
+#include "__ranges_find"
 
 namespace std {
 

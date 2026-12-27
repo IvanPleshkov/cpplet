@@ -7,6 +7,9 @@
 #include "iterator"
 #include "memory"
 #include "vector"
+// As libstdc++ does: a program with <regex> alone names `std::count_if`, `std::function` and the like.
+#include "algorithm"
+#include "functional"
 #include "initializer_list"
 #include "stdexcept"
 #include "compare"

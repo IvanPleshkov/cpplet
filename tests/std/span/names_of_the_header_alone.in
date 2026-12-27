@@ -1,0 +1,20 @@
+// <span> alone gives lower_bound, is_permutation and the concepts of ranges, as with g++ and clang++ over libstdc++.
+#include <span>
+
+template<std::ranges::range R> int is_range(const R&) { return 1; }
+template<class T> int is_range(const T&) { return 0; }
+template<class T> constexpr int sized() { if constexpr (std::ranges::sized_range<T>) return 1; else return 0; }
+template<std::ranges::random_access_range R> std::ranges::range_value_t<R> last(const R& r) {
+    std::ranges::iterator_t<const R> it = std::ranges::begin(r);
+    return it[std::ranges::size(r) - 1];
+}
+
+int main() {
+    int a[] = {1, 2, 4}, b[] = {4, 2, 1};
+    std::span<int> s(a);
+    if (std::lower_bound(s.begin(), s.end(), 3) - s.begin() != 2) return 50;
+    if (!std::is_permutation(s.begin(), s.end(), b)) return 51;
+    if (is_range(s) != 1 || is_range(5) != 0 || last(s) != 4) return 52;
+    if (!std::is_same_v<std::ranges::borrowed_iterator_t<std::span<int>>, std::span<int>::iterator>) return 53;
+    return 42;
+}

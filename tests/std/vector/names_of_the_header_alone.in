@@ -1,0 +1,44 @@
+// <vector> alone gives, as with g++ and clang++ over libstdc++: lower_bound and is_permutation, the concepts and types of
+// ranges, subrange and view_interface, and the few algorithms of std::ranges that every container brings.
+#include <vector>
+
+template<std::ranges::range R> int is_range(const R&) { return 1; }
+template<class T> int is_range(const T&) { return 0; }
+template<class T> constexpr int sized() { if constexpr (std::ranges::sized_range<T>) return 1; else return 0; }
+template<std::ranges::random_access_range R> std::ranges::range_value_t<R> last(const R& r) {
+    std::ranges::iterator_t<const R> it = std::ranges::begin(r);
+    return it[std::ranges::size(r) - 1];
+}
+
+struct Halves : std::ranges::view_interface<Halves> {
+    int cells[4] = {2, 4, 6, 8};
+    const int* begin() const { return cells; }
+    const int* end() const { return cells + 4; }
+};
+struct P { int x; };
+
+int main() {
+    std::vector<int> v{1, 2, 4};
+    if (std::lower_bound(v.begin(), v.end(), 3) - v.begin() != 2) return 50;
+    std::vector<int> w{4, 1, 2};
+    if (!std::is_permutation(v.begin(), v.end(), w.begin())) return 51;
+    if (is_range(v) != 1 || is_range(5) != 0) return 52;
+    if (sized<std::vector<int>>() != 1 || sized<int>() != 0) return 53;
+    if (last(v) != 4) return 54;
+    std::ranges::subrange s(v.begin() + 1, v.end());
+    if (s.size() != 2 || s.front() != 2) return 55;
+    Halves h;
+    if (h.empty() || h.front() != 2 || h.back() != 8 || h.size() != 4) return 56;
+    if (std::ranges::find(v, 2) != v.begin() + 1) return 57;
+    if (std::ranges::find_if(v, [](int i) { return i > 2; }) != v.begin() + 2) return 58;
+    if (std::ranges::find_if_not(v, [](int i) { return i < 2; }) != v.begin() + 1) return 59;
+    std::vector<P> p{{3}, {1}, {2}};
+    if (std::ranges::find(p, 1, &P::x) != p.begin() + 1) return 60;
+    if (std::ranges::min(v) != 1 || std::ranges::min(3, 2) != 2) return 61;
+    if (std::ranges::adjacent_find(v) != v.end()) return 62;
+    if (std::ranges::mismatch(v, w).in1 != v.begin()) return 63;
+    if (std::ranges::search(v, std::vector<int>{2, 4}).begin() != v.begin() + 1) return 64;
+    if (!std::is_same_v<std::ranges::borrowed_iterator_t<std::vector<int>>, std::ranges::dangling>) return 65;
+    if (!std::is_same_v<std::ranges::borrowed_iterator_t<std::vector<int>&>, std::vector<int>::iterator>) return 66;
+    return 42;
+}

@@ -2820,14 +2820,6 @@ constexpr auto to(Args&&... args) { return __to_closure<C, decay_t<Args>...>(in_
 template<template<class...> class C, class... Args>
 constexpr auto to(Args&&... args) { return __to_deduced_closure<C, decay_t<Args>...>(in_place, static_cast<Args&&>(args)...); }
 
-// https://en.cppreference.com/w/cpp/ranges/dangling
-struct dangling {
-    constexpr dangling() noexcept = default;
-    template<class... Args> constexpr dangling(Args&&...) noexcept {}
-};
-template<class R> using borrowed_iterator_t = conditional_t<borrowed_range<R>, iterator_t<R>, dangling>;
-template<class R> using borrowed_subrange_t = conditional_t<borrowed_range<R>, subrange<iterator_t<R>>, dangling>;
-
 // https://en.cppreference.com/w/cpp/ranges/elements_of
 template<class R, class Allocator = allocator<byte>>
 struct elements_of {

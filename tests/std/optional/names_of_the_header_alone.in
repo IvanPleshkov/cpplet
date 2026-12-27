@@ -1,0 +1,26 @@
+// <optional> alone gives the concepts, what belongs to iterators, and construct_at, as with g++.
+#include <optional>
+
+template<std::integral T> int kind(T) { return 1; }
+template<std::floating_point T> int kind(T) { return 2; }
+template<class T> int kind(T) { return 0; }
+template<class It> int steps(It a, It b) {
+    static_assert(std::is_base_of_v<std::input_iterator_tag, typename std::iterator_traits<It>::iterator_category>);
+    return static_cast<int>(std::distance(a, b));
+}
+struct S { int v; };
+
+int main() {
+    std::optional<int> o = 40;
+    if (*o != 40) return 50;
+    if (kind(1) != 1 || kind(1.5) != 2 || kind(S{1}) != 0) return 51;
+    if (!std::same_as<int, int> || std::same_as<int, long>) return 52;
+    int a[] = {1, 2, 4};
+    if (steps(a, a + 3) != 3) return 53;
+    if (*std::next(a) != 2 || *std::prev(a + 3) != 4) return 54;
+    alignas(S) char cell[sizeof(S)];
+    S* const p = std::construct_at(reinterpret_cast<S*>(cell), S{9});
+    if (p->v != 9) return 55;
+    std::destroy_at(p);
+    return 42;
+}
