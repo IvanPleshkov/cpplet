@@ -1,0 +1,87 @@
+// set_value_at_thread_exit and its sisters: the result is there at once, and
+// ready when the thread and its thread_local objects have ended.
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <stdexcept>
+#include <thread>
+using namespace std::chrono_literals;
+
+std::atomic<int> ended{0};
+struct Local {
+    int used = 0;
+    ~Local() { std::this_thread::sleep_for(2ms); ++ended; }
+};
+thread_local Local global_one;
+void use_locals() {
+    thread_local Local local_one;
+    ++local_one.used;
+    ++global_one.used;
+}
+
+int main() {
+    {
+        std::promise<int> p;
+        std::future<int> f = p.get_future();
+        std::atomic<bool> stored{false}, go{false};
+        bool twice = false;
+        std::thread t([&] {
+            p.set_value_at_thread_exit(1);
+            use_locals();
+            try { p.set_value(2); } catch (const std::future_error& e) { twice = e.code() == std::future_errc::promise_already_satisfied; }
+            stored = true;
+            while (!go) std::this_thread::yield();
+        });
+        while (!stored) std::this_thread::yield();
+        if (f.wait_for(1ms) != std::future_status::timeout) return 50;
+        go = true;
+        if (f.get() != 1 || ended != 2) return 51;
+        t.join();
+        if (!twice) return 52;
+    }
+    {   // the promise is gone before its thread ends
+        std::future<void> f;
+        std::future<int&> r;
+        std::future<int> e;
+        static int x = 3;
+        std::thread t([&] {
+            use_locals();
+            std::promise<void> p;
+            std::promise<int&> q;
+            std::promise<int> s;
+            f = p.get_future();
+            r = q.get_future();
+            e = s.get_future();
+            p.set_value_at_thread_exit();
+            q.set_value_at_thread_exit(x);
+            s.set_exception_at_thread_exit(std::make_exception_ptr(std::runtime_error("late")));
+        });
+        t.join();
+        f.get();
+        if (&r.get() != &x || ended != 4) return 53;
+        try { e.get(); return 54; } catch (const std::runtime_error&) {}
+    }
+    {
+        int calls = 0;
+        std::packaged_task<int(int)> task([&](int n) { ++calls; return n + 1; });
+        std::future<int> f = task.get_future();
+        bool called = false, pending = false;
+        std::thread t([&] {
+            use_locals();
+            task.make_ready_at_thread_exit(6);
+            called = calls == 1;
+            pending = f.wait_for(0s) == std::future_status::timeout;
+        });
+        f.wait();
+        if (ended != 6 || f.get() != 7) return 55;
+        t.join();
+        if (!called || !pending) return 56;
+    }
+    {   // an `async` is over when its future is ready: its thread_local objects too
+        std::future<int> f = std::async(std::launch::async, [] { use_locals(); return 9; });
+        if (f.get() != 9 || ended != 8) return 57;
+        f = std::async(std::launch::async, [] { use_locals(); return 9; });
+        if (f.wait_for(1h) != std::future_status::ready || ended != 10) return 58;
+    }
+    return 42;
+}

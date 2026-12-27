@@ -1,0 +1,34 @@
+#pragma once
+
+// Internal: the function type a callable is called with, for the deduction
+// guides of `function` and `packaged_task` ([func.wrap.func.con]/16,
+// [futures.task.members]/8): of `&F::operator()`, without cv, `&` and
+// `noexcept`.
+
+#include "type_traits"
+
+namespace std {
+
+template<class F, class T> struct __call_signature {};
+template<class F, class R, class C, class... A> struct __call_signature<F, R (C::*)(A...)> { using type = R(A...); };
+template<class F, class R, class C, class... A> struct __call_signature<F, R (C::*)(A...) const> { using type = R(A...); };
+template<class F, class R, class C, class... A> struct __call_signature<F, R (C::*)(A...) volatile> { using type = R(A...); };
+template<class F, class R, class C, class... A> struct __call_signature<F, R (C::*)(A...) const volatile> { using type = R(A...); };
+template<class F, class R, class C, class... A> struct __call_signature<F, R (C::*)(A...) &> { using type = R(A...); };
+template<class F, class R, class C, class... A> struct __call_signature<F, R (C::*)(A...) const &> { using type = R(A...); };
+template<class F, class R, class C, class... A> struct __call_signature<F, R (C::*)(A...) noexcept> { using type = R(A...); };
+template<class F, class R, class C, class... A> struct __call_signature<F, R (C::*)(A...) const noexcept> { using type = R(A...); };
+template<class F, class R, class C, class... A> struct __call_signature<F, R (C::*)(A...) & noexcept> { using type = R(A...); };
+template<class F, class R, class C, class... A> struct __call_signature<F, R (C::*)(A...) const & noexcept> { using type = R(A...); };
+// A static `operator()`, or one with an explicit object parameter: that is of
+// type `F`, or of a base.
+template<class F, class R> struct __call_signature<F, R (*)()> { using type = R(); };
+template<class F, class R, class G, class... A> struct __call_signature<F, R (*)(G, A...)> {
+    using type = conditional_t<is_base_of_v<remove_cvref_t<G>, F>, type_identity<R(A...)>, type_identity<R(G, A...)>>::type;
+};
+template<class F, class R> struct __call_signature<F, R (*)() noexcept> : __call_signature<F, R (*)()> {};
+template<class F, class R, class... A> struct __call_signature<F, R (*)(A...) noexcept> : __call_signature<F, R (*)(A...)> {};
+
+template<class F> using __call_signature_t = typename __call_signature<F, decltype(&F::operator())>::type;
+
+}  // namespace std

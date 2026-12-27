@@ -2,40 +2,78 @@
 
 // https://en.cppreference.com/w/cpp/header/future
 
+#include "__call_signature"
+#include "__thread_call"
+#include "__timed_wait"
 #include "chrono"
-#include "memory"
 #include "exception"
-#include "system_error"
+#include "memory"
 #include "mutex"
+#include "new"
+#include "system_error"
+#include "thread"
 
 namespace std {
 
 // https://en.cppreference.com/w/cpp/thread/future_errc
+// The values are libstdc++'s and libc++'s.
 enum class future_errc {
-    broken_promise = 1,
-    future_already_retrieved = 2,
-    promise_already_satisfied = 3,
-    no_state = 4
+    future_already_retrieved = 1,
+    promise_already_satisfied = 2,
+    no_state = 3,
+    broken_promise = 4
 };
 
 template<> struct is_error_code_enum<future_errc> : true_type {};
-error_code make_error_code(future_errc) noexcept;
-error_condition make_error_condition(future_errc) noexcept;
-const error_category& future_category() noexcept;
+
+// https://en.cppreference.com/w/cpp/thread/future_category
+// [futures.errors]; the texts of `message` are libstdc++'s.
+class __future_category_impl : public error_category {
+public:
+    const char* name() const noexcept override { return "future"; }
+    string message(int ev) const override {
+        switch (static_cast<future_errc>(ev)) {
+        case future_errc::broken_promise: return "Broken promise";
+        case future_errc::future_already_retrieved: return "Future already retrieved";
+        case future_errc::promise_already_satisfied: return "Promise already satisfied";
+        case future_errc::no_state: return "No associated state";
+        }
+        return "Unknown error";
+    }
+};
+inline const error_category& future_category() noexcept {
+    static __future_category_impl cat;
+    return cat;
+}
+inline error_code make_error_code(future_errc e) noexcept {
+    return error_code(static_cast<int>(e), future_category());
+}
+inline error_condition make_error_condition(future_errc e) noexcept {
+    return error_condition(static_cast<int>(e), future_category());
+}
 
 // https://en.cppreference.com/w/cpp/thread/future_error
 class future_error : public logic_error {
-    error_code ec_;
+    error_code code_;
 public:
-    future_error(error_code ec) : logic_error(""), ec_(ec) {}
-    const error_code& code() const noexcept { return ec_; }
+    explicit future_error(future_errc e)
+        : logic_error("std::future_error: " + make_error_code(e).message()), code_(make_error_code(e)) {}
+    const error_code& code() const noexcept { return code_; }
 };
 
 // https://en.cppreference.com/w/cpp/thread/launch
+// A bitmask type ([future.syn]).
 enum class launch {
     async = 1,
     deferred = 2
 };
+constexpr launch operator&(launch x, launch y) noexcept { return static_cast<launch>(static_cast<int>(x) & static_cast<int>(y)); }
+constexpr launch operator|(launch x, launch y) noexcept { return static_cast<launch>(static_cast<int>(x) | static_cast<int>(y)); }
+constexpr launch operator^(launch x, launch y) noexcept { return static_cast<launch>(static_cast<int>(x) ^ static_cast<int>(y)); }
+constexpr launch operator~(launch x) noexcept { return static_cast<launch>(~static_cast<int>(x)); }
+constexpr launch& operator&=(launch& x, launch y) noexcept { return x = x & y; }
+constexpr launch& operator|=(launch& x, launch y) noexcept { return x = x | y; }
+constexpr launch& operator^=(launch& x, launch y) noexcept { return x = x ^ y; }
 
 // https://en.cppreference.com/w/cpp/thread/future_status
 enum class future_status {
@@ -44,125 +82,517 @@ enum class future_status {
     deferred
 };
 
-template<class T> class future;
-template<class T> class shared_future;
-template<class T> class promise;
+template<class R> class future;
+template<class R> class shared_future;
+template<class R> class promise;
 template<class> class packaged_task;
 
-// https://en.cppreference.com/w/cpp/thread/promise
-template<class R>
-class promise {
+// ---- the shared state ([futures.state]) ----
+
+// `stage_` is its only synchronization. Who stores a result takes the state
+// from `empty` to `busy`, alone, and from there to `ready`; until then the
+// others that want to store one wait, as for a mutex ([futures.promise]/2).
+class __shared_state : public __thread_exit_action {
 public:
-    promise() {}
-    template<class Alloc> promise(allocator_arg_t, const Alloc&) { throw 0; }
-    promise(promise&&) noexcept { throw 0; }
-    promise(const promise&) = delete;
-    ~promise() { throw 0; }
-    promise& operator=(promise&&) noexcept { throw 0; }
-    promise& operator=(const promise&) = delete;
+    enum __stage : int {
+        __empty,
+        __busy,
+        __stored,       // the result is there and becomes ready when the thread ends
+        __ready,
+        __deferred      // the first wait makes the result
+    };
 
-    void swap(promise&) noexcept { throw 0; }
-    future<R> get_future() { throw 0; }
+    explicit __shared_state(int stage) noexcept : stage_(stage) {}
+    __shared_state(const __shared_state&) = delete;
+    __shared_state& operator=(const __shared_state&) = delete;
+    virtual ~__shared_state() = default;
 
-    void set_value(const R&) { throw 0; }
-    void set_value(R&&) { throw 0; }
-    void set_exception(exception_ptr) { throw 0; }
-    void set_value_at_thread_exit(const R&) { throw 0; }
-    void set_value_at_thread_exit(R&&) { throw 0; }
-    void set_exception_at_thread_exit(exception_ptr) { throw 0; }
+    // [futures.promise]/12: one future.
+    void retrieve() {
+        const bool yes = true;
+        bool before;
+        __cpplet_atomic_exchange(&retrieved_, &yes, &before, sizeof before, 0);
+        if (before) throw future_error(future_errc::future_already_retrieved);
+    }
+
+    int stage() const noexcept {
+        int s;
+        __cpplet_atomic_load(&stage_, &s, sizeof s, 2);
+        return s;
+    }
+    void claim() {
+        while (true) {
+            int seen = __empty;
+            if (move_on(seen, __busy)) return;
+            if (seen != __busy) throw future_error(future_errc::promise_already_satisfied);
+            __cpplet_wait(&stage_, &seen, sizeof seen, -1, nullptr);
+        }
+    }
+    void publish(int stage) noexcept {
+        int before;
+        __cpplet_atomic_exchange(&stage_, &stage, &before, sizeof before, 3);
+        __cpplet_wake(&stage_, 1);
+    }
+    // [futures.state]/7: nobody is going to store a result any more.
+    void abandon() noexcept {
+        int seen = __empty;
+        if (!move_on(seen, __busy)) return;
+        error_ = make_exception_ptr(future_error(future_errc::broken_promise));
+        publish(__ready);
+    }
+    void fail(exception_ptr p) noexcept { error_ = p; }
+
+    void wait() {
+        int seen = __deferred;
+        if (stage() == __deferred && move_on(seen, __busy)) {
+            call();
+            publish(__ready);
+        }
+        for (seen = stage(); seen != __ready; seen = stage())
+            __cpplet_wait(&stage_, &seen, sizeof seen, -1, nullptr);
+        finish();
+    }
+    template<class Clock, class Duration>
+    future_status wait_until(const chrono::time_point<Clock, Duration>& abs) {
+        while (true) {
+            const int seen = stage();
+            if (seen == __deferred) return future_status::deferred;
+            if (seen == __ready) {
+                finish();
+                return future_status::ready;
+            }
+            const long long ns = __time_left(abs);
+            if (ns == 0) {
+                // (a program that asks in a loop lets the others go on)
+                __cpplet_thread_yield();
+                return future_status::timeout;
+            }
+            __cpplet_wait(&stage_, &seen, sizeof seen, ns, nullptr);
+        }
+    }
+
+    // Ready when this thread ends. `self` owns the state until then.
+    static void publish_at_thread_exit(shared_ptr<__shared_state> self) noexcept {
+        __shared_state* const s = self.get();
+        s->self_ = static_cast<shared_ptr<__shared_state>&&>(self);
+        s->publish(__stored);
+        __at_thread_exit().add(s);
+    }
+    void run() noexcept override {
+        const shared_ptr<__shared_state> self = static_cast<shared_ptr<__shared_state>&&>(self_);
+        publish(__ready);
+    }
+
+protected:
+    void rethrow() const {
+        if (error_ != nullptr) rethrow_exception(error_);
+    }
+private:
+    // Makes the result of a deferred function.
+    virtual void call() noexcept {}
+    // The thread that made the result is over ([futures.async]/5.4).
+    virtual void finish() {}
+
+    bool move_on(int& from, int to) noexcept {
+        return __cpplet_atomic_compare_exchange(&stage_, &from, &to, sizeof to, 2, 2) != 0;
+    }
+
+    int stage_;
+    bool retrieved_ = false;
+    exception_ptr error_;
+    shared_ptr<__shared_state> self_;
 };
 
+// With the result. `make_value(f)` stores what `f()` returns, and is called
+// by who has claimed the state.
 template<class R>
-class promise<R&> {
+class __result_state : public __shared_state {
+    union {
+        remove_const_t<R> value_;
+    };
+    bool has_value_ = false;
 public:
-    promise() {}
-    void swap(promise&) noexcept { throw 0; }
-    future<R&> get_future() { throw 0; }
-    void set_value(R&) { throw 0; }
-    void set_exception(exception_ptr) { throw 0; }
+    explicit __result_state(int stage = __empty) noexcept : __shared_state(stage) {}
+    ~__result_state() {
+        if (has_value_) std::destroy_at(std::addressof(value_));
+    }
+    template<class Make> void make_value(Make&& make) {
+        ::new (static_cast<void*>(std::addressof(value_))) remove_const_t<R>(make());
+        has_value_ = true;
+    }
+    R take() {
+        rethrow();
+        return static_cast<R&&>(value_);
+    }
+    const R& look() const {
+        rethrow();
+        return value_;
+    }
 };
-
+template<class R>
+class __result_state<R&> : public __shared_state {
+    R* value_ = nullptr;
+public:
+    explicit __result_state(int stage = __empty) noexcept : __shared_state(stage) {}
+    template<class Make> void make_value(Make&& make) { value_ = std::addressof(make()); }
+    R& take() const {
+        rethrow();
+        return *value_;
+    }
+    R& look() const { return take(); }
+};
 template<>
-class promise<void> {
+class __result_state<void> : public __shared_state {
 public:
-    promise() {}
-    void swap(promise&) noexcept { throw 0; }
-    future<void> get_future() { throw 0; }
-    void set_value() { throw 0; }
-    void set_exception(exception_ptr) { throw 0; }
+    explicit __result_state(int stage = __empty) noexcept : __shared_state(stage) {}
+    template<class Make> void make_value(Make&& make) { make(); }
+    void take() const { rethrow(); }
+    void look() const { rethrow(); }
+};
+
+// Stores what `f()` returns or throws ([futures.task.members]/15).
+template<class R, class F>
+void __evaluate(__result_state<R>& state, F&& f) noexcept {
+    try {
+        state.make_value(f);
+    } catch (...) {
+        state.fail(current_exception());
+    }
+}
+
+// Stores `f()` and makes it ready, now or when the thread ends. If `f` throws
+// there is no result, and another may be stored.
+template<class R, class F>
+void __satisfy(const shared_ptr<__result_state<R>>& state, bool at_thread_exit, F f) {
+    if (!state) throw future_error(future_errc::no_state);
+    // (a future that is ready may be all that keeps the promise alive)
+    const shared_ptr<__result_state<R>> s = state;
+    s->claim();
+    try {
+        f(*s);
+    } catch (...) {
+        s->publish(__shared_state::__empty);
+        throw;
+    }
+    if (at_thread_exit) __shared_state::publish_at_thread_exit(s);
+    else s->publish(__shared_state::__ready);
+}
+
+struct __future_access {
+    template<class R> static future<R> make(const shared_ptr<__result_state<R>>& state) {
+        return future<R>(state);
+    }
+};
+
+// ---- the futures ----
+
+// What `future` and `shared_future` have in common. Without a state all but
+// `valid` throw, as [futures.unique.future]/3 encourages.
+template<class R>
+class __basic_future {
+public:
+    bool valid() const noexcept { return state_ != nullptr; }
+    void wait() const { state().wait(); }
+    template<class Rep, class Period>
+    future_status wait_for(const chrono::duration<Rep, Period>& rel_time) const {
+        return state().wait_until(__after(rel_time));
+    }
+    template<class Clock, class Duration>
+    future_status wait_until(const chrono::time_point<Clock, Duration>& abs_time) const {
+        return state().wait_until(abs_time);
+    }
+protected:
+    __basic_future() noexcept = default;
+    explicit __basic_future(const shared_ptr<__result_state<R>>& state) noexcept : state_(state) {}
+    __result_state<R>& state() const {
+        if (!state_) throw future_error(future_errc::no_state);
+        return *state_;
+    }
+    shared_ptr<__result_state<R>> state_;
 };
 
 // https://en.cppreference.com/w/cpp/thread/future
 template<class R>
-class future {
+class future : public __basic_future<R> {
 public:
-    future() noexcept {}
-    future(future&&) noexcept { throw 0; }
+    future() noexcept = default;
+    future(future&&) noexcept = default;
     future(const future&) = delete;
-    ~future() { throw 0; }
-    future& operator=(future&&) noexcept { throw 0; }
+    ~future() = default;
     future& operator=(const future&) = delete;
-    shared_future<R> share() noexcept { throw 0; }
-    R get() { throw 0; }
-    bool valid() const noexcept { throw 0; }
-    void wait() const { throw 0; }
-    template<class Rep, class Period>
-    future_status wait_for(const chrono::duration<Rep, Period>&) const { throw 0; }
-    template<class Clock, class Duration>
-    future_status wait_until(const chrono::time_point<Clock, Duration>&) const { throw 0; }
+    future& operator=(future&&) noexcept = default;
+    shared_future<R> share() noexcept { return shared_future<R>(static_cast<future&&>(*this)); }
+    // Leaves the future without a state, whether it returns or throws.
+    R get() {
+        const shared_ptr<__result_state<R>> s = static_cast<shared_ptr<__result_state<R>>&&>(this->state_);
+        if (!s) throw future_error(future_errc::no_state);
+        s->wait();
+        return s->take();
+    }
+private:
+    explicit future(const shared_ptr<__result_state<R>>& state) noexcept : __basic_future<R>(state) {}
+    friend struct __future_access;
+    friend class shared_future<R>;
 };
 
 // https://en.cppreference.com/w/cpp/thread/shared_future
 template<class R>
-class shared_future {
+class shared_future : public __basic_future<R> {
 public:
     shared_future() noexcept = default;
     shared_future(const shared_future&) noexcept = default;
-    shared_future(future<R>&&) noexcept { throw 0; }
+    shared_future(future<R>&& rhs) noexcept { this->state_.swap(rhs.state_); }
     shared_future(shared_future&&) noexcept = default;
     ~shared_future() = default;
     shared_future& operator=(const shared_future&) noexcept = default;
     shared_future& operator=(shared_future&&) noexcept = default;
-    const R& get() const { throw 0; }
-    bool valid() const noexcept { throw 0; }
-    void wait() const { throw 0; }
-    template<class Rep, class Period>
-    future_status wait_for(const chrono::duration<Rep, Period>&) const { throw 0; }
-    template<class Clock, class Duration>
-    future_status wait_until(const chrono::time_point<Clock, Duration>&) const { throw 0; }
+    // `const R&`; for `R&` that is `R&`.
+    conditional_t<is_void_v<R>, R, const R&> get() const {
+        __result_state<R>& s = this->state();
+        s.wait();
+        return s.look();
+    }
+};
+
+// ---- the providers ----
+
+// What the three forms of `promise` have in common.
+template<class R>
+class __basic_promise {
+public:
+    __basic_promise(const __basic_promise&) = delete;
+    __basic_promise& operator=(const __basic_promise&) = delete;
+
+    future<R> get_future() {
+        if (!state_) throw future_error(future_errc::no_state);
+        state_->retrieve();
+        return __future_access::make<R>(state_);
+    }
+    void set_exception(exception_ptr p) {
+        std::__satisfy(state_, false, [&](__result_state<R>& s) { s.fail(p); });
+    }
+    void set_exception_at_thread_exit(exception_ptr p) {
+        std::__satisfy(state_, true, [&](__result_state<R>& s) { s.fail(p); });
+    }
+protected:
+    __basic_promise() : state_(std::make_shared<__result_state<R>>()) {}
+    template<class Allocator>
+    __basic_promise(allocator_arg_t, const Allocator& a) : state_(std::allocate_shared<__result_state<R>>(a)) {}
+    __basic_promise(__basic_promise&& rhs) noexcept = default;
+    __basic_promise& operator=(__basic_promise&& rhs) noexcept {
+        __basic_promise(static_cast<__basic_promise&&>(rhs)).state_.swap(state_);
+        return *this;
+    }
+    ~__basic_promise() {
+        if (state_ && state_.use_count() > 1) state_->abandon();
+    }
+    shared_ptr<__result_state<R>> state_;
+};
+
+// https://en.cppreference.com/w/cpp/thread/promise
+template<class R>
+class promise : public __basic_promise<R> {
+public:
+    promise() = default;
+    template<class Allocator> promise(allocator_arg_t tag, const Allocator& a) : __basic_promise<R>(tag, a) {}
+    promise(promise&&) noexcept = default;
+    promise(const promise&) = delete;
+    ~promise() = default;
+    promise& operator=(promise&&) noexcept = default;
+    promise& operator=(const promise&) = delete;
+    void swap(promise& other) noexcept { this->state_.swap(other.state_); }
+
+    void set_value(const R& r) { store(false, r); }
+    void set_value(R&& r) { store(false, static_cast<R&&>(r)); }
+    void set_value_at_thread_exit(const R& r) { store(true, r); }
+    void set_value_at_thread_exit(R&& r) { store(true, static_cast<R&&>(r)); }
+private:
+    template<class T> void store(bool at_thread_exit, T&& r) {
+        std::__satisfy(this->state_, at_thread_exit, [&](__result_state<R>& s) {
+            s.make_value([&]() -> T&& { return static_cast<T&&>(r); });
+        });
+    }
+};
+
+template<class R>
+class promise<R&> : public __basic_promise<R&> {
+public:
+    promise() = default;
+    template<class Allocator> promise(allocator_arg_t tag, const Allocator& a) : __basic_promise<R&>(tag, a) {}
+    promise(promise&&) noexcept = default;
+    promise(const promise&) = delete;
+    ~promise() = default;
+    promise& operator=(promise&&) noexcept = default;
+    promise& operator=(const promise&) = delete;
+    void swap(promise& other) noexcept { this->state_.swap(other.state_); }
+
+    void set_value(R& r) { store(false, r); }
+    void set_value_at_thread_exit(R& r) { store(true, r); }
+private:
+    void store(bool at_thread_exit, R& r) {
+        std::__satisfy(this->state_, at_thread_exit, [&](__result_state<R&>& s) {
+            s.make_value([&]() -> R& { return r; });
+        });
+    }
+};
+
+template<>
+class promise<void> : public __basic_promise<void> {
+public:
+    promise() = default;
+    template<class Allocator> promise(allocator_arg_t tag, const Allocator& a) : __basic_promise<void>(tag, a) {}
+    promise(promise&&) noexcept = default;
+    promise(const promise&) = delete;
+    ~promise() = default;
+    promise& operator=(promise&&) noexcept = default;
+    promise& operator=(const promise&) = delete;
+    void swap(promise& other) noexcept { state_.swap(other.state_); }
+
+    void set_value() { std::__satisfy(state_, false, [](__result_state<void>&) {}); }
+    void set_value_at_thread_exit() { std::__satisfy(state_, true, [](__result_state<void>&) {}); }
+};
+
+template<class R>
+void swap(promise<R>& x, promise<R>& y) noexcept { x.swap(y); }
+
+template<class R, class Alloc> struct uses_allocator<promise<R>, Alloc> : true_type {};
+
+// A state with the task that makes its result.
+template<class R, class... ArgTypes>
+class __task_state : public __result_state<R> {
+public:
+    virtual void run_task(ArgTypes&&... args) = 0;
+    virtual shared_ptr<__task_state> renew() = 0;
+};
+template<class F, class R, class... ArgTypes>
+class __task final : public __task_state<R, ArgTypes...> {
+    F f_;
+public:
+    template<class F2> explicit __task(F2&& f) : f_(static_cast<F2&&>(f)) {}
+    void run_task(ArgTypes&&... args) override {
+        std::__evaluate(*this, [&]() -> R { return std::__invoke_as<R>(f_, static_cast<ArgTypes&&>(args)...); });
+    }
+    shared_ptr<__task_state<R, ArgTypes...>> renew() override {
+        return std::make_shared<__task>(static_cast<F&&>(f_));
+    }
 };
 
 // https://en.cppreference.com/w/cpp/thread/packaged_task
-template<class R, class... Args>
-class packaged_task<R(Args...)> {
+template<class R, class... ArgTypes>
+class packaged_task<R(ArgTypes...)> {
 public:
-    packaged_task() noexcept {}
-    template<class F> explicit packaged_task(F&&) { throw 0; }
-    packaged_task(packaged_task&&) noexcept { throw 0; }
-    ~packaged_task() = default;
-    packaged_task& operator=(packaged_task&&) noexcept { throw 0; }
+    packaged_task() noexcept = default;
+    template<class F>
+        requires (!is_same_v<remove_cvref_t<F>, packaged_task>)
+    explicit packaged_task(F&& f)
+        : state_(std::make_shared<__task<decay_t<F>, R, ArgTypes...>>(static_cast<F&&>(f))) {
+        static_assert(is_invocable_r_v<R, decay_t<F>&, ArgTypes...>, "the task cannot be called with these arguments");
+    }
+    ~packaged_task() { abandon(); }
     packaged_task(const packaged_task&) = delete;
     packaged_task& operator=(const packaged_task&) = delete;
-    bool valid() const noexcept { throw 0; }
-    void swap(packaged_task&) noexcept { throw 0; }
-    future<R> get_future() { throw 0; }
-    void operator()(Args...) { throw 0; }
-    void make_ready_at_thread_exit(Args...) { throw 0; }
-    void reset() { throw 0; }
+    packaged_task(packaged_task&& rhs) noexcept = default;
+    packaged_task& operator=(packaged_task&& rhs) noexcept {
+        packaged_task(static_cast<packaged_task&&>(rhs)).swap(*this);
+        return *this;
+    }
+    void swap(packaged_task& other) noexcept { state_.swap(other.state_); }
+    bool valid() const noexcept { return state_ != nullptr; }
+
+    future<R> get_future() {
+        state().retrieve();
+        return __future_access::make<R>(state_);
+    }
+    void operator()(ArgTypes... args) { call(false, static_cast<ArgTypes&&>(args)...); }
+    void make_ready_at_thread_exit(ArgTypes... args) { call(true, static_cast<ArgTypes&&>(args)...); }
+    // The same task with a new state.
+    void reset() {
+        packaged_task renewed;
+        renewed.state_ = state().renew();
+        swap(renewed);
+    }
+private:
+    using state_type = __task_state<R, ArgTypes...>;
+    state_type& state() const {
+        if (!state_) throw future_error(future_errc::no_state);
+        return *state_;
+    }
+    void call(bool at_thread_exit, ArgTypes&&... args) {
+        state_type& task = state();
+        std::__satisfy(shared_ptr<__result_state<R>>(state_), at_thread_exit, [&](__result_state<R>&) {
+            task.run_task(static_cast<ArgTypes&&>(args)...);
+        });
+    }
+    void abandon() noexcept {
+        if (state_ && state_.use_count() > 1) state_->abandon();
+    }
+    shared_ptr<state_type> state_;
+};
+
+template<class R, class... ArgTypes>
+packaged_task(R (*)(ArgTypes...)) -> packaged_task<R(ArgTypes...)>;
+template<class F> packaged_task(F) -> packaged_task<__call_signature_t<F>>;
+
+template<class R, class... ArgTypes>
+void swap(packaged_task<R(ArgTypes...)>& x, packaged_task<R(ArgTypes...)>& y) noexcept { x.swap(y); }
+
+// The state of an `async`: deferred, until `start` gives it a thread.
+template<class R, class Call>
+class __call_state final : public __result_state<R> {
+    Call call_;
+    int thread_ = -1;
+    __word_lock joining_;
+
+    void call() noexcept override {
+        std::__evaluate(*this, [&]() -> R { return call_.template run<R>(); });
+    }
+    void finish() override {
+        joining_.lock();
+        join();
+        joining_.unlock();
+    }
+    void join() noexcept {
+        if (thread_ < 0) return;
+        __cpplet_thread_join(thread_);
+        thread_ = -1;
+    }
+    static void enter(void* p) {
+        (void)__at_thread_exit();
+        __call_state* const s = static_cast<__call_state*>(p);
+        // (not a virtual call: the destructor may have begun, and waits)
+        s->__call_state::call();
+        s->publish(__shared_state::__ready);
+    }
+public:
+    template<class... Args>
+    explicit __call_state(Args&&... args)
+        : __result_state<R>(__shared_state::__deferred), call_(static_cast<Args&&>(args)...) {}
+    ~__call_state() { join(); }
+    // False when there is no thread to have.
+    bool start() noexcept {
+        this->publish(__shared_state::__busy);
+        thread_ = __cpplet_thread_spawn(&enter, this);
+        if (thread_ < 0) this->publish(__shared_state::__deferred);
+        return thread_ >= 0;
+    }
 };
 
 // https://en.cppreference.com/w/cpp/thread/async
 template<class F, class... Args>
-auto async(F&& f, Args&&... args) { throw 0; }
+[[nodiscard]] future<invoke_result_t<decay_t<F>, decay_t<Args>...>>
+async(launch policy, F&& f, Args&&... args) {
+    using R = invoke_result_t<decay_t<F>, decay_t<Args>...>;
+    using Call = __thread_call<decay_t<F>, decay_t<Args>...>;
+    const auto state = std::make_shared<__call_state<R, Call>>(static_cast<F&&>(f), static_cast<Args&&>(args)...);
+    if ((policy & launch::async) == launch::async && !state->start()
+        && (policy & launch::deferred) != launch::deferred)
+        throw system_error(make_error_code(errc::resource_unavailable_try_again));
+    return __future_access::make<R>(state);
+}
 template<class F, class... Args>
-auto async(launch policy, F&& f, Args&&... args) { throw 0; }
-
-template<class R>
-void swap(promise<R>& x, promise<R>& y) noexcept { x.swap(y); }
-template<class R, class... Args>
-void swap(packaged_task<R(Args...)>& x, packaged_task<R(Args...)>& y) noexcept { x.swap(y); }
-
-template<class T, class Alloc> struct uses_allocator;
-template<class R, class Alloc> struct uses_allocator<promise<R>, Alloc> : true_type {};
+[[nodiscard]] future<invoke_result_t<decay_t<F>, decay_t<Args>...>>
+async(F&& f, Args&&... args) {
+    return std::async(launch::async | launch::deferred, static_cast<F&&>(f), static_cast<Args&&>(args)...);
+}
 
 }  // namespace std

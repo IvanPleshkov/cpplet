@@ -1,0 +1,132 @@
+// packaged_task: the call, its result, a new round, deduction, and a small pool.
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+template<class F> bool fails(std::future_errc why, F f) {
+    try { f(); } catch (const std::future_error& e) { return e.code() == why; }
+    return false;
+}
+int twice(int x) { return 2 * x; }
+struct Shift {
+    int by;
+    int go(int x) const { return x + by; }
+};
+struct Tag {
+    std::unique_ptr<int> n = std::make_unique<int>(1);
+    int operator()() { return (*n)++; }
+};
+
+class Pool {
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::deque<std::packaged_task<int()>> queue_;
+    bool closed_ = false;
+    std::vector<std::thread> workers_;
+    void work() {
+        while (true) {
+            std::packaged_task<int()> job;
+            {
+                std::unique_lock<std::mutex> l(m_);
+                cv_.wait(l, [this] { return closed_ || !queue_.empty(); });
+                if (queue_.empty()) return;
+                job = std::move(queue_.front());
+                queue_.pop_front();
+            }
+            job();
+        }
+    }
+public:
+    explicit Pool(int n) { for (int i = 0; i < n; ++i) workers_.emplace_back(&Pool::work, this); }
+    ~Pool() {
+        { std::lock_guard<std::mutex> l(m_); closed_ = true; }
+        cv_.notify_all();
+        for (std::thread& t : workers_) t.join();
+    }
+    template<class F> std::future<int> submit(F f) {
+        std::packaged_task<int()> job(std::move(f));
+        std::future<int> result = job.get_future();
+        { std::lock_guard<std::mutex> l(m_); queue_.push_back(std::move(job)); }
+        cv_.notify_one();
+        return result;
+    }
+};
+
+int main() {
+    {
+        std::packaged_task<int(int, int)> t([](int a, int b) { return a * b; });
+        std::future<int> f = t.get_future();
+        if (!fails(std::future_errc::future_already_retrieved, [&] { (void)t.get_future(); })) return 50;
+        t(6, 7);
+        if (f.get() != 42) return 51;
+        if (!fails(std::future_errc::promise_already_satisfied, [&] { t(1, 1); })) return 52;
+        t.reset();
+        f = t.get_future();
+        std::thread(std::move(t), 3, 4).join();
+        if (t.valid() || f.get() != 12) return 53;
+        if (!fails(std::future_errc::no_state, [&] { t(1, 1); }) || !fails(std::future_errc::no_state, [&] { t.reset(); })) return 54;
+    }
+    {   // what it throws goes to the future
+        std::packaged_task<void()> t([] { throw std::domain_error("task"); });
+        std::future<void> f = t.get_future();
+        t();
+        try { f.get(); return 55; } catch (const std::domain_error& e) { if (std::string(e.what()) != "task") return 56; }
+        t.reset();
+        f = t.get_future();
+        t = std::packaged_task<void()>();
+        if (!fails(std::future_errc::broken_promise, [&] { f.get(); })) return 57;
+    }
+    {   // a reference; a result that is converted, or thrown away; a member; a callable that only moves
+        int x = 5;
+        std::packaged_task<int&(int&)> r([](int& i) -> int& { return i; });
+        r(x);
+        if (&r.get_future().get() != &x) return 58;
+        std::packaged_task<std::string(const char*)> s([](const char* p) { return p; });
+        s("text");
+        if (s.get_future().get() != "text") return 59;
+        std::packaged_task<void(int)> v(twice);
+        v(1);
+        v.get_future().get();
+        std::packaged_task<int(const Shift*, int)> m(&Shift::go);
+        const Shift by3{3};
+        m(&by3, 4);
+        if (m.get_future().get() != 7) return 60;
+        std::packaged_task<int()> tag{Tag()};
+        tag();
+        if (tag.get_future().get() != 1) return 61;
+        tag.reset();    // the same callable goes on
+        tag();
+        if (tag.get_future().get() != 2) return 62;
+        std::packaged_task<int()> other(Tag{});
+        swap(tag, other);
+        other = std::move(tag);
+        if (tag.valid() || !other.valid()) return 63;
+    }
+    {
+        std::packaged_task a(twice);
+        std::packaged_task b([](int, const char*) mutable { return 1.5; });
+        static_assert(std::is_same_v<decltype(a), std::packaged_task<int(int)>>);
+        static_assert(std::is_same_v<decltype(b), std::packaged_task<double(int, const char*)>>);
+        static_assert(!std::is_copy_constructible_v<decltype(a)> && std::is_nothrow_move_constructible_v<decltype(a)>);
+    }
+    {
+        std::vector<std::future<int>> results;
+        {
+            Pool pool(3);
+            for (int i = 0; i < 40; ++i) results.push_back(pool.submit([i] { return i * i; }));
+        }
+        int sum = 0;
+        for (std::future<int>& f : results) sum += f.get();
+        if (sum != 20540) return 64;
+    }
+    return 42;
+}

@@ -1,0 +1,17 @@
+// The arguments of std::async: copied when it is called, or a reference.
+#include <functional>
+#include <future>
+#include <string>
+
+int main() {
+    {   // the arguments are copied when `async` is called
+        std::string s = "before";
+        std::future<std::string> f = std::async(std::launch::deferred, [](std::string t) { return t; }, s);
+        s = "after";
+        if (f.get() != "before") return 50;
+        int n = 1;
+        std::future<int&> r = std::async([](int& i) -> int& { ++i; return i; }, std::ref(n));
+        if (&r.get() != &n || n != 2) return 51;
+    }
+    return 42;
+}

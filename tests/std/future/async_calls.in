@@ -1,0 +1,26 @@
+// What std::async calls: a member, or a callable that only moves.
+#include <functional>
+#include <future>
+#include <memory>
+
+struct Account {
+    int balance = 10;
+    int deposit(int n) { return balance += n; }
+    int peek() const { return balance; }
+};
+struct MoveOnly {
+    std::unique_ptr<int> p = std::make_unique<int>(20);
+    int operator()(std::unique_ptr<int> q) && { return *p + *q; }
+};
+
+int main() {
+    {
+        Account a;
+        if (std::async(std::launch::async, &Account::deposit, &a, 5).get() != 15 || a.balance != 15) return 50;
+        if (std::async(std::launch::async, &Account::deposit, a, 5).get() != 20 || a.balance != 15) return 51;
+        if (std::async(std::launch::deferred, &Account::peek, std::ref(a)).get() != 15) return 52;
+        if (std::async(&Account::balance, &a).get() != 15) return 53;
+    }
+    if (std::async(std::launch::async, MoveOnly(), std::make_unique<int>(3)).get() != 23) return 54;
+    return 42;
+}

@@ -2,6 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/condition_variable
 
+#include "__thread_call"
 #include "__timed_wait"
 #include "chrono"
 #include "mutex"
@@ -166,6 +167,20 @@ private:
 };
 
 // https://en.cppreference.com/w/cpp/thread/notify_all_at_thread_exit
-void notify_all_at_thread_exit(condition_variable&, unique_lock<mutex>) { throw 0; }
+// [thread.condition.nonmember]
+inline void notify_all_at_thread_exit(condition_variable& cond, unique_lock<mutex> lk) {
+    struct notify final : __thread_exit_action {
+        condition_variable& cond;
+        unique_lock<mutex> lock;
+        notify(condition_variable& c, unique_lock<mutex>&& l) noexcept
+            : cond(c), lock(static_cast<unique_lock<mutex>&&>(l)) {}
+        void run() noexcept override {
+            lock.unlock();
+            cond.notify_all();
+            delete this;
+        }
+    };
+    __at_thread_exit().add(new notify(cond, static_cast<unique_lock<mutex>&&>(lk)));
+}
 
 }  // namespace std

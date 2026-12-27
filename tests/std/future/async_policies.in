@@ -1,0 +1,38 @@
+// std::async: a thread of its own, or a call the first wait makes.
+#include <chrono>
+#include <future>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <type_traits>
+using namespace std::chrono_literals;
+
+int add(int a, int b) { return a + b; }
+int main() {
+    const std::thread::id me = std::this_thread::get_id();
+    if (std::async(std::launch::async, [] { return std::this_thread::get_id(); }).get() == me) return 50;
+    if (std::async(std::launch::deferred, [] { return std::this_thread::get_id(); }).get() != me) return 51;
+    {
+        int calls = 0;
+        std::future<int> f = std::async(std::launch::deferred, [&] { return ++calls; });
+        if (f.wait_for(0s) != std::future_status::deferred || f.wait_for(1h) != std::future_status::deferred) return 52;
+        if (calls != 0) return 53;
+        f.wait();
+        if (calls != 1 || f.wait_for(0s) != std::future_status::ready) return 54;
+        if (f.get() != 1 || calls != 1) return 55;
+        { std::future<int> never = std::async(std::launch::deferred, [&] { return ++calls; }); }
+        if (calls != 1) return 56;
+    }
+    if (std::async(add, 2, 3).get() != 5) return 57;
+    if (std::async(&add, 2, 3).get() != 5) return 58;
+    for (std::launch how : {std::launch::async, std::launch::deferred}) {
+        std::future<void> f = std::async(how, [] { throw std::logic_error("inside"); });
+        try { f.get(); return 59; } catch (const std::logic_error& e) { if (std::string(e.what()) != "inside") return 60; }
+    }
+    static_assert((std::launch::async | std::launch::deferred) != std::launch::async);
+    static_assert((~std::launch::async & std::launch::async) == std::launch());
+    static_assert(((std::launch::async | std::launch::deferred) ^ std::launch::async) == std::launch::deferred);
+    static_assert(std::is_same_v<decltype(std::async(add, 1, 2)), std::future<int>>);
+    static_assert(std::is_same_v<decltype(std::async(std::launch::async, add, 1, 2)), std::future<int>>);
+    return 42;
+}

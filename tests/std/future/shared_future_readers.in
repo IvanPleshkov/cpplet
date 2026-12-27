@@ -1,0 +1,80 @@
+// A result many read: shared_future<T>, <T&> and <void>.
+#include <atomic>
+#include <future>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+int main() {
+    {
+        std::promise<std::string> p;
+        std::shared_future<std::string> f = p.get_future().share();
+        static_assert(std::is_same_v<decltype(f.get()), const std::string&>);
+        std::atomic<int> same{0};
+        std::vector<std::thread> readers;
+        for (int i = 0; i < 6; ++i) readers.emplace_back([f, &same] { if (f.get() == "all of you") ++same; });
+        p.set_value("all of you");
+        for (std::thread& t : readers) t.join();
+        if (same != 6 || !f.valid()) return 50;
+        if (&f.get() != &f.get()) return 51;
+        std::shared_future<std::string> g = f, h;
+        h = g;
+        if (&g.get() != &h.get()) return 52;
+        h = std::move(g);
+        if (g.valid() || &h.get() != &f.get()) return 53;
+    }
+    {
+        int x = 0;
+        std::promise<int&> p;
+        std::shared_future<int&> f(p.get_future());
+        static_assert(std::is_same_v<decltype(f.get()), int&>);
+        p.set_value(x);
+        f.get() = 4;
+        if (x != 4) return 54;
+    }
+    {   // a starting gun
+        std::promise<void> go;
+        const std::shared_future<void> ready(go.get_future());
+        static_assert(std::is_same_v<decltype(ready.get()), void>);
+        std::atomic<int> started{0};
+        std::vector<std::future<int>> work;
+        for (int i = 0; i < 4; ++i)
+            work.push_back(std::async(std::launch::async, [ready, i, &started] { ++started; ready.wait(); return i * i; }));
+        while (started != 4) std::this_thread::yield();
+        go.set_value();
+        int sum = 0;
+        for (std::future<int>& f : work) sum += f.get();
+        if (sum != 14) return 55;
+    }
+    {   // each reader gets the exception; a deferred function runs once
+        int calls = 0;
+        std::shared_future<int> f = std::async(std::launch::deferred, [&]() -> int { ++calls; throw std::out_of_range("no"); });
+        const std::shared_future<int> g = f;
+        int caught = 0;
+        for (const std::shared_future<int>& r : {f, g, f})
+            try { r.get(); } catch (const std::out_of_range&) { ++caught; }
+        if (caught != 3 || calls != 1) return 56;
+    }
+    {   // one of the readers calls the deferred function, the others wait for it
+        std::atomic<int> calls{0};
+        const std::shared_future<int> f = std::async(std::launch::deferred, [&] { std::this_thread::yield(); return ++calls; });
+        std::vector<std::thread> readers;
+        std::atomic<int> sum{0};
+        for (int i = 0; i < 4; ++i) readers.emplace_back([&sum, f] { sum += f.get(); });
+        for (std::thread& t : readers) t.join();
+        if (calls != 1 || sum != 4) return 57;
+    }
+    {
+        std::future<int> none;
+        const std::shared_future<int> f = none.share();
+        if (f.valid()) return 58;
+        try { f.wait(); return 59; } catch (const std::future_error& e) { if (e.code() != std::future_errc::no_state) return 60; }
+    }
+    static_assert(std::is_nothrow_copy_constructible_v<std::shared_future<int>>);
+    static_assert(std::is_convertible_v<std::future<int>, std::shared_future<int>>);
+    static_assert(!std::is_convertible_v<std::shared_future<int>, std::future<int>>);
+    return 42;
+}

@@ -2,6 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/thread
 
+#include "__thread_call"
 #include "__timed_wait"
 #include "cstddef"
 #include "memory"
@@ -24,25 +25,6 @@ extern "C" int  __cpplet_thread_current_tid();
 extern "C" int  __cpplet_thread_concurrency();
 
 namespace std {
-
-// What a new thread executes: its own copies of the callable and the
-// arguments ([thread.thread.constr]/3).
-template<class F, class... Args>
-struct __thread_call {
-    F f;
-    tuple<Args...> args;
-    template<class F2, class... Args2>
-    explicit __thread_call(F2&& fn, Args2&&... a) : f(static_cast<F2&&>(fn)), args(static_cast<Args2&&>(a)...) {}
-    template<size_t... I> void run(index_sequence<I...>) {
-        __invoke_detail::call<__invoke_detail::form_v<F, Args...>>
-            ::template run<void>(static_cast<F&&>(f), std::get<I>(std::move(args))...);
-    }
-    static void enter(void* p) {
-        __thread_call* const c = static_cast<__thread_call*>(p);
-        c->run(index_sequence_for<Args...>());
-        delete c;
-    }
-};
 
 // https://en.cppreference.com/w/cpp/thread/thread
 class thread {
@@ -69,7 +51,7 @@ public:
     explicit thread(F&& f, Args&&... args) {
         using call = __thread_call<decay_t<F>, decay_t<Args>...>;
         call* const c = new call(static_cast<F&&>(f), static_cast<Args&&>(args)...);
-        tid_ = __cpplet_thread_spawn(&call::enter, c);
+        tid_ = __cpplet_thread_spawn(&enter<call>, c);
         if (tid_ < 0) {
             delete c;
             throw system_error(make_error_code(errc::resource_unavailable_try_again));
@@ -105,6 +87,12 @@ public:
     }
 
 private:
+    template<class Call> static void enter(void* p) {
+        (void)__at_thread_exit();
+        Call* const c = static_cast<Call*>(p);
+        c->template run<void>();
+        delete c;
+    }
     void check() const {
         if (tid_ < 0) throw system_error(make_error_code(errc::invalid_argument));
     }

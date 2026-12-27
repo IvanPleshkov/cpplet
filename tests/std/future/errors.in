@@ -1,0 +1,27 @@
+// future_errc, its category, and what a future_error says.
+#include <cstring>
+#include <future>
+#include <string>
+#include <system_error>
+#include <type_traits>
+
+int main() {
+    const std::error_code ec = std::future_errc::broken_promise;
+    if (ec.value() != 4 || ec.category() != std::future_category()) return 50;
+    if (&std::future_category() != &std::future_category()) return 51;
+    if (std::string(std::future_category().name()) != "future") return 52;
+    if (ec != std::make_error_code(std::future_errc::broken_promise) || ec == std::future_errc::no_state) return 53;
+    const std::error_condition cond = std::make_error_condition(std::future_errc::no_state);
+    if (cond.value() != 3 || cond.category() != std::future_category()) return 54;
+    if (std::make_error_code(std::future_errc::no_state) != cond || ec == cond) return 55;
+    const std::future_error e(std::future_errc::future_already_retrieved);
+    if (e.code() != std::future_errc::future_already_retrieved || std::strlen(e.what()) == 0) return 56;
+    if (std::string(e.what()).find(e.code().message()) == std::string::npos) return 57;
+    for (int i = 1; i <= 4; ++i)
+        if (std::future_category().message(i).empty()) return 58;
+    try { throw std::future_error(std::future_errc::promise_already_satisfied); }
+    catch (const std::logic_error& l) { if (std::string(l.what()) != std::future_error(std::future_errc::promise_already_satisfied).what()) return 59; }
+    static_assert(std::is_error_code_enum_v<std::future_errc> && !std::is_error_condition_enum_v<std::future_errc>);
+    static_assert(!std::is_convertible_v<std::future_errc, std::future_error> && std::is_constructible_v<std::future_error, std::future_errc>);
+    return 42;
+}

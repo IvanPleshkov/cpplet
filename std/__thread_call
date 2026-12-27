@@ -1,0 +1,70 @@
+#pragma once
+
+// Internal: what a thread runs and what it does last, for <thread>,
+// <future> and <condition_variable>.
+
+#include "cstddef"
+#include "tuple"
+#include "type_traits"
+#include "utility"
+
+namespace std {
+
+// INVOKE<R>(f, args...) ([func.require]/2).
+template<class R, class F, class... Args>
+R __invoke_as(F&& f, Args&&... args) {
+    using call = __invoke_detail::call<__invoke_detail::form_v<F, Args...>>;
+    if constexpr (is_void_v<R>)
+        static_cast<void>(call::template run<invoke_result_t<F, Args...>>(static_cast<F&&>(f), static_cast<Args&&>(args)...));
+    else
+        return call::template run<R>(static_cast<F&&>(f), static_cast<Args&&>(args)...);
+}
+
+// A call with its own copies of the callable and of the arguments
+// ([thread.thread.constr]/3, [futures.async]/3), made once.
+template<class F, class... Args>
+class __thread_call {
+    F f_;
+    tuple<Args...> args_;
+    template<class R, size_t... I> R run(index_sequence<I...>) {
+        return std::__invoke_as<R>(static_cast<F&&>(f_), std::get<I>(std::move(args_))...);
+    }
+public:
+    template<class F2, class... Args2>
+    explicit __thread_call(F2&& f, Args2&&... args) : f_(static_cast<F2&&>(f)), args_(static_cast<Args2&&>(args)...) {}
+    template<class R> R run() { return run<R>(index_sequence_for<Args...>()); }
+};
+
+// Something to do when a thread has ended. `run` disposes of it as well.
+struct __thread_exit_action {
+    __thread_exit_action* next_action = nullptr;
+    virtual void run() noexcept = 0;
+protected:
+    ~__thread_exit_action() = default;
+};
+class __thread_exit_list {
+    __thread_exit_action* first_ = nullptr;
+public:
+    constexpr __thread_exit_list() noexcept {}
+    ~__thread_exit_list() {
+        while (__thread_exit_action* const a = first_) {
+            first_ = a->next_action;
+            a->run();
+        }
+    }
+    void add(__thread_exit_action* a) noexcept {
+        a->next_action = first_;
+        first_ = a;
+    }
+};
+// The actions run after the thread's own `thread_local` objects are destroyed
+// ([thread.condition.nonmember]/2): a `thread` asks for the list before its
+// function runs, so it is made first and destroyed last. In the main thread
+// it is made where it is first used. (In a function: making a variable of
+// namespace scope makes the program's `thread_local` ones too.)
+inline __thread_exit_list& __at_thread_exit() {
+    thread_local __thread_exit_list list;
+    return list;
+}
+
+}  // namespace std

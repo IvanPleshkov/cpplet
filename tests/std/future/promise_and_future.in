@@ -1,0 +1,137 @@
+// A promise and its future: a value, a reference, nothing, an exception.
+#include <future>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <utility>
+
+template<class F> int code_of(F f) {
+    try { f(); } catch (const std::future_error& e) { return e.code().value(); }
+    return 0;
+}
+const int broken = static_cast<int>(std::future_errc::broken_promise);
+const int retrieved = static_cast<int>(std::future_errc::future_already_retrieved);
+const int satisfied = static_cast<int>(std::future_errc::promise_already_satisfied);
+const int no_state = static_cast<int>(std::future_errc::no_state);
+
+struct Counted {
+    static int alive, copies, moves;
+    int v;
+    explicit Counted(int v) : v(v) { ++alive; }
+    Counted(const Counted& o) : v(o.v) { ++alive; ++copies; }
+    Counted(Counted&& o) noexcept : v(o.v) { o.v = 0; ++alive; ++moves; }
+    ~Counted() { --alive; }
+};
+int Counted::alive = 0;
+int Counted::copies = 0;
+int Counted::moves = 0;
+
+struct ThrowsOnCopy {
+    bool armed = true;
+    ThrowsOnCopy() = default;
+    ThrowsOnCopy(const ThrowsOnCopy& o) : armed(o.armed) { if (armed) throw 7; }
+};
+
+int main() {
+    {
+        std::promise<int> p;
+        std::future<int> f = p.get_future();
+        if (!f.valid()) return 50;
+        std::thread t([&] { p.set_value(5); });
+        f.wait();
+        if (!f.valid() || f.get() != 5) return 51;
+        if (f.valid()) return 52;
+        t.join();
+        if (code_of([&] { f.get(); }) != no_state) return 53;
+        if (code_of([&] { p.set_value(6); }) != satisfied) return 54;
+        if (code_of([&] { p.set_exception(std::make_exception_ptr(1)); }) != satisfied) return 55;
+        if (code_of([&] { (void)p.get_future(); }) != retrieved) return 56;
+    }
+    {   // the object is made once from the argument and moved out by `get`
+        std::promise<Counted> p;
+        std::future<Counted> f = p.get_future();
+        const Counted c(3);
+        p.set_value(c);
+        if (Counted::copies != 1 || Counted::moves != 0 || Counted::alive != 2) return 57;
+        const Counted got = f.get();
+        if (got.v != 3 || Counted::copies != 1 || Counted::moves != 1) return 58;
+        std::promise<Counted> q;
+        q.set_value(Counted(4));
+        if (Counted::copies != 1 || Counted::moves != 2) return 59;
+    }
+    if (Counted::alive != 0) return 60;
+    {
+        std::promise<std::unique_ptr<std::string>> p;
+        p.set_value(std::make_unique<std::string>("moved"));
+        if (*p.get_future().get() != "moved") return 61;
+    }
+    {
+        int x = 1;
+        std::promise<int&> p;
+        std::future<int&> f = p.get_future();
+        static_assert(std::is_same_v<decltype(f.get()), int&>);
+        p.set_value(x);
+        f.get() = 9;
+        if (x != 9) return 62;
+    }
+    {
+        std::promise<void> p;
+        std::future<void> f = p.get_future();
+        static_assert(std::is_same_v<decltype(f.get()), void>);
+        p.set_value();
+        f.get();
+        if (code_of([&] { p.set_value(); }) != satisfied) return 63;
+    }
+    {
+        std::promise<int> p;
+        std::future<int> f = p.get_future();
+        try { throw std::runtime_error("boom"); } catch (...) { p.set_exception(std::current_exception()); }
+        try { f.get(); return 64; } catch (const std::runtime_error& e) { if (std::string(e.what()) != "boom") return 65; }
+        if (f.valid()) return 66;
+    }
+    {   // without a result
+        std::future<int> f;
+        { std::promise<int> p; f = p.get_future(); }
+        if (code_of([&] { f.get(); }) != broken) return 67;
+        std::promise<int> p;
+        f = p.get_future();
+        p = std::promise<int>();
+        if (code_of([&] { f.get(); }) != broken) return 68;
+    }
+    {   // a value that cannot be stored leaves the promise as it was
+        std::promise<ThrowsOnCopy> p;
+        ThrowsOnCopy v;
+        try { p.set_value(v); return 69; } catch (int i) { if (i != 7) return 70; }
+        v.armed = false;
+        p.set_value(v);
+        if (p.get_future().get().armed) return 71;
+    }
+    {   // moved, swapped
+        std::promise<int> a, b;
+        std::future<int> f = a.get_future(), g = b.get_future();
+        swap(a, b);
+        a.set_value(1);
+        b.set_value(2);
+        if (f.get() != 2 || g.get() != 1) return 72;
+        std::promise<int> c;
+        f = c.get_future();
+        std::promise<int> d(std::move(c));
+        if (code_of([&] { (void)c.get_future(); }) != no_state) return 73;
+        if (code_of([&] { c.set_value(0); }) != no_state) return 74;
+        d.set_value(8);
+        g = std::move(f);
+        if (f.valid() || g.get() != 8) return 75;
+    }
+    {
+        std::promise<int> p(std::allocator_arg, std::allocator<char>());
+        p.set_value(11);
+        if (p.get_future().get() != 11) return 76;
+        static_assert(std::uses_allocator_v<std::promise<int>, std::allocator<int>>);
+    }
+    static_assert(!std::is_copy_constructible_v<std::promise<int>> && !std::is_copy_assignable_v<std::promise<int&>>);
+    static_assert(!std::is_copy_constructible_v<std::future<int>> && !std::is_copy_assignable_v<std::future<void>>);
+    static_assert(std::is_nothrow_move_constructible_v<std::promise<void>> && std::is_nothrow_move_assignable_v<std::future<int>>);
+    return 42;
+}

@@ -1,0 +1,40 @@
+// wait_for and wait_until: in time, too late, and asked in a loop.
+#include <chrono>
+#include <future>
+#include <thread>
+using namespace std::chrono_literals;
+using clk = std::chrono::steady_clock;
+
+int main() {
+    {
+        std::promise<int> p;
+        std::future<int> f = p.get_future();
+        const clk::time_point t0 = clk::now();
+        if (f.wait_for(20ms) != std::future_status::timeout) return 50;
+        if (clk::now() - t0 < 20ms) return 51;
+        if (f.wait_for(-1s) != std::future_status::timeout) return 52;
+        if (f.wait_until(clk::now() - 1s) != std::future_status::timeout) return 53;
+        if (f.wait_until(std::chrono::system_clock::now() + 5ms) != std::future_status::timeout) return 54;
+        std::thread t([&] { p.set_value(3); });
+        if (f.wait_for(1h) != std::future_status::ready) return 55;
+        if (f.wait_until(clk::now() - 1s) != std::future_status::ready) return 56;
+        if (f.wait_for(std::chrono::duration<double>(0.001)) != std::future_status::ready) return 57;
+        if (f.get() != 3) return 58;
+        t.join();
+    }
+    {   // work on something else meanwhile
+        std::future<int> f = std::async(std::launch::async, [] { std::this_thread::sleep_for(5ms); return 4; });
+        long polls = 0;
+        while (f.wait_for(0s) != std::future_status::ready) ++polls;
+        if (polls == 0 || f.get() != 4) return 59;
+    }
+    {
+        std::promise<void> go;
+        std::shared_future<void> ready = go.get_future().share();
+        std::future<bool> in_time = std::async(std::launch::async,
+            [ready] { return ready.wait_until(clk::now() + 1h) == std::future_status::ready; });
+        go.set_value();
+        if (!in_time.get()) return 60;
+    }
+    return 42;
+}
