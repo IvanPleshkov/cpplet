@@ -1,12 +1,17 @@
 # cpplet
 
-A C++ front end with a CPS interpreter backend, written in C++17. Target: ≤5 MB
-binary, no codegen optimizations. Tracks C++23 and C++26. Self-hosting is the
-**goal**, not the current state — see [Status](#status).
+A C++ compiler written in C++17 from scratch, with its own standard library.
+It tracks C++23 and C++26, has no external dependencies, and compiles itself.
 
-There is **no native or WebAssembly code generator yet** — the only way to run
-a program is `--execute`, which walks the lowered Tree IR in the interpreter
-([`src/backends/cps_interp/`](src/backends/cps_interp/)).
+A program can be run in two ways:
+
+- `--execute` walks the lowered Tree IR in an interpreter
+  ([`src/backends/cps_interp/`](src/backends/cps_interp/));
+- `--execute --backend=c` generates C, builds it with `cc` and runs it, with OS
+  threads ([docs/design/codegen.md](docs/design/codegen.md)); `--emit-c` writes
+  the C.
+
+There is no WebAssembly backend and no object files are written.
 
 ## Build
 
@@ -33,12 +38,13 @@ Common options:
 
 | Flag | Effect |
 |------|--------|
-| `-I <path>` | Add include search path (use `-I std` to pull in the bundled `<vector>`, `<memory>`, etc.) |
+| `-I <path>` | Add include search path. The bundled library, `std/` beside the binary, is searched last without it (`-nostdinc++` turns that off) |
 | `-std=c++23` / `-std=c++26` | Pick language standard (default C++26; gates a few surfaces like `is_always_equal`, `indirect` / `polymorphic`) |
 | `--execute` | Run the program through the CPS interpreter |
 | `--dump-tree-ir`, `--dump-ast`, `--dump-instantiations`, … | Diagnostic dumps used by the unit test suite |
 | `--execute --backend=c` | Generate C, build it with `cc` and run it, with OS threads ([docs/design/codegen.md](docs/design/codegen.md)) |
 | `--emit-c` | Print the generated C, or write it to `-o <file>` |
+| `--target=<triple>` | `x86_64-unknown-linux-gnu` (default), `i386-unknown-linux-gnu` or `aarch64-unknown-linux-gnu` |
 
 `./cpplet` with no input prints the full flag list.
 
@@ -105,32 +111,33 @@ tools/        helper scripts (one-off ergonomic utilities, not in the build)
 
 ## Status
 
-The only readiness numbers this repository can regenerate are its own suites:
-**1516 unit golden tests + 836 std behavioural tests, all green** (`make test`,
-re-measured 2026-08-20 on this checkout).
+The numbers that this repository can regenerate are those of its own suites:
+about 7400 unit tests and 1500 tests of the library (`make test`), on x86_64,
+i386 and aarch64, with both backends. CI runs the unit tests on every push and
+the library tests every night.
 
-Everything else you may have heard — in particular "~90 % of the cppreference
-corpus" — is a dated snapshot of an *external* corpus that is not committed
-here, and it is a **compile-gate** figure: a snippet counts once it parses,
-instantiates and lowers, not once it runs. When the same corpus was actually
-executed (audit of 2026-06-08), the `types+utility+concepts` subset scored
-42/398 ≈ 11 % — a ~9× gap against the headline. Read the methodology note in
-[`docs/bugs.md`](docs/bugs.md#pass-counts) before quoting either number (#279).
+Two more checks compare it with other compilers:
 
-The gap is visible without the corpus, because the compile gate exits 0 on
-input the interpreter cannot run:
+- `tests/std/everyday/` holds ordinary programs whose output was taken from g++
+  and clang++;
+- `tools/diff-fuzz.py` compares generated programs with g++, clang++ and an
+  older cpplet ([docs/diff-fuzz.md](docs/diff-fuzz.md)).
 
-```
-./cpplet --dump-tree-ir -I std -I src src/diagnostics/diagnostics.cpp | grep -c Placeholder
-```
+Self-hosting: every phase of the compiler runs under its own interpreter
+([docs/self-interp-recon.md](docs/self-interp-recon.md)), and cpplet built from
+its own generated C passes the unit suite and writes the same C again
+(`tools/self-native.sh`).
 
-cpplet exits 0 on that file, and the count is 273 (2026-08-20) — each
-`Placeholder` a construct `--execute` refuses at the moment it is reached. So
-cpplet parses a fair amount of its own source and runs none of it;
-"self-hosting" describes the target, not today.
+What to expect in practice:
+
+- Green suites do not mean that every valid program compiles. Programs that
+  nobody has tried still find errors, mostly in templates and in rarely used
+  parts of the library. Functions of `std/` that are not written yet have the
+  body `throw 0;`.
+- Not every invalid program is refused: silence is no proof of validity.
+- Compiling is slow. A program that includes `<iostream>` takes seconds.
 
 For the feature-by-feature picture see [`docs/roadmap.md`](docs/roadmap.md);
-per-header library status is under [`docs/std/`](docs/std/) — start with
-[`docs/std/memory.md`](docs/std/memory.md) for the `<memory>` story. The active
-issue list is GitHub issues (`gh issue list`), labelled `area:*`, `severity:*`
-and `size:*`.
+the library is described in [`docs/maps/std.md`](docs/maps/std.md) and
+[`docs/std/`](docs/std/). The active issue list is GitHub issues
+(`gh issue list`), labelled `area:*`, `severity:*` and `size:*`.
