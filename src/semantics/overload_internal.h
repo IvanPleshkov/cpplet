@@ -1184,6 +1184,7 @@ void narrow_ref_qualified_members(std::vector<const Declaration*>& cands,
                                    const Scope* scope);
 const Declaration* concrete_member_class_pin(const Node& type);
 const Declaration* block_local_class_pin(const Node& type);
+const Declaration* namespace_class_pin(const Node& type);
 void resolve_member_call(SymbolTable& st,
                           InstanceRegistry& registry,
                           Diagnostics& diagnostics,

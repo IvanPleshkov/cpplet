@@ -3827,10 +3827,14 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
     for (const Declaration* d : res.candidates) {
         hits.push_back(const_cast<Declaration*>(d));
     }
-    if (const Declaration* best = pick_best_class(hits, asking_tu)) {
-        return best;
-    }
-    return pinned_class_of_path();
+    const Declaration* const best = pick_best_class(hits, asking_tu);
+    const Declaration* const pin = pinned_class_of_path();
+    if (!best) return pin;
+    // `auto x = a::make();` in `namespace b`, with `detail::X make();` in `a` and a `detail::X` in
+    // both: the class is that of the pin.
+    const bool elsewhere = pin && !pin->is_template && !pin->is_dependent && pin->owning_scope != best->owning_scope
+        && pin->owning_scope && pin->owning_scope->kind == ScopeKind::Namespace;
+    return elsewhere ? pin : best;
 }
 
 }  // namespace detail

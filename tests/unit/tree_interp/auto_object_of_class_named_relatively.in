@@ -1,0 +1,80 @@
+// #494 #495: `auto z = app::make();` where the function of `app` returns
+// `model::X`: a name that only `app` knows, or that names another class where
+// the object is declared. The operators of z are those of app::model::X, with
+// or without a conversion function, and the object has its type.
+namespace app {
+namespace model {
+struct X {
+  int v;
+  int operator+(const X& o) const { return v + o.v; }
+  int operator-() const { return -v; }
+  int operator[](int i) const { return v + i; }
+  int operator()(int i) const { return v * i; }
+  int operator*() const { return v; }
+  bool operator!() const { return v == 0; }
+  X& operator++() { ++v; return *this; }
+  X& operator+=(int k) { v += k; return *this; }
+  const X* operator->() const { return this; }
+  bool operator<(const X& o) const { return v < o.v; }
+  bool operator==(const X& o) const { return v == o.v + 1; }
+  int get() const { return v; }
+  operator int() const { return 100; }
+};
+template <class T> struct Y { T v; T operator+(const Y& o) const { return v + o.v; } };
+using Yi = Y<int>;
+struct Base { int operator|(int k) const { return k + 1; } };
+struct Derived : Base {};
+}  // namespace model
+model::X make(int v) { return model::X{v}; }
+model::Yi make_alias(int v) { return model::Yi{v}; }
+model::Derived make_derived() { return {}; }
+const model::X& ref() { static model::X x{9}; return x; }
+struct S { model::X x{3}; model::X a[2] = {{4}, {5}}; };
+struct Year { int v; explicit Year(int y) : v(y) {} Year operator-() const { return Year(-v); }
+  bool operator==(const Year& o) const { return v == o.v; } explicit operator int() const { return v; } };
+namespace literals { Year operator""_y(unsigned long long y) { return app::Year((int)y); } }
+}  // namespace app
+
+// Another library with the same names.
+namespace other {
+namespace model {
+struct X { int w[4]; int operator+(const X&) const { return 1; } int get() const { return 1; } };
+struct Derived { int operator|(int) const { return 1; } };
+}
+int sum() { auto z = app::make(5); return z + z; }
+int field() { auto z = app::make(5); return z.v + z.get(); }
+int inherited() { auto z = app::make_derived(); return z | 5; }
+}  // namespace other
+
+namespace lib { struct Node { int v; int operator+(const Node& o) const { return v + o.v; } }; Node make() { return Node{4}; } }
+struct Node { int w[4]; int operator+(const Node&) const { return 1; } };
+
+int main() {
+  auto z = app::make(5);
+  if (z + z != 10 || z + app::make(1) != 6 || app::make(1) + z != 6) return 50;
+  if (-z != -5 || z[2] != 7 || z(3) != 15 || *z != 5 || !z) return 51;
+  if (z->v != 5 || !(app::make(4) < z) || z < z) return 52;
+  if (z == app::make(5) || !(z == app::make(4))) return 53;
+  ++z;
+  z += 4;
+  if (z.v != 10 || z.get() != 10) return 54;
+  const auto& r = app::ref();
+  if (r + r != 18 || r + app::ref() != 18) return 55;
+  app::S s;
+  if (s.x + s.x != 6 || s.a[0] + s.a[1] != 9 || -s.x != -3) return 56;
+  for (auto& e : s.a)
+    if (e + e != 2 * e.v) return 57;
+  auto y = app::make_alias(6);
+  if (y + y != 12) return 58;
+  if (other::sum() != 10 || other::field() != 10 || other::inherited() != 6) return 59;
+  auto n = lib::make();
+  if (n + n != 8) return 60;
+  auto twice = [](auto q) { return q + q; };
+  auto here = [&] { return z + z; };
+  if (twice(z) != 20 || here() != 20) return 61;
+  using namespace app::literals;
+  if (!(-(2020_y) == app::Year(-2020)) || !(app::Year(5) == 5_y)) return 62;
+  auto w = true ? app::make(7) : app::make(8);
+  if (w + w != 14) return 63;
+  return 42;
+}

@@ -2130,6 +2130,19 @@ const Declaration* block_local_class_pin(const Node& type) {
     return nullptr;
 }
 
+// `model::X` in `namespace app { model::X make(); }`, seen from outside of `app` (`auto x =
+// app::make();`): the name is one of `app`, the class is the one it is pinned to.
+const Declaration* namespace_class_pin(const Node& type) {
+    if (type.kind != NodeKind::NameRef && type.kind != NodeKind::QualifiedName) return nullptr;
+    const Declaration* pin = type.resolved_decl;
+    if (!pin && type.kind == NodeKind::QualifiedName && !type.children.empty() && type.children.back())
+        pin = type.children.back()->resolved_decl;
+    const bool in_namespace = pin && pin->owning_scope
+        && (pin->owning_scope->kind == ScopeKind::Namespace || pin->owning_scope->kind == ScopeKind::Global);
+    return in_namespace && pin->kind == DeclKind::Type && !pin->is_template && !pin->is_dependent && !pin->template_decl_node
+        && scope_pred::is_class(pin->introduced_scope) ? pin : nullptr;
+}
+
 bool has_nested_template_head(const Node& type) {
     return type.kind == NodeKind::TemplateId && !type.children.empty()
         && type.children[0] && type.children[0]->kind == NodeKind::QualifiedName

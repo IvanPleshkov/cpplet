@@ -448,6 +448,7 @@ const Declaration* try_member_operator(SymbolTable& st,
     // function's scope ran only on a MISS.
     if (!class_d) class_d = concrete_member_class_pin(*probe);
     if (!class_d) class_d = block_local_class_pin(*probe);
+    if (!class_d) class_d = namespace_class_pin(*probe);
     // An alias Declaration — retarget `probe` at what it names and
     // go around. A TemplateId target also feeds the instance
     // lookup below, which is what lets `NodePtr` reach
