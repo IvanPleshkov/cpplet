@@ -1804,9 +1804,67 @@ std::int64_t listed_enumerator_sizeof(const Node& n, const EvalCtx& ctx,
     return n.keyword_id == KeywordId::Alignof ? r.align : r.size;
 }
 
+// The values `read_integral_constant` gave, by the initializer. Without them
+// `Fib<40>::value`, whose initializer names two earlier ones, folded each of
+// them again at every use: 2^n reads.
+//
+// An integer or a `bool` is final, as in `EnumListMemo` above. "No value" is
+// not: the tree may still be unfinished, and the reads below stop at
+// `kMaxNameFoldDepth`. It is kept for the outermost read that gave it
+// (nothing changes the tree in between), for the same two queries, and for a
+// use at the same depth or deeper, which could not have got further.
+struct ConstantReadMemo {
+    NodeKey type;                  // what the value was converted to
+    FoldedValue value;
+    std::uint64_t none_read = 0;   // the outermost read that gave no value
+    int none_depth = 0;
+    const void* sizes = nullptr;
+    const void* definitions = nullptr;
+};
+std::unordered_map<NodeKey, ConstantReadMemo, NodeKeyHash> g_constant_read_memo[2];
+const target::TargetInfo* g_constant_read_memo_target = nullptr;
+std::uint64_t g_constant_outer_read = 0;
+int g_constant_read_nesting = 0;
+
+FoldedValue read_integral_constant_anew(const Node& type, const Node& init,
+                                        int depth, const EvalCtx& ctx);
+
 FoldedValue read_integral_constant(const Node& type, const Node& init,
                                   int depth, const EvalCtx& ctx) {
     if (depth > kMaxNameFoldDepth) return {};
+    if (g_constant_read_memo_target != ctx.ti) {
+        g_constant_read_memo[0].clear();
+        g_constant_read_memo[1].clear();
+        g_constant_read_memo_target = ctx.ti;
+    }
+    auto& memo = g_constant_read_memo[ctx.leg == EnumLeg::Any ? 1 : 0];
+    const NodeKey key(&init);
+    const NodeKey type_key(&type);
+    const void* const sizes = ctx.sizeof_query;
+    const void* const definitions = ctx.selected_definition;
+    if (const auto it = memo.find(key); it != memo.end() && it->second.type == type_key) {
+        const ConstantReadMemo& m = it->second;
+        if (m.value.kind != FoldedValue::None) return m.value;
+        if (g_constant_read_nesting > 0 && m.none_read == g_constant_outer_read
+            && depth >= m.none_depth && m.sizes == sizes && m.definitions == definitions) return {};
+    }
+    if (g_constant_read_nesting == 0) ++g_constant_outer_read;
+    const std::uint64_t read = g_constant_outer_read;
+    struct Nest {
+        Nest() { ++g_constant_read_nesting; }
+        ~Nest() { --g_constant_read_nesting; }
+    };
+    FoldedValue v;
+    {
+        Nest nest;
+        v = read_integral_constant_anew(type, init, depth, ctx);
+    }
+    memo.insert_or_assign(key, ConstantReadMemo{type_key, v, read, depth, sizes, definitions});
+    return v;
+}
+
+FoldedValue read_integral_constant_anew(const Node& type, const Node& init,
+                                        int depth, const EvalCtx& ctx) {
     const Node* value = &init;
     while (value->kind == NodeKind::InitList && value->children.size() == 1
            && value->children[0]) value = value->children[0].get();

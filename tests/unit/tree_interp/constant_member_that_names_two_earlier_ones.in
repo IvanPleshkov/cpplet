@@ -1,0 +1,32 @@
+// The value of a constant member is kept, with "none" for as long as nothing
+// can change it: `Fib<40>::value`, whose initializer names two earlier ones,
+// was folded 2^40 times where it is an argument.
+template <int N> struct Fib {
+    static constexpr long long value = Fib<N - 1>::value + Fib<N - 2>::value;
+};
+template <> struct Fib<0> { static constexpr long long value = 0; };
+template <> struct Fib<1> { static constexpr long long value = 1; };
+
+template <int N, int K> struct Binomial {
+    static constexpr long long value = Binomial<N - 1, K - 1>::value + Binomial<N - 1, K>::value;
+};
+template <int N> struct Binomial<N, 0> { static constexpr long long value = 1; };
+template <int N> struct Binomial<N, N> { static constexpr long long value = 1; };
+template <> struct Binomial<0, 0> { static constexpr long long value = 1; };
+
+// One initializer, two types.
+template <class T> struct Narrow { static constexpr T value = static_cast<T>(300); };
+
+template <int N> struct Tag { static constexpr int n = N; };
+
+long long f(long long x) { return x; }
+int f(int x) { return x; }
+
+int main() {
+    if (f(Fib<20>::value) != 6765) return 50;
+    if (f(Fib<60>::value) != 1548008755920LL) return 51;
+    if (f(Binomial<30, 15>::value) != 155117520) return 52;
+    if (f(Narrow<unsigned char>::value) != 44 || f(Narrow<int>::value) != 300) return 53;
+    if (Tag<Fib<12>::value>::n != 144) return 54;
+    return 42;
+}
