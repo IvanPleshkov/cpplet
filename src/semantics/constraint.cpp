@@ -5340,6 +5340,23 @@ bool expression_well_formed(const Node& expr, SymbolTable& st,
     return ask(re);
 }
 
+bool member_is_refused(const Node& member, SymbolTable& st) {
+    const Node* clause = nullptr;
+    for (const NodePtr& c : member.children)
+        if (c && c->kind == NodeKind::RequiresClause && !c->children.empty()) clause = c->children[0].get();
+    if (!clause) return false;
+    static std::unordered_map<std::uint64_t, bool> decided;
+    if (const auto it = decided.find(clause->serial); it != decided.end()) return it->second;
+    const Scope* const scope = st.scope_for(&member);
+    if (!scope || scope_inside_template(scope) || tree_has_dependent_name_ref(*clause)) return false;
+    const SubstitutionContext written_in(scope);
+    const DecltypeAnswersKept one_question;
+    const long asked = class_requests_waited_for();
+    const ConstraintResult answer = evaluate_constraint(*clause, {}, {}, st, scope);
+    if (answer.undecided || class_requests_waited_for() != asked) return false;
+    return decided[clause->serial] = !answer.satisfied;
+}
+
 bool is_concept_id_node(const Node& tid, const Scope* scope) {
     if (tid.kind != NodeKind::TemplateId) return false;
     if (tid.children.empty()) return false;

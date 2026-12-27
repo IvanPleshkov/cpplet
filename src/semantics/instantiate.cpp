@@ -5928,6 +5928,8 @@ void scan_for_requests(const Node& n,
     constexpr int kMaxAliasDepth = 8;
     if (alias_depth > kMaxAliasDepth) return;
     if (g_deferred_pointee_ids && g_deferred_pointee_ids->count(&n)) return;
+    if ((n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl || n.kind == NodeKind::CtorDef
+         || n.kind == NodeKind::CtorDecl) && member_is_refused(n, st)) return;
     // CB-206 — when a TemplateId reference inside a primary class
     // template body names a template DECLARED INSIDE THAT SAME
     // primary body (e.g. `Iter<1>` in `Wrap<V>`'s alias `iterator
@@ -6535,6 +6537,9 @@ void scan_for_requests(const Node& n,
     for (std::size_t k = 0; k < n.children.size(); ++k) {
         const std::size_t i = specialization ? (k + 1) % n.children.size() : k;
         const Node* c = n.children[i].get();
+        // `friend It<!C>;` makes no class.
+        if (c->kind == NodeKind::TemplateId && i > 0 && n.children[i - 1] && n.children[i - 1]->kind == NodeKind::TokenKw
+            && n.children[i - 1]->keyword_id == KeywordId::Friend) continue;
         if (const Node* own = member_template_at(n, i, templates, local_templates, st)) {
             fill_defaults_in_path(n, i, *own, st);
             c = c->children[1].get();

@@ -263,6 +263,10 @@ bool is_concept_id_node(const Node& tid, const Scope* scope);
 // though it now resolves to a concrete entity. `ir::detail::
 // tree_has_dependent_name_ref` forwards here — one implementation.
 bool tree_has_dependent_name_ref(const Node& n);
+// Does the requires-clause of `member`, a function of a class made from a template, refuse every call? Then nothing that
+// its signature or its body names has to be made ([temp.inst]/3).
+bool member_is_refused(const Node& member, SymbolTable& st);
+
 
 // Resolve the concept a TemplateId names. Ladder, in order:
 // the head's pinned `resolved_decl`; a `QualifiedName` head's pinned

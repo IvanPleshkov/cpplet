@@ -27460,6 +27460,9 @@ void walk(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics,
     const bool function = g_function_depth == 0
         && (node.kind == NodeKind::FuncDef || node.kind == NodeKind::CtorDef || node.kind == NodeKind::DtorDef
             || node.kind == NodeKind::OutOfLineDtorDef || node.kind == NodeKind::TemplateDecl);
+    if (g_instance_body_depth > 0
+        && (function || node.kind == NodeKind::FuncDecl || node.kind == NodeKind::CtorDecl)
+        && member_is_refused(node, st)) return;
     if (!function) {
         walk_node(st, registry, diagnostics, node, current);
         if (g_pattern_depth == 0) {
