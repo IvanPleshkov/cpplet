@@ -1,0 +1,21 @@
+// A class template whose last argument, an enumerator, is left to a default that asks a concept about
+// the iterators of a vector.
+#include <iterator>
+#include <vector>
+
+enum class Known : bool { no, yes };
+template <Known V> struct Is { static constexpr Known value = V; };
+template <class I, class S> struct Ends : Is<Known::no> {};
+template <class I, class S> requires std::sized_sentinel_for<S, I> struct Ends<I, S> : Is<Known::yes> {};
+template <class I, class S = I, Known K = Ends<I, S>::value> struct Part {
+    I first; S last;
+    Part(I f, S l) : first(f), last(l) {}
+    int size() const requires (K == Known::yes) { return int(last - first); }
+};
+
+int main() {
+    std::vector<int> v(4);
+    auto s = Part(v.begin(), v.end());
+    if (s.size() != 4) return 50;
+    return 42;
+}

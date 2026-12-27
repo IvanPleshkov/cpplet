@@ -1,0 +1,17 @@
+// `subrange<It>` with a written alias of the vector's iterator, as the return type of a member function.
+#include <ranges>
+#include <vector>
+
+using It = std::vector<int>::const_iterator;
+struct Document {
+    std::vector<int> text{1, 2, 3, 4};
+    std::ranges::subrange<It> body() const { return {text.begin() + 1, text.end()}; }
+};
+
+int main() {
+    Document d;
+    auto b = d.body();
+    if (b.size() != 3) return 50;
+    if (b[0] != 2 || b.back() != 4) return 51;
+    return 42;
+}

@@ -1,0 +1,16 @@
+// `subrange(v.begin(), v.end())` is sized: whether it is follows from a default argument, which asks
+// about iterators that are named by an alias of the vector.
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4};
+    auto s = std::ranges::subrange(v.begin(), v.end());
+    if (s.size() != 4) return 50;
+    auto t = s.next(2);
+    if (t.size() != 2 || t.front() != 3) return 51;
+    std::ranges::subrange u(v.begin() + 1, v.end());
+    if (u.size() != 3 || u[0] != 2) return 52;
+    static_assert(std::ranges::sized_range<decltype(u)>);
+    return 42;
+}

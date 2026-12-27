@@ -1,0 +1,15 @@
+// The same subrange as the initializer of a variable at namespace scope.
+#include <ranges>
+#include <vector>
+
+std::vector<int> v{1, 2, 3, 4};
+auto s = std::ranges::subrange(v.begin(), v.end());
+auto t = s.next(2);
+
+int main() {
+    int n = 0;
+    for (int x : t) n = n * 10 + x;
+    if (n != 34) return 50;
+    if (t.size() != 2) return 51;
+    return 42;
+}
