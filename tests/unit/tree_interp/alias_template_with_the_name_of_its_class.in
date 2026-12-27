@@ -22,7 +22,7 @@ template<template<class, class> class C, class T, class U> int head(const C<T, U
 int main() {
     A::B::I a{1}, b{1}, c{2};
     A::S<int> plain{1};
-    A::B::S<long> l{1};
+    A::B::S<long long> l{1};
     A::B::O<int> o{1};
     if (!(a == b) || a == c) return 50;
     if (both(a) != 41 || both(plain) != 42 || both(l) != 81 || both(o) != 41) return 51;
