@@ -2,13 +2,10 @@
 
 // https://en.cppreference.com/w/cpp/header/filesystem
 //
-// cpplet Phase 0+1: only a slice of `std::filesystem` is wired up —
-// the `path` accessors that touch nothing but the string + the
-// status / mutation free functions backed by `__cpplet_fs_*`
-// intrinsics, directory_iterator / recursive_directory_iterator, and
-// the `error_code&` overloads of those free functions. The rest of
-// the surface from the standard (permissions, space, the remaining
-// error_code overloads, formatters) is
+// `path` is whole but for the wide encodings; the functions on files go
+// through the `__cpplet_fs_*` intrinsics. What needs a host function that
+// does not exist (permissions, space, links, resize_file, the setter of
+// last_write_time) and the formatter are
 // preserved as `throw 0;` stubs so downstream callers can keep
 // referencing the right names; we'll wire them up in later phases.
 //
@@ -21,6 +18,7 @@
 #include "string"
 #include "string_view"
 #include "cstdint"
+#include "cstdlib"
 #include "system_error"
 #include "chrono"
 #include "iosfwd"
@@ -128,8 +126,14 @@ public:
     path(const string_type& s, format = auto_format) : s_(s) {}
     path(basic_string_view<value_type> s, format = auto_format) : s_(s) {}
     path(const value_type* s, format = auto_format) : s_(s) {}
-    // template<class Source> path(const Source&, format = auto_format) {}          // CB-LATER: iterator / wide Sources
-    // template<class InputIt> path(InputIt, InputIt, format = auto_format) {}
+    // UTF-8, the native narrow encoding here.
+    path(const basic_string<char8_t>& s, format = auto_format) { _from_utf8(s); }
+    path(basic_string_view<char8_t> s, format = auto_format) { _from_utf8(s); }
+    path(const char8_t* s, format = auto_format) { _from_utf8(basic_string_view<char8_t>(s)); }
+    // template<class Source> path(const Source&, format = auto_format) {}          // CB-LATER: wide Sources
+    template<class InputIt> path(InputIt first, InputIt last, format = auto_format) {
+        for (; first != last; ++first) s_ += static_cast<value_type>(*first);
+    }
     ~path() = default;
 
     // Explicit body for the same reason as `directory_entry`'s
@@ -143,11 +147,12 @@ public:
         if (this != &other) s_ = move(other.s_);
         return *this;
     }
-    // CB-LATER: templated assignment / assign mirrors the templated
-    // ctor limitation above. Stubs preserved for visibility.
-    // template<class Source> path& operator=(const Source&) { throw 0; }
-    // template<class Source> path& assign(const Source&) { throw 0; }
-    // template<class InputIt> path& assign(InputIt, InputIt) { throw 0; }
+    // [fs.path.assign], [fs.path.append], [fs.path.concat]: every `Source`
+    // of the standard converts to a `path`, so one parameter type is enough.
+    path& assign(const path& source) { return *this = source; }
+    template<class InputIt> path& assign(InputIt first, InputIt last) {
+        return *this = path(first, last);
+    }
 
     // operator/= : standard signature `(const path&)`. The body
     // spells the path separator inline as `'/'` rather than as
@@ -161,25 +166,41 @@ public:
         s_ += rhs.s_;
         return *this;
     }
-    // template<class Source> path& operator/=(const Source&) { throw 0; }   // CB-LATER
-    // template<class Source> path& append(const Source&) { throw 0; }
-    // template<class InputIt> path& append(InputIt, InputIt) { throw 0; }
+    path& append(const path& source) { return *this /= source; }
+    template<class InputIt> path& append(InputIt first, InputIt last) {
+        return *this /= path(first, last);
+    }
 
     path& operator+=(const path& rhs) { s_ += rhs.s_; return *this; }
     path& operator+=(const string_type& s) { s_ += s; return *this; }
-    // path& operator+=(string_type_view) { throw 0; }   // CB-LATER
+    path& operator+=(basic_string_view<value_type> s) { s_ += s; return *this; }
     path& operator+=(const value_type* s) { s_ += s; return *this; }
     path& operator+=(value_type c) { s_ += c; return *this; }
-    // template<class Source> path& operator+=(const Source&) { throw 0; }
-    // template<class CharT> path& operator+=(CharT) { throw 0; }
-    // template<class Source> path& concat(const Source&) { throw 0; }
-    // template<class InputIt> path& concat(InputIt, InputIt) { throw 0; }
+    // template<class CharT> path& operator+=(CharT) { throw 0; }   // the wide ones
+    path& concat(const path& source) { s_ += source.s_; return *this; }
+    template<class InputIt> path& concat(InputIt first, InputIt last) {
+        s_ += path(first, last).s_;
+        return *this;
+    }
 
     void clear() noexcept { s_.clear(); }
-    path& make_preferred() { throw 0; }
-    path& remove_filename() { throw 0; }
-    path& replace_filename(const path&) { throw 0; }
-    path& replace_extension(const path& = path()) { throw 0; }
+    // [fs.path.modifiers]. The preferred separator is `/` here.
+    path& make_preferred() { return *this; }
+    path& remove_filename() {
+        while (!s_.empty() && s_.back() != '/') s_.pop_back();
+        return *this;
+    }
+    path& replace_filename(const path& name) {
+        remove_filename();
+        return *this /= name;
+    }
+    path& replace_extension(const path& ext = path()) {
+        const string_type now = ext.s_;   // `ext` may be `*this`
+        s_.resize(s_.size() - extension().s_.size());
+        if (!now.empty() && now[0] != '.') s_ += '.';
+        s_ += now;
+        return *this;
+    }
     void swap(path& other) noexcept {
         auto t = move(s_); s_ = move(other.s_); other.s_ = move(t);
     }
@@ -191,12 +212,16 @@ public:
     // basic_string<CharT, Traits, Allocator> string(const Allocator& a = Allocator()) const { throw 0; }
     std::string string() const { return s_; }
     std::wstring wstring() const { throw 0; }
-    std::u8string u8string() const { throw 0; }
+    std::u8string u8string() const {
+        std::u8string r;
+        for (const char c : s_) r += static_cast<char8_t>(c);
+        return r;
+    }
     std::u16string u16string() const { throw 0; }
     std::u32string u32string() const { throw 0; }
     std::string generic_string() const { return s_; }
     std::wstring generic_wstring() const { throw 0; }
-    std::u8string generic_u8string() const { throw 0; }
+    std::u8string generic_u8string() const { return u8string(); }
     std::u16string generic_u16string() const { throw 0; }
     std::u32string generic_u32string() const { throw 0; }
 
@@ -205,17 +230,24 @@ public:
     int compare(basic_string_view<value_type> s) const { return __path_compare(s_, s); }
     int compare(const value_type* s) const { return __path_compare(s_, s); }
 
-    path root_name() const { throw 0; }
-    path root_directory() const { throw 0; }
-    path root_path() const { throw 0; }
-    path relative_path() const { throw 0; }
-    // parent_path(): everything up to (but excluding) the final separator.
-    path parent_path() const {
+    // [fs.path.decompose]. A POSIX path has no root name.
+    path root_name() const { return path(); }
+    path root_directory() const { return has_root_directory() ? path("/") : path(); }
+    path root_path() const { return root_directory(); }
+    path relative_path() const {
         path r;
-        size_t pos = _path_rfind(s_, '/');
-        if (pos == string_type::npos) return r;
-        if (pos == 0) { r.s_ = "/"; return r; }
-        r.s_ = s_.substr(0, pos);
+        r.s_ = s_.substr(_root_end());
+        return r;
+    }
+    // parent_path(): all but the last element; the root is its own parent.
+    path parent_path() const {
+        const size_t root = _root_end();
+        size_t end = s_.size();
+        if (end == root) return *this;
+        while (end > root && s_[end - 1] != '/') --end;
+        while (end > root && s_[end - 1] == '/') --end;
+        path r;
+        r.s_ = s_.substr(0, end);
         return r;
     }
     // filename(): everything after the final separator. Note:
@@ -253,14 +285,15 @@ public:
     }
 
     [[nodiscard]] bool empty() const noexcept { return s_.empty(); }
-    bool has_root_path() const { throw 0; }
-    bool has_root_name() const { throw 0; }
-    bool has_root_directory() const { throw 0; }
-    bool has_relative_path() const { throw 0; }
-    bool has_parent_path() const { throw 0; }
-    bool has_filename() const { throw 0; }
-    bool has_stem() const { throw 0; }
-    bool has_extension() const { throw 0; }
+    // [fs.path.query]
+    bool has_root_path() const { return has_root_directory(); }
+    bool has_root_name() const { return false; }
+    bool has_root_directory() const { return !s_.empty() && s_[0] == '/'; }
+    bool has_relative_path() const { return _root_end() != s_.size(); }
+    bool has_parent_path() const { return !parent_path().empty(); }
+    bool has_filename() const { return !s_.empty() && s_.back() != '/'; }
+    bool has_stem() const { return !stem().empty(); }
+    bool has_extension() const { return !extension().empty(); }
     // POSIX-only: "starts with /". Windows drive-letter shapes
     // deferred to a later phase.
     bool is_absolute() const { return !s_.empty() && s_[0] == '/'; }
@@ -434,29 +467,11 @@ public:
     }
 
     // https://en.cppreference.com/w/cpp/filesystem/path/iterator
-    class iterator {
-        const path* parent_ = nullptr;
-        size_t pos_ = 0;
-    public:
-        using iterator_category = bidirectional_iterator_tag;
-        using value_type = path;
-        using difference_type = ptrdiff_t;
-        using pointer = const path*;
-        using reference = const path&;
-        iterator() = default;
-        iterator(const iterator&) = default;
-        iterator& operator=(const iterator&) = default;
-        const path& operator*() const { throw 0; }
-        const path* operator->() const { throw 0; }
-        iterator& operator++() { throw 0; }
-        iterator operator++(int) { auto t = *this; ++*this; return t; }
-        iterator& operator--() { throw 0; }
-        iterator operator--(int) { auto t = *this; --*this; return t; }
-        friend bool operator==(const iterator&, const iterator&) = default;
-    };
+    // Holds a `path`, so it is defined when `path` is complete.
+    class iterator;
     using const_iterator = iterator;
-    iterator begin() const { throw 0; }
-    iterator end() const { throw 0; }
+    iterator begin() const;
+    iterator end() const;
 
     friend bool operator==(const path& a, const path& b) noexcept { return a.compare(b) == 0; }
     // [fs.path.io] — quoted, so that a name with a space reads back whole.
@@ -489,11 +504,87 @@ public:
     }
 
 private:
+    // The offset behind the root directory, all its separators included.
+    size_t _root_end() const {
+        size_t n = 0;
+        while (n < s_.size() && s_[n] == '/') ++n;
+        return n;
+    }
+    void _from_utf8(basic_string_view<char8_t> s) {
+        for (const char8_t c : s) s_ += static_cast<value_type>(c);
+    }
+
     string_type s_;
-    // Original private alias retained for documentation; we'll
-    // re-enable it once `basic_string_view` is implemented.
-    // using string_type_view = basic_string_view<value_type>;
 };
+
+// [fs.path.itr]: the root directory, the names, and an empty path for a
+// separator at the end. `at_` is the offset of the element in the text; the
+// empty one stands at the size of the text, the end behind it.
+class path::iterator {
+    static constexpr size_t end_at = static_cast<size_t>(-1);
+    const path* parent_ = nullptr;
+    size_t at_ = end_at;
+    path element_;
+
+    friend class path;
+    iterator(const path* parent, size_t at) : parent_(parent), at_(at) { read(); }
+    static size_t first(const string_type& s) { return s.empty() ? end_at : 0; }
+    size_t name_end(size_t from) const {
+        const string_type& s = parent_->native();
+        while (from < s.size() && s[from] != '/') ++from;
+        return from;
+    }
+    void read() {
+        if (at_ == end_at) { element_.clear(); return; }
+        const string_type& s = parent_->native();
+        if (at_ == 0 && s[0] == '/') element_ = path("/");
+        else element_ = path(s.substr(at_, name_end(at_) - at_));
+    }
+public:
+    using iterator_category = bidirectional_iterator_tag;
+    using value_type = path;
+    using difference_type = ptrdiff_t;
+    using pointer = const path*;
+    using reference = const path&;
+    iterator() = default;
+    iterator(const iterator&) = default;
+    iterator& operator=(const iterator&) = default;
+    const path& operator*() const { return element_; }
+    const path* operator->() const { return &element_; }
+    iterator& operator++() {
+        const string_type& s = parent_->native();
+        const bool root = at_ == 0 && s[0] == '/';
+        size_t next = name_end(at_);
+        const bool last = next == s.size();
+        while (next < s.size() && s[next] == '/') ++next;
+        at_ = last || (root && next == s.size()) ? end_at : next;
+        read();
+        return *this;
+    }
+    iterator operator++(int) { auto t = *this; ++*this; return t; }
+    iterator& operator--() {
+        const string_type& s = parent_->native();
+        size_t root = 0;
+        while (root < s.size() && s[root] == '/') ++root;
+        if (at_ == end_at && root != s.size() && s.back() == '/') {
+            at_ = s.size();
+        } else {
+            size_t at = at_ == end_at ? s.size() : at_;
+            while (at > root && s[at - 1] == '/') --at;
+            if (at <= root) at = 0;
+            while (at > root && s[at - 1] != '/') --at;
+            at_ = at;
+        }
+        read();
+        return *this;
+    }
+    iterator operator--(int) { auto t = *this; --*this; return t; }
+    friend bool operator==(const iterator& a, const iterator& b) {
+        return a.parent_ == b.parent_ && a.at_ == b.at_;
+    }
+};
+inline path::iterator path::begin() const { return iterator(this, iterator::first(s_)); }
+inline path::iterator path::end() const { return iterator(this, iterator::end_at); }
 
 // CB-LATER: string-typed left-hand operands for path /. Disabled
 // until ctor-from-`const string_type&` works.
@@ -618,9 +709,7 @@ class directory_entry {
 public:
     directory_entry() noexcept = default;
     explicit directory_entry(const filesystem::path& p) { path_ = p; }
-    // CB-LATER: error_code constructor mirrors the throwing ctor;
-    // re-enable once error_code wiring lands.
-    // directory_entry(const filesystem::path&, error_code&) { throw 0; }
+    directory_entry(const filesystem::path& p, error_code& ec) { assign(p, ec); }
     directory_entry(const directory_entry& other) { path_ = other.path_; }
     directory_entry(directory_entry&& other) noexcept { path_ = move(other.path_); }
     ~directory_entry() = default;
@@ -638,14 +727,13 @@ public:
     }
 
     void assign(const filesystem::path& p) { path_ = p; }
-    // CB-LATER: assign-with-error_code, replace_filename, refresh —
-    // refresh() would re-stat to populate cached file_status / size,
-    // not yet wired.
-    // void assign(const filesystem::path&, error_code&) { throw 0; }
-    // void replace_filename(const filesystem::path&) { throw 0; }
-    // void replace_filename(const filesystem::path&, error_code&) { throw 0; }
-    // void refresh() { throw 0; }
-    // void refresh(error_code&) noexcept { throw 0; }
+    // Nothing of the file's state is stored, so there is nothing to refresh;
+    // a file that does not exist is no error ([fs.dir.entry.mods]).
+    void assign(const filesystem::path& p, error_code& ec) { path_ = p; ec.clear(); }
+    void replace_filename(const filesystem::path& p) { path_.replace_filename(p); }
+    void replace_filename(const filesystem::path& p, error_code& ec) { path_.replace_filename(p); ec.clear(); }
+    void refresh() {}
+    void refresh(error_code& ec) noexcept { ec.clear(); }
 
     // The accessor's name `path()` clashes with the type `path` from
     // the same namespace, so spell the return type as
@@ -661,39 +749,36 @@ public:
     uintmax_t file_size() const { return filesystem::file_size(path_); }
     file_status status() const { return filesystem::status(path_); }
     file_status symlink_status() const { return filesystem::symlink_status(path_); }
-    // CB-LATER: error_code overloads + block/character/fifo/other/socket
-    // shape probes + hard_link_count. The status() chain above is
-    // enough for the common "iterate a dir, branch on file type" use
-    // case; the rest fans out to RuntimeHost intrinsics we haven't
-    // surfaced yet.
-    // bool exists(error_code&) const noexcept { throw 0; }
-    // bool is_block_file() const { throw 0; }
-    // bool is_block_file(error_code&) const noexcept { throw 0; }
-    // bool is_character_file() const { throw 0; }
-    // bool is_character_file(error_code&) const noexcept { throw 0; }
-    // bool is_directory(error_code&) const noexcept { throw 0; }
-    // bool is_fifo() const { throw 0; }
-    // bool is_fifo(error_code&) const noexcept { throw 0; }
-    // bool is_other() const { throw 0; }
-    // bool is_other(error_code&) const noexcept { throw 0; }
-    // bool is_regular_file(error_code&) const noexcept { throw 0; }
-    // bool is_socket() const { throw 0; }
-    // bool is_socket(error_code&) const noexcept { throw 0; }
-    // bool is_symlink(error_code&) const noexcept { throw 0; }
-    // uintmax_t file_size(error_code&) const noexcept { throw 0; }
-    // uintmax_t hard_link_count() const { throw 0; }
+    bool exists(error_code& ec) const noexcept { return filesystem::exists(path_, ec); }
+    bool is_block_file() const { return filesystem::is_block_file(path_); }
+    bool is_block_file(error_code& ec) const noexcept { return filesystem::is_block_file(path_, ec); }
+    bool is_character_file() const { return filesystem::is_character_file(path_); }
+    bool is_character_file(error_code& ec) const noexcept { return filesystem::is_character_file(path_, ec); }
+    bool is_directory(error_code& ec) const noexcept { return filesystem::is_directory(path_, ec); }
+    bool is_fifo() const { return filesystem::is_fifo(path_); }
+    bool is_fifo(error_code& ec) const noexcept { return filesystem::is_fifo(path_, ec); }
+    bool is_other() const { return filesystem::is_other(path_); }
+    bool is_other(error_code& ec) const noexcept { return filesystem::is_other(path_, ec); }
+    bool is_regular_file(error_code& ec) const noexcept { return filesystem::is_regular_file(path_, ec); }
+    bool is_socket() const { return filesystem::is_socket(path_); }
+    bool is_socket(error_code& ec) const noexcept { return filesystem::is_socket(path_, ec); }
+    bool is_symlink(error_code& ec) const noexcept { return filesystem::is_symlink(path_, ec); }
+    uintmax_t file_size(error_code& ec) const noexcept { return filesystem::file_size(path_, ec); }
+    // uintmax_t hard_link_count() const { throw 0; }                          // no host intrinsic
     // uintmax_t hard_link_count(error_code&) const noexcept { throw 0; }
     file_time_type last_write_time() const { return filesystem::last_write_time(path_); }
     file_time_type last_write_time(error_code& ec) const noexcept { return filesystem::last_write_time(path_, ec); }
-    // file_status status(error_code&) const noexcept { throw 0; }
-    // file_status symlink_status(error_code&) const noexcept { throw 0; }
+    file_status status(error_code& ec) const noexcept { return filesystem::status(path_, ec); }
+    file_status symlink_status(error_code& ec) const noexcept { return filesystem::symlink_status(path_, ec); }
     friend bool operator==(const directory_entry& a, const directory_entry& b) noexcept {
         return a.path_ == b.path_;
     }
     friend bool operator!=(const directory_entry& a, const directory_entry& b) noexcept {
         return !(a == b);
     }
-    // auto operator<=>(const directory_entry&) const noexcept = default;   // CB-LATER
+    friend strong_ordering operator<=>(const directory_entry& a, const directory_entry& b) noexcept {
+        return a.path_ <=> b.path_;
+    }
 
 private:
     filesystem::path path_;
@@ -1145,6 +1230,27 @@ inline bool is_symlink(file_status s) noexcept {
     return s.type() == file_type::symlink;
 }
 inline bool is_symlink(const path& p) { return is_symlink(status(p)); }
+inline bool is_symlink(const path& p, error_code& ec) noexcept { return is_symlink(status(p, ec)); }
+
+// [fs.op.status.known], [fs.op.is.block.file] and the others of the kind
+inline bool status_known(file_status s) noexcept { return s.type() != file_type::none; }
+inline bool is_block_file(file_status s) noexcept { return s.type() == file_type::block; }
+inline bool is_block_file(const path& p) { return is_block_file(status(p)); }
+inline bool is_block_file(const path& p, error_code& ec) noexcept { return is_block_file(status(p, ec)); }
+inline bool is_character_file(file_status s) noexcept { return s.type() == file_type::character; }
+inline bool is_character_file(const path& p) { return is_character_file(status(p)); }
+inline bool is_character_file(const path& p, error_code& ec) noexcept { return is_character_file(status(p, ec)); }
+inline bool is_fifo(file_status s) noexcept { return s.type() == file_type::fifo; }
+inline bool is_fifo(const path& p) { return is_fifo(status(p)); }
+inline bool is_fifo(const path& p, error_code& ec) noexcept { return is_fifo(status(p, ec)); }
+inline bool is_socket(file_status s) noexcept { return s.type() == file_type::socket; }
+inline bool is_socket(const path& p) { return is_socket(status(p)); }
+inline bool is_socket(const path& p, error_code& ec) noexcept { return is_socket(status(p, ec)); }
+inline bool is_other(file_status s) noexcept {
+    return exists(s) && !is_regular_file(s) && !is_directory(s) && !is_symlink(s);
+}
+inline bool is_other(const path& p) { return is_other(status(p)); }
+inline bool is_other(const path& p, error_code& ec) noexcept { return is_other(status(p, ec)); }
 
 // https://en.cppreference.com/w/cpp/filesystem/file_size
 inline uintmax_t file_size(const path& p, error_code& ec) noexcept;
@@ -1315,8 +1421,42 @@ inline bool copy_file(const path& from, const path& to, copy_options opts) {
 inline bool copy_file(const path& from, const path& to) {
     return copy_file(from, to, copy_options::none);
 }
-// void copy(const path&, const path&) { throw 0; }                          // CB-LATER
-// void copy(const path&, const path&, copy_options) { throw 0; }
+// [fs.op.copy]. The options about symlinks and hard links need host
+// functions that do not exist: `errc::function_not_supported`.
+inline void __fs_copy(const path& from, const path& to, copy_options opts, bool nested, error_code& ec) {
+    ec.clear();
+    const file_status f = status(from, ec);
+    if (ec) return;
+    const file_status t(__fs_host_type(to));
+    if ((opts & (copy_options::create_symlinks | copy_options::create_hard_links)) != copy_options::none)
+        return __fs_report(ec, ENOSYS);
+    if (is_other(f) || is_other(t)) return __fs_report(ec, EINVAL);
+    if (exists(t) && canonical(from, ec) == canonical(to, ec)) return __fs_report(ec, EEXIST);
+    if (is_regular_file(f)) {
+        if ((opts & copy_options::directories_only) != copy_options::none) return;
+        if (is_directory(t)) copy_file(from, to / from.filename(), opts, ec);
+        else copy_file(from, to, opts, ec);
+        return;
+    }
+    if (is_regular_file(t)) return __fs_report(ec, EISDIR);
+    if ((opts & copy_options::recursive) == copy_options::none && (nested || opts != copy_options::none)) return;
+    if (!exists(t)) create_directory(to, ec);
+    if (ec) return;
+    for (directory_iterator it(from, ec), last; !ec && it != last; ++it)
+        __fs_copy(it->path(), to / it->path().filename(), opts, true, ec);
+}
+inline void copy(const path& from, const path& to, copy_options opts, error_code& ec) {
+    __fs_copy(from, to, opts, false, ec);
+}
+inline void copy(const path& from, const path& to, error_code& ec) {
+    __fs_copy(from, to, copy_options::none, false, ec);
+}
+inline void copy(const path& from, const path& to, copy_options opts) {
+    error_code ec;
+    __fs_copy(from, to, opts, false, ec);
+    if (ec) throw filesystem_error("copy", from, to, ec);
+}
+inline void copy(const path& from, const path& to) { copy(from, to, copy_options::none); }
 // void copy_symlink(const path&, const path&) { throw 0; }
 
 // --- free functions: working directory / path resolution ------------
@@ -1431,8 +1571,73 @@ inline path weakly_canonical(const path& p) {
     __fs_check(ec, "weakly_canonical", p);
     return r;
 }
-// path relative(const path&, const path& = current_path()) { throw 0; }
-// path proximate(const path&, const path& = current_path()) { throw 0; }
+// [fs.op.relative], [fs.op.proximate]
+inline path relative(const path& p, const path& base, error_code& ec) {
+    const path target = weakly_canonical(p, ec);
+    if (ec) return path();
+    const path from = weakly_canonical(base, ec);
+    if (ec) return path();
+    return target.lexically_relative(from);
+}
+inline path relative(const path& p, error_code& ec) {
+    const path base = current_path(ec);
+    return ec ? path() : relative(p, base, ec);
+}
+inline path relative(const path& p, const path& base = current_path()) {
+    return weakly_canonical(p).lexically_relative(weakly_canonical(base));
+}
+inline path proximate(const path& p, const path& base, error_code& ec) {
+    const path target = weakly_canonical(p, ec);
+    if (ec) return path();
+    const path from = weakly_canonical(base, ec);
+    if (ec) return path();
+    return target.lexically_proximate(from);
+}
+inline path proximate(const path& p, error_code& ec) {
+    const path base = current_path(ec);
+    return ec ? path() : proximate(p, base, ec);
+}
+inline path proximate(const path& p, const path& base = current_path()) {
+    return weakly_canonical(p).lexically_proximate(weakly_canonical(base));
+}
+// [fs.op.is.empty]: a directory without entries, or a file of size 0.
+inline bool is_empty(const path& p, error_code& ec) {
+    const file_status s = status(p, ec);
+    if (ec) return false;
+    if (is_directory(s)) {
+        const directory_iterator it(p, ec);
+        return !ec && it == directory_iterator();
+    }
+    const uintmax_t size = file_size(p, ec);
+    return !ec && size == 0;
+}
+inline bool is_empty(const path& p) {
+    error_code ec;
+    const bool r = is_empty(p, ec);
+    __fs_check(ec, "is_empty", p);
+    return r;
+}
+// https://en.cppreference.com/w/cpp/filesystem/temp_directory_path
+// [fs.op.temp.dir.path]: the first of TMPDIR, TMP, TEMP, TEMPDIR that is
+// set, else /tmp; it has to be a directory.
+inline path __fs_temp_directory() {
+    for (const char* name : {"TMPDIR", "TMP", "TEMP", "TEMPDIR"})
+        if (const char* value = getenv(name)) return path(value);
+    return path("/tmp");
+}
+inline path temp_directory_path(error_code& ec) {
+    path p = __fs_temp_directory();
+    const file_status s = status(p, ec);
+    if (!ec && !is_directory(s)) __fs_report(ec, ENOTDIR);
+    if (ec) return path();
+    return p;
+}
+inline path temp_directory_path() {
+    error_code ec;
+    path p = temp_directory_path(ec);
+    if (ec) throw filesystem_error("temp_directory_path", __fs_temp_directory(), ec);
+    return p;
+}
 
 // --- stubs preserved from upstream ----------------------------------
 
@@ -1441,38 +1646,14 @@ inline void create_hard_link(const path&, const path&) { throw 0; }
 inline void create_symlink(const path&, const path&) { throw 0; }
 inline bool equivalent(const path&, const path&) { throw 0; }
 inline uintmax_t hard_link_count(const path&) { throw 0; }
-inline bool is_block_file(const path&) { throw 0; }
-inline bool is_character_file(const path&) { throw 0; }
-inline bool is_empty(const path&) { throw 0; }
-inline bool is_fifo(const path&) { throw 0; }
-inline bool is_other(const path&) { throw 0; }
-inline bool is_socket(const path&) { throw 0; }
 inline void permissions(const path&, perms, perm_options = perm_options::replace) { throw 0; }
 inline path read_symlink(const path&) { throw 0; }
 inline void resize_file(const path&, uintmax_t) { throw 0; }
 // https://en.cppreference.com/w/cpp/filesystem/space
 inline space_info space(const path&) { throw 0; }
-// https://en.cppreference.com/w/cpp/filesystem/temp_directory_path
-inline path temp_directory_path() { throw 0; }
-inline path temp_directory_path(error_code&) { throw 0; }
-inline bool status_known(file_status) noexcept { throw 0; }
 
-// The error_code& overloads of copy_file, create_directory(ies),
-// current_path, exists, file_size, is_directory, is_regular_file,
-// last_write_time, remove(_all), rename, status,
-// symlink_status, absolute, canonical and weakly_canonical are defined
-// next to their throwing forms above.
-// CB-LATER: every other Phase-1 free function above has an `error_code&`
-// overload in the standard. Skipped in this cut — failures surface
-// through the intrinsic return value instead. Re-add once we wire a
-// real `std::error_code` value chain.
-// defined above: absolute canonical weakly_canonical (… , error_code&)
-// path relative(const path&, error_code&) { throw 0; }
-// path relative(const path&, const path&, error_code&) { throw 0; }
-// path proximate(const path&, error_code&) { throw 0; }
-// path proximate(const path&, const path&, error_code&) { throw 0; }
-// void copy(const path&, const path&, error_code&) { throw 0; }
-// void copy(const path&, const path&, copy_options, error_code&) { throw 0; }
+// The `error_code&` overloads that are missing still, for want of a host
+// function (the others stand next to their throwing forms above):
 // void copy_symlink(const path&, const path&, error_code&) noexcept { throw 0; }
 // bool create_directory(const path&, const path&, error_code&) noexcept { throw 0; }
 // void create_directory_symlink(const path&, const path&, error_code&) noexcept { throw 0; }
@@ -1480,13 +1661,6 @@ inline bool status_known(file_status) noexcept { throw 0; }
 // void create_symlink(const path&, const path&, error_code&) noexcept { throw 0; }
 // bool equivalent(const path&, const path&, error_code&) noexcept { throw 0; }
 // uintmax_t hard_link_count(const path&, error_code&) noexcept { throw 0; }
-// bool is_block_file(const path&, error_code&) noexcept { throw 0; }
-// bool is_character_file(const path&, error_code&) noexcept { throw 0; }
-// bool is_empty(const path&, error_code&) noexcept { throw 0; }
-// bool is_fifo(const path&, error_code&) noexcept { throw 0; }
-// bool is_other(const path&, error_code&) noexcept { throw 0; }
-// bool is_socket(const path&, error_code&) noexcept { throw 0; }
-// bool is_symlink(const path&, error_code&) noexcept { throw 0; }
 // defined above: file_time_type last_write_time(const path&, error_code&) noexcept
 // void last_write_time(const path&, file_time_type, error_code&) noexcept { throw 0; }
 // void permissions(const path&, perms, error_code&) noexcept { throw 0; }

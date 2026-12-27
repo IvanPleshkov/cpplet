@@ -1,0 +1,98 @@
+// [fs.path.modifiers], [fs.path.decompose], [fs.path.query], [fs.path.itr]:
+// the parts of a path, the functions that change it, and its elements.
+#include <algorithm>
+#include <filesystem>
+#include <iterator>
+#include <string>
+#include <vector>
+namespace fs = std::filesystem;
+
+struct Row {
+    const char* text;
+    const char* root;
+    const char* relative;
+    const char* parent;
+    const char* filename;
+    const char* stem;
+    const char* extension;
+    const char* elements;
+};
+const Row rows[] = {
+    {"", "", "", "", "", "", "", ""},
+    {"/", "/", "", "/", "", "", "", "</>"},
+    {"a", "", "a", "", "a", "a", "", "<a>"},
+    {"a/", "", "a/", "a", "", "", "", "<a><>"},
+    {"/a", "/", "a", "/", "a", "a", "", "</><a>"},
+    {"/usr/lib/libc.so.6", "/", "usr/lib/libc.so.6", "/usr/lib", "libc.so.6", "libc.so", ".6", "</><usr><lib><libc.so.6>"},
+    {"a//b.tar.gz", "", "a//b.tar.gz", "a", "b.tar.gz", "b.tar", ".gz", "<a><b.tar.gz>"},
+    {"x/.profile", "", "x/.profile", "x", ".profile", ".profile", "", "<x><.profile>"},
+    {"/a/b//", "/", "a/b//", "/a/b", "", "", "", "</><a><b><>"},
+    {"..", "", "..", "", "..", "..", "", "<..>"},
+    {"./a.", "", "./a.", ".", "a.", "a", ".", "<.><a.>"},
+};
+std::string elements(const fs::path& p) {
+    std::string r;
+    for (const auto& e : p) r += "<" + e.string() + ">";
+    return r;
+}
+std::string backwards(const fs::path& p) {
+    std::vector<std::string> v;
+    for (auto it = p.end(); it != p.begin();) v.push_back((--it)->string());
+    std::reverse(v.begin(), v.end());
+    std::string r;
+    for (const auto& e : v) r += "<" + e + ">";
+    return r;
+}
+
+int main() {
+    int at = 0;
+    for (const Row& r : rows) {
+        const fs::path p = r.text;
+        if (p.root_directory().string() != r.root || p.root_path().string() != r.root || !p.root_name().empty()) return 50 + at;
+        if (p.relative_path().string() != r.relative || p.parent_path().string() != r.parent) return 50 + at;
+        if (p.filename().string() != r.filename || p.stem().string() != r.stem || p.extension().string() != r.extension) return 50 + at;
+        if (p.has_root_directory() != (*r.root != 0) || p.has_root_path() != (*r.root != 0) || p.has_root_name()) return 50 + at;
+        if (p.has_relative_path() != (*r.relative != 0) || p.has_parent_path() != (*r.parent != 0)) return 50 + at;
+        if (p.has_filename() != (*r.filename != 0) || p.has_stem() != (*r.stem != 0) || p.has_extension() != (*r.extension != 0)) return 50 + at;
+        if (elements(p) != r.elements || backwards(p) != r.elements) return 50 + at;
+        ++at;
+    }
+
+    fs::path p = "/srv/data/report.txt";
+    if (p.replace_extension(".md").string() != "/srv/data/report.md") return 70;
+    if (p.replace_extension("html").string() != "/srv/data/report.html") return 71;
+    if (p.replace_extension().string() != "/srv/data/report") return 72;
+    if (p.replace_filename("list.csv").string() != "/srv/data/list.csv") return 73;
+    if (p.remove_filename().string() != "/srv/data/" || p.has_filename()) return 74;
+    if (p.make_preferred().string() != "/srv/data/") return 75;
+    if (fs::path("a/b.tar.gz").replace_extension("").replace_extension(".zip") != "a/b.zip") return 76;
+    if (fs::path("only").remove_filename() != "" || fs::path("only").replace_filename("x") != "x") return 77;
+
+    const std::string text = "logs", number = "7";
+    const std::string_view view = "2024";
+    p = text;
+    p /= view;
+    p /= "day";
+    p += number;
+    p += view.substr(0, 1);
+    p += '.';
+    p.append("in").concat(".gz").append(text.begin(), text.end());
+    p.concat(number.begin(), number.end());
+    if (p.string() != "logs/2024/day72./in.gz/logs7") return 80;
+    p.assign(text.begin(), text.begin() + 3);
+    if (p != "log" || p.assign("etc") != "etc" || p.assign(text) != "logs") return 81;
+    if (fs::path(view.begin(), view.end()) / "x" != "2024/x") return 82;
+
+    const fs::path w = u8"stra\u00dfe.txt";
+    if (w.string() != "stra\xc3\x9f" "e.txt" || w.u8string() != u8"stra\u00dfe.txt") return 83;
+
+    const fs::path deep = "/a/b/c/d.e";
+    if (std::distance(deep.begin(), deep.end()) != 5 || *std::next(deep.begin(), 2) != "b") return 84;
+    if (std::find(deep.begin(), deep.end(), "c") == deep.end() || std::find(deep.begin(), deep.end(), "z") != deep.end()) return 85;
+    fs::path joined;
+    for (auto it = deep.begin(); it != deep.end(); it++) joined /= *it;
+    if (joined != deep || !(fs::path("a/b") < fs::path("a/c"))) return 86;
+    const std::vector<fs::path> parts(deep.begin(), deep.end());
+    if (parts.size() != 5 || parts.back() != "d.e") return 87;
+    return 42;
+}

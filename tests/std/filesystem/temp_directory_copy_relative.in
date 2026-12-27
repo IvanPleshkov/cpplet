@@ -1,0 +1,84 @@
+// temp_directory_path, copy, relative, proximate, is_empty and the
+// predicates on a file's type, with and without an error_code.
+#include <cerrno>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <string>
+#include <system_error>
+namespace fs = std::filesystem;
+
+void write(const fs::path& p, const std::string& text) { std::ofstream(p) << text; }
+std::string read(const fs::path& p) {
+    std::ifstream in(p);
+    std::string s;
+    std::getline(in, s);
+    return s;
+}
+struct Scratch {
+    fs::path dir;
+    explicit Scratch(const std::string& name) : dir(fs::temp_directory_path() / name) {
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+    }
+    ~Scratch() { std::error_code ec; fs::remove_all(dir, ec); }
+};
+template <typename F> int error_of(F f) {
+    try { f(); } catch (const fs::filesystem_error& e) { return e.code().value(); }
+    return 0;
+}
+
+int main() {
+    const auto now = std::chrono::system_clock::now().time_since_epoch().count();
+    const Scratch scratch("cpplet_temp_directory_copy_relative_" + std::to_string(now));
+    const fs::path& d = scratch.dir;
+    std::error_code ec;
+
+    if (!fs::is_directory(fs::temp_directory_path()) || fs::temp_directory_path(ec).empty() || ec) return 50;
+    if (!fs::is_empty(d)) return 51;
+    write(d / "none.txt", "");
+    write(d / "one.txt", "one");
+    if (fs::is_empty(d) || !fs::is_empty(d / "none.txt") || fs::is_empty(d / "one.txt")) return 52;
+    if (fs::is_empty(d / "missing", ec) || ec != std::errc::no_such_file_or_directory) return 53;
+    if (error_of([&] { (void)fs::is_empty(d / "missing"); }) != ENOENT) return 54;
+
+    fs::create_directories(d / "from/sub/deep");
+    write(d / "from/a", "A");
+    write(d / "from/sub/b", "B");
+    write(d / "from/sub/deep/c", "C");
+    fs::copy(d / "from", d / "flat");
+    if (read(d / "flat/a") != "A" || fs::exists(d / "flat/sub")) return 55;
+    fs::copy(d / "from", d / "tree", fs::copy_options::recursive);
+    if (read(d / "tree/sub/deep/c") != "C" || read(d / "tree/sub/b") != "B") return 56;
+    fs::copy(d / "from/a", d / "tree/sub");
+    if (read(d / "tree/sub/a") != "A") return 57;
+    if (error_of([&] { fs::copy(d / "from", d / "tree", fs::copy_options::recursive); }) != EEXIST) return 58;
+    write(d / "from/a", "A2");
+    fs::copy(d / "from", d / "tree", fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    if (ec || read(d / "tree/a") != "A2") return 59;
+    fs::copy(d / "from", d / "dirs", fs::copy_options::recursive | fs::copy_options::directories_only);
+    if (!fs::is_directory(d / "dirs/sub/deep") || fs::exists(d / "dirs/a")) return 60;
+    fs::copy(d / "nothing", d / "x", ec);
+    if (ec != std::errc::no_such_file_or_directory || error_of([&] { fs::copy(d / "from", d / "one.txt"); }) != EISDIR) return 61;
+
+    if (fs::relative(d / "tree/sub/b", d / "from") != "../tree/sub/b" || fs::proximate(d / "tree", d) != "tree") return 62;
+    fs::current_path(d);
+    if (fs::relative(fs::current_path() / "from/a") != "from/a" || fs::relative("tree/../from/sub", ec) != "from/sub" || ec) return 63;
+    if (fs::proximate(fs::current_path() / "tree") != "tree") return 64;
+
+    if (!fs::is_character_file("/dev/null") || fs::is_block_file("/dev/null") || !fs::is_other("/dev/null")) return 65;
+    if (fs::is_fifo(d) || fs::is_socket(d) || fs::is_other(d) || fs::is_symlink(d, ec) || ec) return 66;
+    if (fs::is_character_file(d / "missing", ec) || !fs::status_known(fs::status(d / "missing", ec))) return 67;
+
+    std::set<fs::directory_entry> all;
+    for (const auto& e : fs::directory_iterator(d)) all.insert(e);
+    if (all.size() != 6 || all.begin()->path().filename() != "dirs") return 68;
+    fs::directory_entry e(d / "one.txt");
+    e.refresh();
+    if (!e.exists(ec) || !e.is_regular_file(ec) || e.is_directory(ec) || e.file_size(ec) != 3 || e.is_other() || ec) return 69;
+    e.replace_filename("gone");
+    if (e.exists() || e.path() != d / "gone" || e.is_regular_file(ec)) return 70;
+    fs::current_path("/");
+    return 42;
+}
