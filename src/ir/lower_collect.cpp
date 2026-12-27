@@ -3621,7 +3621,8 @@ void Lowerer::register_cpplet_intrinsic_stubs() {
             fn->return_type = module_->types.void_t();
             if (d->name == "__cpplet_coro_done")
                 fn->return_type = module_->types.bool_t();
-            else if (d->name == "__cpplet_coro_promise" || d->name == "__cpplet_coro_from_promise")
+            else if (d->name == "__cpplet_coro_promise" || d->name == "__cpplet_coro_from_promise"
+                     || d->name == "__cpplet_va_area")
                 fn->return_type = module_->types.pointer_to(module_->types.void_t());
             fn->ast_back = d->ast_node;
             fn->is_intrinsic_stub = true;

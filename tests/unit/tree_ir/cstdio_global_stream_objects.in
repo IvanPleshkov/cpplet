@@ -11,8 +11,23 @@
 // `(GlobalRef stderr)`, and `stdin`, `stdout` and `stderr` are ONE
 // `GlobalVar` each, because the global spelling is a using-declaration of
 // the `std` object and never a second `extern`.
-#include "cstdio"
+//
+// The declarations are those of std/cstdio, copied: the header itself has the
+// whole printf family, which this golden is not about
+// (tests/std/cstdio/global_stream_objects.in includes it).
+namespace std {
+struct _IO_FILE { char __unused; };
+using FILE = _IO_FILE;
+inline _IO_FILE __standard_streams[3];
+inline FILE* stdin = &__standard_streams[0];
+inline FILE* stdout = &__standard_streams[1];
+inline FILE* stderr = &__standard_streams[2];
+inline int fputs(const char*, FILE*) { return 0; }
+}
+using std::stdin;
+using std::stdout;
+using std::stderr;
 
-int f() { std::fprintf(stderr, "x\n"); return 0; }
+int f() { std::fputs("x\n", stderr); return 0; }
 
 int main() { return 0; }

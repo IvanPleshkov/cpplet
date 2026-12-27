@@ -720,10 +720,9 @@ depends on. §9.9 has the numbers and the decision.
 - **The library had to become real where cpplet uses it**: files and streams of
   `<cstdio>`, `std::optional`, the comparison of containers. `std::exit` and
   `std::atexit` were stubs too and are real now.
-- **C variadic functions do not exist in either backend** (#2561), so neither
-  does the printf family (#2197). cpplet's sources use src/text_format.h where
-  the text matters. The traces behind `CPPLET_DBG_*` and `CPPLET_PHASE_TIMING`
-  still print with `fprintf` and end a native cpplet with an "internal error".
+- **C variadic functions reach a backend as ordinary ones** (#2561,
+  src/ir/c_varargs.cpp, docs/design/cstdio.md): the arguments for `...` lie in a
+  local array of the caller, whose address is one more argument.
 - **Frames are large**: up to seven times g++'s, as every temporary has its own
   place (#3367). The runtime raises the stack limit to 64 MB, which covers the
   first thread.

@@ -2321,8 +2321,9 @@ push (branch wip/t6-s45).
     empty class is 1-aligned unless asked, so x86 is unchanged; clang
     differs on aarch64 (target_t6s5_abi_variants pins g++'s answer under
     `!__clang__`).
-  - `va_list` is not modelled on any target (#2561, its three per-target
-    shapes recorded there), so nothing x86 leaks.
+  - `va_list` has the size and alignment of the target's (std/cstdarg,
+    #2561: 24, 4 and 32 bytes), but holds one address on every target
+    (docs/design/cstdio.md).
   - The NaN rules move from nan-oracle's `aarch64_candidate` into the
     description, and the probe gains a binary128 `long double` leg (lines
     `q`). Measured under qemu, three facts are new:

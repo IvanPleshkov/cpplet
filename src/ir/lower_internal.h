@@ -1262,6 +1262,7 @@ public:
         // by the flush and by `drop_unreferenced_instance_bodies`.
         stamp_on_use_origin();
         check_unlowered_default_args();
+        pass_c_varargs(*module_);              // #2561 — c_varargs.cpp
         // Needs `module_->entry` — see `report_lowering_error`.
         flush_deferred_deleted_diags();
         // CPPLET_DBG_UNTYPED=1 — the untyped-operand census
@@ -4823,6 +4824,9 @@ private:
     IrNodePtr lower_call_expr(const Node& n);
 
     void lower_call_args(const Node& call_ast, IrNode& call_out, IrNodePtr this_arg);
+    // `std::va_list` is declared, so a function may read its `...`.
+    bool includes_cstdarg();
+    signed char includes_cstdarg_ = -1;
     // The call `call_ast` of the function that the value `fn` is, points to or refers to; null, and
     // `fn` is left alone, when it is none.
     IrNodePtr call_through_function_value(IrNodePtr& fn, const Node& call_ast);

@@ -5,4 +5,4 @@
 // <cstdarg> are already global.
 
 #include "cstdarg"
-using namespace std;
+using std::va_list;

@@ -28,6 +28,12 @@ struct Type;
 void make_base_adjustments_explicit(
     Module& m, const std::function<void(std::unique_ptr<IrNode>&, const Type*)>& select);
 
+// C variadic functions become ordinary ones: a function that reads its `...`
+// gets the address of the arguments as a last parameter, and its calls store
+// them into a block and pass it (c_varargs.cpp). Run once, before
+// `stamp_module_facts`.
+void pass_c_varargs(Module& m);
+
 // Stamp on the finished module what its consumers may not work out for
 // themselves (module_facts.cpp): which intrinsic a function is, whether it
 // is deleted or defined by the compiler, the resume function of a coroutine

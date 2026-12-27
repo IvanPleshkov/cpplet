@@ -8425,6 +8425,17 @@ IrNodePtr Lowerer::call_through_function_value(IrNodePtr& fn, const Node& call_a
     return out;
 }
 
+bool Lowerer::includes_cstdarg() {
+    if (includes_cstdarg_ < 0) {
+        includes_cstdarg_ = 0;
+        if (const auto* namespaces = st_.root().find_direct("std"))
+            for (const Declaration* ns : *namespaces)
+                if (ns && ns->kind == DeclKind::Namespace && ns->introduced_scope
+                    && ns->introduced_scope->find_direct("va_list")) includes_cstdarg_ = 1;
+    }
+    return includes_cstdarg_ == 1;
+}
+
 void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                       IrNodePtr /*this_arg*/) {
     if (call_ast.children.size() < 2) return;
@@ -8462,13 +8473,16 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
     // Its IR function type omits C ellipsis, so ask the shared AST signature
     // reader only when the supplied arity differs from the fixed IR slots.
     // The AST count excludes the implicit member receiver already emitted.
-    if (indirect_param_types && !call_ast.children.empty()
-        && call_ast.children[0]
+    // Where <cstdarg> is there the callee may read its ellipsis (#2561), so
+    // the call is marked with the children in front of it (c_varargs.cpp).
+    const bool other_arity = indirect_param_types
         && (args.children.size() + call_out.children.size() - indirect_offset
                 != indirect_param_types->size()
             || (indirect_param_types->size() == 1
                 && (*indirect_param_types)[0]
-                && (*indirect_param_types)[0]->kind == TypeKind::Void))) {
+                && (*indirect_param_types)[0]->kind == TypeKind::Void));
+    if (indirect_param_types && !call_ast.children.empty()
+        && call_ast.children[0] && (other_arity || includes_cstdarg())) {
         const Node* type = indirect_callee_function_type(*call_ast.children[0]);
         bool known = type && !tree_has_dependent_name_ref(*type);
         bool ellipsis = false;
@@ -8492,12 +8506,15 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         for (const auto& arg : args.children) {
             if (!arg || arg->kind == NodeKind::PackExpansion) known = false;
         }
-        if (known && (args.children.size() < required
-                      || (!ellipsis && args.children.size() > required))) {
+        if (known && other_arity
+            && (args.children.size() < required
+                || (!ellipsis && args.children.size() > required))) {
             report_lowering_error(diag_loc(call_ast),
                 "wrong number of arguments in indirect function call");
             return;
         }
+        if (known && ellipsis)
+            call_out.field_index = static_cast<std::uint32_t>(call_out.children.size() + required);
     }
     const std::size_t param_base = call_out.children.size();
     std::size_t i = 0;

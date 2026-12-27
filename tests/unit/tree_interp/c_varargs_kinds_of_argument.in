@@ -1,0 +1,207 @@
+// C variadic functions ([expr.call]/12, [cstdarg.syn], #2561): what a caller
+// passes for `...` after the default argument promotions is what `va_arg`
+// reads, for every kind of argument and way to call.
+#include <cstdarg>
+
+#if defined(__x86_64__)
+static_assert(sizeof(va_list) == 24 && sizeof(std::va_list) == 24);
+#elif defined(__aarch64__)
+static_assert(sizeof(va_list) == 32);
+#elif defined(__i386__)
+static_assert(sizeof(va_list) == 4);
+#endif
+
+struct Pod { int a; double b; char c[5]; };
+enum Plain { p0, p7 = 7 };
+enum class Scoped : long long { big = 1ll << 40 };
+struct Bits { unsigned x : 3; unsigned y : 20; };
+
+int sum(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    int s = 0;
+    for (int i = 0; i < n; ++i) s += va_arg(ap, int);
+    va_end(ap);
+    return s;
+}
+int later(const char* kinds, ...);
+
+// A `va_list` handed to another function.
+double take(const char* kinds, va_list ap) {
+    double s = 0;
+    for (; *kinds; ++kinds) {
+        switch (*kinds) {
+            case 'i': s += va_arg(ap, int); break;
+            case 'u': s += va_arg(ap, unsigned); break;
+            case 'l': s += va_arg(ap, long); break;
+            case 'L': s += static_cast<double>(va_arg(ap, long long)); break;
+            case 'd': s += va_arg(ap, double); break;
+            case 'D': s += static_cast<double>(va_arg(ap, long double)); break;
+            case 's': s += *va_arg(ap, const char*) - '0'; break;
+            case 'p': s += va_arg(ap, void*) == nullptr ? 1 : 100; break;
+            case 'f': s += va_arg(ap, int (*)(int))(5); break;
+            case 'P': { const Pod p = va_arg(ap, Pod); s += p.a + p.b + p.c[4]; break; }
+            case 'E': s += va_arg(ap, Scoped) == Scoped::big ? 1000 : 1; break;
+            default: return -1;
+        }
+    }
+    return s;
+}
+double add(const char* kinds, ...) {
+    va_list ap;
+    va_start(ap, kinds);
+    const double r = take(kinds, ap);
+    va_end(ap);
+    return r;
+}
+// The arguments read twice.
+double twice(const char* kinds, ...) {
+    va_list ap, again;
+    va_start(ap, kinds);
+    va_copy(again, ap);
+    const double r = take(kinds, ap) + take(kinds, again);
+    va_end(again);
+    va_end(ap);
+    return r;
+}
+int times3(int x) { return 3 * x; }
+
+int trace = 0;
+int step(int d) { trace = trace * 10 + d; return d; }
+
+struct Log {
+    int seen = 0;
+    Log(int n, ...) {
+        va_list ap;
+        va_start(ap, n);
+        while (n-- > 0) seen += va_arg(ap, int);
+        va_end(ap);
+    }
+    int more(int n, ...) const {
+        va_list ap;
+        va_start(ap, n);
+        int s = seen;
+        while (n-- > 0) s += va_arg(ap, int);
+        va_end(ap);
+        return s;
+    }
+    static int least(int n, ...) {
+        va_list ap;
+        va_start(ap, n);
+        int m = 1 << 30;
+        while (n-- > 0) if (const int v = va_arg(ap, int); v < m) m = v;
+        va_end(ap);
+        return m;
+    }
+};
+struct Base {
+    virtual ~Base() = default;
+    virtual int count(int n, ...) { return n; }
+};
+struct Derived : Base {
+    int count(int n, ...) override {
+        va_list ap;
+        va_start(ap, n);
+        const int r = n * 100 + va_arg(ap, int);
+        va_end(ap);
+        return r;
+    }
+};
+int never_reads(int n, ...) { return n; }
+template<class T>
+T largest(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    T m = va_arg(ap, T);
+    while (--n > 0) if (const T v = va_arg(ap, T); m < v) m = v;
+    va_end(ap);
+    return m;
+}
+int global_sum = sum(4, 1, 2, 3, 4);
+struct WithInit { int v = sum(2, 20, 1); };
+int down(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    const int own = va_arg(ap, int);
+    const int rest = n == 0 ? 0 : down(n - 1, own + 1);
+    const int second = n == 0 ? 0 : 1;
+    va_end(ap);
+    return own * second + rest;
+}
+
+int main() {
+    if (sum(3, 10, 12, 20) != 42) return 50;
+    if (sum(0) != 0) return 51;
+    // promotions
+    const short sh = -3;
+    const signed char sc = -4;
+    const unsigned char uc = 200;
+    const bool b = true;
+    const char ch = 'A';
+    const wchar_t wc = L'B';
+    const char16_t c16 = u'C';
+    Bits bits{5, 70000};
+    if (sum(8, sh, sc, uc, b, ch, c16, bits.x, bits.y) != -3 - 4 + 200 + 1 + 65 + 67 + 5 + 70000) return 52;
+    if (add("ii", static_cast<int>(wc), p7) != 66 + 7) return 53;
+    const float f = 1.5f;
+    if (add("dd", f, 2.25f) != 3.75) return 54;
+    // every size, mixed
+    if (add("iLdiD", 1, 1ll << 40, 0.5, 2, 4.0L) != 1099511627776.0 + 7.5) return 55;
+    if (add("lusp", 5l, 7u, "9", nullptr) != 22) return 56;
+    if (add("psf", static_cast<void*>(nullptr), "3", times3) != 19) return 57;
+    if (add("iPi", 1, Pod{2, 0.5, {0, 0, 0, 0, 7}}, 3) != 13.5) return 58;
+    if (add("Ei", Scoped::big, 1) != 1001) return 59;
+    const char text[] = "4";
+    if (add("sD", text, 1.0L) != 5) return 60;
+    if (twice("idL", 1, 2.5, 3ll) != 13) return 61;
+    if (later("ab", 1.0, 2) != 3) return 62;
+    // each argument once, in a nested call too
+    if (sum(3, step(1), sum(2, step(2), step(3)), step(4)) != 10) return 63;
+    if (trace != 1234 && trace != 4321) return 64;
+    trace = 0;
+    if (never_reads(7, step(1), step(2)) != 7 || trace == 0) return 65;
+    // members, constructors, virtual functions
+    const Log log(3, 1, 2, 3);
+    if (log.seen != 6 || log.more(2, 10, 20) != 36 || Log::least(3, 5, 2, 9) != 2) return 66;
+    const Log* const made = new Log(2, 40, 2);
+    if (made->seen != 42) return 67;
+    delete made;
+    Derived d;
+    Base plain;
+    Base* pb = &d;
+    if (pb->count(3, 42) != 342) return 68;
+    pb = &plain;
+    if (pb->count(3, 42) != 3) return 69;
+    // through pointers
+    int (*fp)(int, ...) = sum;
+    if (fp(2, 40, 2) != 42 || fp(0) != 0) return 70;
+    fp = never_reads;
+    if (fp(9, 1, 2) != 9) return 71;
+    int (Log::*mp)(int, ...) const = &Log::more;
+    if ((log.*mp)(1, 4) != 10) return 72;
+    int (&fr)(int, ...) = sum;
+    if (fr(1, 11) != 11) return 73;
+    const auto lam = [](int n, ...) {
+        va_list ap;
+        va_start(ap, n);
+        const int r = va_arg(ap, int) - n;
+        va_end(ap);
+        return r;
+    };
+    if (lam(8, 50) != 42) return 74;
+    if (largest<int>(4, 3, 9, 2, 4) != 9 || largest<double>(3, 1.5, 0.5, 1.25) != 1.5) return 75;
+    if (global_sum != 10 || WithInit{}.v != 21) return 76;
+    if (down(3, 1) != 1 + 2 + 3) return 77;
+    for (int i = 0; i < 3; ++i)
+        if (sum(2, i, i * i) != i + i * i) return 78;
+    return 42;
+}
+
+int later(const char* kinds, ...) {
+    va_list ap;
+    va_start(ap, kinds);
+    const double x = va_arg(ap, double);
+    const int n = va_arg(ap, int);
+    va_end(ap);
+    return static_cast<int>(x) + n;
+}

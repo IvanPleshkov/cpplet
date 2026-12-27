@@ -7765,13 +7765,10 @@ std::string_view declared_name_of(const Node& n, SymbolTable& st) {
 
 // Inject compiler-provided declarations into the global scope before
 // walking the user AST. Currently:
-//   * `__builtin_va_list` as a Type — `<cstdarg>` aliases it to
-//     `std::va_list`. Bound to a synthetic ast_node so subsequent
-//     lookups don't dereference null.
-//   * `__builtin_va_start` / `va_end` / `va_arg` / `va_copy` as
-//     Function decls so the macro-expanded calls in `<cstdarg>`
-//     resolve at compile time. cpplet doesn't model variadic
-//     function bodies, so the runtime side is a stub.
+//   * `__builtin_va_list` as a Type and `__builtin_va_start` / `va_end` /
+//     `va_arg` / `va_copy` as functions: GCC's own names, which are not
+//     implemented (a use is loud). `<cstdarg>` has a type of its own and
+//     needs `__cpplet_va_area` alone.
 // Synthesized nodes live in `SymbolTable::synth_nodes_` and outlive
 // every Declaration that points at them.
 void inject_compiler_builtins(SymbolTable& st) {
@@ -7800,6 +7797,9 @@ void inject_compiler_builtins(SymbolTable& st) {
     inject_fn("__builtin_va_end");
     inject_fn("__builtin_va_arg");
     inject_fn("__builtin_va_copy");
+    // #2561 — the address of the arguments the running function's `...` took
+    // (`void*`): what std/cstdarg's `va_start` stores (ir/c_varargs.cpp).
+    inject_fn("__cpplet_va_area");
     inject_fn("__builtin_coro_promise");
     // B3 Tier 2b/c cpplet-specific coroutine intrinsics. Each is
     // intercepted by the tree-interp's Call evaluator (matched by

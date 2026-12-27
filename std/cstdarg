@@ -2,17 +2,59 @@
 
 // https://en.cppreference.com/w/cpp/header/cstdarg
 
+#include "cstddef"
+
 namespace std {
 // https://en.cppreference.com/w/cpp/utility/variadic/va_list
-using va_list = __builtin_va_list;
+// The type of each target's ABI, so its size, and whether it decays when it
+// is passed, are the target's. What it holds is cpplet's own: one address,
+// where the next argument lies. The caller laid the arguments out one after
+// the other, each in whole slots (src/ir/c_varargs.cpp, docs/design/cstdio.md).
+#if defined(__x86_64__)
+struct __va_list_tag {
+    unsigned int gp_offset;
+    unsigned int fp_offset;
+    void* overflow_arg_area;
+    void* reg_save_area;
+};
+using va_list = __va_list_tag[1];
+inline void*& __va_position(__va_list_tag* ap) noexcept { return ap->overflow_arg_area; }
+#elif defined(__aarch64__)
+struct __va_list {
+    void* __stack;
+    void* __gr_top;
+    void* __vr_top;
+    int __gr_offs;
+    int __vr_offs;
+};
+using va_list = __va_list;
+inline void*& __va_position(__va_list& ap) noexcept { return ap.__stack; }
+#else
+using va_list = char*;
+inline char*& __va_position(char*& ap) noexcept { return ap; }
+#endif
+
+inline constexpr size_t __va_slot = sizeof(long double) == 16 ? 16 : 8;
+
+template<class _Tp, class _Pos>
+inline _Tp __va_next(_Pos& at) {
+    char* const p = static_cast<char*>(at);
+    at = p + (sizeof(_Tp) + __va_slot - 1) / __va_slot * __va_slot;
+    return *static_cast<_Tp*>(static_cast<void*>(p));
 }
+template<class _Pos>
+inline void __va_begin(_Pos& at, void* area) noexcept { at = static_cast<_Pos>(area); }
+}
+
+// The global name too, as every implementation has it: C code relies on it.
+using std::va_list;
 
 // https://en.cppreference.com/w/cpp/utility/variadic/va_start
 // https://en.cppreference.com/w/cpp/utility/variadic/va_end
 // https://en.cppreference.com/w/cpp/utility/variadic/va_arg
 // https://en.cppreference.com/w/cpp/utility/variadic/va_copy
 
-#define va_start(v, l)   __builtin_va_start(v, l)
-#define va_end(v)        __builtin_va_end(v)
-#define va_arg(v, l)     __builtin_va_arg(v, l)
-#define va_copy(d, s)    __builtin_va_copy(d, s)
+#define va_start(v, ...) (::std::__va_begin(::std::__va_position(v), __cpplet_va_area()))
+#define va_end(v)        (static_cast<void>(v))
+#define va_arg(v, ...)   (::std::__va_next<__VA_ARGS__>(::std::__va_position(v)))
+#define va_copy(d, s)    (static_cast<void>(::std::__va_position(d) = ::std::__va_position(s)))
