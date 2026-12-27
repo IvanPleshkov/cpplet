@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct Declaration;
@@ -122,6 +123,18 @@ struct Scope {
     // returns the whole vector; overload resolution narrows later.
     std::unordered_map<std::string_view,
                        std::vector<Declaration*>> by_name;
+    // The names before a `<` in the names of the classes filed here: of `X` when `X<int>` is made. Whoever looks for
+    // an instance of a template that has none need not write out the arguments, which can mean to infer types.
+    std::unordered_set<std::string_view> instantiated;
+    void note_instance(std::string_view name) {
+        std::size_t from = 0;
+        for (std::size_t i = 0; i < name.size(); ++i) {
+            const char c = name[i];
+            if (c == '<' && i > from) instantiated.insert(name.substr(from, i - from));
+            if (!(c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c & 0x80)))
+                from = i + 1;
+        }
+    }
 
     // C-linkage declarations remain entity-family evidence even when a
     // hidden friend is removed from ordinary lookup's by_name buckets.
@@ -260,13 +273,13 @@ const target::TargetInfo& target_of(const Scope& s);
 template <class DeclMap, class ScopeMap>
 void remap_scope_links(Scope& s, const Scope& src, DeclMap&& decl,
                        ScopeMap&& scope) {
-    // A field added to Scope changes this size (the one member whose size
-    // is library-dependent is subtracted): if it is a link, map it below.
+    // A field added to Scope changes this size (the members whose size
+    // is library-dependent are subtracted): if it is a link, map it below.
     // Host-toolchain only, as in `remap_declaration_links`.
 #if defined(__clang__) || defined(__GNUC__)
     static_assert(sizeof(void*) != 8
                       || sizeof(Scope) - sizeof(decltype(Scope::by_name))
-                             == 272,
+                             - sizeof(decltype(Scope::instantiated)) == 272,
                   "Scope changed: map its new link fields in "
                   "remap_scope_links, then update this size");
 #endif

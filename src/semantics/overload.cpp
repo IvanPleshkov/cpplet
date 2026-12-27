@@ -15295,12 +15295,20 @@ std::vector<const Declaration*> concrete_member_bases(const Declaration* cd,
             if (out[i] && !out[i]->template_decl_node) continue;
             const Node* spec = specs[i];
             if (spec->children.empty() || !spec->children[0]) continue;
+            // The class that a base names, once it is made and found without a guess, stays the same.
+            static std::unordered_map<std::uint64_t, const Declaration*> made;
+            if (const auto it = made.find(spec->serial); it != made.end()) {
+                out[i] = it->second;
+                continue;
+            }
+            const long guesses = undecided_alias_pick_count();
             const Declaration* inst = class_instance_for_type(
                 *spec->children[0], st, inner ? inner : cd->introduced_scope,
                 registry);
             if (inst && inst != cd && !inst->template_decl_node
                 && inst->introduced_scope) {
                 out[i] = inst;
+                if (undecided_alias_pick_count() == guesses) made[spec->serial] = inst;
             }
         }
         return out;

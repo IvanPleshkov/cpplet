@@ -94,6 +94,7 @@ Declaration* SymbolTable::make_declaration(std::string_view name,
     Declaration* raw = d.get();
     if (owning_scope) {
         owning_scope->by_name[name].push_back(raw);
+        if (kind == DeclKind::Type) owning_scope->note_instance(name);
     }
     decls_.push_back(std::move(d));
     return raw;
@@ -190,6 +191,7 @@ Scope* SymbolTable::clone_scope(const Scope& src, Scope* parent,
     s->ast_node = ast_node;
     s->children.clear();
     s->by_name.clear();
+    s->instantiated.clear();
     Scope* raw = s.get();
     if (parent) parent->children.push_back(raw);
     scopes_.push_back(std::move(s));
@@ -206,6 +208,7 @@ Declaration* SymbolTable::clone_declaration(const Declaration& src,
     Declaration* raw = d.get();
     if (owning_scope) {
         owning_scope->by_name[raw->name].push_back(raw);
+        if (raw->kind == DeclKind::Type) owning_scope->note_instance(raw->name);
     }
     decls_.push_back(std::move(d));
     return raw;

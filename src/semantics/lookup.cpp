@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <unordered_map>
+#include <utility>
 
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
@@ -623,6 +625,8 @@ static Scope* written_template_id_instance_scope(const Node& written,
         leaf = head.children.back()->text;
     }
     if (leaf.empty() || leaf != primary->name) return nullptr;
+    // No instance has an argument that depends on a parameter.
+    if (!primary->owning_scope->instantiated.count(leaf) || tree_has_dependent_name_ref(written)) return nullptr;
     // Instance buckets use registry identity, including the enclosing
     // class of a member template. A leaf scope-walk spelling loses it.
     NodePtr owned = deep_copy(written);
@@ -689,11 +693,15 @@ static void base_specs_of(const Declaration* derived,
 static Scope* base_spec_instance_scope(const Node& bs,
                                        const Declaration* base) {
     if (bs.children.empty() || !bs.children[0]) return nullptr;
+    // The class a base names does not change once it is made, and every lookup in a derived class asks for it.
+    static std::unordered_map<std::uint64_t, std::pair<const Declaration*, Scope*>> made;
+    if (const auto it = made.find(bs.serial); it != made.end() && it->second.first == base) return it->second.second;
     // #1283 gap 4i — the base may be written through an alias.
     NodePtr expanded;
     const Node* peeled = written_class(*bs.children[0], expanded);
-    return written_template_id_instance_scope(
-        peeled ? *peeled : *bs.children[0], base);
+    Scope* const s = written_template_id_instance_scope(peeled ? *peeled : *bs.children[0], base);
+    if (s) made[bs.serial] = {base, s};
+    return s;
 }
 
 // Resolve a class-TEMPLATE base to the scope of its INSTANTIATED
@@ -1335,11 +1343,8 @@ bool direct_bases(const Declaration* cls, std::vector<BaseEdge>& out) {
             // data member's dependent initialiser would Placeholder,
             // tree_interp/static_member_from_template_base).
             if (e.scope && scope_pred::is_template_params(e.scope)) {
-                Scope* inst = nullptr;
-                if (aligned && specs[i]) {
-                    inst = base_spec_instance_scope(*specs[i], base);
-                }
-                if (!inst) inst = instantiated_base_scope(cls, base);
+                Scope* const inst = aligned && specs[i] ? base_spec_instance_scope(*specs[i], base)
+                                                        : instantiated_base_scope(cls, base);
                 if (inst) {
                     e.scope = inst;
                 } else if (Scope* body =

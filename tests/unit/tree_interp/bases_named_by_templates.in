@@ -1,0 +1,19 @@
+// The base classes that are named by a template: each its own instance, also where a default argument is a concept.
+template<class T> concept HasX = requires(T t) { t.x; };
+template<class T, bool = HasX<T>> struct B { static constexpr int n = 1; };
+template<class T> struct B<T, true> { using type = long; static constexpr int n = 2; int f() const { return 7; } };
+struct S { int x; };
+template<int N> struct Two { int v = N; int two() const { return v; } };
+template<class T> struct D : B<T>, Two<1>, B<const T> { };
+struct F : Two<3>, B<S>, Two<4> { };
+int main() {
+    D<S> d;
+    F f;
+    if (d.two() != 1) return 50;
+    if (static_cast<Two<3>&>(f).two() != 3 || static_cast<Two<4>&>(f).two() != 4) return 51;
+    if (f.f() != 7) return 52;
+    F::type w = 6;
+    if (w != 6) return 53;
+    if (static_cast<B<S>&>(d).n != 2) return 54;
+    return 42;
+}
