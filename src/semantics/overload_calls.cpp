@@ -2219,6 +2219,13 @@ void resolve_member_call(SymbolTable& st,
     if (member_access.punct_id == PunctuatorId::Arrow) {
         // A class receiver still owes its operator-> call(s); its own
         // same-named member is not the member reached by this arrow.
+        // `pointer operator->() const` with `using pointer = typename Traits<T>::type;`: the pointer is
+        // behind the aliases.
+        if (base_p->kind == NodeKind::NameRef || base_p->kind == NodeKind::QualifiedName) {
+            const Node* const named = peel_type_alias_chain(base_p, st, scope, &registry);
+            if (!named || tree_has_dependent_name_ref(*named)) return;
+            base_p = &strip_cv_ref(*named);
+        }
         if (base_p->kind != NodeKind::PointerType) return;
         base_p = &strip_cv_ref(strip_pointer(*base_p));
     }

@@ -1,0 +1,74 @@
+// `child->accept(*this)`, where `operator->` returns an alias of `typename Traits<T>::type`, as that of
+// `std::unique_ptr` does: the overloads of `accept` were not told apart ("ambiguous member").
+template <class T> struct Traits { using type = T*; };
+template <class T> class Up {
+    using traits = Traits<T>;
+    T* p_;
+public:
+    using pointer = typename Traits<T>::type;
+    explicit Up(T* p) : p_(p) {}
+    pointer operator->() const { return p_; }
+};
+struct Leaf;
+struct Tree;
+template <class R> struct Visitor {
+    virtual R visit(const Leaf&) = 0;
+    virtual R visit(const Tree&) = 0;
+};
+struct Block {
+    virtual long accept(Visitor<long>&) const = 0;
+    virtual int accept(Visitor<int>&) const = 0;
+};
+struct Leaf : Block {
+    int n;
+    explicit Leaf(int k) : n(k) {}
+    long accept(Visitor<long>& v) const override { return v.visit(*this); }
+    int accept(Visitor<int>& v) const override { return v.visit(*this); }
+};
+struct Tree : Block {
+    Up<Block> a, b;
+    Tree(Block* x, Block* y) : a(x), b(y) {}
+    long accept(Visitor<long>& v) const override { return v.visit(*this); }
+    int accept(Visitor<int>& v) const override { return v.visit(*this); }
+};
+struct Sum : Visitor<int> {
+    int visit(const Leaf& l) override { return l.n; }
+    int visit(const Tree& t) override { return t.a->accept(*this) + t.b->accept(*this); }
+};
+struct Digits : Visitor<long> {
+    long r = 0;
+    long visit(const Leaf& l) override { return r = r * 10 + l.n; }
+    long visit(const Tree& t) override { t.a->accept(*this); return t.b->accept(*this); }
+};
+struct A {};
+struct B {};
+struct DB : B { int k = 5; };
+struct M {
+    int f(const A&) { return 1; }
+    int f(const B&) { return 2; }
+    int f(const B&) const { return 3; }
+    int f(int) { return 4; }
+    int f(double) { return 5; }
+};
+template <class P> int through(const P& p) { return p->f(DB{}) * 10 + p->f(2.5f); }
+
+int main() {
+    Leaf x(3), y(4), z(5);
+    Tree in(&x, &y), out(&in, &z);
+    Sum s;
+    if (out.accept(s) != 12) return 50;
+    Digits d;
+    if (out.accept(d) != 345) return 51;
+    M m;
+    Up<M> u(&m);
+    if (u->f(DB{}) != 2 || u->f(A{}) != 1) return 52;
+    if (u->f(1) != 4 || u->f('a') != 4 || u->f(1.0f) != 5) return 53;
+    const M c;
+    Up<const M> v(&c);
+    if (v->f(DB{}) != 3) return 54;
+    if (through(u) != 25) return 55;
+    DB o;
+    Up<DB> w(&o);
+    if (u->f(w->k) != 4) return 56;
+    return 42;
+}
