@@ -102,7 +102,7 @@ public:
     // c6f4b — the pipeline's instance registry, READ-ONLY and
     // non-owning, for the one inference path that has no registry
     // parameter of its own: the registry-key reduction of a `decltype`
-    // template argument (instantiate.cpp `try_reduce_decltype_arg`,
+    // template argument (instantiate_aliases.cpp `try_reduce_decltype_arg`,
     // reached through the key hook). A call through an object of class
     // type there (`decltype(ranges::begin(declval<V&>()))`) is typed by
     // the `operator()` specialisation the resolver ALREADY filed
@@ -129,7 +129,7 @@ public:
     }
 
     // #1618 — the DEFERRED request door of the object-call inference
-    // arm (overload.cpp `call_operator_for_object_call`): a call
+    // arm (overload_selection.cpp `call_operator_for_object_call`): a call
     // through an object of class type whose `operator()` winner is a
     // member TEMPLATE with a fully concrete deduced key and no filed
     // instance (`decltype(ranges::begin(declval<vector<int>&>()))`
@@ -139,7 +139,7 @@ public:
     // (`drain_object_call_requests` -> `instantiate_on_demand`) at a
     // point where no walk is iterating the registry. Owned here so its
     // lifetime is the table's (shared_ptr: the type is complete only
-    // in overload.cpp).
+    // in overload_selection.cpp).
     std::shared_ptr<ObjectCallRequestQueue>& object_call_requests() {
         return object_call_requests_;
     }
@@ -150,7 +150,7 @@ public:
     // #3138 — the translation unit's AST root `build_scopes` built this
     // table from (the root SCOPE has no `ast_node`: binding one would
     // change every walk that reads a scope's back-pointer). Read by
-    // instantiate.cpp's member-class-specialisation guard, which can be
+    // instantiate_members.cpp's member-class-specialisation guard, which can be
     // asked before any pass that is handed the root has run.
     const Node* tu_root() const { return tu_root_; }
     void set_tu_root(const Node* r) { tu_root_ = r; }
@@ -163,7 +163,7 @@ public:
                                   Scope* owning_scope,
                                   const Node* ast_node);
     // A region copy's duplicates (the per-instance closure body,
-    // instantiate.cpp `clone_body_scopes`): the WHOLE struct is copied —
+    // instantiate_closures.cpp `clone_body_scopes`): the WHOLE struct is copied —
     // complete by construction, never a field list — and only the
     // identity is new: `parent` / `owning_scope`, `ast_node`, a fresh
     // `creation_order`, empty `children` / `by_name` on a scope, and the
@@ -303,7 +303,7 @@ public:
     }
     // True once the resolve fixpoint has converged: every operator
     // expression the resolver will ever pin is pinned, so one that is
-    // still unpinned is the BUILT-IN operator (deduce.cpp
+    // still unpinned is the BUILT-IN operator (deduce_operators.cpp
     // `enum_operands_reading` then answers the built-in reading).
     bool operator_pins_final() const { return operator_pins_final_; }
     void set_operator_pins_final(bool v) { operator_pins_final_ = v; }

@@ -9,7 +9,7 @@ namespace deduce_internal {
 // Forwarding-reference deduction needs each argument's value category
 // ([temp.deduct.call]/3: an lvalue argument makes `T&&` deduce `T = U&`).
 // It reads `value_category::is_lvalue_expr_shape` DIRECTLY, as does
-// overload.cpp's reference-binding tie-break — the two used to keep
+// overload_conversions.cpp's reference-binding tie-break — the two used to keep
 // copies that drifted (#347), then kept identical one-line `is_lvalue_arg`
 // wrappers over the shared predicate until #1052 D1 deleted both. See
 // value_category.h for the rules and for why resolve_auto.cpp's
@@ -36,7 +36,7 @@ bool is_sizeof_decltype(const Node& n) {
 
 // The target's `size_t` spelled as a BuiltinType (T2, #2300: the
 // `size_type` kind, `unsigned long` on LP64, `unsigned int` on ILP32) —
-// the ONE node `size_t_type_node` builds, which overload.cpp's
+// the ONE node `size_t_type_node` builds, which overload_types.cpp's
 // `size_t_builtin_node` builds too, so the two layers agree on what a
 // `size_t`-typed expression converts like.
 NodePtr make_size_t_builtin(const Node& loc_src, const target::TargetInfo& ti) {
@@ -283,7 +283,7 @@ const Node* unwrap_alias(const Node* n) {
 // ---- #731 part 2: structural receiver -> instance matching ---------
 //
 // String-key reconstruction (spell_instance_key above, and
-// overload.cpp's fill-defaults retry) fundamentally cannot reach an
+// overload_types.cpp's fill-defaults retry) fundamentally cannot reach an
 // instance whose key contains SUBSTITUTED defaults: `vector<
 // unique_ptr<Leaf>>` registers as `vector<unique_ptr<Leaf,
 // default_delete<Leaf>>, allocator<unique_ptr<Leaf,

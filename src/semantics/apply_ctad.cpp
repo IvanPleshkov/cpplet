@@ -617,7 +617,7 @@ bool missing_with_template_bases(const Declaration& prim, const Node& args, std:
 }
 
 // [temp.deduct]/8 for a DEDUCTION GUIDE's already-SUBSTITUTED result
-// type. `qualified_member_provably_missing` (#742, overload.cpp) is the
+// type. `qualified_member_provably_missing` (#742, overload_signature.cpp) is the
 // shared oracle for a function template's signature, but its
 // TemplateId leg is built around the `enable_if<B, T>::type` idiom: it
 // hands the FIRST template argument to the constraint evaluator, which
@@ -930,7 +930,7 @@ NodePtr try_apply_guide(SymbolTable& st,
     // members then reduced everywhere EXCEPT here, so the decoy's body
     // looked for `allocator_traits<allocator<iterator_traits<int*,
     // void>::value_type>>::construct`, which no longer existed.
-    // One call, the same public reducer instantiate.cpp runs after its
+    // One call, the same public reducer instantiate_materialize.cpp runs after its
     // own substitutions.
     const long guesses = undecided_alias_pick_count(), asked = class_requests_waited_for();
     reduce_alias_types_deep(sr.tree, st);

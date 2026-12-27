@@ -96,7 +96,7 @@ std::unique_ptr<Node> declared_by_decltype(const Node& type, const Declaration* 
 // #870 — the closure `operator()` body rewrite of `resolve_for_lambda`
 // (static members → `Cls::m` when `qualify_statics`; with a this-capture
 // `m` / `this` / `this->m` → through the `__this` field), exported so the
-// PER-INSTANCE closure `synthesize_for_lambda` builds (instantiate.cpp)
+// PER-INSTANCE closure `synthesize_for_lambda` builds (instantiate_closures.cpp)
 // runs the SAME rewriter on its own copy of the body. `site_scope` / `site`:
 // the scope the LambdaExpr `site` was written in — the enclosing function's
 // names declared before it hide members too. See the definition.

@@ -34,7 +34,7 @@ enum class DeclKind {
 // one member type that keeps `Declaration`'s implicit copy complete.
 // `std::unique_ptr` is move-only, so a Declaration holding one had no copy
 // at all, and the one site that needed to duplicate a Declaration (the
-// per-instance closure body, `clone_body_scopes` in instantiate.cpp) copied
+// per-instance closure body, `clone_body_scopes` in instantiate_closures.cpp) copied
 // a HAND-PICKED field list and silently dropped the rest (`enumerator_value`:
 // a local unscoped enum read 0 in every instance lambda). With this type the
 // copy is `= default` and complete by construction, exactly as
@@ -381,7 +381,7 @@ struct Declaration {
     // constructs any more: it is a [temp.inst]/3 pattern body exactly
     // like the primary it came from, merely not wrapped in a
     // TemplateDecl. Set ONLY by `mark_superseded_pattern_closures`
-    // (instantiate.cpp) right before lowering; the lowerer then
+    // (instantiate_closures.cpp) right before lowering; the lowerer then
     // treats it the way it treats any uninstantiated primary — no
     // `ir::Class`, no member Functions.
     bool superseded_pattern_closure = false;

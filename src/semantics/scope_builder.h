@@ -93,11 +93,11 @@ const Node* using_declaration_of_value(const Declaration& cls, std::string_view 
 // the same computation `type_structured_binding_names` will store, run
 // without storing. A binding's type is known as soon as its
 // initializer's is — the reason `auto& r = m.n` answers `decltype(r)`
-// before `resolve_auto_types` (deduce.cpp `infer_through_auto_init`) —
+// before `resolve_auto_types` (deduce_names.cpp `infer_through_auto_init`) —
 // so `infer_type` asks this for a binding still untyped, and a trait
 // folded at block scope (`Tag<__is_same(decltype(n), const int)>`) sees
 // the binding's real type instead of nothing. `source_ok` may veto the
-// initializer's inferred type (deduce.cpp refuses a dependent one).
+// initializer's inferred type (deduce_names.cpp refuses a dependent one).
 // Null when no answer exists yet.
 NodePtr infer_structured_binding_type(const Declaration& d, SymbolTable& st,
                                       const InstanceRegistry* registry,

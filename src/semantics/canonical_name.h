@@ -24,7 +24,7 @@ namespace canonical {
 // (`remove_cvref_t<vector<int>>` → `vector<int>`) without
 // re-implementing the rest of the spelling logic — the same hook
 // drives both the instantiator's registration path
-// (`spell_canonical` in instantiate.cpp) and the IR-side lookup
+// (`spell_canonical` in instantiate_keys.cpp) and the IR-side lookup
 // path (`Lowerer::spell_arg` in lower_type.cpp), so a single
 // type-identity is preserved across the registry boundary.
 //
@@ -98,8 +98,8 @@ enum class Pos : std::uint8_t { Head, Arg, ArgHead, PathFirst, PathRest };
 
 // #1049 A — the axes on which the spelling contracts legitimately
 // differ, as DATA instead of as three hand-rolled copies of one
-// recursion (this engine, overload.cpp's `spell_tid_canonical`,
-// deduce.cpp's `spell_instance_key` — both now wrappers on the
+// recursion (this engine, overload_types.cpp's `spell_tid_canonical`,
+// deduce_types.cpp's `spell_instance_key` — both now wrappers on the
 // engine). Callers pick a PRESET below and never assemble one field
 // by field.
 struct Contract {
@@ -149,7 +149,7 @@ struct Contract {
 
     // #1049 A4 — what a `Fill` does with a parameter list it cannot
     // complete, and what an unusable head does to the whole spelling.
-    //   StopAtFirstGap  overload.cpp's copy: stop filling at the
+    //   StopAtFirstGap  overload_types.cpp's copy: stop filling at the
     //                   first parameter with no default, and spell an
     //                   arg list LONGER than the parameter list as
     //                   written. An arg whose spelling comes back
@@ -178,7 +178,7 @@ struct Contract {
     //             `resolved_decl` would put back a different spelling
     //             than the one the registry holds. No alias peel, no
     //             #657 prefix.
-    //   Respell   overload.cpp's fill, which picked the leaf out of the
+    //   Respell   overload_types.cpp's fill, which picked the leaf out of the
     //             QualifiedName by hand and handed it to the ORDINARY
     //             NameRef leg — so a CLASS-NESTED head takes its #657
     //             owner prefix (`Outer::Searcher`) and a
@@ -187,14 +187,14 @@ struct Contract {
 
     // #405 / A3 — how a QualifiedName spells. A class-template
     // instance is filed under several shapes depending on the
-    // registration path and era, and deduce.cpp's receiver-key probes
+    // registration path and era, and deduce_expressions.cpp's receiver-key probes
     // walk that ladder; these are the two axes its `InstanceKeyStyle`
     // called `full_head` / `full_args`.
     //   Full      every QualifiedName keeps its `a::b::c` path. The
     //             registry-key and scope-walk contracts, always.
     //   LeafHead  the key's OWN head (`Pos::Head`) truncates to its
     //             leaf, everything else keeps its path — the
-    //             `inst->name` form instantiate.cpp's
+    //             `inst->name` form instantiate_keys.cpp's
     //             `spell_canonical` writes (bare primary name + `<` +
     //             engine-spelled args + `>`).
     //   LeafHeads EVERY TemplateId head truncates to its leaf
@@ -267,12 +267,12 @@ struct Contract {
 
 // The three contracts that exist for a reason. `registry_key()` is
 // what the `spell(n, out[, hook])` overloads below expand to;
-// `scope_walk_path()` is WIRED since A2 (#1049) — overload.cpp's
+// `scope_walk_path()` is WIRED since A2 (#1049) — overload_types.cpp's
 // `spell_tid_canonical` is a thin wrapper that maps its two position
 // flags onto `Pos` and calls `spell` under it, so the cb105 gate in
 // `peel_under` is the thing under test, not a port of it.
 //
-// `as_registered()` is WIRED since A3 (#1049) — deduce.cpp's
+// `as_registered()` is WIRED since A3 (#1049) — deduce_types.cpp's
 // `spell_instance_key` is gone and its ten call sites name this
 // preset. Its two parameters are the axes its `InstanceKeyStyle`
 // carried: which QualifiedName shape the registry filed
@@ -290,7 +290,7 @@ Contract as_registered(const target::TargetInfo& ti,
 // for the same reason: a call site picks one, it never assembles a
 // `Contract` field by field.
 //
-// `scope_walk_fill()` / `scope_walk_strip()` are overload.cpp's
+// `scope_walk_fill()` / `scope_walk_strip()` are overload_types.cpp's
 // `spell_tid_canonical_fill_defaults` / `_arg_strip_filled` — the
 // scope-walk contract plus the CB-135 receiver-key retry policy
 // (`Path::LeafHead`: the receiver's own head is keyed bare, nested
@@ -385,7 +385,7 @@ const Node* peel_alias_target(const Node& head,
                               bool* depth_exceeded = nullptr);
 
 // C-5 (instance-aliases.md §4) — the two alias-peel budgets used to be
-// SILENT: `peel_alias_target` (4 hops) and instantiate.cpp's
+// SILENT: `peel_alias_target` (4 hops) and instantiate_aliases.cpp's
 // `try_reduce_alias_template_id_impl` (depth 8) both returned "no
 // reduction", which every caller spells as the literal alias NAME —
 // exactly the decoy-minting spelling the whole C family is about, and
@@ -423,7 +423,7 @@ void note_alias_depth_cut(const char* where, std::string_view name);
 // re-entrant expanders: this engine's peel (`peel_under` +
 // `spell_impl`, which spells the peeled target and so can arrive back
 // at the same alias through the target's own argument positions) and
-// instantiate.cpp's CB-212 reduce hook (whose result is spelled
+// instantiate_keys.cpp's CB-212 reduce hook (whose result is spelled
 // through the same hook again). Neither had a cycle cut, so a
 // CIRCULAR alias — `using R = typename ct<R>::type;`, which
 // substitution produces whenever a template parameter is bound to the
@@ -478,7 +478,7 @@ private:
 
 // C-5a (#1193) — the SECOND and last re-entry guard in this file, for
 // the one expansion `AliasExpansionGuard` above cannot key: an
-// INSTANCE's member alias, `Head::member`. Held by instantiate.cpp's
+// INSTANCE's member alias, `Head::member`. Held by instantiate_members.cpp's
 // `try_reduce_qname_member`, which is where every route back closes —
 // its own tail recursion on the substituted target, and a spelling
 // that peels through the engine's leg (below) and asks again.
@@ -585,7 +585,7 @@ void clear_member_alias_cycles();
 //
 // The reduction itself may not live here: it substitutes the
 // PRIMARY's body with the head's arguments, which is instantiation
-// work (instantiate.cpp `try_reduce_qname_member`), and
+// work (instantiate_members.cpp `try_reduce_qname_member`), and
 // canonical_name.cpp must not include instantiate.h. So it arrives
 // as one plain callback — the same shape, and the same reason, the
 // A4 `Defaults::Strip` predicate was declared rather than included
@@ -655,7 +655,7 @@ using MemberAliasReduceFn = NodePtr (*)(void* ctx, const Node& qname);
 //
 // The reduction itself may not live here for the same reason as the
 // member one: it substitutes an alias template's body, which is
-// instantiation work (`try_reduce_alias_template_id`, instantiate.cpp).
+// instantiation work (`try_reduce_alias_template_id`, instantiate_aliases.cpp).
 // Ownership as for the member leg: the callback hands the tree over.
 using ArgAliasReduceFn = NodePtr (*)(void* ctx, const Node& arg);
 
@@ -670,7 +670,7 @@ using ArgAliasReduceFn = NodePtr (*)(void* ctx, const Node& arg);
 //     (`spell_impl(*reduced, …)`) and nothing it spells may keep a
 //     node pointer (a spelling is a string);
 //   * a tree reduced OUTSIDE any spelling — `peel_alias_target` asked
-//     directly (instantiate.cpp's two callers compare / deep-copy the
+//     directly (instantiate_*.cpp's two callers compare / deep-copy the
 //     target on the spot) — lives until the next PASS boundary,
 //     `release_instance_lookup_pass()`, which run_pipeline's `timed`
 //     calls before every pass.
@@ -705,7 +705,7 @@ void release_instance_lookup_pass();
 // H3 root 1 (r4) — the environment's alias-template reduction (the
 // `ArgAliasReduceFn` above) asked DIRECTLY, outside any spelling, by a
 // reader that compares type STRUCTURE rather than spellings
-// (overload.cpp `same_type_by_structure`). Not a spelling leg: nothing
+// (overload_types.cpp `same_type_by_structure`). Not a spelling leg: nothing
 // is spelled, and the reduced tree is handed to the CALLER, who owns
 // it (it never enters the scope's storage). Null with no scope
 // installed or when the node is no alias-template-id / `decltype` /
@@ -715,7 +715,7 @@ NodePtr reduce_arg_in_environment(const Node& arg);
 // H3 root 1 (r4) — a counter that moves at every pass boundary
 // (`release_instance_lookup_pass`) and whenever an
 // `InstanceLookupScope` is installed or removed: the lifetime bound of a
-// reader's per-pass memo (overload.cpp `structural_memo`).
+// reader's per-pass memo (overload_types.cpp `structural_memo`).
 std::uint64_t instance_lookup_pass_generation();
 
 // time6 — the RANKING memo. `pick_best` ranks every candidate against
@@ -768,7 +768,7 @@ bool spell_state_quiescent();
 
 // H3 root 1 — a number naming the OUTERMOST live `SpellMemoScope` (one
 // ranking), 0 when none is alive; never reused. What a reader's
-// per-ranking memo keyed by node SERIAL (overload.cpp's structural
+// per-ranking memo keyed by node SERIAL (overload_types.cpp's structural
 // identity) checks to know the time6 invariant — nothing changes a
 // node's content within one ranking — still covers its entries.
 std::uint64_t spell_memo_scope_id();
@@ -836,7 +836,7 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
 // an argument by construction. Deliberately narrow in one axis: only
 // a class / enum declared DIRECTLY at namespace scope takes it. A
 // class-NESTED template's key gets its owner chain from
-// instantiate.cpp's own walk (materialize_one, #1175), which
+// instantiate_materialize.cpp's own walk (materialize_one, #1175), which
 // deliberately differs from `spell_owner_class_prefix` on an
 // instance / template-primary owner; qualifying such a head here
 // would spell a string the registry never filed.
@@ -865,13 +865,13 @@ bool spell_head_ns_prefix(const Node& head, std::string& out);
 //
 // Five call sites hand-rolled this frame before A5 (lookup.cpp's
 // alias-target instance probe and its defaults-completed retry,
-// resolver.cpp's qualified-TemplateId path entry, overload.cpp's
+// resolver.cpp's qualified-TemplateId path entry, overload_types.cpp's
 // `callee_path` qualified-head leg and its CB-135/CB-140
 // strip-filled outer key). They agreed on the SHAPE — spell the
 // bare head leaf, `<`, args joined by `", "`, `>`, bail on the
 // first arg that will not spell — and disagreed only on WHICH
 // speller runs on the head and on each arg. One of those
-// disagreements was an accident: `overload.cpp`'s qualified-head
+// disagreements was an accident: `overload_types.cpp`'s qualified-head
 // leg reached `spell_tid_canonical` through its DEFAULTED
 // `allow_ns_prefix=false` while its own NameRef-head sibling two
 // lines up spells args with the flag on — the latent #1040 shape.
@@ -893,7 +893,7 @@ using SpellRef = bool (*)(const Node& n, std::string& out,
                           const target::TargetInfo& ti);
 
 // A head speller that appends the node's own text verbatim — what
-// `resolver.cpp` and `overload.cpp`'s qualified-head legs do (they
+// `resolver.cpp` and `overload_types.cpp`'s qualified-head legs do (they
 // have already required the leaf to be a NameRef and deliberately
 // do NOT re-spell it, so no alias peel or #657 prefix applies).
 bool spell_head_verbatim(const Node& n, std::string& out,
@@ -909,7 +909,7 @@ const Node& template_id_head_leaf(const Node& head);
 // position has been appended, which is what every hand-rolled copy
 // did. On failure `out` keeps the partial text — every call site
 // either discards it or compares it, never probes with it (see the
-// A7 note on overload.cpp's discarded bools).
+// A7 note on overload_calls.cpp's discarded bools).
 // Spell a foldable integral NTTP by value, including its deduced type
 // for a placeholder parameter. This also folds defaults which have not
 // visited the ordinary folding pass. False requests structural spelling.

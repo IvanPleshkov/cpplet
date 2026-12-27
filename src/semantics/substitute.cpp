@@ -737,7 +737,7 @@ NodePtr walk(const Node& subtree,
     // carrying it points the post-substitution body at the PRIMARY's
     // declaration, whose target still mentions the template parameter.
     // Everything dropped here is re-resolved against the instance's own
-    // grafted scopes by the ONE re-resolution at instantiate.cpp
+    // grafted scopes by the ONE re-resolution at instantiate_materialize.cpp
     // (`resolve_ambiguous` + `mark_dependent_names(st, *inst->tree)`),
     // where the same name is a concrete declaration — or dependent
     // again, for a nested template, and then the rule repeats.

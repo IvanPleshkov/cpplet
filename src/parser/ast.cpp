@@ -926,7 +926,7 @@ bool spell_conversion_target(const Node& target, std::string& out) {
     // have. Both recurse through THIS function, so the symbol-table
     // key (`scope_builder`) and the IR handle (`lower_collect`) keep
     // sharing one speller no matter how deep the target nests.
-    // #1223 — overload.cpp's `user_defined_conversion`, the only other
+    // #1223 — overload_initialization.cpp's `user_defined_conversion`, the only other
     // reader of a conversion-function NAME, asks THIS speller too; its
     // hand-rolled `conversion_op_name` (which answered `{}` for a
     // TemplateId, cv-qualified, pointer and reference target) is gone.

@@ -46,7 +46,7 @@ struct Scope;
 // the bit yet; what changed is that more clauses are DECIDED.
 // `CPPLET_DBG_CONSTRAINT=1` prints one `[constraint] undecided …`
 // line per undecided clause at the template / member consumers of
-// overload.cpp — the census of what is still guessed.
+// overload_*.cpp — the census of what is still guessed.
 struct ConstraintResult {
     bool satisfied = true;
     const Node* failed_at = nullptr;
@@ -217,7 +217,7 @@ bool constraint_reaches_requires_expr(const Node& expr, const Scope* scope);
 // concrete; its named parameters are exposed to the walker as ordinary
 // variables so the `-> decltype(t.mem(), int())` spelling (receiver =
 // a function parameter) resolves the same as the `T().mem()` one.
-// Member-existence probes shared with overload.cpp's signature-SFINAE
+// Member-existence probes shared with overload_signature.cpp's signature-SFINAE
 // oracle (#742). `bases_may_hide_member`: "not found directly" is not
 // "provably absent" when the class has bases (#681).
 // `resolve_class_decl_for_concept`: the class Declaration a type node

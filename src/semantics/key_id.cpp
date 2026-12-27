@@ -67,7 +67,7 @@ namespace {
 
 // One in-flight lookup LADDER. Every registry consumer spells a key,
 // probes, and on a miss re-spells two or three more ways (the retry
-// ladders at overload.cpp :4911/:5282/:5530 exist precisely because
+// ladders at overload_calls.cpp exist precisely because
 // the spellers disagree) — so an isolated miss is normal and only a
 // ladder that ends without an instance is evidence. The Context frame
 // buffers the misses and drops them if any probe under it hits.

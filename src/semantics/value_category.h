@@ -7,7 +7,7 @@
 //   * `deduce.cpp`   — feeds forwarding-reference deduction
 //                      ([temp.deduct.call]/3: an lvalue argument makes
 //                      `T&&` deduce `T = U&`).
-//   * `overload.cpp` — feeds the reference-binding tie-break
+//   * `overload_conversions.cpp` — feeds the reference-binding tie-break
 //                      ([over.ics.rank]).
 //   * `lower_class_init.cpp` — feeds the IR ctor picker's copy-vs-move
 //                      choice; its private copy lacked the CallExpr and
@@ -100,7 +100,7 @@ using AliasReducer = std::function<NodePtr(const Node&)>;
 // answer needs `infer_type` and the canonical speller, which a
 // header-only classifier cannot have — so, like the alias reducer
 // above, the pipeline supplies the engine: `compiler.cpp` installs a
-// `TernaryArmTypeOracleScope` whose callback is deduce.cpp's
+// `TernaryArmTypeOracleScope` whose callback is deduce_operators.cpp's
 // `ternary_arm_types_provably_differ`. With nothing installed the
 // answer is "not provably different" and every caller keeps its
 // previous reading. ONE predicate, asked by BOTH consumers — this
@@ -695,7 +695,7 @@ inline OpCallCategory operator_call_result_category(const Node& e) {
 // a `decltype` it cannot read, `auto`, an unstamped reference) →
 // `Builtin`, read by every caller as UNKNOWN. The one reader of a return
 // type's category: the
-// operator arm above and a member call's RECEIVER (overload.cpp
+// operator arm above and a member call's RECEIVER (overload_calls.cpp
 // `receiver_value_category`) both ask it.
 inline OpCallCategory return_type_category(const Node* rt) {
     // The return type is judged only when it can be PROVEN: a spelling
@@ -1223,7 +1223,7 @@ inline bool decltype_names_lvalue_ref(const Node* slot) {
 // template (an ALIAS template does not: its target decides). Anything
 // dependent, unpinned or unreadable answers false — "not known", never
 // a guess. Two readers: `is_rvalue_expr_shape_proven` (a call / cast
-// to such a type is a prvalue) and overload.cpp's by-value parameter
+// to such a type is a prvalue) and overload_conversions.cpp's by-value parameter
 // arm ([dcl.fct]/5: a by-value parameter's top-level cv is not part of
 // the conversion).
 inline bool type_provably_non_reference(const Node* t) {

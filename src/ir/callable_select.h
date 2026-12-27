@@ -29,7 +29,7 @@
 //  7. bind_callsites' free-call arity_ok
 //       + postfix/unary find_method probes bind_callsites.cpp
 //
-// Out of scope, by design: src/semantics/overload.cpp (the semantic
+// Out of scope, by design: src/semantics/overload*.cpp (the semantic
 // authority) and the interpreter's dynamic_method_lookup (virtual
 // dispatch at runtime). This engine only serves AST→IR lowering.
 //
@@ -187,7 +187,7 @@
 // [P8] ONE lvalue-argument classifier now: both the ctor-arg site
 //      (#526) and site 6's method re-pick scorer call
 //      `value_category::is_lvalue_expr_shape`, shared with
-//      deduce.cpp / overload.cpp / intrinsics.cpp, so they answer
+//      deduce.cpp / overload_conversions.cpp / intrinsics.cpp, so they answer
 //      lvalue alike for `get()` returning `T&`, for `f((x))` and for
 //      `static_cast<T&>(x)`. The one surviving private copy is
 //      resolve_auto.cpp's deliberately narrower `decltype(auto)` one
@@ -468,7 +468,7 @@ struct BindingVeto {
         return answer(ctor, arg_idx, arg_idx + 1) == BindingAnswer::Refuses;
     }
     // #2593 — the semantic rank of argument `arg_idx` at the BY-VALUE
-    // non-class parameter `fn.params[param_idx]`: overload.cpp's
+    // non-class parameter `fn.params[param_idx]`: overload_initialization.cpp's
     // `argument_standard_rank`, the rank a function call gives it (lower
     // is better, -1 = not convertible), or `kRankUnknown`. The scorer's
     // bands flatten what it orders — the pointee cv (/3.2.5), `B*` vs

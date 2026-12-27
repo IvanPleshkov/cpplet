@@ -593,7 +593,7 @@ mangling at all.
 Prerequisite #291 asks that nothing mutable survive from one `Compiler`
 to the next inside one process. After the instantiation-module reset
 landed (`reset_instantiation_process_state`, src/semantics/
-instantiate.cpp:3798, called once per `Compiler` at the `run_pipeline`
+instantiate.cpp, called once per `Compiler` at the `run_pipeline`
 head, src/compiler.cpp:653), this section records the FULL sweep of the
 remaining namespace-scope and function-local `static` / `thread_local`
 mutable state across src/. Verdict first: **no further resets are
@@ -613,11 +613,11 @@ all fixed under #291, listed for the record.
 
 ### (c) — was process-visible, now reset per Compiler (#291)
 
-- src/semantics/instantiate.cpp — `default_filled_tids()` (line 398,
+- src/semantics/instantiate_*.cpp — `default_filled_tids()` (keys;
   NodeKeys into the previous compilation's freed AST),
-  `g_pack_closure_fresh_id` (line 2679, the `__lambda_X_<seq>` suffix
+  `g_pack_closure_fresh_id` (closures; the `__lambda_X_<seq>` suffix
   counter that renamed run 2's synthesized closures), `g_member_specs`
-  (line 2055, borrowed `Node*`). All three cleared by
+  (materialize; borrowed `Node*`). All three cleared by
   `reset_instantiation_process_state`. This was the ONLY module whose
   process state changed observable output.
 
@@ -654,7 +654,7 @@ all fixed under #291, listed for the record.
   `run_skeleton_pass` head (349-357) and printed only under
   CPPLET_PARSER_STATS.
 - **Self-balancing recursion guards**: `depth`
-  (src/semantics/deduce.cpp:281), `peel_depth`
+  (src/semantics/deduce_names.cpp, `read_auto_from_init`), `peel_depth`
   (src/semantics/overload_conversions.cpp), `g_udc_probe_depth`
   (src/ir/callable_select.cpp:124), and the RAII-guarded `depth`
   (src/ir/lower_type.cpp:187). The three manual ones bracket a single
@@ -663,8 +663,8 @@ all fixed under #291, listed for the record.
   multi-input driver stops at the first nonzero exit, so a skewed
   guard can never see another input.
 - **RAII-restored borrow**: `g_ns_templates`
-  (src/semantics/instantiate.cpp:296), saved/restored by
-  `NsTemplateScope` (298-302), exception-safe by destructor.
+  (src/semantics/instantiate_requests.cpp), saved/restored by
+  `NsTemplateScope`, exception-safe by destructor.
 - **Monotonic identity counters — must NOT be reset**: the CB-215 node
   serial (src/parser/ast.cpp:13) and the parser epoch
   (src/parser/driver.cpp:65). Their whole contract is process-lifetime

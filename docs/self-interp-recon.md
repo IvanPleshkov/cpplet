@@ -71,7 +71,7 @@ reads 0.** Every instrument's headline is `placeholders=N concrete=A
 dependent=B`. `dependent` used to be split off by a ` dependent-key`
 token `--dump-tree-ir` stamped on the header of a Function belonging to
 an instance whose registry KEY still contained a dependent argument
-(`Instance::key_is_dependent`, decided once at instantiate.cpp's
+(`Instance::key_is_dependent`, decided once at instantiate_materialize.cpp's
 `materialize_one`; nothing ever branched on it) — the decoy bodies clang
 never instantiates: `reverse_iterator<iterator>`, `begin<C>`,
 `__begin_fn::operator()<R&>` (#991 #1066 #1067 #992).
@@ -175,7 +175,7 @@ A rung's TU list is the HOST **link closure** of its entry point, not a
 curated set: build the probe with `c++ -std=c++17 -I src <probe> <TUs…>` and
 add whatever the linker still calls undefined until it links. That is why
 `scopes` carries most of `src/semantics` — `scope_builder` reaches
-`infer_type` (deduce.cpp), which reaches the constraint evaluator, the
+`infer_type` (deduce_expressions.cpp), which reaches the constraint evaluator, the
 instantiator and the overload speller.
 
 Exit-code convention (#901): **42** = the probe ran to the end and every

@@ -2554,7 +2554,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     // names `int` hangs on a non-type argument one level down that is
     // not a value yet. The matcher's type identity then reads the alias
     // from a primary it cannot prove (`undecided_alias_pick_count`,
-    // instantiate.cpp) — and answers either way on that guess: "not
+    // instantiate_aliases.cpp) — and answers either way on that guess: "not
     // the same" (the primary `same<A, B>`) or "the same" (`same<A, A>`
     // for `cond<f(), int, long>::type` read as `int`). Neither is a
     // verdict. The counter is read around the match; when it rose, the
@@ -2693,7 +2693,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     // over a class the instantiator has not made yet), so the slot is
     // left for the post-instantiate fold, and a member read this pass
     // never folds reads the instance, whose pick waits for those
-    // classes (instantiate.cpp `g_spec_pick_wait_out`).
+    // classes (instantiate_materialize.cpp `g_spec_pick_wait_out`).
     if (spec_match.constraint_undecided) {
         ++g_picks_without_a_verdict;
         spec_match = SpecMatch{};
@@ -3124,12 +3124,12 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
 
 // Build a `name -> arg-node` mapping by zipping the TemplateDecl's
 // TemplateParamList with the TemplateId's TemplateArgList. Mirrors
-// `build_mapping` in instantiate.cpp but specialised for the inline-
+// `build_mapping` in instantiate_keys.cpp but specialised for the inline-
 // substitution case: no pack support, type-params only.
 //
 // #1341 — a DEPENDENT default (`template<class T, class U = T>`) must be
 // substituted with the bindings built for the EARLIER parameters before it
-// is bound ([temp.param]/15), exactly as instantiate.cpp's `build_mapping`
+// is bound ([temp.param]/15), exactly as instantiate_keys.cpp's `build_mapping`
 // does on the request path. Binding the default AS WRITTEN put the alias's
 // own parameter name into the substituted body — `first_t<char>` inlined to
 // `pick_first<char, T>::type` with `T` unbound, so the enclosing
@@ -3211,7 +3211,7 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out, con
             //
             // #1375 — the substitution itself is the shared core
             // (`fill_default_arg`, semantics/default_args.h), the same
-            // one instantiate.cpp's request-time `build_mapping` runs.
+            // one instantiate_keys.cpp's request-time `build_mapping` runs.
             // What stays here is this path's OWN policy: only a
             // dependent default is filled (a non-dependent one is its
             // own substitution), the home is the caller's
@@ -6351,7 +6351,7 @@ bool any_dependent_name_ref(const Node& n) {
 // #2678 r5 — `decltype(v)` for a variable whose declared type still
 // spells the `auto` placeholder (`const auto p = std::pair{40, 2.0};`
 // before `resolve_auto_types` rewrites the slot). The type authority
-// answers it early (deduce.cpp `infer_through_auto_init`), but a
+// answers it early (deduce_names.cpp `infer_through_auto_init`), but a
 // specialisation pick cannot use that answer when the `decltype` sits
 // INSIDE another template-id's argument list (`remove_const<decltype(
 // p)>::type`, the expansion of `remove_const_t<decltype(p)>`): there

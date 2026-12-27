@@ -196,8 +196,8 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
     // for the global `Token`. Every member access through the result
     // then misses and lowers to `Placeholder "member is not a data
     // field"`. It lives HERE, in the one prefix helper the three
-    // spellers share (canonical::spell, overload.cpp's
-    // `spell_tid_canonical`, deduce.cpp's `spell_instance_key`), and
+    // spellers share (canonical::spell, overload_types.cpp's
+    // `spell_tid_canonical`, deduce_types.cpp's `spell_instance_key`), and
     // ALL THREE ask for it, in ARG positions only. That is the whole
     // round-2 correction: with only the engine qualifying, the
     // registry filed `vector<drv::Tok, allocator<drv::Tok>>` while
@@ -499,7 +499,7 @@ const ::Declaration* head_decl(const Node& n) {
 // `decay_t<T>::type`, member aliases inside an unsubstituted
 // class-template body like `using value_type = T`).
 //
-// Non-static since #862: overload.cpp's `spell_tid_canonical` — the
+// Non-static since #862: overload_types.cpp's `spell_tid_canonical` — the
 // OTHER spelling contract — consults the same predicate so the two
 // agree on which aliases vanish from a key. See canonical_name.h.
 const char kAliasDepthExceeded[] = "<alias-depth-exceeded";
@@ -1008,7 +1008,7 @@ const Node* instance_member_alias_target(const Node& qn) {
     // written path starting from the scope that owns the FIRST
     // component's pin (the root only for a `::`-qualified path; no
     // pin, no reduction — the `milliseconds::rep` arm of
-    // instantiate.cpp's `try_reduce_qname_member`), and what such a
+    // instantiate_members.cpp's `try_reduce_qname_member`), and what such a
     // path reaches is a namespace-scope name, never a primary's own
     // parameter. The caller still refuses a result that carries an
     // unbound one.
@@ -1072,7 +1072,7 @@ const Node* instance_member_alias_target(const Node& qn) {
     // can never see the cycle. It sits at the point both routes home
     // pass through instead (the expansion's own tail recursion, and a
     // spelling that peels its way back): `MemberExpansionGuard`, held
-    // by instantiate.cpp's `try_reduce_qname_member`.
+    // by instantiate_members.cpp's `try_reduce_qname_member`.
     return keep_reduced(env, env.reduce(env.ctx, qn));
 }
 
@@ -1451,7 +1451,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
 // and where the folder cannot reduce one (`std::ratio`'s `num`, a constexpr
 // call) its own `using type = ratio<num, den>;` keyed `ratio<ratio<1,
 // 1000>::num, …>`, whose `type` keyed one level deeper, without end. That
-// shape is the C-4 refusal's (instantiate.cpp), and stays as it was. A
+// shape is the C-4 refusal's (instantiate_keys.cpp), and stays as it was. A
 // pattern's member has no instance to name; the path as written does.
 bool spell_value_entity(const Node& n, std::string& out, bool is_entity = false) {
     const Declaration* d = n.resolved_decl;
@@ -1565,7 +1565,7 @@ Contract registry_key(const target::TargetInfo& ti) {
 Contract scope_walk_path(const target::TargetInfo& ti) {
     Contract c = registry_key(ti);
     // cb105 / a09d620: a class-scope alias keeps its literal name in a
-    // scope-walk path component. Wired by A2 (#1049): overload.cpp's
+    // scope-walk path component. Wired by A2 (#1049): overload_types.cpp's
     // `spell_tid_canonical` runs the engine under this preset.
     c.alias = Contract::Alias::PeelNamespaceScope;
     return c;
@@ -1628,7 +1628,7 @@ Contract as_registered(const target::TargetInfo& ti, Contract::Path path, bool s
     return c;
 }
 
-// #1049 A4 — overload.cpp's `spell_tid_canonical_fill_defaults` and
+// #1049 A4 — overload_types.cpp's `spell_tid_canonical_fill_defaults` and
 // `_arg_strip_filled`: the scope-walk contract plus the CB-135
 // receiver-key retry policy. `Path::LeafHead` is the "receiver's own
 // head is keyed bare, nested heads keep their path" rule those copies
@@ -1829,7 +1829,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
 // CLASS-scope alias names a member of the instance the scope walk is
 // about to enter and its member keys use the alias spelling (cb105 —
 // the owning-scope test is the whole gate, see the LANDMINE comment
-// in overload.cpp). There is no third answer: `Alias::PeelNone` was
+// in overload_types.cpp). There is no third answer: `Alias::PeelNone` was
 // retired 2026-09-05 (the `as_registered()` preset was its only user
 // — the reason it existed is written there), so every contract peels
 // at least the namespace-scope aliases.
@@ -2224,7 +2224,7 @@ bool spell_head_verbatim_leg(const Node& head, std::string& out,
 // head. A9 retired `Contract::FillHead` onto lookup.cpp's answer: a
 // QualifiedName's OWN `resolved_decl` is consulted first and its leaf
 // second, because a class-NESTED head pins the PATH node and leaves
-// the leaf NameRef unpinned (#1172). That subsumes overload.cpp's
+// the leaf NameRef unpinned (#1172). That subsumes overload_types.cpp's
 // leaf-only rule, and lower_type.cpp's extra `DeclKind::Type` filter
 // asked a question about the DECLARATION, not about what the primary
 // of a head is.
@@ -2895,7 +2895,7 @@ bool eval_const_nttp(const Node& n, std::int64_t& out, const target::TargetInfo&
             // (which parses as SizeofExpr because `(T)` folds to a
             // ParenGroup with a NameRef inside). Without this the
             // canonical key degrades to `<expr>` and the class
-            // instance registered by instantiate.cpp is never found
+            // instance registered by instantiate_materialize.cpp is never found
             // again by lower_type.cpp, so the variable's type lowers
             // to nothing. Uses the SAME width table the IR uses for
             // `sizeof` so key and runtime value agree — and `alignof` is
@@ -2916,7 +2916,7 @@ bool eval_const_nttp(const Node& n, std::int64_t& out, const target::TargetInfo&
             // `int()`, `T{}` → `int{}`). Both parse as a CallExpr over a
             // type-shape callee with an empty ArgList / InitList, so
             // without this the canonical key degrades to `<expr>` — the
-            // instance instantiate.cpp registers under that placeholder
+            // instance instantiate_materialize.cpp registers under that placeholder
             // is never found again by lower_type.cpp and the variable
             // lowers with no type at all. Value-initialising any builtin
             // yields 0, which is what the interpreter computes for the
@@ -3369,7 +3369,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 }
                 const Node& leaf = *n.children.back();
                 // A4 round 2 — `Contract::TruncatedLeaf`.
-                // overload.cpp's fill picked the leaf out of the
+                // overload_types.cpp's fill picked the leaf out of the
                 // QualifiedName by hand and handed it to the ORDINARY
                 // NameRef leg, so a class-nested head keeps its #657
                 // owner prefix (`Outer::Searcher`) and a
@@ -3675,7 +3675,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     continue;
                 }
                 if (do_fill) {
-                    // overload.cpp: `Tmpl<>` parses with an empty
+                    // overload_types.cpp: `Tmpl<>` parses with an empty
                     // placeholder arg, so an arg whose spelling comes
                     // back EMPTY counts as physically absent and the
                     // defaults completion below covers its slot.
@@ -3698,7 +3698,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 need_comma = true;
             }
             if (do_fill) {
-                // overload.cpp's `StopAtFirstGap`: complete the
+                // overload_types.cpp's `StopAtFirstGap`: complete the
                 // MISSING TRAILING args from the head template's
                 // parameter defaults, and stop at the first parameter
                 // that has none. A head with no primary simply does
@@ -4064,7 +4064,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             return true;
         case NodeKind::BoolLit:
             // BoolLit uses `keyword_id` (True/False) for the value
-            // in instantiate.cpp's spell helper but `int_value` in
+            // in instantiate_keys.cpp's spell helper but `int_value` in
             // lookup.cpp's; both encode the same bit. Prefer
             // `keyword_id` since that's what the resolver sets
             // directly for `true` / `false` literals.
@@ -4437,7 +4437,7 @@ bool spell_template_id(const Node& head_leaf, const Node* arg_list,
 // declaration in canonical_name.h for the full rationale; the two
 // narrowings are here:
 //   * NAMESPACE scope only. A class-NESTED template's owner chain is
-//     spelled by instantiate.cpp's own walk (#1175), which
+//     spelled by instantiate_materialize.cpp's own walk (#1175), which
 //     deliberately differs from `spell_owner_class_prefix` on an
 //     instance / template-primary owner, so qualifying such a head
 //     through this helper would spell a string the registry never

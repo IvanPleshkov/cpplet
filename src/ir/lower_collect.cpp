@@ -5733,7 +5733,7 @@ void stamp_inits_slot(IrNode& body, std::size_t slot) {
 }
 
 // #1147 — a hoisted CLOSURE class. `lower_lambdas.cpp` names every one
-// `__lambda_N` and `instantiate.cpp` names its per-instance copies
+// `__lambda_N` and `instantiate_closures.cpp` names its per-instance copies
 // `__lambda_N_M`, which is exactly the prefix the AST-side predicate
 // `is_closure_class_decl` (bind_capture_types.cpp) tests; `leaf` is the
 // name the ClassDecl SPELLED, so it carries the prefix for both.

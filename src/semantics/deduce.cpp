@@ -176,7 +176,7 @@ bool arg_is_lvalue_for_deduction(const Node& arg,
     // of such an array member, is an XVALUE ([expr.ref]/6.2,
     // [expr.sub]/2), which the shape rule below reads as an lvalue (it
     // cannot see the member's declaration). The overload ranker's
-    // category (`argument_value_category`, overload.cpp's
+    // category (`argument_value_category`, overload_initialization.cpp's
     // `member_access_category`) proves it, and its reference-binding
     // check then refuses the `U&` this deduced — so `fwd(S{}.i)` with
     // `fwd(T&&)` had NO viable candidate. Deduce from the same answer —
@@ -758,7 +758,7 @@ bool decltype_operand_may_use_adl(const Node& n, SymbolTable& st,
 
 // w118 r4 (#2136) — see deduce.h. The body is #2141's named-default
 // block, moved here unchanged so the UNNAMED parameter's key synthesis
-// (instantiate.cpp `synth_template_id`) asks the same rule: before, an
+// (instantiate_values.cpp `synth_template_id`) asks the same rule: before, an
 // unnamed `class = decltype(dv<T&>()++)` reached the scope-less key
 // speller with its calls unbound and nothing answered it.
 NodePtr substitute_template_param_default(const Node& default_node,
@@ -771,7 +771,7 @@ NodePtr substitute_template_param_default(const Node& default_node,
     // #2141 — a call in the default's `decltype` operand
     // (`class X = decltype(E::fun(dv<T>()))`) is bound at the
     // template's DEFINITION, exactly as the substituted body of an
-    // alias template is (instantiate.cpp
+    // alias template is (instantiate_aliases.cpp
     // `try_reduce_alias_template_id_impl`): left unbound, `dv<float>()`
     // reads as a functional cast to a class `dv<float>` and the default
     // keyed `g<float, dv<float>>`.
@@ -969,7 +969,7 @@ bool deduce_template_args(const Node& template_decl,
     // converting-ctor conversion on a parameter deduction must not
     // even look at. The convertibility check is not lost: the
     // caller's rank loop (`rank_template_candidate`'s `rank_pos`,
-    // overload.cpp) still runs `conversion_rank(..., allow_udc)` on
+    // overload_conversions.cpp) still runs `conversion_rank(..., allow_udc)` on
     // every position and rejects the candidate if any is incompat.
     auto mentions_deducible = [&](const Node& t) {
         // Conservative over-approximation: any NameRef anywhere in
@@ -1106,7 +1106,7 @@ bool deduce_template_args(const Node& template_decl,
     // A deduced sequence is FULL — it starts at the pack's first
     // position and follows the explicit prefix — and the caller trims
     // the entries that stand for the K explicit positions
-    // (overload.cpp, [temp.arg.explicit]/9), so two sequences are
+    // (overload_signature.cpp, [temp.arg.explicit]/9), so two sequences are
     // compared from position K of the deduced part on.
     const SubstitutionPackMap explicit_packs = out_pack_mapping;
     const ExplicitPacksScope explicit_scope(&explicit_packs);
@@ -1789,7 +1789,7 @@ bool deduce_template_args(const Node& template_decl,
         if (references_bound_param(*default_node)) {
             // #2141 / w118 r4 — the ONE substituted-default rule
             // (`substitute_template_param_default`, shared with the
-            // unnamed parameter's key synthesis in instantiate.cpp).
+            // unnamed parameter's key synthesis in instantiate_values.cpp).
             filled = substitute_template_param_default(
                 *default_node, template_decl, out_mapping,
                 out_pack_mapping, st);

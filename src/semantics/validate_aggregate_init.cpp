@@ -161,7 +161,7 @@ bool collect_ctor_windows(const Node& body, Scope* scope, const SymbolTable& st,
             if (p->is_pack) return false;
             if (!p->children.empty() && p->children[0]
                 && may_be_initializer_list(*p->children[0], scope, st, 0)) return false;
-            // Same default-argument test as overload.cpp's
+            // Same default-argument test as overload_candidates.cpp's
             // `carry_default_args_forward` (#891): the parser always
             // gives a defaulted parameter the three-child shape
             // (Type, NameRef, Init), synthesizing an empty NameRef for

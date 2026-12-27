@@ -388,7 +388,7 @@ const Node* reduce_structural_alias(const Node& t);
 const Declaration* pinned_type_decl(const Node& n);
 bool same_pinned_type(const Node& a, const Node& b);
 
-// #1454 — `types_equal` (deduce.cpp) is a STRUCTURAL comparison: it
+// #1454 — `types_equal` (deduce_types.cpp) is a STRUCTURAL comparison: it
 // reads `kind` / `text` / `punct_id` and NEVER the pin, so two classes
 // that share a LEAF name in two different namespaces — `a_logic::Match`
 // and `b_logic::Match`, both written bare inside their own namespace —

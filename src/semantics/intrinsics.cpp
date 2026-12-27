@@ -668,7 +668,7 @@ bool template_param_named_in(const Node& t) {
 // #2031 — see intrinsics.h. The unique-name answer first (a single
 // function needs no ranking, and it answers scope-lessly from a pin);
 // an overload SET goes through the one ranker, `pick_unevaluated_call`
-// (overload.cpp) — never a "first candidate" shortcut here.
+// (overload_selection.cpp) — never a "first candidate" shortcut here.
 NodePtr call_expr_return_type(const Node& call,
                               SymbolTable& st,
                               Scope* from_scope) {
@@ -1323,7 +1323,7 @@ bool names_template_specialization(const Node& type) {
 }
 
 // #2921 — does a base of `cls` whose CONCRETE slot (`concrete`, from
-// overload.cpp `concrete_member_bases`) is still null spell a
+// overload_types.cpp `concrete_member_bases`) is still null spell a
 // specialisation anywhere in its specifier (`struct B7 : Tr<int>::BT`,
 // `BT = NCT<T>`)? Its class is then not known until that instance is
 // materialised, and a trait folded before the pipeline's last fold
@@ -1732,7 +1732,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     // A base written as a template-id is recorded in `bases` as the
     // primary template (CB-211); its members still name the parameters.
     // Read the INSTANCE the specifier names, as member lookup does
-    // (overload.cpp `concrete_member_bases`). One not found yet is read
+    // (overload_types.cpp `concrete_member_bases`). One not found yet is read
     // as the primary, as before, and marks the state `pending` (#2902);
     // so does a null slot spelled through a specialisation (#2921).
     const auto concrete = concrete_member_bases(cls, st, st.instance_registry());
@@ -1816,7 +1816,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         // `incorporate` read the front of its empty lists — a host
         // segfault on `struct S { E e; }` under `__is_trivially_copyable`.
         // The instance a template-id names, through an alias template
-        // too (`ANC<T> n;` in an instance, overload.cpp
+        // too (`ANC<T> n;` in an instance, overload_types.cpp
         // `class_instance_for_type`).
         const Declaration* sub = class_instance_for_type(*type, st, scope, st.instance_registry());
         if (sub && sub->ast_node && sub->ast_node->kind == NodeKind::EnumDecl)
@@ -4515,7 +4515,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (a->kind != NodeKind::DecltypeExpr) continue;
             if (a->children.empty() || !a->children[0]) continue;
             // w118 (#2136, #1052) — the ONE answer to "what type does
-            // this `decltype` denote": deduce.cpp `infer_decltype_type`
+            // this `decltype` denote": deduce_decltype.cpp `infer_decltype_type`
             // (#1203), the authority the registry key, the spec picker
             // and the IR type already ask. The private copy this
             // replaces typed the operand with its own rules — the call
@@ -5306,7 +5306,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // `vector<int>` became `vector<int, allocator<T>>` — the
         // primary's own `T` — and never equalled the instance's
         // `vector<int, allocator<int>>`. And "same type" is
-        // `same_canonical_type` (overload.cpp, #1385) beside the
+        // `same_canonical_type` (overload_types.cpp, #1385) beside the
         // structural compare, so an alias spelling and its target,
         // or one class reached through two paths, are one type here
         // as they are for the ranker.
@@ -5545,7 +5545,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     // best one is ambiguous. One fold per (T, variant) instead of an
     // overload set instantiated as classes, and the "ill-formed" answer
     // is a plain value a constraint can test. Stays a call while a fact
-    // it needs does not fold (overload.cpp `variant_fun_select`).
+    // it needs does not fold (overload_initialization.cpp `variant_fun_select`).
     if (name == "__variant_fun_index") {
         if (args.children.empty() || !args.children[0]) {
             if (!diagnostics) return nullptr;
@@ -5925,7 +5925,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return make_bool_lit(false, call);
     }
     // Constructibility / assignability ([meta.unary.prop]) use the
-    // SFINAE-style probe in overload.cpp: walk the candidate ctor /
+    // SFINAE-style probe in overload_conversions.cpp: walk the candidate ctor /
     // operator= set, rank each via `conversion_rank`, and report
     // `true` iff at least one ranks compatibly with the arg pack.
     // `_trivially_*` and `_nothrow_*` variants narrow the candidate

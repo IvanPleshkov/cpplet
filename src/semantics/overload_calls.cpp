@@ -1460,7 +1460,7 @@ const Declaration* object_name_decl(const Node& e, SymbolTable* st, const Scope*
 // or — when the resolver never pinned it (a DATA member is not a call:
 // `n.children` reaches here unpinned) and a symbol table is at hand —
 // the data member `infer_type`'s own class lookup finds
-// (`member_access_field_decl`, deduce.cpp). Without it a member of a
+// (`member_access_field_decl`, deduce_members.cpp). Without it a member of a
 // const object read as an UNKNOWN cv, so the implicit object argument
 // of `n.children.rbegin()` was never ranked and the `auto` it
 // initialises took the first same-name overload's return type.
@@ -2377,7 +2377,7 @@ void resolve_member_call(SymbolTable& st,
     // a non-template namespace-scope class with a member scope and the
     // use-site hit is a declaration of another scope — a different
     // entity by construction, as #3161's `infer_type` arm rules
-    // (deduce.cpp); a redeclaration, a template, a qualifier written at
+    // (deduce_expressions.cpp); a redeclaration, a template, a qualifier written at
     // the call (`obj.B::f()`) and a use-site miss keep the lookup below.
     if (!class_d && !method_qualifier && base_p->kind == NodeKind::NameRef) {
         const Declaration* pin = base_p->resolved_decl;
@@ -2586,7 +2586,7 @@ void resolve_member_call(SymbolTable& st,
     const Node& base = *base_p;
     // For class templates, `introduced_scope` is the TemplateParams
     // wrapper — the actual member scope is the Class child. Mirror
-    // the walk in `infer_type` / `deduce.cpp`.
+    // the walk in `infer_type` / `deduce_expressions.cpp`.
     const Scope* class_scope = class_d->introduced_scope;
     if (class_scope->kind != ScopeKind::Class) {
         for (const Scope* c : class_scope->children) {

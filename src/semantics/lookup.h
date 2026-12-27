@@ -106,7 +106,7 @@ bool visible_in_tu(const Declaration* d, std::uint32_t tu);
 // an exempt candidate (class member, builtin, unpositioned), an
 // ambiguous or empty answer, or nothing visible anywhere keeps the
 // ordinary result. A mix of earlier and later candidates is returned
-// whole; `drop_declarations_after` (overload.cpp) filters that case.
+// whole; `drop_declarations_after` (overload_candidates.cpp) filters that case.
 // #2638 / #2612 — the walk also skips a using-declaration / using-
 // directive written after `at_order` and a block-scope declaration made
 // after it: it starts from `lookup_declared_before`.
@@ -140,7 +140,7 @@ LookupResult lookup_declared_before(const SymbolTable& st,
 // producer unqualified lookup uses (lookup.cpp `append_class_own_entries`):
 // the class's own declarations ahead of using-declaration-introduced
 // member functions ([namespace.udecl]/15 — the set is read by position,
-// overload.cpp's same-signature dedup keeps the first), each entry as the
+// overload_candidates.cpp's same-signature dedup keeps the first), each entry as the
 // entity it denotes, and a class-template base's using-declared functions
 // as the base INSTANCE's overload set. Appends to `out`; empty when the
 // class scope declares nothing of that name. Member ACCESS reads this
@@ -308,7 +308,7 @@ void using_declared_instance_scopes(SymbolTable& st,
 // WRITTEN in ([expr.prim.lambda.closure]/2 + [basic.lookup.unqual]), so
 // an unqualified walk leaves a closure's class scope through that edge
 // (the primary closure: scope_builder; the per-instance closure of a
-// template instance: instantiate.cpp `synthesize_for_lambda`). The edge
+// template instance: instantiate_closures.cpp `synthesize_for_lambda`). The edge
 // carries THREE rules and a walker that crosses it must apply all three,
 // which is why the hop is not available without them:
 //   1. template stop — past the edge a scope inside a TEMPLATE is
@@ -324,7 +324,7 @@ void using_declared_instance_scopes(SymbolTable& st,
 // `walk_chain` (every kind of name) and lower_type.cpp
 // `resolve_class_decl` (the class-type walk, which must skip NON-type
 // hits and coalesce forward/defining declarations, so it cannot simply
-// take `walk_chain`'s first bucket) — plus instantiate.cpp
+// take `walk_chain`'s first bucket) — plus instantiate_closures.cpp
 // `clone_body_scopes`, which checks a pin it did not make
 // (`pin_declared_after`). One object per walk:
 //

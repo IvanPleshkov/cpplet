@@ -1221,7 +1221,7 @@ void note_captured_as(Node& field, const Node& declared, const Declaration* enti
 
 // True for a hoisted closure class (`__lambda_N`) — an enclosing
 // lambda's frame rather than a user class. Exported (bind_capture_types.h)
-// for `mark_superseded_pattern_closures` (instantiate.cpp, c6f5).
+// for `mark_superseded_pattern_closures` (instantiate_closures.cpp, c6f5).
 bool is_closure_class_decl(const Node& cls) {
     if (cls.kind != NodeKind::ClassDecl || cls.children.empty()
         || !cls.children[0]) {
@@ -1293,7 +1293,7 @@ void collect_decl_names(const Node& n,
 // names it declares to its parent's frame at its point of
 // declaration, and a NameRef met while its spelling is in some frame
 // is recorded. The walk works on the AST alone because the
-// per-instance closure's body (instantiate.cpp `synthesize_for_lambda`)
+// per-instance closure's body (instantiate_closures.cpp `synthesize_for_lambda`)
 // is a fresh copy no Scope tree covers — both routes need the same
 // answer from the same code. Nested lambdas are not entered (their
 // own rewrite handles them, as in both rewriters); a local class is
@@ -1659,7 +1659,7 @@ bool body_names_object_member(const Node& n, const Scope* cls, SymbolTable& st) 
 //   - a LambdaExpr in user code with a capture-default (#1707). The
 //     user-code copy of a nested lambda is the copy a TEMPLATE
 //     instance builds its per-instance closures from
-//     (instantiate.cpp `synthesize_for_lambda`), and the enclosing
+//     (instantiate_closures.cpp `synthesize_for_lambda`), and the enclosing
 //     lambda declares only its parameters and its EXPLICIT captures in
 //     its own scope (scope_builder `register_lambda_expr` — found
 //     above, before this check); a name its `[=]` / `[&]` captures
@@ -1925,7 +1925,7 @@ void expand_default_captures(Node& le, Node& classbody,
         // ([expr.prim.lambda.capture]/7 names the pack's elements), as
         // the explicit `[a...]` capture is: synthesize that same shape —
         // `punct_id = Ellipsis` over a `PackExpansion` — so substitution
-        // expands it and `synthesize_for_lambda` (instantiate.cpp) gives
+        // expands it and `synthesize_for_lambda` (instantiate_closures.cpp) gives
         // each instance's closure one field per element. Such a capture
         // has no field in the primary closure, as `[a...]` has none
         // (`build_capture_field`); a plain `a` capture used to get one
@@ -2497,7 +2497,7 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
     // ParamList and its trailing return type into the synth
     // `operator()`, and that copy is parked at namespace scope with
     // the class. A parameter (or return) type naming a FUNCTION-LOCAL
-    // class (`[](Local& l)`, overload.cpp's `[](Candidate& c)`) or a
+    // class (`[](Local& l)`, overload_candidates.cpp's `[](Candidate& c)`) or a
     // NESTED type of the enclosing class spelled unqualified
     // (`[](Ctx& c)`) is unreachable from there, so it stayed
     // unresolved for every later pass and lowered to `(Param l
@@ -2564,7 +2564,7 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
 // The body rewrites of a closure's `operator()` (see the table in
 // `resolve_for_lambda`), shared by the PRIMARY closure (above) and the
 // PER-INSTANCE closure `synthesize_for_lambda` builds inside a template
-// instance (instantiate.cpp, #870) — ONE `BodyRewriter`, two callers.
+// instance (instantiate_closures.cpp, #870) — ONE `BodyRewriter`, two callers.
 //
 // `params` is the call operator's ParamList (may be null), `classbody`
 // the closure's ClassBody (its fields shadow same-named members).

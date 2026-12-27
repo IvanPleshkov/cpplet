@@ -57,7 +57,7 @@ void record_lambda_static_copies(const Node& orig, const Node& copy,
 // `static` lambda has a static call operator (/5), inside of the
 // template head. ONE shape for both closure builders — the
 // primary closure (`build_closure_class` here) and the per-instance
-// closure of a lambda inside a template instance (instantiate.cpp
+// closure of a lambda inside a template instance (instantiate_closures.cpp
 // `synthesize_for_lambda`). `auto` parameters are not this helper's:
 // they become template parameters through
 // `abbreviate_function_templates` (the pass, for the primary) /

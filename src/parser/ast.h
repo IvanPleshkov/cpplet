@@ -1476,13 +1476,13 @@ struct NodePayload {
     // CB-201 (a): true when this Node is a TemplateArgList CHILD that the
     // instantiator appended as a default-arg fill (`vector<int>` →
     // `vector<int, allocator<int>>`'s newly-added `allocator<int>`). The
-    // existing `default_filled_tids()` pointer-set in instantiate.cpp
+    // existing `default_filled_tids()` pointer-set in instantiate_keys.cpp
     // intentionally does NOT propagate through `deep_copy` (CB-120 — the
     // TID-level "skip refill" mark must stay fresh per substituted
     // body). This flag carries the per-arg "this came from a default"
     // information INSTEAD, and IS preserved by `deep_copy` so the
     // strip-defaults canonicalisers (lower_type.cpp's `spell_arg_strip
-    // _filled` + overload.cpp's `spell_tid_canonical_arg_strip_filled`)
+    // _filled` + overload_types.cpp's `spell_tid_canonical_arg_strip_filled`)
     // still recognise default-filled args inside substituted bodies'
     // copies of an outer-use-site TID.
     bool is_default_filled_arg = false;
@@ -1494,7 +1494,7 @@ struct NodePayload {
     // than a silent Placeholder. Carried by `deep_copy` / `substitute`
     // so the verdict survives into the instance body that is lowered.
     bool pack_length_mismatch = false;
-    // CB-214 / #1788 — set by `resolve_member_call` (overload.cpp,
+    // CB-214 / #1788 — set by `resolve_member_call` (overload_calls.cpp,
     // "CB-214 step 2") on the MEMBER name of `obj.fn(args)` when the
     // name found a class-typed DATA member and the call was pinned
     // to that member's class `operator()` ([over.call.object]). It is
@@ -1554,7 +1554,7 @@ struct NodePayload {
     // lambda in an alias template's type-id that names the alias's
     // parameters (lower_lambdas.cpp `collect_lambdas_naming`). It keeps
     // its shared closure, but each alias specialisation's copy first
-    // tries to type its call from its own `return`s (instantiate.cpp
+    // tries to type its call from its own `return`s (instantiate_aliases.cpp
     // `stamp_closureless_iife_return`) and drops the closure only when
     // that succeeds. A payload field: the alias expanders' copies carry it.
     bool iife_return_per_specialization = false;
@@ -1917,8 +1917,8 @@ bool same_operator_name(const Node& a, const Node& b);
 // THE spelling of a conversion-function NAME, for EVERY encoding there
 // is (the one child of `conv_target_of_operator_name`) — `scope_builder`
 // (symbol-table key), `lower_collect` (IR dispatch handle),
-// `same_operator_name`, instantiate.cpp's instance head
-// (`spell_operator_name`) and overload.cpp's `user_defined_conversion`
+// `same_operator_name`, instantiate_keys.cpp's instance head
+// (`spell_operator_name`) and overload_initialization.cpp's `user_defined_conversion`
 // (the by-name probe of a source class's conversion functions) all call
 // THIS, or the keys drift apart and the callsite stops finding the
 // function. Never re-spell it locally. It is a SOURCE-spelling contract on purpose and

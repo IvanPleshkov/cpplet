@@ -11,7 +11,7 @@
 //
 // ONE implementation, two callers: the IR's funnel
 // (`Lowerer::pick_builtin_operand_conversion`, over lowered IR types)
-// and the type side (`infer_type`'s built-in `<=>` arm, deduce.cpp,
+// and the type side (`infer_type`'s built-in `<=>` arm, deduce_expressions.cpp,
 // over AST types). Each supplies only its REPRESENTATION of a target:
 // `target_of(c)` is the candidate's scalar target (null when `c` is not
 // a viable conversion function to a scalar type — aliases peeled,

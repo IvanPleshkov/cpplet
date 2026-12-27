@@ -819,8 +819,8 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 case KeywordId::Void:    return a.void_t();
                 // #1314 — `std::nullptr_t`, i.e. `decltype(nullptr)`.
                 // The semantic side denotes it with the
-                // `BuiltinType(Nullptr)` sentinel (deduce.cpp's
-                // `infer_type` for `NullPtrLit`, overload.cpp's
+                // `BuiltinType(Nullptr)` sentinel (deduce_expressions.cpp's
+                // `infer_type` for `NullPtrLit`, overload_types.cpp's
                 // `nullptr_t_builtin_node`), and every source spelling
                 // funnels into that node: the `<cstddef>` alias
                 // `using nullptr_t = decltype(nullptr);` and an inline
@@ -1054,7 +1054,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             // all. That is the other half of #1203: the registry KEY
             // and the IR TYPE must agree about what a `decltype`
             // spelling denotes, so both now ask the same authority
-            // (`infer_decltype_type`, deduce.cpp) — the same one
+            // (`infer_decltype_type`, deduce_decltype.cpp) — the same one
             // `try_reduce_decltype_arg` asks when it spells the key.
             //
             // `decltype(sizeof(X))` and the other shape-specific arms
@@ -2180,7 +2180,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     // same lookup then lands on that declaration by
                     // construction, and every later component is the
                     // qualified step. Same rule as #1362 (the manual
-                    // walk above) and #1496 r2 (instantiate.cpp's key
+                    // walk above) and #1496 r2 (instantiate_keys.cpp's key
                     // walk). A `::`-qualified path keeps the root.
                     if (cur->kind == NodeKind::QualifiedName
                         && !cur->is_global_qualified
@@ -2369,7 +2369,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     // `enum A64 : u64` as int32), or for no fixed type
                     // the target ABI's choice — decorated with the
                     // [conv.prom]/3 range promotion where the two
-                    // differ (`enum_ir_type`, #2314); deduce.cpp's
+                    // differ (`enum_ir_type`, #2314); deduce_operators.cpp's
                     // promotion asks the same semantics helpers. When
                     // the values do not fold there is no answer, and
                     // the IR keeps its pre-existing `int` storage

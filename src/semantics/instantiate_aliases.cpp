@@ -1068,7 +1068,7 @@ void collect_return_stmts(const Node& n, std::vector<const Node*>& out) {
 // is deduced from its `return`s ([expr.prim.lambda.closure]/7,
 // [dcl.spec.auto.general]/3), so the type their operands agree on,
 // decayed as for `auto`, is written into the copy as its trailing
-// return type, which deduce.cpp
+// return type, which deduce_members.cpp
 // `closureless_iife_written_return` reads. `e` may not name anything the
 // lambda declares (its parameters, its body's variables) — the
 // definition's scope cannot see those — except when `e` IS such a name,
@@ -1191,7 +1191,7 @@ void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
     // the definition ([temp.dep.candidate]) and ADL is added at the use
     // site, so the NAME is bound here (never the call — its target
     // depends on the arguments and is the picker's) when the definition
-    // finds ONE entity; overload.cpp `resolve_callee` then keeps that
+    // finds ONE entity; overload_calls.cpp `resolve_callee` then keeps that
     // binding's candidate set when the use site cannot see it. The
     // entity may be a function or an OBJECT whose class has an
     // `operator()` (a niebloid, `inline constexpr F f{}`; ADL does not
@@ -1692,7 +1692,7 @@ void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
     // `if (!C<D<long>>)`, a block-scope `static_assert`): its requirement
     // `{ f(t) } -> …` over a function template with a deduced return type
     // instantiates that function ([dcl.spec.auto.general]/12), and the
-    // unevaluated ranker records the request (overload.cpp
+    // unevaluated ranker records the request (overload_selection.cpp
     // `unevaluated_pick_of`) only when it is asked. Asked here, the
     // fixpoint files it, as for the `if constexpr` fold's concept-ids.
     // Only a head the resolver pinned to a concept: no lookup per id,
@@ -2243,7 +2243,7 @@ bool spells_placeholder(const Node& t) {
 // the previous behaviour.
 static NodePtr decltype_arg_now(const Node& a, SymbolTable& st, const Scope* scope) {
     // #1203 — ONE authority for "what type does this `decltype`
-    // denote" (deduce.cpp, `infer_decltype_type`), shared with the IR
+    // denote" (deduce_decltype.cpp, `infer_decltype_type`), shared with the IR
     // type lowerer. The private copy this replaced typed only a BARE
     // name and a parenthesised one: every compound operand (`s.m`,
     // `*p`, `a + b`, `p[0]`, `f()`) fell through to the caller's BARE

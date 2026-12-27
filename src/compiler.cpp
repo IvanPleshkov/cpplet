@@ -1134,7 +1134,7 @@ int Compiler::run_pipeline(Stage stop) {
     // canonical engine fills: a `--program` run drives one pipeline per
     // TU and must not inherit the previous TU's reports.
     canonical::clear_member_alias_cycles();
-    // c6f4b3 — and for deduce.cpp's call-through-object memo, whose
+    // c6f4b3 — and for deduce_expressions.cpp's call-through-object memo, whose
     // entries hold the previous compilation's AST / scope pointers.
     reset_deduce_process_state();
     // n1-r2 — and for the enumerator fold's per-EnumDecl list memo.
@@ -1232,7 +1232,7 @@ int Compiler::run_pipeline(Stage stop) {
     canonical::InstanceLookupScope instance_alias_lookup(
         [](void* ctx, const Node& qname) -> NodePtr {
             auto* c = static_cast<InstanceLookupCtx*>(ctx);
-            // instantiate.cpp's member-alias reduction — the one the
+            // instantiate_members.cpp's member-alias reduction — the one the
             // three C-5 reducers each called for themselves. No
             // registry argument: it substitutes the primary's body and
             // materialises nothing.
@@ -1863,7 +1863,7 @@ int Compiler::run_pipeline(Stage stop) {
             int inst_created = 0;
             // #1618 — the object-call inference arm's deferred
             // requests (a template `operator()` a concrete `decltype`
-            // needs, overload.cpp `defer_object_call_request`) are
+            // needs, overload_selection.cpp `defer_object_call_request`) are
             // filed here, at the round's head, through the one request
             // path; the instances they add keep the loop going, so the
             // round's resolve + auto passes deduce their returns.
@@ -1999,7 +1999,7 @@ int Compiler::run_pipeline(Stage stop) {
         // The fixpoint has converged, so an operator expression still
         // unpinned is the built-in operator: from here on its type is the
         // built-in reading, also where a user `operator@` looked viable
-        // before the resolver judged it (deduce.cpp `enum_operands_reading`).
+        // before the resolver judged it (deduce_operators.cpp `enum_operands_reading`).
         st.set_operator_pins_final(true);
         // #1394 — the resolve fixpoint has CONVERGED: the loop broke on
         // a round that created no instance, pinned no callsite and

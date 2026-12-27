@@ -298,7 +298,7 @@ public:
                     // stuck as a `Block`, `var-decl` never folds, so in
                     //     const bool fits32 =
                     //         … v >= std::int64_t{-2147483648} …;
-                    // (deduce.cpp) `fits32` is not declared at all and
+                    // (deduce_*.cpp) `fits32` is not declared at all and
                     // its own initializer reports it as an undeclared
                     // identifier.
                     case PunctuatorId::GreaterEqual:

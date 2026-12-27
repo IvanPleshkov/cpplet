@@ -63,14 +63,14 @@ bool is_floating(Arith a) { return a.cat != Arith::Cat::Integer; }
 
 // `arg -> param` is an integral promotion ([conv.prom]): `param` is the
 // ONE promotion rule's answer for `arg` — the same predicate
-// `overload.cpp`'s `is_integral_promotion` asks.
+// `overload_conversions.cpp`'s `is_integral_promotion` asks.
 bool integral_promotion(Arith src, Arith dst, const target::TargetInfo& ti) {
     if (is_floating(src) || is_floating(dst) || src == dst) return false;
     return semantics::promoted_int_kind(src.ik, ti)
         == dst.ik;
 }
 
-// Conversion-sequence rank, mirroring `overload.cpp`'s ladder (exact 0,
+// Conversion-sequence rank, mirroring `overload_conversions.cpp`'s ladder (exact 0,
 // promotion 20, conversion 30 plus a sub-band). The absolute values do not
 // matter — only the ordering, and that it matches what the picker uses, so
 // this pass never calls a set ambiguous that the picker orders (or the
@@ -83,7 +83,7 @@ constexpr int kConversion     = 30;
 // unsigned char`, `int -> double` and `int -> bool` are one rank — the
 // one boolean-conversion tie-break, [over.ics.rank]/4.1, is a POINTER or
 // pointer-to-member -> `bool`, and no pointer is ranked here), as the
-// picker's ladder says (overload.cpp kRankConversion; its
+// picker's ladder says (overload_internal.h kRankConversion; its
 // kSubConvBoolean applies to a pointer argument only). This pass once
 // ranked a sign change and a cross-family conversion below a same-sign
 // one, so `three(long)` against `three(int)` / `three(unsigned char)` /
@@ -272,7 +272,7 @@ bool arg_type(const Node* e, Scope* from, const SymbolTable& st,
     switch (e->kind) {
         case NodeKind::IntegerLit: {
             // [lex.icon]/3 — the ONE literal-typing rule, which the
-            // picker (deduce.cpp's `infer_type`) asks too.
+            // picker (deduce_expressions.cpp's `infer_type`) asks too.
             const std::optional<target::IntKind> k =
                 semantics::integer_literal_kind_of(
                     *e, st.target_info());
@@ -634,7 +634,7 @@ void check_call(const Node& call, Scope* s, const ClosureHomes& homes,
     if (!collect_args(*arglist, s, st, homes, args)) return;
 
     // The picker's candidate set, by the picker's own two steps
-    // (overload.cpp `resolve_call`): unqualified lookup as seen FROM THE
+    // (overload_calls.cpp `resolve_call`): unqualified lookup as seen FROM THE
     // CALL (`lookup_visible_at`: a namespace whose every declaration of
     // the name comes later has not declared it yet), then #682's
     // `drop_declarations_after` — a namespace-scope overload declared

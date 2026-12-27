@@ -203,7 +203,7 @@ semantics over `IntKind` that asks `TargetInfo` only for widths.
   narrowing validator's `classify_builtin` LP64 table (floating
   precisions are now the format's digits, so `long double` is judged);
   the enumerator ladder's "long is 64-bit here". The copies of the
-  rules, deleted and routed: deduce.cpp's keyword-ordinal ladder
+  rules, deleted and routed: deduce_operators.cpp's keyword-ordinal ladder
   (`arith_rank_of` / `arith_stays_unsigned` / `make_canonical_arith` —
   its 1.5.4 leg was "higher rank wins", wrong even on LP64 for `long long
   + unsigned long`) and its literal typing; overload_conversions.cpp's
@@ -1062,7 +1062,7 @@ module's target's.
   --target=i386). The [conv.prom]/3 promotion is
   `unfixed_enum_promoted_kind` (the old ladder, by the range), reached
   through `semantics::enum_promotion_type` by every promotion reader —
-  deduce.cpp's operand typing, overload.cpp's enum-argument ranking, the
+  deduce_operators.cpp's operand typing, overload_conversions.cpp's enum-argument ranking, the
   constant folder's enumerator value — and by the IR, whose type of such
   an enumeration is its storage kind decorated with the promotion where
   the two differ (`Lowerer::enum_ir_type`).
@@ -1745,7 +1745,7 @@ under aarch64 · S7 CI matrix and docs.
   - A non-binary32/64 literal is parsed once in the front end
     (`stamp_float_literal_values`) into `Node::float_ext_sig` (u64) /
     `float_ext_se` (u16), an x87-shaped payload.
-  - `canonical_name.cpp` and `overload.cpp` spell that payload into
+  - `canonical_name.cpp` and `overload_types.cpp` spell that payload into
     instance keys (floating NTTP identity).
   - S4 widens the payload to the format's 128-bit encoding, so two
     binary128 literals that differ only below bit 64 stay two keys.
@@ -2432,7 +2432,7 @@ push (branch wip/t6-s45).
   - What this does NOT give: `target::FloatKind` has no `_Float32` /
     `_Float64` (#2571), so every place that maps a type through its KIND
     still identifies `_Float32` with `float` and `_Float64` with
-    `double` — the arithmetic ladder (deduce.cpp
+    `double` — the arithmetic ladder (deduce_operators.cpp
     `usual_arith_result_type` / `promoted_arith_type`: `-a`, `a + c`,
     `a * 2`, `cond ? a : c` are `float`, #2571), the IR type arena,
     handler matching (`catch (float)` catches a `_Float32`, #2600),

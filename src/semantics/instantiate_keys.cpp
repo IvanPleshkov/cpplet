@@ -67,8 +67,8 @@ canonical::PreSpellHook make_alias_reduce_hook(SymbolTable& st) {
 // silently reused the first's instance. That is exactly the key C-4
 // rule (a) of docs/design/consolidation/instance-aliases.md forbids —
 // a key is NEVER filed holding a name with no identity — and no
-// CONSUMER-side speller (lower_type.cpp, overload.cpp's scope walk,
-// deduce.cpp's as-registered) ever produced `<expr>` at all, so such an
+// CONSUMER-side speller (lower_type.cpp, overload_types.cpp's scope walk,
+// deduce_types.cpp's as-registered) ever produced `<expr>` at all, so such an
 // instance could only ever be found again by this file's own two
 // lookups.
 //
@@ -199,8 +199,7 @@ bool args_are_concrete_at(const Node& subtree,
     // arm below only relaxes the UNPINNED-NAME rule, not this one.
     // The refusal fires in the DEFAULT permissive mode too, so it
     // reaches the non-gate callers that ask "may this be BUILT" (the
-    // instantiate.cpp sites around 653 / 676 / 832 / 1852 / 1949 /
-    // 2789 / 2833), not only `request_key_is_dependent` — right in
+    // sites of instantiate_*.cpp), not only `request_key_is_dependent` — right in
     // each: an `auto` placeholder is not a type in either question.
     if (ast_helpers::is_auto_builtin(subtree)) return false;
     if (semantics::names_class_pattern(subtree)) return false;
@@ -739,7 +738,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
         // INTEGRAL type. No mapping, so no instance: the template-id
         // stays without a target (loud), never `N` = the truncated value
         // (`ai<2.5 * 2>` silently 5). The ranker refuses the same
-        // candidate (overload.cpp `rank_template_candidate`), so another
+        // candidate (overload_signature.cpp `rank_template_candidate`), so another
         // overload can take the argument.
         if (args.children[i] && semantics::nttp_parameter_int_kind(*params.children[i])
             && (args.children[i]->kind == NodeKind::FloatLit

@@ -17,7 +17,7 @@
 // tree to be OWNED by someone (a `SubstitutionMap` holds non-owning
 // `const Node*`):
 //
-//   * request time — instantiate.cpp's `build_mapping`, which appends the
+//   * request time — instantiate_keys.cpp's `build_mapping`, which appends the
 //     filled arg to the use-site TemplateId's own TemplateArgList (the
 //     arg list becomes the home) and treats a failed substitution as a
 //     failed mapping;

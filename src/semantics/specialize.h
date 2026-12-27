@@ -250,7 +250,7 @@ struct NttpArgEvaluationReentryGuard {
     NttpArgEvaluationReentryGuard& operator=(const NttpArgEvaluationReentryGuard&) = delete;
 };
 // gc — a question FOREIGN to the fold pass in progress: the type of an
-// unevaluated operand (deduce.cpp `UnevaluatedOperandScope`, which
+// unevaluated operand (deduce_expressions.cpp `UnevaluatedOperandScope`, which
 // `infer_decltype_type` opens). The pass guard keeps the evaluate-first
 // pick off because the pass makes ITS OWN picks with its own maps; the
 // overload ranking that types `decltype(o.f(x))` reaches
@@ -283,7 +283,7 @@ NodePtr instance_type_node(const Declaration& inst, const Node& at, const Instan
 // instantiation time — so the pick matches the instantiator's. The ONE
 // reader of "which pattern does this TemplateId name" outside the
 // instantiator: the object-call collector and `try_member_operator`
-// (overload.cpp), and since w110 (#2122) the scope builder's
+// (overload_operators.cpp), and since w110 (#2122) the scope builder's
 // using-declaration whose qualifier is such a TemplateId.
 //
 // #2736 — `select_specialization_for_template_id` is the same pick with

@@ -8863,7 +8863,7 @@ std::string builtin_spelling(KeywordId kw, std::uint8_t mods) {
 // overloaded, so the head's template IS the one the argument goes to. A
 // FUNCTION template is judged where overload resolution sees every
 // candidate (ordinary lookup, ADL, friends, using-declarations):
-// `rank_template_candidate` (overload.cpp) makes such a candidate not
+// `rank_template_candidate` (overload_signature.cpp) makes such a candidate not
 // viable, so `f<0.5>(ns::X{})` reaches an ADL `template<double D>` one
 // and a call with no viable candidate stays loud (r3: the r2 arm built
 // the overload set from one scope and refused valid ADL calls).

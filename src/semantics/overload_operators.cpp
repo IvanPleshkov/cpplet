@@ -6,7 +6,7 @@
 
 // Punctuator → operator-function name. Returns empty for puncts
 // that aren't overloadable operators (matches the slice-8 operator-
-// name rule). Declared in overload.h (w118 r4: deduce.cpp shares it).
+// name rule). Declared in overload.h (w118 r4: deduce_operators.cpp shares it).
 std::string_view op_name_for_punct(PunctuatorId p) {
     switch (p) {
         case PunctuatorId::Plus:           return "operator+";

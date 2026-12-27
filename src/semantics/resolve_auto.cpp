@@ -53,7 +53,7 @@ thread_local std::vector<UnsatisfiedPlaceholder> g_unsatisfied_placeholders;
 // still deduces) — and this walk cannot tell a reached instance body
 // from one of those. So every instance tree, every TemplateDecl
 // subtree of the main tree and every re-entrant return-type query
-// (`infer_auto_return_type`, asked from deduce.cpp about any function)
+// (`infer_auto_return_type`, asked from deduce_expressions.cpp about any function)
 // runs with the flag OFF. Silence there is not validity.
 thread_local bool g_check_placeholders = false;
 
@@ -193,7 +193,7 @@ void check_placeholder_constraint(const Node& slot, const Node& t,
 //
 // #765 — this is the one shape whose value category cannot be read
 // back off the INFERRED type. `infer_type` deliberately peels the
-// outer reference off a cast target (deduce.cpp, `NamedCast` case:
+// outer reference off a cast target (deduce_expressions.cpp, `NamedCast` case:
 // the TYPE of `static_cast<T&&>(x)` is `T`, the reference part is the
 // value CATEGORY, which the overload ranker reads separately). Every
 // other reference-yielding shape here — notably a `T&`/`T&&`-returning
@@ -425,7 +425,7 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
             // converts to the other through a constructor or a
             // conversion function yielding a prvalue make a TEMPORARY
             // ([expr.cond]/4.3): a prvalue, whatever the shapes say —
-            // asked of deduce.cpp's oracle directly, which the shape
+            // asked of deduce_operators.cpp's oracle directly, which the shape
             // classifier only consults when the pipeline installed it.
             // And, with the context, two lvalue arms the shape
             // classifier cannot read (`declval<T&>()`: a `T&` behind an
@@ -823,7 +823,7 @@ NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
     return inferred;
 }
 
-// #1203 — SHARED. `try_reduce_decltype_arg` (instantiate.cpp) used to
+// #1203 — SHARED. `try_reduce_decltype_arg` (instantiate_aliases.cpp) used to
 // carry its own narrower copy of this rule for the registry KEY: it
 // applied the reference wrap only to the PARENTHESISED form, so
 // `decltype(*p)` / `decltype(p[0])` keyed as `int` instead of `int&`,
@@ -1588,7 +1588,7 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
         // and `std::forward<decltype(r)>(r)` moved from the lvalue.
         // Asked BEFORE the top reference is stripped (an `int&`-typed
         // call is an lvalue); the early reader `infer_through_auto_init`
-        // (deduce.cpp) asks the same predicate, so the two agree.
+        // (deduce_names.cpp) asks the same predicate, so the two agree.
         // Anything not proven an lvalue keeps the written `&&`.
         fwd_slot = is_forwarding_placeholder(type);
         inferred = expose_reference_alias(std::move(inferred), st, scope, reg);
@@ -1681,7 +1681,7 @@ bool resolve_new_type(Node& e, SymbolTable& st, const Scope* scope, const Instan
 // The second opinion is the registry-KEY contract, the one speller
 // whose job is "two semantically equivalent type spellings produce
 // identical output" (it peels every non-dependent alias at any depth)
-// — the same instrument `same_canonical_type` (overload.cpp, #1385)
+// — the same instrument `same_canonical_type` (overload_types.cpp, #1385)
 // uses for the same question one phase later, with the same two
 // escape hatches refused so that two UNSPELLABLE types never collapse
 // into one. It is only ever consulted after `types_equal` has said no,

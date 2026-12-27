@@ -4,7 +4,7 @@
 // of type `arg_type`, and how?" — [dcl.init.ref]/5 over AST type nodes.
 //
 // Before this header the question was answered inline by the reference
-// arm of overload.cpp's `conversion_rank`, as a set of guards and rank
+// arm of overload_conversions.cpp's `conversion_rank`, as a set of guards and rank
 // penalties whose meaning was only visible from the numbers they
 // returned (a forbidden binding read as `inner + 100`, a temporary
 // binding and a direct one were indistinguishable). The arm now asks
@@ -23,7 +23,7 @@
 //   NotViable     ill-formed binding: the ranker rejects the candidate
 //                 (kRankIncompat; `hard` is always set). Until refbind
 //                 S3 the `[soft]` reasons below still paid a finite
-//                 penalty (`kSubRefBindInvalid` in overload.cpp) and the
+//                 penalty (`kSubRefBindInvalid` in overload_internal.h) and the
 //                 candidate stayed in the set.
 //   Unknown       not decidable on these inputs (`reason` says why);
 //                 `rank` is the ranker's historical answer, verbatim.
@@ -50,7 +50,7 @@ namespace refbind {
 
 // The argument expression's value category, as far as the caller can
 // PROVE it. Every `conversion_rank` caller states it (refbind S2): the
-// ranking entry points through overload.cpp's `arg_category` (`LValue`
+// ranking entry points through overload_conversions.cpp's `arg_category` (`LValue`
 // by the lvalue shape rule, `XValue` / `PRValue` only on a proof — a
 // literal, a call or cast to `T&&` or to a non-reference, a temporary
 // `P{}`, a built-in `&x`), the `is_convertible` reader from `From`, a
@@ -110,7 +110,7 @@ struct Result {
 
 // `arg_type` is the argument's type node as the ranker sees it (cv
 // still on it, possibly wrapped in one ReferenceType); `arg_cv` its
-// top-level cv bits (1 const, 2 volatile — overload.cpp's kCv*);
+// top-level cv bits (1 const, 2 volatile — overload_internal.h's kCv*);
 // `param_ref` a ReferenceType node (`punct_id` Amp / LogicalAnd — an
 // unstamped one reads as `&`, as lower_type.cpp does). `scope` is the
 // call site's scope, `param_scope` the candidate's; `allow_udc` is

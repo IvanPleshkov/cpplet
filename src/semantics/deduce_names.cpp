@@ -775,7 +775,7 @@ void qualify_constexpr_object(NodePtr& ty, const Declaration& d,
 
 // #1203 — see deduce.h. The ONE place that answers "what type does
 // this `decltype(expr)` denote", shared by the registry-key reduction
-// (instantiate.cpp) and the IR type lowerer (lower_type.cpp).
+// (instantiate_aliases.cpp) and the IR type lowerer (lower_type.cpp).
 // #2867 — see deduce.h.
 bool names_local_hidden_from(const Node& operand, SymbolTable& st,
                                  const Scope* scope, int depth) {

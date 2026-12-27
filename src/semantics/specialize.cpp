@@ -32,7 +32,7 @@
 const Scope* class_scope_of(const Declaration& cls);
 
 // #1030 — the instantiator's "this template argument was synthesised
-// from a parameter DEFAULT" predicate (instantiate.cpp; the live
+// from a parameter DEFAULT" predicate (instantiate_keys.cpp; the live
 // pointer-set OR the CB-201(a) node flag). Forward-declared rather
 // than included for the same reason as `class_scope_of` above, and
 // exactly as canonical_name.cpp declares it.
@@ -47,7 +47,7 @@ namespace {
 // pass runs AFTER the variable-template fold which is one of this
 // matcher's callers. Deducing `T = auto` from it would pick the `T&`
 // spec with a garbage mapping — strictly worse than the current
-// fall-through to the primary. Mirrors `instantiate.cpp`'s
+// fall-through to the primary. Mirrors `instantiate_aliases.cpp`'s
 // `spells_placeholder`, which guards the registry-key side of the
 // same reduction.
 // CPPLET_DBG_SFINAE=1 also traces this matcher: one line per
@@ -192,7 +192,7 @@ bool spells_auto_placeholder(const Node& t) {
 //
 // Deliberately narrow, and deliberately the SAME operand set that
 // `canonical::spell`'s DecltypeExpr leg (canonical_name.cpp) and
-// `instantiate.cpp`'s `try_reduce_decltype_arg` fallback already
+// `instantiate_aliases.cpp`'s `try_reduce_decltype_arg` fallback already
 // accept, so the registry KEY and this matcher reduce identically:
 //   * only a bare NameRef operand — a PARENTHESISED operand is typed
 //     by value category ([dcl.type.decltype]/1.2), which needs an
@@ -615,7 +615,7 @@ const Node* dependent_member_root(const Node& n,
 // this defaulted".
 //
 // HAZARD (from the #1030 review): that predicate's pointer-set half,
-// `default_filled_tids()`, is OVERLOADED — instantiate.cpp's
+// `default_filled_tids()`, is OVERLOADED — instantiate_keys.cpp's
 // `build_mapping` also inserts the PARENT TemplateId as its re-entry
 // marker, a different meaning from "this ARG was synthesised". This
 // leg asks the predicate on ARG nodes, so a trailing arg that is itself
@@ -694,7 +694,7 @@ NodePtr strip_default_filled_args(const Node& arg) {
 // defaults, so `D<long>` and `D<long, char>` are one type and a
 // pattern that spells every parameter must match either. The
 // instantiator performs that completion on a use site only when THAT
-// TemplateId is itself requested (instantiate.cpp `build_mapping`
+// TemplateId is itself requested (instantiate_keys.cpp `build_mapping`
 // appends the filled args in place); a TemplateId sitting inside the
 // argument list of the template being SELECTED is not requested yet,
 // so the matcher saw the written, short list and deduction missed on
@@ -1353,7 +1353,7 @@ bool try_match_spec_list(SymbolTable& st,
         }
         if (!target) return nullptr;
         // #2031 — an alias whose target is a `decltype` is answered in
-        // the ALIAS's own scope, by the one authority (deduce.cpp
+        // the ALIAS's own scope, by the one authority (deduce_decltype.cpp
         // `infer_decltype_type`). The key's hook asks it scope-lessly,
         // which cannot look an overload set up (`using R =
         // decltype(g(5));` with `S1 g(int); S2 g(S2);` inside `main`);
@@ -1454,7 +1454,7 @@ bool try_match_spec_list(SymbolTable& st,
     //
     // NOT a spelling change: this reduces AST NODES for structural
     // spec matching and touches neither `canonical::spell` (type
-    // identity) nor overload.cpp's `spell_tid_canonical` (scope-walk
+    // identity) nor overload_types.cpp's `spell_tid_canonical` (scope-walk
     // path components). It moves this matcher INTO agreement with the
     // registry key, which already reduces all three shapes — via
     // `canonical::spell`'s `eval_const_nttp` / `DecltypeExpr` /
@@ -1604,7 +1604,7 @@ bool try_match_spec_list(SymbolTable& st,
         last_hop_typed = true;
         // c6f4 (#1496 family 4) — FIRST the reduction the registry
         // KEY applies at every argument position (`alias_reduce_hook`,
-        // instantiate.cpp: an alias-template-id, a `decltype(expr)` of
+        // instantiate_keys.cpp: an alias-template-id, a `decltype(expr)` of
         // any non-dependent operand via #1203's `infer_decltype_type`,
         // a plain alias naming a class-template-id), THEN the older
         // one-hop legs below. With only those, `iterator_traits<
@@ -2833,7 +2833,7 @@ bool try_match_spec_list(SymbolTable& st,
         // `void` no matter WHAT `expr` is, so this one dependent
         // pattern names a known type without substituting anything.
         // The detection idiom writes exactly this shape
-        // (`HasGo<T, decltype(void(&T::go))>`), and deduce.cpp treats
+        // (`HasGo<T, decltype(void(&T::go))>`), and deduce_pattern.cpp treats
         // a dependent `decltype` as a non-deduced WILDCARD, so
         // without this row `HasGo<X, int>` matched the spec as
         // happily as `HasGo<X, void>`. Every other `decltype`
@@ -3032,7 +3032,7 @@ const Declaration* class_template_primary(const Node& head) {
 
 // w11-r2 — a matched specialisation's own non-type parameters carry
 // their declared types into its body ([temp.arg.nontype]/2), exactly as
-// the primary's do (`stamp_nttp_arguments`, instantiate.cpp): `N` of
+// the primary's do (`stamp_nttp_arguments`, instantiate_values.cpp): `N` of
 // `template<long N> struct P<N, int>` bound to `2147483647` is a `long`.
 static void stamp_spec_nttp_arguments(SpecMatch& m, const target::TargetInfo& ti) {
     const Node* td = m.spec ? m.spec->template_decl_node : nullptr;
@@ -4868,7 +4868,7 @@ SpecMatch select_specialization(SymbolTable& st,
     // T> U<T*>`. Without it neither dominated and the pick fell to the
     // PRIMARY. The constraints are compared under each candidate's own
     // deduced bindings, exactly as the function-template ranker's tier 5
-    // does (overload.cpp): both sides then name the same use-site
+    // does (overload_candidates.cpp): both sides then name the same use-site
     // arguments, and an unconstrained side is the trivially-true form,
     // so "constrained beats unconstrained" needs no special case.
     std::vector<AssociatedConstraints> constraint_cache(matches.size());

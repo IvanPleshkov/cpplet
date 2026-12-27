@@ -25,7 +25,7 @@ namespace semantics {
 // pin on the CallExpr and `infer_type` has nothing to answer from
 // ([dcl.type.decltype]/1). Shared since #1203 by the two consumers
 // that type a `decltype` operand: the intrinsic-argument fold here and
-// `try_reduce_decltype_arg` (instantiate.cpp), which spells the
+// `try_reduce_decltype_arg` (instantiate_aliases.cpp), which spells the
 // registry KEY. They must agree — a key the reduction cannot spell
 // degrades to a BARE `<expr>` shared by every unspellable argument.
 //
@@ -38,7 +38,7 @@ const Node* unique_callee_return_type(const Node& callee,
 // #2031 — the declared return type of the call `call` (a CallExpr whose
 // callee is a name) in an UNEVALUATED operand: `unique_callee_return_type`
 // for a single function, otherwise the overload set ranked by the one
-// ranker (`pick_unevaluated_call`, overload.cpp) with the call's own
+// ranker (`pick_unevaluated_call`, overload_selection.cpp) with the call's own
 // arguments (a template winner's return type substituted with its
 // deduced bindings). Null when no single best candidate answers.
 NodePtr call_expr_return_type(const Node& call,
@@ -128,7 +128,7 @@ NodePtr try_fold_intrinsic_call(const Node& call_expr, SymbolTable& st,
                                   Scope* enclosing_scope = nullptr);
 
 // The integer kind a TYPE spelling denotes — through cv, pinned
-// aliases, alias templates and `decltype` (deduce.cpp
+// aliases, alias templates and `decltype` (deduce_decltype.cpp
 // `infer_decltype_type`, the one authority) — or nullopt when it is not
 // (yet) an integral type. `scope` is where the spelling is looked up.
 std::optional<target::IntKind> resolved_int_kind(const Node& type,
@@ -207,7 +207,7 @@ struct ImplicitAssignmentSignatures {
 };
 ImplicitAssignmentSignatures implicit_assignment_signatures(const Declaration* cls, SymbolTable& st);
 
-// [class.copy.assign]/2,4,7 for `__is_assignable` (overload.cpp
+// [class.copy.assign]/2,4,7 for `__is_assignable` (overload_constructors.cpp
 // `probe_assign`), from the same subobject analysis as the two above:
 // bases, class-type members (through arrays), const / reference
 // members, access to a subobject's operator, the user-declared special
@@ -251,7 +251,7 @@ struct AssignmentOperatorFacts {
 };
 AssignmentOperatorFacts assignment_operator_facts(const Declaration* cls, SymbolTable& st);
 
-// [class.copy.ctor]/6,8,10 for `__is_constructible` (overload.cpp
+// [class.copy.ctor]/6,8,10 for `__is_constructible` (overload_constructors.cpp
 // `probe_construct`), the constructor twin of the facts above and from
 // the same subobject analysis: which implicit copy / move constructors
 // the class declares, and which of them — and of its user-declared

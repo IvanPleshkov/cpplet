@@ -5756,7 +5756,7 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
 // `cv T a[]`) is a `cv T*`, a function type `R f(A)` a pointer to it,
 // anything else itself. The type of the parameter's frame copy
 // ([dcl.fct.def.coroutine]/13 copies the PARAMETER, which is a pointer).
-// Mirrors deduce.cpp's adjustment of a deduced function type.
+// Mirrors deduce_types.cpp's adjustment of a deduced function type.
 NodePtr adjusted_param_type(const Node& type) {
     const Node* t = &type;
     std::vector<KeywordId> array_cv;
@@ -6325,7 +6325,7 @@ Declaration* synth_instance_member_frame(SymbolTable& st, Node& fd,
     // any class, for a member defined out of line (`Gen O::f() { … }`),
     // which `synth_walk` never saw inside the class.
     // Or the closure of a lambda in a template instance, which
-    // instantiation made after scopes were built (instantiate.cpp
+    // instantiation made after scopes were built (instantiate_closures.cpp
     // `synthesize_for_lambda`).
     // #1419 — or the instance of a member function TEMPLATE (`P::mt<int>`,
     // a generic lambda's `operator()<int>`): the registry holds it, not the
@@ -7135,7 +7135,7 @@ void lower_class_instance_member_coroutines(SymbolTable& st, Diagnostics& diag) 
         // in it (`O<int>::I::g`) — and the call operator of a closure
         // instantiation made for a lambda in the instance, a class
         // template's or a function template's: such a closure is
-        // appended to the instance's tree (instantiate.cpp
+        // appended to the instance's tree (instantiate_closures.cpp
         // `synthesize_for_lambda`), after scopes were built, so
         // `synth_walk` never saw it.
         std::vector<Node*> members;

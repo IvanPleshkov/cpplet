@@ -1139,7 +1139,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // materialised).
         // NOTE: deliberately ignores the cached `is_dependent` flag —
         // substituted instance trees inherit it verbatim from the
-        // dependent primary (see instantiate.cpp's fully-concrete
+        // dependent primary (see instantiate_keys.cpp's fully-concrete
         // helper); concreteness is re-derived from live
         // `resolved_decl` pins instead. TID HEADS are exempt from
         // the resolution requirement (an intrinsic rewrite like
@@ -1462,7 +1462,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // (`using BA = B; f(const BA&)` from a `D : B`): `resolve_class_
         // decl` answers with the alias's Declaration, which derives from
         // nothing, and the pair read Incompat. The alias-peeling reader
-        // (deduce.cpp `class_decl_for_type`) names the class itself.
+        // (deduce_types.cpp `class_decl_for_type`) names the class itself.
         {
             auto as_class = [&](const Declaration* d, const Node& t,
                                 const Scope* s) -> const Declaration* {
@@ -1627,7 +1627,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             // so a head whose spelling isn't visible unqualified at
             // that scope resolves to nothing even when the resolver
             // already pinned it. The canonical producer of such a head
-            // is `infer_type`'s braced-init-list case (deduce.cpp): it
+            // is `infer_type`'s braced-init-list case (deduce_expressions.cpp): it
             // SYNTHESIZES `initializer_list<E>` with a bare NameRef
             // head and pins it to `std::initializer_list` precisely so
             // consumers don't have to see the name unqualified (#495).

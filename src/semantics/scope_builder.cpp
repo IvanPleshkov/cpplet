@@ -2448,7 +2448,7 @@ const Node* trailing_requires_clause_of(const Node& wrapped);
 // #2150 r3 — a function declarator whose name is QUALIFIED binds to no
 // Declaration of its own; record it by its leaf name so the defaults it
 // adds ([dcl.fct.default]/4,6) are not invisible to a proof that reads
-// the redeclarations (overload.cpp `merged_param_count_min`).
+// the redeclarations (overload_proofs.cpp `merged_param_count_min`).
 void note_qualified_function_declarator(SymbolTable& st, const Node& fd,
                                         Scope* parent) {
     const Node* const name = ast_helpers::child_at(fd, fd.kind == NodeKind::CtorDef ? 0 : 1);
@@ -2744,9 +2744,9 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
 // no bases of its own. `decl->bases` then holds a node the base graph
 // cannot walk THROUGH: `collect_from_bases` (lookup.cpp) found no
 // inherited member and `try_member_operator`'s `collect_member_fns`
-// (overload.cpp) no inherited operator, so `va.at(1)` / `va[1]` pinned
+// (overload_operators.cpp) no inherited operator, so `va.at(1)` / `va[1]` pinned
 // NO Declaration at all — and with `expr.resolved_decl` null, the
-// CB-72 / #1283-gap-4d return-type mapping in deduce.cpp
+// CB-72 / #1283-gap-4d return-type mapping in deduce_members.cpp
 // (`substitute_member_ret`) was never even called. `auto& av = va[1];`
 // stayed undeduced and lowered to a half-typed `(Reference ?)`, which
 // happened to carry the reference BIT and therefore still ran — until
@@ -4897,7 +4897,7 @@ void register_specialization_body(SymbolTable& st, const Node& wrapped,
         // Specialisation class scopes need `owning_decl` set too so
         // round-trip Scope ↔ Declaration is uniform with the primary
         // template's class scope. Member-template canonicalisation
-        // (see `materialize_one` in instantiate.cpp) uses this back-
+        // (see `materialize_one` in instantiate_materialize.cpp) uses this back-
         // pointer to derive the enclosing-class prefix for member-
         // template instances (`A<void>::operator()<int, int>` vs.
         // `B<void>::operator()<int, int>`).

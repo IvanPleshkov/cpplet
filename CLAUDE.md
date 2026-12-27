@@ -1,6 +1,6 @@
 # cpplet — agent guide
 
-Self-hosting C++ compiler (~388K lines of C++17 in src/, own std/ headers).
+Self-hosting C++ compiler (~392K lines of C++17 in src/, own std/ headers).
 Reality check: programs run in a CPS **interpreter** (`--execute`). A second
 backend generates **C** (#303, docs/design/codegen.md;
 `--execute --backend=c`), with real OS threads. WASM codegen does not
@@ -368,7 +368,7 @@ since #1201: it is a loud internal-invariant error, not a trace line,
 because every request site now asks `request_key_is_dependent` first —
 the #1036 no-op mapping `T -> T`, whose "instance" is the primary
 itself, is what the surviving line reports)
-(instantiate.cpp), plus one
+(instantiate_materialize.cpp), plus one
 `[inst-add] depth=N key=<key>` line per registry add (InstanceRegistry::add)
 — the go-to trace for a DECOY instance keyed through an unresolved alias
 (`vector<NodePtr, allocator<NodePtr>>` next to the engine-spelled key,
@@ -378,7 +378,7 @@ by default because the golden protocol asserts on combined stdout+stderr),
 registry lookup ladder ends WITHOUT an instance, re-spell the same node
 under every other contract in the tree — engine `canonical::spell` ±the
 CB-212 hook, overload_types.cpp's scope-walk `spell_tid_canonical` at both
-`allow_ns_prefix` values plus its fill-defaults retry, deduce.cpp's
+`allow_ns_prefix` values plus its fill-defaults retry, deduce_types.cpp's
 as-registered `spell_as_registered` — and print each with `HIT`/`miss`
 plus the registered keys sharing that head; a `>>> DRIFT` line names the
 speller that would have hit, which is the answer #989/#1024/#1027/#1040/
@@ -394,7 +394,7 @@ name in a key, #1228 refused the last `<expr>` decoy, #1241 merged the
 `CPPLET_PARSER_STATS=1` (rule firing stats), `CPPLET_SKEL_TRACE=1` (skeleton
 pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing) ·
 `CPPLET_DBG_PEEL=1` (alias-peel trace: every peel_alias_by_name hop plus
-each resolve_class_decl_for_type key/structural verdict, deduce.cpp — the
+each resolve_class_decl_for_type key/structural verdict, deduce_types.cpp — the
 go-to tool when a deduction bottoms out in an alias chain, #729) ·
 `CPPLET_DBG_PICK=1` (member-call re-pick trace: one block per
 `repick_method_by_score` call with each arg's AST kind / value
@@ -470,7 +470,7 @@ never an argv flag (#901); docs/design/consolidation.md §5 C6).
 | lex phases 1–7 | src/lexer/, src/preprocessor/ | the 5 token dump flags |
 | parse (rule-rewriting fixpoint) | src/parser/ (driver.cpp, skeleton.cpp, rules/*.cpp — 1 file per grammar rule, priority = registration order in spike_rules.cpp) | --dump-ast |
 | scopes/lookup | src/semantics/scope_builder.cpp, lookup.cpp | --dump-symbols |
-| resolve/overloads/templates | overload.cpp (the walk) + overload_*.cpp (one subject each, docs/maps/resolve.md), deduce.cpp, instantiate.cpp, constraint.cpp, apply_ctad.cpp, fold_variable_templates.cpp | --dump-resolved-ast, --dump-instantiations |
+| resolve/overloads/templates | overload.cpp (the walk) + overload_*.cpp, deduce.cpp (template arguments) + deduce_*.cpp, instantiate.cpp (the passes) + instantiate_*.cpp (one subject each, docs/maps/resolve.md), constraint.cpp, apply_ctad.cpp, fold_variable_templates.cpp | --dump-resolved-ast, --dump-instantiations |
 | coroutines/lambdas desugar | lower_coroutines.cpp, lower_lambdas.cpp, bind_capture_types.cpp | (resolved-ast) |
 | AST → Tree IR | src/ir/ (Lowerer class spread over 9 files; lower_internal.h documents phase order A/B/C in `lower()`) | --dump-tree-ir |
 | run | src/backends/cps_interp/ | --execute |
@@ -520,7 +520,7 @@ docs/pipeline-inventory.md.
   spell(node, Contract, out, Pos)`, canonical_name.cpp; #1049 A1/A2/A3
   — THREE contracts now, all one engine).
   `registry_key()` spells TYPE IDENTITY (peels ANY non-dependent alias;
-  instantiate.cpp, lookup.cpp, lower_type.cpp, resolver.cpp);
+  instantiate_*.cpp, lookup.cpp, lower_type.cpp, resolver.cpp);
   `scope_walk_path()` spells SCOPE-WALK PATH COMPONENTS (overload_types.cpp's
   `spell_tid_canonical` is a wrapper mapping its two flags onto `Pos`)
   and differs in exactly one datum, `Alias::PeelNamespaceScope`: a
@@ -528,7 +528,7 @@ docs/pipeline-inventory.md.
   alias name (cb105 — spelling the walk with `registry_key()` regressed
   it, a09d620). `as_registered()` spells INSTANCE KEYS AS FILED
   (`Alias::PeelNone` — #405: alias names included, and #946: no
-  enclosing-class prefix on an alias; deduce.cpp's
+  enclosing-class prefix on an alias; deduce_types.cpp's
   `spell_instance_key` is a six-line wrapper on it since A3, plus
   `Contract::Path` for the leaf-vs-full-path shape the registry used
   and `Defaults::Strip` for the default-filled args). There is no
@@ -579,7 +579,7 @@ docs/pipeline-inventory.md.
   semantics-side holdouts — `scope_builder.cpp`
   `wrap_per_binding_type`, which now carries the binding's own
   `&`/`&&`, `lower_lambdas.cpp` and `bind_capture_types.cpp`, where a
-  by-ref capture is `Amp`, and `instantiate.cpp`'s
+  by-ref capture is `Amp`, and `resolve_auto.cpp`'s
   [dcl.type.decltype]/4 builder, which MEANS `T&`). What KEEPS it that
   way is the canonical speller: its `ReferenceType` arm spells `&&`
   for `LogicalAnd`, `&` for `Amp`, and REFUSES an unstamped node
@@ -635,15 +635,17 @@ inventories live under docs/design/consolidation/.
 model, file layout, rule registration/priority, every trace knob, how to
 add a rule; docs/maps/parser.md stays the deep reference.
 Files >2000 lines — never read whole, use Grep/offsets, or send a subagent.
-Over 5000: deduce.cpp 17476 · instantiate.cpp 16334 · cps_interp.cpp 11737 ·
-lower_collect.cpp 11491 · lower_class_init.cpp 11450 · fold_constants.cpp
-10194 · fold_variable_templates.cpp 10070 · lower_internal.h 9414 ·
-lower_call.cpp 8907 · lower_stmt.cpp 8602 · lower_coroutines.cpp 8343 ·
-scope_builder.cpp 8266 · intrinsics.cpp 8183 · constraint.cpp 6387 ·
+Over 5000: cps_interp.cpp 11740 · lower_collect.cpp 11495 ·
+lower_class_init.cpp 11463 · fold_constants.cpp 10272 ·
+fold_variable_templates.cpp 10124 · lower_internal.h 9440 · lower_call.cpp
+8921 · lower_stmt.cpp 8602 · lower_coroutines.cpp 8343 · scope_builder.cpp
+8311 · intrinsics.cpp 8185 · constraint.cpp 6606 ·
 named_character_table_data.cpp 6302 · lower_expr.cpp 6170 ·
-lower_operators.cpp 5675 · specialize.cpp 5495 · callable_select.cpp 5387 ·
-lower_byval.cpp 5327. Another 28 have 2000 to 5000 lines, among them 11 of
-the overload resolver (table in docs/maps/resolve.md).
+lower_operators.cpp 5689 · specialize.cpp 5523 · deduce_expressions.cpp
+5479 · callable_select.cpp 5401 · lower_byval.cpp 5327. Another 34 have 2000
+to 5000 lines, among them 11 of the overload resolver, 2 of type inference
+and deduction and 4 of the instantiation engine (tables in
+docs/maps/resolve.md).
 Module header docs (.h) are frequently **stale or wrong** (overload.h,
 constraint.h, apply_ctad.h, lower_coroutines.h) — trust code and
 docs/audit-2026-07-06.md over headers.

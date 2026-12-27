@@ -20,7 +20,7 @@ namespace {
 // the sites that turn a name into a `LookupRequest` re-root it at the
 // global scope through `apply_global_qualifier` (lookup.h) — the
 // resolver's NameRef and QualifiedName arms, `resolve_callee`
-// (overload.cpp, which also withholds ADL: [basic.lookup.argdep]/1
+// (overload_calls.cpp, which also withholds ADL: [basic.lookup.argdep]/1
 // excludes qualified names) and lowering's bare-name fallback
 // (bind_callsites.cpp). `bind_capture_types.cpp`'s two closure-body
 // rewriters read the same flag to leave a `::name` alone instead of

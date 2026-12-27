@@ -21,7 +21,7 @@ namespace deduce_internal {
 // from, lowering to `Placeholder "call target unresolved"`. The bare
 // `v[i]` form dodged all of it because a NameRef arg ranks by name
 // equality against the parameter without ever entering the ladder.
-// `conversion_rank`'s own alias peel (overload.cpp
+// `conversion_rank`'s own alias peel (overload_types.cpp
 // `alias_target_type`) already answers `unsigned long` for this
 // shape; this is the same verdict on the inference side.
 void peel_arith_operand_type(NodePtr& t, const Node& loc_src, const target::TargetInfo& ti) {

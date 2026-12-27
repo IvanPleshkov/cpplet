@@ -514,7 +514,7 @@ static const Node* member_ptr_alias_target(const Node& name,
     const Node& decl = *d->ast_node;
     // `using X = Y;` keeps the target in children[1] (after the
     // name); `typedef Y X;` in children[0] — same split
-    // `unwrap_alias_step` (deduce.cpp) uses.
+    // `unwrap_alias_step` (deduce_types.cpp) uses.
     if (decl.kind == NodeKind::UsingAliasDecl && decl.children.size() >= 2) {
         return decl.children[1].get();
     }

@@ -4403,9 +4403,9 @@ only the register model T7e removes). The deletion, by commit:
   member `W`, so in `[*this]() mutable` of a const member `pick(this)`
   chose `pick(W*)` (silent, g++ 2), and the per-instance closure of a
   class template's member was wrong the same way (also non-mutable).
-  `star_this_capture_type` (deduce.cpp) now types the field `const W`
+  `star_this_capture_type` (deduce_members.cpp) now types the field `const W`
   there, called by both field builders (bind_capture_types for the
-  primary closure, instantiate.cpp for a per-instance one), and every
+  primary closure, instantiate_closures.cpp for a per-instance one), and every
   reader takes the cv from the field: infer_type's `[*this]` arm (the
   `already_const` path), `expr_object_cv` through `this->__this`, and the
   lowering's `ast_pointer_deref_const` `[*this]` arm, which read only the

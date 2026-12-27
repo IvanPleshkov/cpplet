@@ -492,7 +492,7 @@ void dump_function(std::ostream& out, const Function& f, int indent,
     // #854 — unless the name already carries that prefix. A member
     // function TEMPLATE of a NON-template class registers its
     // instance under the class-qualified canonical
-    // (`Sink::take<Wrap<int*>>`, instantiate.cpp's member-template
+    // (`Sink::take<Wrap<int*>>`, instantiate_materialize.cpp's member-template
     // canonicalisation; the member-of-class-TEMPLATE path avoids it
     // by registering the bare canonical instead), so prepending here
     // printed `Sink::Sink::take<…>` — a spelling that reads like a

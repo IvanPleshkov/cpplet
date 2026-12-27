@@ -6,7 +6,7 @@
 #include "semantics/overload_internal.h"
 
 // Hoisted out of this file's anonymous namespace by #1495: the
-// conditional-operator arm of `infer_type` (deduce.cpp) asks the
+// conditional-operator arm of `infer_type` (deduce_expressions.cpp) asks the
 // SAME question — "are these two spellings one type?" — and one
 // question gets one predicate (#1052). Declared in overload.h.
 // #1385 — the SAME type reaching the ranker under two structurally
@@ -1754,7 +1754,7 @@ const Declaration* resolve_qname_member(const Node& qname,
         // peels, `*it` stays typed `iterator_traits<…>::reference`,
         // every overload set taking it ranks the argument
         // incompatible, and `auto& bg = *ns[*it];` lowered half-typed.
-        // `resolve_class_decl_for_type` (deduce.cpp) and the CB-135
+        // `resolve_class_decl_for_type` (deduce_types.cpp) and the CB-135
         // outer-class walk already retry with the defaults completed;
         // `scope_walk_fill()` keys the head bare, which is exactly how
         // `take_instance`'s bucket is filed (the #535 case included).
@@ -1825,7 +1825,7 @@ const Node* size_t_builtin_node(const target::TargetInfo& ti) {
 }  // namespace
 
 // Synthesise the `BuiltinType(Nullptr)` sentinel `infer_type` gives a
-// `nullptr` argument (deduce.cpp's NullPtrLit case), so the peel chain
+// `nullptr` argument (deduce_expressions.cpp's NullPtrLit case), so the peel chain
 // can terminate at `decltype(nullptr)` — the canonical
 // `std::nullptr_t` alias ([lex.nullptr]). Same static-lifetime
 // rationale as `size_t_builtin_node`.
@@ -2501,7 +2501,7 @@ const Declaration* enum_decl_of_type_node(const Node* probe,
 
 // #731 — expose the registry-key RETRY speller (defaults completed
 // recursively from the head template's params) to `infer_type`'s
-// MemberAccess receiver lookup in deduce.cpp. A receiver whose
+// MemberAccess receiver lookup in deduce_expressions.cpp. A receiver whose
 // declared type omits defaulted args (`vector<unique_ptr<Leaf>>`)
 // can only reach its instance (`vector<unique_ptr<Leaf,
 // default_delete<Leaf>>, allocator<...>>`) through this spelling —

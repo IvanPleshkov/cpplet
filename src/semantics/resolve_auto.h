@@ -19,7 +19,7 @@ class InstanceRegistry;
 // The ONE authority for that rule (#1203). Three consumers share it:
 // `decltype(auto)`'s two deduction legs (resolve_auto.cpp) and the
 // registry-KEY reduction of a `decltype(expr)` template argument
-// (`try_reduce_decltype_arg`, instantiate.cpp). They must not
+// (`try_reduce_decltype_arg`, instantiate_aliases.cpp). They must not
 // disagree: the key a use site spells and the type the declaration
 // denotes have to be the same type, or two `decltype` arguments over
 // DIFFERENT types collapse onto one instance body.
@@ -111,7 +111,7 @@ NodePtr expose_reference_alias(NodePtr inferred, SymbolTable& st,
 // `template <int N>`'s `N` is a prvalue, [temp.param]/8) — so the
 // written `&&` stands. The ONE answer for the variable leg
 // (`resolve_var_decl`), the return leg (`deduce_return_type`, #994)
-// and the early reader (deduce.cpp `infer_through_auto_init`) — #1052.
+// and the early reader (deduce_names.cpp `infer_through_auto_init`) — #1052.
 bool forwarding_auto_deduces_lvalue_ref(const Node& pattern,
                                         const Node* inferred,
                                         const Node& init,

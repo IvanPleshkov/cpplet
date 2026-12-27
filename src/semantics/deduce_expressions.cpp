@@ -28,7 +28,7 @@ thread_local const Node* t_operator_member_call = nullptr;
 
 // #2076 — the out-slot `member_access_field_decl` hands the MemberAccess
 // arm of `infer_type` for ONE access: the arm writes the DATA MEMBER its
-// class lookup found, so the receiver readers of overload.cpp
+// class lookup found, so the receiver readers of overload_calls.cpp
 // (`expr_object_cv`, `receiver_value_category`) learn the cv / reference
 // / `mutable` facts of an access whose member NameRef the resolver never
 // pinned (`n.children` — a data member is not a call, nothing pins it)
@@ -345,7 +345,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
     // A literal carrying a `ud_suffix` IS a call to the matching
     // literal operator ([lex.ext]/2), so its value type is that
     // operator's RETURN type, not the constant's own. `resolve_udl`
-    // (overload.cpp) pins the operator on the literal node. Without
+    // (overload_operators.cpp) pins the operator on the literal node. Without
     // this, `13d` reported `int`, `resolve_operator` found no class
     // `operator==` for `day{13} == 13d`, and the comparison silently
     // fell back to a builtin `==` between a struct and an int (#498).
@@ -501,7 +501,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             //
             // The verdict matches what every other layer already
             // gives this shape: `peel_arith_operand_type` above,
-            // overload.cpp's `alias_target_type`, lower_type.cpp's
+            // overload_types.cpp's `alias_target_type`, lower_type.cpp's
             // `decltype(sizeof …)` leg and specialize.cpp all answer
             // `unsigned long`.
             return make_size_t_builtin(expr, st.target_info());
@@ -551,7 +551,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             if (NodePtr vt = variable_template_specialization_type(expr, st, scope, registry))
                 return vt;
             // w73 — a template-id pinned to a FUNCTION template
-            // specialisation (overload.cpp `pin_single_specialization`
+            // specialisation (overload_candidates.cpp `pin_single_specialization`
             // / `select_function_by_target`, [temp.arg.explicit]/4 and
             // [over.over]) is an lvalue of that function's type, not a
             // type-id.
@@ -691,7 +691,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             const Declaration* d = lookup_name_decl(expr, st, scope);
             // #1203 — `lookup_name_decl` needs a live scope handle, and
             // several callers run SCOPE-LESS: `try_reduce_decltype_arg`
-            // (instantiate.cpp) spells a registry key with `scope ==
+            // (instantiate_aliases.cpp) spells a registry key with `scope ==
             // nullptr`, and the IR lowerer walks off-tree instance
             // bodies the same way. Those callers each grew their OWN
             // one-shot fallback to the `resolved_decl` that
@@ -2164,7 +2164,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // call is the callee's return type, and answering it is
             // this function's job, from the same candidate set and the
             // same picker the resolver uses —
-            // `call_operator_for_object_call` (overload.cpp) is the
+            // `call_operator_for_object_call` (overload_selection.cpp) is the
             // resolver's own collector + `pick_best`, and a template
             // winner answers only through the instance ALREADY filed
             // for its key (never materialised here, #854). Option 2
@@ -3357,7 +3357,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // initialises and every later use of `body` — came back
             // UNTYPED. `try_reduce_alias_template_id` is the same
             // reduction the registry key and `lower_type` already run
-            // (instantiate.cpp), bounded at 8 hops; re-peel afterwards
+            // (instantiate_aliases.cpp), bounded at 8 hops; re-peel afterwards
             // because the alias target may itself be a reference /
             // cv-qualified / another alias.
             reduce_arith_operand_aliases(t, st, expr);
@@ -3456,7 +3456,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // so the `auto` call result reached the lowerer untyped
             // (`const TypeKind lk = peeled_kind(...)`,
             // lower_operators.cpp:1340 — #1495's census sites).
-            // `same_canonical_type` (overload.cpp, #1385) is the one
+            // `same_canonical_type` (overload_types.cpp, #1385) is the one
             // predicate for "two spellings, one type": it asks the
             // canonical registry-key speller, which qualifies through
             // the pin and peels aliases at any depth, and refuses the
@@ -3607,7 +3607,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             // `operator<<` without this — the conditional had no type,
             // so it was lowered as a BUILT-IN shift of the stream.
             // The ONE question asked both ways is `user_conversion_exists`
-            // (overload.cpp, the #1939 `is_convertible` leg): a
+            // (overload_selection.cpp, the #1939 `is_convertible` leg): a
             // non-explicit converting constructor of the class for the
             // scalar source, or the one best non-explicit conversion
             // function of the class whose result standard-converts to
@@ -4471,7 +4471,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // CB-203 / CB-205: spell with default-filled args
                 // stripped. The top-level TemplateId's head is emitted
                 // BARE (leaf only) so the result matches the
-                // `inst->name` form produced by instantiate.cpp's
+                // `inst->name` form produced by instantiate_keys.cpp's
                 // `spell_canonical` — which writes the primary's bare
                 // name followed by spell()'d args. Nested QualifiedName
                 // ARG paths are emitted in FULL so they line up with
@@ -4564,7 +4564,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             }
             // Last key shape: BARE head + FULL-path args, with the
             // default-filled args KEPT. That is exactly the form
-            // instantiate.cpp registers a class instance under (its
+            // instantiate_keys.cpp registers a class instance under (its
             // `spell_canonical` writes the primary's bare name then
             // canonical_name.cpp's `spell` for every arg, defaults
             // included) — and it is the one combination none of the
@@ -4613,7 +4613,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             }
             // #731 — final attempt: the registration key with default
             // args COMPLETED recursively from the head template's
-            // params (overload.cpp's CB-135 receiver-retry speller).
+            // params (overload_types.cpp's CB-135 receiver-retry speller).
             // A receiver written `vector<unique_ptr<Leaf>>` registers
             // as `vector<unique_ptr<Leaf, default_delete<Leaf>>,
             // allocator<...>>` — no as-written spelling above can

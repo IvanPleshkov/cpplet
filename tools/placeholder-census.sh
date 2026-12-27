@@ -18,7 +18,7 @@
 # #1179 — the SPLIT is the point. `--dump-tree-ir` stamps ` dependent-key`
 # on the header of every Function whose instance's registry KEY still
 # contains a dependent argument (`Instance::key_is_dependent`, decided once
-# at instantiate.cpp's `materialize_one`). Those bodies are decoys clang
+# at instantiate_materialize.cpp's `materialize_one`). Those bodies are decoys clang
 # never instantiates — `reverse_iterator<iterator>`, `begin<C>`,
 # `__begin_fn::operator()<R&>` (#991 #1066 #1067 #992) — and they carry the
 # bulk of the sites. Reading the total alone hides a REAL regression inside

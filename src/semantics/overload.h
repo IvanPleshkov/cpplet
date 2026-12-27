@@ -182,7 +182,7 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
 // shape (NameRef / QualifiedName / TemplateId; wrappers reach it
 // peeled) through the canonical registry-key speller, the one engine
 // whose contract is "two equivalent spellings produce identical
-// output". Strictly narrower than `types_equal` (deduce.cpp), which is
+// output". Strictly narrower than `types_equal` (deduce_types.cpp), which is
 // structural and reads neither the pin nor an alias: a bare `K` written
 // inside `namespace ir` and the `ir::K` the same entity is spelled as
 // elsewhere are ONE type here and two there. Hoisted to this header by
@@ -349,7 +349,7 @@ const Declaration* call_operator_for_object_expression(
 // template parameter takes a template's name, a type parameter a type,
 // a value parameter a value. The function-template picker
 // (`rank_template_candidate`) and the request scanner's choice among a
-// name's overloaded arms (instantiate.cpp `scan_for_requests`) both ask
+// name's overloaded arms (instantiate_requests.cpp `scan_for_requests`) both ask
 // it, so the scanner files no instance of an arm the picker rejects.
 // `injected` says whether a class template's name may be the
 // injected-class-name at the use site (a type there, [temp.local]/1):
@@ -403,7 +403,7 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
 // same-name set, ranked as `resolve_member_call` ranks it.
 // `min_candidates` (w118 r4): below it the pick is empty; 1 ranks even a
 // lone member, so a NON-VIABLE one is no pick (the operator arm of
-// deduce.cpp, where a lone member answered regardless turned an
+// deduce_operators.cpp, where a lone member answered regardless turned an
 // expression-SFINAE default silent).
 UnevaluatedPick pick_unevaluated_among(
         const std::vector<Declaration*>& hit, const Node& member_access,
@@ -1104,7 +1104,7 @@ bool can_assign_type(const Node& target_type,
                      bool* undecided = nullptr);
 
 // #731 — registry-key speller for MemberAccess receiver lookups in
-// deduce.cpp: spells `receiver_tid` completing missing trailing args
+// deduce_expressions.cpp: spells `receiver_tid` completing missing trailing args
 // from the head template's parameter defaults, recursively — the
 // form the instantiator registers instances under. Only consulted
 // after the as-written spellings missed.
@@ -1186,7 +1186,7 @@ bool function_template_signature_prunes(const Node& template_decl,
 // Punctuator -> operator-function name (`PlusPlus` -> "operator++");
 // empty for a punctuator that names no overloadable operator. The ONE
 // spelling the operator resolver uses (overload_operators.cpp); w118 r4 (#2136)
-// shares it with deduce.cpp's unevaluated operator arm.
+// shares it with deduce_operators.cpp's unevaluated operator arm.
 enum class PunctuatorId;
 std::string_view op_name_for_punct(PunctuatorId p);
 

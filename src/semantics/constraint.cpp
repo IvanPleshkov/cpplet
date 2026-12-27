@@ -76,7 +76,7 @@ using semantics::canonical_class_decl;
 // classes may inherit the probed name — "not found directly" is not
 // "provably absent" there, and the one-sided oracle must pass, not
 // reject. Shared by the four member-existence probes below.
-}  // namespace  (#742: the two probes below are shared with overload.cpp)
+}  // namespace  (#742: the two probes below are shared with overload_signature.cpp)
 bool bases_may_hide_member(const Scope* member_scope) {
     return member_scope
         && member_scope->kind == ScopeKind::Class
@@ -547,7 +547,7 @@ const Scope* this_typing_scope(const Node& args, const Scope* scope) {
 // (`is_constructible_v<T, Args...>`) fails to fold at all and falls
 // through to `evaluate_constraint`'s fail-open "satisfied" default.
 // Head/pack/tail positions follow the layout `build_mapping`
-// (instantiate.cpp) already uses for class templates. Binding an
+// (instantiate_keys.cpp) already uses for class templates. Binding an
 // EMPTY pack is meaningful too — that is what expands `A...` to zero
 // arguments for `constructible_from<T>`.
 //
@@ -2841,7 +2841,7 @@ ConstraintResult eval_requires_expr(const Node& re,
         // #2150 — a QUALIFIED call by name whose whole candidate set is
         // provably not viable is ill-formed, not "untyped": the one
         // decided answer of the overload ranker
-        // (`call_provably_has_no_viable_candidate`, overload.cpp).
+        // (`call_provably_has_no_viable_candidate`, overload_proofs.cpp).
         // #2790 — an UNQUALIFIED call too, its ordinary lookup run from
         // the requirement's definition scope (null for a synthetic
         // requirement: then qualified calls only), and a call through

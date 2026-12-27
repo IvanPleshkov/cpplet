@@ -47,7 +47,7 @@ void name_unnamed_parameter_packs(SymbolTable& st, Node& root);
 void unconstrain_declared_placeholders(Node& root);
 
 // The pass's step for ONE declaration, for a function built after the
-// pass ran: instantiate.cpp's per-instance closure (`synthesize_for_
+// pass ran: instantiate_closures.cpp's per-instance closure (`synthesize_for_
 // lambda`) copies a generic lambda's `auto` parameters out of the
 // instance and must give its `operator()` the member-template shape the
 // primary closure got from this pass. `decl` holds a FuncDef / FuncDecl

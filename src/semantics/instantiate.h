@@ -83,7 +83,7 @@ struct Instance {
     bool scan_done = false;
     // #3158 — the scan above filed no request for the pointee of a
     // self-specialisation member pointer (`kPointeeDeferDepth`,
-    // instantiate.cpp): a later request for this instance from a
+    // instantiate_internal.h): a later request for this instance from a
     // shallower depth scans it again, in full.
     bool scan_deferred_pointees = false;
     // The scan above met a template-id whose argument depends on the type of a local
@@ -167,7 +167,7 @@ public:
     // walked the WHOLE root. Valid for `root` with the root's
     // namespace-scope SHAPE it was built at (`decls`: declarations in the
     // root and every namespace body, `template_decls`: the TemplateDecls
-    // among them — instantiate.cpp `root_template_shape`); `set_root_ast`
+    // among them — instantiate_requests.cpp `root_template_shape`); `set_root_ast`
     // — i.e. every `instantiate_all` — drops it, and a shape change
     // rebuilds it.
     struct RootTemplateIndex {
@@ -179,7 +179,7 @@ public:
     RootTemplateIndex& root_templates() { return root_templates_; }
 
     // #2141 — a batch request whose key would spell a block-scope alias
-    // of a `decltype` the inference cannot answer yet (instantiate.cpp
+    // of a `decltype` the inference cannot answer yet (instantiate_aliases.cpp
     // `local_decltype_alias_state`): keying it then would file the
     // alias's literal NAME — one decoy SHARED by every instance whose
     // body declares an alias of that name. It is kept here instead and
@@ -268,7 +268,7 @@ private:
 // template TemplateIds in template-arg positions. Use this hook
 // with `canonical::spell(node, out, hook)` to produce the same
 // canonical key as the instantiator's registration path
-// (`spell_canonical` in instantiate.cpp). Without the hook, two
+// (`spell_canonical` in instantiate_keys.cpp). Without the hook, two
 // paths spelling the same C++ type (e.g. user-side `vector<int>`
 // vs substituted-body `vector<decay_t<int&>>`) diverge in the
 // registry under different keys and downstream lookups miss.
@@ -359,7 +359,7 @@ NodePtr path_behind_alias(const Node& qname, SymbolTable& st);
 // answer keys and lowering have always used — but that answer is a
 // guess, not a verdict: `cond_t<sm<T>::value, long, nofun<1>>` with
 // `sm` an `integral_constant`-style trait is `long` for every T. A
-// reader that ranks on the answer (overload.cpp `conversion_rank`)
+// reader that ranks on the answer (overload_conversions.cpp `conversion_rank`)
 // asks this one and keeps its own path on null.
 NodePtr try_reduce_alias_template_id_decided(const Node& tid,
                                              SymbolTable& st);
@@ -371,7 +371,7 @@ const Node* type_behind_alias_template(const Node& t, SymbolTable& st, bool of_d
 // H3 root 1 — the count of undecided picks the walker above has made so
 // far (monotonic). A reader that must not take a guess for a verdict
 // reads it before and after a walk it does not drive itself (the
-// environment's alias reductions — overload.cpp `same_type_by_structure`).
+// environment's alias reductions — overload_types.cpp `same_type_by_structure`).
 long undecided_alias_pick_count();
 void note_undecided_alias_pick();   // for a kept answer that rests on one
 // A question asked inside a pick whose guesses are not the pick's.
@@ -386,7 +386,7 @@ private:
 };
 
 // True when `tid` is a TemplateId whose head names an ALIAS TEMPLATE
-// (a `template<…> using X = …;`). Exported for #1846 (overload.cpp's
+// (a `template<…> using X = …;`). Exported for #1846 (overload_signature.cpp's
 // template-candidate ranker asks it before reducing a parameter type).
 bool template_id_names_alias_template(const Node& tid);
 
@@ -405,7 +405,7 @@ NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st);
 // lowerer will type it, so that a call through an object of class
 // type inside it (`iterator_t<V> = decltype(ranges::begin(
 // declval<V&>()))`) whose template `operator()` has no instance yet
-// RECORDS its request (overload.cpp `defer_object_call_request`)
+// RECORDS its request (overload_selection.cpp `defer_object_call_request`)
 // while the fixpoint can still file it — the lowerer only reads.
 // Uninstantiated primaries (TemplateDecl subtrees) are never walked.
 struct DeclaredTypeSweepState {
@@ -647,7 +647,7 @@ bool operand_leaf_spells_template_id_member(const Node& t);
 // a closure-less immediately-invoked lambda (an alias template's lambda
 // with a deduced return naming the alias's parameters) gets the type of
 // its one `return` written in as its trailing return type. Called by
-// both alias expanders (instantiate.cpp, fold_variable_templates.cpp).
+// both alias expanders (instantiate_aliases.cpp, fold_variable_templates.cpp).
 struct Scope;
 void bind_zero_arg_calls_at_definition(Node& n, const Scope* def_scope,
                                        SymbolTable& st);

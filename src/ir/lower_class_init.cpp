@@ -3983,7 +3983,7 @@ Function* Lowerer::instantiate_member_template_late(
             && !has_object_call_requests(st_)) {
             // #2141 — a request this round's drain DEFERRED (a block
             // alias of a `decltype` whose operand call the resolve half
-            // above has only now pinned — instantiate.cpp
+            // above has only now pinned — instantiate_aliases.cpp
             // `local_decltype_alias_state`) is asked once more; what it
             // files is resolved by the next round. Progress-gated: no new
             // entry, no further round. So is a body that named the variables of its
@@ -5742,7 +5742,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
 
     // #1128 — [temp.constr.decl]: a constrained ctor template whose
     // requires-clause is NOT satisfied for the deduced arguments is not
-    // a candidate at all. `rank_template_candidate` (overload.cpp) has
+    // a candidate at all. `rank_template_candidate` (overload_signature.cpp) has
     // always applied this to function templates; this selector never
     // did, so `template<class U> requires (sizeof(U) == 1) R(U&&)` was
     // instantiated for `U = R` — crowning a ctor the standard excludes,
@@ -6175,7 +6175,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     };
     // #1821 — [over.match.best] over the candidates this pass takes:
     // they go through the function-template picker first
-    // (`pick_ctor_template`, overload.cpp — per-argument conversion
+    // (`pick_ctor_template`, overload_selection.cpp — per-argument conversion
     // ranking, reference binding [over.ics.rank]/3.2.3 included, then
     // [temp.func.order] via `is_more_specialized`, then constraints),
     // the same code a free function template call is decided by.

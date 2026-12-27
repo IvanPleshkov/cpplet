@@ -711,7 +711,7 @@ static Scope* base_spec_instance_scope(const Node& bs,
 // lambda), whose `introduced_scope` is the TemplateParams wrapper —
 // the members one level down are the UNSUBSTITUTED ones. What the
 // program actually inherits lives in the registered instance
-// `TB<int>`: instantiate.cpp registers it as a Declaration under its
+// `TB<int>`: instantiate_materialize.cpp registers it as a Declaration under its
 // canonical name in the primary's owning scope, with a proper Class
 // scope holding the substituted members.
 //
@@ -1065,7 +1065,7 @@ bool map_using_primary_member_to_instance(
 // (map_using_primary_member_to_instance, rooted at `owner`, the class
 // whose scope `s` is); every other entry denotes itself. DATA members
 // only: a function entry is re-pinned onto the instance's method by
-// the IR, and its position in the set is what overload.cpp's
+// the IR, and its position in the set is what overload_candidates.cpp's
 // same-signature dedup ("first occurrence wins") and callable_select's
 // [namespace.udecl]/14 merge read — moving the instance's `f(int)`
 // into the using-declaration's slot let it beat the derived class's
@@ -1120,7 +1120,7 @@ void append_denoted_entries(const Scope* s, const Declaration* owner,
 // the class's own entries, never spliced into the using-declaration's
 // slot: [namespace.udecl]/15 — a derived member with the same
 // signature hides the using-introduced one — is read by position
-// (overload.cpp's same-signature dedup keeps the FIRST; see the c3-r3
+// (overload_candidates.cpp's same-signature dedup keeps the FIRST; see the c3-r3
 // note on `may_denote_other_entry`), so the derived declarations must
 // stay ahead of the instance's. `own` is the scope's direct bucket;
 // each instance entry is appended once.
@@ -1165,7 +1165,7 @@ void append_using_function_instances(
 // w10 (#1788 #1791) — THE class's own lookup set for a name, built from
 // the class scope's direct bucket `direct` in ONE place for every
 // consumer: walk_chain's class-scope arm, `collect_from_bases` (a base
-// that declares the name), and member ACCESS (overload.cpp's
+// that declares the name), and member ACCESS (overload_calls.cpp's
 // member-call resolver, through the public `class_own_member_set`).
 // Three rules, in order:
 //   1. the class's OWN declarations first, every using-declaration-
@@ -1173,7 +1173,7 @@ void append_using_function_instances(
 //      derived member with the same name, parameter-type-list,
 //      cv-qualification and ref-qualifier HIDES the using-introduced
 //      one — whatever the order the two were written in. The set is
-//      read by position (overload.cpp's same-signature dedup keeps the
+//      read by position (overload_candidates.cpp's same-signature dedup keeps the
 //      FIRST, see the c3-r3 note on `may_denote_other_entry`), so
 //      putting the own declarations first is what makes the rule hold;
 //      a using-introduced function of a DIFFERENT signature stays.
@@ -1250,7 +1250,7 @@ void append_class_own_entries(const Scope* s, const Declaration* owner,
 
 // [class.member.lookup]/3-7 — THE member-name lookup in a class's
 // bases, the one model every class walk asks (walk_chain's class arm,
-// the qualified step `D::x`, overload.cpp's member-call resolver and
+// the qualified step `D::x`, overload_calls.cpp's member-call resolver and
 // the remaining `collect_class_base_members` readers).
 //
 // The standard's lookup set S(f, C) is a DECLARATION set plus a
@@ -2375,7 +2375,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         // to union the bases in regardless, so a derived data member
         // `x` used inside a member body answered {D::x, B::x} — two
         // candidates, a Placeholder — while a derived member FUNCTION
-        // survived only because overload.cpp's same-signature dedup
+        // survived only because overload_candidates.cpp's same-signature dedup
         // keeps the first. The class's own name is always one of its
         // own declarations too — the injected-class-name
         // ([class.pre]/2) — even at `s == from`, where it is not put
@@ -2647,7 +2647,7 @@ const Scope* LambdaEdgeWalk::next(const Scope* s) {
         crossed_ = true;
         // The closure class scope's node is the synthesized ClassDecl,
         // stamped with the LambdaExpr's own start (the primary closure
-        // in lower_lambdas, the per-instance one in instantiate.cpp
+        // in lower_lambdas, the per-instance one in instantiate_closures.cpp
         // `synthesize_for_lambda`).
         if (s->ast_node) at_ = s->ast_node->start_loc;
         return s->lambda_enclosing;
@@ -3503,7 +3503,7 @@ LookupResult lookup_declared_before(const SymbolTable& st,
 
 // #1601 r2 — [basic.lookup.unqual]/1 + [basic.scope.pdecl]: see
 // lookup.h. The position rule is `drop_declarations_after`'s (#682,
-// overload.cpp): only a namespace-scope declaration with a stamped
+// overload_candidates.cpp): only a namespace-scope declaration with a stamped
 // `tu_order` has a position; a class member, a builtin, a declaration
 // with no AST node is EXEMPT (a complete-class context sees members
 // declared later) and, when present, stops the climb.

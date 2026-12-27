@@ -2668,7 +2668,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             // is byte-for-byte what it was.
             if (!all_dep) {
                 // This walk re-fires on a
-                // substituted instance tree (instantiate.cpp,
+                // substituted instance tree (instantiate_materialize.cpp,
                 // `mark_dependent_names(st, *inst->tree)`), where the
                 // same name now finds the instance's OWN grafted
                 // declaration — concrete, with a substituted target.
@@ -2819,7 +2819,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 // string::value_type`) and left every re-opened one
                 // (`std`) unpinned — and a consumer that re-derives the
                 // rest of the path from the FIRST component's pin
-                // (instantiate.cpp `try_reduce_qname_member`) had no
+                // (instantiate_members.cpp `try_reduce_qname_member`) had no
                 // scope to start from. Every candidate naming the SAME
                 // namespace is one entity, so the pin is stable.
                 if (!type_pick && parent_kind == NodeKind::QualifiedName

@@ -5527,7 +5527,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     // the decay-copy is usually reached for. `lower_type` cannot
     // spell the placeholder, so this leg has to run BEFORE the
     // builtin-destination branch below. `infer_type` gives the
-    // matching answer on the semantics side (deduce.cpp).
+    // matching answer on the semantics side (deduce_expressions.cpp).
     if (callee.kind == NodeKind::BuiltinType
         && callee.keyword_id == KeywordId::Auto
         && n.children.size() >= 2
@@ -6080,7 +6080,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             if (!pin_ok) method = nullptr;
         }
         // CB-214 — a field-as-callable pin. `resolve_member_call`
-        // (overload.cpp, "CB-214 step 2") pins `obj.fn(args)`, where
+        // (overload_calls.cpp, "CB-214 step 2") pins `obj.fn(args)`, where
         // `fn` is a class-typed DATA member, to `operator()` of the
         // FIELD's class, and RECORDS that on the member name
         // (`is_field_callable_pin`, #1788). That function is not

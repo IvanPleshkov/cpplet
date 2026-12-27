@@ -133,7 +133,7 @@ IrNodePtr Lowerer::enumerator_constant(const Declaration& d, const Node& src) {
 
 // A literal with a `ud_suffix` is a *call* to the matching literal
 // operator ([lex.ext]/2), not the constant it is spelled with.
-// `resolve_udl` (semantics/overload.cpp) already looks the operator up
+// `resolve_udl` (semantics/overload_operators.cpp) already looks the operator up
 // and pins it on the literal node; until this expansion existed the
 // lowerer emitted the bare constant and the operator never ran, so
 // `13d` reached the interpreter as a plain `13` — which is why

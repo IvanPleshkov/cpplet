@@ -131,7 +131,7 @@ NodePtr infer_this_type(const Node& source, const Scope* scope);
 //                        candidate — and no `operator!` that could take it);
 //   Undecided            nothing known (a user `operator!` may be selected).
 // `t` is the operand's inferred type (null: Undecided); `operand` the
-// operand expression, `loc_src` the `!` node. deduce.cpp has the rules;
+// operand expression, `loc_src` the `!` node. deduce_operators.cpp has the rules;
 // infer_type types both Builtin answers as `bool`, and the expression-
 // SFINAE oracle (constraint.cpp) prunes on IllFormed alone.
 enum class LogicalNotVerdict { Builtin, BuiltinIfWellFormed, IllFormed, Undecided };
@@ -146,7 +146,7 @@ bool tu_may_declare_nonmember_operator(const SymbolTable& st,
 // A class (or a base of it) whose body still holds an `operator` name the
 // parser did not fold into a member declaration (#2531, #2530): its
 // operator / conversion-function member set is not known. Shared by the
-// `!` verdict and the object-call verdict (#2790, overload.cpp).
+// `!` verdict and the object-call verdict (#2790, overload_selection.cpp).
 bool class_has_unfolded_operator_member(const Declaration* cls);
 // `definition_point` (#2537): `operator_candidates`' — the expression-
 // SFINAE oracle passes the requirement's own `!` node.
@@ -164,14 +164,14 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
 // reader of the copy's cv (infer_type's `[*this]` arm, expr_object_cv,
 // the lowering's receiver-const probe) reads it from this one type.
 // The two builders of the field — bind_capture_types (the primary
-// closure) and instantiate.cpp (a per-instance closure) — both call it.
+// closure) and instantiate_closures.cpp (a per-instance closure) — both call it.
 NodePtr star_this_capture_type(NodePtr object, const Node& source, const Scope* scope);
 
 // #2076 — the DATA MEMBER a member access `a.m` / `p->m` names: its
 // pin when the resolver set one, otherwise the declaration the class
 // lookup of `infer_type`'s MemberAccess arm finds (the ONE lookup the
 // access's type comes from). Null for a member function, an unresolved
-// receiver or a dependent name. The receiver readers of overload.cpp
+// receiver or a dependent name. The receiver readers of overload_calls.cpp
 // read a field's cv / reference / `mutable` facts through it.
 const Declaration* member_access_field_decl(
     const Node& member_access, SymbolTable& st, const Scope* scope,
@@ -277,7 +277,7 @@ const Node* infer_type_memo(const Node& expr, SymbolTable& st,
 //
 // Two consumers must agree here or a program silently runs the wrong
 // code: the registry KEY spelled for a `decltype` template argument
-// (`try_reduce_decltype_arg`, instantiate.cpp) and the IR TYPE the
+// (`try_reduce_decltype_arg`, instantiate_aliases.cpp) and the IR TYPE the
 // lowerer gives the same spelling (`lower_type.cpp`). When they
 // disagreed, `bump<decltype(a)>` and `bump<decltype(b)>` over an `int`
 // and a `double` shared one key — one body, one `static`, one counter.
@@ -351,7 +351,7 @@ bool is_std_initializer_list_template(const Declaration* decl,
                                       const SymbolTable& st);
 
 // The type of the variable a variable template's `tid` names; null for any
-// other template-id and while it is not known (deduce.cpp).
+// other template-id and while it is not known (deduce_names.cpp).
 NodePtr variable_template_specialization_type(const Node& tid, SymbolTable& st,
                                               const Scope* scope,
                                               const InstanceRegistry* registry);
@@ -587,7 +587,7 @@ NodePtr nested_commas(const Node& comma);
 // argument ([temp.param]/14), substituted through the bindings
 // `mapping` / `pack_mapping` hold. ONE rule for a NAMED parameter
 // (`deduce_template_args`' default fallback) and an UNNAMED one
-// (instantiate.cpp's key synthesis): the calls in its `decltype`
+// (instantiate_values.cpp's key synthesis): the calls in its `decltype`
 // operands are bound at the template's DEFINITION, the classes they
 // need are requested, and a default that IS a `decltype` is answered
 // from the definition scope — unless a call or operator in it may
@@ -615,7 +615,7 @@ NodePtr std_comparison_category_type(SymbolTable& st, bool partial,
                                      const Node& loc_src);
 
 // #291 / c6f4b3 — drop `infer_type`'s call-through-object memo
-// (deduce.cpp, `c6f4b_object_call_memo`). Its entries hold AST, scope
+// (deduce_expressions.cpp, `c6f4b_object_call_memo`). Its entries hold AST, scope
 // and registry POINTERS of the compilation that filled them, and its
 // only other invalidation is "the SymbolTable's address changed" —
 // which a second Compiler of the same process can defeat by reusing

@@ -17,9 +17,9 @@
 //    head DOES have registered instances, re-spell the same AST node
 //    under every OTHER spelling contract in the tree today (the engine
 //    `canonical::spell`, with and without the CB-212 alias-reduce
-//    hook; overload.cpp's scope-walk `spell_tid_canonical` at both
+//    hook; overload_types.cpp's scope-walk `spell_tid_canonical` at both
 //    `allow_ns_prefix` values plus its defaults-completing retry;
-//    deduce.cpp's as-registered `spell_instance_key`) and print which
+//    deduce_types.cpp's as-registered `spell_instance_key`) and print which
 //    of them WOULD have hit. That names the drifted speller outright:
 //    #989, #1024, #1027, #1040 and #1043 each cost a bisection for
 //    want of exactly this line.
@@ -124,9 +124,9 @@ void note_unspellable(std::string_view partial, const char* where);
 // CONTRACTS stay separate (CLAUDE.md landmine).
 bool spell_scope_walk(const Node& n, bool allow_ns_prefix,
                       std::string& out,
-                      const target::TargetInfo& ti);   // overload.cpp
+                      const target::TargetInfo& ti);   // overload_types.cpp
 bool spell_as_registered(const Node& n, bool strip_defaults,
                          std::string& out,
-                         const target::TargetInfo& ti);   // deduce.cpp
+                         const target::TargetInfo& ti);   // deduce_types.cpp
 
 }  // namespace keydbg

@@ -591,7 +591,7 @@ bool rehome_class_member_names(
 // out of its class: `decltype(f())` asks for the type of an
 // expression that only has its meaning in the class's scope, so it is
 // answered THERE, by the one authority for "what type does this
-// `decltype` denote" (deduce.cpp `infer_decltype_type`, #1203 — the
+// `decltype` denote" (deduce_decltype.cpp `infer_decltype_type`, #1203 — the
 // same call the key speller's hook makes, `try_reduce_decltype_arg`,
 // only with the class's own scope instead of none). What it cannot
 // answer — a dependent operand, a placeholder, a type still naming a

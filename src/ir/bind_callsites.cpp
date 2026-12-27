@@ -2011,7 +2011,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             // order among FREE functions is how cpplet, compiling its
             // own src/, bound `instantiate_on_demand(*member, mapping,
             // pack_mapping, cls_decl, st, registry, diagnostics)`
-            // (overload.cpp:7039, SEVEN arguments) to the FIVE-
+            // (overload_signature.cpp, SEVEN arguments) to the FIVE-
             // parameter overload, whose two trailing `int depth = 1,
             // int max_depth = 1024` defaults make its arity window
             // [5, 7] admit a 7-argument call: `pack_mapping` (an

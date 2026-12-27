@@ -274,7 +274,7 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage,
 // WRITTEN (/4: the caller's ordinary promotion then applies to it).
 // Null for a scoped enumeration (it does not promote), a non-EnumDecl,
 // and values that do not fold. The ONE answer every promotion reader asks:
-// deduce.cpp's operand typing, overload.cpp's ranking, the folder.
+// deduce_operators.cpp's operand typing, overload_conversions.cpp's ranking, the folder.
 const Node* enum_promotion_type(const Node& ed, NodePtr& storage,
                                 const target::TargetInfo& ti);
 

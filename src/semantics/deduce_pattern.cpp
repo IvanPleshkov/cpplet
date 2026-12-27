@@ -812,7 +812,7 @@ bool deduce_pattern(const Node& pattern,
             // when the trait is folded straight from the specialisations
             // nothing ever default-filled either node. The matcher asks
             // through the ONE predicate for the question
-            // (`same_canonical_type`, overload.cpp #1385 — named shapes
+            // (`same_canonical_type`, overload_types.cpp #1385 — named shapes
             // only, both sides must spell, nothing dependent; it
             // completes the defaults itself).
             // #2209 — equal syntax can carry different nominal types inside

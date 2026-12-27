@@ -813,7 +813,7 @@ static const Node* param_type_ast_peeled(const Variable& pv) {
 // last component of a `std::nullptr_t` QualifiedName, resolving to a
 // `using nullptr_t = decltype(nullptr);`), the inline `decltype(nullptr)`,
 // and the `BuiltinType(Nullptr)` sentinel the semantic side substitutes
-// (deduce.cpp `infer_type`, overload.cpp `nullptr_t_builtin_node`).
+// (deduce_expressions.cpp `infer_type`, overload_types.cpp `nullptr_t_builtin_node`).
 static bool is_nullptr_t_type_ast(const Node* pty) {
     if (!pty) return false;
     if (pty->kind == NodeKind::BuiltinType) {
@@ -2710,7 +2710,7 @@ static int ics_rank_position(const Function& a, const Function& b,
     // #2593 — two BY-VALUE non-class parameters. The scorer's pointer
     // band is one number for every pointer conversion, so what orders
     // them is the rank a function call gives the same argument
-    // (`BindingVeto::standard_rank`, overload.cpp's ranker): the pointee
+    // (`BindingVeto::standard_rank`, overload_conversions.cpp's ranker): the pointee
     // cv /3.2.5 (`int* -> int*` over `int* -> const int*`), /4.4.2
     // (`D* -> B*` over `D* -> void*`), `nullptr -> nullptr_t` over
     // `nullptr -> T*`. A candidate that rank proves not viable (`int*`
@@ -4235,7 +4235,7 @@ Function* repick_method_by_score(const ::target::TargetInfo& ti,
             // the same score and the structural block below scored 0
             // on the null arg type — and the tie surfaced as the bogus
             // "ambiguous member … non-virtual inheritance yields
-            // multiple subobjects". That is instantiate.cpp's
+            // multiple subobjects". That is instantiate_requests.cpp's
             // `child_surrounding_storage.insert(kv.first)`, which used
             // to hand `insert` an untyped argument because cpplet's own
             // std/unordered_map iterator was the bare node (`kv.key` /

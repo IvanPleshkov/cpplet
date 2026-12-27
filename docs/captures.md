@@ -218,7 +218,7 @@ Capture machinery is spread across these files:
   `sync_closure_init_resolutions` mirrors `resolved_decl` pins from
   the LambdaExpr's CaptureList init onto the closure-field's deep-
   copied init slot (needed for class-typed `std::move` inits).
-- [`src/semantics/instantiate.cpp`](../src/semantics/instantiate.cpp)
+- [`src/semantics/instantiate_closures.cpp`](../src/semantics/instantiate_closures.cpp)
   `synthesize_pack_capture_closures` — post-substitute synthesis of a
   per-instance closure class for pack captures and pack-init captures.
   Builds the class scope + field/operator() Declarations so name

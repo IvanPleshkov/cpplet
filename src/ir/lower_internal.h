@@ -1286,7 +1286,7 @@ private:
 
     // c6f5 — the ONE question the lowerer asks of a closure class:
     // `Declaration::superseded_pattern_closure`, stamped by
-    // `mark_superseded_pattern_closures` (instantiate.cpp). Such a
+    // `mark_superseded_pattern_closures` (instantiate_closures.cpp). Such a
     // class is a pattern body — never collected, and neither is a
     // member instance of it (`__lambda_N::operator()<int>` filed from
     // the pattern's own call) or an instance keyed on it
@@ -4643,7 +4643,7 @@ private:
     // MEMBER operator carries the receiver's cv-qualification, so a
     // const receiver selects the `const` half of a
     // `T f() / T f() const` pair. The semantic picker
-    // (`try_member_operator`, overload.cpp) reads that bit off
+    // (`try_member_operator`, overload_operators.cpp) reads that bit off
     // `infer_type`'s TOP-LEVEL cv only, which is blind to a receiver
     // whose const comes from the expression SHAPE — a member of a
     // const object, an implicit/explicit `this->m` inside a const
@@ -7080,7 +7080,7 @@ private:
     // reference return (`operator const int&()`): the operand is then
     // an lvalue of that scalar, which the built-in candidate reads
     // ([over.match.oper]/7, [conv.lval]). Null when neither is a scalar.
-    // The type side (deduce.cpp's `builtin_operand_class_conversion`
+    // The type side (deduce_operators.cpp's `builtin_operand_class_conversion`
     // target) peels the reference the same way.
     static TypePtr builtin_operand_target(TypePtr rt) {
         if (rt && rt->kind == TypeKind::Reference && rt->pointee)

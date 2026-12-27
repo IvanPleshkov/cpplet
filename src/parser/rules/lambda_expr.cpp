@@ -443,7 +443,7 @@ public:
                 // verbatim as `children[0]`. After substitution the
                 // pack expands in-place inside the Capture (one
                 // NameRef per pack element); `synthesize_pack_lambda`
-                // in `instantiate.cpp` then materialises a per-
+                // in `instantiate_closures.cpp` then materialises a per-
                 // instance closure class with the right field count.
                 // We mark the Capture with `punct_id = Ellipsis` so
                 // downstream passes can tell pack captures apart
