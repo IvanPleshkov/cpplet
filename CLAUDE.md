@@ -204,8 +204,12 @@ commit.
 tests/compile-cost/ under valgrind, in instructions, so that a busy machine changes nothing. One that
 costs over 3 % more than its pin in pins.txt FAILs. Run it before a landing (about a minute a program);
 `--bless` writes new pins, lower ones after each gain. The pins hold for one host compiler (g++ 13), so CI
-does not run it. Small blocks of the compiler come from its own free lists (src/host_heap.cpp):
-`CPPLET_SYSTEM_HEAP=1` leaves them to the C library, for valgrind's memcheck.
+does not run it.
+
+**The heap of the compiler**: blocks of at most 1024 bytes come from its own free lists (src/host_heap.cpp).
+A build with a sanitizer (address, hwaddress, thread, memory) does not contain them and sees a use-after-free
+as before; valgrind's memcheck replaces them; `CPPLET_SYSTEM_HEAP=1` turns them off in any build. Generated
+programs (src/rt/) never have them.
 
 **The differential tester**: `tools/diff-fuzz.py run --tip ./cpplet --base
 OLD/cpplet --minutes 10 -j 6` compares generated programs with g++, clang++ and an

@@ -8,14 +8,21 @@
 // so that the address alone says whose a block is and how large. A page is never given back. If the range cannot be
 // reserved, or is used up, every further block is the C library's.
 //
-// CPPLET_SYSTEM_HEAP=1 leaves everything to the C library: for valgrind's memcheck, or to see whether a fault depends
-// on which addresses are used again. A build with a sanitizer does so by itself, and so does cpplet when it compiles
-// itself.
+// Whoever looks for memory errors has the C library's heap: a build with -fsanitize=address, hwaddress, thread or memory
+// does not contain this one, so a use-after-free is seen as before, and valgrind's memcheck puts its own operators in
+// place of these. In every other build CPPLET_SYSTEM_HEAP=1 leaves all blocks to the C library: for -fsanitize=leak,
+// which no macro announces, or to see whether a fault depends on which addresses are used again. cpplet compiled by
+// itself does not have this heap.
+//
+// The compiler starts no thread (cpplet-test and the runner of generated programs start processes), and generated
+// programs are linked with src/rt/ alone, which does not have this heap either. The lists belong to a thread all the
+// same, so a thread that is started one day needs no lock here.
 #if defined(__linux__) && defined(__LP64__) && !defined(__cpplet__) && !defined(__SANITIZE_ADDRESS__) \
-    && !defined(__SANITIZE_THREAD__)
+    && !defined(__SANITIZE_HWADDRESS__) && !defined(__SANITIZE_THREAD__)
 #define CPPLET_HOST_HEAP 1
 #if defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#if __has_feature(address_sanitizer) || __has_feature(hwaddress_sanitizer) || __has_feature(thread_sanitizer) \
+    || __has_feature(memory_sanitizer)
 #undef CPPLET_HOST_HEAP
 #endif
 #endif
