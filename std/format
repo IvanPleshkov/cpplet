@@ -2,7 +2,9 @@
 
 // https://en.cppreference.com/w/cpp/header/format
 
+#include "__formatter"
 #include "__monostate"
+#include "__range_access"
 #include "concepts"
 #include "iosfwd"
 #include "iterator"
@@ -55,7 +57,7 @@ using wformat_args = basic_format_args<wformat_context>;
 
 // https://en.cppreference.com/w/cpp/utility/format/formatter
 // The primary template is a disabled formatter ([format.formatter.spec]/5).
-template<class T, class CharT = char>
+template<class T, class CharT>
 struct formatter {
     formatter() = delete;
     formatter(const formatter&) = delete;
@@ -914,35 +916,275 @@ concept formattable = __formattable_with<remove_reference_t<T>, basic_format_con
 template<class T>
 constexpr bool enable_nonlocking_formatter_optimization = false;
 
-// https://en.cppreference.com/w/cpp/utility/format/range_formatter
+// ---- ranges, pairs and tuples --------------------------------------------
+
+// The text from `at` on, padded as a whole.
+template<class CharT>
+constexpr void __format_pad_since(basic_string<CharT>& text, size_t at, const __format_spec<CharT>& spec, char align) {
+    if (spec.width == 0) return;
+    int columns = 0;
+    std::__format_measure(text.data() + at, text.size() - at, -1, columns);
+    if (columns >= spec.width) return;
+    const basic_string<CharT> part(text.data() + at, text.size() - at);
+    text.resize(at);
+    std::__format_pad(__format_appender<CharT>(text), part.data(), part.size(), columns, spec, align);
+}
+
+// The fill, the alignment and the width before what a range, a tuple or a
+// time has of its own.
+template<class CharT>
+constexpr const CharT* __format_parse_box(basic_format_parse_context<CharT>& pc, __format_spec<CharT>& spec) {
+    const CharT* p = pc.begin();
+    if (p == pc.end() || *p == '}' || *p == ':') return p;
+    return std::__format_parse_width(std::__format_parse_align(p, pc.end(), spec), pc, spec);
+}
+
+template<class Formatter>
+constexpr void __format_set_debug(Formatter&) {}
+template<class Formatter>
+    requires requires(Formatter& f) { f.set_debug_format(); }
+constexpr void __format_set_debug(Formatter& f) { f.set_debug_format(); }
+
+template<class CharT>
+constexpr basic_string_view<CharT> __format_mark(const char* narrow, const wchar_t* wide) {
+    if constexpr (is_same_v<CharT, char>) return basic_string_view<CharT>(narrow);
+    else return basic_string_view<CharT>(wide);
+}
+
+// https://en.cppreference.com/w/cpp/utility/format/range_format
 enum class range_format { disabled, map, set, sequence, string, debug_string };
-template<class T> constexpr range_format format_kind = range_format::disabled;
+
+// What `ranges::begin` and `*` give, asked of the members first: they say
+// their types, `ranges::begin` deduces its own.
+template<class R>
+concept __format_with_begin = requires(R& r) { r.begin(); r.end(); };
+template<class R>
+concept __format_range = is_array_v<R> || __format_with_begin<R>
+    || (ranges::__cpo_helpers::__adl_begin<R&> && ranges::__cpo_helpers::__adl_end<R&>);
+template<class R> struct __format_reference { using type = decltype(*ranges::begin(declval<R&>())); };
+template<__format_with_begin R>
+struct __format_reference<R> { using type = decltype(*declval<R&>().begin()); };
+template<class T, size_t N> struct __format_reference<T[N]> { using type = T&; };
+template<class R> using __format_reference_t = typename __format_reference<R>::type;
+
+// https://en.cppreference.com/w/cpp/utility/format/format_kind
+template<class R> constexpr range_format format_kind = range_format::disabled;
+// A range whose elements are of its own type, like a path, is formatted by a
+// formatter of its own.
+template<class R>
+concept __format_of_itself = is_same_v<remove_cvref_t<__format_reference_t<R>>, R>;
+template<__format_range R>
+    requires (!__format_of_itself<R>)
+constexpr range_format format_kind<R> = !requires { typename R::key_type; } ? range_format::sequence
+    : requires { typename R::mapped_type; } ? range_format::map : range_format::set;
+
+// https://en.cppreference.com/w/cpp/utility/format/range_formatter
 template<class T, class CharT = char>
 class range_formatter {
+    formatter<T, CharT> underlying_;
+    basic_string_view<CharT> separator_ = std::__format_mark<CharT>(", ", L", ");
+    basic_string_view<CharT> opening_ = std::__format_mark<CharT>("[", L"[");
+    basic_string_view<CharT> closing_ = std::__format_mark<CharT>("]", L"]");
+    __format_spec<CharT> spec_;
 public:
-    constexpr void set_separator(basic_string_view<CharT>) noexcept {}
-    constexpr void set_brackets(basic_string_view<CharT>, basic_string_view<CharT>) noexcept {}
-    constexpr formatter<T, CharT>& underlying() noexcept { throw 0; }
-    constexpr const formatter<T, CharT>& underlying() const noexcept { throw 0; }
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class R, class FormatContext> auto format(R&&, FormatContext&) const { throw 0; }
+    constexpr void set_separator(basic_string_view<CharT> separator) noexcept { separator_ = separator; }
+    constexpr void set_brackets(basic_string_view<CharT> opening, basic_string_view<CharT> closing) noexcept {
+        opening_ = opening;
+        closing_ = closing;
+    }
+    constexpr formatter<T, CharT>& underlying() noexcept { return underlying_; }
+    constexpr const formatter<T, CharT>& underlying() const noexcept { return underlying_; }
+
+    // [format.range.formatter]/2: fill, align, width, `n`, a range type and
+    // after a `:` the format-spec of the elements.
+    template<class ParseContext>
+    constexpr typename ParseContext::iterator parse(ParseContext& pc) {
+        auto p = std::__format_parse_box(pc, spec_);
+        const auto e = pc.end();
+        if (p != e && *p == 'n') { set_brackets({}, {}); ++p; }
+        if (p != e && *p == 'm') {
+            if constexpr (requires { underlying_.__set_pair(); }) {
+                if (opening_.size()) set_brackets(std::__format_mark<CharT>("{", L"{"), std::__format_mark<CharT>("}", L"}"));
+                underlying_.__set_pair();
+                ++p;
+            } else throw format_error("format error: `m` for a range without pairs");
+        } else if (p != e && (*p == 's' || *p == '?')) {
+            if (*p == '?') { spec_.type = '?'; ++p; }
+            else spec_.type = 's';
+            if (!is_same_v<T, CharT> || p == e || *p != 's') throw format_error("format error: `s` for a range without characters");
+            ++p;
+            if (p != e && *p != '}') throw format_error("format error: a wrong format-spec of a range");
+        }
+        if (p != e && *p == ':') ++p;
+        else if (p != e && *p != '}') throw format_error("format error: a wrong format-spec of a range");
+        else std::__format_set_debug(underlying_);
+        pc.advance_to(p);
+        p = underlying_.parse(pc);
+        if (p != e && *p != '}') throw format_error("format error: a wrong format-spec of an element");
+        return p;
+    }
+
+    template<class R, class Context>
+    typename Context::iterator format(R&& r, Context& ctx) const {
+        __format_spec<CharT> spec = spec_;
+        std::__format_resolve(spec, ctx);
+        if constexpr (is_same_v<T, CharT>) {
+            if (spec.type) {
+                basic_string<CharT> text;
+                for (auto&& c : r) text.push_back(c);
+                return std::__format_text(ctx.out(), text.data(), text.size(), spec);
+            }
+        }
+        auto out = ctx.out();
+        basic_string<CharT>& text = out.__text();
+        const size_t at = text.size();
+        text.append(opening_.data(), opening_.size());
+        bool first = true;
+        for (auto&& element : r) {
+            if (!first) text.append(separator_.data(), separator_.size());
+            first = false;
+            ctx.advance_to(underlying_.format(element, ctx));
+        }
+        text.append(closing_.data(), closing_.size());
+        std::__format_pad_since(text, at, spec, '<');
+        return out;
+    }
 };
 
-// https://en.cppreference.com/w/cpp/utility/format/formatter (pair/tuple specializations, C++23 P2286)
-template<class CharT, class... Ts>
-struct formatter<pair<Ts...>, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const pair<Ts...>&, FormatContext&) const { throw 0; }
-    constexpr void set_separator(basic_string_view<CharT>) { throw 0; }
-    constexpr void set_brackets(basic_string_view<CharT>, basic_string_view<CharT>) { throw 0; }
+// [format.range.fmtdef]
+template<range_format Kind, class R, class CharT>
+struct __range_default_formatter {
+    range_formatter<remove_cvref_t<__format_reference_t<R>>, CharT> __underlying;
+
+    constexpr __range_default_formatter()
+        requires is_default_constructible_v<formatter<remove_cvref_t<__format_reference_t<R>>, CharT>> {
+        if constexpr (Kind == range_format::map || Kind == range_format::set)
+            __underlying.set_brackets(std::__format_mark<CharT>("{", L"{"), std::__format_mark<CharT>("}", L"}"));
+        if constexpr (Kind == range_format::map) __underlying.underlying().__set_pair();
+    }
+    constexpr void set_separator(basic_string_view<CharT> separator) noexcept { __underlying.set_separator(separator); }
+    constexpr void set_brackets(basic_string_view<CharT> opening, basic_string_view<CharT> closing) noexcept {
+        __underlying.set_brackets(opening, closing);
+    }
+    template<class ParseContext>
+    constexpr typename ParseContext::iterator parse(ParseContext& pc) { return __underlying.parse(pc); }
+    // A view that is no range as a constant comes by a reference to non-const.
+    template<class Range, class Context>
+    typename Context::iterator format(Range& r, Context& ctx) const { return __underlying.format(r, ctx); }
+};
+template<class R, class CharT, bool Debug>
+struct __range_text_formatter : __text_formatter<CharT> {
+    constexpr __range_text_formatter() { if constexpr (Debug) this->set_debug_format(); }
+    template<class Range, class Context>
+    typename Context::iterator format(Range& r, Context& ctx) const {
+        basic_string<CharT> text;
+        for (auto&& c : r) text.push_back(c);
+        return __text_formatter<CharT>::format(basic_string_view<CharT>(text.data(), text.size()), ctx);
+    }
+};
+template<class R, class CharT>
+struct __range_default_formatter<range_format::string, R, CharT> : __range_text_formatter<R, CharT, false> {};
+template<class R, class CharT>
+struct __range_default_formatter<range_format::debug_string, R, CharT> : __range_text_formatter<R, CharT, true> {};
+
+// Without a formatter for the elements this class has no default constructor,
+// as a disabled formatter has none.
+template<class R, class CharT>
+    requires (format_kind<R> != range_format::disabled)
+struct formatter<R, CharT> : __range_default_formatter<format_kind<R>, R, CharT> {};
+
+// https://en.cppreference.com/w/cpp/utility/format/tuple_formatter
+template<class CharT>
+class __tuple_formatter {
+protected:
+    basic_string_view<CharT> separator_ = std::__format_mark<CharT>(", ", L", ");
+    basic_string_view<CharT> opening_ = std::__format_mark<CharT>("(", L"(");
+    basic_string_view<CharT> closing_ = std::__format_mark<CharT>(")", L")");
+    __format_spec<CharT> spec_;
+
+    constexpr const CharT* parse_options(basic_format_parse_context<CharT>& pc, bool pair) {
+        const CharT* p = std::__format_parse_box(pc, spec_);
+        if (p != pc.end() && *p == 'n') { set_brackets({}, {}); ++p; }
+        else if (pair && p != pc.end() && *p == 'm') { __set_pair(); ++p; }
+        if (p != pc.end() && *p != '}') throw format_error("format error: a wrong format-spec of a tuple");
+        pc.advance_to(p);
+        return p;
+    }
+    // The elements of a tuple have no format-spec: each sees the `}`.
+    template<class Formatter>
+    static constexpr void parse_element(Formatter& f, basic_format_parse_context<CharT>& pc) {
+        std::__format_set_debug(f);
+        pc.advance_to(f.parse(pc));
+    }
+    template<class Context, class Elements>
+    typename Context::iterator format_elements(Context& ctx, const Elements& elements) const {
+        __format_spec<CharT> spec = spec_;
+        std::__format_resolve(spec, ctx);
+        auto out = ctx.out();
+        basic_string<CharT>& text = out.__text();
+        const size_t at = text.size();
+        text.append(opening_.data(), opening_.size());
+        bool first = true;
+        elements([&](const auto& f, auto& element) {
+            if (!first) text.append(separator_.data(), separator_.size());
+            first = false;
+            ctx.advance_to(f.format(element, ctx));
+        });
+        text.append(closing_.data(), closing_.size());
+        std::__format_pad_since(text, at, spec, '<');
+        return out;
+    }
+public:
+    constexpr void set_separator(basic_string_view<CharT> separator) noexcept { separator_ = separator; }
+    constexpr void set_brackets(basic_string_view<CharT> opening, basic_string_view<CharT> closing) noexcept {
+        opening_ = opening;
+        closing_ = closing;
+    }
+    // `key: value`, the type `m`.
+    constexpr void __set_pair() noexcept {
+        set_separator(std::__format_mark<CharT>(": ", L": "));
+        set_brackets({}, {});
+    }
+};
+
+template<class CharT, class A, class B>
+struct formatter<pair<A, B>, CharT> : __tuple_formatter<CharT> {
+    constexpr const CharT* parse(basic_format_parse_context<CharT>& pc) {
+        const CharT* p = this->parse_options(pc, true);
+        this->parse_element(first_, pc);
+        this->parse_element(second_, pc);
+        return p;
+    }
+    template<class Pair, class Context>
+    typename Context::iterator format(Pair& p, Context& ctx) const {
+        return this->format_elements(ctx, [&](auto put) { put(first_, p.first); put(second_, p.second); });
+    }
+private:
+    formatter<remove_cvref_t<A>, CharT> first_;
+    formatter<remove_cvref_t<B>, CharT> second_;
 };
 
 template<class CharT, class... Ts>
-struct formatter<tuple<Ts...>, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const tuple<Ts...>&, FormatContext&) const { throw 0; }
-    constexpr void set_separator(basic_string_view<CharT>) { throw 0; }
-    constexpr void set_brackets(basic_string_view<CharT>, basic_string_view<CharT>) { throw 0; }
+struct formatter<tuple<Ts...>, CharT> : __tuple_formatter<CharT> {
+    constexpr const CharT* parse(basic_format_parse_context<CharT>& pc) {
+        const CharT* p = this->parse_options(pc, sizeof...(Ts) == 2);
+        parse_all(pc, index_sequence_for<Ts...>{});
+        return p;
+    }
+    template<class Tuple, class Context>
+    typename Context::iterator format(Tuple& t, Context& ctx) const {
+        return this->format_elements(ctx, [&](auto put) {
+            put_all(put, t, index_sequence_for<Ts...>{});
+        });
+    }
+private:
+    tuple<formatter<remove_cvref_t<Ts>, CharT>...> formatters_;
+    template<size_t... I>
+    constexpr void parse_all(basic_format_parse_context<CharT>& pc, index_sequence<I...>) {
+        (this->parse_element(get<I>(formatters_), pc), ...);
+    }
+    template<class Put, class Tuple, size_t... I>
+    void put_all(Put& put, Tuple& t, index_sequence<I...>) const { (put(get<I>(formatters_), get<I>(t)), ...); }
 };
 
 // ---- the format string ---------------------------------------------------

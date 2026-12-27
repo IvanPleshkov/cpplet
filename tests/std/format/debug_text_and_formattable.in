@@ -1,0 +1,30 @@
+// The type `?` of a text, ranges in a wide string, and what `formattable` says.
+#include <format>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+struct Point { int x, y; };
+template<> struct std::formatter<Point> : std::formatter<int> {
+    auto format(const Point& p, auto& ctx) const {
+        ctx.advance_to(std::formatter<int>::format(p.x, ctx));
+        ctx.advance_to(std::format_to(ctx.out(), "/"));
+        return std::formatter<int>::format(p.y, ctx);
+    }
+};
+struct Nothing {};
+
+int main() {
+    const std::vector<int> v{1, 20, 3};
+    if (std::format("{:?} {:?} {:>5?}|", "tab\t", 'x', '\n') != "\"tab\\t\" 'x'  '\\n'|") return 50;
+    if (std::format(L"{} {}", v, std::pair{1, L"w"}) != L"[1, 20, 3] (1, \"w\")") return 51;
+    static_assert(std::format_kind<std::vector<int>> == std::range_format::sequence);
+    static_assert(std::format_kind<std::map<int, int>> == std::range_format::map);
+    static_assert(std::format_kind<std::set<int>> == std::range_format::set);
+    static_assert(std::formattable<int, char> && std::formattable<std::string, char> && std::formattable<const char*, char>);
+    static_assert(std::formattable<Point, char> && std::formattable<std::vector<Point>, char> && !std::formattable<Nothing, char>);
+    static_assert(!std::formattable<int*, char> && !std::formattable<wchar_t, char> && !std::formattable<std::wstring, char>);
+    return 42;
+}

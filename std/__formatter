@@ -1,0 +1,11 @@
+#pragma once
+
+// The declaration of `formatter`, for the headers that specialize it for a
+// type of theirs and do not need <format>.
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/utility/format/formatter
+template<class T, class CharT = char> struct formatter;
+
+}  // namespace std

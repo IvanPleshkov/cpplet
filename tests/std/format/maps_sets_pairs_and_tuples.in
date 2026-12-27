@@ -1,0 +1,22 @@
+// [format.range.fmtmap], [format.range.fmtset], [format.tuple]: `{key: value}`,
+// `{element}` and `(first, second)`; `n` leaves the brackets out, `m` writes a pair as in a map.
+#include <format>
+#include <map>
+#include <set>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+int main() {
+    std::map<std::string, int> m{{"one", 1}, {"two", 2}};
+    if (std::format("{}", m) != "{\"one\": 1, \"two\": 2}") return 50;
+    if (std::format("{:n}", m) != "\"one\": 1, \"two\": 2") return 51;
+    if (std::format("{} {}", std::set<int>{3, 1, 2}, std::set<char>{'b', '\''}) != "{1, 2, 3} {'\\'', 'b'}") return 52;
+    if (std::format("{}", std::vector<std::pair<int, char>>{{1, 'a'}, {2, 'b'}}) != "[(1, 'a'), (2, 'b')]") return 53;
+    if (std::format("{:m}", std::vector<std::pair<int, char>>{{1, 'a'}, {2, 'b'}}) != "{1: 'a', 2: 'b'}") return 54;
+    if (std::format("{} {}", std::pair{1, 2.5}, std::tuple{1, "text", 'c', true}) != "(1, 2.5) (1, \"text\", 'c', true)") return 55;
+    if (std::format("{:m} {:n} {:>8}", std::pair{1, 2}, std::tuple{1, 2, 3}, std::tuple{4, 5}) != "1: 2 1, 2, 3   (4, 5)") return 56;
+    if (std::format("{}{}", std::tuple<>(), std::tuple{std::pair{1, std::string("x")}}) != "()((1, \"x\"))") return 57;
+    return 42;
+}

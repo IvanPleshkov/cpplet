@@ -2,6 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/chrono
 
+#include "__formatter"
 #include "cstdint"
 #include "ratio"
 #include "limits"
@@ -2037,7 +2038,6 @@ namespace chrono {
 using namespace literals::chrono_literals;
 }
 
-template<class T, class CharT> struct formatter;
 
 // https://en.cppreference.com/w/cpp/chrono/formatter
 #define _STD_CHRONO_FORMATTER(T) \

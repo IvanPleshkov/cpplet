@@ -17,6 +17,7 @@
 // signature remains visible so we can re-enable it once the upstream
 // limitation is fixed.
 
+#include "__formatter"
 #include "string"
 #include "string_view"
 #include "cstdint"
@@ -1513,7 +1514,6 @@ template<> struct hash<filesystem::path> {
 };
 
 // https://en.cppreference.com/w/cpp/filesystem/path/formatter
-template<class T, class CharT> struct formatter;
 template<class CharT> struct formatter<filesystem::path, CharT> {
     template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
     template<class FormatContext> auto format(const filesystem::path&, FormatContext&) const { throw 0; }

@@ -2,6 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/vector
 
+#include "__formatter"
 #include "cstddef"
 #include "memory"
 #include "iterator"
@@ -883,12 +884,8 @@ namespace pmr {
 template<class T> using vector = std::vector<T, polymorphic_allocator<T>>;
 }
 
-// https://en.cppreference.com/w/cpp/utility/format/range_formatter
-template<class T, class CharT> struct formatter;
-template<class T, class Allocator, class CharT>
-struct formatter<vector<T, Allocator>, CharT> {
-    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
-    template<class FormatContext> auto format(const vector<T, Allocator>&, FormatContext&) const { throw 0; }
-};
+// [vector.bool.fmt]
+template<class CharT>
+struct formatter<__vector_bool_reference, CharT> : formatter<bool, CharT> {};
 
 }  // namespace std

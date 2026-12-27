@@ -2,6 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/thread
 
+#include "__formatter"
 #include "__thread_call"
 #include "__timed_wait"
 #include "cstddef"
@@ -197,7 +198,6 @@ template<class CharT, class Traits>
 basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, thread::id id);
 
 // https://en.cppreference.com/w/cpp/thread/thread/id/formatter
-template<class T, class CharT> struct formatter;
 template<class CharT> struct formatter<thread::id, CharT> {
     template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
     template<class FormatContext> auto format(thread::id, FormatContext&) const { throw 0; }

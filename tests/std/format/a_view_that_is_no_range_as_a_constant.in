@@ -1,0 +1,12 @@
+// [format.range.fmtdef]: a view is formatted as it is passed, `filter_view` too,
+// whose `begin` is not `const`.
+#include <format>
+#include <ranges>
+#include <vector>
+int main() {
+    const std::vector<int> v{1, 20, 3};
+    auto even = v | std::views::filter([](int x) { return x % 2 == 0; });
+    if (std::format("{} {::>3}", even, even) != "[20] [ 20]") return 50;
+    if (std::format("{}", std::views::iota(1, 4) | std::views::transform([](int x) { return x * x; })) != "[1, 4, 9]") return 51;
+    return 42;
+}

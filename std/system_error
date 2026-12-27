@@ -2,6 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/system_error
 
+#include "__formatter"
 #include "cerrno"
 #include "stdexcept"
 #include "type_traits"
@@ -291,7 +292,6 @@ template<> struct hash<error_condition> {
 
 #ifdef CPPLET26
 // https://en.cppreference.com/w/cpp/error/error_code/formatter (P3395)
-template<class T, class CharT> struct formatter;
 template<class CharT> struct formatter<error_code, CharT> {
     template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
     template<class FormatContext> auto format(const error_code&, FormatContext&) const { throw 0; }
