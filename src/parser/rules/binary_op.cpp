@@ -370,6 +370,11 @@ public:
             || o->punct_id == PunctuatorId::LogicalOr
             || o->punct_id == PunctuatorId::Equal
             || o->punct_id == PunctuatorId::NotEqual;
+        // `<<` closes no template argument list: whatever binds no tighter waits for it, a
+        // relational operator too (`Log{1} << a < b`, `Log{1} << a == b` with the braces of the
+        // left operand not folded yet).
+        if (i > 0 && my_prec <= op_precedence(PunctuatorId::LeftShift)
+            && is_punct(peek(p, i, -1), PunctuatorId::LeftShift)) return {};
         if (arith_band && i > 0) {
             const Node* prev = peek(p, i, -1);
             if (prev && prev->kind == NodeKind::TokenPunct) {

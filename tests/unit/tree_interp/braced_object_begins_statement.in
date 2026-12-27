@@ -1,0 +1,69 @@
+// `Log{1} << x;`: a statement that begins with `T{…}` behind a block, a label, the head of an `if` or a
+// loop, `else`, `do`. Only the first statement and one behind a `;` were read.
+struct Log {
+    int a;
+    static inline int sum = 0;
+    int operator<<(int b) const { sum += a + b; return sum; }
+    int operator==(int b) const { return a * 10 + b; }
+    void flush() const { ++sum; }
+};
+int put(int a, int b) { Log::sum += a + b; return Log::sum; }
+namespace io { struct Log { int a; int operator<<(int b) const { return put(a, b); } }; }
+struct Chain {
+    int v;
+    static inline int seen = 0;
+    Chain operator<<(int x) const { return {v + x}; }
+    bool operator==(int x) const { seen = v * 10 + x; return true; }
+    bool operator<(int x) const { seen = v * 100 + x; return true; }
+    Chain operator&(int x) const { seen = v * 7 + x; return *this; }
+};
+#define CHECK(...) Chain{1} << __VA_ARGS__
+
+int take() { int r = Log::sum; Log::sum = 0; return r; }
+
+int main() {
+    int n = 0;
+    try { n = 1; } catch (...) { n = 2; } Log{1} << 2;
+    if (take() != 3) return 50;
+    if (n) { n = 1; } Log{1} << 2;
+    if (n) { n = 1; } io::Log{2} << 2;
+    if (n) { n = 1; } ::io::Log{3} << 2;
+    if (take() != 12) return 51;
+    { n = 1; } ::io::Log{3} << 2;
+    while (n) { n = 0; } Log{1} << 1;
+    for (int i = 0; i < 2; ++i) { ++n; } Log{n} << 1;
+    n = 1; ::io::Log{3} << 1;
+    if (take() != 14) return 52;
+    if (n == 1) Log{1} << 2;
+    if (n == 0) Log{1} << 2; else Log{1} << 3;
+    if constexpr (sizeof(int) == 4) Log{5} << 0;
+    for (int i = 0; i < 2; ++i) Log{1} << 1;
+    if (take() != 16) return 53;
+    switch (n) { case 1: Log{1} << 2; break; default: Log{1} << 7; }
+    switch (n) { case 0: Log{1} << 2; break; default: Log{1} << 1; }
+    while (n < 3) Log{0} << ++n;
+    do Log{0} << 1; while (0);
+    if (take() != 11) return 54;
+    if (n) { ++n; } Log{0}.flush();
+    struct Local { int v; int g() const { return Log::sum += v; } };
+    Local{1}.g();
+    using T = Log;
+    T{1} << 0;
+    static_assert(sizeof(int) == 4);
+    T{1} << 0;
+    enum class E { A = 3 } y{E::A};
+    struct { int q; } z{3};
+    if (n) { ++n; } Log{z.q};
+    Log{0} << z.q << int(y);
+    if (take() != 7) return 55;
+    // The braces are folded after what follows them: `<<` binds tighter than `==` and `<`.
+    if (n) { n = 2; } CHECK(n == 2);
+    if (Chain::seen != 32) return 56;
+    if (n) { n = 2; } CHECK(n < 12);
+    if (Chain::seen != 312) return 57;
+    if (n) { n = 2; } CHECK(n) & 4;
+    if (Chain::seen != 25) return 58;
+    do { bool caught = false; try { throw 1; } catch (int) { caught = true; } Chain{1} << caught == 5; } while (0);
+    if (Chain::seen != 25) return 59;
+    return 42;
+}

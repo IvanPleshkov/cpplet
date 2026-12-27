@@ -41,6 +41,27 @@ bool follows_initializer_sign(const Node& p, std::size_t i) {
     return false;
 }
 
+// Does a statement begin at the place `i` of a function's block, behind another one that ends in
+// no `;` of its own (`if (c) {…} Log{1} << x;`), or is it the substatement of `if (c)`,
+// `while (c)`, `for (…)`, `else`, `do`, `case 1:`? The one ahead may be folded already or not.
+bool begins_statement(const Node& p, std::size_t i) {
+    const Node* const prev = peek(p, i, -1);
+    if (!prev) return true;
+    if (prev->kind != NodeKind::Block && is_stmt_kind(prev->kind)) return true;
+    if (is_kw(prev, KeywordId::Else) || is_kw(prev, KeywordId::Do)) return true;
+    const Node* const before = peek(p, i, -2);
+    if (prev->kind == NodeKind::Block)   // a block that is a statement itself: no enumerators, no list
+        return !before || is_punct(before, PunctuatorId::Semicolon)
+            || (before->kind != NodeKind::Block && is_stmt_kind(before->kind));
+    if (prev->kind != NodeKind::ParenGroup || !before) return false;
+    if (is_kw(before, KeywordId::If) || is_kw(before, KeywordId::For)) return true;
+    if (is_kw(before, KeywordId::Constexpr)) {
+        const Node* const head = peek(p, i, -3);
+        return head && is_kw(head, KeywordId::If);
+    }
+    return is_kw(before, KeywordId::While);   // that of `do … while (c)` has a `;` behind it
+}
+
 class BraceConstructExprRule : public Rule {
 public:
     std::string_view name() const override { return "brace-construct-expr"; }
@@ -398,6 +419,7 @@ public:
                     ok_prev = true;
                 }
             }
+            if (!ok_prev && p.kind == NodeKind::Block) ok_prev = begins_statement(p, i);
             if (!ok_prev) return {};
         }
 
