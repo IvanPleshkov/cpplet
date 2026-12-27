@@ -1117,6 +1117,7 @@ public:
                                                // keeps owning its GlobalVar.
         st_.set_late_object_sink([this](const Node& decl, Scope* scope) {
             collect_globals_inner(decl, scope, false);
+            late_objects_.push_back({const_cast<Node*>(&decl), scope});
         });
         complete_synthesized_ctor_calls();     // the default arguments the
                                                // implicit constructors pass
@@ -1304,6 +1305,9 @@ private:
     // #2568 — the dead closure set those late re-stamps share, so each
     // reads only the declarations appended since the last one.
     ClosureDecoyIndex closure_decoy_index_;
+    // Specializations of variable templates declared since lowering collected the
+    // globals, until the late instantiation that named them has resolved them.
+    std::vector<LateObject> late_objects_;
 
     void collect_classes(const Node& n);
 

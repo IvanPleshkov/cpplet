@@ -7238,10 +7238,28 @@ bool defines_member_outside(const Node& tdecl) {
 
 const Node* pinned_var_template_of(const Node& tid);
 
+// `f<int>` for a function template `f`, `__iife_vt_0<int>()` (lower_lambdas.cpp):
+// lowering resolves these for an object declared late (`Lowerer::late_objects_`).
+bool names_function_specialization(const Node& n) {
+    if (n.kind != NodeKind::TemplateId || n.children.empty() || !n.children[0]) return false;
+    const Node& head = *n.children[0];
+    const bool member = head.kind == NodeKind::QualifiedName && head.children.size() == 2
+        && head.children[0] && head.children[1];
+    const Node& name = member ? *head.children[1] : head;
+    if (name.kind != NodeKind::NameRef) return false;
+    if (name.text.substr(0, 7) == "__iife_") return true;
+    const Declaration* const cls = member ? head.children[0]->resolved_decl : nullptr;
+    const auto* const found = cls && cls->introduced_scope ? cls->introduced_scope->find_direct(name.text) : nullptr;
+    const Declaration* const d = name.resolved_decl ? name.resolved_decl
+        : found && found->size() == 1 ? found->front() : head.resolved_decl;
+    return d && d->kind == DeclKind::Function && d->is_template;
+}
+
 // A type that is no template's specialisation, or an expression of literals,
 // names (of such a variable template's specialisation too) and built-in
 // operators.
 bool needs_no_resolution(const Node& n, int depth = 0) {
+    if (names_function_specialization(n)) return true;
     if (n.kind == NodeKind::TemplateId) {
         const Node* td = depth < 16 ? pinned_var_template_of(n) : nullptr;
         const Node* vd = td && td->children.size() > 1 ? td->children[1].get() : nullptr;
@@ -7281,7 +7299,7 @@ bool needs_no_resolution(const Node& n, int depth = 0) {
     case NodeKind::CallExpr: {   // `T(40)`, `Tracked(1)`
         const Node* callee = n.children.empty() ? nullptr : n.children[0].get();
         if (!callee
-            || (callee->kind != NodeKind::BuiltinType
+            || (callee->kind != NodeKind::BuiltinType && !names_function_specialization(*callee)
                 && !(callee->resolved_decl && callee->resolved_decl->kind == DeclKind::Type)))
             return false;
         break;
@@ -7574,39 +7592,32 @@ void add_object_const(NodePtr& type) {
     *slot = std::move(q);
 }
 
-// Does `n` call, by its plain name, a member function of `cls`?
-bool calls_member_of(const Node& n, const Scope& cls) {
-    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]) {
-        const Node* f = n.children[0].get();
-        if (f->kind == NodeKind::TemplateId && !f->children.empty() && f->children[0])
-            f = f->children[0].get();
-        if (f->kind == NodeKind::NameRef) {
-            if (const auto* found = cls.find_direct(f->text)) {
-                for (const Declaration* d : *found) {
-                    if (d && d->kind == DeclKind::Function) return true;
-                }
-            }
-        }
+// Does `n` name, without a qualifier, a member of `cls` that is of `kind`: `call<F>(x)`, `&call<F>`?
+bool names_member_of(const Node& n, const Scope& cls, DeclKind kind) {
+    if (n.kind == NodeKind::NameRef) {
+        const auto* found = cls.find_direct(n.text);
+        return found && std::any_of(found->begin(), found->end(),
+                                    [&](const Declaration* d) { return d && d->kind == kind; });
     }
-    for (const auto& c : n.children) {
-        if (c && calls_member_of(*c, cls)) return true;
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        // The `m` of `x.m` and of `X::m` is no name of this class.
+        if (i > 0 && (n.kind == NodeKind::QualifiedName || n.kind == NodeKind::MemberAccess)) break;
+        if (n.children[i] && names_member_of(*n.children[i], cls, kind)) return true;
     }
     return false;
 }
 
-// The initialiser of the member variable template `primary`, with the
-// arguments of the use `tid` put in, as it reads outside the class: a member
-// function it calls is named through the class.
-NodePtr initialiser_outside_class(NodePtr init, const Node& tid,
-                                  const Declaration* primary,
-                                  const SubstitutionMap& mapping,
-                                  const SubstitutionPackMap& pack_map,
-                                  const TargetMaps& maps) {
+// `tree`, a part of the declaration of the member variable template `primary`
+// with the arguments of the use `tid` put in, as it reads outside the class:
+// what it names of the members of the class is named through the class.
+NodePtr outside_class(NodePtr tree, const Node& tid, const Declaration* primary, DeclKind kind,
+                      const SubstitutionMap& mapping, const SubstitutionPackMap& pack_map,
+                      const TargetMaps& maps) {
     const Scope* home = primary ? primary->owning_scope : nullptr;
     const Declaration* cls = home && home->kind == ScopeKind::Class ? home->owning_decl : nullptr;
     const Node* cd = cls ? cls->ast_node : nullptr;
-    if (!cd || cd->kind != NodeKind::ClassDecl || !calls_member_of(*init, *home))
-        return init;
+    if (!cd || cd->kind != NodeKind::ClassDecl || !names_member_of(*tree, *home, kind))
+        return tree;
     const Node* head = tid.children[0].get();
     NodePtr named;
     if (head->kind == NodeKind::QualifiedName && head->children.size() == 2
@@ -7620,10 +7631,19 @@ NodePtr initialiser_outside_class(NodePtr init, const Node& tid,
         named->start_loc = tid.start_loc;
         named->end_loc = tid.end_loc;
     }
-    init = requalify_lifted_initializer(std::move(init), *cd, nullptr, *named, mapping,
+    tree = requalify_lifted_initializer(std::move(tree), *cd, nullptr, *named, mapping,
                                         pack_map, *maps.ti, maps.st);
-    pin_qualified_constant_calls(*init, *maps.st, home);
-    return init;
+    pin_qualified_constant_calls(*tree, *maps.st, home);
+    return tree;
+}
+
+// The initialiser calls a member function, or takes its address.
+NodePtr initialiser_outside_class(NodePtr init, const Node& tid,
+                                  const Declaration* primary,
+                                  const SubstitutionMap& mapping,
+                                  const SubstitutionPackMap& pack_map,
+                                  const TargetMaps& maps) {
+    return outside_class(std::move(init), tid, primary, DeclKind::Function, mapping, pack_map, maps);
 }
 
 bool names_any(const Node* n, const Node& params) {
@@ -7937,6 +7957,10 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
         SubstitutionResult ty_sub =
             substitute(*body_vd->children[0], mapping, pack_map, *maps.ti);
         if (ty_sub.ok && ty_sub.tree) {
+            // `C<int>::vt<char>` of the type `V`, a class in `C`: outside of `C` it is `C<int>::V`.
+            if (tid.children[0]->kind == NodeKind::QualifiedName)
+                ty_sub.tree = outside_class(std::move(ty_sub.tree), *use_tid, primary, DeclKind::Type,
+                                            mapping, pack_map, maps);
             auto wrap = std::make_unique<Node>();
             wrap->kind = NodeKind::CallExpr;
             wrap->start_loc = tid.start_loc;

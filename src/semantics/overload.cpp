@@ -1163,7 +1163,8 @@ void report_unviable_calls(Diagnostics& diagnostics) {
 bool resolve_overloads_in_new_instances(SymbolTable& st,
                                         InstanceRegistry& registry,
                                         Diagnostics& diagnostics,
-                                        std::size_t first_entry) {
+                                        std::size_t first_entry,
+                                        const std::vector<LateObject>& objects) {
     resolve_overloads_change_count = 0;
     g_builtin_binops = 0;
     // Same reason as `resolve_overloads` (#638): the dedup memo must
@@ -1177,6 +1178,7 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
     // visiting too (the nested-walker chain
     // `tget<U, Head, Tail...>` → `tget<U, Tail...>` is exactly this).
     semantics::DiscardedStatements discarded(st);
+    for (const LateObject& o : objects) walk(st, registry, diagnostics, *o.declaration, o.scope);
     for (std::size_t i = first_entry; i < registry.entries().size(); ++i) {
         resolve_one_instance_tree(st, registry, diagnostics,
                                    registry.entries()[i].get());

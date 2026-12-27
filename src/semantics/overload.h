@@ -144,10 +144,18 @@ void report_unviable_calls(Diagnostics& diagnostics);
 //
 // Return value has the same "something happened" meaning as
 // `resolve_overloads`.
+//
+// `objects`: the specializations of variable templates declared after the root
+// was walked, each with the scope it stands in; their initialisers are walked too.
+struct LateObject {
+    Node* declaration = nullptr;
+    Scope* scope = nullptr;
+};
 bool resolve_overloads_in_new_instances(SymbolTable& st,
                                         InstanceRegistry& registry,
                                         Diagnostics& diagnostics,
-                                        std::size_t first_entry);
+                                        std::size_t first_entry,
+                                        const std::vector<LateObject>& objects = {});
 
 // SFINAE-style constructibility probe: `bool` answer to "is the
 // expression `T(declval<Args>()...)` well-formed?". Used by the

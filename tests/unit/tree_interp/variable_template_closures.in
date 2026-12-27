@@ -1,0 +1,84 @@
+// The closures and the function names in the initialiser of a variable template belong to each of its
+// specializations: `static_cast<F*>(p)` in one names that `F`. All specializations ran the closure of
+// the pattern, `delete static_cast<F*>(p)` without a destructor; with a template parameter in the
+// signature of the lambda (`R`, `A&&...`) nothing was called.
+#include <new>
+
+struct A { static inline int n = 0; ~A() { ++n; } };
+struct B { static inline int n = 0; ~B() { ++n; } };
+
+struct Ops { void (*kill)(void*) = nullptr; int (*size)() = nullptr; bool small = false; };
+template <class F> constexpr Ops ops{[](void* p) { delete static_cast<F*>(p); }, [] { return int(sizeof(F)); }};
+template <class F> constexpr Ops named{.kill = [](void* p) { delete static_cast<F*>(p); }, .size = [] { return int(sizeof(F)); }};
+template <class F> constexpr Ops plus{+[](void* p) { delete static_cast<F*>(p); }, +[]() -> int { return sizeof(F); }, sizeof(F) < 4};
+template <class F> constexpr Ops chosen = {static_cast<void (*)(void*)>([](void* p) { delete static_cast<F*>(p); }),
+                                           sizeof(F) > 4 ? +[] { return 1; } : +[] { return 2; }};
+template <class F> int (*const size_of)() = [] { return int(sizeof(F)); };
+
+// The table of a type-erased callable.
+template <class S> struct Call;
+template <class R, class... As> struct Call<R(As...)> {
+    struct Table { void (*kill)(void*) noexcept; R (*call)(void*, As&&...); void* (*copy)(const void*); };
+    template <class F> static void* clone(const void* p) { return new F(*static_cast<const F*>(p)); }
+    template <class F> static constexpr Table table{
+        [](void* p) noexcept { delete static_cast<F*>(p); },
+        [](void* p, As&&... a) -> R { return (*static_cast<F*>(p))(static_cast<As&&>(a)...); },
+        &clone<F>};
+    void* p;
+    const Table* t;
+    template <class F> requires(!__is_same(F, Call)) Call(F f) : p(new F(f)), t(&table<F>) {}
+    Call(const Call& o) : p(o.t->copy(o.p)), t(o.t) {}
+    ~Call() { t->kill(p); }
+    R operator()(As... a) { return t->call(p, static_cast<As&&>(a)...); }
+};
+struct Counted {
+    static inline int alive = 0;
+    int k;
+    explicit Counted(int i) : k(i) { ++alive; }
+    Counted(const Counted& o) : k(o.k) { ++alive; }
+    ~Counted() { --alive; }
+    int operator()(int x) const { return k + x; }
+};
+template <class R> struct Sizes {
+    struct Pair { int a, b; };
+    template <class F> static constexpr Pair of{sizeof(F), sizeof(R)};
+};
+
+// The constructor template is instantiated while the program is lowered.
+template <class T> struct Box {
+    alignas(T) unsigned char raw[sizeof(T)];
+    template <class... As> T& make(As&&... a) { return *new (raw) T(static_cast<As&&>(a)...); }
+};
+
+int main() {
+    ops<A>.kill(new A);
+    ops<A>.kill(new A);
+    ops<B>.kill(new B);
+    if (A::n != 2) return 50;
+    if (B::n != 1) return 51;
+    if (ops<char[7]>.size() != 7 || ops<char[3]>.size() != 3) return 52;
+    named<A>.kill(new A);
+    plus<A>.kill(new A);
+    chosen<A>.kill(new A);
+    if (A::n != 5) return 53;
+    if (named<char[7]>.size() != 7 || plus<char[3]>.size() != 3 || !plus<char[3]>.small) return 54;
+    if (chosen<char>.size() != 2 || chosen<double>.size() != 1) return 55;
+    if (size_of<char[3]>() != 3) return 56;
+    {
+        int k = 40;
+        Call<int(int)> f = [k](int x) { return k + x; };
+        if (f(2) != 42) return 57;
+        Call<int(int)> g = Counted(7);
+        Call<int(int)> h = g;
+        if (Counted::alive != 2) return 58;
+        if (g(1) != 8 || h(2) != 9) return 59;
+    }
+    if (Counted::alive != 0) return 60;
+    if (Sizes<int>::of<char>.a != 1 || Sizes<int>::of<char>.b != 4) return 61;
+    Box<Call<int(int)>> box;
+    int k = 30;
+    Call<int(int)>& made = box.make([&k](int x) { return k - x; });
+    if (made(1) != 29) return 62;
+    made.~Call();
+    return 42;
+}

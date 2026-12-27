@@ -3959,7 +3959,7 @@ Function* Lowerer::instantiate_member_template_late(
         // (`call<form_v<F, Args...>>::template run<R>(…)` with a
         // closure `F`, #780) is in a body an earlier round walked.
         resolve_overloads_in_new_instances(st_, reg_, diag_,
-                                            pre_inst_entries);
+                                            pre_inst_entries, late_objects_);
         // #1606 R1 — the third completion step the phase-time path
         // gives every instance: `auto` deduction (run_pipeline's
         // `resolve_auto_types*` hops walk the whole registry; these
@@ -4013,6 +4013,7 @@ Function* Lowerer::instantiate_member_template_late(
         semantics::evaluate_if_constexpr_in_registry_tail(
             reg_, st_, pre_inst_entries, /*final_pass=*/true);
     }
+    late_objects_.clear();
     if (!converged) {
         DiagnosticLocation eloc;
         eloc.line =

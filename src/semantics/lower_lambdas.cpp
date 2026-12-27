@@ -1223,6 +1223,7 @@ private:
     // primary and the partial specialisations share a name. The name must
     // not depend on the rest of the TU, two TUs may hold the same variable.
     std::unordered_map<std::string, int> counts_;
+    bool in_expansion_ = false;
 
     static std::string_view name_of(const Node& decl, std::size_t slot) {
         if (decl.children.size() <= slot || !decl.children[slot]) return {};
@@ -1347,31 +1348,8 @@ private:
         if (vd.children.size() >= 3 && vd.children[2]) {
             const Node* lam = ast_helpers::peel_parens(vd.children[2].get());
             if (lam->kind == NodeKind::LambdaExpr && captures_nothing(*lam)) {
-                auto ret = std::make_unique<Node>();
-                ret->kind = NodeKind::ReturnStmt;
-                ret->start_loc = lam->start_loc;
-                ret->end_loc = lam->end_loc;
-                ret->children.push_back(deep_copy(*lam));
-                auto body = std::make_unique<Node>();
-                body->kind = NodeKind::Block;
-                body->start_loc = lam->start_loc;
-                body->end_loc = lam->end_loc;
-                body->children.push_back(std::move(ret));
-                auto none = std::make_unique<Node>();
-                none->kind = NodeKind::ParamList;
-                auto call = std::make_unique<Node>();
-                call->kind = NodeKind::CallExpr;
-                call->start_loc = lam->start_loc;
-                call->end_loc = lam->end_loc;
-                auto list = std::make_unique<Node>();
-                list->kind = NodeKind::ArgList;
-                const std::string at = path + "::" + std::string(name);
-                const std::string_view fn = next_name(at, name);
-                call->children.push_back(callee(fn, *lam, *own, *args));
-                call->children.push_back(std::move(list));
-                made.push_back(declare(fn, *lam, make_auto_type(*lam), std::move(none),
-                                       std::move(body), in_class, *own));
-                vd.children[2] = std::move(call);
+                vd.children[2] = closure_from_function(*lam, path + "::" + std::string(name), name,
+                                                       in_class, *own, *args, made);
                 return;
             }
         }
@@ -1383,12 +1361,53 @@ private:
         }
     }
 
+    // `f<T>()`, where `f` is a new function that returns the closure of `lam`.
+    NodePtr closure_from_function(const Node& lam, const std::string& path, std::string_view name,
+                                  bool in_class, const Node& own, const Node& args,
+                                  std::vector<NodePtr>& made) {
+        auto ret = std::make_unique<Node>();
+        ret->kind = NodeKind::ReturnStmt;
+        ret->start_loc = lam.start_loc;
+        ret->end_loc = lam.end_loc;
+        ret->children.push_back(deep_copy(lam));
+        auto body = std::make_unique<Node>();
+        body->kind = NodeKind::Block;
+        body->start_loc = lam.start_loc;
+        body->end_loc = lam.end_loc;
+        body->children.push_back(std::move(ret));
+        auto none = std::make_unique<Node>();
+        none->kind = NodeKind::ParamList;
+        auto call = std::make_unique<Node>();
+        call->kind = NodeKind::CallExpr;
+        call->start_loc = lam.start_loc;
+        call->end_loc = lam.end_loc;
+        auto list = std::make_unique<Node>();
+        list->kind = NodeKind::ArgList;
+        const std::string_view fn = next_name(path, name);
+        call->children.push_back(callee(fn, lam, own, args));
+        call->children.push_back(std::move(list));
+        made.push_back(declare(fn, lam, make_auto_type(lam), std::move(none),
+                               std::move(body), in_class, own));
+        return call;
+    }
+
     void calls(Node& n, const std::string& path, std::string_view name,
                bool in_class, const Node& own, const Node& args,
                std::vector<NodePtr>& made) {
         if (n.kind == NodeKind::LambdaExpr) return;
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             if (!n.children[i]) continue;
+            // `constexpr VTable vt{[](void* p) { delete static_cast<T*>(p); }};`: a clause of the
+            // initialiser of a variable template, whose copy nobody gives a closure of its own.
+            // One in a pack expansion is one for each element, and is left alone.
+            if (!own.children.empty() && !in_expansion_ && n.kind != NodeKind::PackExpansion
+                && (i > 0 || n.kind != NodeKind::CallExpr)) {
+                const Node* lam = ast_helpers::peel_parens(n.children[i].get());
+                if (lam->kind == NodeKind::LambdaExpr && captures_nothing(*lam)) {
+                    n.children[i] = closure_from_function(*lam, path, name, in_class, own, args, made);
+                    continue;
+                }
+            }
             if (i == 0 && n.kind == NodeKind::CallExpr) {
                 Node* lam = const_cast<Node*>(
                     ast_helpers::peel_parens(n.children[0].get()));
@@ -1407,7 +1426,9 @@ private:
                     continue;
                 }
             }
+            const bool outer = std::exchange(in_expansion_, in_expansion_ || n.kind == NodeKind::PackExpansion);
             calls(*n.children[i], path, name, in_class, own, args, made);
+            in_expansion_ = outer;
         }
     }
 
