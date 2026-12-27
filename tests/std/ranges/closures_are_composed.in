@@ -1,0 +1,28 @@
+// `closure | closure` is a closure that applies both, and a class of the program becomes one by deriving from
+// `range_adaptor_closure` ([range.adaptor.object]).
+#include <ranges>
+#include <vector>
+
+template<class R> int digits(R&& r) { int n = 0; for (int x : r) n = n * 10 + x; return n; }
+
+struct Last : std::ranges::range_adaptor_closure<Last> {
+    template<std::ranges::range R> constexpr int operator()(R&& r) const {
+        int last = -1;
+        for (int x : r) last = x;
+        return last;
+    }
+};
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    const auto odd_twice = std::views::filter([](int x) { return x % 2 != 0; }) | std::views::transform([](int x) { return x * 2 - 1; });
+    if (digits(v | odd_twice) != 159) return 50;
+    if (digits(v | (std::views::drop(1) | std::views::take(3))) != 234) return 51;
+    if (digits(odd_twice(v)) != 159) return 52;
+    if ((v | Last()) != 5) return 53;
+    const Last last;
+    if ((v | std::views::take(2) | last) != 2) return 54;
+    const auto third = std::views::take(3) | last;
+    if ((v | third) != 3) return 55;
+    return 42;
+}

@@ -525,6 +525,7 @@ public:
 // must implement `operator()(R&&)` for a single range argument.
 // Provides the pipe operator `R | closure` and closure-composition
 // `closure1 | closure2`.
+template<class D, class E> class __pipe_closure;
 template<class D>
 class range_adaptor_closure {
 public:
@@ -540,10 +541,20 @@ public:
         return static_cast<D&&>(closure)(static_cast<R&&>(r));
     }
 
-    // Composition: closure1 | closure2  =>  new closure that applies closure1 then closure2
+    // Composition: `closure1 | closure2` applies closure1, then closure2 ([range.adaptor.object]/1).
     template<class E>
-        requires (different_from<E, range_adaptor_closure>)
-    friend constexpr auto operator|(const D& lhs, const E& rhs) { throw 0; }
+        requires derived_from<remove_cvref_t<E>, range_adaptor_closure<remove_cvref_t<E>>>
+    friend constexpr auto operator|(const D& lhs, E&& rhs) {
+        return __pipe_closure<D, remove_cvref_t<E>>(lhs, static_cast<E&&>(rhs));
+    }
+};
+template<class D, class E>
+class __pipe_closure : public range_adaptor_closure<__pipe_closure<D, E>> {
+    [[no_unique_address]] D first_;
+    [[no_unique_address]] E second_;
+public:
+    template<class T> constexpr __pipe_closure(const D& first, T&& second) : first_(first), second_(static_cast<T&&>(second)) {}
+    template<class R> constexpr auto operator()(R&& r) const { return second_(first_(static_cast<R&&>(r))); }
 };
 
 namespace views {
