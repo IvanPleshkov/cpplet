@@ -1,0 +1,54 @@
+// `using It = it_t<V>;`, where `it_t` is a `decltype`, names the class of an instance: a partial
+// specialization that asks for a member which that class does not have is not chosen.
+template<class T> T&& declval();
+template<class...> using void_t = void;
+template<class R> using it_t = decltype(declval<R&>().begin());
+template<class I> struct found { using reference = decltype(*declval<I&>()); static constexpr int by = 1; };
+template<class I, class = void> struct traits : found<I> {};
+template<class I> struct traits<I, void_t<typename I::category, typename I::reference, typename I::pointer>> {
+    using reference = typename I::reference;
+    static constexpr int by = 2;
+};
+template<class W> struct Iota {
+    struct iterator {
+        using category = int;
+        W cur;
+        constexpr W operator*() const { return cur; }
+    };
+    W v;
+    constexpr iterator begin() const { return {v}; }
+};
+template<class W> struct Full {
+    struct iterator {
+        using category = int; using reference = W; using pointer = void;
+        W cur;
+        constexpr W operator*() const { return cur; }
+    };
+    W v;
+    constexpr iterator begin() const { return {v}; }
+};
+template<class I> struct Back {
+    I cur;
+    using reference = typename traits<I>::reference;
+    constexpr reference operator*() const { return *cur; }
+};
+template<class V> struct Reverse {
+    using It = it_t<V>;
+    V v;
+    using Traits = traits<It>;
+    constexpr Back<It> begin() const { return {v.begin()}; }
+};
+struct Out { int sum = 0; explicit operator bool() const { return true; } };
+Out& operator<<(Out& o, int i) { o.sum += i; return o; }
+int main() {
+    Out o;
+    const Reverse<Iota<int>> r{{40}};
+    auto x = *r.begin();
+    o << x;
+    const Reverse<Full<int>> f{{2}};
+    auto y = *f.begin();
+    o << y;
+    if (Reverse<Iota<int>>::Traits::by != 1) return 50;
+    if (Reverse<Full<int>>::Traits::by != 2) return 51;
+    return o.sum;
+}

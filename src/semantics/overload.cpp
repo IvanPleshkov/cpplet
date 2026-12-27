@@ -15272,9 +15272,11 @@ const Declaration* class_instance_for_type(const Node& type, SymbolTable& st,
     NodePtr reduced = deep_copy(type);
     reduce_inferred_alias_ids(reduced, st);
     // `using I = decltype(v.begin());`: the class that the expression has.
-    if (const Node* const named = reduced ? peel_type_alias_chain(reduced.get(), st, scope, registry) : nullptr;
-        named && named->kind == NodeKind::DecltypeExpr)
-        reduced = reduce_decltype_template_arg(*named, st, scope);
+    if (const Node* const named = reduced ? peel_type_alias_chain(reduced.get(), st, scope, registry) : nullptr; named) {
+        NodePtr behind = named->kind == NodeKind::DecltypeExpr ? reduce_decltype_template_arg(*named, st, scope)
+                                                               : deep_copy(*named);
+        reduced = std::move(behind);
+    }
     if (!reduced || types_equal(*reduced, type)) return found;
     const Declaration* again = class_decl_for_type(*reduced, st, scope, registry);
     if (again && !again->template_decl_node) return again;
