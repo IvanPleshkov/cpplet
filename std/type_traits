@@ -349,6 +349,10 @@ template<> struct make_signed<char8_t> : __make_signed_by_size<char8_t> {};
 template<> struct make_signed<char16_t> : __make_signed_by_size<char16_t> {};
 template<> struct make_signed<char32_t> : __make_signed_by_size<char32_t> {};
 template<> struct make_signed<wchar_t> : __make_signed_by_size<wchar_t> {};
+#ifdef __SIZEOF_INT128__
+template<> struct make_signed<__int128> { using type = __int128; };
+template<> struct make_signed<unsigned __int128> { using type = __int128; };
+#endif
 template<class T> using make_signed_t = typename make_signed<T>::type;
 
 // https://en.cppreference.com/w/cpp/types/make_unsigned
@@ -372,6 +376,10 @@ template<> struct make_unsigned<char8_t> : __make_unsigned_by_size<char8_t> {};
 template<> struct make_unsigned<char16_t> : __make_unsigned_by_size<char16_t> {};
 template<> struct make_unsigned<char32_t> : __make_unsigned_by_size<char32_t> {};
 template<> struct make_unsigned<wchar_t> : __make_unsigned_by_size<wchar_t> {};
+#ifdef __SIZEOF_INT128__
+template<> struct make_unsigned<__int128> { using type = unsigned __int128; };
+template<> struct make_unsigned<unsigned __int128> { using type = unsigned __int128; };
+#endif
 template<class T> using make_unsigned_t = typename make_unsigned<T>::type;
 
 // https://en.cppreference.com/w/cpp/types/remove_extent

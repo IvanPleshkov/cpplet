@@ -702,6 +702,7 @@ std::string_view keyword_id_name(KeywordId id) {
         case KeywordId::Float128:        return "Float128";
         case KeywordId::BFloat16:        return "BFloat16";
         case KeywordId::GnuFloat128:     return "GnuFloat128";
+        case KeywordId::Int128:          return "Int128";
         case KeywordId::Const:           return "Const";
         case KeywordId::Volatile:        return "Volatile";
         case KeywordId::Constexpr:       return "Constexpr";

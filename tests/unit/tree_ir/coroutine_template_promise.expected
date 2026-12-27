@@ -106,6 +106,10 @@
   (Class std::make_signed<wchar_t>
     (Field std::__make_signed_by_size<wchar_t> (Struct std::__make_signed_by_size<wchar_t>))
     (Methods ~std::__make_signed_by_size<wchar_t> ~std::make_signed<wchar_t>))
+  (Class std::make_signed<__int128>
+    (Methods ~std::make_signed<__int128>))
+  (Class std::make_signed<unsigned __int128>
+    (Methods ~std::make_signed<unsigned __int128>))
   (Class std::make_unsigned<char>
     (Methods ~std::make_unsigned<char>))
   (Class std::make_unsigned<signed char>
@@ -148,6 +152,10 @@
   (Class std::make_unsigned<wchar_t>
     (Field std::__make_unsigned_by_size<wchar_t> (Struct std::__make_unsigned_by_size<wchar_t>))
     (Methods ~std::__make_unsigned_by_size<wchar_t> ~std::make_unsigned<wchar_t>))
+  (Class std::make_unsigned<__int128>
+    (Methods ~std::make_unsigned<__int128>))
+  (Class std::make_unsigned<unsigned __int128>
+    (Methods ~std::make_unsigned<unsigned __int128>))
   (Class std::__invoke_detail::call<1>
     (Methods ~std::__invoke_detail::call<1>))
   (Class std::__invoke_detail::call<2>
@@ -2055,6 +2063,16 @@
               (FieldAccess std::make_signed<wchar_t>.std::__make_signed_by_size<wchar_t>
                 (UnaryOp Deref
                   (VarRef this)))))))))
+  (Function std::make_signed<__int128>::~std::make_signed<__int128>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<__int128>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<unsigned __int128>::~std::make_signed<unsigned __int128>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<unsigned __int128>)))
+    (Body
+      (Block)))
   (Function std::make_unsigned<char>::~std::make_unsigned<char>
     (Returns (Void))
     (Param this (Pointer (Struct std::make_unsigned<char>)))
@@ -2174,6 +2192,16 @@
               (FieldAccess std::make_unsigned<wchar_t>.std::__make_unsigned_by_size<wchar_t>
                 (UnaryOp Deref
                   (VarRef this)))))))))
+  (Function std::make_unsigned<__int128>::~std::make_unsigned<__int128>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<__int128>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<unsigned __int128>::~std::make_unsigned<unsigned __int128>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<unsigned __int128>)))
+    (Body
+      (Block)))
   (Function std::__invoke_detail::call<1>::~std::__invoke_detail::call<1>
     (Returns (Void))
     (Param this (Pointer (Struct std::__invoke_detail::call<1>)))

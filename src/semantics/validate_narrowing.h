@@ -48,7 +48,7 @@ void validate_narrowing(SymbolTable& st, Diagnostics& diag, Node& root);
 
 // [lex.icon]/4 — an integer literal that no type of its candidate list
 // can represent is ill-formed when no extended integer type can (cpplet
-// has none, #2304): `9223372036854775808`, `18446744073709551615` (no
+// gives no literal the type `__int128`): `9223372036854775808`, `18446744073709551615` (no
 // `u`), `2147483648z` on ILP32. One error per such literal, at its
 // position (T2 review N1; `semantics::integer_literal_kind_of` answers
 // nullopt for it, so it has no type anywhere else either). A user-defined

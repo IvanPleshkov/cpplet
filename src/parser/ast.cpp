@@ -532,6 +532,7 @@ std::string_view keyword_spelling(KeywordId id) {
         case KeywordId::Float128: return "_Float128";
         case KeywordId::BFloat16: return "__bf16";
         case KeywordId::GnuFloat128: return "__float128";
+        case KeywordId::Int128: return "__int128";
         case KeywordId::Invalid: return "<kw>";
     }
     // Exhaustive above (no `default`: -Wswitch names a new keyword that
@@ -1124,6 +1125,7 @@ bool spell_conversion_target(const Node& target, std::string& out) {
         case KeywordId::Float128:
         case KeywordId::BFloat16:
         case KeywordId::GnuFloat128:
+        case KeywordId::Int128:
             out += keyword_spelling(t->keyword_id);
             return true;
         case KeywordId::Void:     out += "void"; return true;

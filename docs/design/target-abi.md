@@ -246,8 +246,8 @@ Decisions (2026-10-31):
 - A literal no type of its candidate list can represent
   (`9223372036854775808`, `18446744073709551615` without `u`, with or
   without `l` / `ll`; `2147483648z` on ILP32) is **ill-formed**
-  ([lex.icon]/4: only an extended integer type could hold it, and cpplet
-  has none, #2304). `integer_literal_kind` answers no type and the
+  ([lex.icon]/4: only an extended integer type could hold it, and
+  `__int128` is not one). `integer_literal_kind` answers no type and the
   `validate_integer_literals` pass reports an error at the literal (T2
   review N1). Neither compiler's extension is taken: g++ gives such a
   decimal literal `__int128` with a pedantic warning, clang `unsigned long
@@ -386,10 +386,8 @@ Decisions (2026-10-28):
   `max_align_size` (g++'s: 32 on x86_64, 48 on i386, where GCC's struct
   gains a `__float128` member — its members sit at their PREFERRED
   alignment, which T0 does not model, so the size is a fact of its own).
-- `__SIZEOF_INT128__` / `__SIZEOF_FLOAT128__` are WITHHELD although the
-  facts are true: they are how code feature-tests `__int128` /
-  `__float128`, which the front end cannot compile yet (#2304). The
-  oracle lists them as `missing:` divergences tied to that issue.
+- `__SIZEOF_INT128__` / `__SIZEOF_FLOAT128__`, by which code asks for
+  `__int128` / `__float128`, are published where the target has the type.
 - The C library's ABI facts that NO compiler predefines are TargetInfo
   facts published under cpplet's own reserved names, so no oracle macro
   is shadowed: `__CPPLET_TIME_TYPE__` / `__CPPLET_CLOCK_TYPE__`
@@ -2301,7 +2299,7 @@ push (branch wip/t6-s45).
   the corpus, the NaN rules under qemu):
   - LP64; `char` and `wchar_t` unsigned (`__WCHAR_TYPE__` `unsigned
     int`); `long double` and `_Float128` binary128 16/16; `_Float16`,
-    `__bf16`; `__int128` (its macro withheld, #2304); glibc's LP64
+    `__bf16`; `__int128`; glibc's LP64
     typedefs; `__jmp_buf` `unsigned long long[22]` (`jmp_buf` 312
     bytes); `max_align_t` 32/16; new-alignment 16; 16-byte atomics not
     always lock-free (g++; clang says so — a listed divergence);

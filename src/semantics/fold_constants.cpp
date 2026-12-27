@@ -3317,6 +3317,7 @@ NttpIdentity nttp_identity_of_param(const Node& param) {
                 case KeywordId::Short:
                 case KeywordId::Int:
                 case KeywordId::Long:
+                case KeywordId::Int128:
                     return NttpIdentity::Value;
                 default:
                     return NttpIdentity::Structural;
@@ -6922,7 +6923,7 @@ bool fundamental_keyword(KeywordId kw) {
     case KeywordId::Char8T: case KeywordId::Char16T: case KeywordId::Char32T:
     case KeywordId::WCharT: case KeywordId::Short: case KeywordId::Int:
     case KeywordId::Long: case KeywordId::Float: case KeywordId::Double:
-    case KeywordId::Signed: case KeywordId::Unsigned:
+    case KeywordId::Signed: case KeywordId::Unsigned: case KeywordId::Int128:
         return true;
     default:
         return false;

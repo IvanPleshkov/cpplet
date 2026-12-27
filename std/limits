@@ -135,6 +135,10 @@ _STD_NL_INT(long, LONG_MIN, LONG_MAX);
 _STD_NL_INT(unsigned long, 0, ULONG_MAX);
 _STD_NL_INT(long long, LLONG_MIN, LLONG_MAX);
 _STD_NL_INT(unsigned long long, 0, ULLONG_MAX);
+#ifdef __SIZEOF_INT128__
+_STD_NL_INT(__int128, (__int128)1 << 127, ~((__int128)1 << 127));
+_STD_NL_INT(unsigned __int128, 0, ~(unsigned __int128)0);
+#endif
 // wchar_t has the width and signedness of C's wchar_t typedef, whose limit
 // is `__WCHAR_MAX__` (both oracles; `__WCHAR_MIN__` is g++-only).
 #ifdef __WCHAR_UNSIGNED__

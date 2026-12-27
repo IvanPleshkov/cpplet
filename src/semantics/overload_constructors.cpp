@@ -2237,7 +2237,7 @@ bool probe_assign(const Node& target_type,
     // A class the analysis cannot see through (`known == false`: a
     // subobject whose class template specialisation is not materialised
     // yet — the trait then waits, `pending` — or a member type it does
-    // not classify, such as `__int128`, #2304) keeps its implicit
+    // not classify) keeps its implicit
     // operators declared and usable, the answer from the class's own
     // operators.
     auto settle = [](const ProbeCandidates& cands) {

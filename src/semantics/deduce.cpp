@@ -13121,6 +13121,7 @@ bool denotes_arithmetic(const Node& n) {
         case KeywordId::Float128:
         case KeywordId::BFloat16:
         case KeywordId::GnuFloat128:
+        case KeywordId::Int128:
             return true;
         default:
             return false;

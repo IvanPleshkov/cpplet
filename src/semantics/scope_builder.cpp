@@ -4,6 +4,7 @@
 #include "parser/rule_helpers.h"
 #include "semantics/apply_ctad.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/builtin_kinds.h"
 #include "semantics/deduce.h"
 #include "semantics/constraint.h"
 #include "semantics/default_args.h"
@@ -7832,6 +7833,22 @@ void inject_compiler_builtins(SymbolTable& st) {
             "__builtin_va_list", DeclKind::Type, &root_scope, va_list_node);
         d->location = {};
         d->is_compiler_builtin = true;
+    }
+    // GNU `__int128_t` and `__uint128_t`.
+    if (st.target_info().int_rep(target::IntKind::Int128).size) {
+        const auto inject_type = [&](std::string_view name, target::IntKind kind) {
+            Node* const alias = make_synth_node(NodeKind::UsingAliasDecl, name);
+            auto named = std::make_unique<Node>();
+            named->kind = NodeKind::NameRef;
+            named->text = name;
+            alias->children.push_back(std::move(named));
+            alias->children.push_back(semantics::int_kind_type_node(kind, *alias));
+            Declaration* d = st.make_declaration(name, DeclKind::Type, &root_scope, alias);
+            d->location = {};
+            d->is_compiler_builtin = true;
+        };
+        inject_type("__int128_t", target::IntKind::Int128);
+        inject_type("__uint128_t", target::IntKind::UInt128);
     }
     auto inject_fn = [&](std::string_view fn_name) {
         Node* fn_node = make_synth_node(NodeKind::FuncDecl, fn_name);

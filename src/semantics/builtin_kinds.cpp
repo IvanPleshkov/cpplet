@@ -38,6 +38,7 @@ std::optional<IntKind> int_kind_of(const Node& t) {
         case KeywordId::Char16T: return IntKind::Char16;
         case KeywordId::Char32T: return IntKind::Char32;
         case KeywordId::WCharT:  return IntKind::WChar;
+        case KeywordId::Int128:  return uns ? IntKind::UInt128 : IntKind::Int128;
         case KeywordId::Short:
             return uns ? IntKind::UShort : IntKind::Short;
         case KeywordId::Long:
@@ -104,12 +105,9 @@ NodePtr int_kind_type_node(IntKind k, const Node& loc) {
         case IntKind::ULong:  m = kTypeModLong | kTypeModUnsigned; break;
         case IntKind::LongLong:  m = kTypeModLongLong; break;
         case IntKind::ULongLong: m = kTypeModLongLong | kTypeModUnsigned; break;
-        // No AST spelling of `__int128` exists yet (#2304); no consumer
-        // asks for one — the closest honest answer is the widest
-        // standard kind, never reached while the front end cannot name
-        // the type.
-        case IntKind::Int128:    m = kTypeModLongLong; break;
-        case IntKind::UInt128:   m = kTypeModLongLong | kTypeModUnsigned; break;
+        case IntKind::Int128:    t->keyword_id = KeywordId::Int128; break;
+        case IntKind::UInt128:
+            t->keyword_id = KeywordId::Int128; m = kTypeModUnsigned; break;
     }
     t->type_modifiers = m;
     return t;
@@ -347,7 +345,7 @@ std::optional<IntKind> integer_literal_kind(std::uint64_t magnitude,
         if (int_kind_holds_value(cands[i], bits, is_u64, ti)) return cands[i];
     }
     // No candidate holds it: [lex.icon]/4 — only an extended integer type
-    // could, and cpplet has none (#2304), so the literal has no type and
+    // could, and `__int128` is not one, so the literal has no type and
     // the program is ill-formed (`validate_integer_literals` reports it).
     return std::nullopt;
 }
@@ -535,6 +533,7 @@ std::optional<BuiltinFloatSpecial> builtin_float_special(std::string_view name) 
 // aarch64). Every node, template bodies included: a non-dependent type
 // in a template is diagnosed at its definition. Without this pass the
 // type would reach `TargetInfo::float_format`, which throws.
+// `__int128`, which i386 has not, is refused the same way.
 void validate_target_float_kinds(const Node& root, Diagnostics& diag, const TargetInfo& ti) {
     std::vector<const Node*> work{&root};
     while (!work.empty()) {
@@ -543,11 +542,13 @@ void validate_target_float_kinds(const Node& root, Diagnostics& diag, const Targ
         std::optional<FloatKind> k;
         if (n->kind == NodeKind::BuiltinType) k = float_kind_of(*n, ti);
         else if (n->kind == NodeKind::FloatLit) k = floating_literal_kind_of(*n, ti);
-        if (k && !ti.has_float(*k)) {
+        const bool absent_integer = n->kind == NodeKind::BuiltinType && n->keyword_id == KeywordId::Int128
+            && int_width(IntKind::Int128, ti) == 0;
+        if (absent_integer || (k && !ti.has_float(*k))) {
             DiagnosticLocation loc;
             loc.line = static_cast<std::uint32_t>(n->start_loc.line);
             loc.column = static_cast<std::uint32_t>(n->start_loc.column);
-            diag.error(loc, std::string("'") + target::float_spelling(*k)
+            diag.error(loc, std::string("'") + (absent_integer ? "__int128" : target::float_spelling(*k))
                                 + "' is not supported on this target (" + ti.triple + ")");
         }
         for (const auto& c : n->children)

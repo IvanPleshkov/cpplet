@@ -2746,6 +2746,7 @@ NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
         case KeywordId::WCharT: case KeywordId::Short:
         case KeywordId::Int: case KeywordId::Long:
         case KeywordId::Signed: case KeywordId::Unsigned:
+        case KeywordId::Int128:
             agrees = true;
             break;
         default:

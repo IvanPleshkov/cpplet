@@ -5373,6 +5373,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 case KeywordId::Short:
                 case KeywordId::Int:
                 case KeywordId::Long:
+                case KeywordId::Int128:
                     ok = true; break;
                 default:
                     ok = semantics::is_floating_type_keyword(t->keyword_id);
@@ -7309,6 +7310,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     case KeywordId::Float64:
                     case KeywordId::Float128:
                     case KeywordId::GnuFloat128:
+                    case KeywordId::Int128:
                     case KeywordId::BFloat16:
                         return true;
                     default:

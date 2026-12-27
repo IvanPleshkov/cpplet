@@ -215,7 +215,7 @@ ImplicitAssignmentSignatures implicit_assignment_signatures(const Declaration* c
 // closure's deleted copy assignment. `known` is false when a base or a
 // member type cannot be analysed (a class template specialisation not
 // resolved at all — `pending`, below, then marks it — or a member type
-// with no classification, such as `__int128`, #2304);
+// with no classification);
 // `probe_assign` then reads the implicit operators as declared and
 // usable, the answer from the class's own operators.
 // The lowering states the same rules over its IR

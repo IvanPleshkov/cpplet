@@ -38,6 +38,8 @@ enum class KeywordId {
     // GNU `__float128` (#2300 T6 S4): a type of its own, distinct from
     // `_Float128` (g++ overloads on the two), where the target has it.
     GnuFloat128,
+    // GNU `__int128`, alone or after `signed` / `unsigned`, where the target has it.
+    Int128,
 
     // Type modifiers
     Const, Volatile, Constexpr, Consteval, Constinit, Mutable,

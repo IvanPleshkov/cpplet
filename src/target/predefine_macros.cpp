@@ -277,11 +277,8 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     // and run since #2300 T6 S4.
     if (has_float(FloatKind::GnuFloat128))
         em.num("__SIZEOF_FLOAT128__", float_rep(FloatKind::GnuFloat128).size);
-    // `__SIZEOF_INT128__` is WITHHELD although the fact is true (x86_64 has
-    // the kind): it is how code feature-tests `__int128`, which cpplet's
-    // front end cannot compile yet (#2304). Publish it from int_rep(Int128)
-    // when it can; tools/target-macro-oracle.py lists it as a `missing:`
-    // divergence tied to #2304 until then.
+    if (int_rep(IntKind::Int128).size)
+        em.num("__SIZEOF_INT128__", int_rep(IntKind::Int128).size);
 
     // ---- the C library's typedefs, their limits and widths
     em.type("SIZE", size_type);

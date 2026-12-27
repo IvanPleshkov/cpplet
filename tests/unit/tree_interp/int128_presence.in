@@ -1,0 +1,4 @@
+// #2518 #2304: `__int128` is refused by its name on a target that has no such
+// type (i386: the override), as g++ and clang++ refuse it there.
+unsigned __int128 wide = 40;
+int main() { return wide + 2 == 42 ? 42 : 50; }

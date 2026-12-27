@@ -134,7 +134,7 @@ target::IntKind usual_arithmetic_int_kind(target::IntKind a, target::IntKind b,
 // one (which also admits the unsigned types), and the value picks the
 // first candidate that holds it. A magnitude no candidate holds has NO
 // type (nullopt): [lex.icon]/4 allows only an extended integer type
-// there, cpplet has none (#2304), so such a literal makes the program
+// there, which `__int128` is not, so such a literal makes the program
 // ill-formed — `validate_integer_literals` (validate_narrowing.h)
 // reports it as an error. (g++ instead gives an unsuffixed decimal
 // `__int128` with a pedantic warning, clang `unsigned long long` with a
