@@ -1,0 +1,59 @@
+// [temp.type]/1: two arguments of class type are the same argument when their values are, however they
+// are spelled. `Grid<gs>` was a class of its own beside `Grid<Size{3, 4}>`: is_same was false, each had
+// its statics, and a specialization was missed.
+template <class A, class B> inline constexpr bool same = false;
+template <class A> inline constexpr bool same<A, A> = true;
+
+struct Size { int w, h; };
+constexpr Size gs{3, 4};
+inline constexpr Size gt = {0x3, 04};
+constexpr auto deduced = Size{3, 4};
+constexpr Size wide{1024, 768}, high{1280, 1024};
+template <Size S> struct Grid { static int next() { static int n = 0; return ++n; } static constexpr int kind = 0; };
+template <> struct Grid<Size{5, 6}> { static constexpr int kind = 1; };
+template <Size S> int calls() { static int n = 0; return ++n; }
+template <Size S> int counter = 0;
+template <class T> struct Kind { static constexpr int n = 0; };
+template <Size S> struct Kind<Grid<S>> { static constexpr int n = 2; };
+template <> struct Kind<Grid<Size{3, 4}>> { static constexpr int n = 1; };
+
+struct Real { double d; float f; };
+template <Real R> struct Of { static constexpr double sum = R.d + R.f; };
+
+struct Inner { short b; bool on; };
+struct Options { Inner in; char c; int a[3]; const char* p; };
+constexpr Options named{{7, true}, 'x', {1, -2, 3}, nullptr};
+template <Options O> struct With { static constexpr int n = O.in.b + O.in.on + O.a[1] + O.c; };
+
+template <unsigned N> struct Text {
+    char s[N]{};
+    constexpr Text(const char (&a)[N]) { for (unsigned i = 0; i < N; ++i) s[i] = a[i]; }
+};
+constexpr Text ab("ab");
+template <Text T> struct Name { static int next() { static int n = 0; return ++n; } };
+
+int main() {
+    constexpr Size local{3, 4};
+    if (!same<Grid<gs>, Grid<Size{3, 4}>> || !same<Grid<gt>, Grid<gs>> || !same<Grid<local>, Grid<gs>>) return 50;
+    if (!same<Grid<deduced>, Grid<gs>> || !same<Grid<Size(3, 4)>, Grid<gs>> || !same<Grid<::gs>, Grid<gs>>) return 51;
+    if (same<Grid<Size{4, 3}>, Grid<gs>> || same<Grid<wide>, Grid<high>> || !same<Grid<wide>, Grid<Size{1024, 768}>>) return 52;
+    Grid<gs>::next(); Grid<gt>::next();
+    if (Grid<Size{3, 4}>::next() != 3 || Grid<Size{3, 5}>::next() != 1) return 53;
+    constexpr Size six{5, 6};
+    if (Grid<six>::kind != 1 || Grid<Size(5, 6)>::kind != 1 || Grid<Size{6, 5}>::kind != 0) return 54;
+    calls<gs>(); calls<Size{3, 4}>(); calls<local>();
+    if (calls<Size(3, 4)>() != 4 || calls<high>() != 1) return 55;
+    counter<gs> = 5;
+    if (counter<Size{3, 4}> != 5 || counter<Size{2, 4}> != 0) return 56;
+    if (Kind<Grid<gt>>::n != 1 || Kind<Grid<Size{4, 3}>>::n != 2) return 57;
+
+    if (same<Of<Real{0.0, 1.0f}>, Of<Real{-0.0, 1.0f}>> || !same<Of<Real{0.5, 2.0f}>, Of<Real{5e-1, 2.f}>>) return 58;
+    if (Of<Real{0.5, 2.0f}>::sum != 2.5 || Of<Real{1.5, 2.0f}>::sum != 3.5) return 59;
+
+    if (!same<With<named>, With<Options{{7, true}, 'x', {1, -2, 3}, nullptr}>> || With<named>::n != 7 + 1 - 2 + 'x') return 60;
+    if (same<With<named>, With<Options{{7, false}, 'x', {1, -2, 3}, nullptr}>> || same<With<named>, With<Options{{7, true}, 'x', {1, 2, 3}, nullptr}>>) return 61;
+
+    Name<"ab">::next(); Name<ab>::next(); Name<Text("ab")>::next();
+    if (Name<Text{"ab"}>::next() != 4 || Name<"ac">::next() != 1) return 62;
+    return 42;
+}

@@ -4,13 +4,19 @@ struct Node;
 class SymbolTable;
 
 // AST pass — a template parameter of class type ([temp.param]/8), `template<FixedString S> struct Field;`.
-// An argument written as a value (`Field<"id">`, `Field<Color{1, 2}>`) becomes the name of a constant
-// object of the namespace around the use, `inline constexpr FixedString <name> = "id";`, one for each
-// value in the program: the template parameter object. An argument that names a constant already works.
+// An argument made of literals (`Field<"id">`, `Grid<Size{3, 4}>`), or the name of a constant that is,
+// becomes the name of a constant object of the namespace around the use, `inline constexpr
+// FixedString <name> = "id";`, one for each value in the program: the template parameter object. So
+// `Grid<gs>` and `Grid<Size(3, 0x4)>` are one class ([temp.type]/1).
+//
+// A constant with another initializer stays an argument by its name, one with a template parameter in it
+// stays as written. Where that is not enough, the pass
+// throws a std::runtime_error with the place: for a value that is not made of literals (`Size{W, H}`),
+// and for a class with two arguments that may or may not be equal. What it takes for granted: a
+// constructor gives different objects for different arguments.
 //
 // `"id"_name` with a literal operator template of such a parameter is `operator""_name<"id">()`
 // ([lex.ext]/5).
 //
-// Runs before the scopes are built and reads names only, so a value that names something declared in a
-// function, a class or a template stays as written.
+// Runs before the scopes are built.
 void name_template_parameter_objects(SymbolTable& st, Node& root);

@@ -1,0 +1,38 @@
+// A constant as an argument of class type has the value of the declaration that its name means where
+// the argument is written: `Window<screen>` of two namespaces, a block, a member, behind a using-declaration.
+struct Size { int w, h; };
+template <Size S> struct Window { static int area() { return S.w * S.h; } static int next() { static int n = 0; return ++n; } };
+template <Size S> int key() { return S.w * 10 + S.h; }
+template <Size S> inline constexpr int width = S.w;
+
+namespace game { constexpr Size screen{80, 25}; struct Map { Window<screen> w; int area() { return w.area(); } }; }
+namespace ui { constexpr Size screen{10, 4}; struct Box { Window<screen> w; int area() { return w.area(); } }; }
+
+constexpr Size k{1, 2};
+namespace a { constexpr Size k{5, 2}; int inner() { return key<k>() * 100 + key<::k>(); } }
+namespace c { int outer() { return key<k>(); } constexpr Size k{7, 7}; int after() { return key<k>(); } }
+namespace d { using namespace a; int shown() { return key<a::k>(); } }
+
+struct Member { static constexpr Size own{6, 3}; int m() { return key<own>(); } };
+
+namespace geo { struct Extent { int h, w; }; }
+namespace alias { using Area = geo::Extent; template <geo::Extent E> int rows() { return E.h; } int f() { return rows<geo::Extent{8, 9}>(); } }
+
+template <int N> int in_a_template() { constexpr Size k{4, 4}; return key<k>() + N; }
+
+int main() {
+    if (game::Map{}.area() != 2000 || ui::Box{}.area() != 40) return 50;
+    game::Map{}.w.next();
+    if (ui::Box{}.w.next() != 1 || Window<Size{80, 25}>::next() != 2 || Window<game::screen>::next() != 3) return 51;
+    if (a::inner() != 5212 || key<k>() != 12) return 52;
+    if (c::outer() != 12 || c::after() != 77) return 53;
+    if (d::shown() != 52 || Member{}.m() != 63 || alias::f() != 8) return 54;
+    {
+        constexpr Size k{8, 8};
+        if (key<k>() != 88) return 55;
+        { constexpr Size k{4, 0}; if (key<k>() != 40 || width<k> != 4) return 56; }
+        if (key<k>() != 88 || key<::k>() != 12) return 57;
+    }
+    if (key<k>() != 12 || in_a_template<1>() != 45) return 58;
+    return 42;
+}

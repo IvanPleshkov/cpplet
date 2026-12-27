@@ -38,7 +38,6 @@ template<Size S> struct Grid {
     static constexpr int width = S.w;
     int count() const { return sizeof(cells) / sizeof(int); }
 };
-constexpr int kTall = 5;
 template<Size S> constexpr int area() { return S.area(); }
 }
 
@@ -70,7 +69,7 @@ int main() {
     if ("drawer"_reversed.d[0] != 'r' || "drawer"_reversed.d[5] != 'd') return 58;
     shapes::Grid<shapes::Size{3, 4}> g;
     if (g.count() != 12 || g.width != 3) return 59;
-    if (shapes::area<shapes::Size{2, shapes::kTall}>() != 10 || shapes::area<shapes::Size(6, 7)>() != 42) return 60;
+    if (shapes::area<shapes::Size{2, 5}>() != 10 || shapes::area<shapes::Size(6, 7)>() != 42) return 60;
     if (name_length<"hello">() != 5) return 62;
     if (in_a_template(1) != 1 + 'c') return 63;
     constexpr shapes::Size named{4, 4};
