@@ -1,0 +1,23 @@
+// `typename Id<T>::type&` with a reference for `T` is one reference ([dcl.ref]/6): what `std::get` returns for a tuple of
+// references deduces `const Al<U>&` like the object itself.
+#include <string>
+#include <tuple>
+template<class T> struct Al { int k = 42; Al() = default; template<class U> Al(const Al<U>& o) : k(o.k) {} };
+template<class T> struct Id { using type = T; };
+template<class T> typename Id<T>::type& get(const Al<int>& t) { return t; }
+template<class U> int f(const Al<U>& a) { return a.k; }
+template<class U> int g(U&& a) { return a.k; }
+template<class U> int h(U a) { return a.k; }
+struct C { int n; template<class U> C(const Al<U>& a) : n(a.k) {} };
+int take(const C& c) { return c.n; }
+struct Text { int n; Text(const char* p, const Al<char>& a) : n(p[0] == 't' ? a.k : 0) {} };
+int main() {
+    const Al<int> a;
+    if (f(get<const Al<int>&>(a)) != 42 || g(get<const Al<int>&>(a)) != 42 || h(get<const Al<int>&>(a)) != 42) return 50;
+    C c(get<const Al<int>&>(a));
+    C d = get<const Al<int>&>(a);
+    if (c.n != 42 || d.n != 42 || take(get<const Al<int>&>(a)) != 42) return 51;
+    std::tuple<const char (&)[5], const Al<int>&> t("text", a);
+    if (std::make_from_tuple<Text>(t).n != 42) return 52;
+    return 42;
+}

@@ -13346,9 +13346,22 @@ bool deduce_pattern(const Node& pattern,
         || pattern.kind == NodeKind::ArrayType
         || pattern.kind == NodeKind::FunctionType
         || pattern.kind == NodeKind::MemberPointerType;
-    const Node& arg = (strict_partial_spec || !pattern_is_structural)
-                          ? arg_in
-                          : *unwrap_alias(&arg_in);
+    const Node* peeled_arg = (strict_partial_spec || !pattern_is_structural)
+                                 ? &arg_in
+                                 : unwrap_alias(&arg_in);
+    // `typename Id<const C&>::type&`, what `get<1>(t)` returns for a tuple of references: a reference to a
+    // type that is one already is one reference ([dcl.ref]/6).
+    if (!strict_partial_spec && pattern_is_structural && t_derived_base_ctx && t_derived_base_ctx->st
+        && peeled_arg->kind == NodeKind::ReferenceType && !peeled_arg->children.empty() && peeled_arg->children[0]
+        && (peeled_arg->children[0]->kind == NodeKind::ReferenceType
+            || peeled_arg->children[0]->kind == NodeKind::QualifiedName
+            || peeled_arg->children[0]->kind == NodeKind::TemplateId)) {
+        if (NodePtr one = collapsed_reference_argument(*peeled_arg, *t_derived_base_ctx->st)) {
+            peeled_arg = one.get();
+            owned_storage.push_back(std::move(one));
+        }
+    }
+    const Node& arg = *peeled_arg;
     // [temp.deduct.type]/9, partial-ordering leg: an argument that was
     // originally a pack expansion (`Bs...` of `P<Bs...>`, reached as
     // one slot of an argument list) is matched only by a pack
