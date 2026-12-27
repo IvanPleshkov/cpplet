@@ -284,6 +284,11 @@ public:
             && pure_specifier_defers_to_param_rescue(p, i)) {
             return {};
         }
+        // `void f(std::size_t = 0)`, `Json(std::nullptr_t = nullptr)`: the type and the default argument of
+        // a parameter without a name. `param-list` takes them; it was asked before `std::size_t` was one node.
+        if (o->punct_id == PunctuatorId::Assign && p.kind == NodeKind::ParenGroup && p.is_pack
+            && (l->kind == NodeKind::QualifiedName || l->kind == NodeKind::TemplateId)
+            && (!peek(p, i, -1) || is_punct(peek(p, i, -1), PunctuatorId::Comma))) return {};
         // `virtual int f(int a) noexcept(c) = 0;`: `noexcept(c)` is a
         // prvalue of type bool, nothing assigns to it.
         if (o->punct_id == PunctuatorId::Assign && l->kind == NodeKind::NoexceptExpr) return {};

@@ -1,0 +1,57 @@
+// A parameter without a name, of a type with a qualified name or template arguments, that has a
+// default argument: `Json(std::nullptr_t = nullptr)`, `int f(ns::Opts = {})`.
+namespace ns {
+using null = decltype(nullptr);
+enum class Mode { slow = 1, fast = 2 };
+struct Opts { int level = 3; };
+template <typename T> struct Tag { T value{}; };
+int hits = 0;
+}  // namespace ns
+using ns::Tag;
+
+class Json {
+    int k = 7;
+
+public:
+    Json(ns::null = nullptr) {}
+    explicit Json(int v, ns::Mode = ns::Mode::fast) : k(v) {}
+    int get(ns::Opts = {}) const { return k; }
+    int operator()(ns::Mode = ns::Mode::slow) const noexcept { return k + 1; }
+    static int make(Tag<int> = Tag<int>{}) { return 4; }
+    virtual int size(ns::Mode = ns::Mode::slow, int extra = 2) const { return extra; }
+    virtual ~Json() = default;
+};
+struct Base {
+    virtual int run(ns::null = nullptr) = 0;
+    virtual ~Base() = default;
+};
+struct Derived : Base {
+    int run(ns::null) override { return 5; }
+};
+
+int count(ns::Opts = {}) { return 1; }
+int count(int, Tag<char> = {}, ns::null = nullptr) { return 2; }
+int later(ns::Mode = ns::Mode::fast);
+template <typename T>
+int convert(T, typename Tag<T>::type* = nullptr) { return 0; }
+template <typename T>
+int convert(T, Tag<T> = Tag<T>()) { return 9; }
+int id(int x) { return x; }
+
+int main() {
+    const Json none;
+    static const Json other;
+    if (none.get() != 7 || other.get(ns::Opts{1}) != 7) return 50;
+    if (Json(3).get() != 3 || Json(4, ns::Mode::slow).get() != 4) return 51;
+    if (none() != 8 || none(ns::Mode::fast) != 8) return 52;
+    if (Json::make() != 4 || none.size() != 2 || none.size(ns::Mode::fast, 6) != 6) return 53;
+    Derived d;
+    Base& b = d;
+    if (b.run() != 5) return 54;
+    if (count() != 1 || count(1) != 2 || count(1, {}) != 2) return 55;
+    if (later() != 11 || convert(1) != 9) return 56;
+    // An assignment in parentheses stays one.
+    if ((ns::hits = 3) != 3 || id(ns::hits = 4) != 4 || ns::hits != 4) return 57;
+    return 42;
+}
+int later(ns::Mode) { return 11; }
