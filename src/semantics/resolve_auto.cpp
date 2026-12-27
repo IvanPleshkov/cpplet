@@ -1645,6 +1645,31 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     return true;
 }
 
+// `new auto(e)` makes an object of the type that `auto x(e);` declares ([dcl.type.auto.deduct]/2).
+bool resolve_new_type(Node& e, SymbolTable& st, const Scope* scope, const InstanceRegistry* reg) {
+    const std::size_t at = e.is_pack ? 1 : 0;   // behind the arguments of a placement form
+    if (e.children.size() != at + 2 || !e.children[at] || !e.children[at + 1]
+        || !contains_auto_anchor(*e.children[at])) return false;
+    NodePtr* init = &e.children[at + 1];
+    if ((*init)->kind == NodeKind::ParenExpr || (*init)->kind == NodeKind::ArgList
+        || (*init)->kind == NodeKind::InitList) {
+        if ((*init)->children.size() != 1 || !(*init)->children[0]) return false;
+        init = &(*init)->children[0];
+    }
+    if ((*init)->kind == NodeKind::CommaExpr) return false;   // `new auto(1, 2)`: two initializers
+    Node variable;
+    variable.kind = NodeKind::VarDecl;
+    variable.start_loc = e.start_loc;
+    variable.end_loc = e.end_loc;
+    variable.children.push_back(std::move(e.children[at]));
+    variable.children.push_back(std::make_unique<Node>());
+    variable.children.push_back(std::move(*init));
+    const bool resolved = resolve_var_decl(variable, st, scope, reg);
+    e.children[at] = std::move(variable.children[0]);
+    *init = std::move(variable.children[2]);
+    return resolved;
+}
+
 // [dcl.spec.auto]/9's "deduced ... same type" is TYPE identity, not
 // SPELLING identity: `using MyInt = int; auto f(int n) { MyInt m = n;
 // return m; return n; }` has two returns of ONE type, and an alias is
@@ -2396,6 +2421,8 @@ int walk(Node& n, SymbolTable& st, const Scope* current,
         } else if (resolve_var_decl(n, st, current, reg)) {
             ++changed;
         }
+    } else if (n.kind == NodeKind::NewExpr) {
+        if (resolve_new_type(n, st, current, reg)) ++changed;
     } else if (n.kind == NodeKind::FuncDef) {
         if (resolve_func_def(n, st, current, reg, in_template)) ++changed;
     } else if (n.kind == NodeKind::StructuredBindingDecl) {

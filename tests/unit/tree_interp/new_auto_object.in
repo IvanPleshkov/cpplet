@@ -1,0 +1,103 @@
+// `new auto(e)` makes an object of the type that `auto x(e);` declares.
+#include <memory>
+#include <string>
+#include <vector>
+
+struct Point { int x, y; };
+namespace app {
+struct Config { std::string name; int level; };
+Config load(int level) { return Config{"main", level}; }
+const Config& shared() { static const Config c{"shared", 3}; return c; }
+}  // namespace app
+
+int alive = 0;
+struct Counted {
+    int v;
+    explicit Counted(int n) : v(n) { ++alive; }
+    Counted(const Counted& o) : v(o.v) { ++alive; }
+    ~Counted() { --alive; }
+};
+
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+template <class T> auto* clone(const T& t) { return new auto(t); }
+template <class T> struct Holder {
+    T* p;
+    explicit Holder(const T& t) : p(new auto(t)) {}
+    ~Holder() { delete p; }
+};
+
+int main() {
+    auto n = new auto(7);
+    static_assert(same<decltype(n), int*>);
+    if (*n != 7) return 50;
+    delete n;
+
+    auto* d = new auto(1 + 0.5);
+    static_assert(same<decltype(d), double*>);
+    if (*d != 1.5) return 51;
+    delete d;
+
+    auto c = new auto(app::load(5));
+    static_assert(same<decltype(c), app::Config*>);
+    if (c->name != "main" || c->level != 5) return 52;
+    delete c;
+
+    // a reference and its const are dropped, as in `auto x(app::shared());`
+    auto s = new auto(app::shared());
+    static_assert(same<decltype(s), app::Config*>);
+    s->level = 4;
+    if (app::shared().level != 3 || s->name != "shared") return 53;
+    delete s;
+
+    const Point here{1, 2};
+    Point* q = new auto(here);
+    q->x = 9;
+    if (here.x != 1 || q->x + q->y != 11) return 54;
+    delete q;
+
+    auto k = new const auto(here);
+    static_assert(same<decltype(k), const Point*>);
+    if (k->y != 2) return 55;
+    delete k;
+
+    auto b = new auto{Point{3, 4}};
+    static_assert(same<decltype(b), Point*>);
+    if (b->x != 3) return 56;
+    delete b;
+
+    {
+        const Counted one(6);
+        auto two = clone(one);
+        static_assert(same<decltype(two), Counted*>);
+        Holder<Counted> three(one);
+        if (alive != 3 || two->v != 6 || three.p->v != 6) return 57;
+        delete two;
+    }
+    if (alive != 0) return 58;
+
+    std::unique_ptr<std::vector<int>> list(new auto(std::vector<int>{1, 2, 3}));
+    if (list->size() != 3 || list->back() != 3) return 59;
+
+    int row[2] = {8, 9};
+    auto first = new auto(row);   // the array decays
+    static_assert(same<decltype(first), int**>);
+    if ((*first)[1] != 9) return 60;
+    delete first;
+
+    int seen = 0;
+    auto last = new auto((++seen, here));   // one initializer: the parentheses are its own
+    if (seen != 1 || last->x != 1) return 61;
+    delete last;
+    auto same_type = new decltype(auto)(seen);
+    static_assert(same<decltype(same_type), int*>);
+    if (*same_type != 1 || same_type == &seen) return 62;
+    delete same_type;
+
+    alignas(Point) unsigned char room[sizeof(Point)];
+    auto placed = new (room) auto(here);
+    static_assert(same<decltype(placed), Point*>);
+    if (placed->y != 2) return 63;
+    return 42;
+}
