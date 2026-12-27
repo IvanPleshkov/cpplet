@@ -1480,11 +1480,32 @@ static bool default_still_dependent(const Node& n, const Node& tparams) {
     return false;
 }
 
+static bool judge_used_template_default(const Node& template_decl,
+                                         const SubstitutionMap& mapping,
+                                         const SubstitutionPackMap& pack_mapping,
+                                         SymbolTable& st, const Scope* scope,
+                                         const Node* explicit_template_args);
+
 bool used_template_default_prunes(const Node& template_decl,
                                   const SubstitutionMap& mapping,
                                   const SubstitutionPackMap& pack_mapping,
                                   SymbolTable& st, const Scope* scope,
                                   const Node* explicit_template_args) {
+    const auto judge = [&] {
+        return judge_used_template_default(template_decl, mapping, pack_mapping, st, scope, explicit_template_args);
+    };
+    if (explicit_template_args || template_decl.kind != NodeKind::TemplateDecl || template_decl.children.empty()
+        || !template_decl.children[0]
+        || std::none_of(template_decl.children[0]->children.begin(), template_decl.children[0]->children.end(),
+                        [](const NodePtr& p) { return p && ast_helpers::template_param_default(*p); })) return judge();
+    return kept_refusal(template_decl, mapping, pack_mapping, st, scope, judge);
+}
+
+static bool judge_used_template_default(const Node& template_decl,
+                                         const SubstitutionMap& mapping,
+                                         const SubstitutionPackMap& pack_mapping,
+                                         SymbolTable& st, const Scope* scope,
+                                         const Node* explicit_template_args) {
     if (template_decl.kind != NodeKind::TemplateDecl
         || template_decl.children.empty() || !template_decl.children[0]) {
         return false;

@@ -1077,6 +1077,8 @@ struct SatisfactionCache {
     OpenAnswers open;
     std::unordered_map<std::string, Scope*> parameter_scopes;   // `one_parameter_scope`
     std::unordered_map<std::string, std::unique_ptr<Node>> questions;   // `expression_well_formed`
+    struct KeptRefusal { bool refused = false, waits = false; std::size_t instances = 0; };
+    std::unordered_map<std::string, KeptRefusal> refusals;   // `kept_refusal`
 };
 
 SatisfactionCache& satisfaction_cache() {
@@ -5302,6 +5304,42 @@ void append_exact(const Node& n, std::string& out) {
         out += c ? '(' : ')';
         if (c) append_exact(*c, out);
     }
+}
+
+// See constraint.h.
+bool kept_refusal(const Node& template_decl, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                  SymbolTable& st, const Scope* scope, const std::function<bool()>& judge) {
+    const std::string key = satisfaction_key(address(&template_decl) + ':' + std::to_string(template_decl.serial) + ':'
+                                                 + address(current_substitution_scope()), mapping, packs, scope);
+    if (key.empty()) return judge();
+    const auto instances = [&] { return st.instance_registry() ? st.instance_registry()->entries().size() : 0; };
+    const std::size_t before = instances();
+    const long cuts = g_cut_evaluations, waits = class_requests_waited_for(), guesses = undecided_alias_pick_count(),
+        nameless = nameless_requests();
+    auto& kept = satisfaction_cache(st).refusals;
+    const auto hit = kept.find(key);
+    if (hit != kept.end() && ((hit->second.refused && !hit->second.waits) || hit->second.instances == before)) {
+        const SatisfactionCache::KeptRefusal answer = hit->second;
+        static bool checking = false;   // the second judgement takes the kept answers inside it as they are
+        if (semantics::fold_maps_checked() && !checking) {
+            checking = true;
+            const bool now = judge();
+            checking = false;
+            if (now != answer.refused && cuts == g_cut_evaluations && guesses == undecided_alias_pick_count()
+                && (answer.waits || waits == class_requests_waited_for())) {
+                std::fprintf(stderr, "cpplet: CPPLET_DBG_FOLD_MAPS: the kept refusal %d of a template at %u:%u is stale\n",
+                             answer.refused, template_decl.start_loc.line, template_decl.start_loc.column);
+                std::abort();
+            }
+        }
+        if (answer.waits && waits == class_requests_waited_for()) note_class_request_waited_for();
+        return answer.refused;
+    }
+    const bool refused = judge();
+    if (cuts == g_cut_evaluations && guesses == undecided_alias_pick_count() && nameless == nameless_requests()
+        && before == instances())
+        satisfaction_cache(st).refusals[key] = {refused, waits != class_requests_waited_for(), before};
+    return refused;
 }
 
 bool expression_well_formed(const Node& expr, SymbolTable& st,

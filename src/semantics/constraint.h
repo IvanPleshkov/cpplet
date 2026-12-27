@@ -2,6 +2,7 @@
 
 #include "semantics/substitute.h"
 
+#include <functional>
 #include <optional>
 
 struct Node;
@@ -148,6 +149,11 @@ ConstraintResult evaluate_associated_constraints(
 // ([temp.constr.atomic]/3: it is the same everywhere). A decided answer is
 // kept until a class or function is instantiated or the next pass begins.
 void clear_satisfaction_cache();
+// Does a default argument that a call uses refuse `template_decl` for the arguments `mapping`? `judge` answers once for
+// the same template and types: every `<<` asks the constructor of `error_code` about its operand. "No", and what waited
+// for a class, is judged again when there is a new instance; what was cut short is not kept.
+bool kept_refusal(const Node& template_decl, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                  SymbolTable& st, const Scope* scope, const std::function<bool()>& judge);
 
 // Adds to `out` everything that the tree `n` of a type or an expression says, its places in the
 // source included: trees with one text are the same question.
