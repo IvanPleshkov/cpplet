@@ -14938,6 +14938,20 @@ Instance* materialize_one(const Node& template_decl,
             bare_name = wrapped_orig.children[0]->text;
         }
     }
+    const auto own_the_arguments = [&] {
+        if (inst->spec_args_owned) return;
+        NodePtr args_owner = synth_template_id(template_decl, mapping,
+                                                st, pack_mapping);
+        if (args_owner
+            && args_owner->kind == NodeKind::TemplateId
+            && args_owner->children.size() >= 2
+            && args_owner->children[1]
+            && args_owner->children[1]->kind
+                  == NodeKind::TemplateArgList) {
+            inst->spec_args_owned =
+                std::move(args_owner->children[1]);
+        }
+    };
     if (!bare_name.empty() && bare_name != std::string_view(inst->name)) {
         DeclKind dk = DeclKind::Variable;
         if (wrapped_orig.kind == NodeKind::FuncDef
@@ -14967,19 +14981,7 @@ Instance* materialize_one(const Node& template_decl,
         // and the wrong-T instance gets picked. Built fresh via
         // `synth_template_id`: the local `synth` (if any) has its
         // children moved into the new instance tree by now.
-        if (!inst->spec_args_owned) {
-            NodePtr args_owner = synth_template_id(template_decl, mapping,
-                                                    st, pack_mapping);
-            if (args_owner
-                && args_owner->kind == NodeKind::TemplateId
-                && args_owner->children.size() >= 2
-                && args_owner->children[1]
-                && args_owner->children[1]->kind
-                      == NodeKind::TemplateArgList) {
-                inst->spec_args_owned =
-                    std::move(args_owner->children[1]);
-            }
-        }
+        own_the_arguments();
         if (inst->spec_args_owned) {
             alias->specialization_args = inst->spec_args_owned.get();
             if (inst->decl
@@ -14990,6 +14992,15 @@ Instance* materialize_one(const Node& template_decl,
         }
         alias->location = inst->tree->start_loc;
         inst->bare_name_alias = alias;
+    }
+    // Of `template <typename T> requires (C) struct S` the second child is
+    // the constraint. `S<int>` is found by its arguments too where there is
+    // no scope to look its name up in (`find_instance_structural`).
+    if (wrapped_orig.kind == NodeKind::RequiresClause && inst->decl
+        && !inst->decl->specialization_args
+        && inst->tree->kind == NodeKind::ClassDecl) {
+        own_the_arguments();
+        inst->decl->specialization_args = inst->spec_args_owned.get();
     }
 
     // Resolve any Ambiguous and re-mark dependent inside the instance.

@@ -1,0 +1,59 @@
+// A class template with a constraint: its specializations are found by their arguments like
+// those of any other, so an object of one converts to its own type.
+#include <concepts>
+#include <optional>
+#include <type_traits>
+#include <vector>
+
+template <typename T>
+    requires std::is_arithmetic_v<T>
+struct Pt {
+    T x{}, y{};
+    friend Pt operator+(Pt a, Pt b) { return {static_cast<T>(a.x + b.x), static_cast<T>(a.y + b.y)}; }
+};
+template <typename T> Pt(T, T) -> Pt<T>;
+
+template <std::integral T>
+struct Id {
+    T value{};
+    int calls() const { return 1; }
+};
+
+template <typename K, typename V>
+    requires(sizeof(K) >= 1)
+struct Entry {
+    K key;
+    V value;
+};
+
+struct Plain { int v = 0; };
+
+static_assert(std::is_convertible_v<Pt<double>, Pt<double>>);
+static_assert(std::is_convertible_v<const Pt<double>&, Pt<double>>);
+static_assert(std::is_convertible_v<Pt<double>&, Pt<double>>);
+static_assert(!std::is_convertible_v<Pt<int>, Pt<double>>);
+static_assert(!std::is_convertible_v<Plain, Pt<double>>);
+static_assert(std::convertible_to<Id<long>, Id<long>> && !std::convertible_to<Id<long>, Id<int>>);
+static_assert(std::copyable<Entry<int, Plain>> && std::movable<Id<int>>);
+static_assert(std::is_nothrow_convertible_v<Pt<int>, Pt<int>>);
+
+template <typename T>
+std::optional<Pt<double>> middle(Pt<T> a, Pt<T> b) {
+    if (a.x == b.x && a.y == b.y) return std::nullopt;
+    const auto s = a + b;
+    return Pt{s.x / 2.0, s.y / 2.0};
+}
+
+template <std::copyable T>
+int count(const std::vector<T>& v) { return static_cast<int>(v.size()); }
+
+int main() {
+    const auto m = middle(Pt{1, 2}, Pt{4, 8});
+    if (!m || m->x != 2.5 || m->y != 5.0) return 50;
+    if (middle(Pt{1, 2}, Pt{1, 2})) return 51;
+    std::optional<Id<int>> id = Id<int>{7};
+    if (id->value != 7 || id->calls() != 1) return 52;
+    std::vector<Entry<int, Plain>> entries{{1, {2}}, {3, {4}}};
+    if (count(entries) != 2 || entries[1].value.v != 4) return 53;
+    return 42;
+}
