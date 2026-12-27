@@ -40,6 +40,7 @@ struct InitializerCheck {
     SymbolTable& st;
     const Function* fn = nullptr;   // the instance that is read; null: the code outside of templates
     std::unordered_set<const ::Node*> read_bodies;
+    CopyErrors copy_errors = {};
     const ::Node* tried = nullptr;   // the innermost try block around what is read, in the same function
 
     void report(const ::Node& at, std::string text) {
@@ -117,7 +118,7 @@ struct InitializerCheck {
         const bool deduced = type && type->kind == NodeKind::BuiltinType && type->keyword_id == KeywordId::Auto;
         const std::optional<bool> moved = (by == By::Return || by == By::Throw) && e->kind == NodeKind::NameRef
             ? move_eligible(*e, by == By::Throw) : false;
-        const char* const error = object_copy_error(deduced ? nullptr : type, written_in, *e, moved, by == By::Direct, st, s);
+        const char* const error = object_copy_error(deduced ? nullptr : type, written_in, *e, moved, by == By::Direct, st, s, copy_errors);
         if (error) report(*e, error);
         return error != nullptr;
     }

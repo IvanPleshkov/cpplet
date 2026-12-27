@@ -36826,7 +36826,7 @@ bool constructor_may_be_accessible(const Declaration& cls, SymbolTable& st, cons
 }  // namespace
 
 const char* object_copy_error(const Node* type, const Scope* type_scope, const Node& e, std::optional<bool> moved, bool direct,
-                              SymbolTable& st, const Scope* scope) {
+                              SymbolTable& st, const Scope* scope, CopyErrors& known) {
     const InstanceRegistry* const registry = st.instance_registry();
     if (tree_has_dependent_name_ref(e) || (type && tree_has_dependent_name_ref(*type))) return nullptr;
     const Node* const declared = type ? peel_type_alias_chain(ast_helpers::peel_cv(type), st, type_scope, registry) : nullptr;
@@ -36851,6 +36851,13 @@ const char* object_copy_error(const Node* type, const Scope* type_scope, const N
     const Node* const target = declared && from != made ? list_type_core(declared, st, type_scope, registry)
                                                         : list_type_core(object.get(), st, scope, registry);
     if (!target) return nullptr;
+    // The objects of one class are copied in many places, and one choice is right for all of them.
+    std::string question = std::to_string(reinterpret_cast<std::uintptr_t>(made)) + ' '
+        + std::to_string(reinterpret_cast<std::uintptr_t>(from)) + (direct ? " d" : " c") + (!moved ? '?' : *moved ? '1' : '0');
+    semantics::append_structural_key(*target, question);
+    semantics::append_structural_key(*object, question);
+    const auto [answer, asked_first] = known.try_emplace(std::move(question), nullptr);
+    if (!asked_first) return answer->second;
     const auto choose = [&](const Node& operand) {
         bool undecided = false;
         ConstructorChoice choice = choose_constructor(*target, *made, constructors, {&operand}, st, scope, /*copy_init=*/!direct, &undecided);
@@ -36866,7 +36873,7 @@ const char* object_copy_error(const Node* type, const Scope* type_scope, const N
         object->punct_id = PunctuatorId::LogicalAnd;
         if (!refused(choose(*object))) return nullptr;
     }
-    return copy.result == ConstructorChoice::Result::None ? "no constructor of the class copies this object"
+    return answer->second = copy.result == ConstructorChoice::Result::None ? "no constructor of the class copies this object"
         : copy.deleted ? "the constructor that copies the object is deleted"
                        : "the constructor that copies the object is private or ambiguous";
 }
@@ -36878,7 +36885,9 @@ bool object_assignment_refused(const Node& e, SymbolTable& st, const Scope* scop
     UnevaluatedOperandScope unevaluated(scope);
     bool prvalue = false;
     const NodePtr target = probed_operand_type(*e.children[0], st, scope);
-    const NodePtr source = target ? probed_operand_type(*e.children[1], st, scope, &prvalue) : nullptr;
+    const Node* const assigned = target ? &strip_cv_ref(*target) : nullptr;
+    if (!assigned || assigned->kind == NodeKind::BuiltinType || assigned->kind == NodeKind::PointerType) return false;
+    const NodePtr source = probed_operand_type(*e.children[1], st, scope, &prvalue);
     const Declaration* const cls = source ? class_decl_for_type(strip_cv_ref(*target), st, scope, registry) : nullptr;
     if (!cls || cls->is_template || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl
         || !semantics::class_body_of(cls) || verdict_is_closure_class(cls)) return false;
