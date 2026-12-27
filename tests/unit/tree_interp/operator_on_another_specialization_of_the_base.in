@@ -1,0 +1,57 @@
+// [temp.local]/1: in a class derived from `X<V>` the word `X` is the
+// injected-class-name of that base, but `X<E>` names the template. An
+// operator on an `X<E>` operand was looked up in `X<V>`, the base of the
+// class around the expression.
+template <typename E>
+struct X {
+    int operator[](int i) const { return static_cast<const E&>(*this)[i]; }
+    int operator*() const { return static_cast<const E&>(*this)[0] * 10; }
+    int operator+(int n) const { return static_cast<const E&>(*this)[0] + n; }
+    int operator()(int n) const { return static_cast<const E&>(*this)[0] - n; }
+};
+
+template <typename L, typename R> struct Sum;
+
+struct V : X<V> {
+    int d;
+    explicit V(int n) : d(n) {}
+    template <typename E> V(const X<E>& e) : d(e[0]) {}
+    int operator[](int) const { return d; }
+    template <typename E> int deref(const X<E>& e) const { return *e; }
+    template <typename E> int plus(const X<E>& e) const { return e + 1; }
+    template <typename E> int call(const X<E>& e) const { return e(1); }
+    int fixed(const X<Sum<V, V>>& e) const;
+};
+
+template <typename L, typename R>
+struct Sum : X<Sum<L, R>> {
+    const L& l;
+    const R& r;
+    Sum(const L& a, const R& b) : l(a), r(b) {}
+    int operator[](int i) const { return l[i] + r[i]; }
+};
+
+int V::fixed(const X<Sum<V, V>>& e) const { return e[0]; }
+
+template <typename L, typename R>
+Sum<L, R> operator+(const X<L>& l, const X<R>& r) {
+    return {static_cast<const L&>(l), static_cast<const R&>(r)};
+}
+
+int main() {
+    V a(1), b(2), c(4);
+    Sum<V, V> ab(a, b);
+    Sum<Sum<V, V>, V> abc(ab, c);
+    V r = ab;
+    if (r.d != 3) return 50;
+    V s(abc);
+    if (s.d != 7) return 51;
+    V t = a + b + c;
+    if (t.d != 7) return 52;
+    if (a.deref(ab) != 30) return 53;
+    if (a.plus(abc) != 8) return 54;
+    if (a.call(ab) != 2) return 55;
+    if (a.fixed(ab) != 3) return 56;
+    if (a.deref(c) != 40) return 57;
+    return 42;
+}

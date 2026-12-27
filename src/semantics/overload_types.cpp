@@ -1635,8 +1635,9 @@ const Declaration* resolve_class_decl(const Node& t,
 // alias's target, `N::tp<V>`: the receiver's own arguments were lost and
 // the member of ANOTHER specialization ran. The pinned primary wins when
 // it is a namespace-scope class template and `found` is declared in
-// another scope — a different entity by construction. A head that is not
-// pinned, and one whose name reaches the same scope, keep `found`.
+// another scope — a different entity by construction — or is a
+// specialization of it. A head that is not pinned, and one whose name
+// reaches the template itself, keep `found`.
 const Declaration* template_id_identity(const Node& tid,
                                         const Declaration* found) {
     if (!found || tid.kind != NodeKind::TemplateId || tid.children.empty()
@@ -1646,10 +1647,15 @@ const Declaration* template_id_identity(const Node& tid,
     const Declaration* primary = class_template_primary(*tid.children[0]);
     if (!primary || !primary->introduced_scope || !primary->owning_scope
         || (primary->owning_scope->kind != ScopeKind::Namespace
-            && primary->owning_scope->kind != ScopeKind::Global)
-        || found->owning_scope == primary->owning_scope) {
+            && primary->owning_scope->kind != ScopeKind::Global)) {
         return found;
     }
+    // In a class derived from `X<V>` the word `X` is the injected-class-name
+    // of that base, one specialization; before `<` it names the template
+    // ([temp.local]/1).
+    const bool injected = found->kind == DeclKind::Type && !found->is_template
+        && found->ast_node != primary->ast_node;
+    if (found->owning_scope == primary->owning_scope && !injected) return found;
     return primary;
 }
 
