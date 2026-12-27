@@ -1,0 +1,35 @@
+// An alias template may have the name of the class template it stands for (`std::pmr::vector`): its arguments are
+// not that class's, neither for deduction nor for the choice of a partial specialization.
+namespace A {
+template<class T> struct D { };
+template<class T, class U = D<T>> struct S { int v; };
+template<class T, class U> bool operator==(const S<T, U>& a, const S<T, U>& b) { return a.v == b.v; }
+namespace B {
+template<class T> struct M { };
+template<class T> using S = A::S<T, M<T>>;
+using I = S<int>;
+template<class T> using O = A::S<T, M<T>>;
+}
+}
+template<class T, class U> int both(const A::S<T, U>&) { return sizeof(T) * 10 + (__is_same(U, A::B::M<T>) ? 1 : 2); }
+template<class T> int one(const A::S<T>&) { return 3; }
+template<class T> int through_alias(const A::B::S<T>&) { return sizeof(T); }
+template<class T> struct H { static constexpr int k = 0; };
+template<class T, class U> struct H<A::S<T, U>> { static constexpr int k = 1; };
+template<class T> struct H<A::B::S<T>> { static constexpr int k = 2; };
+template<class T> concept Takes = requires(const T& t) { one(t); };
+template<template<class, class> class C, class T, class U> int head(const C<T, U>&) { return __is_same(U, A::B::M<T>) ? 5 : 6; }
+int main() {
+    A::B::I a{1}, b{1}, c{2};
+    A::S<int> plain{1};
+    A::B::S<long> l{1};
+    A::B::O<int> o{1};
+    if (!(a == b) || a == c) return 50;
+    if (both(a) != 41 || both(plain) != 42 || both(l) != 81 || both(o) != 41) return 51;
+    if (Takes<A::B::I> || !Takes<A::S<int>> || Takes<A::B::S<int>>) return 52;
+    if (through_alias(a) != 4 || through_alias(l) != 8 || through_alias(o) != 4) return 53;
+    if (H<A::B::I>::k != 2 || H<A::B::S<long>>::k != 2 || H<A::S<int>>::k != 1 || H<A::B::O<int>>::k != 2) return 54;
+    if (head(a) != 5 || head(plain) != 6) return 55;
+    if (!(o == a)) return 56;
+    return 42;
+}

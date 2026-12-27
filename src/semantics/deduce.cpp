@@ -14142,9 +14142,13 @@ bool deduce_pattern(const Node& pattern,
         const std::string_view a_name = leaf_name(*arg.children[0]);
         const Declaration* pattern_primary = class_template_primary(*pattern.children[0]);
         const Declaration* argument_primary = class_template_primary(*arg.children[0]);
-        const bool distinct_primaries = pattern_primary && argument_primary
-            && pattern_primary != argument_primary
-            && pattern_primary->ast_node != argument_primary->ast_node;
+        // An alias template may have the name of the class template it stands for: `pmr::basic_string<char>`
+        // is `std::basic_string` with another allocator, and its arguments are not that class's.
+        const bool distinct_primaries = (pattern_primary && argument_primary
+                                         && pattern_primary != argument_primary
+                                         && pattern_primary->ast_node != argument_primary->ast_node)
+            || (pattern_primary && template_id_names_alias_template(arg))
+            || (argument_primary && template_id_names_alias_template(pattern));
 
         // Template-template parameter head ([temp.deduct.type]/9):
         // `C<T>` against a `Holder<int>` argument deduces C = Holder
