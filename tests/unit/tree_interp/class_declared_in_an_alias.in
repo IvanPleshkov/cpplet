@@ -1,0 +1,32 @@
+// `using Id = Strong<int, struct IdTag>;`: the elaborated type specifier declares the
+// class in the nearest namespace or block ([basic.scope.pdecl]/7), in an alias and
+// in a base as well as in a variable.
+template <typename V, typename Tag> class Strong {
+    V v;
+public:
+    constexpr explicit Strong(V x) : v(x) {}
+    constexpr Strong operator-() const { return Strong(-v); }
+    constexpr Strong operator+(const Strong& o) const { return Strong(v + o.v); }
+    constexpr const V& get() const { return v; }
+};
+using A = Strong<int, struct ATag>;
+typedef Strong<int, class BTag> B;
+struct Id : Strong<int, struct IdTag> { using Strong::Strong; };
+namespace n { using C = Strong<long, struct CTag>; struct CTag { static constexpr int k = 3; }; }
+template <typename T> using Of = Strong<T, struct OfTag>;
+template <typename X, typename Y> constexpr bool same = false;
+template <typename X> constexpr bool same<X, X> = true;
+static_assert(!same<A, B> && same<A, Strong<int, ATag>> && same<n::C, Strong<long, n::CTag>> && same<Of<int>, Strong<int, OfTag>>);
+int main() {
+    const A a(2);
+    if ((-a).get() != -2 || (a + A(3)).get() != 5) return 50;
+    if ((B(1) + B(2)).get() != 3) return 51;
+    const Id id(7);
+    if (id.get() != 7 || (id + id).get() != 14) return 52;
+    if ((n::C(4) + n::C(5)).get() != 9 || n::CTag::k != 3) return 53;
+    if (Of<int>(8).get() != 8) return 54;
+    using L = Strong<char, struct LTag>;
+    if ((L('a') + L('\1')).get() != 'b') return 55;
+    auto f = [](A x) { return x.get(); };
+    return f(a) + 40;
+}

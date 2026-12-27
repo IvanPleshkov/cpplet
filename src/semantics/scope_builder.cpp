@@ -395,12 +395,21 @@ void declare_elaborated_classes(SymbolTable& st, const Node& parent,
             break;
         case NodeKind::VarDecl:
         case NodeKind::TypedefDecl:
-        case NodeKind::UsingAliasDecl:
             if (!inner->children.empty() && inner->children[0]) {
                 collect_elaborated_names(*inner->children[0], names);
             }
             break;
+        case NodeKind::UsingAliasDecl:   // the name is the first child, the type follows
+            for (const auto& c : inner->children) {
+                if (c) collect_elaborated_names(*c, names);
+            }
+            break;
         case NodeKind::ClassDecl:
+            // `struct Id : Strong<int, struct IdTag> {}`
+            for (const auto& c : inner->children) {
+                if (c && (c->kind == NodeKind::BaseSpec || c->kind == NodeKind::BaseSpecList))
+                    collect_elaborated_names(*c, names);
+            }
             // A MEMBER declaration's `struct W` declares `W` in the
             // nearest enclosing namespace (or block) too — the scope
             // this class definition sits in — unless the class itself
