@@ -1,0 +1,19 @@
+// `L({"x", "y"}, &d)` takes the initializer list. The other constructor is not instantiated ([temp.inst]/5), nor is what
+// its body calls, a function with a deduced return type included: its `static_assert` says nothing.
+#include <initializer_list>
+struct Str { int n; Str(const char*) : n(1) {} };
+struct B { int b = 1; };
+struct D : B { };
+struct A { B* p; A(B* q) : p(q) {} };
+template<class T> constexpr auto deep(T&&) { static_assert(sizeof(T) == 1); return 1; }
+template<class T> int nested(T&& t) { return deep(static_cast<T&&>(t)); }
+struct L {
+    int k;
+    L(std::initializer_list<Str> l, const A& = A(nullptr)) : k(static_cast<int>(l.size())) {}
+    template<class It> L(It a, It, const A& = A(nullptr)) : k(0) { nested(*a); }
+};
+int main() {
+    D d;
+    L l({"x", "y"}, &d);
+    return l.k == 2 && deep('a') == 1 ? 42 : 50;
+}

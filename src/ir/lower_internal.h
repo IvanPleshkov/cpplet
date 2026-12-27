@@ -8707,10 +8707,12 @@ private:
         ReachWalker walk(*module_);
         walk.root(module_->entry);
         seed_always_instantiated(walk);
+        walk.run();
         // #1700 — a function whose return type was deduced may have been
         // instantiated for that alone (`decltype(g(N{}))`,
         // [dcl.spec.auto.general]/12): nothing in the module says so, and
-        // its `static_assert`s stay.
+        // its `static_assert`s stay — unless a body that nothing uses calls it, which explains the
+        // instance: `list(InputIt, InputIt)`, made for a call that takes another constructor.
         // The type may have been deduced in the template, whose copy then has
         // it written: the place in the source tells.
         if (!static_assert_units_.empty()) {
@@ -8720,13 +8722,24 @@ private:
             };
             std::unordered_set<std::string> deduced;
             for (const Node* n : st_.deduced_returns) if (n) deduced.insert(place_of(*n));
+            std::vector<Function*> unexplained;
             for (const auto& [_, u] : static_assert_units_) {
                 Function* f = u.kind == UnitKey::Kind::Function
                     ? const_cast<Function*>(u.as_function()) : nullptr;
-                if (f && f->ast_back && deduced.count(place_of(*f->ast_back))) walk.root(f);
+                if (f && f->ast_back && !walk.reached(f) && deduced.count(place_of(*f->ast_back)))
+                    unexplained.push_back(f);
+            }
+            if (!unexplained.empty()) {
+                ReachWalker unused(*module_);
+                for (const auto& f : module_->functions)
+                    if (f && f->body && !walk.reached(f.get())
+                        && std::find(unexplained.begin(), unexplained.end(), f.get()) == unexplained.end())
+                        unused.root_tree(f->body.get());
+                unused.run();
+                for (Function* f : unexplained) if (!unused.reached(f)) walk.root(f);
+                walk.run();
             }
         }
-        walk.run();
         // The condition of a `static_assert` is a use of what it calls: of
         // an always-instantiated one, then of each in a body the walk
         // reached.
