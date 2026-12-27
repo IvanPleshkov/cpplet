@@ -1,0 +1,18 @@
+// `const typename Id<A>::type&` with `A` = `const S<int>&` is `const S<int>&` ([dcl.ref]/6), also where `auto&` is
+// deduced from a call that returns it: `1 + w` finds `operator+(int, const S<C>&)`. So does `std::get<1>` of a tuple.
+template<class C> struct S { C v; S(C x) : v(x) {} S(const S& o) : v(o.v) {} };
+template<class C> int operator+(int a, const S<C>& s) { return a + s.v; }
+template<class T> struct Self { using type = T; };
+template<class T> struct Id : Self<T> {};
+template<class A> struct Tp { A r; };
+template<class A> const typename Id<A>::type& get(const Tp<A>& t) { return t.r; }
+int main() {
+    S<int> s(5);
+    const Tp<const S<int>&> t{s};
+    auto& w = get(t);
+    const auto& c = get(t);
+    if (1 + w != 6) return 50;
+    if (2 + c != 7) return 51;
+    if (&w != &s || &c != &s) return 52;
+    return 42;
+}

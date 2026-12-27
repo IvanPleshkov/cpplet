@@ -2450,6 +2450,10 @@ NodePtr strip_reference_pattern_cv(const Node& pattern, NodePtr referent,
 NodePtr expose_reference_alias(NodePtr inferred, SymbolTable& st,
                                const Scope* scope,
                                const InstanceRegistry* reg) {
+    // `const typename Id<A>::type&` with `A` = `const S&`, what `std::get<1>(t)` returns, is `const S&`.
+    if (inferred && inferred->kind == NodeKind::ReferenceType && inferred->children.size() == 1 && inferred->children[0]
+        && inferred->children[0]->kind == NodeKind::QualifiedType)
+        if (NodePtr collapsed = collapsed_reference_argument(*inferred, st, scope)) return collapsed;
     if (!inferred || inferred->kind == NodeKind::ReferenceType)
         return inferred;
     const Node* inner = ast_helpers::peel_cv(inferred.get());
