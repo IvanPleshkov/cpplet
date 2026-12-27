@@ -1,0 +1,20 @@
+// `views::enumerate` gives each element with its number: a tuple of the number and what the iterator of the
+// range gives, so that a write through it is one to the element.
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{10, 20, 30};
+    int sum = 0;
+    for (auto [i, x] : v | std::views::enumerate) { sum += int(i) * x; x += int(i); }
+    if (sum != 80 || v[0] != 10 || v[1] != 21 || v[2] != 32) return 50;
+    auto e = std::views::enumerate(v);
+    static_assert(std::is_same_v<decltype(*e.begin()), std::tuple<std::ptrdiff_t, int&>>);
+    if (e.size() != 3 || e.end() - e.begin() != 3 || std::get<1>(e[2]) != 32) return 51;
+    auto it = e.begin() + 1;
+    if (it.index() != 1 || std::get<1>(*it) != 21 || *it.base() != 21 || !(it > e.begin())) return 52;
+    --it;
+    if (it != e.begin() || std::get<0>(e.back()) != 2) return 53;
+
+    return 42;
+}

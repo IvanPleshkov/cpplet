@@ -1,0 +1,16 @@
+// `views::zip` walks several ranges at once, as far as the shortest goes: a tuple of what their iterators give,
+// so that a write through it is one to the element.
+#include <list>
+#include <ranges>
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 3};
+    std::list<std::string> w{"a", "b", "c", "d"};
+    std::string line;
+    for (auto [i, s] : std::views::zip(v, w)) { line += s; s += std::to_string(i); i *= 10; }
+    if (line != "abc" || v[2] != 30 || w.front() != "a1" || w.back() != "d") return 50;
+
+    return 42;
+}

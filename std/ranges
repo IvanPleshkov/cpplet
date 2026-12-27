@@ -1359,345 +1359,952 @@ public:
     constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); }
 };
 
+// What a view of several ranges, zip, adjacent and cartesian_product, does with the tuple of its iterators.
+template<class... Is> struct __iterators {
+    using all = index_sequence_for<Is...>;
+    template<size_t... I> static constexpr void next(tuple<Is...>& t, index_sequence<I...>) { ((void)++std::get<I>(t), ...); }
+    template<size_t... I> static constexpr void prev(tuple<Is...>& t, index_sequence<I...>) { ((void)--std::get<I>(t), ...); }
+    template<class D, size_t... I> static constexpr void advance(tuple<Is...>& t, D n, index_sequence<I...>) {
+        ((void)(std::get<I>(t) += static_cast<iter_difference_t<Is>>(n)), ...);
+    }
+    // Is one of the iterators the one, or the sentinel, in the same place of `u`?
+    template<class U, size_t... I> static constexpr bool any_equal(const tuple<Is...>& t, const U& u, index_sequence<I...>) {
+        return (bool(std::get<I>(t) == std::get<I>(u)) || ...);
+    }
+    // The distance from `u` that is the nearest to zero.
+    template<class D, class U, size_t... I> static constexpr D distance(const tuple<Is...>& t, const U& u, index_sequence<I...>) {
+        const D each[] = {static_cast<D>(std::get<I>(t) - std::get<I>(u))...};
+        D least = each[0];
+        for (D d : each)
+            if ((d < 0 ? -d : d) < (least < 0 ? -least : least)) least = d;
+        return least;
+    }
+};
+template<bool Const, class... Vs> concept __all_random_access = (random_access_range<__maybe_const<Const, Vs>> && ...);
+template<bool Const, class... Vs> concept __all_bidirectional = (bidirectional_range<__maybe_const<Const, Vs>> && ...);
+template<bool Const, class... Vs> concept __all_forward = (forward_range<__maybe_const<Const, Vs>> && ...);
+template<class... Rs> concept __zip_is_common = (sizeof...(Rs) == 1 && (common_range<Rs> && ...))
+    || (!(bidirectional_range<Rs> && ...) && (common_range<Rs> && ...))
+    || ((random_access_range<Rs> && ...) && (sized_range<Rs> && ...));
+template<bool Const, class... Vs> using __zip_concept_t =
+    conditional_t<__all_random_access<Const, Vs...>, random_access_iterator_tag,
+        conditional_t<__all_bidirectional<Const, Vs...>, bidirectional_iterator_tag,
+            conditional_t<__all_forward<Const, Vs...>, forward_iterator_tag, input_iterator_tag>>>;
+template<class... Ns> constexpr auto __least_size(Ns... ns) {
+    using N = make_unsigned_t<common_type_t<Ns...>>;
+    const N each[] = {static_cast<N>(ns)...};
+    N least = each[0];
+    for (N n : each) if (n < least) least = n;
+    return least;
+}
+template<bool> struct __input_category {};
+template<> struct __input_category<true> { using iterator_category = input_iterator_tag; };
+
 // https://en.cppreference.com/w/cpp/ranges/zip_view
 template<class... Vs>
 class zip_view : public view_interface<zip_view<Vs...>> {
-    tuple<Vs...> bases_;
+    using Places = index_sequence_for<Vs...>;
+    tuple<Vs...> views_;
+    template<bool Const> class sentinel;
+    template<class, class...> friend class zip_transform_view;
 public:
     // https://en.cppreference.com/w/cpp/ranges/zip_view/iterator
     template<bool Const>
-    class iterator {
-        tuple<iterator_t<conditional_t<Const, const Vs, Vs>>...> current_{};
+    class iterator : public __input_category<__all_forward<Const, Vs...>> {
+        using Current = tuple<iterator_t<__maybe_const<Const, Vs>>...>;
+        using Each = __iterators<iterator_t<__maybe_const<Const, Vs>>...>;
+        using Reference = tuple<range_reference_t<__maybe_const<Const, Vs>>...>;
+        using RvalueReference = tuple<range_rvalue_reference_t<__maybe_const<Const, Vs>>...>;
+        Current current_;
+        friend class zip_view;
+        friend iterator<!Const>;
+        template<bool> friend class sentinel;
+        template<class, class...> friend class zip_transform_view;
+        constexpr explicit iterator(Current current) : current_(std::move(current)) {}
+        template<size_t... I> constexpr Reference __deref(index_sequence<I...>) const { return Reference(*std::get<I>(current_)...); }
+        template<size_t... I> static constexpr RvalueReference __move(const Current& t, index_sequence<I...>) {
+            return RvalueReference(ranges::iter_move(std::get<I>(t))...);
+        }
+        template<size_t... I> static constexpr void __swap(const Current& t, const Current& u, index_sequence<I...>) {
+            (ranges::iter_swap(std::get<I>(t), std::get<I>(u)), ...);
+        }
     public:
-        using iterator_category = input_iterator_tag;
-        using iterator_concept = input_iterator_tag;
-        using value_type = tuple<range_value_t<conditional_t<Const, const Vs, Vs>>...>;
-        using difference_type = common_type_t<range_difference_t<conditional_t<Const, const Vs, Vs>>...>;
+        using iterator_concept = __zip_concept_t<Const, Vs...>;
+        using value_type = tuple<range_value_t<__maybe_const<Const, Vs>>...>;
+        using difference_type = common_type_t<range_difference_t<__maybe_const<Const, Vs>>...>;
         iterator() = default;
-        constexpr iterator(iterator<!Const> i) { throw 0; }
-        constexpr auto operator*() const { throw 0; }
-        constexpr iterator& operator++() { throw 0; }
+        constexpr iterator(iterator<!Const> i) requires Const && (convertible_to<iterator_t<Vs>, iterator_t<const Vs>> && ...)
+            : current_(std::move(i.current_)) {}
+        constexpr Reference operator*() const { return __deref(Places()); }
+        constexpr iterator& operator++() { Each::next(current_, Places()); return *this; }
         constexpr void operator++(int) { ++*this; }
-        constexpr iterator operator++(int) requires (forward_range<conditional_t<Const, const Vs, Vs>> && ...) { auto t = *this; ++*this; return t; }
-        constexpr iterator& operator--() requires (bidirectional_range<conditional_t<Const, const Vs, Vs>> && ...) { throw 0; }
-        constexpr iterator operator--(int) requires (bidirectional_range<conditional_t<Const, const Vs, Vs>> && ...) { auto t = *this; --*this; return t; }
-        constexpr iterator& operator+=(difference_type) requires (random_access_range<conditional_t<Const, const Vs, Vs>> && ...) { throw 0; }
-        constexpr iterator& operator-=(difference_type) requires (random_access_range<conditional_t<Const, const Vs, Vs>> && ...) { throw 0; }
-        constexpr auto operator[](difference_type n) const requires (random_access_range<conditional_t<Const, const Vs, Vs>> && ...) { throw 0; }
-        friend constexpr bool operator==(const iterator&, const iterator&) { throw 0; }
-        friend constexpr auto operator<=>(const iterator&, const iterator&) { throw 0; }
-        friend constexpr iterator operator+(iterator i, difference_type n) { i += n; return i; }
-        friend constexpr iterator operator+(difference_type n, iterator i) { i += n; return i; }
-        friend constexpr iterator operator-(iterator i, difference_type n) { i -= n; return i; }
-        friend constexpr difference_type operator-(const iterator&, const iterator&) { throw 0; }
+        constexpr iterator operator++(int) requires __all_forward<Const, Vs...> { auto t = *this; ++*this; return t; }
+        constexpr iterator& operator--() requires __all_bidirectional<Const, Vs...> { Each::prev(current_, Places()); return *this; }
+        constexpr iterator operator--(int) requires __all_bidirectional<Const, Vs...> { auto t = *this; --*this; return t; }
+        constexpr iterator& operator+=(difference_type n) requires __all_random_access<Const, Vs...> { Each::advance(current_, n, Places()); return *this; }
+        constexpr iterator& operator-=(difference_type n) requires __all_random_access<Const, Vs...> { Each::advance(current_, -n, Places()); return *this; }
+        constexpr Reference operator[](difference_type n) const requires __all_random_access<Const, Vs...> { return *(*this + n); }
+        friend constexpr bool operator==(const iterator& x, const iterator& y)
+            requires (equality_comparable<iterator_t<__maybe_const<Const, Vs>>> && ...) {
+            if constexpr (__all_bidirectional<Const, Vs...>) return std::get<0>(x.current_) == std::get<0>(y.current_);
+            else return Each::any_equal(x.current_, y.current_, Places());
+        }
+        // The iterators of one view move together: the first tells how two of them are ordered.
+        friend constexpr auto operator<=>(const iterator& x, const iterator& y) requires __all_random_access<Const, Vs...> {
+            return __synth_three_way(std::get<0>(x.current_), std::get<0>(y.current_));
+        }
+        friend constexpr iterator operator+(iterator i, difference_type n) requires __all_random_access<Const, Vs...> { i += n; return i; }
+        friend constexpr iterator operator+(difference_type n, iterator i) requires __all_random_access<Const, Vs...> { i += n; return i; }
+        friend constexpr iterator operator-(iterator i, difference_type n) requires __all_random_access<Const, Vs...> { i -= n; return i; }
+        friend constexpr difference_type operator-(const iterator& x, const iterator& y)
+            requires (sized_sentinel_for<iterator_t<__maybe_const<Const, Vs>>, iterator_t<__maybe_const<Const, Vs>>> && ...) {
+            return Each::template distance<difference_type>(x.current_, y.current_, Places());
+        }
+        friend constexpr RvalueReference iter_move(const iterator& i) { return __move(i.current_, Places()); }
+        friend constexpr void iter_swap(const iterator& x, const iterator& y)
+            requires (indirectly_swappable<iterator_t<__maybe_const<Const, Vs>>> && ...) { __swap(x.current_, y.current_, Places()); }
     };
+private:
     // https://en.cppreference.com/w/cpp/ranges/zip_view/sentinel
     template<bool Const>
     class sentinel {
-        tuple<sentinel_t<conditional_t<Const, const Vs, Vs>>...> end_{};
+        using End = tuple<sentinel_t<__maybe_const<Const, Vs>>...>;
+        End end_;
+        friend class zip_view;
+        friend sentinel<!Const>;
+        constexpr explicit sentinel(End end) : end_(std::move(end)) {}
+        template<bool C> static constexpr bool __reached(const iterator<C>& x, const End& end) { return iterator<C>::Each::any_equal(x.current_, end, Places()); }
+        template<bool C> static constexpr auto __distance(const iterator<C>& x, const End& end) {
+            return iterator<C>::Each::template distance<typename iterator<C>::difference_type>(x.current_, end, Places());
+        }
     public:
         sentinel() = default;
-        constexpr sentinel(sentinel<!Const> s) { throw 0; }
-        template<bool OtherConst> friend constexpr bool operator==(const iterator<OtherConst>&, const sentinel&) { throw 0; }
-        template<bool OtherConst> friend constexpr auto operator-(const iterator<OtherConst>&, const sentinel&) { throw 0; }
-        template<bool OtherConst> friend constexpr auto operator-(const sentinel&, const iterator<OtherConst>&) { throw 0; }
+        constexpr sentinel(sentinel<!Const> s) requires Const && (convertible_to<sentinel_t<Vs>, sentinel_t<const Vs>> && ...)
+            : end_(std::move(s.end_)) {}
+        template<bool C> requires (sentinel_for<sentinel_t<__maybe_const<Const, Vs>>, iterator_t<__maybe_const<C, Vs>>> && ...)
+        friend constexpr bool operator==(const iterator<C>& x, const sentinel& y) { return __reached(x, y.end_); }
+        template<bool C> requires (sized_sentinel_for<sentinel_t<__maybe_const<Const, Vs>>, iterator_t<__maybe_const<C, Vs>>> && ...)
+        friend constexpr auto operator-(const iterator<C>& x, const sentinel& y) { return __distance(x, y.end_); }
+        template<bool C> requires (sized_sentinel_for<sentinel_t<__maybe_const<Const, Vs>>, iterator_t<__maybe_const<C, Vs>>> && ...)
+        friend constexpr auto operator-(const sentinel& y, const iterator<C>& x) { return -__distance(x, y.end_); }
     };
+    template<bool Const, class Views, size_t... I> static constexpr iterator<Const> __begin(Views& views, index_sequence<I...>) {
+        return iterator<Const>(typename iterator<Const>::Current(ranges::begin(std::get<I>(views))...));
+    }
+    template<bool Const, class Views, size_t... I> static constexpr auto __end(Views& views, index_sequence<I...> places) {
+        if constexpr (!__zip_is_common<__maybe_const<Const, Vs>...>)
+            return sentinel<Const>(typename sentinel<Const>::End(ranges::end(std::get<I>(views))...));
+        else if constexpr (__all_random_access<Const, Vs...>)
+            return __begin<Const>(views, places) + static_cast<typename iterator<Const>::difference_type>(__size(views, places));
+        else return iterator<Const>(typename iterator<Const>::Current(ranges::end(std::get<I>(views))...));
+    }
+    template<class Views, size_t... I> static constexpr auto __size(Views& views, index_sequence<I...>) {
+        return ranges::__least_size(ranges::size(std::get<I>(views))...);
+    }
+public:
     zip_view() = default;
-    constexpr explicit zip_view(Vs... vs) : bases_(static_cast<Vs&&>(vs)...) {}
-    constexpr auto begin() { throw 0; }
-    constexpr auto begin() const { throw 0; }
-    constexpr auto end() { throw 0; }
-    constexpr auto end() const { throw 0; }
-    constexpr auto size() { throw 0; }
-    constexpr auto size() const { throw 0; }
+    constexpr explicit zip_view(Vs... vs) : views_(std::move(vs)...) {}
+    constexpr iterator<false> begin() requires (!(simple_view<Vs> && ...)) { return __begin<false>(views_, Places()); }
+    constexpr iterator<true> begin() const requires (range<const Vs> && ...) { return __begin<true>(views_, Places()); }
+    constexpr auto end() requires (!(simple_view<Vs> && ...)) { return __end<false>(views_, Places()); }
+    constexpr auto end() const requires (range<const Vs> && ...) { return __end<true>(views_, Places()); }
+    constexpr auto size() requires (sized_range<Vs> && ...) { return __size(views_, Places()); }
+    constexpr auto size() const requires (sized_range<const Vs> && ...) { return __size(views_, Places()); }
 };
+template<class... Rs> zip_view(Rs&&...) -> zip_view<views::all_t<Rs>...>;
 
 // https://en.cppreference.com/w/cpp/ranges/zip_transform_view
 template<class F, class... Vs>
 class zip_transform_view : public view_interface<zip_transform_view<F, Vs...>> {
-    F fun_;
-    tuple<Vs...> bases_;
+    using Places = index_sequence_for<Vs...>;
+    using Zip = zip_view<Vs...>;
+    [[no_unique_address]] F fun_;
+    Zip zip_;
+    template<bool Const> class sentinel;
 public:
     // https://en.cppreference.com/w/cpp/ranges/zip_transform_view/iterator
     template<bool Const>
-    class iterator {
-        using InnerView = conditional_t<Const, const zip_view<Vs...>, zip_view<Vs...>>;
-        typename InnerView::template iterator<Const> inner_{};
-        conditional_t<Const, const zip_transform_view*, zip_transform_view*> parent_ = nullptr;
+    class iterator : public __transform_category<__maybe_const<Const, Zip>,
+                                                 invoke_result_t<__maybe_const<Const, F>&, range_reference_t<__maybe_const<Const, Vs>>...>> {
+        using Parent = __maybe_const<Const, zip_transform_view>;
+        using Inner = iterator_t<__maybe_const<Const, Zip>>;
+        using Reference = invoke_result_t<__maybe_const<Const, F>&, range_reference_t<__maybe_const<Const, Vs>>...>;
+        Parent* parent_ = nullptr;
+        Inner inner_;
+        friend class zip_transform_view;
+        friend iterator<!Const>;
+        template<bool> friend class sentinel;
+        constexpr iterator(Parent& parent, Inner inner) : parent_(__builtin_addressof(parent)), inner_(std::move(inner)) {}
+        template<size_t... I> constexpr Reference __call(index_sequence<I...>) const {
+            return std::invoke(parent_->fun_, *std::get<I>(inner_.current_)...);
+        }
     public:
-        using iterator_category = input_iterator_tag;
-        using iterator_concept = input_iterator_tag;
-        using value_type = remove_cvref_t<invoke_result_t<conditional_t<Const, const F&, F&>, range_reference_t<conditional_t<Const, const Vs, Vs>>...>>;
-        using difference_type = common_type_t<range_difference_t<conditional_t<Const, const Vs, Vs>>...>;
+        using iterator_concept = __zip_concept_t<Const, Vs...>;
+        using value_type = remove_cvref_t<Reference>;
+        using difference_type = common_type_t<range_difference_t<__maybe_const<Const, Vs>>...>;
         iterator() = default;
-        constexpr iterator(iterator<!Const> i) { throw 0; }
-        constexpr decltype(auto) operator*() const { throw 0; }
+        constexpr iterator(iterator<!Const> i) requires Const && convertible_to<iterator_t<Zip>, iterator_t<const Zip>>
+            : parent_(i.parent_), inner_(std::move(i.inner_)) {}
+        constexpr Reference operator*() const { return __call(Places()); }
         constexpr iterator& operator++() { ++inner_; return *this; }
         constexpr void operator++(int) { ++*this; }
-        constexpr iterator operator++(int) requires (forward_range<conditional_t<Const, const Vs, Vs>> && ...) { auto t = *this; ++*this; return t; }
-        constexpr iterator& operator--() requires (bidirectional_range<conditional_t<Const, const Vs, Vs>> && ...) { --inner_; return *this; }
-        constexpr iterator operator--(int) requires (bidirectional_range<conditional_t<Const, const Vs, Vs>> && ...) { auto t = *this; --*this; return t; }
-        constexpr iterator& operator+=(difference_type n) requires (random_access_range<conditional_t<Const, const Vs, Vs>> && ...) { inner_ += n; return *this; }
-        constexpr iterator& operator-=(difference_type n) requires (random_access_range<conditional_t<Const, const Vs, Vs>> && ...) { inner_ -= n; return *this; }
-        constexpr decltype(auto) operator[](difference_type) const requires (random_access_range<conditional_t<Const, const Vs, Vs>> && ...) { throw 0; }
-        friend constexpr bool operator==(const iterator&, const iterator&) { throw 0; }
-        friend constexpr auto operator<=>(const iterator&, const iterator&) { throw 0; }
-        friend constexpr iterator operator+(iterator i, difference_type n) { i += n; return i; }
-        friend constexpr iterator operator+(difference_type n, iterator i) { i += n; return i; }
-        friend constexpr iterator operator-(iterator i, difference_type n) { i -= n; return i; }
-        friend constexpr difference_type operator-(const iterator&, const iterator&) { throw 0; }
+        constexpr iterator operator++(int) requires __all_forward<Const, Vs...> { auto t = *this; ++*this; return t; }
+        constexpr iterator& operator--() requires __all_bidirectional<Const, Vs...> { --inner_; return *this; }
+        constexpr iterator operator--(int) requires __all_bidirectional<Const, Vs...> { auto t = *this; --*this; return t; }
+        constexpr iterator& operator+=(difference_type n) requires __all_random_access<Const, Vs...> { inner_ += n; return *this; }
+        constexpr iterator& operator-=(difference_type n) requires __all_random_access<Const, Vs...> { inner_ -= n; return *this; }
+        constexpr Reference operator[](difference_type n) const requires __all_random_access<Const, Vs...> { return *(*this + n); }
+        friend constexpr bool operator==(const iterator& x, const iterator& y) requires equality_comparable<Inner> { return x.inner_ == y.inner_; }
+        friend constexpr auto operator<=>(const iterator& x, const iterator& y) requires __all_random_access<Const, Vs...> { return x.inner_ <=> y.inner_; }
+        friend constexpr iterator operator+(iterator i, difference_type n) requires __all_random_access<Const, Vs...> { i += n; return i; }
+        friend constexpr iterator operator+(difference_type n, iterator i) requires __all_random_access<Const, Vs...> { i += n; return i; }
+        friend constexpr iterator operator-(iterator i, difference_type n) requires __all_random_access<Const, Vs...> { i -= n; return i; }
+        friend constexpr difference_type operator-(const iterator& x, const iterator& y) requires sized_sentinel_for<Inner, Inner> { return x.inner_ - y.inner_; }
     };
+private:
     // https://en.cppreference.com/w/cpp/ranges/zip_transform_view/sentinel
     template<bool Const>
     class sentinel {
-        typename zip_view<Vs...>::template sentinel<Const> end_{};
+        using Inner = sentinel_t<__maybe_const<Const, Zip>>;
+        Inner inner_;
+        friend class zip_transform_view;
+        friend sentinel<!Const>;
+        constexpr explicit sentinel(Inner inner) : inner_(std::move(inner)) {}
+        template<bool C> static constexpr const iterator_t<__maybe_const<C, Zip>>& __inner(const iterator<C>& i) { return i.inner_; }
     public:
         sentinel() = default;
-        constexpr sentinel(sentinel<!Const>) { throw 0; }
-        template<bool OtherConst> friend constexpr bool operator==(const iterator<OtherConst>&, const sentinel&) { throw 0; }
-        template<bool OtherConst> friend constexpr auto operator-(const iterator<OtherConst>&, const sentinel&) { throw 0; }
-        template<bool OtherConst> friend constexpr auto operator-(const sentinel&, const iterator<OtherConst>&) { throw 0; }
+        constexpr sentinel(sentinel<!Const> s) requires Const && convertible_to<sentinel_t<Zip>, sentinel_t<const Zip>> : inner_(std::move(s.inner_)) {}
+        template<bool C> requires sentinel_for<Inner, iterator_t<__maybe_const<C, Zip>>>
+        friend constexpr bool operator==(const iterator<C>& x, const sentinel& y) { return __inner(x) == y.inner_; }
+        template<bool C> requires sized_sentinel_for<Inner, iterator_t<__maybe_const<C, Zip>>>
+        friend constexpr auto operator-(const iterator<C>& x, const sentinel& y) { return __inner(x) - y.inner_; }
+        template<bool C> requires sized_sentinel_for<Inner, iterator_t<__maybe_const<C, Zip>>>
+        friend constexpr auto operator-(const sentinel& y, const iterator<C>& x) { return y.inner_ - __inner(x); }
     };
+public:
     zip_transform_view() = default;
-    constexpr explicit zip_transform_view(F f, Vs... vs) : fun_(static_cast<F&&>(f)), bases_(static_cast<Vs&&>(vs)...) {}
-    constexpr auto begin() { throw 0; }
-    constexpr auto begin() const { throw 0; }
-    constexpr auto end() { throw 0; }
-    constexpr auto end() const { throw 0; }
-    constexpr auto size() { throw 0; }
-    constexpr auto size() const { throw 0; }
+    constexpr explicit zip_transform_view(F f, Vs... vs) : fun_(std::move(f)), zip_(std::move(vs)...) {}
+    constexpr iterator<false> begin() { return iterator<false>(*this, zip_.begin()); }
+    constexpr iterator<true> begin() const requires range<const Zip> && regular_invocable<const F&, range_reference_t<const Vs>...> {
+        return iterator<true>(*this, zip_.begin());
+    }
+    constexpr auto end() {
+        if constexpr (common_range<Zip>) return iterator<false>(*this, zip_.end());
+        else return sentinel<false>(zip_.end());
+    }
+    constexpr auto end() const requires range<const Zip> && regular_invocable<const F&, range_reference_t<const Vs>...> {
+        if constexpr (common_range<const Zip>) return iterator<true>(*this, zip_.end());
+        else return sentinel<true>(zip_.end());
+    }
+    constexpr auto size() requires sized_range<Zip> { return zip_.size(); }
+    constexpr auto size() const requires sized_range<const Zip> { return zip_.size(); }
 };
+template<class F, class... Rs> zip_transform_view(F, Rs&&...) -> zip_transform_view<F, views::all_t<Rs>...>;
+
+template<class I> constexpr I __div_ceil(I num, I denom) {
+    I r = num / denom;
+    if (num % denom) ++r;
+    return r;
+}
+template<class V> using __base_concept_t = conditional_t<random_access_range<V>, random_access_iterator_tag,
+    conditional_t<bidirectional_range<V>, bidirectional_iterator_tag,
+        conditional_t<forward_range<V>, forward_iterator_tag, input_iterator_tag>>>;
+
+// `n` elements from `i` on, as `views::counted` gives them.
+template<class I> using __counted_t = conditional_t<random_access_iterator<I>, subrange<I>,
+    subrange<counted_iterator<I>, default_sentinel_t, subrange_kind::sized>>;
+template<class I> constexpr __counted_t<I> __counted(I i, iter_difference_t<I> n) {
+    if constexpr (random_access_iterator<I>) return __counted_t<I>(i, i + n);
+    else return __counted_t<I>(counted_iterator<I>(std::move(i), n), default_sentinel);
+}
+
+// https://en.cppreference.com/w/cpp/ranges/chunk_view
+// Of a range that is read once: the elements of a chunk are read from the view itself.
+template<view V> requires input_range<V>
+class chunk_view : public view_interface<chunk_view<V>> {
+    V base_;
+    range_difference_t<V> n_;
+    range_difference_t<V> remainder_ = 0;
+    __non_propagating_cache<iterator_t<V>> current_;
+    class inner_iterator;
+public:
+    // https://en.cppreference.com/w/cpp/ranges/chunk_view/outer_iterator
+    class outer_iterator {
+        chunk_view* parent_;
+        friend class chunk_view;
+        constexpr explicit outer_iterator(chunk_view& parent) : parent_(__builtin_addressof(parent)) {}
+    public:
+        using iterator_concept = input_iterator_tag;
+        using difference_type = range_difference_t<V>;
+        class value_type : public view_interface<value_type> {
+            chunk_view* parent_;
+            friend class outer_iterator;
+            constexpr explicit value_type(chunk_view& parent) : parent_(__builtin_addressof(parent)) {}
+        public:
+            constexpr inner_iterator begin() const noexcept { return inner_iterator(*parent_); }
+            constexpr default_sentinel_t end() const noexcept { return default_sentinel; }
+            constexpr auto size() const requires sized_sentinel_for<sentinel_t<V>, iterator_t<V>> {
+                const range_difference_t<V> left = ranges::end(parent_->base_) - parent_->current_.value;
+                return static_cast<make_unsigned_t<range_difference_t<V>>>(left < parent_->remainder_ ? left : parent_->remainder_);
+            }
+        };
+        outer_iterator(outer_iterator&&) = default;
+        outer_iterator& operator=(outer_iterator&&) = default;
+        constexpr value_type operator*() const { return value_type(*parent_); }
+        constexpr outer_iterator& operator++() {
+            ranges::advance(parent_->current_.value, parent_->remainder_, ranges::end(parent_->base_));
+            parent_->remainder_ = parent_->n_;
+            return *this;
+        }
+        constexpr void operator++(int) { ++*this; }
+        friend constexpr bool operator==(const outer_iterator& x, default_sentinel_t) {
+            return x.parent_->current_.value == ranges::end(x.parent_->base_) && x.parent_->remainder_ != 0;
+        }
+        friend constexpr difference_type operator-(default_sentinel_t, const outer_iterator& x)
+            requires sized_sentinel_for<sentinel_t<V>, iterator_t<V>> {
+            const range_difference_t<V> left = ranges::end(x.parent_->base_) - x.parent_->current_.value;
+            if (left < x.parent_->remainder_) return left == 0 ? 0 : 1;
+            return ranges::__div_ceil(left - x.parent_->remainder_, x.parent_->n_) + 1;
+        }
+        friend constexpr difference_type operator-(const outer_iterator& x, default_sentinel_t y)
+            requires sized_sentinel_for<sentinel_t<V>, iterator_t<V>> { return -(y - x); }
+    };
+private:
+    // https://en.cppreference.com/w/cpp/ranges/chunk_view/inner_iterator
+    class inner_iterator {
+        chunk_view* parent_;
+        friend class chunk_view;
+        friend class outer_iterator;
+        friend class outer_iterator::value_type;
+        constexpr explicit inner_iterator(chunk_view& parent) noexcept : parent_(__builtin_addressof(parent)) {}
+    public:
+        using iterator_concept = input_iterator_tag;
+        using difference_type = range_difference_t<V>;
+        using value_type = range_value_t<V>;
+        inner_iterator(inner_iterator&&) = default;
+        inner_iterator& operator=(inner_iterator&&) = default;
+        constexpr const iterator_t<V>& base() const& { return parent_->current_.value; }
+        constexpr range_reference_t<V> operator*() const { return *parent_->current_.value; }
+        constexpr inner_iterator& operator++() {
+            ++parent_->current_.value;
+            if (parent_->current_.value == ranges::end(parent_->base_)) parent_->remainder_ = 0;
+            else --parent_->remainder_;
+            return *this;
+        }
+        constexpr void operator++(int) { ++*this; }
+        friend constexpr bool operator==(const inner_iterator& x, default_sentinel_t) { return x.parent_->remainder_ == 0; }
+        friend constexpr range_rvalue_reference_t<V> iter_move(const inner_iterator& i) { return ranges::iter_move(i.parent_->current_.value); }
+    };
+public:
+    constexpr explicit chunk_view(V v, range_difference_t<V> n) : base_(std::move(v)), n_(n) {}
+    constexpr V base() const& requires copy_constructible<V> { return base_; }
+    constexpr V base() && { return std::move(base_); }
+    constexpr outer_iterator begin() {
+        current_.value = ranges::begin(base_);
+        current_.known = true;
+        remainder_ = n_;
+        return outer_iterator(*this);
+    }
+    constexpr default_sentinel_t end() const noexcept { return default_sentinel; }
+    constexpr auto size() requires sized_range<V> { return __count(base_); }
+    constexpr auto size() const requires sized_range<const V> { return __count(base_); }
+private:
+    template<class Base> constexpr auto __count(Base& base) const {
+        return static_cast<range_size_t<Base>>(ranges::__div_ceil(static_cast<range_difference_t<Base>>(ranges::size(base)), n_));
+    }
+};
+template<view V> requires forward_range<V>
+class chunk_view<V> : public view_interface<chunk_view<V>> {
+    V base_;
+    range_difference_t<V> n_;
+public:
+    template<bool Const>
+    class iterator {
+        using Base = __maybe_const<Const, V>;
+        using Parent = __maybe_const<Const, chunk_view>;
+        using Chunk = subrange<iterator_t<Base>, sentinel_t<Base>>;
+        iterator_t<Base> current_ = iterator_t<Base>();
+        sentinel_t<Base> end_ = sentinel_t<Base>();
+        range_difference_t<Base> n_ = 0;
+        range_difference_t<Base> missing_ = 0;   // that the last chunk is short of `n_`
+        friend class chunk_view;
+        friend iterator<!Const>;
+        constexpr iterator(Parent* parent, iterator_t<Base> current, range_difference_t<Base> missing = 0)
+            : current_(std::move(current)), end_(ranges::end(parent->base_)), n_(parent->n_), missing_(missing) {}
+    public:
+        using iterator_category = input_iterator_tag;
+        using iterator_concept = __base_concept_t<Base>;
+        using value_type = take_view<Chunk>;
+        using difference_type = range_difference_t<Base>;
+        iterator() = default;
+        constexpr iterator(iterator<!Const> i) requires Const && convertible_to<iterator_t<V>, iterator_t<Base>> && convertible_to<sentinel_t<V>, sentinel_t<Base>>
+            : current_(std::move(i.current_)), end_(std::move(i.end_)), n_(i.n_), missing_(i.missing_) {}
+        constexpr iterator_t<Base> base() const { return current_; }
+        constexpr value_type operator*() const { return value_type(Chunk(current_, end_), n_); }
+        constexpr iterator& operator++() {
+            missing_ = ranges::advance(current_, n_, end_);
+            return *this;
+        }
+        constexpr iterator operator++(int) { auto t = *this; ++*this; return t; }
+        constexpr iterator& operator--() requires bidirectional_range<Base> {
+            ranges::advance(current_, missing_ - n_);
+            missing_ = 0;
+            return *this;
+        }
+        constexpr iterator operator--(int) requires bidirectional_range<Base> { auto t = *this; --*this; return t; }
+        constexpr iterator& operator+=(difference_type x) requires random_access_range<Base> {
+            if (x > 0) {
+                current_ += n_ * (x - 1);
+                missing_ = ranges::advance(current_, n_, end_);
+            } else if (x < 0) {
+                current_ += n_ * x + missing_;
+                missing_ = 0;
+            }
+            return *this;
+        }
+        constexpr iterator& operator-=(difference_type x) requires random_access_range<Base> { return *this += -x; }
+        constexpr value_type operator[](difference_type x) const requires random_access_range<Base> { return *(*this + x); }
+        friend constexpr bool operator==(const iterator& x, const iterator& y) { return x.current_ == y.current_; }
+        friend constexpr bool operator==(const iterator& x, default_sentinel_t) { return x.current_ == x.end_; }
+        friend constexpr auto operator<=>(const iterator& x, const iterator& y) requires random_access_range<Base> {
+            return __synth_three_way(x.current_, y.current_);
+        }
+        friend constexpr iterator operator+(iterator i, difference_type x) requires random_access_range<Base> { i += x; return i; }
+        friend constexpr iterator operator+(difference_type x, iterator i) requires random_access_range<Base> { i += x; return i; }
+        friend constexpr iterator operator-(iterator i, difference_type x) requires random_access_range<Base> { i -= x; return i; }
+        friend constexpr difference_type operator-(const iterator& x, const iterator& y)
+            requires sized_sentinel_for<iterator_t<Base>, iterator_t<Base>> {
+            return (x.current_ - y.current_ + x.missing_ - y.missing_) / x.n_;
+        }
+        friend constexpr difference_type operator-(default_sentinel_t, const iterator& x)
+            requires sized_sentinel_for<sentinel_t<Base>, iterator_t<Base>> { return ranges::__div_ceil(x.end_ - x.current_, x.n_); }
+        friend constexpr difference_type operator-(const iterator& x, default_sentinel_t y)
+            requires sized_sentinel_for<sentinel_t<Base>, iterator_t<Base>> { return -(y - x); }
+    };
+private:
+    template<bool Const, class Parent> static constexpr auto __end(Parent& parent) {
+        using Base = __maybe_const<Const, V>;
+        if constexpr (common_range<Base> && sized_range<Base>) {
+            const auto over = static_cast<range_difference_t<Base>>(ranges::size(parent.base_)) % parent.n_;
+            return iterator<Const>(__builtin_addressof(parent), ranges::end(parent.base_), over ? parent.n_ - over : 0);
+        } else if constexpr (common_range<Base> && !bidirectional_range<Base>)
+            return iterator<Const>(__builtin_addressof(parent), ranges::end(parent.base_));
+        else return default_sentinel;
+    }
+    template<class Base> constexpr auto __count(Base& base) const {
+        return static_cast<range_size_t<Base>>(ranges::__div_ceil(static_cast<range_difference_t<Base>>(ranges::size(base)), n_));
+    }
+public:
+    constexpr explicit chunk_view(V v, range_difference_t<V> n) : base_(std::move(v)), n_(n) {}
+    constexpr V base() const& requires copy_constructible<V> { return base_; }
+    constexpr V base() && { return std::move(base_); }
+    constexpr iterator<false> begin() requires (!simple_view<V>) { return iterator<false>(this, ranges::begin(base_)); }
+    constexpr iterator<true> begin() const requires forward_range<const V> { return iterator<true>(this, ranges::begin(base_)); }
+    constexpr auto end() requires (!simple_view<V>) { return __end<false>(*this); }
+    constexpr auto end() const requires forward_range<const V> { return __end<true>(*this); }
+    constexpr auto size() requires sized_range<V> { return __count(base_); }
+    constexpr auto size() const requires sized_range<const V> { return __count(base_); }
+};
+template<class R> chunk_view(R&&, range_difference_t<R>) -> chunk_view<views::all_t<R>>;
+
+// https://en.cppreference.com/w/cpp/ranges/chunk_by_view
+template<forward_range V, class Pred>
+class chunk_by_view : public view_interface<chunk_by_view<V, Pred>> {
+    V base_ = V();
+    [[no_unique_address]] Pred pred_;
+    __non_propagating_cache<iterator_t<V>> begin_;   // where the first chunk ends
+    // The first element at or after `it` that does not go with the next one, and past it.
+    constexpr iterator_t<V> find_next(iterator_t<V> it) {
+        const auto last = ranges::end(base_);
+        if (it == last) return it;
+        for (auto before = it; ++it != last; before = it)
+            if (!bool(std::invoke(pred_, *before, *it))) break;
+        return it;
+    }
+    constexpr iterator_t<V> find_prev(iterator_t<V> it) requires bidirectional_range<V> {
+        const auto first = ranges::begin(base_);
+        for (--it; it != first; ) {
+            auto before = it;
+            --before;
+            if (!bool(std::invoke(pred_, *before, *it))) break;
+            it = before;
+        }
+        return it;
+    }
+public:
+    // https://en.cppreference.com/w/cpp/ranges/chunk_by_view/iterator
+    class iterator {
+        chunk_by_view* parent_ = nullptr;
+        iterator_t<V> current_ = iterator_t<V>();
+        iterator_t<V> next_ = iterator_t<V>();
+        friend class chunk_by_view;
+        constexpr iterator(chunk_by_view& parent, iterator_t<V> current, iterator_t<V> next)
+            : parent_(__builtin_addressof(parent)), current_(std::move(current)), next_(std::move(next)) {}
+    public:
+        using value_type = subrange<iterator_t<V>>;
+        using difference_type = range_difference_t<V>;
+        using iterator_category = input_iterator_tag;
+        using iterator_concept = conditional_t<bidirectional_range<V>, bidirectional_iterator_tag, forward_iterator_tag>;
+        iterator() = default;
+        constexpr value_type operator*() const { return value_type(current_, next_); }
+        constexpr iterator& operator++() {
+            current_ = next_;
+            next_ = parent_->find_next(current_);
+            return *this;
+        }
+        constexpr iterator operator++(int) { auto t = *this; ++*this; return t; }
+        constexpr iterator& operator--() requires bidirectional_range<V> {
+            next_ = current_;
+            current_ = parent_->find_prev(next_);
+            return *this;
+        }
+        constexpr iterator operator--(int) requires bidirectional_range<V> { auto t = *this; --*this; return t; }
+        friend constexpr bool operator==(const iterator& x, const iterator& y) { return x.current_ == y.current_; }
+        friend constexpr bool operator==(const iterator& x, default_sentinel_t) { return x.current_ == x.next_; }
+    };
+    chunk_by_view() requires default_initializable<V> && default_initializable<Pred> = default;
+    constexpr explicit chunk_by_view(V v, Pred p) : base_(std::move(v)), pred_(std::move(p)) {}
+    constexpr V base() const& requires copy_constructible<V> { return base_; }
+    constexpr V base() && { return std::move(base_); }
+    constexpr const Pred& pred() const { return pred_; }
+    constexpr iterator begin() {
+        if (!begin_.known) { begin_.value = find_next(ranges::begin(base_)); begin_.known = true; }
+        return iterator(*this, ranges::begin(base_), begin_.value);
+    }
+    constexpr auto end() {
+        if constexpr (common_range<V>) return iterator(*this, ranges::end(base_), ranges::end(base_));
+        else return default_sentinel;
+    }
+};
+template<class R, class Pred> chunk_by_view(R&&, Pred) -> chunk_by_view<views::all_t<R>, Pred>;
+
+// https://en.cppreference.com/w/cpp/ranges/slide_view
+template<class V> concept __slide_caches_nothing = random_access_range<V> && sized_range<V>;
+template<class V> concept __slide_caches_last = !__slide_caches_nothing<V> && bidirectional_range<V> && common_range<V>;
+template<class V> concept __slide_caches_first = !__slide_caches_nothing<V> && !__slide_caches_last<V>;
+template<forward_range V>
+class slide_view : public view_interface<slide_view<V>> {
+    V base_;
+    range_difference_t<V> n_;
+    // The end of the first window, or the begin of the last one, is looked for once.
+    __non_propagating_cache<iterator_t<V>> cached_;
+    template<bool> class sentinel;
+public:
+    // https://en.cppreference.com/w/cpp/ranges/slide_view/iterator
+    template<bool Const>
+    class iterator {
+        using Base = __maybe_const<Const, V>;
+        static constexpr bool __knows_last = __slide_caches_first<Base>;
+        iterator_t<Base> current_ = iterator_t<Base>();
+        iterator_t<Base> last_ele_ = iterator_t<Base>();   // of the window, where the end is not told by its begin
+        range_difference_t<Base> n_ = 0;
+        friend class slide_view;
+        friend iterator<!Const>;
+        template<bool> friend class sentinel;
+        constexpr iterator(iterator_t<Base> current, iterator_t<Base> last, range_difference_t<Base> n)
+            : current_(std::move(current)), last_ele_(std::move(last)), n_(n) {}
+    public:
+        using iterator_category = input_iterator_tag;
+        using iterator_concept = __base_concept_t<Base>;
+        using value_type = __counted_t<iterator_t<Base>>;
+        using difference_type = range_difference_t<Base>;
+        iterator() = default;
+        constexpr iterator(iterator<!Const> i) requires Const && convertible_to<iterator_t<V>, iterator_t<Base>>
+            : current_(std::move(i.current_)), last_ele_(std::move(i.last_ele_)), n_(i.n_) {}
+        constexpr value_type operator*() const { return ranges::__counted(current_, n_); }
+        constexpr iterator& operator++() {
+            ++current_;
+            if constexpr (__knows_last) ++last_ele_;
+            return *this;
+        }
+        constexpr iterator operator++(int) { auto t = *this; ++*this; return t; }
+        constexpr iterator& operator--() requires bidirectional_range<Base> {
+            --current_;
+            if constexpr (__knows_last) --last_ele_;
+            return *this;
+        }
+        constexpr iterator operator--(int) requires bidirectional_range<Base> { auto t = *this; --*this; return t; }
+        constexpr iterator& operator+=(difference_type x) requires random_access_range<Base> {
+            current_ += x;
+            if constexpr (__knows_last) last_ele_ += x;
+            return *this;
+        }
+        constexpr iterator& operator-=(difference_type x) requires random_access_range<Base> { return *this += -x; }
+        constexpr value_type operator[](difference_type x) const requires random_access_range<Base> { return ranges::__counted(current_ + x, n_); }
+        friend constexpr bool operator==(const iterator& x, const iterator& y) {
+            if constexpr (__knows_last) return x.last_ele_ == y.last_ele_;
+            else return x.current_ == y.current_;
+        }
+        friend constexpr auto operator<=>(const iterator& x, const iterator& y) requires random_access_range<Base> {
+            return __synth_three_way(x.current_, y.current_);
+        }
+        friend constexpr iterator operator+(iterator i, difference_type x) requires random_access_range<Base> { i += x; return i; }
+        friend constexpr iterator operator+(difference_type x, iterator i) requires random_access_range<Base> { i += x; return i; }
+        friend constexpr iterator operator-(iterator i, difference_type x) requires random_access_range<Base> { i -= x; return i; }
+        friend constexpr difference_type operator-(const iterator& x, const iterator& y)
+            requires sized_sentinel_for<iterator_t<Base>, iterator_t<Base>> {
+            if constexpr (__knows_last) return x.last_ele_ - y.last_ele_;
+            else return x.current_ - y.current_;
+        }
+    };
+private:
+    // https://en.cppreference.com/w/cpp/ranges/slide_view/sentinel
+    template<bool Const>
+    class sentinel {
+        using Base = __maybe_const<Const, V>;
+        sentinel_t<Base> end_ = sentinel_t<Base>();
+        friend class slide_view;
+        constexpr explicit sentinel(sentinel_t<Base> end) : end_(std::move(end)) {}
+        static constexpr const iterator_t<Base>& __last(const iterator<Const>& i) { return i.last_ele_; }
+    public:
+        sentinel() = default;
+        friend constexpr bool operator==(const iterator<Const>& x, const sentinel& y) { return __last(x) == y.end_; }
+        friend constexpr range_difference_t<Base> operator-(const iterator<Const>& x, const sentinel& y)
+            requires sized_sentinel_for<sentinel_t<Base>, iterator_t<Base>> { return __last(x) - y.end_; }
+        friend constexpr range_difference_t<Base> operator-(const sentinel& y, const iterator<Const>& x)
+            requires sized_sentinel_for<sentinel_t<Base>, iterator_t<Base>> { return y.end_ - __last(x); }
+    };
+    template<class Base> constexpr range_difference_t<Base> __windows(Base& base) const {
+        const auto n = static_cast<range_difference_t<Base>>(ranges::size(base)) - n_ + 1;
+        return n < 0 ? 0 : n;
+    }
+public:
+    constexpr explicit slide_view(V v, range_difference_t<V> n) : base_(std::move(v)), n_(n) {}
+    constexpr V base() const& requires copy_constructible<V> { return base_; }
+    constexpr V base() && { return std::move(base_); }
+    constexpr iterator<false> begin() requires (!(simple_view<V> && __slide_caches_nothing<const V>)) {
+        if constexpr (__slide_caches_first<V>) {
+            if (!cached_.known) { cached_.value = ranges::next(ranges::begin(base_), n_ - 1, ranges::end(base_)); cached_.known = true; }
+            return iterator<false>(ranges::begin(base_), cached_.value, n_);
+        } else return iterator<false>(ranges::begin(base_), iterator_t<V>(), n_);
+    }
+    constexpr iterator<true> begin() const requires __slide_caches_nothing<const V> {
+        return iterator<true>(ranges::begin(base_), iterator_t<const V>(), n_);
+    }
+    constexpr auto end() requires (!(simple_view<V> && __slide_caches_nothing<const V>)) {
+        if constexpr (__slide_caches_nothing<V>)
+            return iterator<false>(ranges::begin(base_) + __windows(base_), iterator_t<V>(), n_);
+        else if constexpr (__slide_caches_last<V>) {
+            if (!cached_.known) { cached_.value = ranges::prev(ranges::end(base_), n_ - 1, ranges::begin(base_)); cached_.known = true; }
+            return iterator<false>(cached_.value, iterator_t<V>(), n_);
+        } else if constexpr (common_range<V>) return iterator<false>(ranges::end(base_), ranges::end(base_), n_);
+        else return sentinel<false>(ranges::end(base_));
+    }
+    constexpr auto end() const requires __slide_caches_nothing<const V> {
+        return iterator<true>(ranges::begin(base_) + __windows(base_), iterator_t<const V>(), n_);
+    }
+    constexpr auto size() requires sized_range<V> { return static_cast<range_size_t<V>>(__windows(base_)); }
+    constexpr auto size() const requires sized_range<const V> { return static_cast<range_size_t<const V>>(__windows(base_)); }
+};
+template<class R> slide_view(R&&, range_difference_t<R>) -> slide_view<views::all_t<R>>;
+
+// https://en.cppreference.com/w/cpp/ranges/stride_view
+template<class V, bool Forward> struct __stride_category {};
+template<class V> struct __stride_category<V, true> {
+    using iterator_category = conditional_t<derived_from<typename iterator_traits<iterator_t<V>>::iterator_category, random_access_iterator_tag>,
+        random_access_iterator_tag, typename iterator_traits<iterator_t<V>>::iterator_category>;
+};
+template<input_range V>
+class stride_view : public view_interface<stride_view<V>> {
+    V base_;
+    range_difference_t<V> stride_;
+public:
+    // https://en.cppreference.com/w/cpp/ranges/stride_view/iterator
+    template<bool Const>
+    class iterator : public __stride_category<__maybe_const<Const, V>, forward_range<__maybe_const<Const, V>>> {
+        using Base = __maybe_const<Const, V>;
+        using Parent = __maybe_const<Const, stride_view>;
+        iterator_t<Base> current_ = iterator_t<Base>();
+        sentinel_t<Base> end_ = sentinel_t<Base>();
+        range_difference_t<Base> stride_ = 0;
+        range_difference_t<Base> missing_ = 0;   // that the last step was short of `stride_`
+        friend class stride_view;
+        friend iterator<!Const>;
+        constexpr iterator(Parent* parent, iterator_t<Base> current, range_difference_t<Base> missing = 0)
+            : current_(std::move(current)), end_(ranges::end(parent->base_)), stride_(parent->stride_), missing_(missing) {}
+    public:
+        using difference_type = range_difference_t<Base>;
+        using value_type = range_value_t<Base>;
+        using iterator_concept = __base_concept_t<Base>;
+        iterator() requires default_initializable<iterator_t<Base>> = default;
+        constexpr iterator(iterator<!Const> i) requires Const && convertible_to<iterator_t<V>, iterator_t<Base>> && convertible_to<sentinel_t<V>, sentinel_t<Base>>
+            : current_(std::move(i.current_)), end_(std::move(i.end_)), stride_(i.stride_), missing_(i.missing_) {}
+        constexpr const iterator_t<Base>& base() const& noexcept { return current_; }
+        constexpr iterator_t<Base> base() && { return std::move(current_); }
+        constexpr range_reference_t<Base> operator*() const { return *current_; }
+        constexpr iterator& operator++() {
+            missing_ = ranges::advance(current_, stride_, end_);
+            return *this;
+        }
+        constexpr void operator++(int) { ++*this; }
+        constexpr iterator operator++(int) requires forward_range<Base> { auto t = *this; ++*this; return t; }
+        constexpr iterator& operator--() requires bidirectional_range<Base> {
+            ranges::advance(current_, missing_ - stride_);
+            missing_ = 0;
+            return *this;
+        }
+        constexpr iterator operator--(int) requires bidirectional_range<Base> { auto t = *this; --*this; return t; }
+        constexpr iterator& operator+=(difference_type n) requires random_access_range<Base> {
+            if (n > 0) {
+                current_ += stride_ * (n - 1);
+                missing_ = ranges::advance(current_, stride_, end_);
+            } else if (n < 0) {
+                current_ += stride_ * n + missing_;
+                missing_ = 0;
+            }
+            return *this;
+        }
+        constexpr iterator& operator-=(difference_type n) requires random_access_range<Base> { return *this += -n; }
+        constexpr range_reference_t<Base> operator[](difference_type n) const requires random_access_range<Base> { return *(*this + n); }
+        friend constexpr bool operator==(const iterator& x, default_sentinel_t) { return x.current_ == x.end_; }
+        friend constexpr bool operator==(const iterator& x, const iterator& y) requires equality_comparable<iterator_t<Base>> {
+            return x.current_ == y.current_;
+        }
+        friend constexpr auto operator<=>(const iterator& x, const iterator& y) requires random_access_range<Base> {
+            return __synth_three_way(x.current_, y.current_);
+        }
+        friend constexpr iterator operator+(iterator i, difference_type n) requires random_access_range<Base> { i += n; return i; }
+        friend constexpr iterator operator+(difference_type n, iterator i) requires random_access_range<Base> { i += n; return i; }
+        friend constexpr iterator operator-(iterator i, difference_type n) requires random_access_range<Base> { i -= n; return i; }
+        friend constexpr difference_type operator-(const iterator& x, const iterator& y)
+            requires sized_sentinel_for<iterator_t<Base>, iterator_t<Base>> {
+            const difference_type n = x.current_ - y.current_;
+            if constexpr (forward_range<Base>) return (n + x.missing_ - y.missing_) / x.stride_;
+            else return n < 0 ? -ranges::__div_ceil(-n, x.stride_) : ranges::__div_ceil(n, x.stride_);
+        }
+        friend constexpr difference_type operator-(default_sentinel_t, const iterator& x)
+            requires sized_sentinel_for<sentinel_t<Base>, iterator_t<Base>> { return ranges::__div_ceil(x.end_ - x.current_, x.stride_); }
+        friend constexpr difference_type operator-(const iterator& x, default_sentinel_t y)
+            requires sized_sentinel_for<sentinel_t<Base>, iterator_t<Base>> { return -(y - x); }
+        friend constexpr range_rvalue_reference_t<Base> iter_move(const iterator& i) noexcept(noexcept(ranges::iter_move(i.current_))) {
+            return ranges::iter_move(i.current_);
+        }
+        friend constexpr void iter_swap(const iterator& x, const iterator& y) noexcept(noexcept(ranges::iter_swap(x.current_, y.current_)))
+            requires indirectly_swappable<iterator_t<Base>> { ranges::iter_swap(x.current_, y.current_); }
+    };
+private:
+    template<bool Const, class Parent> static constexpr auto __end(Parent& parent) {
+        using Base = __maybe_const<Const, V>;
+        if constexpr (common_range<Base> && sized_range<Base> && forward_range<Base>) {
+            const auto over = static_cast<range_difference_t<Base>>(ranges::size(parent.base_)) % parent.stride_;
+            return iterator<Const>(__builtin_addressof(parent), ranges::end(parent.base_), over ? parent.stride_ - over : 0);
+        } else if constexpr (common_range<Base> && !bidirectional_range<Base>)
+            return iterator<Const>(__builtin_addressof(parent), ranges::end(parent.base_));
+        else return default_sentinel;
+    }
+    template<class Base> constexpr auto __count(Base& base) const {
+        return static_cast<range_size_t<Base>>(ranges::__div_ceil(static_cast<range_difference_t<Base>>(ranges::size(base)), stride_));
+    }
+public:
+    constexpr explicit stride_view(V v, range_difference_t<V> n) : base_(std::move(v)), stride_(n) {}
+    constexpr V base() const& requires copy_constructible<V> { return base_; }
+    constexpr V base() && { return std::move(base_); }
+    constexpr range_difference_t<V> stride() const noexcept { return stride_; }
+    constexpr iterator<false> begin() requires (!simple_view<V>) { return iterator<false>(this, ranges::begin(base_)); }
+    constexpr iterator<true> begin() const requires range<const V> { return iterator<true>(this, ranges::begin(base_)); }
+    constexpr auto end() requires (!simple_view<V>) { return __end<false>(*this); }
+    constexpr auto end() const requires range<const V> { return __end<true>(*this); }
+    constexpr auto size() requires sized_range<V> { return __count(base_); }
+    constexpr auto size() const requires sized_range<const V> { return __count(base_); }
+};
+template<class R> stride_view(R&&, range_difference_t<R>) -> stride_view<views::all_t<R>>;
+
+// `T`, N times.
+template<class T, size_t> using __each_t = T;
+template<class T, class Places> struct __repeated;
+template<class T, size_t... I> struct __repeated<T, index_sequence<I...>> { using type = tuple<__each_t<T, I>...>; };
+template<class T, size_t N> using __repeat_t = typename __repeated<T, make_index_sequence<N>>::type;
 
 // https://en.cppreference.com/w/cpp/ranges/adjacent_view
-template<class V, size_t N>
+template<forward_range V, size_t N> requires (N > 0)
 class adjacent_view : public view_interface<adjacent_view<V, N>> {
-    V base_{};
+    V base_ = V();
+    using Places = make_index_sequence<N>;
+    template<bool> class sentinel;
+    template<forward_range W, class F, size_t M> requires (M > 0) friend class adjacent_transform_view;
+    struct __as_end {};
 public:
     // https://en.cppreference.com/w/cpp/ranges/adjacent_view/iterator
     template<bool Const>
     class iterator {
-        using Base = conditional_t<Const, const V, V>;
-        array<iterator_t<Base>, N> current_{};
+        using Base = __maybe_const<Const, V>;
+        using Reference = __repeat_t<range_reference_t<Base>, N>;
+        using RvalueReference = __repeat_t<range_rvalue_reference_t<Base>, N>;
+        iterator_t<Base> current_[N] = {};
+        friend class adjacent_view;
+        friend iterator<!Const>;
+        template<bool> friend class sentinel;
+        template<forward_range W, class F, size_t M> requires (M > 0) friend class adjacent_transform_view;
+        constexpr iterator(iterator_t<Base> first, sentinel_t<Base> last) {
+            for (size_t i = 0; i < N; ++i) {
+                current_[i] = first;
+                if (first != last) ++first;
+            }
+        }
+        // The end: the last of them is the end of the range.
+        constexpr iterator(__as_end, iterator_t<Base> first, iterator_t<Base> last) {
+            for (size_t i = N; i-- > 0;) {
+                current_[i] = last;
+                if constexpr (bidirectional_range<Base>)
+                    if (last != first) --last;
+            }
+        }
+        template<size_t... I> constexpr Reference __deref(index_sequence<I...>) const { return Reference(*current_[I]...); }
+        template<size_t... I> constexpr RvalueReference __move(index_sequence<I...>) const { return RvalueReference(ranges::iter_move(current_[I])...); }
     public:
         using iterator_category = input_iterator_tag;
-        using iterator_concept = forward_iterator_tag;
-        using value_type = void; // tuple of N references (defined per cppreference)
+        using iterator_concept = __base_concept_t<Base>;
+        using value_type = __repeat_t<range_value_t<Base>, N>;
         using difference_type = range_difference_t<Base>;
         iterator() = default;
-        constexpr iterator(iterator<!Const> i) { throw 0; }
-        constexpr auto operator*() const { throw 0; }
-        constexpr iterator& operator++() { throw 0; }
+        constexpr iterator(iterator<!Const> i) requires Const && convertible_to<iterator_t<V>, iterator_t<Base>> {
+            for (size_t k = 0; k < N; ++k) current_[k] = std::move(i.current_[k]);
+        }
+        constexpr Reference operator*() const { return __deref(Places()); }
+        constexpr iterator& operator++() { for (auto& i : current_) ++i; return *this; }
         constexpr iterator operator++(int) { auto t = *this; ++*this; return t; }
-        constexpr iterator& operator--() requires bidirectional_range<Base> { throw 0; }
+        constexpr iterator& operator--() requires bidirectional_range<Base> { for (auto& i : current_) --i; return *this; }
         constexpr iterator operator--(int) requires bidirectional_range<Base> { auto t = *this; --*this; return t; }
-        constexpr iterator& operator+=(difference_type) requires random_access_range<Base> { throw 0; }
-        constexpr iterator& operator-=(difference_type) requires random_access_range<Base> { throw 0; }
-        constexpr auto operator[](difference_type n) const requires random_access_range<Base> { throw 0; }
-        friend constexpr bool operator==(const iterator&, const iterator&) { throw 0; }
-        friend constexpr auto operator<=>(const iterator&, const iterator&) requires random_access_range<Base> { throw 0; }
+        constexpr iterator& operator+=(difference_type n) requires random_access_range<Base> { for (auto& i : current_) i += n; return *this; }
+        constexpr iterator& operator-=(difference_type n) requires random_access_range<Base> { for (auto& i : current_) i -= n; return *this; }
+        constexpr Reference operator[](difference_type n) const requires random_access_range<Base> { return *(*this + n); }
+        friend constexpr bool operator==(const iterator& x, const iterator& y) { return x.current_[N - 1] == y.current_[N - 1]; }
+        friend constexpr auto operator<=>(const iterator& x, const iterator& y) requires random_access_range<Base> {
+            return __synth_three_way(x.current_[N - 1], y.current_[N - 1]);
+        }
         friend constexpr iterator operator+(iterator i, difference_type n) requires random_access_range<Base> { i += n; return i; }
         friend constexpr iterator operator+(difference_type n, iterator i) requires random_access_range<Base> { i += n; return i; }
         friend constexpr iterator operator-(iterator i, difference_type n) requires random_access_range<Base> { i -= n; return i; }
-        friend constexpr difference_type operator-(const iterator&, const iterator&) { throw 0; }
+        friend constexpr difference_type operator-(const iterator& x, const iterator& y)
+            requires sized_sentinel_for<iterator_t<Base>, iterator_t<Base>> { return x.current_[N - 1] - y.current_[N - 1]; }
+        friend constexpr RvalueReference iter_move(const iterator& i) { return i.__move(Places()); }
+        friend constexpr void iter_swap(const iterator& x, const iterator& y) requires indirectly_swappable<iterator_t<Base>> {
+            for (size_t i = 0; i < N; ++i) ranges::iter_swap(x.current_[i], y.current_[i]);
+        }
     };
+private:
     // https://en.cppreference.com/w/cpp/ranges/adjacent_view/sentinel
     template<bool Const>
     class sentinel {
-        sentinel_t<conditional_t<Const, const V, V>> end_{};
+        using Base = __maybe_const<Const, V>;
+        sentinel_t<Base> end_ = sentinel_t<Base>();
+        friend class adjacent_view;
+        friend sentinel<!Const>;
+        constexpr explicit sentinel(sentinel_t<Base> end) : end_(std::move(end)) {}
+        template<bool C> static constexpr const iterator_t<__maybe_const<C, V>>& __last(const iterator<C>& i) { return i.current_[N - 1]; }
     public:
         sentinel() = default;
-        constexpr sentinel(sentinel<!Const>) { throw 0; }
-        template<bool OtherConst> friend constexpr bool operator==(const iterator<OtherConst>&, const sentinel&) { throw 0; }
-        template<bool OtherConst> friend constexpr auto operator-(const iterator<OtherConst>&, const sentinel&) { throw 0; }
-        template<bool OtherConst> friend constexpr auto operator-(const sentinel&, const iterator<OtherConst>&) { throw 0; }
+        constexpr sentinel(sentinel<!Const> s) requires Const && convertible_to<sentinel_t<V>, sentinel_t<Base>> : end_(std::move(s.end_)) {}
+        template<bool C> requires sentinel_for<sentinel_t<Base>, iterator_t<__maybe_const<C, V>>>
+        friend constexpr bool operator==(const iterator<C>& x, const sentinel& y) { return __last(x) == y.end_; }
+        template<bool C> requires sized_sentinel_for<sentinel_t<Base>, iterator_t<__maybe_const<C, V>>>
+        friend constexpr range_difference_t<__maybe_const<C, V>> operator-(const iterator<C>& x, const sentinel& y) { return __last(x) - y.end_; }
+        template<bool C> requires sized_sentinel_for<sentinel_t<Base>, iterator_t<__maybe_const<C, V>>>
+        friend constexpr range_difference_t<__maybe_const<C, V>> operator-(const sentinel& y, const iterator<C>& x) { return y.end_ - __last(x); }
     };
-    adjacent_view() = default;
-    constexpr explicit adjacent_view(V v) : base_(static_cast<V&&>(v)) {}
-    constexpr V base() const& { return base_; }
-    constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr auto begin() { throw 0; }
-    constexpr auto begin() const { throw 0; }
-    constexpr auto end() { throw 0; }
-    constexpr auto end() const { throw 0; }
-    constexpr auto size() { throw 0; }
-    constexpr auto size() const { throw 0; }
+    template<bool Const, class Base> static constexpr auto __end(Base& base) {
+        if constexpr (common_range<Base>) return iterator<Const>(__as_end(), ranges::begin(base), ranges::end(base));
+        else return sentinel<Const>(ranges::end(base));
+    }
+    template<class Base> static constexpr auto __count(Base& base) {
+        const auto n = ranges::size(base);
+        return n < N ? decltype(n)(0) : static_cast<decltype(n)>(n - (N - 1));
+    }
+public:
+    adjacent_view() requires default_initializable<V> = default;
+    constexpr explicit adjacent_view(V v) : base_(std::move(v)) {}
+    constexpr V base() const& requires copy_constructible<V> { return base_; }
+    constexpr V base() && { return std::move(base_); }
+    constexpr iterator<false> begin() requires (!simple_view<V>) { return iterator<false>(ranges::begin(base_), ranges::end(base_)); }
+    constexpr iterator<true> begin() const requires range<const V> { return iterator<true>(ranges::begin(base_), ranges::end(base_)); }
+    constexpr auto end() requires (!simple_view<V>) { return __end<false>(base_); }
+    constexpr auto end() const requires range<const V> { return __end<true>(base_); }
+    constexpr auto size() requires sized_range<V> { return __count(base_); }
+    constexpr auto size() const requires sized_range<const V> { return __count(base_); }
 };
+
 // https://en.cppreference.com/w/cpp/ranges/adjacent_transform_view
-template<class V, class F, size_t N>
+template<class F, class T, class Places> struct __repeated_call;
+template<class F, class T, size_t... I> struct __repeated_call<F, T, index_sequence<I...>> : invoke_result<F, __each_t<T, I>...> {};
+template<class F, class T, size_t N>
+concept __takes_each = requires { typename __repeated_call<F, T, make_index_sequence<N>>::type; };
+template<forward_range V, class F, size_t N> requires (N > 0)
 class adjacent_transform_view : public view_interface<adjacent_transform_view<V, F, N>> {
-    V base_;
-    F fun_;
+    [[no_unique_address]] F fun_;
+    using Adjacent = adjacent_view<V, N>;
+    Adjacent inner_;
+    template<bool> class sentinel;
 public:
     // https://en.cppreference.com/w/cpp/ranges/adjacent_transform_view/iterator
     template<bool Const>
     class iterator {
-        using Base = conditional_t<Const, const V, V>;
-        typename adjacent_view<V, N>::template iterator<Const> inner_{};
-        conditional_t<Const, const adjacent_transform_view*, adjacent_transform_view*> parent_ = nullptr;
+        using Parent = __maybe_const<Const, adjacent_transform_view>;
+        using Base = __maybe_const<Const, V>;
+        using Function = __maybe_const<Const, F>;
+        using Result = typename __repeated_call<Function&, range_reference_t<Base>, make_index_sequence<N>>::type;
+        using Inner = iterator_t<__maybe_const<Const, Adjacent>>;
+        Parent* parent_ = nullptr;
+        Inner inner_;
+        friend class adjacent_transform_view;
+        friend iterator<!Const>;
+        template<bool> friend class sentinel;
+        constexpr iterator(Parent& parent, Inner inner) : parent_(__builtin_addressof(parent)), inner_(std::move(inner)) {}
+        template<size_t... I> static constexpr Result __call(Function& f, const Inner& at, index_sequence<I...>) { return std::invoke(f, *at.current_[I]...); }
     public:
-        using iterator_category = input_iterator_tag;
-        using iterator_concept = forward_iterator_tag;
-        using value_type = remove_cvref_t<invoke_result_t<conditional_t<Const, const F&, F&>, range_reference_t<Base>>>;
+        using iterator_category = conditional_t<!is_reference_v<Result>, input_iterator_tag, __base_concept_t<Base>>;
+        using iterator_concept = __base_concept_t<Base>;
+        using value_type = remove_cvref_t<Result>;
         using difference_type = range_difference_t<Base>;
         iterator() = default;
-        constexpr iterator(iterator<!Const>) { throw 0; }
-        constexpr decltype(auto) operator*() const { throw 0; }
+        constexpr iterator(iterator<!Const> i) requires Const && convertible_to<iterator_t<V>, iterator_t<Base>>
+            : parent_(i.parent_), inner_(std::move(i.inner_)) {}
+        constexpr Result operator*() const { return __call(parent_->fun_, inner_, make_index_sequence<N>()); }
         constexpr iterator& operator++() { ++inner_; return *this; }
         constexpr iterator operator++(int) { auto t = *this; ++*this; return t; }
         constexpr iterator& operator--() requires bidirectional_range<Base> { --inner_; return *this; }
         constexpr iterator operator--(int) requires bidirectional_range<Base> { auto t = *this; --*this; return t; }
         constexpr iterator& operator+=(difference_type n) requires random_access_range<Base> { inner_ += n; return *this; }
         constexpr iterator& operator-=(difference_type n) requires random_access_range<Base> { inner_ -= n; return *this; }
-        constexpr decltype(auto) operator[](difference_type) const requires random_access_range<Base> { throw 0; }
-        friend constexpr bool operator==(const iterator&, const iterator&) { throw 0; }
-        friend constexpr auto operator<=>(const iterator&, const iterator&) requires random_access_range<Base> { throw 0; }
+        constexpr Result operator[](difference_type n) const requires random_access_range<Base> { return *(*this + n); }
+        friend constexpr bool operator==(const iterator& x, const iterator& y) { return x.inner_ == y.inner_; }
+        friend constexpr auto operator<=>(const iterator& x, const iterator& y) requires random_access_range<Base> { return x.inner_ <=> y.inner_; }
         friend constexpr iterator operator+(iterator i, difference_type n) requires random_access_range<Base> { i += n; return i; }
         friend constexpr iterator operator+(difference_type n, iterator i) requires random_access_range<Base> { i += n; return i; }
         friend constexpr iterator operator-(iterator i, difference_type n) requires random_access_range<Base> { i -= n; return i; }
-        friend constexpr difference_type operator-(const iterator&, const iterator&) { throw 0; }
+        friend constexpr difference_type operator-(const iterator& x, const iterator& y)
+            requires sized_sentinel_for<iterator_t<Base>, iterator_t<Base>> { return x.inner_ - y.inner_; }
     };
+private:
     // https://en.cppreference.com/w/cpp/ranges/adjacent_transform_view/sentinel
     template<bool Const>
     class sentinel {
-        typename adjacent_view<V, N>::template sentinel<Const> end_{};
+        using Base = __maybe_const<Const, V>;
+        using End = sentinel_t<__maybe_const<Const, Adjacent>>;
+        End inner_;
+        friend class adjacent_transform_view;
+        friend sentinel<!Const>;
+        constexpr explicit sentinel(End inner) : inner_(std::move(inner)) {}
+        static constexpr const auto& __inner(const iterator<Const>& i) { return i.inner_; }
     public:
         sentinel() = default;
-        constexpr sentinel(sentinel<!Const>) { throw 0; }
-        template<bool OtherConst> friend constexpr bool operator==(const iterator<OtherConst>&, const sentinel&) { throw 0; }
-        template<bool OtherConst> friend constexpr auto operator-(const iterator<OtherConst>&, const sentinel&) { throw 0; }
-        template<bool OtherConst> friend constexpr auto operator-(const sentinel&, const iterator<OtherConst>&) { throw 0; }
+        friend constexpr bool operator==(const iterator<Const>& x, const sentinel& y) { return __inner(x) == y.inner_; }
+        friend constexpr range_difference_t<Base> operator-(const iterator<Const>& x, const sentinel& y)
+            requires sized_sentinel_for<sentinel_t<Base>, iterator_t<Base>> { return __inner(x) - y.inner_; }
+        friend constexpr range_difference_t<Base> operator-(const sentinel& y, const iterator<Const>& x)
+            requires sized_sentinel_for<sentinel_t<Base>, iterator_t<Base>> { return y.inner_ - __inner(x); }
     };
-    adjacent_transform_view() = default;
-    constexpr adjacent_transform_view(V v, F f) : base_(static_cast<V&&>(v)), fun_(static_cast<F&&>(f)) {}
-    constexpr V base() const& { return base_; }
-    constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr auto begin() { throw 0; }
-    constexpr auto begin() const { throw 0; }
-    constexpr auto end() { throw 0; }
-    constexpr auto end() const { throw 0; }
-    constexpr auto size() { throw 0; }
-    constexpr auto size() const { throw 0; }
-};
-
-// https://en.cppreference.com/w/cpp/ranges/chunk_view
-template<class V>
-class chunk_view : public view_interface<chunk_view<V>> {
-    V base_;
-    range_difference_t<V> n_;
+    template<bool Const, class Parent> static constexpr auto __end(Parent& parent) {
+        if constexpr (common_range<__maybe_const<Const, V>>) return iterator<Const>(parent, parent.inner_.end());
+        else return sentinel<Const>(parent.inner_.end());
+    }
 public:
-    // For input-only ranges, chunk_view has outer_iterator and inner_iterator.
-    // For forward+ ranges, chunk_view has a single iterator type.
-    // https://en.cppreference.com/w/cpp/ranges/chunk_view/outer_iterator
-    class outer_iterator {
-        chunk_view* parent_ = nullptr;
-    public:
-        using iterator_concept = input_iterator_tag;
-        using difference_type = range_difference_t<V>;
-        class value_type : public view_interface<value_type> {
-            chunk_view* parent_ = nullptr;
-        public:
-            constexpr auto begin() const { throw 0; }
-            constexpr default_sentinel_t end() const noexcept { return default_sentinel; }
-            constexpr auto size() const { throw 0; }
-        };
-        outer_iterator(const outer_iterator&) = delete;
-        outer_iterator(outer_iterator&&) = default;
-        outer_iterator& operator=(outer_iterator&&) = default;
-        constexpr value_type operator*() const { throw 0; }
-        constexpr outer_iterator& operator++() { throw 0; }
-        constexpr void operator++(int) { ++*this; }
-        friend constexpr bool operator==(const outer_iterator&, default_sentinel_t) { throw 0; }
-        friend constexpr difference_type operator-(default_sentinel_t, const outer_iterator&) { throw 0; }
-        friend constexpr difference_type operator-(const outer_iterator&, default_sentinel_t) { throw 0; }
-    };
-    // https://en.cppreference.com/w/cpp/ranges/chunk_view/inner_iterator
-    class inner_iterator {
-        chunk_view* parent_ = nullptr;
-    public:
-        using iterator_concept = input_iterator_tag;
-        using value_type = range_value_t<V>;
-        using difference_type = range_difference_t<V>;
-        inner_iterator(const inner_iterator&) = delete;
-        inner_iterator(inner_iterator&&) = default;
-        inner_iterator& operator=(inner_iterator&&) = default;
-        constexpr range_reference_t<V> operator*() const { throw 0; }
-        constexpr inner_iterator& operator++() { throw 0; }
-        constexpr void operator++(int) { ++*this; }
-        friend constexpr bool operator==(const inner_iterator&, default_sentinel_t) { throw 0; }
-        friend constexpr difference_type operator-(default_sentinel_t, const inner_iterator&) { throw 0; }
-        friend constexpr difference_type operator-(const inner_iterator&, default_sentinel_t) { throw 0; }
-    };
-    // https://en.cppreference.com/w/cpp/ranges/chunk_view/iterator (forward+)
-    template<bool Const>
-    class iterator {
-    public:
-        using Base = conditional_t<Const, const V, V>;
-        iterator_t<Base> current_{};
-        sentinel_t<Base> end_{};
-        range_difference_t<Base> n_{};
-        range_difference_t<Base> missing_{};
-
-        using iterator_category = input_iterator_tag;
-        using iterator_concept = forward_iterator_tag;
-        using value_type = decltype(views::take(subrange(current_, end_), n_));
-        using difference_type = range_difference_t<Base>;
-        iterator() = default;
-        constexpr iterator(iterator_t<Base> cur, sentinel_t<Base> e, range_difference_t<Base> n)
-            : current_(cur), end_(e), n_(n), missing_(0) {}
-        constexpr value_type operator*() const {
-            return views::take(subrange(current_, end_), n_);
-        }
-        constexpr iterator& operator++() {
-            auto d = n_;
-            while (d > 0 && current_ != end_) { ++current_; --d; }
-            missing_ = d;
-            return *this;
-        }
-        constexpr iterator operator++(int) { auto t = *this; ++*this; return t; }
-        constexpr iterator& operator--() requires bidirectional_range<Base> {
-            auto d = n_ - missing_;
-            while (d > 0) { --current_; --d; }
-            missing_ = 0;
-            return *this;
-        }
-        constexpr iterator operator--(int) requires bidirectional_range<Base> { auto t = *this; --*this; return t; }
-        constexpr iterator& operator+=(difference_type k) requires random_access_range<Base> {
-            current_ += n_ * k; return *this;
-        }
-        constexpr iterator& operator-=(difference_type k) requires random_access_range<Base> {
-            current_ -= n_ * k; return *this;
-        }
-        constexpr value_type operator[](difference_type k) const requires random_access_range<Base> {
-            return views::take(subrange(current_ + n_ * k, end_), n_);
-        }
-        friend constexpr bool operator==(const iterator& x, const iterator& y) {
-            return x.current_ == y.current_;
-        }
-        friend constexpr bool operator==(const iterator& x, default_sentinel_t) {
-            return x.current_ == x.end_;
-        }
-        friend constexpr auto operator<=>(const iterator& x, const iterator& y) requires random_access_range<Base> {
-            return x.current_ <=> y.current_;
-        }
-        friend constexpr iterator operator+(iterator i, difference_type n) requires random_access_range<Base> { i += n; return i; }
-        friend constexpr iterator operator+(difference_type n, iterator i) requires random_access_range<Base> { i += n; return i; }
-        friend constexpr iterator operator-(iterator i, difference_type n) requires random_access_range<Base> { i -= n; return i; }
-        friend constexpr difference_type operator-(const iterator& x, const iterator& y) requires random_access_range<Base> {
-            return (x.current_ - y.current_) / x.n_;
-        }
-        friend constexpr difference_type operator-(default_sentinel_t, const iterator& x) {
-            return (x.end_ - x.current_ + x.n_ - 1) / x.n_;
-        }
-        friend constexpr difference_type operator-(const iterator& x, default_sentinel_t) {
-            return -((x.end_ - x.current_ + x.n_ - 1) / x.n_);
-        }
-    };
-    chunk_view() = default;
-    constexpr chunk_view(V v, range_difference_t<V> n) : base_(static_cast<V&&>(v)), n_(n) {}
-    constexpr V base() const& { return base_; }
-    constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr auto begin() {
-        return iterator<false>(ranges::begin(base_), ranges::end(base_), n_);
+    adjacent_transform_view() = default;
+    constexpr explicit adjacent_transform_view(V v, F f) : fun_(std::move(f)), inner_(std::move(v)) {}
+    constexpr V base() const& requires copy_constructible<V> { return inner_.base(); }
+    constexpr V base() && { return std::move(inner_).base(); }
+    constexpr iterator<false> begin() { return iterator<false>(*this, inner_.begin()); }
+    constexpr iterator<true> begin() const requires range<const V> && __takes_each<const F&, range_reference_t<const V>, N> {
+        return iterator<true>(*this, inner_.begin());
     }
     constexpr auto begin() const requires range<const V> {
         return iterator<true>(ranges::begin(base_), ranges::end(base_), n_);
@@ -2078,25 +2685,32 @@ public:
 // https://en.cppreference.com/w/cpp/ranges/enumerate_view
 template<class V>
 class enumerate_view : public view_interface<enumerate_view<V>> {
-    V base_{};
+    V base_ = V();
+    template<bool Const> class sentinel;
 public:
     // https://en.cppreference.com/w/cpp/ranges/enumerate_view/iterator
     template<bool Const>
     class iterator {
-        using Base = conditional_t<Const, const V, V>;
-        iterator_t<Base> current_{};
-        range_difference_t<Base> pos_{};
+        using Base = __maybe_const<Const, V>;
+        iterator_t<Base> current_ = iterator_t<Base>();
+        range_difference_t<Base> pos_ = 0;
+        using Reference = tuple<range_difference_t<Base>, range_reference_t<Base>>;
+        friend class enumerate_view;
+        friend iterator<!Const>;
+        template<bool> friend class sentinel;
+        constexpr explicit iterator(iterator_t<Base> current, range_difference_t<Base> pos) : current_(std::move(current)), pos_(pos) {}
     public:
         using iterator_category = input_iterator_tag;
-        using iterator_concept = forward_iterator_tag;
+        using iterator_concept = __range_concept_t<Base>;
         using difference_type = range_difference_t<Base>;
         using value_type = tuple<difference_type, range_value_t<Base>>;
-        iterator() = default;
-        constexpr iterator(iterator<!Const>) { throw 0; }
+        iterator() requires default_initializable<iterator_t<Base>> = default;
+        constexpr iterator(iterator<!Const> i) requires Const && convertible_to<iterator_t<V>, iterator_t<Base>>
+            : current_(std::move(i.current_)), pos_(i.pos_) {}
         constexpr const iterator_t<Base>& base() const& noexcept { return current_; }
-        constexpr iterator_t<Base> base() && { return static_cast<iterator_t<Base>&&>(current_); }
+        constexpr iterator_t<Base> base() && { return std::move(current_); }
         constexpr difference_type index() const noexcept { return pos_; }
-        constexpr auto operator*() const { throw 0; }
+        constexpr Reference operator*() const { return Reference(pos_, *current_); }
         constexpr iterator& operator++() { ++current_; ++pos_; return *this; }
         constexpr void operator++(int) { ++*this; }
         constexpr iterator operator++(int) requires forward_range<Base> { auto t = *this; ++*this; return t; }
@@ -2104,39 +2718,57 @@ public:
         constexpr iterator operator--(int) requires bidirectional_range<Base> { auto t = *this; --*this; return t; }
         constexpr iterator& operator+=(difference_type n) requires random_access_range<Base> { current_ += n; pos_ += n; return *this; }
         constexpr iterator& operator-=(difference_type n) requires random_access_range<Base> { current_ -= n; pos_ -= n; return *this; }
-        constexpr auto operator[](difference_type) const requires random_access_range<Base> { throw 0; }
-        friend constexpr bool operator==(const iterator& x, const iterator& y) { return x.pos_ == y.pos_; }
-        friend constexpr auto operator<=>(const iterator& x, const iterator& y) { return x.pos_ <=> y.pos_; }
+        constexpr Reference operator[](difference_type n) const requires random_access_range<Base> { return Reference(pos_ + n, current_[n]); }
+        friend constexpr bool operator==(const iterator& x, const iterator& y) noexcept { return x.pos_ == y.pos_; }
+        friend constexpr strong_ordering operator<=>(const iterator& x, const iterator& y) noexcept { return x.pos_ <=> y.pos_; }
         friend constexpr iterator operator+(iterator i, difference_type n) requires random_access_range<Base> { i += n; return i; }
         friend constexpr iterator operator+(difference_type n, iterator i) requires random_access_range<Base> { i += n; return i; }
         friend constexpr iterator operator-(iterator i, difference_type n) requires random_access_range<Base> { i -= n; return i; }
-        friend constexpr difference_type operator-(const iterator& x, const iterator& y) { return x.pos_ - y.pos_; }
+        friend constexpr difference_type operator-(const iterator& x, const iterator& y) noexcept { return x.pos_ - y.pos_; }
+        friend constexpr auto iter_move(const iterator& i) {
+            return tuple<difference_type, range_rvalue_reference_t<Base>>(i.pos_, ranges::iter_move(i.current_));
+        }
     };
+private:
     // https://en.cppreference.com/w/cpp/ranges/enumerate_view/sentinel
     template<bool Const>
     class sentinel {
-        using Base = conditional_t<Const, const V, V>;
-        sentinel_t<Base> end_{};
+        using Base = __maybe_const<Const, V>;
+        sentinel_t<Base> end_ = sentinel_t<Base>();
+        friend class enumerate_view;
+        friend sentinel<!Const>;
+        constexpr explicit sentinel(sentinel_t<Base> end) : end_(std::move(end)) {}
+        template<bool C> static constexpr const iterator_t<__maybe_const<C, V>>& __current(const iterator<C>& i) { return i.current_; }
     public:
         sentinel() = default;
-        constexpr explicit sentinel(sentinel_t<Base> s) : end_(s) {}
-        constexpr sentinel(sentinel<!Const>) { throw 0; }
+        constexpr sentinel(sentinel<!Const> s) requires Const && convertible_to<sentinel_t<V>, sentinel_t<Base>> : end_(std::move(s.end_)) {}
         constexpr sentinel_t<Base> base() const { return end_; }
-        template<bool OtherConst> friend constexpr bool operator==(const iterator<OtherConst>&, const sentinel&) { throw 0; }
-        template<bool OtherConst> friend constexpr range_difference_t<conditional_t<OtherConst, const V, V>> operator-(const iterator<OtherConst>&, const sentinel&) { throw 0; }
-        template<bool OtherConst> friend constexpr range_difference_t<conditional_t<OtherConst, const V, V>> operator-(const sentinel&, const iterator<OtherConst>&) { throw 0; }
+        template<bool C> requires sentinel_for<sentinel_t<Base>, iterator_t<__maybe_const<C, V>>>
+        friend constexpr bool operator==(const iterator<C>& x, const sentinel& y) { return __current(x) == y.end_; }
+        template<bool C> requires sized_sentinel_for<sentinel_t<Base>, iterator_t<__maybe_const<C, V>>>
+        friend constexpr range_difference_t<__maybe_const<C, V>> operator-(const iterator<C>& x, const sentinel& y) { return __current(x) - y.end_; }
+        template<bool C> requires sized_sentinel_for<sentinel_t<Base>, iterator_t<__maybe_const<C, V>>>
+        friend constexpr range_difference_t<__maybe_const<C, V>> operator-(const sentinel& y, const iterator<C>& x) { return y.end_ - __current(x); }
     };
-    enumerate_view() = default;
-    constexpr explicit enumerate_view(V v) : base_(static_cast<V&&>(v)) {}
-    constexpr V base() const& { return base_; }
-    constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr auto begin() { throw 0; }
-    constexpr auto begin() const { throw 0; }
-    constexpr auto end() { throw 0; }
-    constexpr auto end() const { throw 0; }
-    constexpr auto size() { throw 0; }
-    constexpr auto size() const { throw 0; }
+    // The end of a range whose size is known has its number; another one has a sentinel.
+    template<bool Const, class Base> static constexpr auto __end(Base& base) {
+        if constexpr (forward_range<Base> && common_range<Base> && sized_range<Base>)
+            return iterator<Const>(ranges::end(base), static_cast<range_difference_t<Base>>(ranges::size(base)));
+        else return sentinel<Const>(ranges::end(base));
+    }
+public:
+    enumerate_view() requires default_initializable<V> = default;
+    constexpr explicit enumerate_view(V v) : base_(std::move(v)) {}
+    constexpr V base() const& requires copy_constructible<V> { return base_; }
+    constexpr V base() && { return std::move(base_); }
+    constexpr iterator<false> begin() requires (!simple_view<V>) { return iterator<false>(ranges::begin(base_), 0); }
+    constexpr iterator<true> begin() const requires range<const V> { return iterator<true>(ranges::begin(base_), 0); }
+    constexpr auto end() requires (!simple_view<V>) { return __end<false>(base_); }
+    constexpr auto end() const requires range<const V> { return __end<true>(base_); }
+    constexpr auto size() requires sized_range<V> { return ranges::size(base_); }
+    constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); }
 };
+template<class R> enumerate_view(R&&) -> enumerate_view<views::all_t<R>>;
 
 // https://en.cppreference.com/w/cpp/ranges/basic_istream_view
 template<class Val, class CharT, class Traits = char_traits<CharT>>
@@ -2362,7 +2994,9 @@ struct __as_rvalue_fn : range_adaptor_closure<__as_rvalue_fn> {
     }
 };
 struct __enumerate_fn : range_adaptor_closure<__enumerate_fn> {
-    template<class R> constexpr auto operator()(R&& r) const { throw 0; }
+    template<class R> constexpr auto operator()(R&& r) const {
+        return enumerate_view<all_t<R>>(views::all(static_cast<R&&>(r)));
+    }
 };
 template<size_t N>
 struct __elements_fn : range_adaptor_closure<__elements_fn<N>> {
@@ -2381,10 +3015,16 @@ struct __values_fn : range_adaptor_closure<__values_fn> {
     }
 };
 struct __zip_fn {
-    template<class... Rs> constexpr auto operator()(Rs&&... rs) const { throw 0; }
+    template<class... Rs> constexpr auto operator()(Rs&&... rs) const {
+        if constexpr (sizeof...(Rs) == 0) return empty_view<tuple<>>();
+        else return zip_view<all_t<Rs>...>(views::all(static_cast<Rs&&>(rs))...);
+    }
 };
 struct __zip_transform_fn {
-    template<class F, class... Rs> constexpr auto operator()(F f, Rs&&... rs) const { throw 0; }
+    template<class F, class... Rs> constexpr auto operator()(F&& f, Rs&&... rs) const {
+        if constexpr (sizeof...(Rs) == 0) return empty_view<decay_t<invoke_result_t<decay_t<F>&>>>();
+        else return zip_transform_view<decay_t<F>, all_t<Rs>...>(static_cast<F&&>(f), views::all(static_cast<Rs&&>(rs))...);
+    }
 };
 template<size_t N>
 struct __adjacent_fn : range_adaptor_closure<__adjacent_fn<N>> {
@@ -2484,11 +3124,11 @@ template<size_t N> inline constexpr __elements_fn<N> elements{};
 inline constexpr __keys_fn keys{};
 inline constexpr __values_fn values{};
 // https://en.cppreference.com/w/cpp/ranges/enumerate_view
-inline constexpr auto enumerate = []() { throw 0; };
+inline constexpr __enumerate_fn enumerate{};
 // https://en.cppreference.com/w/cpp/ranges/zip_view
-inline constexpr auto zip = [](auto&&... r) { throw 0; };
+inline constexpr __zip_fn zip{};
 // https://en.cppreference.com/w/cpp/ranges/zip_transform_view
-inline constexpr auto zip_transform = [](auto&& f, auto&&... r) { throw 0; };
+inline constexpr __zip_transform_fn zip_transform{};
 // https://en.cppreference.com/w/cpp/ranges/adjacent_view
 inline constexpr auto adjacent = []() { throw 0; };
 inline constexpr auto adjacent_transform = [](auto&& f) { throw 0; };

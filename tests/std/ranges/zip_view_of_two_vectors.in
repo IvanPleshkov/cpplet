@@ -1,0 +1,17 @@
+// The iterators of `views::zip` over vectors are of random access, and the view has a size.
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{10, 20, 30};
+    const std::vector<long> c{7, 8};
+    auto pairs = std::views::zip(v, c);
+    if (pairs.size() != 2 || pairs.end() - pairs.begin() != 2) return 53;
+    auto it = pairs.end();
+    --it;
+    if (std::get<0>(*it) != 20 || !(pairs.begin() < it) || it - 1 != pairs.begin()) return 54;
+    int one = 0;
+    for (auto [x] : std::views::zip(v)) one += x;
+    if (one != 60) return 55;
+    return 42;
+}

@@ -1,0 +1,13 @@
+// The references that `views::enumerate` gives of a constant list.
+#include <list>
+#include <ranges>
+#include <string>
+
+int main() {
+    const std::list<std::string> words{"a", "bb", "ccc"};
+    std::string line;
+    for (const auto& [i, w] : std::views::enumerate(words)) line += std::to_string(i) + w + ' ';
+    if (line != "0a 1bb 2ccc ") return 54;
+
+    return 42;
+}

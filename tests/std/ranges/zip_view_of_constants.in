@@ -1,0 +1,16 @@
+// `views::zip` of a constant vector and of numbers without an end: the tuple has what each iterator gives.
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{10, 20, 30};
+    const std::vector<long> c{7, 8};
+    auto z = std::views::zip(v, c, std::views::iota(5));
+    static_assert(std::is_same_v<decltype(*z.begin()), std::tuple<int&, const long&, int>>);
+    if (std::get<0>(z[1]) != 20 || std::get<1>(z[1]) != 8 || std::get<2>(z[1]) != 6) return 51;
+    int n = 0;
+    for (auto&& t : z) n += int(std::get<1>(t)) * std::get<2>(t);
+    if (n != 83) return 52;
+
+    return 42;
+}

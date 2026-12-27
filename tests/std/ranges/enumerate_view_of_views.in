@@ -1,0 +1,14 @@
+// `views::enumerate` over other views, and in front of one.
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{10, 21, 32};
+    int last = -1;
+    for (auto [i, x] : std::views::iota(5) | std::views::enumerate | std::views::take(4)) last = int(i) * 100 + x;
+    if (last != 308) return 55;
+    int filtered = 0;
+    for (auto [i, x] : v | std::views::filter([](int x) { return x != 21; }) | std::views::enumerate) filtered = filtered * 100 + int(i) + x;
+    if (filtered != 1033) return 56;
+    return 42;
+}

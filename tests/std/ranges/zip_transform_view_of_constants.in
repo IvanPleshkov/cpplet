@@ -1,0 +1,15 @@
+// `views::zip_transform` in a constant view, with a function that gives a value.
+#include <ranges>
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<int> v{5, 2, 3};
+    const auto c = std::views::zip_transform([](char a, int n) { return std::string(n, a); }, std::string("xy"), v);
+    static_assert(std::is_same_v<decltype(*c.begin()), std::string>);
+    if (*c.begin() != "xxxxx" || c.end() - c.begin() != 2) return 53;
+    std::string line;
+    for (const std::string& s : c) line += s;
+    if (line != "xxxxxyy") return 54;
+    return 42;
+}

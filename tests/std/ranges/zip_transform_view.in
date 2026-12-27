@@ -1,0 +1,16 @@
+// `views::zip_transform` calls a function with an element of each range, as far as the shortest goes.
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 3};
+    const std::vector<int> w{10, 20, 30, 40};
+    int sum = 0;
+    for (int x : std::views::zip_transform([](int a, int b) { return a * b; }, v, w)) sum = sum * 3 + x;
+    if (sum != (10 * 3 + 40) * 3 + 90) return 50;
+    auto z = std::views::zip_transform([](int& a, const int& b) -> int& { a += b; return a; }, v, w);
+    if (z.size() != 3 || z[2] != 33 || v[2] != 33) return 51;
+    *z.begin() = 5;
+    if (v[0] != 5) return 52;
+    return 42;
+}
