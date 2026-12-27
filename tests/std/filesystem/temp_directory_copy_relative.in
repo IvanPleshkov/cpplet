@@ -1,9 +1,9 @@
 // temp_directory_path, copy, relative, proximate, is_empty and the
 // predicates on a file's type, with and without an error_code.
 #include <cerrno>
-#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <set>
 #include <string>
 #include <system_error>
@@ -30,8 +30,7 @@ template <typename F> int error_of(F f) {
 }
 
 int main() {
-    const auto now = std::chrono::system_clock::now().time_since_epoch().count();
-    const Scratch scratch("cpplet_temp_directory_copy_relative_" + std::to_string(now));
+    const Scratch scratch("cpplet_temp_directory_copy_relative_" + std::to_string(std::random_device{}()));
     const fs::path& d = scratch.dir;
     std::error_code ec;
 
