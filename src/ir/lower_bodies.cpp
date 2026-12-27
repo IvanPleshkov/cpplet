@@ -2881,6 +2881,17 @@ void Lowerer::substitute_constexpr_locals_impl(
         && vd->children[2]) {
         init = vd->children[2].get();
     }
+    // `constexpr P id;` is made by its default constructor, as `P{}` is.
+    Node implied;
+    if (!init && d->is_constexpr && vd->kind == NodeKind::VarDecl && !vd->children.empty() && vd->children[0]) {
+        const TypePtr type = lower_type(*vd->children[0]);
+        if (type && type->kind == TypeKind::Struct) {
+            implied.kind = NodeKind::InitList;
+            implied.start_loc = cond.start_loc;
+            implied.end_loc = cond.end_loc;
+            init = &implied;
+        }
+    }
     if (!init) return;
     // Accept `constexpr` variables outright. For non-`constexpr`
     // locals, also accept `const T x = …` when the type carries a
