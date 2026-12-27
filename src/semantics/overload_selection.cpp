@@ -2632,9 +2632,13 @@ private:
 
     void add_elements() {
         const Node* const body = semantics::class_body_of(&primary_);
-        if (!body || !semantics::is_aggregate_class(&primary_) || !primary_.bases.empty()) {
-            // (Whether a class with a dependent base is an aggregate is not read.)
-            if (body && !primary_.bases.empty()) complete = false;
+        // (Whether a class with a dependent base is an aggregate is not read. `Bs...` is no base in `bases`.)
+        const Node* const cls = primary_.ast_node;
+        const bool derived = !primary_.bases.empty()
+            || (cls && std::any_of(cls->children.begin(), cls->children.end(), [](const NodePtr& c) {
+                   return c && (c->kind == NodeKind::BaseSpec || c->kind == NodeKind::BaseSpecList); }));
+        if (!body || !semantics::is_aggregate_class(&primary_) || derived) {
+            if (body && derived) complete = false;
             return;
         }
         Node params;

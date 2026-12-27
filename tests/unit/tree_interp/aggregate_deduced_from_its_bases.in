@@ -1,0 +1,41 @@
+// The bases of an aggregate are its first elements, so C++20 deduces the pack
+// of `struct overloaded : Fs... { using Fs::operator()...; };` from the
+// initializers with no deduction guide ([over.match.class.deduct]/1).
+template <class... Fs> struct overloaded : Fs... { using Fs::operator()...; };
+
+template <class... Bs> struct All : Bs... {
+    int sum() const { return (Bs::v + ... + 0); }
+};
+struct A { int v; };
+struct B { int v; };
+
+template <class F> struct Named : F { };   // not a pack: a guide is written
+template <class F> Named(F) -> Named<F>;
+
+template <class T, class U> struct is_same { static constexpr bool value = false; };
+template <class T> struct is_same<T, T> { static constexpr bool value = true; };
+
+int main() {
+    int hits = 0;
+    auto o = overloaded{
+        [&](int x) { ++hits; return x; },
+        [&](const char*) { ++hits; return 7; },
+        [&](double) { ++hits; return 9; },
+    };
+    if (o(5) != 5 || o("a") != 7 || o(1.5) != 9 || hits != 3) return 50;
+    overloaded one{[](int x) { return x + 1; }};
+    if (one(1) != 2) return 51;
+    auto twice = [](int x) { return 2 * x; };
+    const auto named = [](char) { return 3; };
+    overloaded two{twice, named};
+    if (two(4) != 8 || two('c') != 3) return 52;
+    A a{30};
+    All all{a, B{12}};
+    if (!is_same<decltype(all), All<A, B>>::value) return 53;
+    if (all.sum() != 42) return 54;
+    All copy{all};
+    if (!is_same<decltype(copy), All<A, B>>::value || copy.sum() != 42) return 55;
+    Named n{twice};
+    if (n(3) != 6) return 56;
+    return 42;
+}

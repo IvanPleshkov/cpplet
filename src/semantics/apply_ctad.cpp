@@ -1469,14 +1469,44 @@ NodePtr try_copy_deduction_candidate(SymbolTable& st, const Scope* scope,
     return result;
 }
 
+// The pattern of the base `Fs...` of an aggregate that has no other base and
+// no constructor, and the name of the pack; null for every other class.
+const Node* sole_base_expansion(const Node& cls, const Node& body, const Node& tpl_params, std::string_view& pack) {
+    const Node* const bases = first_child_of_kind(cls, NodeKind::BaseSpecList);
+    if (!bases || bases->children.size() != 1 || !bases->children[0]
+        || bases->children[0]->kind != NodeKind::PackExpansion || bases->children[0]->children.empty())
+        return nullptr;
+    const Node* const base = bases->children[0]->children[0].get();
+    const bool open = base && base->kind == NodeKind::BaseSpec && base->int_value != 1 && !base->children.empty()
+        && (base->keyword_id == KeywordId::Public
+            || (base->keyword_id == KeywordId::Invalid && cls.keyword_id == KeywordId::Struct));
+    if (!open) return nullptr;
+    for (const auto& m : body.children) {
+        const Node* c = m.get();
+        while (c && !c->children.empty() && (c->kind == NodeKind::TemplateDecl || c->kind == NodeKind::DeclModifierList))
+            c = c->children.back().get();
+        if (c && (c->kind == NodeKind::CtorDecl || c->kind == NodeKind::CtorDef)) return nullptr;
+    }
+    const Node* const pattern = base->children.back().get();
+    for (const auto& p : tpl_params.children) {
+        const Node* const name = p && p->is_pack ? param_name(*p) : nullptr;
+        if (name && pattern && names_parameter(*pattern, name->text)) {
+            pack = name->text;
+            return pattern;
+        }
+    }
+    return nullptr;
+}
+
 // Aggregate-deduction candidate per [over.match.class.deduct]/1.8.
 // For an aggregate class template with public data members, treat
 // each member's type as a positional "param" and match against the
 // call args. Generalises the previous `T[N]`-only fallback to any
 // per-field shape.
 //
-// Limitations carried over from V1: pack data members and member
-// types involving NTTP arithmetic are still rejected.
+// Limitations carried over from V1: pack data members, bases that are no
+// pack expansion and member types involving NTTP arithmetic are still
+// rejected.
 NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
                                       const Declaration& primary,
                                       const Node& args_holder) {
@@ -1487,19 +1517,22 @@ NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
     if (tpl_params.kind != NodeKind::TemplateParamList) return nullptr;
     if (tpl_params.children.empty()) return nullptr;
 
-    std::unordered_set<std::string_view> param_names;
-    for (const auto& p : tpl_params.children) {
-        if (!p) continue;
-        if (p->is_pack) return nullptr;
-        const Node* nm = param_name(*p);
-        if (!nm) return nullptr;
-        param_names.insert(nm->text);
-    }
-
     const Node& cls = *td->children[1];
     if (cls.kind != NodeKind::ClassDecl) return nullptr;
     const Node* body = first_child_of_kind(cls, NodeKind::ClassBody);
     if (!body) return nullptr;
+    // `struct overloaded : Fs... { using Fs::operator()...; };` — the bases
+    // are elements too, and an expansion takes all the initializers.
+    std::string_view base_pack;
+    const Node* const base_pattern = sole_base_expansion(cls, *body, tpl_params, base_pack);
+
+    std::unordered_set<std::string_view> param_names;
+    for (const auto& p : tpl_params.children) {
+        if (!p) continue;
+        const Node* nm = param_name(*p);
+        if (!nm || (p->is_pack && nm->text != base_pack)) return nullptr;
+        param_names.insert(nm->text);
+    }
 
     // Collect own data fields (VarDecls). Skip nested ClassDecls,
     // function decls/defs, ctor/dtor decls, type aliases, etc.
@@ -1513,19 +1546,22 @@ NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
         if (c->children.empty()) continue;
         field_types.push_back(c->children[0].get());
     }
-    if (field_types.empty()) return nullptr;
+    if (field_types.empty() == !base_pattern) return nullptr;
 
     std::size_t arg_count = 0;
     for (const auto& c : args_holder.children) {
         if (c) ++arg_count;
     }
-    if (arg_count != field_types.size()) return nullptr;
+    if (!base_pattern && arg_count != field_types.size()) return nullptr;
     for (const auto& c : args_holder.children) {
         if (c && c->kind == NodeKind::DesignatedInit) return nullptr;
     }
 
     SubstitutionMap mapping;
+    SubstitutionPackMap packs;
     std::vector<NodePtr> owned;
+    if (base_pattern && !deduce_pack(*base_pattern, base_pack, args_holder, 0, {}, mapping, packs, owned, st, scope))
+        return nullptr;
     std::size_t k = 0;
     for (std::size_t i = 0; i < field_types.size(); ++i) {
         const Node* ft = field_types[i];
@@ -1543,7 +1579,7 @@ NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
     }
     // All class-template params must bind.
     for (auto nm : param_names) {
-        if (!mapping.count(nm)) return nullptr;
+        if (!mapping.count(nm) && !packs.count(nm)) return nullptr;
     }
 
     auto raw_args = std::make_unique<Node>();
@@ -1556,9 +1592,15 @@ NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
         nr->kind = NodeKind::NameRef;
         nr->text = nm->text;
         nr->is_dependent = true;
+        if (p->is_pack) {
+            auto expansion = std::make_unique<Node>();
+            expansion->kind = NodeKind::PackExpansion;
+            expansion->children.push_back(std::move(nr));
+            nr = std::move(expansion);
+        }
         raw_args->children.push_back(std::move(nr));
     }
-    SubstitutionResult sr = substitute(*raw_args, mapping, st.target_info());
+    SubstitutionResult sr = substitute(*raw_args, mapping, packs, st.target_info());
     if (!sr.ok || !sr.tree) return nullptr;
 
     auto head = std::make_unique<Node>();
