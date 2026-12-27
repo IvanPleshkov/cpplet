@@ -4995,6 +4995,8 @@ struct Request {
     // (`g_spec_pick_wait_out` below).
     int spec_waited_at = -1;
     int argument_waited_at = -1;   // the same for the type of an argument (`ArgumentWait`)
+    // The instance whose body the request was found in; null for one of the root.
+    Instance* found_in = nullptr;
 };
 
 using TemplatesByName = std::unordered_map<std::string_view, const Node*>;
@@ -8402,6 +8404,90 @@ void defer_alias_request(InstanceRegistry& registry, Request& req, const char* w
                         : deep_copy(*req.template_id);
     d.depth = req.depth;
     registry.deferred_requests().push_back(std::move(d));
+}
+
+// Does the value `n` ask a concept or a requires-expression?
+bool asks_a_requirement(const Node& n) {
+    if (n.kind == NodeKind::RequiresExpr) return true;
+    if (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
+        const Node& head = *n.children[0];
+        const Declaration* d = head.resolved_decl;
+        if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back())
+            d = head.children.back()->resolved_decl;
+        if (d && d->kind == DeclKind::Concept) return true;
+    }
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && asks_a_requirement(*c); });
+}
+
+// The initializer of the local constant that `a` names (`constexpr bool u = C<T>; S<u> s;`) if it
+// asks a requirement, else null. The folds of constants do not read a concept there.
+const Node* requirement_of_local_constant(const Node& a) {
+    const Declaration* const d = a.kind == NodeKind::NameRef ? a.resolved_decl : nullptr;
+    const Scope* const in = d && d->kind == DeclKind::Variable ? d->owning_scope : nullptr;
+    if (!in || (in->kind != ScopeKind::Block && in->kind != ScopeKind::Function)) return nullptr;
+    const Node* const var = d->ast_node;
+    if (!var || !d->is_constexpr || var->kind != NodeKind::VarDecl || var->children.size() < 3 || !var->children[2]) return nullptr;
+    return asks_a_requirement(*var->children[2]) ? var->children[2].get() : nullptr;
+}
+
+// The value arguments of `tid` with their parameters.
+template<class F> void for_each_value_argument(const Node& template_decl, const Node& tid, F&& visit) {
+    if (template_decl.children.empty() || !template_decl.children[0]
+        || template_decl.children[0]->kind != NodeKind::TemplateParamList
+        || tid.children.size() < 2 || !tid.children[1]) return;
+    const auto& params = template_decl.children[0]->children;
+    auto& args = const_cast<Node&>(*tid.children[1]).children;
+    for (std::size_t i = 0; i < args.size() && i < params.size(); ++i)
+        if (args[i] && params[i] && !params[i]->is_pack && params[i]->kind == NodeKind::TemplateNonTypeParam) visit(args[i]);
+}
+
+// `S<u>` over such a constant becomes `S<true>`; what the values replace goes to `replaced`.
+bool fold_args_naming_local_requirements(const Node& template_decl, const Node& tid, SymbolTable& st,
+                                         const Node* tu_root, std::vector<NodePtr>& replaced) {
+    bool changed = false;
+    for_each_value_argument(template_decl, tid, [&](NodePtr& a) {
+        const Node* const init = tu_root ? requirement_of_local_constant(*a) : nullptr;
+        NodePtr value = init ? deep_copy(*init) : nullptr;
+        if (!value || !fold_nttp_slot_to_value(value, st, tu_root)) return;
+        a->live_ticket_.edited();
+        std::swap(a, value);
+        replaced.push_back(std::move(value));
+        changed = true;
+    });
+    return changed;
+}
+
+// Is an argument of `tid` a requirement that has no value yet, or such a constant
+// (`InstanceRegistry::note_argument_without_verdict`)?
+bool argument_has_no_verdict(const Node& template_decl, const Node& tid, InstanceRegistry& registry) {
+    if (registry.arguments_are_final()) return false;
+    bool waits = false;
+    for_each_value_argument(template_decl, tid, [&](NodePtr& a) {
+        waits = waits || asks_a_requirement(*a) || requirement_of_local_constant(*a);
+    });
+    if (waits) registry.note_argument_without_verdict();
+    return waits;
+}
+
+// Scans the body of `inst`; each request knows where it was found.
+void scan_body_for_requests(Instance& inst, const std::unordered_map<std::string_view, const Node*>& templates,
+                            int depth, std::deque<Request>& queue, SymbolTable& st,
+                            const std::unordered_map<std::string_view, const Node*>* alias_templates,
+                            std::vector<NodePtr>* alias_expanded_storage,
+                            const std::unordered_map<std::string_view, const Node*>* local_templates = nullptr) {
+    g_scan_waits_for_locals = false;
+    const std::size_t queued = queue.size();
+    scan_for_requests(*inst.tree, templates, depth, queue, st, alias_templates, alias_expanded_storage,
+                      /*alias_depth=*/0, local_templates);
+    for (std::size_t i = queued; i < queue.size(); ++i) queue[i].found_in = &inst;
+    inst.scan_waits_for_locals = g_scan_waits_for_locals;
+}
+
+// The request is found again in the body, whose arguments the next pass reads.
+void wait_for_verdict(InstanceRegistry& registry, Request& req) {
+    if (req.owned_template_id) defer_alias_request(registry, req, "argument-without-verdict");
+    else if (req.found_in) req.found_in->scan_waits_for_locals = true;
 }
 
 // #854 / #1201 — THE predicate. "Would filing this request produce a
@@ -15635,7 +15721,6 @@ int instantiate_all(SymbolTable& st,
             continue;
         }
         inst->scan_done = true;
-        g_scan_waits_for_locals = false;
         drop_discarded_arms(*inst, st);
         // CB-206: collect class-template declarations LOCAL to the
         // instance's substituted body. A nested `template<int N>
@@ -15648,12 +15733,8 @@ int instantiate_all(SymbolTable& st,
         std::unordered_map<std::string_view, const Node*>
             inst_local_templates;
         collect_templates(*inst->tree, inst_local_templates);
-        scan_for_requests(*inst->tree, templates,
-                          inst->depth + 1, queue, st,
-                          &alias_templates, &alias_expanded_storage,
-                          /*alias_depth=*/0,
-                          &inst_local_templates);
-        inst->scan_waits_for_locals = g_scan_waits_for_locals;
+        scan_body_for_requests(*inst, templates, inst->depth + 1, queue, st,
+                               &alias_templates, &alias_expanded_storage, &inst_local_templates);
     }
     };
     scan_new_instances();
@@ -15731,15 +15812,18 @@ int instantiate_all(SymbolTable& st,
             continue;
         }
         // G1 — a non-type default just appended is a VALUE in the key.
-        if (fold_default_filled_nttp_args(*req.template_decl, *request_id,
-                                          st, registry.root_ast(),
-                                          alias_expanded_storage)) {
+        if (fold_default_filled_nttp_args(*req.template_decl, *request_id, st, registry.root_ast(), alias_expanded_storage)
+            | fold_args_naming_local_requirements(*req.template_decl, *request_id, st, registry.root_ast(), alias_expanded_storage)) {
             mapping.clear();
             pack_mapping.clear();
             if (!build_mapping(*req.template_decl, *request_id,
                                 mapping, pack_mapping, st)) {
                 continue;
             }
+        }
+        if (argument_has_no_verdict(*req.template_decl, *request_id, registry)) {
+            wait_for_verdict(registry, req);
+            continue;
         }
 
         // CB-214 step 3: resolve `outer_use_site` to a registered
@@ -15979,12 +16063,8 @@ int instantiate_all(SymbolTable& st,
             g_deferred_pointee_ids;
         if (!deferred_pointees.empty())
             g_deferred_pointee_ids = &deferred_pointees;
-        g_scan_waits_for_locals = false;
-        scan_for_requests(*inst->tree, templates, req.depth + 1, queue, st,
-                          &alias_templates, &alias_expanded_storage,
-                          /*alias_depth=*/0,
-                          &inst_local_templates);
-        inst->scan_waits_for_locals = g_scan_waits_for_locals;
+        scan_body_for_requests(*inst, templates, req.depth + 1, queue, st,
+                               &alias_templates, &alias_expanded_storage, &inst_local_templates);
         g_deferred_pointee_ids = saved_deferred;
     }
 
@@ -16057,10 +16137,7 @@ void drain_pending_instances(SymbolTable& st,
         if (!is_fn_shape) continue;
         entry->scan_done = true;
         drop_discarded_arms(*entry, st);
-        g_scan_waits_for_locals = false;
-        scan_for_requests(*entry->tree, templates, depth + 1, queue, st,
-                          &no_alias_index, &alias_expanded_storage);
-        entry->scan_waits_for_locals = g_scan_waits_for_locals;
+        scan_body_for_requests(*entry, templates, depth + 1, queue, st, &no_alias_index, &alias_expanded_storage);
     }
     // #2141 — requests a previous pass could not key yet.
     for (auto& d : registry.deferred_requests()) {
@@ -16101,15 +16178,18 @@ void drain_pending_instances(SymbolTable& st,
         if (!build_mapping(*req.template_decl, *request_id,
                             mapping, pack_mapping, st)) continue;
         // G1 — see the main queue loop above.
-        if (fold_default_filled_nttp_args(*req.template_decl, *request_id,
-                                          st, registry.root_ast(),
-                                          alias_expanded_storage)) {
+        if (fold_default_filled_nttp_args(*req.template_decl, *request_id, st, registry.root_ast(), alias_expanded_storage)
+            | fold_args_naming_local_requirements(*req.template_decl, *request_id, st, registry.root_ast(), alias_expanded_storage)) {
             mapping.clear();
             pack_mapping.clear();
             if (!build_mapping(*req.template_decl, *request_id,
                                 mapping, pack_mapping, st)) {
                 continue;
             }
+        }
+        if (argument_has_no_verdict(*req.template_decl, *request_id, registry)) {
+            wait_for_verdict(registry, req);
+            continue;
         }
         // #1201 — a request root (see the main queue loop above).
         if (request_key_is_dependent(mapping, pack_mapping)) continue;
@@ -16156,10 +16236,7 @@ void drain_pending_instances(SymbolTable& st,
         if (sub->scan_done) continue;
         sub->scan_done = true;
         drop_discarded_arms(*sub, st);
-        g_scan_waits_for_locals = false;
-        scan_for_requests(*sub->tree, templates, req.depth + 1, queue, st,
-                          &no_alias_index, &alias_expanded_storage);
-        sub->scan_waits_for_locals = g_scan_waits_for_locals;
+        scan_body_for_requests(*sub, templates, req.depth + 1, queue, st, &no_alias_index, &alias_expanded_storage);
     }
 }
 
@@ -16236,7 +16313,8 @@ void read_requested_class(const Node& template_id, SymbolTable& st, const Instan
     out.scratch.root = out.id.get();
     if (!build_mapping(*decl, *out.id, out.mapping, out.packs, st)) return;
     std::vector<NodePtr> replaced;
-    if (fold_default_filled_nttp_args(*decl, *out.id, st, registry.root_ast(), replaced)) {
+    if (fold_default_filled_nttp_args(*decl, *out.id, st, registry.root_ast(), replaced)
+        | fold_args_naming_local_requirements(*decl, *out.id, st, registry.root_ast(), replaced)) {
         out.mapping.clear();
         out.packs.clear();
         if (!build_mapping(*decl, *out.id, out.mapping, out.packs, st)) return;
@@ -16252,6 +16330,10 @@ const Declaration* class_instance_for_layout(const Node& template_id, SymbolTabl
     RequestedClass asked;
     read_requested_class(template_id, st, *g_layout_registry, asked);
     if (!asked.decl) return nullptr;
+    if (argument_has_no_verdict(*asked.decl, *asked.id, *g_layout_registry)) {
+        note_class_request_waited_for();
+        return nullptr;
+    }
     struct Deeper {
         Deeper() { ++g_layout_instances_deep; }
         ~Deeper() { --g_layout_instances_deep; }

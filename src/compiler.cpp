@@ -1659,6 +1659,7 @@ int Compiler::run_pipeline(Stage stop) {
     // (--dump-instantiations / --dump-instance-symbols) skip it.
     const bool reduced_inst  = (stop == Stage::ResolvedAst);
     const bool full_pipeline = (stop >= Stage::TreeIr);
+    if (!full_pipeline) registry.stop_waiting_for_verdicts();   // no later round reads them
     if (reduced_inst) {
         STEP("fold_intrinsics", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
     } else {
@@ -1854,6 +1855,7 @@ int Compiler::run_pipeline(Stage stop) {
         int request_rounds = 0;
         DeclaredTypeSweepState decl_type_sweep;   // #1618
         for (; chain_round < max_resolve_rounds_ + request_rounds; ++chain_round) {
+            registry.begin_round();
             const std::size_t entries_before = registry.entries().size();
             const std::string suffix = (chain_round > 0) ? std::to_string(chain_round + 1) : std::string();
             int inst_created = 0;
@@ -1972,7 +1974,7 @@ int Compiler::run_pipeline(Stage stop) {
                 timed(("settle_if_constexpr_of_undeduced_returns" + suffix).c_str(), [&] {
                     settled = semantics::settle_if_constexpr_of_undeduced_returns(registry, st);
                 });
-                if (settled) {
+                if (settled || registry.stop_waiting_for_verdicts()) {
                     if (request_rounds < max_instantiation_depth_) ++request_rounds;
                     continue;
                 }

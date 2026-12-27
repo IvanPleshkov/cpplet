@@ -1,0 +1,53 @@
+// `template<class B, bool = forward<B>> struct Traits;` as a base of a member class template, where
+// the concept needs the type of a call of an `operator()` with the return type `auto`: the value of
+// the default is not known in the round that meets `Traits<B>` first.
+template<bool C, class T> struct maybe_const_ { using type = T; };
+template<class T> struct maybe_const_<true, T> { using type = const T; };
+template<bool C, class T> using maybe_const = typename maybe_const_<C, T>::type;
+template<class T> T&& dv();
+
+template<class T> struct Vec {
+    T d[2] = {3, 4};
+    T* begin() { return d; }
+    const T* begin() const { return d; }
+};
+struct NoRange { int v = 0; };
+
+struct Begin { template<class T> constexpr auto operator()(T&& t) const { return t.begin(); } };
+inline constexpr Begin bgn{};
+template<class T> concept range = requires(T& t) { t.begin(); bgn(t); };
+template<class T> using iterator_t = decltype(bgn(dv<T&>()));
+template<class I> concept input = requires(I i) { *i; ++i; };
+template<class T> concept forward = range<T> && input<iterator_t<T>>;
+template<class T> concept simple = sizeof(T) == sizeof(int);
+
+template<class B, class I, bool = forward<B>> struct Traits { static constexpr int k = 1; };
+template<class B, class I> struct Traits<B, I, true> { static constexpr int k = 2; };
+
+template<class W> struct View {
+    W base;
+    static constexpr bool made = false;
+    template<bool C> struct It : Traits<maybe_const<C, W>, int> {
+        int x = 3;
+        int constant() const { return C ? 1 : 0; }
+    };
+    It<true> b() const { return {}; }
+    // the argument is a local constant that asks a concept
+    auto begin() { constexpr bool use_const = simple<W> && !made; return It<use_const>{}; }
+    auto written() { return It<simple<W> && !made>{}; }
+};
+template<class T> int member() { Traits<T, int> t; return t.k; }
+
+int main() {
+    View<Vec<int>> v;
+    auto i = v.b();
+    if (i.x != 3) return 50;
+    if (i.k != 2) return 51;
+    View<NoRange> n;
+    if (n.b().k != 1) return 52;
+    if (member<Vec<char>>() != 2 || member<NoRange>() != 1) return 53;
+    if (v.begin().constant() != 0 || n.begin().constant() != 1) return 54;
+    if (v.written().constant() != 0 || n.written().constant() != 1) return 55;
+    if (v.begin().k != 2 || n.begin().k != 1) return 56;
+    return 42;
+}

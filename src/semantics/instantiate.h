@@ -196,6 +196,19 @@ public:
         return deferred_requests_;
     }
 
+    // `template<class R, bool = forward_range<R>> struct S;`: a request for `S<X>` waits while the
+    // value of the argument is unknown, because an `operator()` that the concept calls has no return
+    // type before the next round. A key with the concept in it is one that no use of `S<X>` spells
+    // once the value is known. When nothing else happens in a round the requests stop waiting.
+    void note_argument_without_verdict() { argument_without_verdict_ = true; }
+    void begin_round() { argument_without_verdict_ = false; }
+    bool stop_waiting_for_verdicts() {
+        const bool waited = argument_without_verdict_ && !arguments_are_final_;
+        arguments_are_final_ = true;
+        return waited;
+    }
+    bool arguments_are_final() const { return arguments_are_final_; }
+
     // w118 r4 (#2136) — the templates with a request `materialize_one`
     // REFUSED as having no identity (`reject no-identity`: an argument
     // no contract can spell, e.g. a `decltype` default nothing could
@@ -246,6 +259,8 @@ private:
     const Node* root_ast_ = nullptr;
     RootTemplateIndex root_templates_;
     std::vector<DeferredRequest> deferred_requests_;
+    bool argument_without_verdict_ = false;
+    bool arguments_are_final_ = false;
     std::vector<const Node*> refused_no_identity_;
 };
 
