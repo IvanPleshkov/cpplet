@@ -608,6 +608,9 @@ bool operator_kw_is_expression_pinned(
                 || s->keyword_id == KeywordId::Else
                 || s->keyword_id == KeywordId::Do;
         }
+        // `for (…) { … } ::operator delete(p);`: the compound statement in
+        // front of it has ended, as a `;` ends another one.
+        if (s->kind == NodeKind::Block) return frame == OperatorKwFrame::StmtBlock;
         if (s->kind == NodeKind::ParenGroup) {
             const Node* kw = nullptr;
             std::size_t j = k;

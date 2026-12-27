@@ -1,0 +1,60 @@
+// A compound statement in front of `::operator delete(p);` has ended, like a
+// `;`: the name in parentheses is an argument. It was read as an unnamed
+// parameter of type `p`, and the call had no meaning.
+using size = decltype(sizeof 0);
+void* operator new(size, void* p) noexcept { return p; }
+
+struct V { int n; };
+int operator+(V a, V b) { return a.n + b.n; }
+int freed = 0;
+void operator-(V a) { freed += a.n; }
+
+template <class T>
+struct Vec {
+    T* data = nullptr;
+    int size_ = 0;
+    void grow(int n) {
+        T* fresh = static_cast<T*>(::operator new(static_cast<size>(n) * sizeof(T)));
+        for (int i = 0; i < size_; ++i) {
+            ::new (static_cast<void*>(fresh + i)) T(data[i]);
+        }
+        ::operator delete(data);
+        data = fresh;
+    }
+    void push(T v) {
+        grow(size_ + 1);
+        data[size_] = v;
+        ++size_;
+    }
+    ~Vec() {
+        if (size_ > 0) {
+            size_ = 0;
+        }
+        operator delete(data);
+    }
+};
+
+int main() {
+    Vec<int> v;
+    v.push(20);
+    v.push(22);
+    if (v.data[0] + v.data[1] != 42) return 50;
+    V a{3}, b{4};
+    int r = 0;
+    {
+        r = 1;
+    }
+    operator-(a);
+    while (r < 3) { ++r; }
+    ::operator-(b);
+    if (freed != 7 || r != 3) return 51;
+    // A declaration there is still one.
+    {
+        struct L { int k; };
+        { r = 9; }
+        int operator*(V, V);
+        r += operator+(a, b);
+    }
+    if (r != 16) return 52;
+    return 42;
+}
