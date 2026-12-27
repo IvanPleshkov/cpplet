@@ -622,6 +622,15 @@ public:
         basic_string_view<CharT, Traits> sv = t;
         return append(sv.data(), sv.size());
     }
+    template<class T>
+        requires __string_view_like_v<T, CharT, Traits>
+    constexpr basic_string& append(const T& t, size_type pos, size_type n = npos) {
+        basic_string_view<CharT, Traits> sv = t;
+        if (pos > sv.size()) throw out_of_range("basic_string::append");
+        size_type avail = sv.size() - pos;
+        size_type take = n < avail ? n : avail;
+        return append(sv.data() + pos, take);
+    }
     constexpr basic_string& append(size_type n, CharT c) {
         if (n == 0) return *this;
         _ensure_cap(_size + n);
@@ -658,6 +667,15 @@ public:
     constexpr basic_string& assign(const T& t) {
         basic_string_view<CharT, Traits> sv = t;
         return assign(sv.data(), sv.size());
+    }
+    template<class T>
+        requires __string_view_like_v<T, CharT, Traits>
+    constexpr basic_string& assign(const T& t, size_type pos, size_type n = npos) {
+        basic_string_view<CharT, Traits> sv = t;
+        if (pos > sv.size()) throw out_of_range("basic_string::assign");
+        size_type avail = sv.size() - pos;
+        size_type take = n < avail ? n : avail;
+        return assign(sv.data() + pos, take);
     }
     constexpr basic_string& assign(size_type n, CharT c) {
         _ensure_cap(n);
@@ -705,6 +723,21 @@ public:
     }
     constexpr basic_string& insert(size_type pos, const CharT* s) {
         return insert(pos, s, Traits::length(s));
+    }
+    template<class T>
+        requires __string_view_like_v<T, CharT, Traits>
+    constexpr basic_string& insert(size_type pos, const T& t) {
+        basic_string_view<CharT, Traits> sv = t;
+        return insert(pos, sv.data(), sv.size());
+    }
+    template<class T>
+        requires __string_view_like_v<T, CharT, Traits>
+    constexpr basic_string& insert(size_type pos, const T& t, size_type spos, size_type n = npos) {
+        basic_string_view<CharT, Traits> sv = t;
+        if (spos > sv.size()) throw out_of_range("basic_string::insert");
+        size_type avail = sv.size() - spos;
+        size_type take = n < avail ? n : avail;
+        return insert(pos, sv.data() + spos, take);
     }
     constexpr basic_string& insert(size_type pos, size_type n, CharT c) {
         if (pos > _size) throw out_of_range("basic_string::insert");
@@ -801,6 +834,21 @@ public:
     constexpr basic_string& replace(size_type pos, size_type n, const CharT* s) {
         return replace(pos, n, s, Traits::length(s));
     }
+    template<class T>
+        requires __string_view_like_v<T, CharT, Traits>
+    constexpr basic_string& replace(size_type pos, size_type n, const T& t) {
+        basic_string_view<CharT, Traits> sv = t;
+        return replace(pos, n, sv.data(), sv.size());
+    }
+    template<class T>
+        requires __string_view_like_v<T, CharT, Traits>
+    constexpr basic_string& replace(size_type pos, size_type n, const T& t, size_type spos, size_type sn = npos) {
+        basic_string_view<CharT, Traits> sv = t;
+        if (spos > sv.size()) throw out_of_range("basic_string::replace");
+        size_type avail = sv.size() - spos;
+        size_type take = sn < avail ? sn : avail;
+        return replace(pos, n, sv.data() + spos, take);
+    }
     constexpr basic_string& replace(size_type pos, size_type n, size_type sn, CharT c) {
         if (pos > _size) throw out_of_range("basic_string::replace");
         size_type avail = _size - pos;
@@ -828,6 +876,12 @@ public:
     template<class It, class It2> requires (__is_position<It> && __is_position<It2>)
     constexpr basic_string& replace(It i1, It2 i2, const CharT* s) {
         return replace(i1 - _data, i2 - i1, s);
+    }
+    template<class It, class It2, class T>
+        requires (__is_position<It> && __is_position<It2> && __string_view_like_v<T, CharT, Traits>)
+    constexpr basic_string& replace(It i1, It2 i2, const T& t) {
+        basic_string_view<CharT, Traits> sv = t;
+        return replace(i1 - _data, i2 - i1, sv.data(), sv.size());
     }
     template<class It, class It2> requires (__is_position<It> && __is_position<It2>)
     constexpr basic_string& replace(It i1, It2 i2, size_type n, CharT c) {

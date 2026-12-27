@@ -1,0 +1,39 @@
+// [string.modifiers]: `insert`, `replace`, `append` and `assign` take what converts to a string_view, a
+// part of it too; `replace(pos, n, view)` was an error.
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+struct Name { std::string s; operator std::string_view() const { return s; } };
+
+int replace_all(std::string& s, std::string_view from, std::string_view to) {
+    int n = 0;
+    for (std::size_t p = 0; (p = s.find(from, p)) != s.npos; p += to.size(), ++n) s.replace(p, from.size(), to);
+    return n;
+}
+
+int main() {
+    std::string s = "a-b-c";
+    if (replace_all(s, "-", "+++") != 2 || s != "a+++b+++c") return 50;
+    const std::string_view v = "0123456789";
+    s = "abc";
+    if (s.insert(1, v.substr(0, 2)) != "a01bc") return 51;
+    if (s.insert(0, v, 7, 2) != "78a01bc") return 52;
+    if (s.insert(s.size(), v, 8) != "78a01bc89") return 53;
+    if (s.replace(0, 3, v, 1, 1) != "101bc89") return 54;
+    if (s.replace(s.begin(), s.begin() + 3, v.substr(9)) != "9bc89") return 55;
+    if (s.replace(s.begin() + 1, s.end(), Name{"xy"}) != "9xy") return 56;
+    if (s.append(v, 3, 2) != "9xy34" || s.append(v, 8) != "9xy3489") return 57;
+    if (s.assign(v, 5, 3) != "567" || s.assign(v, 9) != "9" || s.assign(Name{"n"}) != "n") return 58;
+    s = "self";
+    if (s.insert(2, std::string_view(s)) != "seselflf") return 59;
+    if (s.replace(0, 2, std::string_view(s).substr(4)) != "lflfselflf") return 60;
+    try { s.replace(0, 1, v, 11, 1); return 61; } catch (const std::out_of_range&) {}
+    try { s.insert(99, v); return 62; } catch (const std::out_of_range&) {}
+    // The other overloads keep their arguments.
+    s = "abc";
+    if (s.insert(1, "xyz", 2) != "axybc" || s.replace(0, 1, "long", 2) != "loxybc") return 63;
+    if (s.insert(0, 2, '-') != "--loxybc" || s.replace(0, 2, 3, '=') != "===loxybc") return 64;
+    if (s.replace(0, 3, std::string("pq"), 1) != "qloxybc" || s.append("zz", 1) != "qloxybcz") return 65;
+    return 42;
+}
