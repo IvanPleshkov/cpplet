@@ -1,0 +1,32 @@
+// `static constexpr bool small = Small<T>;` read by the requires-clauses of the members: the clause has
+// the value of the concept, for member functions, constructors and a clause of several constants.
+template<class T> concept Small = sizeof(T) <= 4;
+template<class T> concept Sized = requires(const T& t) { t.size(); };
+
+struct Text { long n[2]; int size() const { return 7; } };
+
+template<class T> struct Slot {
+    static constexpr bool small = Small<T>;
+    static constexpr bool sized = Sized<T> && !small;
+    static constexpr bool plain = !small && !sized;
+    int how;
+    Slot(const T&) requires small : how(1) {}
+    Slot(const T&) requires (!small) : how(2) {}
+    int f() const requires small { return 10; }
+    int f() const requires sized { return 20; }
+    int f() const requires (!small && !sized) { return 30; }
+    template<class U> int g(U) const requires (plain && Small<U>) { return 40; }
+    template<class U> int g(U) const { return 50; }
+};
+template<class T> int all(const T& t) { const Slot<T> s(t); return s.how + s.f() + s.g(1); }
+
+int main() {
+    const Slot<int> i(1);
+    if (i.how != 1 || i.f() != 10 || i.g(1) != 50) return 50;
+    const Slot<long long> l(1LL);
+    if (l.how != 2 || l.f() != 30 || l.g(1) != 40 || l.g(1LL) != 50) return 51;
+    const Slot<Text> t(Text{});
+    if (t.how != 2 || t.f() != 20 || t.g(1) != 50) return 52;
+    if (all('a') != 61 || all(1.0) != 72 || all(Text{}) != 72) return 53;
+    return 42;
+}

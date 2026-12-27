@@ -93,6 +93,10 @@ const Scope* parameter_scope_of_atom(const Node& atom, const SubstitutionMap& ma
 // to those declarations: the function's own has the template's type.
 void pin_parameters(Node& n, const Scope& params);
 
+// `requires small` with `static constexpr bool small = Small<T>;`: the initializer, which is judged as the
+// constraint that it is, for the folds of constants do not read a concept. Null for any other name.
+const Node* requirement_behind_constant(const Node& name, int depth = 0);
+
 // Evaluate a constraint expression against a candidate's template-
 // argument mapping. The walker substitutes lazily — atoms that
 // matter get substituted in isolation, so a single failing

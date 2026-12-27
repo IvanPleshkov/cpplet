@@ -6174,6 +6174,29 @@ static bool name_parameter_types(NodePtr& n, const SubstitutionMap& mapping, con
     return changed = true;
 }
 
+// Is a concept-id, a requires-expression or a constant made from one part of `n`?
+static bool asks_a_concept(const Node& n, int depth) {
+    if (n.kind == NodeKind::RequiresExpr || requirement_behind_constant(n, depth)) return true;
+    if (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
+        const Node& head = *n.children[0];
+        const Declaration* d = head.resolved_decl;
+        if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back())
+            d = head.children.back()->resolved_decl;
+        if (d && d->kind == DeclKind::Concept) return true;
+    }
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && asks_a_concept(*c, depth); });
+}
+
+const Node* requirement_behind_constant(const Node& name, int depth) {
+    const Declaration* const d = name.kind == NodeKind::NameRef && depth < 16 ? name.resolved_decl : nullptr;
+    const Node* const var = d && d->kind == DeclKind::Variable && d->is_constexpr ? d->ast_node : nullptr;
+    if (!var || var->kind != NodeKind::VarDecl || var->children.size() < 3 || !var->children[0] || !var->children[2]) return nullptr;
+    const Node* const type = ast_helpers::peel_cv(var->children[0].get());
+    return type && type->kind == NodeKind::BuiltinType && type->keyword_id == KeywordId::Bool
+        && asks_a_concept(*var->children[2], depth + 1) && !tree_has_dependent_name_ref(*var->children[2])
+        ? var->children[2].get() : nullptr;
+}
+
 ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping,
@@ -6212,6 +6235,11 @@ ConstraintResult evaluate_constraint(const Node& expr,
     if (expr.kind == NodeKind::ParenExpr && expr.children.size() == 1) {
         return evaluate_constraint(*expr.children[0], mapping, pack_mapping,
                                      st, scope);
+    }
+    if (const Node* const value = requirement_behind_constant(expr)) {
+        ConstraintResult r = evaluate_constraint(*value, {}, {}, st, expr.resolved_decl->owning_scope);
+        if (r.failed_at) r.failed_at = &expr;
+        return r;
     }
     // `&&` / `||`: `kleene_logical` above.
     if (expr.kind == NodeKind::BinaryOp && expr.children.size() == 2) {

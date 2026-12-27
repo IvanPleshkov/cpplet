@@ -7571,6 +7571,13 @@ bool constraint_condition_verdict(const Node& n, SymbolTable& st,
         case NodeKind::BoolLit:
             taken = (n.keyword_id == KeywordId::True);
             return true;
+        case NodeKind::NameRef: {
+            const Node* const value = g_if_constexpr_in_instance ? requirement_behind_constant(n) : nullptr;
+            if (!value) return false;
+            const ConstraintResult r = evaluate_constraint(*value, {}, {}, st, n.resolved_decl->owning_scope);
+            taken = r.satisfied;
+            return !r.undecided;
+        }
         case NodeKind::UnaryOp: {
             if (n.punct_id != PunctuatorId::LogicalNot) return false;
             if (n.children.size() != 1 || !n.children[0]) return false;
