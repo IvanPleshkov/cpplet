@@ -8778,7 +8778,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                                                     registry);
                     if (!owner || !object_class
                         || (object_class != owner
-                            && !is_derived_from(object_class, owner))) {
+                            && !derives_from(object_class, owner, st))) {
                         return nullptr;
                     }
                     return deep_copy(*fn_ty->children[0]);
@@ -9658,8 +9658,8 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                             // structural match into a type answer.
                             if (!owner || !object_class
                                 || (object_class != owner
-                                    && !semantics::derived_to_base_convertible(
-                                        object_class, owner))) {
+                                    && !semantics::derived_to_base_convertible(object_class, owner)
+                                    && !concrete_base_convertible(object_class, owner, st))) {
                                 return nullptr;
                             }
                             NodePtr result = deep_copy(*member->children[0]);

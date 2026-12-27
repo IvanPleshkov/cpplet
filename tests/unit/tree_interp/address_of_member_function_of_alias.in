@@ -1,0 +1,79 @@
+// #494 #495: `&A::f` where A is an alias of a class template instance is the
+// member function of that instance, as `&T<args>::f` is; so is `&D::f` where
+// D is derived from the instance. The projection
+// `&std::string_view::size` of a range algorithm is the common case.
+#include <algorithm>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+template <class C>
+struct View {
+  int n = 3;
+  int d = 4;
+  int len() const { return n; }
+  int nx() const noexcept { return n + 1; }
+  int grow() { return ++n; }
+  static int st() { return 41; }
+  int ov() { return 1; }
+  int ov(int x) { return x; }
+  C* data() { return nullptr; }
+  template <class U> int tm(U u) { return u + n; }
+};
+using V = View<char>;
+typedef View<long> L;
+template <class T> using Al = View<T>;
+struct Derived : V {
+  int self() { auto p = &Derived::len; return (this->*p)(); }
+};
+template <class T>
+struct Child : View<T> {
+  int self() { auto p = &Child::len; return (this->*p)(); }
+};
+struct Grandchild : Child<int> {};
+
+template <class R, class T> int kind(R T::*) { return 1; }
+template <class T, class P> auto call(T t, P p) { return (t.*p)(); }
+template <class T> int through(T t) { return (t.*(&T::len))(); }
+template <auto P> struct Bound { static int go(V v) { return (v.*P)(); } };
+
+int main() {
+  auto p = &V::len;
+  if ((V{}.*p)() != 3) return 50;
+  if (kind(&V::len) != 1 || kind(&V::d) != 1) return 51;
+  if (call(V{}, &V::len) != 3 || call(V{}, &V::nx) != 4) return 52;
+  if (call(L{}, &L::nx) != 4 || call(Al<int>{}, &Al<int>::len) != 3) return 53;
+  int (V::*q)() const = &V::len;
+  if (call(V{}, q) != 3) return 54;
+  V v;
+  if ((v.*&V::grow)() != 4 || v.n != 4) return 55;
+  auto s = &V::st;
+  if (s() != 41) return 56;
+  int (V::*o)(int) = &V::ov;
+  if ((v.*o)(7) != 7) return 57;
+  static_assert(std::is_same_v<decltype(&V::len), int (View<char>::*)() const>);
+  static_assert(std::is_same_v<decltype(&V::data), char* (View<char>::*)()>);
+  static_assert(std::is_same_v<decltype(&L::nx), int (L::*)() const noexcept>);
+  if (through(V{}) != 3 || Bound<&V::len>::go(V{}) != 3) return 58;
+  auto f = &Derived::len;
+  if ((Derived{}.*f)() != 3 || call(Derived{}, &Derived::nx) != 4 || Derived{}.self() != 3) return 59;
+  auto h = &Grandchild::len;
+  if ((Grandchild{}.*h)() != 3 || Child<int>{}.self() != 3 || call(Derived{}, &V::len) != 3) return 66;
+  static_assert(std::is_same_v<decltype(&Derived::len), int (V::*)() const>);
+  auto generic = [](auto x, auto m) { return (x.*m)(); };
+  if (generic(V{}, &V::len) != 3 || generic(Derived{}, &Derived::len) != 3) return 60;
+
+  auto size = &std::string::size;
+  std::string word = "four";
+  if ((word.*size)() != 4) return 61;
+  std::vector<std::string_view> names{"bb", "a", "dddd", "ccc"};
+  std::ranges::sort(names, {}, &std::string_view::size);
+  if (names[0] != "a" || names[3] != "dddd") return 62;
+  if (std::ranges::max(names, {}, &std::string_view::size) != "dddd") return 63;
+  auto len = std::mem_fn(&std::string::size);
+  if (len(word) != 4) return 64;
+  if (std::invoke(&std::string::size, word) != 4) return 65;
+  return 42;
+}

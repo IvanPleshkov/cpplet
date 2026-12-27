@@ -10,6 +10,7 @@
 #include "semantics/fold_variable_templates.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
+#include "semantics/object_class.h"
 #include "semantics/constraint.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
@@ -2148,6 +2149,54 @@ bool waits_for_instance(const Declaration& d, const Scope* here) {
     return d.kind == DeclKind::Variable && in_another_template(d, here);
 }
 
+// Is `members` the scope of the class `d`, a template or not, or of one of its bases?
+bool class_or_base_has_scope(const Declaration& d, const Scope* members, int depth = 0) {
+    if (class_scope_of(d) == members) return true;
+    return depth < 16 && std::any_of(d.bases.begin(), d.bases.end(), [&](const Declaration* base) {
+        return base && class_or_base_has_scope(*base, members, depth + 1);
+    });
+}
+
+// `&S::size` with `using S = Str<char>;`, or with `struct S : Str<char> {}`: the lookup finds the
+// `size` of the template. The class to write for `S`, `Str<char>`; null if there is none.
+const Node* instance_that_declares(const Declaration& cls, const Declaration& member, NodePtr& keep, int depth = 0) {
+    if (depth > 16 || !cls.ast_node) return nullptr;
+    const auto declares = [&](const Node& id) {
+        const Declaration* const head = id.kind == NodeKind::TemplateId && !id.is_dependent && !id.children.empty()
+            && id.children[0] ? id.children[0]->resolved_decl : nullptr;
+        return head && head->is_template && class_or_base_has_scope(*head, member.owning_scope);
+    };
+    Node name;
+    name.kind = NodeKind::NameRef;
+    name.text = cls.name;
+    name.resolved_decl = const_cast<Declaration*>(&cls);
+    if (ast_helpers::alias_target_of(*cls.ast_node)) {
+        const Node* const named = written_class(name, keep);
+        if (!named || named == &name || tree_has_dependent_name_ref(*named)) return nullptr;
+        if (named->kind == NodeKind::TemplateId) return named;
+        const Declaration* const target = named->resolved_decl;
+        return target && target != &cls ? instance_that_declares(*target, member, keep, depth + 1) : nullptr;
+    }
+    if (cls.is_template || cls.ast_node->kind != NodeKind::ClassDecl) return nullptr;
+    for (const Declaration* const base : cls.bases)
+        if (base && !base->is_template)
+            if (const Node* const found = instance_that_declares(*base, member, keep, depth + 1)) return found;
+    const auto named_by = [&](const Node& spec) -> const Node* {
+        if (spec.kind != NodeKind::BaseSpec || spec.children.empty() || !spec.children[0]) return nullptr;
+        const Node* const named = written_class(*spec.children[0], keep);
+        return named && declares(*named) ? named : nullptr;
+    };
+    for (const NodePtr& c : cls.ast_node->children) {
+        if (!c) continue;
+        if (const Node* const found = named_by(*c)) return found;
+        if (c->kind != NodeKind::BaseSpecList) continue;
+        for (const NodePtr& spec : c->children)
+            if (spec)
+                if (const Node* const found = named_by(*spec)) return found;
+    }
+    return nullptr;
+}
+
 // A template argument's value is asked for before overload resolution runs
 // on the program (`V<k(1L)>` with `k(int)` and `k(long)`): pin the overload
 // such a call selects, as a lone function is pinned.
@@ -2975,6 +3024,29 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             if (picked && !any_template_id && picked->ast_node && !picked->is_template
                 && ast_helpers::alias_target_of(*picked->ast_node) && in_another_template(*picked, here))
                 picked = nullptr;
+            // The type of `&S::size` names the class, `unsigned long (Str<char>::*)() const`.
+            if (picked && picked->kind == DeclKind::Function && !picked->is_static_member
+                && parent_kind == NodeKind::UnaryOp && parent_node && parent_node->punct_id == PunctuatorId::Amp
+                && node.children.back()->kind == NodeKind::NameRef && in_another_template(*picked, here)) {
+                LookupRequest of = req;
+                of.path.pop_back();
+                of.kind = LookupKind::TypeOnly;
+                const LookupResult found = lookup(st, of);
+                NodePtr keep;
+                const Node* const named = found.candidates.size() == 1
+                    ? instance_that_declares(*found.candidates.front(), *picked, keep) : nullptr;
+                if (named) {
+                    NodePtr owner = deep_copy(*named);
+                    owner->start_loc = node.children[0]->start_loc;
+                    owner->end_loc = node.children[node.children.size() - 2]->end_loc;
+                    NodePtr leaf = std::move(node.children.back());
+                    leaf->resolved_decl = nullptr;
+                    node.children.clear();
+                    node.children.push_back(std::move(owner));
+                    node.children.push_back(std::move(leaf));
+                }
+                picked = nullptr;
+            }
             if (picked) {
                 node.resolved_decl = picked;
                 // Pin the leaf-NameRef as well when the head is a
