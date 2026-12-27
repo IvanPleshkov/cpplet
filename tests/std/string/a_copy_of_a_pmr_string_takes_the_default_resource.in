@@ -1,0 +1,23 @@
+// [string.cons]/3, [string.substr]: a copy asks the allocator which one it takes, and what substr returns has
+// an allocator of its own. A `std::pmr::string` made so uses the default resource, not that of the source.
+#include <memory_resource>
+#include <string>
+#include <vector>
+int main() {
+    std::pmr::monotonic_buffer_resource heap;
+    const std::pmr::string a("text", &heap);
+    const std::pmr::string b = a;
+    if (a.get_allocator() == b.get_allocator()) return 50;
+    if (b.get_allocator().resource() != std::pmr::get_default_resource() || b != a) return 51;
+    const std::pmr::string c(a, &heap);
+    if (c.get_allocator().resource() != &heap) return 52;
+    std::pmr::vector<std::pmr::string> v(&heap);
+    v.push_back(b);
+    if (v[0].get_allocator().resource() != &heap) return 53;
+    const std::pmr::string d = a.substr(1);
+    if (d.get_allocator().resource() != std::pmr::get_default_resource() || d != "ext") return 54;
+    std::pmr::string e;
+    e = a;
+    if (e.get_allocator().resource() != std::pmr::get_default_resource() || e != a) return 55;
+    return 42;
+}

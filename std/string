@@ -362,7 +362,8 @@ public:
         _init_empty();
     }
     constexpr basic_string(const basic_string& other)
-        : _data(nullptr), _size(0), _cap(0), _alloc(other._alloc) {
+        : _data(nullptr), _size(0), _cap(0),
+          _alloc(allocator_traits<Allocator>::select_on_container_copy_construction(other._alloc)) {
         _init_copy(other._data, other._size);
     }
     constexpr basic_string(basic_string&& other) noexcept
@@ -1072,7 +1073,7 @@ public:
         if (pos > _size) throw out_of_range("basic_string::substr");
         size_type avail = _size - pos;
         size_type take = n < avail ? n : avail;
-        return basic_string(_data + pos, take, _alloc);
+        return basic_string(_data + pos, take);
     }
     // compare — only the canonical `(const basic_string&)` form. The
     // `(const CharT*)` overload tangles with the basic_string one in
