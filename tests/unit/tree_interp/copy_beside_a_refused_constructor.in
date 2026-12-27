@@ -1,0 +1,56 @@
+// A constructor that its requires-clause refuses does not hide the implicit copy of an object of
+// the class: `iterator(iterator<!Const>) requires Const` declares no copy constructor.
+template<class T> T&& declval();
+template<class A, class B> concept Converts = requires(A a) { B(a); };
+template<bool C, class T> struct maybe { using type = T; };
+template<class T> struct maybe<true, T> { using type = const T; };
+template<class V> struct View {
+    V v;
+    template<bool Const> class iterator {
+        using Base = typename maybe<Const, V>::type;
+        using It = decltype(declval<Base&>().begin());
+        It cur = It();
+        friend iterator<!Const>;
+    public:
+        iterator() = default;
+        constexpr explicit iterator(It c, int) : cur(c) {}
+        constexpr iterator(iterator<!Const> i) requires Const && Converts<decltype(declval<V&>().begin()), It> : cur(i.cur) {}
+        constexpr int operator*() const { return *cur; }
+    };
+    constexpr iterator<false> begin() { return iterator<false>(v.begin(), 0); }
+    constexpr iterator<true> cbegin() const { return iterator<true>(v.begin(), 0); }
+};
+struct Arr {
+    int a[3];
+    int* begin() { return a; }
+    const int* begin() const { return a; }
+};
+template<class I> struct Counted {
+    I current; int length;
+    constexpr Counted(I i, int n) : current(static_cast<I&&>(i)), length(n) {}
+};
+struct Log { int* n; Log(int* p) : n(p) {} Log(const Log& o) : n(o.n) { ++*n; } };
+template<class T> struct Holds { Log log; Holds(int* p) : log(p) {} Holds(T) requires (sizeof(T) == 1) : log(nullptr) {} };
+struct Derived : Holds<int> { using Holds<int>::Holds; };
+template<class T> struct Own { int v = 0; Own() = default; Own(const Own&) requires (sizeof(T) == 1) : v(1) {} };
+template<class T> concept Copies = requires(const T& t) { T(t); };
+static_assert(Copies<Own<char>> && !Copies<Own<int>>);
+int main() {
+    View<Arr> v{{{7, 2, 3}}};
+    auto a = v.begin();
+    auto b(a);
+    auto c(static_cast<View<Arr>::iterator<false>&&>(b));
+    if (*c != 7) return 50;
+    Counted<decltype(a)> k(a, 3);
+    if (*k.current != 7 || k.length != 3) return 51;
+    View<Arr>::iterator<true> d = a;   // the constructor that is not refused
+    auto e = d;
+    if (*e != 7 || *v.cbegin() != 7) return 52;
+    int n = 0;
+    Holds<int> h(&n);
+    Holds<int> i(h);
+    if (n != 1) return 53;
+    Derived j(&n);
+    Holds<int> l(j);
+    return n == 2 && i.log.n == &n ? 42 : 54;
+}

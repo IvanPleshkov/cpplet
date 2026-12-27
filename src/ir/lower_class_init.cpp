@@ -7966,9 +7966,21 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         && template_ctor_needs_arg_conversion(out.ctor, arg_types)) {
         out.needs_conversion = true;
     }
+    // An object of the class itself is copied or moved by the implicit constructor, which no requirement
+    // refuses: `iterator(iterator<!Const>) requires Const` declares neither. The caller makes the copy.
+    const auto copied_implicitly = [&] {
+        if (arg_types.size() != 1 || !cls->ast_back) return false;
+        const TypePtr from = arg_types[0]->kind == TypeKind::Reference ? arg_types[0]->pointee : arg_types[0];
+        if (!from || from->kind != TypeKind::Struct || !from->class_def
+            || (from->class_def != cls && !callable_select::class_is_base_of(cls, from->class_def))) return false;
+        const Scope* const scope = st_.scope_for(cls->ast_back);
+        const semantics::ConstructorFacts facts =
+            semantics::constructor_facts(scope ? scope->owning_decl : nullptr, st_);
+        return facts.known && ((facts.implicit_copy_declared && !facts.implicit_copy_deleted) || facts.implicit_move_usable);
+    };
     // Not for an argument without a type, `X(new M(t))` where the constructor of `M` is defined elsewhere.
     if (!out.ctor && cls->has_unsatisfied_constructor
-        && std::find(arg_types.begin(), arg_types.end(), nullptr) == arg_types.end()) {
+        && std::find(arg_types.begin(), arg_types.end(), nullptr) == arg_types.end() && !copied_implicitly()) {
         report_lowering_error(diag_loc(loc_src),
             "no viable constructor: associated constraints are not satisfied");
     }
