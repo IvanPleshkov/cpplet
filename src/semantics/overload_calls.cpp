@@ -3092,6 +3092,50 @@ NodePtr class_arrow_call(const Node& at, NodePtr object) {
     return call;
 }
 
+// The class in which the call `x.m(args)`, `p->m(args)`, `x.Base::m(args)` looks for `m`, and what it finds.
+struct CalledMember {
+    ast_helpers::MemberFunctionName method;
+    NodePtr type, named;            // they own `core`
+    const Node* core = nullptr;     // the class as a type; null: it is not known
+    ClassMembers members;
+    bool overloaded_arrow = false;
+};
+
+static CalledMember called_member(const Node& access, SymbolTable& st, const Scope* scope) {
+    CalledMember out;
+    if (access.kind != NodeKind::MemberAccess || access.is_destructor_name || access.children.size() != 2
+        || !access.children[0] || !access.children[1]) return out;
+    out.method = ast_helpers::member_function_name(*access.children[1]);
+    if (!out.method.leaf || out.method.leaf->kind != NodeKind::NameRef) return out;
+    const InstanceRegistry* const registry = st.instance_registry();
+    out.type = infer_operand_type(*access.children[0], st, scope, registry);
+    if (!out.type) return out;
+    const Node* core = &strip_cv_ref(*out.type);
+    if (access.punct_id == PunctuatorId::Arrow) {
+        const Node* const pointer = ast_helpers::peel_cv(peel_type_alias_chain(core, st, scope, registry));
+        out.overloaded_arrow = pointer && pointer->kind != NodeKind::PointerType;
+        if (out.overloaded_arrow) {
+            NodePtr reached = arrow_pointer_type(*access.children[0], st, scope);
+            if (!reached) return out;
+            out.type = std::move(reached);
+            core = out.type.get();
+        } else {
+            core = pointer;
+        }
+        if (!core || core->children.empty() || !core->children[0]) return out;
+        core = &strip_cv_ref(*core->children[0]);
+    }
+    out.named = ast_helpers::member_function_qualifier(out.method);   // `x.Base::m()`
+    if (out.named) core = out.named.get();
+    if ((core->kind != NodeKind::NameRef && core->kind != NodeKind::QualifiedName
+         && core->kind != NodeKind::TemplateId) || tree_has_dependent_name_ref(*core)) return out;
+    const Declaration* const cls = class_decl_for_type(*core, st, scope, registry);
+    if (!cls || cls->kind != DeclKind::Type || !cls->introduced_scope) return out;
+    out.members = class_member_lookup(*cls, *out.method.leaf, st);
+    out.core = core;
+    return out;
+}
+
 NodePtr explicit_object_call(const Node& call, SymbolTable& st, const Scope* scope) {
     const bool subscript = call.kind == NodeKind::SubscriptExpr;
     if (!st.has_explicit_object_functions() || (call.kind != NodeKind::CallExpr && !subscript)
@@ -3110,6 +3154,10 @@ NodePtr explicit_object_call(const Node& call, SymbolTable& st, const Scope* sco
             : callee->kind == NodeKind::QualifiedName && callee->children.back() ? callee->children.back()->resolved_decl : nullptr;
         names_an_object = d && d->kind == DeclKind::Variable;
     }
+    // Of `x.m`, where `m` is a member function, the type asked for below is the one it returns.
+    const CalledMember member_called = subscript ? CalledMember{} : called_member(*callee, st, scope);
+    if (member_called.members.found && !member_called.members.found->empty() && member_called.members.found->front()
+        && member_called.members.found->front()->kind == DeclKind::Function) names_an_object = false;
     if (NodePtr type = names_an_object ? infer_operand_type(*callee, st, scope, st.instance_registry()) : nullptr) {
         const Declaration* const cls = tree_has_dependent_name_ref(*type) ? nullptr
             : class_decl_for_type(strip_cv_ref(*type), st, scope, st.instance_registry());
@@ -3166,41 +3214,14 @@ NodePtr explicit_object_call(const Node& call, SymbolTable& st, const Scope* sco
         member->children.push_back(deep_copy(*call.children[1]));
         return explicit_object_call(*member, st, scope);
     }
-    if (call.children[0]->kind != NodeKind::MemberAccess || call.children[0]->is_destructor_name
-        || call.children[0]->children.size() != 2 || !call.children[0]->children[0]
-        || !call.children[0]->children[1]) return nullptr;
-    const Node& access = *call.children[0];
-    const auto method = ast_helpers::member_function_name(*access.children[1]);
-    if (!method.leaf || method.leaf->kind != NodeKind::NameRef) return nullptr;
-    const InstanceRegistry* const registry = st.instance_registry();
+    if (!member_called.core || !member_called.members.found || member_called.members.found->empty()
+        || !std::all_of(member_called.members.found->begin(), member_called.members.found->end(), takes_the_object))
+        return nullptr;
+    const Node& access = *callee;
+    const Node* const core = member_called.core;
+    const auto& method = member_called.method;
     const bool arrow = access.punct_id == PunctuatorId::Arrow;
-    NodePtr type = infer_operand_type(*access.children[0], st, scope, registry);
-    if (!type) return nullptr;
-    const Node* core = &strip_cv_ref(*type);
-    bool overloaded_arrow = false;
-    if (arrow) {
-        const Node* const pointer = ast_helpers::peel_cv(peel_type_alias_chain(core, st, scope, registry));
-        overloaded_arrow = pointer && pointer->kind != NodeKind::PointerType;
-        if (overloaded_arrow) {
-            NodePtr reached = arrow_pointer_type(*access.children[0], st, scope);
-            if (!reached) return nullptr;
-            type = std::move(reached);
-            core = type.get();
-        } else {
-            core = pointer;
-        }
-        if (!core || core->children.empty() || !core->children[0]) return nullptr;
-        core = &strip_cv_ref(*core->children[0]);
-    }
-    NodePtr named = ast_helpers::member_function_qualifier(method);   // `x.Base::m()`
-    if (named) core = named.get();
-    if ((core->kind != NodeKind::NameRef && core->kind != NodeKind::QualifiedName
-         && core->kind != NodeKind::TemplateId) || tree_has_dependent_name_ref(*core)) return nullptr;
-    const Declaration* const cls = class_decl_for_type(*core, st, scope, registry);
-    if (!cls || cls->kind != DeclKind::Type || !cls->introduced_scope) return nullptr;
-    const ClassMembers members = class_member_lookup(*cls, *method.leaf, st);
-    if (!members.found || members.found->empty()
-        || !std::all_of(members.found->begin(), members.found->end(), takes_the_object)) return nullptr;
+    const bool overloaded_arrow = member_called.overloaded_arrow;
     const auto node = [&](NodeKind kind) {
         auto n = std::make_unique<Node>();
         n->kind = kind;

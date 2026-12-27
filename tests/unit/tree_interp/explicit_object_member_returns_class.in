@@ -1,0 +1,45 @@
+// A member function with an explicit object parameter that returns a class or an enumeration:
+// `t.join('-')` is the call of `join`, not a call of the object that `join` returns.
+struct Result {
+    int v;
+    int get() const { return v; }
+};
+enum class Mode { slow = 3, fast = 4 };
+
+struct Text {
+    int n = 5;
+    template <typename Self>
+    auto&& add(this Self&& self, int k) { self.n += k; return static_cast<Self&&>(self); }
+    Result join(this const Text& self, char sep = ' ') { return Result{self.n + (sep == '-' ? 1 : 0)}; }
+    Result by_value(this Text self, int k) { self.n += k; return Result{self.n}; }
+    Mode mode(this const Text& self, int k) { return self.n > k ? Mode::fast : Mode::slow; }
+    Result twice(this Text& self) { self.n *= 2; return self.join(); }
+};
+
+struct Adder {
+    int base = 0;
+    int operator()(this const Adder& self, int k) { return self.base + k; }
+};
+struct Maker {
+    Adder adder(int base) const { return Adder{base}; }
+    Adder made(this const Maker&, int base) { return Adder{base}; }
+};
+
+int main() {
+    Text t;
+    Text* p = &t;
+    if (t.join('-').v != 6) return 50;
+    if (t.join().get() != 5) return 51;
+    Result r = p->join('-');
+    if (r.v != 6) return 52;
+    if (Text{}.add(3).add(4).join('-').v != 13) return 53;
+    if (t.by_value(10).v != 15 || t.n != 5) return 54;
+    if (t.mode(4) != Mode::fast || p->mode(5) != Mode::slow) return 55;
+    if (t.twice().v != 10 || t.n != 10) return 56;
+    Maker m;
+    if (m.adder(4)(3) != 7) return 57;
+    if (m.made(5)(3) != 8) return 58;
+    Adder a = m.adder(20);
+    if (a(1) != 21) return 59;
+    return 42;
+}
