@@ -1,0 +1,76 @@
+// What several threads write through `osyncstream` arrives in whole pieces, at the end of its life or with `emit`.
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <syncstream>
+#include <thread>
+#include <utility>
+#include <vector>
+struct Counting : std::stringbuf {
+    int syncs = 0;
+    int sync() override { ++syncs; return 0; }
+};
+int main() {
+    std::ostringstream out;
+    {
+        std::osyncstream s(out);
+        s << "held" << ' ' << 1;
+        if (!out.str().empty() || s.get_wrapped() != out.rdbuf()) return 50;
+        s.emit();
+        if (out.str() != "held 1") return 51;
+        s << " more";
+    }
+    if (out.str() != "held 1 more") return 52;
+    out.str("");
+    // 1. each line of eight threads is whole.
+    {
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 4; ++t)
+            threads.emplace_back([&out, t] {
+                for (int i = 0; i < 10; ++i) std::osyncstream(out) << "thread " << t << " line " << i << '\n';
+            });
+        for (auto& t : threads) t.join();
+    }
+    std::istringstream in(out.str());
+    std::string a, b;
+    int t = 0, i = 0, lines = 0, next[4] = {};
+    while (in >> a >> t >> b >> i) {
+        if (a != "thread" || b != "line" || t < 0 || t > 3 || i != next[t]++) return 53;
+        ++lines;
+    }
+    if (lines != 40) return 54;
+    // 2. a flush waits for the `emit`, unless told otherwise.
+    Counting buf;
+    std::ostream os(&buf);
+    {
+        std::osyncstream s(os);
+        s << "x" << std::flush;
+        if (buf.syncs != 0 || !buf.str().empty()) return 55;
+        s << std::emit_on_flush << "y" << std::flush;
+        if (buf.syncs != 1 || buf.str() != "xy") return 56;
+        s << std::noemit_on_flush << "z" << std::flush;
+        if (buf.syncs != 1 || buf.str() != "xy") return 57;
+        s << std::flush_emit;
+        if (buf.syncs != 2 || buf.str() != "xyz") return 58;
+    }
+    if (buf.syncs != 2) return 59;
+    // 3. moved: the text goes along, and nothing is written twice.
+    out.str("");
+    {
+        std::osyncstream one(out);
+        one << "one ";
+        std::osyncstream two(std::move(one));
+        two << "two ";
+        std::ostringstream elsewhere;
+        std::osyncstream three(elsewhere);
+        three << "three";
+        three = std::move(two);
+        if (elsewhere.str() != "three" || !out.str().empty()) return 60;
+        three << "four";
+    }
+    if (out.str() != "one two four") return 61;
+    std::syncbuf none;
+    if (none.emit() || none.get_wrapped() != nullptr) return 62;
+    std::osyncstream(std::cout) << "the end" << std::endl;
+    return 42;
+}

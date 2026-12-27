@@ -312,13 +312,30 @@ basic_ostream<CharT, Traits>& flush(basic_ostream<CharT, Traits>& os) {
     os.flush();
     return os;
 }
+
+// https://en.cppreference.com/w/cpp/io/manip/emit_on_flush, noemit_on_flush, flush_emit
+//
+// They speak to a `basic_syncbuf` (<syncstream>), which has this base whatever its allocator is.
+struct __emitting_buffer {
+    virtual ~__emitting_buffer() = default;
+    virtual void __emit_on_sync(bool b) noexcept = 0;
+    virtual bool __emit() = 0;
+};
 template<class CharT, class Traits>
-basic_ostream<CharT, Traits>& emit_on_flush(basic_ostream<CharT, Traits>& os) { return os; }
+basic_ostream<CharT, Traits>& emit_on_flush(basic_ostream<CharT, Traits>& os) {
+    if (auto* const buf = dynamic_cast<__emitting_buffer*>(os.rdbuf())) buf->__emit_on_sync(true);
+    return os;
+}
 template<class CharT, class Traits>
-basic_ostream<CharT, Traits>& noemit_on_flush(basic_ostream<CharT, Traits>& os) { return os; }
+basic_ostream<CharT, Traits>& noemit_on_flush(basic_ostream<CharT, Traits>& os) {
+    if (auto* const buf = dynamic_cast<__emitting_buffer*>(os.rdbuf())) buf->__emit_on_sync(false);
+    return os;
+}
 template<class CharT, class Traits>
 basic_ostream<CharT, Traits>& flush_emit(basic_ostream<CharT, Traits>& os) {
     os.flush();
+    if (auto* const buf = dynamic_cast<__emitting_buffer*>(os.rdbuf()))
+        if (!buf->__emit()) os.setstate(ios_base::badbit);
     return os;
 }
 
