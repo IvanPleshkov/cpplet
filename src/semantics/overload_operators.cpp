@@ -428,7 +428,14 @@ const Declaration* try_member_operator(SymbolTable& st,
     // from inside std), so each hop looks up from there.
     const Declaration* class_d = nullptr;
     Scope* lookup_from = const_cast<Scope*>(scope);
-    const Declaration* concrete_receiver = has_nested_template_head(*probe)
+    // `View<int>::iterator<false>` is spelled `iterator<false>`, and where `*first` is written the word
+    // `iterator` may be another name (`std::map::insert(InputIt, InputIt)`): the pinned head says which.
+    const auto is_member_template = [](const Node& type) {
+        if (type.kind != NodeKind::TemplateId || type.children.empty() || !type.children[0]) return false;
+        const Declaration* const primary = class_template_primary(*type.children[0]);
+        return primary && primary->owning_scope && primary->owning_scope->kind == ScopeKind::Class;
+    };
+    const Declaration* concrete_receiver = has_nested_template_head(*probe) || is_member_template(*probe)
         ? class_decl_for_type(*probe, st, scope, active_registry) : nullptr;
     if (concrete_receiver && !concrete_receiver->is_template
         && !concrete_receiver->is_dependent

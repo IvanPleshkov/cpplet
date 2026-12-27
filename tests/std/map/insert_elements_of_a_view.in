@@ -1,0 +1,19 @@
+// `m.insert(first, last)` and the constructor from two iterators, over a view whose elements are made:
+// the pair<int, string> of the view becomes the pair<const int, string> of the map.
+#include <map>
+#include <ranges>
+#include <string>
+#include <utility>
+#include <vector>
+
+int main() {
+    const std::vector<int> v{3, 1, 2, 3};
+    auto named = v | std::views::transform([](int x) { return std::pair<int, std::string>(x, std::string(x, 'a')); });
+    std::map<int, std::string> m;
+    m.insert(named.begin(), named.end());
+    if (m.size() != 3) return 50;
+    if (m.at(3) != "aaa" || m.begin()->first != 1) return 51;
+    std::multimap<int, std::string> mm(named.begin(), named.end());
+    if (mm.size() != 4 || mm.count(3) != 2) return 52;
+    return 42;
+}

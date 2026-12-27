@@ -1,0 +1,61 @@
+// `View<int>::iterator<false>` as a template argument of a member of a container that has an
+// `iterator` of its own: `*first`, `first != last`, `++first` and `first[1]` are its operators.
+template<class T> T&& dv();
+template<class T, class A> concept makes = requires { T(dv<A>()); };
+
+template<class A, class B> struct Pair {
+    A first;
+    B second;
+    Pair(const A& a, const B& b) : first(a), second(b) {}
+    template<class U, class V> Pair(Pair<U, V>&& o) : first(static_cast<U&&>(o.first)), second(static_cast<V&&>(o.second)) {}
+    Pair(const Pair&) = default;
+};
+
+template<class T> struct View {
+    T* b;
+    T* e;
+    template<bool Const> struct iterator {
+        T* p;
+        Pair<T, T> operator*() const { return Pair<T, T>(*p, 10 * *p); }
+        Pair<T, T> operator[](int i) const { return Pair<T, T>(p[i], 100 * p[i]); }
+        iterator& operator++() { ++p; return *this; }
+        friend bool operator==(const iterator& x, const iterator& y) { return x.p == y.p; }
+    };
+    iterator<false> begin() { return {b}; }
+    iterator<false> end() { return {e}; }
+};
+
+template<class V> struct Position {
+    V* p = nullptr;
+    int operator*() const { return -1; }
+    bool operator==(int) const { return true; }
+};
+template<class K> struct Table {
+    using value_type = Pair<const K, K>;
+    using iterator = Position<value_type>;
+    int sum = 0;
+    int converted = 0;
+    int insert(const value_type& v) { return sum += v.second; }
+    int insert(value_type&& v) { return sum += 1000 * v.second; }
+    template<class P> requires makes<value_type, P&&> int insert(P&& v) { ++converted; return sum += v.first + v.second; }
+    template<class It> void insert(It first, It last) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    template<class It> void insert_second(It first) { insert(first[1]); }
+    template<class It> void insert_const(const It& first) { insert(*first); }
+    int own() { iterator i; return *i; }
+};
+
+int main() {
+    int v[]{3, 1, 2};
+    View<int> view{v, v + 3};
+    Table<int> t;
+    t.insert(view.begin(), view.end());
+    if (t.sum != 66 || t.converted != 3) return 50;
+    t.insert_second(view.begin());
+    if (t.sum != 66 + 101 || t.converted != 4) return 51;
+    t.insert_const(view.begin());
+    if (t.sum != 66 + 101 + 33 || t.converted != 5) return 52;
+    if (t.own() != -1) return 53;
+    return 42;
+}
