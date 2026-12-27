@@ -4994,6 +4994,7 @@ struct Request {
     // specialisation pick rests on an undecided constraint
     // (`g_spec_pick_wait_out` below).
     int spec_waited_at = -1;
+    int argument_waited_at = -1;   // the same for the type of an argument (`ArgumentWait`)
 };
 
 using TemplatesByName = std::unordered_map<std::string_view, const Node*>;
@@ -13262,6 +13263,13 @@ bool* g_spec_pick_asks_out = nullptr;
 // Has the pass made an instance, so that another one follows? Then the pick also waits where the undecided
 // constraint leaves several specialisations: the primary template, which they would give, is right for none of them.
 bool g_spec_pick_pass_follows = false;
+// The same for a request with an argument whose type is not known yet (`holds_type_not_known_yet`), when
+// nothing else in the queue gets on.
+struct ArgumentWait {
+    bool may_wait = false;     // in: file nothing for such a request
+    bool not_known = false;    // out: it is one
+};
+ArgumentWait* g_argument_wait = nullptr;
 }  // namespace
 
 // Does an expansion in the member template `member`, or in the member of a member class
@@ -13301,14 +13309,29 @@ static bool expands_with_own_pack(const Node& member, const Node* of_class, cons
     return mixed(member);
 }
 
-// Is an id of an alias template in `n` that cannot be replaced by its type yet?
-bool holds_waiting_alias_id(const Node& n, SymbolTable& st) {
+// Does `n` name a type that a later round knows? An id of an alias template that cannot be replaced by its
+// type yet; `Diff<It>::type` while the specialization of `Diff` waits for the members of `It`: that class
+// is asked for.
+bool holds_type_not_known_yet(const Node& n, SymbolTable& st, int depth = 0) {
+    if (depth > 8) return false;
+    // `tuple<difference_type, int&>`: the key has what the member alias stands for.
+    if (n.kind == NodeKind::NameRef) {
+        const Declaration* const d = n.resolved_decl;
+        const Node* const target = d && d->ast_node && !d->is_template && !n.is_dependent
+            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        return target && holds_type_not_known_yet(*target, st, depth + 1);
+    }
     if (n.kind == NodeKind::TemplateId && template_id_names_alias_template(n) && args_are_concrete(n)) {
         const NodePtr type = try_reduce_alias_template_id(n, st);
-        return !type || subtree_has_decltype(*type);
+        return !type || subtree_has_decltype(*type) || holds_type_not_known_yet(*type, st, depth + 1);
+    }
+    if (n.kind == NodeKind::QualifiedName && args_are_concrete(n) && qualified_name_head_unmaterialized(n, st, nullptr)
+        && !names_member_class(n)) {
+        if (const NodePtr type = try_reduce_qname_member(n, st)) return holds_type_not_known_yet(*type, st, depth + 1);
+        if (request_class_instance(*n.children[n.children.size() - 2], st)) return true;
     }
     return std::any_of(n.children.begin(), n.children.end(),
-                       [&](const NodePtr& c) { return c && holds_waiting_alias_id(*c, st); });
+                       [&](const NodePtr& c) { return c && holds_type_not_known_yet(*c, st, depth); });
 }
 
 // `template <> int f(char*, int n) {…}` cannot say it ([temp.expl.spec]), but `n` has the default
@@ -13394,6 +13417,7 @@ Instance* materialize_one(const Node& template_decl,
     const bool pass_follows = g_spec_pick_pass_follows;
     g_spec_pick_wait_out = g_spec_pick_asks_out = nullptr;
     g_spec_pick_pass_follows = false;
+    ArgumentWait* const argument_wait = std::exchange(g_argument_wait, nullptr);
     // #1701 — a request raised while resolving an instance BODY is one
     // level deeper than that instance, whatever depth the raising site
     // passed (the overload picker passes the default 1), and the cap is
@@ -13653,14 +13677,17 @@ Instance* materialize_one(const Node& template_decl,
         }
         return nullptr;
     };
-    if (spec_pick_wait) {
-        const auto waits = [&](const Node* arg) { return arg && holds_waiting_alias_id(*arg, st); };
+    // Filed now, `tuple<range_difference_t<V>, int&>` would be an instance beside `tuple<long, int&>` that no use
+    // of the type finds.
+    if (spec_pick_wait || argument_wait) {
+        const auto waits = [&](const Node* arg) { return arg && holds_type_not_known_yet(*arg, st); };
         if (std::any_of(mapping.begin(), mapping.end(), [&](const auto& bound) { return waits(bound.second); })
             || std::any_of(pack_mapping.begin(), pack_mapping.end(), [&](const auto& bound) {
                    return std::any_of(bound.second.begin(), bound.second.end(), waits);
                })) {
-            *spec_pick_wait = true;
-            return nullptr;
+            if (spec_pick_wait) *spec_pick_wait = true;
+            else argument_wait->not_known = true;
+            if (spec_pick_wait || argument_wait->may_wait) return nullptr;
         }
     }
     if (!spell_canonical(template_decl, mapping, st, pack_mapping, canonical,
@@ -15640,6 +15667,7 @@ int instantiate_all(SymbolTable& st,
     registry.deferred_requests().clear();
 
     int created = 0;
+    bool arguments_are_final = false;   // a request got on without the type of an argument: all do now
     for (;;) {
         if (queue.empty()) scan_new_instances();
         if (queue.empty()) break;
@@ -15859,11 +15887,18 @@ int instantiate_all(SymbolTable& st,
         }
         bool spec_pick_waits = false;   // #3002 — see g_spec_pick_wait_out
         bool spec_pick_asks = false;
+        ArgumentWait argument;
+        // First the requests that wait for something else: one of them can be the class it waits for.
+        const bool argument_turn = req.argument_waited_at != created && !queue.empty();
         if (req.spec_waited_at != created && !queue.empty()) {
             g_spec_pick_wait_out = &spec_pick_waits;
         } else {
             g_spec_pick_asks_out = &spec_pick_asks;
             g_spec_pick_pass_follows = created > 0;
+            // Without a new instance or a class asked for, this can be the last round.
+            argument.may_wait = !arguments_are_final && (argument_turn || has_object_call_requests(st)
+                                                         || registry.entries().size() > entries_before);
+            g_argument_wait = &argument;
         }
         Instance* inst = materialize_one(*effective_template_decl,
                                           effective_mapping_seed,
@@ -15872,6 +15907,17 @@ int instantiate_all(SymbolTable& st,
                                           req.depth, max_depth,
                                           outer_class_inst);
         g_spec_pick_wait_out = g_spec_pick_asks_out = nullptr;
+        g_argument_wait = nullptr;
+        if (argument.not_known && argument.may_wait) {
+            if (argument_turn) {
+                req.argument_waited_at = created;
+                queue.push_back(std::move(req));
+            } else {
+                defer_alias_request(registry, req, "argument-without-type");
+            }
+            continue;
+        }
+        arguments_are_final = arguments_are_final || argument.not_known;
         if (spec_pick_waits) {
             req.spec_waited_at = created;
             queue.push_back(std::move(req));

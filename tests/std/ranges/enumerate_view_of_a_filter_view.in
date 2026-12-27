@@ -1,0 +1,12 @@
+// The reference of the iterator is `tuple<range_difference_t<filter_view<…>>, int&>`: asked for before the
+// iterator of the filter_view is known, it is `tuple<long, int&>` all the same, and no second class.
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{10, 21, 32};
+    int filtered = 0;
+    for (auto [i, x] : v | std::views::filter([](int x) { return x != 21; }) | std::views::enumerate)
+        filtered = filtered * 100 + int(i) + x;
+    return filtered == 1033 ? 42 : 50;
+}
