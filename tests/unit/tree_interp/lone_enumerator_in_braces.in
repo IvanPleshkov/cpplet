@@ -1,0 +1,47 @@
+// `Role r(1, {Read})`: one enumerator in braces for an `initializer_list` of its enumeration, or for
+// an aggregate that begins with it. The constructor was not found, or took the enumerator itself.
+#include <initializer_list>
+enum Perm : unsigned { Read, Write, Exec };
+enum class Mode { Fast = 3, Slow };
+struct Role {
+    unsigned mask = 0;
+    Role() = default;
+    Role(int, std::initializer_list<Perm> ps) { for (auto p : ps) mask |= 1u << p; }
+};
+struct Opt { Mode mode; int level = 4; };
+struct Num { int v; };
+struct Job {
+    int n;
+    Job(int, Opt o) : n(static_cast<int>(o.mode) * 10 + o.level) {}
+};
+struct Cell {
+    int n;
+    Cell(int, const Num& v) : n(v.v) {}
+};
+struct List {
+    int n;
+    List(std::initializer_list<Mode> ms) : n(static_cast<int>(ms.size())) {}
+    List(int k) : n(100 + k) {}
+};
+
+int main() {
+    Role a(1, {Read}), b(1, {Write}), c(1, {Read, Exec});
+    if (a.mask != 1) return 50;
+    if (b.mask != 2) return 51;
+    if (c.mask != 5) return 52;
+    Role d{1, {Exec}};
+    if (d.mask != 4) return 53;
+    Role e = Role(1, {Read});
+    if (e.mask != 1) return 54;
+    if (Job(1, {Mode::Slow}).n != 44) return 55;
+    const Mode m = Mode::Fast;
+    Job j(1, {m});
+    if (j.n != 34) return 56;
+    Perm p = Write;
+    Cell k(1, {p});
+    if (k.n != 1) return 57;
+    List l({Mode::Fast}), i({7});
+    if (l.n != 1) return 58;
+    if (i.n != 107) return 59;
+    return 42;
+}

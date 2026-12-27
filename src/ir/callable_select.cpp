@@ -1521,6 +1521,17 @@ bool inherited_ctor_excluded_for_one_argument(const Function& ctor,
                                                     d.params[1]->type);
 }
 
+// Is `from`, or what it refers to, the enumeration `to`? The IR type names the enumeration.
+static bool same_enumeration(TypePtr from, const Type* to) {
+    if (from && from->kind == TypeKind::Reference) from = from->pointee;
+    return from && from->enum_of && from->enum_of == to->enum_of;
+}
+
+// An unscoped enumeration converts to every arithmetic type.
+static bool is_unscoped_enumeration(TypePtr t) {
+    return t->enum_of && static_cast<const Node*>(t->enum_of)->keyword_id != KeywordId::Class;
+}
+
 // #2631 review r1 — does the single clause `x` (of type `et`) provably
 // initialise aggregate `p`? [dcl.init.aggr]/3-4: the first element (the
 // first base, else the first member) is copy-initialised from `x`. The
@@ -1562,6 +1573,7 @@ static bool clause_initialises_aggregate(const ::target::TargetInfo& ti,
     // sequence for an aggregate whether or not an element narrows (clang
     // and gcc both call `S(const A&)` vs `S(const Dv&)` for `S s{{4.5}}`,
     // A{int}, Dv(double), ambiguous), so a narrowing clause stays viable.
+    if (same_enumeration(et, ft)) return true;
     const Node* decl = first.type_ast;
     while (decl && decl->kind == NodeKind::QualifiedType
            && !decl->children.empty()) {
@@ -1571,7 +1583,7 @@ static bool clause_initialises_aggregate(const ::target::TargetInfo& ti,
     const bool clause_is_arith =
         (et->kind == TypeKind::Int || et->kind == TypeKind::Float
          || et->kind == TypeKind::Bool)
-        && elem_kind == Brace1Elem::Arithmetic;
+        && (elem_kind == Brace1Elem::Arithmetic || is_unscoped_enumeration(et));
     const bool clause_is_pointer = et->kind == TypeKind::Pointer
         && elem_kind == Brace1Elem::PlainPointer;
     if (ft->kind == TypeKind::Struct) {
@@ -3023,6 +3035,8 @@ static int brace1_initializer_list_score(const ::target::TargetInfo& ti,
                 || class_has_base(a->class_def, et->class_def)))
             return 120;
     }
+    // `Role({Read})` over `Role(std::initializer_list<Permission>)`: the element's own enumeration.
+    if (et && same_enumeration(elem_type, et)) return 69;
     // The IR types an enumeration as an Int, but no implicit conversion
     // takes an `int` to an enumeration or a scoped enumeration to an
     // `int` ([conv.integral], [dcl.enum]/10): `std::vector<Color>
