@@ -1,0 +1,39 @@
+// `Arr<char, sizeof(t.data)>` where `t` is an object of a class template specialization: the size is
+// asked before anything else has made the class.
+template<class T, unsigned long N> struct Arr {
+    T d[N];
+    unsigned long size() const { return N; }
+};
+template<unsigned long N> struct Text {
+    char data[N]{};
+    int length = N - 1;
+    constexpr Text(const char (&s)[N]) { for (unsigned long i = 0; i < N; ++i) data[i] = s[i]; }
+};
+template<class T> struct Box { T value; Box* next; };
+template<unsigned long N> struct Buffer {
+    char bytes[N];
+    unsigned long copy() { Arr<char, sizeof(bytes)> r{}; return r.size(); }
+};
+
+constexpr Text title = "drawer";
+constexpr Text<3> tag = "ab";
+Box<short> box{1, nullptr};
+
+template<const auto& S> auto characters() { Arr<char, sizeof(S.data)> r{}; return r; }
+template<class T> unsigned long of_a_local() { Box<T> b{}; Box<T>* p = &b; Arr<char, sizeof(p->value) * 2> r{}; return r.size(); }
+
+int main() {
+    Arr<char, sizeof(title.data)> a{};
+    if (a.size() != 7) return 50;
+    Arr<int, sizeof(tag.data)> b{};
+    if (b.size() != 3 || sizeof(b) != 3 * sizeof(int)) return 51;
+    Arr<char, sizeof(box.value)> c{};
+    if (c.size() != sizeof(short)) return 52;
+    if (characters<title>().size() != 7 || characters<tag>().size() != 3) return 53;
+    if (of_a_local<int>() != 2 * sizeof(int) || of_a_local<char>() != 2) return 54;
+    Buffer<5> e{};
+    if (e.copy() != 5) return 55;
+    Arr<char, sizeof(box.next->value)> f{};
+    if (f.size() != 2) return 56;
+    return 42;
+}

@@ -643,6 +643,20 @@ SizeAlign layout_of(const Node& type, SymbolTable& st, const Scope* scope, AstLa
     return object_layout(ts, c);
 }
 
+// `sizeof(t.data)` with `FixedString<7> t;`: the type of a member shows with the class of its object.
+// Answers whether one of the objects has a class with an instance.
+bool make_classes_of_objects(const Node& n, SymbolTable& st, const Scope* scope) {
+    bool made = false;
+    for (const auto& c : n.children)
+        if (c && make_classes_of_objects(*c, st, scope)) made = true;
+    if (n.kind != NodeKind::MemberAccess || n.children.empty() || !n.children[0]) return made;
+    const NodePtr type = infer_unevaluated_type(*n.children[0], st, scope);
+    const Node* object = peel_ref_cv(type.get());
+    if (object && object->kind == NodeKind::PointerType && n.punct_id == PunctuatorId::Arrow)
+        object = object->children.empty() ? nullptr : peel_ref_cv(object->children[0].get());
+    return (object && object->kind == NodeKind::TemplateId && class_instance_for_layout(*object, st)) || made;
+}
+
 }  // namespace
 
 NodePtr sizeof_expression_type(const Node& operand, SymbolTable& st, const Scope* scope) {
@@ -659,6 +673,10 @@ NodePtr sizeof_expression_type(const Node& operand, SymbolTable& st, const Scope
     if (tree_has_dependent_name_ref(operand)) return nullptr;
     (void)request_qualifying_classes(operand, st);
     NodePtr type = infer_unevaluated_type(operand, st, scope);
+    if (!type && make_classes_of_objects(operand, st, scope)) {
+        const UnevaluatedOperandScope unevaluated(scope);
+        type = infer_type(operand, st, scope, st.instance_registry());
+    }
     if (type && type->kind == NodeKind::ReferenceType && !type->children.empty())
         return std::move(type->children[0]);
     return type;
