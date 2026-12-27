@@ -17259,6 +17259,18 @@ PartialOrder partial_order(const Node& a, const Node& b,
         b_params = {bw->children[0].get()};
         a_var = b_var = false;
     }
+    std::vector<NodePtr> expanded;
+    const auto expand = [&](std::vector<const Node*>& params, const std::unordered_set<std::string_view>& own) {
+        for (const Node*& p : params) {
+            if (!p || !pattern_holds_alias_template(*p)) continue;
+            NodePtr type = deep_copy(*p);
+            expand_pattern_aliases(type, own);
+            p = type.get();
+            expanded.push_back(std::move(type));
+        }
+    };
+    expand(a_params, a_tp);
+    expand(b_params, b_tp);
     // B2 (#1855 H3) — order on the parameters the call supplies
     // arguments for, not the whole list: `f(T&&, int = 0)` vs `f(T*)`
     // called as `f(p)` compares `(T&&)` with `(T*)`, and the defaulted

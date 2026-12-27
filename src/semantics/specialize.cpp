@@ -1084,6 +1084,33 @@ void reduce_pattern_aliases(NodePtr& slot, SymbolTable& st) {
     }
 }
 
+bool names_alias_template(const Node& n);
+bool holds_alias_template_id(const Node& n);
+
+}  // namespace
+
+void expand_pattern_aliases(NodePtr& slot, const std::unordered_set<std::string_view>& own) {
+    for (int hop = 0; slot && names_alias_template(*slot) && hop < kArgReductionBackstop; ++hop) {
+        NodePtr target = expand_alias_template_pattern(*slot, *pinned_decl(*slot->children[0]));
+        if (!target) return;
+        const std::function<bool(const Node&)> computed = [&](const Node& n) {
+            return ((n.kind == NodeKind::QualifiedName || n.kind == NodeKind::DecltypeExpr) && mentions_any_name(n, own))
+                || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && computed(*c); });
+        };
+        if (computed(*target)) return;
+        for (const std::string_view name : own)
+            if (mentions_any_name(*slot, {name}) && !mentions_any_name(*target, {name})) return;
+        slot = std::move(target);
+    }
+    if (!slot || slot->kind == NodeKind::QualifiedName) return;
+    for (NodePtr& c : slot->children)
+        if (c) expand_pattern_aliases(c, own);
+}
+
+bool pattern_holds_alias_template(const Node& pattern) { return holds_alias_template_id(pattern); }
+
+namespace {
+
 // The ORDERING form of `completed_spec_patterns`. Ordering compares two
 // PATTERNS with each other, and `patterns_more_specialized` tells a
 // deducible parameter from any other name by SPELLING — so a nested
@@ -1125,6 +1152,7 @@ std::vector<const Node*> ordering_patterns(
         NodePtr copy = deep_copy(*a);
         if (!copy) continue;  // a non-null node always copies
         rename(*copy);
+        expand_pattern_aliases(copy, tp_out);
         reduce_pattern_aliases(copy, st);
         if (copy->kind != NodeKind::PackExpansion) {
             fill_short_arg_lists_rec(*copy, nullptr, ti);

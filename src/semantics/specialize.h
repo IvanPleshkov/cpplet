@@ -303,3 +303,10 @@ const Declaration* specialization_for_template_id(SymbolTable& st,
 // name the scope builder has given its arguments, `S<char>`. It is no candidate of its
 // own ([temp.over]/1): the template is, and it is what the template gives for `char`.
 bool is_constructor_specialization(const Node& template_decl);
+
+// The alias template-ids in a pattern that is ordered against another, as the types they stand for ([temp.alias]/2):
+// `X<O<T>>` with `template<class T> using O = S<T, M<T>>;` is `X<S<T, M<T>>>`, and more specialized than `X<S<T, U>>`.
+// `own` are the parameters of the template the pattern belongs to. An alias that does not name every one given to it
+// (`void_t<T>`), or whose type is a member of one (`typename T::type`), stays as written: nothing is deduced from it.
+void expand_pattern_aliases(NodePtr& slot, const std::unordered_set<std::string_view>& own);
+bool pattern_holds_alias_template(const Node& pattern);

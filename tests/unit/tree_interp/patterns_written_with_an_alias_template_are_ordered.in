@@ -1,0 +1,37 @@
+// `H<O<T>>` with `template<class T> using O = S<T, M<T>>;` is `H<S<T, M<T>>>` ([temp.alias]/2): it is more
+// specialized than `H<S<T, U>>`, and `f(O<T>)` than `f(S<T, U>)`.
+template<class T, class U> struct S { int v; };
+template<class T> struct M { };
+template<class T> using O = S<T, M<T>>;
+template<class T> using Pointer = T*;
+template<class...> using Void = void;
+template<class T> struct H { static constexpr int k = 0; };
+template<class T, class U> struct H<S<T, U>> { static constexpr int k = 1; };
+template<class T> struct H<O<T>> { static constexpr int k = 2; };
+template<class T, class U> struct H<S<T, U>*> { static constexpr int k = 3; };
+template<class T> struct H<O<T>*> { static constexpr int k = 4; };
+template<class T> struct H<O<O<T>>*> { static constexpr int k = 5; };
+template<class T> struct H<const T> { static constexpr int k = 6; };
+template<class T> struct H<const Pointer<T>> { static constexpr int k = 7; };
+template<class T, class = void> struct D { static constexpr int k = 0; };
+template<class T> struct D<T, Void<typename T::a>> { static constexpr int k = 1; };
+template<class T> struct D<T*, Void<T>> { static constexpr int k = 2; };
+struct HasA { using a = int; };
+template<class T> constexpr int v = 0;
+template<class T, class U> constexpr int v<S<T, U>> = 1;
+template<class T> constexpr int v<O<T>> = 2;
+template<class T, class U> int f(const S<T, U>&) { return 1; }
+template<class T> int f(const O<T>&) { return 2; }
+template<class T, class U> int g(S<T, U>*, int = 0) { return 1; }
+template<class T> int g(O<T>*) { return 2; }
+int main() {
+    if (H<O<int>>::k != 2 || H<S<int, M<int>>>::k != 2 || H<S<int, M<long>>>::k != 1 || H<int>::k != 0) return 50;
+    if (H<S<int, int>*>::k != 3 || H<O<int>*>::k != 4 || H<O<O<int>>*>::k != 5) return 51;
+    if (H<const int>::k != 6 || H<int* const>::k != 7) return 52;
+    if (D<HasA>::k != 1 || D<int>::k != 0 || D<int*>::k != 2) return 53;
+    if (v<O<int>> != 2 || v<S<int, int>> != 1 || v<int> != 0) return 54;
+    O<int> o{1};
+    S<int, long> s{1};
+    if (f(o) != 2 || f(s) != 1 || g(&o) != 2 || g(&s) != 1) return 55;
+    return 42;
+}
