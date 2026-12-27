@@ -1,0 +1,40 @@
+// `&S::f` with `using S = Str<char>;` is a pointer to a member of `Str<char>`, not of the template: a
+// function template took no such argument, and a trait asked of `decltype(&S::f)` said no.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+namespace lib {
+template <class C> struct Tag {};
+template <class C, class T = Tag<C>> struct Str {
+    C c;
+    int n = 5;
+    bool empty() const noexcept { return c == 0; }
+    int size() const { return n; }
+    int grow(int d) { return n += d; }
+};
+using S = Str<char>;
+}
+using S = lib::Str<char>;
+template <class F, class O> concept Calls = requires(F f, O& o) { (o.*f)(); };
+template <class F, class O> auto call(F f, O& o) { return (o.*f)(); }
+template <class O, class R> R get(R O::*f, O& o) { return o.*f; }
+template <class O, class R, class... A> R apply(R (O::*f)(A...), O& o, A... a) { return (o.*f)(a...); }
+template <class T> struct Uses {
+    using V = lib::Str<T>;
+    static int size(V& v) { return call(&V::size, v); }
+};
+
+int main() {
+    S s{'a'};
+    if (!same<decltype(&S::size), int (lib::Str<char>::*)() const>) return 50;
+    if (!same<decltype(&lib::S::size), int (S::*)() const>) return 51;
+    if (!same<decltype(&lib::S::empty), bool (S::*)() const noexcept>) return 52;
+    if (!same<decltype(&S::n), int S::*>) return 53;
+    if (!same<decltype(&lib::S::c), char S::*>) return 54;
+    if (!Calls<decltype(&S::empty), S> || !Calls<decltype(&lib::S::empty), S>) return 55;
+    if (Calls<decltype(&S::grow), S>) return 56;
+    if (call(&S::empty, s)) return 57;
+    if (call(&lib::S::size, s) != 5) return 58;
+    if (get(&S::n, s) != 5 || get(&lib::S::c, s) != 'a') return 59;
+    if (Uses<char>::size(s) != 5) return 60;
+    return apply(&S::grow, s, 37);
+}
