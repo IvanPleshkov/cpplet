@@ -1,0 +1,62 @@
+// A type-erased callable: the member class template `Impl` of `Fn<R(A...)>`
+// has functions with the pack of the class. Named in a member function
+// template, as here, `Impl<F>::call(A... a)` kept the pack, so it overrode
+// nothing, and the call reached the pure virtual function.
+template <class F> class Fn;
+template <class R, class... A> class Fn<R(A...)> {
+    struct Base {
+        virtual ~Base() {}
+        virtual R call(A... a) = 0;
+        virtual Base* clone() const = 0;
+    };
+    template <class F> struct Impl : Base {
+        F f;
+        explicit Impl(F g) : f(g) {}
+        R call(A... a) override { return f(a...); }
+        Base* clone() const override { return new Impl(f); }
+    };
+    Base* p_;
+
+public:
+    template <class F> Fn(F f) : p_(new Impl<F>(f)) {}
+    Fn(const Fn& o) : p_(o.p_->clone()) {}
+    ~Fn() { delete p_; }
+    R operator()(A... a) const { return p_->call(a...); }
+};
+
+template <class... A> struct Calls {
+    template <class F> struct One {
+        F f;
+        int run(A... a) const { return f(a...); }
+        static int count(A...) { return sizeof...(A); }
+        template <class... B> int more(A... a, B... b) const { return f(a...) + (b + ... + 0); }
+    };
+    template <class... B> struct Two {
+        static int sum(A... a, B... b) { return (a + ... + 0) * 10 + (b + ... + 0); }
+    };
+    template <class F> static int make(F f, A... a) {
+        One<F> one{f};
+        return one.run(a...) + one.more(a..., 100, 200) + One<F>::count(a...);
+    }
+    template <class T> static int two(A... a, T t) { return Two<T, T>::sum(a..., t, t); }
+};
+
+int twice(int x) { return 2 * x; }
+
+int main() {
+    int seen = 0;
+    Fn<int(int)> f = [&seen](int x) { ++seen; return x + 40; };
+    Fn<int(int)> g = f;
+    if (f(2) != 42 || g(3) != 43 || seen != 2) return 50;
+    Fn<int(int)> h = twice;
+    if (h(4) != 8) return 51;
+    Fn<int(int, char, int)> three = [](int a, char b, int c) { return a * 100 + b * 10 + c; };
+    if (three(1, 2, 3) != 123) return 52;
+    Fn<void()> none = [&seen] { seen = 9; };
+    none();
+    if (seen != 9) return 53;
+    if (Calls<int, int>::make([](int a, int b) { return a - b; }, 9, 4) != 5 + 305 + 2) return 54;
+    if (Calls<>::make([] { return 1; }) != 1 + 301 + 0) return 55;
+    if (Calls<int, int>::two(1, 2, 3) != 36) return 56;
+    return 42;
+}

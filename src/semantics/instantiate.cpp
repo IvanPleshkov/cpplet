@@ -13202,9 +13202,10 @@ bool* g_spec_pick_asks_out = nullptr;
 bool g_spec_pick_pass_follows = false;
 }  // namespace
 
-// Does an expansion in the member template `member` run over a pack of its own and
-// over a function parameter pack that `packs` has beside `outer`, as `f(a, x)...`?
-static bool expands_with_own_pack(const Node& member, const SubstitutionPackMap& packs,
+// Does an expansion in the member template `member`, or in the member of a member class
+// template with the parameters `of_class`, run over a pack of its own and over a function
+// parameter pack that `packs` has beside `outer`, as `f(a, x)...`?
+static bool expands_with_own_pack(const Node& member, const Node* of_class, const SubstitutionPackMap& packs,
                                   const SubstitutionPackMap& outer) {
     std::unordered_set<std::string_view> own;
     const std::function<void(const Node&)> collect = [&](const Node& n) {
@@ -13217,15 +13218,16 @@ static bool expands_with_own_pack(const Node& member, const SubstitutionPackMap&
             if (c) collect(*c);
     };
     collect(member);
+    if (of_class) collect(*of_class);
     const std::function<bool(const Node&, bool, std::string_view&)> names =
-        [&](const Node& n, bool of_class, std::string_view& other) {
+        [&](const Node& n, bool of_outer, std::string_view& other) {
             if (n.kind == NodeKind::NameRef && n.text != other
-                && (of_class ? packs.count(n.text) && !outer.count(n.text) : own.count(n.text) != 0)) {
+                && (of_outer ? packs.count(n.text) && !outer.count(n.text) : own.count(n.text) != 0)) {
                 other = n.text;
                 return true;
             }
             return std::any_of(n.children.begin(), n.children.end(),
-                               [&](const NodePtr& c) { return c && names(*c, of_class, other); });
+                               [&](const NodePtr& c) { return c && names(*c, of_outer, other); });
         };
     const std::function<bool(const Node&)> mixed = [&](const Node& n) {
         std::string_view name;
@@ -14039,14 +14041,15 @@ Instance* materialize_one(const Node& template_decl,
     // references in bodies have been pre-substituted inline by
     // walking each method with its own combined map.
     // The members of a nested class (`struct N { void f(A... a); };`) and of a class within a function the same.
-    std::function<void(Node&)> expand_members;
+    // `heading_of_class`: the template parameters of the class, where it is a member template.
+    std::function<void(Node&, const Node*)> expand_members;
     const std::function<void(Node&)> expand_local_classes = [&](Node& n) {
         for (auto& c : n.children) {
-            if (c && c->kind == NodeKind::ClassDecl) expand_members(*c);
+            if (c && c->kind == NodeKind::ClassDecl) expand_members(*c, nullptr);
             else if (c) expand_local_classes(*c);
         }
     };
-    expand_members = [&](Node& cls) {
+    expand_members = [&](Node& cls, const Node* heading_of_class) {
         Node* class_body = nullptr;
         for (auto& c : cls.children) {
             if (c && c->kind == NodeKind::ClassBody) {
@@ -14058,7 +14061,7 @@ Instance* materialize_one(const Node& template_decl,
             for (auto& member : class_body->children) {
                 if (!member) continue;
                 if (member->kind == NodeKind::ClassDecl) {
-                    expand_members(*member);
+                    expand_members(*member, heading_of_class);
                     continue;
                 }
                 // Find the inner fn-like node (peeling
@@ -14081,9 +14084,18 @@ Instance* materialize_one(const Node& template_decl,
                 // of `S<int, char>` has a parameter for each argument of its class.
                 NodePtr member_template;
                 if (fn_node->kind == NodeKind::TemplateDecl) {
-                    member_template = deep_copy(*member);
-                    fn_node = const_cast<Node*>(template_wrapped_decl(*fn_node));
+                    const Node& heading = *fn_node;
+                    fn_node = const_cast<Node*>(template_wrapped_decl(heading));
                     if (!fn_node) continue;
+                    // The functions of a member class template: `call(A... a)` of
+                    // `template <class F> struct Impl` in `S<int, char>`.
+                    if (fn_node->kind == NodeKind::ClassDecl) {
+                        expand_members(*fn_node, heading.children[0].get());
+                        continue;
+                    }
+                    member_template = deep_copy(*member);
+                } else if (heading_of_class) {
+                    member_template = deep_copy(*member);
                 }
                 const NodeKind k = fn_node->kind;
                 std::size_t params_idx = SIZE_MAX;
@@ -14110,7 +14122,8 @@ Instance* materialize_one(const Node& template_decl,
                 // rewrite to the fresh per-method names AND the
                 // wrapping modifiers (`virtual`, `constexpr`) stay
                 // attached.
-                if (member_template && expands_with_own_pack(*member, per_method, effective_pack_mapping)) {
+                if (member_template
+                    && expands_with_own_pack(*member, heading_of_class, per_method, effective_pack_mapping)) {
                     member = std::move(member_template);   // it waits for that pack
                     continue;
                 }
@@ -14125,7 +14138,7 @@ Instance* materialize_one(const Node& template_decl,
             }
         }
     };
-    if (local_body->kind == NodeKind::ClassDecl) expand_members(*local_body);
+    if (local_body->kind == NodeKind::ClassDecl) expand_members(*local_body, nullptr);
     else if (!effective_pack_mapping.empty()) expand_local_classes(*local_body);
 
     // Injected-class-name expansion: when materialising a class
