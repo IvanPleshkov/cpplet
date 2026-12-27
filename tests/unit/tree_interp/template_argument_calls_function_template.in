@@ -1,0 +1,47 @@
+// `Arr<cnt<N>()> out{};`: the argument calls a constexpr function template, whose body reads an
+// object that a function with the return type `auto` makes.
+template<unsigned N> struct Arr {
+    int d[N];
+    constexpr unsigned size() const { return N; }
+};
+template<unsigned N> constexpr auto sieve() {
+    Arr<N + 1> c{};
+    for (unsigned i = 0; i < N; i += 2) c.d[i] = 1;
+    return c;
+}
+template<unsigned N> constexpr unsigned cnt() {
+    unsigned n = 0;
+    auto s = sieve<N>();
+    for (unsigned i = 0; i <= N; ++i) n += s.d[i];
+    return n;
+}
+template<unsigned N> constexpr unsigned wide() { return sieve<N>().size(); }
+constexpr unsigned next(unsigned n) { return n + 1; }
+
+template<unsigned N> constexpr auto primes() {
+    Arr<cnt<N>()> out{};
+    for (unsigned i = 0; i < out.size(); ++i) out.d[i] = i * 2;
+    return out;
+}
+template<unsigned N> unsigned in_a_body() { Arr<cnt<N>()> out{}; return out.size(); }
+template<unsigned N> unsigned of_a_plain_function() { Arr<next(N)> out{}; return out.size(); }
+template<class T> struct Table {
+    Arr<wide<sizeof(T)>()> rows;
+    unsigned size() const { return rows.size(); }
+};
+
+int main() {
+    constexpr auto p = primes<10>();
+    if (p.size() != 5 || p.d[4] != 8) return 50;
+    Arr<wide<10>()> out{};
+    if (out.size() != 11) return 51;
+    if (in_a_body<10>() != 5 || in_a_body<4>() != 2) return 52;
+    if (of_a_plain_function<3>() != 4) return 53;
+    Table<int> t{};
+    if (t.size() != 5) return 54;
+    const auto& r = p;
+    int sum = 0;
+    for (int x : r.d) sum += x;
+    if (sum != 20) return 55;
+    return 42;
+}

@@ -8260,6 +8260,12 @@ ir::Function* find_function_by_ast(ir::Module& m, const Node* fn_ast) {
     return nullptr;
 }
 
+// `f(…)`, `ns::f(…)`, `f<3>(…)`: the name the resolver binds to the function called.
+bool names_a_callee(const Node& callee) {
+    return callee.kind == NodeKind::NameRef || callee.kind == NodeKind::QualifiedName
+        || callee.kind == NodeKind::TemplateId;
+}
+
 bool map_bin_op(PunctuatorId p, ir::BinOp& out) {
     switch (p) {
         case PunctuatorId::Plus:          out = ir::BinOp::Add; return true;
@@ -8572,8 +8578,7 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth,
         case NodeKind::CallExpr: {
             if (expr.children.size() < 2) return nullptr;
             const Node& callee = *expr.children[0];
-            if ((callee.kind != NodeKind::NameRef
-                 && callee.kind != NodeKind::QualifiedName)
+            if (!names_a_callee(callee)
                 || !callee.resolved_decl
                 || !callee.resolved_decl->ast_node) return nullptr;
             ir::Function* target =
