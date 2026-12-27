@@ -1,0 +1,29 @@
+// `views::chunk_by(pred)` begins a new piece where `pred` refuses two neighbours.
+#include <functional>
+#include <list>
+#include <ranges>
+#include <vector>
+
+template<class R> int digits(R&& r) { int n = 0; for (int x : r) n = n * 10 + x; return n; }
+
+int main() {
+    std::vector<int> v{1, 2, 4, 3, 3, 5, 0};
+    int all[4], n = 0;
+    for (auto run : v | std::views::chunk_by(std::less_equal<int>())) all[n++] = digits(run);
+    if (n != 3 || all[0] != 124 || all[1] != 335 || all[2] != 0) return 50;
+    auto c = std::views::chunk_by(v, [](int a, int b) { return (a & 1) == (b & 1); });
+    auto it = c.end();
+    --it;
+    if (digits(*it) != 0) return 51;
+    --it;
+    if (digits(*it) != 335) return 52;
+    --it;
+    if (digits(*it) != 24) return 53;
+    --it;
+    if (it != c.begin() || (*it).size() != 1) return 54;
+    std::list<int> l{7, 7, 8};
+    int m = 0;
+    for (auto [first, last] : l | std::views::chunk_by(std::equal_to<>())) m = m * 10 + int(std::ranges::distance(first, last));
+    if (m != 21) return 55;
+    return 42;
+}

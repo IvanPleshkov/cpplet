@@ -1,0 +1,12 @@
+// `views::stride(n)` over a list, whose size does not come from its iterators, and over a view without an end.
+#include <list>
+#include <ranges>
+
+template<class R> int digits(R&& r) { int n = 0; for (int x : r) n = n * 10 + x; return n; }
+
+int main() {
+    std::list<int> l{1, 2, 3, 4};
+    if (digits(l | std::views::stride(2)) != 13 || digits(l | std::views::stride(5)) != 1) return 55;
+    if (digits(std::views::iota(1) | std::views::stride(2) | std::views::take(4)) != 1357) return 56;
+    return 42;
+}

@@ -1,0 +1,17 @@
+// `views::adjacent_transform<N>(f)`, and `pairwise_transform(f)` for two, call `f` with each `N` neighbours.
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 4, 7};
+    int digits = 0;
+    for (int x : v | std::views::pairwise_transform([](int a, int b) { return b - a; })) digits = digits * 10 + x;
+    if (digits != 123) return 50;
+    const auto t = std::views::adjacent_transform<3>(v, [](int a, int b, int c) { return a + b + c; });
+    static_assert(std::is_same_v<decltype(*t.begin()), int>);
+    if (t.size() != 2 || t[0] != 7 || t.back() != 13 || t.end() - t.begin() != 2) return 51;
+    auto r = v | std::views::pairwise_transform([](int& a, int& b) -> int& { return a < b ? b : a; });
+    for (int& x : r) x = 0;
+    if (v[0] != 1 || v[1] != 0 || v[2] != 0 || v[3] != 0) return 52;
+    return 42;
+}

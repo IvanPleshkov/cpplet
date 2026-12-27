@@ -1,0 +1,18 @@
+// The windows of `views::slide(n)` over a list, whose iterators are counted, and over a view of numbers.
+#include <list>
+#include <ranges>
+
+template<class R> int digits(R&& r) { int n = 0; for (int x : r) n = n * 10 + x; return n; }
+
+int main() {
+    std::list<int> l{1, 2, 3, 4};
+    int sum = 0;
+    for (auto w : l | std::views::slide(3)) sum = sum * 1000 + digits(w);
+    if (sum != 123234) return 53;
+    auto e = l | std::views::slide(2);
+    if (digits(*--e.end()) != 34 || digits(e.front()) != 12) return 54;
+    int m = 0;
+    for (auto w : std::views::iota(1, 5) | std::views::slide(4)) m = digits(w);
+    if (m != 1234) return 55;
+    return 42;
+}

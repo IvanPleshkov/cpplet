@@ -1,0 +1,19 @@
+// `views::stride(n)` gives every `n`-th element, from the first on; back from the end it gives the same ones.
+#include <ranges>
+#include <vector>
+
+template<class R> int digits(R&& r) { int n = 0; for (int x : r) n = n * 10 + x; return n; }
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5, 6, 7, 8};
+    if (digits(v | std::views::stride(3)) != 147) return 50;
+    auto s = std::views::stride(v, 3);
+    if (s.size() != 3 || s.stride() != 3 || s.end() - s.begin() != 3 || s[2] != 7 || s.back() != 7) return 51;
+    auto it = s.end();
+    --it;
+    if (*it != 7 || *(it - 2) != 1 || *(s.begin() + 1) != 4) return 52;
+    if (digits(s | std::views::reverse) != 741) return 53;
+    for (int& x : v | std::views::stride(4)) x = 9;
+    if (v[0] != 9 || v[4] != 9 || v[1] != 2) return 54;
+    return 42;
+}

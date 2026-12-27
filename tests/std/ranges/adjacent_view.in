@@ -1,0 +1,25 @@
+// `views::adjacent<N>`, and `pairwise` for two, give each `N` neighbours as a tuple of references.
+#include <list>
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 4, 7};
+    int n = 0;
+    for (auto [a, b] : v | std::views::pairwise) n = n * 10 + (b - a);
+    if (n != 123) return 50;
+    auto t = v | std::views::adjacent<3>;
+    static_assert(std::is_same_v<decltype(*t.begin()), std::tuple<int&, int&, int&>>);
+    if (t.size() != 2 || t.end() - t.begin() != 2 || std::get<2>(t[1]) != 7) return 51;
+    auto it = t.end();
+    --it;
+    if (std::get<0>(*it) != 2 || --it != t.begin()) return 52;
+    std::get<1>(*it) = 5;
+    if (v[1] != 5) return 53;
+    if (!std::views::adjacent<5>(v).empty()) return 54;
+    std::list<int> l{1, 2, 3};
+    int m = 0;
+    for (auto [a, b] : l | std::views::pairwise) m = m * 100 + a * 10 + b;
+    if (m != 1223) return 55;
+    return 42;
+}

@@ -1,0 +1,16 @@
+// `views::slide(n)` gives every window of `n` neighbours.
+#include <ranges>
+#include <vector>
+
+template<class R> int digits(R&& r) { int n = 0; for (int x : r) n = n * 10 + x; return n; }
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4};
+    int all[3], n = 0;
+    for (auto w : v | std::views::slide(2)) all[n++] = digits(w);
+    if (n != 3 || all[0] != 12 || all[1] != 23 || all[2] != 34) return 50;
+    const auto s = std::views::slide(v, 3);
+    if (s.size() != 2 || digits(s[1]) != 234 || digits(*(s.end() - 1)) != 234 || s.end() - s.begin() != 2) return 51;
+    if (!std::views::slide(v, 5).empty() || std::views::slide(v, 5).size() != 0) return 52;
+    return 42;
+}
