@@ -37,6 +37,7 @@
 #include "semantics/fold_reflection_operator.h"
 #include "semantics/merge_out_of_line_template_members.h"
 #include "semantics/parser_rescue.h"
+#include "semantics/predefined_function_name.h"
 #include "semantics/lower_coroutines.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/resolve_coroutines.h"
@@ -1521,6 +1522,7 @@ int Compiler::run_pipeline(Stage stop) {
     // #2723 — `C auto x = e;` / `C auto f()` deduce as `auto`; the
     // constraint rides on the `auto` node (abbreviated_templates.h).
     STEP("unconstrain_declared_placeholders", unconstrain_declared_placeholders(*root));
+    STEP("replace_predefined_function_names", replace_predefined_function_names(st, *root));
     STEP("lower_lambdas", lower_lambdas(st, *root));
     STEP("derive_comparison_ops", derive_comparison_ops(*root));
     STEP("abbreviate_function_templates", abbreviate_function_templates(st, *root));

@@ -1,0 +1,53 @@
+// `__func__` is the name of the function it stands in, as if by
+// `static const char __func__[] = "name";` ([dcl.fct.def.general]/8);
+// `__FUNCTION__` is the same. Both were undeclared names.
+bool same(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+const char* plain() { return __func__; }
+
+struct Shape {
+    const char* made;
+    static const char*& gone() { static const char* g = ""; return g; }
+    Shape() : made(__func__) {}
+    explicit Shape(int);
+    ~Shape() { gone() = __func__; }
+    const char* area() const { return __func__; }
+    const char* outside();
+    const char* operator+(int) const { return __func__; }
+};
+Shape::Shape(int) : made("") { made = __func__; }
+const char* Shape::outside() { return __FUNCTION__; }
+
+template <class T> struct Box {
+    const char* get() const { return __func__; }
+};
+template <class T> const char* pass(T) { return __func__; }
+
+namespace n { const char* inner() { return __func__; } }
+
+const char* logged(const char* where, int) { return where; }
+#define LOG(x) logged(__func__, x)
+const char* with_macro() { return LOG(1); }
+
+int main() {
+    if (!same(plain(), "plain")) return 50;
+    {
+        Shape s;
+        if (!same(s.made, "Shape")) return 51;
+        if (!same(s.area(), "area")) return 52;
+        if (!same(s.outside(), "outside")) return 53;
+        if (!same(s + 1, "operator+")) return 54;
+        if (!same(Shape(1).made, "Shape")) return 55;
+    }
+    if (!same(Shape::gone(), "~Shape")) return 56;
+    if (!same(Box<int>{}.get(), "get") || !same(pass(1), "pass")) return 57;
+    if (!same(n::inner(), "inner")) return 58;
+    if (!same(with_macro(), "with_macro")) return 59;
+    auto l = [] { return __func__; };
+    if (!same(l(), "operator()")) return 60;
+    if (sizeof(__func__) != 5 || __func__[0] != 'm') return 61;
+    return same(__func__, "main") ? 42 : 62;
+}
