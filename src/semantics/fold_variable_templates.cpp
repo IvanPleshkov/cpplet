@@ -8696,6 +8696,13 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             && n.children[i]->kind == NodeKind::QualifiedName) {
             continue;
         }
+        // And for a using-declaration: `using Id<long>::type;` declares `type`,
+        // and the type `long` in its place would not say so.
+        if (n.kind == NodeKind::UsingDecl && n.children[i]
+            && n.children[i]->kind == NodeKind::QualifiedName) {
+            rewrite(*n.children[i], maps, inline_depth, child_prefix);
+            continue;
+        }
         // Re-attempt at this slot until no rule fires. Variable-
         // template inlining can produce a `QualifiedName(Cls<...>,
         // value)` shape that path (2) folds further; without the

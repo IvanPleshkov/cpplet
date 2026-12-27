@@ -1,0 +1,45 @@
+// A using-declaration chooses between the members of two bases ([class.member.lookup]/4): the class has
+// that member, and a requires-expression or a `void_t` asked about it says yes.
+template<class T> struct Id { using type = T; static constexpr int value = sizeof(T); int f() const { return sizeof(T); } };
+struct I : Id<int> {};
+struct J : Id<long long> {};
+struct Pi { using type = int; static constexpr int value = 1; int f() const { return 1; } };
+struct Pl { using type = long long; static constexpr int value = 2; int f() const { return 2; } };
+struct QI : Pi {};
+struct QJ : Pl {};
+template<class T> struct Tag {};
+template<class...> using void_t = void;
+
+template<class T> concept HasType = requires { typename T::type; };
+template<class T> concept HasValue = requires { T::value; };
+template<class T> concept HasF = requires(const T& t) { t.f(); };
+template<class T, class = void> struct Traits { static constexpr bool type = false; };
+template<class T> struct Traits<T, void_t<typename T::type>> { static constexpr bool type = true; };
+template<class T> constexpr bool all = HasType<T> && HasValue<T> && HasF<T> && Traits<T>::type;
+template<class T> constexpr bool none = !HasType<T> && !HasValue<T> && !Traits<T>::type;
+
+struct Inherited : I, J { using J::type; using I::value; using J::f; };
+struct Direct : Id<int>, Id<long long> { using Id<long long>::type; using Id<int>::value; using Id<int>::f; };
+struct Plain : QI, QJ { using QJ::type; using QI::value; using QJ::f; };
+struct Mixed : Id<int>, Pl { using Id<int>::type; using Pl::value; using Pl::f; };
+struct Derived : Inherited {};
+template<class T> struct Of : I, J { using J::type; using I::value; using I::f; };
+template<class T> struct OfBase : Id<T>, J { using typename Id<T>::type; using J::value; using J::f; };
+struct Neither : I, J {};
+struct OnlyType : I, J { using J::type; };
+
+int main() {
+    if (!all<Inherited>) return 50;
+    if (!all<Direct>) return 51;
+    if (!all<Plain>) return 52;
+    if (!all<Mixed>) return 53;
+    if (!all<Derived>) return 54;
+    if (!all<Of<int>>) return 55;
+    if (!all<OfBase<int>>) return 56;
+    // Without one the name stays ambiguous.
+    if (!none<Neither>) return 57;
+    if (!HasType<OnlyType> || HasValue<OnlyType>) return 58;
+    Direct d;
+    if (d.f() != 4 || Direct::value != 4) return 59;
+    return 42;
+}

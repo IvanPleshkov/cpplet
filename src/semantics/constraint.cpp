@@ -15,6 +15,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/ast_layout.h"
 #include "semantics/specialize.h"
+#include "semantics/using_declarations.h"
 #include "semantics/value_category.h"
 #include "semantics/validate_member_access.h"
 
@@ -1733,6 +1734,8 @@ bool member_is_ambiguous(const Declaration& cls, const Node& name, SymbolTable& 
             holders.push_back({c, found});
             continue;
         }
+        // `using J::type;` is the declaration of this class, and hides those of its bases (/4).
+        if (using_declared_name(*c, name.text)) return false;
         for (const Declaration* const base : concrete_member_bases(c, st, st.instance_registry()))
             if (std::find(work.begin(), work.end(), base) == work.end()) work.push_back(base);
     }
