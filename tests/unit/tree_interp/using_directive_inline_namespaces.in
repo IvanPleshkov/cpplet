@@ -1,0 +1,32 @@
+// `using namespace lib::literals;` where several inline namespaces declare the same name: all their
+// functions are candidates. The first one hid the others: `"ab"s` or `1s` was no literal.
+namespace lib {
+inline namespace literals {
+inline namespace time_literals {
+constexpr long operator""s(unsigned long long n) { return long(n); }
+constexpr long operator""h(unsigned long long n) { return long(n) * 3600; }
+constexpr int pick(int) { return 1; }
+}
+}
+}
+namespace lib {
+inline namespace literals {
+inline namespace string_literals {
+constexpr int operator""s(const char*, decltype(sizeof(0)) n) { return int(n) + 100; }
+constexpr int pick(const char*) { return 2; }
+}
+constexpr int pick(double) { return 3; }
+}
+}
+namespace user { constexpr unsigned long long operator""_KiB(unsigned long long n) { return n << 10; } }
+
+int main() {
+    using namespace user;
+    using namespace lib::literals;
+    if (5s != 5) return 50;
+    if ("ab"s != 102) return 51;
+    if (1h != 3600) return 52;
+    if (2_KiB != 2048) return 53;
+    if (pick(1) != 1 || pick("a") != 2 || pick(1.5) != 3) return 54;
+    return 42;
+}

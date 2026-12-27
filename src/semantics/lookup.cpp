@@ -2346,6 +2346,17 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         for (const Scope* ud : scratch.ud_here) {
             const auto* udh = ud->find_direct(name);
             if (!udh) continue;
+            // Every inline namespace of the nominated one adds its functions (`operator""s` of
+            // `std::literals` is in `string_literals` and in `chrono_literals`).
+            std::vector<Declaration*> with_inline;
+            if (!ud->inline_namespace_children.empty()) {
+                append_named_inline_members(ud, name, with_inline, tu);
+                if (with_inline.size() > udh->size()
+                    && std::all_of(with_inline.begin(), with_inline.end(), [](const Declaration* d) {
+                           return d->kind == DeclKind::Function;
+                       }))
+                    udh = &with_inline;
+            }
             for (Declaration* d : *udh) {
                 if (!visible_before(ud, d, tu, scratch.declared_before_order)
                     || (scratch.qualifiers_only && !qualifier_declaration(d))) continue;
