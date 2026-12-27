@@ -1930,9 +1930,23 @@ NodePtr captured_name_type(const Declaration& d, SymbolTable& st, const Instance
 // the second half of the body) — that variant is the one that hides
 // an ARRAY, because the wrapper suppresses the array-to-pointer
 // decay and the referent type stays `T[N]` (#1063).
-NodePtr infer_through_auto_init(const Declaration& d,
-                                 SymbolTable& st,
-                                 const Scope* scope) {
+NodePtr read_auto_from_init(const Declaration& d, SymbolTable& st, const Scope* scope);
+
+struct AutoTypes {
+    int users = 0;
+    std::unordered_map<std::uint64_t, NodePtr> known;   // null: not asked for since its initializer was resolved
+};
+thread_local AutoTypes t_auto_types;
+
+NodePtr infer_through_auto_init(const Declaration& d, SymbolTable& st, const Scope* scope) {
+    const auto kept = [&] { return d.ast_node ? t_auto_types.known.find(d.ast_node->serial) : t_auto_types.known.end(); };
+    if (const auto it = kept(); it != t_auto_types.known.end() && it->second) return deep_copy(*it->second);
+    NodePtr type = read_auto_from_init(d, st, scope);
+    if (const auto it = kept(); type && it != t_auto_types.known.end()) it->second = deep_copy(*type);
+    return type;
+}
+
+NodePtr read_auto_from_init(const Declaration& d, SymbolTable& st, const Scope* scope) {
     const Node* slot = type_slot_of(d);
     if (!slot) return nullptr;
     const bool bare = is_bare_auto_slot(*slot);
@@ -5086,6 +5100,14 @@ thread_local int t_reducing_answer = 0;   // see `decltype_type_now`
 NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scope* scope,
                           const InstanceRegistry* registry);
 }  // namespace
+
+AutoTypesKept::AutoTypesKept() { ++t_auto_types.users; }
+AutoTypesKept::~AutoTypesKept() {
+    if (--t_auto_types.users == 0) t_auto_types.known.clear();
+}
+void AutoTypesKept::initializer_resolved(const Node& variable) {
+    if (t_auto_types.users) t_auto_types.known[variable.serial] = nullptr;
+}
 
 DecltypeAnswersKept::DecltypeAnswersKept() {
     if (t_decltype_answers.users++ == 0) ++t_decltype_answers.question;

@@ -367,6 +367,16 @@ public:
     DecltypeAnswersKept& operator=(const DecltypeAnswersKept&) = delete;
     static unsigned long question();   // a number of the outermost one alive; 0 without one
 };
+// While one is alive the type of an `auto` variable is read from its initializer once: the resolver has been through
+// that expression, and until it comes back to the function nothing binds a name in it. The outermost one keeps.
+class AutoTypesKept {
+public:
+    AutoTypesKept();
+    ~AutoTypesKept();
+    AutoTypesKept(const AutoTypesKept&) = delete;
+    AutoTypesKept& operator=(const AutoTypesKept&) = delete;
+    static void initializer_resolved(const Node& variable);
+};
 // While one is alive a copy of an operand has the type that is known of the operand itself.
 class OperandCopies {
 public:

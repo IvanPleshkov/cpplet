@@ -27467,6 +27467,7 @@ void walk(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics,
         && member_is_refused(node, st)) return;
     if (!function) {
         walk_node(st, registry, diagnostics, node, current);
+        if (node.kind == NodeKind::VarDecl && g_pattern_depth == 0) AutoTypesKept::initializer_resolved(node);
         if (g_pattern_depth == 0) {
             Scope* const own = st.scope_for(&node);
             if (site_is_open(node, st, own ? own : current, registry)) ++g_open_sites;
@@ -27484,6 +27485,7 @@ void walk(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics,
             InFunction() { ++g_function_depth; }
             ~InFunction() { --g_function_depth; }
         } in_function;
+        const AutoTypesKept auto_types;
         walk_node(st, registry, diagnostics, node, current);
     }
     if (g_open_sites == open_before) settled[node.serial] = fingerprint(node);
