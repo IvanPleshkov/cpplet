@@ -21,15 +21,17 @@ namespace {
 static const Node* peel_object_type_alias(const Node* t, SymbolTable& st,
                                           const Scope* from,
                                           const InstanceRegistry* registry) {
-    if (!t) return t;
-    const Node* un = peel_type_alias_chain(t, st, from, registry);
-    if (!un || un == t) return t;
-    while (un && (un->kind == NodeKind::ReferenceType
-                  || un->kind == NodeKind::QualifiedType)
-           && !un->children.empty()) {
-        un = un->children[0].get();
+    // `using reference = value_type&;`: under the wrappers of an alias there may be another one.
+    for (int hop = 0; t && hop < 16; ++hop) {
+        const Node* un = peel_type_alias_chain(t, st, from, registry);
+        if (!un || un == t) return t;
+        while ((un->kind == NodeKind::ReferenceType || un->kind == NodeKind::QualifiedType)
+               && !un->children.empty() && un->children[0]) {
+            un = un->children[0].get();
+        }
+        t = un;
     }
-    return un ? un : t;
+    return t;
 }
 
 // w31 — `specialization_for_template_id` lives in specialize.cpp since

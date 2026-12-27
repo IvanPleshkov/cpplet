@@ -1,0 +1,76 @@
+// `queue.front()(4)`: `front` gives `typename C::reference`, that is `value_type&`, and `value_type` is an
+// alias too. The object called is of the class at the end of the chain ([dcl.typedef]/2, [over.call.object]/1).
+// The chain was read up to the first reference, and `auto r = queue.front()(4);` made no variable.
+template <class F> struct Function;
+template <class R, class... A> struct Function<R(A...)> {
+    R (*target)(A...);
+    R operator()(A... a) const { return target(a...); }
+};
+struct Counter {
+    int calls = 0;
+    int operator()() { return ++calls; }
+    long operator()() const { return 100; }
+    template <class T> T operator()(T a, T b) const { return a + b; }
+};
+
+template <class T> struct Deque {
+    using value_type = T;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    T only;
+    reference front() { return only; }
+    const_reference front() const { return only; }
+};
+template <class T, class C = Deque<T>> struct Queue {
+    using container_type = C;
+    using reference = typename C::reference;
+    using const_reference = typename C::const_reference;
+    C c;
+    reference front() { return c.front(); }
+    const_reference front() const { return c.front(); }
+};
+
+template <class C, class T = int> struct Out {
+    int log = 0;
+    Out& operator<<(int x) { log = log * 10 + x; return *this; }
+    explicit operator bool() const { return true; }
+};
+template <class T> Out<char, T>& operator<<(Out<char, T>& o, char) { o.log = o.log * 10 + 9; return o; }
+
+int kind(int) { return 1; }
+int kind(long) { return 2; }
+int kind(char) { return 3; }
+template <class T> int size_of(const T&) { return sizeof(T); }
+
+int twice(int x) { return 2 * x; }
+char letter(int) { return 'x'; }
+template <class F> auto run(Queue<F>& q, int x) { auto r = q.front()(x); return r; }
+
+int main() {
+    Queue<Function<int(int)>> numbers{{{twice}}};
+    Queue<Function<char(int)>> letters{{{letter}}};
+    auto r = numbers.front()(4);
+    if (r != 8) return 50;
+    Out<char> out;
+    out << numbers.front()(3) << letters.front()(0) << numbers.front()(1);
+    if (out.log != 692) return 51;
+    if (kind(numbers.front()(1)) != 1 || kind(letters.front()(1)) != 3) return 52;
+    if (size_of(letters.front()(1)) != 1) return 53;
+    if (run(numbers, 5) != 10 || run(letters, 5) != 'x') return 54;
+
+    Queue<Counter> counters{};
+    const Queue<Counter>& fixed = counters;
+    if (kind(counters.front()()) != 1 || kind(fixed.front()()) != 2) return 55;
+    auto once = counters.front()();
+    if (once != 2) return 56;
+    auto sum = fixed.front()(2.5, 1.0);
+    if (sum != 3.5) return 57;
+
+    typename Queue<Function<int(int)>>::reference named = numbers.front();
+    auto s = named(6);
+    if (s != 12) return 58;
+    Queue<int (*)(int)> pointers{{twice}};
+    auto p = pointers.front()(7);
+    if (p != 14) return 59;
+    return 42;
+}

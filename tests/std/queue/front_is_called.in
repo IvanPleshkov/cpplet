@@ -1,0 +1,52 @@
+// `tasks.front()(4)`: the object that a queue, a stack or a priority_queue gives is called where it stands.
+#include <functional>
+#include <queue>
+#include <sstream>
+#include <stack>
+#include <string>
+#include <vector>
+
+struct Task {
+    int priority;
+    std::string operator()(int n) const { return std::string(n, 'a' + priority); }
+    bool operator<(const Task& o) const { return priority < o.priority; }
+};
+
+int main() {
+    std::queue<std::function<int(int)>> tasks;
+    tasks.push([](int a) { return a * 2; });
+    tasks.push([](int a) { return a + 100; });
+    auto r = tasks.front()(4);
+    if (r != 8) return 50;
+    std::ostringstream out;
+    out << tasks.front()(4) << ' ' << tasks.back()(1) << '\n';
+    if (out.str() != "8 101\n") return 51;
+    int sum = 0;
+    while (!tasks.empty()) {
+        sum += tasks.front()(1);
+        tasks.pop();
+    }
+    if (sum != 103) return 52;
+
+    std::stack<std::function<std::string()>> undo;
+    undo.push([] { return std::string("first"); });
+    undo.push([] { return std::string("second"); });
+    auto text = undo.top()();
+    if (text != "second" || undo.top()().size() != 6) return 53;
+    undo.pop();
+    out.str("");
+    out << undo.top()() << '.';
+    if (out.str() != "first.") return 54;
+
+    std::priority_queue<Task> order;
+    order.push({1});
+    order.push({3});
+    order.push({2});
+    auto best = order.top()(2);
+    if (best != "dd") return 55;
+    std::stack<std::function<int(int)>, std::vector<std::function<int(int)>>> kept;
+    kept.push([](int a) { return -a; });
+    auto negative = kept.top()(5) + 1;
+    if (negative != -4) return 56;
+    return 42;
+}
