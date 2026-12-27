@@ -110,6 +110,14 @@ bool has_unbound_pack(const Node& n, const SubstitutionMap& mapping,
     return false;
 }
 
+// Does a pattern name a template parameter pack without a value yet, outside a nested expansion?
+bool names_unbound_template_pack(const Node& n, const SubstitutionMap& mapping, const SubstitutionPackMap& packs) {
+    if (n.kind == NodeKind::PackExpansion || n.kind == NodeKind::FoldExpr || n.kind == NodeKind::SizeofPack) return false;
+    if (n.kind == NodeKind::NameRef && n.is_parameter_pack_ref && !mapping.count(n.text) && !packs.count(n.text)) return true;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && names_unbound_template_pack(*c, mapping, packs); });
+}
+
 // #3043 — [basic.type.qualifier]/3, [dcl.array]/6: a cv-qualifier
 // applied to an ARRAY type applies to its element type. `q` is a
 // QualifiedType (const / volatile) over an ArrayType; the result is that
@@ -181,10 +189,12 @@ std::vector<NodePtr> expand_pack(
     // name first, then bind each pack's i-th element on iteration i.
     std::vector<std::string_view> pack_names;
     collect_pack_names_in_pattern(pattern, pack_mapping, pack_names);
-    if (pack_names.empty()) {
+    if (pack_names.empty() || names_unbound_template_pack(pattern, mapping, pack_mapping)) {
         // Pack not bound — keep the original PackExpansion shape
         // (a later substitute() pass with a wider mapping may bind
-        // it). Walk the pattern with what we have so non-pack
+        // it). So too where one pack of several is the class's and is
+        // known, and another a member template's that is not:
+        // `f(static_cast<U>(get<I>(t))...)`. Walk the pattern with what we have so non-pack
         // substitutions inside still take effect.
         auto kept = std::make_unique<Node>();
         kept->kind = NodeKind::PackExpansion;

@@ -1,0 +1,30 @@
+// An expansion in a member template that names a pack of the class and a
+// pack of the member: `f(static_cast<U>(gt<I>(u))...)`. When the class is
+// instantiated `U` is known and `I` is not; the expansion waits for both.
+template<unsigned long... I> struct seq {};
+template<class... U> struct tup { int v[3]; };
+template<unsigned long I, class... U> int& gt(tup<U...>& t) { return t.v[I]; }
+struct Sum { template<class... U> int operator()(U&&... u) const { return (0 + ... + u); } };
+struct Size { template<class... U> int operator()(U...) const { return (0 + ... + sizeof(U)); } };
+template<class T, class V> struct pair { T a; V b; };
+
+template<class... U> struct packs {
+    tup<U...> t;
+    template<class F, unsigned long... I> int call(F f, seq<I...>) { return f(static_cast<U>(gt<I>(t))...); }
+    template<class F, unsigned long... I> int cast(F f, seq<I...>) { return f((U)(gt<I>(t) + I)...); }
+    template<class F, class... V> int both(F f, V... v) { return f(pair<U, V>{static_cast<U>(1), v}.b...); }
+    template<class F, unsigned long... I> int nested(F f, seq<I...>) { return f(f(static_cast<U>(I))..., f(static_cast<U>(I)..., I)...); }
+    template<unsigned long... I> int fold(seq<I...>) { return (static_cast<U>(gt<I>(t)) + ...); }
+};
+
+int main() {
+    packs<int, char> p{{{20, 22, 7}}};
+    if (p.call(Sum(), seq<0, 1>()) != 42 || p.call(Size(), seq<0, 1>()) != 5 || p.call(Size(), seq<2, 2>()) != 5) return 50;
+    if (p.cast(Sum(), seq<0, 1>()) != 43 || p.cast(Size(), seq<1, 0>()) != 5) return 51;
+    if (p.both(Sum(), 4, 5L) != 9 || p.both(Size(), 'a', 5) != 5 || p.both(Size(), 1, 5) != 8) return 52;
+    if (p.nested(Sum(), seq<3, 4>()) != 3 + 4 + (7 + 3) + (7 + 4)) return 54;
+    if (p.fold(seq<0, 1>()) != 42) return 55;
+    packs<> e{}; if (e.call(Sum(), seq<>()) != 0 || e.both(Sum()) != 0) return 56;
+    packs<short> s{{{70000, 3, 4}}}; if (s.call(Sum(), seq<0>()) != 4464 || s.call(Sum(), seq<2>()) != 4) return 57;
+    return 42;
+}
