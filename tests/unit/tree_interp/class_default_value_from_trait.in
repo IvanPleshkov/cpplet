@@ -1,0 +1,62 @@
+// A class template whose last argument is left to a default that is read from a trait: `Span<I>` with
+// `template <class I, class S = I, bool Sized = has_minus<I, S>::value> struct Span`.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+namespace lib {
+template <class A, class B> struct has_minus { static constexpr bool value = false; };
+template <class A, class B> requires requires(A a, B b) { b - a; } struct has_minus<A, B> { static constexpr bool value = true; };
+
+template <class I, class S = I, bool Sized = has_minus<I, S>::value> struct Span {
+    I first; S last;
+    constexpr Span(I f, S l) : first(f), last(l) {}
+    template <class R> requires requires(R r) { r.data(); } constexpr Span(R&& r) : first(r.data()), last(r.data()) {}
+    static constexpr bool sized = Sized;
+};
+
+enum class Kind { wrapped, raw };
+template <Kind V> struct KindIs { static constexpr Kind value = V; };
+template <class I> struct kind_of : KindIs<Kind::wrapped> {};
+template <class T> struct kind_of<T*> : KindIs<Kind::raw> {};
+template <class I, Kind K = kind_of<I>::value> struct Cursor { I at; int raw() const { return K == Kind::raw ? 1 : 0; } };
+
+struct End { template <class R> constexpr auto operator()(R&& r) const { return &r[3]; } };
+inline constexpr End end{};
+template <class R> constexpr auto stop(R& r) {
+    using E = decltype(lib::end(r));
+    if constexpr (same<E, E>) return lib::end(r); else return 0;
+}
+
+// The overload for a range calls the one for two iterators, which has a written return type.
+struct Find {
+    template <class I, class S> constexpr Span<I> operator()(I f, S l, int v) const {
+        while (f != l && *f != v) ++f;
+        return Span<I>(f, l);
+    }
+    template <class R> constexpr auto operator()(R&& r, int v) const { return (*this)(&r[0], stop(r), v); }
+};
+inline constexpr Find find{};
+template <class I> auto cursor(I at) { return Cursor<I>{at}; }
+}  // namespace lib
+
+constexpr int data[3] = {1, 2, 3};
+auto found = lib::find(data, 2);
+constexpr auto none = lib::find(data, 7);
+static_assert(none.first == none.last);
+int g = 5;
+auto here = lib::cursor(&g);
+
+int main() {
+    if (found.first != data + 1 || found.last != data + 3) return 50;
+    if (!found.sized) return 51;
+    static_assert(same<decltype(found), lib::Span<const int*>>);
+    static_assert(same<decltype(found), lib::Span<const int*, const int*, true>>);
+    if (*here.at != 5 || here.raw() != 1) return 52;
+    static_assert(same<decltype(here), lib::Cursor<int*, lib::Kind::raw>>);
+    auto local = lib::find(data, 3);
+    lib::Span<const int*> named = local;
+    if (named.first != data + 2 || *local.first != 3) return 53;
+    auto number = lib::cursor(4);
+    if (number.at != 4 || number.raw() != 0) return 54;
+    return 42;
+}

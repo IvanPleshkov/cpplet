@@ -2411,6 +2411,12 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 }
             }
 
+            if (const Declaration* concrete = class_instance_with_default_values(t, st_, reg_)) {
+                const auto found = class_ast_to_ir_.find(NodeKey{concrete->ast_node});
+                if (found != class_ast_to_ir_.end() && found->second)
+                    return a.struct_of(found->second);
+            }
+
             // Alias expansion can produce a short class template-id,
             // e.g. vector<long> from Vec<long> (#2309). Complete its
             // defaults with the same substitutions as deduction before

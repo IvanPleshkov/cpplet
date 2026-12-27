@@ -1580,6 +1580,7 @@ const Declaration* resolve_class_decl_for_type(
         if (const Declaration* d = class_template_instance_decl(*t, primary)) return d;
     }
     if (registry) {
+        if (const Declaration* d = class_instance_with_default_values(*t, st, *registry)) return d;
         const Declaration* d = find_instance_structural(*t, *registry, st, scope);
         if (dbg) std::fprintf(stderr, "[rcd] structural %s\n", d ? "hit" : "miss");
         return d;

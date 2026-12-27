@@ -1,0 +1,38 @@
+// The algorithms that answer with a `subrange` or an iterator, as initializers of variables at namespace
+// scope: the kind of the subrange is a default argument that is read from a trait.
+#include <algorithm>
+#include <vector>
+
+constexpr int row[5]{1, 2, 2, 2, 3};
+auto equal = std::ranges::equal_range(row, 2);
+constexpr auto missing = std::ranges::equal_range(row, 4);
+static_assert(missing.empty() && missing.begin() == row + 5);
+
+constexpr int hay[6]{1, 2, 3, 2, 3, 4};
+constexpr int needle[2]{2, 3};
+constexpr auto first = std::ranges::search(hay, needle);
+static_assert(first.begin() == hay + 1 && first.size() == 2);
+constexpr auto last = std::ranges::find_end(hay, needle);
+static_assert(last.begin() == hay + 3);
+
+int main() {
+    char names[4]{'a', 'b', 'b', 'e'};
+    auto bs = std::ranges::equal_range(names, 'b');
+    if (equal.size() != 3 || equal.begin() != row + 1) return 50;
+    int sum = 0;
+    for (int v : equal) sum += v;
+    if (sum != 6) return 51;
+    if (bs.size() != 2 || bs.front() != 'b' || bs.begin() != names + 1) return 52;
+    auto [from, to] = std::ranges::search_n(row, 3, 2);
+    if (to - from != 3 || from != row + 1) return 53;
+    auto tail = std::ranges::unique(names);
+    if (tail.size() != 1 || names[2] != 'e') return 54;
+    auto turned = std::ranges::rotate(names, names + 1);
+    if (turned.size() != 1 || names[0] != 'b') return 55;
+    std::vector<int> v{5, 1, 4, 2};
+    auto big = std::ranges::partition(v, [](int x) { return x < 3; });
+    if (big.size() != 2 || v[0] + v[1] != 3) return 56;
+    auto view = std::ranges::subrange(v.begin(), big.begin());
+    if (view.size() != 2) return 57;
+    return 42;
+}

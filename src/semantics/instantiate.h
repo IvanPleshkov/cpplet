@@ -871,6 +871,11 @@ private:
 };
 const Declaration* class_instance_for_layout(const Node& template_id, SymbolTable& st);
 
+// The instance, where there is one, of a class template-id that leaves an argument to a default which is
+// read from another template: `Sub<int*>` with `template <class I, bool K = Tr<I>::value> struct Sub`.
+const Declaration* class_instance_with_default_values(const Node& template_id, SymbolTable& st,
+                                                      const InstanceRegistry& registry);
+
 // c6f4b — the instance `instantiate_on_demand(template_decl, mapping,
 // pack_mapping, outer_class_inst, …)` WOULD return, if it is already in
 // the registry; null otherwise (and for a still-dependent mapping).

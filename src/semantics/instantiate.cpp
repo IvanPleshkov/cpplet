@@ -7214,6 +7214,22 @@ bool spell_out_member_constants(NodePtr& n) {
     return true;
 }
 
+// Are the types in `n` written as themselves? The value of `Kind<It>::value` with an alias `It` of a
+// member of a class that is not instantiated yet can be that of the primary template, wrongly.
+bool names_no_alias(const Node& n) {
+    if (n.kind == NodeKind::NameRef) {
+        const Declaration* const d = n.resolved_decl;
+        return d && d->kind == DeclKind::Type && d->ast_node
+            && (d->ast_node->kind == NodeKind::ClassDecl || d->ast_node->kind == NodeKind::EnumDecl);
+    }
+    return std::all_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return !c || names_no_alias(*c); });
+}
+
+bool template_args_name_no_alias(const Node& n) {
+    return n.kind == NodeKind::TemplateArgList ? names_no_alias(n)
+        : std::all_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return !c || template_args_name_no_alias(*c); });
+}
+
 // One argument slot `a` that `nttp_arg_wants_evaluation` has already
 // accepted, folded to its VALUE: replaced only when the folds produce a
 // literal, so the slot is either its value or exactly what it was.
@@ -7249,12 +7265,15 @@ bool fold_nttp_slot_to_value(NodePtr& a, SymbolTable& st,
         if (after == before && (spelled_out++ == 16 || !spell_out_member_constants(wrapper.children[0]))) break;
         before = std::move(after);
     }
-    if (wrapper.children.size() == 1 && wrapper.children[0]
-        && semantics::is_template_arg_literal(*wrapper.children[0])) {
-        a = std::move(wrapper.children[0]);
-        return true;
-    }
-    return false;
+    if (wrapper.children.size() != 1 || !wrapper.children[0]) return false;
+    // A value of an enumeration has no literal: it is the enumerator, or a cast.
+    const Node& value = *wrapper.children[0];
+    if (!semantics::is_template_arg_literal(value)
+        && (!holds_template_id(*a) || !template_args_name_no_alias(*a) || holds_template_id(value)
+            || !semantics::nttp_value(value, st.target_info())))
+        return false;
+    a = std::move(wrapper.children[0]);
+    return true;
 }
 
 // #2862 — the one PLACEHOLDER-slot argument the note above no longer
@@ -16147,38 +16166,78 @@ ClassInstancesForLayout::~ClassInstancesForLayout() {
     g_layout_diagnostics = prev_diagnostics_;
 }
 
+namespace {
+// The class template-id `id` as a request for its instance files it: defaults filled, their values put in.
+struct RequestedClass {
+    const Node* decl = nullptr;   // null: no class template, or an argument is not known
+    NodePtr id;
+    SubstitutionMap mapping;
+    SubstitutionPackMap packs;
+    DefaultFillScratch scratch{nullptr};
+};
+
+void read_requested_class(const Node& template_id, SymbolTable& st, const InstanceRegistry& registry,
+                          RequestedClass& out) {
+    const Node* id = &template_id;
+    if (id->kind == NodeKind::QualifiedName && !id->children.empty()) id = id->children.back().get();
+    if (!id || id->kind != NodeKind::TemplateId || id->children.size() < 2 || !id->children[0]
+        || !id->children[1] || !args_are_concrete(*id)) return;
+    const Declaration* primary = class_template_primary(*id->children[0]);
+    const Node* decl = primary ? primary->template_decl_node : nullptr;
+    const Node* cls = decl ? template_wrapped_decl(*decl) : nullptr;
+    if (!cls || cls->kind != NodeKind::ClassDecl || request_needs_outer_instance(*decl, st)) return;
+    out.id = deep_copy(*id);
+    out.scratch.root = out.id.get();
+    if (!build_mapping(*decl, *out.id, out.mapping, out.packs, st)) return;
+    std::vector<NodePtr> replaced;
+    if (fold_default_filled_nttp_args(*decl, *out.id, st, registry.root_ast(), replaced)) {
+        out.mapping.clear();
+        out.packs.clear();
+        if (!build_mapping(*decl, *out.id, out.mapping, out.packs, st)) return;
+    }
+    if (!request_key_is_dependent(out.mapping, out.packs)) out.decl = decl;
+}
+}  // namespace
+
 const Declaration* class_instance_for_layout(const Node& template_id, SymbolTable& st) {
     // A size that needs a larger class of the same template, and so on.
     constexpr int kMaxNested = 64;
     if (!g_layout_registry || g_layout_instances_deep >= kMaxNested) return nullptr;
-    const Node* id = &template_id;
-    if (id->kind == NodeKind::QualifiedName && !id->children.empty()) id = id->children.back().get();
-    if (!id || id->kind != NodeKind::TemplateId || id->children.size() < 2 || !id->children[0]
-        || !id->children[1] || !args_are_concrete(*id)) return nullptr;
-    const Declaration* primary = class_template_primary(*id->children[0]);
-    const Node* decl = primary ? primary->template_decl_node : nullptr;
-    const Node* cls = decl ? template_wrapped_decl(*decl) : nullptr;
-    if (!cls || cls->kind != NodeKind::ClassDecl || request_needs_outer_instance(*decl, st))
-        return nullptr;
-    NodePtr copy = deep_copy(*id);
-    DefaultFillScratch scratch{copy.get()};
-    SubstitutionMap mapping;
-    SubstitutionPackMap packs;
-    if (!build_mapping(*decl, *copy, mapping, packs, st)) return nullptr;
-    std::vector<NodePtr> replaced;
-    if (fold_default_filled_nttp_args(*decl, *copy, st, g_layout_registry->root_ast(),
-                                      replaced)) {
-        mapping.clear();
-        packs.clear();
-        if (!build_mapping(*decl, *copy, mapping, packs, st)) return nullptr;
-    }
-    if (request_key_is_dependent(mapping, packs)) return nullptr;
+    RequestedClass asked;
+    read_requested_class(template_id, st, *g_layout_registry, asked);
+    if (!asked.decl) return nullptr;
     struct Deeper {
         Deeper() { ++g_layout_instances_deep; }
         ~Deeper() { --g_layout_instances_deep; }
     } deeper;
-    return instantiate_on_demand(*decl, mapping, packs, st, *g_layout_registry,
+    return instantiate_on_demand(*asked.decl, asked.mapping, asked.packs, st, *g_layout_registry,
                                  *g_layout_diagnostics, g_layout_instances_deep);
+}
+
+const Declaration* class_instance_with_default_values(const Node& template_id, SymbolTable& st,
+                                                      const InstanceRegistry& registry) {
+    // The value of a default can ask for the class whose argument it is.
+    constexpr int kMaxNested = 4;
+    static thread_local int deep = 0;
+    if (deep >= kMaxNested || template_id.kind != NodeKind::TemplateId || template_id.children.size() < 2
+        || !template_id.children[0] || !template_id.children[1]) return nullptr;
+    const Declaration* const primary = class_template_primary(*template_id.children[0]);
+    const Node* const params = primary && primary->template_decl_node && !primary->template_decl_node->children.empty()
+        ? primary->template_decl_node->children[0].get() : nullptr;
+    bool computed = false;
+    for (std::size_t i = template_id.children[1]->children.size(); params && i < params->children.size(); ++i) {
+        const Node* const p = params->children[i].get();
+        const Node* const value = p && p->kind == NodeKind::TemplateNonTypeParam ? ast_helpers::template_param_default(*p) : nullptr;
+        computed |= value && holds_template_id(*value);
+    }
+    if (!computed) return nullptr;
+    struct Deeper {
+        Deeper() { ++deep; }
+        ~Deeper() { --deep; }
+    } deeper;
+    RequestedClass asked;
+    read_requested_class(template_id, st, registry, asked);
+    return asked.decl ? find_existing_instance(*asked.decl, asked.mapping, asked.packs, nullptr, st, registry) : nullptr;
 }
 
 Declaration* instantiate_on_demand(const Node& template_decl,
