@@ -2838,6 +2838,8 @@ void Lowerer::substitute_constexpr_locals_impl(
             && c->kind == NodeKind::NameRef && global_var_map_.count(c->resolved_decl)) {
             continue;
         }
+        // `n::f`: a part of the name, no expression of its own.
+        if (cond.kind == NodeKind::QualifiedName && c->kind == NodeKind::NameRef) continue;
         substitute_constexpr_locals_impl(*c, in_progress);
     }
     if (cond.kind != NodeKind::NameRef) return;

@@ -1,0 +1,40 @@
+// [dcl.pre]/10: the condition of a static_assert in a function may name `n::f`, an object with an initializer.
+// The name was replaced by the initializer, `n::F{}`, and the call counted as invalid.
+template <class T> struct V { T v; constexpr T get() const { return v; } };
+struct F {
+    template <class T> constexpr V<T> operator()(T t) const { return V<T>{t}; }
+};
+struct Sum { constexpr int operator()(int a, int b) const { return a + b; } };
+namespace n {
+inline constexpr F f{};
+inline constexpr F g;
+inline constexpr F h = F{};
+inline namespace c { inline constexpr Sum sum{}; }
+constexpr int three = 3;
+struct S { static constexpr int four = 4; static constexpr Sum add{}; };
+}
+namespace m = n;
+template <class T> concept HasGet = requires(T t) { t.get(); };
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+template <class T> int in_template() {
+    static_assert(HasGet<decltype(n::f(T()))>);
+    static_assert(same<decltype(n::h(T()).get()), T>);
+    static_assert(n::f(T(5)).get() == 5);
+    return 1;
+}
+
+int main() {
+    static_assert(HasGet<decltype(n::f(0L))>);
+    static_assert(HasGet<decltype(n::g(0L))>);
+    static_assert(HasGet<decltype(m::h(0L))>);
+    static_assert(same<decltype(n::f('a').get()), char>);
+    static_assert(!HasGet<decltype(n::sum(1, 2))>);
+    static_assert(n::sum(1, 2) == n::three);
+    static_assert(m::c::sum(n::three, 1) == n::S::four);
+    static_assert(n::S::add(n::S::four, 1) == 5);
+    static_assert(n::f(n::three).get() == 3);
+    if (in_template<int>() + in_template<char>() != 2) return 50;
+    return 42;
+}
