@@ -1862,6 +1862,7 @@ int Compiler::run_pipeline(Stage stop) {
             // round's resolve + auto passes deduce their returns.
             semantics::drain_var_template_objects(*root, st);   // #2791
             timed(("sweep_declared_type_object_calls#chain" + suffix).c_str(), [&] {
+                const DecltypeAnswersKept one_question;
                 sweep_declared_type_object_calls(st, *root, registry, decl_type_sweep);
             });
             timed(("drain_object_call_requests#chain" + suffix).c_str(), [&] {
@@ -1873,12 +1874,14 @@ int Compiler::run_pipeline(Stage stop) {
                 class_deduced = semantics::apply_ctad_with_instances(st, *root, registry);
             });
             timed(("instantiate_all#chain" + suffix).c_str(), [&] {
+                const DecltypeAnswersKept one_question;
                 inst_created += instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
             });
             if (dbg_chain)
                 std::fprintf(stderr, "[DBG-CHAIN] round=%d inst_created=%d\n",
                              chain_round + 1, inst_created);
             timed(("mark_dependent_names#chain" + suffix).c_str(), [&] {
+                const DecltypeAnswersKept one_question;
                 mark_dependent_names_with_instances(st, *root, registry);
             });
             bool arguments_decided = false;   // the next round makes the classes they are for
@@ -1886,6 +1889,7 @@ int Compiler::run_pipeline(Stage stop) {
                 refold_waiting_instances(st, registry, diagnostics_, &arguments_decided);
             });
             timed(("fold_intrinsics#chain" + suffix).c_str(), [&] {
+                const DecltypeAnswersKept one_question;
                 semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_);
             });
             // #772 — an instance born in THIS round still carries both
@@ -1900,6 +1904,7 @@ int Compiler::run_pipeline(Stage stop) {
             });
             bool ro_progress = false;
             timed(("resolve_overloads#chain3" + suffix).c_str(), [&] {
+                const DecltypeAnswersKept one_question;
                 // The round that may be the last one asks everything again.
                 const bool may_end = registry.entries().size() == entries_before && !class_deduced;
                 ro_progress = resolve_overloads(st, registry, diagnostics_, *root,

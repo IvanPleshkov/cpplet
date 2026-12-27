@@ -3367,8 +3367,8 @@ void append_decltype_contexts(const Node& n, std::string& out) {
         if (c) append_decltype_contexts(*c, out);
 }
 
-// CPPLET_DBG_FOLD_MAPS: is the type kept for `qname` the one that it names now?
-void check_reduced_member_name(const Node& qname, const Node& kept, SymbolTable& st) {
+// CPPLET_DBG_FOLD_MAPS: is the type kept for a name, or a `decltype`, the one that it stands for now?
+template<class Read> void check_kept_type(const Node& kept, Read read) {
     static bool checking = false;   // the second reading takes the kept answers inside it as they are
     if (checking) return;
     struct Checking {
@@ -3376,14 +3376,14 @@ void check_reduced_member_name(const Node& qname, const Node& kept, SymbolTable&
         ~Checking() { checking = false; }
     } once;
     const long cuts = cut_evaluation_count(), waits = class_requests_waited_for(), guesses = undecided_alias_pick_count();
-    const NodePtr now = read_qname_member(qname, st);
+    const NodePtr now = read();
     // Inside another question the same one can end without an answer: that says nothing against the kept one.
     if (cuts != cut_evaluation_count() || waits != class_requests_waited_for() || guesses != undecided_alias_pick_count()) return;
     std::string was, is;
     semantics::append_structural_key(kept, was);
     if (now) semantics::append_structural_key(*now, is);
     if (was == is) return;
-    std::fprintf(stderr, "cpplet: CPPLET_DBG_FOLD_MAPS: the type kept for a member name is stale:\n  was %s\n  is  %s\n",
+    std::fprintf(stderr, "cpplet: CPPLET_DBG_FOLD_MAPS: the type kept for a name is stale:\n  was %s\n  is  %s\n",
                  was.c_str(), is.c_str());
     std::abort();
 }
@@ -3412,7 +3412,7 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
         if (const auto known = st.reduced_member_names.find(key); known != st.reduced_member_names.end()
             && (!known->second.question || known->second.question == DecltypeAnswersKept::question())) {
             const auto& kept = known->second;
-            if (!kept.question && semantics::fold_maps_checked()) check_reduced_member_name(qname, *kept.type, st);
+            if (!kept.question && semantics::fold_maps_checked()) check_kept_type(*kept.type, [&] { return read_qname_member(qname, st); });
             if (kept.waits) note_class_request_waited_for();
             if (kept.guesses) note_undecided_alias_pick();
             return kept.type ? deep_copy(*kept.type) : nullptr;
@@ -9915,11 +9915,7 @@ bool spells_placeholder(const Node& t) {
 // key from its instances. Anything `infer_type` can't answer, or
 // answers with a placeholder or an unspellable shape, falls back to
 // the previous behaviour.
-NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st,
-                                const Scope* scope) {
-    if (a.kind != NodeKind::DecltypeExpr) return nullptr;
-    if (a.children.empty() || !a.children[0]) return nullptr;
-    if (has_dependent(a)) return nullptr;
+static NodePtr decltype_arg_now(const Node& a, SymbolTable& st, const Scope* scope) {
     // #1203 — ONE authority for "what type does this `decltype`
     // denote" (deduce.cpp, `infer_decltype_type`), shared with the IR
     // type lowerer. The private copy this replaced typed only a BARE
@@ -9953,6 +9949,40 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st,
     std::string probe;
     if (!canonical::spell(*ty, probe, st.target_info()) || probe.empty()) return nullptr;
     return ty;
+}
+
+NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st,
+                                const Scope* scope) {
+    if (a.kind != NodeKind::DecltypeExpr) return nullptr;
+    if (a.children.empty() || !a.children[0]) return nullptr;
+    if (has_dependent(a)) return nullptr;
+    // A key is spelled from the types of all its arguments, and a member of a view names `iterator_t<V>`, a
+    // `decltype`, many times: 4 types were asked for 23000 times. As for the names of members (`try_reduce_qname_member`),
+    // a type found stays the type until another instance is known.
+    const InstanceRegistry* const registry = st.instance_registry();
+    std::string key;
+    if (registry) {
+        if (st.reduced_member_names_instances != registry->entries().size()) {
+            st.reduced_member_names.clear();
+            st.reduced_member_names_instances = registry->entries().size();
+        }
+        key = "decltype" + std::to_string(a.tu_index) + ':' + std::to_string(reinterpret_cast<std::uintptr_t>(scope)) + ':'
+            + std::to_string(reinterpret_cast<std::uintptr_t>(current_substitution_scope()));
+        append_decltype_contexts(a, key);
+        semantics::append_structural_key(a, key);
+        if (const auto known = st.reduced_member_names.find(key); known != st.reduced_member_names.end()) {
+            if (semantics::fold_maps_checked()) check_kept_type(*known->second.type, [&] { return decltype_arg_now(a, st, scope); });
+            return deep_copy(*known->second.type);
+        }
+    }
+    const long cuts = cut_evaluation_count(), waits = class_requests_waited_for();
+    const long guesses = undecided_alias_pick_count();
+    NodePtr type = decltype_arg_now(a, st, scope);
+    if (type && !key.empty() && cuts == cut_evaluation_count() && waits == class_requests_waited_for()
+        && guesses == undecided_alias_pick_count() && st.reduced_member_names_instances == registry->entries().size()
+        && tree_is_fully_reduced(*type, &st) && !holds_pending_ctad_name(*type))
+        st.reduced_member_names[std::move(key)] = {deep_copy(*type)};
+    return type;
 }
 
 // Each `decltype` in `n` becomes the type it denotes, where that is known.
