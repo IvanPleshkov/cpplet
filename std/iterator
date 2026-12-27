@@ -437,7 +437,7 @@ struct __advance_fn {
         if constexpr (requires { it += n; }) it += n;
         else {
             while (n > 0) { ++it; --n; }
-            while (n < 0) { --it; ++n; }
+            if constexpr (requires { --it; }) while (n < 0) { --it; ++n; }
         }
     }
     template<class I, class S> requires (!is_integral_v<S>)
