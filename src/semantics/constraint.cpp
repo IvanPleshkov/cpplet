@@ -31,6 +31,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -957,7 +958,8 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
             key += std::to_string(reinterpret_cast<std::uintptr_t>(p)) + ':';
         append_mapping_key(mapping_a, packs_a, key);
         append_mapping_key(mapping_b, packs_b, key);
-        if (const auto known = st.constraint_orders.find(key); known != st.constraint_orders.end()) return known->second;
+        if (const auto known = st.constraint_orders.find(key); known != st.constraint_orders.end()
+            && (!known->second.question || known->second.question == DecltypeAnswersKept::question())) return known->second.more;
     }
     const long cuts = g_cut_evaluations, undecided = undecided_alias_pick_count();
     NormalForm a_dnf = normalize_associated(constraint_a, mapping_a, packs_a,
@@ -971,9 +973,10 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
     const bool a_subsumes_b = p_subsumes_q(a_dnf, b_cnf);
     const bool b_subsumes_a = p_subsumes_q(b_dnf, a_cnf);
     const bool more = a_subsumes_b && !b_subsumes_a;
-    if (registry && cuts == g_cut_evaluations && undecided == undecided_alias_pick_count()
-        && st.constraint_orders_instances == known_so_far())
-        st.constraint_orders.emplace(std::move(key), more);
+    // An order that an undecided alias had a part in stands for the rest of the question (deduce.h) alone.
+    const bool open = cuts != g_cut_evaluations || undecided != undecided_alias_pick_count();
+    if (registry && (!open || DecltypeAnswersKept::question()) && st.constraint_orders_instances == known_so_far())
+        st.constraint_orders[std::move(key)] = {more, open ? DecltypeAnswersKept::question() : 0};
     return more;
 }
 
@@ -1183,9 +1186,17 @@ ConstraintResult kept_satisfaction(const std::string& key, const Node& atom, con
         if (a.nameless) note_nameless_request();
         return {a.satisfied, a.satisfied ? nullptr : &atom, a.undecided};
     }
+    // A satisfaction that depends on itself has no value. Asked again and again through four expressions
+    // of one requirement, down to the limit of `eval_concept_id`, it never came to an end.
+    static thread_local std::unordered_set<std::string> being_asked;
+    if (!being_asked.insert(key).second) {
+        note_cut_evaluation();
+        return {true, nullptr, true};
+    }
     const long cuts = g_cut_evaluations, undecided = undecided_alias_pick_count(), nameless = nameless_requests(),
         waits = class_requests_waited_for();
     ConstraintResult result = evaluate();
+    being_asked.erase(key);
     // Nothing is known about `decltype(f().begin())` before the call has a type.
     if (!result.satisfied && !result.undecided && names_type_not_known_yet(mapping, packs, st, scope)) result.undecided = true;
     if (!result.undecided && cuts == g_cut_evaluations && undecided == undecided_alias_pick_count()

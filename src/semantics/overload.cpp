@@ -11228,6 +11228,8 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
                       const ObjectArg* object = nullptr,
                       bool report_equal_sequences = false,
                       bool namespace_ambiguity_only = false) {
+    // One question for all the candidates: `iter_difference_t<I>` stands in the signature of each `operator-` of std.
+    const DecltypeAnswersKept one_question;
     PickResult none;
     if (all_functions.empty()) return none;
     std::vector<const Declaration*> functions = all_functions;
