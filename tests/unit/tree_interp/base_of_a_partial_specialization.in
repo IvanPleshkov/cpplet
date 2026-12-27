@@ -1,0 +1,57 @@
+// The acyclic visitor: a class derives from `Visits<Circle, Rect>`, a partial specialization,
+// and that from `VisitorBase`. A closure and an object with `operator()` take it as a `VisitorBase&`.
+struct VisitorBase {
+    virtual ~VisitorBase() = default;
+    int seen = 0;
+};
+template <typename... Ts> struct Visits;
+template <typename T>
+struct Visits<T> : virtual VisitorBase { virtual int visit(T&) = 0; };
+template <typename T, typename U, typename... Rest>
+struct Visits<T, U, Rest...> : Visits<T>, Visits<U, Rest...> {
+    using Visits<T>::visit;
+    using Visits<U, Rest...>::visit;
+};
+struct Circle { int r = 2; };
+struct Rect { int w = 3; };
+struct Square {};
+
+struct Area final : Visits<Circle, Rect> {
+    int visit(Circle& c) override { return ++seen, c.r; }
+    int visit(Rect& r) override { return ++seen, r.w; }
+};
+struct Other : Visits<Square> {
+    int visit(Square&) override { return 7; }
+};
+struct Unrelated {};
+
+struct Out {
+    int sum = 0;
+    Out& operator<<(int k) { sum += k; return *this; }
+    Out& operator<<(const char*) { return *this; }
+};
+struct Runner {
+    int operator()(VisitorBase& v) const {
+        Circle c;
+        Rect r;
+        int n = 0;
+        if (auto* p = dynamic_cast<Visits<Circle>*>(&v)) n += p->visit(c);
+        if (auto* p = dynamic_cast<Visits<Rect>*>(&v)) n += p->visit(r);
+        return n;
+    }
+    int operator()(const Unrelated&) const { return 100; }
+};
+
+int main() {
+    Area area;
+    Other other;
+    Out out;
+    const auto run = [&](VisitorBase& v) { return Runner{}(v); };
+    out << run(area) << " " << run(other);
+    if (out.sum != 5) return 50;
+    out << Runner{}(area) << " " << Runner{}(Unrelated{});
+    if (out.sum != 110) return 51;
+    auto count = run(area);
+    if (count != 5 || area.seen != 6) return 52;
+    return 42;
+}

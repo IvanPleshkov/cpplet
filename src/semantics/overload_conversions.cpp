@@ -1451,7 +1451,10 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // [over.ics.rank]/3.2.6 (#1442): `g(B&)` and `g(const B&)` are
         // both derived-to-base for a non-const `D`, and without it they
         // tie and declaration order picks.
-        if (da && dp && is_derived_from(da, dp)) {
+        // (`Declaration::bases` has the primary template for `Visits<T>`: what
+        // only its specialization derives from, `class_derives` finds.)
+        if (da && dp && (is_derived_from(da, dp)
+                         || (!da->bases.empty() && class_derives(da, dp, st)))) {
             return kRankConversion + cv_tick_for_referent(arg_type,
                                                            param_type);
         }
@@ -1486,7 +1489,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                     return arg_has_const == param_has_const ? kRankExact
                                                             : kRankCvAdjust;
                 }
-                if (is_derived_from(ca, cp))
+                if (is_derived_from(ca, cp) || (!ca->bases.empty() && class_derives(ca, cp, st)))
                     return kRankConversion + cv_tick_for_referent(arg_type,
                                                                    param_type);
             }
