@@ -347,6 +347,26 @@ static std::vector<const Declaration*> explicit_object_operators(const Node& obj
 
 }  // namespace
 
+// Has the class template `cls`, or a base of it, a base that only an instance names:
+// `struct W : T`, `struct N : Skill<N<Skill>>` with a template template parameter?
+static bool has_base_named_by_parameter(const Declaration& cls, int depth = 0) {
+    const Node* def = cls.ast_node;
+    if (def && def->kind == NodeKind::TemplateDecl) def = def->children.empty() ? nullptr : def->children.back().get();
+    if (!def || def->kind != NodeKind::ClassDecl) return false;
+    const auto named_by_parameter = [](const Node& n, auto&& self) -> bool {
+        if (n.kind == NodeKind::NameRef) return n.is_dependent;
+        if (n.kind == NodeKind::TemplateId) return !n.children.empty() && n.children[0] && self(*n.children[0], self);
+        return (n.kind == NodeKind::BaseSpec || n.kind == NodeKind::PackExpansion || n.kind == NodeKind::BaseSpecList)
+            && std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && self(*c, self); });
+    };
+    return std::any_of(def->children.begin(), def->children.end(), [&](const NodePtr& c) {
+        return c && (c->kind == NodeKind::BaseSpec || c->kind == NodeKind::BaseSpecList)
+            && named_by_parameter(*c, named_by_parameter);
+    }) || (depth < 16 && std::any_of(cls.bases.begin(), cls.bases.end(), [&](const Declaration* b) {
+        return b && has_base_named_by_parameter(*b, depth + 1);
+    }));
+}
+
 const Declaration* try_member_operator(SymbolTable& st,
                                         const std::vector<const Node*>& args,
                                         const Scope* scope,
@@ -798,12 +818,15 @@ const Declaration* try_member_operator(SymbolTable& st,
     // handles, and re-ranking it here would change long-settled
     // picks (shared_ptr's copy-/move-assign pair among them).
     // CB-107 / #108.
-    if (member_fns.empty() && tid_inst && tid_inst != class_d) {
+    // The members of a base that the primary cannot name are no less than
+    // its own: the walk from the primary did not see them.
+    const Declaration* const instance = tid_inst ? tid_inst : registry_inst;
+    if (member_fns.empty() && instance && instance != class_d) {
         std::vector<const Declaration*> from_inst;
-        collect_member_fns(tid_inst, from_inst);
-        for (const Declaration* d : from_inst) {
-            if (d->is_template) { member_fns = std::move(from_inst); break; }
-        }
+        collect_member_fns(instance, from_inst);
+        if ((tid_inst && std::any_of(from_inst.begin(), from_inst.end(), [](const Declaration* d) { return d->is_template; }))
+            || (name != "operator=" && has_base_named_by_parameter(*class_d)))
+            member_fns = std::move(from_inst);
     }
     if (member_fns.empty()) return nullptr;
     std::vector<const Node*> explicit_args(args.begin() + 1, args.end());

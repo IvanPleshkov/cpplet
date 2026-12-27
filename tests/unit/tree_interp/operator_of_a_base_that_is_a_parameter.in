@@ -1,0 +1,56 @@
+// The operator is a member of a base that only an instance of the class
+// names: `struct Wrap : T`, `struct Named : Skill<Named<...>>...` with
+// template template parameters.
+struct Amount {
+    int v = 0;
+    int operator+(int k) const { return v + k; }
+    int operator-() const { return -v; }
+    Amount& operator+=(int k) { v += k; return *this; }
+    int operator[](int i) const { return v * i; }
+    int operator()(int x) const { return x + v; }
+    bool operator<(const Amount& o) const { return v < o.v; }
+};
+template <typename T> struct Wrap : T { int tag = 1; };
+template <typename T> struct Twice : Wrap<T> {};
+
+template <typename T, template <typename> class Skill> struct Crtp {
+    constexpr const T& self() const { return static_cast<const T&>(*this); }
+    constexpr T& self() { return static_cast<T&>(*this); }
+};
+template <typename T> struct Addable : Crtp<T, Addable> {
+    constexpr T operator+(const T& o) const { return T(this->self().get() + o.get()); }
+    constexpr T& operator+=(const T& o) { this->self().get() += o.get(); return this->self(); }
+};
+template <typename T> struct Negatable : Crtp<T, Negatable> {
+    constexpr T operator-() const { return T(-this->self().get()); }
+};
+template <typename V, typename Tag, template <typename> class... Skills>
+class Named : public Skills<Named<V, Tag, Skills...>>... {
+    V v_;
+public:
+    constexpr explicit Named(V v) : v_(v) {}
+    constexpr V& get() { return v_; }
+    constexpr const V& get() const { return v_; }
+};
+using Cents = Named<long, struct CentsTag, Addable, Negatable>;
+static_assert((Cents(5) + Cents(6)).get() == 11 && (-Cents(1)).get() == -1);
+template <typename A, typename B> concept CanAdd = requires(A a, B b) { a + b; };
+using Plain = Named<int, struct PlainTag>;
+static_assert(CanAdd<Cents, Cents> && !CanAdd<Cents, long> && !CanAdd<Plain, Plain>);
+
+template <typename T> int sum(const T& a, int k) { return a + k; }
+
+int main() {
+    Wrap<Amount> w;
+    w += 20;
+    if (w.v != 20 || w + 2 != 22 || -w != -20 || w[3] != 60 || w(1) != 21) return 50;
+    Twice<Amount> t;
+    t += 1;
+    if (t + 1 != 2 || sum(t, 4) != 5 || sum(w, 1) != 21) return 51;
+    auto s = w + t[5];
+    if (s != 25 || !(t < w)) return 52;
+    Cents c(40);
+    c += Cents(1);
+    const Cents d = c + Cents(1);
+    return (-(-d)).get() == 42 ? 42 : 53;
+}
