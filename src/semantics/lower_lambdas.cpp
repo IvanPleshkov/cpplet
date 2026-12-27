@@ -1516,6 +1516,54 @@ private:
 
 }  // namespace
 
+// `freeze<[] { return 5; }>()`: an argument of a function template is identified by its value, and the
+// value of a closure expression has no spelling. The closure gets a constant of its own,
+// `constexpr __lambda_0 __lambda_0_value{};` beside its class, and the argument names it, as in
+// `constexpr auto f = [] { return 5; }; freeze<f>()`. (In a template the closure is made again for each
+// specialization.) `named`: the closures that need such a constant, with a place in the source.
+static void name_closure_arguments(Node& n, SymbolTable& st, std::vector<std::pair<std::string_view, NodePtr>>& named) {
+    if (n.kind == NodeKind::TemplateDecl) return;
+    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]) {
+        Node* callee = n.children[0].get();
+        if (callee->kind == NodeKind::MemberAccess && callee->children.size() == 2 && callee->children[1])
+            callee = callee->children[1].get();
+        if (callee->kind == NodeKind::TemplateId && callee->children.size() == 2 && callee->children[1]
+            && callee->children[1]->kind == NodeKind::TemplateArgList) {
+            for (NodePtr& arg : callee->children[1]->children) {
+                if (!arg || arg->kind != NodeKind::LambdaExpr || arg->text.empty() || arg->children.empty()
+                    || !arg->children[0] || arg->children[0]->kind != NodeKind::CaptureList
+                    || !arg->children[0]->children.empty()) continue;
+                const std::string_view closure = arg->text;
+                NodePtr name = make_name_ref(st.intern(std::string(closure) + "_value"), *arg);
+                auto made = std::make_unique<Node>();
+                made->kind = NodeKind::DeclModifierList;
+                auto keyword = std::make_unique<Node>();
+                keyword->kind = NodeKind::TokenKw;
+                keyword->keyword_id = KeywordId::Constexpr;
+                auto var = std::make_unique<Node>();
+                var->kind = NodeKind::VarDecl;
+                auto init = std::make_unique<Node>();
+                init->kind = NodeKind::InitList;
+                for (Node* m : {made.get(), keyword.get(), var.get(), init.get()}) {
+                    m->start_loc = arg->start_loc;
+                    m->end_loc = arg->end_loc;
+                    m->tu_index = arg->tu_index;
+                    m->tu_order = arg->tu_order;
+                }
+                var->children.push_back(make_name_ref(closure, *arg));
+                var->children.push_back(make_name_ref(name->text, *arg));
+                var->children.push_back(std::move(init));
+                made->children.push_back(std::move(keyword));
+                made->children.push_back(std::move(var));
+                named.emplace_back(closure, std::move(made));
+                arg = std::move(name);
+            }
+        }
+    }
+    for (const NodePtr& c : n.children)
+        if (c) name_closure_arguments(*c, st, named);
+}
+
 void lower_lambdas(SymbolTable& st, Node& root) {
     TemplatedInitialiserLambdas(st).run(root);
     int next_id = 0;
@@ -1547,6 +1595,16 @@ void lower_lambdas(SymbolTable& st, Node& root) {
     // from the closure body. (Order within a prefix doesn't matter —
     // the closures are independent types.)
     if (synth_classes.empty()) return;
+    std::vector<std::pair<std::string_view, NodePtr>> named;
+    name_closure_arguments(root, st, named);
+    // Its constant stands after the class of the closure.
+    const auto park = [&](Node& where, NodePtr closure) {
+        const std::string_view name = closure->children.empty() || !closure->children[0]
+            ? std::string_view() : closure->children[0]->text;
+        for (auto& [of, constant] : named)
+            if (constant && of == name) where.children.insert(where.children.begin(), std::move(constant));
+        where.children.insert(where.children.begin(), std::move(closure));
+    };
     // Iterate in REVERSE: each closure is inserted at the FRONT of
     // its target, so reverse iteration reconstructs the collection
     // order — the nested-default-capture expansion pass relies on
@@ -1555,7 +1613,7 @@ void lower_lambdas(SymbolTable& st, Node& root) {
          ++it) {
         auto& [ns, cd] = *it;
         if (!ns) {
-            root.children.insert(root.children.begin(), std::move(cd));
+            park(root, std::move(cd));
             continue;
         }
         // NamespaceDecl wraps its declarations in a NamespaceBody
@@ -1570,10 +1628,10 @@ void lower_lambdas(SymbolTable& st, Node& root) {
             }
         }
         if (!body) {
-            root.children.insert(root.children.begin(), std::move(cd));
+            park(root, std::move(cd));
             continue;
         }
-        body->children.insert(body->children.begin(), std::move(cd));
+        park(*body, std::move(cd));
     }
 }
 
