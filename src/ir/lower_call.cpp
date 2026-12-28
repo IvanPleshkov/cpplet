@@ -8168,8 +8168,11 @@ IrNodePtr Lowerer::build_brace_list_for_param(const Node& list,
         // it is NOT field 0's value. Leave that shape to
         // the generic path below, which lowers the lone
         // element and copies it.
+        // `f({{x}})`: the inner list is no object of the class, it initialises
+        // the parameter of its copy or move constructor (/3.7).
         bool copy_init_single = false;
-        if (list.children.size() == 1 && list.children[0]) {
+        if (list.children.size() == 1 && list.children[0]
+            && list.children[0]->kind != NodeKind::InitList) {
             FullExprFrame dropped(*this, FrameKind::Speculative);
             const IrNodePtr probe = lower_expr(*list.children[0]);
             TypePtr t = probe ? probe->type : nullptr;

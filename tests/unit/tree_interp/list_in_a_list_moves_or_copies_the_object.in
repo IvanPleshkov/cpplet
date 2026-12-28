@@ -1,0 +1,119 @@
+// `f({{static_cast<M&&>(x)}})` calls the move constructor, for a class that has no copy constructor too (#3400).
+// `r({{x}})` with `int r(const C&)` makes a copy: the inner list initializes the parameter of its constructor
+// ([dcl.init.list]/3.7, 3.9). The reference was bound to `x` itself.
+
+namespace p0 {
+struct M { int v; M(int x) : v(x) {} M(M&& o) : v(o.v + 1) { o.v = 0; } }; int f(M m) { return m.v; }
+int run() { M x(41); return f({{static_cast<M&&>(x)}}); }
+}
+
+namespace p1 {
+struct M { int v; M(int x) : v(x) {} M(M&& o) : v(o.v + 1) { o.v = 0; } }; int f(M m) { return m.v; }
+int run() { M x(41); M y{{static_cast<M&&>(x)}}; return y.v; }
+}
+
+namespace p2 {
+struct M { int v; M(int x) : v(x) {} M(M&& o) : v(o.v + 1) { o.v = 0; } }; int f(M m) { return m.v; }
+int run() { M x(41); M y = {{static_cast<M&&>(x)}}; return y.v; }
+}
+
+namespace p3 {
+struct M { int v; M(int x) : v(x) {} M(M&& o) : v(o.v + 1) { o.v = 0; } }; int f(M m) { return m.v; }
+M g(M& x) { return {{static_cast<M&&>(x)}}; }
+int run() { M x(41); return g(x).v; }
+}
+
+namespace p4 {
+struct M { int v; M(int x) : v(x) {} M(M&& o) : v(o.v + 1) { o.v = 0; } }; int f(M m) { return m.v; }
+int run() { return f({{42}}); }
+}
+
+namespace p5 {
+struct M { int v; M(int x) : v(x) {} M(M&& o) : v(o.v + 1) { o.v = 0; } }; int f(M m) { return m.v; }
+int run() { M x(41); return f({static_cast<M&&>(x)}); }
+}
+
+namespace p6 {
+struct M { int v; M(int x) : v(x) {} M(M&& o) : v(o.v + 1) { o.v = 0; } }; int f(M m) { return m.v; }
+int run() { return f({{M(42)}}) >= 42 ? 42 : 50; }
+}
+
+namespace p7 {
+struct C { int v; C(int x) : v(x) {} C(const C& o) : v(o.v + 1) {} C(C&& o) : v(o.v + 2) {} }; int f(C c) { return c.v; } int r(const C& c) { return c.v; } int rr(C&& c) { return c.v; }
+int run() {
+  C x(40);
+  if (f({{x}}) != 41) return 50;
+  if (f({{static_cast<C&&>(x)}}) != 42) return 51;
+  if (f(C({x})) != 41) return 52;
+  if (r({{x}}) != 41) return 53;
+  if (rr({{x}}) != 41) return 54;
+  C* p = new C{{x}}; if (p->v != 41) return 55; delete p;
+  struct H { C c; }; H h{{{x}}}; if (h.c.v != 41) return 56;
+  H k{{x}}; if (k.c.v != 41) return 57;
+  C a[2] = {{{x}}, {x}}; if (a[0].v != 41 || a[1].v != 41) return 58;
+  return 42;
+}
+}
+
+namespace p8 {
+struct M { int v; M(int x) : v(x) {} M(M&&) = default; }; struct W { int k = 0; int take(M m) { return m.v; } };
+M g(M& x) { return {{static_cast<M&&>(x)}}; }
+int run() {
+  M x(42); W w;
+  if (w.take({{static_cast<M&&>(x)}}) != 42) return 51;
+  auto l = [](M m) { return m.v; }; if (l({{static_cast<M&&>(x)}}) != 42) return 52;
+  M y{{static_cast<M&&>(x)}}; if (y.v != 42) return 53;
+  M z = {{static_cast<M&&>(x)}}; if (z.v != 42) return 54;
+  if (g(x).v != 42) return 55;
+  struct H { M m; }; H h{{{static_cast<M&&>(x)}}}; if (h.m.v != 42) return 56;
+  M* p = new M{{static_cast<M&&>(x)}}; if (p->v != 42) return 57; delete p;
+  return 42;
+}
+}
+
+namespace p9 {
+struct M { int v; M(int x) : v(x) {} M(M&&) = default; }; int f(M m) { return m.v; }
+int run() { M x(42); return f({{42}}); }
+}
+
+namespace p10 {
+struct M { int v; M(int x) : v(x) {} M(M&&) = default; }; int f(M m) { return m.v; }
+int run() { M x(42); return f({static_cast<M&&>(x)}); }
+}
+
+namespace p11 {
+struct M { int v; M(int x) : v(x) {} M(M&&) = default; M(const M&) = default; }; int f(M m) { return m.v; } int r(const M& m) { return m.v; }
+int run() { M x(42); return f({{x}}) == 42 && r({{x}}) == 42 ? 42 : 50; }
+}
+
+namespace p12 {
+struct M { int v; M(int x) : v(x) {} M(M&&) = default; }; int f(const M& m) { return m.v; } int g(M&& m) { return m.v; }
+int run() { M x(42); return f({{static_cast<M&&>(x)}}) == 42 && g({{static_cast<M&&>(x)}}) == 42 ? 42 : 50; }
+}
+
+namespace p13 {
+struct M { int v; M(int x) : v(x) {} M(M&&) = default; };
+int f(M m) { return m.v; } M g(M& x) { return {static_cast<M&&>(x)}; } M h(M& x) { return {{static_cast<M&&>(x)}}; }
+struct W { int s; W(M m) : s(m.v) {} int take(M m) { return m.v; } };
+int run() { M x(42); auto l = [](M m) { return m.v; }; int (*fp)(M) = f; W w({static_cast<M&&>(x)});
+  if (f({static_cast<M&&>(x)}) != 42 || l({static_cast<M&&>(x)}) != 42 || fp({{static_cast<M&&>(x)}}) != 42) return 50;
+  if (g(x).v != 42 || h(x).v != 42 || w.s != 42 || w.take({static_cast<M&&>(x)}) != 42) return 51; return 42; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    if (p7::run() != 42) return 57;
+    if (p8::run() != 42) return 58;
+    if (p9::run() != 42) return 59;
+    if (p10::run() != 42) return 60;
+    if (p11::run() != 42) return 61;
+    if (p12::run() != 42) return 62;
+    if (p13::run() != 42) return 63;
+    return 42;
+}

@@ -2298,8 +2298,13 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& written,
     // Nor does a coroutine's result (`is_init_assign`).
     if (by_value_class) {
         if (shape != ArgShape::Prvalue && !src.is_init_assign) {
-            Function* pick = pick_copy_or_move_ctor(*raw, target, src,
-                                                    static_cast<int>(shape),
+            // `f({static_cast<M&&>(x)})`, `return {{static_cast<M&&>(x)}};` (#3400): the list has
+            // been read as the value of `x`, but its element says which constructor takes it.
+            const Node& element = lone_element(written, true);
+            const bool xvalue_in_list = shape == ArgShape::AliasImage && &element != &written && !const_source
+                && argument_value_category(element, nullptr, st_, current_scope_) == refbind::Category::XValue;
+            Function* pick = pick_copy_or_move_ctor(*raw, target, xvalue_in_list ? element : src,
+                                                    static_cast<int>(xvalue_in_list ? ArgShape::Glvalue : shape),
                                                     peeled_ref_t, cat,
                                                     copy_init,
                                                     const_xvalue_cat);
