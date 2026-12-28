@@ -1,0 +1,36 @@
+// A defaulted `auto operator<=>` of a class whose member is compared by a free `operator<=>`:
+// [over.match.oper]/3.2, the class's own `operator<=>` does not hide the free one.
+#include <compare>
+#include <concepts>
+struct Version { int major, minor; };
+constexpr std::strong_ordering operator<=>(const Version& a, const Version& b) {
+    if (auto c = a.major <=> b.major; c != 0) return c;
+    return a.minor <=> b.minor;
+}
+constexpr bool operator==(const Version& a, const Version& b) { return a.major == b.major && a.minor == b.minor; }
+struct Weight { double grams; };
+constexpr std::partial_ordering operator<=>(const Weight& a, const Weight& b) { return a.grams <=> b.grams; }
+constexpr bool operator==(const Weight& a, const Weight& b) { return a.grams == b.grams; }
+template <class T> struct Box { T v; };
+template <class T> constexpr auto operator<=>(const Box<T>& a, const Box<T>& b) { return a.v <=> b.v; }
+template <class T> constexpr bool operator==(const Box<T>& a, const Box<T>& b) { return a.v == b.v; }
+
+struct Package { Version version; int build; auto operator<=>(const Package&) const = default; };
+struct Parcel { Box<int> count; Weight weight; auto operator<=>(const Parcel&) const = default; };
+struct Shelf { Box<Package> top; auto operator<=>(const Shelf&) const = default; };
+
+template <class T, class C> concept Ordered = requires(const T& t) { { t <=> t } -> std::same_as<C>; { t < t } -> std::same_as<bool>; };
+template <class T> int compare(const T& a, const T& b) {
+    if constexpr (Ordered<T, std::strong_ordering>) return a < b ? 1 : b < a ? 2 : 3;
+    else if constexpr (Ordered<T, std::partial_ordering>) return a < b ? 4 : b < a ? 5 : 6;
+    else return 7;
+}
+int main() {
+    if (compare(Package{{1, 2}, 3}, Package{{1, 2}, 4}) != 1) return 50;
+    if (compare(Package{{1, 3}, 3}, Package{{1, 2}, 4}) != 2) return 51;
+    if (compare(Package{{1, 2}, 3}, Package{{1, 2}, 3}) != 3) return 52;
+    if (compare(Parcel{{1}, {2.5}}, Parcel{{1}, {2.75}}) != 4) return 53;
+    if (compare(Parcel{{2}, {2.5}}, Parcel{{1}, {2.75}}) != 5) return 54;
+    if (compare(Shelf{{{{1, 2}, 3}}}, Shelf{{{{1, 2}, 4}}}) != 1) return 55;
+    return 42;
+}

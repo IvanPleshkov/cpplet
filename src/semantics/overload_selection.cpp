@@ -451,6 +451,16 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
     return unevaluated_pick_of(pick, st, scope, cc.args_v, require_usable_parameters);
 }
 
+UnevaluatedPick pick_unevaluated_operator(SymbolTable& st, std::string_view name, Scope* scope, const Node& args) {
+    std::vector<const Node*> operands;
+    for (const auto& c : args.children) operands.push_back(c.get());
+    const std::vector<const Declaration*> functions =
+        operator_non_member_candidates(st, operands, scope, name, st.instance_registry());
+    if (functions.empty()) return {};
+    PickProbe probe;
+    return unevaluated_pick_of(pick_best(functions, operands, st, scope, nullptr, nullptr, &probe), st, scope, operands);
+}
+
 namespace overload_internal {
 namespace {
 

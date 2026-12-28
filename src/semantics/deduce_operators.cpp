@@ -527,8 +527,16 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
                 expr, st, scope, registry, /*comparison=*/true);
             // A defaulted friend of a class template instance returns the
             // `decltype` of its members' comparisons.
-            if (ans && ans->kind == NodeKind::DecltypeExpr)
-                ans = infer_decltype_type(*ans, st, scope, registry);
+            // `common_comparison_category_t<decltype(…), …>` of a defaulted one of a plain class too.
+            const auto name_decltypes = [&](auto& self, NodePtr& n) -> void {
+                if (n->kind != NodeKind::DecltypeExpr) {
+                    for (auto& c : n->children)
+                        if (c) self(self, c);
+                } else if (NodePtr type = infer_decltype_type(*n, st, scope, registry)) {
+                    n = std::move(type);
+                }
+            };
+            if (ans) name_decltypes(name_decltypes, ans);
             if (ans && placeholder(*ans)) ans = nullptr;
             if (one_type) return ans;
             // #3037 — operands of two class types (`W<B>` and `W<D>`, two
@@ -683,6 +691,7 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
     // drops them) and ADL over the operands' associated entities. An
     // operand nothing types declines.
     bool non_member = false;
+    bool members_hide = false;   // the class around has an `operator@` of its own
     {
         LookupRequest req;
         req.path.push_back(name);
@@ -696,6 +705,7 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
                 non_member = true;
                 break;
             }
+            members_hide = d != nullptr;
         }
         std::vector<const Node*> args;
         for (const auto& c : expr.children) {
@@ -799,8 +809,9 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
     callee.text = name;
     callee.start_loc = expr.start_loc;
     callee.end_loc = expr.end_loc;
-    UnevaluatedPick up = pick_unevaluated_call(
-        st, callee, const_cast<Scope*>(scope), *free_args);
+    UnevaluatedPick up = members_hide
+        ? pick_unevaluated_operator(st, name, const_cast<Scope*>(scope), *free_args)
+        : pick_unevaluated_call(st, callee, const_cast<Scope*>(scope), *free_args);
     if (up.owned_return) return std::move(up.owned_return);
     return up.return_type ? deep_copy(*up.return_type) : nullptr;
 }

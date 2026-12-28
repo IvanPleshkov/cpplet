@@ -399,6 +399,10 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
                                       Scope* scope,
                                       const Node& args,
                                       bool require_usable_parameters = false);
+// The non-member operator function `name` that an operator expression with the operands
+// `args` calls, asked from a class whose own members of that name hide the others from a
+// call by name ([over.match.oper]/3.2: the lookup ignores all member functions).
+UnevaluatedPick pick_unevaluated_operator(SymbolTable& st, std::string_view name, Scope* scope, const Node& args);
 // The member call `member_access(args)`: `hit` is the class scope's
 // same-name set, ranked as `resolve_member_call` ranks it.
 // `min_candidates` (w118 r4): below it the pick is empty; 1 ranks even a
