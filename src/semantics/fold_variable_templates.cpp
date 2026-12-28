@@ -8586,9 +8586,9 @@ Reading reading_of(const Node& n, std::size_t i, Reading outer, const TargetMaps
         return {outer.object || n.punct_id == PunctuatorId::Amp,
                 n.punct_id == PunctuatorId::LogicalNot || n.punct_id == PunctuatorId::Plus
                     || n.punct_id == PunctuatorId::Minus || n.punct_id == PunctuatorId::Tilde};
-    // `C<int>::p[0]`, `C<int>::p.o`: the list that initializes `p` has no type of its own.
-    case NodeKind::SubscriptExpr: return {i == 0 || operand_of(0), value_slot_fixes_a_type(n, i)};
-    case NodeKind::MemberAccess: return {i == 0 || outer.object, value_slot_fixes_a_type(n, i)};
+    // `C<int>::p[0]`, `C<int>::p.o`: the list that initializes `p` has no type of its own. Not `adjacent<5>(v).empty()`.
+    case NodeKind::SubscriptExpr: return {(i == 0 && may_be_folded(*c)) || operand_of(0), value_slot_fixes_a_type(n, i)};
+    case NodeKind::MemberAccess: return {(i == 0 && may_be_folded(*c)) || outer.object, value_slot_fixes_a_type(n, i)};
     case NodeKind::CastExpr:
     case NodeKind::NamedCast: return {type && takes_object(type), i == 1 && type && names_scalar(type)};
     case NodeKind::CallExpr:

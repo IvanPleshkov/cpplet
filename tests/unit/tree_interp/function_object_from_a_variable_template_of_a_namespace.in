@@ -1,0 +1,39 @@
+// `n::add<5>(v).get()`: the function object is a specialization of a variable template in a namespace, and the call of
+// it stands in front of `.` or `[`. The object got lost, and its first argument was taken for it.
+struct R {
+    int v;
+    constexpr int get() const { return v; }
+    constexpr int operator[](int i) const { return v + i; }
+};
+template <int N> struct Add {
+    int k = N;
+    constexpr R operator()(int& r) const { return R{r + k}; }
+};
+template <int N> struct Generic {
+    template <class T> constexpr R operator()(T&& r) const {
+        if constexpr (N == 0) return R{0};
+        else return R{static_cast<T&&>(r) * N};
+    }
+};
+struct Pair { int first, second; };
+template <int N> struct Two { Pair p{N, N + 1}; int a[2] = {N, N * 2}; };
+namespace n {
+    template <int N> inline constexpr Add<N> add{};
+    template <int N> inline constexpr Generic<N> times{};
+    template <int N> inline constexpr Two<N> two{};
+}
+
+int main() {
+    int v = 5;
+    if (n::add<5>(v).get() != 10) return 50;
+    if (n::add<5>(v).v != 10 || n::add<6>(v).v != 11) return 51;
+    if (n::add<5>(v)[2] != 12) return 52;
+    if (n::times<3>(v).get() != 15 || n::times<0>(v).get() != 0) return 53;
+    if ((n::times<3>(v)).v != 15) return 54;
+    const auto* p = &n::add<5>;
+    if ((*p)(v).v != 10 || p != &n::add<5>) return 55;
+    if (n::two<4>.p.second != 5 || n::two<4>.a[1] != 8) return 56;
+    constexpr int k = n::two<7>.p.first;
+    if (k != 7) return 57;
+    return 42;
+}
