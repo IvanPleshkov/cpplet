@@ -1,0 +1,56 @@
+// `using Made = decltype(make(T()));` in a class template or a function template: the class that
+// the call returns is made where an object needs it, also if nothing else names it. The object was
+// "member-access on non-class type: <untyped>".
+
+template <class T> struct Holder { int j = 3; T value{}; };
+template <class T> Holder<T> make(T);
+template <class T> auto deduced(T) { return Holder<T*>{}; }
+template <class... T> Holder<int[sizeof...(T)]> count(T...);
+
+template <class T> using Made = decltype(make(T{}));
+template <class T> using Deduced = decltype(deduced(T{}));
+template <class... T> using Count = decltype(count(T{}...));
+
+template <class T> struct Members {
+    Made<T> a;
+    const Deduced<T> b{};
+};
+template <class T> struct Derived : Made<T> { int own = 4; };
+template <class T> struct Two : private Deduced<T>, public Count<T, T> {
+    int sum() const { return Deduced<T>::j + this->Count<T, T>::j; }
+};
+template <class T> struct Local {
+    static int f() {
+        Made<T> x;
+        Deduced<T> y;
+        return x.j + y.j;
+    }
+};
+template <class T> int of_reference() {
+    Made<T> x;
+    const Made<T>& r = x;
+    return r.j + Made<T>{}.j;
+}
+
+// Not needed, and not made: it is wrong for each type.
+template <class T> struct Never { static_assert(sizeof(T) == 0); };
+template <class T> Never<T> never(T);
+template <class T> using Never_of = decltype(never(T{}));
+template <class T> struct Names {
+    using type = Never_of<T>;
+    Made<T> x;
+};
+
+int main() {
+    Members<char> m;
+    if (m.a.j != 3 || m.b.j != 3 || m.b.value != nullptr) return 50;
+    Derived<short> d;
+    if (d.j + d.own != 7 || sizeof(d.value) != sizeof(short)) return 51;
+    if (Two<long>().sum() != 6) return 52;
+    if (sizeof(Count<long, long>().value) != 2 * sizeof(int)) return 53;
+    if (Local<unsigned>::f() != 6) return 54;
+    if (of_reference<signed char>() != 6) return 55;
+    Names<bool> n;
+    if (n.x.j != 3) return 56;
+    return 42;
+}

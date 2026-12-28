@@ -1348,6 +1348,20 @@ bool names_local_variable(const Node& args, int hops = 0) {
                        [&](const NodePtr& c) { return c && names_local_variable(*c, hops); });
 }
 
+const Node* decltype_alias_template_of(const Node& n, const Node** pattern);   // below
+
+// The class of `X<char> x;`, of a base `X<char>` and of `X<char>{}` with `using X =
+// decltype(make(T()));`: it may be named nowhere else. Null for another type.
+const Node* class_behind_decltype_alias(const Node& n, SymbolTable& st) {
+    if ((n.kind != NodeKind::VarDecl && n.kind != NodeKind::BaseSpec && n.kind != NodeKind::CallExpr)
+        || n.children.empty() || !n.children[0]) return nullptr;
+    const Node* const type = ast_helpers::peel_cv(n.children[0].get());
+    if (!type || !decltype_alias_template_of(*type, nullptr) || !args_are_concrete(*type->children[1])) return nullptr;
+    const Node* const made = type_behind_alias_template(*type, st);
+    const Node* const cls = made ? ast_helpers::peel_cv(made) : nullptr;
+    return cls && cls->kind == NodeKind::TemplateId && args_are_concrete(*cls) ? cls : nullptr;
+}
+
 }  // namespace
 
 // Set by a scan that met a template-id which waits for the type of a local variable
@@ -1385,6 +1399,9 @@ void scan_for_requests(const Node& n,
     if (n.kind == NodeKind::UsingAliasDecl && st.unnamed_aliases && st.unnamed_aliases->count(&n)) return;
     if ((n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl || n.kind == NodeKind::CtorDef
          || n.kind == NodeKind::CtorDecl) && member_is_refused(n, st)) return;
+    if (const Node* const cls = alias_templates ? class_behind_decltype_alias(n, st) : nullptr)
+        scan_for_requests(*cls, templates, depth, queue, st, alias_templates, expanded_storage, alias_depth + 1,
+                          local_templates, surrounding_template_names);
     // CB-206 — when a TemplateId reference inside a primary class
     // template body names a template DECLARED INSIDE THAT SAME
     // primary body (e.g. `Iter<1>` in `Wrap<V>`'s alias `iterator
