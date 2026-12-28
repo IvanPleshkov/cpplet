@@ -1,0 +1,83 @@
+// A class with `C(C&)` and `C(const C&)` is copied by the one that the constness of the source
+// chooses, also from an lvalue that a function of the library gives: `*sp.get()`, `std::get<1>(p)`,
+// `*o`, `a.front()`, and from a structured binding (#3320).
+#include <array>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+struct C {
+    int v = 0;
+    C() {}
+    C(C&) : v(1) {}
+    C(const C&) : v(2) {}
+};
+struct B { C m; };
+struct D : B {
+    int f() { C a = this->m; return a.v; }
+    int g() const { C a = this->m; return a.v; }
+};
+struct S { const C& r; };
+
+int main() {
+    {
+        D d;
+        if (d.f() != 1 || d.g() != 2) return 50;
+    }
+    {
+        auto sp = std::make_shared<C>();
+        std::shared_ptr<const C> cp = sp;
+        C x = *sp.get(), y = *cp.get(), z = *sp, w = *cp;
+        if (x.v != 1 || y.v != 2 || z.v != 1 || w.v != 2) return 51;
+    }
+    {
+        std::pair<int, C> p;
+        const auto& q = p;
+        C x = std::get<1>(p), y = std::get<1>(q), z = std::get<C>(p);
+        if (x.v != 1 || y.v != 2 || z.v != 1) return 52;
+    }
+    {
+        std::tuple<int, C> t;
+        const auto& q = t;
+        C x = std::get<1>(t), y = std::get<C>(t), z = std::get<1>(q);
+        if (x.v != 1 || y.v != 1 || z.v != 2) return 53;
+    }
+    {
+        C c;
+        S s{c};
+        auto [a] = s;
+        auto& [b] = s;
+        C x = a, y = b;
+        if (x.v != 2 || y.v != 2) return 54;
+    }
+    {
+        std::optional<C> o;
+        o.emplace();
+        const auto& q = o;
+        C x = *o, y = o.value(), z = *q;
+        if (x.v != 1 || y.v != 1 || z.v != 2) return 55;
+    }
+    {
+        std::array<C, 2> a;
+        const auto& q = a;
+        C x = a[1], y = std::get<0>(a), z = a.front(), w = q[0], u = std::get<1>(q);
+        if (x.v != 1 || y.v != 1 || z.v != 1 || w.v != 2 || u.v != 2) return 56;
+    }
+    {
+        std::map<int, C> m;
+        m[1];
+        const auto& q = m;
+        C x = m.at(1), y = m.begin()->second, z = q.at(1);
+        if (x.v != 1 || y.v != 1 || z.v != 2) return 57;
+    }
+    {
+        C c;
+        C x = std::ref(c).get(), y = std::as_const(c), z = std::cref(c).get();
+        if (x.v != 1 || y.v != 2 || z.v != 2) return 58;
+    }
+    return 42;
+}

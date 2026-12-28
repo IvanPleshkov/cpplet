@@ -2603,15 +2603,11 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
 // through one reference, array extents, aliases and cv wrappers to a class
 // name. `Unknown` when a step is not readable.
 Lowerer::RefConst Lowerer::object_type_constness(const Node* t) {
-    bool ref_seen = false;
     for (int hop = 0; t && hop < 16; ++hop) {
         if (t->kind == NodeKind::QualifiedType) {
             if (t->keyword_id == KeywordId::Const) return RefConst::Const;
             if (t->keyword_id == KeywordId::Volatile) return RefConst::Unknown;
-        } else if (t->kind == NodeKind::ReferenceType) {
-            if (ref_seen) return RefConst::Unknown;
-            ref_seen = true;
-        } else if (t->kind != NodeKind::ArrayType) {
+        } else if (t->kind != NodeKind::ArrayType && t->kind != NodeKind::ReferenceType) {
             const Node* leaf = t->kind == NodeKind::QualifiedName
                                        && !t->children.empty()
                                    ? t->children.back().get() : t;
@@ -2745,6 +2741,7 @@ bool Lowerer::through_deduced_return(const Node& e, int depth) {
         case NodeKind::TernaryExpr:
             return operand(1) || operand(2);
         case NodeKind::NameRef:
+        case NodeKind::TemplateId:
         case NodeKind::QualifiedName: {
             const Declaration* d = e.resolved_decl;
             if (!d && !e.children.empty() && e.children.back())
@@ -2803,7 +2800,7 @@ Lowerer::RefConst Lowerer::source_constness(const Node& e) {
     RefConst typed = object_type_constness(ty.get());
     if (typed == RefConst::Unknown && ty) {
         // `element_type&`, `tuple_element_t<1, P>&`: what the alias stands for (#3320).
-        reduce_inferred_alias_ids(ty, st_);
+        reduce_inferred_operand_type(ty, st_);
         typed = object_type_constness(ty.get());
     }
     if (typed == RefConst::Const) return typed;
@@ -2899,7 +2896,7 @@ Lowerer::RefConst Lowerer::source_constness(const Node& e) {
         case NodeKind::CallExpr: {
             if (e.children.empty() || !e.children[0]) break;
             const Node& c = *e.children[0];
-            if (c.kind == NodeKind::NameRef || c.kind == NodeKind::QualifiedName) {
+            if (c.kind == NodeKind::NameRef || c.kind == NodeKind::QualifiedName || c.kind == NodeKind::TemplateId) {
                 const Declaration* d = c.resolved_decl;
                 if (!d && !c.children.empty() && c.children.back())
                     d = c.children.back()->resolved_decl;
