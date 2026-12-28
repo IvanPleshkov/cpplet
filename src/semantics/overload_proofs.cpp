@@ -2867,7 +2867,8 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
             const Node* const named = peel_type_alias_chain(peel_ref_cv(*arg_types[i]).core, st, scope,
                                                             st.instance_registry());
             const Node* const given = named ? peel_ref_cv(*named).core : nullptr;
-            if (!given) continue;
+            if (!given || (p.core->kind == NodeKind::ArrayType && given->kind == NodeKind::PointerType
+                           && string_literal_operand(*args[i]))) continue;   // "abc" is typed as a pointer
             const bool array = given->kind == NodeKind::ArrayType && !given->children.empty() && given->children[0];
             if (!p.is_ref && p.core->kind == NodeKind::PointerType && !p.core->children.empty() && p.core->children[0]
                 && (array || given->kind == NodeKind::FunctionType)) {
