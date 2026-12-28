@@ -562,10 +562,10 @@ bool in_body_of_lambda_expression(const Scope* s, const InstanceRegistry& regist
 bool names_type_of_lambda_expression(const Node& n, const InstanceRegistry& registry, int hops = 0) {
     const Declaration* const d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
     if (d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias)) {
-        if (in_body_of_lambda_expression(d->owning_scope, registry)) return true;
-        const Node* const target = d->kind == DeclKind::TypeAlias && d->ast_node && hops < 8
-            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
-        if (target && names_type_of_lambda_expression(*target, registry, hops + 1)) return true;
+        // `using X = T*;` in the body is no type of its own: `Box<X>` is the `Box<int*>` of the program.
+        const Node* const target = d->ast_node && hops < 8 ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        if (target ? names_type_of_lambda_expression(*target, registry, hops + 1)
+                   : in_body_of_lambda_expression(d->owning_scope, registry)) return true;
     }
     return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
         return c && names_type_of_lambda_expression(*c, registry, hops); });

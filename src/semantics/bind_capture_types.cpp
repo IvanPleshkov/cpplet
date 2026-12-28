@@ -3243,6 +3243,10 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
             && (cap.is_pack || outer_t->children[0]->kind != NodeKind::FunctionType)) {
             outer_t = outer_t->children[0].get();
         }
+        // `decltype((v))&& w = v;`: what it refers to is written as a reference, too.
+        const NodePtr referent = stands_for && !by_decltype ? declared_by_decltype(*outer_t, outer_d, st, true) : nullptr;
+        if (referent) outer_t = referent->kind == NodeKind::ReferenceType ? referent->children[0].get() : referent.get();
+        else if (stands_for && !by_decltype && outer_t->kind == NodeKind::DecltypeExpr) continue;
         // Still undeduced upstream — leave the anchor alone rather
         // than swapping one placeholder for another.
         if (is_capture_placeholder(*outer_t)) continue;
