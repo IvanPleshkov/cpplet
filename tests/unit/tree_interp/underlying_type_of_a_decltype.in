@@ -1,0 +1,41 @@
+// #1737: `__underlying_type(decltype(e))` is the type of the enumeration that
+// the decltype denotes. The operand was read as written, so the type stayed
+// unknown: `is_same_v` was false, silently, and `sizeof` trapped.
+// A block-scope alias of `__underlying_type(E)` stopped the compiler.
+#include <type_traits>
+enum E { A = 1 };
+enum F : short { B };
+enum class G : unsigned char { X = 200 };
+struct S { F f; static constexpr G g = G::X; };
+template <class T> struct Box { using type = T; static constexpr int size = sizeof(T); };
+template <class T> constexpr auto to(T e) { return static_cast<std::underlying_type_t<decltype(e)>>(e); }
+template <class T> constexpr auto to2(const T& e) {
+    return static_cast<std::underlying_type_t<std::remove_cvref_t<decltype(e)>>>(e);
+}
+template <class T, class = void> struct has { static constexpr bool value = false; };
+template <class T> struct has<T, std::void_t<std::underlying_type_t<T>>> { static constexpr bool value = true; };
+int main() {
+    E e = A;
+    const G g = G::X;
+    S s{B};
+    if (!std::is_same_v<std::underlying_type_t<decltype(e)>, unsigned>) return 50;
+    if (!std::is_same_v<std::underlying_type_t<decltype(A)>, unsigned>) return 51;
+    if (!std::is_same_v<std::underlying_type_t<decltype(s.f)>, short>) return 52;
+    if (!std::is_same_v<std::underlying_type_t<decltype(S::f)>, short>) return 53;
+    if (!std::is_same_v<std::underlying_type_t<decltype(g)>, unsigned char>) return 54;
+    if (!std::is_same_v<__underlying_type(decltype(G::X)), unsigned char>) return 55;
+    std::underlying_type_t<decltype(B)> x = 5;
+    if (sizeof(x) != 2 || x != 5) return 56;
+    if (sizeof(std::underlying_type_t<decltype(S::g)>) != 1) return 57;
+    if (Box<std::underlying_type_t<decltype(B)>>::size != 2) return 58;
+    if (to(G::X) != 200 || sizeof(to(B)) != 2) return 59;
+    if (to2(G::X) != 200 || sizeof(to2(g)) != 1) return 60;
+    using U = __underlying_type(F);
+    if (!__is_same(U, short)) return 61;
+    using V = std::underlying_type_t<decltype(A)>;
+    if (!__is_same(V, unsigned)) return 62;
+    if (!has<E>::value || !has<decltype(g)>::value) return 63;
+    s.f = B;
+    (void)e;
+    return 42;
+}

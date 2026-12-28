@@ -7662,30 +7662,11 @@ void walk(Node& node, SymbolTable& st,
         // context.
         const bool child_in_default =
             in_default_arg || (node.kind == NodeKind::ParamDecl && i == 2);
-        // Record a block-scope alias BEFORE recursing past it: C++
-        // requires the declaration to precede every use, so appending
-        // in walk order keeps an inner `using` from shadowing an outer
-        // one for the statements above it. `UsingAliasDecl` spells
-        // (name, target); `TypedefDecl` spells (target, name).
-        if (node.kind == NodeKind::Block
-            && (child->kind == NodeKind::UsingAliasDecl
-                 || child->kind == NodeKind::TypedefDecl)
-            && child->children.size() >= 2
-            && child->children[0] && child->children[1]) {
-            const bool is_using = child->kind == NodeKind::UsingAliasDecl;
-            const Node* name_n = child->children[is_using ? 0 : 1].get();
-            const Node* target_n = child->children[is_using ? 1 : 0].get();
-            if (name_n->kind == NodeKind::NameRef) {
-                if (extended.empty() && here_aliases) extended = *here_aliases;
-                extended.push_back({name_n->text, target_n});
-                here_aliases = &extended;
-            }
-        }
         // `__underlying_type<E>` naming a concrete enumeration → its
         // underlying type (fold_constants.h `underlying_type_for`);
         // a dependent argument is left for the instance walk.
         if (const Node* arg = underlying_type_intrinsic_arg(*child)) {
-            if (NodePtr u = underlying_type_for(*arg, st.target_info())) {
+            if (NodePtr u = underlying_type_for(*arg, st.target_info(), &st)) {
                 node.children[i] = std::move(u);
                 continue;
             }
@@ -7807,6 +7788,26 @@ void walk(Node& node, SymbolTable& st,
         walk(*child, st, file_name, here_fn, here_class,
               registry, diagnostics, fold_in_defaults, deferred,
               child_in_default, here_aliases, here_scope);
+        // Record a block-scope alias once its own target is walked (the
+        // walk may put another node there: `using U = __underlying_type(E);`):
+        // C++ requires the declaration to precede every use, so appending
+        // in walk order keeps an inner `using` from shadowing an outer
+        // one for the statements above it. `UsingAliasDecl` spells
+        // (name, target); `TypedefDecl` spells (target, name).
+        if (node.kind == NodeKind::Block
+            && (child->kind == NodeKind::UsingAliasDecl
+                 || child->kind == NodeKind::TypedefDecl)
+            && child->children.size() >= 2
+            && child->children[0] && child->children[1]) {
+            const bool is_using = child->kind == NodeKind::UsingAliasDecl;
+            const Node* name_n = child->children[is_using ? 0 : 1].get();
+            const Node* target_n = child->children[is_using ? 1 : 0].get();
+            if (name_n->kind == NodeKind::NameRef) {
+                if (extended.empty() && here_aliases) extended = *here_aliases;
+                extended.push_back({name_n->text, target_n});
+                here_aliases = &extended;
+            }
+        }
     }
 }
 

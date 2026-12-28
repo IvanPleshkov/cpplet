@@ -4276,8 +4276,12 @@ const Declaration* enumeration_type_decl_named(const Node& type) {
     return d;
 }
 
-NodePtr underlying_type_for(const Node& type, const target::TargetInfo& ti) {
-    const Node* ed = enumeration_named(type);
+NodePtr underlying_type_for(const Node& type, const target::TargetInfo& ti,
+                            SymbolTable* st) {
+    NodePtr denoted;
+    if (const Node* t = ast_helpers::peel_cv(&type); st && t && t->kind == NodeKind::DecltypeExpr)
+        denoted = reduce_decltype_template_arg(*t, *st);
+    const Node* ed = enumeration_named(denoted ? *denoted : type);
     if (!ed) return nullptr;
     NodePtr storage;
     const Node* u = enum_underlying_type(*ed, storage, ti);

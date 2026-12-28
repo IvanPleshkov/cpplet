@@ -321,7 +321,9 @@ std::optional<bool> enum_values_fit(const Node& ed, target::IntKind to,
 // `fold_intrinsics` (root + every instance) and by `substitute` as it
 // produces a concrete argument.
 const Node* underlying_type_intrinsic_arg(const Node& n);
-NodePtr underlying_type_for(const Node& type, const target::TargetInfo& ti);
+// With `st` a `decltype(e)` stands for the type it denotes (#1737).
+NodePtr underlying_type_for(const Node& type, const target::TargetInfo& ti,
+                            SymbolTable* st = nullptr);
 
 // #2893 — the enumeration (its EnumDecl) a TYPE node names through cv
 // and pinned aliases; null when it does not provably name one.

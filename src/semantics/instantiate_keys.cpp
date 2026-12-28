@@ -1239,7 +1239,7 @@ bool request_key_is_dependent(const SubstitutionMap& mapping,
 // name into a key, i.e. mint a decoy); the key is sufficient because
 // every leg left below carries its own bound
 // (`try_reduce_alias_template_id_impl` depth 8,
-// `try_reduce_plain_alias_tid` through `peel_alias_target`'s 4 hops,
+// `try_reduce_plain_alias_tid` through `peel_alias_target`'s bound,
 // `try_reduce_decltype_arg` no alias chase). C-5a retired the one leg
 // that recursed back into spelling, `try_reduce_alias_nameref`; that
 // recursion now runs through the ONE engine's instance-member leg and
@@ -1254,7 +1254,7 @@ canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
         // Type intrinsics must reduce before specialization matching and
         // identity spelling, just like aliases and decltype (#2313).
         if (const Node* arg = semantics::underlying_type_intrinsic_arg(a)) {
-            if (NodePtr r = semantics::underlying_type_for(*arg, st.target_info())) return r;
+            if (NodePtr r = semantics::underlying_type_for(*arg, st.target_info(), &st)) return r;
         }
         g_alias_tid_depth_cut = false;
         if (NodePtr r = try_reduce_alias_template_id(a, st)) return r;
