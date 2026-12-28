@@ -1161,6 +1161,25 @@ struct ConstantSubobject {
 };
 bool volatile_object_type(const Node* type);
 
+// The string literal that initializes an array with elements of the type `elem`, `"abc"` or `{"abc"}`; or null.
+const Node* string_for_array(const Node& elem, const Node& init, const target::TargetInfo& ti) {
+    const Node* const text = init.kind == NodeKind::InitList && init.children.size() == 1 && init.children[0]
+        ? init.children[0].get() : &init;
+    const std::optional<IntKind> k = text->kind == NodeKind::StringLit && text->ud_suffix.empty() ? int_kind_of(elem)
+                                                                                                 : std::nullopt;
+    if (!k) return nullptr;
+    const IntKind unit = ast_literals::encoding_kind(*text);
+    const bool narrow = *k == IntKind::Char || *k == IntKind::SChar || *k == IntKind::UChar;
+    const std::size_t size = ti.int_rep(unit).size;
+    return (*k == unit || (narrow && (unit == IntKind::Char || unit == IntKind::Char8)))
+            && size && text->text.size() % size == 0 ? text : nullptr;
+}
+
+bool is_string_for(const Node& type, const Node& init, const target::TargetInfo& ti) {
+    return type.kind == NodeKind::ArrayType && !type.children.empty() && type.children[0]
+        && string_for_array(*type.children[0], init, ti);
+}
+
 // The constexpr keyword alone is not a validity certificate. Before
 // projecting a member, prove every initializer clause constant and every
 // integral list conversion representable (including unselected siblings).
@@ -1180,9 +1199,10 @@ bool constant_aggregate_initializer(const Node& declared_type, const Node& initi
     // compound type braced on its own (brace elision would move every
     // later clause's index, so it is refused, never guessed).
     if (type->kind == NodeKind::ArrayType) {
-        if (type->children.empty() || !type->children[0]
-            || initializer.kind != NodeKind::InitList) return false;
+        if (type->children.empty() || !type->children[0]) return false;
         const Node& elem = *type->children[0];
+        if (string_for_array(elem, initializer, *ctx.ti)) return true;
+        if (initializer.kind != NodeKind::InitList) return false;
         if (type->children.size() >= 2 && type->children[1]) {
             EvalCtx fresh(*ctx.ti);
             fresh.leg = ctx.leg;
@@ -1194,7 +1214,7 @@ bool constant_aggregate_initializer(const Node& declared_type, const Node& initi
         const bool scalar = nttp_param_builtin(elem) != nullptr;
         for (const auto& clause : initializer.children) {
             if (!clause || clause->kind == NodeKind::DesignatedInit
-                || (!scalar && clause->kind != NodeKind::InitList)
+                || (!scalar && clause->kind != NodeKind::InitList && !is_string_for(elem, *clause, *ctx.ti))
                 || !constant_aggregate_initializer(elem, *clause, depth + 1, ctx))
                 return false;
         }
@@ -1230,7 +1250,7 @@ bool constant_aggregate_initializer(const Node& declared_type, const Node& initi
     return true;
 }
 
-ConstantSubobject member_subobject(const ConstantSubobject& object, std::string_view name);
+ConstantSubobject member_subobject(const ConstantSubobject& object, std::string_view name, const EvalCtx& ctx);
 ConstantSubobject object_of(const Node& type, const Node& init, int depth, const EvalCtx& ctx);
 ConstantSubobject aggregate_object(const Node& type, const Node& init, int depth, const EvalCtx& ctx);
 ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx& ctx);
@@ -1409,7 +1429,7 @@ ConstantSubobject aggregate_object(const Node& type, const Node& init, int depth
         const Node& ft = *decl->children[0];
         const bool scalar = nttp_param_builtin(ft) || enumeration_type_decl_named(ft);
         // Without braces of its own a clause can begin the elements of this member.
-        if (clauses[i] && !scalar && clauses[i]->kind != NodeKind::InitList
+        if (clauses[i] && !scalar && clauses[i]->kind != NodeKind::InitList && !is_string_for(ft, *clauses[i], *ctx.ti)
             && !is_object_of(*clauses[i], plain_class_of(&ft))) return {};
         FoldedValue held;
         if (decl->kind == NodeKind::BitFieldDecl) {
@@ -1573,6 +1593,17 @@ std::vector<const Node*> initializer_arguments(const Node& init) {
 
 std::size_t frame_slot(const std::vector<std::pair<const Node*, FoldedValue>>& frame, const Node& name);
 
+const Node& zero_literal() {
+    static const Node zero = [] {
+        Node z;
+        z.kind = NodeKind::IntegerLit;
+        z.text = "0";
+        z.int_value = 0;
+        return z;
+    }();
+    return zero;
+}
+
 ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx& ctx) {
     if (too_deep(depth)) return {};
     if (expr.kind == NodeKind::ParenExpr && expr.children.size() == 1
@@ -1621,8 +1652,7 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
         if (expr.children.size() != 2 || !expr.children[0] || !expr.children[1])
             return {};
         const auto object = constant_subobject(*expr.children[0], depth + 1, ctx);
-        if (!object.type || !object.init || object.init->kind != NodeKind::InitList
-            || volatile_object_type(object.type)) return {};
+        if (!object.type || !object.init || volatile_object_type(object.type)) return {};
         const Node* type = object.type;
         for (int hop = 0; type && hop < kMaxNameFoldDepth; ++hop) {
             type = ast_helpers::peel_cv(type);
@@ -1638,7 +1668,18 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
         else if (index.kind == FoldedValue::Bool) i = index.bool_val ? 1 : 0;
         if (i < 0) return {};
         const Node* elem = type->children[0].get();
-        if (static_cast<std::uint64_t>(i) >= object.init->children.size()) {
+        const Node* const text = string_for_array(*elem, *object.init, *ctx.ti);
+        if (!text && object.init->kind != NodeKind::InitList) return {};
+        const std::size_t unit = text ? ctx.ti->int_rep(ast_literals::encoding_kind(*text)).size : 1;
+        if (text && static_cast<std::uint64_t>(i) < text->text.size() / unit && !volatile_object_type(elem)) {
+            const auto character = std::make_shared<Node>();
+            character->kind = NodeKind::CharLit;
+            character->keyword_id = text->keyword_id;
+            character->text = text->text.substr(static_cast<std::size_t>(i) * unit, unit);
+            return {elem, character.get(), character};
+        }
+        if (text && static_cast<std::uint64_t>(i) == text->text.size() / unit) return {elem, &zero_literal()};
+        if (text || static_cast<std::uint64_t>(i) >= object.init->children.size()) {
             // [dcl.init.aggr]/5.2 — an element with no clause is
             // copy-initialized from an empty initializer list: a scalar
             // element is value-initialized, 0 ([dcl.init.list]/3.11).
@@ -1648,14 +1689,7 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
                 return {};
             const FoldedValue bound = eval(*type->children[1], depth + 1, ctx);
             if (bound.kind != FoldedValue::Int || i >= bound.int_val) return {};
-            static const Node zero = [] {
-                Node z;
-                z.kind = NodeKind::IntegerLit;
-                z.text = "0";
-                z.int_value = 0;
-                return z;
-            }();
-            return {elem, &zero};
+            return {elem, &zero_literal()};
         }
         const Node* clause = object.init->children[static_cast<std::size_t>(i)].get();
         if (!clause || clause->kind == NodeKind::DesignatedInit
@@ -1668,9 +1702,9 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
     if (expr.kind != NodeKind::MemberAccess || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]) return {};
     if (expr.punct_id == PunctuatorId::Arrow)
         return expr.children[0]->kind == NodeKind::ThisExpr && ctx.this_object
-            ? member_subobject(*ctx.this_object, expr.children[1]->text) : ConstantSubobject{};
+            ? member_subobject(*ctx.this_object, expr.children[1]->text, ctx) : ConstantSubobject{};
     return member_subobject(constant_subobject(*expr.children[0], depth + 1, ctx),
-                            expr.children[1]->text);
+                            expr.children[1]->text, ctx);
 }
 
 // The object of the class `type` that a parameter or a variable of a constexpr function gets from
@@ -1688,7 +1722,7 @@ ConstantSubobject object_in_frame(const Node& type, const Node& init, int depth,
 // The non-static data member `name` of the proven constant aggregate
 // `object` (#2711: also the implicit `this->name` of a constexpr member
 // function called on such an object).
-ConstantSubobject member_subobject(const ConstantSubobject& object, std::string_view name) {
+ConstantSubobject member_subobject(const ConstantSubobject& object, std::string_view name, const EvalCtx& ctx) {
     if (!object.type || !object.init || object.init->kind != NodeKind::InitList
         || volatile_object_type(object.type)) return {};
     const Node* type = object.type;
@@ -1715,7 +1749,8 @@ ConstantSubobject member_subobject(const ConstantSubobject& object, std::string_
         const Node* ft = decl->children[0].get();
         // Any preceding compound element needs its own braces: otherwise
         // this clause can belong to a subobject through brace elision.
-        if (!object.built && !nttp_param_builtin(*ft) && clause->kind != NodeKind::InitList) return {};
+        if (!object.built && !nttp_param_builtin(*ft) && clause->kind != NodeKind::InitList
+            && !is_string_for(*ft, *clause, *ctx.ti)) return {};
         if (f->name == name) {
             if (f->is_mutable_member || volatile_object_type(ft)) return {};
             return {ft, clause, object.built};
@@ -3219,7 +3254,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                     || (expr.resolved_decl->kind == DeclKind::Variable
                         && !expr.resolved_decl->is_static_member))) {
                 const ConstantSubobject member =
-                    member_subobject(*ctx.this_object, expr.text);
+                    member_subobject(*ctx.this_object, expr.text, ctx);
                 if (member.type && member.init) {
                     const Node* type = nttp_param_builtin(*member.type);
                     if (!type || !int_kind_of(*type)) return {};

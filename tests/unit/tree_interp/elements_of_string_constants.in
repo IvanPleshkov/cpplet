@@ -1,0 +1,34 @@
+// #3402: a character of a string literal is a constant: the element of a constexpr array that the literal
+// initializes, alone, as a row or as a member, the zero behind the text included.
+constexpr char s[] = "hello";
+constexpr char t[8] = {"ab\0c"};
+constexpr wchar_t w[] = L"xyz";
+constexpr char16_t u[] = u"\u1234b";
+constexpr unsigned char b[4] = "\xff\x01";
+constexpr signed char c[] = "\xff";
+constexpr char tab[2][4] = {"abc", "de"};
+struct P { char name[4]; int n; };
+constexpr P p = {"pq", 3};
+constexpr P ps[] = {{"xy", 1}, {"z", 2}};
+template <int N> int f() { return N; }
+template <char C> struct Ch { static constexpr int v = C; };
+int a[s[0]];
+int a2[t[7] + 1];
+int a3[b[0]];
+enum { e = s[1], z = s[5] };
+struct F { int bits : s[4] - 'a'; };
+constexpr int len(const char* q) { int n = 0; while (q[n]) ++n; return n; }
+template <int N> struct H { static constexpr char d[5] = "0123"; static constexpr int k = d[N]; };
+int main() {
+    if (f<s[0]>() != 'h' || sizeof(a) != sizeof(int) * 'h') return 50;
+    if (sizeof(a2) != sizeof(int) || sizeof(a3) != 255 * sizeof(int)) return 51;
+    if (f<t[3]>() != 'c' || f<t[2]>() != 0 || f<t[4]>() != 0) return 52;
+    if (f<w[2]>() != 'z' || f<w[3]>() != 0 || f<u[0]>() != 0x1234 || f<u[1]>() != 'b') return 53;
+    if (f<c[0]>() != -1 || f<b[0]>() != 255 || f<b[1]>() != 1 || f<b[3]>() != 0) return 54;
+    if (f<tab[1][0]>() != 'd' || f<tab[0][2]>() != 'c' || f<tab[1][3]>() != 0) return 55;
+    if (f<p.name[1]>() != 'q' || f<ps[1].name[0]>() != 'z' || f<ps[1].name[2]>() != 0 || f<ps[0].n>() != 1) return 56;
+    if (e != 'e' || z != 0 || Ch<s[2]>::v != 'l') return 57;
+    if (H<3>::k != '3') return 59;
+    switch (int('o')) { case s[4]: break; default: return 60; }
+    return 42;
+}
