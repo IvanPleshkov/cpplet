@@ -2721,6 +2721,17 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                     ConvInit::Copy, &cls_ast,
                                     converted == sc_t ? sc_decl : nullptr),
                                 cls_ast);
+                            // Between two integer types it has no node there: the
+                            // conditional is a `S`, not a `long long` (#2553).
+                            if (cls_arm && cls_arm->type && converted->kind == TypeKind::Int
+                                && cls_arm->kind != IrKind::Placeholder
+                                && rvalue_type(cls_arm->type)->kind == TypeKind::Int
+                                && rvalue_type(cls_arm->type) != converted) {
+                                auto cv = make_node(IrKind::Convert, cls_ast);
+                                cv->type = converted;
+                                cv->children.push_back(to_rvalue(std::move(cls_arm)));
+                                cls_arm = std::move(cv);
+                            }
                         } else if (ctor_leg != CtorProbe::NotFormable) {
                             maybe_convert_arg_via_ctor(sc_arm, cls_t, sc_ast,
                                                        /*bind_reference=*/false);

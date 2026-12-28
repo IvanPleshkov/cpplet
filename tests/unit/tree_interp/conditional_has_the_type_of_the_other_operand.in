@@ -1,0 +1,43 @@
+// #2553: in `c ? rl : u` an object of a class is converted to the type of the other operand ([expr.cond]/4.3)
+// and the result has that type. It was the type that the conversion function returns.
+struct RL { long long k; operator long long() const { return k; } };
+struct RI { int k; operator int() const { return k; } };
+struct RC { signed char k; operator signed char() const { return k; } };
+struct RR { long long k; operator const long long&() const { return k; } };
+enum E { A, B = 7 };
+struct RE { operator E() const { return B; } };
+unsigned gu = 5;
+int w(unsigned) { return 4; }
+int w(long long) { return 8; }
+int main() {
+    bool c = true;
+    unsigned* pu = &gu;
+    RL rl{88};
+    unsigned x = 3;
+    if (sizeof(c ? rl : gu) != sizeof(unsigned)) return 50;
+    if (sizeof(c ? rl : *pu) != sizeof(unsigned)) return 51;
+    if (sizeof(c ? rl : x--) != sizeof(unsigned)) return 52;
+    if (sizeof(c ? ++x : rl) != sizeof(unsigned)) return 53;
+    if (sizeof(c ? rl : -x) != sizeof(unsigned)) return 54;
+    if (sizeof(c ? x + 1u : rl) != sizeof(unsigned)) return 55;
+    long long z = (c ? rl : gu) - 100;
+    if (z != 4294967284ll) return 56;
+    RL big{(1ll << 32) + 6};
+    if ((c ? big : gu) != 6) return 57;
+    RI neg{-1};
+    if ((c ? neg : gu) / 2 != 2147483647u) return 58;
+    unsigned char uc = 1;
+    if ((c ? neg : uc) != 255) return 59;
+    RC sc{-2};
+    if ((c ? sc : 1ull) != 18446744073709551614ull) return 60;
+    RR rr{-3};
+    if ((c ? rr : 1u) != 4294967293u) return 61;
+    RE re;
+    if ((c ? re : 1) != 7 || sizeof(c ? re : 1ll) != 8) return 62;
+    if (w(c ? rl : gu) != 4) return 63;
+    if ((c ? rl : 1.5) / 16 != 5.5) return 64;
+    if ((c ? rl : true) != 1) return 65;
+    c = false;
+    if ((c ? rl : gu) != 5) return 66;
+    return 42;
+}
