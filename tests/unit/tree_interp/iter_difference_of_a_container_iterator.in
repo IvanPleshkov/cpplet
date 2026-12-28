@@ -1,0 +1,16 @@
+// #2541: `iter_difference_t` of a container's iterator is `ptrdiff_t`, on every target.
+#include <iterator>
+#include <ranges>
+#include <vector>
+#include <type_traits>
+int main() {
+    using I = std::ranges::iterator_t<std::vector<int>>;
+    using J = std::vector<int>::iterator;
+    if (!std::is_same_v<std::iter_difference_t<int*>, std::ptrdiff_t>) return 50;
+    if (!std::is_same_v<std::iter_difference_t<J>, std::ptrdiff_t>) return 51;
+    if (!std::is_same_v<std::iter_difference_t<I>, std::ptrdiff_t>) return 52;
+    if (!std::is_same_v<std::iterator_traits<I>::difference_type, std::ptrdiff_t>) return 53;
+    if (!std::is_same_v<I, J>) return 54;
+    if (!std::is_same_v<std::ranges::range_difference_t<std::vector<int>>, std::ptrdiff_t>) return 55;
+    return 42;
+}

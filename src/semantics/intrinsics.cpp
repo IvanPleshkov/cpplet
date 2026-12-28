@@ -4763,8 +4763,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             }
             if (!target) return t;
             // `O<int>::A` pinned to the template's own `A`: the member of
-            // the instance is what it names.
-            if (t->kind == NodeKind::QualifiedName && contains_dependent_node(*target)) {
+            // the instance, or of `template<> struct O<int>`, is what it names.
+            const Declaration* of = d->owning_scope && d->owning_scope->kind == ScopeKind::Class
+                ? d->owning_scope->owning_decl : nullptr;
+            if (t->kind == NodeKind::QualifiedName
+                && (contains_dependent_node(*target) || (of && of->template_decl_node))) {
                 if (NodePtr member = reduce_member_alias_for_key(*t, st)) {
                     peel_owned.push_back(std::move(member));
                     t = peel_owned.back().get();

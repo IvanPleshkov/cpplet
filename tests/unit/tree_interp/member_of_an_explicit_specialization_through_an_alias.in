@@ -1,0 +1,39 @@
+// #2557: `using T = C<char>::t; is_same_v<T, unsigned>` with `template<> struct C<char>`
+// asked the alias `t` of the primary template, so the traits were false, silently.
+#include <type_traits>
+#include <string>
+template <class A, class B> inline constexpr bool by_partial = false;
+template <class A> inline constexpr bool by_partial<A, A> = true;
+template <class T> struct C { using t = int; typedef int d; };
+template <> struct C<char> { using t = unsigned int; typedef unsigned char d; };
+template <class T> struct C<T*> { using t = long; typedef T d; };
+using G = C<char>::t;
+using P = C<short*>::d;
+struct M { using X = C<char>::t; static constexpr bool v = std::is_same_v<X, unsigned>; };
+template <class T> bool f() {
+    using L = typename C<T>::t;
+    return std::is_unsigned_v<L> && std::is_same_v<L, unsigned>;
+}
+int main() {
+    using T = C<char>::t;
+    using D = C<char>::d;
+    using Q = C<int*>::t;
+    using I = C<long>::t;
+    T x = -1;
+    if (x < 0) return 50;
+    if (!std::is_same_v<T, unsigned>) return 51;
+    if (!by_partial<T, unsigned>) return 52;
+    if (!std::is_same_v<G, unsigned>) return 53;
+    if (!M::v) return 54;
+    if (std::is_signed_v<T>) return 55;
+    if (!std::is_same_v<D, unsigned char>) return 56;
+    if (!std::is_same_v<Q, long>) return 57;
+    if (!std::is_same_v<P, short>) return 58;
+    if (!std::is_same_v<I, int>) return 59;
+    if (!f<char>() || f<int>() || f<int*>()) return 60;
+    using U = std::char_traits<char8_t>::int_type;
+    if (!std::is_same_v<U, unsigned int>) return 61;
+    if (!std::is_same_v<const T&, const unsigned&>) return 62;
+    if (!std::is_convertible_v<T*, unsigned*> || std::is_convertible_v<T*, int*>) return 63;
+    return 42;
+}
