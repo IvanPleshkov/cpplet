@@ -1,0 +1,67 @@
+// #3443 — a local alias over a type that is deduced later than the pick of a specialization: `Kind<it>::value` is
+// asked with the type, not answered by the primary template.
+template <class T> struct Kind { static constexpr int value = 0; };
+template <class T> struct Kind<T*> { static constexpr int value = 1; };
+template <class T> constexpr int kind_v = 0;
+template <class T> constexpr int kind_v<T*> = 1;
+template <class T> constexpr bool is_ptr = __is_same(T, short*);
+template <int k> struct Q { static constexpr int id = k; };
+template <class T> struct Un;
+template <class T> struct Un<T*> { using t = T; };
+template <class T> auto deduced(T) { T** p = nullptr; return p; }
+template <class T> T** written(T) { return nullptr; }
+template <class T> struct Obj { T** m = nullptr; auto get() { return m; } };
+
+template <class T> int one(T t) {
+    using it = typename Un<decltype(deduced(t))>::t;
+    Q<Kind<it>::value> q;
+    return q.id;
+}
+template <class T> int two(T t) {
+    using it = typename Un<decltype(written(t))>::t;
+    return Kind<it>::value + kind_v<it> + Q<kind_v<it>>::id;
+}
+template <class T> int three(T t) {
+    using R = decltype(deduced(t));
+    using it = typename Un<R>::t;
+    using again = it;
+    if constexpr (Kind<again>::value == 1) return Q<Kind<it>::value>::id;
+    else return 7;
+}
+template <class T> int four(Obj<T> o) {
+    using it = typename Un<decltype(o.get())>::t;
+    constexpr int n = Kind<it>::value;
+    int a[Kind<it>::value + 1];
+    return n + int(sizeof(a) / sizeof(int));
+}
+template <class T> int five(T t) {
+    auto v = deduced(t);
+    using it = typename Un<decltype(v)>::t;
+    using R = decltype(v);
+    using that = typename Un<R>::t;
+    return is_ptr<it> + 2 * is_ptr<that> + 4 * Kind<it>::value + 8 * is_ptr<typename Un<it>::t>;
+}
+
+// A constant that gets its value from the base of another class, and that base from a class template.
+template <class T> struct A { int k = 7; };
+template <class T> struct A<T*> { static constexpr int k = sizeof(T); };
+struct Der : A<short*> {};
+struct Next { static constexpr int k = Der::k; };
+struct Below : Der { static constexpr int k = Der::k + 1; };
+template <int N> struct Tag { static constexpr int v = N; };
+template <class R> struct Ks { using t = Tag<R::k>; };
+
+int main() {
+    if (one(short(1)) != 1) return 50;
+    if (two(short(1)) != 3) return 51;
+    if (three(short(1)) != 1) return 52;
+    if (four(Obj<short>()) != 3) return 53;
+    if (five(short(1)) != 7) return 54;
+    const int& r = Ks<Next>::t::v;
+    if (r != 2) return 55;
+    const int* p = &Ks<Below>::t::v;
+    if (*p != 3) return 56;
+    Tag<2>* same = static_cast<typename Ks<Next>::t*>(nullptr);
+    if (same || Ks<Next>::t::v != 2) return 57;
+    return 42;
+}

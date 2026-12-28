@@ -4482,11 +4482,13 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                             placeholder = true;
                         }
                     }
-                    // `using X = decltype((b));` (#2797).
+                    // `using X = decltype((b));` (#2797), and `using X = typename Un<decltype(v)>::type;` in a block.
                     const Declaration* alias = n.resolved_decl;
                     const Node* target = alias && alias->ast_node && !alias->is_template
                         ? ast_helpers::alias_target_of(*alias->ast_node) : nullptr;
-                    if (target && target->kind == NodeKind::DecltypeExpr) {
+                    const Scope* const home = target ? alias->owning_scope : nullptr;
+                    const bool in_block = home && (home->kind == ScopeKind::Block || home->kind == ScopeKind::Function);
+                    if (target && (in_block || target->kind == NodeKind::DecltypeExpr)) {
                         bool pending = false;
                         scan(*target, pending);
                         if (pending) placeholder = found = true;

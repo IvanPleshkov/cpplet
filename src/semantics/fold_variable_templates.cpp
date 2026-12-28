@@ -2462,28 +2462,50 @@ const Node* target_of_local_alias(const Node& n) {
         ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
 }
 bool names_local_alias(const Node& n) {
-    if (n.kind == NodeKind::QualifiedName) return false;
+    const bool path = n.kind == NodeKind::QualifiedName;
     return target_of_local_alias(n)
-        || std::any_of(n.children.begin(), n.children.end(),
-                       [](const NodePtr& c) { return c && names_local_alias(*c); });
+        || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+               return c && (!path || c->kind == NodeKind::TemplateId) && names_local_alias(*c);
+           });
 }
 
-// `same<R*, int*>` with a local `using R = decltype(f(a));`: puts the type in the place of
-// each such name in `n`. The scope of the alias answers for the operand.
+// Is there a `decltype` in the type `n` that a local alias stands for?
+bool holds_decltype(const Node& n) {
+    return n.kind == NodeKind::DecltypeExpr
+        || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && holds_decltype(*c); });
+}
+
+// Puts the type in the place of each `decltype(f(a))` in `n`, which is written in `scope`. False when one of
+// them has none yet.
+bool name_types_of_decltypes(NodePtr& n, SymbolTable& st, Scope* scope) {
+    if (n->kind == NodeKind::DecltypeExpr) {
+        NodePtr type = infer_decltype_type(*n, st, scope, st.instance_registry());
+        if (!type) return false;
+        n = std::move(type);
+        return true;
+    }
+    return std::all_of(n->children.begin(), n->children.end(),
+                       [&](NodePtr& c) { return !c || name_types_of_decltypes(c, st, scope); });
+}
+
+// `same<R*, int*>` with a local `using R = decltype(f(a));` or `typename Un<decltype(f(a))>::type`: puts the
+// type in the place of each such name in `n`. The scope of the alias answers for the operand.
 bool name_types_of_decltype_aliases(NodePtr& n, SymbolTable& st, int hops = 0) {
-    if (!n || hops > 16 || n->kind == NodeKind::QualifiedName) return false;
+    if (!n || hops > 16) return false;
     if (const Node* target = target_of_local_alias(*n)) {
-        NodePtr type = target->kind == NodeKind::DecltypeExpr
-            ? infer_decltype_type(*target, st, n->resolved_decl->owning_scope, st.instance_registry())
-            : deep_copy(*target);
-        if (!type || any_dependent_name_ref(*type)
-            || (!name_types_of_decltype_aliases(type, st, hops + 1) && target->kind != NodeKind::DecltypeExpr))
-            return false;
+        NodePtr type = deep_copy(*target);
+        const bool operands = holds_decltype(*type);
+        if (operands && !name_types_of_decltypes(type, st, n->resolved_decl->owning_scope)) return false;
+        if (!name_types_of_decltype_aliases(type, st, hops + 1) && !operands) return false;
+        if (any_dependent_name_ref(*type)) return false;
         n = std::move(type);
         return true;
     }
     bool named = false;
-    for (auto& c : n->children) named |= name_types_of_decltype_aliases(c, st, hops);
+    // `R::type` is read as a member of a class, but `Un<R>::type` has the type `R` in its arguments.
+    const bool path = n->kind == NodeKind::QualifiedName;
+    for (auto& c : n->children)
+        if (c && (!path || c->kind == NodeKind::TemplateId)) named |= name_types_of_decltype_aliases(c, st, hops);
     return named;
 }
 
