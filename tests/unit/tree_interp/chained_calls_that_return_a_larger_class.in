@@ -1,0 +1,26 @@
+// Each call returns a larger class of the same template, and only the next call of the chain needs it.
+template <class A, class B> struct Pr { A first; B second; };
+template <class T> struct Q {
+    T t;
+    Q<Pr<T, int>> with(int i) const { return {{t, i}}; }
+    auto more(int i) const {
+        Q<Pr<int, T>> r{{i, t}};
+        return r;
+    }
+    Q<Pr<T, int>> out(int i) const;
+    // Nobody calls it: the chain of its classes has no end.
+    int never() const { return with(1).with(2).with(3).never(); }
+};
+template <class T> Q<Pr<T, int>> Q<T>::out(int i) const { return {{t, i}}; }
+template <class T> struct User {
+    int run() const { return Q<T>{1}.with(2).with(3).with(4).with(5).with(6).with(7).t.second; }
+};
+int main() {
+    auto q = Q<int>{1}.with(2).with(3).with(4).with(5).with(6).with(7).with(8);
+    if (q.t.second != 8 || q.t.first.second != 7) return 50;
+    if (Q<int>{1}.with(2).with(3).with(4).with(5).with(6).with(7).with(8).with(9).t.second != 9) return 51;
+    if (User<int>{}.run() != 7) return 52;
+    if (Q<char>{'a'}.more(2).more(3).more(4).more(5).more(6).more(7).t.first != 7) return 53;
+    if (Q<long>{1}.out(2).out(3).out(4).out(5).out(6).out(7).t.second != 7) return 54;
+    return 42;
+}

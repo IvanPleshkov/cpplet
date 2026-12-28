@@ -3,6 +3,7 @@
 // The other files of the resolver: docs/maps/resolve.md.
 
 #include "semantics/overload_internal.h"
+#include "semantics/deferred_members.h"
 
 namespace overload_internal {
 namespace {
@@ -2198,6 +2199,25 @@ bool has_nested_template_head(const Node& type) {
             [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; });
 }
 
+// `Q<int>{1}.with(2).with(3)`, where `with` returns a larger class each time: from some depth on nobody asks for
+// what a member function names until it is called (`collect_deferred_pointee_ids`). A call in the class template
+// itself is no reason: nobody may call `int go() const { return many().go(); }`, and the chain would have no end.
+static void request_classes_of_called_member(const Declaration& called, SymbolTable& st, const Scope* s) {
+    const Node* const f = called.ast_node;
+    const Declaration* const own = called.owning_scope ? called.owning_scope->owning_decl : nullptr;
+    if (!f || !own || !member_function_is_deferred(*f)) return;
+    for (; s; s = s->parent) {
+        const Declaration* const cls = s->kind == ScopeKind::Class ? s->owning_decl : nullptr;
+        if (cls && cls->is_specialization && cls->specialization_of == own->specialization_of) return;
+    }
+    const auto request = [&](const auto& again, const Node& n) -> void {
+        if (n.kind == NodeKind::TemplateId) (void)request_class_instance(n, st);
+        for (const auto& c : n.children)
+            if (c) again(again, *c);
+    };
+    request(request, *f);
+}
+
 void resolve_member_call(SymbolTable& st,
                           InstanceRegistry& registry,
                           Diagnostics& diagnostics,
@@ -3094,6 +3114,7 @@ void resolve_member_call(SymbolTable& st,
             method_name_node->is_field_callable_pin =
                 went_field_callable_object;
         }
+        request_classes_of_called_member(*picked, st, scope);
         note_sole_candidate_unviable(method, std::string(method_name_node->text),
                                      args_v, member_fns, picked, member_probe,
                                      st, scope);
