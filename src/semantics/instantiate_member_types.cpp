@@ -446,8 +446,10 @@ bool rehome_class_member_names(
         // argument and stays as it is.
         for (const Scope* sc = cls.owning_scope; sc; sc = sc->parent) {
             if (sc != pin->owning_scope) continue;
-            // `Al::M`, however `cls` is named; `Al<int>::M` in an instance of `Al`.
-            if (concrete && names_a_type(*pin)) own_path = classes_around(*pin);
+            // `Al::M`, however `cls` is named, an instance of a member template of `Al` too; `Al<int>::M` in an
+            // instance of `Al`.
+            if (names_a_type(*pin) && (concrete || !scope_inside_template(pin->owning_scope)))
+                own_path = classes_around(*pin);
             return own_path.empty() ? -1 : kByOwnPath;
         }
         return 0;

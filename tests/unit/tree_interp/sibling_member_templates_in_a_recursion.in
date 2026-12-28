@@ -1,0 +1,50 @@
+// #3437: a member alias of a member class template that names a template of the same class, itself above all, without
+// the class in front: `Join<Ls...>::type` in `P::Join` is `P::Join<Ls...>::type` wherever the alias is read.
+template <class... T> struct List { static constexpr int size = sizeof...(T); };
+template <class A, class B> struct Concat;
+template <class... A, class... B> struct Concat<List<A...>, List<B...>> { using type = List<A..., B...>; };
+struct Product {
+    template <class... Ls> struct Join { using type = List<char>; };
+    template <class L, class... Ls> struct Join<L, Ls...> {
+        using type = typename Concat<L, typename Join<Ls...>::type>::type;
+    };
+    using type = typename Join<List<int>, List<int>>::type;
+};
+struct Named {   // through a member alias
+    template <class... Ls> struct Join { using type = List<char>; };
+    template <class L, class... Ls> struct Join<L, Ls...> {
+        using rest = typename Join<Ls...>::type;
+        using type = typename Concat<L, rest>::type;
+    };
+};
+template <class T> struct InTemplate {
+    template <class... Ls> struct Join { using type = List<T>; };
+    template <class L, class... Ls> struct Join<L, Ls...> {
+        using type = typename Concat<L, typename Join<Ls...>::type>::type;
+    };
+    struct In { using t = List<T, T>; };
+    template <class L> struct J { using type = typename Concat<L, typename In::t>::type; };
+    template <class L> struct J2 { using type = typename Concat<typename J<L>::type, typename In::t>::type; };
+};
+struct Siblings {
+    struct In { using t = List<char>; };
+    template <class L, class M> struct J { using type = typename Concat<L, typename In::t>::type; };
+    template <class L> using K = typename J<L, int>::type;
+    template <class L> struct Q { using type = typename Concat<L, K<L>>::type; };
+};
+template <class T> struct Uses {
+    using type = typename Concat<typename InTemplate<T>::template J2<List<T>>::type, List<int>>::type;
+};
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
+int main() {
+    using L = List<int>;
+    if (Product::type::size != 3 || !same<Product::type, List<int, int, char>>) return 50;
+    if (!same<Product::Join<L, List<>, L, L>::type, List<int, int, int, char>>) return 51;
+    if (Named::Join<L, L, L>::type::size != 4) return 52;
+    if (!same<InTemplate<long>::Join<L, L>::type, List<int, int, long>>) return 53;
+    if (InTemplate<int>::J2<L>::type::size != 5 || Uses<char>::type::size != 6) return 54;
+    if (!same<Siblings::Q<List<int, int>>::type, List<int, int, int, int, char>>) return 55;
+    return 42;
+}
