@@ -14,7 +14,7 @@ class unordered_map : public __hash_table<pair<const Key, T>, Hash, Pred, Alloca
     using _table = __hash_table<pair<const Key, T>, Hash, Pred, Allocator, __hash_map>;
 public:
     using mapped_type = T;
-    using typename _table::value_type;
+    using value_type = pair<const Key, T>;
     using typename _table::iterator;
     using typename _table::const_iterator;
     using typename _table::size_type;
@@ -87,7 +87,7 @@ class unordered_multimap : public __hash_table<pair<const Key, T>, Hash, Pred, A
     using _table = __hash_table<pair<const Key, T>, Hash, Pred, Allocator, __hash_map | __hash_multi>;
 public:
     using mapped_type = T;
-    using typename _table::value_type;
+    using value_type = pair<const Key, T>;
     using typename _table::iterator;
     using typename _table::const_iterator;
 

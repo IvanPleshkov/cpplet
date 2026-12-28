@@ -1381,6 +1381,7 @@ void scan_for_requests(const Node& n,
     constexpr int kMaxAliasDepth = 8;
     if (alias_depth > kMaxAliasDepth) return;
     if (g_deferred_pointee_ids && g_deferred_pointee_ids->count(&n)) return;
+    if (n.kind == NodeKind::UsingAliasDecl && st.unnamed_aliases && st.unnamed_aliases->count(&n)) return;
     if ((n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl || n.kind == NodeKind::CtorDef
          || n.kind == NodeKind::CtorDecl) && member_is_refused(n, st)) return;
     // CB-206 — when a TemplateId reference inside a primary class

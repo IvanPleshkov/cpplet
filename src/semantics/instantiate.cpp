@@ -371,6 +371,7 @@ int instantiate_all(SymbolTable& st,
         const ClassInstancesForLayout classes(registry, diagnostics);
         semantics::fold_template_arg_constants(root, st);
     }
+    if (!st.unnamed_aliases) st.unnamed_aliases = aliases_nobody_names(root);
     scan_for_requests(root, templates, /*depth=*/1, queue, st,
                        &alias_templates, &alias_expanded_storage);
 

@@ -352,6 +352,9 @@ void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
                                   const Node* own_args,
                                   std::unordered_set<const Node*>& out);
 extern thread_local bool g_scan_waits_for_locals;
+// The aliases `using string = basic_string<char>;` in a namespace, as std::pmr, that the program
+// `root` never names: a scan files no request for what they stand for.
+std::unordered_set<const Node*> aliases_nobody_names(const Node& root);
 void scan_for_requests(const Node& n,
                        const std::unordered_map<std::string_view, const Node*>& templates,
                        int depth,

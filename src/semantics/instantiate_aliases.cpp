@@ -2457,3 +2457,73 @@ void write_block_aliases_out(NodePtr& n) {
     for (NodePtr& c : n->children)
         if (c) write_block_aliases_out(c);
 }
+
+namespace instantiate_internal {
+namespace {
+
+// The aliases of the namespaces with one name, and what the program names in their bodies.
+struct AliasesOfNamespace {
+    std::vector<const Node*> aliases;
+    std::unordered_set<std::string_view> names;
+    bool named = false;   // anywhere: `pmr::x`, `using namespace std::pmr;`, `namespace p = std::pmr;`
+};
+
+struct NamesOfAliases {
+    std::unordered_map<std::string_view, AliasesOfNamespace> spaces;
+    std::unordered_set<const Node*> unnamed;
+
+    void collect(const Node& n, AliasesOfNamespace* in) {
+        for (const NodePtr& c : n.children) {
+            if (c->kind == NodeKind::NamespaceBody) {
+                collect(*c, in);
+            } else if (c->kind == NodeKind::NamespaceDecl) {
+                const bool own = c->keyword_id != KeywordId::Inline && c->children[0]->kind == NodeKind::NameRef;
+                collect(*c, own ? &spaces[c->children[0]->text] : nullptr);
+            } else if (in && c->kind == NodeKind::UsingAliasDecl && c->children.size() == 2
+                       && c->children[1]->kind == NodeKind::TemplateId) {
+                in->aliases.push_back(c.get());
+                unnamed.insert(c.get());
+            }
+        }
+    }
+    // The names in `n`, which is in the bodies of `around`.
+    void read(const Node& n, std::vector<AliasesOfNamespace*>& around) {
+        if (n.kind == NodeKind::UsingAliasDecl && unnamed.count(&n)) return;
+        if (!n.text.empty()) {
+            if (const auto it = spaces.find(n.text); it != spaces.end()) it->second.named = true;
+            for (AliasesOfNamespace* const space : around) space->names.insert(n.text);
+        }
+        const bool space = n.kind == NodeKind::NamespaceDecl && n.children[0]->kind == NodeKind::NameRef;
+        const auto it = space ? spaces.find(n.children[0]->text) : spaces.end();
+        if (it != spaces.end()) around.push_back(&it->second);
+        for (std::size_t i = space ? 1 : 0; i < n.children.size(); ++i)
+            if (n.children[i]) read(*n.children[i], around);
+        if (it != spaces.end()) around.pop_back();
+    }
+};
+
+}  // namespace
+
+std::unordered_set<const Node*> aliases_nobody_names(const Node& root) {
+    NamesOfAliases all;
+    all.collect(root, nullptr);
+    if (all.unnamed.empty()) return {};
+    std::vector<AliasesOfNamespace*> around;
+    all.read(root, around);
+    // What an alias stands for is named where the alias is.
+    for (auto& [name, space] : all.spaces) around.push_back(&space);
+    for (bool more = true; more;) {
+        more = false;
+        for (auto& [name, space] : all.spaces) {
+            for (const Node* const alias : space.aliases) {
+                if (!space.named && !space.names.count(alias->children[0]->text)) continue;
+                if (!all.unnamed.erase(alias)) continue;
+                all.read(*alias->children[1], around);
+                more = true;
+            }
+        }
+    }
+    return std::move(all.unnamed);
+}
+
+}  // namespace instantiate_internal

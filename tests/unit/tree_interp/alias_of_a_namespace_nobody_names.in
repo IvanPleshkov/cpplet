@@ -1,0 +1,40 @@
+// `using text = Text<char>;` makes no class ([temp.inst]/2), so a namespace that the program never names
+// costs nothing: its aliases may even stand for a class that cannot be made. Every way to name one makes it.
+template<class T> struct Never { static_assert(sizeof(T) == 0, "made for an alias that nobody names"); };
+template<class T, int N = 3> struct Text { T data[N]; static constexpr int size = sizeof(T) * N; int get() const { return N; } };
+namespace lib {
+namespace unused {
+using text = Never<char>;
+using chain = Never<text*>;
+template<class T> using of = Never<T>;
+}
+namespace unused { using late = Never<Text<int>>; }
+namespace qualified { using text = Text<char, 4>; }
+namespace opened { using text2 = Text<char, 5>; }
+namespace renamed { using text = Text<char, 6>; }
+namespace imported { using text3 = Text<char, 7>; }
+namespace own { using text = Text<char, 8>; inline int f() { return text{}.get(); } }
+namespace nested { using text = Text<char, 9>; namespace deeper { inline int f() { text t{}; return t.get(); } } }
+namespace chained { using first = Text<char, 10>; using second = Text<first, 2>; inline second g() { return {}; } }
+inline namespace v1 { using shown = Text<char, 11>; }
+namespace argument { using text = Text<char, 12>; }
+namespace out { using text = Text<char, 13>; struct S { int f(); }; }
+}
+int lib::out::S::f() { return text{}.get(); }
+using namespace lib::opened;
+namespace r = lib::renamed;
+using lib::imported::text3;
+template<class T> int size_of() { return T::size; }
+int main() {
+    if (lib::qualified::text{}.get() != 4) return 50;
+    if (text2{}.get() != 5) return 51;
+    if (r::text{}.get() != 6) return 52;
+    if (text3{}.get() != 7) return 53;
+    if (lib::own::f() != 8) return 54;
+    if (lib::nested::deeper::f() != 9) return 55;
+    if (sizeof(lib::chained::g()) != 20) return 56;
+    if (lib::shown{}.get() != 11) return 57;
+    if (size_of<lib::argument::text>() != 12) return 58;
+    if (lib::out::S{}.f() != 13) return 59;
+    return 42;
+}

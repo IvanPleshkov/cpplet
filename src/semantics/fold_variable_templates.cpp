@@ -1906,19 +1906,17 @@ void append_function_qualifiers(const Node& n, std::string& out) {
 // literal value and pin. Two requests with the same fingerprint are
 // answered the same way by one pass (same maps, same arguments).
 void append_pick_fingerprint(const Node& n, std::string& out) {
-    out += std::to_string(static_cast<int>(n.kind));
-    out += ':';
+    // In bytes, by one append: a compilation makes these keys for some million nodes.
+    struct Values {
+        const void* pin;
+        std::int64_t value;
+        std::size_t text_size;
+        int kind, keyword, punct, modifiers;
+    } const values{n.resolved_decl, n.int_value, n.text.size(), static_cast<int>(n.kind), static_cast<int>(n.keyword_id),
+                   static_cast<int>(n.punct_id), static_cast<int>(n.type_modifiers)};
+    static_assert(sizeof(Values) == 2 * sizeof(void*) + 24, "no padding, which would differ in equal keys");
+    out.append(reinterpret_cast<const char*>(&values), sizeof values);
     out.append(n.text.data(), n.text.size());
-    out += ':';
-    out += std::to_string(n.int_value);
-    out += ':';
-    out += std::to_string(static_cast<int>(n.keyword_id));
-    out += ':';
-    out += std::to_string(static_cast<int>(n.punct_id));
-    out += ':';
-    out += std::to_string(static_cast<int>(n.type_modifiers));
-    out += ':';
-    out += std::to_string(reinterpret_cast<std::uintptr_t>(n.resolved_decl));
     ast_helpers::append_function_type_flags(n, out);
     // `decltype((v))` is `const int&` in a `[=]` lambda and `int&` outside.
     if (n.kind == NodeKind::DecltypeExpr && !n.children.empty() && n.children[0]

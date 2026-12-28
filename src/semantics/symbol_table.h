@@ -204,6 +204,8 @@ public:
     // (`struct A : pick<true>::type`): `name_bases_of_instances` does, once the
     // instance exists.
     std::vector<Declaration*> classes_with_unnamed_base;
+    // The aliases that nothing can name (`aliases_nobody_names`), once the instantiator has asked.
+    std::optional<std::unordered_set<const Node*>> unnamed_aliases;
 
     const TuSet* note_tu_declares(Scope* s, std::string_view name,
                                   const Node* node);
