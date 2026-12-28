@@ -2849,12 +2849,14 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                     case PunctuatorId::GreaterEqual:
                     case PunctuatorId::LogicalAnd:
                     case PunctuatorId::LogicalOr: {
+                        const Declaration* sel = nullptr;
                         if (enum_operands_reading(
                                 expr, {expr.children[0].get(),
                                        expr.children[1].get()},
-                                {}, st, scope, registry)
+                                {}, st, scope, registry,
+                                t_unevaluated_operand ? &sel : nullptr)
                             == EnumOperatorReading::User)
-                            return nullptr;
+                            return selected_enum_operator_return_type(sel);
                         bool pending = false;
                         if (NodePtr sel = class_comparison_reading(
                                 expr, st, scope, registry, pending))

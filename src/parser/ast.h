@@ -1339,6 +1339,10 @@ struct NodePayload {
     // `if consteval` in `f` takes its first branch. Set by
     // fold_variable_templates, read by the lowering of the call.
     bool constant_evaluated = false;
+    // On an operator expression: the copy that an instance of a template has. Argument-dependent
+    // lookup from there finds what is declared after the template too ([temp.dep.candidate]).
+    // Set by `substitute`.
+    bool in_instance = false;
     // #2055 / #2263 — an expression alternative whose precedence must
     // be rebuilt after lookup. Template/comparison ambiguities stamp the
     // choice, named-cast ambiguities stamp their binary alternative.

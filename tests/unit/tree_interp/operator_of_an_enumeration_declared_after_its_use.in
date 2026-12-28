@@ -1,0 +1,228 @@
+// #3431: an operator for an enumeration, or for a class that converts to int, is no candidate
+// before its declaration; the built-in one is meant there.
+#include <compare>
+#include <type_traits>
+
+// 50: == of a class with a conversion
+namespace cls_conv_eq {
+struct C { int v; operator int() const { return v; } };
+bool f(C a, C b) { return a == b; }
+bool operator==(C, C) { return true; }
+int run() { C a{1}, b{2}; if (f(a, b)) return 50; return a == b ? 42 : 51; }
+}
+
+// 51: < with a later <=>
+namespace cls_conv_lt_ship {
+struct C { int v; operator int() const { return v; } };
+bool f(C a, C b) { return a < b; }
+std::strong_ordering operator<=>(C, C) { return std::strong_ordering::greater; }
+int run() { C a{1}, b{2}; if (!f(a, b)) return 50; return a < b ? 51 : 42; }
+}
+
+// 52: class == int
+namespace cls_conv_mixed {
+struct C { int v; operator int() const { return v; } };
+bool f(C a) { return a == 2; }
+bool operator==(C, int) { return true; }
+bool f2(C a) { return a == 2; }
+int run() { C a{1}; if (f(a)) return 50; return f2(a) ? 42 : 51; }
+}
+
+// 53: != with a later ==
+namespace cls_conv_ne {
+struct C { int v; operator int() const { return v; } };
+bool f(C a, C b) { return a != b; }
+bool operator==(C, C) { return true; }
+int run() { C a{1}, b{2}; if (!f(a, b)) return 50; return a != b ? 51 : 42; }
+}
+
+// 54: unary -
+namespace cls_conv_neg {
+struct C { int v; operator int() const { return v; } };
+int f(C a) { return -a; }
+int operator-(C) { return 42; }
+int run() { C a{1}; if (f(a) != -1) return 50; return -a; }
+}
+
+// 55: +
+namespace cls_conv_plus {
+struct C { int v; operator int() const { return v; } };
+int f(C a, C b) { return a + b; }
+int operator+(C, C) { return 42; }
+int run() { C a{1}, b{2}; if (f(a, b) != 3) return 50; return a + b; }
+}
+
+// 56: in a member function
+namespace cls_member_body {
+struct X { enum F { a = 1, b = 2 }; bool s() { return a == b; } int o() { return a | b; } };
+constexpr bool operator==(X::F, X::F) { return true; } constexpr int operator|(X::F, X::F) { return 9; }
+int run() { X x; if (x.s()) return 50; if (x.o() != 3) return 51; return X::a == X::b ? 42 : 52; }
+}
+
+// 57: constant expressions
+namespace consts {
+namespace g { enum F { a = 1, b = 2 }; static_assert(!(a == b)); constexpr int n = (a == b) + 1; int arr[(a == b) + 1]; enum { m = (a == b) + 1 };
+template <int N> struct I { static constexpr int v = N; };
+constexpr int t = I<(a == b) + 1>::v; }
+namespace g { constexpr bool operator==(F, F) { return true; } static_assert(a == b); constexpr int n2 = (a == b) + 1; int arr2[(a == b) + 1]; enum { m2 = (a == b) + 1 };
+constexpr int t2 = I<(a == b) + 1>::v; }
+int run() { if (g::n != 1) return 50; if (sizeof g::arr != sizeof(int)) return 51; if (g::m != 1) return 52; if (g::t != 1) return 53; if (g::n2 != 2) return 54; if (sizeof g::arr2 != 2 * sizeof(int)) return 55; if (g::m2 != 2) return 56; return g::t2 == 2 ? 42 : 57; }
+}
+
+// 58: default arguments and member initializers
+namespace def_arg {
+enum F { a = 1, b = 2 };
+int d(int x = a | b) { return x; }
+struct S { int m = a | b; int n[(a | b)] = {}; };
+int operator|(F, F) { return 9; }
+struct S2 { int m = a | b; };
+int d2(int x = a | b) { return x; }
+int run() { if (d() != 3) return 50; if (S{}.m != 3) return 51; if (sizeof(S) != 4 * sizeof(int)) return 52; if (S2{}.m != 9) return 53; return d2() == 9 ? 42 : 54; }
+}
+
+// 59: a later friend
+namespace friend_late {
+enum F { a = 1, b = 2 };
+struct Y { friend constexpr bool operator==(F, F) { return true; } friend bool operator==(Y, F) { return true; } };
+bool g() { return a == b; }
+int run() { return g() ? 50 : Y{} == a ? 42 : 51; }
+}
+
+// 60: templates: a dependent operand finds it by ADL
+namespace in_template {
+enum F { a = 1, b = 2 };
+template <class T> bool dep(T x, T y) { return x == y; }
+template <class T> int dep2(T x, T y) { return x | y; }
+constexpr bool operator==(F, F) { return true; } constexpr int operator|(F, F) { return 9; }
+int run() { if (!dep(a, b)) return 51; return dep2(a, b) == 9 ? 42 : 53; }
+}
+
+// 61: closures
+namespace lam_late {
+enum F { a = 1, b = 2 };
+int f() { auto l = [](F x, F y) { return x | y; }; auto m = [](auto x, auto y) { return x | y; }; return l(a, b) * 100 + m(a, b); }
+int operator|(F, F) { return 9; }
+int g() { auto l = [](F x, F y) { return x | y; }; return l(a, b); }
+int run() { return f() == 309 || f() == 303 ? g() == 9 ? 42 : 51 : 50; }
+}
+
+// 62: bodies of loops, members defined outside
+namespace loop_bodies {
+struct C { int v; operator int() const { return v; } C& operator+=(int d) { v += d; return *this; } };
+int sum(C a, C b) { int s = 0; for (int i = 0; i < 3 && a < b; ++i) { s += a - b; a += 1; } return s; }
+int operator-(C, C) { return 100; } bool operator<(C, C) { return false; } bool operator&&(C, C) { return true; } int operator<<(C, int) { return 5; }
+struct Acc { C c; int g() const { return c << 2; } int k() const; };
+int Acc::k() const { return c - c; }
+int run() { C a{1}, b{3}; if (sum(a, b) != -3) return 50; if (a - b != 100) return 51; Acc x{a}; if (x.g() != 5) return 52; return x.k() == 100 && !(a < b) && (a && b) ? 42 : 53; }
+}
+
+// 63: enumeration == int
+namespace mixed_int {
+enum F { a = 1, b = 2 };
+bool g() { return a == 2; } bool g1() { return 2 == a; }
+constexpr bool operator==(F, int) { return true; }
+bool h() { return a == 2; } bool h1() { return 2 == a; }
+int run() { if (g()) return 50; if (g1()) return 51; if (!h()) return 52; return h1() ? 42 : 53; }
+}
+
+// 64: != of an enumeration with a later ==
+namespace ne_late {
+enum F { a = 1, b = 2 };
+bool g() { return a != b; }
+constexpr bool operator==(F, F) { return true; }
+int run() { if (!g()) return 50; return a != b ? 51 : 42; }
+}
+
+// 65: requirements
+namespace req_late {
+enum F { a = 1, b = 2 }; struct C { int v; operator int() const { return v; } };
+template <class A, class B> concept Same = std::is_same_v<A, B>;
+template <class T> concept Eq = requires(T x) { { x == x } -> Same<bool>; };
+static_assert(Eq<F>); static_assert(Eq<C>); static_assert(requires { { a | b } -> Same<int>; });
+struct Big { char c[40]; };
+constexpr long operator|(F, F) { return 9; }
+static_assert(requires { { a | b } -> Same<long>; });
+int run() { return 42; }
+}
+
+// 66: a scoped enumeration
+namespace scoped {
+enum class F { a = 1, b = 2 };
+bool f() { return F::a == F::b; } bool g() { return F::a < F::b; } bool h() { return F::a != F::b; }
+constexpr bool operator==(F, F) { return true; } constexpr bool operator<(F, F) { return false; }
+int run() { if (f()) return 50; if (!g()) return 51; if (!h()) return 52; if (F::a != F::b) return 53; return F::a == F::b && !(F::a < F::b) ? 42 : 54; }
+}
+
+// 67: <, >, <= with a later <=>
+namespace ship_late {
+enum F { a = 1, b = 2 };
+bool g() { return a < b; } bool h() { return b > a; } bool k() { return a <= b; }
+constexpr std::strong_ordering operator<=>(F, F) { return std::strong_ordering::greater; }
+int run() { if (!g()) return 50; if (!h()) return 51; if (!k()) return 52; return !(a < b) && a > b ? 42 : 53; }
+}
+
+// 68: a later operator template; the built-in == comes before a template
+namespace tmpl_late {
+enum F { a = 1, b = 2 };
+bool g() { return a == b; } int s() { return a | b; }
+template <class T> constexpr bool operator==(T, T) { return true; }
+template <class T> constexpr int operator|(T, T) { return 9; }
+int run() { if (g()) return 50; if (s() != 3) return 51; return (a | b) == 9 && !(a == b) ? 42 : 52; }
+}
+
+// 69: the type of the expression
+namespace types_enum2 {
+struct Big { char c[40]; };
+enum F { a = 1, b = 2 };
+template <int N> struct I { static constexpr int v = N; };
+int ov(int) { return 1; } int ov(long) { return 2; } int ov(Big) { return 3; } int ov(bool) { return 4; }
+int g() { return ov(a + b); } int g1() { return ov(a == b); } int g2() { return ov(~a); } int g3() { return I<sizeof(~a)>::v; } int g4() { return I<sizeof(a + b)>::v; }
+constexpr Big operator+(F, F) { return {}; } constexpr long operator~(F) { return 9; } constexpr Big operator==(F, F) { return {}; }
+int h() { return ov(a + b); } int h1() { return ov(a == b); } int h2() { return ov(~a); } int h3() { return I<sizeof(~a)>::v; } int h4() { return I<sizeof(a + b)>::v; }
+int run() { if (g() != 1) return 50; if (g1() != 4) return 51; if (g2() != 1) return 52; if (g3() != 4) return 53; if (g4() != 4) return 54;
+  if (h() != 3) return 55; if (h1() != 3) return 56; if (h2() != 2) return 57; if (h3() != sizeof(long)) return 58; return h4() == 40 ? 42 : 59; }
+}
+
+// 70: sizeof, decltype, auto
+namespace types_late {
+struct Big { char c[40]; };
+enum F { a = 1, b = 2 };
+int g() { return sizeof(a == b); } bool g2() { return std::is_same_v<decltype(a == b), bool>; } int g3() { auto x = a == b; return sizeof x; }
+constexpr Big operator==(F, F) { return {}; }
+int h() { return sizeof(a == b); }  bool h2() { return std::is_same_v<decltype(a == b), Big>; } int h3() { auto x = a == b; return sizeof x; }
+int run() { if (g() != 1) return 50; if (!g2()) return 51; if (g3() != 1) return 52; if (h() != 40) return 53; if (!h2()) return 54; return h3() == 40 ? 42 : 55; }
+}
+
+// 71: a later using-declaration
+namespace using_late {
+namespace g { enum F { a = 1, b = 2 }; inline bool same() { return a == b; } inline int sum() { return a + b; } }
+namespace h { constexpr bool operator==(g::F, g::F) { return true; } constexpr int operator+(g::F, g::F) { return 9; } }
+namespace g { using h::operator==; using h::operator+; inline bool same2() { return a == b; } inline int sum2() { return a + b; } }
+int run() { if (g::same()) return 50; if (g::sum() != 3) return 51; if (!g::same2()) return 52; if (g::sum2() != 9) return 53; return g::a == g::b ? 42 : 54; }
+}
+
+int main() {
+    if (cls_conv_eq::run() != 42) return 50;
+    if (cls_conv_lt_ship::run() != 42) return 51;
+    if (cls_conv_mixed::run() != 42) return 52;
+    if (cls_conv_ne::run() != 42) return 53;
+    if (cls_conv_neg::run() != 42) return 54;
+    if (cls_conv_plus::run() != 42) return 55;
+    if (cls_member_body::run() != 42) return 56;
+    if (consts::run() != 42) return 57;
+    if (def_arg::run() != 42) return 58;
+    if (friend_late::run() != 42) return 59;
+    if (in_template::run() != 42) return 60;
+    if (lam_late::run() != 42) return 61;
+    if (loop_bodies::run() != 42) return 62;
+    if (mixed_int::run() != 42) return 63;
+    if (ne_late::run() != 42) return 64;
+    if (req_late::run() != 42) return 65;
+    if (scoped::run() != 42) return 66;
+    if (ship_late::run() != 42) return 67;
+    if (tmpl_late::run() != 42) return 68;
+    if (types_enum2::run() != 42) return 69;
+    if (types_late::run() != 42) return 70;
+    if (using_late::run() != 42) return 71;
+    return 42;
+}

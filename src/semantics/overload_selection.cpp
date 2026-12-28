@@ -562,15 +562,6 @@ semantics::SelectedDefinition static_member_of_template_id(SymbolTable& st, cons
 
 static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const PickResult& pick);
 
-// Is an expression with dependent operands, written in `s`, asked for an instance of its
-// template: argument-dependent lookup then sees what is declared up to there ([temp.dep.candidate]).
-static bool at_instantiation(const Scope* s) {
-    if (g_instance_body_depth > 0 || g_template_body_depth > 0) return true;
-    for (; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
-        if (s->kind == ScopeKind::TemplateParams || (s->owning_decl && s->owning_decl->is_specialization)) return true;
-    return false;
-}
-
 // The operator function that `x @ y` or `@x` calls, where an operand is an object of a class
 // and no candidate is a member. None where another candidate, or the built-in operator with a
 // conversion of the object, is not certainly worse. `built_in`: no function can be called.
@@ -607,7 +598,7 @@ static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, cons
     std::string key;
     if (std::none_of(classes.begin(), classes.end(), is_class)) {
         const Scope* s = scope;
-        while (s && !scope_pred::is_namespace_like(s) && !s->find_direct(name)) s = s->parent;
+        while (s && !scope_pred::is_namespace_like(s) && s->using_directives.empty() && !s->find_direct(name)) s = s->parent;
         key = name + '@' + std::to_string(reinterpret_cast<std::uintptr_t>(s)) + ':' + types;
         if (st.built_in_operators.count(key)) {
             built_in = true;
@@ -628,11 +619,12 @@ static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, cons
     };
     if (!set.any_non_member_viable) {
         built_in = scope || !another_may_be_viable();
-        if (built_in && !key.empty())
+        // The next one may stand below a function or a using-directive that this one does not see.
+        if (built_in && !key.empty() && !operator_candidates(st, operands, from, name, registry).any_non_member_viable)
             st.built_in_operators.insert(std::move(key));
         return {};
     }
-    if (!at_instantiation(scope))
+    if (!overload_internal::sees_later_operators(e, scope))
         drop_declarations_after(set.non_members, e, std::any_of(classes.begin(), classes.end(), is_class)
                                                         ? NoneVisible::KeepAll : NoneVisible::DropLate);
     if (!scope && another_may_be_viable()) return {};

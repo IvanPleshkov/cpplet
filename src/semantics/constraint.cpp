@@ -5376,7 +5376,7 @@ void append_values(std::string& out, const Values&... values) {
 // See constraint.h.
 void append_exact(const Node& n, std::string& out) {
     std::uint64_t flags = 0;
-    for (const bool flag : {n.is_dependent, n.is_global_qualified, n.constant_evaluated, n.ambig_rel_chain, n.is_pack,
+    for (const bool flag : {n.is_dependent, n.is_global_qualified, n.constant_evaluated, n.in_instance, n.ambig_rel_chain, n.is_pack,
                             n.paren_decl_ambiguous, n.call_arguments, n.is_noexcept, n.is_volatile_method,
                             n.is_destructor_name, n.is_rewritten_eq, n.is_builtin_addressof, n.is_rewritten_spaceship,
                             n.is_reversed_operands, n.is_default_filled_arg, n.pack_length_mismatch,

@@ -1,0 +1,206 @@
+// #3432: sizeof(~e::a) as a template argument, bound, width or constant asks the operator
+// that a using-directive of the block brings.
+#include <type_traits>
+
+namespace e { enum F { a = 1, b = 2 }; enum class G : short { c = 1, d = 2 }; }
+struct Big { char c[40]; };
+namespace ops { constexpr long long operator~(e::F) { return 9; } constexpr long long operator+(e::F) { return 8; } constexpr Big operator|(e::F, e::F) { return {}; } constexpr long long operator&(e::F, e::F) { return 77; } constexpr int operator~(e::G) { return 5; } constexpr bool operator!(e::F) { return true; } }
+template <int N> struct Is { static constexpr int v = N; };
+
+// 50: an alias
+namespace alias {
+int o() { using A = Is<sizeof(~e::a)>; return A::v; } int i() { using namespace ops; using A = Is<sizeof(~e::a)>; return A::v; }
+int run() { return o() == 4 ? i() == 8 ? 42 : 51 : 50; }
+}
+
+// 51: the width of a bit-field
+namespace bitf {
+int run() { using namespace ops; struct B { unsigned k : sizeof(~e::a); } b; b.k = 255; return b.k == 255 ? 42 : 51; }
+}
+
+// 52: binary |
+namespace b_or {
+int o() { return Is<sizeof(e::a | e::b)>::v; } int i() { using namespace ops; return Is<sizeof(e::a | e::b)>::v; }
+int run() { return o() == 4 ? i() == 40 ? 42 : 51 : 50; }
+}
+
+// 53: in parentheses, plus one
+namespace b_or_paren {
+int o() { return Is<sizeof((e::a | e::b)) + 1>::v; } int i() { using namespace ops; return Is<sizeof((e::a | e::b)) + 1>::v; }
+int run() { return o() == 5 ? i() == 41 ? 42 : 51 : 50; }
+}
+
+// 54: an array bound
+namespace bound {
+int o() { int x[sizeof(~e::a)]; return sizeof x / sizeof(int); } int i() { using namespace ops; int x[sizeof(~e::a)]; return sizeof x / sizeof(int); }
+int run() { return o() == 4 ? i() == 8 ? 42 : 51 : 50; }
+}
+
+// 55: a case label
+namespace casel {
+int o(int x) { switch (x) { case sizeof(~e::a): return 1; } return 0; } int i(int x) { using namespace ops; switch (x) { case sizeof(~e::a): return 1; } return 0; }
+int run() { return o(4) && !o(8) ? i(8) && !i(4) ? 42 : 51 : 50; }
+}
+
+// 56: a constexpr variable
+namespace cexpr {
+int o() { constexpr int k = sizeof(~e::a); return Is<k>::v; } int i() { using namespace ops; constexpr int k = sizeof(~e::a); return Is<k>::v; }
+int run() { return o() == 4 ? i() == 8 ? 42 : 51 : 50; }
+}
+
+// 57: decltype
+namespace decl_t {
+int o() { return Is<sizeof(decltype(~e::a))>::v; } int i() { using namespace ops; return Is<sizeof(decltype(~e::a))>::v; }
+int run() { return o() == 4 ? i() == 8 ? 42 : 51 : 50; }
+}
+
+// 59: an enumerator
+namespace enumr {
+int o() { enum { k = sizeof(~e::a) }; return k; } int i() { using namespace ops; enum { k = sizeof(~e::a) }; return k; }
+int run() { return o() == 4 ? i() == 8 ? 42 : 51 : 50; }
+}
+
+// 60: a function template
+namespace fn_t {
+template <int N> int g() { return N; } int o() { return g<sizeof(~e::a)>(); } int i() { using namespace ops; return g<sizeof(~e::a)>(); }
+int run() { return o() == 4 ? i() == 8 ? 42 : 51 : 50; }
+}
+
+// 61: if constexpr
+namespace iff {
+int o() { if constexpr (sizeof(~e::a) == 8) return 1; else return 2; } int i() { using namespace ops; if constexpr (sizeof(~e::a) == 8) return 1; else return 2; }
+int run() { return o() == 2 ? i() == 1 ? 42 : 51 : 50; }
+}
+
+// 62: in a template
+namespace in_tmpl {
+template <class T> int o() { return Is<sizeof(~e::a)>::v + sizeof(T); } template <class T> int i() { using namespace ops; return Is<sizeof(~e::a)>::v + sizeof(T); }
+int run() { return o<char>() == 5 ? i<char>() == 9 ? 42 : 51 : 50; }
+}
+
+// 63: a dependent operand
+namespace in_tmpl_dep {
+template <class T> int o(T x) { return Is<sizeof(~T())>::v; } template <class T> int i(T x) { using namespace ops; return Is<sizeof(~T())>::v; }
+int run() { return o(e::a) == 4 ? i(e::a) == 8 ? 42 : 51 : 50; }
+}
+
+// 64: is_same_v
+namespace is_same {
+int o() { return std::is_same_v<decltype(~e::a), int>; } int i() { using namespace ops; return std::is_same_v<decltype(~e::a), long long>; }
+int run() { return o() ? i() ? 42 : 51 : 50; }
+}
+
+// 65: is_same<...>::value
+namespace is_same2 {
+int o() { return std::is_same<decltype(e::a & e::b), int>::value; } int i() { using namespace ops; return std::is_same<decltype(e::a & e::b), long long>::value; }
+int run() { return o() ? i() ? 42 : 51 : 50; }
+}
+
+// 66: in a closure
+namespace lam {
+int run() { auto o = [] { return Is<sizeof(~e::a)>::v; }; auto i = [] { using namespace ops; return Is<sizeof(~e::a)>::v; }; return o() == 4 ? i() == 8 ? 42 : 51 : 50; }
+}
+
+// 67: in a member function
+namespace mem {
+struct S { int o() { return Is<sizeof(~e::a)>::v; } int i() { using namespace ops; return Is<sizeof(~e::a)>::v; } };
+int run() { S s; return s.o() == 4 ? s.i() == 8 ? 42 : 51 : 50; }
+}
+
+// 68: a using-directive of a namespace
+namespace ns_use {
+namespace o { int f() { return Is<sizeof(~e::a)>::v; } } namespace i { using namespace ops; int f() { return Is<sizeof(~e::a)>::v; } }
+int run() { return o::f() == 4 ? i::f() == 8 ? 42 : 51 : 50; }
+}
+
+// 69: a constant as the operand
+namespace obj {
+constexpr e::F x = e::a; int o() { return Is<sizeof(~x)>::v; } int i() { using namespace ops; return Is<sizeof(~x)>::v; }
+int run() { return o() == 4 ? i() == 8 ? 42 : 51 : 50; }
+}
+
+// 70: static_assert
+namespace sassert {
+int i() { using namespace ops; static_assert(sizeof(~e::a) == 8); return 1; } static_assert(sizeof(~e::a) == 4);
+int run() { return i() == 1 ? 42 : 51; }
+}
+
+// 71: a scoped enumeration
+namespace scoped_e {
+int i() { using namespace ops; return Is<sizeof(~e::G::c)>::v * 10 + Is<~e::G::c>::v; }
+int run() { return i() == 45 ? 42 : 51; }
+}
+
+// 72: a type parameter in a block without and with it
+namespace u_not {
+int o() { return Is<sizeof(~e::a)>::v; } int i() { using namespace ops; return Is<sizeof(~e::a)>::v; }
+int run() { return o() == 4 ? i() == 8 ? 42 : 51 : 50; }
+}
+
+// 73: unary +
+namespace u_plus {
+int o() { return Is<sizeof(+e::a)>::v; } int i() { using namespace ops; return Is<sizeof(+e::a)>::v; }
+int run() { return o() == 4 ? i() == 8 ? 42 : 51 : 50; }
+}
+
+// 74: a using-declaration
+namespace usd {
+int o() { return Is<sizeof(~e::a)>::v; } int i() { using ops::operator~; return Is<sizeof(~e::a)>::v; }
+int run() { return o() == 4 ? i() == 8 ? 42 : 51 : 50; }
+}
+
+// 75: the value of &
+namespace val_and {
+int o() { return Is<(e::a & e::b)>::v; } int i() { using namespace ops; return Is<(e::a & e::b)>::v; }
+int run() { return o() == 0 ? i() == 77 ? 42 : 51 : 50; }
+}
+
+// 76: the value of ~
+namespace val_not {
+int o() { return Is<~e::a>::v; } int i() { using namespace ops; return Is<~e::a>::v; }
+int run() { return o() == -2 ? i() == 9 ? 42 : 51 : 50; }
+}
+
+// 77: the type of a variable
+namespace var_dcl {
+int o() { Is<sizeof(~e::a)> x; return x.v; } int i() { using namespace ops; Is<sizeof(~e::a)> x; return x.v; }
+int run() { return o() == 4 ? i() == 8 ? 42 : 51 : 50; }
+}
+
+// 78: a variable template
+namespace var_t {
+template <int N> constexpr int gv = N; int o() { return gv<sizeof(~e::a)>; } int i() { using namespace ops; return gv<sizeof(~e::a)>; }
+int run() { return o() == 4 ? i() == 8 ? 42 : 51 : 50; }
+}
+
+int main() {
+    if (alias::run() != 42) return 50;
+    if (bitf::run() != 42) return 51;
+    if (b_or::run() != 42) return 52;
+    if (b_or_paren::run() != 42) return 53;
+    if (bound::run() != 42) return 54;
+    if (casel::run() != 42) return 55;
+    if (cexpr::run() != 42) return 56;
+    if (decl_t::run() != 42) return 57;
+    if (enumr::run() != 42) return 59;
+    if (fn_t::run() != 42) return 60;
+    if (iff::run() != 42) return 61;
+    if (in_tmpl::run() != 42) return 62;
+    if (in_tmpl_dep::run() != 42) return 63;
+    if (is_same::run() != 42) return 64;
+    if (is_same2::run() != 42) return 65;
+    if (lam::run() != 42) return 66;
+    if (mem::run() != 42) return 67;
+    if (ns_use::run() != 42) return 68;
+    if (obj::run() != 42) return 69;
+    if (sassert::run() != 42) return 70;
+    if (scoped_e::run() != 42) return 71;
+    if (u_not::run() != 42) return 72;
+    if (u_plus::run() != 42) return 73;
+    if (usd::run() != 42) return 74;
+    if (val_and::run() != 42) return 75;
+    if (val_not::run() != 42) return 76;
+    if (var_dcl::run() != 42) return 77;
+    if (var_t::run() != 42) return 78;
+    return 42;
+}

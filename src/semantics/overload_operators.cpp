@@ -1265,6 +1265,44 @@ static ReceiverSlot free_receiver_slot(
 }  // namespace
 }  // namespace overload_internal
 
+// Contract in overload_internal.h.
+bool overload_internal::sees_later_operators(const Node& op, const Scope* scope) {
+    if (op.in_instance || g_template_body_depth > 0) return true;
+    // What an instance has beside copies came with an argument: `a | b` in `I<decltype(a | b)>`.
+    if (g_instance_body_depth > 0) return false;
+    for (const Scope* s = scope; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+        if (s->owning_decl && s->owning_decl->is_specialization) return false;
+        // An argument is asked for where the template that takes it is declared.
+        if (s->kind == ScopeKind::TemplateParams && (!s->ast_node || semantics::written_within(op, *s->ast_node))) return true;
+    }
+    return false;
+}
+
+// Drops the functions that are declared after `place`, those of `exempt` excepted. An operator whose
+// functions are all declared later is the built-in one, where that has a meaning: the comma always
+// has, any other unless an operand is of a class that converts to nothing. There cpplet goes on
+// accepting the later function, as it accepts a later callee.
+static void drop_operators_declared_after(std::vector<const Declaration*>& functions, const Node& place,
+                                          const std::unordered_set<const Node*>& exempt, SymbolTable& st,
+                                          const std::vector<const Node*>& args, const Scope* scope,
+                                          std::string_view name, const InstanceRegistry* registry) {
+    drop_declarations_after(functions, place, NoneVisible::KeepAll, &exempt);
+    std::vector<const Declaration*> visible = functions;
+    drop_declarations_after(visible, place, NoneVisible::DropLate, &exempt);
+    if (visible.size() == functions.size()) return;
+    const bool takes_null = name == "operator==" || name == "operator!=" || name == "operator!"
+        || name == "operator&&" || name == "operator||";
+    for (const Node* const a : args) {
+        if (name == "operator,") break;
+        if (!a || !operand_is_class_typed(*a, st, scope, registry) || operand_is_enum_typed(*a, st, scope, registry))
+            continue;
+        const NodePtr type = infer_operand_type(*a, st, scope, registry);
+        if (!type || tree_has_dependent_name_ref(*type)
+            || type_reaches_no_builtin_operator(st, *type, scope, takes_null)) return;
+    }
+    functions.swap(visible);
+}
+
 // [over.match.oper]/3.2 — the NON-MEMBER candidates of an operator
 // expression: unqualified lookup of `operator@` from the use site with
 // every class member discarded, merged with argument-dependent lookup over
@@ -1316,24 +1354,7 @@ std::vector<const Declaration*> operator_non_member_candidates(
         }
     }
     if (positioned) {
-        // `resolve_operator`'s own policy for "nothing visible": no user
-        // candidate when the operator has a built-in reading (the comma;
-        // no operand of class type), the #682 KeepAll otherwise.
-        bool builtin_reading = name == "operator,";
-        if (!builtin_reading) {
-            builtin_reading = true;
-            for (const Node* a : args) {
-                if (a && operand_is_class_typed(*a, st, scope, registry)
-                    && !operand_is_enum_typed(*a, st, scope, registry)) {
-                    builtin_reading = false;
-                    break;
-                }
-            }
-        }
-        drop_declarations_after(functions, *definition_point,
-                                builtin_reading ? NoneVisible::DropLate
-                                                : NoneVisible::KeepAll,
-                                poi_exempt.empty() ? nullptr : &poi_exempt);
+        drop_operators_declared_after(functions, *definition_point, poi_exempt, st, args, scope, name, registry);
         drop_forward_redeclarations(functions, &st.target_info());
     }
     if (!args.empty() && args[0])
@@ -1960,13 +1981,15 @@ EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
     // friends included): the set is empty without a lookup.
     if (!tu_may_declare_nonmember_operator(st, name, args.size()))
         return EnumOperatorReading::Builtin;
+    // The resolver's position rule: with no operand of class type, a
+    // declaration after the operator is no candidate, but for those that
+    // argument-dependent lookup finds from an instance ([temp.dep.candidate]).
+    const bool instantiated = op.tu_order && overload_internal::sees_later_operators(op, scope);
     const OperatorCandidates cands =
-        operator_candidates(st, args, scope, name, registry);
+        operator_candidates(st, args, scope, name, registry, instantiated ? &op : nullptr);
     if (!cands.complete || !cands.members.empty()) return EnumOperatorReading::Undecided;
     std::vector<const Declaration*> functions = cands.non_members;
-    // The resolver's position rule: with no operand of class type, a
-    // declaration after the operator is no candidate.
-    drop_declarations_after(functions, op, NoneVisible::DropLate, nullptr);
+    if (!instantiated) drop_declarations_after(functions, op, NoneVisible::DropLate, nullptr);
     const bool args_read = operator_args_fully_read(st, args, scope);
     // [over.built]: a comparison of two operands of ONE enumeration
     // `T` has the built-in candidate `operator@(T, T)`, an exact match on
@@ -2656,8 +2679,7 @@ void resolve_operator(SymbolTable& st,
         auto assoc = associated_entities(args, st, scope, &registry);
         auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes, scope, unit_of_written(op_node));
         if (!adl.empty()) {
-            if (g_instance_body_depth > 0 || g_template_body_depth > 0
-                || scope_inside_template(scope)) {
+            if (overload_internal::sees_later_operators(op_node, scope)) {
                 for (const Declaration* d : adl) {
                     if (d && d->ast_node) poi_exempt.insert(d->ast_node);
                 }
@@ -2665,30 +2687,7 @@ void resolve_operator(SymbolTable& st,
             functions = dedupe_by_ast_node(functions, adl);
         }
     }
-    // "Nothing visible ⇒ no user candidate" needs a built-in reading to
-    // fall back on: the comma always has one ([expr.comma]); any other
-    // operator has one when no operand is of CLASS type (an enumeration
-    // promotes, [over.built]). With a class operand the #682 policy
-    // stays (`KeepAll`): cpplet keeps accepting a later-only operator
-    // there, as it accepts a later-only callee — std/chrono's
-    // `year_month{ym.year() + dy, …}` uses `operator+(year, years)`
-    // before its declaration, and turning that into an unresolved
-    // operator is a diagnostics change, not this fix.
-    bool builtin_reading = name == "operator,";
-    if (!builtin_reading) {
-        builtin_reading = true;
-        for (const Node* a : args) {
-            if (a && operand_is_class_typed(*a, st, scope, &registry)
-                && !operand_is_enum_typed(*a, st, scope, &registry)) {
-                builtin_reading = false;
-                break;
-            }
-        }
-    }
-    drop_declarations_after(functions, op_node,
-                            builtin_reading ? NoneVisible::DropLate
-                                            : NoneVisible::KeepAll,
-                            poi_exempt.empty() ? nullptr : &poi_exempt);
+    drop_operators_declared_after(functions, op_node, poi_exempt, st, args, scope, name, &registry);
     if (args[0])
         for (const Declaration* d : explicit_object_operators(*args[0], name, st, scope, &registry)) functions.push_back(d);
     // The collapse runs once, over the merged set: ADL can re-add a
@@ -2862,15 +2861,13 @@ void resolve_operator(SymbolTable& st,
             auto assoc = associated_entities(cand_args, st, scope, &registry);
             auto adl = adl_lookup_functions(target, assoc.namespaces, assoc.classes, scope, unit_of_written(op_node));
             if (!adl.empty()) {
-                if (g_instance_body_depth > 0 || g_template_body_depth > 0
-                    || scope_inside_template(scope))
+                if (overload_internal::sees_later_operators(op_node, scope))
                     for (const Declaration* d : adl)
                         if (d && d->ast_node) t_exempt.insert(d->ast_node);
                 t_fns = dedupe_by_ast_node(t_fns, adl);
             }
         }
-        drop_declarations_after(t_fns, op_node, NoneVisible::KeepAll,
-                                t_exempt.empty() ? nullptr : &t_exempt);
+        drop_operators_declared_after(t_fns, op_node, t_exempt, st, args, scope, name, &registry);
         for (const Declaration* d : explicit_object_operators(*cand_args[0], target, st, scope, &registry)) t_fns.push_back(d);
         drop_forward_redeclarations(t_fns, &st.target_info());
         if (target == "operator==")

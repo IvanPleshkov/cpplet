@@ -109,6 +109,7 @@ void resolve_comma_operators(SymbolTable& st, InstanceRegistry& registry,
         probe.start_loc = node.start_loc;
         probe.end_loc = node.end_loc;
         probe.tu_order = node.tu_order;
+        probe.in_instance = node.in_instance;
         std::vector<const Node*> args = {&lhs, &rhs};
         resolve_operator(st, registry, diagnostics, probe, here, args,
                           kComma);
@@ -137,6 +138,7 @@ void resolve_comma_operators(SymbolTable& st, InstanceRegistry& registry,
         c->start_loc = kids.front()->start_loc;
         c->end_loc = kids.back()->end_loc;
         c->tu_order = node.tu_order;
+        c->in_instance = node.in_instance;
         c->resolved_decl = pin;
         for (auto& k : kids) c->children.push_back(std::move(k));
         return c;

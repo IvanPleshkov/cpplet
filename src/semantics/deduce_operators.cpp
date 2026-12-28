@@ -1716,7 +1716,7 @@ EnumOperatorReading enum_operands_reading(
             reduce_arith_operand_aliases(own, st, expr);
             t = own.get();
         }
-        if (unscoped_enum_of_operand(t, *operands[i])) any_enum = true;
+        if (unscoped_enum_of_operand(t, *operands[i]) || (t && enum_decl_named_by_type(t))) any_enum = true;
     }
     if (!any_enum) return EnumOperatorReading::NotEnumOnly;
     const Scope* sc = scope ? scope

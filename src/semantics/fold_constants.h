@@ -223,6 +223,15 @@ NodePtr fold_floating_constant_as(const Node& arg, const Node& type,
 // Is `type` (cv / pinned aliases peeled) a floating builtin of the target?
 bool is_floating_nttp_type(const Node& type, const target::TargetInfo& ti);
 
+// What an operator over constants of an enumeration means is told by the place where it is written: a
+// using-directive around it, what is declared before it. The folds that follow read `sizeof(~N::a)`
+// in a template argument or an initializer without that place, so where the program has a function
+// that could be meant, this pass names it in the expression, or puts the value of the built-in operator there.
+void settle_operators_of_enumerations(Node& root, SymbolTable& st);
+
+// Is `n` part of `tree` in the program, by the order of their tokens? Yes where the order of `n` is not known.
+bool written_within(const Node& n, const Node& tree);
+
 // While one is alive, the initializers of enumerators know the sizes of classes and the functions
 // that calls select (`enum { bytes = sizeof(S), both = N::A | N::B };`): the values of enumerators are
 // asked for with a Declaration alone.

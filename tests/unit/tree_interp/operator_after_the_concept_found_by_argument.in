@@ -1,0 +1,47 @@
+// aa6: an operator declared after a concept is found by ADL where the requirement is checked.
+#include <concepts>
+
+// 50: a parameter with the name of an enumerator
+namespace a {
+template <class T> concept Orable = requires(T x) { { x | x } -> std::same_as<T>; };
+namespace p2 { enum A { x = 1, y = 2 }; constexpr A operator|(A a, A b) { return A(a + b * 4); } }
+int run() { return Orable<p2::A> ? 42 : 50; }
+}
+
+// 51: the operator first
+namespace b {
+namespace p2 { enum A { x = 1, y = 2 }; constexpr A operator|(A a, A b) { return A(a + b * 4); } }
+template <class T> concept Orable = requires(T x) { { x | x } -> std::same_as<T>; };
+int run() { return Orable<p2::A> ? 42 : 50; }
+}
+
+// 52: a scoped enumeration
+namespace c {
+template <class T> concept Orable = requires(T x) { { x | x } -> std::same_as<T>; };
+namespace p2 { enum class A { x = 1, y = 2 }; constexpr A operator|(A a, A b) { return a; } }
+int run() { return Orable<p2::A> ? 42 : 50; }
+}
+
+// 53: another name
+namespace d {
+template <class T> concept Orable = requires(T z) { { z | z } -> std::same_as<T>; };
+namespace p2 { enum A { x = 1, y = 2 }; constexpr A operator|(A a, A b) { return A(a + b * 4); } }
+int run() { return Orable<p2::A> ? 42 : 50; }
+}
+
+// 54: in namespaces
+namespace e {
+namespace lib { template <class T> concept Orable = requires(T x) { { x | x } -> std::same_as<T>; }; }
+namespace p2 { struct A { int v; }; constexpr A operator|(A a, A b) { return a; } }
+namespace p3 { enum class A : unsigned { x = 1 }; constexpr A operator|(A a, A b) { return a; } }
+int run() { return lib::Orable<p2::A> && lib::Orable<p3::A> ? 42 : 50; }
+}
+
+int main() {
+    if (a::run() != 42) return 50;
+    if (b::run() != 42) return 51;
+    if (c::run() != 42) return 52;
+    if (d::run() != 42) return 53;
+    if (e::run() != 42) return 54;
+    return 42;
+}

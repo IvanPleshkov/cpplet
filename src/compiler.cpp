@@ -1648,6 +1648,7 @@ int Compiler::run_pipeline(Stage stop) {
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
+    STEP("settle_operators_of_enumerations", semantics::settle_operators_of_enumerations(*root, st));
     STEP("type_listed_enumerators", type_listed_enumerators(st, *root));
     // #2599 — `int t[] = {1, 2};` is an `int[2]` to every reader from
     // here on.

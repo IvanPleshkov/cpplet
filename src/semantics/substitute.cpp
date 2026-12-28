@@ -743,6 +743,9 @@ NodePtr walk(const Node& subtree,
     // `resolved_decl` is the ONE exception ([E1]) — cleared here, then
     // selectively re-pinned by the policy block just below.
     copy_node_payload(*out, subtree, CopyResolvedDecl::No);
+    // A requirement outside a template is evaluated as a copy too, with nothing to replace.
+    if ((out->kind == NodeKind::BinaryOp || out->kind == NodeKind::UnaryOp || out->kind == NodeKind::PostfixUnaryOp
+         || out->kind == NodeKind::CommaExpr) && (!mapping.empty() || !pack_mapping.empty())) out->in_instance = true;
     // Phase-1 binding for stable lookups — propagate `resolved_decl`
     // when the original binding is to a Type / Namespace / Concept /
     // TypeAlias / Enumerator declaration. Variables, functions, and

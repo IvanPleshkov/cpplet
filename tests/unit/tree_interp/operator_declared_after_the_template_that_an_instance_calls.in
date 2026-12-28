@@ -1,0 +1,121 @@
+// An operator function that is declared after a template is found by argument-dependent lookup from an instance of it
+// ([temp.dep.candidate]): in an alias, a concept, a default argument, a member, a return type, a variable template.
+// What an argument means depends on the place where the argument is written. #3431
+#include <type_traits>
+#include <utility>
+
+// 50: an alias template
+namespace alias {
+enum class E { a = 1 }; enum U { u = 1, w = 2 }; struct C { int v; constexpr operator int() const { return v; } };
+template <class T> using eq_t = decltype(T{} == T{}); template <class T> using or_t = decltype(T{} | T{});
+constexpr char operator==(E, E) { return 7; } constexpr long long operator|(E, E) { return 5; } constexpr long long operator|(U, U) { return 50; } constexpr long long operator~(U) { return 60; } constexpr long long operator|(C, C) { return 70; } constexpr bool operator<(U, U) { return false; }
+int run() { if (!std::is_same_v<eq_t<E>, char>) return 50; if (!std::is_same_v<or_t<U>, long long>) return 51; if (!std::is_same_v<or_t<C>, long long>) return 52; return std::is_same_v<or_t<int>, int> ? 42 : 53; }
+}
+
+// 51: an alias for a value
+namespace aliasv {
+enum class E { a = 1 }; enum U { u = 1, w = 2 }; struct C { int v; constexpr operator int() const { return v; } };
+template <class T> using neg_t = decltype(~std::declval<T>()); template <int N> struct I { static constexpr int v = N; };
+template <class T> using sz = I<sizeof(T{} | T{})>;
+constexpr char operator==(E, E) { return 7; } constexpr long long operator|(E, E) { return 5; } constexpr long long operator|(U, U) { return 50; } constexpr long long operator~(U) { return 60; } constexpr long long operator|(C, C) { return 70; } constexpr bool operator<(U, U) { return false; }
+int run() { if (!std::is_same_v<neg_t<U>, long long>) return 50; return sz<U>::v == 8 && sz<C>::v == 8 && sz<int>::v == 4 ? 42 : 51; }
+}
+
+// 52: a concept, a requires-clause
+namespace conc {
+enum class E { a = 1 }; enum U { u = 1, w = 2 }; struct C { int v; constexpr operator int() const { return v; } };
+template <class T> concept Or = requires(T a) { a | a; };
+template <class T> concept OrL = requires(T a) { requires std::is_same_v<decltype(a | a), long long>; };
+template <class T> concept Lt = (T(1) < T(2)); template <class T> requires (sizeof(T{} | T{}) == 8) int p(T) { return 1; } template <class T> int p(T) { return 2; }
+constexpr char operator==(E, E) { return 7; } constexpr long long operator|(E, E) { return 5; } constexpr long long operator|(U, U) { return 50; } constexpr long long operator~(U) { return 60; } constexpr long long operator|(C, C) { return 70; } constexpr bool operator<(U, U) { return false; }
+int run() { if (!Or<E> || !Or<U>) return 50; if (!OrL<E> || !OrL<U> || !OrL<C>) return 51; if (Lt<U>) return 52; return p(u) == 1 && p(C{1}) == 1 && p(1) == 2 ? 42 : 53; }
+}
+
+// 53: a default template argument
+namespace dfltarg {
+enum class E { a = 1 }; enum U { u = 1, w = 2 }; struct C { int v; constexpr operator int() const { return v; } };
+template <class T, class R = decltype(T{} | T{})> struct D { using type = R; }; template <class T, int N = sizeof(T{} | T{})> struct S { static constexpr int v = N; };
+constexpr char operator==(E, E) { return 7; } constexpr long long operator|(E, E) { return 5; } constexpr long long operator|(U, U) { return 50; } constexpr long long operator~(U) { return 60; } constexpr long long operator|(C, C) { return 70; } constexpr bool operator<(U, U) { return false; }
+int run() { if (!std::is_same_v<D<U>::type, long long>) return 50; if (!std::is_same_v<D<C>::type, long long>) return 51; return S<U>::v == 8 && S<C>::v == 8 ? 42 : 52; }
+}
+
+// 54: an alias in a class template
+namespace nest {
+enum class E { a = 1 }; enum U { u = 1, w = 2 }; struct C { int v; constexpr operator int() const { return v; } };
+namespace lib { template <class T> using or_t = decltype(std::declval<T>() | std::declval<T>()); template <class T> struct W { using type = or_t<T>; template <class X> using in = decltype(X{} | T{}); }; }
+constexpr char operator==(E, E) { return 7; } constexpr long long operator|(E, E) { return 5; } constexpr long long operator|(U, U) { return 50; } constexpr long long operator~(U) { return 60; } constexpr long long operator|(C, C) { return 70; } constexpr bool operator<(U, U) { return false; }
+int run() { if (!std::is_same_v<lib::W<U>::type, long long>) return 50; return std::is_same_v<lib::W<U>::in<U>, long long> ? 42 : 51; }
+}
+
+// 55: an operand that is not dependent
+namespace noadl {
+enum class E { a = 1 }; enum U { u = 1, w = 2 }; struct C { int v; constexpr operator int() const { return v; } };
+template <class T> using cmp_t = decltype(T{} + 1); template <class T> constexpr bool lt(T a, T b) { return a < b; } template <class T> constexpr int bod(T) { return u | w; }
+constexpr char operator==(E, E) { return 7; } constexpr long long operator|(E, E) { return 5; } constexpr long long operator|(U, U) { return 50; } constexpr long long operator~(U) { return 60; } constexpr long long operator|(C, C) { return 70; } constexpr bool operator<(U, U) { return false; }
+int run() { if (!std::is_same_v<cmp_t<U>, int>) return 50; if (lt(u, w)) return 51; return lt(1, 2) ? 42 : 52; }
+}
+
+// 56: members of a class template
+namespace smem {
+enum class E { a = 1 }; enum U { u = 1, w = 2 }; struct C { int v; constexpr operator int() const { return v; } };
+template <class T> struct M { static constexpr auto v = T{} | T{};
+using type = decltype(T{} | T{}); static constexpr int n = sizeof(T{} | T{}); int a[sizeof(T{} | T{})]; enum { e = sizeof(~T{}) }; };
+constexpr char operator==(E, E) { return 7; } constexpr long long operator|(E, E) { return 5; } constexpr long long operator|(U, U) { return 50; } constexpr long long operator~(U) { return 60; } constexpr long long operator|(C, C) { return 70; } constexpr bool operator<(U, U) { return false; }
+int run() { if (M<U>::v != 50) return 50; if (!std::is_same_v<M<U>::type, long long>) return 51; if (M<U>::n != 8) return 52; if (sizeof(M<U>) != 32) return 53; return M<U>::e == 8 ? 42 : 54; }
+}
+
+// 57: a partial specialization
+namespace spec {
+enum class E { a = 1 }; enum U { u = 1, w = 2 }; struct C { int v; constexpr operator int() const { return v; } };
+template <class T, class = void> struct has : std::false_type { };
+template <class T> struct has<T, std::void_t<decltype(T{} | T{})>> : std::true_type { using type = decltype(T{} | T{}); };
+constexpr char operator==(E, E) { return 7; } constexpr long long operator|(E, E) { return 5; } constexpr long long operator|(U, U) { return 50; } constexpr long long operator~(U) { return 60; } constexpr long long operator|(C, C) { return 70; } constexpr bool operator<(U, U) { return false; }
+int run() { if (!has<E>::value) return 50; if (!std::is_same_v<has<U>::type, long long>) return 51; return std::is_same_v<has<C>::type, long long> ? 42 : 52; }
+}
+
+// 58: return types
+namespace trail {
+enum class E { a = 1 }; enum U { u = 1, w = 2 }; struct C { int v; constexpr operator int() const { return v; } };
+template <class T> auto f(T a, T b) -> decltype(a | b) { return a | b; } template <class T> auto g(T a, T b) { return a | b; } template <class T> decltype(std::declval<T>() | std::declval<T>()) h(T a) { return a | a; }
+constexpr char operator==(E, E) { return 7; } constexpr long long operator|(E, E) { return 5; } constexpr long long operator|(U, U) { return 50; } constexpr long long operator~(U) { return 60; } constexpr long long operator|(C, C) { return 70; } constexpr bool operator<(U, U) { return false; }
+int run() { if (sizeof(f(u, w)) != 8 || f(u, w) != 50) return 50; if (sizeof(g(u, w)) != 8 || g(u, w) != 50) return 51; if (h(E::a) != 5) return 52; return f(C{1}, C{2}) == 70 && h(C{1}) == 70 ? 42 : 53; }
+}
+
+// 59: variable templates
+namespace vart {
+enum class E { a = 1 }; enum U { u = 1, w = 2 }; struct C { int v; constexpr operator int() const { return v; } };
+template <class T> constexpr auto sum = T{} | T{};
+template <class T> constexpr bool is8 = sizeof(T{} | T{}) == 8; template <class T> constexpr bool same = std::is_same_v<decltype(T{} | T{}), long long>;
+constexpr char operator==(E, E) { return 7; } constexpr long long operator|(E, E) { return 5; } constexpr long long operator|(U, U) { return 50; } constexpr long long operator~(U) { return 60; } constexpr long long operator|(C, C) { return 70; } constexpr bool operator<(U, U) { return false; }
+int run() { if (sum<U> != 50 || sum<C> != 70) return 50; if (!is8<U> || !is8<C> || is8<int>) return 51; return same<U> && same<C> && !same<int> ? 42 : 52; }
+}
+
+// 60: arguments
+namespace args {
+enum F { a = 1, b = 2 };
+template <class A, class B> concept Same = __is_same(A, B);
+template <class A, class B> constexpr bool same_v = __is_same(A, B);
+template <int N> struct K { static constexpr int n = N; };
+template <class T> struct Id { using type = T; };
+static_assert(requires { { a | b } -> Same<int>; } && requires(F x, F y) { { x | y } -> Same<int>; });
+static_assert(Same<decltype(a | b), int> && same_v<Id<decltype(a | b)>::type, int> && K<a | b>::n == 3);
+constexpr long operator|(F, F) { return 9; }
+static_assert(requires { { a | b } -> Same<long>; } && requires(F x, F y) { { x | y } -> Same<long>; });
+static_assert(Same<decltype(a | b), long> && same_v<Id<decltype(a | b)>::type, long> && K<a | b>::n == 9);
+int run() { return 42; }
+}
+
+int main() {
+    if (alias::run() != 42) return 50;
+    if (aliasv::run() != 42) return 51;
+    if (conc::run() != 42) return 52;
+    if (dfltarg::run() != 42) return 53;
+    if (nest::run() != 42) return 54;
+    if (noadl::run() != 42) return 55;
+    if (smem::run() != 42) return 56;
+    if (spec::run() != 42) return 57;
+    if (trail::run() != 42) return 58;
+    if (vart::run() != 42) return 59;
+    if (args::run() != 42) return 60;
+    return 42;
+}

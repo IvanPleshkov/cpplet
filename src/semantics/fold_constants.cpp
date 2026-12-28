@@ -3738,6 +3738,39 @@ bool operator_may_call_user_function(const Node& expr) {
     return provable_user_operator(expr, nullptr, 0) != nullptr;
 }
 
+// Do constants of an enumeration meet a function of the program in the operator expression `e`, wherever
+// it is declared? `defined`: the enumeration whose list `e` is written in.
+static bool some_function_takes_the_constants(const Node& e, const Node* defined, const SymbolTable& st) {
+    if ((e.kind != NodeKind::BinaryOp && e.kind != NodeKind::UnaryOp) || e.resolved_decl || e.children.empty()) return false;
+    std::vector<OperandShape> ops;
+    for (const auto& c : e.children) {
+        ops.push_back(operand_shape(c.get(), defined, 1));
+        if (ops.back().kind == OperandShape::Unknown) return false;
+    }
+    if (std::none_of(ops.begin(), ops.end(), [](const OperandShape& o) { return o.kind == OperandShape::Enum; })) return false;
+    const auto& named = st.operators_named("operator" + std::string(punct_spelling(e.punct_id)));
+    return std::any_of(named.begin(), named.end(), [&](const Declaration* f) {
+        return provably_viable(*f, e, ops, /*later_too=*/true) || takes_operands(*f, ops); });
+}
+
+static void settle_operators_of_enumerations(NodePtr& slot, SymbolTable& st, Scope* at, const Node* defined) {
+    Node& n = *slot;
+    if (Scope* const own = st.scope_for(&n)) at = own;
+    if (n.kind == NodeKind::EnumDecl) defined = &n;
+    for (auto& c : n.children)
+        if (c) settle_operators_of_enumerations(c, st, at, defined);
+    if (!some_function_takes_the_constants(n, defined, st)) return;
+    const SelectedDefinition meant = constexpr_definition_of_call(st, n, at);
+    if (meant.function) n.resolved_decl = const_cast<Declaration*>(meant.function);
+    if (!meant.built_in) return;
+    if (NodePtr value = try_fold_constant(n, st, at, /*enumerators=*/true)) slot = std::move(value);
+}
+
+void settle_operators_of_enumerations(Node& root, SymbolTable& st) {
+    for (auto& c : root.children)
+        if (c) settle_operators_of_enumerations(c, st, &st.root(), nullptr);
+}
+
 bool written_within(const Node& n, const Node& tree) {
     const auto last = [](const auto& self, const Node& t) -> std::uint32_t {
         std::uint32_t at = t.tu_order;
@@ -4869,6 +4902,16 @@ std::int64_t enum_sizeof_or_alignof(const Node& n, const target::TargetInfo& ti)
         // [conv.prom]/3-4: an unscoped enumeration promotes (a scoped one
         // does not, and `+e` of it is ill-formed: no answer).
         const Node* ed = enumeration_of_sizeof_operand(*from);
+        // A function that takes the enumeration returns what it says.
+        if (op->resolved_decl) return -1;
+        if (ed && g_enumerator_initializers) {
+            OperandShape operand;
+            operand.kind = OperandShape::Enum;
+            operand.enum_decl = ed;
+            const auto& named = g_enumerator_initializers->st.operators_named("operator" + std::string(punct_spelling(op->punct_id)));
+            if (std::any_of(named.begin(), named.end(), [&](const Declaration* f) {
+                    return provably_viable(*f, *op, {operand}, /*later_too=*/true) || takes_operands(*f, {operand}); })) return -1;
+        }
         const Node* type = ed ? through_pinned_aliases(
                                     enum_promotion_type(*ed, storage, ti))
                               : nullptr;
@@ -7976,10 +8019,27 @@ void convert_objects_to_constants(Node& root, SymbolTable& st) {
     convert_objects_to_constants(root, st, nullptr, /*constant=*/false, declared);
 }
 
+// Which function the operator in `sizeof(~e::a)` is depends on the place. A name that is not bound yet, `a` of a
+// generic closure in `v` of `Iq<v>`, would be another one at the place of the argument.
+static bool asks_the_place_for_an_operator(const Node& query) {
+    const auto unbound = [](const auto& self, const Node& n) -> bool {
+        if (n.kind == NodeKind::NameRef) return !n.resolved_decl;
+        if (n.kind == NodeKind::QualifiedName)
+            return !n.resolved_decl && (n.children.empty() || !n.children.back() || self(self, *n.children.back()));
+        return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && self(self, *c); });
+    };
+    const auto has_operator = [](const auto& self, const Node& n) -> bool {
+        return n.kind == NodeKind::BinaryOp || n.kind == NodeKind::UnaryOp
+            || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && self(self, *c); });
+    };
+    return has_operator(has_operator, query) && !unbound(unbound, query);
+}
+
 static void fold_template_arg_constants_st(Node& n, SymbolTable& st, bool keep_deduced) {
     convert_objects_to_constants(n, st);
     const SizeofQuery q = [&st](const Node& query) {
-        return ast_sizeof_query(query, st, nullptr);
+        return ast_sizeof_query(query, st, asks_the_place_for_an_operator(query)
+                                               ? g_arguments_written_in.value_or(nullptr) : nullptr);
     };
     const SelectedDefinitionQuery calls = [&st](const Node& call, Scope* scope) {
         return constexpr_definition_of_call(st, call, scope);
@@ -9684,7 +9744,8 @@ bool fold_enum_calls(Node& n, ir::Module& module, ir::ConstantEvaluator& backend
         }
         // #1840 — an operator pinned to an operator function is a call.
         if (inside && (slot->kind == NodeKind::BinaryOp || slot->kind == NodeKind::UnaryOp)
-            && provable_user_operator(*slot, enum_decl, 0)) {
+            && ((slot->resolved_decl && slot->resolved_decl->kind == DeclKind::Function)
+                || provable_user_operator(*slot, enum_decl, 0))) {
             if (auto folded = try_fold_via_backend(*slot, module, backend, diag)) {
                 slot = std::move(folded);
                 changed = true;

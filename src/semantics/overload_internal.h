@@ -1411,6 +1411,9 @@ bool decl_is_deleted(const Declaration* d);
 // Is `d`, a `==` or a `<=>` that its class defaults, deleted because a base or a member has none that can be
 // used ([class.compare.default])? One-sided: `false` is "no, or not known". Defined in overload_operators.cpp.
 bool defaulted_comparison_is_deleted(const Declaration& d, SymbolTable& st);
+// Does argument-dependent lookup for the operator expression `op`, asked at `scope`, find the functions that are
+// declared after it: is `op` in a template or in an instance ([temp.dep.candidate])? Defined in overload_operators.cpp.
+bool sees_later_operators(const Node& op, const Scope* scope);
 bool deleted_or_inaccessible(const Declaration* d, const Scope* access_from,
                              const Declaration* naming, SymbolTable& st);
 
