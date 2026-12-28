@@ -1,0 +1,73 @@
+// The instance of a class template is found by the types of its arguments, also where an alias template writes one:
+// in the operand of a `decltype` (#2847) and in a base class (#3438).
+template <class T> T&& declv();
+template <class T> using id_t = T;
+template <class S> struct Box { S get(); S m; static S s(); };
+template <class T> using get_t = decltype(declv<Box<id_t<T>>&>().get());
+template <class T> using field_t = decltype(declv<Box<id_t<T>>&>().m);
+template <class U> struct W { static int at() { return sizeof(U); } };
+int through_local_alias() { using X = get_t<double>; return W<X>::at(); }
+using Field = decltype(declv<Box<id_t<double>>&>().m);
+int through_alias() { return W<Field>::at() + W<field_t<short>>::at(); }
+int directly() { return W<decltype(Box<id_t<double>>().m)>::at() + W<decltype(Box<id_t<short>>{}.m)>::at(); }
+int through_pointer() { return W<decltype((declv<Box<id_t<double>>*>())->m)>::at(); }
+
+template <bool B, class T, class F> struct cond { using type = T; };
+template <class T, class F> struct cond<false, T, F> { using type = F; };
+template <bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
+template <class... T> struct var {
+    int i;
+    template <class U> void put(int n) { i = n + sizeof(U); }
+    void set(int n) { i = n; }
+};
+template <class V, class T> struct add;
+template <class... V, class T> struct add<var<V...>, T> { using type = cond_t<false, var<V...>, var<V..., T>>; };
+template <class V, class... Tr> struct states { using type = V; };
+template <class V, class T, class... R> struct states<V, T, R...> : states<typename add<V, T>::type, R...> {};
+template <class X> struct M {
+    typename states<var<int>, X, X>::type state_{42};
+    int a() { state_.set(41); return state_.i; }
+    int b() { state_.template put<char>(41); return state_.i; }
+};
+template <class V> struct just { using type = V; };
+template <class V, class T> struct added : just<typename add<V, T>::type> {};
+int in_function() {
+    using Q = added<var<int>, char>;
+    Q::type s{1};
+    s.put<char>(41);
+    return s.i;
+}
+
+template <class V> struct B {
+    static int f() { return 1; }
+    int g() { return 1; }
+    static constexpr int k = 1;
+    using t = char;
+    int m = 1;
+};
+template <> struct B<int> {
+    static int f() { return 5; }
+    int g() { return 5; }
+    static constexpr int k = 5;
+    using t = int;
+    int m = 5;
+};
+template <class T> struct wrap { using type = id_t<T>; };
+template <class T> struct D : B<typename wrap<T>::type> {
+    int all() { return this->f() * 10000 + this->g() * 1000 + this->k * 100 + sizeof(typename D::t) * 10 + this->m; }
+};
+struct E : B<wrap<int>::type> {
+    int all() { return f() * 10000 + g() * 1000 + k * 100 + sizeof(t) * 10 + m; }
+};
+template <class X> int sum() { X x; return x.all() + X::f() + x.g() + X::k + sizeof(typename X::t) + x.m; }
+
+int main() {
+    if (through_local_alias() != 8 || through_alias() != 10 || directly() != 10 || through_pointer() != 8) return 50;
+    M<char> m;
+    if (m.a() != 41 || m.b() != 42) return 51;
+    if (in_function() != 42) return 52;
+    if (sum<D<int>>() != 55545 + 24 || sum<E>() != 55545 + 24) return 53;
+    if (sum<D<char>>() != 11111 + 5) return 54;
+    if (D<int>::f() != 5 || D<int>::k != 5 || E::f() != 5) return 55;
+    return 42;
+}

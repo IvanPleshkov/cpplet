@@ -913,7 +913,9 @@ const Declaration* resolve_class_decl_for_type(
         if (dbg) std::fprintf(stderr, "[rcd] key2 miss '%s'\n", key2.c_str());
     }
     // A default argument that reads an earlier parameter (`class A = Al<T>`), its value put in.
-    if (primary && primary->owning_scope && primary->owning_scope->kind == ScopeKind::Namespace) {
+    // The arguments of an instance stand as they were written, `Box<id_t<double>>`: only the key tells.
+    if (primary && primary->owning_scope
+        && (primary->owning_scope->kind == ScopeKind::Namespace || primary->owning_scope->kind == ScopeKind::Global)) {
         if (const Declaration* d = class_template_instance_decl(*t, primary)) return d;
     }
     if (registry) {

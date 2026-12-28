@@ -206,6 +206,19 @@ bool spell_type_canonical_with_defaults(const Node& n, std::string& out,
                             canonical::Pos::Arg);
 }
 
+// The arguments of the template-id `id` that an alias template writes, as the types they name:
+// an instance is filed under those.
+bool reduce_alias_arguments(Node& id) {
+    bool any = false;
+    if (id.children.size() >= 2 && id.children[1])
+        for (NodePtr& arg : id.children[1]->children)
+            if (NodePtr named = arg ? canonical::reduce_arg_in_environment(*arg) : nullptr) {
+                arg = std::move(named);
+                any = true;
+            }
+    return any;
+}
+
 // Chase a Declaration that names a type-alias (`using T = …;` or
 // `typedef … T;`) to the underlying class Declaration's
 // `introduced_scope`. Aliases have `introduced_scope == nullptr`
@@ -484,14 +497,7 @@ Scope* alias_target_scope_hop(SymbolTable& st, const Declaration* d, int hops) {
         // `using NA = typename Tr<A>::template rebind<T*>; using Ts = Tr<NA>;`:
         // the instance is filed under the type that it names.
         NodePtr reduced = deep_copy(*target);
-        bool any = false;
-        if (reduced->children.size() >= 2 && reduced->children[1])
-            for (NodePtr& arg : reduced->children[1]->children)
-                if (NodePtr named = arg ? canonical::reduce_arg_in_environment(*arg) : nullptr) {
-                    arg = std::move(named);
-                    any = true;
-                }
-        if (any)
+        if (reduce_alias_arguments(*reduced))
             if (Scope* s = instance_scope(*reduced)) return s;
     }
     // An alias OF AN ALIAS (`using A = ns::SC; using B = A; B::now()`,
@@ -636,9 +642,6 @@ static Scope* written_template_id_instance_scope(const Node& written,
     if (NodePtr completed = complete_defaulted_template_args(*owned, ti)) {
         owned = std::move(completed);
     }
-    std::string spelled;
-    canonical::spell_member_template_owner_prefix(primary, nullptr, spelled);
-    const std::size_t owner_prefix_size = spelled.size();
     auto spell_head = [](const Node& n, std::string& out,
                          const target::TargetInfo&) -> bool {
         canonical::spell_head_ns_prefix(n, out);
@@ -647,16 +650,24 @@ static Scope* written_template_id_instance_scope(const Node& written,
     };
     NodePtr head_leaf = deep_copy(canonical::template_id_head_leaf(*owned->children[0]));
     head_leaf->resolved_decl = primary;
-    if (!canonical::spell_template_id(*head_leaf,
-            owned->children.size() > 1 ? owned->children[1].get() : nullptr,
-            spell_head, spell_type_canonical, spelled, ti)) return nullptr;
-    const auto* bucket = primary->owning_scope->find_direct(spelled);
-    // A nested instance is registered under its local template-id in the
-    // already selected owner scope; the registry key also includes that
-    // owner's specialization. Keep the owner fixed while reading its bucket.
-    if (!bucket && owner_prefix_size && scope_pred::is_class(primary->owning_scope))
-        bucket = primary->owning_scope->find_direct(
-            std::string_view(spelled).substr(owner_prefix_size));
+    const auto filed = [&]() -> decltype(primary->owning_scope->find_direct(leaf)) {
+        std::string spelled;
+        canonical::spell_member_template_owner_prefix(primary, nullptr, spelled);
+        const std::size_t owner_prefix_size = spelled.size();
+        if (!canonical::spell_template_id(*head_leaf,
+                owned->children.size() > 1 ? owned->children[1].get() : nullptr,
+                spell_head, spell_type_canonical, spelled, ti)) return nullptr;
+        const auto* bucket = primary->owning_scope->find_direct(spelled);
+        // A nested instance is registered under its local template-id in the
+        // already selected owner scope; the registry key also includes that
+        // owner's specialization. Keep the owner fixed while reading its bucket.
+        if (!bucket && owner_prefix_size && scope_pred::is_class(primary->owning_scope))
+            bucket = primary->owning_scope->find_direct(
+                std::string_view(spelled).substr(owner_prefix_size));
+        return bucket;
+    };
+    const auto* bucket = filed();
+    if (!bucket && reduce_alias_arguments(*owned)) bucket = filed();
 
     if (!bucket) return nullptr;
     for (Declaration* inst : *bucket) {

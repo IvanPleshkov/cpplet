@@ -4665,8 +4665,12 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 // spellings above cannot substitute.
                 if (!have_concrete && registry
                     && base->kind == NodeKind::TemplateId) {
-                    if (const Declaration* d = find_instance_structural(
-                            *base, *registry, st, scope)) {
+                    // The arguments of the instance stand as they were written, `Box<id_t<double>>`.
+                    const Declaration* const primary = class_template_primary(*base->children[0]);
+                    const Declaration* d = primary ? class_template_instance_decl(*base, primary) : nullptr;
+                    if (!d || d->is_template || d->is_dependent)
+                        d = find_instance_structural(*base, *registry, st, scope);
+                    if (d) {
                         res = LookupResult{};
                         res.candidates.push_back(d);
                     }
