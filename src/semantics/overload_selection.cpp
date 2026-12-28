@@ -3526,6 +3526,21 @@ const Declaration* call_operator_for_object_expression(
         *registry);
 }
 
+namespace overload_internal {
+void complete_deduced_arguments(SubstitutionMap& mapping, SubstitutionPackMap& pack_mapping,
+                                std::vector<NodePtr>& storage, const target::TargetInfo& ti) {
+    const auto complete = [&](const Node*& node) {
+        NodePtr full = node ? complete_defaulted_template_args(*node, ti) : nullptr;
+        if (!full) return;
+        storage.push_back(std::move(full));
+        node = storage.back().get();
+    };
+    for (auto& [name, node] : mapping) complete(node);
+    for (auto& [name, elems] : pack_mapping)
+        for (auto& e : elems) complete(e);
+}
+}  // namespace overload_internal
+
 static const Declaration* object_call_template_winner(
         const PickResult& pick, const Declaration* outer, SymbolTable& st,
         const InstanceRegistry& registry) {
@@ -3540,31 +3555,10 @@ static const Declaration* object_call_template_winner(
             outer, st, registry)) {
         return hit;
     }
-    // The bindings as the registry keys them: a binding deduced from a
-    // TRANSIENT expansion (an alias argument written `vector<int>`) was
-    // never default-filled in place the way a declaration's type is,
-    // and would spell a second key (`operator()<vector<int>&>` beside
-    // the resolver's `operator()<vector<int, allocator<int>>&>`) — a
-    // decoy. [temp.arg]/9 completes it on a copy.
     std::vector<NodePtr> completed;
     SubstitutionMap mapping = pick.template_mapping;
     SubstitutionPackMap pack_mapping = pick.template_pack_mapping;
-    for (auto& [name, node] : mapping) {
-        if (!node) continue;
-        if (NodePtr c = complete_defaulted_template_args(*node, st.target_info())) {
-            completed.push_back(std::move(c));
-            node = completed.back().get();
-        }
-    }
-    for (auto& [name, elems] : pack_mapping) {
-        for (auto& e : elems) {
-            if (!e) continue;
-            if (NodePtr c = complete_defaulted_template_args(*e, st.target_info())) {
-                completed.push_back(std::move(c));
-                e = completed.back().get();
-            }
-        }
-    }
+    overload_internal::complete_deduced_arguments(mapping, pack_mapping, completed, st.target_info());
     if (!completed.empty()) {
         if (const Declaration* hit = find_existing_instance(
                 tdecl, mapping, pack_mapping, outer, st, registry)) {

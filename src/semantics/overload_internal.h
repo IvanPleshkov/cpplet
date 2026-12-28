@@ -656,6 +656,13 @@ struct PickResult {
     std::vector<NodePtr> mapping_storage;
 };
 
+// The bindings as the registry keys them ([temp.arg]/9). One deduced from a type that is no declaration's
+// (`vector<T>`, what `make<T>(x)` returns, or an alias argument written `vector<int>`) was never
+// default-filled in place, and spells a second key: `f<vector<int>>` beside `f<vector<int, allocator<int>>>`,
+// two instances with a closure class each. `storage` owns what is completed.
+void complete_deduced_arguments(SubstitutionMap& mapping, SubstitutionPackMap& pack_mapping,
+                                std::vector<NodePtr>& storage, const target::TargetInfo& ti);
+
 // #1394 — what a caller needs to tell "this call has no viable
 // candidate" from "this call was not decidable here". `pick_best`
 // answers only with a winner, and a null winner conflates four very

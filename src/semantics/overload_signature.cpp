@@ -2941,6 +2941,8 @@ const Declaration* materialise_pick(PickResult& pick,
             || semantics::type_argument_is_class_pattern(*pick.template_decl->template_decl_node, pick.template_mapping)) {
             return nullptr;
         }
+        complete_deduced_arguments(pick.template_mapping, pick.template_pack_mapping,
+                                   pick.mapping_storage, st.target_info());
         return instantiate_on_demand(
             *pick.template_decl->template_decl_node,
             pick.template_mapping,
@@ -3114,6 +3116,8 @@ const Declaration* materialise_pick_with_outer(
             || semantics::type_argument_is_class_pattern(*pick.template_decl->template_decl_node, pick.template_mapping)) {
             return nullptr;
         }
+        complete_deduced_arguments(pick.template_mapping, pick.template_pack_mapping,
+                                   pick.mapping_storage, st.target_info());
         return instantiate_on_demand(
             *pick.template_decl->template_decl_node,
             pick.template_mapping,

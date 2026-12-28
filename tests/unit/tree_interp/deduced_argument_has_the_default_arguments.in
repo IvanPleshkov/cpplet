@@ -1,0 +1,49 @@
+// The deduced argument of a function template names a class with its default arguments:
+// `cnt(mk<int>(3))` is one instance with `cnt(x)`, and `[p = fw<decltype(a)>(a)]` one closure.
+struct D {};
+template <class T> struct R { using type = T; };
+template <class T> struct R<T&> { using type = T; };
+template <class T> struct R<T&&> { using type = T; };
+template <class T> T&& fw(typename R<T>::type& t) { return static_cast<T&&>(t); }
+template <class T> T&& fw(typename R<T>::type&& t) { return static_cast<T&&>(t); }
+template <class T> typename R<T>::type&& mv(T&& t) { return static_cast<typename R<T>::type&&>(t); }
+namespace N {
+int alive = 0;
+template <class T, class Dl = D> struct M {
+    T* p; Dl d;
+    explicit M(T* v) : p(v) { ++alive; }
+    M(M&& o) : p(o.p) { o.p = nullptr; ++alive; }
+    M(const M&) = delete;
+    ~M() { delete p; --alive; }
+    T operator*() const { return *p; }
+};
+template <class T, class... A> requires (sizeof(T) > 1) M<T> mk(A&&... v) { return M<T>(new T(static_cast<A&&>(v)...)); }
+template <class T> requires (sizeof(T) == 1) M<T> mk(int n) { return M<T>(new T(static_cast<T>(n))); }
+}  // namespace N
+template <class T> int& counter(T&&) { static int n = 0; return n; }
+template <class F, class... A> auto delay(F f, A&&... a) {
+    return [f = mv(f), ... a = fw<A>(a)]() mutable { return f(mv(a)...); };
+}
+struct Any { template <class T> int operator()(T&&) const { static int n = 0; return ++n; } };
+int main() {
+    {
+        N::M<int> x(new int(3));
+        ++counter(mv(x));
+        ++counter(N::mk<int>(4));
+        ++counter(N::M<int, D>(new int(5)));
+        if (counter(mv(x)) != 3) return 50;
+        Any any;
+        any(mv(x));
+        if (any(N::mk<int>(4)) != 2) return 51;
+        auto once = [](auto&& a) { return [p = fw<decltype(a)>(a)]() mutable { return *p; }; };
+        auto j = once(N::mk<int>(21));
+        if (j() != 21) return 52;
+        if (once(N::mk<char>('c'))() != 'c') return 53;
+        auto d = delay([](N::M<int> p, N::M<char> q, int k) { return *p * k + *q; }, N::mk<int>(21), N::mk<char>(2), 2);
+        if (d() != 44) return 54;
+        auto packed = [](auto&&... a) { return [... p = fw<decltype(a)>(a)]() mutable { return (0 + ... + *p); }; };
+        auto s = packed(N::mk<int>(20), N::mk<int>(22));
+        if (s() != 42) return 55;
+    }
+    return N::alive == 0 ? 42 : 56;
+}
