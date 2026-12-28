@@ -3128,7 +3128,7 @@ IrNodePtr Lowerer::class_operand_for_builtin(IrNodePtr operand, const Node& sour
             if (function_ast && !declaration)
                 for (const auto& d : st_.all_decls())
                     if (d->ast_node == function_ast) { declaration = d.get(); break; }
-            if (declaration && selected_conversion_provably_inaccessible(*declaration, current_scope_)) {
+            if (declaration && access_scope() && selected_conversion_provably_inaccessible(*declaration, access_scope())) {
                 report_lowering_error(diag_loc(at), "inaccessible conversion for built-in unary operator");
                 return placeholder(at, "inaccessible unary conversion");
             }

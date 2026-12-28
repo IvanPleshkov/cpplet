@@ -4126,7 +4126,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     // dispatch as `name(args)` loses the receiver's cv/ref category.
     const Node& callee = *n.children[0];
     const Declaration* selected = n.resolved_decl ? n.resolved_decl : callee.resolved_decl;
-    if (selected && constexpr_if_depth_ == 0
+    if (selected && constexpr_if_depth_ == 0 && !written_elsewhere()
         && selected_member_provably_inaccessible(st_, callee, *selected, current_scope_)) {
         report_lowering_error(diag_loc(callee), "call to inaccessible member '"
             + std::string(selected->name) + "'");
@@ -8601,7 +8601,7 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
             }
         }
         if (callee && pidx < callee->params.size() && callee->params[pidx]
-            && callee->params[pidx]->ast_back && constexpr_if_depth_ == 0) {
+            && callee->params[pidx]->ast_back && constexpr_if_depth_ == 0 && !written_elsewhere()) {
             const Node& param = *callee->params[pidx]->ast_back;
             if (param.kind == NodeKind::ParamDecl && !param.children.empty() && param.children[0]) {
                 const Scope* target_scope = callee->ast_back ? st_.scope_for(callee->ast_back) : nullptr;

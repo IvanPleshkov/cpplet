@@ -8812,8 +8812,7 @@ const Declaration* Lowerer::ctor_pick_provably_inaccessible(
     // scope: the scope `lower_global_initializers` leaves in force is the
     // last body's, not the initializer's.
     const Scope* from = current_scope_;
-    if (access_context_.active && access_context_.fn == current_fn_
-        && access_context_.scope == current_scope_) {
+    if (written_elsewhere()) {
         from = access_context_.access;
         if (!from) return nullptr;
     } else if (cmp_current_global_ && current_scope_ == global_init_scope_) {

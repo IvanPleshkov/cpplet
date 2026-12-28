@@ -9233,6 +9233,12 @@ private:
         const Scope* access = nullptr;
     };
     AccessContext access_context_;
+    // Is the code lowered now written at another place than `current_scope_`?
+    bool written_elsewhere() const {
+        return access_context_.active && access_context_.fn == current_fn_ && access_context_.scope == current_scope_;
+    }
+    // The scope whose access the code lowered now has; null: not known.
+    const Scope* access_scope() const { return written_elsewhere() ? access_context_.access : current_scope_; }
     struct AccessContextScope {
         Lowerer& l;
         AccessContext saved;

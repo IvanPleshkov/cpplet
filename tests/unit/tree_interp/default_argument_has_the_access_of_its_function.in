@@ -1,0 +1,42 @@
+// A default argument is checked where it is written ([dcl.fct.default]/5), not at the call that leaves it out:
+// private operators, constructors, conversion and member functions are accessible in one of a member function.
+int use(const struct S& s);
+struct S {
+    int v;
+    static int sum(int n = (S(1) + S(2)).v) { return n; }
+    static int text(const S& s = "abc") { return s.v; }
+    static int nested(int n = use("ab")) { return n; }
+    static int called(int n = S(5).get()) { return n; }
+    struct In { int n = use("abcd") + (S(1) + S(1)).v; };
+    static const S whole;
+private:
+    S(int n) : v(n) {}
+    S(const char* p) : v(0) { while (p[v]) ++v; }
+    S operator+(const S& o) const { return S(v + o.v); }
+    int get() const { return v; }
+};
+int use(const S& s) { return s.v; }
+class Number {
+    operator int() const { return 4; }
+public:
+    static int minus(int n = -Number()) { return n; }
+    static int plus(int n = Number() + 1) { return n; }
+    static int itself(int n = Number()) { return n; }
+};
+const S S::whole = S(3) + S("abcd");
+struct B { int k = 7; };
+int pointer(B* b) { return b->k; }
+struct D : private B {
+    static D d;
+    static int of_pointer(int n = pointer(&d)) { return n; }
+    static int by_value(B b = d) { return b.k; }
+    static int by_reference(const B& b = d) { return b.k; }
+};
+D D::d;
+int main() {
+    if (S::sum() != 3 || S::text() != 3 || S::nested() != 2) return 50;
+    if (Number::minus() != -4 || S::called() != 5 || Number::plus() != 5 || Number::itself() != 4) return 51;
+    if (S::In{}.n != 6 || S::whole.v != 7) return 52;
+    if (D::of_pointer() + D::by_value() + D::by_reference() != 21) return 53;
+    return 42;
+}
