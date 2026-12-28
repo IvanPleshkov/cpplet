@@ -1,0 +1,47 @@
+// `template <int> struct C { template <int> int f(); };`: the two unnamed
+// parameters are two, also when `f` is defined outside of the class. They had
+// one name, so `C<4>{}.f<2>()` computed with 4 twice.
+
+namespace p0 {
+template <int> struct C { template <int> int f(); };
+template <int A> template <int B> int C<A>::f() { return A * 10 + B; }
+int test() { return C<4>{}.f<2>(); }
+}
+
+namespace p1 {
+template <class...> struct P { template <class...> static int f(); template <class... Us> static int g(); };
+template <class... A> template <class... B> int P<A...>::f() { return (int)sizeof...(A) * 10 + (int)sizeof...(B); }
+template <class... A> template <class... B> int P<A...>::g() { return (int)sizeof...(A) * 10 + (int)sizeof...(B); }
+int test() { if (P<int, int, int, int>::f<int, int>() != 42) return 50; if (P<int, int, int, int>::g<int, int>() != 42) return 51; return 42; }
+}
+
+namespace p2 {
+template <int> struct C { template <int> struct D { static int& n() { static int v = 0; return v; } }; };
+template <class> struct T { template <class> struct D { static int& n() { static int v = 0; return v; } }; template <class> static int& m() { static int v = 0; return v; } };
+int test() { C<1>::D<2>::n() = 1; C<1>::D<3>::n() = 2; C<2>::D<2>::n() = 4; if (C<1>::D<2>::n() + C<1>::D<3>::n() * 10 + C<2>::D<2>::n() * 100 != 421) return 50;
+  T<int>::D<char>::n() = 1; T<int>::D<long>::n() = 2; T<char>::D<char>::n() = 4; if (T<int>::D<char>::n() + T<int>::D<long>::n() * 10 + T<char>::D<char>::n() * 100 != 421) return 51;
+  T<int>::m<char>() = 1; T<int>::m<long>() = 2; T<char>::m<char>() = 4; if (T<int>::m<char>() + T<int>::m<long>() * 10 + T<char>::m<char>() * 100 != 421) return 52;
+  return 42; }
+}
+
+namespace p3 {
+int log_ = 0;
+template <class> struct C { ~C(); C(); C& operator+=(int); explicit operator int() const; bool operator==(const C&) const; int v; template <class U> C(U, U); template <class> void set(int); };
+template <class T> C<T>::~C() { log_ += (int)sizeof(T); }
+template <class T> C<T>::C() : v((int)sizeof(T)) {}
+template <class T> C<T>& C<T>::operator+=(int a) { v += a; return *this; }
+template <class T> C<T>::operator int() const { return v; }
+template <class T> bool C<T>::operator==(const C& o) const { return v == o.v; }
+template <class T> template <class U> C<T>::C(U a, U b) : v(int(a + b) + (int)sizeof(T)) {}
+template <class T> template <class> void C<T>::set(int a) { v = a; }
+template <> C<char>& C<char>::operator+=(int a) { v += 100 * a; return *this; }
+int test() { { C<int> c; c += 3; if ((int)c != 7) return 50; C<int> d(1, 2); if (!(c == d)) return 51; d.set<char>(9); if (d.v != 9) return 52; C<char> e; e += 1; if (e.v != 101) return 53; } if (log_ != 9) return 54; return 42; }
+}
+
+int main() {
+    if (const int r = p0::test(); r != 42) return 50 + r % 10;
+    if (const int r = p1::test(); r != 42) return 60 + r % 10;
+    if (const int r = p2::test(); r != 42) return 70 + r % 10;
+    if (const int r = p3::test(); r != 42) return 80 + r % 10;
+    return 42;
+}

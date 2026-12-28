@@ -32,10 +32,17 @@ void abbreviate_function_templates(SymbolTable& st, Node& root);
 
 // `template<class...>` and `template<template<class> class...>`: the pack of
 // a template declaration or of a lambda gets the name `__tpack<position>`, as
-// the parser names an unnamed value parameter `__nttpN`. What an argument is
-// bound to, and with it the identity of the specialization ([temp.type]/1), is
-// kept by name. Runs before out-of-line definitions are merged.
-void name_unnamed_parameter_packs(SymbolTable& st, Node& root);
+// the parser names an unnamed value parameter `__nttp<position>`. What an
+// argument is bound to, and with it the identity of the specialization
+// ([temp.type]/1), is kept by name. In a head inside of another template the
+// depth is a part of these names: `template <int> struct C { template <int>
+// int f(); };` has two parameters.
+// A type or a template parameter that is no pack gets the name
+// `__tparam<position>` when its template, or a member of it, is defined out of
+// line: `template <class T> int C<T>::f() { … }` for `template <class> struct
+// C { int f(); };` is merged under the names of the declaration. Runs before
+// out-of-line definitions are merged.
+void name_unnamed_parameters(SymbolTable& st, Node& root);
 
 // #3300 — a base class that is a decltype-specifier gets a name, that of an alias (or alias
 // template) declared before the class:

@@ -5,7 +5,9 @@
 #include "semantics/symbol_table.h"
 
 #include <algorithm>
+#include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -541,26 +543,114 @@ void name_decltype_bases(SymbolTable& st, Node& root) {
     name_decltype_bases_in(st, root, nullptr, none);
 }
 
-void name_unnamed_parameter_packs(SymbolTable& st, Node& root) {
-    if (root.kind == NodeKind::TemplateDecl || root.kind == NodeKind::LambdaExpr) {
-        for (const auto& list : root.children) {
+namespace {
+
+// The slot of the declarator-id of `d`: `n::C<T>::f` of its out-of-line definition.
+const Node* declarator_id(const Node& d) {
+    const auto at = [&](std::size_t i) { return i < d.children.size() ? d.children[i].get() : nullptr; };
+    switch (d.kind) {
+        case NodeKind::FuncDecl: case NodeKind::FuncDef: case NodeKind::VarDecl: return at(1);
+        case NodeKind::CtorDecl: case NodeKind::CtorDef: case NodeKind::ClassDecl:
+        case NodeKind::OutOfLineDtorDef: return at(0);
+        default: return nullptr;
+    }
+}
+
+// The names of a declarator-id, without those among template arguments.
+void names_of_declarator_id(const Node& id, std::set<std::string_view>& out) {
+    if (id.kind == NodeKind::NameRef) out.insert(id.text);
+    if (id.kind == NodeKind::TemplateArgList) return;
+    for (const auto& c : id.children) if (c) names_of_declarator_id(*c, out);
+}
+
+// Behind the template heads and the specifiers in front of it.
+const Node* templated_declaration(const Node& tpl) {
+    const Node* n = &tpl;
+    while (n && (n->kind == NodeKind::TemplateDecl || n->kind == NodeKind::DeclModifierList))
+        n = n->children.empty() ? nullptr : n->children.back().get();
+    return n;
+}
+
+bool is_out_of_line(const Node& declaration) {
+    const Node* const id = declarator_id(declaration);
+    return declaration.kind == NodeKind::OutOfLineDtorDef
+        || (id && (id->kind == NodeKind::QualifiedName
+                   || (id->kind == NodeKind::TemplateId && !id->children.empty() && id->children[0]
+                       && id->children[0]->kind == NodeKind::QualifiedName)));
+}
+
+void collect_names_defined_out_of_line(const Node& n, std::set<std::string_view>& out) {
+    if (n.kind == NodeKind::TemplateDecl) {
+        const Node* const d = templated_declaration(n);
+        if (d && is_out_of_line(*d)) names_of_declarator_id(*declarator_id(*d), out);
+        return;
+    }
+    if (n.kind != NodeKind::Root && n.kind != NodeKind::NamespaceDecl && n.kind != NodeKind::NamespaceBody) return;
+    for (const auto& c : n.children) if (c) collect_names_defined_out_of_line(*c, out);
+}
+
+void rename_all(Node& n, std::string_view from, std::string_view to) {
+    if (n.kind == NodeKind::NameRef && n.text == from) n.text = to;
+    for (auto& c : n.children) if (c) rename_all(*c, from, to);
+}
+
+struct ParameterNamer {
+    SymbolTable& st;
+    std::set<std::string_view> defined_out_of_line;
+
+    bool may_be_defined_elsewhere(const Node& tpl) const {
+        const Node* const d = tpl.kind == NodeKind::TemplateDecl ? templated_declaration(tpl) : nullptr;
+        if (!d) return false;
+        if (is_out_of_line(*d)) return true;
+        const Node* const id = declarator_id(*d);
+        std::set<std::string_view> names;
+        if (id) names_of_declarator_id(*id, names);
+        // `operator()` and a conversion function have no name of their own to ask for.
+        if (names.empty()) return !defined_out_of_line.empty() && d->kind != NodeKind::ClassDecl;
+        return std::any_of(names.begin(), names.end(), [&](std::string_view s) { return defined_out_of_line.count(s) != 0; });
+    }
+
+    // `depth`: how many template heads there are around this one.
+    void walk(Node& n, std::size_t depth) {
+        const bool heads = n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::LambdaExpr;
+        const bool has_head = heads && std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) {
+            return c && c->kind == NodeKind::TemplateParamList; });
+        for (auto& c : n.children) if (c) walk(*c, depth + (has_head ? 1 : 0));
+        if (!has_head) return;
+        const std::string level = depth ? "_" + std::to_string(depth) : std::string();
+        const bool all = may_be_defined_elsewhere(n);
+        for (const auto& list : n.children) {
             if (!list || list->kind != NodeKind::TemplateParamList) continue;
             for (std::size_t i = 0; i < list->children.size(); ++i) {
                 Node* const p = list->children[i].get();
-                if (!p || !p->is_pack || ast_helpers::template_param_name_node(*p)) continue;
+                if (!p) continue;
+                if (const Node* const has = ast_helpers::template_param_name_node(*p)) {
+                    // The parser counts the parameters of one head only.
+                    const std::string_view old = has->text;
+                    if (depth && (old == "__nttp" + std::to_string(i) || old == "__tparam" + std::to_string(i)))
+                        rename_all(n, old, st.intern(std::string(old) + level));
+                    continue;
+                }
+                if (!p->is_pack && !all) continue;
                 const std::size_t slot = p->kind == NodeKind::TemplateTypeParam ? 0 : 1;
                 if ((p->kind != NodeKind::TemplateTypeParam && p->kind != NodeKind::TemplateTemplateParam)
-                    || p->children.size() != slot)
+                    || p->children.size() < slot || (p->is_pack && p->children.size() != slot))
                     continue;
-                NodePtr name = make_name_ref(st.intern("__tpack" + std::to_string(i)), *p);
+                NodePtr name = make_name_ref(st.intern((p->is_pack ? "__tpack" : "__tparam") + std::to_string(i) + level), *p);
                 name->is_dependent = false;   // as written: `mark_dependent_names` decides
                 name->tu_order = p->tu_order;
-                p->children.push_back(std::move(name));
+                p->children.insert(p->children.begin() + static_cast<std::ptrdiff_t>(slot), std::move(name));
             }
         }
     }
-    for (auto& c : root.children)
-        if (c) name_unnamed_parameter_packs(st, *c);
+};
+
+}  // namespace
+
+void name_unnamed_parameters(SymbolTable& st, Node& root) {
+    ParameterNamer namer{st, {}};
+    collect_names_defined_out_of_line(root, namer.defined_out_of_line);
+    namer.walk(root, 0);
 }
 
 void unconstrain_declared_placeholders(Node& root) {

@@ -1541,7 +1541,7 @@ int Compiler::run_pipeline(Stage stop) {
          semantics::stamp_float_literal_values(*root, target_->info));
     STEP("name_types_of_constant_decltypes",
          semantics::name_types_of_constant_decltypes(*root, target_->info));
-    STEP("name_unnamed_parameter_packs", name_unnamed_parameter_packs(st, *root));
+    STEP("name_unnamed_parameters", name_unnamed_parameters(st, *root));
     // `template <class T> T C<T>::f() { … }` — fold the out-of-line
     // definition back into the primary template's ClassBody so every
     // later phase sees an ordinary in-class member (see the header).

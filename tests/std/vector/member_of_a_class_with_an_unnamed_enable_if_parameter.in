@@ -1,0 +1,13 @@
+// `template <class T, class = std::enable_if_t<…>> class Acc` whose members
+// are defined outside as `template <class T, class E> … Acc<T, E>::add`:
+// "function 'add' has no body".
+#include <cstdio>
+#include <type_traits>
+#include <vector>
+template <class T, class = std::enable_if_t<std::is_integral_v<T>>> class Acc { std::vector<T> v; public: void add(T); T sum() const; template <class F> void each(F) const; struct It; };
+template <class T, class E> void Acc<T, E>::add(T x) { v.push_back(x); }
+template <class T, class E> T Acc<T, E>::sum() const { T s{}; for (T x : v) s += x; return s; }
+template <class T, class E> template <class F> void Acc<T, E>::each(F f) const { for (T x : v) f(x); }
+template <class T, class E> struct Acc<T, E>::It { int i; T at(const Acc&) const; };
+template <class T, class E> T Acc<T, E>::It::at(const Acc& a) const { return a.v[i]; }
+int main() { Acc<int> a; a.add(40); a.add(2); a.each([](int x) { std::printf("%d\n", x); }); if (Acc<int>::It{1}.at(a) != 2) return 50; return a.sum(); }
