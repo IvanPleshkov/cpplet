@@ -783,15 +783,16 @@ NodePtr decltype_type_now(const Node& decltype_expr, SymbolTable& st, const Scop
     }
     // #2703 — `decltype(lim<float>::max())` of a request that waited for the
     // class: its copy has no scope and no pin, and the call names no local.
-    // The class template's scope reads it.
-    if (!ty && !scope && inner->kind == NodeKind::CallExpr) {
-        const Scope* at = scope_of_static_member_call(*inner);
+    // The class template's scope reads it. `decltype(views::all(declval<R>()))` of an alias template of
+    // `std::ranges` is read where it is written: the scope that asks may not see `views`.
+    if (!ty && inner->kind == NodeKind::CallExpr) {
+        const Scope* at = scope ? nullptr : scope_of_static_member_call(*inner);
         const bool of_member = at != nullptr;
         if (!at && calls_function_of_namespace(*inner, st, decltype_expr.decltype_definition_scope))
             at = decltype_expr.decltype_definition_scope;
         if (at) {
             UnevaluatedOperandScope there(at);
-            ty = infer_type(*inner, st, at, registry);
+            ty = infer_type(*inner, st, at, registry ? registry : st.instance_registry());
             // A type the class declares, `static auto en() { return g; }`, waits for
             // the call in the tree to be resolved.
             const std::function<bool(const Node&)> of_class = [&](const Node& n) {

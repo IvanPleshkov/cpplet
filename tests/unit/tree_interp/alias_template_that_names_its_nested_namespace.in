@@ -1,0 +1,14 @@
+template <class T> T&& dv();
+template <class T> struct rr { using type = T; }; template <class T> struct rr<T&> { using type = T; };
+struct Vec { int a[3]{3, 8, 6}; };
+namespace A { namespace B {
+template <class T> struct Ref { T* t; Ref(T& x) : t(&x) {} };
+struct All { template <class R> constexpr auto operator()(R&& r) const { return Ref<typename rr<R>::type>(r); } };
+inline constexpr All all{};
+template <class R> using all_t = decltype(B::all(dv<R>()));
+} }
+template <class V> struct view { V v; int sum() { return v.t->a[2]; } };
+struct fn { template <class R> auto operator()(R&& r) const { return view<A::B::all_t<R>>{A::B::all(static_cast<R&&>(r))}; }
+  template <class R> friend auto operator|(R&& r, const fn& f) { return f(static_cast<R&&>(r)); } };
+inline constexpr fn pairwise{};
+int main() { Vec t; auto x = t | pairwise; return x.sum() + 36; }
