@@ -1,0 +1,50 @@
+// #3341: the base clause of a nested class that is defined outside of its class
+// is looked up in that class ([class.nest]/3), and one of a class of a namespace
+// in the namespace.
+struct Outer {
+    struct Sib { int s = 1; };
+    using I = Sib;
+    template <class T> struct Pat { T p = 5; };
+    struct In;
+    struct In2;
+    struct In3;
+    struct Deep { struct Deeper; struct Near { int n = 6; }; };
+};
+struct Outer::In : Sib { int f() { return s; } };
+struct Outer::In2 : I { int f() { return s; } };
+struct Outer::In3 : private Pat<int>, public Deep::Near { int f() { return p + n; } };
+struct Outer::Deep::Deeper : Near, Sib { int f() { return n * 10 + s; } };
+
+struct Hidden { int h = 100; };
+struct Scope { struct Hidden { int h = 7; }; struct D; struct E; };
+struct Scope::D : Hidden { int f() { return h; } };
+struct Scope::E : ::Hidden { int f() { return h; } };
+
+namespace n {
+struct Z { int z = 4; };
+struct Y;
+namespace m { struct Q; struct W { int w = 8; }; }
+}
+struct n::Y : Z {};
+struct n::m::Q : Z, W {};
+
+template <class T> struct O { struct Sib { int s = 3; }; struct In; struct Other; };
+template <class T> struct O<T>::In : Sib { int f() { return Sib::s; } };
+template <class T> struct O<T>::Other : O<T>::Sib { int f() { return this->s + int(sizeof(T)); } };
+
+int main() {
+    if (Outer::In().f() != 1) return 50;
+    if (Outer::In2().f() != 1) return 51;
+    if (Outer::In3().f() != 11) return 52;
+    if (Outer::Deep::Deeper().f() != 61) return 53;
+    if (Scope::D().f() != 7) return 54;
+    if (Scope::E().f() != 100) return 55;
+    if (n::Y().z != 4) return 56;
+    if (n::m::Q().z + n::m::Q().w != 12) return 57;
+    if (O<int>::In().f() != 3) return 58;
+    if (O<char>::Other().f() != 4) return 59;
+    Outer::In in;
+    Outer::Sib& base = in;
+    base.s = 9;
+    return in.f() == 9 ? 42 : 60;
+}

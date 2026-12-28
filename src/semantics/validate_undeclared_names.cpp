@@ -733,7 +733,9 @@ struct Checker {
                 decl_children(n, inner, /*in_class=*/true);
                 return;
             case NodeKind::ClassDecl:
-                base_types(n, s);
+                // `struct Outer::In : Sib {…}`: from the class that has the member.
+                base_types(n, child(n, 0) && child(n, 0)->kind == NodeKind::QualifiedName && inner
+                              && inner->kind == ScopeKind::Class && inner->parent ? inner->parent : s);
                 if (has_bases(n)) {
                     // #1787 — the ambiguous-member walk of the body.
                     const bool was = ambiguity_only;
