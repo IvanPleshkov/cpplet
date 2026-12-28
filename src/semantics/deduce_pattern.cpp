@@ -1514,6 +1514,17 @@ bool deduce_pattern(const Node& pattern,
                                     owned_storage, pack_mapping, ti)) {
         return true;
     }
+    // `typename states<var<int>, char>::type`, a member that no name stands for yet, is the class that it names.
+    if (pattern.kind == NodeKind::TemplateId && !strict_partial_spec && arg.kind == NodeKind::QualifiedName
+        && t_derived_base_ctx && t_derived_base_ctx->st) {
+        NodePtr named = deep_copy(arg);
+        reduce_inferred_alias_ids(named, *t_derived_base_ctx->st);
+        if (named && named->kind == NodeKind::TemplateId) {
+            owned_storage.push_back(std::move(named));
+            return deduce_pattern(pattern, *owned_storage.back(), type_param_names, mapping, owned_storage, ti,
+                                  arg_is_lvalue, strict_partial_spec, under_reference, pack_mapping);
+        }
+    }
     if (pattern.kind == NodeKind::TemplateId
         && arg.kind == NodeKind::TemplateId
         && pattern.children.size() >= 2

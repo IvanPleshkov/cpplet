@@ -1,0 +1,34 @@
+// The type of `state_` is `states<list<int>, char>::type`, a member of a base whose argument is an id of an alias
+// template: a parameter `list<T...>&` takes it.
+template <bool B, class T, class F> struct choice { using type = T; };
+template <class T, class F> struct choice<false, T, F> { using type = F; };
+template <bool B, class T, class F> using choice_t = typename choice<B, T, F>::type;
+template <class T, class U> inline constexpr bool same = false;
+template <class T> inline constexpr bool same<T, T> = true;
+template <class... T> struct list { int i; static constexpr int size = sizeof...(T); };
+template <class... T> constexpr const list<T...>& as_list(const list<T...>& v) { return v; }
+template <class... T> constexpr list<T...>& as_list(list<T...>& v) { return v; }
+template <class T> constexpr int count(const T&) { return -1; }
+template <class... T> constexpr int count(const list<T...>&) { return sizeof...(T); }
+template <class V> int visit(V&& v) { return as_list(static_cast<V&&>(v)).i; }
+template <class V> int count_of(V&& v) { return count(static_cast<V&&>(v)); }
+template <class V, class T> struct add;
+template <class... V, class T> struct add<list<V...>, T> {
+    using type = choice_t<(same<V, T> || ...), list<V...>, list<V..., T>>;
+};
+template <class V, class... R> struct states { using type = V; };
+template <class V, class T, class... R> struct states<V, T, R...> : states<typename add<V, T>::type, R...> {};
+template <class I, class... X> struct machine {
+    typename states<list<I>, X...>::type state_;
+    int get() const { return visit(state_); }
+    int set(int n) { as_list(state_).i = n; return visit(state_); }
+    int size() const { return count_of(state_); }
+};
+int main() {
+    machine<int, char> m{{5}};
+    if (m.get() != 5 || m.set(7) != 7) return 50;
+    if (m.size() != 2) return 51;
+    machine<int, char, int, short, char> n{{9}};
+    if (n.get() != 9 || n.size() != 3) return 52;
+    return 42;
+}
