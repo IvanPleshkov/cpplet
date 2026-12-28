@@ -1,0 +1,61 @@
+// A constexpr function with a `switch` has a value where one is needed at once: an array bound, a
+// template argument. The bound was "not an integral constant expression", and `Is<size(K::B)>` was
+// the primary template instead of the specialization `Is<4>`, without a word.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+enum class K { A, B, C };
+constexpr int size(K k) {
+    switch (k) {
+        case K::A: return 1;
+        case K::B: return 4;
+        default: return 8;
+    }
+}
+constexpr int steps(int k) {
+    int r = 0;
+    switch (int q = k + 1; q) {
+        case 1: r = 1; [[fallthrough]];
+        case 2: { r += 2; break; }
+        case 3:
+        case 4: return 9;
+        default: r = 5; break;
+        case 7 ... 9: r = 7;
+    }
+    return r;
+}
+constexpr int count(int to) {
+    int n = 0;
+    for (int i = 0; i < to; ++i) {
+        switch (i % 4) {
+            case 0: continue;
+            case 1: case 2: { n = n * 10 + 1; break; }
+            case 3: if (n > 20) return -n;
+        }
+        n += 1;
+    }
+    return n;
+}
+constexpr bool vowel(char c) { switch (c) { case 'a': case 'e': case 'i': return true; } return false; }
+struct Item { K kind; int n; };
+constexpr int weight(Item i) { switch (i.kind) { case K::A: return i.n; case K::B: return i.n * 2; case K::C: break; } return 0; }
+template <int N> struct Is { static constexpr int v = 1; };
+template <> struct Is<4> { static constexpr int v = 2; };
+template <int N> struct Value { static constexpr int v = N; };
+template <bool B> struct If { static constexpr int v = 0; };
+template <> struct If<true> { static constexpr int v = 1; };
+template <K k> struct Buffer {
+    int d[size(k)];
+    static constexpr int n = size(k);
+};
+int main() {
+    int a[size(K::B)] = {};
+    if (sizeof(a) != 4 * sizeof(int) || Is<size(K::B)>::v != 2 || Is<size(K::A)>::v != 1) return 50;
+    if (sizeof(Buffer<K::C>) != 8 * sizeof(int) || Is<Buffer<K::B>::n>::v != 2) return 51;
+    if (Value<steps(0)>::v != 3 || Value<steps(1)>::v != 2 || Value<steps(2)>::v != 9 || Value<steps(3)>::v != 9) return 52;
+    int b[steps(4)], c[steps(7)];
+    if (sizeof(b) != 5 * sizeof(int) || sizeof(c) != 7 * sizeof(int)) return 53;
+    int d[count(3)];
+    if (sizeof(d) != 22 * sizeof(int) || Value<count(4)>::v != -22 || Is<count(2) + 2>::v != 2) return 54;
+    if (If<vowel('e')>::v != 1 || If<vowel('x')>::v != 0) return 55;
+    if (Is<weight({K::B, 2})>::v != 2 || Is<weight({K::A, 4})>::v != 2 || Is<weight({K::C, 4})>::v != 1) return 56;
+    return 42;
+}

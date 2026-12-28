@@ -2116,6 +2116,13 @@ bool run_for_effects(const Node& e, ConstexprFrame& frame, int depth, const Eval
 // unknown, as does running out of `budget` (every statement and every
 // iteration spends one).
 enum class StmtResult { Next, Returned, Unknown, Break, Continue };
+// A `case` or `default` of the switch around `n`, somewhere in `n`?
+bool holds_a_label(const Node& n) {
+    return n.kind == NodeKind::CaseLabel || n.kind == NodeKind::DefaultLabel
+        || (n.kind != NodeKind::SwitchStmt && n.kind != NodeKind::LambdaExpr
+            && std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && holds_a_label(*c); }));
+}
+
 // `bare_effect` runs `s`, an expression, as its expression statement (a
 // `for` step).
 StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
@@ -2276,6 +2283,56 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
             const StmtResult r = exec_constexpr_stmt(*branch, frame, depth, ctx, ret, budget);
             frame.resize(mark);
             return r;
+        }
+        case NodeKind::SwitchStmt: {
+            // (init; cond) body: the labels stand between the statements of the body.
+            const std::size_t at = s.children.size() - 2;
+            if (s.children.size() < 2 || at > 1 || !s.children[0] || !s.children[at] || !s.children[at + 1]
+                || s.children[at + 1]->kind != NodeKind::Block || s.children[at]->kind == NodeKind::VarDecl
+                || s.children[at]->kind == NodeKind::DeclModifierList) return StmtResult::Unknown;
+            const Node& body = *s.children[at + 1];
+            const std::size_t mark = frame.size();
+            const auto leave = [&](StmtResult r) {
+                frame.resize(mark);
+                return r;
+            };
+            if (at == 1 && exec_constexpr_stmt(*s.children[0], frame, depth, ctx, ret, budget) != StmtResult::Next)
+                return leave(StmtResult::Unknown);
+            const auto number = [](const FoldedValue& v) {
+                return v.kind == FoldedValue::Bool ? std::optional<std::int64_t>(v.bool_val)
+                    : v.kind == FoldedValue::Int ? std::optional<std::int64_t>(v.int_val) : std::nullopt; };
+            const std::optional<std::int64_t> wanted = number(eval_with_effects(*s.children[at], frame, depth, ctx));
+            if (!wanted) return leave(StmtResult::Unknown);
+            EvalCtx inner = ctx;
+            if (ctx.call_scope)
+                for (Scope* own : ctx.call_scope->children) if (own && own->ast_node == &body) inner.call_scope = own;
+            std::size_t from = body.children.size();
+            bool found = false;
+            for (std::size_t i = 0; i < body.children.size(); ++i) {
+                const Node* const c = body.children[i].get();
+                if (!c) continue;
+                if (c->kind == NodeKind::DefaultLabel && !found) from = i;
+                if (c->kind != NodeKind::CaseLabel) {
+                    if (c->kind != NodeKind::DefaultLabel && holds_a_label(*c)) return leave(StmtResult::Unknown);
+                    continue;
+                }
+                if (found) continue;
+                const std::optional<std::int64_t> low = c->children.empty() || !c->children[0]
+                    ? std::nullopt : number(eval(*c->children[0], depth, inner));
+                const std::optional<std::int64_t> high = c->children.size() == 2 && c->children[1]
+                    ? number(eval(*c->children[1], depth, inner)) : low;
+                if (!low || !high) return leave(StmtResult::Unknown);
+                found = c->children.size() == 2 ? *low <= *wanted && *wanted <= *high : *low == *wanted;
+                if (found) from = i;
+            }
+            for (std::size_t i = from; i < body.children.size(); ++i) {
+                const Node* const c = body.children[i].get();
+                if (!c || c->kind == NodeKind::CaseLabel || c->kind == NodeKind::DefaultLabel) continue;
+                const StmtResult r = exec_constexpr_stmt(*c, frame, depth, inner, ret, budget);
+                if (r == StmtResult::Break) break;
+                if (r != StmtResult::Next) return leave(r);
+            }
+            return leave(StmtResult::Next);
         }
         case NodeKind::ReturnStmt: {
             if (s.children.size() != 1 || !s.children[0]) return StmtResult::Unknown;
