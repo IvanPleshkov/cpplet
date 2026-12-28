@@ -1244,10 +1244,8 @@ int Compiler::run_pipeline(Stage stop) {
         },
         &instance_lookup_ctx);
     // `enum { bytes = sizeof(S) };`: an enumerator is read through its
-    // Declaration alone, so the layout of classes is at hand here.
-    semantics::EnumeratorSizeofScope enumerator_sizes([&st](const Node& query) {
-        return semantics::ast_sizeof_query(query, st, nullptr);
-    });
+    // Declaration alone, so the compilation is at hand here.
+    semantics::EnumeratorInitializerScope enumerator_initializers(st);
     // w12-r2 — [expr.cond]/4's SAME-type half for the value-category
     // classifier and the IR's lvalue conditional (value_category.h,
     // `ternary_arms_provably_differ_in_type`).

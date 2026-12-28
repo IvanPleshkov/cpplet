@@ -1,0 +1,88 @@
+// #3253: the operator function over enumerators that a constant expression calls is the one that is
+// seen from there: one declared later is not, except for an operand that depends on a template
+// parameter ([temp.dep.candidate]), and one of the global namespace may be hidden.
+template <int N> struct I { static constexpr int v = N; };
+
+namespace late {
+enum G { A = 1, B = 2 };
+char a[A | B];
+constexpr int k = A | B;
+constexpr int t = I<(A | B)>::v;
+enum { e = A | B };
+struct S { char m[A | B]; static constexpr int s = A | B; };
+constexpr int operator|(G, G) { return 32; }
+char after[A | B];
+}
+
+namespace late_template {
+enum G { A = 1, B = 2 };
+char a[A | B];
+constexpr int t = I<(A | B)>::v;
+enum { e = A | B };
+template <class T> constexpr int operator|(T, T) { return 32; }
+char after[A | B];
+}
+
+namespace N { enum E { A = 1, B = 2 }; }
+constexpr int operator|(N::E, N::E) { return 100; }
+namespace hides {
+struct Z {};
+constexpr int operator|(Z, Z) { return 7; }
+enum { X = N::A | N::B };
+char arr[N::A | N::B];
+constexpr int k = N::A | N::B;
+int t() { return I<(N::A | N::B)>::v; }
+struct S { char m[N::A | N::B]; enum { Y = N::A | N::B }; };
+}
+namespace sees {
+enum { X = N::A | N::B };
+char arr[N::A | N::B];
+struct S { enum { Y = N::A | N::B }; };
+}
+
+namespace P {
+enum E { A = 1, B = 2 };
+template <class V> requires __is_enum(V) constexpr int operator|(V, V) { return 64; }
+}
+enum { Z = P::A | P::B };
+enum class W : int { K = P::A | P::B, L };
+struct Q { enum { v = P::A | P::B }; };
+template <class T> struct R { enum { v = T::A | T::B }; };
+struct HP { static constexpr P::E A = P::A, B = P::B; };
+
+namespace M { enum G { A = 1, B = 2 }; }
+template <class T> struct Array { char a[T::A | T::B]; };
+template <class T> struct Argument { enum { e = T::A | T::B, v = I<(T::A | T::B)>::v }; };
+template <class T> int local() { char a[T::A | T::B]; return sizeof(a); }
+struct HM { static constexpr M::G A = M::A, B = M::B; };
+namespace M { constexpr int operator|(G, G) { return 33; } }
+
+template <class T> constexpr int ce(T);
+template <> constexpr int ce<int>(int) { return 8; }
+template <class T> constexpr int ce(T) { return 9; }
+
+int main() {
+    if (sizeof(late::a) != 3) return 50;
+    if (late::k != 3) return 51;
+    if (late::t != 3) return 52;
+    if (late::e != 3) return 53;
+    if (sizeof(late::S) != 3 || late::S::s != 3) return 54;
+    if (sizeof(late::after) != 32) return 55;
+    if (sizeof(late_template::a) != 3 || late_template::t != 3 || late_template::e != 3) return 56;
+    if (sizeof(late_template::after) != 32) return 57;
+    if (hides::X != 3) return 58;
+    if (sizeof(hides::arr) != 3) return 59;
+    if (hides::k != 3 || hides::t() != 3) return 60;
+    if (sizeof(hides::S) != 3 || hides::S::Y != 3) return 61;
+    if (sees::X != 100 || sizeof(sees::arr) != 100 || sees::S::Y != 100) return 62;
+    if (Z != 64) return 63;
+    if ((int)W::K != 64 || (int)W::L != 65) return 64;
+    if (Q::v != 64) return 65;
+    if (R<HP>::v != 64) return 66;
+    if (sizeof(Array<HM>) != 33) return 67;
+    if (Argument<HM>::e != 33 || Argument<HM>::v != 33) return 69;
+    if (local<HM>() != 33) return 70;
+    char c[ce(2)];
+    if (sizeof(c) != 8) return 71;
+    return 42;
+}

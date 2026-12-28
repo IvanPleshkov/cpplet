@@ -171,6 +171,9 @@ struct EvalCtx {
     EnumLeg leg = EnumLeg::PerInstanceOnly;
     const SizeofQuery* sizeof_query = nullptr;
     const SelectedDefinitionQuery* selected_definition = nullptr;
+    // The expression is of a template's instance: argument-dependent lookup of an operator
+    // sees what is declared up to there ([temp.dep.candidate]).
+    bool substituted = false;
     Scope* call_scope = nullptr;   // where a call in the evaluated body stands
     const std::vector<const Node*>* siblings = nullptr;
     const std::vector<FoldedValue>* sibling_vals = nullptr;
@@ -543,9 +546,23 @@ std::optional<IntKind> fixed_enum_kind(const Node& ed, const target::TargetInfo&
     return base ? int_kind_of(*base) : std::nullopt;
 }
 
-// How the size of a class is asked for in an enumerator's initializer
-// (`EnumeratorSizeofScope`); none outside a compilation.
-const SizeofQuery* g_enumerator_sizes = nullptr;
+// What an enumerator's initializer asks the compilation; none outside one.
+const EnumeratorInitializerScope* g_enumerator_initializers = nullptr;
+
+// `ctx` evaluates an initializer of an enumeration.
+void ask_the_compilation(EvalCtx& ctx) {
+    if (!g_enumerator_initializers) return;
+    ctx.sizeof_query = &g_enumerator_initializers->sizes;
+    ctx.selected_definition = &g_enumerator_initializers->calls;
+}
+
+// The scope that the names in the enumeration `decl` are looked up from.
+Scope* scope_of_enumeration(const Node& decl) {
+    if (!g_enumerator_initializers) return nullptr;
+    for (const auto& d : g_enumerator_initializers->st.all_decls())
+        if (d && d->ast_node == &decl && d->kind == DeclKind::Type) return d->introduced_scope;
+    return nullptr;
+}
 
 // The VALUES of the first `count` enumerators of one enumerator-list,
 // in declaration order, through the ONE folder ([dcl.enum]/2): an
@@ -577,7 +594,7 @@ std::vector<FoldedValue> fold_enumerator_list(const target::TargetInfo& ti,
         } else if (const Node* init = enumerator_init(*es[k])) {
             EvalCtx ctx(ti);
             ctx.leg = leg;
-            ctx.sizeof_query = g_enumerator_sizes;
+            ask_the_compilation(ctx);
             ctx.siblings = &es;
             ctx.sibling_vals = &vals;
             ctx.declared = k;
@@ -763,7 +780,7 @@ FoldedValue fold_enumerator_in(const target::TargetInfo& ti, const Node& decl, c
         if (!init) return {};
         EvalCtx ctx(ti);
         ctx.leg = leg;
-        ctx.sizeof_query = g_enumerator_sizes;
+        ask_the_compilation(ctx);
         const FoldedValue v = eval(*init, depth + 1, ctx);
         if (v.kind == FoldedValue::Int) return v;
         if (v.kind == FoldedValue::Bool) return bool_as_int(v.bool_val);
@@ -2454,7 +2471,8 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
 // `operator==`) is not a call of it.
 bool pin_names_this_operator(const Declaration& d, const Node& expr) {
     constexpr std::string_view kw = "operator";
-    std::string_view n = d.name;
+    // `operator|<P::E>`, made of a template
+    std::string_view n = d.is_specialization && d.specialization_of ? d.specialization_of->name : d.name;
     if (n.size() <= kw.size() || n.substr(0, kw.size()) != kw) return false;
     n.remove_prefix(kw.size());
     while (!n.empty() && n.front() == ' ') n.remove_prefix(1);
@@ -2666,15 +2684,15 @@ bool operator_params(const Declaration& f, std::size_t n, std::vector<const Node
 // Is `f` a non-template constexpr operator function declared before
 // `expr` ([basic.scope.pdecl]) whose every parameter provably accepts its
 // operand, one of them being an operand's own enumeration
-// ([over.match.oper]/3.2)?
+// ([over.match.oper]/3.2)? `later_too`: one declared after `expr` counts as well.
 bool provably_viable(const Declaration& f, const Node& expr,
-                     const std::vector<OperandShape>& ops) {
+                     const std::vector<OperandShape>& ops, bool later_too = false) {
     if (f.kind != DeclKind::Function || f.is_template || !f.ast_node
         || f.ast_node->children.empty() || !f.ast_node->children[0]
         || !pin_names_this_operator(f, expr))
         return false;
     const std::uint32_t declared_at = f.first_decl_order ? f.first_decl_order : f.ast_node->tu_order;
-    if (declared_at && expr.tu_order && declared_at > expr.tu_order) return false;
+    if (!later_too && declared_at && expr.tu_order && declared_at > expr.tu_order) return false;
     std::vector<const Node*> params;
     if (!operator_params(f, ops.size(), params)) return false;
     bool names_enum = false;
@@ -2711,7 +2729,7 @@ const Declaration* provable_user_operator(const Node& expr, const Node* enum_bei
     if (!first_enum) return nullptr;
     if (const Declaration* d = expr.resolved_decl) {
         if (d->kind != DeclKind::Function) return nullptr;
-        return provably_viable(*d, expr, ops) ? d : nullptr;
+        return provably_viable(*d, expr, ops, /*later_too=*/true) ? d : nullptr;   // The resolver saw where it is.
     }
     const Declaration* ed = nullptr;
     for (const auto& c : expr.children) {
@@ -2773,6 +2791,13 @@ FoldedValue eval_operator_call(const Declaration& d, const Node& expr, int depth
 // Where the template argument or the bound being folded is written (`ArgumentsWrittenIn`).
 static thread_local std::optional<const Scope*> g_arguments_written_in;
 
+// Where the expression that `ctx` evaluates is written; null where that is not known.
+Scope* written_in(const EvalCtx& ctx) {
+    if (ctx.call_scope) return ctx.call_scope;
+    if (Scope* const at = const_cast<Scope*>(g_arguments_written_in.value_or(nullptr)); at || !ctx.enum_decl) return at;
+    return scope_of_enumeration(*ctx.enum_decl);
+}
+
 // The value of an operator expression with an object of a class for an operand: that of the
 // operator function it calls.
 FoldedValue eval_class_operator(const Node& expr, int depth, const EvalCtx& ctx) {
@@ -2785,8 +2810,7 @@ FoldedValue eval_class_operator(const Node& expr, int depth, const EvalCtx& ctx)
         || tree_has_dependent_name_ref(expr)) return {};
     if (const Declaration* const d = expr.resolved_decl)
         return d->kind == DeclKind::Function && !d->is_template ? eval_operator_call(*d, expr, depth, ctx) : FoldedValue{};
-    Scope* const from = ctx.call_scope ? ctx.call_scope : const_cast<Scope*>(g_arguments_written_in.value_or(nullptr));
-    const SelectedDefinition def = (*ctx.selected_definition)(expr, from);
+    const SelectedDefinition def = (*ctx.selected_definition)(expr, written_in(ctx));
     if (!def.tree) return def.function ? eval_operator_call(*def.function, expr, depth, ctx) : FoldedValue{};
     if (def.tree->children.empty() || !def.tree->children[0]) return {};
     std::vector<const Node*> operands;
@@ -2795,21 +2819,33 @@ FoldedValue eval_class_operator(const Node& expr, int depth, const EvalCtx& ctx)
                               def.scopes.front().get());
 }
 
+// Is `f` a template over the types of the `n` operands, `template <class V> int operator|(V, V)`?
+bool takes_any_operand(const Declaration& f, std::size_t n) {
+    std::vector<const Node*> params;
+    return f.kind == DeclKind::Function && f.is_template && operator_params(f, n, params)
+        && std::all_of(params.begin(), params.end(), [](const Node* t) {
+               while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType) && !t->children.empty())
+                   t = t->children[0].get();
+               return t && t->kind == NodeKind::NameRef && (t->is_dependent
+                   || (t->resolved_decl && t->resolved_decl->kind == DeclKind::TemplateParam));
+           });
+}
+
 // #1840 — is a provably viable `operator@` for `expr` declared in some
 // namespace of the program (`ns` and the namespaces nested in it)?
 bool some_namespace_declares_viable_operator(const Scope& ns, const Node& expr,
                                              const std::vector<OperandShape>& ops,
-                                             const std::string& name, int depth) {
+                                             const std::string& name, int depth, bool later_too = false) {
     if (depth > 16) return false;
     if (const auto it = ns.by_name.find(std::string_view(name)); it != ns.by_name.end())
         for (const Declaration* f : it->second)
-            if (f && provably_viable(*f, expr, ops)) return true;
+            if (f && provably_viable(*f, expr, ops, later_too)) return true;
     for (const auto& [n, decls] : ns.by_name)
         for (const Declaration* d : decls)
             if (d && d->kind == DeclKind::Namespace && d->introduced_scope
                 && d->introduced_scope != &ns
                 && some_namespace_declares_viable_operator(*d->introduced_scope, expr, ops,
-                                                           name, depth + 1))
+                                                           name, depth + 1, later_too))
                 return true;
     return false;
 }
@@ -2817,7 +2853,7 @@ bool some_namespace_declares_viable_operator(const Scope& ns, const Node& expr,
 // #3253 — an operator over enumeration operands for which `provable_user_operator` has no
 // function: the value of the one that the overload resolution selects, a template or one that
 // the enumeration's namespace does not have. `open`: there is such a function, and nobody
-// to ask for it here.
+// to ask for it here, or the place of the expression is not known.
 FoldedValue eval_unproven_operator(const Node& expr, int depth, const EvalCtx& ctx, bool& open) {
     if (expr.resolved_decl) return {};
     std::vector<OperandShape> ops;
@@ -2830,9 +2866,17 @@ FoldedValue eval_unproven_operator(const Node& expr, int depth, const EvalCtx& c
         if (d) root = d->owning_scope;
     }
     if (!root) return {};
-    if (ctx.selected_definition) return eval_class_operator(expr, depth, ctx);
-    while (root->parent) root = root->parent;
-    open = some_namespace_declares_viable_operator(*root, expr, ops, "operator" + std::string(punct_spelling(expr.punct_id)), 0);
+    if (ctx.selected_definition) {
+        const FoldedValue v = eval_class_operator(expr, depth, ctx);
+        if (v.kind != FoldedValue::None || written_in(ctx)) return v;
+    }
+    const std::string name = "operator" + std::string(punct_spelling(expr.punct_id));
+    for (const Scope* at = root; at; at = at->parent) {
+        root = at;
+        if (const auto* const named = at->find_direct(name))
+            open = open || std::any_of(named->begin(), named->end(), [&](const Declaration* f) { return f && takes_any_operand(*f, ops.size()); });
+    }
+    open = open || some_namespace_declares_viable_operator(*root, expr, ops, name, 0, ctx.substituted);
     return {};
 }
 
@@ -3531,7 +3575,9 @@ void fold_array_bounds(Node& type, const target::TargetInfo& ti) {
     if (type.kind != NodeKind::ArrayType || type.children.size() < 2 || !type.children[1]
         || type.children[1]->kind == NodeKind::IntegerLit
         || tree_has_dependent_name_ref(*type.children[1])) return;
-    if (const auto v = nttp_value(*type.children[1], ti); v && *v > 0) {
+    EvalCtx ctx(ti);
+    ctx.substituted = true;
+    if (const auto v = value_for_parameter(*type.children[1], ctx); v && *v > 0) {
         auto lit = std::make_unique<Node>();
         lit->kind = NodeKind::IntegerLit;
         lit->int_value = *v;
@@ -4227,12 +4273,12 @@ void reset_fold_constants_process_state() {
     g_enum_list_memo_target = nullptr;
 }
 
-EnumeratorSizeofScope::EnumeratorSizeofScope(SizeofQuery query)
-    : query_(std::move(query)), outer_(g_enumerator_sizes) {
-    g_enumerator_sizes = &query_;
-}
+EnumeratorInitializerScope::EnumeratorInitializerScope(SymbolTable& table)
+    : st(table), sizes([&table](const Node& query) { return ast_sizeof_query(query, table, nullptr); }),
+      calls([&table](const Node& call, Scope* from) { return constexpr_definition_of_call(table, call, from); }),
+      outer_(std::exchange(g_enumerator_initializers, this)) {}
 
-EnumeratorSizeofScope::~EnumeratorSizeofScope() { g_enumerator_sizes = outer_; }
+EnumeratorInitializerScope::~EnumeratorInitializerScope() { g_enumerator_initializers = outer_; }
 
 std::optional<std::int64_t> enumerator_value(const Declaration& d, const target::TargetInfo& ti) {
     if (d.kind != DeclKind::Enumerator) return std::nullopt;
@@ -4322,7 +4368,7 @@ void enumerators_fit(const Node& decl, const target::TargetInfo& ti, Diagnostics
         if (const Node* const init = enumerator_init(*es[k])) {
             EvalCtx ctx(ti);
             ctx.leg = EnumLeg::Any;
-            ctx.sizeof_query = g_enumerator_sizes;
+            ask_the_compilation(ctx);
             ctx.siblings = &es;
             ctx.sibling_vals = &vals;
             ctx.declared = k;
@@ -8020,7 +8066,8 @@ namespace {
 // find (`M::operator|(N2::F, N2::F)` for `N2::C | N2::D` written in `M`)?
 // Before resolution nothing is pinned and the folder can only see the
 // enumeration's own namespace; such a bound is left to lowering, which
-// reads the resolver's pin.
+// reads the resolver's pin. So is one with an operator declared later,
+// which counts in the instance of a template.
 bool bound_may_call_unseen_operator(const Node& e, const SymbolTable& st) {
     if ((e.kind == NodeKind::BinaryOp || e.kind == NodeKind::UnaryOp) && !e.resolved_decl
         && !provable_user_operator(e, nullptr, 0)) {
@@ -8033,7 +8080,7 @@ bool bound_may_call_unseen_operator(const Node& e, const SymbolTable& st) {
         const std::string_view op = punct_spelling(e.punct_id);
         if (any_enum && !op.empty()
             && some_namespace_declares_viable_operator(st.root(), e, ops,
-                                                       "operator" + std::string(op), 0))
+                                                       "operator" + std::string(op), 0, /*later_too=*/true))
             return true;
     }
     for (const auto& c : e.children)

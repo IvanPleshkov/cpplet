@@ -212,18 +212,22 @@ NodePtr fold_floating_constant_as(const Node& arg, const Node& type,
 // Is `type` (cv / pinned aliases peeled) a floating builtin of the target?
 bool is_floating_nttp_type(const Node& type, const target::TargetInfo& ti);
 
-// While one is alive, the size of a class has a value in the initializers of enumerators
-// (`enum { bytes = sizeof(S) };`): their values are asked for with a Declaration alone.
-class EnumeratorSizeofScope {
+// While one is alive, the initializers of enumerators know the sizes of classes and the functions
+// that calls select (`enum { bytes = sizeof(S), both = N::A | N::B };`): the values of enumerators are
+// asked for with a Declaration alone.
+class EnumeratorInitializerScope {
 public:
-    explicit EnumeratorSizeofScope(SizeofQuery query);
-    ~EnumeratorSizeofScope();
-    EnumeratorSizeofScope(const EnumeratorSizeofScope&) = delete;
-    EnumeratorSizeofScope& operator=(const EnumeratorSizeofScope&) = delete;
+    explicit EnumeratorInitializerScope(SymbolTable& table);
+    ~EnumeratorInitializerScope();
+    EnumeratorInitializerScope(const EnumeratorInitializerScope&) = delete;
+    EnumeratorInitializerScope& operator=(const EnumeratorInitializerScope&) = delete;
+
+    SymbolTable& st;
+    const SizeofQuery sizes;
+    const SelectedDefinitionQuery calls;
 
 private:
-    SizeofQuery query_;
-    const SizeofQuery* outer_;
+    const EnumeratorInitializerScope* outer_;
 };
 
 // The VALUE of an enumerator ([dcl.enum]/2) — the ONE answer every

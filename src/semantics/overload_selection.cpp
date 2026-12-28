@@ -3,6 +3,7 @@
 // The other files of the resolver: docs/maps/resolve.md.
 
 #include "semantics/overload_internal.h"
+#include "semantics/instantiate_internal.h"
 
 // See overload.h.
 NodePtr type_of_named_specialization(const Node& tid, const Declaration* head, SymbolTable& st) {
@@ -562,6 +563,15 @@ semantics::SelectedDefinition static_member_of_template_id(SymbolTable& st, cons
 
 static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const PickResult& pick);
 
+// Is an expression with dependent operands, written in `s`, asked for an instance of its
+// template: argument-dependent lookup then sees what is declared up to there ([temp.dep.candidate]).
+static bool at_instantiation(const Scope* s) {
+    if (g_instance_body_depth > 0 || g_template_body_depth > 0) return true;
+    for (; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
+        if (s->kind == ScopeKind::TemplateParams || (s->owning_decl && s->owning_decl->is_specialization)) return true;
+    return false;
+}
+
 // The operator function that `x @ y` or `@x` calls, where an operand is an object of a class
 // and no candidate is a member. None where another candidate, or the built-in operator with a
 // conversion of the object, is not certainly worse.
@@ -590,8 +600,12 @@ static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, cons
     const std::string name = "operator" + std::string(punct_spelling(e.punct_id));
     // Asked away from the expression: what the namespace of the class sees, if that is all.
     const Scope* const from = scope ? scope : first->owning_scope;
-    const OperatorCandidates set = operator_candidates(st, operands, from, name, registry);
+    OperatorCandidates set = operator_candidates(st, operands, from, name, registry, &e);
     if (!set.complete || !set.members.empty() || !set.any_non_member_viable) return {};
+    const auto is_class = [](const Declaration* d) { return d && d->ast_node && d->ast_node->kind != NodeKind::EnumDecl; };
+    if (!at_instantiation(scope))
+        drop_declarations_after(set.non_members, e, std::any_of(classes.begin(), classes.end(), is_class)
+                                                        ? NoneVisible::KeepAll : NoneVisible::DropLate);
     if (!scope)
         for (const Declaration* d : operator_candidates(st, operands, nullptr, name, registry).non_members)
             if (std::find(set.non_members.begin(), set.non_members.end(), d) == set.non_members.end()
@@ -599,6 +613,17 @@ static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, cons
                 && operator_candidate_may_be_viable(st, d, false, operands, from)) return {};
     PickResult pick = pick_best(set.non_members, operands, st, from, nullptr, registry, nullptr, nullptr);
     const Declaration* const chosen = pick.template_decl ? pick.template_decl : pick.concrete;
+    // What stands around the namespace of an operand may be hidden from the expression.
+    if (!scope && chosen && chosen->owning_scope && chosen->owning_scope->kind != ScopeKind::Class) {
+        bool associated = false;
+        for (std::size_t i = 0; i < operands.size(); ++i) {
+            const Declaration* const d = classes[i] ? classes[i] : enumerations[i];
+            const Scope* s = d ? d->owning_scope : nullptr;
+            while (s && s->kind != ScopeKind::Namespace && s->kind != ScopeKind::Global) s = s->parent;
+            associated = associated || s == chosen->owning_scope;
+        }
+        if (!associated) return {};
+    }
     for (std::size_t i = 0; chosen && i < operands.size(); ++i) {
         if (!classes[i] && !enumerations[i]) continue;
         const Node* param = param_type_at(*chosen, static_cast<int>(i));
@@ -662,7 +687,9 @@ static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const P
     for (const auto& [name, pack] : pick.template_pack_mapping)
         for (const Node* bound : pack)
             if (!bound || tree_has_dependent_name_ref(*bound)) return {};
-    if (!st.specializations_of(d).empty()) {
+    // `template <> int f<int>(int)` before the definition of `f` is filed under the declaration above it.
+    const Declaration* const earlier = st.specializations_of(d).empty() ? instantiate_internal::specialized_declaration_of(st, *d) : nullptr;
+    if (earlier || !st.specializations_of(d).empty()) {
         const Node* params = d->template_decl_node && !d->template_decl_node->children.empty()
             ? d->template_decl_node->children[0].get() : nullptr;
         if (!params || !pick.template_pack_mapping.empty()) return {};
@@ -677,7 +704,7 @@ static semantics::SelectedDefinition definition_of_pick(SymbolTable& st, const P
             if (it == pick.template_mapping.end()) return {};
             requested.push_back(it->second);
         }
-        const SpecMatch match = select_specialization(st, *d, requested);
+        const SpecMatch match = select_specialization(st, earlier ? *earlier : *d, requested);
         if (match.ambiguous || match.undecided || match.constraint_undecided) return {};
         if (match.spec) {
             def.function = match.spec;
