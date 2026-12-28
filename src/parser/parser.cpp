@@ -2244,7 +2244,11 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
             if (c->kind == NodeKind::ParenGroup) decl_context = false;
             break;
         }
-        if (decl_context) group->is_pack = true;
+        if (decl_context) {
+            group->is_pack = true;
+            // A body follows, so what is declared is a function: no element is a value.
+            if (rules::is_punct(next, PunctuatorId::LeftBrace)) group->int_value = 1;
+        }
         else group->call_arguments = follows_an_operand(next) || closes_call_arguments(stack)
             || multiplies_a_braced_value(stack.back().children, *group);
         // #2699 — an UNMARKED group right after `<decl-specifier>

@@ -1259,7 +1259,10 @@ void mark_deduced_function_instantiations(Node& node) {
 // type (`TypeNames`) — a template parameter `x` keeps the function
 // type. `void(x)` is left alone: it has no object reading.
 void rescue_parenthesized_param_name(Node& pd, const ValueScopes& scopes, const TypeNames& types) {
-    if (pd.kind != NodeKind::ParamDecl || pd.children.size() != 1) return;
+    // With a default argument an empty name stands between: `int (k) = 42`.
+    const bool has_default = pd.kind == NodeKind::ParamDecl && pd.children.size() == 3 && pd.children[1]
+        && pd.children[1]->kind == NodeKind::NameRef && pd.children[1]->text.empty();
+    if (pd.kind != NodeKind::ParamDecl || (pd.children.size() != 1 && !has_default)) return;
     Node* ptr = pd.children[0].get();
     if (!ptr || ptr->kind != NodeKind::PointerType
         || ptr->children.size() != 1) return;
@@ -1282,9 +1285,11 @@ void rescue_parenthesized_param_name(Node& pd, const ValueScopes& scopes, const 
         || is_declared_type(name.text, scopes, types)) return;
     NodePtr type = std::move(fn->children[0]);
     NodePtr id = std::move(list.children[0]->children[0]);
+    NodePtr value = has_default ? std::move(pd.children[2]) : nullptr;
     pd.children.clear();
     pd.children.push_back(std::move(type));
     pd.children.push_back(std::move(id));
+    if (value) pd.children.push_back(std::move(value));
 }
 
 // The variables that have no declarator of their own: `auto [a, b] = …`, `for (int i : v)`

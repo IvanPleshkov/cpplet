@@ -2630,19 +2630,24 @@ inline bool is_function_param_paren_expr(const Node* pe) {
 // `int(x)` with `x` not a type is a parenthesised parameter NAME
 // ([dcl.ambig.res]/3); only lookup knows, so `parser_rescue`
 // (`rescue_parenthesized_param_name`) turns that one back.
-inline NodePtr make_function_param_decl(const Node& call) {
-    const Node& of = *call.children[1]->children[0];
+inline NodePtr make_function_param_decl(const Node& result, const Node& of) {
     auto own = fresh(NodeKind::ParamList, of, of);
     auto one = fresh(NodeKind::ParamDecl, of, of);
     one->children.push_back(deep_copy(of));
     own->children.push_back(std::move(one));
-    auto fn = fresh(NodeKind::FunctionType, call, call);
-    fn->children.push_back(deep_copy(*call.children[0]));
+    auto fn = fresh(NodeKind::FunctionType, result, of);
+    fn->children.push_back(deep_copy(result));
     fn->children.push_back(std::move(own));
-    auto ptr = fresh(NodeKind::PointerType, call, call);
+    auto ptr = fresh(NodeKind::PointerType, result, of);
     ptr->children.push_back(std::move(fn));
-    auto pd = fresh(NodeKind::ParamDecl, call, call);
+    auto pd = fresh(NodeKind::ParamDecl, result, of);
     pd->children.push_back(std::move(ptr));
+    return pd;
+}
+
+inline NodePtr make_function_param_decl(const Node& call) {
+    NodePtr pd = make_function_param_decl(*call.children[0], *call.children[1]->children[0]);
+    pd->end_loc = pd->children[0]->end_loc = pd->children[0]->children[0]->end_loc = call.end_loc;
     return pd;
 }
 
@@ -2688,7 +2693,14 @@ inline bool ptr_operator_in_function_type(const Node& p, std::size_t i) {
     if (group->children.empty() && name) return false;   // `a * f()`
     if (group->children.size() == 1) {
         const Node* only = group->children[0].get();
-        if (!only || (only->kind != NodeKind::ParamList && only->kind != NodeKind::BuiltinType
+        // `int* (p)`, `const S& (p)` (#3391): a parameter whichever way it is meant,
+        // since no value stands before the operator. `parser_rescue` asks whether
+        // `p` is a type, as it does for `int (p)`.
+        const Node* of = peek(p, i, 0);
+        const bool one_name = only && only->kind == NodeKind::NameRef && !name && of
+            && (of->kind == NodeKind::BuiltinType || of->kind == NodeKind::QualifiedType
+                || of->kind == NodeKind::PointerType);
+        if (!only || (only->kind != NodeKind::ParamList && only->kind != NodeKind::BuiltinType && !one_name
                       && (!is_type_kind(only->kind) || is_expr_kind(only->kind))))
             return false;
     }

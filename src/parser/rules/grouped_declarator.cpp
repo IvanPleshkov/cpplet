@@ -312,6 +312,100 @@ bool is_alias_function_type_id(const Node& p, std::size_t i,
     return is_kw(peek(p, i, back - 1), KeywordId::Using);
 }
 
+// Does every element of the parameter clause `p` start like a parameter? `S x(int(*p), 5);` is
+// initialized from two values. A name in front may be a type or an object, unless a name follows.
+bool only_parameters(const Node& p) {
+    bool at_begin = true;
+    for (std::size_t k = 0; k < p.children.size(); ++k) {
+        const Node* const n = p.children[k].get();
+        if (!n) continue;
+        if (at_begin) {
+            const Node* const next = peek(p, k, 1);
+            const bool named = (n->kind == NodeKind::NameRef || n->kind == NodeKind::QualifiedName
+                                || n->kind == NodeKind::TemplateId)
+                && next && next->kind == NodeKind::NameRef;
+            const bool type = n->kind == NodeKind::ParamDecl || n->kind == NodeKind::BuiltinType
+                || n->kind == NodeKind::QualifiedType || n->kind == NodeKind::PointerType
+                || n->kind == NodeKind::ReferenceType || n->kind == NodeKind::AttributeList
+                || is_kw(n, KeywordId::Const) || is_kw(n, KeywordId::Volatile)
+                || is_punct(n, PunctuatorId::Ellipsis);
+            if (!named && !type) return false;
+        }
+        at_begin = is_punct(n, PunctuatorId::Comma);
+    }
+    return true;
+}
+
+// Is an element of the clause `p` certainly a parameter? `S x(a & (b), int(c));` may be a variable.
+bool has_certain_parameter(const Node& p) {
+    if (p.int_value == 1) return true;   // the clause of a definition (`close_frame`)
+    bool at_begin = true;
+    for (std::size_t k = 0; k < p.children.size(); ++k) {
+        const Node* n = p.children[k].get();
+        if (!n) continue;
+        const Node* const next = peek(p, k, 1);
+        if (at_begin && n->kind == NodeKind::ParamDecl) {
+            if (n->children.size() > 1) return true;
+            n = n->children.empty() ? nullptr : n->children[0].get();
+            if (n && n->kind == NodeKind::PointerType && !n->children.empty() && n->children[0]
+                && n->children[0]->kind == NodeKind::FunctionType) n = n->children[0]->children[0].get();
+            if (n && n->kind != NodeKind::BuiltinType) return is_type_kind(n->kind);
+        } else if (at_begin && (n->kind == NodeKind::QualifiedType || n->kind == NodeKind::PointerType
+                                || n->kind == NodeKind::ReferenceType || is_kw(n, KeywordId::Const)
+                                || (n->kind == NodeKind::BuiltinType && next
+                                    && (next->kind == NodeKind::NameRef || ptr_op(next)))))
+            return true;
+        at_begin = is_punct(n, PunctuatorId::Comma);
+    }
+    return false;
+}
+
+// `int* (p)`, `const S& (p)`, `int (k) = 42` as an element of a parameter clause (#3391): the
+// parentheses are around the declarator-id, or around the parameter of a function type when the name is
+// a type's ([dcl.ambig.res]/3). `rescue_parenthesized_param_name` asks lookup which one it is.
+RuleResult parenthesized_name_parameter(const Node& p, std::size_t i) {
+    const Node* const prev = peek_prev_alive(p, i);
+    if (prev && !is_punct(prev, PunctuatorId::Comma)) return {};
+    const Node& base = *peek(p, i);
+    int at = 1;
+    Declarator d;
+    for (const Node* op = peek(p, i, at); ptr_op(op); op = peek(p, i, at)) {
+        Step step{is_punct(op, PunctuatorId::Star) ? NodeKind::PointerType : NodeKind::ReferenceType, op};
+        for (++at; is_kw(peek(p, i, at), KeywordId::Const) || is_kw(peek(p, i, at), KeywordId::Volatile); ++at)
+            (is_kw(peek(p, i, at), KeywordId::Const) ? step.is_const : step.is_volatile) = true;
+        d.steps.push_back(step);
+    }
+    const bool type_only = base.kind == NodeKind::BuiltinType || base.kind == NodeKind::QualifiedType
+        || base.kind == NodeKind::PointerType || base.kind == NodeKind::ReferenceType;
+    if (!type_only && (d.steps.empty() || !has_certain_parameter(p))) return {};
+    const Node* const group = peek(p, i, at);
+    if (!group || (group->kind != NodeKind::ParenGroup && group->kind != NodeKind::ParenExpr)
+        || group->children.size() != 1 || !group->children[0]
+        || group->children[0]->kind != NodeKind::NameRef) return {};
+    const Node& name = *group->children[0];
+    const std::size_t operators = d.steps.size();
+    for (; peek(p, i, at + 1) && peek(p, i, at + 1)->kind == NodeKind::BracketGroup; ++at)
+        d.steps.insert(d.steps.begin() + static_cast<std::ptrdiff_t>(operators),
+                       Step{NodeKind::ArrayType, peek(p, i, at + 1)});
+    const Node* const after = peek(p, i, at + 1);
+    if (after && !is_punct(after, PunctuatorId::Comma) && !is_punct(after, PunctuatorId::Assign)) return {};
+    // `S x(int(k), y);` may be initialized by two values. No value is assigned to `int(k)`.
+    if (base.kind == NodeKind::BuiltinType && d.steps.empty() && !is_punct(after, PunctuatorId::Assign)) return {};
+    NodePtr type = derive(base, d);
+    if (!type) return {};
+    RuleResult r;
+    r.consumed = index_alive_offset(p, i, at) + 1 - i;
+    if (d.steps.size() == operators) {
+        r.replacement = make_function_param_decl(*type, name);
+        return r;
+    }
+    // No function returns an array, so what `const char* (p)[2]` declares is `p`.
+    r.replacement = fresh(NodeKind::ParamDecl, base, *peek(p, i, at));
+    r.replacement->children.push_back(std::move(type));
+    r.replacement->children.push_back(deep_copy(name));
+    return r;
+}
+
 class GroupedDeclaratorRule : public Rule {
 public:
     std::string_view name() const override { return "grouped-declarator"; }
@@ -336,6 +430,8 @@ public:
         }
         const Node* second = peek(p, i, 1);
         if (!second) return {};
+        if (p.kind == NodeKind::ParenGroup && p.is_pack)
+            if (RuleResult slot = parenthesized_name_parameter(p, i); slot.replacement) return slot;
         int group_offset = 1;
         while (ptr_op(peek(p, i, group_offset))) ++group_offset;
         // `template <int V(int)>`: the parameter is a pointer to such a function ([temp.param]/10).
@@ -383,11 +479,16 @@ public:
             if (step.kind == NodeKind::FunctionType || step.kind == NodeKind::ArrayType)
                 has_suffix = true;
             else has_pointer = true;
+        // `int (&p)`, `int* (*p)` as an element of a parameter clause (#3391).
+        const bool grouped_parameter = !has_suffix && d.grouped && d.name && has_pointer
+            && p.kind == NodeKind::ParenGroup && p.is_pack
+            && base->kind != NodeKind::NameRef && base->kind != NodeKind::QualifiedName
+            && base->kind != NodeKind::TemplateId && only_parameters(p);
         // A nameless (*) / (&) is unambiguously an abstract declarator
         // even without a suffix, e.g. the cast `(int (*))(p)`.
-        if (!has_suffix && (d.name || !d.grouped)) return {};
+        if (!has_suffix && (d.name || !d.grouped) && !grouped_parameter) return {};
         if (d.grouped && !has_pointer) return {}; // T value((a, b)).
-        if (d.grouped && (d.name || has_suffix)) {
+        if (d.grouped && (d.name || has_suffix) && !grouped_parameter) {
             const Node* after_group = peek(p, i, group_offset + 1);
             if (!after_group || (after_group->kind != NodeKind::ParenGroup
                                 && after_group->kind != NodeKind::BracketGroup))

@@ -479,6 +479,22 @@ public:
         // `is_vexing_param_paren_expr` because `var-decl` outranks this
         // rule and has to recognise exactly the same silhouette to
         // defer (#713).
+        // `int f(S& (p)) {…}` (#3391): a function has a body, so this is the parameter `p`, or one of
+        // function type (`rescue_parenthesized_param_name`).
+        if (inner.kind == NodeKind::BinaryOp && inner.children.size() == 2 && inner.children[1]
+            && inner.children[1]->kind == NodeKind::ParenExpr && inner.children[1]->children.size() == 1
+            && peek(p, i, 1) && peek(p, i, 1)->kind == NodeKind::Block) {
+            const NodePtr plain = deep_copy(inner);
+            plain->children[1] = deep_copy(*inner.children[1]->children[0]);
+            plain->children.refresh_kind(1);
+            if (!is_vexing_param_binop(plain.get())) return {};
+            NodePtr list = make_vexing_param_list(*plain);
+            const Node& named = *list->children[0];
+            list->children[0] = make_function_param_decl(*named.children[0], *named.children[1]);
+            auto pg = fresh(NodeKind::ParenGroup, *pe, *pe);
+            pg->children.push_back(std::move(list));
+            return {1, std::move(pg)};
+        }
         if (!is_vexing_param_paren_expr(pe)) return {};
         // Synthesise ReferenceType(lhs) / PointerType(lhs). The
         // `&&` form stamps the rvalue-ref marker (`punct_id =

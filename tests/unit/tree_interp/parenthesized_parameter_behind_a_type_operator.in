@@ -1,0 +1,58 @@
+// `int f(int* (p))` declares a parameter `p` when `p` is no type (#3391, [dcl.ambig.res]/3).
+
+namespace p0 {
+int f(int (p)) { return p; }
+int run() { return f(42); }
+}
+
+namespace p1 {
+typedef int T; int five(int x) { return x; }
+int g(int (T)); int g(int (*h)(int)) { return h(42); }
+int run() { return g(five); }
+}
+
+namespace p2 {
+typedef int T; int v = 42; int* five(int) { return &v; }
+int g(int* (T)); int g(int* (*h)(int)) { return *h(42); }
+int run() { return g(five); }
+}
+
+namespace p3 {
+struct S { int v; int m(int* (q), S& (r)) { return *q + r.v; } };
+int f(const S& (p), int* (q), int (k) = 2, S&& (r) = S{1}); int f(const S& (p), int* (q), int (k), S&& (r)) { return p.v + *q + k + r.v; }
+int run() { int x = 30; S s{9}; auto l = [](int* (a), const int& (b)) { return *a + b; }; if (l(&x, x) != 60) return 50; if (s.m(&x, s) != 39) return 51; return f(s, &x); }
+}
+
+namespace p4 {
+int f(int* (*p)) { return **p; } int g(int* (&p)) { return *p; } int h(const char* (p)[2]) { return p[1][0]; }
+template<class T> int k(T* (p)) { return *p; }
+int run() { int x = 42; int* q = &x; const char* a[2] = {"x", "*"}; if (f(&q) != 42 || g(q) != 42) return 50; if (h(a) != 42) return 51; return k(&x); }
+}
+
+namespace p5 {
+template <class A, class B> int tt(A* (a), const B& (b)) { return *a + b; }
+template <class A> int two(A& (a), const char* (b)[2], A && (c) = 3) { return a + (b[1][0] == 'y') + c; }
+int f(int* (p) = nullptr) { return p ? *p : 42; }
+template <class T> int count(T* (p), int (n)) { int r = 0; for (int i = 0; i < n; ++i) r += p[i]; return r; }
+struct S { int v; explicit S(int* (p), int (q) = 1); int m(S* (s), int k) const; }; S::S(int* (p), int (q)) : v(*p + q) {}
+int S::m(S* (s), int k) const { return s->v + k; }
+int run() { int x = 40; const char* t[2] = {"x", "y"}; S s(&x);
+  if (tt(&x, 2) != 42 || count(&x, 1) != 40) return 50; if (two(x, t) != 44) return 51; if (f(&x) != 40) return 52; if (s.m(&s, 1) != 42) return 53; return f(); }
+}
+
+namespace p6 {
+int a = 6, b = 3; struct S { int v; S(int x, int y = 0) : v(x + y) {} };
+S s(a & (b), 5); S t(a * (b)); int u(a & (b)); S w(a & (b), int(a));
+int run() { return s.v == 7 && t.v == 18 && u == 2 && w.v == 8 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    return 42;
+}
