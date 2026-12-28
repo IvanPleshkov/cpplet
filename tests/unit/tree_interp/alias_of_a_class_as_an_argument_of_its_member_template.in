@@ -1,0 +1,34 @@
+// #1100: an alias of a class as an explicit argument of a member template, or as the
+// head of a call from outside of the class, and `decltype` as such an argument.
+template <class T> struct S {
+    using E = T;
+    template <class U> struct Nest { static int id() { return sizeof(U); } };
+    using nest_e = Nest<E>;
+    template <class U> int as() { return sizeof(U); }
+    using key = short;
+};
+struct Outer {
+    struct key { int v = 42; };
+    template <class T> struct M { key k; template <class U> int as() { U u = k; return u.v; } };
+    using MK = M<key>;
+};
+template <class T> struct box { using iterator = T*; template <class U> struct holder { U v; }; };
+template <class T> int sz() { return sizeof(T); }
+
+int main() {
+    if (S<int>::nest_e::id() != sizeof(int)) return 50;
+    Outer::MK m;
+    if (m.as<Outer::key>() != 42) return 51;
+    int z = 7;
+    box<int>::holder<box<int>::iterator> h{&z};
+    if (*h.v != 7) return 52;
+    char x = 1;
+    if (sz<decltype(x)>() != 1) return 53;
+    if (sz<decltype(h.v)>() != sizeof(void*)) return 54;
+    S<char>::nest_e n;
+    if (n.id() != 1) return 55;
+    S<int> s;
+    if (s.as<S<int>::key>() != sizeof(short) || s.as<S<char>::E>() != 1) return 56;
+    if (s.as<decltype(m)>() != sizeof(Outer::MK)) return 57;
+    return 42;
+}
