@@ -1,0 +1,37 @@
+// `x.k(n - 1)` with `k(this C&, int)` beside `k(char) const`: the first takes the `int` as it is
+// ([over.ics.rank]/3). An argument that is no plain name (`n - 1`, `p.x`, `a[i]`, `c ? 1 : 2`) could
+// be a bit-field for the ranking, the first was not known to be the best then and the second was
+// called, `n - 1` made a `char` — also for `self(n - 1)` in an overload set of lambdas, where the
+// other lambda was called even for a parameter `char*`. (g++ 13 has no explicit object parameter.)
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+struct C {
+    int k(this C&, int n) { return n + 1; }
+    int k(char) const { return 50; }
+    int r(this auto& self, int n) { return n ? 1 + self.r(n - 1) : 0; }
+    int r(char) const { return 50; }
+    int operator()(this auto& self, int n) { return n ? 1 + self(n - 1) : 0; }
+    int operator()(char) const { return 50; }
+};
+struct P { int x; unsigned b : 3; };
+template <class... F> struct ov : F... { using F::operator()...; int extra = 5; };
+template <class... F> ov(F...) -> ov<F...>;
+int call(C& c, int n) { return c(n - 1); }
+int main() {
+    C c;
+    int n = 3, a[2] = {1, 2};
+    P p{4, 5};
+    if (c.k(n - 1) != 3 || c.k(3 - 1) != 3 || c.k(p.x) != 5 || c.k(a[1]) != 3 || c.k(n > 1 ? n : 1) != 4) return 50;
+    if (c.k(p.b + 0) != 6) return 51;
+    if (c.r(3) != 3 || c(3) != 3 || call(c, 4) != 3) return 52;
+    auto o = ov{[](this auto& self, int n) -> void { ++self.extra; if (n) self(n - 1); }, [](char) {}};
+    o(3);
+    if (o.extra != 9) return 53;
+    auto q = ov{[](this const auto& self, int n) -> int { return n ? 1 + self(n - 1) : 0; }, [](char*) { return 60; }};
+    if (q(3) != 3) return 54;
+    auto t = [](this auto&& self, auto... xs) -> int {
+        if constexpr (sizeof...(xs) == 0) return 0;
+        else return [&](auto h, auto... r) { return h + self(r...); }(xs...);
+    };
+    if (t(1, 2, 3) != 6) return 55;
+    return 42;
+}

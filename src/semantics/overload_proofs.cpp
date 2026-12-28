@@ -3219,6 +3219,14 @@ std::optional<int> order_of_templates(const CallCandidate& a, const CallCandidat
         - int{is_more_specialized(*ta, *tb, st.target_info(), arguments)};
 }
 
+bool is_a_bit_field(const Node& arg, SymbolTable& st, const Scope* scope) {
+    const Node* e = &arg;
+    while (e->kind == NodeKind::ParenExpr && !e->children.empty() && e->children[0]) e = e->children[0].get();
+    const Declaration* const d = e->kind == NodeKind::MemberAccess
+        ? member_access_field_decl(*e, st, scope, st.instance_registry()) : e->resolved_decl;
+    return d && d->ast_node && d->ast_node->kind == NodeKind::BitFieldDecl;
+}
+
 }  // namespace
 
 bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions, const Node* callee,
@@ -3233,7 +3241,11 @@ bool candidates_tie(SymbolTable& st, const std::vector<CallCandidate>& functions
             ? type_shape(strip_cv_ref(*arg_types[i]), st, scope) : std::nullopt;
         if (!shape || (shape->levels.size() == 1 && !shape->is_class)) integral.push_back(args[i]);
     }
-    if (args_may_be_bit_fields(integral, st, scope)) return false;
+    // Beside `k(char)` a `k(this S&, int)` that is not known to be the best is not called for `x.k(n - 1)`.
+    const bool given_the_object = st.has_explicit_object_functions() && std::any_of(functions.begin(), functions.end(),
+        [](const CallCandidate& c) { return c.decl && c.decl->ast_node && ast_helpers::has_explicit_object_parameter(*c.decl->ast_node); });
+    if (given_the_object ? std::any_of(integral.begin(), integral.end(), [&](const Node* a) { return is_a_bit_field(*a, st, scope); })
+                         : args_may_be_bit_fields(integral, st, scope)) return false;
     std::vector<const Declaration*> declared;
     for (const CallCandidate& c : functions) declared.push_back(c.decl);
     std::vector<CallCandidate> viable;
