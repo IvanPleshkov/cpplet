@@ -2504,12 +2504,18 @@ void resolve_member_call(SymbolTable& st,
     // by-name loop: retarget `base_p` at the alias's target and continue
     // the lookup from the alias's own scope. False when `d` has no alias
     // node (the callers then stop, as before).
+    std::vector<NodePtr> alias_types;
     auto hop_alias = [&](const Declaration& d) -> bool {
         if (!d.ast_node) return false;
         const Node* tgt = ast_helpers::alias_target_of(*d.ast_node);
         if (!tgt) return false;
         base_p = &strip_cv_ref(*tgt);
         if (d.owning_scope) lookup_from = const_cast<Scope*>(d.owning_scope);
+        // `using string = basic_string<char>;` with an alias template of that name in std::pmr is a
+        // `std::basic_string` with an allocator of its own.
+        NodePtr hold;
+        const Node& reduced = strip_cv_ref(reduced_alias_with_arguments(*base_p, st, hold));
+        if (hold) alias_types.push_back(std::move(hold)), base_p = &reduced;
         return true;
     };
     // w41 — identity beats the name for an ALIAS receiver type too. A
@@ -2537,7 +2543,7 @@ void resolve_member_call(SymbolTable& st,
     };
     if (!class_d) follow_pinned_aliases();
     for (int hop = 0; !class_d && hop < 4; ++hop) {
-        if (has_nested_template_head(*base_p)) {
+        if (has_nested_template_head(*base_p) || !alias_types.empty()) {
             const Declaration* nested = class_decl_for_type(*base_p, st, lookup_from, &registry);
             if (nested && !nested->is_template && !nested->is_dependent
                 && scope_pred::is_class(nested->introduced_scope)) {

@@ -1,0 +1,69 @@
+// `namespace pmr { template<class C> using basic = std::basic<C, pool<C>>; using str = basic<char>; }`: a `pmr::str` that
+// is reached through the member aliases of a container (`reference` -> `value_type&` -> `pmr::str`) is the class with the
+// allocator of the alias, not `basic<char>` with the default one, for the receiver of a call too.
+namespace lib {
+template<class C> struct plain { bool operator==(const plain&) const { return true; } int id() const { return 1; } };
+template<class C, class A = plain<C>> struct basic {
+    using value_type = C;
+    using allocator_type = A;
+    A a{};
+    C c{};
+    allocator_type get() const { return a; }
+    const C& front() const { return c; }
+};
+template<class T> struct list {
+    using value_type = T;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    T t{};
+    reference front() { return t; }
+    const_reference back() const { return t; }
+    value_type copy() const { return t; }
+    T* begin() { return &t; }
+};
+namespace pmr {
+struct resource { int n; };
+inline resource pool{7};
+template<class T = unsigned char> struct alloc {
+    resource* r = &pool;
+    alloc() = default;
+    alloc(resource* p) : r(p) {}
+    template<class U> alloc(const alloc<U>& o) : r(o.r) {}
+    int id() const { return r->n; }
+    friend bool operator==(const alloc& a, const alloc& b) { return a.r == b.r; }
+};
+template<class T, class U> bool operator==(const alloc<T>& a, const alloc<U>& b) { return a.r == b.r; }
+template<class C> using basic = lib::basic<C, alloc<C>>;
+using str = basic<char>;
+template<class T> using rows = lib::list<basic<T>>;
+}
+}
+template<class A> int id_of(const A& a) { return a.id(); }
+
+struct Holder {
+    using name = lib::pmr::str;
+    lib::list<name> names;
+    int id() { return names.front().get().id(); }
+};
+
+int main() {
+    lib::list<lib::pmr::str> l;
+    const lib::pmr::alloc<> same(&lib::pmr::pool);
+    lib::pmr::resource other{9};
+    if (!(l.front().get() == same)) return 50;
+    if (l.front().get() != same) return 51;
+    if (l.front().get() == lib::pmr::alloc<>(&other)) return 52;
+    if (l.back().get().id() != 7 || l.copy().get().id() != 7) return 53;
+    if (id_of(l.front().get()) != 7) return 54;
+    auto a = l.front().get();
+    a.r = &other;
+    if (a.id() != 9) return 55;
+    l.front().a = a;
+    if (l.begin()->get().id() != 9 || l.back().get() == same) return 56;
+    if (Holder().id() != 7) return 57;
+    lib::pmr::rows<int> r;
+    if (r.front().get().id() != 7 || r.front().front() != 0) return 58;
+    lib::list<lib::basic<char>> plain;
+    if (plain.front().get().id() != 1) return 59;
+    return 42;
+}
