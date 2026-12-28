@@ -4952,6 +4952,9 @@ NodePtr frame_member_of(SymbolTable& st, const Declaration* d,
 const Declaration* captured_variable(SymbolTable& st, const Node& lambda,
                                      const Node& name) {
     Scope* inner = st.scope_for(&lambda);
+    // A copy of the lambda (the initializer of `const int k = f([&] { … });`) has no scope.
+    if (!inner && name.resolved_decl && name.resolved_decl->kind == DeclKind::Variable)
+        return name.resolved_decl;
     for (Scope* s = inner ? inner->parent : nullptr; s; s = s->parent) {
         if (const auto* ds = s->find_direct(name.text)) {
             for (const Declaration* d : *ds) {

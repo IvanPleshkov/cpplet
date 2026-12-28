@@ -1,0 +1,47 @@
+// A constant of a coroutine whose initializer calls with a lambda that reads a captured parameter.
+#include <coroutine>
+struct G {
+    struct promise_type {
+        int v = 0;
+        G get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() noexcept { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int k) { v = k; return {}; }
+        void return_void() {}
+        void unhandled_exception() { throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+};
+struct V { int a = 7; };
+template <class F> int ap(F f) { return f(1); }
+G by_ref(int placed) { const int k = ap([&](int r) { return placed + r; }); co_yield k; co_yield k + placed; }
+G by_copy(V placed) { const int k = ap([=](int r) { return placed.a + r; }); co_yield k; }
+G in_loop(V placed) {
+    for (int c = 6; c < 9; ++c) {
+        const bool k = ap([&](int) { return placed.a != c; });
+        if (!k) continue;
+        co_yield c;
+    }
+}
+G nested(int placed) {
+    const int k = ap([&](int r) { return ap([&](int q) { return placed * 10 + r + q; }); });
+    co_yield k;
+}
+G shadowed(int placed) {
+    const int k = ap([&](int r) { int s = placed; { int placed = 100; s += placed; } return s + r; });
+    co_yield k;
+}
+int sum(G g) {
+    int s = 0;
+    for (g.h.resume(); !g.h.done(); g.h.resume()) s = s * 10 + g.h.promise().v;
+    g.h.destroy();
+    return s;
+}
+int main() {
+    if (sum(by_ref(3)) != 47) return 50;
+    if (sum(by_copy(V{})) != 8) return 51;
+    if (sum(in_loop(V{})) != 68) return 52;
+    if (sum(nested(3)) != 32) return 53;
+    if (sum(shadowed(3)) != 104) return 54;
+    return 42;
+}
