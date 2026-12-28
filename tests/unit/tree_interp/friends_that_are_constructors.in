@@ -1,0 +1,38 @@
+// A constructor or a destructor, or its class, is a friend of `W` and may use what is private there.
+struct W;
+struct A { int v; A(W& w); ~A(); };
+template <class T> struct G { T v; G(W& w); ~G() {} };
+template <class T> struct H { T v; H(W& w); };
+struct In { struct Deep { int v; Deep(W& w); }; int v; In(W& w); };
+struct W {
+    W() {}
+    W(int k) : x(k) {}
+private:
+    int x = 5;
+    friend A;
+    template <class T> friend struct G;
+    friend struct H<int>;
+    friend struct In;
+    friend int peek(const W& w) { return w.x; }
+};
+int seen = 0;
+W* last = nullptr;
+A::A(W& w) : v(w.x) { w.x = 6; last = &w; }
+A::~A() { seen = last->x; }
+template <class T> G<T>::G(W& w) : v(w.x) { w.x = 7; }
+template <class T> H<T>::H(W& w) : v(w.x) { w.x = 8; }
+In::In(W& w) : v(w.x) { w.x = 9; }
+In::Deep::Deep(W& w) : v(w.x) { w.x = 10; }
+struct S { struct P { P(S& s) { s.k = 3; } }; S() : k(1) {} ~S() { seen = k; } private: int k; friend void none(); };
+int main() {
+    W w;
+    { A a(w); if (a.v != 5) return 50; }
+    if (seen != 6) return 51;
+    G<int> g(w); if (g.v != 6) return 52;
+    H<int> h(w); if (h.v != 7) return 53;
+    In i(w); if (i.v != 8) return 54;
+    In::Deep d(w); if (d.v != 9 || peek(w) != 10) return 55;
+    { S s; S::P p(s); }
+    if (seen != 3) return 56;
+    return 42;
+}

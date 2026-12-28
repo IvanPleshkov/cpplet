@@ -898,7 +898,9 @@ bool known_unrelated_context(const Declaration* context, const Declaration* cls,
 }
 // The name that a class or a function declaration gives; null for another form.
 const Node* name_declared_by(const Node& n) {
-    if (n.kind == NodeKind::ClassDecl) return child_at(n, 0);
+    if (n.kind == NodeKind::ClassDecl || n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl
+        || n.kind == NodeKind::DtorDef || n.kind == NodeKind::DtorDecl || n.kind == NodeKind::OutOfLineDtorDef)
+        return child_at(n, 0);
     if (n.kind != NodeKind::FuncDef && n.kind != NodeKind::FuncDecl) return nullptr;
     for (std::size_t i = 1; i < n.children.size(); ++i)
         if (n.children[i] && n.children[i]->kind == NodeKind::ParamList) return n.children[i - 1].get();

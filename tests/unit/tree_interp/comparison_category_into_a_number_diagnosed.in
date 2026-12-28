@@ -3,6 +3,12 @@
 #include <compare>
 int three_way(double a, double b) { return a <=> b; }
 int three_way(int a, int b) { return a <=> b; }
+struct M {
+    int m;
+    M(int a, int b) : m(a <=> b) {}
+    M(int a) { m = a <=> 1; }
+    ~M() { m = m <=> 1; }
+};
 int main() {
     int a = 2, b = 1;
     int r = a <=> b;
