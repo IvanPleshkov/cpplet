@@ -1,0 +1,33 @@
+// `const P& t` with `using P = D;`: the template that takes a `const B<T>&` takes the base of D.
+template <class T> struct view_of { T n; };
+template <class T> int read(const view_of<T>& v) { return v.n; }
+template <class T> int copy(view_of<T> v) { return v.n + 1; }
+template <class T> int read_or(const T&) { return 0; }
+template <class T> int read_or(const view_of<T>& v) requires (sizeof(T) == 1) { return v.n; }
+struct plain : view_of<int> {};
+template <class V> struct pairs : view_of<V> {};
+using P = plain;
+using Q = pairs<int>;
+using R = pairs<char>;
+int by_reference(const P& p) { return read(p) + copy(p); }
+int by_reference(const Q& q) { return read(q) + copy(q); }
+template <class T> int in_template(const T& t) { return read(t); }
+template <class D> void is_view_of(const view_of<D>&);
+template <class T> inline constexpr bool is_view = requires(const T& t) { is_view_of(t); };
+struct none {};
+using N = none;
+int main() {
+    P p{{3}};
+    Q q{{5}};
+    const Q cq{{7}};
+    if (by_reference(p) != 7) return 50;
+    if (by_reference(q) != 11) return 51;
+    if (in_template<P>(p) != 3 || in_template<Q>(q) != 5) return 52;
+    if (read(cq) != 7 || copy(cq) != 8) return 53;
+    static_assert(is_view<P> && is_view<Q> && is_view<pairs<long long>>);
+    static_assert(!is_view<N> && !is_view<none>);
+    if (!is_view<R>) return 54;
+    const R r{{9}};
+    if (read(r) != 9) return 55;
+    return 42;
+}

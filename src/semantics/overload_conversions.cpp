@@ -1801,7 +1801,11 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             || a.kind == NodeKind::QualifiedName)
         && (p.kind == NodeKind::TemplateId || p.kind == NodeKind::NameRef
             || p.kind == NodeKind::QualifiedName)) {
-        if (const Declaration* da = class_decl_of_type(a, st, scope)) {
+        const Declaration* da = class_decl_of_type(a, st, scope);
+        // `const P& t` with `using P = D;`: an alias derives from nothing, the class behind it does.
+        if (!da || !da->ast_node || da->ast_node->kind != NodeKind::ClassDecl)
+            if (const Declaration* const cls = class_decl_for_type(a, st, scope, st.instance_registry())) da = cls;
+        if (da) {
             std::unordered_set<const Declaration*> seen;
             if (derives_from_spelled_base(da, p, st, 0, seen)) {
                 // The same [over.ics.rank]/3.2.6 tick the non-template
