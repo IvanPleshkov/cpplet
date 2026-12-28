@@ -27,6 +27,7 @@
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
+#include "semantics/types_over_calls.h"
 #include "semantics/validate_member_access.h"
 #include "semantics/value_category.h"
 
@@ -4414,6 +4415,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // `conditional_t<(f(4) > 3), int, char>` read from the primary template, because only the backend knows
             // the value: the second wave of the driver answers.
             const auto waits_for_a_value = [&] { return semantics::calls_in_a_template_argument(*args.children[ai]); };
+            // `using Y = conditional_t<(f(4) < 0), int*, A>;`: the declaration has the call.
+            if (semantics::type_hangs_on_a_call(*a, st)) return nullptr;
             // #2755 — no answer YET for a `decltype` of a member named
             // through its class, wherever it sits in the argument
             // (`decltype(p.v)`, `decltype(p.v)*`, `Box<decltype(p.v)>`,

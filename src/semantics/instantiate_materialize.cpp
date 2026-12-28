@@ -3,6 +3,7 @@
 // The other files of the subject: docs/maps/resolve.md.
 
 #include "semantics/instantiate_internal.h"
+#include "semantics/types_over_calls.h"
 
 namespace instantiate_internal {
 namespace {
@@ -1197,8 +1198,20 @@ Instance* materialize_one(const Node& template_decl,
             if (spec_pick_wait || argument_wait->may_wait) return nullptr;
         }
     }
+    // `Kind<conditional_t<(g(1) < 0), int*, A>>` before the call has a value: read on a guess, the key would be that
+    // of another class.
+    const long read_on_a_guess = undecided_alias_pick_count();
+    const auto rests_on_a_call = [&] {
+        if (undecided_alias_pick_count() == read_on_a_guess) return false;
+        const auto hangs = [&](const Node* arg) { return arg && semantics::type_hangs_on_a_call(*arg, st); };
+        return std::any_of(mapping.begin(), mapping.end(), [&](const auto& bound) { return hangs(bound.second); })
+            || std::any_of(pack_mapping.begin(), pack_mapping.end(), [&](const auto& bound) {
+                   return std::any_of(bound.second.begin(), bound.second.end(), hangs);
+               });
+    };
     if (!spell_canonical(template_decl, mapping, st, pack_mapping, canonical,
                           &noid)) {
+        if (rests_on_a_call()) return nullptr;
         if (noid.hit) return refuse_no_identity(noid);
         synth = synth_template_id(template_decl, mapping, st, pack_mapping,
                                    registry.root_ast());
@@ -1252,6 +1265,7 @@ Instance* materialize_one(const Node& template_decl,
             return refuse_no_identity(noid);
         }
     }
+    if (rests_on_a_call()) return nullptr;
     // Save the unprefixed (bare) function-template name so the new
     // method instance's IR Function gets `fn->name = "eb<int, int>"`
     // when the outer class instance owns it — the IR dump prepends

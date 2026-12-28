@@ -1,4 +1,5 @@
 #include "semantics/fold_variable_templates.h"
+#include "semantics/types_over_calls.h"
 #include "semantics/requirement_parameters.h"
 
 #include "semantics/ast_helpers.h"
@@ -2270,6 +2271,9 @@ bool names_member_template_head(const Node& n, bool path_only) {
     return false;
 }
 
+bool calls_function_in_argument(const Node& t, bool in_argument, const target::TargetInfo* valued = nullptr);   // below
+bool hangs_on_a_call(NodePtr& type, SymbolTable& st, bool& shown, int hops = 0);   // below
+
 // Replaces in `slot`, a copy of a type argument, each alias template-id
 // that stands for a class template-id with a value still to compute
 // (`kt<long, int>` with `template<class A, class B> using kt =
@@ -2283,7 +2287,8 @@ bool expose_values_behind_aliases(NodePtr& slot, SymbolTable& st, int depth = 0)
         NodePtr target = alias ? expand_alias_template_pattern(*slot, *alias)
                                : expand_member_alias_template(*slot, st);
         if (target && (expose_values_behind_aliases(target, st, depth + 1)
-                       || nested_nttp_arg_wants_evaluation(*target, st.target_info()))) {
+                       || nested_nttp_arg_wants_evaluation(*target, st.target_info())
+                       || calls_function_in_argument(*target, false))) {
             slot = std::move(target);
             return true;
         }
@@ -2292,6 +2297,113 @@ bool expose_values_behind_aliases(NodePtr& slot, SymbolTable& st, int depth = 0)
     for (NodePtr& c : slot->children)
         if (c && expose_values_behind_aliases(c, st, depth)) changed = true;
     return changed;
+}
+
+// Is there a call of a function in a template argument in `t`? `S<Fixed("a")>` has the object itself. With `valued`
+// an argument that has a value does not count: `S<E(f())>` keeps the cast as it is written.
+bool calls_function_in_argument(const Node& t, bool in_argument, const target::TargetInfo* valued) {
+    if (t.kind == NodeKind::DecltypeExpr || t.kind == NodeKind::SizeofExpr || t.kind == NodeKind::LambdaExpr) return false;
+    if (in_argument && t.kind == NodeKind::CallExpr && !t.children.empty() && t.children[0]) {
+        const Node* const callee = ast_helpers::peel_parens(t.children[0].get());
+        const Node* const head = callee->kind == NodeKind::TemplateId && !callee->children.empty() && callee->children[0]
+            ? callee->children[0].get() : callee;
+        const Declaration* d = head->resolved_decl;
+        if (!d && head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children.back())
+            d = head->children.back()->resolved_decl;
+        if (callee->kind != NodeKind::BuiltinType && !(d && d->kind == DeclKind::Type)) return true;
+    }
+    return std::any_of(t.children.begin(), t.children.end(), [&](const NodePtr& c) {
+        const bool argument = t.kind == NodeKind::TemplateArgList;
+        return c && !(argument && valued && nttp_value(*c, *valued))
+            && calls_function_in_argument(*c, in_argument || argument, valued);
+    });
+}
+
+// What the instance `S<5>` declares `type` as, for `S<5>::type`; null where there is no such instance or alias.
+const Node* member_alias_of_instance(const Node& qname) {
+    const Node* const id = qname.children[0].get();
+    if (id->kind != NodeKind::TemplateId || id->children.size() < 2 || !id->children[0] || !qname.children[1]) return nullptr;
+    const Declaration* const primary = class_template_primary(*id->children[0]);
+    const Declaration* const cls = primary ? class_template_instance_decl(*id, primary) : nullptr;
+    const auto* const found = cls && cls->introduced_scope ? cls->introduced_scope->find_direct(qname.children[1]->text) : nullptr;
+    return found && found->size() == 1 && found->front()->ast_node ? ast_helpers::alias_target_of(*found->front()->ast_node)
+                                                                   : nullptr;
+}
+
+// Is there a call in a template argument of what the class template `cls`, or a specialization, declares `name` as?
+bool member_type_over_a_call(const Declaration& cls, std::string_view name, int hops = 0) {
+    const Scope* const body = hops > 8 ? nullptr : class_scope_of(cls);
+    const auto* const found = body ? body->find_direct(name) : nullptr;
+    const Node* const declared = found && found->size() == 1 && found->front()->ast_node ? found->front()->ast_node : nullptr;
+    const Node* const target = declared ? ast_helpers::alias_target_of(*declared) : nullptr;
+    const std::function<bool(const Node&)> over_a_call = [&](const Node& n) {
+        if (n.kind == NodeKind::NameRef && n.text != name && member_type_over_a_call(cls, n.text, hops + 1)) return true;
+        const Declaration* const alias = alias_template_of(n);
+        const Node* const behind = alias && alias->ast_node ? ast_helpers::alias_target_of(*alias->ast_node) : nullptr;
+        return (behind && calls_function_in_argument(*behind, false))
+            || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && over_a_call(*c); });
+    };
+    return target && (calls_function_in_argument(*target, false) || over_a_call(*target));
+}
+
+// Does the type `type` hang on a call that only the backend has the value of: `conditional_t<(g(1) < 0), int*, A>`,
+// where `g` has a local reference? The calls that the folder has a value for become their values in `type`, and an
+// alias template id becomes what it stands for when there is a call in that (`shown`).
+bool hangs_on_a_call(NodePtr& type, SymbolTable& st, bool& shown, int hops) {
+    if (hops > 16) return false;
+    if (type->kind == NodeKind::DecltypeExpr) {
+        // `decltype(x)` with an `Is<f(4)> x;`: that declaration has the call.
+        NodePtr named = any_dependent_name_ref(*type) ? nullptr
+                                                      : infer_decltype_type(*type, st, nullptr, st.instance_registry());
+        bool in_the_copy = false;
+        return named && named->kind != NodeKind::DecltypeExpr && hangs_on_a_call(named, st, in_the_copy, hops + 1);
+    }
+    if (type->kind == NodeKind::NameRef) {
+        // `using X = conditional_t<…>;`: the declaration has the call.
+        const Node* const target = value_category::alias_hop_through_pin(type.get());
+        if (!target || any_dependent_name_ref(*target)) return false;
+        NodePtr copy = deep_copy(*target);
+        bool in_the_copy = false;
+        return hangs_on_a_call(copy, st, in_the_copy, hops + 1);
+    }
+    if (mentions_alias_template(*type, st) && expose_values_behind_aliases(type, st)) shown = true;
+    if (calls_function_in_argument(*type, false)) {
+        auto holder = std::make_unique<Node>();
+        holder->kind = NodeKind::TemplateArgList;
+        holder->children.push_back(deep_copy(*type));
+        fold_template_arg_constants(*holder, st);
+        if (calls_function_in_argument(*holder->children[0], false, &st.target_info())) return true;
+        type = std::move(holder->children[0]);
+        shown = true;
+    }
+    // `S<5>::type` with a `using type = conditional_t<(g(N) > 3), int*, A>;` in `S`.
+    if (type->kind == NodeKind::QualifiedName && type->children.size() == 2 && type->children[0] && type->children[1]
+        && type->children[0]->kind == NodeKind::TemplateId && !type->children[0]->children.empty()
+        && type->children[0]->children[0] && !any_dependent_name_ref(*type)) {
+        const Declaration* const primary = class_template_primary(*type->children[0]->children[0]);
+        const std::string_view member = type->children[1]->text;
+        const auto& specializations = primary ? st.specializations_of(primary) : std::vector<Declaration*>();
+        if (primary && (member_type_over_a_call(*primary, member)
+                        || std::any_of(specializations.begin(), specializations.end(), [&](const Declaration* d) {
+                               return d && member_type_over_a_call(*d, member); }))) {
+            const Node* const declared = member_alias_of_instance(*type);
+            NodePtr copy = declared && !any_dependent_name_ref(*declared) ? deep_copy(*declared) : nullptr;
+            bool in_the_copy = false;
+            if (!copy) {
+                const long guesses = undecided_alias_pick_count();
+                copy = member_alias_type_as_written(*type, st);
+                if (!copy || undecided_alias_pick_count() != guesses) return true;
+            }
+            if (hangs_on_a_call(copy, st, in_the_copy, hops + 1)) {
+                type = std::move(copy);
+                shown = true;
+                return true;
+            }
+        }
+    }
+    bool hangs = false;
+    for (NodePtr& c : type->children) if (c) hangs |= hangs_on_a_call(c, st, shown, hops + 1);
+    return hangs;
 }
 
 // The instance `head`, a template-id of `primary_tdecl`, is named through;
@@ -2705,6 +2817,20 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
                 if (decided) *decided = false;
                 return FoldSpecPick::Undecided;
             }
+            r = copy.get();
+            pad_storage.push_back(std::move(copy));
+        }
+        // `Kind<conditional_t<(g(1) > 0), int*, A>>`: which type that is, only the backend can tell.
+        for (const Node*& r : requested) {
+            if (!r || r->kind == NodeKind::CallExpr || any_dependent_name_ref(*r)) continue;
+            NodePtr copy = deep_copy(*r);
+            bool shown = false;
+            if (hangs_on_a_call(copy, *maps.st, shown)) {
+                ++g_arguments_without_a_type;   // the body of an instance is folded again
+                if (decided) *decided = false;
+                return FoldSpecPick::Undecided;
+            }
+            if (!shown) continue;
             r = copy.get();
             pad_storage.push_back(std::move(copy));
         }
@@ -8128,6 +8254,22 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
             use_tid = folded_tid.get();
         }
     }
+    // `is_pointer_v<conditional_t<(g(1) < 0), int*, A>>`, where only the backend has the value of `g(1)`: the id stays,
+    // with the call written in it, until the second wave of the driver has put the value in the place of the call.
+    if (!dependent_args && maps.st) {
+        NodePtr copy = deep_copy(*use_tid);
+        bool shown = false, waits = false;
+        for (NodePtr& a : copy->children[1]->children)
+            if (a && a->kind != NodeKind::CallExpr) waits |= hangs_on_a_call(a, *maps.st, shown);
+        if (waits) {
+            ++g_arguments_without_a_type;
+            return shown ? std::move(copy) : nullptr;
+        }
+        if (shown) {
+            folded_tid = std::move(copy);
+            use_tid = folded_tid.get();
+        }
+    }
     // Specialisation dispatch (#365): pick the matching explicit /
     // partial spec; fall back to the primary when none matches.
     const Node* body_vd = nullptr;
@@ -9909,6 +10051,69 @@ bool calls_in_a_template_argument(const Node& t, bool in_argument) {
     });
 }
 
+namespace {
+// Which alias templates have a call in a template argument of what they stand for, and which class templates in a member.
+using AliasesOverCalls = std::unordered_map<const Declaration*, bool>;
+
+// Is there a call in a template argument of what the alias template `alias` stands for, or behind an alias template there?
+// The same for the members of a class template.
+bool stands_for_a_call(const Declaration& alias, AliasesOverCalls& known) {
+    const auto [entry, is_new] = known.emplace(&alias, false);
+    if (!is_new) return entry->second;
+    const Node* target = alias.ast_node ? ast_helpers::alias_target_of(*alias.ast_node) : nullptr;
+    if (!target && alias.kind == DeclKind::Type) target = alias.template_decl_node;
+    const std::function<bool(const Node&)> behind_an_alias = [&](const Node& n) {
+        if (n.kind == NodeKind::DecltypeExpr) return false;
+        const Declaration* const inner = alias_template_of(n);
+        return (inner && stands_for_a_call(*inner, known))
+            || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && behind_an_alias(*c); });
+    };
+    const bool over_a_call = target && (calls_function_in_argument(*target, false) || behind_an_alias(*target));
+    if (over_a_call) known[&alias] = true;
+    return over_a_call;
+}
+
+// What `type` stands for where that has a call without a value; null for any other type.
+NodePtr type_behind_alias_over_call(const Node& type, SymbolTable& st, AliasesOverCalls& known) {
+    const Declaration* named = nullptr;
+    if (type.kind == NodeKind::TemplateId) {
+        named = alias_template_of(type);
+        if (!named) named = member_alias_template_of_class_template(type, st);
+    } else if (type.kind == NodeKind::QualifiedName && type.children.size() == 2 && type.children[0]
+               && type.children[0]->kind == NodeKind::TemplateId && !type.children[0]->children.empty()) {
+        named = class_template_primary(*type.children[0]->children[0]);
+    }
+    if (!named || !stands_for_a_call(*named, known) || any_dependent_name_ref(type)) return nullptr;
+    NodePtr shown = deep_copy(type);
+    bool changed = false;
+    return hangs_on_a_call(shown, st, changed) && changed ? std::move(shown) : nullptr;
+}
+}  // namespace
+
+void show_calls_behind_aliases(Node& root, InstanceRegistry& registry, SymbolTable& st) {
+    AliasesOverCalls known;
+    const std::function<void(Node&, bool)> walk = [&](Node& n, bool in_instance) {
+        if (n.kind == NodeKind::TemplateDecl) return;
+        for (auto& c : n.children) {
+            if (!c) continue;
+            if (NodePtr shown = type_behind_alias_over_call(*c, st, known)) {
+                if (in_instance) registry.retire(std::move(c));
+                c = std::move(shown);
+            }
+            walk(*c, in_instance);
+        }
+    };
+    walk(root, false);
+    for (const auto& inst : registry.entries())
+        if (inst && !inst->pruned && inst->tree) walk(*inst->tree, true);
+}
+
+bool type_hangs_on_a_call(const Node& type, SymbolTable& st) {
+    NodePtr copy = deep_copy(type);
+    bool shown = false;
+    return !any_dependent_name_ref(type) && hangs_on_a_call(copy, st, shown);
+}
+
 bool type_waits_for_a_value(const Node& type, const target::TargetInfo& ti) {
     return nested_nttp_arg_wants_evaluation(type, ti);
 }
@@ -10398,6 +10603,7 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps, Reading outer
             if (init && !(named && is_member_of_class_pattern(*named))
                 && !any_dependent_name_ref(*init)
                 && !any_dependent_name_ref(*c->children[1])
+                && !type_hangs_on_a_call(*c->children[1], *maps.st)   // it does name one, which is known later
                 && !has_unresolved_decltype_argument(*c->children[1],
                                                      maps.st)) {
                 if (NodePtr value = deep_copy(*init)) {

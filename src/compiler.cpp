@@ -19,6 +19,7 @@
 #include "semantics/derive_comparison_ops.h"
 #include "semantics/fold_constants.h"
 #include "semantics/fold_variable_templates.h"
+#include "semantics/types_over_calls.h"
 #include "semantics/canonical_name.h"
 #include "semantics/instantiate.h"
 #include "semantics/intrinsics.h"
@@ -2180,7 +2181,8 @@ int Compiler::run_pipeline(Stage stop) {
     // Either may rewrite the AST; if so, re-instantiate + re-lower.
     bool any_folded = false;
     timed("fold_template_arg_constants_with_backend", [&] {
-        any_folded = semantics::fold_template_arg_constants_with_backend(*root, st, *module, evaluator, diagnostics_);
+        semantics::show_calls_behind_aliases(*root, registry, st);
+        if (semantics::fold_template_arg_constants_with_backend(*root, st, *module, evaluator, diagnostics_)) any_folded = true;
         if (semantics::fold_instance_template_args_with_backend(registry, *module, evaluator))
             any_folded = true;
     });
@@ -2195,20 +2197,27 @@ int Compiler::run_pipeline(Stage stop) {
             *root, registry, *module, evaluator, diagnostics_) || any_folded;
     });
     if (any_folded) {
-        timed("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
-        // `same<Is<f(4)>, Is<4>>` waited for the value of `f(4)`: its specialization is known now.
-        timed("fold_variable_templates#2", [&] {
-            const ClassInstancesForLayout sizes(registry, diagnostics_);
-            (void)semantics::fold_variable_templates(*root, &st);
-            (void)refold_waiting_instances(st, registry, diagnostics_);
-        });
-        semantics::drain_var_template_objects(*root, st);   // #2791
-        // So did `__is_same(array<int, f(4)>, array<int, 4>)`.
-        timed("fold_intrinsics#2", [&] { semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_, /*final_pass=*/true); });
-        timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr_with_instances(*root, registry, st, /*final_pass=*/true); });
-        timed("resolve_auto_types#3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
-        timed("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
-        timed("resolve_auto_types#4", [&] { resolve_auto_types_with_instances(st, *root, registry); });
+        // A call that has its function only now, `f(Kind<S<g(4)>>::value)`, can make one with requests of its own.
+        for (int round = 0; round < max_resolve_rounds_; ++round) {
+            timed("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
+            // `same<Is<f(4)>, Is<4>>` waited for the value of `f(4)`: its specialization is known now.
+            timed("fold_variable_templates#2", [&] {
+                const ClassInstancesForLayout sizes(registry, diagnostics_);
+                (void)semantics::fold_variable_templates(*root, &st);
+                (void)refold_waiting_instances(st, registry, diagnostics_);
+            });
+            semantics::drain_var_template_objects(*root, st);   // #2791
+            // `Kind<S<f(4)>>::value`: the class is there now, and its member has a type.
+            timed("mark_dependent_names#2", [&] { mark_dependent_names_with_instances(st, *root, registry); });
+            // So did `__is_same(array<int, f(4)>, array<int, 4>)`.
+            timed("fold_intrinsics#2", [&] { semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_, /*final_pass=*/true); });
+            timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr_with_instances(*root, registry, st, /*final_pass=*/true); });
+            timed("resolve_auto_types#3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
+            const std::size_t before_calls = registry.entries().size();
+            timed("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
+            timed("resolve_auto_types#4", [&] { resolve_auto_types_with_instances(st, *root, registry); });
+            if (registry.entries().size() == before_calls) break;
+        }
         timed("mark_superseded_pattern_closures#2", [&] { mark_superseded_pattern_closures(st, *root, registry); });
         // #2791 — the objects the instances of this second wave named
         // (`resolve_overloads#2` files member-template instances too).

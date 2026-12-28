@@ -9338,6 +9338,17 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth,
             n->start_loc = expr.start_loc;
             return n;
         }
+        case NodeKind::FloatLit: {   // `half(3) > 1.5`
+            const std::optional<target::FloatKind> k = floating_literal_kind_of(expr, m.target.info);
+            if (!k) return nullptr;
+            auto n = std::make_unique<ir::IrNode>();
+            n->kind = ir::IrKind::FloatConst;
+            n->float_value = expr.float_value;
+            n->text = expr.float_spelling();
+            n->type = m.types.float_t(*k);
+            n->start_loc = expr.start_loc;
+            return n;
+        }
         case NodeKind::ParenExpr:
             return expr.children.empty()
                        ? nullptr
@@ -10068,6 +10079,9 @@ bool fold_template_arg_constants_with_backend_rec(Node& n,
             Node& arg = *n.children[i];
             if (is_template_arg_literal(arg)) continue;
             if (owner && template_arg_binds_object(*owner, i)) continue;
+            // `sizeof(conditional_t<(f(2) > 3), long, short>) == 8` hangs on the value of `f(2)`.
+            if (calls_in_a_template_argument(arg)
+                && fold_template_arg_constants_with_backend_rec(arg, st, module, backend, diag, nullptr)) changed = true;
             // Cheap path first: pure-literal arithmetic, then what the symbol table knows — `narrow` of
             // `constexpr bool narrow = [](auto x) { return sizeof(x) == 4; }('a');` has a value only for
             // a reader that can ask for the size.
@@ -10144,6 +10158,8 @@ bool fold_instance_args_rec(Node& n, ir::Module& module,
             }
             // #2698 — a reference parameter's argument names an object.
             if (owner && template_arg_binds_object(*owner, i)) continue;
+            // `sizeof(conditional_t<(f(2) > 3), long, short>) == 8` hangs on the value of `f(2)`.
+            if (calls_in_a_template_argument(*slot) && fold_instance_args_rec(*slot, module, backend, registry)) changed = true;
             Diagnostics unused;
             if (NodePtr folded =
                     try_fold_via_backend(*slot, module, backend, unused)) {

@@ -1,0 +1,79 @@
+// #3435 — a type that hangs on the value of a call (`conditional_t<(g(1) < 0), int*, A>`), where `g` has a reference to
+// a local variable: the value is known only when the function has run. Whoever asks for the type before that waits; the
+// primary template answered, or the first branch, silently.
+#include <type_traits>
+constexpr int g(int x) { int r = x; int& q = r; return q; }
+constexpr double half(int x) { double r = x + 0.5; double& q = r; return q; }
+struct A {};
+struct B : A {};
+template <int N> struct Is { static constexpr int v = N; };
+struct Four : Is<4> {};
+template <bool C, class T, class F> struct cond { using type = T; };
+template <class T, class F> struct cond<false, T, F> { using type = F; };
+template <bool C, class T, class F> using cond_t = typename cond<C, T, F>::type;
+template <class T> struct Kind { static constexpr int value = 1; };
+template <class T> struct Kind<T*> { static constexpr int value = 2; };
+template <> struct Kind<A> { static constexpr int value = 3; };
+template <class T> constexpr int kind_v = 1;
+template <class T> constexpr int kind_v<T*> = 2;
+template <> constexpr int kind_v<A> = 3;
+template <> constexpr int kind_v<Is<4>> = 4;
+template <class T> constexpr int through = Kind<T>::value;
+template <class T, class U> constexpr bool same = false;
+template <class T> constexpr bool same<T, T> = true;
+
+using Yes = cond_t<(g(1) > 0), int*, A>;
+using No = cond_t<(g(1) < 0), int*, A>;
+template <int N> using Pick = cond_t<(g(N) > 3), A, int>;
+template <int N> struct Box { using type = cond_t<(g(N) > 3), int*, A>; };
+
+template <class T> int taken(T t) { return t; }
+template <class T> int by_reference(const T& t) { return t; }
+template <class... T> int row(T... t) { int s = 0; ((s = s * 10 + t), ...); return s; }
+template <class T> int pointee(T*) { return Kind<T>::value; }
+template <class T> int branch() {
+    if constexpr (std::is_enum_v<T>) return 1;
+    else if constexpr (std::is_class_v<T>) return 2;
+    else return 3;
+}
+template <class Z> int in_a_template(Z) { return kind_v<Yes> * 10 + Kind<No>::value; }
+template <class T, class = void> struct has_in : std::false_type {};
+template <class T> struct has_in<T, std::void_t<typename T::template In<g(4)>>> : std::true_type {};
+struct With { template <int N> struct In {}; };
+template <int K, class T = cond_t<(half(K) > 3.0), long long, short>, class U = cond_t<sizeof(T) == 8, int, char>>
+struct Row { static constexpr int v = sizeof(T) * 10 + sizeof(U); };
+template <bool b> struct Is_true { static constexpr int v = b; };
+
+int main() {
+    // the standard traits
+    if (!std::is_base_of_v<A, Pick<5>> || std::is_base_of_v<A, Pick<1>>) return 50;
+    if (!std::is_class_v<Pick<5>> || std::is_class_v<Pick<1>>) return 51;
+    if (std::is_integral_v<Pick<5>> || !std::is_integral_v<Pick<1>>) return 52;
+    if (!std::is_same_v<Pick<5>, Pick<6>> || std::is_same_v<Pick<1>, Pick<5>>) return 53;
+    if (std::is_pointer_v<std::conditional_t<(g(1) < 0), int*, A>>) return 54;
+    if (!std::is_integral_v<std::conditional_t<(g(1) < 0), int*, int>>) return 55;
+    if (row(std::is_pointer<Yes>::value + 1, std::is_pointer<No>::value + 3) != 23) return 56;
+    if (!std::is_same_v<Is<g(4)>, Is<4>> || !std::is_base_of_v<Is<g(4)>, Four> || std::is_base_of_v<Is<g(3)>, Four>) return 57;
+    // specializations
+    if (kind_v<Yes> != 2 || kind_v<No> != 3 || through<Yes> != 2 || through<No> != 3) return 58;
+    if (Kind<Yes>::value != 2 || Kind<No>::value != 3) return 59;
+    if (kind_v<typename Box<5>::type> != 2 || kind_v<typename Box<1>::type> != 3) return 60;
+    if (Kind<typename Box<5>::type>::value != 2 || Kind<typename Box<1>::type>::value != 3) return 61;
+    Is<g(4)> four;
+    if (kind_v<decltype(four)> != 4 || !same<decltype(four), Is<4>>) return 62;
+    if (!same<Yes, int*> || same<No, int*> || !same<No, A>) return 63;
+    // as arguments of calls
+    if (taken(Kind<Yes>::value) != 2 || taken(Kind<No>::value) != 3) return 64;
+    if (by_reference(kind_v<No>) != 3 || by_reference(Kind<cond_t<(g(1) < 0), int*, A>>::value) != 3) return 65;
+    if (taken(Is<g(4)>::v) != 4) return 66;
+    if (row(Kind<Yes>::value, kind_v<No>, through<Yes>) != 232) return 67;
+    if (pointee(static_cast<Yes*>(nullptr)) != 2 || pointee(static_cast<No*>(nullptr)) != 3) return 68;
+    if (in_a_template(1) != 23) return 69;
+    if (branch<Pick<5>>() != 2 || branch<Pick<1>>() != 3) return 70;
+    if (!has_in<With>::value || has_in<A>::value) return 71;
+    // with values of `double`
+    if (Row<4>::v != 84 || Row<2>::v != 21) return 72;
+    if (Is_true<(half(3) > 3.6)>::v || !Is_true<(2 * half(3) == 7.0)>::v || !Is_true<(g(3) < 3.5)>::v) return 73;
+    if (!Is_true<(g(3) * 1.5 == 4.5)>::v || !Is_true<(-half(3) < -3.4)>::v || !Is_true<(g(3) / 2.0 > 1)>::v) return 74;
+    return 42;
+}
