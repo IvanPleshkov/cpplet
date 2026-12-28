@@ -706,9 +706,7 @@ int instantiate_all(SymbolTable& st,
         // scanned again, in full, when it is requested from shallower
         // than `kPointeeDeferDepth` (a type named directly restarts
         // the chain there).
-        if (inst->scan_done
-            && !(inst->scan_deferred_pointees
-                 && req.depth < kPointeeDeferDepth)) {
+        if (inst->scan_done && req.depth >= inst->scan_again_below) {
             continue;
         }
         inst->scan_done = true;
@@ -725,17 +723,21 @@ int instantiate_all(SymbolTable& st,
         // #3158 — a deep chain of self-specialisations named only
         // through a member pointer stops here (see above).
         std::unordered_set<const Node*> deferred_pointees;
-        if (req.depth >= kPointeeDeferDepth && req.template_id
+        if ((req.depth >= kMemberFunctionDeferDepth || inst->scan_again_below) && req.template_id
             && req.template_id->kind == NodeKind::TemplateId
             && req.template_id->children.size() >= 2
             && template_has_no_specialization(st,
                                               effective_template_decl)) {
+            // A constraint of the class can end the chain through its member functions too.
+            const Declaration* const primary = st.primary_for_template_decl(effective_template_decl);
+            const bool may_end = req.depth < kPointeeDeferDepth && primary && primary->associated_constraints();
             collect_deferred_pointee_ids(*inst->tree,
                                          template_name_of(*req.template_id),
                                          req.template_id->children[1].get(),
-                                         deferred_pointees);
+                                         may_end ? 0 : req.depth, deferred_pointees);
         }
-        inst->scan_deferred_pointees = !deferred_pointees.empty();
+        inst->scan_again_below = deferred_pointees.empty() ? 0
+            : req.depth >= kPointeeDeferDepth ? kPointeeDeferDepth : kMemberFunctionDeferDepth;
         const std::unordered_set<const Node*>* saved_deferred =
             g_deferred_pointee_ids;
         if (!deferred_pointees.empty())

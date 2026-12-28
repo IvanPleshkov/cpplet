@@ -345,11 +345,14 @@ void fold_intrinsic_template_args(Node& n, SymbolTable& st);
 // already this deep is, so every finite chain a program reached before
 // stays eager.
 constexpr int kPointeeDeferDepth = 16;
+// The same for such an id in a member function (`P<V<T>> many() const;` of `P<T>`), much earlier: there the
+// chain never ended, whatever its length.
+constexpr int kMemberFunctionDeferDepth = 4;
 extern const std::unordered_set<const Node*>* g_deferred_pointee_ids;
 bool template_has_no_specialization(const SymbolTable& st,
                                     const Node* template_decl);
 void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
-                                  const Node* own_args,
+                                  const Node* own_args, int depth,
                                   std::unordered_set<const Node*>& out);
 extern thread_local bool g_scan_waits_for_locals;
 // The aliases `using string = basic_string<char>;` in a namespace, as std::pmr, that the program

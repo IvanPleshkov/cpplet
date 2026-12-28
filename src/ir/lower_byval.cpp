@@ -40,6 +40,7 @@
 #include "ir/result_lend.h"
 #include "ir/callable_select.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/deferred_members.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/value_category.h"
 #include <cstdio>
@@ -5235,7 +5236,7 @@ bool Lowerer::member_of_primary(const Node& fd) const {
             continue;
         }
         if (s->kind == ScopeKind::Function && s->ast_node && s->ast_node != &fd
-            && tree_has_dependent_name_ref(*s->ast_node)) {
+            && (tree_has_dependent_name_ref(*s->ast_node) || member_function_is_deferred(*s->ast_node))) {
             return true;
         }
         s = s->parent;
@@ -5278,6 +5279,7 @@ void Lowerer::verify_typed_operands() {
         // empty by construction and only the primary scan is left.
         v.fn_dependent = fn->ast_back
                          && (tree_has_dependent_name_ref(*fn->ast_back)
+                             || member_function_is_deferred(*fn->ast_back)
                              || member_of_primary(*fn->ast_back));
         v.fn_deferred = has_pending_deferred_diag(fn.get());
         v.walk(*fn->body, v.fn_dependent ? Exempt::PrimaryBody : Exempt::No);

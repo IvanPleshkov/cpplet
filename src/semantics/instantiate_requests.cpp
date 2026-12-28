@@ -3,6 +3,7 @@
 // The other files of the subject: docs/maps/resolve.md.
 
 #include "semantics/instantiate_internal.h"
+#include "semantics/deferred_members.h"
 #include "semantics/waiting_arm.h"
 
 namespace instantiate_internal {
@@ -1253,9 +1254,10 @@ bool template_has_no_specialization(const SymbolTable& st,
 }
 
 void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
-                                  const Node* own_args,
+                                  const Node* own_args, int depth,
                                   std::unordered_set<const Node*>& out) {
     if (tree.kind != NodeKind::ClassDecl || self.empty() || !own_args) return;
+    const bool pointees = depth >= kPointeeDeferDepth;
     const auto collect_growing = [&](const auto& again, const Node& n) -> void {
         if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
             && template_name_of(n) == self
@@ -1267,11 +1269,20 @@ void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
             if (c) again(again, *c);
         }
     };
+    // `P<V<T>> many() const { return P<V<T>>(*this); }`: a member function is instantiated when it is
+    // used ([temp.inst]/4). One with a condition can end the chain by itself.
+    const auto collect_growing_in_function = [&](const auto& again, const Node& n) -> void {
+        if ((n.kind == NodeKind::IfStmt && n.keyword_id == KeywordId::Constexpr) || n.kind == NodeKind::TemplateDecl
+            || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && c->kind == NodeKind::RequiresClause; })) return;
+        if (n.kind == NodeKind::TemplateId) return collect_growing(collect_growing, n);
+        for (const auto& c : n.children)
+            if (c) again(again, *c);
+    };
     for (const auto& body : tree.children) {
         if (!body || body->kind != NodeKind::ClassBody) continue;
         for (const auto& m : body->children) {
             if (!m) continue;
-            if (m->kind == NodeKind::TemplateDecl && m->children.size() >= 2
+            if (pointees && m->kind == NodeKind::TemplateDecl && m->children.size() >= 2
                 && m->children[1]
                 && m->children[1]->kind == NodeKind::ClassDecl
                 && !m->children[1]->children.empty()
@@ -1283,7 +1294,14 @@ void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
                                 *m->children[1]->children[0]);
                 continue;
             }
-            if (m->kind != NodeKind::VarDecl || m->children.empty()
+            const Node* const f = m->kind == NodeKind::DeclModifierList && !m->children.empty() ? m->children.back().get() : m.get();
+            if (f && (f->kind == NodeKind::FuncDef || f->kind == NodeKind::FuncDecl)) {
+                const std::size_t before = out.size();
+                if (depth >= kMemberFunctionDeferDepth) collect_growing_in_function(collect_growing_in_function, *f);
+                set_member_function_deferred(*f, out.size() != before);
+                continue;
+            }
+            if (!pointees || m->kind != NodeKind::VarDecl || m->children.empty()
                 || !m->children[0]) {
                 continue;
             }
@@ -2343,3 +2361,11 @@ bool request_constraint_decltype_classes(const Node& tree, SymbolTable& st,
     walk(tree, false, 0, scope);
     return pending;
 }
+
+static std::unordered_set<std::uint64_t> g_deferred_member_functions;   // by `Node::serial`
+
+void set_member_function_deferred(const Node& function, bool deferred) {
+    if (deferred) g_deferred_member_functions.insert(function.serial);
+    else g_deferred_member_functions.erase(function.serial);
+}
+bool member_function_is_deferred(const Node& function) { return g_deferred_member_functions.count(function.serial) != 0; }

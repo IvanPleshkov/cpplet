@@ -1,0 +1,31 @@
+// A member function that names a larger specialization of its own class is instantiated when it is
+// used ([temp.inst]/4), so the chain `P<int>`, `P<V<int>>`, `P<V<V<int>>>`, … ends where the calls end.
+template <class T> struct V { T t{}; };
+template <class T> struct P {
+    int k;
+    P(int n) : k(n) {}
+    P<V<T>> many() const { return P<V<T>>(k + 1); }
+    P<V<T>> later() const;
+    static P<T*> pointer(int n) { return n > 0 ? P<T*>(n) : P<T*>(0); }
+    P<V<T>> operator+(int d) const { P<V<T>> r{k + d}; return r; }
+    int through() const { return sizeof(P<T[2]>) == sizeof(int) ? k : 0; }
+};
+template <class T> P<V<T>> P<T>::later() const { return P<V<T>>(k + 1); }
+template <class T> struct Call { virtual T call() const = 0; virtual ~Call() {} };
+template <class T, class F> struct Held : Call<T> { F f; Held(F g) : f(g) {} T call() const override { return f(); } };
+template <class T> struct Parser {              // as in a library of parsers
+    Call<T>* c;
+    template <class F> Parser(F f) : c(new Held<T, F>(f)) {}
+    T operator()() const { return c->call(); }
+    Parser<V<T>> many() const { return Parser<V<T>>([self = *this] { return V<T>{self()}; }); }
+};
+int main() {
+    P<int> p(39);
+    if (p.many().k != 40 || p.many().many().k != 41) return 50;
+    if (p.later().later().many().k != 42) return 51;
+    if (P<int>::pointer(3).k != 3) return 52;
+    if ((p + 2 + 1).k != 42 || p.through() != 39) return 53;
+    Parser<int> one([] { return 7; });
+    if (one.many().many()().t.t != 7) return 54;
+    return 42;
+}

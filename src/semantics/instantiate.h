@@ -83,9 +83,9 @@ struct Instance {
     bool scan_done = false;
     // #3158 — the scan above filed no request for the pointee of a
     // self-specialisation member pointer (`kPointeeDeferDepth`,
-    // instantiate_internal.h): a later request for this instance from a
-    // shallower depth scans it again, in full.
-    bool scan_deferred_pointees = false;
+    // instantiate_internal.h), or for one in a member function: a later
+    // request for this instance from a depth below this one scans it again.
+    int scan_again_below = 0;
     // The scan above met a template-id whose argument depends on the type of a local
     // variable that is not known yet: `C<decltype(l)>` with `auto l = T(1);`. The next
     // `instantiate_all` scans the body again.
