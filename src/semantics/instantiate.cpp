@@ -993,6 +993,9 @@ void read_requested_class(const Node& template_id, SymbolTable& st, const Instan
     const Node* cls = decl ? template_wrapped_decl(*decl) : nullptr;
     if (!cls || cls->kind != NodeKind::ClassDecl || request_needs_outer_instance(*decl, st)) return;
     out.id = deep_copy(*id);
+    // `Ref<Vec<int>>` is the instance `Ref<Vec<int, Al<int>>>`, as `prefill_nested_arg_defaults` spells every other request.
+    for (auto& arg : out.id->children[1]->children)
+        if (NodePtr full = arg ? complete_defaulted_template_args(*arg, st.target_info()) : nullptr) arg = std::move(full);
     out.scratch.root = out.id.get();
     if (!build_mapping(*decl, *out.id, out.mapping, out.packs, st)) return;
     std::vector<NodePtr> replaced;

@@ -1,0 +1,25 @@
+// The class that `sizeof` in a constraint makes is the one the function returns, not a second
+// `Ref<Vec<Vec<int>>>` with a `count` of its own ([temp.arg]/9: an argument left out is the default).
+template <class T> struct Al { using value_type = T; };
+template <class T, class A = Al<T>> struct Vec { using value_type = T; T v{}; };
+template <class R> struct Ref {
+    static inline int count = 0;
+    R r{};
+    Ref() { ++count; }
+    int who() { return count; }
+};
+template <class T> concept Big = sizeof(T) >= 4;
+template <bool B, class T> struct If { using type = T; };
+template <class T> struct If<false, T> {};
+template <class T> auto f() -> typename If<Big<Ref<Vec<Vec<T>>>>, Ref<Vec<Vec<T>>>>::type { return {}; }
+template <class T> int count_of(const Ref<Vec<Vec<T>>>&) { return Ref<Vec<Vec<T>>>::count; }
+int main() {
+    auto a = f<int>();
+    auto b = f<int>();
+    if (count_of(a) != 2) return 50;
+    if (count_of<int>(b) != 2) return 51;
+    Ref<Vec<Vec<int>>> c = a;
+    Ref<Vec<Vec<int>>>* p = &a;
+    if (p->who() != 2 || c.who() != 2) return 52;
+    return 42;
+}
