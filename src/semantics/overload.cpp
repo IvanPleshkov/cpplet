@@ -3,6 +3,7 @@
 // The other files of the resolver: docs/maps/resolve.md.
 
 #include "semantics/overload_internal.h"
+#include "semantics/waiting_arm.h"
 
 namespace overload_internal {
 
@@ -663,8 +664,9 @@ void walk_node(SymbolTable& st,
          || node.kind == NodeKind::CoReturnStmt)
         && g_template_body_depth == 0 && call_template_promise_member(st, node, here))
         ++resolve_overloads_change_count;
-    for (auto& c : node.children) {
-        walk(st, registry, diagnostics, *c, here);
+    const std::size_t waits = semantics::waiting_arm(node);
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (i == 0 || i != waits) walk(st, registry, diagnostics, *node.children[i], here);
     }
     resolve_arrow_receiver(st, registry, diagnostics, node, here);
     if (tpl_wrapper) --g_template_body_depth, --g_pattern_depth;
@@ -1054,9 +1056,9 @@ static void resolve_one_instance_tree(SymbolTable& st,
         ~OutsideTemplates() { g_pattern_depth = heads; g_function_depth = functions; }
     } outside_templates;
     // #1701 — the discarded arm of an `if constexpr` whose condition
-    // is already a constant is removed BEFORE the walk can pick (and
+    // is decided already is removed BEFORE the walk can pick (and
     // instantiate) through it ([stmt.if]/2).
-    semantics::evaluate_if_constexpr_literal_conditions(*tree, st);
+    semantics::evaluate_if_constexpr_of_new_instance(*entry, st);
     // #1701 — what this body requests is one level deeper than it.
     EnclosingInstanceDepth enclosing_depth(entry->depth);
     walk(st, registry, diagnostics, *tree,

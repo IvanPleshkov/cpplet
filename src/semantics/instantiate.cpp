@@ -217,9 +217,9 @@ void reset_instantiation_process_state() {
 
 // #1700 — [stmt.if]/2: the classes a discarded `if constexpr` arm of an
 // instance names are not instantiated by it. Before the scan for requests,
-// where the substituted condition is already a constant.
+// where the substituted condition is decided already.
 static void drop_discarded_arms(Instance& inst, SymbolTable& st) {
-    semantics::evaluate_if_constexpr_literal_conditions(*inst.tree, st);
+    semantics::evaluate_if_constexpr_of_new_instance(inst, st);
 }
 
 namespace instantiate_internal {

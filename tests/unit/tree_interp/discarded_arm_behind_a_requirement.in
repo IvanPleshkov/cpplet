@@ -1,0 +1,66 @@
+// [stmt.if]/2: the arm of an `if constexpr` that is not taken is not instantiated, also where the
+// condition is a requirement over the parameters of the function or its locals. `Never<K>` in such an
+// arm used to be made, and its static_assert refused the program. An arm that is taken only because
+// the requirement does not hold gets its classes and calls as before.
+template<class T> struct Never { static_assert(sizeof(T) == 0, "made in a discarded arm"); };
+template<class T> struct Pair { T a, b; int sum() const { return a + b; } };
+
+struct Halves { int half(int n) { return n / 2; } };
+struct Adds { template<class... X> int add(X... x) { return (x + ... + 0); } };
+struct Neither {};
+
+template<class A, class K> int by_requirement(A& a, K k) {
+    if constexpr (requires { a.half(k); }) return a.half(k);
+    else { Never<K> o; return 0; }
+}
+template<class A, class K> int by_parameters(A& a, K k) {
+    if constexpr (requires (A& b, K l) { b.half(l); }) return a.half(k);
+    else { Never<K> o; return 0; }
+}
+template<class A, class K> int by_negation(A& a, K k) {
+    if constexpr (!requires { a.half(k); }) { Never<K> o; return 0; }
+    else return a.half(k);
+}
+template<class A, class K> int by_local(A& a, K k) {
+    auto v = k;
+    if constexpr (requires { a.half(v); }) return a.half(v);
+    else { Never<K> o; return 0; }
+}
+template<class A, class K> concept CanHalf = requires (A& a, K k) { a.half(k); };
+template<class A, class K> int by_concept(A& a, K k) {
+    if constexpr (CanHalf<A, K>) return a.half(k);
+    else { Never<K> o; return 0; }
+}
+// The arms of a chain, in a member template: the second condition is not looked at where the first holds.
+template<class A> struct Chain {
+    A a;
+    template<class K> int run(K k) {
+        if constexpr (requires { a.half(k); }) return a.half(k);
+        else if constexpr (requires { a.add(k, Pair<K>{k, k}.sum()); }) {
+            if constexpr (requires { a.half(k); }) { Never<K> o; return 0; }
+            else return a.add(k, Pair<K>{k, k}.sum());
+        }
+        else return Pair<K>{k, 1}.sum();
+    }
+};
+template<class A> struct ChainOfOne {
+    A a;
+    template<class K> int run(K k) {
+        if constexpr (requires { a.half(k); }) return a.half(k);
+        else if constexpr (requires { a.add(k, Never<K>{}); }) { Never<K> o; return a.add(k, o); }
+        else { Never<K> o; return 1; }
+    }
+};
+int main() {
+    Halves h;
+    if (by_requirement(h, 10) != 5) return 50;
+    if (by_parameters(h, 12) != 6) return 51;
+    if (by_negation(h, 14) != 7) return 52;
+    if (by_local(h, 16) != 8) return 53;
+    if (by_concept(h, 18) != 9) return 54;
+    if (Chain<Halves>{}.run(20) != 10) return 55;
+    if (Chain<Adds>{}.run(4) != 12) return 56;
+    if (Chain<Neither>{}.run(4) != 5) return 57;
+    if (ChainOfOne<Halves>{}.run(22) != 11) return 58;
+    return 42;
+}

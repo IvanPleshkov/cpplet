@@ -14,6 +14,7 @@
 class Diagnostics;
 class SymbolTable;
 struct Scope;
+struct Instance;
 class InstanceRegistry;
 struct Declaration;
 
@@ -647,10 +648,11 @@ private:
 // whose discarded arm names the template at `N + 1` (`if constexpr
 // (N < 1) { ... decltype(nx(I<N + 1>{})) ... }`) materialised `<N + 2>`
 // from there, and so on without end. This folds, in ONE instance
-// tree, exactly the conditions that are constant expressions already
-// (the substituted `1 < 1`) -- never a concept-id verdict, which
-// stays with the full pass above -- so the walk never sees the arm.
-void evaluate_if_constexpr_literal_conditions(Node& tree, SymbolTable& st);
+// tree, the conditions that are decided already, a constant (the
+// substituted `1 < 1`) or a concept-id, and marks the arm that waits
+// for an undecided `requires { … }` (waiting_arm.h), so that neither
+// the scan for requests nor the walk sees a discarded arm.
+void evaluate_if_constexpr_of_new_instance(Instance& inst, SymbolTable& st);
 
 // #1478 — which arm of an `if constexpr` still in the tree its condition
 // selects, when the folder and the layout authority can tell. An ordinary

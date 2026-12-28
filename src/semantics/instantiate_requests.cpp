@@ -3,6 +3,7 @@
 // The other files of the subject: docs/maps/resolve.md.
 
 #include "semantics/instantiate_internal.h"
+#include "semantics/waiting_arm.h"
 
 namespace instantiate_internal {
 
@@ -1993,8 +1994,10 @@ void scan_for_requests(const Node& n,
     // members of the base when it is made.
     const bool specialization = n.kind == NodeKind::ClassDecl && !n.children.empty()
         && n.children[0] && n.children[0]->kind == NodeKind::TemplateId;
+    const std::size_t waits = semantics::waiting_arm(n);
     for (std::size_t k = 0; k < n.children.size(); ++k) {
         const std::size_t i = specialization ? (k + 1) % n.children.size() : k;
+        if (i != 0 && i == waits) continue;
         const Node* c = n.children[i].get();
         // `friend It<!C>;` makes no class.
         if (c->kind == NodeKind::TemplateId && i > 0 && n.children[i - 1] && n.children[i - 1]->kind == NodeKind::TokenKw

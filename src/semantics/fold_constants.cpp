@@ -1,3 +1,4 @@
+#include "semantics/waiting_arm.h"
 #include "semantics/fold_constants.h"
 #include "parser/literal_value.h"
 
@@ -7841,6 +7842,12 @@ bool concept_arg_is_dependent(const Node& n, const SymbolTable& st) {
 // the lowering is about to read.
 thread_local bool g_if_constexpr_in_instance = false;
 thread_local bool g_if_constexpr_final = false;
+// Set for the question what a condition would be if this fold were the last one (`waiting_arm`).
+thread_local bool g_if_constexpr_so_far = false;
+// Set for the fold of an instance just made: its classes are not made yet, so a concept is only asked so far.
+thread_local bool g_if_constexpr_first = false;
+// The folds that took an arm which was waiting: nobody has asked for its instances.
+thread_local long g_waiting_arms_taken = 0;
 
 // The innermost scope of the variables and members `n` names: `u` of `noexcept(u.f())`.
 const Scope* scope_of_locals_in(const Node& n, const Scope* scope) {
@@ -7957,7 +7964,7 @@ bool constraint_condition_verdict(const Node& n, SymbolTable& st,
         case NodeKind::RequiresExpr: {
             if (!g_if_constexpr_in_instance || tree_has_dependent_name_ref(n)) return false;
             const ConstraintResult result = evaluate_constraint(n, {}, {}, st, scope);
-            if (result.undecided || (result.satisfied && !g_if_constexpr_final)) return false;
+            if (result.undecided || (result.satisfied && !g_if_constexpr_final && !g_if_constexpr_so_far)) return false;
             taken = result.satisfied;
             return true;
         }
@@ -8335,12 +8342,6 @@ namespace {
 // tree got several fold passes, but a CHAIN-materialised instance now
 // gets exactly one (`evaluate_if_constexpr#final`) — and `std/numeric`
 // dispatches through an `else if constexpr` chain.
-// #1701 — set by `evaluate_if_constexpr_literal_conditions`: the
-// constant-expression half of the fold only (no concept-id verdict),
-// with `st` still passed so the discarded arm's scope bindings die
-// with it (CB-215).
-thread_local bool g_if_constexpr_literals_only = false;
-
 std::optional<bool> literal_verdict(const NodePtr& folded) {
     if (!folded) return std::nullopt;
     if (folded->kind == NodeKind::BoolLit) return folded->keyword_id == KeywordId::True;
@@ -8365,6 +8366,12 @@ std::optional<bool> sized_condition(const Node& if_stmt, SymbolTable& st, const 
     return std::nullopt;
 }
 
+bool holds_requirement(const Node& condition) {
+    return condition.kind == NodeKind::RequiresExpr
+        || std::any_of(condition.children.begin(), condition.children.end(),
+                       [](const NodePtr& c) { return c && holds_requirement(*c); });
+}
+
 bool rewrite_if_constexpr_child(NodePtr& slot, SymbolTable* st,
                                  const Scope* scope, const target::TargetInfo& ti) {
     Node& c = *slot;
@@ -8372,7 +8379,7 @@ bool rewrite_if_constexpr_child(NodePtr& slot, SymbolTable* st,
         || c.keyword_id != KeywordId::Constexpr) return false;
     if (c.children.size() < 2) return false;
     std::optional<bool> known = literal_verdict(try_fold_constant(*c.children[0], ti));
-    if (!known && (!st || g_if_constexpr_literals_only)) return false;
+    if (!known && !st) return false;
     // Only in an instance: in an ordinary function the discarded arm is
     // still checked ([stmt.if]/2), by lowering it.
     if (!known && g_if_constexpr_in_instance) known = sized_condition(c, *st, scope);
@@ -8382,11 +8389,21 @@ bool rewrite_if_constexpr_child(NodePtr& slot, SymbolTable* st,
         const Scope* cond_scope = scope;
         if (Scope* s = st->scope_for(&c)) cond_scope = s;
         bool verdict = false;
-        if (!constraint_condition_verdict(*c.children[0], *st, cond_scope, verdict))
+        if (g_if_constexpr_first || !constraint_condition_verdict(*c.children[0], *st, cond_scope, verdict)) {
+            const auto waited = std::exchange(c.int_value, 0);
+            if (g_if_constexpr_in_instance && !g_if_constexpr_final
+                && (g_if_constexpr_first || holds_requirement(*c.children[0]))) {
+                const bool before = std::exchange(g_if_constexpr_so_far, true);
+                if (constraint_condition_verdict(*c.children[0], *st, cond_scope, verdict)) c.int_value = verdict ? 2 : 1;
+                g_if_constexpr_so_far = before;
+            }
+            if (waited != 0 && c.int_value != waited) ++g_waiting_arms_taken;
             return false;
+        }
         known = verdict;
     }
     const bool taken = *known;
+    if (waiting_arm(c) == (taken ? 1 : 2)) ++g_waiting_arms_taken;
     NodePtr kept;
     if (taken) {
         kept = std::move(c.children[1]);
@@ -8416,15 +8433,26 @@ bool evaluate_if_constexpr_rec(Node& n, SymbolTable* st,
     // puts the next IfStmt directly in the slot the last fold filled.
     // Monotone — every fold replaces a node with one of its own
     // children — so the loop always terminates.
+    const std::size_t waits = waiting_arm(n);
     for (std::size_t i = 0; i < n.children.size(); ++i) {
-        while (n.children[i]
+        while (n.children[i] && (i == 0 || i != waits)
                && rewrite_if_constexpr_child(n.children[i], st, here, ti)) {
             folded = true;
         }
     }
-    for (auto& c : n.children) {
-        if (c) folded |= evaluate_if_constexpr_rec(*c, st, here, ti);
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        if (n.children[i] && (i == 0 || i != waits)) folded |= evaluate_if_constexpr_rec(*n.children[i], st, here, ti);
     }
+    return folded;
+}
+
+// The conditions in the tree of an instance. A waiting arm that turns out to be the one is scanned like a new body.
+bool evaluate_if_constexpr_in(Instance& inst, SymbolTable& st) {
+    const bool saved = std::exchange(g_if_constexpr_in_instance, true);
+    const long before = g_waiting_arms_taken;
+    const bool folded = evaluate_if_constexpr_rec(*inst.tree, &st, nullptr, st.target_info());
+    if (g_waiting_arms_taken != before) inst.scan_done = false;
+    g_if_constexpr_in_instance = saved;
     return folded;
 }
 
@@ -8460,19 +8488,6 @@ std::optional<bool> if_constexpr_condition(const Node& if_stmt, SymbolTable& st,
     return sized_condition(if_stmt, st, scope);
 }
 
-void evaluate_if_constexpr_literal_conditions(Node& tree,
-                                              SymbolTable& st_ref) {
-    SymbolTable* st = &st_ref;
-    const target::TargetInfo& ti = st_ref.target_info();
-    struct LiteralsOnly {
-        bool prev = g_if_constexpr_literals_only;
-        LiteralsOnly() { g_if_constexpr_literals_only = true; }
-        ~LiteralsOnly() { g_if_constexpr_literals_only = prev; }
-    } literals_only;
-    DiscardedStatements discarded(st_ref);
-    evaluate_if_constexpr_rec(tree, st, nullptr, ti);
-}
-
 static void evaluate_if_constexpr_in_instances(InstanceRegistry& registry, SymbolTable& st_ref, std::size_t from);
 
 // While one is alive, a fold is the last one, or it is not; in the second case a later one may answer.
@@ -8483,6 +8498,14 @@ struct IfConstexprPass {
     const bool final;
     const ALaterFoldAnswers later;
 };
+
+void evaluate_if_constexpr_of_new_instance(Instance& inst, SymbolTable& st) {
+    const IfConstexprPass pass(false, true);
+    DiscardedStatements discarded(st);
+    const bool before = std::exchange(g_if_constexpr_first, true);
+    evaluate_if_constexpr_in(inst, st);
+    g_if_constexpr_first = before;
+}
 
 void evaluate_if_constexpr_with_instances(Node& root,
                                           InstanceRegistry& registry,
@@ -8523,8 +8546,6 @@ bool settle_if_constexpr_of_undeduced_returns(InstanceRegistry& registry, Symbol
 
 static void evaluate_if_constexpr_in_instances(InstanceRegistry& registry, SymbolTable& st_ref, std::size_t from) {
     DiscardedStatements discarded(st_ref);
-    SymbolTable* st = &st_ref;
-    const target::TargetInfo& ti = st_ref.target_info();
     for (std::size_t i = from; i < registry.entries().size(); ++i) {
         const auto& inst = registry.entries()[i];
         // Pruned instances are ill-formed by construction and are kept
@@ -8551,10 +8572,7 @@ static void evaluate_if_constexpr_in_instances(InstanceRegistry& registry, Symbo
         // spelled-path `lookup()`, neither of which needs a scope.
         // #3152 — an instance is a templated entity: its discarded
         // statements are not instantiated ([stmt.if]/2).
-        const bool saved = g_if_constexpr_in_instance;
-        g_if_constexpr_in_instance = true;
-        evaluate_if_constexpr_rec(*inst->tree, st, nullptr, ti);
-        g_if_constexpr_in_instance = saved;
+        evaluate_if_constexpr_in(*inst, st_ref);
     }
 }
 
