@@ -3744,6 +3744,19 @@ IrNodePtr Lowerer::finish_scalar_functional_cast(IrNodePtr inner,
     return inner;
 }
 
+// The one declaration the unqualified `name` finds; null when there is another one, or none.
+// [temp.dep]/3: a member of a base that was DEPENDENT in the pattern (`B<T>`, now `B<int>`) is not
+// what it names.
+static const Declaration* named_in_definition(SymbolTable& st, Scope* from, const Node& name) {
+    LookupRequest req;
+    req.path = {name.text};
+    req.from_scope = from;
+    req.tu = name.tu_index;
+    req.definition_context = true;
+    const LookupResult res = lookup_visible_at(st, req, name.tu_order);
+    return res.candidates.size() == 1 ? res.candidates.front() : nullptr;
+}
+
 // The VARIABLE a qualified callee `A::B::v` names, walked through the
 // symbol table by NAME (the QualifiedName's own `resolved_decl` is the
 // functor's `operator()`, not the variable). Fills `recv_var` for a
@@ -3768,6 +3781,9 @@ void Lowerer::find_unqualified_receiver(const Node& callee,
         req.from_scope = from;
         req.kind = LookupKind::Ordinary;
         req.tu = callee.tu_index;
+        // #1940 r2 — [temp.dep]/3: a member of a base that was DEPENDENT in the
+        // pattern (`B<T>`, now `B<int>`) is not what an unqualified name names.
+        req.definition_context = true;
         apply_global_qualifier(st_, callee, req);
         const LookupResult res =
             lookup_visible_at(st_, req, callee.tu_order);
@@ -3781,19 +3797,6 @@ void Lowerer::find_unqualified_receiver(const Node& callee,
                 && callee.tu_order
                 && d->ast_node->tu_order > callee.tu_order) {
                 from = os->parent;   // not declared yet
-                break;
-            }
-            // #1940 r2 — [temp.dep]/3: inside a class template's
-            // instance, a data member found only in a base that was
-            // DEPENDENT in the pattern (`B<T>`, now `B<int>`) is not
-            // what the unqualified name names; the lookup continues
-            // past the class, where the program's own `fn` lives.
-            if (os && os->kind == ScopeKind::Class && current_class_
-                && unqualified_field_only_in_dependent_bases(
-                       callee.text)) {
-                Scope* cs = current_scope_;
-                while (cs && cs->kind != ScopeKind::Class) cs = cs->parent;
-                from = cs ? cs->parent : nullptr;
                 break;
             }
             auto it = var_map_.find(d);
@@ -5174,7 +5177,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     && !unqualified_field_only_in_dependent_bases(
                            callee.text)
                     && find_field(current_class_, callee.text, fpath,
-                                  fambig)
+                                  fambig, named_in_definition(st_, current_scope_, callee))
                     && !fambig && !fpath.empty()) {
                     auto this_vr = make_node(IrKind::VarRef, n);
                     this_vr->var_ref = this_var_;

@@ -1399,7 +1399,7 @@ bool names_template_param(const Node& n, const Scope* at) {
 const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration* cls,
                                               std::string_view name, int depth, bool& unknown,
                                               std::vector<BaseStep>* path = nullptr,
-                                              bool of_specialization = false) {
+                                              bool of_specialization = false, bool unqualified = false) {
     if (!cls || depth > 64) return nullptr;
     std::vector<BaseEdge> edges;
     if (!direct_bases(cls, edges)) {
@@ -1424,6 +1424,7 @@ const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration
             continue;
         }
         if (depth == 0 && e.primary_scope && dependent) continue;
+        if (unqualified && specs[i] && st.base_spec_was_dependent(specs[i])) continue;
         const Declaration* base = e.cls;
         bool partial = false;
         BaseStep step{id, e.primary_scope ? e.base : nullptr,
@@ -2670,9 +2671,10 @@ bool LambdaEdgeWalk::pin_declared_after(const Scope* from,
 }
 
 const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration* cls,
-                                              std::string_view name, bool* unknown) {
+                                              std::string_view name, bool* unknown, bool unqualified) {
     bool none = false;
-    return member_lookup::uninstantiated_base_member(st, cls, name, 0, unknown ? *unknown : none);
+    return member_lookup::uninstantiated_base_member(st, cls, name, 0, unknown ? *unknown : none, nullptr, false,
+                                                     unqualified);
 }
 
 Scope* own_or_base_scope(const Declaration* cls, const Declaration* named) {
@@ -2880,10 +2882,10 @@ void collect_class_base_members(const Declaration* cls,
                                 std::string_view name,
                                 std::vector<Declaration*>& out,
                                 bool& ambiguous, bool* undecided,
-                                bool inspect_primary_members) {
+                                bool inspect_primary_members, const SymbolTable* definition_st) {
     std::unordered_set<const Declaration*> seen;
     collect_from_bases(cls, name, out, seen, ambiguous, undecided,
-                       /*qualifiers_only=*/false, /*definition_st=*/nullptr,
+                       /*qualifiers_only=*/false, definition_st,
                        /*excluded=*/nullptr, inspect_primary_members);
 }
 

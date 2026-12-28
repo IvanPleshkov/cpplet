@@ -170,11 +170,20 @@ thread_local ClosureClassIndex* ClosureClassIndex::current_ = nullptr;
 // is instantiated then, and its members are the ones its template declares.
 thread_local SymbolTable* t_before_instantiation = nullptr;
 
+// What an unqualified name at `from` is looked up with, a `definition` below: the symbol table when the
+// dependent bases of the class are not examined ([temp.dep]/3). Those of `D<int>` are known in
+// `template <> int D<int>::f() {...}`.
+const SymbolTable* definition_at(const Scope* from, const SymbolTable& st) {
+    for (const Scope* s = from; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
+        if (s->ast_node && s->ast_node->is_concrete_member_specialization) return nullptr;
+    return &st;
+}
+
 void inherited_members(const Declaration* cls, std::string_view name,
-                       std::vector<Declaration*>& out, bool& ambiguous) {
-    collect_class_base_members(cls, name, out, ambiguous);
+                       std::vector<Declaration*>& out, bool& ambiguous, const SymbolTable* definition) {
+    collect_class_base_members(cls, name, out, ambiguous, nullptr, false, definition);
     if (!out.empty() || ambiguous || !t_before_instantiation) return;
-    if (const Declaration* d = uninstantiated_base_member(*t_before_instantiation, cls, name))
+    if (const Declaration* d = uninstantiated_base_member(*t_before_instantiation, cls, name, nullptr, definition != nullptr))
         out.push_back(const_cast<Declaration*>(d));
 }
 
@@ -422,7 +431,7 @@ void collect_closure_tparam_names(const Node& classbody,
 // paths is not our business — routing the reference through `__this`
 // preserves the shape a later phase diagnoses.
 void collect_member_decls(const Scope* cls, std::string_view name,
-                            std::vector<const Declaration*>& out) {
+                            std::vector<const Declaration*>& out, const SymbolTable* definition) {
     if (!cls) return;
     if (const auto* hit = cls->find_direct(name)) {
         for (const Declaration* d : *hit) {
@@ -448,7 +457,7 @@ void collect_member_decls(const Scope* cls, std::string_view name,
     if (!cls->owning_decl || cls->owning_decl->bases.empty()) return;
     std::vector<Declaration*> inherited;
     bool ambiguous = false;
-    inherited_members(cls->owning_decl, name, inherited, ambiguous);
+    inherited_members(cls->owning_decl, name, inherited, ambiguous, definition);
     for (const Declaration* d : inherited) {
         if (d && (d->kind == DeclKind::Variable
                    || d->kind == DeclKind::Function)) {
@@ -459,13 +468,13 @@ void collect_member_decls(const Scope* cls, std::string_view name,
 
 const Declaration* class_member_decl(const Scope* cls,
                                        std::string_view name,
-                                       SymbolTable* st = nullptr) {
+                                       SymbolTable& st, const SymbolTable* definition) {
     std::vector<const Declaration*> cands;
-    collect_member_decls(cls, name, cands);
+    collect_member_decls(cls, name, cands, definition);
     if (!cands.empty()) return cands.front();
-    if (!st || !cls || !cls->owning_decl || cls->find_direct(name)) return nullptr;
+    if (!cls || !cls->owning_decl || cls->find_direct(name)) return nullptr;
     // A member of the object in a base that has no instance yet.
-    const Declaration* const d = uninstantiated_base_member(*st, cls->owning_decl, name);
+    const Declaration* const d = uninstantiated_base_member(st, cls->owning_decl, name, nullptr, definition != nullptr);
     return d && (d->kind == DeclKind::Variable || d->kind == DeclKind::Function) && !d->is_static_member
         && !(d->ast_node && semantics::is_ctor_node(*d->ast_node)) ? d : nullptr;
 }
@@ -516,7 +525,7 @@ bool instance_may_bring_member(Scope* from, std::string_view name, SymbolTable& 
 // and the array bound it feeds folds to a zero extent. Same direct-
 // then-bases shape as `collect_member_decls`, same STRICT stop on a
 // direct bucket.
-bool class_member_is_enumerator(const Scope* cls, std::string_view name) {
+bool class_member_is_enumerator(const Scope* cls, std::string_view name, const SymbolTable* definition) {
     if (!cls) return false;
     if (const auto* hit = cls->find_direct(name)) {
         for (const Declaration* d : *hit) {
@@ -527,7 +536,7 @@ bool class_member_is_enumerator(const Scope* cls, std::string_view name) {
     if (!cls->owning_decl || cls->owning_decl->bases.empty()) return false;
     std::vector<Declaration*> inherited;
     bool ambiguous = false;
-    inherited_members(cls->owning_decl, name, inherited, ambiguous);
+    inherited_members(cls->owning_decl, name, inherited, ambiguous, definition);
     for (const Declaration* d : inherited) {
         if (d && d->kind == DeclKind::Enumerator) return true;
     }
@@ -545,7 +554,7 @@ bool class_member_is_enumerator(const Scope* cls, std::string_view name) {
 // QualifiedName afterwards and skip it. Same direct-then-bases shape
 // and same STRICT stop on a direct bucket as the two probes above.
 // #943.
-bool class_member_is_type(const Scope* cls, std::string_view name) {
+bool class_member_is_type(const Scope* cls, std::string_view name, const SymbolTable* definition) {
     if (!cls) return false;
     if (const auto* hit = cls->find_direct(name)) {
         for (const Declaration* d : *hit) {
@@ -556,7 +565,7 @@ bool class_member_is_type(const Scope* cls, std::string_view name) {
     if (!cls->owning_decl || cls->owning_decl->bases.empty()) return false;
     std::vector<Declaration*> inherited;
     bool ambiguous = false;
-    inherited_members(cls->owning_decl, name, inherited, ambiguous);
+    inherited_members(cls->owning_decl, name, inherited, ambiguous, definition);
     for (const Declaration* d : inherited) {
         if (d && d->kind == DeclKind::Type) return true;
     }
@@ -574,10 +583,10 @@ bool class_member_is_type(const Scope* cls, std::string_view name) {
 // because they skip QualifiedName), or it is not (untouched here). An
 // enumerator is reported by NEITHER of the other two users, which is
 // consistent for the same reason: they see a QualifiedName by then.
-bool class_member_is_all_static(const Scope* cls, std::string_view name) {
+bool class_member_is_all_static(const Scope* cls, std::string_view name, const SymbolTable* definition) {
     std::vector<const Declaration*> cands;
-    collect_member_decls(cls, name, cands);
-    if (cands.empty()) return class_member_is_enumerator(cls, name);
+    collect_member_decls(cls, name, cands, definition);
+    if (cands.empty()) return class_member_is_enumerator(cls, name, definition);
     for (const Declaration* d : cands) {
         if (!d->is_static_member) return false;
     }
@@ -645,7 +654,7 @@ ObjectMember names_object_member(const Scope* cls, const Node& q, SymbolTable& s
     }
     const Scope* in = named == derived ? cls : own_or_base_scope(derived, named);
     std::vector<const Declaration*> found;
-    collect_member_decls(in, member.text, found);
+    collect_member_decls(in, member.text, found, nullptr);
     for (const Declaration* d : found)
         if (!d->is_static_member) return ObjectMember::Yes;
     return ObjectMember::No;
@@ -709,6 +718,7 @@ struct BodyRewriter {
     // block-aware, so it is a set of NameRef NODES, not of names.
     const std::unordered_set<const Node*>* shadowed_refs = nullptr;
     SymbolTable* st = nullptr;
+    const SymbolTable* definition = nullptr;
 
     // `B::m`, `B::m<int>` for a member of the outer object. `B` is looked up from
     // the class; the closure is elsewhere.
@@ -743,10 +753,10 @@ struct BodyRewriter {
         std::string_view name = ref.text;
         if (shadowed && shadowed->count(name)) return false;
         if (leave_object_free
-            && class_member_is_all_static(outer_class_scope, name)) {
+            && class_member_is_all_static(outer_class_scope, name, definition)) {
             return false;
         }
-        return class_member_decl(outer_class_scope, name, st)
+        return class_member_decl(outer_class_scope, name, *st, definition)
             || using_brings_member(outer_class_scope, name);
     }
 
@@ -927,6 +937,7 @@ struct MemberAmbiguity {
     SymbolTable& st;
     const std::unordered_set<std::string_view>& shadowed;
     const std::unordered_set<const Node*>& shadowed_refs;
+    const SymbolTable* definition;
     bool changed = false;
 
     bool names_value_member(const Node& name, bool in_cast) const {
@@ -941,7 +952,7 @@ struct MemberAmbiguity {
             return in_cast && q && names_object_member(outer_class_scope, *q, st) == ObjectMember::Yes;
         }
         if (first->is_global_qualified) return false;
-        const Declaration* const member = class_member_decl(outer_class_scope, first->text);
+        const Declaration* const member = class_member_decl(outer_class_scope, first->text, st, definition);
         return member && (in_cast || !member->is_template);
     }
 
@@ -1033,6 +1044,7 @@ struct StaticMemberQualifier {
     const std::unordered_set<const Node*>* shadowed_refs = nullptr;
     // In a static member function: what `using T::h;` brings needs no object.
     SymbolTable* st = nullptr;
+    const SymbolTable* definition = nullptr;
     bool in_static_member = false;
 
     bool is_hidden(const Node& ref) const {
@@ -1043,12 +1055,12 @@ struct StaticMemberQualifier {
     bool is_outer_static(const Node& ref) const {
         if (is_hidden(ref)) return false;
         std::string_view name = ref.text;
-        if (class_member_is_all_static(outer_class_scope, name)) return true;
+        if (class_member_is_all_static(outer_class_scope, name, definition)) return true;
         // #943 — a nested TYPE of the enclosing class needs exactly the
         // same qualification. `MacroDefinition def;` inside a lambda in
         // `Preprocessor::init_predefined_macros` is the shape that
         // stopped the execution ladder's phase 4.
-        return class_member_is_type(outer_class_scope, name);
+        return class_member_is_type(outer_class_scope, name, definition);
     }
 
     NodePtr make_qualified(const Node& src) const {
@@ -1118,7 +1130,7 @@ struct StaticMemberQualifier {
                 && node->children[0]->kind == NodeKind::NameRef
                 && !is_hidden(*node->children[0])
                 && class_member_is_type(outer_class_scope,
-                                        node->children[0]->text)
+                                        node->children[0]->text, definition)
                 // `B::m` of the object: `BodyRewriter` writes `this->B::m`.
                 && !(st && names_object_member(outer_class_scope, *node, *st) == ObjectMember::Yes)) {
                 node = reroot_at_class(std::move(node));
@@ -1878,7 +1890,7 @@ void expand_default_captures(Node& le, Node& classbody,
         // A STATIC member does not — it needs no object — and routing
         // it through `__this` would deref a null field in a static
         // member function.
-        const Declaration* mem = class_member_decl(user_class, nm, &st);
+        const Declaration* mem = class_member_decl(user_class, nm, st, definition_at(enclosing, st));
         if (mem ? !mem->is_static_member
                 : (using_brings_member(user_class, nm) || instance_may_bring_member(enclosing, nm, st))
                     && !in_static_member_function(enclosing, user_class)) needs_this = true;
@@ -2639,7 +2651,8 @@ void rewrite_closure_member_refs(const Scope* outer_class_scope,
     // The body's OWN declarations hide per reference (#870 r3).
     std::unordered_set<const Node*> shadowed_refs;
     collect_body_shadowed_refs(*body, shadowed_refs);
-    MemberAmbiguity ambiguity{outer_class_scope, st, shadowed, shadowed_refs};
+    const SymbolTable* const definition = definition_at(site_scope, st);
+    MemberAmbiguity ambiguity{outer_class_scope, st, shadowed, shadowed_refs, definition};
     ambiguity.settle(body);
     if (ambiguity.changed) {
         shadowed_refs.clear();
@@ -2653,6 +2666,7 @@ void rewrite_closure_member_refs(const Scope* outer_class_scope,
                                      &shadowed, &shadowed_refs};
             sq.in_static_member = in_static_member_function(site_scope, outer_class_scope);
             sq.st = &st;
+            sq.definition = definition;
             sq.rewrite(body);
         }
     }
@@ -2663,6 +2677,7 @@ void rewrite_closure_member_refs(const Scope* outer_class_scope,
         rw.this_field_decl = this_field_decl;
         rw.shadowed_refs = &shadowed_refs;
         rw.st = &st;
+        rw.definition = definition;
         rw.rewrite(body);
     }
 }

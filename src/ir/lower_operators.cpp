@@ -3673,7 +3673,9 @@ void Lowerer::keep_member_of_lookup(Class* cls, std::string_view name, const Dec
     bool ambiguous = false;
     class_own_member_set(scope, name, found);
     // `struct H : G {}` with the using-declaration in `G`: `G` is where the lookup stops.
-    if (found.empty() && scope->owning_decl) collect_class_base_members(scope->owning_decl, name, found, ambiguous);
+    // A pinned name is an unqualified one: the dependent bases of `cls` are not examined ([temp.dep]/3).
+    if (found.empty() && scope->owning_decl)
+        collect_class_base_members(scope->owning_decl, name, found, ambiguous, nullptr, false, want ? &st_ : nullptr);
     if (ambiguous || found.size() != 1 || (want && want != found.front())) return;
     const Scope* const holder = found.front()->owning_scope;
     if (!holder || holder == scope || !holder->owning_decl) return;

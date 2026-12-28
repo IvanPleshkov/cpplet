@@ -181,18 +181,24 @@ bool class_using_set_undecided(const Scope* class_scope,
 // body is otherwise read for functions only (#543). Only a caller asking
 // whether a member of that NAME exists may set it — such a declaration
 // is the primary's, its initialiser still dependent.
+//
+// `definition_st`: the name is unqualified and in the definition of `cls`,
+// whose dependent bases are not examined then ([temp.dep]/3).
 void collect_class_base_members(const Declaration* cls,
                                 std::string_view name,
                                 std::vector<Declaration*>& out,
                                 bool& ambiguous,
                                 bool* undecided = nullptr,
-                                bool inspect_primary_members = false);
+                                bool inspect_primary_members = false,
+                                const SymbolTable* definition_st = nullptr);
 
 // The member `name` of a base of `cls` that is a specialization not
 // instantiated yet, as its template declares it; null when there is none. `unknown` is set
 // when a base of that template is a type of its arguments, `struct A : If<T::v, B, C>::type`.
+// `unqualified`: a dependent base of the template that `cls` is an instance of is not searched either.
 const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration* cls,
-                                              std::string_view name, bool* unknown = nullptr);
+                                              std::string_view name, bool* unknown = nullptr,
+                                              bool unqualified = false);
 
 // The scope with the members of the class or class template `named` when `cls` is
 // it or is derived from it; null when it is neither.

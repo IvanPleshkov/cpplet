@@ -1,0 +1,73 @@
+// An unqualified name in a class template is not looked up in a dependent base ([temp.dep]/3): not in a
+// lambda of a member either, and not when a base that is not dependent has a member of the same name.
+template <class R> struct Fn {
+    R v;
+    constexpr R operator()(R a) const { return v + a; }
+};
+Fn<int> fn{40};
+int x = 7;
+int mf(int) { return 70; }
+int arr[2] = {5, 6};
+template <class T> struct B {
+    Fn<T> fn{1};
+    int x = 1;
+    int mf(int) { return 10; }
+    int arr[2] = {1, 2};
+};
+struct C {
+    Fn<int> fn{30};
+    int x = 3;
+    int mf(int) { return 30; }
+    int arr[2] = {3, 4};
+};
+template <class T> struct D1 : B<T> {
+    T f() { return fn(2); }
+    T lf() { auto l = [this] { return fn(2); }; return l(); }
+    T lg() { auto l = [this] { return x; }; return l(); }
+    T lh() { auto l = [this] { return mf(1); }; return l(); }
+    T lk() { auto l = [&] { return arr[1]; }; return l(); }
+    T own() { auto l = [this] { return this->x + this->fn(2) + this->mf(1); }; return l(); }
+    void set() { [this] { x = 11; }(); }
+};
+template <class T> struct D2 : B<T>, C {
+    T f() { return fn(2); }
+    T g() { return x; }
+    T h() { return mf(1); }
+    T k() { return arr[1]; }
+    void set() { x = 8; }
+};
+template <class T> struct D3 : C, B<T> {
+    T f() { return fn(2); }
+    T g() { return x; }
+};
+template <class T> struct D4 : B<T> {
+    using B<T>::x;
+    using B<T>::fn;
+    using B<T>::mf;
+    T lg() { return [&] { return x; }(); }
+    T lf() { return [&] { return fn(2); }(); }
+    T lh() { return [&] { return mf(1); }(); }
+};
+int main() {
+    D1<int> a;
+    if (a.f() != 42) return 50;
+    if (a.lf() != 42) return 51;
+    if (a.lg() != 7) return 52;
+    if (a.lh() != 70) return 53;
+    if (a.lk() != 6) return 54;
+    if (a.own() != 14) return 55;
+    a.set();
+    if (x != 11 || a.x != 1) return 56;
+    D2<int> b;
+    if (b.f() != 32) return 57;
+    if (b.g() != 3) return 58;
+    if (b.h() != 30) return 59;
+    if (b.k() != 4) return 60;
+    b.set();
+    if (x != 11 || b.C::x != 8 || b.B<int>::x != 1) return 61;
+    D3<int> c;
+    if (c.f() != 32 || c.g() != 3) return 62;
+    D4<int> d;
+    if (d.lf() != 3 || d.lg() != 1 || d.lh() != 10) return 63;
+    return 42;
+}
