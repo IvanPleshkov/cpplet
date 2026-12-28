@@ -900,8 +900,10 @@ NodePtr fill_defaulted_args(
 // `completed_spec_args`.
 bool mentions_any_name(const Node& n,
                        const std::unordered_set<std::string_view>& names) {
+    // `T` with `struct T {};` outside is that class, in a default argument beside a specialization's own `T` too.
     if ((n.kind == NodeKind::NameRef || n.kind == NodeKind::TemplateId)
-        && !n.text.empty() && names.count(n.text)) {
+        && !n.text.empty() && names.count(n.text)
+        && (!n.resolved_decl || n.resolved_decl->kind == DeclKind::TemplateParam)) {
         return true;
     }
     for (const auto& c : n.children) {

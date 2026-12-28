@@ -1,0 +1,37 @@
+// #1627: `D<T>` in a partial specialization over `T` takes the default argument of `D`, which is the class `T` outside:
+// two things of one name. The default was read as the parameter, and `CT<D<char>*>` took the other specialization.
+struct T {};
+struct Tag {};
+namespace n {
+    struct T {};
+    template <class A, class B = T> struct E {};
+}
+template <class A, class B = T> struct D {};
+template <class A, class B = ::T> struct G {};
+template <class A, class B = Tag> struct H {};
+
+template <class X> struct CT { static constexpr int v = 1; };
+template <class A, class B> struct CT<D<A, B>*> { static constexpr int v = 2; };
+template <class T> struct CT<D<T>*> { static constexpr int v = 3; };
+template <class A, class B> struct CT<n::E<A, B>*> { static constexpr int v = 4; };
+template <class T> struct CT<n::E<T>*> { static constexpr int v = 5; };
+template <class A, class B> struct CT<G<A, B>*> { static constexpr int v = 6; };
+template <class T> struct CT<G<T>*> { static constexpr int v = 7; };
+template <class A, class B> struct CT<H<A, B>*> { static constexpr int v = 8; };
+template <class Tag> struct CT<H<Tag>*> { static constexpr int v = 9; };
+
+int main() {
+    if (CT<D<char>*>::v != 3) return 50;
+    if (CT<D<char, T>*>::v != 3) return 51;
+    if (CT<D<char, int>*>::v != 2) return 52;
+    if (CT<D<T>*>::v != 3) return 53;
+    if (CT<n::E<char>*>::v != 5) return 54;
+    if (CT<n::E<char, n::T>*>::v != 5) return 55;
+    if (CT<n::E<char, T>*>::v != 4) return 56;
+    if (CT<G<char>*>::v != 7) return 57;
+    if (CT<G<char, char>*>::v != 6) return 58;
+    if (CT<H<char>*>::v != 9) return 59;
+    if (CT<H<char, char>*>::v != 8) return 60;
+    if (CT<int>::v != 1) return 61;
+    return 42;
+}
