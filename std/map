@@ -23,7 +23,7 @@ template<class Key, class T, class Compare, class Allocator> class multimap;
 // Nodes hold the actual const-key value_type; rotations never assign it.
 template<class Key, class T, class Compare = less<Key>, class Allocator = allocator<pair<const Key, T>>>
 class map {
-    using Tree = __ordered_tree<Key, pair<const Key, T>, __ordered_first<Key, T>, Compare>;
+    using Tree = __ordered_tree<Key, pair<const Key, T>, __ordered_first<Key, T>, Compare, Allocator>;
     Tree _tree;
     template<class, class, class, class> friend class map;
     template<class, class, class, class> friend class multimap;
@@ -54,20 +54,24 @@ public:
         bool operator()(const value_type& a, const value_type& b) const { return _comp(a.first, b.first); }
     };
     map() : _tree() {}
-    explicit map(const Compare& c, const Allocator& = Allocator()) : _tree(c) {}
-    explicit map(const Allocator&) : _tree() {}
+    explicit map(const Compare& c, const Allocator& a = Allocator()) : _tree(c, a) {}
+    explicit map(const Allocator& a) : _tree(Compare(), a) {}
     map(const map& o) : _tree(o._tree) {}
     map(map&& o) noexcept(is_nothrow_move_constructible_v<Compare>) : _tree(static_cast<Tree&&>(o._tree)) {}
-    map(initializer_list<value_type> il, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
+    map(const map& o, const type_identity_t<Allocator>& a) : _tree(o._tree, a) {}
+    map(map&& o, const type_identity_t<Allocator>& a) : _tree(static_cast<Tree&&>(o._tree), a) {}
+    map(initializer_list<value_type> il, const Compare& c = Compare(), const Allocator& a = Allocator()) : _tree(c, a) {
         insert(il.begin(), il.end());
     }
-    template<class InputIt> map(InputIt first, InputIt last, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
+    map(initializer_list<value_type> il, const Allocator& a) : map(il, Compare(), a) {}
+    template<class InputIt> map(InputIt first, InputIt last, const Compare& c = Compare(), const Allocator& a = Allocator()) : _tree(c, a) {
         insert(first, last);
     }
+    template<class InputIt> map(InputIt first, InputIt last, const Allocator& a) : map(first, last, Compare(), a) {}
     ~map() {}
     map& operator=(const map& o) { _tree = o._tree; return *this; }
-    map& operator=(map&& o) noexcept(is_nothrow_move_assignable_v<Compare>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
-    allocator_type get_allocator() const noexcept { return Allocator(); }
+    map& operator=(map&& o) noexcept(is_nothrow_move_assignable_v<Tree>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
+    allocator_type get_allocator() const noexcept { return _tree.get_allocator(); }
     iterator begin() noexcept { return iterator(_tree.begin_node()); }
     const_iterator begin() const noexcept { return const_iterator(_tree.begin_node()); }
     iterator end() noexcept { return iterator(_tree.end_node()); }
@@ -144,10 +148,10 @@ public:
         if (pos == _tree.end_node()) throw out_of_range("map::at");
         return _tree.value(pos).second;
     }
-    node_type extract(const_iterator pos) { return node_type(_tree.detach(pos._node)); }
+    node_type extract(const_iterator pos) { return node_type(_tree.detach(pos._node), _tree.node_allocator()); }
     node_type extract(const Key& k) {
         auto pos = _tree.find(k);
-        return pos == _tree.end_node() ? node_type() : node_type(_tree.detach(pos));
+        return pos == _tree.end_node() ? node_type() : node_type(_tree.detach(pos), _tree.node_allocator());
     }
     insert_return_type insert(node_type&& nh) {
         if (nh.empty()) return insert_return_type{end(), false, node_type()};
@@ -268,7 +272,7 @@ typename map<Key, T, Compare, Allocator>::size_type erase_if(map<Key, T, Compare
 // earlier position in the equivalent range. All values live in stable nodes.
 template<class Key, class T, class Compare = less<Key>, class Allocator = allocator<pair<const Key, T>>>
 class multimap {
-    using Tree = __ordered_tree<Key, pair<const Key, T>, __ordered_first<Key, T>, Compare>;
+    using Tree = __ordered_tree<Key, pair<const Key, T>, __ordered_first<Key, T>, Compare, Allocator>;
     Tree _tree;
     template<class, class, class, class> friend class map;
     template<class, class, class, class> friend class multimap;
@@ -297,20 +301,24 @@ public:
         bool operator()(const value_type& a, const value_type& b) const { return _comp(a.first, b.first); }
     };
     multimap() : _tree() {}
-    explicit multimap(const Compare& c, const Allocator& = Allocator()) : _tree(c) {}
-    explicit multimap(const Allocator&) : _tree() {}
+    explicit multimap(const Compare& c, const Allocator& a = Allocator()) : _tree(c, a) {}
+    explicit multimap(const Allocator& a) : _tree(Compare(), a) {}
     multimap(const multimap& o) : _tree(o._tree) {}
     multimap(multimap&& o) noexcept(is_nothrow_move_constructible_v<Compare>) : _tree(static_cast<Tree&&>(o._tree)) {}
-    multimap(initializer_list<value_type> il, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
+    multimap(const multimap& o, const type_identity_t<Allocator>& a) : _tree(o._tree, a) {}
+    multimap(multimap&& o, const type_identity_t<Allocator>& a) : _tree(static_cast<Tree&&>(o._tree), a) {}
+    multimap(initializer_list<value_type> il, const Compare& c = Compare(), const Allocator& a = Allocator()) : _tree(c, a) {
         insert(il.begin(), il.end());
     }
-    template<class InputIt> multimap(InputIt first, InputIt last, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
+    multimap(initializer_list<value_type> il, const Allocator& a) : multimap(il, Compare(), a) {}
+    template<class InputIt> multimap(InputIt first, InputIt last, const Compare& c = Compare(), const Allocator& a = Allocator()) : _tree(c, a) {
         insert(first, last);
     }
+    template<class InputIt> multimap(InputIt first, InputIt last, const Allocator& a) : multimap(first, last, Compare(), a) {}
     ~multimap() {}
     multimap& operator=(const multimap& o) { _tree = o._tree; return *this; }
-    multimap& operator=(multimap&& o) noexcept(is_nothrow_move_assignable_v<Compare>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
-    allocator_type get_allocator() const noexcept { return Allocator(); }
+    multimap& operator=(multimap&& o) noexcept(is_nothrow_move_assignable_v<Tree>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
+    allocator_type get_allocator() const noexcept { return _tree.get_allocator(); }
     iterator begin() noexcept { return iterator(_tree.begin_node()); }
     const_iterator begin() const noexcept { return const_iterator(_tree.begin_node()); }
     iterator end() noexcept { return iterator(_tree.end_node()); }
@@ -349,10 +357,10 @@ public:
     template<class... Args> iterator emplace_hint(const_iterator hint, Args&&... args) {
         return iterator(_tree.emplace_multi(hint._node, static_cast<Args&&>(args)...));
     }
-    node_type extract(const_iterator pos) { return node_type(_tree.detach(pos._node)); }
+    node_type extract(const_iterator pos) { return node_type(_tree.detach(pos._node), _tree.node_allocator()); }
     node_type extract(const Key& k) {
         auto pos = _tree.find(k);
-        return pos == _tree.end_node() ? node_type() : node_type(_tree.detach(pos));
+        return pos == _tree.end_node() ? node_type() : node_type(_tree.detach(pos), _tree.node_allocator());
     }
     iterator insert(node_type&& nh) {
         if (nh.empty()) return end();

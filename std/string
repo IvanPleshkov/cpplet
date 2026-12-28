@@ -254,13 +254,10 @@ constexpr bool __string_view_like_v =
 // https://en.cppreference.com/w/cpp/string/basic_string
 //
 // Heap-backed contiguous CharT buffer + size + capacity. No SBO —
-// every non-empty `basic_string` owns a `new CharT[_cap + 1]`
-// allocation (the `+ 1` is the null terminator slot so `c_str()` is
+// every `basic_string` owns `_cap + 1` characters of its allocator (the `+ 1` is the null terminator slot so `c_str()` is
 // always a valid C string). Default-constructed strings allocate a
 // single-byte buffer holding `CharT()` so `c_str()` / `data()` never
-// return null. `Traits` is consulted for char-level ops (eq/lt/copy);
-// `Allocator` is honored only via `_alloc` storage (allocations go
-// through `new[]` for simplicity, not `allocator_traits::allocate`).
+// return null. `Traits` is consulted for char-level ops (eq/lt/copy).
 template<class CharT, class Traits = char_traits<CharT>, class Allocator = allocator<CharT>>
 class basic_string {
 public:
@@ -286,12 +283,34 @@ private:
     size_type _cap;
     Allocator _alloc;
 
+    // The memory for `n` characters; a string with `std::allocator` takes it by the shorter way.
+    constexpr CharT* _new(size_type n) {
+        if constexpr (is_same_v<Allocator, allocator<CharT>>) return new CharT[n];
+        else {
+            CharT* const made = allocator_traits<Allocator>::allocate(_alloc, n);
+            for (size_type i = 0; i < n; ++i) ::new (static_cast<void*>(made + i)) CharT();
+            return made;
+        }
+    }
+    constexpr void _free() {
+        if (!_data) return;
+        if constexpr (is_same_v<Allocator, allocator<CharT>>) delete[] _data;
+        else allocator_traits<Allocator>::deallocate(_alloc, _data, _cap + 1);
+    }
+    // Takes the characters of `other`, which has the same allocator or gives its own away, and leaves it empty.
+    constexpr void _take(basic_string& other) {
+        _data = other._data;
+        _size = other._size;
+        _cap = other._cap;
+        other._init_empty();
+    }
+
     void _grow(size_type new_cap) {
         // Grow buffer to at least `new_cap` chars (plus null slot).
-        CharT* nd = new CharT[new_cap + 1];
+        CharT* nd = _new(new_cap + 1);
         for (size_type i = 0; i < _size; ++i) nd[i] = _data[i];
         nd[_size] = CharT();
-        if (_data) delete[] _data;
+        _free();
         _data = nd;
         _cap = new_cap;
     }
@@ -303,7 +322,7 @@ private:
         // `operator=(const CharT*)` for the empty string hit
         // `_data[0] = CharT()` on a null pointer.
         if (!_data) {
-            _data = new CharT[1];
+            _data = _new(1);
             _data[0] = CharT();
             _cap = 0;
         }
@@ -331,14 +350,14 @@ private:
         return owned;
     }
     void _init_empty() {
-        _data = new CharT[1];
+        _data = _new(1);
         _data[0] = CharT();
         _size = 0;
         _cap = 0;
     }
     void _init_copy(const CharT* s, size_type n) {
         _cap = n;
-        _data = new CharT[n + 1];
+        _data = _new(n + 1);
         for (size_type i = 0; i < n; ++i) _data[i] = s[i];
         _data[n] = CharT();
         _size = n;
@@ -367,11 +386,18 @@ public:
         _init_copy(other._data, other._size);
     }
     constexpr basic_string(basic_string&& other) noexcept
-        : _data(other._data), _size(other._size), _cap(other._cap), _alloc(other._alloc) {
-        other._data = new CharT[1];
-        other._data[0] = CharT();
-        other._size = 0;
-        other._cap = 0;
+        : _data(nullptr), _size(0), _cap(0), _alloc(other._alloc) {
+        _take(other);
+    }
+    constexpr basic_string(const basic_string& other, const type_identity_t<Allocator>& a)
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        _init_copy(other._data, other._size);
+    }
+    // [container.alloc.reqmts]: the characters are copied where `a` cannot release them.
+    constexpr basic_string(basic_string&& other, const type_identity_t<Allocator>& a)
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        if (_alloc == other._alloc) _take(other);
+        else _init_copy(other._data, other._size);
     }
     constexpr basic_string(const basic_string& other, size_type pos, const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
@@ -402,7 +428,7 @@ public:
     constexpr basic_string(size_type n, CharT c, const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         _cap = n;
-        _data = new CharT[n + 1];
+        _data = _new(n + 1);
         for (size_type i = 0; i < n; ++i) _data[i] = c;
         _data[n] = CharT();
         _size = n;
@@ -444,26 +470,31 @@ public:
         size_type take = n < avail ? n : avail;
         _init_copy(sv.data() + pos, take);
     }
-    constexpr ~basic_string() { if (_data) delete[] _data; }
+    constexpr ~basic_string() { _free(); }
 
     constexpr basic_string& operator=(const basic_string& other) {
         if (this == &other) return *this;
+        if constexpr (allocator_traits<Allocator>::propagate_on_container_copy_assignment::value) {
+            if (!(_alloc == other._alloc)) { _free(); _data = nullptr; _size = _cap = 0; }
+            _alloc = other._alloc;
+        }
         _ensure_cap(other._size);
         for (size_type i = 0; i < other._size; ++i) _data[i] = other._data[i];
         _data[other._size] = CharT();
         _size = other._size;
         return *this;
     }
-    constexpr basic_string& operator=(basic_string&& other) noexcept {
+    constexpr basic_string& operator=(basic_string&& other)
+        noexcept(allocator_traits<Allocator>::propagate_on_container_move_assignment::value
+                 || allocator_traits<Allocator>::is_always_equal::value) {
         if (this == &other) return *this;
-        if (_data) delete[] _data;
-        _data = other._data;
-        _size = other._size;
-        _cap = other._cap;
-        other._data = new CharT[1];
-        other._data[0] = CharT();
-        other._size = 0;
-        other._cap = 0;
+        if constexpr (!allocator_traits<Allocator>::propagate_on_container_move_assignment::value
+                      && !allocator_traits<Allocator>::is_always_equal::value) {
+            if (!(_alloc == other._alloc)) return assign(other._data, other._size);
+        }
+        _free();
+        if constexpr (allocator_traits<Allocator>::propagate_on_container_move_assignment::value) _alloc = other._alloc;
+        _take(other);
         return *this;
     }
     constexpr basic_string& operator=(const CharT* s) {
@@ -535,10 +566,10 @@ public:
     constexpr void shrink_to_fit() {
         // Best-effort: drop capacity to size.
         if (_cap == _size) return;
-        CharT* nd = new CharT[_size + 1];
+        CharT* nd = _new(_size + 1);
         for (size_type i = 0; i < _size; ++i) nd[i] = _data[i];
         nd[_size] = CharT();
-        if (_data) delete[] _data;
+        _free();
         _data = nd;
         _cap = _size;
     }
@@ -821,12 +852,12 @@ public:
         // For correctness we work via two allocations rather than in-place
         // (in-place needs careful overlap handling for sn vs take).
         size_type new_size = _size - take + sn;
-        CharT* nd = new CharT[new_size + 1];
+        CharT* nd = _new(new_size + 1);
         for (size_type i = 0; i < pos; ++i) nd[i] = _data[i];
         for (size_type i = 0; i < sn; ++i) nd[pos + i] = s[i];
         for (size_type i = pos + take; i < _size; ++i) nd[i - take + sn] = _data[i];
         nd[new_size] = CharT();
-        if (_data) delete[] _data;
+        _free();
         _data = nd;
         _size = new_size;
         _cap = new_size;   // the buffer is exactly new_size + 1 (#2708)
@@ -855,12 +886,12 @@ public:
         size_type avail = _size - pos;
         size_type take = n < avail ? n : avail;
         size_type new_size = _size - take + sn;
-        CharT* nd = new CharT[new_size + 1];
+        CharT* nd = _new(new_size + 1);
         for (size_type i = 0; i < pos; ++i) nd[i] = _data[i];
         for (size_type i = 0; i < sn; ++i) nd[pos + i] = c;
         for (size_type i = pos + take; i < _size; ++i) nd[i - take + sn] = _data[i];
         nd[new_size] = CharT();
-        if (_data) delete[] _data;
+        _free();
         _data = nd;
         _size = new_size;
         _cap = new_size;   // the buffer is exactly new_size + 1 (#2708)
@@ -908,6 +939,7 @@ public:
         CharT* td = _data; _data = other._data; other._data = td;
         size_type ts = _size; _size = other._size; other._size = ts;
         size_type tc = _cap; _cap = other._cap; other._cap = tc;
+        if constexpr (allocator_traits<Allocator>::propagate_on_container_swap::value) std::swap(_alloc, other._alloc);
     }
 
     constexpr const CharT* c_str() const noexcept { return _data; }
@@ -971,6 +1003,9 @@ public:
     constexpr size_type rfind(const CharT* s, size_type pos = npos) const {
         return rfind(s, pos, Traits::length(s));
     }
+    constexpr size_type rfind(basic_string_view<CharT, Traits> sv, size_type pos = npos) const noexcept {
+        return rfind(sv.data(), pos, sv.size());
+    }
     constexpr size_type rfind(CharT c, size_type pos = npos) const noexcept {
         if (_size == 0) return npos;
         if (pos >= _size) pos = _size - 1;
@@ -994,6 +1029,9 @@ public:
     constexpr size_type find_first_of(const CharT* s, size_type pos = 0) const {
         return find_first_of(s, pos, Traits::length(s));
     }
+    constexpr size_type find_first_of(basic_string_view<CharT, Traits> sv, size_type pos = 0) const noexcept {
+        return find_first_of(sv.data(), pos, sv.size());
+    }
     constexpr size_type find_first_of(CharT c, size_type pos = 0) const noexcept {
         return find(c, pos);
     }
@@ -1013,6 +1051,9 @@ public:
     constexpr size_type find_last_of(const CharT* s, size_type pos = npos) const {
         return find_last_of(s, pos, Traits::length(s));
     }
+    constexpr size_type find_last_of(basic_string_view<CharT, Traits> sv, size_type pos = npos) const noexcept {
+        return find_last_of(sv.data(), pos, sv.size());
+    }
     constexpr size_type find_last_of(CharT c, size_type pos = npos) const noexcept {
         return rfind(c, pos);
     }
@@ -1031,6 +1072,9 @@ public:
     }
     constexpr size_type find_first_not_of(const CharT* s, size_type pos = 0) const {
         return find_first_not_of(s, pos, Traits::length(s));
+    }
+    constexpr size_type find_first_not_of(basic_string_view<CharT, Traits> sv, size_type pos = 0) const noexcept {
+        return find_first_not_of(sv.data(), pos, sv.size());
     }
     constexpr size_type find_first_not_of(CharT c, size_type pos = 0) const noexcept {
         for (size_type i = pos; i < _size; ++i) {
@@ -1056,6 +1100,9 @@ public:
     constexpr size_type find_last_not_of(const CharT* s, size_type pos = npos) const {
         return find_last_not_of(s, pos, Traits::length(s));
     }
+    constexpr size_type find_last_not_of(basic_string_view<CharT, Traits> sv, size_type pos = npos) const noexcept {
+        return find_last_not_of(sv.data(), pos, sv.size());
+    }
     constexpr size_type find_last_not_of(CharT c, size_type pos = npos) const noexcept {
         if (_size == 0) return npos;
         if (pos >= _size) pos = _size - 1;
@@ -1075,27 +1122,16 @@ public:
         size_type take = n < avail ? n : avail;
         return basic_string(_data + pos, take);
     }
-    // compare — only the canonical `(const basic_string&)` form. The
-    // `(const CharT*)` overload tangles with the basic_string one in
-    // free-function template bodies (`operator==(string, cstring)`
-    // gets "ambiguous member compare"). Callers needing to compare
-    // against a cstring can `basic_string(s).compare(other)`.
-    constexpr int compare(const basic_string& s) const noexcept {
-        size_type n = _size < s._size ? _size : s._size;
-        int r = Traits::compare(_data, s._data, n);
-        if (r != 0) return r;
-        if (_size < s._size) return -1;
-        if (s._size < _size) return 1;
-        return 0;
-    }
+    // [string.compare]
+    constexpr int compare(const basic_string& s) const noexcept { return __compare_ranges(_data, _size, s._data, s._size); }
+    constexpr int compare(basic_string_view<CharT, Traits> sv) const noexcept { return __compare_ranges(_data, _size, sv.data(), sv.size()); }
+    constexpr int compare(const CharT* s) const { return __compare_ranges(_data, _size, s, Traits::length(s)); }
     // [string.compare] — the position forms. Each compares the
     // substring `[pos1, pos1 + rlen)` of *this, rlen = min(n1,
     // size() - pos1), with the other operand the way the one-argument
     // form does (Traits::compare over the common length, then the
     // shorter sorts first); `pos1 > size()` (or `pos2 > str.size()`)
-    // throws out_of_range like `substr`. Distinct arities from the
-    // one-argument form, so the `(const CharT*)` tangle noted above
-    // does not arise.
+    // throws out_of_range like `substr`.
     static constexpr int __compare_ranges(const CharT* a, size_type na,
                                           const CharT* b, size_type nb) noexcept {
         size_type n = na < nb ? na : nb;
@@ -1211,70 +1247,35 @@ public:
 template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 basic_string(InputIt, InputIt, Allocator = Allocator()) -> basic_string<typename iterator_traits<InputIt>::value_type, char_traits<typename iterator_traits<InputIt>::value_type>, Allocator>;
 
-// operator+ overloads — kept minimal because the picker can't reliably
-// disambiguate `.append(...)` from inside a free-function template
-// (yields "ambiguous member"). Each body composes by allocating a
-// flat buffer of the combined length and writing into it directly,
-// avoiding any member-call dispatch. Rvalue-ref overloads dropped —
-// picker ambiguity is the same shape.
+// The operands of `+` one after the other, in a string with an allocator made from theirs ([string.op.plus]).
+// The overloads for rvalue operands, which only save a copy, are not there.
+template<class String>
+constexpr String __string_sum(const typename String::value_type* p, size_t n, const typename String::value_type* q, size_t m, const typename String::allocator_type& of) {
+    String r(allocator_traits<typename String::allocator_type>::select_on_container_copy_construction(of));
+    r.reserve(n + m);
+    r.append(p, n);
+    r.append(q, m);
+    return r;
+}
 template<class CharT, class Traits, class Allocator>
 constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) {
-    using S = basic_string<CharT, Traits, Allocator>;
-    using sz = typename S::size_type;
-    sz na = a.size();
-    sz nb = b.size();
-    sz n = na + nb;
-    S r;
-    r.reserve(n);
-    for (sz i = 0; i < na; ++i) r.push_back(a[i]);
-    for (sz i = 0; i < nb; ++i) r.push_back(b[i]);
-    return r;
+    return __string_sum<basic_string<CharT, Traits, Allocator>>(a.data(), a.size(), b.data(), b.size(), a.get_allocator());
 }
 template<class CharT, class Traits, class Allocator>
 constexpr basic_string<CharT, Traits, Allocator> operator+(const CharT* s, const basic_string<CharT, Traits, Allocator>& a) {
-    using S = basic_string<CharT, Traits, Allocator>;
-    using sz = typename S::size_type;
-    sz ns = Traits::length(s);
-    sz na = a.size();
-    S r;
-    r.reserve(ns + na);
-    for (sz i = 0; i < ns; ++i) r.push_back(s[i]);
-    for (sz i = 0; i < na; ++i) r.push_back(a[i]);
-    return r;
+    return __string_sum<basic_string<CharT, Traits, Allocator>>(s, Traits::length(s), a.data(), a.size(), a.get_allocator());
 }
 template<class CharT, class Traits, class Allocator>
 constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>& a, const CharT* s) {
-    using S = basic_string<CharT, Traits, Allocator>;
-    using sz = typename S::size_type;
-    sz na = a.size();
-    sz ns = Traits::length(s);
-    S r;
-    r.reserve(na + ns);
-    for (sz i = 0; i < na; ++i) r.push_back(a[i]);
-    for (sz i = 0; i < ns; ++i) r.push_back(s[i]);
-    return r;
+    return __string_sum<basic_string<CharT, Traits, Allocator>>(a.data(), a.size(), s, Traits::length(s), a.get_allocator());
 }
 template<class CharT, class Traits, class Allocator>
 constexpr basic_string<CharT, Traits, Allocator> operator+(CharT c, const basic_string<CharT, Traits, Allocator>& a) {
-    using S = basic_string<CharT, Traits, Allocator>;
-    using sz = typename S::size_type;
-    sz na = a.size();
-    S r;
-    r.reserve(na + 1);
-    r.push_back(c);
-    for (sz i = 0; i < na; ++i) r.push_back(a[i]);
-    return r;
+    return __string_sum<basic_string<CharT, Traits, Allocator>>(&c, 1, a.data(), a.size(), a.get_allocator());
 }
 template<class CharT, class Traits, class Allocator>
 constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>& a, CharT c) {
-    using S = basic_string<CharT, Traits, Allocator>;
-    using sz = typename S::size_type;
-    sz na = a.size();
-    S r;
-    r.reserve(na + 1);
-    for (sz i = 0; i < na; ++i) r.push_back(a[i]);
-    r.push_back(c);
-    return r;
+    return __string_sum<basic_string<CharT, Traits, Allocator>>(a.data(), a.size(), &c, 1, a.get_allocator());
 }
 
 template<class CharT, class Traits, class Allocator>
@@ -1602,56 +1603,10 @@ inline wstring to_wstring(double v) { return __widen_number(to_string(v)); }
 inline wstring to_wstring(long double v) { return __widen_number(to_string(v)); }
 
 template<class T> struct hash;
-// FNV-1a over the string's bytes (CB-146 fixed — the iteration body
-// dispatches `s.size()` / `s[i]` correctly now).
-template<> struct hash<string> {
-    size_t operator()(const string& s) const noexcept {
-        size_t h = __fnv1a::basis;
-        for (size_t i = 0; i < s.size(); ++i) {
-            h ^= static_cast<size_t>(static_cast<unsigned char>(s[i]));
-            h *= __fnv1a::prime;
-        }
-        return h;
-    }
-};
-template<> struct hash<u8string> {
-    size_t operator()(const u8string& s) const noexcept {
-        size_t h = __fnv1a::basis;
-        for (size_t i = 0; i < s.size(); ++i) {
-            h ^= static_cast<size_t>(static_cast<unsigned char>(s[i]));
-            h *= __fnv1a::prime;
-        }
-        return h;
-    }
-};
-template<> struct hash<u16string> {
-    size_t operator()(const u16string& s) const noexcept {
-        size_t h = __fnv1a::basis;
-        for (size_t i = 0; i < s.size(); ++i) {
-            h ^= static_cast<size_t>(s[i]);
-            h *= __fnv1a::prime;
-        }
-        return h;
-    }
-};
-template<> struct hash<u32string> {
-    size_t operator()(const u32string& s) const noexcept {
-        size_t h = __fnv1a::basis;
-        for (size_t i = 0; i < s.size(); ++i) {
-            h ^= static_cast<size_t>(s[i]);
-            h *= __fnv1a::prime;
-        }
-        return h;
-    }
-};
-template<> struct hash<wstring> {
-    size_t operator()(const wstring& s) const noexcept {
-        size_t h = __fnv1a::basis;
-        for (size_t i = 0; i < s.size(); ++i) {
-            h ^= static_cast<size_t>(s[i]);
-            h *= __fnv1a::prime;
-        }
-        return h;
+// [basic.string.hash]: with any allocator, and the hash of the view of the string.
+template<class CharT, class Allocator> struct hash<basic_string<CharT, char_traits<CharT>, Allocator>> {
+    size_t operator()(const basic_string<CharT, char_traits<CharT>, Allocator>& s) const noexcept {
+        return std::__hash_text(s.data(), s.size());
     }
 };
 

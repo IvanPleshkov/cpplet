@@ -1,0 +1,52 @@
+// #3407: a pmr map makes its nodes with its memory resource and gives the resource to
+// the strings of its elements (uses-allocator construction).
+#include <map>
+#include <memory_resource>
+#include <string>
+#include <tuple>
+#include <utility>
+
+struct Resource : std::pmr::memory_resource {
+    int n = 0;
+    void* do_allocate(std::size_t b, std::size_t a) override { ++n; return std::pmr::new_delete_resource()->allocate(b, a); }
+    void do_deallocate(void* p, std::size_t b, std::size_t a) override { --n; std::pmr::new_delete_resource()->deallocate(p, b, a); }
+    bool do_is_equal(const std::pmr::memory_resource& o) const noexcept override { return this == &o; }
+};
+template<class C> bool all_from(const C& c, Resource* r) {
+    for (const auto& [k, v] : c) if (k.get_allocator().resource() != r || v.get_allocator().resource() != r) return false;
+    return c.get_allocator().resource() == r;
+}
+// The strings of a pmr map have the resource of the map.
+template<class M> int check_pmr() {
+    Resource r, q;
+    {
+        M m(&r);
+        const char* const long_one = "a text that is too long for the string itself";
+        m.emplace(long_one, long_one);
+        m.emplace(std::piecewise_construct, std::forward_as_tuple("pieces"), std::forward_as_tuple(40, 'x'));
+        m.insert({"pair", "of two"});
+        std::pair<const char* const, const char*> p("other", "pair");
+        m.insert(p);
+        if (m.size() != 4 || !all_from(m, &r) || r.n < 7) return 1;
+        if constexpr (requires { m["x"]; }) {
+            m["by the subscript operator, which is a long key"] = "y";
+            m.try_emplace("tried", 50, 'c');
+            m.insert_or_assign("assigned", "z");
+            if (m.size() != 7 || !all_from(m, &r)) return 2;
+        }
+        M copy(m, &q);
+        if (copy.size() != m.size() || !all_from(copy, &q) || q.n == 0) return 3;
+        M plain(m);
+        if (plain.get_allocator().resource() != std::pmr::get_default_resource()) return 4;
+        M moved(std::move(copy), &r);
+        if (moved.size() != m.size() || !all_from(moved, &r) || !(moved == m)) return 5;
+        moved = std::move(plain);
+        if (moved.size() != m.size() || !all_from(moved, &r)) return 6;
+    }
+    return r.n == 0 && q.n == 0 ? 0 : 7;
+}
+
+int main() {
+    if (int r = check_pmr<std::pmr::map<std::pmr::string, std::pmr::string>>()) return 49 + r;
+    return 42;
+}

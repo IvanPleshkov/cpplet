@@ -183,6 +183,8 @@ template<class... T> class tuple;
 // The tag of `pair`'s constructor for the maps: the mapped object is made in
 // place from any number of arguments.
 struct __mapped_in_place_t { explicit __mapped_in_place_t() = default; };
+// The tag of the one where a function makes each half.
+struct __made_by_t { explicit __made_by_t() = default; };
 
 // https://en.cppreference.com/w/cpp/utility/pair
 template<class T1, class T2>
@@ -225,6 +227,7 @@ struct pair {
     template<class K, class... Args>
     constexpr pair(__mapped_in_place_t, K&& k, Args&&... args)
         : first(static_cast<K&&>(k)), second(static_cast<Args&&>(args)...) {}
+    template<class F, class G> constexpr pair(__made_by_t, const F& f, const G& g) : first(f()), second(g()) {}
     // [pairs.pair]/13-17, defined in <tuple>.
     template<class... A1, class... A2>
     constexpr pair(piecewise_construct_t, tuple<A1...> a, tuple<A2...> b);

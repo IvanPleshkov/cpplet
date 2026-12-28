@@ -1,0 +1,35 @@
+// `insert`, `append`, `assign`, `replace`, `compare`, `find` and `+=` with a `string_view`, or with a class that
+// converts to one ([string.insert]/2 and the others; #1782). g++ and clang++ return 42 too.
+#include <string>
+#include <string_view>
+struct Text { operator std::string_view() const { return "zz"; } };
+int main() {
+    std::string k = "b";
+    std::string_view v = "a";
+    k.insert(0, v);
+    if (k != "ab") return 50;
+    k.append(v);
+    if (k != "aba") return 51;
+    k.assign(v);
+    if (k != "a") return 52;
+    k = "xyz";
+    k.replace(1, 1, v);
+    if (k != "xaz") return 53;
+    if (k.compare(v) <= 0 || k.compare(1, 1, v) != 0) return 54;
+    k.insert(1, std::string_view("12345"), 1, 2);
+    if (k != "x23az") return 55;
+    k.append(std::string_view("12345"), 3, 2);
+    if (k != "x23az45") return 56;
+    k += v;
+    if (k != "x23az45a") return 57;
+    Text c;
+    k.assign(c);
+    if (k != "zz") return 58;
+    k.insert(1, c);
+    if (k != "zzzz") return 59;
+    k.replace(k.begin(), k.begin() + 3, v);
+    if (k != "az" || k.find(v) != 0) return 60;
+    k = v;
+    if (k != "a" || k.compare(0, 1, std::string_view("ba"), 1, 1) != 0) return 61;
+    return 42;
+}

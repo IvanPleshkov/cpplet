@@ -1,0 +1,54 @@
+// #1548: the constructor of `string_view` from a range ([string.view.cons]/12) is
+// for contiguous sized ranges of `char`, and not where the range converts to a
+// view by itself: its conversion function is taken then.
+#include <array>
+#include <list>
+#include <span>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+struct Own {
+    const char* b;
+    std::size_t n;
+    using value_type = char;
+    const char* begin() const { return b; }
+    const char* end() const { return b + n; }
+    const char* data() const { return b; }
+    std::size_t size() const { return n; }
+    operator std::string_view() const { return "conv"; }
+};
+struct Text {
+    char a[3] = {'x', 'y', 'z'};
+    const char* begin() const { return a; }
+    const char* end() const { return a + 3; }
+};
+using C = char;   // no matter for the library's parameters of that name
+using std::is_constructible_v;
+int main() {
+    static_assert(!is_constructible_v<std::string_view, std::vector<int>>);
+    static_assert(!is_constructible_v<std::string_view, std::vector<wchar_t>>);
+    static_assert(!is_constructible_v<std::string_view, std::list<char>>);
+    static_assert(!is_constructible_v<std::string_view, int>);
+    static_assert(is_constructible_v<std::string_view, std::vector<char>>);
+    static_assert(!std::is_convertible_v<std::vector<char>, std::string_view>);
+    static_assert(is_constructible_v<std::wstring_view, std::vector<wchar_t>&>);
+    Own own{"abc", 3};
+    std::string_view s(own);
+    if (s != "conv") return 50;
+    Text text;
+    std::string_view t(text);
+    if (t != "xyz") return 51;
+    std::vector<char> v{'a', 'b'};
+    std::string_view u(v);
+    if (u.size() != 2 || u.data() != v.data()) return 52;
+    const std::array<C, 3> a{'p', 'q', 'r'};
+    if (std::string_view(a) != "pqr") return 53;
+    if (std::string_view(std::span<const char>(a).subspan(1)) != "qr") return 54;
+    std::string z = "zz";
+    std::string_view w(z);
+    if (w != "zz") return 55;
+    std::wstring_view wide(std::vector<wchar_t>{});
+    if (!wide.empty()) return 56;
+    return 42;
+}

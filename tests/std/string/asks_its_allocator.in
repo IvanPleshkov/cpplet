@@ -1,0 +1,96 @@
+// The characters of a basic_string come from its allocator, which is copied,
+// moved and exchanged as its traits say; a pmr string hashes like its view.
+#include <functional>
+#include <memory>
+#include <memory_resource>
+#include <string>
+#include <string_view>
+#include <utility>
+
+struct Counts { int live = 0; int made = 0; int constructed = 0; };
+Counts common;   // of a default-constructed allocator
+// `Way`: 0 nothing propagates, 1 everything does.
+template<class T, int Way> struct Tracked {
+    using value_type = T;
+    using propagate_on_container_copy_assignment = std::bool_constant<Way == 1>;
+    using propagate_on_container_move_assignment = std::bool_constant<Way == 1>;
+    using propagate_on_container_swap = std::bool_constant<Way == 1>;
+    using is_always_equal = std::false_type;
+    template<class U> struct rebind { using other = Tracked<U, Way>; };
+    Counts* counts;
+    explicit Tracked(Counts* c = &common) : counts(c) {}
+    template<class U> Tracked(const Tracked<U, Way>& o) : counts(o.counts) {}
+    T* allocate(std::size_t n) { ++counts->live; ++counts->made; return std::allocator<T>().allocate(n); }
+    void deallocate(T* p, std::size_t n) { --counts->live; std::allocator<T>().deallocate(p, n); }
+    template<class U, class... Args> void construct(U* p, Args&&... args) {
+        ++counts->constructed;
+        ::new (static_cast<void*>(p)) U(std::forward<Args>(args)...);
+    }
+    template<class U> void destroy(U* p) { --counts->constructed; p->~U(); }
+    template<class U> friend bool operator==(const Tracked& a, const Tracked<U, Way>& b) { return a.counts == b.counts; }
+};
+
+
+template<int Way> using str = std::basic_string<char, std::char_traits<char>, Tracked<char, Way>>;
+const char* const text = "a text that is too long for the string itself";
+
+template<int Way> int check() {
+    using S = str<Way>;
+    using A = Tracked<char, Way>;
+    Counts one, two;
+    {
+        S a(text, A(&one)), b("another text that is too long for the string", A(&two));
+        if (one.live < 1 || two.live < 1) return 1;
+        a += a;
+        a.reserve(500);
+        if (a.size() != 90 || one.live != 1 || one.made < 2) return 2;
+        S copy(a), other(a, A(&two));
+        if (!(copy.get_allocator() == A(&one)) || !(other.get_allocator() == A(&two)) || copy != a || other != a) return 3;
+        if (one.live != 2 || two.live != 2) return 4;
+        copy = b;
+        if (!(copy.get_allocator() == A(Way == 1 ? &two : &one)) || copy != b) return 5;
+        if (one.live != (Way == 1 ? 1 : 2) || two.live != (Way == 1 ? 3 : 2)) return 6;
+        const char* const first = a.data();
+        S moved(std::move(a));
+        if (moved.data() != first || moved.size() != 90 || !a.empty()) return 7;
+        S apart(std::move(moved), A(&two));
+        if (apart.data() == first || apart.size() != 90) return 8;
+        S target("t", A(&one));
+        target = std::move(apart);
+        if (!(target.get_allocator() == A(Way == 1 ? &two : &one)) || target.size() != 90) return 9;
+        if (Way == 1) {
+            S x(text, A(&one)), y("y", A(&two));
+            x.swap(y);
+            if (!(x.get_allocator() == A(&two)) || !(y.get_allocator() == A(&one)) || x != "y" || y != text) return 10;
+        }
+        S sum = target + "!";
+        if (sum.size() != 91 || sum.back() != '!' || !(sum.get_allocator() == target.get_allocator())) return 11;
+        sum.shrink_to_fit();
+        sum.clear();
+        sum.assign(200, 'z');
+        if (sum.find_first_not_of('z') != S::npos || sum.substr(190).size() != 10) return 12;
+    }
+    return one.live == 0 && two.live == 0 && common.live == 0 ? 0 : 13;
+}
+
+struct Resource : std::pmr::memory_resource {
+    int n = 0;
+    void* do_allocate(std::size_t b, std::size_t a) override { ++n; return std::pmr::new_delete_resource()->allocate(b, a); }
+    void do_deallocate(void* p, std::size_t b, std::size_t a) override { --n; std::pmr::new_delete_resource()->deallocate(p, b, a); }
+    bool do_is_equal(const std::pmr::memory_resource& o) const noexcept override { return this == &o; }
+};
+
+int main() {
+    if (int r = check<0>()) return 49 + r;
+    if (int r = check<1>()) return 69 + r;
+    Resource q;
+    {
+        std::pmr::string s(text, &q);
+        std::pmr::wstring w(100, L'w', &q);
+        if (q.n != 2) return 90;
+        if (std::hash<std::pmr::string>()(s) != std::hash<std::string_view>()(text)) return 91;
+        if (std::hash<std::pmr::wstring>()(w) != std::hash<std::wstring>()(std::wstring(100, L'w'))) return 92;
+    }
+    if (q.n != 0) return 93;
+    return 42;
+}

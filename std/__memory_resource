@@ -130,6 +130,11 @@ public:
     template<class U, class... Args> void construct(U* p, Args&&... args) {
         uninitialized_construct_using_allocator(p, *this, static_cast<Args&&>(args)...);
     }
+    // The element of a map, whose second half has arguments of its own (std/__node_handle).
+    using __constructs_halves = void;
+    template<class U, class K, class... Args> void __construct_halves(U* p, K&& k, Args&&... args) {
+        std::__construct_mapped_using_allocator<U>(p, *this, static_cast<K&&>(k), static_cast<Args&&>(args)...);
+    }
     // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/destroy (deprecated in C++20)
     template<class U> void destroy(U* p) { p->~U(); }
     // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/select_on_container_copy_construction

@@ -1,0 +1,105 @@
+// #3407: the allocator of std::map and std::multimap gives every node, constructs the elements, and is
+// copied, moved and exchanged as its traits say ([container.alloc.reqmts]).
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+
+struct Counts { int live = 0; int made = 0; int constructed = 0; };
+// `Way`: 0 nothing propagates, 1 everything does.
+template<class T, int Way> struct Tracked {
+    using value_type = T;
+    using propagate_on_container_copy_assignment = std::bool_constant<Way == 1>;
+    using propagate_on_container_move_assignment = std::bool_constant<Way == 1>;
+    using propagate_on_container_swap = std::bool_constant<Way == 1>;
+    using is_always_equal = std::false_type;
+    template<class U> struct rebind { using other = Tracked<U, Way>; };
+    Counts* counts;
+    explicit Tracked(Counts* c) : counts(c) {}
+    template<class U> Tracked(const Tracked<U, Way>& o) : counts(o.counts) {}
+    T* allocate(std::size_t n) { ++counts->live; ++counts->made; return std::allocator<T>().allocate(n); }
+    void deallocate(T* p, std::size_t n) { --counts->live; std::allocator<T>().deallocate(p, n); }
+    template<class U, class... Args> void construct(U* p, Args&&... args) {
+        ++counts->constructed;
+        ::new (static_cast<void*>(p)) U(std::forward<Args>(args)...);
+    }
+    template<class U> void destroy(U* p) { --counts->constructed; p->~U(); }
+    template<class U> friend bool operator==(const Tracked& a, const Tracked<U, Way>& b) { return a.counts == b.counts; }
+};
+
+template<class C> void add(C& c, int n) {
+    for (int i = 0; i < n; ++i) {
+        if constexpr (requires { typename C::mapped_type; }) c.insert({i, std::to_string(i)});
+        else c.insert(i);
+    }
+}
+template<class C> bool has(const C& c, std::size_t n) { return c.size() == n && (n == 0 || c.find(static_cast<int>(n) - 1) != c.end()); }
+
+// `Way` 0: the containers keep their allocators; 1: the allocator goes with the elements.
+template<class C, int Way> int check() {
+    using A = typename C::allocator_type;
+    Counts one, two;
+    {
+        C a{A(&one)}, b{A(&two)};
+        add(a, 5);
+        add(b, 3);
+        if (one.constructed != 5 || two.constructed != 3 || one.live < 5 || two.live < 3) return 1;
+        if (!(a.get_allocator() == A(&one)) || a.get_allocator() == b.get_allocator()) return 2;
+        C copy(a);
+        if (!(copy.get_allocator() == A(&one)) || !has(copy, 5) || one.constructed != 10) return 3;
+        C other(a, A(&two));
+        if (!has(other, 5) || two.constructed != 8 || !(other == a)) return 4;
+        copy = b;
+        if (!has(copy, 3) || !(copy.get_allocator() == A(Way == 1 ? &two : &one))) return 5;
+        if (one.constructed != (Way == 1 ? 5 : 8) || two.constructed != (Way == 1 ? 11 : 8)) return 6;
+        // a move takes the nodes where it can
+        const auto* const first = &*a.begin();
+        C moved(std::move(a));
+        if (&*moved.begin() != first || !has(moved, 5) || !a.empty()) return 7;
+        C same(std::move(moved), A(&one));
+        if (&*same.begin() != first || !has(same, 5)) return 8;
+        C apart(std::move(same), A(&two));
+        if (&*apart.begin() == first || !has(apart, 5) || !(apart.get_allocator() == A(&two))) return 9;
+        same = std::move(apart);
+        if (!has(same, 5) || !(same.get_allocator() == A(Way == 1 ? &two : &one))) return 10;
+        C x{A(&two)};
+        add(x, 2);
+        if (Way == 1) { C y{A(&one)}; add(y, 7); x.swap(y); if (!(x.get_allocator() == A(&one)) || !(y.get_allocator() == A(&two)) || !has(y, 2)) return 11; }
+        else { C y{A(&two)}; add(y, 7); swap(x, y); if (!has(y, 2)) return 12; }
+        if (!has(x, 7)) return 13;
+        // a node handle keeps the allocator of its element
+        auto node = x.extract(6);
+        if (node.empty() || !(node.get_allocator() == x.get_allocator())) return 14;
+        x.clear();
+        x.insert(std::move(node));
+        if (x.size() != 1 || x.count(6) != 1) return 15;
+        auto dropped = x.extract(6);
+        auto next = std::move(dropped);
+        if (!dropped.empty() || next.empty()) return 16;
+    }
+    if (one.live != 0 || two.live != 0 || one.constructed != 0 || two.constructed != 0) return 17;
+    return 0;
+}
+
+// An exception while the element is made leaves no node behind.
+struct Thrower { explicit Thrower(int i) { if (i == 3) throw i; } };
+template<class M> int check_throw() {
+    Counts c;
+    {
+        M m{typename M::allocator_type(&c)};
+        for (int i = 0; i < 5; ++i) try { m.emplace(i, i); } catch (int) {}
+        if constexpr (requires { m.try_emplace(3, 3); }) try { m.try_emplace(3, 3); return 1; } catch (int) {}
+        if (m.size() != 4 || c.constructed < 4) return 2;
+    }
+    return c.live;
+}
+
+template<class T, int Way> using P = Tracked<std::pair<const int, T>, Way>;
+int main() {
+    int r = 0;
+    if ((r = check<std::map<int, std::string, std::less<int>, P<std::string, 0>>, 0>())) return 50 + r - 1;
+    if ((r = check<std::multimap<int, std::string, std::less<int>, P<std::string, 0>>, 0>())) return 68 + r - 1;
+    if ((r = check<std::map<int, std::string, std::less<int>, P<std::string, 1>>, 1>())) return 86 + r - 1;
+    if ((r = check_throw<std::map<int, Thrower, std::less<int>, P<Thrower, 0>>>())) return 104 + r - 1;
+    return 42;
+}

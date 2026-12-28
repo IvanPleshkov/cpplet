@@ -22,7 +22,7 @@ template<class Key, class Compare, class Allocator> class multiset;
 // iterators/references, and no assignment requirement on element types.
 template<class Key, class Compare = less<Key>, class Allocator = allocator<Key>>
 class set {
-    using Tree = __ordered_tree<Key, Key, __ordered_identity<Key>, Compare>;
+    using Tree = __ordered_tree<Key, Key, __ordered_identity<Key>, Compare, Allocator>;
     Tree _tree;
     template<class, class, class> friend class set;
     template<class, class, class> friend class multiset;
@@ -45,20 +45,24 @@ public:
     using node_type = __set_node_handle<Key, __ordered_node<Key>, Allocator>;
     using insert_return_type = __node_insert_return<iterator, node_type>;
     set() : _tree() {}
-    explicit set(const Compare& c, const Allocator& = Allocator()) : _tree(c) {}
-    explicit set(const Allocator&) : _tree() {}
+    explicit set(const Compare& c, const Allocator& a = Allocator()) : _tree(c, a) {}
+    explicit set(const Allocator& a) : _tree(Compare(), a) {}
     set(const set& o) : _tree(o._tree) {}
     set(set&& o) noexcept(is_nothrow_move_constructible_v<Compare>) : _tree(static_cast<Tree&&>(o._tree)) {}
-    set(initializer_list<Key> il, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
+    set(const set& o, const type_identity_t<Allocator>& a) : _tree(o._tree, a) {}
+    set(set&& o, const type_identity_t<Allocator>& a) : _tree(static_cast<Tree&&>(o._tree), a) {}
+    set(initializer_list<Key> il, const Compare& c = Compare(), const Allocator& a = Allocator()) : _tree(c, a) {
         insert(il.begin(), il.end());
     }
-    template<class InputIt> set(InputIt first, InputIt last, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
+    set(initializer_list<Key> il, const Allocator& a) : set(il, Compare(), a) {}
+    template<class InputIt> set(InputIt first, InputIt last, const Compare& c = Compare(), const Allocator& a = Allocator()) : _tree(c, a) {
         insert(first, last);
     }
+    template<class InputIt> set(InputIt first, InputIt last, const Allocator& a) : set(first, last, Compare(), a) {}
     ~set() {}
     set& operator=(const set& o) { _tree = o._tree; return *this; }
-    set& operator=(set&& o) noexcept(is_nothrow_move_assignable_v<Compare>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
-    allocator_type get_allocator() const noexcept { return Allocator(); }
+    set& operator=(set&& o) noexcept(is_nothrow_move_assignable_v<Tree>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
+    allocator_type get_allocator() const noexcept { return _tree.get_allocator(); }
     iterator begin() noexcept { return iterator(_tree.begin_node()); }
     const_iterator begin() const noexcept { return const_iterator(_tree.begin_node()); }
     iterator end() noexcept { return iterator(_tree.end_node()); }
@@ -91,10 +95,10 @@ public:
     template<class... Args> iterator emplace_hint(const_iterator, Args&&... args) {
         return emplace(static_cast<Args&&>(args)...).first;
     }
-    node_type extract(const_iterator pos) { return node_type(_tree.detach(pos._node)); }
+    node_type extract(const_iterator pos) { return node_type(_tree.detach(pos._node), _tree.node_allocator()); }
     node_type extract(const Key& k) {
         auto pos = _tree.find(k);
-        return pos == _tree.end_node() ? node_type() : node_type(_tree.detach(pos));
+        return pos == _tree.end_node() ? node_type() : node_type(_tree.detach(pos), _tree.node_allocator());
     }
     insert_return_type insert(node_type&& nh) {
         if (nh.empty()) return insert_return_type{end(), false, node_type()};
@@ -213,7 +217,7 @@ typename set<Key, Compare, Allocator>::size_type erase_if(set<Key, Compare, Allo
 // Equivalent-key companion, using the same stable node storage.
 template<class Key, class Compare = less<Key>, class Allocator = allocator<Key>>
 class multiset {
-    using Tree = __ordered_tree<Key, Key, __ordered_identity<Key>, Compare>;
+    using Tree = __ordered_tree<Key, Key, __ordered_identity<Key>, Compare, Allocator>;
     Tree _tree;
     template<class, class, class> friend class set;
     template<class, class, class> friend class multiset;
@@ -235,20 +239,24 @@ public:
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
     using node_type = __set_node_handle<Key, __ordered_node<Key>, Allocator>;
     multiset() : _tree() {}
-    explicit multiset(const Compare& c, const Allocator& = Allocator()) : _tree(c) {}
-    explicit multiset(const Allocator&) : _tree() {}
+    explicit multiset(const Compare& c, const Allocator& a = Allocator()) : _tree(c, a) {}
+    explicit multiset(const Allocator& a) : _tree(Compare(), a) {}
     multiset(const multiset& o) : _tree(o._tree) {}
     multiset(multiset&& o) noexcept(is_nothrow_move_constructible_v<Compare>) : _tree(static_cast<Tree&&>(o._tree)) {}
-    multiset(initializer_list<Key> il, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
+    multiset(const multiset& o, const type_identity_t<Allocator>& a) : _tree(o._tree, a) {}
+    multiset(multiset&& o, const type_identity_t<Allocator>& a) : _tree(static_cast<Tree&&>(o._tree), a) {}
+    multiset(initializer_list<Key> il, const Compare& c = Compare(), const Allocator& a = Allocator()) : _tree(c, a) {
         insert(il.begin(), il.end());
     }
-    template<class InputIt> multiset(InputIt first, InputIt last, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
+    multiset(initializer_list<Key> il, const Allocator& a) : multiset(il, Compare(), a) {}
+    template<class InputIt> multiset(InputIt first, InputIt last, const Compare& c = Compare(), const Allocator& a = Allocator()) : _tree(c, a) {
         insert(first, last);
     }
+    template<class InputIt> multiset(InputIt first, InputIt last, const Allocator& a) : multiset(first, last, Compare(), a) {}
     ~multiset() {}
     multiset& operator=(const multiset& o) { _tree = o._tree; return *this; }
-    multiset& operator=(multiset&& o) noexcept(is_nothrow_move_assignable_v<Compare>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
-    allocator_type get_allocator() const noexcept { return Allocator(); }
+    multiset& operator=(multiset&& o) noexcept(is_nothrow_move_assignable_v<Tree>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
+    allocator_type get_allocator() const noexcept { return _tree.get_allocator(); }
     iterator begin() noexcept { return iterator(_tree.begin_node()); }
     const_iterator begin() const noexcept { return const_iterator(_tree.begin_node()); }
     iterator end() noexcept { return iterator(_tree.end_node()); }
@@ -283,10 +291,10 @@ public:
     template<class... Args> iterator emplace_hint(const_iterator hint, Args&&... args) {
         return iterator(_tree.emplace_multi(hint._node, static_cast<Args&&>(args)...));
     }
-    node_type extract(const_iterator pos) { return node_type(_tree.detach(pos._node)); }
+    node_type extract(const_iterator pos) { return node_type(_tree.detach(pos._node), _tree.node_allocator()); }
     node_type extract(const Key& k) {
         auto pos = _tree.find(k);
-        return pos == _tree.end_node() ? node_type() : node_type(_tree.detach(pos));
+        return pos == _tree.end_node() ? node_type() : node_type(_tree.detach(pos), _tree.node_allocator());
     }
     iterator insert(node_type&& nh) {
         if (nh.empty()) return end();

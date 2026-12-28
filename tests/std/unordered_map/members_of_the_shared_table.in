@@ -1,0 +1,91 @@
+// The four unordered containers stand on one table: elements with equal keys
+// are neighbours, nodes stay where they are, and every way to put in, to take
+// out and to ask is a member of all four where the standard has it.
+#include <algorithm>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+struct Text {
+    using is_transparent = void;
+    std::size_t operator()(const std::string& s) const { return s.size(); }
+    std::size_t operator()(const char* s) const { return std::string(s).size(); }
+};
+
+int main() {
+    std::unordered_map<std::string, int> m{{"a", 1}, {"b", 2}};
+    if (!m.insert({"c", 3}).second || m.insert({"c", 4}).second || !m.emplace("d", 5).second) return 50;
+    if (m.insert_or_assign("c", 6).second || m.at("c") != 6 || !m.try_emplace("e", 7).second) return 51;
+    if (m["f"] != 0 || m.size() != 6 || m.count("z") != 0 || !m.contains("a")) return 52;
+    try { m.at("zz"); return 53; } catch (const std::out_of_range&) {}
+    auto node = m.extract("a");
+    node.key() = "A";
+    auto put = m.insert(std::move(node));
+    if (!put.inserted || put.position->first != "A" || m.contains("a") || !put.node.empty()) return 54;
+    int* const place = &m["b"];
+    m.rehash(500);
+    if (&m["b"] != place || m.bucket_count() < 500) return 55;
+    if (std::erase_if(m, [](const auto& p) { return p.second > 5; }) != 2 || m.size() != 4) return 56;
+    if (m.erase("nothing") != 0 || m.erase("f") != 1) return 57;
+    auto after = m.erase(m.begin(), m.end());
+    if (after != m.end() || !m.empty()) return 58;
+
+    std::unordered_multimap<int, char> mm{{1, 'a'}, {2, 'b'}, {1, 'c'}, {3, 'd'}, {1, 'e'}};
+    if (mm.count(1) != 3 || mm.size() != 5) return 59;
+    auto [from, to] = mm.equal_range(1);
+    if (std::distance(from, to) != 3) return 60;
+    std::string all;
+    for (auto i = from; i != to; ++i) all += i->second;
+    std::sort(all.begin(), all.end());
+    if (all != "ace") return 61;
+    auto same = mm;
+    if (!(same == mm)) return 62;
+    same.erase(same.find(1));
+    if (same == mm || same.count(1) != 2) return 63;
+    std::unordered_multimap<int, char> shuffled{{3, 'd'}, {1, 'e'}, {1, 'a'}, {2, 'b'}, {1, 'c'}};
+    if (shuffled != mm) return 64;
+    std::unordered_map<int, char> once{{1, 'z'}, {9, 'q'}};
+    once.merge(mm);
+    if (once.size() != 4 || once.at(1) != 'z' || mm.size() != 3 || mm.count(1) != 3) return 65;
+
+    std::unordered_set<int> s;
+    for (int i = 0; i < 200; ++i) s.insert(i * 7);
+    if (s.size() != 200 || s.load_factor() > s.max_load_factor()) return 66;
+    std::size_t in_buckets = 0;
+    for (std::size_t b = 0; b < s.bucket_count(); ++b) {
+        in_buckets += s.bucket_size(b);
+        for (auto i = s.begin(b); i != s.end(b); ++i) if (s.bucket(*i) != b) return 67;
+    }
+    if (in_buckets != 200) return 68;
+    std::unordered_set<int> t(s.begin(), s.end());
+    if (t != s || !t.erase(7) || t == s) return 69;
+    swap(s, t);
+    if (s.size() != 199 || t.size() != 200) return 70;
+    s = {1, 2, 3, 3};
+    if (s.size() != 3) return 71;
+    auto stolen = std::move(s);
+    if (stolen.size() != 3 || !s.empty()) return 72;
+    s.insert(5);
+    if (s.size() != 1 || !s.contains(5)) return 73;
+
+    std::unordered_multiset<std::string, Text, std::equal_to<>> words{"one", "two", "three", "two"};
+    if (words.count("two") != 2 || words.find("four") != words.end() || !words.contains("three")) return 74;
+    if (words.erase("two") != 2 || words.size() != 2) return 75;
+
+    std::unordered_map<int, std::unique_ptr<int>> owned;
+    owned.emplace(1, std::make_unique<int>(4));
+    owned[2] = std::make_unique<int>(5);
+    auto taken = std::move(owned);
+    if (taken.size() != 2 || *taken.at(1) + *taken.at(2) != 9) return 76;
+
+    std::vector<std::pair<const int, int>> list{{1, 2}, {3, 4}, {1, 5}};
+    std::unordered_map deduced(list.begin(), list.end());
+    if (deduced.size() != 2 || deduced.at(1) != 2) return 77;
+    const auto& fixed = deduced;
+    std::unordered_map<int, int>::const_iterator where = fixed.find(3);
+    if (where == fixed.end() || where->second != 4 || where != deduced.find(3)) return 78;
+    return 42;
+}

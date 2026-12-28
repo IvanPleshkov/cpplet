@@ -5,6 +5,7 @@
 #include "utility"
 #include "type_traits"
 #include "__transparent"
+#include "__node_handle"
 
 namespace std {
 
@@ -22,11 +23,14 @@ struct __ordered_link {
         prev(this), next(this), height(0) {}
 };
 
+// The element is made in its node by the allocator (`__node_source`) and
+// destroyed there: a member of a union has no part in the node's lifetime.
 template<class Value>
 struct __ordered_node : __ordered_link {
-    Value value;
-    template<class... Args> explicit __ordered_node(Args&&... args)
-        : __ordered_link(), value(static_cast<Args&&>(args)...) { height = 1; }
+    using value_type = Value;
+    union { Value value; };
+    __ordered_node() noexcept { height = 1; }
+    ~__ordered_node() {}
 };
 
 template<class Value>
@@ -83,13 +87,16 @@ template<class Key, class T> struct __ordered_first {
     const Key& operator()(const pair<const Key, T>& v) const { return v.first; }
 };
 
-template<class Key, class Value, class KeyOfValue, class Compare>
+template<class Key, class Value, class KeyOfValue, class Compare, class Allocator>
 class __ordered_tree {
     using Link = __ordered_link;
     using Node = __ordered_node<Value>;
+    using Source = __node_source<Node, Allocator>;
+    using Traits = typename Source::traits;
     Link _head;
     size_t _size;
     Compare _comp;
+    Source _nodes;
 
     static int _height(Link* p) { return p ? p->height : 0; }
     static void _update(Link* p) {
@@ -157,40 +164,72 @@ class __ordered_tree {
         other._size = 0;
         other._repair_header();
     }
+    void _move_elements(__ordered_tree& other) {
+        for (Link* p = other._head.next; p != &other._head; p = p->next)
+            emplace_before(&_head, static_cast<Value&&>(value(p)));
+        other.clear();
+    }
 public:
-    __ordered_tree() : _head(), _size(0), _comp() {}
-    explicit __ordered_tree(const Compare& c) : _head(), _size(0), _comp(c) {}
-    __ordered_tree(const __ordered_tree& other) : _head(), _size(0), _comp(other._comp) {
-        try {
-            for (Link* p = other._head.next; p != &other._head; p = p->next)
-                emplace_before(&_head, value(p));
-        } catch (...) { clear(); throw; }
+    // [container.alloc.reqmts]: who gives the nodes after a copy, a move, a
+    // swap is what the allocator says.
+    __ordered_tree() : _head(), _size(0), _comp(), _nodes() {}
+    explicit __ordered_tree(const Compare& c) : _head(), _size(0), _comp(c), _nodes() {}
+    __ordered_tree(const Compare& c, const Allocator& a)
+        : _head(), _size(0), _comp(c), _nodes(typename Source::allocator(a)) {}
+    __ordered_tree(const __ordered_tree& other)
+        : __ordered_tree(other, allocator_traits<Allocator>::select_on_container_copy_construction(other.get_allocator())) {}
+    // The constructors that make elements delegate: the destructor frees those
+    // made before one that throws ([except.ctor]/4).
+    __ordered_tree(const __ordered_tree& other, const Allocator& a) : __ordered_tree(other._comp, a) {
+        for (Link* p = other._head.next; p != &other._head; p = p->next)
+            emplace_before(&_head, value(p));
     }
     __ordered_tree(__ordered_tree&& other) noexcept(is_nothrow_move_constructible_v<Compare>)
-        : _head(), _size(0), _comp(static_cast<Compare&&>(other._comp)) { _take(other); }
-    __ordered_tree& operator=(const __ordered_tree& other) {
-        if (this != &other) { __ordered_tree copy(other); swap(copy); }
-        return *this;
+        : _head(), _size(0), _comp(static_cast<Compare&&>(other._comp)), _nodes(other._nodes._alloc) { _take(other); }
+    // The nodes change hands if `a` can release them, otherwise each element is moved.
+    __ordered_tree(__ordered_tree&& other, const Allocator& a) : __ordered_tree(other._comp, a) {
+        if (_nodes._alloc == other._nodes._alloc) _take(other);
+        else _move_elements(other);
     }
-    __ordered_tree& operator=(__ordered_tree&& other) noexcept(is_nothrow_move_assignable_v<Compare>) {
-        if (this != &other) {
-            clear();
-            _comp = static_cast<Compare&&>(other._comp);
-            _take(other);
+    __ordered_tree& operator=(const __ordered_tree& other) {
+        if (this == &other) return *this;
+        if constexpr (Traits::propagate_on_container_copy_assignment::value) {
+            __ordered_tree copy(other, other.get_allocator());
+            swap(copy);
+            if constexpr (!Traits::propagate_on_container_swap::value) std::swap(_nodes._alloc, copy._nodes._alloc);
+        } else {
+            __ordered_tree copy(other, get_allocator());
+            swap(copy);
         }
         return *this;
     }
+    __ordered_tree& operator=(__ordered_tree&& other)
+        noexcept(Traits::is_always_equal::value && is_nothrow_move_assignable_v<Compare>) {
+        if (this == &other) return *this;
+        clear();
+        _comp = static_cast<Compare&&>(other._comp);
+        if constexpr (Traits::propagate_on_container_move_assignment::value)
+            _nodes._alloc = static_cast<typename Source::allocator&&>(other._nodes._alloc);
+        else if constexpr (!Traits::is_always_equal::value) {
+            if (!(_nodes._alloc == other._nodes._alloc)) { _move_elements(other); return *this; }
+        }
+        _take(other);
+        return *this;
+    }
     ~__ordered_tree() { clear(); }
+    Allocator get_allocator() const { return Allocator(_nodes._alloc); }
+    const typename Source::allocator& node_allocator() const { return _nodes._alloc; }
     void clear() noexcept {
         Link* p = _head.next;
         while (p != &_head) {
             Link* next = p->next;
-            delete static_cast<Node*>(p);
+            _nodes.drop(static_cast<Node*>(p));
             p = next;
         }
         _size = 0;
         _repair_header();
     }
+    // Without propagation the two allocators have to be equal.
     void swap(__ordered_tree& other) noexcept(noexcept(std::swap(_comp, other._comp))) {
         std::swap(_comp, other._comp);
         std::swap(_head.parent, other._head.parent);
@@ -198,6 +237,7 @@ public:
         std::swap(_head.prev, other._head.prev);
         std::swap(_size, other._size);
         _repair_header(); other._repair_header();
+        if constexpr (Traits::propagate_on_container_swap::value) std::swap(_nodes._alloc, other._nodes._alloc);
     }
     static Value& value(Link* p) { return static_cast<Node*>(p)->value; }
     const Key& key(Link* p) const { return KeyOfValue()(value(p)); }
@@ -252,30 +292,30 @@ public:
         return n;
     }
     template<class... Args> Link* emplace_before(Link* pos, Args&&... args) {
-        return _attach_before(pos, new Node(static_cast<Args&&>(args)...));
+        return _attach_before(pos, _nodes.make(static_cast<Args&&>(args)...));
     }
     template<class... Args> pair<Link*, bool> emplace_unique(Args&&... args) {
-        Node* n = new Node(static_cast<Args&&>(args)...);
+        Node* n = _nodes.make(static_cast<Args&&>(args)...);
         Link* pos;
         try {
             pos = lower_bound(key(n));
             if (pos != end_node() && equivalent(key(n), key(pos))) {
-                delete n;
+                _nodes.drop(n);
                 return pair<Link*, bool>(pos, false);
             }
-        } catch (...) { delete n; throw; }
+        } catch (...) { _nodes.drop(n); throw; }
         return pair<Link*, bool>(_attach_before(pos, n), true);
     }
     template<class... Args> Link* emplace_multi(Link* hint, Args&&... args) {
-        Node* n = new Node(static_cast<Args&&>(args)...);
+        Node* n = _nodes.make(static_cast<Args&&>(args)...);
         Link* pos;
         try { pos = hint ? hinted_position(hint, key(n)) : upper_bound(key(n)); }
-        catch (...) { delete n; throw; }
+        catch (...) { _nodes.drop(n); throw; }
         return _attach_before(pos, n);
     }
     Link* erase(Link* p) {
         Link* next = p->next;
-        delete detach(p);
+        _nodes.drop(detach(p));
         return next;
     }
     // Takes a node out of the tree, with its value, for a node handle or

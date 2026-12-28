@@ -19,4 +19,15 @@ struct __fnv1a {
                                : static_cast<size_t>(16777619u);
 };
 
+// The hash of a text is that of its characters.
+template<class CharT> size_t __hash_text(const CharT* s, size_t n) noexcept {
+    size_t h = __fnv1a::basis;
+    for (const CharT* const end = s + n; s != end; ++s) {
+        if constexpr (sizeof(CharT) == 1) h ^= static_cast<unsigned char>(*s);
+        else h ^= static_cast<size_t>(*s);
+        h *= __fnv1a::prime;
+    }
+    return h;
+}
+
 }  // namespace std

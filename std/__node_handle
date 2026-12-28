@@ -1,38 +1,152 @@
 #pragma once
 
-// Internal: the node handles of the associative containers
-// ([container.node]), which own one element that is in no container. `Node`
-// is the node of the container, with the element in its member `value`.
+// Internal: the nodes of the associative containers: where they come from
+// ([container.alloc.reqmts]), and the node handles ([container.node]), which
+// own one element that is in no container. `Node` is the node of the container,
+// with the element in its member `value` of an anonymous union.
 
+#include "iterator"
+#include "memory"
+#include "tuple"
 #include "utility"
 
 namespace std {
 
+// The memory of a node is the business of the allocator rebound to the node,
+// and the element in it is made and destroyed by `construct` and `destroy`.
+template<class Node, class Allocator>
+class __node_source {
+public:
+    using allocator = typename allocator_traits<Allocator>::template rebind_alloc<Node>;
+    using traits = allocator_traits<allocator>;
+    using value_type = typename Node::value_type;
+    allocator _alloc;
+
+    __node_source() : _alloc() {}
+    explicit __node_source(const allocator& a) noexcept : _alloc(a) {}
+    template<class... Args> Node* make(Args&&... args) {
+        Node* const made = std::to_address(traits::allocate(_alloc, 1));
+        ::new (static_cast<void*>(made)) Node;
+        try {
+            _fill(made, static_cast<Args&&>(args)...);
+        } catch (...) { _free(made); throw; }
+        return made;
+    }
+    void drop(Node* node) noexcept {
+        traits::destroy(_alloc, __builtin_addressof(node->value));
+        _free(node);
+    }
+
+    // The buckets of a hash table: `n` null pointers.
+    Node** make_buckets(size_t n) {
+        bucket_allocator a(_alloc);
+        Node** const made = std::to_address(allocator_traits<bucket_allocator>::allocate(a, n));
+        for (size_t i = 0; i < n; ++i) made[i] = nullptr;
+        return made;
+    }
+    void drop_buckets(Node** buckets, size_t n) noexcept {
+        bucket_allocator a(_alloc);
+        using pointer = typename allocator_traits<bucket_allocator>::pointer;
+        allocator_traits<bucket_allocator>::deallocate(a, pointer_traits<pointer>::pointer_to(*buckets), n);
+    }
+
+private:
+    using bucket_allocator = typename allocator_traits<Allocator>::template rebind_alloc<Node*>;
+    void _free(Node* node) noexcept {
+        if constexpr (is_pointer_v<typename traits::pointer>) traits::deallocate(_alloc, node, 1);
+        else traits::deallocate(_alloc, pointer_traits<typename traits::pointer>::pointer_to(*node), 1);
+    }
+    template<class... Args> void _fill(Node* node, Args&&... args) {
+        traits::construct(_alloc, __builtin_addressof(node->value), static_cast<Args&&>(args)...);
+    }
+    // `try_emplace` and `operator[]` make the two halves of the pair from
+    // arguments of their own; an allocator that constructs sees the tuples,
+    // but for the one of std::pmr, which needs none.
+    static constexpr bool _knows_halves = requires { typename allocator::__constructs_halves; };
+    template<class K, class... Args> requires (_knows_halves)
+    void _fill(Node* node, __mapped_in_place_t, K&& k, Args&&... args) {
+        _alloc.__construct_halves(__builtin_addressof(node->value), static_cast<K&&>(k), static_cast<Args&&>(args)...);
+    }
+    template<class K, class... Args> requires (!_knows_halves)
+    void _fill(Node* node, __mapped_in_place_t in_place, K&& k, Args&&... args) {
+        if constexpr (requires { _alloc.construct(__builtin_addressof(node->value), piecewise_construct,
+                                                  tuple<K&&>(static_cast<K&&>(k)), tuple<Args&&...>(static_cast<Args&&>(args)...)); })
+            _alloc.construct(__builtin_addressof(node->value), piecewise_construct,
+                             tuple<K&&>(static_cast<K&&>(k)), tuple<Args&&...>(static_cast<Args&&>(args)...));
+        else ::new (static_cast<void*>(__builtin_addressof(node->value))) value_type(in_place, static_cast<K&&>(k), static_cast<Args&&>(args)...);
+    }
+};
+
+// `std::allocator` is asked for nothing that `new` does not do: most containers have it, and need no traits.
+struct __plain_allocator_traits {
+    using propagate_on_container_copy_assignment = false_type;
+    using propagate_on_container_move_assignment = true_type;
+    using propagate_on_container_swap = false_type;
+    using is_always_equal = true_type;
+};
+template<class Node, class T>
+class __node_source<Node, std::allocator<T>> {
+    using value_type = typename Node::value_type;
+public:
+    using allocator = std::allocator<T>;
+    using traits = __plain_allocator_traits;
+    [[no_unique_address]] allocator _alloc;
+
+    __node_source() : _alloc() {}
+    explicit __node_source(const allocator&) noexcept : _alloc() {}
+    template<class... Args> Node* make(Args&&... args) {
+        Node* const made = new Node;
+        try {
+            ::new (static_cast<void*>(__builtin_addressof(made->value))) value_type(static_cast<Args&&>(args)...);
+        } catch (...) { delete made; throw; }
+        return made;
+    }
+    void drop(Node* node) noexcept {
+        node->value.~value_type();
+        delete node;
+    }
+    Node** make_buckets(size_t n) { return new Node*[n](); }
+    void drop_buckets(Node** buckets, size_t) noexcept { delete[] buckets; }
+};
+
+// The allocator is there as long as the element is.
 template<class Node, class Allocator>
 class __node_handle {
+    using _source = __node_source<Node, Allocator>;
     Node* node_ = nullptr;
+    union { _source source_; };
+
+    void _take(__node_handle& other) noexcept {
+        if (!other.node_) return;
+        ::new (static_cast<void*>(__builtin_addressof(source_))) _source(other.source_._alloc);
+        node_ = other.__release();
+    }
+    void _drop() noexcept {
+        if (!node_) return;
+        source_.drop(node_);
+        __release();
+    }
 public:
     using allocator_type = Allocator;
-    constexpr __node_handle() noexcept = default;
-    explicit __node_handle(Node* node) noexcept : node_(node) {}
-    __node_handle(__node_handle&& other) noexcept : node_(other.__release()) {}
+    constexpr __node_handle() noexcept {}
+    __node_handle(Node* node, const typename _source::allocator& a) noexcept : node_(node), source_(a) {}
+    __node_handle(__node_handle&& other) noexcept { _take(other); }
     __node_handle& operator=(__node_handle&& other) noexcept {
-        Node* const old = node_;
-        node_ = other.__release();
-        if (old != node_) delete old;
+        if (this != &other) { _drop(); _take(other); }
         return *this;
     }
-    ~__node_handle() { delete node_; }
+    ~__node_handle() { _drop(); }
 
     [[nodiscard]] bool empty() const noexcept { return node_ == nullptr; }
     explicit operator bool() const noexcept { return node_ != nullptr; }
-    allocator_type get_allocator() const { return allocator_type(); }
+    allocator_type get_allocator() const { return allocator_type(source_._alloc); }
 
     // For the containers.
     Node* __get() const noexcept { return node_; }
     Node* __release() noexcept {
         Node* const node = node_;
         node_ = nullptr;
+        source_.~_source();
         return node;
     }
 };
@@ -44,7 +158,7 @@ public:
     using key_type = Key;
     using mapped_type = T;
     constexpr __map_node_handle() noexcept = default;
-    explicit __map_node_handle(Node* node) noexcept : __node_handle<Node, Allocator>(node) {}
+    __map_node_handle(Node* node, const typename __node_source<Node, Allocator>::allocator& a) noexcept : __node_handle<Node, Allocator>(node, a) {}
     // The key of an element outside of a container may be changed.
     key_type& key() const { return const_cast<key_type&>(this->__get()->value.first); }
     mapped_type& mapped() const { return this->__get()->value.second; }
@@ -60,7 +174,7 @@ class __set_node_handle : public __node_handle<Node, Allocator> {
 public:
     using value_type = Value;
     constexpr __set_node_handle() noexcept = default;
-    explicit __set_node_handle(Node* node) noexcept : __node_handle<Node, Allocator>(node) {}
+    __set_node_handle(Node* node, const typename __node_source<Node, Allocator>::allocator& a) noexcept : __node_handle<Node, Allocator>(node, a) {}
     value_type& value() const { return const_cast<value_type&>(this->__get()->value); }
     void swap(__set_node_handle& other) noexcept {
         __set_node_handle t(static_cast<__set_node_handle&&>(other));
@@ -69,6 +183,10 @@ public:
     }
     friend void swap(__set_node_handle& a, __set_node_handle& b) noexcept { a.swap(b); }
 };
+
+// The parts of the elements of a range, for the deduction guides of the maps.
+template<class InputIt> using __iter_key_t = remove_const_t<typename iterator_traits<InputIt>::value_type::first_type>;
+template<class InputIt> using __iter_mapped_t = typename iterator_traits<InputIt>::value_type::second_type;
 
 // [container.insert.return]
 template<class Iterator, class NodeType>
