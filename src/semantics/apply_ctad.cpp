@@ -1668,6 +1668,7 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
     // (w16 review: `W(0)` in `W<double>` materialised `W<int>`, whose
     // static_assert and static initialisers then ran).
     if (names_injected_class(type_n, d, scope)) return nullptr;
+    const DecltypeAnswersKept one_question;   // the guides ask the same of the same arguments
 
     // After any deduction-guide path produces a deduced TemplateId,
     // the synthetic head NameRef may have lost the original
@@ -1781,8 +1782,10 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
     // 2) Constructor-derived implicit guides per
     //    [over.match.class.deduct]/1.7 — synthesise a guide from
     //    each non-template ctor and try to deduce against the call.
+    //    Its constraints are those of the class: `split_view(V, P)` is no guide for a `V` that is no view.
     if (NodePtr deduced = try_implicit_ctor_guide(st, scope, *d, args_holder, is_brace,
-                                                  /*init_list_phase_only=*/false, converting_only)) {
+                                                  /*init_list_phase_only=*/false, converting_only);
+        deduced && !(deduced->kind == NodeKind::TemplateId && template_constraints_fail(*d, *deduced->children[1], st, scope))) {
         rebind_head(deduced);
         return deduced;
     }
