@@ -445,6 +445,9 @@ void collect_member_decls(const Scope* cls, std::string_view name,
             // same rule lookup.cpp's walk_chain applies (#1727) and
             // the base walk below already obeys (#1192).
             if (d->ast_node && semantics::is_ctor_node(*d->ast_node)) continue;
+            // A destructor is filed there, too, and is named `~M` only.
+            if (d->ast_node && (d->ast_node->kind == NodeKind::DtorDef
+                                || d->ast_node->kind == NodeKind::DtorDecl)) continue;
             if (d->kind == DeclKind::Variable
                 || d->kind == DeclKind::Function) {
                 out.push_back(d);
@@ -485,6 +488,51 @@ const Declaration* class_member_decl(const Scope* cls,
 bool using_brings_member(const Scope* cls, std::string_view name) {
     return cls && cls->owning_decl && !cls->find_direct(name)
         && using_declaration_of_value(*cls->owning_decl, name) != nullptr;
+}
+
+// #3381 — `struct A : pick<true>::type`: what the base is, the instantiation tells. A
+// name in the body of a lambda that means nothing from `from` is a member of it, where
+// it is written as a value. (`T x;` can be one of its types.) A call `f(x)` can find
+// `f` by its arguments, if a namespace has one.
+void collect_members_of_unnamed_base(const Node& n, const Scope* cls, Scope* from, SymbolTable& st,
+                                     std::unordered_set<const Node*>& out) {
+    if (!cls || !cls->owning_decl || scope_inside_template(cls)
+        || !std::count(st.classes_with_unnamed_base.begin(), st.classes_with_unnamed_base.end(), cls->owning_decl)) return;
+    const auto means_nothing = [&](std::string_view name) {
+        LookupRequest req;
+        req.path = {name};
+        req.from_scope = from;
+        return lookup(st, req).candidates.empty();
+    };
+    const auto in_namespace = [&](std::string_view name) {
+        return std::any_of(st.all_decls().begin(), st.all_decls().end(), [&](const auto& d) {
+            return d && d->name == name && d->kind == DeclKind::Function
+                && (!d->owning_scope || !scope_pred::is_class(d->owning_scope)); });
+    };
+    const std::function<void(const Node&, bool)> visit = [&](const Node& at, bool in_value) {
+        std::size_t values = 0;     // the children from here on are values
+        switch (at.kind) {
+        case NodeKind::BinaryOp: case NodeKind::UnaryOp: case NodeKind::ReturnStmt: case NodeKind::ArgList:
+        case NodeKind::ExprStmt: case NodeKind::SubscriptExpr: case NodeKind::TernaryExpr: case NodeKind::CallExpr:
+        case NodeKind::IfStmt: case NodeKind::WhileStmt: case NodeKind::CommaExpr: case NodeKind::PostfixUnaryOp:
+        case NodeKind::InitList: case NodeKind::ForStmt: case NodeKind::DoStmt: case NodeKind::SwitchStmt: break;
+        case NodeKind::CastExpr: case NodeKind::NamedCast: case NodeKind::Capture: values = 1; break;
+        case NodeKind::VarDecl: case NodeKind::RangeForStmt: values = 2; break;
+        case NodeKind::ParenExpr: values = in_value ? 0 : 1; break;
+        default: values = at.children.size();
+        }
+        for (std::size_t i = 0; i < at.children.size(); ++i) {
+            const Node* const c = at.children[i].get();
+            if (!c) continue;
+            const bool with_arguments = at.kind == NodeKind::CallExpr && i == 0 && at.children.size() > 1
+                && at.children[1] && !at.children[1]->children.empty();
+            if ((i >= values || (at.kind == NodeKind::MemberAccess && i == 0)) && c->kind == NodeKind::NameRef
+                && !c->is_global_qualified && c->text.substr(0, 2) != "__" && means_nothing(c->text)
+                && !(with_arguments && in_namespace(c->text))) out.insert(c);
+            visit(*c, i >= values && !(at.kind == NodeKind::CallExpr && i == 0));   // `(T)(x)`
+        }
+    };
+    visit(n, false);
 }
 
 // Is the member function of `cls` around `from` a static one?
@@ -717,6 +765,8 @@ struct BodyRewriter {
     // ITSELF hides (`collect_body_shadowed_refs`): position- and
     // block-aware, so it is a set of NameRef NODES, not of names.
     const std::unordered_set<const Node*>* shadowed_refs = nullptr;
+    // `collect_members_of_unnamed_base`.
+    const std::unordered_set<const Node*>* of_unnamed_base = nullptr;
     SymbolTable* st = nullptr;
     const SymbolTable* definition = nullptr;
 
@@ -757,7 +807,8 @@ struct BodyRewriter {
             return false;
         }
         return class_member_decl(outer_class_scope, name, *st, definition)
-            || using_brings_member(outer_class_scope, name);
+            || using_brings_member(outer_class_scope, name)
+            || (of_unnamed_base && of_unnamed_base->count(&ref));
     }
 
     // Build the expression for "the outer object". For `[this]`
@@ -1194,8 +1245,19 @@ void collect_param_names(const Node& le,
 
 }  // namespace
 
+// `int&` for `R` with `using R = int&;`, or null.
+static const Node* reference_named_by_alias(const Node& type, const Scope* from, SymbolTable& st) {
+    const Node* const name = ast_helpers::peel_cv(&type);
+    if (!name || (name->kind != NodeKind::NameRef && name->kind != NodeKind::QualifiedName
+                  && name->kind != NodeKind::TemplateId)) return nullptr;
+    const Node* const meant = peel_type_alias_chain(name, st, from, st.instance_registry());
+    return meant && meant->kind == NodeKind::ReferenceType && !tree_has_dependent_name_ref(*meant) ? meant : nullptr;
+}
+
 // See bind_capture_types.h.
 NodePtr declared_by_decltype(const Node& type, const Declaration* entity, SymbolTable& st, bool calls) {
+    if (const Node* const meant = calls && entity && entity->owning_scope
+            ? reference_named_by_alias(type, entity->owning_scope, st) : nullptr) return deep_copy(*meant);
     if (type.kind != NodeKind::DecltypeExpr || type.children.size() != 1 || !type.children[0]
         || ast_helpers::is_decltype_auto(type) || !entity || !entity->owning_scope) return nullptr;
     const std::function<bool(const Node&)> only_names = [&](const Node& n) {
@@ -1826,15 +1888,6 @@ void expand_default_captures(Node& le, Node& classbody,
     // parameter, never to an enclosing local.
     collect_param_names(le, already);
 
-    // Names the body declares itself: they shadow a same-named member,
-    // so they never trigger the implicit this-capture below. They stay
-    // out of `already` on purpose — an ordinary capture of an outer
-    // local is still needed for uses that precede the local's own
-    // declaration (those references are the ones `raw` still holds;
-    // the hidden ones never reach it, #1976).
-    std::unordered_set<std::string_view> body_declared;
-    collect_decl_names(*body, body_declared, /*descend_lambdas=*/true);
-
     // [expr.prim.lambda.capture]/7: inside a non-static member function
     // a bare member name (or an implicit-this member call, or `this`
     // itself) odr-uses `this`, and a `[=]`/`[&]` lambda captures it —
@@ -1855,6 +1908,9 @@ void expand_default_captures(Node& le, Node& classbody,
     // itself is per-closure and must not be added twice.
     bool needs_this =
         !has_this_cap && find_capture_field(classbody, "__this") != nullptr;
+
+    std::unordered_set<const Node*> of_unnamed_base;
+    collect_members_of_unnamed_base(*body, user_class, enclosing, st, of_unnamed_base);
 
     std::vector<std::string_view> to_capture;
     std::unordered_set<std::string_view> seen;
@@ -1885,7 +1941,6 @@ void expand_default_captures(Node& le, Node& classbody,
         // The this-capture is a single yes/no for the whole lambda —
         // once it is settled the remaining non-locals prove nothing.
         if (has_this_cap || needs_this) continue;
-        if (body_declared.count(nm)) continue;
         // Not a local: a member of the enclosing class captures `this`.
         // A STATIC member does not — it needs no object — and routing
         // it through `__this` would deref a null field in a static
@@ -1894,6 +1949,8 @@ void expand_default_captures(Node& le, Node& classbody,
         if (mem ? !mem->is_static_member
                 : (using_brings_member(user_class, nm) || instance_may_bring_member(enclosing, nm, st))
                     && !in_static_member_function(enclosing, user_class)) needs_this = true;
+        if (std::any_of(of_unnamed_base.begin(), of_unnamed_base.end(), [name = nm](const Node* r) { return r->text == name; })
+            && !in_static_member_function(enclosing, user_class)) needs_this = true;
     }
     if (!needs_this && !has_this_cap && user_class
         && (body_uses_this(*body)
@@ -2468,7 +2525,9 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
         if (by_decltype) outer_t = by_decltype.get();
         note_captured_as(field, *outer_t, outer_d);
         if (outer_t->kind == NodeKind::ReferenceType
-            && !outer_t->children.empty() && outer_t->children[0]) {
+            && !outer_t->children.empty() && outer_t->children[0]
+            // The copy of a reference to a function refers to it, too.
+            && (cap.is_pack || outer_t->children[0]->kind != NodeKind::FunctionType)) {
             outer_t = outer_t->children[0].get();
         }
         // #3031 — the entity's type: a constexpr variable is const, so
@@ -2676,6 +2735,9 @@ void rewrite_closure_member_refs(const Scope* outer_class_scope,
         rw.leave_object_free = !qualify_statics;
         rw.this_field_decl = this_field_decl;
         rw.shadowed_refs = &shadowed_refs;
+        std::unordered_set<const Node*> of_unnamed_base;
+        collect_members_of_unnamed_base(*body, outer_class_scope, const_cast<Scope*>(site_scope), st, of_unnamed_base);
+        rw.of_unnamed_base = &of_unnamed_base;
         rw.st = &st;
         rw.definition = definition;
         rw.rewrite(body);
@@ -3086,6 +3148,13 @@ bool splice_placeholder_parallel(NodePtr& field_slot, const Node& outer) {
     return splice_placeholder_parallel(field_slot->children[0], *outer.children[0]);
 }
 
+// Is the type in the field of a capture, or what it refers to, `decltype(e)` or an
+// alias of a reference?
+bool field_type_stands_for_another(const Node& t, const Scope* from, SymbolTable& st) {
+    const Node& of = t.kind == NodeKind::ReferenceType && t.children.size() == 1 && t.children[0] ? *t.children[0] : t;
+    return of.kind == NodeKind::DecltypeExpr || reference_named_by_alias(of, from, st);
+}
+
 // Is the innermost type of both chains one name, dependent in `outer`?
 bool same_dependent_name(const Node& field, const Node& outer) {
     if (field.kind != outer.kind) return false;
@@ -3139,7 +3208,17 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
         const Node& cap_name = *cap.children[0];
         if (cap_name.kind != NodeKind::NameRef) continue;
         if (field.children.empty() || !field.children[0]) continue;
-        if (!type_carries_placeholder(*field.children[0])) {
+        // #3398 — `decltype(f(x)) r = y;`, `std::vector<int>::reference r = v[0];`:
+        // whether the entity is a reference is known now that names and calls are
+        // resolved.
+        const bool by_copy = !cap.is_pack;
+        const Node& held = *field.children[0];
+        const bool resolved_reference = by_copy && held.kind == NodeKind::ReferenceType     // `Id<int&>::type`
+            && !held.children.empty() && held.children[0] && held.children[0]->kind != NodeKind::FunctionType;
+        const bool stands_for = !type_carries_placeholder(*field.children[0])
+            && (resolved_reference
+                || field_type_stands_for_another(*field.children[0], enclosing, st));
+        if (!stands_for && !type_carries_placeholder(*field.children[0])) {
             continue;  // already bound by `bind_capture_types`
         }
         const Declaration* outer_d = nullptr;
@@ -3154,11 +3233,14 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
         // [expr.prim.lambda.capture]/10, same peel as
         // `bind_capture_types` (#395): a capture names the ENTITY, so
         // a captured reference contributes its REFERENT type.
-        const NodePtr by_decltype = declared_by_decltype(*outer_t, outer_d, st, false);
+        const NodePtr by_decltype = declared_by_decltype(*outer_t, outer_d, st, stands_for);
         if (by_decltype) outer_t = by_decltype.get();
+        else if (stands_for && outer_t->kind != NodeKind::ReferenceType) continue;
         note_captured_as(field, *outer_t, outer_d);
         if (outer_t->kind == NodeKind::ReferenceType
-            && !outer_t->children.empty() && outer_t->children[0]) {
+            && !outer_t->children.empty() && outer_t->children[0]
+            // The copy of a reference to a function refers to it, too.
+            && (cap.is_pack || outer_t->children[0]->kind != NodeKind::FunctionType)) {
             outer_t = outer_t->children[0].get();
         }
         // Still undeduced upstream — leave the anchor alone rather
@@ -3186,7 +3268,7 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
         // outer type no longer has: that node is the CAPTURE's, not
         // the entity's, so step past it before the parallel walk.
         NodePtr* target = &field.children[0];
-        if ((*target)->kind == NodeKind::ReferenceType
+        if ((*target)->kind == NodeKind::ReferenceType && !(stands_for && by_copy)
             && outer_t->kind != NodeKind::ReferenceType
             && !(*target)->children.empty() && (*target)->children[0]) {
             target = &(*target)->children[0];
@@ -3194,7 +3276,8 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
         // A template parameter `T` whose copy the closure's scope resolved to a class
         // template `::T`: it is put back each time, and that is no progress.
         const bool parameter_again = same_dependent_name(**target, *outer_t);
-        if (!splice_placeholder_parallel(*target, *outer_t)) continue;
+        if (stands_for) *target = deep_copy(*outer_t);
+        else if (!splice_placeholder_parallel(*target, *outer_t)) continue;
         // The copy has just left the scope it was written in — same
         // #917 pin `bind_capture_types` applies at its own splice.
         if (field.children[0]) {

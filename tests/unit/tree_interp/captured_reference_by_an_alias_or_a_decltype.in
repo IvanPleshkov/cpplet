@@ -1,0 +1,73 @@
+// #3398 — `decltype(f(x)) r = x;`, `using R = int&; R r = x;`: `r` is a reference, and a copy capture keeps the
+// value that it refers to, not the reference ([expr.prim.lambda.capture]/10).
+template <class T> struct Seq { using reference = T&; T a[2]; T& operator[](int i) { return a[i]; } };
+template <bool B, class T, class F> struct Either { using type = T; };
+template <class T, class F> struct Either<false, T, F> { using type = F; };
+
+int global = 3;
+int& left(int) { return global; }
+int&& right(int& x) { return static_cast<int&&>(x); }
+int value(int x) { return x; }
+template <class T> T& same(T& t) { return t; }
+struct S { int m = 1; int& r() { return m; } using R = int&; };
+using Ref = int&;
+struct Counted { static int copies; int v; Counted(int v) : v(v) {} Counted(const Counted& o) : v(o.v) { ++copies; } };
+int Counted::copies = 0;
+Counted& counted(Counted& c) { return c; }
+
+int a() { int v = 3; decltype(left(v)) r = v; auto f = [=] { return r; }; v = 8; return f(); }
+int b() { int v = 3; decltype(left(v)) r = v; auto f = [&] { return r; }; v = 8; return f(); }
+int c() { int v = 3; Ref r = v; auto f = [=] { return r; }; v = 8; return f(); }
+int d() { int v = 3; Ref r = v; auto f = [r]() mutable { return ++r; }; v = 8; return f() * 10 + v; }
+int e() { Seq<int> s{{3, 4}}; Seq<int>::reference r = s[0]; auto f = [=] { return r; }; s[0] = 8; return f(); }
+int g() { int x = 3; decltype(same(x)) r = x; auto f = [r]() mutable { r++; return r; }; int q = f(); return q * 10 + x; }
+int h() { int x = 3; decltype(right(x)) r = static_cast<int&&>(x); auto f = [=] { return r; }; x = 8; return f(); }
+int i() { int x = 3; decltype(value(x)) r = x; auto f = [=] { return r; }; x = 8; return f(); }
+int j() { S s; decltype(s.r()) r = s.m; auto f = [=] { return r; }; s.m = 8; return f(); }
+int k() { S s; S::R r = s.m; auto f = [=] { return r; }; s.m = 8; return f(); }
+int l() { Counted x(5); decltype(counted(x)) r = x; auto f = [=] { return r.v; }; x.v = 8; return f() * 10 + Counted::copies; }
+int m() { int x = 3; decltype((x)) r = x; auto f = [=] { return r; }; x = 8; return f(); }
+int n() { int x = 3; typename Either<true, int&, int>::type r = x; auto f = [=] { return r; }; x = 8; return f(); }
+template <class T> int o() { T x = 3; decltype(same(x)) r = x; auto f = [=] { return (int)r; }; x = 8; return f(); }
+template <class T> int p() { T x = 3; typename Seq<T>::reference r = x; auto f = [=] { return (int)r; }; x = 8; return f(); }
+template <class T> int t() { using R = typename Seq<T>::reference; T x = 3; R r = x; auto f = [r] { return (int)r; }; x = 8; return f(); }
+template <class T> int u(T& t) { auto a = [t] { return t(3); }; auto b = [=] { return t(3); }; auto c = [&] { return t(3); }; return a() + b() + c(); }
+int q() { int x = 3; decltype(left(x)) r = x; auto f = [=] { auto g = [=] { return r; }; return g(); }; x = 8; return f(); }
+int s() {
+    int x = 3;
+    decltype(left(x)) r = x;
+    auto f = [&] { r = 9; auto g = [=]() mutable { return ++r; }; return g(); };
+    int z = f();
+    return z * 10 + x;
+}
+
+int main() {
+    // 1. `decltype` of a call that returns a reference
+    if (a() != 3) return 50;
+    if (b() != 8) return 51;
+    if (g() != 43) return 52;
+    if (h() != 3) return 53;
+    if (i() != 3) return 54;
+    if (j() != 1) return 55;
+    if (l() != 51) return 56;
+    if (m() != 3) return 57;
+    // 2. an alias of a reference
+    if (c() != 3) return 58;
+    if (d() != 48) return 59;
+    if (e() != 3) return 60;
+    if (k() != 1) return 61;
+    if (n() != 3) return 62;
+    // 3. templates, a lambda in a lambda
+    if (o<int>() != 3 || o<char>() != 3) return 63;
+    if (p<int>() != 3 || p<short>() != 3) return 64;
+    if (t<int>() != 3 || t<short>() != 3) return 65;
+    if (q() != 3) return 66;
+    if (s() != 109) return 67;
+    // 4. the copy of a reference to a function refers to the function
+    int (&fn)(int) = value;
+    auto v = [fn] { return fn(4); };
+    auto w = [=] { return fn(4); };
+    if (v() + w() != 8) return 68;
+    if (u(value) != 9) return 69;
+    return 42;
+}

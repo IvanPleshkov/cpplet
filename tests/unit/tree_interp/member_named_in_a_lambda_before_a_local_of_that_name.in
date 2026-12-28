@@ -1,0 +1,49 @@
+// #1990 — `[&] { int r = m; { int m = 2; r += m; } return r; }`: the first `m` is the member, and the
+// lambda captures `this` for it, whatever the body declares later or in a block of its own.
+struct S {
+    int m = 40;
+    int g() { return 1; }
+    int a() { auto l = [&] { int r = m; { int m = 2; r += m; } return r; }; return l(); }
+    int b() { auto l = [=] { int r = m; int m = 2; return r + m; }; return l(); }
+    int c() { auto l = [this] { int r = m; { int m = 2; r += m; } return r; }; return l(); }
+    int d() { auto l = [&] { int r = m; auto k = [&](int m) { return m + r; }; return k(2); }; return l(); }
+    int e() { auto l = [&] { int r = 0; for (int m = 0; m < 2; ++m) r += m; return r + m + 1; }; return l(); }
+    int f() { auto l = [&] { int g = 1; return g + 41; }; return l(); }
+    int h() { auto l = [&] { int x = g(); { int g = 41; x += g; } return x; }; return l(); }
+    static int s() { auto l = [&] { int m = 42; return m; }; return l(); }
+    int i() { auto l = [&] { if (int m = 42) return m; return 0; }; return l(); }
+    int j() { auto l = [&] { int r = m; { enum { m = 2 }; r += m; } return r; }; return l(); }
+    int k() { auto l = [&] { auto q = [&] { int r = m; { int m = 2; r += m; } return r; }; return q(); }; return l(); }
+    int o() { auto l = [&] { auto q = [&] { int m = 42; return m; }; return q(); }; return l(); }
+    template <class T> int t() { auto l = [&] { T r = m; { T m = 2; r += m; } return r; }; return l(); }
+};
+
+template <class T> struct Q {
+    T m = 40;
+    int a() { auto l = [&] { T r = m; { T m = 2; r += m; } return r; }; return l(); }
+    int b() { auto l = [=] { T r = m; T m = 2; return r + m; }; return l(); }
+};
+
+int main() {
+    S s;
+    // 1. a local of a block, of the body itself, the parameter of an inner lambda, of a `for`
+    if (s.a() != 42) return 50;
+    if (s.b() != 42) return 51;
+    if (s.c() != 42) return 52;
+    if (s.d() != 42) return 53;
+    if (s.e() != 42) return 54;
+    // 2. a local named like a member function
+    if (s.f() != 42) return 55;
+    if (s.h() != 42) return 56;
+    // 3. the local alone
+    if (S::s() != 42) return 57;
+    if (s.i() != 42) return 58;
+    // 4. an enumerator; a lambda in a lambda
+    if (s.j() != 42) return 59;
+    if (s.k() != 42) return 60;
+    if (s.o() != 42) return 61;
+    // 5. templates
+    if (s.t<int>() != 42 || s.t<long long>() != 42) return 62;
+    if (Q<int>{}.a() != 42 || Q<short>{}.b() != 42) return 63;
+    return 42;
+}

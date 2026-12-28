@@ -1,0 +1,75 @@
+// #3381 — `struct A : pick<true>::type`: the instance tells what the base is. A lambda in a member function names
+// a member of it; `e.PB::m` names the base by an alias of the class.
+template <class T> struct Row { T m = 42; int f() { return m; } };
+template <bool B> struct Pick { using type = Row<short>; };
+struct X {
+    int m = 40;
+    int f() { return m; }
+    int g(int a) { return m + a; }
+    static int s;
+    enum { E = 7 };
+    using T = int;
+};
+int X::s = 1;
+struct Z { int q; };
+template <bool B, class T, class F> struct Either { using type = T; };
+template <class T, class F> struct Either<false, T, F> { using type = F; };
+
+struct A : Either<sizeof(int) == 4, X, Z>::type {
+    int n = 2;
+    int a() { return [this] { return m + n; }(); }
+    int b() { return [=] { return m + n; }(); }
+    int c() { return [&] { m = 40; return f() + n; }(); }
+    int d() { return [&] { return g(2); }(); }
+    int e() { return [&] { return this->g(n); }(); }
+    int h() { return [*this] { return m + n; }(); }
+    int i() { return [&] { return s + E + 34; }(); }
+    int j() { return [&] { return [&] { return m + n; }(); }(); }
+    int k() { return [&] { T x = 42; return x; }(); }
+    int l() { return [&] { int v[2] = {m, n}; return v[0] + v[1]; }(); }
+    int o() { return [&] { int r = 0; for (int i = 0; i < (m); ++i) r += (char)n; return r / 2 + int(n); }(); }
+    int p() { m = 40; return [&] { while (m < 42) ++m; switch (m) { case 42: return m; } return 0; }(); }
+    int q() { m = 42; return [x = m] { return x; }(); }
+    int r() { int m = 1; return [&] { return m + n; }(); }
+};
+
+struct P : Pick<true>::type {
+    using PB = Pick<true>::type;
+    int a() { return [=] { return m; }(); }
+    int b() { return [&] { return f(); }(); }
+    int c() { return [&] { return this->m; }(); }
+    int k() { return PB::m; }
+};
+struct Q : Row<short> { using PB = Row<short>; using PC = PB; int k() { return PB::m; } };
+struct V : X { using PB = X; int k() { return this->PB::m; } int q() { return PB::m; } int r() { V& a = *this; return a.PB::m; } };
+
+int main() {
+    // 1. in a lambda
+    A e;
+    if (e.a() != 42) return 50;
+    if (e.b() != 42) return 51;
+    if (e.c() != 42) return 52;
+    if (e.d() != 42) return 53;
+    if (e.e() != 42) return 54;
+    if (e.h() != 42) return 55;
+    if (e.i() != 42) return 56;
+    if (e.j() != 42) return 57;
+    if (e.k() != 42) return 58;
+    if (e.l() != 42) return 65;
+    if (e.o() != 42) return 66;
+    if (e.p() != 42) return 67;
+    if (e.q() != 42) return 68;
+    if (e.r() != 3) return 69;
+    P p;
+    if (p.a() != 42 || p.b() != 42 || p.c() != 42) return 59;
+    // 2. qualified by an alias of the class of the object
+    if (p.PB::m != 42 || p.PB::f() != 42 || p.k() != 42) return 60;
+    Q q;
+    if (q.PB::m != 42 || q.PB::f() != 42 || q.PC::m != 42 || q.k() != 42) return 61;
+    if (q.Row<short>::m != 42) return 62;
+    V v;
+    V* w = &v;
+    if (v.PB::m != 40 || w->PB::f() != 40) return 63;
+    if (v.k() != 40 || v.q() != 40 || v.r() != 40) return 64;
+    return 42;
+}

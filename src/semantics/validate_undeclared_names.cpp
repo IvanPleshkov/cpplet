@@ -69,6 +69,10 @@ struct Checker {
         req.lambda_template_stop = false;
         LookupResult res = lookup(st, req);
         if (res.found_any() || res.is_ambiguous) return true;
+        // #3381 — a base that the instances name later (`struct A : pick<true>::type`) can declare it.
+        const auto& waiting = st.classes_with_unnamed_base;
+        for (const Scope* s = waiting.empty() ? nullptr : from; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent)
+            if (s->kind == ScopeKind::Class && std::count(waiting.begin(), waiting.end(), s->owning_decl)) return true;
         // The closure of a lambda in a member initializer or a default argument has no such edge.
         for (const Scope* s = from; s; s = s->parent) {
             if (s->kind != ScopeKind::Class || s->lambda_enclosing || !s->owning_decl

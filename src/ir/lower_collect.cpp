@@ -3269,7 +3269,14 @@ Class* Lowerer::member_qualifier_class(Class* recv_cls,
         }
         bases.insert(bases.end(), b->bases.begin(), b->bases.end());
     }
-    return found;
+    if (found) return found;
+    // `e.Base::m` for the member `using Base = B;` of the class of `e`.
+    Scope* const own = recv_cls->ast_back ? st_.scope_for(recv_cls->ast_back) : nullptr;
+    if (!own) return nullptr;
+    Scope* const outer = std::exchange(current_scope_, own);
+    Class* const named = class_for_qualifier(qualifier);
+    current_scope_ = outer;
+    return named;
 }
 
 Class* Lowerer::out_of_line_owner_class(const Node& def,

@@ -1,0 +1,36 @@
+// #2495 — `struct W { ~W(); int run() { [this] { W tmp; … } } };`: `W` in the body names the class. The
+// destructor, filed under that name, made it a member function: `this->W tmp`.
+#include <new>
+struct W {
+    int v = 42;
+    ~W() {}
+    int run() { auto f = [this] { W tmp; return tmp.v + v - 42; }; return f(); }
+    int copy() { auto f = [*this] { W t = *this; const W* p = this; return t.v + p->v + v - 84; }; return f(); }
+    int call() {
+        alignas(W) unsigned char b[sizeof(W)];
+        auto f = [&] { W* p = new (b) W; int r = p->v; p->~W(); return r; };
+        return f();
+    }
+    int array() { auto f = [=] { W a[2]; return a[1].v; }; return f(); }
+    int size() { auto f = [&] { return (int)(sizeof(W) / sizeof(v)); }; return f(); }
+};
+
+template <class T> struct WT {
+    T v = 42;
+    ~WT() {}
+    int run() { auto f = [this] { WT tmp; WT<T> u; return tmp.v + u.v - v; }; return f(); }
+};
+
+int main() {
+    W w;
+    if (w.run() != 42) return 50;
+    if (w.copy() != 42) return 51;
+    if (w.call() != 42) return 52;
+    if (w.array() != 42) return 53;
+    if (w.size() != 1) return 54;
+    WT<int> x;
+    if (x.run() != 42) return 55;
+    WT<char> y;
+    if (y.run() != 42) return 56;
+    return 42;
+}

@@ -1101,7 +1101,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             && !peeled->children.empty() && peeled->children[0]) {
             peeled = peeled->children[0].get();
         }
-        NodePtr t = deep_copy(*peeled);
+        // The copy of a reference to a function refers to it, too.
+        NodePtr t = deep_copy(!by_ref && peeled->kind == NodeKind::FunctionType ? entity_type : *peeled);
         if (!by_ref || !t) return t;
         auto rt = std::make_unique<Node>();
         rt->kind = NodeKind::ReferenceType;
@@ -1393,6 +1394,15 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         else if (src_is_entity_type) note_captured_as(*vd, *src_type, src_decl_real);
         NodePtr* const held = !field_t || field_t->kind != NodeKind::ReferenceType ? &field_t
             : !field_t->children.empty() ? &field_t->children[0] : nullptr;
+        // #3398 — `typename Seq<T>::reference r = x;`: with the class `Seq<int>` it is known to be a
+        // reference, whose referent the closure copies (`resolve_capture_auto_types`).
+        const Node* const meant = src_is_entity_type && held && *held && src_decl_real
+            ? peel_type_alias_chain(held->get(), st, src_decl_real->owning_scope, st.instance_registry()) : nullptr;
+        if (meant && meant->kind == NodeKind::QualifiedName
+            && meant->children.back() && meant->children.back()->kind == NodeKind::NameRef
+            && std::any_of(meant->children.begin(), meant->children.end(),
+                           [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; }))
+            st.note_untyped_instance_capture();
         if (src_is_entity_type && src_automatic && held && *held
             && e.by_ref == (held != &field_t)
             && !((*held)->kind == NodeKind::QualifiedType
