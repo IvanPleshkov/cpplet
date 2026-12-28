@@ -6326,6 +6326,27 @@ bool using_members_from_template(SymbolTable& st, const Node& tgt,
     return !out.empty();
 }
 
+void visit(SymbolTable& st, const Node& node, Scope* current);
+
+// `using B<int>::it;` in a class, for a type `it` that `found`, the members of the template `B`, declare: it is
+// `using it = typename B<int>::it;` ([namespace.udecl]/1; `typename` is needed for a dependent `B<T>` only). The type of
+// the template is none of `B<int>`: `T*` for `int*`. Writes the declaration so, and registers it.
+bool declare_used_type(SymbolTable& st, const Node& node, const std::vector<Declaration*>& found, Scope* current) {
+    const Node& named = *node.children[0];
+    if (current->kind != ScopeKind::Class || named.kind != NodeKind::QualifiedName || named.children.size() < 2
+        || named.children.back()->kind != NodeKind::NameRef || found.empty()
+        || std::any_of(found.begin(), found.end(), [](const Declaration* d) {
+               return d->kind != DeclKind::Type || d->is_template || !inside_template_definition(d->owning_scope)
+                   || !d->owning_scope || d->owning_scope->kind != ScopeKind::Class || d == d->owning_scope->owning_decl;
+           })
+        || (inside_template_definition(current) && target_mentions_dependent(named, current))) return false;
+    Node& decl = const_cast<Node&>(node);
+    decl.kind = NodeKind::UsingAliasDecl;
+    decl.children.insert(decl.children.begin(), deep_copy(*named.children.back()));
+    visit(st, decl, current);
+    return true;
+}
+
 bool apply_using_directive(SymbolTable& st, const Node& node,
                            Scope* current) {
     // Both `UsingDirective` (`using namespace X;` and the namespace
@@ -6422,6 +6443,7 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
         && using_members_from_template(st, tgt, *class_tid, path,
                                              current, local_name,
                                              from_spec)) {
+        if (declare_used_type(st, node, from_spec, current)) return true;
         auto& sslot = current->by_name[local_name];
         for (Declaration* dd : from_spec) {
             bool dup = false;
@@ -6593,6 +6615,9 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
     // const_cast only drops the read-only view the lookup
     // returns). `using enum E;` is a separate flavour and is
     // handled by the `keyword_id == Enum` branch above.
+    std::vector<Declaration*> found;
+    for (const Declaration* const d : res.candidates) found.push_back(const_cast<Declaration*>(d));
+    if (declare_used_type(st, node, found, current)) return true;
     auto& slot = current->by_name[local_name];
     for (const Declaration* d : res.candidates) {
         Declaration* dd = const_cast<Declaration*>(d);

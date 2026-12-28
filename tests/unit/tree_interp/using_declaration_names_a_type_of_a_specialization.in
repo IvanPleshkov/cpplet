@@ -1,0 +1,62 @@
+// `using B<int>::it;` in a class declares the type of `B<int>` (`int*`), not the one of the template (`T*`).
+template<class T> struct B {
+    using it = T*;
+    typedef const T* cit;
+    struct Node { T v; int size() const { return sizeof(T); } };
+    enum class Kind : unsigned char { one = 1, two };
+    T v = 42;
+    it b() { return &v; }
+    cit c() const { return &v; }
+};
+template<class T> struct B<T*> { using it = long; it b() { return 8; } };
+template<class T> struct D : B<T> { using it = typename B<T>::it; using own = T; };
+
+struct P : B<int> {
+    using B<int>::it;
+    using B<int>::cit;
+    using B<int>::Node;
+    using B<int>::Kind;
+    using B<int>::b;
+    it mine() { return b(); }
+    cit mine_c() const { return c(); }
+    Node node{5};
+};
+struct Q : B<int> { using base = B<int>; using base::it; it mine() { return b(); } };
+struct R : B<char*> { using B<char*>::it; it mine() { return b(); } };
+struct S : D<short> { using D<short>::it; using D<short>::own; it mine() { return b(); } };
+struct Hidden : private B<int> { public: using B<int>::it; it mine() { return b(); } };
+template<class T> struct G : B<T> { using typename B<T>::it; it mine() { return this->b(); } };
+template<class T> struct H : B<int> { using B<int>::it; it mine() { return b(); } T t{}; };
+
+int main() {
+    P p;
+    P::it a = p.b();
+    if (*a != 42) return 50;
+    if (*p.mine() != 42 || *p.mine_c() != 42) return 51;
+    P::cit c = p.c();
+    if (*c != 42 || sizeof(*c) != sizeof(int)) return 52;
+    P::Node n{3};
+    if (n.v != 3 || n.size() != sizeof(int) || p.node.v != 5) return 53;
+    if (static_cast<int>(P::Kind::two) != 2 || sizeof(P::Kind) != 1) return 54;
+    Q q;
+    Q::it b = q.b();
+    auto m = q.mine();
+    if (*b != 42 || *m != 42) return 55;
+    R r;
+    R::it l = r.mine();
+    if (l != 8 || sizeof(R::it) != sizeof(long)) return 56;
+    S s;
+    S::it w = s.mine();
+    S::own o = 3;
+    if (*w != 42 || sizeof(*w) != sizeof(short) || sizeof(o) != sizeof(short)) return 57;
+    Hidden h;
+    Hidden::it i = h.mine();
+    if (*i != 42) return 58;
+    G<int> g;
+    G<int>::it j = g.mine();
+    if (*j != 42) return 59;
+    H<char> k;
+    H<char>::it e = k.mine();
+    if (*e != 42) return 60;
+    return 42;
+}
