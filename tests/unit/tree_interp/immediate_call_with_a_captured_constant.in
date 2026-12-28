@@ -1,0 +1,43 @@
+// #3281 — `[=] { return sq(k); }` with `constexpr int k = 3;` around it and a consteval `sq`: the value of `k`
+// is a constant in the lambda, too, and no use of it needs the capture.
+template <int N> struct I { static constexpr int v = N; };
+consteval int sq(int n) { return n * n; }
+constexpr int next(int n) { return n + 1; }
+template <class T> int of_template() { constexpr T k = 3; auto b = [=] { return (int)sq(k); }; return b(); }
+struct P { int x, y; constexpr int sum() const { return x + y; } };
+consteval int product(P p) { return p.x * p.y; }
+
+int main() {
+    constexpr int k = 3;
+    const int c = 4;
+    // 1. an immediate call
+    auto a = [=] { return sq(k); };
+    if (a() != 9) return 50;
+    auto b = [=] { return sq(c); };
+    if (b() != 16) return 51;
+    auto d = [k] { return sq(k) + k; };
+    if (d() != 12) return 52;
+    auto e = [&] { return sq(k + c); };
+    if (e() != 49) return 53;
+    // 2. in a lambda in a lambda, a generic one, a template; with an object of a class
+    auto f = [=] { auto h = [=] { return sq(k); }; return h(); };
+    if (f() != 9) return 54;
+    auto g = [=](auto v) { return sq(k) + v; };
+    if (g(1) != 10) return 55;
+    if (of_template<int>() != 9 || of_template<long long>() != 9) return 56;
+    constexpr P p{2, 5};
+    auto i = [=] { return product(p); };
+    if (i() != 10) return 57;
+    // 3. the other constant expressions
+    auto j = [=] { static_assert(k == 3); int arr[k]; return (int)(sizeof(arr) / sizeof(int)) + I<k>::v; };
+    if (j() != 6) return 58;
+    auto l = [&] { if constexpr (k == 3) return I<next(k)>::v; else return 0; };
+    if (l() != 4) return 59;
+    auto m = [&](int q) { switch (q) { case k: return 1; case c: return 2; } return 0; };
+    if (m(3) != 1 || m(4) != 2) return 60;
+    auto n = [&] { constexpr int z = k + c; return z + sq(k); };
+    if (n() != 16) return 61;
+    auto o = [&] { constexpr int z = p.sum(); return z + I<p.x>::v; };
+    if (o() != 9) return 62;
+    return 42;
+}

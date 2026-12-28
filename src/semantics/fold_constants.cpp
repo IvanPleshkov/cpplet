@@ -9685,6 +9685,25 @@ bool names_value_dependent_constant(const Node& n, int depth = 0) {
         return c && names_value_dependent_constant(*c, depth); });
 }
 
+// #3281 — `sq(k)` in a lambda with `[=]` for `constexpr int k = 3;` around it: a name whose
+// value alone is read is no odr-use ([basic.def.odr]/5), so `k` names the variable here,
+// not the member of the closure.
+bool bind_captured_constants(Node& n, SymbolTable& st) {
+    bool any = false;
+    const Declaration* const d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+    if (d && d->owning_scope && d->owning_scope->kind == ScopeKind::Class && d->owning_scope->lambda_enclosing) {
+        Node variable;
+        variable.kind = NodeKind::NameRef;
+        variable.resolved_decl = entity_behind_capture(st, *d, n.tu_order);
+        if (variable.resolved_decl && constant_var_initializer(variable)) {
+            n.resolved_decl = variable.resolved_decl;
+            any = true;
+        }
+    }
+    for (auto& c : n.children) any = (c && bind_captured_constants(*c, st)) || any;
+    return any;
+}
+
 bool enforce_consteval_calls_rec(Node& n, const SymbolTable& st,
                                  ir::Module& module,
                                  ir::ConstantEvaluator& backend, Diagnostics& diag,
@@ -9742,14 +9761,16 @@ bool enforce_consteval_calls_rec(Node& n, const SymbolTable& st,
         if (slot->kind == NodeKind::CallExpr
             && is_consteval_callee(*slot, module)) {
             std::string why;
+            const NodePtr copy = deep_copy(*slot);
+            const Node& call = bind_captured_constants(*copy, const_cast<SymbolTable&>(st)) ? *copy : *slot;
             if (auto folded =
-                    try_fold_via_backend(*slot, module, backend, diag, &why)) {
+                    try_fold_via_backend(call, module, backend, diag, &why)) {
                 slot = enum_typed_consteval_result(std::move(folded),
                                                    *slot, module);
                 changed = true;
                 continue;
             }
-            if (!why.empty() || !immediate_call_with_aggregate_args(*slot, module))
+            if (!why.empty() || !immediate_call_with_aggregate_args(call, module))
                 diag.error(loc_of_node(*slot),
                     "consteval function call could not be evaluated at"
                     " compile time");
