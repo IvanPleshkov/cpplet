@@ -8203,7 +8203,8 @@ NodePtr fold_concept_id_argument(const Node& arg, SymbolTable& st) {
     const Scope& from = *scope_of_locals_in(arg, at ? at : &st.root());
     if (!constraint_condition_verdict(arg, st, &from, value)
         && !(make_classes_named_in(arg, st) && constraint_condition_verdict(arg, st, &from, value))) {
-        if (holds_an_operand(arg)) note_argument_without_a_type();
+        // A concept-id alone is asked again where the request is filed; `C<T> && D<T>` has no name to file.
+        if (holds_an_operand(arg) || arg.kind != NodeKind::TemplateId) note_argument_without_a_type();
         return nullptr;
     }
     return make_bool_lit(value, arg);

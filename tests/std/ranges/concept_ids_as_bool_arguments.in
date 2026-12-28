@@ -1,0 +1,19 @@
+// `end_<view<P> && copyable<P>>(p)`: the argument is known only when the classes in it are made.
+#include <concepts>
+#include <ranges>
+#include <string_view>
+#include <vector>
+template <class R> concept simple = std::ranges::view<R>;
+template <bool Const, class S> constexpr int kind(S&) { return Const ? 2 : 1; }
+template <class P> constexpr int both(P& p) { return kind<simple<P> && std::copyable<P>>(p); }
+template <class P> constexpr int with_true(P& p) { return kind<std::ranges::range<P> && true>(p); }
+template <class P> constexpr int neither(P& p) { return kind<!simple<P> && std::ranges::enable_view<P>>(p); }
+int main() {
+    std::ranges::single_view<char> one('x');
+    std::vector<int> v;
+    std::string_view s;
+    if (both(one) != 2 || both(v) != 1 || both(s) != 2) return 50;
+    if (with_true(one) != 2 || with_true(v) != 2) return 51;
+    if (neither(one) != 1 || neither(v) != 1) return 52;
+    return 42;
+}
