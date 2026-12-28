@@ -1,0 +1,31 @@
+// #3394: the name of an overloaded function as a template argument is the function
+// of the parameter's type ([temp.arg.nontype]/3, [over.over]/1).
+int f(int) { return 50; }
+int f(char) { return 42; }
+int f(char, int) { return 7; }
+namespace n { int g(long) { return 1; } int g(short) { return 2; } using Fn = int(short); }
+struct S { static int s(int) { return 3; } static int s(char) { return 4; } int m(int) { return 5; } int m(char) { return 6; } };
+template <class T> int t(T) { return sizeof(T); }
+int t(int, int) { return 100; }
+
+template <int (*P)(char)> int h() { return P('a'); }
+template <int (*P)(char)> struct H { static int g() { return P('a'); } static int f(char) { return P('b') + 1; } };
+template <int (&P)(short)> struct R { static int g() { return P(1); } };
+template <n::Fn* P> int alias() { return P(1); }
+template <class A, class B> struct W { template <A (*P)(B)> static A g(B b) { return P(b); } };
+template <int (*P)(int), int (*Q)(char), int (*O)(char, int)> int three() { return P(1) + Q('a') + O('a', 1); }
+template <int (S::*P)(char)> int member() { return (S().*P)('a'); }
+template <int (*P)(char)> using Alias = H<P>;
+
+int main() {
+    if (h<f>() != 42 || h<&f>() != 42) return 50;
+    if (H<f>::g() != 42 || H<(&f)>::g() != 42) return 51;
+    if (H<S::s>::g() != 4 || h<&S::s>() != 4) return 52;
+    if (R<n::g>::g() != 2 || alias<n::g>() != 2 || alias<&n::g>() != 2) return 53;
+    if (W<int, int>::g<f>(1) != 50 || W<int, char>::g<f>('a') != 42) return 54;
+    if (three<f, f, f>() != 99 || three<S::s, f, &f>() != 52) return 55;
+    if (member<&S::m>() != 6) return 56;
+    if (h<t>() != 1) return 57;
+    if (Alias<f>::g() != 42 || H<H<f>::f>::g() != 43) return 58;
+    return 42;
+}

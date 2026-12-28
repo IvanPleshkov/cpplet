@@ -394,6 +394,10 @@ struct UnevaluatedPick {
 // is selected or a template argument is a pack or still dependent.
 semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, const Node& call,
                                                            Scope* scope);
+// Of the functions that `operand` (`f`, `&n::f`) names at `scope`, the one of the type `type`,
+// written at `type_scope`, points or refers to ([over.over]/1); a template when only that has it.
+const Declaration* function_of_type(SymbolTable& st, const Node& operand, const Node& type,
+                                    const Scope* type_scope, const Scope* scope);
 UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
                                       const Node& callee,
                                       Scope* scope,

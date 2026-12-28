@@ -1029,7 +1029,17 @@ NodePtr stamp_designating_argument(const Node& arg, const Node& type) {
         selected->children.push_back(deep_copy(*name));
         return selected;
     }
-    if (to->kind == NodeKind::ReferenceType) return wrap(NodeKind::ParenExpr, deep_copy(*name));
+    if (to->kind == NodeKind::ReferenceType) {
+        const auto* const same_name = of->kind == DeclKind::Function && of->owning_scope
+            ? of->owning_scope->find_direct(of->name) : nullptr;
+        if (!same_name || same_name->size() < 2) return wrap(NodeKind::ParenExpr, deep_copy(*name));
+        // `P(1)` calls the function that was chosen: `(*&f)(1)`, for `f(1)` would choose again.
+        NodePtr address = wrap(NodeKind::UnaryOp, deep_copy(*name));
+        address->punct_id = PunctuatorId::Amp;
+        NodePtr function = wrap(NodeKind::UnaryOp, std::move(address));
+        function->punct_id = PunctuatorId::Star;
+        return wrap(NodeKind::ParenExpr, std::move(function));
+    }
     const bool placeholder = (to->kind == NodeKind::BuiltinType && to->keyword_id == KeywordId::Auto)
         || to->kind == NodeKind::ConstrainedAutoType;
     if (!placeholder && to->kind != NodeKind::PointerType && to->kind != NodeKind::FunctionType) return nullptr;

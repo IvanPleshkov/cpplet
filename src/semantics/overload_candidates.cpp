@@ -4154,3 +4154,9 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
 }
 
 }  // namespace overload_internal
+
+const Declaration* function_of_type(SymbolTable& st, const Node& operand, const Node& type,
+                                    const Scope* type_scope, const Scope* scope) {
+    Node* const x = overload_internal::w73_over_over::function_name_operand(const_cast<Node&>(operand));
+    return x ? overload_internal::select_by_target_core(st, nullptr, nullptr, x, type, type_scope, scope, nullptr) : nullptr;
+}

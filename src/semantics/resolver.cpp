@@ -2271,6 +2271,35 @@ void pin_overload_in_template_argument(SymbolTable& st, const Node& call, Scope*
         name->resolved_decl = pick.decl;
 }
 
+// `h<f>()` for `template <int (*P)(char)> int h();`: of several functions the argument is
+// the one of the parameter's type ([over.over]/1). A lone function is pinned already.
+void pin_function_of_parameter_type(SymbolTable& st, Node& id, const Scope* here) {
+    if (id.children.size() != 2 || !id.children[0] || !id.children[1]) return;
+    const Node& head = *id.children[0];
+    const Declaration* of = head.resolved_decl;
+    if (!of && head.kind == NodeKind::QualifiedName) of = head.children.back()->resolved_decl;
+    if (!of || !of->template_decl_node) return;
+    for (std::size_t i = 0; i < id.children[1]->children.size(); ++i) {
+        Node* name = id.children[1]->children[i].get();
+        while (name && name->children.size() == 1
+               && (name->kind == NodeKind::ParenExpr
+                   || (name->kind == NodeKind::UnaryOp && name->punct_id == PunctuatorId::Amp)))
+            name = name->children[0].get();
+        if (!name) continue;
+        const Node& operand = *name;
+        if (name->kind == NodeKind::QualifiedName) name = name->children.back().get();
+        if (!name || name->kind != NodeKind::NameRef || name->resolved_decl
+            || tree_has_dependent_name_ref(operand)) continue;
+        const Node* const param = ast_helpers::template_param_for_argument(of->template_decl_node, i);
+        if (!param || param->kind != NodeKind::TemplateNonTypeParam || param->children.empty()
+            || !param->children[0] || param->children[0]->kind == NodeKind::MemberPointerType
+            || tree_has_dependent_name_ref(*param->children[0])) continue;
+        const Declaration* const f =
+            function_of_type(st, operand, *param->children[0], st.scope_for(of->template_decl_node), here);
+        if (f) name->resolved_decl = f;
+    }
+}
+
 // `TT<char>` for `template <template <class, int = 5> class TT>` is `TT<char, 5>`, whatever the
 // template behind it says ([temp.arg.template]/4, [temp.param]/14).
 void add_defaults_of_template_parameter(SymbolTable& st, Node& id, Scope* here) {
@@ -3238,7 +3267,10 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
     }
     if (node.kind == NodeKind::VarDecl) name_constants_in_initializer(st, node, here);
     if (node.kind == NodeKind::CallExpr) pin_overload_in_template_argument(st, node, here);
-    if (node.kind == NodeKind::TemplateId) add_defaults_of_template_parameter(st, node, here);
+    if (node.kind == NodeKind::TemplateId) {
+        pin_function_of_parameter_type(st, node, here);
+        add_defaults_of_template_parameter(st, node, here);
+    }
     // #2729 — [temp.dep.type]/10: `decltype(e)` with a type-dependent
     // `e` is a dependent type. No NameRef under it carries the flag
     // when `e` names a VARIABLE of dependent type (`decltype(u)` for
