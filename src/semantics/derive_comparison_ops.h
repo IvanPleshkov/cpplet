@@ -25,3 +25,8 @@ struct Node;
 // and our synth would create a sibling — which the picker resolves
 // like any normal overload set.
 void derive_comparison_ops(Node& root);
+
+// Did `derive_comparison_ops` write this definition, from a comparison that is
+// `= default`? Such a function is defined when it is used ([class.compare.default]/1),
+// and one that would be ill-formed is deleted.
+bool is_derived_comparison(const Node& fn);

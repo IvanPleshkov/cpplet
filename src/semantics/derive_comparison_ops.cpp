@@ -1381,10 +1381,12 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
     const auto is_written = [&](PunctuatorId op) {
         return std::find(written.begin(), written.end(), op) != written.end();
     };
+    // `a != b` is `!(a == b)` without a `!=` of the class. One that is made hides that of a base.
+    const bool makes_not_equal = !is_written(PunctuatorId::NotEqual) && bases.empty();
     std::vector<PunctuatorId> spaceship_ops;
     spaceship_ops.reserve(kOps.size());
     for (PunctuatorId op : kOps) {
-        if (is_written(op) || (op == PunctuatorId::NotEqual && is_written(PunctuatorId::Equal))) continue;
+        if (is_written(op) || (op == PunctuatorId::NotEqual && (!makes_not_equal || is_written(PunctuatorId::Equal)))) continue;
         if (spaceship_skips_equality
             && (op == PunctuatorId::Equal || op == PunctuatorId::NotEqual)) {
             continue;
@@ -1659,7 +1661,7 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
             PunctuatorId::NotEqual,
         };
         for (std::size_t i = 0; i < kEqOps.size(); ++i) {
-            if (i && is_written(kEqOps[i])) continue;
+            if (i && !makes_not_equal) continue;
             NodePtr synth = synth_comparison_def(src, kEqOps[i], fields,
                                                   friend_form,
                                                   /*via_user_spaceship=*/false,
@@ -1734,4 +1736,14 @@ void walk(Node& n, const Node* parent, bool in_template) {
 
 void derive_comparison_ops(Node& root) {
     walk(root, nullptr, false);
+}
+
+bool is_derived_comparison(const Node& fn) {
+    if (fn.kind != NodeKind::FuncDef || fn.children.size() < 3 || !fn.children[1] || !fn.children[2]) return false;
+    const Node& params = *fn.children[2];
+    if (fn.children[1]->kind != NodeKind::OperatorName || params.children.empty() || !params.children.back()) return false;
+    // The name that `build_synth_param_list` gives the right operand.
+    const Node& rhs = *params.children.back();
+    return rhs.children.size() > 1 && rhs.children[1] && rhs.children[1]->kind == NodeKind::NameRef
+        && rhs.children[1]->text == "__rhs";
 }

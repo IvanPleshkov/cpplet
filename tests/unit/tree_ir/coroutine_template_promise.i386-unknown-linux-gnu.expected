@@ -587,44 +587,6 @@
             (GlobalRef equivalent))))))
   (Function operator== constexpr
     (Returns (Bool))
-    (Param __lhs (Struct std::weak_ordering))
-    (Param __rhs (Struct std::weak_ordering))
-    (Body
-      (Block
-        (If
-          (BinaryOp Ne
-            (LValueToRValue
-              (FieldAccess std::weak_ordering.value
-                (VarRef __lhs)))
-            (LValueToRValue
-              (FieldAccess std::weak_ordering.value
-                (VarRef __rhs))))
-          (Block
-            (Return
-              (BoolConst false))))
-        (Return
-          (BoolConst true)))))
-  (Function operator!= constexpr
-    (Returns (Bool))
-    (Param __lhs (Struct std::weak_ordering))
-    (Param __rhs (Struct std::weak_ordering))
-    (Body
-      (Block
-        (If
-          (BinaryOp Ne
-            (LValueToRValue
-              (FieldAccess std::weak_ordering.value
-                (VarRef __lhs)))
-            (LValueToRValue
-              (FieldAccess std::weak_ordering.value
-                (VarRef __rhs))))
-          (Block
-            (Return
-              (BoolConst true))))
-        (Return
-          (BoolConst false)))))
-  (Function operator== constexpr
-    (Returns (Bool))
     (Param v (Struct std::weak_ordering))
     (Param  (Int int))
     (Body
@@ -831,44 +793,6 @@
         (Return
           (LValueToRValue
             (GlobalRef equivalent))))))
-  (Function operator== constexpr
-    (Returns (Bool))
-    (Param __lhs (Struct std::strong_ordering))
-    (Param __rhs (Struct std::strong_ordering))
-    (Body
-      (Block
-        (If
-          (BinaryOp Ne
-            (LValueToRValue
-              (FieldAccess std::strong_ordering.value
-                (VarRef __lhs)))
-            (LValueToRValue
-              (FieldAccess std::strong_ordering.value
-                (VarRef __rhs))))
-          (Block
-            (Return
-              (BoolConst false))))
-        (Return
-          (BoolConst true)))))
-  (Function operator!= constexpr
-    (Returns (Bool))
-    (Param __lhs (Struct std::strong_ordering))
-    (Param __rhs (Struct std::strong_ordering))
-    (Body
-      (Block
-        (If
-          (BinaryOp Ne
-            (LValueToRValue
-              (FieldAccess std::strong_ordering.value
-                (VarRef __lhs)))
-            (LValueToRValue
-              (FieldAccess std::strong_ordering.value
-                (VarRef __rhs))))
-          (Block
-            (Return
-              (BoolConst true))))
-        (Return
-          (BoolConst false)))))
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct std::strong_ordering))

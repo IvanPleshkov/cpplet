@@ -287,6 +287,7 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/semantics/constraint.cpp
              src/semantics/declaration.cpp
              src/semantics/deduce*.cpp
+             src/semantics/derive_comparison_ops.cpp
              src/semantics/fold_constants.cpp
              src/semantics/fold_variable_templates.cpp
              src/semantics/instantiate*.cpp

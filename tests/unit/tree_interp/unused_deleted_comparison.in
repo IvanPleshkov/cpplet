@@ -1,0 +1,18 @@
+// A defaulted comparison that would be ill-formed is deleted, and no error while nothing uses it
+// ([class.compare.default]/1). It was one in a class that is not a template.
+#include <compare>
+struct J {};
+struct X : J { friend bool operator==(const X&, const X&) = default; };
+struct Y { J j; int k = 1; bool operator==(const Y&) const = default; };
+struct Z { J j; int k = 1; auto operator<=>(const Z&) const = default; };
+struct Good { int k = 1; auto operator<=>(const Good&) const = default; };
+template <class T> concept Comparable = requires(const T& a) { a == a; };
+static_assert(Comparable<Good>);
+int main() {
+    X x; Y y; Z z; Good g, h;
+    (void)x;
+    h.k = 2;
+    if (y.k != 1 || z.k != 1) return 50;
+    if (!(g < h) || g == h || !(g != h)) return 51;
+    return 42;
+}

@@ -5,6 +5,7 @@
 #include "semantics/aggregate.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/canonical_name.h"
+#include "semantics/derive_comparison_ops.h"
 #include "semantics/fold_constants.h"
 #include "semantics/intrinsics.h"
 #include "semantics/instantiate.h"
@@ -10855,7 +10856,7 @@ bool is_defined_on_use(const Function* f) {
         && f->ast_back == f->owning_class->ast_back) {
         return true;                       // synthesised (implicit dtor)
     }
-    return f->ast_back && f->ast_back->is_defaulted;
+    return f->ast_back && (f->ast_back->is_defaulted || is_derived_comparison(*f->ast_back));
 }
 
 bool is_closure_class(const Class* c) {

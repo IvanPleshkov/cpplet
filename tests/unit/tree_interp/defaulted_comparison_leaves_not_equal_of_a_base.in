@@ -1,0 +1,36 @@
+// A class that defaults `<=>` or `==` declares no `!=`: `x != y` is `!(x == y)`, and a `!=` of a base
+// is still found. The one made here hid it, and `x != j` compared two objects as numbers.
+#include <compare>
+int asked = 0;
+struct F { int k = 0; bool operator==(const F& o) const { return k == o.k; } std::strong_ordering operator<=>(const F& o) const { return k <=> o.k; } };
+struct J {
+    F f;
+    bool operator==(const J& o) const { return f == o.f; }
+    std::strong_ordering operator<=>(const J& o) const { return f <=> o.f; }
+    bool operator!=(const J&) const { ++asked; return true; }
+};
+struct X : J { F g; auto operator<=>(const X&) const = default; };
+struct E : J { F g; bool operator==(const E&) const = default; };
+struct B { int b = 0; auto operator<=>(const B&) const = default; };
+struct D : B { int d = 0; auto operator<=>(const D&) const = default; };
+struct Fr : B { int d = 0; friend bool operator==(const Fr&, const Fr&) = default; };
+template <class T> struct Tm : T { int d = 0; auto operator<=>(const Tm&) const = default; };
+template <class T> bool differ(const T& a, const T& b) { return a != b; }
+template <class T> concept Has = requires(const T& a) { { a != a }; };
+static_assert(Has<D> && Has<Fr> && Has<Tm<B>>);
+int main() {
+    const X x; const J j; const E e;
+    if (!(x != j) || asked != 1) return 50;
+    if (!(j != x) || asked != 2) return 51;
+    if (!(e != j) || asked != 3) return 52;
+    D p, q; q.d = 1;
+    if (p != p || !(p != q) || !differ(p, q) || differ(p, p)) return 53;
+    q.d = 0; q.b = 2;
+    if (!(p != q)) return 54;
+    Fr r, s; s.d = 1;
+    if (r != r || !(r != s) || !differ(r, s)) return 55;
+    Tm<B> t, u; u.b = 1;
+    if (t != t || !(t != u) || !differ(t, u)) return 56;
+    if (asked != 3) return 57;
+    return 42;
+}
