@@ -6240,33 +6240,41 @@ void Lowerer::complete_synthesized_ctor_calls() {
 }
 
 namespace {
-// [class.temporary]/6 with [class.base.init]/11: may the default member
-// initializer of a member of type `t` bind a temporary that lives until the
-// constructor exits? An aggregate with a reference or a list in it.
-bool may_extend_until_exit(TypePtr t) {
+// Does the default member initializer of a member of type `t` call a constructor
+// (a class that is no aggregate), or may it bind a temporary that lives until the
+// constructor of the object exits ([class.temporary]/6 with [class.base.init]/11:
+// an aggregate with a reference or a list in it)?
+bool initializer_needs_a_constructor(TypePtr t) {
     while (t && t->kind == TypeKind::Array) t = t->array.elem;
-    return t && t->kind == TypeKind::Struct && t->class_def && t->class_def->is_aggregate()
-        && type_may_hold_binding(t);
+    return t && t->kind == TypeKind::Struct && t->class_def
+        && (!t->class_def->is_aggregate() || type_may_hold_binding(t));
 }
 
-// Does the initializer run code: a call, `new`, `throw`, a store? One that a
-// clause of a mem-initializer replaces must not run then ([dcl.init.aggr]/5),
-// so it belongs to a constructor, never to the storage build.
-bool initializer_runs_code(const Node& n) {
+// Does it matter when the initializer runs: does it call, store, throw, or read
+// what a constructor may have written — a member (#1318), a variable? Such a one
+// belongs to a constructor, at its place in the order ([class.base.init]/13), never
+// to the storage build; and one that a clause of a mem-initializer replaces must
+// not run at all ([dcl.init.aggr]/5). `constant`: a variable that never changes.
+template <class Constant>
+bool initializer_has_a_place(const Node& n, const Constant& constant) {
     switch (n.kind) {
         case NodeKind::CallExpr: case NodeKind::NewExpr: case NodeKind::DeleteExpr:
-        case NodeKind::ThrowExpr: case NodeKind::PostfixUnaryOp:
+        case NodeKind::ThrowExpr: case NodeKind::PostfixUnaryOp: case NodeKind::ThisExpr:
             return true;
         case NodeKind::UnaryOp:
             if (n.punct_id == PunctuatorId::PlusPlus || n.punct_id == PunctuatorId::MinusMinus) return true;
             break;
         case NodeKind::LambdaExpr:
             return false;
+        case NodeKind::NameRef: case NodeKind::QualifiedName:
+            if (const Declaration* d = n.resolved_decl)
+                return d->kind == DeclKind::Variable && !constant(*d);
+            break;
         default:
             break;
     }
     for (const auto& c : n.children)
-        if (c && initializer_runs_code(*c)) return true;
+        if (c && initializer_has_a_place(*c, constant)) return true;
     return false;
 }
 }  // namespace
@@ -7352,8 +7360,10 @@ void Lowerer::synthesize_implicit_constructors() {
                     body->children.push_back(std::move(ni));
                     stamp_inits_slot(*body, i);
                     any_nsdmi = true;
-                    nsdmi_keeps = nsdmi_keeps || may_extend_until_exit(c->fields[i].type)
-                        || initializer_runs_code(*c->field_init_ast[i]);
+                    nsdmi_keeps = nsdmi_keeps || initializer_needs_a_constructor(c->fields[i].type)
+                        || initializer_has_a_place(*c->field_init_ast[i], [&](const Declaration& d) {
+                               return decl_usable_in_constant_expr(d);
+                           });
                     continue;
                 }
                 TypePtr ft = c->fields[i].type;

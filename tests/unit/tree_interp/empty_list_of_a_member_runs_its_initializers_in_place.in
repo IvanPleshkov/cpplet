@@ -1,0 +1,29 @@
+// `: in{}` and `: in{3}` of a member whose default member initializers read a sibling or name `this`: they run
+// on the member itself, in their order (#1318). `in{3}` read `a` before it had its value.
+int calls = 0; int next() { return ++calls; }
+struct In { int a = 2; int b = a * 2; const In* self = this; bool ok(int n = 4) const { return b == n && self == this; } };
+struct Two { int a; int b = a + 1; };
+struct Call { int n = next(); int m = n; };
+union U1 { In in; int z; U1() : in() {} U1(int) : in{} {} U1(char) : in{3} {} ~U1() {} };
+union U2 { Two t; int z; U2() : t() {} U2(int) : t{} {} U2(char) : t{5} {} };
+struct A1 { union { In in; int z; }; A1() : in() {} A1(int) : in{} {} A1(char) : in{3} {} };
+struct S1 { int k = 1; In in; S1() : in() {} S1(int) : in{} {} S1(char) : in{3} {} S1(long) {} };
+struct Arr { In in[2]; Arr() : in() {} Arr(int) : in{} {} Arr(char) : in{{}, {3}} {} };
+union D { In in = {}; int z; }; union D2 { In in{}; int z; };
+struct B : In { int k = b; B() {} B(int) : In() {} B(char) : In{} {} };
+union C1 { Call c; int z; C1() : c() {} C1(int) : c{} {} };
+int main() {
+    U1 a, b(1), c('c'); if (!a.in.ok() || !b.in.ok() || !c.in.ok(6)) return 50;
+    U2 d, e(1), f('c'); if (d.t.b != 1 || e.t.b != 1 || f.t.b != 6) return 51;
+    A1 g, h(1), i('c'); if (!g.in.ok() || !h.in.ok() || !i.in.ok(6)) return 52;
+    S1 j, k(1), l('c'), m(1l); if (!j.in.ok() || !k.in.ok() || !l.in.ok(6) || !m.in.ok()) return 53;
+    Arr q, r(1), s('c'); if (!q.in[1].ok() || !r.in[0].ok() || !s.in[0].ok() || !s.in[1].ok(6)) return 54;
+    D t{}; D2 u{}; if (t.in.b != 4 || u.in.b != 4) return 55;
+    D* w = new D{}; if (!w->in.ok()) return 56; delete w;
+    B x, y(1), z('c'); if (x.k != 4 || y.k != 4 || z.k != 4) return 57;
+    C1 aa, bb(1); if (aa.c.m != 1 || bb.c.m != 2 || calls != 2) return 58;
+    In l1{}, l2 = {}, l3 = In{}, l4{3}, l5; if (!l1.ok() || !l2.ok() || !l3.ok() || !l4.ok(6) || !l5.ok()) return 59;
+    In* np = new In{}; In* nq = new In[2]{}; In* nr = new In; if (!np->ok() || !nq[1].ok() || !nr->ok()) return 60;
+    delete np; delete[] nq; delete nr;
+    return 42;
+}

@@ -1,0 +1,123 @@
+// The default member initializers of a base class run in its constructor (#1318): one that reads a member
+// sees it, and none runs before the constructor of a base that is written first.
+
+namespace p0 {
+struct B1 { int a_ = 3; int c_ = a_ + 1; };
+struct D1 : B1 { int b_; D1(int b) : b_(b) {} };
+int run() { B1 b; if (b.c_ != 4) return 60; D1 d(1); if (d.c_ != 4) return 50 + d.c_; return 42; }
+}
+
+namespace p1 {
+// order: the initializer of the second base reads what the first base's constructor wrote
+int g = 1;
+struct A { A() { g = 5; } };
+struct B { int x = g; };
+struct D : A, B { D() {} };
+struct D2 : A, B { int y = x + 1; D2(int) {} };
+struct D3 : A, B { };
+int run() { D d; if (d.x != 5) return 50; g = 1; D2 e(1); if (e.x != 5) return 51; if (e.y != 6) return 52;
+  g = 1; D3 f; if (f.x != 5) return 53; g = 1; D3 h{}; if (h.x != 5) return 54; return 42; }
+}
+
+namespace p2 {
+int cnt = 0; int nxt() { return ++cnt; }
+struct B { int a; int c = nxt(); int d = 1 + c; };
+struct D : B { D() : B{10} {} D(int) : B() {} D(char) { a = 1; } };
+struct E { int a = 1; int b = a + ++cnt; };
+struct F : E { F() : E{7} {} F(int) : E{} {} F(char) : E() {} F(long) {} };
+int run() { D d; if (cnt != 1) return 50; if (d.d != 2) return 51;
+  cnt = 0; D d1(1); if (cnt != 1 || d1.d != 2) return 52;
+  cnt = 0; D d2('a'); if (cnt != 1) return 53;
+  cnt = 0; F f; if (cnt != 1 || f.b != 8) return 54;
+  cnt = 0; F f1(1); if (cnt != 1 || f1.b != 2) return 55;
+  cnt = 0; F f2('a'); if (cnt != 1 || f2.b != 2) return 56;
+  cnt = 0; F f3(1L); if (cnt != 1 || f3.b != 2) return 57;
+  return 42; }
+}
+
+namespace p3 {
+struct A { int n; int m = n; A(int x) : n(x) {} };          // sibling set by the constructor
+struct B : A { int k = m * 2; B(int v) : A(v) {} };
+struct C { int p = 2; int q = p * 3; };
+struct C2 : C { int r = q + 1; };
+struct C3 : C2 { int s; C3(int v) : s(v) {} };
+struct V { int p = 2; int q = p * 3; };
+struct V1 : virtual V { int z; V1(int v) : z(v) {} };
+struct V2 : V1 { V2() : V1(3) {} };
+struct M { C c; int t; M(int v) : t(v) {} };
+struct N { C c[2]; int t; N(int v) : t(v) {} };
+struct U : N { int w; U(int v) : N(v), w(c[1].q) {} };
+int run() { B b(5); if (b.k != 10) return 50; C3 c(1); if (c.q != 6 || c.r != 7) return 51;
+  V1 v(1); if (v.q != 6) return 52; V2 w; if (w.q != 6) return 53; M m(1); if (m.c.q != 6) return 54; N n(1); if (n.c[1].q != 6) return 55;
+  U u(1); if (u.w != 6) return 56; C3* h = new C3(2); if (h->r != 7) return 57; delete h; C3 arr[2] = {1, 2}; if (arr[1].r != 7) return 58; return 42; }
+}
+
+namespace p4 {
+template<class T> struct B { T a = 3; T b = a * 2; T* p = &b; B* self = this; };
+template<class T> struct D : B<T> { T c; constexpr D(T v) : c(v) {} };
+struct E : B<int> { using B<int>::B; E(int) {} };
+constexpr int f() { D<int> d(1); return d.b; }
+static_assert(f() == 6);
+int run() { D<int> d(1); if (d.b != 6) return 50; if (*d.p != 6) return 51; if (d.self != &d) return 52; E e(1); if (e.b != 6 || e.p != &e.b) return 53;
+  D<int> k = d; if (k.b != 6 || k.p != &d.b) return 54; B<int> x{1}; if (x.b != 2) return 55; B<int> y{}; if (y.b != 6) return 56; B<int>* z = new B<int>; if (z->b != 6) return 57;
+  static D<int> s(4); if (s.b != 6) return 58; return 42; }
+}
+
+namespace p5 {
+struct S { int len = 4; int cap = len > 3 ? 8 : 4; const char* p = nullptr; bool e = !p; int arr[2] = {len, cap}; };
+struct T : S { explicit T(int n) { len = n; } };
+struct W : S { int z = cap; W() = default; W(int) {} };
+struct X : W { using W::W; };
+int run() { T t(9); if (t.cap != 8 || !t.e || t.arr[1] != 8 || t.arr[0] != 4) return 50; W w; if (w.z != 8) return 51; W w2(1); if (w2.z != 8) return 52; X x(1); if (x.cap != 8) return 53; X y; if (y.z != 8) return 54;
+  auto l = [t = T(3)] { return t.cap; }; if (l() != 8) return 55; return 42; }
+}
+
+namespace p6 {
+int g = 1;
+struct A { A() { g = 5; } };
+struct T { int v; T(int a) { v = a + g; } T() { v = g; } };
+struct B { T t = 5; };
+struct B2 { T t{}; T u; };
+struct B3 { T t[2] = {1, 2}; };
+struct D : A, B { D() {} };
+struct D2 : A, B2 { };
+struct D3 : A, B3 { D3(int) {} };
+struct Ag { int p, q; }; struct B4 { Ag a = {g, 2}; int k = g == 5 ? 7 : 8; }; struct D4 : A, B4 { D4() {} };
+struct C { int h = 1; C() { h = 9; } }; struct C2 : C { int z = h; int y = z = 3; }; struct C3 : C2 { C3(int) {} };
+int run() { D d; if (d.t.v != 10) return 50; g = 1; D2 e; if (e.t.v != 5 || e.u.v != 5) return 51;
+  g = 1; D3 f(1); if (f.t[0].v != 6 || f.t[1].v != 7) return 52; g = 1; D4 h; if (h.a.p != 5 || h.k != 7) return 53;
+  C3 c(1); if (c.z != 3 || c.y != 3) return 54; C2 c2; if (c2.y != 3) return 55; return 42; }
+}
+
+namespace p7 {
+int cnt = 0;
+struct E { int a = 1; int b = a + ++cnt; };
+struct F : E { F() : E{7} {} F(int) : E{} {} F(char) : E() {} F(long) {} };
+int run() { 
+  cnt = 0; F f; if (cnt != 1 || f.b != 8) return 54;
+  cnt = 0; F f1(1); if (cnt != 1 || f1.b != 2) return 55;
+  cnt = 0; F f2('a'); if (cnt != 1 || f2.b != 2) return 56;
+  cnt = 0; F f3(1L); if (cnt != 1 || f3.b != 2) return 57;
+  return 42; }
+}
+
+namespace p8 {
+int cnt = 0; int nxt() { return ++cnt; }
+struct B { int a; int c = nxt(); int d = a + c; };
+struct D : B { D() : B{10} {} D(int) : B() {} D(char) {} };
+int run() { D d; if (cnt != 1) return 50; if (d.d != 11) return 51;
+  cnt = 0; D d1(1); if (cnt != 1 || d1.d != 1) return 52; return 42; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    if (p7::run() != 42) return 57;
+    if (p8::run() != 42) return 58;
+    return 42;
+}

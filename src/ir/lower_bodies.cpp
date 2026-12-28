@@ -1992,7 +1992,9 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         if (args_n.kind == NodeKind::InitList && !storage_applies_initializer(cls, fi) && member_leaf
             && member_leaf->kind == TypeKind::Struct && member_leaf->class_def
             && member_leaf->class_def->is_aggregate()
-            && !lone_element_is_object_of(args_n, field_type)) {   // `v{A{}}` copies or elides
+            && !lone_element_is_object_of(args_n, field_type)   // `v{A{}}` copies or elides
+            // `m{}` runs the default constructor on the member itself (below), as `m()` does.
+            && !(args_n.children.empty() && field_cls && empty_list_runs_ctor(field_cls))) {
             FullExprFrame tried(*this, FrameKind::Speculative);
             IrNodePtr value = default_member_initializer_value(cls, fi, args_n);
             if (value && value->kind != IrKind::Placeholder) {
