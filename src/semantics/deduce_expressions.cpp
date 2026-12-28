@@ -2053,7 +2053,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                    && callee_bare->children.size() == 1) {
                 callee_bare = callee_bare->children[0].get();
             }
-            if (callee_bare && callee_bare->kind == NodeKind::BinaryOp
+            if (callee_bare && callee_bare->kind == NodeKind::BinaryOp && !callee_bare->resolved_decl
                 && (callee_bare->punct_id == PunctuatorId::DotStar
                     || callee_bare->punct_id == PunctuatorId::ArrowStar)
                 && callee_bare->children.size() == 2

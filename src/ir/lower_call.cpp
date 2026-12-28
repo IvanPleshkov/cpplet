@@ -4184,7 +4184,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                && pm_callee->children[0]) {
             pm_callee = pm_callee->children[0].get();
         }
-        if (pm_callee->kind == NodeKind::BinaryOp
+        // An overloaded `->*` yields what is called.
+        if (pm_callee->kind == NodeKind::BinaryOp && !pm_callee->resolved_decl
             && pm_callee->children.size() >= 2
             && (pm_callee->punct_id == PunctuatorId::DotStar
                  || pm_callee->punct_id == PunctuatorId::ArrowStar)) {
@@ -8359,7 +8360,7 @@ const Node* Lowerer::indirect_callee_function_type(const Node& callee_expr) {
     }
     NodePtr owner;
     const Node* t = nullptr;
-    if (e->kind == NodeKind::BinaryOp && e->children.size() >= 2
+    if (e->kind == NodeKind::BinaryOp && !e->resolved_decl && e->children.size() >= 2
         && e->children[1]
         && (e->punct_id == PunctuatorId::DotStar
             || e->punct_id == PunctuatorId::ArrowStar)) {

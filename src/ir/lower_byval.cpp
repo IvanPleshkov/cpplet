@@ -2915,7 +2915,7 @@ Lowerer::RefConst Lowerer::source_constness(const Node& e) {
             break;
         }
         case NodeKind::BinaryOp: {   // `h.*pm`, `p->*pm`
-            if (e.children.size() != 2 || !e.children[0]) break;
+            if (e.children.size() != 2 || !e.children[0] || e.resolved_decl) break;
             if (e.punct_id == PunctuatorId::DotStar) return source_constness(*e.children[0]);
             if (e.punct_id == PunctuatorId::ArrowStar) return pointee(*e.children[0]);
             break;

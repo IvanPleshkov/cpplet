@@ -4100,7 +4100,7 @@ bool expression_proven_throwing(const Node& e, SymbolTable& st, const Scope* sco
         // A pointer or a reference to a function that promises nothing.
         if (callee.kind == NodeKind::TemplateId || callee_is_object(st, callee, scope)) {
             const InstanceRegistry* const registry = st.instance_registry();
-            const bool member = callee.kind == NodeKind::BinaryOp && callee.children.size() == 2 && callee.children[1]
+            const bool member = callee.kind == NodeKind::BinaryOp && !callee.resolved_decl && callee.children.size() == 2 && callee.children[1]
                 && (callee.punct_id == PunctuatorId::DotStar || callee.punct_id == PunctuatorId::ArrowStar);
             const NodePtr type = infer_operand_type(member ? *callee.children[1] : callee, st, scope, registry);
             if (type && !member && callee.kind != NodeKind::TemplateId

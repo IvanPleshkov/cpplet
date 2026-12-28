@@ -6084,7 +6084,7 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
                 }
             }
         }
-    } else if (callee.kind == NodeKind::BinaryOp
+    } else if (callee.kind == NodeKind::BinaryOp && !callee.resolved_decl
                && (callee.punct_id == PunctuatorId::DotStar
                    || callee.punct_id == PunctuatorId::ArrowStar)
                && callee.children.size() == 2 && callee.children[1]) {

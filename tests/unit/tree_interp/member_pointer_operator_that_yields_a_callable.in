@@ -1,0 +1,32 @@
+// #2223: (p->*&S::get)() with an overloaded ->* calls what that operator returns.
+
+// 50: function objects, overloads
+namespace a {
+struct S { int n = 42; int get() { return n; } int add(int x) { return n + x; } };
+struct F { S* s; int (S::*m)(); int operator()() { return (s->*m)() + 1; } }; struct G { S* s; int (S::*m)(int); int operator()(int x) const { return (s->*m)(x) * 2; } };
+struct P { S* s; F operator->*(int (S::*m)()) const { return {s, m}; } G operator->*(int (S::*m)(int)) const { return {s, m}; } };
+int run() { S s; P p{&s}; if ((p->*&S::get)() != 43) return 50; if ((p->*&S::add)(3) != 90) return 51; auto f = p->*&S::get; if (f() != 43) return 52; const P c{&s}; return (c->*&S::get)() == 43 ? 42 : 53; }
+}
+
+// 51: a closure, a template, in a template
+namespace b {
+template <class T> struct Ptr { T* p; template <class R, class... A> auto operator->*(R (T::*m)(A...)) const { return [t = p, m](A... a) -> R { return (t->*m)(a...); }; } int T::* dummy = nullptr; };
+struct S { int n = 40; int get() { return n; } int add(int a, int b) { return n += a + b; } };
+template <class Q> int run(Q q) { return (q->*&S::add)(1, 1); }
+int run() { S s; Ptr<S> p{&s}; if ((p->*&S::get)() != 40) return 50; return run(p); }
+}
+
+// 52: a pointer to a function; the built-in ->* and .*
+namespace c {
+struct S { int n = 5; int get() { return n; } };
+struct H { S s; S* operator->() { return &s; } }; int fn() { return 9; } using FP = int (*)();
+struct P { FP operator->*(int) { return fn; } int& operator->*(int S::*m) { return s.*m; } S s; }; enum E { e }; FP operator->*(S&, E) { return fn; }
+int run() { P p; if ((p->*3)() != 9) return 50; (p->*&S::n) = 7; if (p.s.n != 7) return 51; S s; if ((s->*e)() != 9) return 52; H h; if ((h.operator->()->*&S::get)() != 5) return 53; S* q = &s; return (q->*&S::get)() == 5 && ((*q).*&S::get)() == 5 ? 42 : 54; }
+}
+
+int main() {
+    if (a::run() != 42) return 50;
+    if (b::run() != 42) return 51;
+    if (c::run() != 42) return 52;
+    return 42;
+}
