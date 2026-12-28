@@ -1,0 +1,47 @@
+// `c ? [](int x) { … } : [](int x) { … }`: closures without captures meet at the pointer to function
+// they convert to, and so do such a closure and a function or a pointer to one.
+int which(int (*)(int)) { return 1; }
+int which(bool) { return 2; }
+int twice(int x) { return 2 * x; }
+template <class F> int apply(F f, int x) { return f(x); }
+template <class T> int pick(bool b, T v) {
+    auto f = b ? [](T x) { return x + 1; } : [](T x) { return x * 2; };
+    return f(v);
+}
+struct S {
+    int (*op(bool b))(int) { return b ? [](int x) { return x + 1; } : [](int x) { return x - 1; }; }
+};
+
+int main() {
+    bool b = true;
+    auto f = b ? [](int x) { return x + 1; } : [](int x) { return x - 1; };
+    static_assert(sizeof(f) == sizeof(void*));
+    if (f(41) != 42) return 50;
+    b = false;
+    f = b ? [](int x) { return x + 1; } : [](int x) { return x - 1; };
+    if (f(1) != 0) return 51;
+    if ((b ? [](int x) { return x + 1; } : [](int x) { return x - 1; })(5) != 4) return 52;
+    if (which(b ? [](int x) { return x + 1; } : [](int x) { return x - 1; }) != 1) return 53;
+    if (apply(b ? [](int x) { return x + 1; } : [](int x) { return x - 1; }, 7) != 6) return 54;
+    if (pick(true, 3) != 4 || pick(false, 3) != 6) return 55;
+    auto lazy = [&](bool q) { return q ? [](int x) { return x + 1; } : [](int x) { return x - 1; }; };
+    if (lazy(true)(1) != 2 || lazy(false)(1) != 0) return 56;
+
+    int k = 2;
+    auto g = k == 1 ? [](int x) { return x; } : k == 2 ? [](int x) { return x * 10; } : [](int x) { return -x; };
+    if (g(3) != 30) return 57;
+    auto h = k == 1 ? +[](int x) { return x; } : [](int x) { return x * 10; };
+    if (h(3) != 30) return 58;
+    auto i = k == 2 ? [](int x) { return x * 10; } : twice;
+    if (i(3) != 30) return 59;
+    i = k == 1 ? [](int x) { return x * 10; } : &twice;
+    if (i(3) != 6) return 60;
+    if (S{}.op(true)(1) != 2 || S{}.op(false)(1) != 0) return 61;
+
+    // one closure on both sides stays the closure
+    auto same = [](int x) { return x * 3; };
+    auto j = b ? same : same;
+    static_assert(sizeof(j) == 1);
+    if (j(2) != 6) return 62;
+    return 42;
+}

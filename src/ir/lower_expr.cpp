@@ -339,6 +339,13 @@ void Lowerer::convert_class_conditional_arms(const Node& n,
     const Declaration* else_cls =
         class_decl_for_type(*else_ty, st_, current_scope_, &reg_);
     if (!then_cls || !else_cls || then_cls == else_cls) return;
+    // Two closures: both become the pointer to function that `infer_type` gives the conditional.
+    if (closure_pointer_type(*then_ty, n, st_, current_scope_, &reg_)) {
+        if (!infer_type(n, st_, current_scope_, &reg_)) return;
+        if (IrNodePtr pointer = closure_to_fn_ptr_arg(then_arm, nullptr, then_ast)) then_arm = std::move(pointer);
+        if (IrNodePtr pointer = closure_to_fn_ptr_arg(else_arm, nullptr, else_ast)) else_arm = std::move(pointer);
+        return;
+    }
     // [expr.cond]/4: "can E1 be implicitly converted to T2" — the
     // source expression's category and constness pick the conversion
     // function's object parameter; a constructor ignores them unless it
@@ -2595,7 +2602,11 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         sc_t = sc_t->pointee;
                     if (sc_t->kind == TypeKind::Array && sc_t->array.elem)
                         sc_t = module_->types.pointer_to(sc_t->array.elem);
-                    if (sc_t->kind != TypeKind::Void) {
+                    IrNodePtr pointer = sc_t->kind == TypeKind::Pointer
+                        ? closure_to_fn_ptr_arg(cls_arm, sc_t, cls_ast) : nullptr;
+                    if (pointer) {
+                        cls_arm = std::move(pointer);
+                    } else if (sc_t->kind != TypeKind::Void) {
                         CtorProbe ctor_leg = CtorProbe::NotFormable;
                         convert_arg_via_ctor(sc_arm, cls_t, nullptr, sc_ast,
                                              ConvInit::Copy, nullptr,

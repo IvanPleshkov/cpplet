@@ -3520,6 +3520,21 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             };
             if (is_null_constant(t.get(), expr.children[1].get()) && is_pointerish(e.get())) return e;
             if (is_null_constant(e.get(), expr.children[2].get()) && is_pointerish(t.get())) return t;
+            // `c ? [](int x) { … } : [](int x) { … }`: two closures without captures meet at the pointer to
+            // function that both convert to ([over.built], the built-in `operator?:`), and so do a closure
+            // and a function or such a pointer.
+            {
+                NodePtr first = closure_pointer_type(*t, expr, st, scope, registry);
+                NodePtr second = closure_pointer_type(*e, expr, st, scope, registry);
+                if (first || second) {
+                    const auto function_of = [](const Node& type) -> const Node& {
+                        return type.kind == NodeKind::PointerType && type.children.size() == 1 && type.children[0]
+                            ? *type.children[0] : type;
+                    };
+                    if (same_canonical_type(function_of(first ? *first : *t), function_of(second ? *second : *e),
+                                            st.target_info())) return first ? std::move(first) : std::move(second);
+                }
+            }
             // #1854 — [expr.cond]/7: arms of different types that are
             // pointers once the array-to-pointer and function-to-pointer
             // conversions ran (/7, first sentence) meet at their
