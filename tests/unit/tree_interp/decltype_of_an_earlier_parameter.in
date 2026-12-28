@@ -1,0 +1,29 @@
+// #3343 — the type of a parameter is `decltype` of an earlier one of a function template.
+template <class T> int e(T x, decltype(x) y) { return x + y; }
+int a(auto x, decltype(x) y) { return x + y; }
+template <class T> int p(T x, decltype(x)* y) { return x + *y; }
+template <class V> int k(V& v, decltype(v[0]) y) { return v[1] + y; }
+template <class T> int c(const T& x, const decltype(x + 1L)& y) { return sizeof(y) == sizeof(long) ? x + int(y) : -1; }
+template <class T> int narrow(T, decltype(T()) y) { return y; }
+struct S { template <class T> int m(T x, decltype(x) y) const { return x * y; } };
+template <class T> int which(T x, decltype(x) y) { return 1; }
+template <class T> int which(T x, decltype(&x) y) { return 2; }
+template <class T> auto last(T x, decltype(x) y, decltype(x) z) -> decltype(z) { return x + y + z; }
+struct N { int n; };
+template <class T> int member(T x, decltype(x.n) y) { return x.n - y; }
+int main() {
+    if (e(1, 2) != 3) return 50;
+    if (e(1, 2.9) != 3) return 51;      // `int y`
+    if (a(1, 2) != 3) return 52;
+    int q[2] = {1, 2};
+    if (p(1, &q[1]) != 3) return 53;
+    if (k(q, q[0]) != 3) return 54;
+    if (c(1, 2) != 3) return 55;
+    if (narrow('a', 256 + 7) != 7) return 56;
+    if (S{}.m(6, 7) != 42) return 57;
+    if (which(1, 2) != 1 || which(1, &q[0]) != 2) return 58;
+    static_assert(__is_same(decltype(last(1L, 2, 3)), long));
+    if (last(1L, 2, 3) != 6) return 59;
+    if (member(N{9}, 4) != 5) return 60;
+    return 42;
+}

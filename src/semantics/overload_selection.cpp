@@ -61,14 +61,6 @@ bool return_needs_deduction(const Node& n) {
     return false;
 }
 
-namespace {
-
-bool every_name_resolved(const Node& n) {
-    if (n.is_dependent || (n.kind == NodeKind::NameRef && !n.resolved_decl)) return false;
-    return std::all_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return !c || every_name_resolved(*c); });
-}
-
-// Each `decltype` in `n` becomes the type it denotes, where that is known.
 void name_decltypes(NodePtr& n, SymbolTable& st, const Scope* scope) {
     if (!n) return;
     if (n->kind != NodeKind::DecltypeExpr) {
@@ -77,6 +69,13 @@ void name_decltypes(NodePtr& n, SymbolTable& st, const Scope* scope) {
     }
     if (tree_has_dependent_name_ref(*n)) return;
     if (NodePtr type = infer_decltype_type(*n, st, scope, st.instance_registry())) n = std::move(type);
+}
+
+namespace {
+
+bool every_name_resolved(const Node& n) {
+    if (n.is_dependent || (n.kind == NodeKind::NameRef && !n.resolved_decl)) return false;
+    return std::all_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return !c || every_name_resolved(*c); });
 }
 
 // The template arguments `types` and `packs` with the types that a `decltype` in them denotes: of

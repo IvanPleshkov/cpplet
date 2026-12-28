@@ -481,6 +481,9 @@ bool names_scalar_type(const Node* type, SymbolTable& st, const Scope* scope, bo
 void by_value_param_views(const Node*& arg, const Node*& param, SymbolTable& st,
                           const Scope* scope, const Scope* param_scope);
 
+// Each `decltype` in `n` becomes the type it denotes, where that is known.
+void name_decltypes(NodePtr& n, SymbolTable& st, const Scope* scope);
+
 // Sum the per-position conversion ranks for an arg sequence against
 // a candidate's declared params. Returns kRankIncompat if any
 // position is incompatible; otherwise the sum. Un-inferable arg

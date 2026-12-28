@@ -2003,6 +2003,15 @@ static bool makes_a_constructor_by_value(const Declaration& cand, const Node& fn
         && class_decl_for_type(*made, st, scope, st.instance_registry()) == owner->owning_decl;
 }
 
+// `decltype(x)`, `decltype(x)*` with a function parameter `x`.
+bool names_parameter_in_decltype(const Node& n, bool operand = false) {
+    if (operand && n.kind == NodeKind::NameRef && n.resolved_decl && n.resolved_decl->ast_node
+        && n.resolved_decl->ast_node->kind == NodeKind::ParamDecl) return true;
+    operand = operand || n.kind == NodeKind::DecltypeExpr;
+    return std::any_of(n.children.begin(), n.children.end(),
+                       [&](const NodePtr& c) { return c && names_parameter_in_decltype(*c, operand); });
+}
+
 }  // namespace
 
 int rank_template_candidate(const Declaration& cand,
@@ -2548,6 +2557,15 @@ int rank_template_candidate(const Declaration& cand,
 
         SubstitutionResult sub = substitute(pattern, out_mapping, out_pack_mapping, st.target_info());
         if (!sub.ok || !sub.tree) return kRankIncompat;
+        // `decltype(x)` with an earlier parameter `x`: of its substituted type.
+        if (names_parameter_in_decltype(pattern)) {
+            const Scope* const params = parameter_scope_of_atom(pattern, out_mapping, out_pack_mapping, st,
+                                                                param_scope, nullptr);
+            if (params != param_scope) {
+                pin_parameters(*sub.tree, *params);
+                name_decltypes(sub.tree, st, params);
+            }
+        }
         if (const int of_set = rank_function_set_argument(*args[arg_i], *sub.tree, st, param_scope, scope);
             of_set == kRankExact || of_set == kRankIncompat) return of_set;
         // #1846 — the substituted parameter type is the type the
