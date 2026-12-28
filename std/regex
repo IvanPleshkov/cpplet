@@ -2,6 +2,7 @@
 
 // https://en.cppreference.com/w/cpp/header/regex
 
+#include "__locale"
 #include "string"
 #include "string_view"
 #include "iterator"
@@ -91,12 +92,13 @@ public:
     regex_constants::error_type code() const { return code_; }
 };
 
-// --- Internal regex engine: a backtracking matcher for the ECMAScript grammar ---
+// --- Internal regex engine: a backtracking matcher ---
 //
 // A pattern is parsed into a tree (`Node`), the tree is written down as a
 // program (`Instr`), and `__run` executes the program with a stack of its own.
-// Without look-behind and named groups, which C++ does not have. The other
-// grammars of syntax_option_type are read as ECMAScript.
+// Without look-behind and named groups, which C++ does not have. The compiler
+// reads the pattern as numbers, one for each `CharT`; the matcher is a template
+// on `CharT` and reads the text where it lies.
 namespace __regex_impl {
 
 // Instruction opcodes of the matcher.
@@ -127,22 +129,30 @@ struct Instr {
     int arg2;
 };
 
-// 256-bit char class with optional negation.
+// A set of characters with optional negation: a bit for each of the first 256,
+// and the ranges of those behind, of which `others` has all.
 struct CharClass {
     unsigned long long bits0;
     unsigned long long bits1;
     unsigned long long bits2;
     unsigned long long bits3;
     bool negate;
-    CharClass() : bits0(0), bits1(0), bits2(0), bits3(0), negate(false) {}
+    bool others;
+    vector<int> ranges;          // first, last, first, last, …
+    CharClass() : bits0(0), bits1(0), bits2(0), bits3(0), negate(false), others(false) {}
     void add(unsigned char c) {
         if (c < 64) bits0 |= (1ull << c);
         else if (c < 128) bits1 |= (1ull << (c - 64));
         else if (c < 192) bits2 |= (1ull << (c - 128));
         else bits3 |= (1ull << (c - 192));
     }
-    void add_range(unsigned char lo, unsigned char hi) {
-        for (unsigned i = lo; i <= hi; ++i) add((unsigned char)i);
+    void add_range(int lo, int hi) {
+        if (hi > 255) {
+            ranges.push_back(lo > 256 ? lo : 256);
+            ranges.push_back(hi);
+            hi = 255;
+        }
+        for (int i = lo; i <= hi; ++i) add((unsigned char)i);
     }
     // The characters of `o`, its negation taken into account.
     void add_all(const CharClass& o) {
@@ -150,6 +160,9 @@ struct CharClass {
         bits1 |= o.negate ? ~o.bits1 : o.bits1;
         bits2 |= o.negate ? ~o.bits2 : o.bits2;
         bits3 |= o.negate ? ~o.bits3 : o.bits3;
+        // Only `\\D`, `\\W` and `\\S` are negated here, and they name no range.
+        if (o.negate || o.others) others = true;
+        for (size_t k = 0; k < o.ranges.size(); ++k) ranges.push_back(o.ranges[k]);
     }
     void fold_case() {
         for (unsigned c = 'a'; c <= 'z'; ++c) {
@@ -167,6 +180,12 @@ struct CharClass {
         bool b = raw_has(c);
         return negate ? !b : b;
     }
+    bool test(int c) const {
+        if (c < 256) return test((unsigned char)c);
+        bool b = others;
+        for (size_t k = 0; k < ranges.size() && !b; k += 2) b = c >= ranges[k] && c <= ranges[k + 1];
+        return negate ? !b : b;
+    }
 };
 
 struct Compiled {
@@ -176,11 +195,12 @@ struct Compiled {
     int num_save_slots;
     bool icase;
     bool multiline;
+    bool longest;        // the grammars of POSIX take the longest match
     bool valid;
     // The characters a match can begin with, unless it can be empty.
     bool has_first;
     CharClass first;
-    Compiled() : num_groups(1), num_save_slots(2), icase(false), multiline(false), valid(false), has_first(false) {}
+    Compiled() : num_groups(1), num_save_slots(2), icase(false), multiline(false), longest(false), valid(false), has_first(false) {}
 };
 
 enum {
@@ -196,20 +216,23 @@ struct Node {
 };
 
 class Compiler {
-    const char* p;
+    const int* p;
     int i = 0;
     int len;
     Compiled* out;
     int group_count = 0;
     int marks = 0;
     int max_backref = 0;
+    int largest;                 // of the values of `CharT`
     bool nosubs;
+    bool posix, basic, awk;      // basic: `basic` and `grep`
+    bool lines;                  // `grep`, `egrep`: a newline stands between alternatives
     vector<Node> nodes;
 
     [[noreturn]] static void fail(regex_constants::error_type e) { throw regex_error(e); }
     bool more() const { return i < len; }
-    bool at(char c) const { return i < len && p[i] == c; }
-    static bool digit(char c) { return c >= '0' && c <= '9'; }
+    bool at(int c) const { return i < len && p[i] == c; }
+    static bool digit(int c) { return c >= '0' && c <= '9'; }
 
     int node(int kind, int a = 0) {
         Node n{kind};
@@ -221,22 +244,28 @@ class Compiler {
         out->classes.push_back(cc);
         return node(N_SET, (int)out->classes.size() - 1);
     }
-    int char_node(unsigned char c) {
+    int char_node(int c) {
         if (out->icase && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
             CharClass cc;
-            cc.add(c);
+            cc.add((unsigned char)c);
             cc.fold_case();
             return set_node(cc);
         }
         return node(N_CHAR, c);
     }
 
+    // `|`, or what the grammar has in its place, at position `k`.
+    bool bar(int k) const { return k < len && ((p[k] == '|' && !basic) || (p[k] == '\n' && lines)); }
+    // `)`, in a basic expression `\)`, at position `k`.
+    bool close(int k) const {
+        return basic ? k + 1 < len && p[k] == '\\' && p[k + 1] == ')' : k < len && p[k] == ')';
+    }
     int parse_alt() {
         int first = parse_concat();
-        if (!at('|')) return first;
+        if (!bar(i)) return first;
         int alt = node(N_ALT);
         nodes[alt].kids.push_back(first);
-        while (at('|')) {
+        while (bar(i)) {
             ++i;
             int k = parse_concat();
             nodes[alt].kids.push_back(k);
@@ -245,8 +274,16 @@ class Compiler {
     }
     int parse_concat() {
         int cat = node(N_CAT);
-        while (more() && p[i] != '|' && p[i] != ')') {
-            int k = parse_term();
+        if (basic && at('^')) {
+            ++i;
+            const int begin = node(N_BEGIN);
+            nodes[cat].kids.push_back(begin);
+        }
+        const int start = i;
+        while (more() && !bar(i) && !close(i)) {
+            // A basic expression that begins with `*` has the character.
+            int k = basic && i == start && at('*') ? char_node(p[i++]) : parse_atom();
+            k = parse_repeats(k);
             nodes[cat].kids.push_back(k);
         }
         return cat;
@@ -260,21 +297,28 @@ class Compiler {
         }
         return n;
     }
-    int parse_term() {
-        int t = parse_atom();
+    // `{` before a count; a basic expression writes `\{`.
+    bool braces() const {
+        if (basic) return i + 1 < len && p[i] == '\\' && p[i + 1] == '{';
+        return at('{') && (posix || (i + 1 < len && digit(p[i + 1])));
+    }
+    int parse_repeats(int t) {
         while (more()) {
             int lo = 0, hi = -1;
-            char q = p[i];
+            const int q = p[i];
             if (q == '*') ++i;
-            else if (q == '+') { ++i; lo = 1; }
-            else if (q == '?') { ++i; hi = 1; }
-            else if (q == '{' && i + 1 < len && digit(p[i + 1])) {
-                ++i;
+            else if (q == '+' && !basic) { ++i; lo = 1; }
+            else if (q == '?' && !basic) { ++i; hi = 1; }
+            else if (braces()) {
+                i += basic ? 2 : 1;
+                if (!more()) fail(regex_constants::error_brace);
+                if (!digit(p[i])) fail(regex_constants::error_badbrace);
                 lo = hi = parse_int();
                 if (at(',')) {
                     ++i;
-                    hi = at('}') ? -1 : parse_int();
+                    hi = more() && digit(p[i]) ? parse_int() : -1;
                 }
+                if (basic && at('\\')) ++i;
                 if (!more()) fail(regex_constants::error_brace);
                 if (!at('}') || (hi >= 0 && hi < lo)) fail(regex_constants::error_badbrace);
                 ++i;
@@ -282,25 +326,37 @@ class Compiler {
             int r = node(N_REPEAT, lo);
             nodes[r].b = hi;
             nodes[r].kids.push_back(t);
-            if (at('?')) { ++i; nodes[r].lazy = true; }
+            if (at('?') && !posix) { ++i; nodes[r].lazy = true; }
             t = r;
         }
         return t;
     }
     int parse_atom() {
-        char c = p[i++];
+        const int c = p[i++];
+        if (c == '[') return parse_class();
+        if (c == '.') {
+            if (!posix) return node(N_ANY);
+            CharClass cc;                // every character but the null one
+            cc.add((unsigned char)0);
+            cc.negate = true;
+            return set_node(cc);
+        }
+        if (basic) {
+            if (c == '$' && (!more() || bar(i) || close(i))) return node(N_END);
+            if (c != '\\') return char_node(c);
+            if (at('(')) { ++i; return parse_group(); }
+            return parse_posix_escape();
+        }
         if (c == '(') return parse_group();
-        if (c == '.') return node(N_ANY);
         if (c == '^') return node(N_BEGIN);
         if (c == '$') return node(N_END);
-        if (c == '[') return parse_class();
-        if (c == '\\') return parse_escape();
-        if (c == '*' || c == '+' || c == '?') fail(regex_constants::error_badrepeat);
-        return char_node((unsigned char)c);
+        if (c == '\\') return posix ? parse_posix_escape() : parse_escape();
+        if (c == '*' || c == '+' || c == '?' || (c == '{' && posix)) fail(regex_constants::error_badrepeat);
+        return char_node(c);
     }
     int parse_group() {
         int g;
-        if (at('?')) {
+        if (at('?') && !posix) {
             ++i;
             if (at(':')) g = node(N_GROUP, -1);
             else if (at('=')) g = node(N_LOOK, 0);
@@ -310,27 +366,27 @@ class Compiler {
         } else if (nosubs) g = node(N_GROUP, -1);
         else g = node(N_GROUP, ++group_count);
         int body = parse_alt();
-        if (!at(')')) fail(regex_constants::error_paren);
-        ++i;
+        if (!close(i)) fail(regex_constants::error_paren);
+        i += basic ? 2 : 1;
         nodes[g].kids.push_back(body);
         return g;
     }
 
-    static int hex(char c) {
+    static int hex(int c) {
         if (c >= '0' && c <= '9') return c - '0';
         if (c >= 'a' && c <= 'f') return c - 'a' + 10;
         if (c >= 'A' && c <= 'F') return c - 'A' + 10;
         return -1;
     }
     // The character of the escape whose letter `e` was read last.
-    unsigned char escaped_char(char e) {
+    int escaped_char(int e) {
         if (e == 'n') return '\n';
         if (e == 't') return '\t';
         if (e == 'r') return '\r';
         if (e == 'f') return '\f';
         if (e == 'v') return '\v';
         if (e == '0') return '\0';
-        if (e == 'c' && more()) return (unsigned char)(p[i++] % 32);
+        if (e == 'c' && more()) return p[i++] % 32;
         if (e == 'x' || e == 'u') {
             int n = e == 'x' ? 2 : 4, v = 0;
             for (int k = 0; k < n; ++k) {
@@ -339,12 +395,12 @@ class Compiler {
                 v = v * 16 + d;
                 ++i;
             }
-            return (unsigned char)v;
+            return v & largest;
         }
-        return (unsigned char)e;
+        return e;
     }
     // `\d`, `\w`, `\s` and their negations.
-    static bool class_escape(char e, CharClass& cc) {
+    static bool class_escape(int e, CharClass& cc) {
         if (e == 'd' || e == 'D') cc.add_range('0', '9');
         else if (e == 'w' || e == 'W') { cc.add_range('0', '9'); cc.add_range('a', 'z'); cc.add_range('A', 'Z'); cc.add('_'); }
         else if (e == 's' || e == 'S') { cc.add(' '); cc.add_range('\t', '\r'); }
@@ -354,7 +410,7 @@ class Compiler {
     }
     int parse_escape() {
         if (!more()) fail(regex_constants::error_escape);
-        char e = p[i++];
+        const int e = p[i++];
         CharClass cc;
         if (class_escape(e, cc)) return set_node(cc);
         if (e == 'b') return node(N_WBOUND);
@@ -366,6 +422,26 @@ class Compiler {
             return node(N_BACKREF, g);
         }
         return char_node(escaped_char(e));
+    }
+    // The character that `\` and the next one stand for in the grammar of awk.
+    int awk_char() {
+        if (!more()) fail(regex_constants::error_escape);
+        const int e = p[i++];
+        if (e == 'a') return '\a';
+        if (e == 'b') return '\b';
+        if (e < '0' || e > '7') return e == 'n' || e == 't' || e == 'r' || e == 'f' || e == 'v' ? escaped_char(e) : e;
+        int v = e - '0';
+        for (int k = 0; k < 2 && more() && p[i] >= '0' && p[i] <= '7'; ++k) v = v * 8 + (p[i++] - '0');
+        return v & largest;
+    }
+    int parse_posix_escape() {
+        if (awk) return char_node(awk_char());
+        if (!more()) fail(regex_constants::error_escape);
+        const int e = p[i++];
+        if (!basic || e < '1' || e > '9') return char_node(e);
+        const int g = e - '0';
+        if (g > max_backref) max_backref = g;
+        return node(N_BACKREF, g);
     }
     static bool named_class(const string& n, CharClass& cc) {
         if (n == "digit" || n == "d") cc.add_range('0', '9');
@@ -386,12 +462,13 @@ class Compiler {
     }
     // One element of a bracket expression: true with the character in `c`,
     // false when it was a class whose characters `cc` has now.
-    bool class_atom(CharClass& cc, unsigned char& c) {
-        char e = p[i++];
+    bool class_atom(CharClass& cc, int& c) {
+        int e = p[i++];
         if (e == '[' && (at(':') || at('.') || at('='))) {
-            char kind = p[i++];
+            const int kind = p[i++];
             string n;
-            while (more() && !(p[i] == kind && i + 1 < len && p[i + 1] == ']')) n.push_back(p[i++]);
+            const int from = i;
+            while (more() && !(p[i] == kind && i + 1 < len && p[i + 1] == ']')) n.push_back((char)p[i++]);
             if (!more()) fail(kind == ':' ? regex_constants::error_ctype : regex_constants::error_collate);
             i += 2;
             if (kind == ':') {
@@ -399,23 +476,25 @@ class Compiler {
                 return false;
             }
             if (n.size() != 1) fail(regex_constants::error_collate);
-            c = (unsigned char)n[0];
+            c = p[from];
             return true;
         }
-        if (e != '\\') { c = (unsigned char)e; return true; }
+        if (awk && e == '\\') { c = awk_char(); return true; }
+        if (e != '\\' || posix) { c = e; return true; }
         if (!more()) fail(regex_constants::error_escape);
         e = p[i++];
         CharClass sub;
         if (class_escape(e, sub)) { cc.add_all(sub); return false; }
-        c = e == 'b' ? (unsigned char)'\b' : escaped_char(e);
+        c = e == 'b' ? '\b' : escaped_char(e);
         return true;
     }
     int parse_class() {
         CharClass cc;
         bool negate = at('^');
         if (negate) ++i;
-        while (more() && p[i] != ']') {
-            unsigned char a = 0, b = 0;
+        // POSIX: a `]` that comes first is a character of the set.
+        for (bool first = posix; more() && (first || p[i] != ']'); first = false) {
+            int a = 0, b = 0;
             if (!class_atom(cc, a)) continue;
             if (at('-') && i + 1 < len && p[i + 1] != ']') {
                 ++i;
@@ -426,7 +505,7 @@ class Compiler {
                 }
                 cc.add('-');
             }
-            cc.add(a);
+            cc.add_range(a, a);
         }
         if (!more()) fail(regex_constants::error_brack);
         ++i;
@@ -453,7 +532,7 @@ class Compiler {
     // Adds the characters a match of `n` can begin with; false if unknown.
     bool first_set(int n, CharClass& cc) const {
         const Node& x = nodes[n];
-        if (x.kind == N_CHAR) { cc.add((unsigned char)x.a); return true; }
+        if (x.kind == N_CHAR) { cc.add_range(x.a, x.a); return true; }
         if (x.kind == N_SET) { cc.add_all(out->classes[x.a]); return true; }
         if (x.kind == N_ANY || x.kind == N_BACKREF) return false;
         if (x.kind == N_GROUP || x.kind == N_REPEAT) return first_set(x.kids[0], cc);
@@ -521,8 +600,8 @@ class Compiler {
         const int bk = nodes[body].kind;
         if (bk == N_CHAR || bk == N_SET || bk == N_ANY) {
             CharClass cc;
-            if (bk == N_CHAR) cc.add((unsigned char)nodes[body].a);
-            else if (bk == N_ANY) { cc.add('\n'); cc.add('\r'); cc.negate = true; }
+            if (bk == N_CHAR) cc.add_range(nodes[body].a, nodes[body].a);
+            else if (bk == N_ANY) { cc.add('\n'); cc.add('\r'); cc.add_range(0x2028, 0x2029); cc.negate = true; }
             else cc = out->classes[nodes[body].a];
             out->classes.push_back(cc);
             emit(lazy ? OP_LAZY_RUN : OP_RUN, lo, hi, (int)out->classes.size() - 1);
@@ -551,10 +630,16 @@ class Compiler {
     }
 
 public:
-    Compiler(const char* pat, int n, Compiled* o, unsigned flags)
-        : p(pat), len(n), out(o), nosubs((flags & regex_constants::nosubs) != 0) {
-        o->icase = (flags & regex_constants::icase) != 0;
-        o->multiline = (flags & regex_constants::multiline) != 0;
+    Compiler(const int* pat, int n, Compiled* o, unsigned flags, int max)
+        : p(pat), len(n), out(o), largest(max), nosubs((flags & regex_constants::nosubs) != 0) {
+        using namespace regex_constants;
+        basic = (flags & (regex_constants::basic | grep)) != 0;
+        awk = (flags & regex_constants::awk) != 0;
+        lines = (flags & (grep | egrep)) != 0;
+        posix = basic || awk || lines || (flags & extended) != 0;
+        o->icase = (flags & icase) != 0;
+        o->multiline = !posix && (flags & multiline) != 0;
+        o->longest = posix;
     }
     void compile() {
         int root = parse_alt();
@@ -576,9 +661,15 @@ public:
     }
 };
 
-inline Compiled __compile(const char* pat, size_t n, unsigned flags) {
+// The values of `CharT` as the engine sees them: a `char` is not negative.
+template<class CharT> using unit = conditional_t<sizeof(CharT) == 1, unsigned char, int>;
+
+template<class CharT> Compiled __compile(const CharT* pat, size_t n, unsigned flags) {
+    vector<int> units;
+    units.reserve(n);
+    for (size_t k = 0; k < n; ++k) units.push_back((unit<CharT>)pat[k]);
     Compiled c;
-    Compiler comp(pat, (int)n, &c, flags);
+    Compiler comp(units.data(), (int)n, &c, flags, sizeof(CharT) == 1 ? 0xFF : 0xFFFF);
     comp.compile();
     return c;
 }
@@ -587,12 +678,12 @@ inline Compiled __compile(const char* pat, size_t n, unsigned flags) {
 inline bool __is_word_char(int c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
-inline char __lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
-inline bool __line_end(char c) { return c == '\n' || c == '\r'; }
+inline int __lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+inline bool __line_end(int c) { return c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029; }
 
 // The text of one search, and how its ends count.
-struct Subject {
-    const char* text;
+template<class CharT> struct Subject {
+    const CharT* text;
     int tlen;
     unsigned flags;
     int prev;            // the character before text[0], or -1 (match_prev_avail)
@@ -610,10 +701,13 @@ struct Frame {
 // the position it has to end at (regex_match: the end of the text), or -1. It
 // has to be checked here: a caller that rejects a short match has lost the
 // longer alternatives.
-inline int __run(const Compiled& re, int pc, const Subject& s, int sp, vector<int>& caps, int require_end) {
-    const char* const text = s.text;
+template<class CharT>
+int __run(const Compiled& re, int pc, const Subject<CharT>& s, int sp, vector<int>& caps, int require_end) {
+    const CharT* const text = s.text;
     const int tlen = s.tlen, start = sp;
     vector<Frame> stack;
+    int longest = -1;            // the end of the best match so far, whose groups are in `best`
+    vector<int> best;
     while (true) {
         const Instr& in = re.code[pc];
         bool ok = true;
@@ -621,24 +715,27 @@ inline int __run(const Compiled& re, int pc, const Subject& s, int sp, vector<in
         case OP_MATCH:
             if (require_end >= 0 && sp != require_end) { ok = false; break; }
             if ((s.flags & regex_constants::match_not_null) && sp == start) { ok = false; break; }
-            return sp;
+            if (!re.longest || require_end >= 0 || sp == tlen) return sp;
+            if (sp > longest) { longest = sp; best = caps; }
+            ok = false;
+            break;
         case OP_CHAR:
-            if (sp < tlen && (unsigned char)text[sp] == in.arg1) { ++sp; ++pc; }
+            if (sp < tlen && (unit<CharT>)text[sp] == in.arg1) { ++sp; ++pc; }
             else ok = false;
             break;
         case OP_ANYCHAR:
-            if (sp < tlen && !__line_end(text[sp])) { ++sp; ++pc; }
+            if (sp < tlen && !__line_end((unit<CharT>)text[sp])) { ++sp; ++pc; }
             else ok = false;
             break;
         case OP_CLASS:
-            if (sp < tlen && re.classes[in.class_id].test((unsigned char)text[sp])) { ++sp; ++pc; }
+            if (sp < tlen && re.classes[in.class_id].test((unit<CharT>)text[sp])) { ++sp; ++pc; }
             else ok = false;
             break;
         case OP_RUN: {
             const CharClass& cc = re.classes[in.class_id];
             const int least = sp + in.arg1;
             const int most = in.arg2 < 0 || in.arg2 > tlen - sp ? tlen : sp + in.arg2;
-            while (sp < most && cc.test((unsigned char)text[sp])) ++sp;
+            while (sp < most && cc.test((unit<CharT>)text[sp])) ++sp;
             if (sp < least) { ok = false; break; }
             ++pc;
             if (sp > least) stack.push_back(Frame{2, pc, sp, least, 0});
@@ -648,7 +745,7 @@ inline int __run(const Compiled& re, int pc, const Subject& s, int sp, vector<in
             const CharClass& cc = re.classes[in.class_id];
             const int least = sp + in.arg1;
             const int most = in.arg2 < 0 || in.arg2 > tlen - sp ? tlen : sp + in.arg2;
-            while (sp < least && sp < tlen && cc.test((unsigned char)text[sp])) ++sp;
+            while (sp < least && sp < tlen && cc.test((unit<CharT>)text[sp])) ++sp;
             if (sp < least) { ok = false; break; }
             ++pc;
             if (sp < most) stack.push_back(Frame{3, pc, sp, most, in.class_id});
@@ -656,18 +753,18 @@ inline int __run(const Compiled& re, int pc, const Subject& s, int sp, vector<in
         }
         case OP_BEGIN:
             if (sp == 0 && s.prev < 0) ok = (s.flags & regex_constants::match_not_bol) == 0;
-            else ok = re.multiline && __line_end(sp > 0 ? text[sp - 1] : (char)s.prev);
+            else ok = re.multiline && __line_end(sp > 0 ? (unit<CharT>)text[sp - 1] : s.prev);
             ++pc;
             break;
         case OP_END:
             if (sp == tlen) ok = (s.flags & regex_constants::match_not_eol) == 0;
-            else ok = re.multiline && __line_end(text[sp]);
+            else ok = re.multiline && __line_end((unit<CharT>)text[sp]);
             ++pc;
             break;
         case OP_WBOUND:
         case OP_NOT_WBOUND: {
-            const bool left = sp > 0 ? __is_word_char((unsigned char)text[sp - 1]) : s.prev >= 0 && __is_word_char(s.prev);
-            const bool right = sp < tlen && __is_word_char((unsigned char)text[sp]);
+            const bool left = sp > 0 ? __is_word_char((unit<CharT>)text[sp - 1]) : s.prev >= 0 && __is_word_char(s.prev);
+            const bool right = sp < tlen && __is_word_char((unit<CharT>)text[sp]);
             bool bound = left != right;
             if (sp == 0 && s.prev < 0 && (s.flags & regex_constants::match_not_bow)) bound = false;
             if (sp == tlen && (s.flags & regex_constants::match_not_eow)) bound = false;
@@ -696,13 +793,13 @@ inline int __run(const Compiled& re, int pc, const Subject& s, int sp, vector<in
             // A group that took no part matches the empty string.
             const int b = caps[in.arg1 * 2], e = caps[in.arg1 * 2 + 1];
             for (int k = b; e >= 0 && k < e && ok; ++k, ++sp)
-                ok = sp < tlen && (text[k] == text[sp] || (re.icase && __lower(text[k]) == __lower(text[sp])));
+                ok = sp < tlen && (text[k] == text[sp] || (re.icase && __lower((unit<CharT>)text[k]) == __lower((unit<CharT>)text[sp])));
             ++pc;
             break;
         }
         case OP_LOOK: {
             const vector<int> before = caps;
-            Subject inner = s;
+            Subject<CharT> inner = s;
             inner.flags &= ~(unsigned)regex_constants::match_not_null;
             const bool found = __run(re, pc + 1, inner, sp, caps, -1) >= 0;
             ok = found != (in.arg2 != 0);
@@ -717,7 +814,10 @@ inline int __run(const Compiled& re, int pc, const Subject& s, int sp, vector<in
         if (ok) continue;
         // Back to the last place where another way is left.
         while (true) {
-            if (stack.empty()) return -1;
+            if (stack.empty()) {
+                if (longest >= 0) caps = best;
+                return longest;
+            }
             Frame& f = stack.back();
             if (f.kind == 1) {
                 caps[f.pc] = f.sp;
@@ -736,7 +836,7 @@ inline int __run(const Compiled& re, int pc, const Subject& s, int sp, vector<in
                 if (sp == f.limit) stack.pop_back();
                 break;
             }
-            if (!re.classes[f.cls].test((unsigned char)text[f.sp])) {
+            if (!re.classes[f.cls].test((unit<CharT>)text[f.sp])) {
                 stack.pop_back();
                 continue;
             }
@@ -748,19 +848,21 @@ inline int __run(const Compiled& re, int pc, const Subject& s, int sp, vector<in
     }
 }
 
-inline bool __match_at(const Compiled& re, const Subject& s, int sp, vector<int>& caps, bool require_full) {
+template<class CharT>
+bool __match_at(const Compiled& re, const Subject<CharT>& s, int sp, vector<int>& caps, bool require_full) {
     if (!re.valid) return false;
     caps.assign((size_t)re.num_save_slots, -1);
     return __run(re, 0, s, sp, caps, require_full ? s.tlen : -1) >= 0;
 }
 
 // The first match that begins at `from` or later; caps[0], caps[1] are its ends.
-inline bool __search(const Compiled& re, const Subject& s, int from, vector<int>& caps) {
+template<class CharT>
+bool __search(const Compiled& re, const Subject<CharT>& s, int from, vector<int>& caps) {
     if (!re.valid) return false;
     if (s.flags & regex_constants::match_continuous) return __match_at(re, s, from, caps, false);
     for (int sp = from; sp <= s.tlen; ++sp) {
         if (re.has_first) {
-            while (sp < s.tlen && !re.first.test((unsigned char)s.text[sp])) ++sp;
+            while (sp < s.tlen && !re.first.test((unit<CharT>)s.text[sp])) ++sp;
             if (sp == s.tlen) return false;
         }
         if (__match_at(re, s, sp, caps, false)) return true;
@@ -771,10 +873,11 @@ inline bool __search(const Compiled& re, const Subject& s, int from, vector<int>
 // [re.regiter.incr]: the match after the one that ended at `from`. After an
 // empty match: one at the same place that is not empty, else the search goes
 // on one character further.
-inline bool __search_next(const Compiled& re, const Subject& s, int from, bool was_empty, vector<int>& caps) {
+template<class CharT>
+bool __search_next(const Compiled& re, const Subject<CharT>& s, int from, bool was_empty, vector<int>& caps) {
     if (was_empty) {
         if (from == s.tlen) return false;
-        Subject here = s;
+        Subject<CharT> here = s;
         here.flags |= regex_constants::match_not_null | regex_constants::match_continuous;
         if (__search(re, here, from, caps)) return true;
         ++from;
@@ -784,12 +887,13 @@ inline bool __search_next(const Compiled& re, const Subject& s, int from, bool w
 
 // [re.results.form]: `fmt` with its `$` sequences (format_sed: `&` and `\n`)
 // replaced, appended to `out`. The prefix of the match begins at `from`.
-inline void __format(string& out, const char* fmt, int n, const char* text, int tlen, int from,
-                     const vector<int>& caps, int num_groups, unsigned flags) {
+template<class CharT>
+void __format(basic_string<CharT>& out, const CharT* fmt, int n, const CharT* text, int tlen, int from,
+              const vector<int>& caps, int num_groups, unsigned flags) {
     const int mb = caps[0], me = caps[1];
     for (int j = 0; j < n; ++j) {
-        const char c = fmt[j];
-        const char d = j + 1 < n ? fmt[j + 1] : '\0';
+        const CharT c = fmt[j];
+        const CharT d = j + 1 < n ? fmt[j + 1] : CharT();
         int b = -1, e = -1, group = -1;
         if (flags & regex_constants::format_sed) {
             if (c == '&') group = 0;
@@ -819,10 +923,11 @@ inline void __format(string& out, const char* fmt, int n, const char* text, int 
     }
 }
 
-inline string __replace(const Compiled& re, const char* text, int tlen, const char* fmt, int n, unsigned flags) {
-    const Subject s{text, tlen, flags, -1};
+template<class CharT>
+basic_string<CharT> __replace(const Compiled& re, const CharT* text, int tlen, const CharT* fmt, int n, unsigned flags) {
+    const Subject<CharT> s{text, tlen, flags, -1};
     const bool copy = (flags & regex_constants::format_no_copy) == 0;
-    string out;
+    basic_string<CharT> out;
     int from = 0;
     bool was_empty = false;
     vector<int> caps;
@@ -839,11 +944,12 @@ inline string __replace(const Compiled& re, const char* text, int tlen, const ch
 
 // A range of characters as one block of memory: the matcher works on `p`.
 template<class It> struct Text {
-    string copy;
-    const char* p;
+    using char_type = typename iterator_traits<It>::value_type;
+    basic_string<char_type> copy;
+    const char_type* p;
     int n;
     Text(It first, It last) : p(nullptr), n(0) {
-        if constexpr (is_same_v<It, const char*> || is_same_v<It, char*>) {
+        if constexpr (is_pointer_v<It>) {
             p = first;
             n = (int)(last - first);
         } else {
@@ -858,23 +964,69 @@ template<class It> struct Text {
 }  // namespace __regex_impl
 
 // https://en.cppreference.com/w/cpp/regex/regex_traits
+//
+// Those of the classic locale, the only one that the matcher knows: `imbue` refuses another.
 template<class CharT> struct regex_traits {
     using char_type = CharT;
     using string_type = basic_string<CharT>;
     using locale_type = locale;
     using char_class_type = unsigned;
     regex_traits() {}
-    static size_t length(const char_type*) { throw 0; }
+    static size_t length(const char_type* p) { return char_traits<CharT>::length(p); }
     char_type translate(char_type c) const { return c; }
-    char_type translate_nocase(char_type) const { throw 0; }
-    template<class ForwardIt> string_type transform(ForwardIt, ForwardIt) const { throw 0; }
-    template<class ForwardIt> string_type transform_primary(ForwardIt, ForwardIt) const { throw 0; }
-    template<class ForwardIt> string_type lookup_collatename(ForwardIt, ForwardIt) const { throw 0; }
-    template<class ForwardIt> char_class_type lookup_classname(ForwardIt, ForwardIt, bool icase = false) const { throw 0; }
-    bool isctype(char_type, char_class_type) const { throw 0; }
-    int value(char_type, int radix) const { throw 0; }
-    locale_type imbue(locale_type) { throw 0; }
-    locale_type getloc() const { throw 0; }
+    char_type translate_nocase(char_type c) const { return c >= char_type('A') && c <= char_type('Z') ? static_cast<char_type>(c + 32) : c; }
+    template<class ForwardIt> string_type transform(ForwardIt first, ForwardIt last) const { return string_type(first, last); }
+    template<class ForwardIt> string_type transform_primary(ForwardIt first, ForwardIt last) const {
+        string_type r(first, last);
+        for (char_type& c : r) c = translate_nocase(c);
+        return r;
+    }
+    // The character `x` has no other name than `x` here.
+    template<class ForwardIt> string_type lookup_collatename(ForwardIt first, ForwardIt last) const {
+        string_type r(first, last);
+        return r.size() == 1 ? r : string_type();
+    }
+    // One bit for each name of [re.traits]/10; with `icase` "lower" and "upper" mean "alpha".
+    template<class ForwardIt> char_class_type lookup_classname(ForwardIt first, ForwardIt last, bool icase = false) const {
+        const string_type name = transform_primary(first, last);
+        for (int i = 0; i < 15; ++i) {
+            const char* k = __class_name(i);
+            size_t n = 0;
+            while (n < name.size() && k[n] != '\0' && name[n] == char_type(k[n])) ++n;
+            if (n == name.size() && k[n] == '\0') return 1u << (i > 11 ? i == 12 ? 4 : i == 13 ? 9 : 12 : icase && (i == 6 || i == 10) ? 1 : i);
+        }
+        return 0;
+    }
+    bool isctype(char_type c, char_class_type of) const {
+        const bool lower = c >= char_type('a') && c <= char_type('z'), upper = c >= char_type('A') && c <= char_type('Z');
+        const bool digit = c >= char_type('0') && c <= char_type('9'), alpha = lower || upper;
+        const bool print = c >= char_type(32) && c < char_type(127), blank = c == char_type(' ') || c == char_type('\t');
+        const bool is[13] = {alpha || digit, alpha, blank, (c >= char_type(0) && c < char_type(32)) || c == char_type(127), digit,
+                             print && c != char_type(' '), lower, print, print && !alpha && !digit && c != char_type(' '),
+                             blank || (c >= char_type('\n') && c <= char_type('\r')), upper,
+                             digit || (c >= char_type('a') && c <= char_type('f')) || (c >= char_type('A') && c <= char_type('F')),
+                             alpha || digit || c == char_type('_')};
+        for (int i = 0; i < 13; ++i)
+            if ((of >> i & 1u) != 0 && is[i]) return true;
+        return false;
+    }
+    int value(char_type c, int radix) const {
+        const char_type l = translate_nocase(c);
+        const int v = l >= char_type('0') && l <= char_type('9') ? static_cast<int>(l - char_type('0'))
+                      : l >= char_type('a') && l <= char_type('f') ? static_cast<int>(l - char_type('a')) + 10 : 16;
+        return v < radix ? v : -1;
+    }
+    locale_type imbue(locale_type l) {
+        if (l != locale::classic()) throw runtime_error("regex: only the classic locale is known");
+        return l;
+    }
+    locale_type getloc() const { return locale::classic(); }
+private:
+    static const char* __class_name(int i) {
+        static const char* const names[15] = {"alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space",
+                                              "upper", "xdigit", "d", "s", "w"};
+        return names[i];
+    }
 };
 
 // https://en.cppreference.com/w/cpp/regex/basic_regex
@@ -952,8 +1104,13 @@ public:
 
     unsigned mark_count() const { return __c.num_groups - 1; }
     flag_type flags() const { return __flags; }
-    locale_type imbue(locale_type) { throw 0; }
-    locale_type getloc() const { throw 0; }
+    // [re.regbasic.locale]/1: the expression matches nothing after it.
+    locale_type imbue(locale_type l) {
+        const locale_type old = Traits().imbue(l);
+        __c = __regex_impl::Compiled();
+        return old;
+    }
+    locale_type getloc() const { return Traits().getloc(); }
     void swap(basic_regex& o) {
         __regex_impl::Compiled t = __c;
         __c = o.__c;
@@ -1110,7 +1267,7 @@ public:
                     regex_constants::match_flag_type flags = regex_constants::format_default) const {
         // The text around the match, in one piece, and where the groups are in it.
         const BidirIt from = __prefix.first;
-        string text;
+        string_type text;
         for (BidirIt it = from; it != __suffix.second; ++it) text.push_back(*it);
         vector<int> caps;
         for (size_type k = 0; k < __matches.size(); ++k) {
@@ -1118,7 +1275,7 @@ public:
             caps.push_back(m.matched ? (int)std::distance(from, m.first) : -1);
             caps.push_back(m.matched ? (int)std::distance(from, m.second) : -1);
         }
-        string r;
+        string_type r;
         __regex_impl::__format(r, first, (int)(last - first), text.data(), (int)text.size(), 0, caps, (int)__matches.size(), (unsigned)flags);
         for (size_t k = 0; k < r.size(); ++k) { *out = r[k]; ++out; }
         return out;
@@ -1217,13 +1374,13 @@ void __regex_no_match(match_results<BidirIt, Allocator>& m, BidirIt last) {
 template<class BidirIt>
 int __regex_prev(BidirIt first, regex_constants::match_flag_type flags) {
     if ((flags & regex_constants::match_prev_avail) == 0) return -1;
-    return (unsigned char)*std::prev(first);
+    return (__regex_impl::unit<typename iterator_traits<BidirIt>::value_type>)*std::prev(first);
 }
 template<class BidirIt, class CharT, class Traits>
 bool __regex_run(BidirIt first, BidirIt last, const basic_regex<CharT, Traits>& re,
                  regex_constants::match_flag_type flags, bool whole, vector<int>& caps) {
     const __regex_impl::Text<BidirIt> t(first, last);
-    const __regex_impl::Subject s{t.p, t.n, (unsigned)flags, __regex_prev(first, flags)};
+    const __regex_impl::Subject<CharT> s{t.p, t.n, (unsigned)flags, __regex_prev(first, flags)};
     return whole ? __regex_impl::__match_at(re.__compiled(), s, 0, caps, true)
                  : __regex_impl::__search(re.__compiled(), s, 0, caps);
 }
@@ -1339,7 +1496,7 @@ OutputIt regex_replace(OutputIt out, BidirIt first, BidirIt last, const basic_re
                        const basic_string<CharT, STraits, SAlloc>& fmt,
                        regex_constants::match_flag_type flags = regex_constants::match_default) {
     const __regex_impl::Text<BidirIt> t(first, last);
-    const string r = __regex_impl::__replace(re.__compiled(), t.p, t.n, fmt.data(), (int)fmt.size(), (unsigned)flags);
+    const basic_string<CharT> r = __regex_impl::__replace(re.__compiled(), t.p, t.n, fmt.data(), (int)fmt.size(), (unsigned)flags);
     for (size_t k = 0; k < r.size(); ++k) { *out = r[k]; ++out; }
     return out;
 }
@@ -1426,7 +1583,7 @@ private:
     // end of the match before.
     void __advance(int from, bool was_empty) {
         const __regex_impl::Text<BidirIt> t(begin_, end_);
-        const __regex_impl::Subject s{t.p, t.n, (unsigned)flags_, __regex_prev(begin_, flags_)};
+        const __regex_impl::Subject<CharT> s{t.p, t.n, (unsigned)flags_, __regex_prev(begin_, flags_)};
         vector<int> caps;
         if (__regex_impl::__search_next(re_->__compiled(), s, from, was_empty, caps))
             __regex_assign_results(m_, begin_, end_, caps, re_->__compiled().num_groups, from);

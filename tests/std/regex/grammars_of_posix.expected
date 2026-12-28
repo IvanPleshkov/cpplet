@@ -1,0 +1,88 @@
+basic a\{2\}: [aa] no no no no no no no no no /0
+basic a{2}: no [a{2}] no no no no no no no no /0
+basic \(ab\)\1: no no no no no [abab][ab] no no no no /1
+basic \(a\)\(b\): [ab][a][b] no no no [ab][a][b] [ab][a][b] no no no no /2
+basic a+: no no no no no no no no no no /0
+basic a|b: no no no [a|b] no no no no no no /0
+basic (ab): no no no no [(ab)] no no no no no /0
+basic ^a: [a] [a] no [a] no [a] no no [a] no /0
+basic b^: no no no no no no no no no no /0
+basic b$: [b] no [b] [b] no no no no no no /0
+basic ^b$: no no no no no no no no no no /0
+basic ^b\$: no no no no no no no no no no /0
+basic a*b: [aaab] no [b] [b] [ab] [ab] no [b] no [b] /0
+basic a\{1,\}b: [aaab] no no no [ab] [ab] no no no no /0
+basic a\{1,2\}b: [aab] no no no [ab] [ab] no no no no /0
+basic [^]a]b: no no [+b] [|b] no no no [^b] no [ob] /0
+basic []a]: [a] [a] [a] [a] [a] [a] [a] no [a] [a] /0
+basic a[\d]: no no no no no no no no [a\] no /0
+basic a.*b: [aaab] no [ay+b] [a|b] [ab] [abab] no no no no /0
+basic a.d: no no no no no no no no [a\d] no /0
+basic b.c: no no no no no [b
+c] no no no no /0
+basic \(^a\): [a][a] [a][a] no [a][a] no [a][a] no no [a][a] no /1
+basic \(b$\): [b][b] no [b][b] [b][b] no no no no no no /1
+basic foo\(bar\)*: no no no no no no no no no [foobar][bar] /1
+basic a\{2: error
+basic \(a: error
+basic \\d: no no no no no no no no [\d] no /0
+basic \.: no no no no no no no no no no /0
+basic [[:alpha:]]*: [aaab] [a] [xay] [a] [] [abab] [] [] [a] [foobar] /0
+basic [a-c]*: [aaab] [a] [] [a] [] [abab] [] [] [a] [] /0
+extended a{2}: [aa] no no no no no no no no no /0
+extended (ab)+: [ab][ab] no no no [ab][ab] [abab][ab] no no no no /1
+extended a|b: [a] [a] [a] [a] [a] [a] [a] [b] [a] [b] /0
+extended ab|abab: [ab] no no no [ab] [abab] no no no no /0
+extended (a|ab)(c|bcd)?: [a][a]- [a][a]- [a][a]- [a][a]- [ab][ab]- [ab][ab]- [a][a]- no [a][a]- [a][a]- /2
+extended fo|foo|foobar: no no no no no no no no no [foobar] /0
+extended (fo|foo)(bar)?: no no no no no no no no no [foobar][foo][bar] /2
+extended a+b: [aaab] no no no [ab] [ab] no no no no /0
+extended \+: no no [+] no no no no no no no /0
+extended [+]: no no [+] no no no no no no no /0
+extended x?a: [a] [a] [xa] [a] [a] [a] [a] no [a] [a] /0
+extended ^a: [a] [a] no [a] no [a] no no [a] no /0
+extended b$: [b] no [b] [b] no no no no no no /0
+extended (^a): [a][a] [a][a] no [a][a] no [a][a] no no [a][a] no /1
+extended \(ab\): no no no no [(ab)] no no no no no /0
+extended a{1,}b: [aaab] no no no [ab] [ab] no no no no /0
+extended a.*b: [aaab] no [ay+b] [a|b] [ab] [abab] no no no no /0
+extended []b]: [b] no [b] [b] [b] [b] no [b] no [b] /0
+extended [\]: no no no no no no no no [\] no /0
+extended a||b: [a] [a] [] [a] [] [a] [] [] [a] [] /0
+extended (): [][] [][] [][] [][] [][] [][] [][] [][] [][] [][] /1
+extended [[:digit:]]+: no [2] no no no no no no [5] no /0
+extended a\|b: no no no [a|b] no no no no no no /0
+grep ab
+cd: [ab] no no no [ab] [ab] no no no no /0
+grep zz
+foo: no no no no no no no no no [foo] /0
+grep a\{2\}: [aa] no no no no no no no no no /0
+grep a+: no no no no no no no no no no /0
+grep ^cd
+^foo: no no no no no no no no no [foo] /0
+egrep ab
+cd: [ab] no no no [ab] [ab] no no no no /0
+egrep zz
+foo: no no no no no no no no no [foo] /0
+egrep a{2}|b: [aa] no [b] [b] [b] [b] no [b] no [b] /0
+egrep (ab)+
+foo: [ab][ab] no no no [ab][ab] [abab][ab] no no no [foo]- /1
+egrep ^cd
+^foo: no no no no no no no no no [foo] /0
+awk \n: no no no no no [
+] no no no no /0
+awk b\ncd: no no no no no [b
+cd] no no no no /0
+awk \141b: [ab] no no no [ab] [ab] no no no no /0
+awk [\n]c: no no no no no [
+c] no no no no /0
+awk a\\d: no no no no no no no no [a\d] no /0
+awk \/|foo: no no no no no no no no no [foo] /0
+awk \"|oo: no no no no no no no no no [oo] /0
+awk a{2}: [aa] no no no no no no no no no /0
+awk (ab)+: [ab][ab] no no no [ab][ab] [abab][ab] no no no no /1
+ecma ab|abab: [ab] no no no [ab] [ab] no no no no /0
+ecma fo|foo|foobar: no no no no no no no no no [fo] /0
+ecma a{2}: [aa] no no no no no no no no no /0
+ecma (a)|b: [a][a] [a][a] [a][a] [a][a] [a][a] [a][a] [a][a] [b]- [a][a] [b]- /1
+ecma \u0061b: [ab] no no no [ab] [ab] no no no no /0

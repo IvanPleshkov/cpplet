@@ -1,0 +1,41 @@
+// The grammars of POSIX: `basic`, `extended`, `grep`, `egrep` and `awk` read
+// the pattern by their own rules and take the longest match. The lines are
+// those of g++; what it refuses and POSIX defines is in main.
+#include <cstdio>
+#include <regex>
+#include <string>
+using namespace std::regex_constants;
+void go(const char* name, std::regex::flag_type f, std::initializer_list<const char*> pats, std::initializer_list<const char*> subj) {
+    for (auto p : pats) {
+        std::printf("%s %s:", name, p);
+        try {
+            std::regex r(p, f);
+            for (auto s : subj) {
+                std::cmatch m;
+                if (std::regex_search(s, m, r)) { std::printf(" "); for (auto& x : m) std::printf(x.matched ? "[%s]" : "-", x.str().c_str()); }
+                else std::printf(" no");
+            }
+            std::printf(" /%d", (int)r.mark_count());
+        } catch (const std::regex_error& e) { std::printf(" error"); }
+        std::printf("\n");
+    }
+}
+int main() {
+    const auto subj = {"aaab", "a{2}", "xay+b", "a|b", "(ab)", "abab\ncd", "*a", "^b$", "a\\d5", "foobar"};
+    go("basic", basic, {"a\\{2\\}", "a{2}", "\\(ab\\)\\1", "\\(a\\)\\(b\\)", "a+", "a|b", "(ab)", "^a", "b^", "b$", "^b$", "^b\\$", "a*b", "a\\{1,\\}b", "a\\{1,2\\}b", "[^]a]b", "[]a]", "a[\\d]", "a.*b", "a.d", "b.c", "\\(^a\\)", "\\(b$\\)", "foo\\(bar\\)*", "a\\{2", "\\(a", "\\\\d", "\\.", "[[:alpha:]]*", "[a-c]*"}, subj);
+    go("extended", extended, {"a{2}", "(ab)+", "a|b", "ab|abab", "(a|ab)(c|bcd)?", "fo|foo|foobar", "(fo|foo)(bar)?", "a+b", "\\+", "[+]", "x?a", "^a", "b$", "(^a)", "\\(ab\\)", "a{1,}b", "a.*b", "[]b]", "[\\]", "a||b", "()", "[[:digit:]]+", "a\\|b"}, subj);
+    go("grep", grep, {"ab\ncd", "zz\nfoo", "a\\{2\\}", "a+", "^cd\n^foo"}, subj);
+    go("egrep", egrep, {"ab\ncd", "zz\nfoo", "a{2}|b", "(ab)+\nfoo", "^cd\n^foo"}, subj);
+    go("awk", awk, {"\\n", "b\\ncd", "\\141b", "[\\n]c", "a\\\\d", "\\/|foo", "\\\"|oo", "a{2}", "(ab)+"}, subj);
+    go("ecma", ECMAScript, {"ab|abab", "fo|foo|foobar", "a{2}", "(a)|b", "\\u0061b"}, subj);
+    // `*` is a character where an expression begins; awk has its escapes in a bracket too.
+    if (!std::regex_match("*a", std::regex("*a", basic)) || !std::regex_match("*a", std::regex("^*a", grep))) return 50;
+    if (!std::regex_match("x*a", std::regex("x\\(*a\\)", basic))) return 51;
+    if (!std::regex_match("]b", std::regex("[\\]a]b", awk))) return 52;
+    // The first alternative that matches for ECMAScript, the longest for the others.
+    std::cmatch m;
+    if (!std::regex_search("foobar", m, std::regex("fo|foob|foo", extended)) || m.length() != 4) return 53;
+    if (!std::regex_search("foobar", m, std::regex("fo|foob|foo")) || m.length() != 2) return 54;
+    if (!std::regex_match("AB", std::regex("a\\{1\\}[b]", basic | icase))) return 55;
+    return 42;
+}

@@ -1,0 +1,35 @@
+// A regex over `wchar_t` reads whole characters, in the pattern, the text, the
+// sets, the replacement and the iterators. The lines are those of g++.
+#include <iostream>
+#include <regex>
+#include <string>
+using namespace std::regex_constants;
+std::string show(const std::wstring& w) { std::string s; for (wchar_t c : w) if (c < 128) s += (char)c; else s += "<" + std::to_string((unsigned)c) + ">"; return s; }
+void go(std::wregex::flag_type f, std::initializer_list<const wchar_t*> pats, std::initializer_list<const wchar_t*> subj) {
+    for (auto p : pats) {
+        std::cout << show(p) << ":";
+        try {
+            std::wregex r(p, f);
+            for (auto s : subj) { std::wcmatch m; if (std::regex_search(s, m, r)) { std::cout << " "; for (auto& x : m) std::cout << (x.matched ? "[" + show(x.str()) + "]" : "-"); } else std::cout << " no"; }
+        } catch (const std::regex_error&) { std::cout << " error"; }
+        std::cout << "\n";
+    }
+}
+int main() {
+    const auto subj = {L"\u0436\u0443\u043a", L"a\u0436b", L"\u0416\u0443", L"x\u00e9y", L"abc", L"\u4e2d\u6587 1", L"a\nb"};
+    go(ECMAScript, {L"\u0436", L"[\u0430-\u044f]+", L"[^\u0430-\u044f]+", L"\\w+", L"\\W+", L"\\s", L"\\S+", L"a.b", L"\\u0436", L"(.)(.)", L"[\\W]", L"[\\w\u0436]+", L"[^\\w]+", L"\\b\\w", L"^.{2}$", L"\u0436+?", L"[\u00e0-\u00ff]", L"[a-\u0436]+", L"(\u0436|a)+", L"[\\D]+"}, subj);
+    go(ECMAScript | icase, {L"A\u0436B", L"[A-C]+", L"\u0436"}, subj);
+    go(extended, {L"\u0436|a\u0436b", L"[[:alpha:]]+", L"."}, subj);
+    std::wstring t = L"\u0436\u0443\u043a and \u0436\u0430\u0431\u0430";
+    std::cout << show(std::regex_replace(t, std::wregex(L"\u0436(.)"), L"<$1>")) << "\n";
+    std::wregex none(L"x"); std::wsregex_iterator i(t.begin(), t.end(), none), e; std::cout << (i == e) << "\n";
+    std::wregex sp(L" "); for (std::wsregex_token_iterator k(t.begin(), t.end(), sp, -1), z; k != z; ++k) std::cout << show(k->str()) << "|";
+    std::wregex bk(L"(\u0436).*\\1"); std::cout << std::regex_search(t, bk) << std::regex_match(t, bk) << "\n";
+    std::string a = "x-1,y-22"; std::regex num("(\\w)-(\\d+)"); std::cout << std::regex_replace(a, num, "$2$1", format_first_only) << "\n";
+    // g++ has no locale facets for char16_t and throws bad_cast here.
+    std::basic_regex<char16_t> u16(u"\u0436+");
+    const char16_t text[] = u"a\u0436\u0436b";
+    std::match_results<const char16_t*> m16;
+    if (!std::regex_search(text, text + 4, m16, u16) || m16.position() != 1 || m16.length() != 2) return 50;
+    return 42;
+}

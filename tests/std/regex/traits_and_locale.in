@@ -1,0 +1,30 @@
+// The members of `std::regex_traits`, `imbue` and `getloc` were stubs. g++ and clang++ return 42 too.
+#include <locale>
+#include <regex>
+#include <string>
+int main() {
+    std::regex_traits<char> t;
+    const std::string upper = "Upper", w = "w", none = "none", alpha = "alpha", digit = "digit", xdigit = "xdigit";
+    if (std::regex_traits<char>::length("abcd") != 4 || t.translate('A') != 'A' || t.translate_nocase('A') != 'a') return 50;
+    if (t.transform(upper.begin(), upper.end()) != "Upper") return 51;
+    const std::string a = "Ab", b = "aB";
+    if (t.transform_primary(a.begin(), a.end()) != t.transform_primary(b.begin(), b.end())) return 52;
+    const auto up = t.lookup_classname(upper.begin(), upper.end());
+    if (!t.isctype('A', up) || t.isctype('a', up) || t.isctype('1', up)) return 53;
+    if (!t.isctype('a', t.lookup_classname(upper.begin(), upper.end(), true))) return 54;
+    const auto word = t.lookup_classname(w.begin(), w.end());
+    if (!t.isctype('_', word) || !t.isctype('z', word) || !t.isctype('7', word) || t.isctype('-', word)) return 55;
+    const auto letters_or_digits = t.lookup_classname(alpha.begin(), alpha.end()) | t.lookup_classname(digit.begin(), digit.end());
+    if (!t.isctype('q', letters_or_digits) || !t.isctype('3', letters_or_digits) || t.isctype(' ', letters_or_digits)) return 56;
+    if (!t.isctype('f', t.lookup_classname(xdigit.begin(), xdigit.end())) || t.isctype('g', t.lookup_classname(xdigit.begin(), xdigit.end()))) return 57;
+    if (t.lookup_classname(none.begin(), none.end()) != 0) return 58;
+    if (t.value('7', 8) != 7 || t.value('8', 8) != -1 || t.value('f', 16) != 15 || t.value('a', 10) != -1) return 59;
+    std::regex r("a+");
+    if (!std::regex_match("aaa", r) || r.getloc() != std::locale() || r.imbue(std::locale::classic()) != std::locale()) return 60;
+    r = "b+";
+    if (!std::regex_match("bb", r)) return 61;
+    std::regex_traits<wchar_t> wide;
+    const std::wstring space = L"space";
+    if (!wide.isctype(L'\t', wide.lookup_classname(space.begin(), space.end())) || wide.value(L'9', 10) != 9) return 62;
+    return 42;
+}
