@@ -1,0 +1,35 @@
+// #1408 — `constexpr int c = take(P{42});` and `Tag<area(2, 3)>`: a parameter and a variable of class
+// type in a constexpr function have the values of their members.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+struct P { int v; };
+struct Rect { int w, h; constexpr int area() const { return w * h; } };
+struct Made { int v; constexpr Made(int x) : v(x + 1) {} };
+struct Nested { Rect r; int k = 5; };
+constexpr int take(P p) { return p.v; }
+constexpr int take_ref(const P& p) { return p.v + 1; }
+constexpr int area(int w, int h) { Rect r{w, h}; return r.w * r.h; }
+constexpr int by_member(int w, int h) { const Rect r{w, h}; return r.area(); }
+constexpr int made(int x) { Made m(x); return m.v; }
+constexpr int nested(int x) { Nested n{{x, 2}}; return n.r.w * n.k + n.r.h; }
+constexpr int shadow(int x) { P p{x}; { P p{x + 1}; if (p.v != x + 1) return 0; } return p.v; }
+constexpr int loop(int n) { int s = 0; for (int i = 0; i < n; ++i) { P p{i}; s += p.v; } return s; }
+constexpr int pass(int x) { P p{x}; return take(p) + take_ref(p); }
+constexpr int down(P p) { return p.v == 0 ? 0 : 1 + down(P{p.v - 1}); }
+constexpr int changed(int x) { P p{x}; p.v = 9; return p.v; }
+constexpr int through_a_reference(int x) { P p{x}; P& r = p; r.v = 7; return p.v; }
+template <int N> struct Tag { static constexpr int v = N; };
+
+int main() {
+    constexpr int c = take(P{42});
+    auto l = [] { return c; };
+    if (l() != 42) return 50;
+    if (Tag<take(P{3})>::v != 3 || Tag<take_ref(P{3})>::v != 4) return 51;
+    if (Tag<area(2, 3)>::v != 6 || Tag<by_member(3, 4)>::v != 12) return 52;
+    if (Tag<made(4)>::v != 5 || Tag<nested(3)>::v != 17) return 53;
+    if (Tag<shadow(3)>::v != 3 || Tag<loop(4)>::v != 6) return 54;
+    if (Tag<pass(5)>::v != 11 || Tag<down(P{6})>::v != 6) return 55;
+    char a[area(2, 5)];
+    if (sizeof(a) != 10) return 56;
+    static_assert(changed(1) == 9 && through_a_reference(1) == 7);
+    return 42;
+}

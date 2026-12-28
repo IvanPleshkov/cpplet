@@ -202,6 +202,8 @@ struct EvalCtx {
     // The class of the complete object of `this`, for the virtual functions
     // that the body calls. Null where it is not known.
     const Declaration* this_class = nullptr;
+    // The objects of class type in the frame, by the declaration that is in `params` without a value.
+    std::vector<std::pair<const Node*, ConstantSubobject>>* objects = nullptr;
 };
 
 // `depth` guards the #1186 constant-variable splice below against a
@@ -1498,10 +1500,19 @@ std::vector<const Node*> initializer_arguments(const Node& init) {
     return out;
 }
 
+std::size_t frame_slot(const std::vector<std::pair<const Node*, FoldedValue>>& frame, const Node& name);
+
 ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx& ctx) {
     if (too_deep(depth)) return {};
     if (expr.kind == NodeKind::ParenExpr && expr.children.size() == 1
         && expr.children[0]) return constant_subobject(*expr.children[0], depth + 1, ctx);
+    if (ctx.params && ctx.objects && expr.kind == NodeKind::NameRef) {
+        if (const std::size_t at = frame_slot(*ctx.params, expr); at < ctx.params->size()) {
+            const auto held = std::find_if(ctx.objects->rbegin(), ctx.objects->rend(), [&](const auto& o) {
+                return o.first == (*ctx.params)[at].first; });
+            return held == ctx.objects->rend() ? ConstantSubobject{} : held->second;
+        }
+    }
     if (expr.kind == NodeKind::NameRef || expr.kind == NodeKind::QualifiedName) {
         const Declaration* const d = constant_name_decl(expr);
         if (!d || !d->is_constexpr || !d->ast_node
@@ -1584,6 +1595,18 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
         || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]) return {};
     return member_subobject(constant_subobject(*expr.children[0], depth + 1, ctx),
                             expr.children[1]->text);
+}
+
+// The object of the class `type` that a parameter or a variable of a constexpr function gets from
+// `init`. Its members are literals: a name in `init` can mean something else where they are read.
+ConstantSubobject object_in_frame(const Node& type, const Node& init, int depth, const EvalCtx& ctx) {
+    const Declaration* const cls = plain_class_of(&type);
+    if (!cls || !ctx.objects) return {};
+    ConstantSubobject o = constant_subobject(init, depth + 1, ctx);
+    if (!o.init) o = object_of(type, init, depth + 1, ctx);
+    if (!o.init || !o.type || plain_class_of(o.type) != cls) return {};
+    if (!o.built) o = aggregate_object(type, *o.init, depth + 1, ctx);
+    return o.built ? o : ConstantSubobject{};
 }
 
 // The non-static data member `name` of the proven constant aggregate
@@ -2141,8 +2164,13 @@ StmtResult exec_constexpr_stmt(const Node& s, ConstexprFrame& frame, int depth,
         }
         case NodeKind::VarDecl: {
             if (s.children.size() != 3 || !s.children[0] || !s.children[1] || !s.children[2]
-                || s.children[1]->kind != NodeKind::NameRef
-                || !nttp_param_builtin(*s.children[0])) return StmtResult::Unknown;
+                || s.children[1]->kind != NodeKind::NameRef) return StmtResult::Unknown;
+            if (ConstantSubobject o = object_in_frame(*s.children[0], *s.children[2], depth, ctx); o.built) {
+                ctx.objects->emplace_back(&s, std::move(o));
+                frame.emplace_back(&s, FoldedValue{});
+                return StmtResult::Next;
+            }
+            if (!nttp_param_builtin(*s.children[0])) return StmtResult::Unknown;
             const FoldedValue v = cast_to_builtin(ti, s.children[0].get(),
                                                   eval_with_effects(*s.children[2], frame, depth, ctx));
             if (v.kind == FoldedValue::None) return StmtResult::Unknown;
@@ -2428,6 +2456,7 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
         return {};
     }
     ConstexprFrame bound;
+    std::vector<std::pair<const Node*, ConstantSubobject>> objects;
     // No statement reads what `...` takes.
     const bool ellipsis = !params->children.empty() && params->children.back()
         && params->children.back()->kind == NodeKind::VariadicEllipsis;
@@ -2467,6 +2496,10 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
                 held = as_enum_value(type, eval(*arg, depth, ctx_of_arg));
             else if (type != param->children[0].get())
                 held = cast_to_builtin(ti, type, eval(*arg, depth, ctx_of_arg));
+            EvalCtx of_object = ctx_of_arg;
+            if (!of_object.objects) of_object.objects = &objects;
+            if (ConstantSubobject o = object_in_frame(*type, *arg, depth, of_object); o.built)
+                objects.emplace_back(param, std::move(o));
             bound.emplace_back(param, held);
             continue;
         }
@@ -2482,6 +2515,7 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
     fresh.sizeof_query = ctx.sizeof_query;
     fresh.this_object = this_object;
     fresh.this_class = this_class;
+    fresh.objects = &objects;
     if (one_return) {
         if (!bound.empty()) fresh.params = &bound;
         return returned(eval_with_effects(*body->children[0]->children[0], bound, depth + 1, fresh));
