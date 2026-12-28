@@ -1,6 +1,6 @@
 # cpplet — agent guide
 
-Self-hosting C++ compiler (~392K lines of C++17 in src/, own std/ headers).
+Self-hosting C++ compiler (~395K lines of C++17 in src/, own std/ headers).
 Reality check: programs run in a CPS **interpreter** (`--execute`). A second
 backend generates **C** (#303, docs/design/codegen.md;
 `--execute --backend=c`), with real OS threads. WASM codegen does not
@@ -635,14 +635,14 @@ inventories live under docs/design/consolidation/.
 model, file layout, rule registration/priority, every trace knob, how to
 add a rule; docs/maps/parser.md stays the deep reference.
 Files >2000 lines — never read whole, use Grep/offsets, or send a subagent.
-Over 5000: cps_interp.cpp 11740 · lower_collect.cpp 11495 ·
-lower_class_init.cpp 11463 · fold_constants.cpp 10272 ·
-fold_variable_templates.cpp 10124 · lower_internal.h 9440 · lower_call.cpp
-8921 · lower_stmt.cpp 8602 · lower_coroutines.cpp 8343 · scope_builder.cpp
-8311 · intrinsics.cpp 8185 · constraint.cpp 6606 ·
-named_character_table_data.cpp 6302 · lower_expr.cpp 6170 ·
-lower_operators.cpp 5689 · specialize.cpp 5523 · deduce_expressions.cpp
-5479 · callable_select.cpp 5401 · lower_byval.cpp 5327. Another 34 have 2000
+Over 5000: cps_interp.cpp 11768 · lower_collect.cpp 11517 ·
+lower_class_init.cpp 11463 · fold_constants.cpp 10874 ·
+fold_variable_templates.cpp 10409 · lower_internal.h 9446 · lower_call.cpp
+8932 · lower_stmt.cpp 8603 · lower_coroutines.cpp 8346 · scope_builder.cpp
+8374 · intrinsics.cpp 8256 · constraint.cpp 6650 ·
+named_character_table_data.cpp 6302 · lower_expr.cpp 6253 ·
+lower_operators.cpp 5712 · specialize.cpp 5541 · deduce_expressions.cpp
+5488 · callable_select.cpp 5420 · lower_byval.cpp 5350. Another 34 have 2000
 to 5000 lines, among them 11 of the overload resolver, 2 of type inference
 and deduction and 4 of the instantiation engine (tables in
 docs/maps/resolve.md).
