@@ -75,6 +75,16 @@ public:
         other.coro_ = nullptr;
         other.current_ptr_ = nullptr;
     }
+    // [coro.generator.members]/3 — the argument takes the old coroutine and ends it.
+    generator& operator=(generator other) noexcept {
+        void* const coro = coro_;
+        coro_ = other.coro_;
+        other.coro_ = coro;
+        yielded* const current = current_ptr_;
+        current_ptr_ = other.current_ptr_;
+        other.current_ptr_ = current;
+        return *this;
+    }
     // [coro.generator.members]/2 — `if (coroutine_) coroutine_.destroy();`:
     // a generator destroyed while its coroutine is suspended ends the
     // frame's live locals, as `coroutine_handle::destroy()` does.

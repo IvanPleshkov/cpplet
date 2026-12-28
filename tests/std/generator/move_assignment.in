@@ -1,0 +1,30 @@
+// #3293: `generator& operator=(generator other) noexcept` ([coro.generator.members]):
+// the coroutine of the left side is destroyed, the one of the right side goes on.
+#include <generator>
+#include <utility>
+int alive = 0, destroyed = 0;
+struct Counted { Counted() { ++alive; } ~Counted() { --alive; ++destroyed; } };
+std::generator<int> count(int from, int to) { Counted c; for (int i = from; i < to; ++i) co_yield i; }
+int main() {
+    static_assert(noexcept(std::declval<std::generator<int>&>() = std::declval<std::generator<int>>()));
+    {
+        auto a = count(0, 2);
+        auto first = a.begin();
+        if (*first != 0) return 50;
+        auto b = count(5, 7);
+        auto second = b.begin();
+        if (*second != 5) return 51;
+        if (alive != 2) return 52;
+        a = std::move(b);
+        if (alive != 1 || destroyed != 1) return 53;
+        ++second;
+        if (*second != 6) return 54;
+        a = count(8, 10);
+        if (alive != 0 || destroyed != 2) return 55;
+        int sum = 0;
+        for (int x : a) sum += x;
+        if (sum != 17) return 56;
+    }
+    if (alive != 0 || destroyed != 3) return 57;
+    return 42;
+}

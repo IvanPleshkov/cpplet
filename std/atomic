@@ -290,22 +290,41 @@ template<> struct atomic<FP> { \
     constexpr atomic(FP d) noexcept : value_(d) {} \
     atomic(const atomic&) = delete; \
     atomic& operator=(const atomic&) = delete; \
+    atomic& operator=(const atomic&) volatile = delete; \
+    FP operator=(FP desired) noexcept { store(desired); return desired; } \
+    FP operator=(FP desired) volatile noexcept { store(desired); return desired; } \
     bool is_lock_free() const noexcept { return is_always_lock_free; } \
+    bool is_lock_free() const volatile noexcept { return is_always_lock_free; } \
     void store(FP desired, memory_order o = memory_order_seq_cst) noexcept { __atomic_put(&value_, desired, o); } \
+    void store(FP desired, memory_order o = memory_order_seq_cst) volatile noexcept { __atomic_put(&value_, desired, o); } \
     FP load(memory_order o = memory_order_seq_cst) const noexcept { return __atomic_get(&value_, o); } \
+    FP load(memory_order o = memory_order_seq_cst) const volatile noexcept { return __atomic_get(&value_, o); } \
     operator FP() const noexcept { return load(); } \
+    operator FP() const volatile noexcept { return load(); } \
     FP exchange(FP desired, memory_order o = memory_order_seq_cst) noexcept { return __atomic_swap(&value_, desired, o); } \
+    FP exchange(FP desired, memory_order o = memory_order_seq_cst) volatile noexcept { return __atomic_swap(&value_, desired, o); } \
     bool compare_exchange_weak(FP& e, FP d, memory_order success, memory_order failure) noexcept { return __atomic_cas(&value_, e, d, success, failure); } \
+    bool compare_exchange_weak(FP& e, FP d, memory_order success, memory_order failure) volatile noexcept { return __atomic_cas(&value_, e, d, success, failure); } \
     bool compare_exchange_weak(FP& e, FP d, memory_order o = memory_order_seq_cst) noexcept { return __atomic_cas(&value_, e, d, o); } \
+    bool compare_exchange_weak(FP& e, FP d, memory_order o = memory_order_seq_cst) volatile noexcept { return __atomic_cas(&value_, e, d, o); } \
     bool compare_exchange_strong(FP& e, FP d, memory_order success, memory_order failure) noexcept { return __atomic_cas(&value_, e, d, success, failure); } \
+    bool compare_exchange_strong(FP& e, FP d, memory_order success, memory_order failure) volatile noexcept { return __atomic_cas(&value_, e, d, success, failure); } \
     bool compare_exchange_strong(FP& e, FP d, memory_order o = memory_order_seq_cst) noexcept { return __atomic_cas(&value_, e, d, o); } \
+    bool compare_exchange_strong(FP& e, FP d, memory_order o = memory_order_seq_cst) volatile noexcept { return __atomic_cas(&value_, e, d, o); } \
     FP fetch_add(FP a, memory_order o = memory_order_seq_cst) noexcept { return __atomic_add(&value_, a, o); } \
+    FP fetch_add(FP a, memory_order o = memory_order_seq_cst) volatile noexcept { return __atomic_add(&value_, a, o); } \
     FP fetch_sub(FP a, memory_order o = memory_order_seq_cst) noexcept { return __atomic_sub(&value_, a, o); } \
+    FP fetch_sub(FP a, memory_order o = memory_order_seq_cst) volatile noexcept { return __atomic_sub(&value_, a, o); } \
     FP operator+=(FP a) noexcept { return fetch_add(a) + a; } \
+    FP operator+=(FP a) volatile noexcept { return fetch_add(a) + a; } \
     FP operator-=(FP a) noexcept { return fetch_sub(a) - a; } \
+    FP operator-=(FP a) volatile noexcept { return fetch_sub(a) - a; } \
     void wait(FP old, memory_order o = memory_order_seq_cst) const noexcept { __atomic_wait(&value_, old, o); } \
+    void wait(FP old, memory_order o = memory_order_seq_cst) const volatile noexcept { __atomic_wait(&value_, old, o); } \
     void notify_one() noexcept { __cpplet_wake(&value_, 0); } \
+    void notify_one() volatile noexcept { __cpplet_wake(&value_, 0); } \
     void notify_all() noexcept { __cpplet_wake(&value_, 1); } \
+    void notify_all() volatile noexcept { __cpplet_wake(&value_, 1); } \
 private: \
     alignas(__atomic_alignment<FP>) FP value_{}; \
 }

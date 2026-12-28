@@ -1,0 +1,23 @@
+// std::ranges::find_first_of takes a predicate and two projections.
+#include <algorithm>
+#include <functional>
+#include <list>
+#include <string>
+#include <vector>
+struct Item { int key; std::string name; };
+int main() {
+    const std::vector<Item> v{{1, "one"}, {4, "four"}, {6, "six"}};
+    const std::vector<int> w{9, 6, 4};
+    if (std::ranges::find_first_of(v, w, {}, &Item::key) != v.begin() + 1) return 50;
+    if (std::ranges::find_first_of(v, w, std::ranges::greater{}, &Item::key) != v.begin() + 2) return 51;
+    const std::list<Item> l{{6, "seven"}, {7, "six"}};
+    if (std::ranges::find_first_of(v, l, {}, &Item::name, &Item::name) != v.begin() + 2) return 52;
+    if (std::ranges::find_first_of(v, l, {}, &Item::key, [](const Item& i) { return i.key - 3; }) != v.begin() + 1) return 53;
+    if (std::ranges::find_first_of(v.begin(), v.end(), w.begin(), w.begin() + 1, {}, &Item::key) != v.end()) return 54;
+    int a[] = {5, 3, 8}, b[] = {8, 3};
+    if (std::ranges::find_first_of(a, b) != a + 1 || std::ranges::find_first_of(a, a + 1, b, b + 2) != a + 1) return 55;
+    if (std::ranges::find_first_of(a, b, [](int x, int y) { return x == y + 2; }) != a) return 56;
+    constexpr int c[] = {1, 2, 3}, d[] = {-3};
+    static_assert(std::ranges::find_first_of(c, d, {}, std::negate<>{}) == c + 2);
+    return 42;
+}

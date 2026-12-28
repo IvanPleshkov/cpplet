@@ -1,0 +1,26 @@
+// #2670: the members of `std::atomic<double>` for a `volatile` object were
+// missing. The conversion of a volatile object is the volatile-qualified one:
+// `(double)v` was refused, "conversion function is not volatile-qualified".
+#include <atomic>
+int main() {
+    volatile std::atomic<double> d{1.0};
+    d.store(2.0);
+    if (d.load() != 2.0) return 50;
+    if (d.fetch_add(40.0) != 2.0) return 51;
+    if ((double)d != 42.0) return 52;
+    if (d.fetch_sub(2.0) != 42.0 || d.exchange(5.0) != 40.0) return 53;
+    if ((d += 1.0) != 6.0 || (d -= 2.0) != 4.0) return 54;
+    double seen = 3.0;
+    if (d.compare_exchange_strong(seen, 9.0) || seen != 4.0) return 55;
+    if (!d.compare_exchange_strong(seen, 9.0) || d.load() != 9.0) return 56;
+    if ((d = 1.5) != 1.5) return 57;
+    volatile std::atomic<int> i{3};
+    if (i.fetch_add(4) != 3 || ++i != 8 || i++ != 8) return 58;
+    int n = i;
+    if (n != 9 || (int)i != 9 || i != 9) return 59;
+    std::atomic<float> f{1.0f};
+    f = 2.0f;
+    float g = f;
+    if (g != 2.0f) return 60;
+    return 42;
+}

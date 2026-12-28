@@ -1,0 +1,25 @@
+// #2596: `std::aligned_union` was missing. #2948: `conjunction` and `disjunction`
+// derive from the trait that decides ([meta.logical]), whose `value` need not be a
+// `bool`: `conjunction<integral_constant<int, 2>, integral_constant<int, 4>>::value`
+// is 4 and was 1, silently. A trait behind the deciding one needs no `value`.
+#include <type_traits>
+struct No_value {};
+struct Tagged : std::integral_constant<int, 7> { static constexpr int tag = 5; };
+int main() {
+    using U = std::aligned_union_t<1, char, double>;
+    static_assert(alignof(U) == alignof(double) && sizeof(U) >= sizeof(double));
+    static_assert(std::aligned_union<1, char, double>::alignment_value == alignof(double));
+    static_assert(sizeof(std::aligned_union_t<40, int>) >= 40);
+    using std::integral_constant;
+    if (std::conjunction<integral_constant<int, 2>, integral_constant<int, 4>>::value != 4) return 50;
+    if (std::disjunction<integral_constant<int, 0>, integral_constant<int, 4>>::value != 4) return 51;
+    if (std::conjunction<integral_constant<int, 2>, integral_constant<int, 0>, No_value>::value != 0) return 52;
+    if (std::disjunction<integral_constant<int, 3>, No_value>::value != 3) return 53;
+    if (std::disjunction<std::false_type, Tagged>::tag != 5) return 54;
+    static_assert(std::conjunction<>::value && !std::disjunction<>::value);
+    static_assert(std::is_base_of_v<Tagged, std::conjunction<std::true_type, Tagged>>);
+    static_assert(std::is_same_v<decltype(std::conjunction_v<integral_constant<int, 2>>), const bool>);
+    static_assert(std::is_same_v<std::negation<integral_constant<int, 2>>::type, std::false_type>);
+    static_assert(std::negation_v<integral_constant<int, 0>>);
+    return 42;
+}

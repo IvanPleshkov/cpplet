@@ -1583,30 +1583,20 @@ struct __find_end_fn {
         return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };
-// `ranges::find_first_of(R1&&, R2&&, Pred = {})` returns
-// `borrowed_iterator_t<R1>` — an iterator, which is what the
-// four-argument form already hands back, so the range form can be
-// added without touching the return shape (#495; the *subrange*-
-// returning siblings `find_end` / `search` are #368's item).
+// https://en.cppreference.com/w/cpp/algorithm/ranges/find_first_of
 struct __find_first_of_fn {
-    template<class It1, class S1, class It2, class S2>
-    constexpr It1 operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
-        return std::find_first_of(f1, l1, f2, l2);
+    template<class It1, class S1, class It2, class S2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_common_pair<S1, It1> && __cpo_common_pair<S2, It2>)
+    constexpr It1 operator()(It1 f1, S1 l1, It2 f2, S2 l2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        for (; f1 != l1; ++f1)
+            for (It2 i = f2; i != l2; ++i)
+                if (std::invoke(pred, std::invoke(p1, *f1), std::invoke(p2, *i))) return f1;
+        return f1;
     }
-    template<class It1, class S1, class It2, class S2, class Pred>
-    constexpr It1 operator()(It1 f1, S1 l1, It2 f2, S2 l2, Pred pred) const {
-        return std::find_first_of(f1, l1, f2, l2, pred);
-    }
-    template<class R1, class R2>
-    constexpr auto operator()(R1&& r1, R2&& r2) const {
-        return std::find_first_of(std::ranges::begin(r1), std::ranges::end(r1),
-                                  std::ranges::begin(r2), std::ranges::end(r2));
-    }
-    template<class R1, class R2, class Pred>
-    constexpr auto operator()(R1&& r1, R2&& r2, Pred pred) const {
-        return std::find_first_of(std::ranges::begin(r1), std::ranges::end(r1),
-                                  std::ranges::begin(r2), std::ranges::end(r2),
-                                  pred);
+    template<class R1, class R2, class Pred = ranges::equal_to, class P1 = identity, class P2 = identity>
+        requires (__cpo_rangeish<R1> && __cpo_rangeish<R2>)
+    constexpr auto operator()(R1&& r1, R2&& r2, Pred pred = {}, P1 p1 = {}, P2 p2 = {}) const {
+        return (*this)(std::ranges::begin(r1), __cpo_end(r1), std::ranges::begin(r2), __cpo_end(r2), pred, p1, p2);
     }
 };
 // The sorting CPOs ([alg.sort], [alg.nth.element]): the comparator

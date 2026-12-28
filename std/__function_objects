@@ -103,7 +103,14 @@ class reference_wrapper {
     T* ptr_;
 public:
     using type = T;
-    template<class U> constexpr reference_wrapper(U&& u) noexcept : ptr_(__builtin_addressof(static_cast<T&>(u))) {}
+    // [refwrap.const]: what `T&` binds to, without a temporary.
+    template<class U>
+        requires (!is_same_v<remove_cvref_t<U>, reference_wrapper> && is_convertible_v<U, T&>
+                  && (is_function_v<T> || !is_convertible_v<U, T&&>))
+    constexpr reference_wrapper(U&& u) noexcept(is_nothrow_convertible_v<U, T&>) {
+        T& r = static_cast<U&&>(u);
+        ptr_ = __builtin_addressof(r);
+    }
     constexpr reference_wrapper(const reference_wrapper&) noexcept = default;
     constexpr reference_wrapper& operator=(const reference_wrapper& x) noexcept = default;
     constexpr operator T&() const noexcept { return *ptr_; }

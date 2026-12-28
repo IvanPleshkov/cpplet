@@ -414,7 +414,13 @@ template<class T> using remove_cvref_t = typename remove_cvref<T>::type;
 template<size_t Len, size_t Align = alignof(max_align_t)> struct aligned_storage { struct type { alignas(Align) unsigned char data[Len]; }; };
 template<size_t Len, size_t Align = alignof(max_align_t)> using aligned_storage_t = typename aligned_storage<Len, Align>::type;
 // https://en.cppreference.com/w/cpp/types/aligned_union
-template<size_t Len, class... Types> struct aligned_union { struct type { alignas(__alignof(Types...)) unsigned char data[Len]; }; static constexpr size_t alignment_value = 1; };
+constexpr size_t __largest(size_t a) { return a; }
+template<class... Rest> constexpr size_t __largest(size_t a, size_t b, Rest... rest) { return std::__largest(a < b ? b : a, rest...); }
+template<size_t Len, class... Types> struct aligned_union {
+    static constexpr size_t alignment_value = std::__largest(alignof(Types)...);
+    struct type { alignas(alignment_value) unsigned char data[std::__largest(Len, sizeof(Types)...)]; };
+};
+template<size_t Len, class... Types> using aligned_union_t = typename aligned_union<Len, Types...>::type;
 
 // https://en.cppreference.com/w/cpp/types/decay
 // V1: identity — cpplet's substitution doesn't propagate `using`
@@ -520,23 +526,16 @@ template<class T1, class T2, class T3, class... R>
 struct common_type<T1, T2, T3, R...> : __common_type_multi<void, T1, T2, T3, R...> {};
 
 // https://en.cppreference.com/w/cpp/types/conjunction
-// CB-153 resolved 2026-05-27 — empty-pack unary fold now lowers to
-// the spec's identity values (`true` / `false`). Single fold-expr
-// definition without the explicit empty specialization. Note: the
-// recursive-spec form (which derives from the LAST evaluated Bn,
-// giving the spec's "short-circuit type" property) is still
-// blocked by picker; this form derives from `bool_constant` for
-// every instantiation, so `::value` / `_v` agree with the spec but
-// `::type` / inheritance details don't.
-template<class... B> struct conjunction : bool_constant<(... && B::value)> {};
-template<class... B> struct disjunction : bool_constant<(... || B::value)> {};
+// [meta.logical]: derived from the first trait that decides; those behind it are not instantiated.
+template<class... B> struct conjunction : true_type {};
+template<class B> struct conjunction<B> : B {};
+template<class B, class... Rest> struct conjunction<B, Rest...> : conditional_t<bool(B::value), conjunction<Rest...>, B> {};
+template<class... B> struct disjunction : false_type {};
+template<class B> struct disjunction<B> : B {};
+template<class B, class... Rest> struct disjunction<B, Rest...> : conditional_t<bool(B::value), B, disjunction<Rest...>> {};
 
 // https://en.cppreference.com/w/cpp/types/negation
-// CB-154 (unary `!` in template-arg fold) marked resolved in
-// plan/std/open-blockers.md, but the canonical
-// `!bool(B::value)` still trips "qualified-name: unresolved" in
-// the current binary. Ternary form folds cleanly.
-template<class B> struct negation : bool_constant<B::value ? false : true> {};
+template<class B> struct negation : bool_constant<!bool(B::value)> {};
 template<class... B> constexpr bool conjunction_v = conjunction<B...>::value;
 template<class... B> constexpr bool disjunction_v = disjunction<B...>::value;
 template<class B> constexpr bool negation_v = negation<B>::value;

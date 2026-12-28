@@ -1,0 +1,51 @@
+// #2011: what a converting constructor of the library does not take is not
+// constructible, and does not take part in overload resolution. The last one was
+// `reference_wrapper<int>` from an `int` prvalue and `reference_wrapper<D>` from a
+// `B&`, which was cast to `D&`.
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <variant>
+struct B { virtual ~B() {} int v = 0; };
+struct D : B {};
+struct Explicit { explicit Explicit(int) {} };
+struct Move_only { Move_only(Move_only&&) = default; Move_only() {} };
+int which(std::function<int(int)>) { return 1; }
+int which(std::function<int(std::string)>) { return 2; }
+int takes(std::reference_wrapper<D>) { return 1; }
+int takes(std::reference_wrapper<const B>) { return 2; }
+using std::is_constructible_v;
+int main() {
+    static_assert(!is_constructible_v<std::function<int(int)>, int>);
+    static_assert(!is_constructible_v<std::function<int(int)>, std::string>);
+    if (which([](std::string) { return 1; }) != 2) return 50;
+    std::variant<int, std::string> v("abc");
+    if (v.index() != 1) return 51;
+    std::variant<Move_only, int> m(Move_only{});
+    if (m.index() != 0) return 52;
+    static_assert(!is_constructible_v<std::variant<int>, std::string>);
+    static_assert(!std::is_convertible_v<std::pair<int, int>, std::pair<Explicit, int>>);
+    static_assert(is_constructible_v<std::pair<Explicit, int>, std::pair<int, int>>);
+    static_assert(!is_constructible_v<std::pair<int, int>, std::pair<std::string, int>>);
+    static_assert(!is_constructible_v<std::reference_wrapper<int>, int>);
+    static_assert(!is_constructible_v<std::reference_wrapper<D>, B&>);
+    static_assert(is_constructible_v<std::reference_wrapper<const B>, D&>);
+    B b;
+    if (takes(b) != 2) return 53;
+    std::unique_ptr<B> up(std::unique_ptr<D>(new D));
+    if (!up) return 54;
+    static_assert(!is_constructible_v<std::unique_ptr<D>, std::unique_ptr<B>>);
+    std::shared_ptr<D> sd = std::make_shared<D>();
+    std::shared_ptr<B> sb(sd);
+    std::shared_ptr<B> sc = sd;
+    if (sb.use_count() != 3) return 55;
+    static_assert(!is_constructible_v<std::shared_ptr<D>, std::shared_ptr<B>>);
+    static_assert(!std::is_convertible_v<int, std::optional<Explicit>>);
+    static_assert(!is_constructible_v<std::optional<int>, std::string>);
+    std::variant<bool, std::string> s("q");
+    if (s.index() != 1) return 56;
+    return 42;
+}
