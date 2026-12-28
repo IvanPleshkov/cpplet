@@ -1,0 +1,11 @@
+<unknown>:15:22: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:20:11: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:22:9: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:23:9: error: cannot convert 'P' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:24:16: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:25:13: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:26:18: error: cannot convert 'D' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:27:12: error: cannot convert 'A' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:28:9: error: cannot convert 'A' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:29:13: error: cannot convert 'A' to its base class 'B', which is inaccessible here or ambiguous
+<unknown>:21:9: error: no initialization of 'B' from this initializer

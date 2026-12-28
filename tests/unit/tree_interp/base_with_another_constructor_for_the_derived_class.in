@@ -1,0 +1,26 @@
+// The base of `D` is private or ambiguous, and `B b = d;` is valid all the same: a constructor that takes the object
+// of `D` itself, a template or `B(const D&)`, is better than the copy of the base ([dcl.init.general]/16.6.2).
+struct Any { int k = 0; Any() {} Any(const Any&) = default; template <class T> Any(const T&) : k(5) {} };
+struct Of : private Any {};
+struct Left : Any {}; struct Right : Any {}; struct Twice : Left, Right {};
+struct OfS;
+struct S { int k = 0; S() {} S(const S&) = default; S(const OfS&); };
+struct OfS : private S {};
+S::S(const OfS&) : k(6) {}
+struct Forward { int k = 0; Forward() {} Forward(const Forward&) = default; template <class T> Forward(T&&) : k(7) {} };
+struct OfForward : private Forward {};
+struct Holds { Any a; };
+int any(Any a) { return a.k; }
+int s(S a) { return a.k; }
+int forward(Forward a) { return a.k; }
+Any made(const Of& o) { return o; }
+int main() {
+    Of o; Twice t; OfS p; OfForward f;
+    if (any(o) != 5 || any(Of()) != 5 || any(t) != 5 || s(p) != 6 || forward(f) != 7) return 50;
+    Any a = o; Any b = t; S c = p; Forward d = f; Any e = Of();
+    if (a.k + b.k + c.k + d.k + e.k != 28) return 51;
+    if (made(o).k != 5 || [&]() -> Any { return o; }().k != 5) return 52;
+    Holds h{o}; Any list[2] = {o, o};
+    if (h.a.k != 5 || list[1].k != 5) return 53;
+    return 42;
+}

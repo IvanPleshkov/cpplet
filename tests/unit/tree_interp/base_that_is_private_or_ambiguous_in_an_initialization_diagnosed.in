@@ -1,0 +1,31 @@
+// #3113: an object of a derived class initializes, is assigned to or bound as its base class only where that is
+// accessible and a single one ([conv.ptr]/3, [dcl.init.ref]/5, [class.access.base]/4).
+struct B { int v = 1; };
+struct D : private B {
+    B up() { return *this; }
+    friend B fr(D&);
+};
+struct P : protected B {};
+struct X : B {};
+struct Y : B {};
+struct A : X, Y {};
+int bv(B b) { return b.v; }
+int cr(const B& b) { return b.v; }
+B fr(D& d) { B b = d; b = d; return d; }
+B ret(D& d) { return d; }
+int main() {
+    D d;
+    P p;
+    A a;
+    B b = d;
+    B b2(d);
+    b = d;
+    b = p;
+    int n = bv(d);
+    n += cr(d);
+    const B& r = d;
+    B b3 = a;
+    b = a;
+    n += bv(a);
+    return n + r.v + b2.v + b3.v + fr(d).v + d.up().v;
+}

@@ -1038,6 +1038,9 @@ bool derives_from(const Declaration* derived, const Declaration* base, SymbolTab
 // more access than any other, cannot name it.
 bool base_conversion_refused(const Declaration* cls, const Declaration* base, SymbolTable& st,
                              const Scope* from);
+// May an object of `derived` initialize one of its base `cls` by a constructor that takes no `cls`? A template,
+// or `B(const D&)`: such a one is better than the copy of the base.
+bool constructor_may_take_derived(const Declaration& cls, const Declaration& derived, SymbolTable& st);
 // The same for a pointer, a reference or an object of the type `from` that converts to the type `to`.
 bool converts_to_a_barred_base(const Node& from, const Scope* from_scope, const Node& to, const Scope* to_scope,
                                SymbolTable& st, const Scope* access);

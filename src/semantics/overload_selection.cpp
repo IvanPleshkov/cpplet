@@ -3880,6 +3880,17 @@ bool base_conversion_refused(const Declaration* cls, const Declaration* base, Sy
         || (relation == BaseRelation::Inaccessible && context_is_unprivileged(*cls, from));
 }
 
+bool constructor_may_take_derived(const Declaration& cls, const Declaration& derived, SymbolTable& st) {
+    const std::vector<const Declaration*> constructors = class_constructor_candidates(cls, &st);
+    return std::any_of(constructors.begin(), constructors.end(), [&](const Declaration* c) {
+        if (!c || c->is_template) return c != nullptr;
+        const Node* const p = param_type_at(*c, 0);
+        const Declaration* const taken = p ? class_decl_for_type(strip_cv_ref(*p), st, c->owning_scope, st.instance_registry())
+                                           : nullptr;
+        return taken && taken != &cls && (taken == &derived || derives_from(&derived, taken, st));
+    });
+}
+
 bool converts_to_a_barred_base(const Node& from, const Scope* from_scope, const Node& to, const Scope* to_scope,
                                SymbolTable& st, const Scope* access) {
     const auto bare = [&](const Node* n, const Scope* at) {

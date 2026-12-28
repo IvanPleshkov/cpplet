@@ -4027,6 +4027,9 @@ private:
     void report_deleted_call_pick(const Node& site, const Function& fn);
     // `x @ y` calls a member `operator@` that is private where the expression stands.
     void report_inaccessible_operator(const Node& op, const Function& target);
+    // An object of `from` initializes or binds as one of its base class `to`, which is private there or no single one.
+    // `object`: an object of `to` is made, which another constructor than the copying one may do.
+    void report_invalid_base_conversion(const Node& site, const Class& from, const Class& to, bool object = false);
 
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
     // #1369 / #1174 — [except.ctor]/3 for the member-wise brace
@@ -5913,6 +5916,13 @@ private:
         // `return p;` from a `bool` function compared straight off the
         // call (`f(a) != f(b)`, `(int)f(a)`) — kept the address.
         const bool expr_is_pointer = expr->type->kind == TypeKind::Pointer;
+        const auto pointed_to_class = [](const TypePtr& t) -> const Class* {
+            return t->kind == TypeKind::Pointer && t->pointee && t->pointee->kind == TypeKind::Struct
+                ? t->pointee->class_def : nullptr;
+        };
+        const Class* const from = pointed_to_class(expr->type);
+        const Class* const to = from ? pointed_to_class(target_t) : nullptr;
+        if (to && from != to) report_invalid_base_conversion(src, *from, *to);
         const bool cross =
             (target_is_int   && (expr_is_bool || expr_is_float))
             || (target_is_bool  && (expr_is_int  || expr_is_float
@@ -7885,6 +7895,7 @@ private:
                 bool base_ambiguous = false;
                 if (path_to_subobject(cls, dst_cls, base_path, base_ambiguous)
                     || base_ambiguous) {
+                    report_invalid_base_conversion(operand ? *operand : src, *cls, *dst_cls, /*object=*/true);
                     return expr;
                 }
             }
@@ -8028,7 +8039,8 @@ private:
             Class* dst_cls = dst->pointee->class_def;
             std::vector<std::size_t> base_path;
             bool base_ambiguous = false;
-            if (path_to_subobject(cls, dst_cls, base_path, base_ambiguous)) {
+            if (path_to_subobject(cls, dst_cls, base_path, base_ambiguous) || base_ambiguous) {
+                report_invalid_base_conversion(operand ? *operand : src, *cls, *dst_cls);
                 return expr;
             }
             std::vector<Function*> same_kind, other_kind;

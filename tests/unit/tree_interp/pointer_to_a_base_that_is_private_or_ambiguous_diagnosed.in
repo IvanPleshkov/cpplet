@@ -1,0 +1,25 @@
+// #3113: a pointer to an object of a derived class converts to one to its base class only where that is
+// accessible and a single one ([conv.ptr]/3).
+struct B { int v = 1; };
+struct D : private B {
+    B* up() { return this; }
+    friend B* fr(D&);
+};
+struct X : B {};
+struct Y : B {};
+struct A : X, Y {};
+B* fr(D& d) { B* b = &d; b = &d; return &d; }
+B* ret(D& d) { return &d; }
+int take(const B* b) { return b->v; }
+int main() {
+    D d;
+    A a;
+    B* p = &d;
+    const B* q = &a;
+    p = &d;
+    X* x = &a;
+    B* r = x;
+    int n = take(&d);
+    B* two[2] = {(B*)&d, &d};
+    return n + two[1]->v + ret(d)->v + p->v + q->v + r->v + fr(d)->v + d.up()->v;
+}

@@ -258,6 +258,19 @@ bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
     return true;
 }
 
+void Lowerer::report_invalid_base_conversion(const Node& site, const Class& from, const Class& to, bool object) {
+    if (constexpr_if_depth_ != 0 || !from.ast_back || !to.ast_back || deleted_call_reported_.count(NodeKey{&site}))
+        return;
+    const Scope* const derived = st_.scope_for(from.ast_back);
+    const Scope* const base = st_.scope_for(to.ast_back);
+    if (!derived || !base || !access_scope() || !base_access_provably_invalid(derived->owning_decl, base->owning_decl, access_scope())
+        || (object && constructor_may_take_derived(*base->owning_decl, *derived->owning_decl, st_)))
+        return;
+    deleted_call_reported_.insert(NodeKey{&site});
+    report_lowering_error(diag_loc(site), "cannot convert '" + std::string(from.name) + "' to its base class '"
+        + std::string(to.name) + "', which is inaccessible here or ambiguous");
+}
+
 bool Lowerer::report_tied_builtin_operand(const Class& cls, const TypePtr& other, BinOp op, const Node& operand,
                                           const Node& at) {
     if (constexpr_if_depth_ != 0 || !other || !is_arithmetic_kind(other) || source_is_volatile(operand)) return false;
