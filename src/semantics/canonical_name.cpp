@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <optional>
 #include <string>
 #include <cstdlib>
 #include <unordered_map>
@@ -125,8 +126,9 @@ static const Node* name_slot_of_definition(const Node& fn) {
 }
 
 // The overload: definitions spelled like `fs`'s own (`t<char>` is not `t`)
-// before it in its scope.
-static std::size_t earlier_function_definitions(const Scope& fs) {
+// before it in its scope. No value for one written outside of the class or
+// the namespace, which is no declaration of that scope.
+static std::optional<std::size_t> earlier_function_definitions(const Scope& fs) {
     const Node* const own = fs.parent && fs.ast_node ? name_slot_of_definition(*fs.ast_node) : nullptr;
     if (!own) return 0;
     const bool ctor = fs.ast_node->kind == NodeKind::CtorDef;
@@ -142,7 +144,24 @@ static std::size_t earlier_function_definitions(const Scope& fs) {
         }
         if (here) return before;
     }
-    return 0;
+    return std::nullopt;
+}
+
+// Does the class or the namespace that `fs`, a definition written outside of it, belongs to declare another function
+// of this name?
+static bool is_overloaded_outside_definition(const Scope& fs, std::string_view name) {
+    const auto declared = fs.parent->by_name.find(name);
+    return declared != fs.parent->by_name.end() && declared->second.size() > 1;
+}
+
+// The name of an operator function: `operator+`, `operator const char*`, `operator""_kg`.
+static std::string operator_function_name(const Node& name) {
+    if (const Node* const to = conv_target_of_operator_name(name)) {
+        std::string out = "operator ";
+        return spell_conversion_target(*to, out) ? out : std::string();
+    }
+    if (!name.ud_suffix.empty()) return "operator\"\"" + std::string(name.ud_suffix);
+    return std::string(simple_operator_name_text(name));
 }
 
 // The block: types of the name declared in scopes of the function before
@@ -346,11 +365,16 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
             // a member-template INSTANCE: `C::memtpl<int>`), so the
             // enclosing-class walk below must not add it twice.
             bool self_qualified = nn.kind == NodeKind::QualifiedName;
+            std::string last;   // `f` of `C::f`
             if (self_qualified) {
                 for (const auto& cc : nn.children) {
-                    if (!cc || cc->text.empty()) continue;
+                    if (!cc) continue;
+                    std::string part = cc->kind == NodeKind::OperatorName ? operator_function_name(*cc)
+                                                                          : std::string(cc->text);
+                    if (part.empty()) continue;
                     if (!fname.empty()) fname += "::";
-                    fname.append(cc->text.data(), cc->text.size());
+                    fname += part;
+                    last = std::move(part);
                 }
             } else if (!nn.text.empty()) {
                 fname.append(nn.text.data(), nn.text.size());
@@ -365,8 +389,7 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                 // OperatorName carries no identifier text. Its registered
                 // declaration provides the same stable name as lookup,
                 // including a closure's operator() (#2254).
-                fname = fs->owning_decl ? std::string(fs->owning_decl->name)
-                    : std::string(simple_operator_name_text(nn));
+                fname = fs->owning_decl ? std::string(fs->owning_decl->name) : operator_function_name(nn);
             }
             // The body of a LambdaExpr as it is written (the closure has a copy of
             // it): the `Cand` of one lambda is not the `Cand` of another.
@@ -385,10 +408,16 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                 }
                 fowners.append_reversed(fn_prefix);
                 fn_prefix += fname;
+                const std::optional<std::size_t> k = earlier_function_definitions(*fs);
                 fn_prefix += "()";
-                if (const std::size_t k = earlier_function_definitions(*fs)) {
+                if (k && *k != 0) {
                     fn_prefix += '$';
-                    fn_prefix += std::to_string(k);
+                    fn_prefix += std::to_string(*k);
+                } else if (!k && !last.empty() && is_overloaded_outside_definition(*fs, last)) {
+                    // `int A::f(char) {…}` beside `int A::f(int) {…}`: by its place in the source, which every
+                    // translation unit agrees on.
+                    const SourceLocation& at = fs->ast_node->start_loc;
+                    fn_prefix += '$' + std::to_string(at.line) + '$' + std::to_string(at.column);
                 }
                 fn_prefix += "::";
             }

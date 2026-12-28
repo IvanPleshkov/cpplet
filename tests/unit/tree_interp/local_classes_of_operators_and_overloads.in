@@ -1,0 +1,66 @@
+// #3434 — a class local to a function is a type of its own, whatever the function is called: a conversion function, a
+// literal operator, an operator or an overload defined outside of its class or namespace.
+template <class T> struct Reg { static int size() { return sizeof(T); } };
+struct P { char g[11]; };
+
+struct In {
+    operator int() { struct P { char i[6]; }; return Reg<P>::size(); }
+    operator char() { struct P { char i[7]; }; return Reg<P>::size(); }
+    operator const int*() { struct P { char i[8]; }; static const int s = Reg<P>::size(); return &s; }
+};
+struct Out {
+    int k;
+    Out();
+    Out(int);
+    ~Out();
+    operator int();
+    operator char();
+    int operator+(int);
+    int operator-(int);
+    int f(int);
+    int f(char);
+    int f(int) const;
+};
+int dead = 0;
+Out::Out() { struct P { char i[20]; }; k = Reg<P>::size(); }
+Out::Out(int) { struct P { char i[21]; }; k = Reg<P>::size(); }
+Out::~Out() { struct P { char i[22]; }; dead = Reg<P>::size(); }
+Out::operator int() { struct P { char i[23]; }; return Reg<P>::size(); }
+Out::operator char() { struct P { char i[24]; }; return Reg<P>::size(); }
+int Out::operator+(int) { struct P { char i[25]; }; return Reg<P>::size(); }
+int Out::operator-(int) { struct P { char i[26]; }; return Reg<P>::size(); }
+int Out::f(int) { struct P { char i[27]; }; return Reg<P>::size(); }
+int Out::f(char) { struct P { char i[28]; }; return Reg<P>::size(); }
+int Out::f(int) const { struct P { char i[29]; }; return Reg<P>::size(); }
+
+namespace n { int f(int); int f(char); }
+int n::f(int) { struct P { char i[31]; }; return Reg<P>::size(); }
+int n::f(char) { struct P { char i[32]; }; return Reg<P>::size(); }
+
+int operator""_a(unsigned long long) { struct P { char i[33]; }; return Reg<P>::size(); }
+int operator""_b(unsigned long long) { struct P { char i[34]; }; return Reg<P>::size(); }
+
+template <class U> struct Tm { operator int(); };
+template <class U> Tm<U>::operator int() { struct P { U i[6]; }; return Reg<P>::size(); }
+
+int main() {
+    if (Reg<P>::size() != 11) return 50;
+    In in;
+    const int* p = in;
+    if (static_cast<int>(in) != 6 || static_cast<char>(in) != 7 || *p != 8) return 51;
+    {
+        Out a, b(1);
+        const Out c;
+        if (a.k != 20 || b.k != 21) return 52;
+        if (static_cast<int>(a) != 23 || static_cast<char>(a) != 24) return 53;
+        if (a + 1 != 25 || a - 1 != 26) return 54;
+        if (a.f(1) != 27 || a.f('a') != 28 || c.f(1) != 29) return 55;
+    }
+    if (dead != 22) return 56;
+    if (n::f(1) != 31 || n::f('a') != 32) return 57;
+    if (1_a != 33 || 1_b != 34) return 58;
+    Tm<char> t;
+    Tm<short> s;
+    if (static_cast<int>(t) != 6 || static_cast<int>(s) != 12) return 59;
+    return 42;
+}
