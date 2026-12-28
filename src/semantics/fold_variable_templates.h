@@ -1,6 +1,7 @@
 #pragma once
 
 #include "parser/ast.h"
+#include "semantics/substitute.h"
 
 #include <string>
 #include <string_view>
@@ -90,6 +91,12 @@ private:
 void fold_variable_templates_in(Node& subtree,
                                  const std::vector<const Node*>& decl_sources,
                                  SymbolTable* st = nullptr);
+
+// `tree`, the initializer `init` of a static member of the class template `cd` with the arguments of
+// `head`, `C<2>`, filled in: `f() + m` read outside of the class is `C<2>::f() + C<2>::m`.
+NodePtr with_own_members_named(NodePtr tree, const Node& cd, const Node* init, const Node& head,
+                               const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                               const target::TargetInfo& ti);
 
 // Has the constant that `name` names a value in an instance only ([temp.dep.constexpr]/2):
 // `constexpr int n = sizeof(T);`?

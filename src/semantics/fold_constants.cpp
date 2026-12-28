@@ -1063,9 +1063,17 @@ const Node* enum_decl_of_type(const Node* t) {
     return nullptr;
 }
 
-// Well-formed code never nests constant initializers this deep.
-constexpr int kMaxNameFoldDepth = 32;
+// Calls and constant initializers inside of one another: `sum(200)` needs as many. The hosts go to 512;
+// one level takes some 6 KB of the stack.
+constexpr int kMaxNameFoldDepth = 256;
 constexpr int kMaxFoldedCalls = 1 << 18;
+long g_constant_evaluations_cut = 0;   // `constant_evaluations_cut`
+
+bool too_deep(int depth) {
+    if (depth < kMaxNameFoldDepth) return false;
+    ++g_constant_evaluations_cut;
+    return true;
+}
 
 // A proven subobject of a constexpr aggregate with explicit positional
 // braces. Unsupported constructors, unions, bases, omitted clauses and brace
@@ -1085,7 +1093,7 @@ bool volatile_object_type(const Node* type);
 // integral list conversion representable (including unselected siblings).
 bool constant_aggregate_initializer(const Node& declared_type, const Node& initializer,
                                     int depth, const EvalCtx& ctx) {
-    if (depth > kMaxNameFoldDepth || volatile_object_type(&declared_type)) return false;
+    if (too_deep(depth) || volatile_object_type(&declared_type)) return false;
     const Node* type = &declared_type;
     for (int hop = 0; type && hop < kMaxNameFoldDepth; ++hop) {
         type = ast_helpers::peel_cv(type);
@@ -1254,7 +1262,7 @@ bool is_object_of(const Node& e, const Declaration* cls) {
 
 // The object of the class or array type `type` that the initializer `init` makes.
 ConstantSubobject object_of(const Node& type, const Node& init, int depth, const EvalCtx& ctx) {
-    if (depth > kMaxNameFoldDepth) return {};
+    if (too_deep(depth)) return {};
     if (constant_aggregate_initializer(type, init, depth + 1, ctx)) return {&type, &init};
     const Declaration* cls = plain_class_of(&type);
     if (!cls || volatile_object_type(&type)) return {};
@@ -1283,7 +1291,7 @@ bool holds_item(const Node& type, const Node& clause, int depth, const EvalCtx& 
 // an empty list ([dcl.init.aggr]/5). One item per member, null for one whose value is not known
 // here.
 ConstantSubobject aggregate_object(const Node& type, const Node& init, int depth, const EvalCtx& ctx) {
-    if (depth > kMaxNameFoldDepth || volatile_object_type(&type)
+    if (too_deep(depth) || volatile_object_type(&type)
         || (init.kind != NodeKind::InitList && init.kind != NodeKind::ArgList
             && init.kind != NodeKind::ParenExpr && init.kind != NodeKind::ParenGroup)) return {};
     const Declaration* cls = plain_class_of(&type);
@@ -1361,7 +1369,7 @@ ConstantSubobject aggregate_object(const Node& type, const Node& init, int depth
 // initializer on a member no mem-initializer names.
 ConstantSubobject constructed_object(const Node& type, const std::vector<const Node*>& args,
                                      int depth, const EvalCtx& ctx) {
-    if (depth > kMaxNameFoldDepth || volatile_object_type(&type))
+    if (too_deep(depth) || volatile_object_type(&type))
         return {};
     const Declaration* cls = plain_class_of(&type);
     const Node* body = class_body_of(cls);
@@ -1491,7 +1499,7 @@ std::vector<const Node*> initializer_arguments(const Node& init) {
 }
 
 ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx& ctx) {
-    if (depth > kMaxNameFoldDepth) return {};
+    if (too_deep(depth)) return {};
     if (expr.kind == NodeKind::ParenExpr && expr.children.size() == 1
         && expr.children[0]) return constant_subobject(*expr.children[0], depth + 1, ctx);
     if (expr.kind == NodeKind::NameRef || expr.kind == NodeKind::QualifiedName) {
@@ -1660,7 +1668,7 @@ const Node* through_pinned_aliases(const Node* t) {
 // operand — has no answer here.
 std::optional<IntKind> prvalue_int_kind(const Node& e, const target::TargetInfo& ti,
                                         int depth = 0) {
-    if (depth >= kMaxNameFoldDepth || e.is_dependent) return std::nullopt;
+    if (too_deep(depth) || e.is_dependent) return std::nullopt;
     auto child = [&](std::size_t i) -> std::optional<IntKind> {
         if (i >= e.children.size() || !e.children[i]) return std::nullopt;
         return prvalue_int_kind(*e.children[i], ti, depth + 1);
@@ -1858,7 +1866,7 @@ FoldedValue read_integral_constant_anew(const Node& type, const Node& init,
 // `written_in`: the class of a static member, whose names the initializer means before they are resolved.
 FoldedValue read_integral_constant(const Node& type, const Node& init,
                                   int depth, const EvalCtx& ctx, Scope* written_in = nullptr) {
-    if (depth > kMaxNameFoldDepth) return {};
+    if (too_deep(depth)) return {};
     if (g_constant_read_memo_target != ctx.ti) {
         g_constant_read_memo[0].clear();
         g_constant_read_memo[1].clear();
@@ -1931,7 +1939,7 @@ FoldedValue read_integral_constant_anew(const Node& type, const Node& init,
 
 // The same for an object declared `auto`: the type is the initializer's.
 FoldedValue read_promoted(const Node& init, int depth, const EvalCtx& ctx) {
-    if (depth > kMaxNameFoldDepth) return {};
+    if (too_deep(depth)) return {};
     EvalCtx fresh(*ctx.ti);
     fresh.leg = ctx.leg;
     fresh.sizeof_query = ctx.sizeof_query;
@@ -2415,7 +2423,10 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
         Active() { if (active++ == 0) calls = 0; }
         ~Active() { --active; }
     } active_guard;
-    if (++calls > kMaxFoldedCalls) return {};
+    if (++calls > kMaxFoldedCalls) {
+        ++g_constant_evaluations_cut;
+        return {};
+    }
     ConstexprFrame bound;
     // No statement reads what `...` takes.
     const bool ellipsis = !params->children.empty() && params->children.back()
@@ -2798,7 +2809,7 @@ const Declaration* provable_user_operator(const Node& expr, const Node* enum_bei
 FoldedValue eval_operator_call(const Declaration& d, const Node& expr, int depth,
                                const EvalCtx& ctx) {
     if ((!d.is_constexpr && !d.is_consteval) || !d.ast_node
-        || d.ast_node->kind != NodeKind::FuncDef || depth >= kMaxNameFoldDepth)
+        || d.ast_node->kind != NodeKind::FuncDef || too_deep(depth))
         return {};
     std::vector<const Node*> operands;
     for (const auto& c : expr.children) {
@@ -2826,7 +2837,7 @@ FoldedValue eval_class_operator(const Node& expr, int depth, const EvalCtx& ctx,
         const Node* const o = c ? ast_helpers::peel_parens(c.get()) : nullptr;
         return o && (o->kind == NodeKind::CallExpr || o->kind == NodeKind::NameRef || o->kind == NodeKind::QualifiedName);
     };
-    if (!ctx.selected_definition || depth >= kMaxNameFoldDepth
+    if (!ctx.selected_definition || too_deep(depth)
         || std::none_of(expr.children.begin(), expr.children.end(), may_be_object)
         || tree_has_dependent_name_ref(expr)) return {};
     if (const Declaration* const d = expr.resolved_decl)
@@ -2968,7 +2979,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // names the per-instance `static constexpr int n =
             // sizeof(T);`, both file the key `Arr<n>` and the second
             // silently runs the first's body.
-            if (depth >= kMaxNameFoldDepth) return {};
+            if (too_deep(depth)) return {};
             // C-4 rule (b) — an ENUMERATOR of an enum declared in the
             // class is a per-instance constant object exactly like the
             // `static constexpr int n` #1186 fixed: `Arr<E::k>` must
@@ -3211,7 +3222,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                     // call operator is constexpr when it satisfies the
                     // requirements ([expr.prim.lambda.closure]/5), and
                     // its body is run like a constexpr function's.
-                    if (depth >= kMaxNameFoldDepth
+                    if (too_deep(depth)
                         || args.kind != NodeKind::ArgList || callee->children.empty()
                         || !callee->children[0]
                         || callee->children[0]->kind != NodeKind::CaptureList
@@ -3284,7 +3295,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                             || (!d->is_constexpr && !d->is_consteval) || d->is_template
                             || !d->ast_node || d->ast_node->kind != NodeKind::FuncDef
                             || d->ast_node->children.empty() || !d->ast_node->children[0]
-                            || depth >= kMaxNameFoldDepth || args.kind != NodeKind::ArgList)
+                            || too_deep(depth) || args.kind != NodeKind::ArgList)
                             return {};
                         // Of an object that is not understood no member has a value:
                         // `return V;` of `std::integral_constant` reads none.
@@ -3296,7 +3307,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                                                   arg_nodes, depth, ctx, known ? &object : nullptr,
                                                   nullptr, cls);
                     }
-                    if (ctx.selected_definition && depth < kMaxNameFoldDepth
+                    if (ctx.selected_definition && !too_deep(depth)
                         && args.kind == NodeKind::ArgList
                         // (A name can be bound to the member of the template: the instance has its own.)
                         && (d ? d->is_template || (ctx.call_scope && scope_inside_template(d->owning_scope))
@@ -3319,7 +3330,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                         d = final_overrider(*d, ctx.this_class);
                     const bool closure = d && is_call_operator_of_a_stateless_closure(*d);
                     if (!d || (!d->is_constexpr && !d->is_consteval && !closure) || d->is_template
-                        || !d->ast_node || depth >= kMaxNameFoldDepth
+                        || !d->ast_node || too_deep(depth)
                         || args.kind != NodeKind::ArgList) return {};
                     fn = d->ast_node;
                     if (fn->kind != NodeKind::FuncDef) return {};
@@ -4087,6 +4098,8 @@ NodePtr fold_template_arg(const Node& arg, SymbolTable& st) {
     };
     return fold_template_arg_q(arg, st.target_info(), &sizes, &calls);
 }
+
+long constant_evaluations_cut() { return g_constant_evaluations_cut; }
 
 bool is_enumeration_value(const Node& arg, const target::TargetInfo& ti) {
     const auto type = nttp_literal_type(arg, ti);

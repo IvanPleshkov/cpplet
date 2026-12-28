@@ -4634,6 +4634,9 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
                               && value_category::is_const_qualified_type(type);
     if (!d->is_constexpr && !const_object) return nullptr;
     SubstitutionResult si = substitute(*var->children[2], mapping, packs, st.target_info());
+    if (si.ok && si.tree && cls->is_template && ms->ast_node && ms->ast_node->kind == NodeKind::ClassDecl)
+        si.tree = semantics::with_own_members_named(std::move(si.tree), *ms->ast_node, var->children[2].get(),
+                                                    qual, mapping, packs, st.target_info());
     if (!si.ok || !si.tree || tree_has_dependent_name_ref(*si.tree)) {
         return nullptr;
     }

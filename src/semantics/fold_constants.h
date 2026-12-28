@@ -96,6 +96,9 @@ using SelectedDefinitionQuery =
 std::optional<std::int64_t> nttp_value(const Node& arg,
                                        const target::TargetInfo& ti,
                                        const SizeofQuery& sizeof_query = {});
+// How many evaluations of a constant ended at the limit of depth or of calls. What such a one leaves
+// without a value may have one: a caller that would take "no value" for an answer compares the count.
+long constant_evaluations_cut();
 // `P(2)`, `(P)2`, `P::c`: a value of an enumeration as it stands. The folder
 // keeps it as written (`fold_template_arg` is null for it).
 bool is_enumeration_value(const Node& arg, const target::TargetInfo& ti);

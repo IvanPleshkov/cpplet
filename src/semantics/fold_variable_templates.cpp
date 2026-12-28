@@ -2552,6 +2552,19 @@ bool bind_members_of_plain_classes(Node& n, SymbolTable& st) {
     return bound;
 }
 
+// Does the constant folder stop at its depth limit in one of these arguments? (`Tag<(int)F<300>::f()>`)
+bool evaluation_is_cut(const std::vector<const Node*>& requested, const Node& args, SymbolTable& st) {
+    Node holder;
+    holder.kind = NodeKind::TemplateArgList;
+    holder.start_loc = args.start_loc;
+    holder.end_loc = args.end_loc;
+    for (const Node* r : requested)
+        if (r) holder.children.push_back(deep_copy(*r));
+    const long before = constant_evaluations_cut();
+    fold_template_arg_constants(holder, st);
+    return constant_evaluations_cut() != before;
+}
+
 FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
                                           const Node& primary_tdecl,
                                           const Node& args,
@@ -2804,10 +2817,9 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         return FoldSpecPick::Primary;
     }
     if (!not_yet_a_value(requested)) {
-        if (decided) {
-            *decided = !some_nttp_arg_wants_evaluation(primary_tdecl,
-                                                       requested, *maps.ti);
-        }
+        const bool wanting = some_nttp_arg_wants_evaluation(primary_tdecl, requested, *maps.ti);
+        if (decided) *decided = !wanting;
+        if (wanting && evaluation_is_cut(requested, args, *maps.st)) return FoldSpecPick::Undecided;
         return primary_answer(requested);
     }
     // The evaluation continues the caller's #480 depth (one bound for
@@ -2864,6 +2876,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     const long cuts_before = maps.bound_cuts;
     const long untrusted_before = maps.untrusted_reads;
     const long guessed_primaries_before = maps.guessed_primary_picks;
+    const long evaluations_cut = constant_evaluations_cut();
     evaluate_arg_copies(maps, holder,
                         primary_tdecl.children.empty()
                             ? nullptr : primary_tdecl.children[0].get(),
@@ -2917,10 +2930,13 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         maps.settled_picks.erase(fingerprint);
         return as_written();
     }
-    const bool undecided = not_yet_a_value(evaluated);
+    // `Tag<F<300>::n>`: a value that the folder did not get to is no reason for the primary.
+    const bool cut_short = constant_evaluations_cut() != evaluations_cut
+        && some_nttp_arg_wants_evaluation(primary_tdecl, evaluated, *maps.ti);
+    const bool undecided = cut_short || not_yet_a_value(evaluated);
     // Not a value with a fold below CUT (the depth bound or the slot
     // retry cap): the cut's answer (`Settled::Cut`), not "undecided".
-    if (undecided && maps.bound_cuts != cuts_before) {
+    if (undecided && !cut_short && maps.bound_cuts != cuts_before) {
         maps.settled_picks[fingerprint] = TargetMaps::Settled::Cut;
         ++maps.bound_cuts;
         ++maps.cut_picks;
@@ -6282,6 +6298,12 @@ bool names_variable_of_dependent_type(const Node& e, int hops = 0) {
 }
 
 }  // namespace
+
+NodePtr with_own_members_named(NodePtr tree, const Node& cd, const Node* init, const Node& head,
+                               const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                               const target::TargetInfo& ti) {
+    return requalify_lifted_initializer(std::move(tree), cd, init, head, mapping, packs, ti);
+}
 
 bool constant_of_dependent_value(const Node& n) {
     static thread_local int depth = 0;
