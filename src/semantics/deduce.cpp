@@ -576,9 +576,20 @@ static bool literal_is_array_lvalue(const Node& arg, const Node* adjusted) {
 // `(void)0, c` and filed a function with a `void` parameter, silently
 // beating the built-in comma the `(void)` idiom exists to select.
 // `void*` is a PointerType and stays an ordinary argument.
-static bool arg_type_is_void(const Node* t) {
-    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
-        t = t->children[0].get();
+// So is an alias of it: the `pointer` of an iterator that has none, which its `operator->` returns.
+static bool arg_type_is_void(const Node* t, SymbolTable& st) {
+    NodePtr reduced;
+    for (int hop = 0; t && hop < 16; ++hop) {
+        if (t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+            t = t->children[0].get();
+            continue;
+        }
+        const Node* next = value_category::alias_hop_through_pin(t);
+        if (!next && t->kind == NodeKind::QualifiedName) {
+            if (NodePtr named = member_alias_type_as_written(*t, st)) reduced = std::move(named), next = reduced.get();
+        }
+        if (!next) break;
+        t = next;
     }
     return t && t->kind == NodeKind::BuiltinType
         && t->keyword_id == KeywordId::Void;
@@ -1258,7 +1269,7 @@ bool deduce_template_args(const Node& template_decl,
                 continue;
             }
             NodePtr inferred = infer_operand_type(*arg, st, scope);
-            if (!inferred || arg_type_is_void(inferred.get())) return false;
+            if (!inferred || arg_type_is_void(inferred.get(), st)) return false;
             const bool lvalue =
                 arg_is_lvalue_for_deduction(*arg, *inferred, st, scope);
             inferred = adjust_arg_for_param(*arg, std::move(inferred), element,
@@ -1346,7 +1357,7 @@ bool deduce_template_args(const Node& template_decl,
         if (names_overload_set(*call_args.children[i], st, scope, &with_template)
             && (!inferred || (with_template && !names_template_id(*call_args.children[i])))) continue;
         if (!inferred) return false;
-        if (arg_type_is_void(inferred.get())) return false;
+        if (arg_type_is_void(inferred.get(), st)) return false;
         bool arg_is_lvalue =
             arg_is_lvalue_for_deduction(*call_args.children[i], *inferred,
                                         st, scope);
@@ -1416,7 +1427,7 @@ bool deduce_template_args(const Node& template_decl,
             NodePtr inferred =
                 infer_operand_type(*call_args.children[tail_arg_base + k], st, scope);
             if (!inferred) return false;
-            if (arg_type_is_void(inferred.get())) return false;
+            if (arg_type_is_void(inferred.get(), st)) return false;
             inferred = adjust_arg_for_param(
                 *call_args.children[tail_arg_base + k], std::move(inferred),
                 &param_type, st, scope);
@@ -1520,7 +1531,7 @@ bool deduce_template_args(const Node& template_decl,
                     return false;
                 }
                 NodePtr inferred = infer_operand_type(call_arg, st, scope);
-                if (!inferred || arg_type_is_void(inferred.get())) return false;
+                if (!inferred || arg_type_is_void(inferred.get(), st)) return false;
                 bool elem_is_lvalue =
                     arg_is_lvalue_for_deduction(call_arg, *inferred, st, scope);
                 inferred = adjust_arg_for_param(call_arg, std::move(inferred),
@@ -1633,7 +1644,7 @@ bool deduce_template_args(const Node& template_decl,
             }
             NodePtr inferred = infer_operand_type(call_arg, st, scope);
             if (!inferred) return false;
-            if (arg_type_is_void(inferred.get())) return false;
+            if (arg_type_is_void(inferred.get(), st)) return false;
             bool elem_is_lvalue =
                 arg_is_lvalue_for_deduction(call_arg, *inferred, st, scope);
             // `pd.children[0]` is the pack's written parameter type —
