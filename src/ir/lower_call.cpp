@@ -7985,14 +7985,14 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // ill-formed). An argument of a call (`callee`) is vetted at the
     // call site by `implicit_conversion_access_error`; every other route
     // through here — an assignment's right operand, a copy-initialised
-    // variable, a returned operand — asks the shared #2940 check. The
+    // variable, a returned operand — asks the shared #2940 check, and so
+    // does an argument that `implicit_conversion_access_error` says nothing
+    // about: `f("q")` (#3108). The
     // conversion is still built, so the tree stays well-formed for the
     // lowering gate that rejects the program.
     report_ambiguous_inherited_ctor_pick(src, *ctor, 1);
-    if (!callee) {
-        report_inaccessible_ctor_pick(src, *ctor, class_t->class_def,
-                                      "selected implicit conversion is inaccessible");
-    }
+    report_inaccessible_ctor_pick(src, *ctor, class_t->class_def,
+                                  "selected implicit conversion is inaccessible");
 
     // #630 — dies with the full-expression, but this builder does not
     // register it: the caller (`own_class_prvalue`) decides, so the
@@ -8609,7 +8609,10 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                 bool deleted_constructor = false;
                 const char* const error = implicit_conversion_access_error(*a, *param.children[0], st_, current_scope_,
                                                                            target_scope, &deleted_constructor);
-                if (error && !deleted_constructor) report_lowering_error(diag_loc(*a), error);
+                if (error && !deleted_constructor) {
+                    report_lowering_error(diag_loc(*a), error);
+                    deleted_call_reported_.insert(NodeKey{a.get()});
+                }
             }
         }
         TypePtr ref_type = nullptr;

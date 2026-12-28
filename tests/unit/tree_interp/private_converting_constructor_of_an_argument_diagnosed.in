@@ -1,0 +1,30 @@
+// #3108: the constructor that converts an argument has to be accessible where the call is, for a parameter
+// that is a reference as well ([class.access]/1, [dcl.init.ref]/5).
+struct S {
+    int n;
+    S(int, int) : n(1) {}
+private:
+    S(const char*) : n(3) {}
+    friend int fr();
+};
+int f(const S& s) { return s.n; }
+int g(S s) { return s.n; }
+int r(S&& s) { return s.n; }
+struct K {
+    S s;
+    K(const S& x) : s(x) {}
+    int m(const S& x) { return x.n; }
+};
+template <class T> int t(const S& s, T) { return s.n; }
+int fr() { return f("q") + g("q") + r("q"); }
+int main() {
+    int n = fr();
+    n += f("q");
+    n += g("q");
+    n += r("q");
+    n += t("q", 1);
+    K k("q");
+    n += k.m("q");
+    const S& s = "q";
+    return n + s.n;
+}
