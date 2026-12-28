@@ -6,6 +6,7 @@
 
 #include "ir/arith_conv.h"
 #include "ir/callable_select.h"
+#include "ir/exception_rules.h"
 #include "semantics/canonical_name.h"
 #include "semantics/validate_member_types.h"
 
@@ -498,6 +499,18 @@ static std::size_t member_function_declarations(const Class& cls,
         }
     }
     return count;
+}
+
+// Every conversion function of the class yields a class, so no standard conversion follows.
+static bool converts_to_no_scalar(const Class& cls) {
+    if (class_is_lambda_closure(&cls) || callable_select::class_declares_conversion_template(&cls)) return false;
+    const auto yields_class = [](const Function* f) {
+        TypePtr t = f->return_type;
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        return t && t->kind == TypeKind::Struct;
+    };
+    const std::vector<Function*> fns = callable_select::conversion_functions_in_hierarchy(&cls);
+    return std::all_of(fns.begin(), fns.end(), yields_class);
 }
 
 // The type a chain of alias names stands for; null: a name with no declaration.
@@ -2711,6 +2724,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         } else if (ctor_leg != CtorProbe::NotFormable) {
                             maybe_convert_arg_via_ctor(sc_arm, cls_t, sc_ast,
                                                        /*bind_reference=*/false);
+                        }
+                        // #2015: nothing makes one type of the two.
+                        if (conv_leg == StdConv::No && ctor_leg != CtorProbe::Formable && !via
+                            && is_scalar_kind(sc_t) && sc_arm && sc_arm->type && !class_of(sc_arm->type)
+                            && converts_to_no_scalar(*cls_t->class_def)) {
+                            report_lowering_error(diag_loc(n), "operands of '?:' have different types '"
+                                + std::string(cls_t->class_def->name) + "' and '" + type_name(sc_t)
+                                + "', and neither converts to the other");
                         }
                     }
                 } else if (tc && ec && tc->class_def != ec->class_def) {

@@ -1,0 +1,20 @@
+// #2015: an operand of a class and one of a number, where neither converts to the other
+// ([expr.cond]/4). The conditional ran and gave one of the two.
+#include <string>
+struct N { int k; N(int x) : k(x) {} };
+struct P { int k; };
+struct Ex { int k; explicit Ex(int x) : k(x) {} };
+int main() {
+    bool k = true;
+    std::string s = "a";
+    std::string r = k ? s : 5;
+    N n(1);
+    N m = k ? n : nullptr;
+    P p{1};
+    k ? p : 3;
+    k ? 2 : Ex(1);
+    // These have a type.
+    N a = k ? n : 7;
+    std::string b = k ? s : "text";
+    return m.k + a.k + (int)r.size() + (int)b.size();
+}

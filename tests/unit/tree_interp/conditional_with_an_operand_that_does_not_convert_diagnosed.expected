@@ -1,0 +1,4 @@
+<unknown>:10:21: error: operands of '?:' have different types 'std::basic_string<char, std::char_traits<char>, std::allocator<char>>' and 'int', and neither converts to the other
+<unknown>:12:11: error: operands of '?:' have different types 'N' and 'void*', and neither converts to the other
+<unknown>:14:5: error: operands of '?:' have different types 'P' and 'int', and neither converts to the other
+<unknown>:15:5: error: operands of '?:' have different types 'Ex' and 'int', and neither converts to the other
