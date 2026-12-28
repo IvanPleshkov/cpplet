@@ -1,0 +1,7 @@
+<unknown>:4:44: error: no viable conversion from 'std::partial_ordering' to 'int'
+<unknown>:5:38: error: no viable conversion from 'std::strong_ordering' to 'int'
+<unknown>:8:13: error: no viable conversion from 'std::strong_ordering' to 'int'
+<unknown>:9:13: error: no viable conversion from 'std::strong_ordering' to 'int'
+<unknown>:10:12: error: no viable conversion from 'std::partial_ordering' to 'long int'
+<unknown>:11:9: error: no viable conversion from 'std::strong_ordering' to 'int'
+<unknown>:12:9: error: no viable conversion from 'std::strong_ordering' to 'bool'

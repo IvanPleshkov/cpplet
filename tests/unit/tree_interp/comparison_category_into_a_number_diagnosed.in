@@ -1,0 +1,15 @@
+// #1682: the comparison categories convert to no number, the one that `a <=> b` of two numbers gives
+// included. `int r = a <=> b;` ran, with 0 in `r`.
+#include <compare>
+int three_way(double a, double b) { return a <=> b; }
+int three_way(int a, int b) { return a <=> b; }
+int main() {
+    int a = 2, b = 1;
+    int r = a <=> b;
+    int q = std::strong_ordering::greater;
+    long l{1.0 <=> 2.0};
+    r = &a <=> &b;
+    if (a <=> b) r = 1;
+    auto fine = a <=> b;
+    return r + q + (fine > 0) + (int)l + three_way(a, b);
+}

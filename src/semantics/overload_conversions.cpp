@@ -2645,6 +2645,12 @@ refbind::Category proven_rvalue_category(const Node& arg,
             return refbind::Category::PRValue;
         }
     }
+    // The built-in `<=>` gives a comparison category, a class (#1682).
+    if (!e->resolved_decl && inferred && e->kind == NodeKind::BinaryOp
+        && e->punct_id == PunctuatorId::Spaceship
+        && value_category::type_provably_non_reference(inferred)) {
+        return refbind::Category::PRValue;
+    }
     // The call node may carry the class (or the picked constructor) as
     // its pin; a FUNCTION pin that is not a constructor is a real call,
     // answered above.
