@@ -931,13 +931,12 @@ IrNodePtr Lowerer::closure_to_fn_ptr_arg(IrNodePtr& arg,
     // #2300 T7d-2a review r4/r5 — a GENERIC closure converts through a
     // conversion function TEMPLATE ([expr.prim.lambda.closure]/9): the
     // call operator's template arguments are deduced from the pointer's
-    // parameter types. cpplet has no such deduction at lowering (the
-    // closure holds only the `operator()<…>` specialisations the program
-    // calls, #1419), so the match below cannot judge it.
-    //   * At a pointer to function the program is valid: r3 called it
-    //     "incompatible" and rejected it, r4 declined and left a NULL
-    //     pointer that a comparison read silently wrong. It is now the
-    //     conversion's own TRAP — a call of the r5 intrinsic, typed as the
+    // parameter types, by the resolver (`make_call_operator_for_target`,
+    // #1419); the closure then holds the `operator()<…>` of that type.
+    //   * At a place where the resolver does not ask yet (an argument of a
+    //     constructor, an element of a list) the program is valid: r4
+    //     declined and left a NULL pointer that a comparison read silently
+    //     wrong. It is the conversion's own TRAP — a call of the r5 intrinsic, typed as the
     //     pointer, that ends the program when the conversion EXECUTES (an
     //     untaken branch still compiles and runs). Never a value.
     //   * At `bool` it is ILL-FORMED: no `T` makes the template's result
@@ -956,24 +955,25 @@ IrNodePtr Lowerer::closure_to_fn_ptr_arg(IrNodePtr& arg,
             report_lowering_error(diag_loc(src), reason);
             return placeholder(src, reason);
         }
-        if (!plain_call_operator && target) {
+        if (!plain_call_operator && target
+            && !callable_select::closure_call_operator_of_type(source->class_def, target->pointee)) {
             auto call = make_node(IrKind::Call, src);
             call->callee = generic_closure_conversion_trap(target);
             call->type = target;
             return sequence_static_receiver(src, std::move(call), std::move(arg));
         }
     }
-    if (target && !to_bool
-        && !callable_select::closure_matches_function_type(source->class_def,
-                                                            target->pointee)) {
+    Function* method = target && !to_bool
+        ? callable_select::closure_call_operator_of_type(source->class_def, target->pointee) : nullptr;
+    if (target && !to_bool && !method) {
         const std::string reason = "lambda conversion has incompatible function pointer type";
         report_lowering_error(diag_loc(src), reason);
         return placeholder(src, reason);
     }
     bool ambig = false;
-    Function* method = find_method(source->class_def,
-                                   std::string_view("operator()"), ambig,
-                                   /*receiver_is_const=*/false);
+    if (!method) method = find_method(source->class_def,
+                                      std::string_view("operator()"), ambig,
+                                      /*receiver_is_const=*/false);
     if (!method || ((!target || to_bool) && method->is_template_instance)) return nullptr;
     auto out = make_node(IrKind::FuncAddr, src);
     out->callee = method;

@@ -2669,13 +2669,12 @@ null.
   - Pinned by `t7d2a_class_into_scalar_check_skips_call_results` (42;
     g++ 42, round 4 rejected it).
 - *Tests:*
-  - `t7d2a_generic_closure_conversion_trap_diagnosed`: an executed
-    copy-init followed by a comparison, expecting the trap (g++ 42; it
-    returns 42 once #1419 lands);
+  - `t7d2a_generic_closure_conversion_is_not_null`: an executed
+    copy-init followed by a comparison (it expected the trap until #1419
+    landed, `…_trap_diagnosed`);
   - `t7d2a_generic_closure_to_bool_diagnosed`;
   - the three casts as check 63 of `t7d2a_closure_to_fn_ptr_stores`;
-  - `t7d2a_generic_closure_untaken` stays at 42, and the #1419 skip text
-    names the trap.
+  - `t7d2a_generic_closure_untaken` stays at 42.
 - *Filed or commented:*
   - #2461, `optional<function<int(int)>> o = lambda` traps "a __lambda_0
     value stored into an object of type std::optional<…>"

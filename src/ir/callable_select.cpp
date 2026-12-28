@@ -847,7 +847,7 @@ static bool is_nullptr_t_type_ast(const Node* pty) {
     return is_decltype_nullptr(d->ast_node->children[1].get());
 }
 
-bool closure_matches_function_type(const Class* cls, const Type* fnt);
+Function* closure_call_operator_of_type(const Class* cls, const Type* fnt);
 
 // #2160 r2 — the ONE answer to "which conversion function converts an
 // object of class `cls` to the scalar type `dst`" (see the header).
@@ -2027,7 +2027,7 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
     if (at->kind == TypeKind::Struct && at->class_def
         && pt->kind == TypeKind::Pointer && pt->pointee
         && pt->pointee->kind == TypeKind::Function
-        && closure_matches_function_type(at->class_def, pt->pointee)) {
+        && closure_call_operator_of_type(at->class_def, pt->pointee)) {
         return allow_udc ? 40 : -1;
     }
     // #2160 — a class argument at a SCALAR parameter (`X(long)` called
@@ -3648,13 +3648,14 @@ bool closure_has_function_pointer_conversion(const Class* cls) {
             && cls->fields.empty());
 }
 
-bool closure_matches_function_type(const Class* cls, const Type* fnt) {
-    if (!cls || !fnt || fnt->kind != TypeKind::Function) return false;
+Function* closure_call_operator_of_type(const Class* cls, const Type* fnt) {
+    if (!cls || !fnt || fnt->kind != TypeKind::Function) return nullptr;
     // #2183 — the syntax, not the eventual capture-field count, decides
     // whether this conversion exists (including [=]/[&] with no captures).
-    if (!closure_has_function_pointer_conversion(cls)) return false;
-    for (const Function* m : cls->methods) {
-        if (!m || m->name != "operator()") continue;
+    if (!closure_has_function_pointer_conversion(cls)) return nullptr;
+    for (Function* m : cls->methods) {
+        // (An instance of a generic one is `__lambda_0::operator()<int>`.)
+        if (!m || (m->name != "operator()" && m->name.find("::operator()<") == std::string_view::npos)) continue;
         const std::size_t first = m->is_static ? 0 : 1;
         if (m->params.size() != fnt->param_types.size() + first) continue;
         if ((fnt->fn_quals & kFnQualNoexcept) && !m->is_noexcept) continue;
@@ -3674,9 +3675,9 @@ bool closure_matches_function_type(const Class* cls, const Type* fnt) {
             const Variable* pv = m->params[i + first].get();
             if (!pv || pv->type != fnt->param_types[i]) { ok = false; break; }
         }
-        if (ok) return true;
+        if (ok) return m;
     }
-    return false;
+    return nullptr;
 }
 
 // `std::initializer_list<E>`, reference wrapper peeled. Recognised by
@@ -4455,7 +4456,7 @@ Function* repick_method_by_score(const ::target::TargetInfo& ti,
                     // Closure-to-function-pointer: only the ONE
                     // overload whose signature matches
                     // `operator()` exactly is a real candidate.
-                    sum += closure_matches_function_type(
+                    sum += closure_call_operator_of_type(
                                at->class_def, pt_peeled->pointee)
                                ? 40 : -20;
                 } else if ((at->kind == TypeKind::Struct

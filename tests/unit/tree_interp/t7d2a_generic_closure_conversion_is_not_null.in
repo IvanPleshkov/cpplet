@@ -1,0 +1,13 @@
+// #2300 T7d-2a review r5 — a GENERIC lambda converted to a function
+// pointer is valid C++ ([expr.prim.lambda.closure]/9). First cpplet left a
+// NULL pointer here: `f == nullptr` read true, silently wrong; then the
+// executed conversion trapped; since #1419 `operator()<int>` is deduced
+// from the pointer's type.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+using Fn = int (*)(int);
+int main() {
+    Fn f = [](auto x) { return x + 1; };
+    if (f == nullptr) return 50;
+    if (f(41) != 42) return 51;
+    return 42;
+}

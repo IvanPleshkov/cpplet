@@ -2,9 +2,7 @@
 // through its conversion function TEMPLATE ([expr.prim.lambda.closure]/9):
 // the call operator's template arguments are deduced from the pointer's
 // parameter types (and its deduced return type from that specialisation).
-// cpplet has no such deduction at lowering; each executed conversion
-// below traps "unsupported: conversion of a generic lambda to a function
-// pointer (#1419)" (#2300 T7d-2a review r5). Skipped until #1419 lands.
+// Before that deduction existed each executed conversion below trapped.
 // 42 = ran to the end and passed; 50+ numbers the failing check.
 static int sq(int x) { return x * x; }
 using Fn = int (*)(int);

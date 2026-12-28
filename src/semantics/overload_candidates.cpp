@@ -3,6 +3,7 @@
 // The other files of the resolver: docs/maps/resolve.md.
 
 #include "semantics/overload_internal.h"
+#include "semantics/resolve_auto.h"
 
 namespace overload_internal {
 
@@ -3059,7 +3060,8 @@ bool same_type(const Node& a_in, const Node& b_in, SymbolTable& st) {
 
 namespace {
 
-bool signature_is(const Node& fd, const Node& target_ft, SymbolTable& st) {
+bool signature_is(const Declaration& f, const Node& target_ft, SymbolTable& st) {
+    const Node& fd = *f.ast_node;
     const Node* fr = nullptr; const Node* tr = nullptr;
     std::vector<const Node*> fp, tp;
     if (!split_function_decl(fd, fr, fp, nullptr)) return false;
@@ -3069,11 +3071,13 @@ bool signature_is(const Node& fd, const Node& target_ft, SymbolTable& st) {
     // [over.over]/1 + [conv.fctptr]: a `noexcept` function converts to
     // a pointer to a potentially-throwing one, never the reverse.
     if (target_ft.is_noexcept && !fd.is_noexcept) return false;
-    if (!same_type(*fr, *tr, st)) return false;
     for (std::size_t i = 0; i < fp.size(); ++i) {
         if (!same_type(*fp[i], *tp[i], st)) return false;
     }
-    return true;
+    if (!type_contains_auto_anchor(*fr)) return same_type(*fr, *tr, st);
+    // `auto f(T x) { … }`: what its body returns.
+    const NodePtr deduced = infer_auto_return_type(fd, st, f.owning_scope, st.instance_registry());
+    return deduced && same_type(*deduced, *tr, st);
 }
 
 }  // namespace
@@ -3227,8 +3231,7 @@ const Declaration* deduce_from_target(const Declaration& cand,
     // The return type takes part: A's return type is deduced against
     // P's ([temp.deduct.funcaddr]/1 — the whole function type). A
     // placeholder return (`auto`) deduces nothing.
-    if (fr && tr && !(fr->kind == NodeKind::BuiltinType
-                      && fr->text == "auto")) {
+    if (fr && tr && !type_contains_auto_anchor(*fr)) {
         if (!deduce_one(*fr, *tr)) return nullptr;
     }
     // Every template parameter ends bound: a pack nothing deduced is
@@ -3325,7 +3328,7 @@ const Declaration* deduce_from_target(const Declaration& cand,
         *td, mapping, pack_mapping, st, *registry, *diagnostics);
     if (!inst || !inst->ast_node) return nullptr;
     // [over.over]/1 — the specialisation's type must BE the target.
-    if (target_ft && !signature_is(*inst->ast_node, *target_ft, st)) {
+    if (target_ft && !signature_is(*inst, *target_ft, st)) {
         return nullptr;
     }
     return inst;
@@ -3446,7 +3449,7 @@ const Declaration* select_by_target_core(SymbolTable& st,
         && (d->ast_node->kind == NodeKind::FuncDef || d->ast_node->kind == NodeKind::FuncDecl)) {
         if (d->ast_node->is_noexcept != ft->is_noexcept) return nullptr;
         if (applies) *applies = true;
-        return signature_is(*d->ast_node, *ft, st) ? d : nullptr;
+        return signature_is(*d, *ft, st) ? d : nullptr;
     }
     // The name, the explicit arguments, the set.
     const Node* explicit_args = explicit_template_args_of(*x);
@@ -3508,7 +3511,7 @@ const Declaration* select_by_target_core(SymbolTable& st,
             // the type-based path, which already orders it below an
             // exact `noexcept` candidate (overload_fn_ptr_noexcept).
             || cands.front()->ast_node->is_noexcept != ft->is_noexcept
-            || !signature_is(*cands.front()->ast_node, *ft, st)) {
+            || !signature_is(*cands.front(), *ft, st)) {
             return nullptr;
         }
         if (applies) *applies = true;
@@ -3520,7 +3523,7 @@ const Declaration* select_by_target_core(SymbolTable& st,
     for (const Declaration* d : cands) {
         if (!d->template_decl_node) {
             if (explicit_args) continue;  // f<…> names templates only
-            if (signature_is(*d->ast_node, *ft, st)) plain.push_back(d);
+            if (signature_is(*d, *ft, st)) plain.push_back(d);
             continue;
         }
         // #3327 — a forward declaration and the definition declare ONE
@@ -3816,6 +3819,24 @@ bool declares_placeholder_type(const Node& type) {
 
 namespace {
 
+// A generic lambda without captures converts to a pointer to function by a template, whose arguments
+// the type of the pointer gives ([expr.prim.lambda.closure]/11): makes that call operator.
+void make_call_operator_for_target(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics,
+                                   const Node& operand, const Node& target, const Scope* target_scope,
+                                   const Scope* here) {
+    bool of_member = false;
+    const Node* const function = w73_over_over::target_function_type(&target, st, target_scope, &registry, &of_member);
+    if (!function || of_member || tree_has_dependent_name_ref(*function)) return;
+    const NodePtr type = infer_operand_type(operand, st, here, &registry);
+    const Declaration* const closure = type ? class_instance_for_type(strip_cv_ref(*type), st, here, &registry) : nullptr;
+    if (!closure || !closure->ast_node || !closure->introduced_scope
+        || closure->ast_node->lambda_pointer_conversion != LambdaPointerConversion::Available) return;
+    const auto* const operators = closure->introduced_scope->find_direct("operator()");
+    for (std::size_t i = 0; operators && i < operators->size(); ++i)
+        if (const Declaration* const d = (*operators)[i]; d && d->template_decl_node && !d->is_specialization)
+            (void)w73_over_over::deduce_from_target(*d, nullptr, function, st, &registry, &diagnostics);
+}
+
 // The function names in an initializer, each by the type of what it initializes ([over.over]/1.1,
 // [dcl.init.list], [dcl.init.aggr]), or by the parameter of the constructor that takes it (/1.3).
 struct NamesInInitializer {
@@ -3836,6 +3857,7 @@ struct NamesInInitializer {
             if (w73_over_over::function_name_operand(init)
                 && !for_constructor({&init}, nullptr, type, scope, /*direct=*/init.kind == NodeKind::ParenExpr))   // `S s(f);`
                 select_function_by_target(st, registry, diagnostics, init, type, scope, here);
+            make_call_operator_for_target(st, registry, diagnostics, init, type, scope, here);
             return;
         }
         if (init.children.empty() || !init.children[0]) return;
@@ -4043,14 +4065,17 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
             select_function_by_target(st, registry, diagnostics,
                                       *node.children[1], *node.children[0],
                                       here, here);
+        make_call_operator_for_target(st, registry, diagnostics, *node.children[1], *node.children[0], here, here);
         return;
     }
     if (node.kind == NodeKind::BinaryOp && node.children.size() == 2
         && node.punct_id == PunctuatorId::Assign && node.children[1]
-        && w73_over_over::function_name_operand(*node.children[1])) {
+        && (w73_over_over::function_name_operand(*node.children[1])
+            || ast_helpers::peel_parens(node.children[1].get())->kind == NodeKind::LambdaExpr)) {
         if (NodePtr lt = infer_type(*node.children[0], st, here)) {
             select_function_by_target(st, registry, diagnostics,
                                       *node.children[1], *lt, here, here);
+            make_call_operator_for_target(st, registry, diagnostics, *node.children[1], *lt, here, here);
         }
         return;
     }

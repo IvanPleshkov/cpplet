@@ -1,0 +1,51 @@
+// #1419 — a generic lambda without captures converts to a pointer to function: the parameters of the
+// pointer's type give the arguments of the call operator ([expr.prim.lambda.closure]/11). An argument,
+// a return value, a member, a cast, in a template; and the type of a function that returns `auto`.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+template <class T> auto next(T x) { return x + 1; }
+struct S { template <class T> static auto two(T x) { return x + 2; } };
+int apply(int (*f)(int), int x) { return f(x); }
+double apply(double (*f)(double, double), double x) { return f(x, x); }
+using Fn = int (*)(int);
+Fn pick(bool twice) {
+    if (twice) return [](auto x) { return x * 2; };
+    return [](auto x) { return x; };
+}
+struct Button { Fn on; int size; };
+template <class T> T through(T x) {
+    T (*f)(T) = [](auto v) { return static_cast<decltype(v)>(v + 1); };
+    auto g = [](auto v, auto w) { return static_cast<T>(v - w); };
+    T (*h)(T, T) = g;
+    return h(f(x), 1);
+}
+int total(int (*f)(int, int), const int* a, int n) { int s = 0; for (int i = 0; i < n; ++i) s = f(s, a[i]); return s; }
+
+int main() {
+    int (*p)(int) = next;
+    double (*q)(double) = next;
+    if (p(1) != 2 || q(0.5) != 1.5) return 50;
+    int (*r)(int) = &S::two;
+    if (r(1) != 3) return 51;
+    if (apply([](auto x) { return x + 5; }, 1) != 6) return 52;
+    if (pick(true)(4) != 8 || pick(false)(4) != 4) return 53;
+    Button b{[](auto x) { return x - 1; }, 3};
+    if (b.on(b.size) != 2) return 54;
+    b.on = [](auto x) { return x * 10; };
+    if (b.on(b.size) != 30) return 55;
+    if (through(7) != 7 || through('a') != 'a') return 56;
+    const int a[] = {1, 2, 3};
+    if (total([](auto x, auto y) { return x + y; }, a, 3) != 6) return 57;
+    auto same = [](auto x) { return x; };
+    Fn of_int = same;
+    long long (*of_ll)(long long) = same;
+    if (of_int(3) != 3 || of_ll(1LL << 40) != 1LL << 40) return 58;
+    if (static_cast<Fn>(same)(9) != 9) return 59;
+    int (*of_ref)(const int&) = [](const auto& x) { return x + 1; };
+    void (*set)(int&) = [](auto& x) { x = 8; };
+    int k = of_ref(1);
+    set(k);
+    if (k != 8) return 60;
+    Fn table[] = {[](auto x) { return x + 1; }, [](auto x) { return x + 2; }};
+    if (table[0](0) + table[1](0) != 3) return 61;
+    return 42;
+}

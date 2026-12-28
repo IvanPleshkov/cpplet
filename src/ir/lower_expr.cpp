@@ -1504,7 +1504,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // ([expr.prim.lambda.closure]/8). Only the refusal was
                 // routed here, so the cast restamped the closure: a null
                 // pointer, silently. The same converter the stores use
-                // (a generic closure traps, #1419; a non-pointer target
+                // (a generic closure without the `operator()<…>` traps, #1419; a non-pointer target
                 // is declined to the arms below).
                 if (cls->ast_back && cls->ast_back->lambda_pointer_conversion
                         != LambdaPointerConversion::NotClosure) {

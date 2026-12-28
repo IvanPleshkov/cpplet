@@ -4,8 +4,8 @@
 // compile and run. Round 3's store route rejected it at compile time
 // ("lambda conversion has incompatible function pointer type"): the route
 // could not deduce `operator()<int>` and called that a mismatch. It now
-// DECLINES a generic closure (#1419 is the conversion itself; the executed
-// forms are pinned by t7d2a_generic_closure_to_fn_ptr.skip).
+// DECLINED a generic closure; since #1419 the conversion exists (the executed
+// forms: t7d2a_generic_closure_to_fn_ptr).
 // 42 = ran to the end and passed; 50+ numbers the failing check.
 static int sq(int x) { return x * x; }
 using Fn = int (*)(int);
