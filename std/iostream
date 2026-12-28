@@ -120,14 +120,48 @@ inline bool __iostream_objects_init = [] {
     return true;
 }();
 
-// [wide.stream.objects] — DECLARED ONLY (no definition, so a use is
-// loud, never silent): a `basic_ostream<wchar_t>` does not run
-// correctly yet (`std::wostringstream os; os << L'c';` inserts "99",
-// the `int` inserter — w76 report), and cpplet has no wide
-// byte-write capability to put under a `basic_streambuf<wchar_t>`.
-extern wistream wcin;
-extern wostream wcout;
-extern wostream wcerr;
-extern wostream wclog;
+// [wide.stream.objects] — over the same bytes. The classic locale has the
+// characters of ASCII: another one is written as `?`, as glibc does it
+// without a `setlocale` (which knows a spelling for some, `EUR`).
+class __wstdout_buf : public basic_streambuf<wchar_t> {
+    bool is_stderr_;
+public:
+    explicit __wstdout_buf(bool is_stderr) : is_stderr_(is_stderr) {}
+protected:
+    int_type overflow(int_type c) override {
+        if (traits_type::eq_int_type(c, traits_type::eof())) return traits_type::not_eof(c);
+        const char byte = c < 128 ? static_cast<char>(c) : '?';
+        return __stdio_bytes::write(is_stderr_ ? 2 : 1, &byte, 1) ? c : traits_type::eof();
+    }
+};
+class __wstdin_buf : public basic_streambuf<wchar_t> {
+    streambuf& bytes_;
+    wchar_t last_ = 0;
+public:
+    explicit __wstdin_buf(streambuf& bytes) : bytes_(bytes) {}
+protected:
+    int_type underflow() override {
+        const int c = bytes_.sbumpc();
+        if (c < 0 || c >= 128) return traits_type::eof();
+        last_ = static_cast<wchar_t>(c);
+        this->setg(&last_, &last_, &last_ + 1);
+        return traits_type::to_int_type(last_);
+    }
+};
+inline __wstdout_buf __wcout_buf(false);
+inline __wstdout_buf __wcerr_buf(true);
+inline __wstdin_buf __wcin_buf(__cin_buf);
+
+inline wostream wcout(&__wcout_buf);
+inline wostream wcerr(&__wcerr_buf);
+inline wostream wclog(&__wcerr_buf);
+inline wistream wcin(&__wcin_buf);
+
+inline bool __wide_objects_init = [] {
+    wcerr.setf(ios_base::unitbuf);
+    wcerr.tie(&wcout);
+    wcin.tie(&wcout);
+    return true;
+}();
 
 }  // namespace std

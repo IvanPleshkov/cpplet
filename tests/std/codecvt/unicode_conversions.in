@@ -1,0 +1,80 @@
+// `wstring_convert`, `codecvt_utf8`, `codecvt_utf16`, `codecvt_utf8_utf16` and the facets `codecvt` of the
+// classic locale (#3408): all of them were stubs. g++ and clang++ return 42 too.
+#include <codecvt>
+#include <cwchar>
+#include <locale>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
+template<class F> bool throws(F f) {
+    try { f(); } catch (const std::range_error&) { return true; }
+    return false;
+}
+int main() {
+    const std::string utf8 = "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80z";  // a é € 😀 z
+    std::wstring_convert<std::codecvt_utf8<wchar_t>> wide;
+    const std::wstring w = wide.from_bytes(utf8);
+    if (w != L"a\u00E9\u20AC\U0001F600z" || wide.converted() != utf8.size()) return 50;
+    if (wide.to_bytes(w) != utf8 || wide.converted() != 5) return 51;
+    if (wide.to_bytes(L'\u20AC') != "\xE2\x82\xAC" || wide.from_bytes('x') != L"x" || wide.to_bytes(L"abc") != "abc") return 52;
+    std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t> ucs4;
+    if (ucs4.from_bytes(utf8) != U"a\u00E9\u20AC\U0001F600z" || ucs4.to_bytes(U"\U0001F600") != "\xF0\x9F\x98\x80") return 53;
+    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> utf16;
+    if (utf16.from_bytes(utf8) != u"a\u00E9\u20AC\U0001F600z" || utf16.to_bytes(u"\U0001F600!") != "\xF0\x9F\x98\x80!") return 54;
+    // UCS-2 has no character for U+1F600.
+    std::wstring_convert<std::codecvt_utf8<char16_t>, char16_t> ucs2;
+    if (ucs2.from_bytes("\xE2\x82\xAC") != u"\u20AC" || !throws([&] { ucs2.from_bytes(utf8); })) return 55;
+    const std::string long_text(500, 'q');
+    if (wide.from_bytes(long_text) != std::wstring(500, L'q')) return 56;
+
+    // What is no UTF-8.
+    for (const char* bad : {"\xFF", "\xC0\x80", "\xED\xA0\x80", "\xF5\x80\x80\x80", "a\x80"})
+        if (!throws([&] { wide.from_bytes(bad); })) return 57;
+    // An end that cuts a character is no error of g++; `converted` tells.
+    if (wide.from_bytes("ab\xE2\x82") != L"ab" || wide.converted() != 2) return 57;
+    std::wstring_convert<std::codecvt_utf8<wchar_t>> answers("bad bytes", L"bad wide");
+    if (answers.from_bytes("\xFF") != L"bad wide" || answers.to_bytes(std::wstring(1, wchar_t(0x110000))) != "bad bytes") return 58;
+
+    // The byte order mark.
+    std::wstring_convert<std::codecvt_utf8<wchar_t, 0x10ffff, std::consume_header>> marked;
+    if (marked.from_bytes("\xEF\xBB\xBFhi") != L"hi" || wide.from_bytes("\xEF\xBB\xBFhi") != L"\uFEFFhi") return 59;
+    std::wstring_convert<std::codecvt_utf8<wchar_t, 0x10ffff, std::generate_header>> marks;
+    if (marks.to_bytes(L"hi") != "\xEF\xBB\xBFhi") return 60;
+    std::wstring_convert<std::codecvt_utf16<char32_t>, char32_t> big;
+    if (big.to_bytes(U"A\U0001F600") != std::string("\0A\xD8\x3D\xDE\x00", 6)) return 61;
+    std::wstring_convert<std::codecvt_utf16<char32_t, 0x10ffff, std::little_endian>, char32_t> little;
+    if (little.to_bytes(U"A\u20AC") != std::string("A\0\xAC\x20", 4) || little.from_bytes(std::string("A\0\xAC\x20", 4)) != U"A\u20AC") return 62;
+
+    // The facets of the classic locale, one step at a time.
+    const std::locale l;
+    std::mbstate_t state{};
+    const auto& same = std::use_facet<std::codecvt<char, char, std::mbstate_t>>(l);
+    const char* from = "xyz";
+    const char* from_next = nullptr;
+    char to[8];
+    char* to_next = nullptr;
+    if (!same.always_noconv() || same.encoding() != 1 || same.out(state, from, from + 3, from_next, to, to + 8, to_next) != std::codecvt_base::noconv) return 63;
+    if (from_next != from || to_next != to || same.length(state, from, from + 3, 2) != 2) return 64;
+    const auto& u32 = std::use_facet<std::codecvt<char32_t, char8_t, std::mbstate_t>>(l);
+    const char8_t bytes[] = u8"\u20ACx";
+    const char8_t* next = nullptr;
+    char32_t room[1];
+    char32_t* end = nullptr;
+    if (u32.in(state, bytes, bytes + 4, next, room, room + 1, end) != std::codecvt_base::partial) return 65;
+    if (next != bytes + 3 || end != room + 1 || room[0] != U'\u20AC' || u32.length(state, bytes, bytes + 4, 1) != 3) return 66;
+    if (u32.in(state, bytes, bytes + 2, next, room, room + 1, end) != std::codecvt_base::partial || next != bytes || end != room) return 67;
+
+    std::ostringstream narrow;
+    std::wbuffer_convert<std::codecvt_utf8<wchar_t>> through(narrow.rdbuf());
+    std::wostream wout(&through);
+    wout << L"\u20AC=" << 5 << std::flush;
+    if (narrow.str() != "\xE2\x82\xAC=5") return 68;
+    std::istringstream source(utf8);
+    std::wbuffer_convert<std::codecvt_utf8<wchar_t>> back(source.rdbuf());
+    std::wistream win(&back);
+    std::wstring word;
+    win >> word;
+    if (word != w) return 69;
+    return 42;
+}

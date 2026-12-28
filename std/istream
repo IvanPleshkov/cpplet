@@ -21,10 +21,8 @@ public:
 
     // [istream.sentry] — prepares the stream for input: flushes
     // `tie()`, and unless `noskipws` is true (or `skipws` is clear in
-    // `flags()`) extracts and discards whitespace. Whitespace is the
-    // classic "C" locale's `ctype<char>::is(space, c)` table
-    // (`__classic_isspace`, std/string) — the locale members are still
-    // stubs (#1515). Reaching end-of-file while skipping sets
+    // `flags()`) extracts and discards whitespace, as the `ctype` of the
+    // stream has it. Reaching end-of-file while skipping sets
     // `failbit | eofbit`; the sentry converts to `good()` afterwards,
     // and a stream that was not `good()` on entry gets `failbit`.
     class sentry {
@@ -41,7 +39,7 @@ public:
                             is.setstate(ios_base::failbit | ios_base::eofbit);
                             break;
                         }
-                        if (!__classic_isspace(Traits::to_char_type(c))) break;
+                        if (!is.__is_space(Traits::to_char_type(c))) break;
                         c = sb->snextc();
                     }
                 }
@@ -96,7 +94,8 @@ public:
                 bool neg = false;
                 bool over = false;
                 unsigned long long mag = 0;
-                err = __scan_int(neg, mag, over);
+                __number_source from(*this);
+                err = __scan_int(from.sb, neg, mag, over) | from.misgrouped();
                 if ((err & ios_base::failbit) != 0) {
                     n = false;
                 } else if (!neg && !over && mag == 0) {
@@ -379,6 +378,24 @@ public:
 private:
     streamsize gcount_;
 
+    // Where a number is read from: the buffer of the stream, or one before it that spells the number as the
+    // classic locale does.
+    struct __number_source {
+        basic_streambuf<CharT, Traits>* sb;
+        const __stream_locale* l = nullptr;
+        explicit __number_source(basic_istream& in) : sb(in.rdbuf()) {
+            if constexpr (is_same_v<Traits, char_traits<CharT>> && (is_same_v<CharT, char> || is_same_v<CharT, wchar_t>)) {
+                l = in.locale_.get();
+                if (l != nullptr) sb = static_cast<basic_streambuf<CharT, Traits>*>(l->plain_number(sb, sizeof(CharT) > 1));
+            }
+        }
+        __number_source(const __number_source&) = delete;
+        __number_source& operator=(const __number_source&) = delete;
+        ~__number_source() { if (l != nullptr) delete sb; }
+        ios_base::iostate misgrouped() const {
+            return l != nullptr && !l->well_grouped(sb, sizeof(CharT) > 1) ? ios_base::failbit : ios_base::goodbit;
+        }
+    };
     static int __digit_value(char_type ch) {
         char c = static_cast<char>(ch);
         if (c >= '0' && c <= '9') return c - '0';
@@ -388,8 +405,7 @@ private:
     }
     // [facet.num.get.virtuals] stages 2-3 for the integer types: the
     // magnitude saturates (`over`) instead of wrapping.
-    ios_base::iostate __scan_int(bool& neg, unsigned long long& mag, bool& over) {
-        basic_streambuf<CharT, Traits>* sb = this->rdbuf();
+    ios_base::iostate __scan_int(basic_streambuf<CharT, Traits>* sb, bool& neg, unsigned long long& mag, bool& over) {
         ios_base::iostate err = ios_base::goodbit;
         neg = false;
         mag = 0;
@@ -454,7 +470,8 @@ private:
             bool neg = false;
             bool over = false;
             unsigned long long mag = 0;
-            err = __scan_int(neg, mag, over);
+            __number_source from(*this);
+            err = __scan_int(from.sb, neg, mag, over);
             if ((err & ios_base::failbit) != 0) {
                 n = 0;
             } else {
@@ -475,6 +492,7 @@ private:
                     n = static_cast<T>(mag);
                 }
             }
+            err |= from.misgrouped();
         }
         if (err != ios_base::goodbit) this->setstate(err);
         return *this;
@@ -489,7 +507,8 @@ private:
             bool neg = false;
             bool over = false;
             unsigned long long mag = 0;
-            err = __scan_int(neg, mag, over);
+            __number_source from(*this);
+            err = __scan_int(from.sb, neg, mag, over);
             if ((err & ios_base::failbit) != 0) {
                 n = 0;
             } else {
@@ -503,6 +522,7 @@ private:
                     n = static_cast<T>(mag);
                 }
             }
+            err |= from.misgrouped();
         }
         if (err != ios_base::goodbit) this->setstate(err);
         return *this;
@@ -519,8 +539,7 @@ private:
     // standard's rule since LWG 23); an underflow stores what the
     // conversion returned (0 or a denormal) without failbit.
     template<class F>
-    ios_base::iostate __scan_float(F& v, bool& range) {
-        basic_streambuf<CharT, Traits>* sb = this->rdbuf();
+    ios_base::iostate __scan_float(basic_streambuf<CharT, Traits>* sb, F& v, bool& range) {
         ios_base::iostate err = ios_base::goodbit;
         range = false;
         string text;
@@ -599,7 +618,8 @@ private:
         if (s) {
             F v = 0;
             bool range = false;
-            err = __scan_float(v, range);
+            __number_source from(*this);
+            err = __scan_float(from.sb, v, range);
             if ((err & ios_base::failbit) != 0) {
                 f = 0;
             } else if (range) {
@@ -608,42 +628,42 @@ private:
             } else {
                 f = static_cast<F>(v);
             }
+            err |= from.misgrouped();
         }
         if (err != ios_base::goodbit) this->setstate(err);
         return *this;
     }
-    // `boolalpha`: the classic numpunct names "true" / "false"; the
-    // characters are extracted while they match a prefix of either, and
-    // anything but a whole name → false + failbit.
+    // `boolalpha`: the names of the stream's `numpunct`; the characters are
+    // extracted while they match a prefix of either, and anything but a
+    // whole name → false + failbit.
     ios_base::iostate __scan_boolalpha(bool& n) {
         basic_streambuf<CharT, Traits>* sb = this->rdbuf();
-        const char* t = "true";
-        const char* f = "false";
-        bool mt = true;
-        bool mf = true;
+        int names[2][64] = {{'f', 'a', 'l', 's', 'e'}, {'t', 'r', 'u', 'e'}};
+        int size[2] = {5, 4};
+        if (this->locale_) {
+            for (int v = 0; v < 2; ++v) {
+                size[v] = this->locale_->truth(v != 0, nullptr, this->__wide);
+                if (size[v] > 64) return ios_base::failbit;
+                this->locale_->truth(v != 0, names[v], this->__wide);
+            }
+        }
+        bool matches[2] = {true, true};
         int i = 0;
         int_type c = sb->sgetc();
         while (!Traits::eq_int_type(c, Traits::eof())) {
-            char ch = static_cast<char>(Traits::to_char_type(c));
-            bool nt = mt && i < 4 && t[i] == ch;
-            bool nf = mf && i < 5 && f[i] == ch;
-            if (!nt && !nf) break;
-            mt = nt;
-            mf = nf;
+            const int ch = static_cast<int>(Traits::to_char_type(c));
+            const bool next[2] = {matches[0] && i < size[0] && names[0][i] == ch, matches[1] && i < size[1] && names[1][i] == ch};
+            if (!next[0] && !next[1]) break;
+            matches[0] = next[0];
+            matches[1] = next[1];
             ++i;
             c = sb->snextc();
-            if ((mt && i == 4) || (mf && i == 5)) break;
+            if ((matches[0] && !matches[1] && i == size[0]) || (matches[1] && !matches[0] && i == size[1])) break;
         }
         ios_base::iostate err = ios_base::goodbit;
         if (Traits::eq_int_type(c, Traits::eof())) err |= ios_base::eofbit;
-        if (mt && i == 4) {
-            n = true;
-        } else if (mf && i == 5) {
-            n = false;
-        } else {
-            n = false;
-            err |= ios_base::failbit;
-        }
+        n = matches[1] && i == size[1];
+        if (!n && !(matches[0] && i == size[0])) err |= ios_base::failbit;
         return err;
     }
 
@@ -678,7 +698,7 @@ basic_istream<CharT, Traits>& ws(basic_istream<CharT, Traits>& is) {
                 is.setstate(ios_base::eofbit);
                 break;
             }
-            if (!__classic_isspace(Traits::to_char_type(c))) break;
+            if (!is.__is_space(Traits::to_char_type(c))) break;
             c = sb->snextc();
         }
     }
@@ -686,11 +706,11 @@ basic_istream<CharT, Traits>& ws(basic_istream<CharT, Traits>& is) {
 }
 
 // [istream.rvalue]/1 — `is >> std::forward<T>(x)` on the rvalue stream.
-template<class CharT, class Traits, class T>
-basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&& is, T&& x) {
+template<class Istream, class T>
+    requires (!is_reference_v<Istream> && derived_from<Istream, ios_base> && requires(Istream& is, T&& x) { is >> static_cast<T&&>(x); })
+Istream&& operator>>(Istream&& is, T&& x) {
     is >> static_cast<T&&>(x);
-    // `return is;` would name an xvalue ([expr.prim.id.unqual]/4, P2266).
-    return static_cast<basic_istream<CharT, Traits>&>(is);
+    return static_cast<Istream&&>(is);
 }
 
 // [istream.extractors]/10-12 — one character (whitespace skipped by
@@ -725,7 +745,7 @@ basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, CharT
                 break;
             }
             CharT ch = Traits::to_char_type(c);
-            if (__classic_isspace(ch)) break;
+            if (in.__is_space(ch)) break;
             s[i] = ch;
             ++i;
             sb->sbumpc();
@@ -761,7 +781,7 @@ basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, basic
                 break;
             }
             CharT ch = Traits::to_char_type(c);
-            if (__classic_isspace(ch)) break;
+            if (is.__is_space(ch)) break;
             str.push_back(ch);
             ++got;
             sb->sbumpc();

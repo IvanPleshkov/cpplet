@@ -1,414 +1,103 @@
 #pragma once
 
 // https://en.cppreference.com/w/cpp/header/locale
+//
+// The facets. The class `locale` is in __locale.
 
+#include "__locale"
+#include "climits"
+#include "cctype"
 #include "ctime"
+#include "cwchar"
+#include "iomanip"
 #include "ios"
-#include "string"
+#include "istream"
+#include "iterator"
 #include "memory"
+#include "ostream"
+#include "stdexcept"
+#include "streambuf"
+#include "string"
+#include "typeinfo"
+#include "vector"
 
 namespace std {
 
-// https://en.cppreference.com/w/cpp/locale/locale
-class locale {
-public:
-    class facet;
-    class id;
-    using category = int;
-    static const category none     = 0;
-    static const category collate  = 0x0010;
-    static const category ctype    = 0x0020;
-    static const category monetary = 0x0040;
-    static const category numeric  = 0x0080;
-    static const category time     = 0x0100;
-    static const category messages = 0x0200;
-    static const category all      = collate | ctype | monetary | numeric | time | messages;
-
-    locale() noexcept {}
-    locale(const locale&) noexcept {}
-    explicit locale(const char*) { throw 0; }
-    explicit locale(const string&) { throw 0; }
-    locale(const locale&, const char*, category) { throw 0; }
-    locale(const locale&, const string&, category) { throw 0; }
-    template<class Facet> locale(const locale&, Facet*) { throw 0; }
-    locale(const locale&, const locale&, category) { throw 0; }
-    ~locale() {}
-    locale& operator=(const locale&) noexcept = default;
-
-    template<class Facet> locale combine(const locale&) const { throw 0; }
-    string name() const { throw 0; }
-    bool operator==(const locale&) const { throw 0; }
-    template<class CharT, class Traits, class Allocator>
-    bool operator()(const basic_string<CharT, Traits, Allocator>&, const basic_string<CharT, Traits, Allocator>&) const { throw 0; }
-
-    static locale global(const locale&) { throw 0; }
-    static const locale& classic() { throw 0; }
-};
-
-// https://en.cppreference.com/w/cpp/locale/locale/facet
-class locale::facet {
-public:
-    facet(const facet&) = delete;
-    facet& operator=(const facet&) = delete;
-protected:
-    explicit facet(size_t = 0) {}
-    virtual ~facet() = default;
-};
-
-// https://en.cppreference.com/w/cpp/locale/locale/id
-class locale::id {
-public:
-    id() {}
-    id(const id&) = delete;
-    id& operator=(const id&) = delete;
+// The facet of the classic locale: the standard class itself. A class of the program has none.
+template<class Facet> concept __standard_facet = is_same_v<typename Facet::__standard, Facet>;
+template<class Facet>
+struct __classic_facet final : Facet {
+    __classic_facet() {}
+    ~__classic_facet() {}
 };
 
 // https://en.cppreference.com/w/cpp/locale/has_facet
-template<class Facet> bool has_facet(const locale&) noexcept { throw 0; }
+template<class Facet> bool has_facet(const locale& l) noexcept {
+    if (const locale::facet* const f = l.__installed(&Facet::id)) return dynamic_cast<const Facet*>(f) != nullptr;
+    return __standard_facet<Facet>;
+}
 // https://en.cppreference.com/w/cpp/locale/use_facet
-template<class Facet> const Facet& use_facet(const locale&) { throw 0; }
-
-// https://en.cppreference.com/w/cpp/locale/ctype
-template<class CharT> class ctype;
-// https://en.cppreference.com/w/cpp/locale/codecvt
-template<class InternT, class ExternT, class StateT> class codecvt;
-// https://en.cppreference.com/w/cpp/locale/num_get
-template<class CharT, class InputIt = const CharT*>
-class num_get : public locale::facet {
-public:
-    using char_type = CharT;
-    using iter_type = InputIt;
-    static locale::id id;
-    explicit num_get(size_t refs = 0) : locale::facet(refs) {}
-    iter_type get(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, bool& v) const { throw 0; }
-    iter_type get(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, long& v) const { throw 0; }
-    iter_type get(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, long long& v) const { throw 0; }
-    iter_type get(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, unsigned short& v) const { throw 0; }
-    iter_type get(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, unsigned int& v) const { throw 0; }
-    iter_type get(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, unsigned long& v) const { throw 0; }
-    iter_type get(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, unsigned long long& v) const { throw 0; }
-    iter_type get(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, float& v) const { throw 0; }
-    iter_type get(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, double& v) const { throw 0; }
-    iter_type get(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, long double& v) const { throw 0; }
-    iter_type get(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, void*& v) const { throw 0; }
-protected:
-    ~num_get() = default;
-    virtual iter_type do_get(iter_type, iter_type, ios_base&, ios_base::iostate&, bool&) const { throw 0; }
-    virtual iter_type do_get(iter_type, iter_type, ios_base&, ios_base::iostate&, long&) const { throw 0; }
-    virtual iter_type do_get(iter_type, iter_type, ios_base&, ios_base::iostate&, double&) const { throw 0; }
-    virtual iter_type do_get(iter_type, iter_type, ios_base&, ios_base::iostate&, void*&) const { throw 0; }
-};
-
-// https://en.cppreference.com/w/cpp/locale/num_put
-template<class CharT, class OutputIt = CharT*>
-class num_put : public locale::facet {
-public:
-    using char_type = CharT;
-    using iter_type = OutputIt;
-    static locale::id id;
-    explicit num_put(size_t refs = 0) : locale::facet(refs) {}
-    iter_type put(iter_type s, ios_base&, char_type fill, bool v) const { throw 0; }
-    iter_type put(iter_type s, ios_base&, char_type fill, long v) const { throw 0; }
-    iter_type put(iter_type s, ios_base&, char_type fill, long long v) const { throw 0; }
-    iter_type put(iter_type s, ios_base&, char_type fill, unsigned long v) const { throw 0; }
-    iter_type put(iter_type s, ios_base&, char_type fill, unsigned long long v) const { throw 0; }
-    iter_type put(iter_type s, ios_base&, char_type fill, double v) const { throw 0; }
-    iter_type put(iter_type s, ios_base&, char_type fill, long double v) const { throw 0; }
-    iter_type put(iter_type s, ios_base&, char_type fill, const void* v) const { throw 0; }
-protected:
-    ~num_put() = default;
-    virtual iter_type do_put(iter_type, ios_base&, char_type, bool) const { throw 0; }
-    virtual iter_type do_put(iter_type, ios_base&, char_type, long) const { throw 0; }
-    virtual iter_type do_put(iter_type, ios_base&, char_type, double) const { throw 0; }
-    virtual iter_type do_put(iter_type, ios_base&, char_type, const void*) const { throw 0; }
-};
-
-// https://en.cppreference.com/w/cpp/locale/numpunct
-template<class CharT>
-class numpunct : public locale::facet {
-public:
-    using char_type = CharT;
-    using string_type = basic_string<CharT>;
-    static locale::id id;
-    explicit numpunct(size_t refs = 0) : locale::facet(refs) {}
-    char_type decimal_point() const { return do_decimal_point(); }
-    char_type thousands_sep() const { return do_thousands_sep(); }
-    string grouping() const { return do_grouping(); }
-    string_type truename() const { return do_truename(); }
-    string_type falsename() const { return do_falsename(); }
-protected:
-    ~numpunct() = default;
-    virtual char_type do_decimal_point() const { throw 0; }
-    virtual char_type do_thousands_sep() const { throw 0; }
-    virtual string do_grouping() const { throw 0; }
-    virtual string_type do_truename() const { throw 0; }
-    virtual string_type do_falsename() const { throw 0; }
-};
-template<class CharT> class numpunct_byname : public numpunct<CharT> {
-public:
-    explicit numpunct_byname(const char*, size_t refs = 0) : numpunct<CharT>(refs) {}
-    explicit numpunct_byname(const string& s, size_t refs = 0) : numpunct<CharT>(refs) {}
-};
-
-// https://en.cppreference.com/w/cpp/locale/collate
-template<class CharT>
-class collate : public locale::facet {
-public:
-    using char_type = CharT;
-    using string_type = basic_string<CharT>;
-    static locale::id id;
-    explicit collate(size_t refs = 0) : locale::facet(refs) {}
-    int compare(const char_type* lo1, const char_type* hi1, const char_type* lo2, const char_type* hi2) const { throw 0; }
-    string_type transform(const char_type* lo, const char_type* hi) const { throw 0; }
-    long hash(const char_type* lo, const char_type* hi) const { throw 0; }
-protected:
-    ~collate() = default;
-    virtual int do_compare(const char_type*, const char_type*, const char_type*, const char_type*) const { throw 0; }
-    virtual string_type do_transform(const char_type*, const char_type*) const { throw 0; }
-    virtual long do_hash(const char_type*, const char_type*) const { throw 0; }
-};
-template<class CharT> class collate_byname : public collate<CharT> {
-public:
-    explicit collate_byname(const char*, size_t refs = 0) : collate<CharT>(refs) {}
-    explicit collate_byname(const string& s, size_t refs = 0) : collate<CharT>(refs) {}
-};
-
-// https://en.cppreference.com/w/cpp/locale/time_base
-class time_base {
-public:
-    enum dateorder { no_order, dmy, mdy, ymd, ydm };
-};
-
-// https://en.cppreference.com/w/cpp/locale/time_get
-template<class CharT, class InputIt = const CharT*>
-class time_get : public locale::facet, public time_base {
-public:
-    using char_type = CharT;
-    using iter_type = InputIt;
-    static locale::id id;
-    explicit time_get(size_t refs = 0) : locale::facet(refs) {}
-    dateorder date_order() const { return do_date_order(); }
-    iter_type get_time(iter_type, iter_type, ios_base&, ios_base::iostate&, struct tm*) const { throw 0; }
-    iter_type get_date(iter_type, iter_type, ios_base&, ios_base::iostate&, struct tm*) const { throw 0; }
-    iter_type get_weekday(iter_type, iter_type, ios_base&, ios_base::iostate&, struct tm*) const { throw 0; }
-    iter_type get_monthname(iter_type, iter_type, ios_base&, ios_base::iostate&, struct tm*) const { throw 0; }
-    iter_type get_year(iter_type, iter_type, ios_base&, ios_base::iostate&, struct tm*) const { throw 0; }
-    iter_type get(iter_type, iter_type, ios_base&, ios_base::iostate&, struct tm*, char fmt, char modifier = 0) const { throw 0; }
-    iter_type get(iter_type, iter_type, ios_base&, ios_base::iostate&, struct tm*, const char_type* fmt, const char_type* end) const { throw 0; }
-protected:
-    ~time_get() = default;
-    virtual dateorder do_date_order() const { throw 0; }
-    virtual iter_type do_get_time(iter_type, iter_type, ios_base&, ios_base::iostate&, struct tm*) const { throw 0; }
-    virtual iter_type do_get_date(iter_type, iter_type, ios_base&, ios_base::iostate&, struct tm*) const { throw 0; }
-    virtual iter_type do_get_weekday(iter_type, iter_type, ios_base&, ios_base::iostate&, struct tm*) const { throw 0; }
-    virtual iter_type do_get_monthname(iter_type, iter_type, ios_base&, ios_base::iostate&, struct tm*) const { throw 0; }
-    virtual iter_type do_get_year(iter_type, iter_type, ios_base&, ios_base::iostate&, struct tm*) const { throw 0; }
-    virtual iter_type do_get(iter_type, iter_type, ios_base&, ios_base::iostate&, struct tm*, char, char) const { throw 0; }
-};
-template<class CharT, class InputIt = const CharT*>
-class time_get_byname : public time_get<CharT, InputIt> {
-public:
-    explicit time_get_byname(const char*, size_t refs = 0) : time_get<CharT, InputIt>(refs) {}
-    explicit time_get_byname(const string& s, size_t refs = 0) : time_get<CharT, InputIt>(refs) {}
-};
-
-// https://en.cppreference.com/w/cpp/locale/time_put
-template<class CharT, class OutputIt = CharT*>
-class time_put : public locale::facet {
-public:
-    using char_type = CharT;
-    using iter_type = OutputIt;
-    static locale::id id;
-    explicit time_put(size_t refs = 0) : locale::facet(refs) {}
-    iter_type put(iter_type, ios_base&, char_type fill, const struct tm*, const char_type* pat, const char_type* pat_end) const { throw 0; }
-    iter_type put(iter_type, ios_base&, char_type fill, const struct tm*, char fmt, char modifier = 0) const { throw 0; }
-protected:
-    ~time_put() = default;
-    virtual iter_type do_put(iter_type, ios_base&, char_type, const struct tm*, char, char) const { throw 0; }
-};
-template<class CharT, class OutputIt = CharT*>
-class time_put_byname : public time_put<CharT, OutputIt> {
-public:
-    explicit time_put_byname(const char*, size_t refs = 0) : time_put<CharT, OutputIt>(refs) {}
-    explicit time_put_byname(const string& s, size_t refs = 0) : time_put<CharT, OutputIt>(refs) {}
-};
-
-// https://en.cppreference.com/w/cpp/locale/money_base
-class money_base {
-public:
-    enum part { none, space, symbol, sign, value };
-    struct pattern { char field[4]; };
-};
-
-// https://en.cppreference.com/w/cpp/locale/money_get
-template<class CharT, class InputIt = const CharT*>
-class money_get : public locale::facet {
-public:
-    using char_type = CharT;
-    using iter_type = InputIt;
-    using string_type = basic_string<CharT>;
-    static locale::id id;
-    explicit money_get(size_t refs = 0) : locale::facet(refs) {}
-    iter_type get(iter_type, iter_type, bool intl, ios_base&, ios_base::iostate&, long double&) const { throw 0; }
-    iter_type get(iter_type, iter_type, bool intl, ios_base&, ios_base::iostate&, string_type&) const { throw 0; }
-protected:
-    ~money_get() = default;
-    virtual iter_type do_get(iter_type, iter_type, bool, ios_base&, ios_base::iostate&, long double&) const { throw 0; }
-    virtual iter_type do_get(iter_type, iter_type, bool, ios_base&, ios_base::iostate&, string_type&) const { throw 0; }
-};
-
-// https://en.cppreference.com/w/cpp/locale/money_put
-template<class CharT, class OutputIt = CharT*>
-class money_put : public locale::facet {
-public:
-    using char_type = CharT;
-    using iter_type = OutputIt;
-    using string_type = basic_string<CharT>;
-    static locale::id id;
-    explicit money_put(size_t refs = 0) : locale::facet(refs) {}
-    iter_type put(iter_type, bool intl, ios_base&, char_type fill, long double units) const { throw 0; }
-    iter_type put(iter_type, bool intl, ios_base&, char_type fill, const string_type& digits) const { throw 0; }
-protected:
-    ~money_put() = default;
-    virtual iter_type do_put(iter_type, bool, ios_base&, char_type, long double) const { throw 0; }
-    virtual iter_type do_put(iter_type, bool, ios_base&, char_type, const string_type&) const { throw 0; }
-};
-
-// https://en.cppreference.com/w/cpp/locale/moneypunct
-template<class CharT, bool Intl = false>
-class moneypunct : public locale::facet, public money_base {
-public:
-    using char_type = CharT;
-    using string_type = basic_string<CharT>;
-    static locale::id id;
-    static const bool intl = Intl;
-    explicit moneypunct(size_t refs = 0) : locale::facet(refs) {}
-    char_type decimal_point() const { return do_decimal_point(); }
-    char_type thousands_sep() const { return do_thousands_sep(); }
-    string grouping() const { return do_grouping(); }
-    string_type curr_symbol() const { return do_curr_symbol(); }
-    string_type positive_sign() const { return do_positive_sign(); }
-    string_type negative_sign() const { return do_negative_sign(); }
-    int frac_digits() const { return do_frac_digits(); }
-    pattern pos_format() const { return do_pos_format(); }
-    pattern neg_format() const { return do_neg_format(); }
-protected:
-    ~moneypunct() = default;
-    virtual char_type do_decimal_point() const { throw 0; }
-    virtual char_type do_thousands_sep() const { throw 0; }
-    virtual string do_grouping() const { throw 0; }
-    virtual string_type do_curr_symbol() const { throw 0; }
-    virtual string_type do_positive_sign() const { throw 0; }
-    virtual string_type do_negative_sign() const { throw 0; }
-    virtual int do_frac_digits() const { throw 0; }
-    virtual pattern do_pos_format() const { throw 0; }
-    virtual pattern do_neg_format() const { throw 0; }
-};
-template<class CharT, bool Intl = false>
-class moneypunct_byname : public moneypunct<CharT, Intl> {
-public:
-    explicit moneypunct_byname(const char*, size_t refs = 0) : moneypunct<CharT, Intl>(refs) {}
-    explicit moneypunct_byname(const string& s, size_t refs = 0) : moneypunct<CharT, Intl>(refs) {}
-};
-
-// https://en.cppreference.com/w/cpp/locale/messages_base
-class messages_base { public: using catalog = int; };
-
-// https://en.cppreference.com/w/cpp/locale/messages
-template<class CharT>
-class messages : public locale::facet, public messages_base {
-public:
-    using char_type = CharT;
-    using string_type = basic_string<CharT>;
-    static locale::id id;
-    explicit messages(size_t refs = 0) : locale::facet(refs) {}
-    catalog open(const string&, const locale&) const { return do_open({}, {}); }
-    string_type get(catalog c, int set, int id, const string_type& dfault) const { return do_get(c, set, id, dfault); }
-    void close(catalog c) const { do_close(c); }
-protected:
-    ~messages() = default;
-    virtual catalog do_open(const string&, const locale&) const { throw 0; }
-    virtual string_type do_get(catalog, int, int, const string_type&) const { throw 0; }
-    virtual void do_close(catalog) const { throw 0; }
-};
-template<class CharT>
-class messages_byname : public messages<CharT> {
-public:
-    explicit messages_byname(const char*, size_t refs = 0) : messages<CharT>(refs) {}
-    explicit messages_byname(const string& s, size_t refs = 0) : messages<CharT>(refs) {}
-};
-
-// https://en.cppreference.com/w/cpp/locale/isspace
-template<class CharT> bool isspace(CharT, const locale&) { throw 0; }
-template<class CharT> bool isalpha(CharT, const locale&) { throw 0; }
-template<class CharT> bool isdigit(CharT, const locale&) { throw 0; }
-template<class CharT> bool isxdigit(CharT, const locale&) { throw 0; }
-template<class CharT> bool isupper(CharT, const locale&) { throw 0; }
-template<class CharT> bool islower(CharT, const locale&) { throw 0; }
-template<class CharT> bool isalnum(CharT, const locale&) { throw 0; }
-template<class CharT> bool iscntrl(CharT, const locale&) { throw 0; }
-template<class CharT> bool ispunct(CharT, const locale&) { throw 0; }
-template<class CharT> bool isgraph(CharT, const locale&) { throw 0; }
-template<class CharT> bool isprint(CharT, const locale&) { throw 0; }
-template<class CharT> bool isblank(CharT, const locale&) { throw 0; }
-template<class CharT> CharT tolower(CharT, const locale&) { throw 0; }
-template<class CharT> CharT toupper(CharT, const locale&) { throw 0; }
-
-enum class wstring_convert_t {};
-
-// https://en.cppreference.com/w/cpp/locale/wbuffer_convert
-template<class Codecvt, class Elem = wchar_t, class Tr = char_traits<Elem>>
-class wbuffer_convert : public basic_streambuf<Elem, Tr> {
-public:
-    using state_type = typename Codecvt::state_type;
-    wbuffer_convert() {}
-    explicit wbuffer_convert(streambuf* bytebuf, Codecvt* pcvt = new Codecvt, state_type state = state_type()) { throw 0; }
-    wbuffer_convert(const wbuffer_convert&) = delete;
-    wbuffer_convert& operator=(const wbuffer_convert&) = delete;
-    streambuf* rdbuf() const { throw 0; }
-    streambuf* rdbuf(streambuf*) { throw 0; }
-    state_type state() const { throw 0; }
-};
-
-// https://en.cppreference.com/w/cpp/locale/wstring_convert
-template<class Codecvt, class Elem = wchar_t, class WideAlloc = allocator<Elem>, class ByteAlloc = allocator<char>>
-class wstring_convert {
-public:
-    using byte_string = basic_string<char, char_traits<char>, ByteAlloc>;
-    using wide_string = basic_string<Elem, char_traits<Elem>, WideAlloc>;
-    wstring_convert() {}
-    explicit wstring_convert(Codecvt*) { throw 0; }
-    ~wstring_convert() {}
-    wide_string from_bytes(char) { throw 0; }
-    wide_string from_bytes(const char*) { throw 0; }
-    wide_string from_bytes(const byte_string&) { throw 0; }
-    byte_string to_bytes(Elem) { throw 0; }
-    byte_string to_bytes(const Elem*) { throw 0; }
-    byte_string to_bytes(const wide_string&) { throw 0; }
-};
+template<class Facet> const Facet& use_facet(const locale& l) {
+    if (const locale::facet* const f = l.__installed(&Facet::id)) return dynamic_cast<const Facet&>(*f);
+    if constexpr (__standard_facet<Facet>) {
+        static const __classic_facet<Facet> classic;
+        return classic;
+    } else {
+        throw bad_cast();
+    }
+}
+template<class Facet> locale locale::combine(const locale& other) const {
+    if (!has_facet<Facet>(other)) throw runtime_error("locale::combine: the other locale has no such facet");
+    locale result(*this);
+    result.__install(&Facet::id, other.__installed(&Facet::id), &__facets_for_streams<Facet>);
+    return result;
+}
 
 // https://en.cppreference.com/w/cpp/locale/ctype_base
 class ctype_base {
 public:
     using mask = unsigned short;
-    static const mask space  = 1 << 0;
-    static const mask print  = 1 << 1;
-    static const mask cntrl  = 1 << 2;
-    static const mask upper  = 1 << 3;
-    static const mask lower  = 1 << 4;
-    static const mask alpha  = 1 << 5;
-    static const mask digit  = 1 << 6;
-    static const mask punct  = 1 << 7;
-    static const mask xdigit = 1 << 8;
-    static const mask blank  = 1 << 9;
-    static const mask alnum  = alpha | digit;
-    static const mask graph  = alnum | punct;
+    static constexpr mask space  = 1 << 0;
+    static constexpr mask print  = 1 << 1;
+    static constexpr mask cntrl  = 1 << 2;
+    static constexpr mask upper  = 1 << 3;
+    static constexpr mask lower  = 1 << 4;
+    static constexpr mask alpha  = 1 << 5;
+    static constexpr mask digit  = 1 << 6;
+    static constexpr mask punct  = 1 << 7;
+    static constexpr mask xdigit = 1 << 8;
+    static constexpr mask blank  = 1 << 9;
+    static constexpr mask alnum  = alpha | digit;
+    static constexpr mask graph  = alnum | punct;
+};
+// What the character `c` is in the classic locale.
+constexpr ctype_base::mask __classic_mask(unsigned c) {
+    using b = ctype_base;
+    int m = 0;
+    if (c < 32 || c == 127) m |= b::cntrl;
+    if (c == ' ' || (c >= '\t' && c <= '\r')) m |= b::space;
+    if (c == ' ' || c == '\t') m |= b::blank;
+    if (c >= 32 && c < 127) m |= b::print;
+    if (c >= '0' && c <= '9') m |= b::digit | b::xdigit;
+    else if (c >= 'A' && c <= 'Z') m |= b::upper | b::alpha;
+    else if (c >= 'a' && c <= 'z') m |= b::lower | b::alpha;
+    else if (c > 32 && c < 127) m |= b::punct;
+    if ((c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) m |= b::xdigit;
+    return static_cast<b::mask>(m);
+}
+struct __classic_masks {
+    ctype_base::mask of[1 << CHAR_BIT];
+    __classic_masks() {
+        for (unsigned c = 0; c < (1u << CHAR_BIT); ++c) of[c] = __classic_mask(c);
+    }
 };
 
+// https://en.cppreference.com/w/cpp/locale/ctype
 template<class CharT>
 class ctype : public locale::facet, public ctype_base {
 public:
     using char_type = CharT;
+    using __standard = ctype;
     explicit ctype(size_t refs = 0) : locale::facet(refs) {}
     bool is(mask m, CharT c) const { return do_is(m, c); }
     const CharT* is(const CharT* lo, const CharT* hi, mask* vec) const { return do_is(lo, hi, vec); }
@@ -422,33 +111,70 @@ public:
     const char* widen(const char* lo, const char* hi, CharT* to) const { return do_widen(lo, hi, to); }
     char narrow(CharT c, char dflt) const { return do_narrow(c, dflt); }
     const CharT* narrow(const CharT* lo, const CharT* hi, char dflt, char* to) const { return do_narrow(lo, hi, dflt, to); }
-    static locale::id id;
+    inline static locale::id id{locale::ctype};
 protected:
-    ~ctype() = default;
-    virtual bool do_is(mask, CharT) const { throw 0; }
-    virtual const CharT* do_is(const CharT*, const CharT*, mask*) const { throw 0; }
-    virtual const CharT* do_scan_is(mask, const CharT*, const CharT*) const { throw 0; }
-    virtual const CharT* do_scan_not(mask, const CharT*, const CharT*) const { throw 0; }
-    virtual CharT do_toupper(CharT) const { throw 0; }
-    virtual const CharT* do_toupper(CharT*, const CharT*) const { throw 0; }
-    virtual CharT do_tolower(CharT) const { throw 0; }
-    virtual const CharT* do_tolower(CharT*, const CharT*) const { throw 0; }
-    virtual CharT do_widen(char) const { throw 0; }
-    virtual const char* do_widen(const char*, const char*, CharT*) const { throw 0; }
-    virtual char do_narrow(CharT, char) const { throw 0; }
-    virtual const CharT* do_narrow(const CharT*, const CharT*, char, char*) const { throw 0; }
+    ~ctype() {}
+    // The classic locale knows the characters of ASCII.
+    virtual bool do_is(mask m, CharT c) const { return __ascii(c) && (__classic_mask(static_cast<unsigned>(c)) & m) != 0; }
+    virtual const CharT* do_is(const CharT* lo, const CharT* hi, mask* vec) const {
+        for (; lo != hi; ++lo, ++vec) *vec = __ascii(*lo) ? __classic_mask(static_cast<unsigned>(*lo)) : mask(0);
+        return hi;
+    }
+    virtual const CharT* do_scan_is(mask m, const CharT* lo, const CharT* hi) const {
+        while (lo != hi && !do_is(m, *lo)) ++lo;
+        return lo;
+    }
+    virtual const CharT* do_scan_not(mask m, const CharT* lo, const CharT* hi) const {
+        while (lo != hi && do_is(m, *lo)) ++lo;
+        return lo;
+    }
+    virtual CharT do_toupper(CharT c) const { return do_is(lower, c) ? static_cast<CharT>(c - 32) : c; }
+    virtual const CharT* do_toupper(CharT* lo, const CharT* hi) const {
+        for (; lo != hi; ++lo) *lo = do_toupper(*lo);
+        return hi;
+    }
+    virtual CharT do_tolower(CharT c) const { return do_is(upper, c) ? static_cast<CharT>(c + 32) : c; }
+    virtual const CharT* do_tolower(CharT* lo, const CharT* hi) const {
+        for (; lo != hi; ++lo) *lo = do_tolower(*lo);
+        return hi;
+    }
+    virtual CharT do_widen(char c) const { return static_cast<CharT>(static_cast<unsigned char>(c)); }
+    virtual const char* do_widen(const char* lo, const char* hi, CharT* to) const {
+        for (; lo != hi; ++lo, ++to) *to = do_widen(*lo);
+        return hi;
+    }
+    virtual char do_narrow(CharT c, char dflt) const { return __ascii(c) ? static_cast<char>(c) : dflt; }
+    virtual const CharT* do_narrow(const CharT* lo, const CharT* hi, char dflt, char* to) const {
+        for (; lo != hi; ++lo, ++to) *to = do_narrow(*lo, dflt);
+        return hi;
+    }
+private:
+    static bool __ascii(CharT c) { return c >= CharT(0) && c < CharT(128); }
 };
 
 // https://en.cppreference.com/w/cpp/locale/ctype_char
 template<> class ctype<char> : public locale::facet, public ctype_base {
+    const mask* table_;
+    bool del_;
 public:
     using char_type = char;
-    static const size_t table_size = 1 << CHAR_BIT;
-    explicit ctype(const mask* tab = nullptr, bool del = false, size_t refs = 0) : locale::facet(refs) {}
-    bool is(mask m, char c) const { return table()[(unsigned char)c] & m; }
-    const char* is(const char* lo, const char* hi, mask* vec) const { throw 0; }
-    const char* scan_is(mask m, const char* lo, const char* hi) const { throw 0; }
-    const char* scan_not(mask m, const char* lo, const char* hi) const { throw 0; }
+    using __standard = ctype;
+    static constexpr size_t table_size = 1 << CHAR_BIT;
+    explicit ctype(const mask* tab = nullptr, bool del = false, size_t refs = 0)
+        : locale::facet(refs), table_(tab != nullptr ? tab : classic_table()), del_(tab != nullptr && del) {}
+    bool is(mask m, char c) const { return (table_[static_cast<unsigned char>(c)] & m) != 0; }
+    const char* is(const char* lo, const char* hi, mask* vec) const {
+        for (; lo != hi; ++lo, ++vec) *vec = table_[static_cast<unsigned char>(*lo)];
+        return hi;
+    }
+    const char* scan_is(mask m, const char* lo, const char* hi) const {
+        while (lo != hi && !is(m, *lo)) ++lo;
+        return lo;
+    }
+    const char* scan_not(mask m, const char* lo, const char* hi) const {
+        while (lo != hi && is(m, *lo)) ++lo;
+        return lo;
+    }
     char toupper(char c) const { return do_toupper(c); }
     const char* toupper(char* lo, const char* hi) const { return do_toupper(lo, hi); }
     char tolower(char c) const { return do_tolower(c); }
@@ -457,66 +183,1001 @@ public:
     const char* widen(const char* lo, const char* hi, char* to) const { return do_widen(lo, hi, to); }
     char narrow(char c, char d) const { return do_narrow(c, d); }
     const char* narrow(const char* lo, const char* hi, char d, char* to) const { return do_narrow(lo, hi, d, to); }
-    const mask* table() const noexcept { throw 0; }
-    static const mask* classic_table() noexcept { throw 0; }
-    static locale::id id;
+    const mask* table() const noexcept { return table_; }
+    static const mask* classic_table() noexcept {
+        static const __classic_masks masks;
+        return masks.of;
+    }
+    inline static locale::id id{locale::ctype};
 protected:
-    ~ctype() = default;
-    virtual char do_toupper(char) const { throw 0; }
-    virtual const char* do_toupper(char*, const char*) const { throw 0; }
-    virtual char do_tolower(char) const { throw 0; }
-    virtual const char* do_tolower(char*, const char*) const { throw 0; }
+    ~ctype() {
+        if (del_) delete[] table_;
+    }
+    virtual char do_toupper(char c) const { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c; }
+    virtual const char* do_toupper(char* lo, const char* hi) const {
+        for (; lo != hi; ++lo) *lo = do_toupper(*lo);
+        return hi;
+    }
+    virtual char do_tolower(char c) const { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; }
+    virtual const char* do_tolower(char* lo, const char* hi) const {
+        for (; lo != hi; ++lo) *lo = do_tolower(*lo);
+        return hi;
+    }
     virtual char do_widen(char c) const { return c; }
-    virtual const char* do_widen(const char*, const char*, char*) const { throw 0; }
+    virtual const char* do_widen(const char* lo, const char* hi, char* to) const {
+        for (; lo != hi; ++lo, ++to) *to = *lo;
+        return hi;
+    }
     virtual char do_narrow(char c, char) const { return c; }
-    virtual const char* do_narrow(const char*, const char*, char, char*) const { throw 0; }
+    virtual const char* do_narrow(const char* lo, const char* hi, char, char* to) const {
+        for (; lo != hi; ++lo, ++to) *to = *lo;
+        return hi;
+    }
 };
-
 template<class CharT>
 class ctype_byname : public ctype<CharT> {
 public:
-    explicit ctype_byname(const char*, size_t refs = 0) : ctype<CharT>(refs) {}
-    explicit ctype_byname(const string& s, size_t refs = 0) : ctype<CharT>(refs) {}
+    explicit ctype_byname(const char* name, size_t refs = 0) : ctype<CharT>(refs) { locale{name}; }
+    explicit ctype_byname(const string& name, size_t refs = 0) : ctype_byname(name.c_str(), refs) {}
 protected:
-    ~ctype_byname() = default;
+    ~ctype_byname() {}
 };
-
-template<class InternT, class ExternT, class StateT>
-class codecvt : public locale::facet {
+template<> class ctype_byname<char> : public ctype<char> {
 public:
-    using intern_type = InternT;
-    using extern_type = ExternT;
-    using state_type = StateT;
-    enum result { ok, partial, error, noconv };
-    explicit codecvt(size_t refs = 0) : locale::facet(refs) {}
-    result out(state_type& s, const intern_type* from, const intern_type* from_end, const intern_type*& from_next, extern_type* to, extern_type* to_end, extern_type*& to_next) const { throw 0; }
-    result in(state_type& s, const extern_type* from, const extern_type* from_end, const extern_type*& from_next, intern_type* to, intern_type* to_end, intern_type*& to_next) const { throw 0; }
-    result unshift(state_type&, extern_type*, extern_type*, extern_type*&) const { throw 0; }
-    int length(state_type&, const extern_type*, const extern_type*, size_t) const { throw 0; }
-    int encoding() const noexcept { throw 0; }
-    bool always_noconv() const noexcept { throw 0; }
-    int max_length() const noexcept { throw 0; }
-    static locale::id id;
+    explicit ctype_byname(const char* name, size_t refs = 0) : ctype<char>(nullptr, false, refs) { locale{name}; }
+    explicit ctype_byname(const string& name, size_t refs = 0) : ctype_byname(name.c_str(), refs) {}
 protected:
-    ~codecvt() = default;
+    ~ctype_byname() {}
 };
 
-template<class InternT, class ExternT, class StateT>
-class codecvt_byname : public codecvt<InternT, ExternT, StateT> {
+// https://en.cppreference.com/w/cpp/locale/isspace
+template<class CharT> bool isspace(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).is(ctype_base::space, c); }
+template<class CharT> bool isalpha(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).is(ctype_base::alpha, c); }
+template<class CharT> bool isdigit(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).is(ctype_base::digit, c); }
+template<class CharT> bool isxdigit(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).is(ctype_base::xdigit, c); }
+template<class CharT> bool isupper(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).is(ctype_base::upper, c); }
+template<class CharT> bool islower(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).is(ctype_base::lower, c); }
+template<class CharT> bool isalnum(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).is(ctype_base::alnum, c); }
+template<class CharT> bool iscntrl(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).is(ctype_base::cntrl, c); }
+template<class CharT> bool ispunct(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).is(ctype_base::punct, c); }
+template<class CharT> bool isgraph(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).is(ctype_base::graph, c); }
+template<class CharT> bool isprint(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).is(ctype_base::print, c); }
+template<class CharT> bool isblank(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).is(ctype_base::blank, c); }
+template<class CharT> CharT tolower(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).tolower(c); }
+template<class CharT> CharT toupper(CharT c, const locale& l) { return use_facet<ctype<CharT>>(l).toupper(c); }
+
+// https://en.cppreference.com/w/cpp/locale/numpunct
+template<class CharT>
+class numpunct : public locale::facet {
 public:
-    explicit codecvt_byname(const char*, size_t refs = 0) : codecvt<InternT, ExternT, StateT>(refs) {}
-    explicit codecvt_byname(const string& s, size_t refs = 0) : codecvt<InternT, ExternT, StateT>(refs) {}
+    using char_type = CharT;
+    using string_type = basic_string<CharT>;
+    using __standard = numpunct;
+    inline static locale::id id{locale::numeric};
+    explicit numpunct(size_t refs = 0) : locale::facet(refs) {}
+    char_type decimal_point() const { return do_decimal_point(); }
+    char_type thousands_sep() const { return do_thousands_sep(); }
+    string grouping() const { return do_grouping(); }
+    string_type truename() const { return do_truename(); }
+    string_type falsename() const { return do_falsename(); }
+protected:
+    ~numpunct() {}
+    virtual char_type do_decimal_point() const { return char_type('.'); }
+    virtual char_type do_thousands_sep() const { return char_type(','); }
+    virtual string do_grouping() const { return string(); }
+    virtual string_type do_truename() const { return __widened("true"); }
+    virtual string_type do_falsename() const { return __widened("false"); }
+private:
+    static string_type __widened(const char* s) {
+        string_type r;
+        for (; *s != '\0'; ++s) r.push_back(static_cast<char_type>(*s));
+        return r;
+    }
+};
+template<class CharT> class numpunct_byname : public numpunct<CharT> {
+public:
+    explicit numpunct_byname(const char* name, size_t refs = 0) : numpunct<CharT>(refs) { locale{name}; }
+    explicit numpunct_byname(const string& name, size_t refs = 0) : numpunct_byname(name.c_str(), refs) {}
+protected:
+    ~numpunct_byname() {}
+};
+// The size of the group `i`, counted from the decimal point; 0 when no separator comes any more.
+inline int __group_size(const string& grouping, size_t i) {
+    if (grouping.empty()) return 0;
+    const char n = grouping[i < grouping.size() ? i : grouping.size() - 1];
+    return n <= 0 || n == CHAR_MAX ? 0 : n;
+}
+
+// https://en.cppreference.com/w/cpp/locale/collate
+template<class CharT>
+class collate : public locale::facet {
+public:
+    using char_type = CharT;
+    using string_type = basic_string<CharT>;
+    using __standard = collate;
+    inline static locale::id id{locale::collate};
+    explicit collate(size_t refs = 0) : locale::facet(refs) {}
+    int compare(const char_type* lo1, const char_type* hi1, const char_type* lo2, const char_type* hi2) const {
+        return do_compare(lo1, hi1, lo2, hi2);
+    }
+    string_type transform(const char_type* lo, const char_type* hi) const { return do_transform(lo, hi); }
+    long hash(const char_type* lo, const char_type* hi) const { return do_hash(lo, hi); }
+protected:
+    ~collate() {}
+    virtual int do_compare(const char_type* lo1, const char_type* hi1, const char_type* lo2, const char_type* hi2) const {
+        const int c = basic_string_view<CharT>(lo1, hi1 - lo1).compare(basic_string_view<CharT>(lo2, hi2 - lo2));
+        return c < 0 ? -1 : c > 0;
+    }
+    virtual string_type do_transform(const char_type* lo, const char_type* hi) const { return string_type(lo, hi); }
+    virtual long do_hash(const char_type* lo, const char_type* hi) const {
+        return static_cast<long>(std::hash<basic_string_view<CharT>>()(basic_string_view<CharT>(lo, hi - lo)));
+    }
+};
+template<class CharT> class collate_byname : public collate<CharT> {
+public:
+    explicit collate_byname(const char* name, size_t refs = 0) : collate<CharT>(refs) { locale{name}; }
+    explicit collate_byname(const string& name, size_t refs = 0) : collate_byname(name.c_str(), refs) {}
+protected:
+    ~collate_byname() {}
+};
+template<class CharT, class Traits, class Allocator>
+bool locale::operator()(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) const {
+    return use_facet<std::collate<CharT>>(*this).compare(a.data(), a.data() + a.size(), b.data(), b.data() + b.size()) < 0;
+}
+
+// -----------------------------------------------------------------------------
+// The streams
+// -----------------------------------------------------------------------------
+
+// The characters of a number behind `from`, spelled as the classic locale spells it: `1.234,5` of a
+// `numpunct` with these two is read as `1234.5`. `well_grouped` tells whether the separators stood where
+// they belong ([facet.num.get.virtuals]/4).
+template<class CharT>
+class __plain_number final : public basic_streambuf<CharT> {
+    using traits = char_traits<CharT>;
+    basic_streambuf<CharT>* from_;
+    CharT point_, sep_;
+    string grouping_;
+    vector<int> groups_;
+    int run_ = 0;
+    bool whole_ = true;  // before the decimal point
+public:
+    __plain_number(basic_streambuf<CharT>* from, const numpunct<CharT>& p)
+        : from_(from), point_(p.decimal_point()), sep_(p.thousands_sep()), grouping_(p.grouping()) {}
+    bool well_grouped() const {
+        if (groups_.empty()) return true;
+        int size = run_;
+        size_t i = 0;
+        for (; i < groups_.size(); ++i) {
+            const int want = __group_size(grouping_, i);
+            if (want == 0 || size != want) return false;
+            size = groups_[groups_.size() - 1 - i];
+        }
+        const int want = __group_size(grouping_, i);
+        return size > 0 && (want == 0 || size <= want);
+    }
+protected:
+    typename traits::int_type underflow() override {
+        while (true) {
+            const typename traits::int_type c = from_->sgetc();
+            if (traits::eq_int_type(c, traits::eof())) return c;
+            const CharT ch = traits::to_char_type(c);
+            if (whole_ && !grouping_.empty() && traits::eq(ch, sep_)) {
+                groups_.push_back(run_);
+                run_ = 0;
+                from_->sbumpc();
+            } else if (traits::eq(ch, point_)) {
+                return traits::to_int_type(CharT('.'));
+            } else {
+                return traits::eq(ch, CharT('.')) ? traits::to_int_type(CharT(0)) : c;
+            }
+        }
+    }
+    typename traits::int_type uflow() override {
+        const typename traits::int_type c = underflow();
+        if (traits::eq_int_type(c, traits::eof())) return c;
+        if (traits::eq(traits::to_char_type(c), CharT('.'))) whole_ = false;
+        else if (whole_ && traits::to_char_type(c) != CharT('-') && traits::to_char_type(c) != CharT('+')) ++run_;
+        from_->sbumpc();
+        return c;
+    }
 };
 
+// What a stream asks of a locale that is not the classic one.
+class __facets_of_stream final : public __stream_locale {
+    template<class CharT> int __number(const char* s, int n, int split, bool integer, int* to) const {
+        const numpunct<CharT>& p = use_facet<numpunct<CharT>>(loc);
+        const string grouping = p.grouping();
+        // The digits before the decimal point.
+        int end = split;
+        while (end < n && ((s[end] >= '0' && s[end] <= '9')
+                           || (integer && ((s[end] >= 'a' && s[end] <= 'f') || (s[end] >= 'A' && s[end] <= 'F'))))) ++end;
+        const auto put = [&](int c) { *to++ = c; };
+        int* const begin = to;
+        for (int i = 0; i < split; ++i) put(widen(s[i], sizeof(CharT) > 1));
+        // Where the separators stand, from the right.
+        vector<int> cuts;
+        for (int at = end, size = 0; (size = __group_size(grouping, cuts.size())) != 0 && at - size > split; cuts.push_back(at)) at -= size;
+        for (int i = split; i < end; ++i) {
+            if (!cuts.empty() && cuts.back() == i) {
+                put(static_cast<int>(p.thousands_sep()));
+                cuts.pop_back();
+            }
+            put(widen(s[i], sizeof(CharT) > 1));
+        }
+        for (int i = end; i < n; ++i) put(s[i] == '.' ? static_cast<int>(p.decimal_point()) : widen(s[i], sizeof(CharT) > 1));
+        return static_cast<int>(to - begin);
+    }
+    template<class CharT> int __truth(bool value, int* to) const {
+        const numpunct<CharT>& p = use_facet<numpunct<CharT>>(loc);
+        const basic_string<CharT> name = value ? p.truename() : p.falsename();
+        if (to != nullptr) for (CharT c : name) *to++ = static_cast<int>(c);
+        return static_cast<int>(name.size());
+    }
+public:
+    const locale loc;
+    explicit __facets_of_stream(const locale& l) : loc(l) {}
+    const locale& of() const override { return loc; }
+    int encode(int c, char* to, mbstate_t& state) const override;
+    int decode(const char* from, int n, int& c, mbstate_t& state) const override;
+
+    bool is_space(int c, bool wide) const override {
+        return wide ? use_facet<ctype<wchar_t>>(loc).is(ctype_base::space, static_cast<wchar_t>(c))
+                    : use_facet<ctype<char>>(loc).is(ctype_base::space, static_cast<char>(c));
+    }
+    int widen(char c, bool wide) const override {
+        return wide ? static_cast<int>(use_facet<ctype<wchar_t>>(loc).widen(c)) : static_cast<int>(use_facet<ctype<char>>(loc).widen(c));
+    }
+    char narrow(int c, char other, bool wide) const override {
+        return wide ? use_facet<ctype<wchar_t>>(loc).narrow(static_cast<wchar_t>(c), other)
+                    : use_facet<ctype<char>>(loc).narrow(static_cast<char>(c), other);
+    }
+    int number(const char* s, int n, int split, bool integer, int* to, bool wide) const override {
+        return wide ? __number<wchar_t>(s, n, split, integer, to) : __number<char>(s, n, split, integer, to);
+    }
+    int truth(bool value, int* to, bool wide) const override { return wide ? __truth<wchar_t>(value, to) : __truth<char>(value, to); }
+    void* plain_number(void* from, bool wide) const override {
+        if (wide) return static_cast<wstreambuf*>(new __plain_number<wchar_t>(static_cast<wstreambuf*>(from), use_facet<numpunct<wchar_t>>(loc)));
+        return static_cast<streambuf*>(new __plain_number<char>(static_cast<streambuf*>(from), use_facet<numpunct<char>>(loc)));
+    }
+    bool well_grouped(void* plain, bool wide) const override {
+        return wide ? static_cast<const __plain_number<wchar_t>*>(static_cast<wstreambuf*>(plain))->well_grouped()
+                    : static_cast<const __plain_number<char>*>(static_cast<streambuf*>(plain))->well_grouped();
+    }
+};
+
+// What `num_put` and the other facets with an iterator write, and what they read.
+template<class CharT>
+class __collecting_buffer final : public basic_streambuf<CharT> {
+    using traits = char_traits<CharT>;
+public:
+    basic_string<CharT> text;
+protected:
+    typename traits::int_type overflow(typename traits::int_type c) override {
+        if (!traits::eq_int_type(c, traits::eof())) text.push_back(traits::to_char_type(c));
+        return traits::not_eof(c);
+    }
+};
+template<class CharT, class InputIt>
+class __iterator_buffer final : public basic_streambuf<CharT> {
+    using traits = char_traits<CharT>;
+public:
+    InputIt at, end;
+    __iterator_buffer(InputIt b, InputIt e) : at(b), end(e) {}
+protected:
+    typename traits::int_type underflow() override { return at == end ? traits::eof() : traits::to_int_type(*at); }
+    typename traits::int_type uflow() override {
+        const typename traits::int_type c = underflow();
+        if (!traits::eq_int_type(c, traits::eof())) ++at;
+        return c;
+    }
+};
+template<class CharT, class OutputIt>
+OutputIt __put_text(OutputIt out, const basic_string<CharT>& text) {
+    for (CharT c : text) {
+        *out = c;
+        ++out;
+    }
+    return out;
+}
+
+// A facet of the program that a stream does not ask: `imbue` refuses a locale with one.
+inline constexpr locale::category __not_asked_by_streams = 1;
+
+// https://en.cppreference.com/w/cpp/locale/num_get
+//
+// The conversions are those of the streams.
+template<class CharT, class InputIt = istreambuf_iterator<CharT>>
+class num_get : public locale::facet {
+public:
+    using char_type = CharT;
+    using iter_type = InputIt;
+    using __standard = num_get;
+    inline static locale::id id{locale::numeric | __not_asked_by_streams};
+    explicit num_get(size_t refs = 0) : locale::facet(refs) {}
+    iter_type get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, bool& v) const { return do_get(b, e, s, err, v); }
+    iter_type get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, long& v) const { return do_get(b, e, s, err, v); }
+    iter_type get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, long long& v) const { return do_get(b, e, s, err, v); }
+    iter_type get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, unsigned short& v) const { return do_get(b, e, s, err, v); }
+    iter_type get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, unsigned int& v) const { return do_get(b, e, s, err, v); }
+    iter_type get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, unsigned long& v) const { return do_get(b, e, s, err, v); }
+    iter_type get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, unsigned long long& v) const { return do_get(b, e, s, err, v); }
+    iter_type get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, float& v) const { return do_get(b, e, s, err, v); }
+    iter_type get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, double& v) const { return do_get(b, e, s, err, v); }
+    iter_type get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, long double& v) const { return do_get(b, e, s, err, v); }
+    iter_type get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, void*& v) const { return do_get(b, e, s, err, v); }
+protected:
+    ~num_get() {}
+    virtual iter_type do_get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, bool& v) const { return __read(b, e, s, err, v); }
+    virtual iter_type do_get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, long& v) const { return __read(b, e, s, err, v); }
+    virtual iter_type do_get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, long long& v) const { return __read(b, e, s, err, v); }
+    virtual iter_type do_get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, unsigned short& v) const { return __read(b, e, s, err, v); }
+    virtual iter_type do_get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, unsigned int& v) const { return __read(b, e, s, err, v); }
+    virtual iter_type do_get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, unsigned long& v) const { return __read(b, e, s, err, v); }
+    virtual iter_type do_get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, unsigned long long& v) const { return __read(b, e, s, err, v); }
+    virtual iter_type do_get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, float& v) const { return __read(b, e, s, err, v); }
+    virtual iter_type do_get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, double& v) const { return __read(b, e, s, err, v); }
+    virtual iter_type do_get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, long double& v) const { return __read(b, e, s, err, v); }
+    // The pointers of cpplet have no text (`%p` of <ostream>).
+    virtual iter_type do_get(iter_type, iter_type, ios_base&, ios_base::iostate&, void*&) const { throw 0; }
+private:
+    template<class T> iter_type __read(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, T& v) const {
+        __iterator_buffer<CharT, iter_type> buf(b, e);
+        basic_istream<CharT> in(&buf);
+        in.imbue(s.getloc());
+        in.flags(s.flags() & ~ios_base::skipws);
+        in >> v;
+        err = in.rdstate();
+        return buf.at;
+    }
+};
+
+// https://en.cppreference.com/w/cpp/locale/num_put
+template<class CharT, class OutputIt = ostreambuf_iterator<CharT>>
+class num_put : public locale::facet {
+public:
+    using char_type = CharT;
+    using iter_type = OutputIt;
+    using __standard = num_put;
+    inline static locale::id id{locale::numeric | __not_asked_by_streams};
+    explicit num_put(size_t refs = 0) : locale::facet(refs) {}
+    iter_type put(iter_type out, ios_base& s, char_type fill, bool v) const { return do_put(out, s, fill, v); }
+    iter_type put(iter_type out, ios_base& s, char_type fill, long v) const { return do_put(out, s, fill, v); }
+    iter_type put(iter_type out, ios_base& s, char_type fill, long long v) const { return do_put(out, s, fill, v); }
+    iter_type put(iter_type out, ios_base& s, char_type fill, unsigned long v) const { return do_put(out, s, fill, v); }
+    iter_type put(iter_type out, ios_base& s, char_type fill, unsigned long long v) const { return do_put(out, s, fill, v); }
+    iter_type put(iter_type out, ios_base& s, char_type fill, double v) const { return do_put(out, s, fill, v); }
+    iter_type put(iter_type out, ios_base& s, char_type fill, long double v) const { return do_put(out, s, fill, v); }
+    iter_type put(iter_type out, ios_base& s, char_type fill, const void* v) const { return do_put(out, s, fill, v); }
+protected:
+    ~num_put() {}
+    virtual iter_type do_put(iter_type out, ios_base& s, char_type fill, bool v) const { return __write(out, s, fill, v); }
+    virtual iter_type do_put(iter_type out, ios_base& s, char_type fill, long v) const { return __write(out, s, fill, v); }
+    virtual iter_type do_put(iter_type out, ios_base& s, char_type fill, long long v) const { return __write(out, s, fill, v); }
+    virtual iter_type do_put(iter_type out, ios_base& s, char_type fill, unsigned long v) const { return __write(out, s, fill, v); }
+    virtual iter_type do_put(iter_type out, ios_base& s, char_type fill, unsigned long long v) const { return __write(out, s, fill, v); }
+    virtual iter_type do_put(iter_type out, ios_base& s, char_type fill, double v) const { return __write(out, s, fill, v); }
+    virtual iter_type do_put(iter_type out, ios_base& s, char_type fill, long double v) const { return __write(out, s, fill, v); }
+    virtual iter_type do_put(iter_type out, ios_base& s, char_type fill, const void* v) const { return __write(out, s, fill, v); }
+private:
+    template<class T> iter_type __write(iter_type out, ios_base& s, char_type fill, T v) const {
+        __collecting_buffer<CharT> buf;
+        basic_ostream<CharT> o(&buf);
+        o.imbue(s.getloc());
+        o.flags(s.flags());
+        o.precision(s.precision());
+        o.width(s.width(0));
+        o.fill(fill);
+        o << v;
+        return __put_text(out, buf.text);
+    }
+};
 template<class CharT>
 class num_get_byname : public num_get<CharT> {
 public:
-    explicit num_get_byname(const char*, size_t refs = 0) : num_get<CharT>(refs) {}
+    explicit num_get_byname(const char* name, size_t refs = 0) : num_get<CharT>(refs) { locale{name}; }
+protected:
+    ~num_get_byname() {}
 };
 template<class CharT>
 class num_put_byname : public num_put<CharT> {
 public:
-    explicit num_put_byname(const char*, size_t refs = 0) : num_put<CharT>(refs) {}
+    explicit num_put_byname(const char* name, size_t refs = 0) : num_put<CharT>(refs) { locale{name}; }
+protected:
+    ~num_put_byname() {}
 };
+
+// https://en.cppreference.com/w/cpp/locale/time_base
+class time_base {
+public:
+    enum dateorder { no_order, dmy, mdy, ymd, ydm };
+};
+
+// https://en.cppreference.com/w/cpp/locale/time_get
+template<class CharT, class InputIt = istreambuf_iterator<CharT>>
+class time_get : public locale::facet, public time_base {
+public:
+    using char_type = CharT;
+    using iter_type = InputIt;
+    using __standard = time_get;
+    inline static locale::id id{locale::time | __not_asked_by_streams};
+    explicit time_get(size_t refs = 0) : locale::facet(refs) {}
+    dateorder date_order() const { return do_date_order(); }
+    iter_type get_time(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, tm* t) const { return do_get_time(b, e, s, err, t); }
+    iter_type get_date(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, tm* t) const { return do_get_date(b, e, s, err, t); }
+    iter_type get_weekday(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, tm* t) const { return do_get_weekday(b, e, s, err, t); }
+    iter_type get_monthname(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, tm* t) const { return do_get_monthname(b, e, s, err, t); }
+    iter_type get_year(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, tm* t) const { return do_get_year(b, e, s, err, t); }
+    iter_type get(iter_type b, iter_type e, ios_base& s, ios_base::iostate& err, tm* t, char format, char modifier = 0) const {
+        return do_get(b, e, s, err, t, format, modifier);
+    }
+    // The whole pattern at once: `%I` and `%p` make an hour together.
+    iter_type get(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, tm* t, const char_type* fmt, const char_type* fmt_end) const {
+        string pattern;
+        for (; fmt != fmt_end; ++fmt) pattern.push_back(static_cast<char>(*fmt));
+        return __read(b, e, err, t, pattern.c_str());
+    }
+protected:
+    ~time_get() {}
+    virtual dateorder do_date_order() const { return no_order; }
+    virtual iter_type do_get_time(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, tm* t) const { return __read(b, e, err, t, "%H:%M:%S"); }
+    virtual iter_type do_get_date(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, tm* t) const { return __read(b, e, err, t, "%m/%d/%y"); }
+    virtual iter_type do_get_weekday(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, tm* t) const { return __read(b, e, err, t, "%a"); }
+    virtual iter_type do_get_monthname(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, tm* t) const { return __read(b, e, err, t, "%b"); }
+    virtual iter_type do_get_year(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, tm* t) const { return __read(b, e, err, t, "%Y"); }
+    virtual iter_type do_get(iter_type b, iter_type e, ios_base&, ios_base::iostate& err, tm* t, char format, char) const {
+        const char pattern[3] = {'%', format, '\0'};
+        return __read(b, e, err, t, pattern);
+    }
+private:
+    iter_type __read(iter_type b, iter_type e, ios_base::iostate& err, tm* t, const char* pattern) const {
+        __iterator_buffer<CharT, iter_type> buf(b, e);
+        __time_reader<CharT, char_traits<CharT>> reader(&buf, t);
+        reader.run(pattern);
+        reader.finish();
+        err = reader.state;
+        return buf.at;
+    }
+};
+template<class CharT, class InputIt = istreambuf_iterator<CharT>>
+class time_get_byname : public time_get<CharT, InputIt> {
+public:
+    explicit time_get_byname(const char* name, size_t refs = 0) : time_get<CharT, InputIt>(refs) { locale{name}; }
+    explicit time_get_byname(const string& name, size_t refs = 0) : time_get_byname(name.c_str(), refs) {}
+protected:
+    ~time_get_byname() {}
+};
+
+// https://en.cppreference.com/w/cpp/locale/time_put
+template<class CharT, class OutputIt = ostreambuf_iterator<CharT>>
+class time_put : public locale::facet {
+public:
+    using char_type = CharT;
+    using iter_type = OutputIt;
+    using __standard = time_put;
+    inline static locale::id id{locale::time | __not_asked_by_streams};
+    explicit time_put(size_t refs = 0) : locale::facet(refs) {}
+    iter_type put(iter_type out, ios_base& s, char_type fill, const tm* t, const char_type* pat, const char_type* pat_end) const {
+        for (; pat != pat_end; ++pat) {
+            if (*pat != char_type('%') || pat + 1 == pat_end) {
+                *out = *pat;
+                ++out;
+                continue;
+            }
+            char modifier = 0;
+            ++pat;
+            if ((*pat == char_type('E') || *pat == char_type('O')) && pat + 1 != pat_end) modifier = static_cast<char>(*pat++);
+            out = do_put(out, s, fill, t, static_cast<char>(*pat), modifier);
+        }
+        return out;
+    }
+    iter_type put(iter_type out, ios_base& s, char_type fill, const tm* t, char format, char modifier = 0) const {
+        return do_put(out, s, fill, t, format, modifier);
+    }
+protected:
+    ~time_put() {}
+    virtual iter_type do_put(iter_type out, ios_base&, char_type, const tm* t, char format, char) const {
+        const char pattern[3] = {'%', format, '\0'};
+        char text[64];
+        const size_t n = strftime(text, sizeof text, pattern, t);
+        for (size_t i = 0; i < n; ++i) {
+            *out = static_cast<char_type>(text[i]);
+            ++out;
+        }
+        return out;
+    }
+};
+template<class CharT, class OutputIt = ostreambuf_iterator<CharT>>
+class time_put_byname : public time_put<CharT, OutputIt> {
+public:
+    explicit time_put_byname(const char* name, size_t refs = 0) : time_put<CharT, OutputIt>(refs) { locale{name}; }
+    explicit time_put_byname(const string& name, size_t refs = 0) : time_put_byname(name.c_str(), refs) {}
+protected:
+    ~time_put_byname() {}
+};
+
+// https://en.cppreference.com/w/cpp/locale/money_base
+class money_base {
+public:
+    enum part { none, space, symbol, sign, value };
+    struct pattern { char field[4]; };
+};
+
+// https://en.cppreference.com/w/cpp/locale/moneypunct
+template<class CharT, bool Intl = false>
+class moneypunct : public locale::facet, public money_base {
+public:
+    using char_type = CharT;
+    using string_type = basic_string<CharT>;
+    using __standard = moneypunct;
+    inline static locale::id id{locale::monetary};
+    static constexpr bool intl = Intl;
+    explicit moneypunct(size_t refs = 0) : locale::facet(refs) {}
+    char_type decimal_point() const { return do_decimal_point(); }
+    char_type thousands_sep() const { return do_thousands_sep(); }
+    string grouping() const { return do_grouping(); }
+    string_type curr_symbol() const { return do_curr_symbol(); }
+    string_type positive_sign() const { return do_positive_sign(); }
+    string_type negative_sign() const { return do_negative_sign(); }
+    int frac_digits() const { return do_frac_digits(); }
+    pattern pos_format() const { return do_pos_format(); }
+    pattern neg_format() const { return do_neg_format(); }
+protected:
+    ~moneypunct() {}
+    virtual char_type do_decimal_point() const { return char_type('.'); }
+    virtual char_type do_thousands_sep() const { return char_type(','); }
+    virtual string do_grouping() const { return string(); }
+    virtual string_type do_curr_symbol() const { return string_type(); }
+    virtual string_type do_positive_sign() const { return string_type(); }
+    virtual string_type do_negative_sign() const { return string_type(); }
+    virtual int do_frac_digits() const { return 0; }
+    virtual pattern do_pos_format() const { return {{symbol, sign, none, value}}; }
+    virtual pattern do_neg_format() const { return {{symbol, sign, none, value}}; }
+};
+template<class CharT, bool Intl = false>
+class moneypunct_byname : public moneypunct<CharT, Intl> {
+public:
+    explicit moneypunct_byname(const char* name, size_t refs = 0) : moneypunct<CharT, Intl>(refs) { locale{name}; }
+    explicit moneypunct_byname(const string& name, size_t refs = 0) : moneypunct_byname(name.c_str(), refs) {}
+protected:
+    ~moneypunct_byname() {}
+};
+
+// https://en.cppreference.com/w/cpp/locale/money_get — not written yet
+template<class CharT, class InputIt = istreambuf_iterator<CharT>>
+class money_get : public locale::facet {
+public:
+    using char_type = CharT;
+    using iter_type = InputIt;
+    using string_type = basic_string<CharT>;
+    using __standard = money_get;
+    inline static locale::id id{locale::monetary | __not_asked_by_streams};
+    explicit money_get(size_t refs = 0) : locale::facet(refs) {}
+    iter_type get(iter_type b, iter_type e, bool intl, ios_base& s, ios_base::iostate& err, long double& v) const { return do_get(b, e, intl, s, err, v); }
+    iter_type get(iter_type b, iter_type e, bool intl, ios_base& s, ios_base::iostate& err, string_type& v) const { return do_get(b, e, intl, s, err, v); }
+protected:
+    ~money_get() {}
+    virtual iter_type do_get(iter_type, iter_type, bool, ios_base&, ios_base::iostate&, long double&) const { throw 0; }
+    virtual iter_type do_get(iter_type, iter_type, bool, ios_base&, ios_base::iostate&, string_type&) const { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/locale/money_put
+template<class CharT, class OutputIt = ostreambuf_iterator<CharT>>
+class money_put : public locale::facet {
+public:
+    using char_type = CharT;
+    using iter_type = OutputIt;
+    using string_type = basic_string<CharT>;
+    using __standard = money_put;
+    inline static locale::id id{locale::monetary | __not_asked_by_streams};
+    explicit money_put(size_t refs = 0) : locale::facet(refs) {}
+    iter_type put(iter_type out, bool intl, ios_base& s, char_type fill, long double units) const { return do_put(out, intl, s, fill, units); }
+    iter_type put(iter_type out, bool intl, ios_base& s, char_type fill, const string_type& digits) const { return do_put(out, intl, s, fill, digits); }
+protected:
+    ~money_put() {}
+    virtual iter_type do_put(iter_type out, bool intl, ios_base& s, char_type fill, long double units) const {
+        __collecting_buffer<CharT> buf;
+        basic_ostream<CharT> o(&buf);
+        o.setf(ios_base::fixed, ios_base::floatfield);
+        o.precision(0);
+        o << units;
+        return do_put(out, intl, s, fill, buf.text);
+    }
+    virtual iter_type do_put(iter_type out, bool intl, ios_base& s, char_type fill, const string_type& digits) const {
+        return intl ? __write(out, use_facet<moneypunct<CharT, true>>(s.getloc()), s, fill, digits)
+                    : __write(out, use_facet<moneypunct<CharT, false>>(s.getloc()), s, fill, digits);
+    }
+private:
+    template<class Punct>
+    static iter_type __write(iter_type out, const Punct& p, ios_base& s, char_type fill, const string_type& digits) {
+        size_t n = 0;
+        const bool negative = !digits.empty() && digits[0] == char_type('-');
+        const size_t first = negative;
+        for (n = first; n < digits.size() && digits[n] >= char_type('0') && digits[n] <= char_type('9');) ++n;
+        // The value: `frac_digits` of the digits stand after the decimal point.
+        const int frac = p.frac_digits() > 0 ? p.frac_digits() : 0;
+        string_type whole = digits.substr(first, n - first), part;
+        while (static_cast<int>(whole.size()) <= frac) whole.insert(whole.begin(), char_type('0'));
+        part = whole.substr(whole.size() - frac);
+        whole.resize(whole.size() - frac);
+        const string grouping = p.grouping();
+        int at = static_cast<int>(whole.size());
+        size_t group = 0;
+        for (int size = 0; (size = __group_size(grouping, group)) != 0 && at > size; ++group) {
+            at -= size;
+            whole.insert(whole.begin() + at, p.thousands_sep());
+        }
+        if (frac > 0) whole += p.decimal_point() + part;
+        const string_type sign = negative ? p.negative_sign() : p.positive_sign();
+        const money_base::pattern format = negative ? p.neg_format() : p.pos_format();
+        string_type text;
+        size_t gap = string_type::npos;
+        for (char field : format.field) {
+            if (field == money_base::symbol && (s.flags() & ios_base::showbase) != 0) text += p.curr_symbol();
+            else if (field == money_base::sign && !sign.empty()) text.push_back(sign[0]);
+            else if (field == money_base::value) text += whole;
+            else if (field == money_base::space) { gap = text.size(); text.push_back(char_type(' ')); }
+            else if (field == money_base::none) gap = text.size();
+        }
+        if (sign.size() > 1) text += sign.substr(1);
+        const streamsize width = s.width(0);
+        if (width > static_cast<streamsize>(text.size())) {
+            const size_t pad = static_cast<size_t>(width) - text.size();
+            const ios_base::fmtflags adjust = s.flags() & ios_base::adjustfield;
+            const size_t where = adjust == ios_base::left ? text.size() : adjust == ios_base::internal && gap != string_type::npos ? gap : 0;
+            text.insert(where, pad, fill);
+        }
+        return __put_text(out, text);
+    }
+};
+
+// https://en.cppreference.com/w/cpp/locale/messages_base
+class messages_base { public: using catalog = int; };
+
+// https://en.cppreference.com/w/cpp/locale/messages
+//
+// There are no catalogs.
+template<class CharT>
+class messages : public locale::facet, public messages_base {
+public:
+    using char_type = CharT;
+    using string_type = basic_string<CharT>;
+    using __standard = messages;
+    inline static locale::id id{locale::messages};
+    explicit messages(size_t refs = 0) : locale::facet(refs) {}
+    catalog open(const string& name, const locale& l) const { return do_open(name, l); }
+    string_type get(catalog c, int set, int msg, const string_type& dfault) const { return do_get(c, set, msg, dfault); }
+    void close(catalog c) const { do_close(c); }
+protected:
+    ~messages() {}
+    virtual catalog do_open(const string&, const locale&) const { return -1; }
+    virtual string_type do_get(catalog, int, int, const string_type& dfault) const { return dfault; }
+    virtual void do_close(catalog) const {}
+};
+template<class CharT>
+class messages_byname : public messages<CharT> {
+public:
+    explicit messages_byname(const char* name, size_t refs = 0) : messages<CharT>(refs) { locale{name}; }
+    explicit messages_byname(const string& name, size_t refs = 0) : messages_byname(name.c_str(), refs) {}
+protected:
+    ~messages_byname() {}
+};
+
+// -----------------------------------------------------------------------------
+// Characters of another width
+// -----------------------------------------------------------------------------
+
+// https://en.cppreference.com/w/cpp/locale/codecvt_base
+class codecvt_base {
+public:
+    enum result { ok, partial, error, noconv };
+};
+
+// One code point from `[from, end)`, which is not empty; `partial` when the end cuts it. `from` moves on `ok`.
+template<class Byte>
+codecvt_base::result __read_utf8(const Byte*& from, const Byte* end, unsigned& cp) {
+    const unsigned lead = static_cast<unsigned char>(*from);
+    const int more = lead < 0x80 ? 0 : lead < 0xC2 ? -1 : lead < 0xE0 ? 1 : lead < 0xF0 ? 2 : lead < 0xF5 ? 3 : -1;
+    if (more < 0) return codecvt_base::error;
+    unsigned c = more == 0 ? lead : lead & (0x3Fu >> more);
+    for (int i = 1; i <= more; ++i) {
+        if (from + i == end) return codecvt_base::partial;
+        const unsigned b = static_cast<unsigned char>(from[i]);
+        if ((b & 0xC0) != 0x80) return codecvt_base::error;
+        c = c << 6 | (b & 0x3F);
+    }
+    if ((more == 2 && c < 0x800) || (more == 3 && c < 0x10000) || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000)) return codecvt_base::error;
+    from += more + 1;
+    cp = c;
+    return codecvt_base::ok;
+}
+template<class Byte>
+codecvt_base::result __write_utf8(unsigned c, Byte*& to, Byte* end) {
+    const int more = c < 0x80 ? 0 : c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
+    if (end - to < more + 1) return codecvt_base::partial;
+    *to++ = static_cast<Byte>(more == 0 ? c : (0xFF00u >> (more + 1) & 0xFFu) | c >> (6 * more));
+    for (int i = more - 1; i >= 0; --i) *to++ = static_cast<Byte>(0x80u | (c >> (6 * i) & 0x3Fu));
+    return codecvt_base::ok;
+}
+// `Pairs`: a code point over U+FFFF is two characters, as in UTF-16.
+template<bool Pairs, class Wide>
+codecvt_base::result __read_wide(const Wide*& from, const Wide* end, unsigned& cp) {
+    unsigned c = static_cast<unsigned>(*from);
+    int n = 1;
+    if (c >= 0xD800 && c < 0xE000) {
+        if (!Pairs || c >= 0xDC00) return codecvt_base::error;
+        if (from + 1 == end) return codecvt_base::partial;
+        const unsigned low = static_cast<unsigned>(from[1]);
+        if (low < 0xDC00 || low >= 0xE000) return codecvt_base::error;
+        c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00);
+        n = 2;
+    }
+    if (c > 0x10FFFF) return codecvt_base::error;
+    from += n;
+    cp = c;
+    return codecvt_base::ok;
+}
+template<bool Pairs, class Wide>
+codecvt_base::result __write_wide(unsigned c, Wide*& to, Wide* end) {
+    if (c > 0xFFFF && !Pairs && sizeof(Wide) == 2) return codecvt_base::error;
+    const bool pair = Pairs && c > 0xFFFF;
+    if (end - to < 1 + pair) return codecvt_base::partial;
+    if (pair) {
+        *to++ = static_cast<Wide>(0xD800 + ((c - 0x10000) >> 10));
+        *to++ = static_cast<Wide>(0xDC00 + ((c - 0x10000) & 0x3FF));
+    } else {
+        *to++ = static_cast<Wide>(c);
+    }
+    return codecvt_base::ok;
+}
+// Code points from `[from, end)` to `[to, to_end)` until one of them ends or something is wrong.
+template<class From, class To, class Read, class Write>
+codecvt_base::result __convert_text(const From*& from, const From* end, To*& to, To* to_end, unsigned long max, Read read, Write write) {
+    while (from != end) {
+        const From* next = from;
+        unsigned cp = 0;
+        codecvt_base::result r = read(next, end, cp);
+        if (r == codecvt_base::ok) r = cp > max ? codecvt_base::error : write(cp, to, to_end);
+        if (r != codecvt_base::ok) return r;
+        from = next;
+    }
+    return codecvt_base::ok;
+}
+template<bool Pairs, class Wide, class Byte>
+codecvt_base::result __wide_to_utf8(const Wide*& from, const Wide* end, Byte*& to, Byte* to_end, unsigned long max) {
+    return __convert_text(from, end, to, to_end, max, __read_wide<Pairs, Wide>, __write_utf8<Byte>);
+}
+template<bool Pairs, class Wide, class Byte>
+codecvt_base::result __utf8_to_wide(const Byte*& from, const Byte* end, Wide*& to, Wide* to_end, unsigned long max) {
+    return __convert_text(from, end, to, to_end, max, __read_utf8<Byte>, __write_wide<Pairs, Wide>);
+}
+
+// https://en.cppreference.com/w/cpp/locale/codecvt
+//
+// `char` and `char` are the same text, UTF-16 and UTF-32 have UTF-8 outside, and `wchar_t` has the
+// characters of the classic locale, which are ASCII.
+template<class InternT, class ExternT, class StateT>
+class codecvt : public locale::facet, public codecvt_base {
+    static constexpr bool __same = is_same_v<InternT, ExternT>;
+    static constexpr unsigned long __max = is_same_v<InternT, wchar_t> ? 0x7F : 0x10FFFF;
+public:
+    using intern_type = InternT;
+    using extern_type = ExternT;
+    using state_type = StateT;
+    using __standard = codecvt;
+    inline static locale::id id{locale::ctype};
+    explicit codecvt(size_t refs = 0) : locale::facet(refs) {}
+    result out(state_type& s, const intern_type* from, const intern_type* from_end, const intern_type*& from_next,
+               extern_type* to, extern_type* to_end, extern_type*& to_next) const {
+        return do_out(s, from, from_end, from_next, to, to_end, to_next);
+    }
+    result unshift(state_type& s, extern_type* to, extern_type* to_end, extern_type*& to_next) const { return do_unshift(s, to, to_end, to_next); }
+    result in(state_type& s, const extern_type* from, const extern_type* from_end, const extern_type*& from_next,
+              intern_type* to, intern_type* to_end, intern_type*& to_next) const {
+        return do_in(s, from, from_end, from_next, to, to_end, to_next);
+    }
+    int encoding() const noexcept { return do_encoding(); }
+    bool always_noconv() const noexcept { return do_always_noconv(); }
+    int length(state_type& s, const extern_type* from, const extern_type* end, size_t max) const { return do_length(s, from, end, max); }
+    int max_length() const noexcept { return do_max_length(); }
+protected:
+    ~codecvt() {}
+    virtual result do_out(state_type&, const intern_type* from, const intern_type* from_end, const intern_type*& from_next,
+                          extern_type* to, extern_type* to_end, extern_type*& to_next) const {
+        from_next = from;
+        to_next = to;
+        if constexpr (__same) return noconv;
+        else return __wide_to_utf8<sizeof(InternT) == 2>(from_next, from_end, to_next, to_end, __max);
+    }
+    virtual result do_unshift(state_type&, extern_type* to, extern_type*, extern_type*& to_next) const {
+        to_next = to;
+        return noconv;
+    }
+    virtual result do_in(state_type&, const extern_type* from, const extern_type* from_end, const extern_type*& from_next,
+                         intern_type* to, intern_type* to_end, intern_type*& to_next) const {
+        from_next = from;
+        to_next = to;
+        if constexpr (__same) return noconv;
+        else return __utf8_to_wide<sizeof(InternT) == 2>(from_next, from_end, to_next, to_end, __max);
+    }
+    virtual int do_encoding() const noexcept { return __same || __max == 0x7F ? 1 : 0; }
+    virtual bool do_always_noconv() const noexcept { return __same; }
+    // How many of the characters outside make at most `max` inside.
+    virtual int do_length(state_type& s, const extern_type* from, const extern_type* end, size_t max) const {
+        if constexpr (__same) return static_cast<int>(static_cast<size_t>(end - from) < max ? static_cast<size_t>(end - from) : max);
+        const extern_type* next = from;
+        vector<intern_type> room(max);
+        intern_type* to = nullptr;
+        do_in(s, from, end, next, room.data(), room.data() + max, to);
+        return static_cast<int>(next - from);
+    }
+    virtual int do_max_length() const noexcept { return do_encoding() == 1 ? 1 : 4; }
+};
+template<class InternT, class ExternT, class StateT>
+class codecvt_byname : public codecvt<InternT, ExternT, StateT> {
+public:
+    explicit codecvt_byname(const char* name, size_t refs = 0) : codecvt<InternT, ExternT, StateT>(refs) { locale{name}; }
+    explicit codecvt_byname(const string& name, size_t refs = 0) : codecvt_byname(name.c_str(), refs) {}
+protected:
+    ~codecvt_byname() {}
+};
+
+// https://en.cppreference.com/w/cpp/locale/wstring_convert
+template<class Codecvt, class Elem = wchar_t, class WideAlloc = allocator<Elem>, class ByteAlloc = allocator<char>>
+class wstring_convert {
+public:
+    using byte_string = basic_string<char, char_traits<char>, ByteAlloc>;
+    using wide_string = basic_string<Elem, char_traits<Elem>, WideAlloc>;
+    using state_type = typename Codecvt::state_type;
+    using int_type = typename wide_string::traits_type::int_type;
+
+    wstring_convert() : wstring_convert(new Codecvt) {}
+    explicit wstring_convert(Codecvt* cvt) : cvt_(cvt) {}
+    wstring_convert(Codecvt* cvt, state_type state) : cvt_(cvt), state_(state), keeps_state_(true) {}
+    explicit wstring_convert(const byte_string& byte_err, const wide_string& wide_err = wide_string())
+        : cvt_(new Codecvt), byte_err_(byte_err), wide_err_(wide_err), byte_answers_(true), wide_answers_(!wide_err.empty()) {}
+    wstring_convert(const wstring_convert&) = delete;
+    wstring_convert& operator=(const wstring_convert&) = delete;
+    ~wstring_convert() {}
+
+    wide_string from_bytes(char c) { return from_bytes(&c, &c + 1); }
+    wide_string from_bytes(const char* s) { return from_bytes(s, s + char_traits<char>::length(s)); }
+    wide_string from_bytes(const byte_string& s) { return from_bytes(s.data(), s.data() + s.size()); }
+    wide_string from_bytes(const char* first, const char* last) {
+        wide_string to;
+        const bool good = __convert(first, last, to, [this](state_type& s, const char* a, const char* e, const char*& n, Elem* t, Elem* te, Elem*& tn) {
+            return cvt_->in(s, a, e, n, t, te, tn); });
+        if (good) return to;
+        if (wide_answers_) return wide_err_;
+        throw range_error("wstring_convert::from_bytes");
+    }
+    byte_string to_bytes(Elem c) { return to_bytes(&c, &c + 1); }
+    byte_string to_bytes(const Elem* s) { return to_bytes(s, s + char_traits<Elem>::length(s)); }
+    byte_string to_bytes(const wide_string& s) { return to_bytes(s.data(), s.data() + s.size()); }
+    byte_string to_bytes(const Elem* first, const Elem* last) {
+        byte_string to;
+        const bool good = __convert(first, last, to, [this](state_type& s, const Elem* a, const Elem* e, const Elem*& n, char* t, char* te, char*& tn) {
+            return cvt_->out(s, a, e, n, t, te, tn); });
+        if (good) return to;
+        if (byte_answers_) return byte_err_;
+        throw range_error("wstring_convert::to_bytes");
+    }
+    size_t converted() const noexcept { return converted_; }
+    state_type state() const { return state_; }
+
+private:
+    template<class From, class To, class Step>
+    bool __convert(const From* first, const From* last, To& to, Step step) {
+        using char_type = typename To::value_type;
+        if (!keeps_state_) state_ = state_type();
+        converted_ = 0;
+        char_type room[64];
+        while (first != last) {
+            const From* next = first;
+            char_type* end = room;
+            const codecvt_base::result r = step(state_, first, last, next, room, room + 64, end);
+            if (r == codecvt_base::noconv) {
+                for (; first != last; ++first, ++converted_) to.push_back(static_cast<char_type>(*first));
+                return true;
+            }
+            to.append(room, end - room);
+            converted_ += next - first;
+            if (r == codecvt_base::error) return false;
+            // The end cuts a character: `converted` tells.
+            if (next == first && end == room) return true;
+            first = next;
+        }
+        return true;
+    }
+    unique_ptr<Codecvt> cvt_;
+    state_type state_{};
+    byte_string byte_err_;
+    wide_string wide_err_;
+    size_t converted_ = 0;
+    bool keeps_state_ = false, byte_answers_ = false, wide_answers_ = false;
+};
+
+// https://en.cppreference.com/w/cpp/locale/wbuffer_convert
+//
+// One character at a time: nothing waits in it for a `sync`.
+template<class Codecvt, class Elem = wchar_t, class Tr = char_traits<Elem>>
+class wbuffer_convert : public basic_streambuf<Elem, Tr> {
+public:
+    using state_type = typename Codecvt::state_type;
+    using int_type = typename Tr::int_type;
+    wbuffer_convert() : wbuffer_convert(nullptr) {}
+    explicit wbuffer_convert(streambuf* bytes, Codecvt* cvt = new Codecvt, state_type state = state_type())
+        : bytes_(bytes), cvt_(cvt), state_(state) {}
+    wbuffer_convert(const wbuffer_convert&) = delete;
+    wbuffer_convert& operator=(const wbuffer_convert&) = delete;
+    streambuf* rdbuf() const { return bytes_; }
+    streambuf* rdbuf(streambuf* bytes) {
+        streambuf* const old = bytes_;
+        bytes_ = bytes;
+        return old;
+    }
+    state_type state() const { return state_; }
+protected:
+    int_type overflow(int_type c) override {
+        if (Tr::eq_int_type(c, Tr::eof())) return Tr::not_eof(c);
+        if (bytes_ == nullptr) return Tr::eof();
+        const Elem ch = Tr::to_char_type(c);
+        const Elem* next = nullptr;
+        char room[16];
+        char* end = room;
+        const codecvt_base::result r = cvt_->out(state_, &ch, &ch + 1, next, room, room + 16, end);
+        if (r == codecvt_base::noconv) *end++ = static_cast<char>(ch);
+        else if (r != codecvt_base::ok) return Tr::eof();
+        return bytes_->sputn(room, end - room) == end - room ? c : Tr::eof();
+    }
+    int_type underflow() override {
+        if (bytes_ == nullptr) return Tr::eof();
+        char room[16];
+        for (int n = 0; n < 16;) {
+            const int c = bytes_->sbumpc();
+            if (c == char_traits<char>::eof()) return Tr::eof();
+            room[n++] = static_cast<char>(c);
+            const char* next = nullptr;
+            Elem* end = &last_;
+            const codecvt_base::result r = cvt_->in(state_, room, room + n, next, &last_, &last_ + 1, end);
+            if (r == codecvt_base::error) return Tr::eof();
+            if (r == codecvt_base::noconv) last_ = static_cast<Elem>(static_cast<unsigned char>(room[0]));
+            else if (end == &last_) continue;
+            this->setg(&last_, &last_, &last_ + 1);
+            return Tr::to_int_type(last_);
+        }
+        return Tr::eof();
+    }
+    int sync() override { return bytes_ == nullptr ? -1 : bytes_->pubsync(); }
+private:
+    streambuf* bytes_;
+    unique_ptr<Codecvt> cvt_;
+    state_type state_;
+    Elem last_{};
+};
+
+inline int __facets_of_stream::encode(int c, char* to, mbstate_t& state) const {
+    const wchar_t from = static_cast<wchar_t>(c);
+    const wchar_t* from_next = nullptr;
+    char* to_next = nullptr;
+    const auto r = use_facet<codecvt<wchar_t, char, mbstate_t>>(loc).out(state, &from, &from + 1, from_next, to, to + 16, to_next);
+    return r == codecvt_base::ok ? static_cast<int>(to_next - to) : -1;
+}
+inline int __facets_of_stream::decode(const char* from, int n, int& c, mbstate_t& state) const {
+    const char* from_next = nullptr;
+    wchar_t to = 0;
+    wchar_t* to_next = nullptr;
+    const auto r = use_facet<codecvt<wchar_t, char, mbstate_t>>(loc).in(state, from, from + n, from_next, &to, &to + 1, to_next);
+    if (r == codecvt_base::error || r == codecvt_base::noconv) return -1;
+    if (to_next == &to) return 0;
+    c = static_cast<int>(to);
+    return static_cast<int>(from_next - from);
+}
+
+template<class Facet> __stream_locale_ptr __facets_for_streams(const locale& l) {
+    if (l.__has_one_of(__not_asked_by_streams))
+        throw runtime_error("a stream does not ask a num_put, num_get, time_put, time_get, money_put or money_get of the program");
+    return __stream_locale_ptr(new __facets_of_stream(l));
+}
 
 }  // namespace std

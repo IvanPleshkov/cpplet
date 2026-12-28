@@ -1,0 +1,45 @@
+// The option `L` with a locale of the program ([format.string.std]/17): `std::format(l, "{:L}", 1234567)`. The
+// locale was not asked, silently. g++ returns 42 too.
+#include <format>
+#include <iterator>
+#include <locale>
+#include <string>
+struct German : std::numpunct<char> {
+    char do_decimal_point() const override { return ','; }
+    char do_thousands_sep() const override { return '.'; }
+    std::string do_grouping() const override { return "\3"; }
+    std::string do_truename() const override { return "wahr"; }
+    std::string do_falsename() const override { return "falsch"; }
+};
+struct Wide : std::numpunct<wchar_t> {
+    wchar_t do_thousands_sep() const override { return L'\''; }
+    std::string do_grouping() const override { return "\3"; }
+};
+struct Money { long cents; };
+template<> struct std::formatter<Money> {
+    constexpr auto parse(std::format_parse_context& c) { return c.begin(); }
+    auto format(const Money& m, std::format_context& c) const {
+        return std::format_to(c.out(), "{}{}{:02}", m.cents / 100, std::use_facet<std::numpunct<char>>(c.locale()).decimal_point(), m.cents % 100);
+    }
+};
+int main() {
+    const std::locale de(std::locale::classic(), new German);
+    if (std::format(de, "{:L} {} {:L}", 1234567, 1234567, -1234) != "1.234.567 1234567 -1.234") return 50;
+    if (std::format(de, "{:L} {:.2Lf} {:Lg} {:L}", 1234.5, 9876543.219, 0.5, 1e100) != "1.234,5 9.876.543,22 0,5 1e+100") return 51;
+    if (std::format(de, "{:L} {:L} {} {:>7L}", true, false, true, true) != "wahr falsch true    wahr") return 52;
+    if (std::format(de, "{:12L}|{:<12L}|{:*^12L}|{:012L}", 1234567, 1234567, 1234567, 1234567) != "   1.234.567|1.234.567   |*1.234.567**|0001.234.567") return 53;
+    if (std::format(de, "{:#Lx} {:+L} {:Ld}", 0xabcdef, 1000, 999ull) != "0xabc.def +1.000 999") return 54;
+    if (std::format("{:L} {:L}", 1234567, 1.5) != "1234567 1.5") return 55;
+    if (std::format(std::locale(std::locale(), new Wide), L"{:L}", 1234567) != L"1'234'567") return 56;
+    if (std::format(de, "{}", Money{12345}) != "123,45" || std::format("{}", Money{12345}) != "123.45") return 57;
+    std::string s;
+    std::format_to(std::back_inserter(s), de, "{:L}", 10000);
+    if (s != "10.000" || std::formatted_size(de, "{:L}", 10000) != 6) return 58;
+    char room[4];
+    if (std::format_to_n(room, 4, de, "{:L}", 10000).size != 6 || std::string(room, 4) != "10.0") return 59;
+    const int n = 54321;
+    if (std::vformat(de, "{:L}", std::make_format_args(n)) != "54.321") return 60;
+    std::locale::global(de);
+    if (std::format("{:L}", 1234567) != "1.234.567" || std::format(std::locale::classic(), "{:L}", 1234567) != "1234567") return 61;
+    return 42;
+}

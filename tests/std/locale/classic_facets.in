@@ -1,0 +1,112 @@
+// The facets of the classic locale (#3408): `ctype`, `numpunct`, `collate`, `num_put`, `num_get`, `time_put`,
+// `time_get`, `moneypunct`, `messages`, and the functions of a character and a locale. g++ returns 42 too.
+#include <algorithm>
+#include <climits>
+#include <ctime>
+#include <iterator>
+#include <locale>
+#include <sstream>
+#include <string>
+#include <vector>
+
+int main() {
+    const std::locale l;
+    const std::locale named("C"), posix(std::string("POSIX"));
+    if (l.name() != "C" || named != l || std::locale("").name().empty()) return 50;
+    // One character and a locale.
+    for (int i = 0; i < 128; ++i) {
+        const char c = static_cast<char>(i);
+        const wchar_t w = static_cast<wchar_t>(i);
+        if (std::isspace(c, l) != (std::isspace(i) != 0) || std::isalpha(c, l) != (std::isalpha(i) != 0)) return 51;
+        if (std::isdigit(c, l) != (std::isdigit(i) != 0) || std::isxdigit(c, l) != (std::isxdigit(i) != 0)) return 52;
+        if (std::isupper(c, l) != (std::isupper(i) != 0) || std::islower(c, l) != (std::islower(i) != 0)) return 53;
+        if (std::isalnum(c, l) != (std::isalnum(i) != 0) || std::iscntrl(c, l) != (std::iscntrl(i) != 0)) return 54;
+        if (std::ispunct(c, l) != (std::ispunct(i) != 0) || std::isgraph(c, l) != (std::isgraph(i) != 0)) return 55;
+        if (std::isprint(c, l) != (std::isprint(i) != 0) || std::isblank(c, l) != (std::isblank(i) != 0)) return 56;
+        if (std::toupper(c, l) != static_cast<char>(std::toupper(i)) || std::tolower(c, l) != static_cast<char>(std::tolower(i))) return 57;
+        if (std::isspace(w, l) != (std::isspace(i) != 0) || std::isalnum(w, l) != (std::isalnum(i) != 0)) return 58;
+        if (std::toupper(w, l) != static_cast<wchar_t>(std::toupper(i))) return 59;
+    }
+    if (std::isalpha('\xE9', l) || std::isalpha(L'\u00E9', l)) return 60;
+    std::string text = "Hello, World";
+    std::transform(text.begin(), text.end(), text.begin(), [&](char c) { return std::toupper(c, l); });
+    if (text != "HELLO, WORLD") return 61;
+
+    using ct = std::ctype<char>;
+    const ct& c = std::use_facet<ct>(l);
+    c.tolower(text.data(), text.data() + text.size());
+    if (text != "hello, world") return 62;
+    if (*c.scan_is(ct::punct, text.data(), text.data() + text.size()) != ',') return 63;
+    if (*c.scan_not(ct::alpha, text.data(), text.data() + text.size()) != ',') return 64;
+    ct::mask m[3];
+    const char abc[] = "abc", a1[] = "a1 ";
+    c.is(a1, a1 + 3, m);
+    if (!(m[0] & ct::lower) || !(m[1] & ct::digit) || !(m[2] & ct::space) || (m[2] & ct::graph)) return 65;
+    const std::ctype<wchar_t>& wc = std::use_facet<std::ctype<wchar_t>>(l);
+    wchar_t wide[3];
+    wc.widen(abc, abc + 3, wide);
+    char narrow[3];
+    if (wide[2] != L'c' || wc.narrow(L'x', '?') != 'x' || wc.narrow(L'\u20AC', '?') != '?') return 66;
+    wc.narrow(wide, wide + 3, '?', narrow);
+    if (std::string(narrow, 3) != "abc") return 67;
+
+    const auto& p = std::use_facet<std::numpunct<char>>(l);
+    if (p.decimal_point() != '.' || p.thousands_sep() != ',' || !p.grouping().empty() || p.truename() != "true" || p.falsename() != "false") return 68;
+    if (std::use_facet<std::numpunct<wchar_t>>(l).truename() != L"true") return 69;
+
+    const auto& co = std::use_facet<std::collate<char>>(l);
+    const std::string a = "apple", b = "banana";
+    if (co.compare(a.data(), a.data() + 5, b.data(), b.data() + 6) != -1 || co.compare(b.data(), b.data() + 6, a.data(), a.data() + 5) != 1) return 70;
+    if (co.compare(a.data(), a.data() + 5, a.data(), a.data() + 5) != 0 || co.transform(a.data(), a.data() + 5) != a) return 71;
+    if (!l(a, b) || l(b, a)) return 72;
+    std::vector<std::string> v{"pear", "Fig", "apple"};
+    std::sort(v.begin(), v.end(), l);
+    if (v[0] != "Fig" || v[2] != "pear") return 73;
+
+    std::ostringstream o;
+    using out = std::ostreambuf_iterator<char>;
+    o.width(8);
+    std::use_facet<std::num_put<char>>(l).put(out(o), o, '*', 42L);
+    if (o.width() != 0) return 74;
+    std::use_facet<std::num_put<char>>(l).put(out(o), o, ' ', 2.5);
+    o.setf(std::ios::boolalpha);
+    std::use_facet<std::num_put<char>>(l).put(out(o), o, ' ', true);
+    if (o.str() != "******422.5true") return 75;
+
+    std::istringstream in("123 4.5x");
+    using it = std::istreambuf_iterator<char>;
+    std::ios_base::iostate err = std::ios_base::goodbit;
+    long n = 0;
+    it rest = std::use_facet<std::num_get<char>>(l).get(it(in), it(), in, err, n);
+    if (n != 123 || err != std::ios_base::goodbit || *rest != ' ') return 76;
+    in.get();
+    double d = 0;
+    rest = std::use_facet<std::num_get<char>>(l).get(it(in), it(), in, err, d);
+    if (d != 4.5 || *rest != 'x') return 77;
+    rest = std::use_facet<std::num_get<char>>(l).get(rest, it(), in, err, n);
+    if (err != std::ios_base::failbit || n != 0) return 78;
+
+    std::tm t{};
+    t.tm_year = 126;
+    t.tm_mon = 11;
+    t.tm_mday = 28;
+    t.tm_hour = 14;
+    std::ostringstream when;
+    const std::string pattern = "%Y-%m-%d at %I %p%%";
+    std::use_facet<std::time_put<char>>(l).put(out(when), when, ' ', &t, pattern.data(), pattern.data() + pattern.size());
+    std::use_facet<std::time_put<char>>(l).put(out(when), when, ' ', &t, 'j');
+    if (when.str() != "2026-12-28 at 02 PM%001") return 79;
+    std::istringstream date("10:20:30 Feb");
+    err = std::ios_base::goodbit;
+    std::tm r{};
+    rest = std::use_facet<std::time_get<char>>(l).get_time(it(date), it(), date, err, &r);
+    if (err != std::ios_base::goodbit || r.tm_hour != 10 || r.tm_min != 20 || r.tm_sec != 30 || *rest != ' ') return 80;
+    ++rest;
+    std::use_facet<std::time_get<char>>(l).get_monthname(rest, it(), date, err, &r);
+    if (r.tm_mon != 1) return 81;
+
+    if (std::use_facet<std::moneypunct<char>>(l).frac_digits() != 0 || !std::use_facet<std::moneypunct<char, true>>(l).curr_symbol().empty()) return 82;
+    if (std::use_facet<std::messages<char>>(l).get(-1, 0, 0, "default") != "default") return 83;
+    if (!std::has_facet<std::ctype<char>>(l) || !std::has_facet<std::money_put<char>>(l)) return 84;
+    return 42;
+}

@@ -1,0 +1,79 @@
+// `std::wofstream` and `std::wifstream`: the bytes of a file are what the `codecvt` of the stream's locale makes
+// of the wide characters, ASCII without one ([filebuf.virtuals]). The first byte of each `wchar_t` and its
+// padding went to the file, silently. g++ and clang++ return 42 too.
+#include <codecvt>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <locale>
+#include <random>
+#include <string>
+
+std::string bytes(const std::string& name) {
+    std::ifstream in(name, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+int main() {
+    std::random_device rd;
+    const std::string name = (std::filesystem::temp_directory_path() / ("wide_files_" + std::to_string(rd()) + ".txt")).string();
+    struct Remove { const std::string& n; ~Remove() { std::remove(n.c_str()); } } remove{name};
+    {
+        std::wofstream out(name);
+        out << L"abc " << 5 << L'\n' << L"second line" << std::endl;
+        if (!out) return 50;
+    }
+    if (bytes(name) != "abc 5\nsecond line\n") return 51;
+    {
+        std::wifstream in(name);
+        std::wstring word, line;
+        int n = 0;
+        in >> word >> n;
+        in.ignore();
+        const std::wstreampos at = in.tellg();
+        std::getline(in, line);
+        if (!in || word != L"abc" || n != 5 || line != L"second line" || at != std::wstreampos(6)) return 52;
+        in.seekg(0);
+        if (in.get() != L'a') return 53;
+    }
+    {   // The classic locale has no byte for it.
+        std::wofstream out(name);
+        out << L"\u20AC" << std::flush;
+        if (out.good()) return 54;
+    }
+    const std::locale utf8(std::locale(), new std::codecvt_utf8<wchar_t>);
+    const std::wstring text = L"\u00E9\u20AC\U0001F600 z";
+    {
+        std::wofstream out(name);
+        out.imbue(utf8);
+        out << text << L'\n' << 1234567;
+    }
+    if (bytes(name) != "\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80 z\n1234567") return 55;
+    {
+        std::wifstream in;
+        in.imbue(utf8);
+        in.open(name);
+        std::wstring line;
+        int n = 0;
+        std::getline(in, line);
+        in >> n;
+        if (line != text || n != 1234567 || !in.eof()) return 56;
+    }
+    {   // What is no UTF-8 ends the reading.
+        std::ofstream(name) << "ab\xFF" "cd";
+        std::wifstream in(name);
+        in.imbue(utf8);
+        std::wstring word;
+        in >> word;
+        if (word != L"ab") return 57;
+    }
+    {   // Moved with what is of it.
+        std::wofstream a(name);
+        a.imbue(utf8);
+        std::wofstream b(std::move(a));
+        b << L"\u00E9";
+    }
+    if (bytes(name) != "\xC3\xA9") return 58;
+    return 42;
+}

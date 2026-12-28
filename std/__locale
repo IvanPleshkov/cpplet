@@ -1,0 +1,223 @@
+#pragma once
+
+// Internal: `std::locale` without the facets, and what a stream asks of one. <ios> includes it: with
+// <iostream> alone a program may write `std::cout.imbue(std::locale(""))`. The facets are in <locale>.
+//
+// There is one named locale, the classic one, "C" ("POSIX" and "" are other names of it: nothing here
+// reads the environment). `locale(l, new F)` makes others from it, with facets of the program.
+
+#include "__atomic_ops"
+#include "__mbstate_t"
+#include "iosfwd"
+#include "stdexcept"
+#include "string"
+
+namespace std {
+
+// What a stream asks of a locale. <locale> derives the only class from this; a stream of the classic
+// locale has none and asks nobody. A character is an `int` here, `wide` says that it is a `wchar_t`.
+class __stream_locale {
+    friend class __stream_locale_ptr;
+    mutable long uses_ = 0;
+public:
+    virtual ~__stream_locale() = default;
+    // `ctype`
+    virtual bool is_space(int c, bool wide) const = 0;
+    virtual int widen(char c, bool wide) const = 0;
+    virtual char narrow(int c, char other, bool wide) const = 0;
+    // `numpunct`: the `n` characters of a number, the first `split` of them its sign or `0x`, to `to`, which
+    // has room for twice as many; how many they are now. An `integer` may have letters for digits.
+    // `truth`: the name of a truth value; with a null `to` only how many characters it has.
+    virtual int number(const char* s, int n, int split, bool integer, int* to, bool wide) const = 0;
+    virtual int truth(bool value, int* to, bool wide) const = 0;
+    // A new buffer that reads a number from the buffer `from` and spells it as the classic locale does, and
+    // whether its digits were grouped as they should be. Both are `basic_streambuf<char>*` or `<wchar_t>*`.
+    virtual void* plain_number(void* from, bool wide) const = 0;
+    virtual bool well_grouped(void* plain, bool wide) const = 0;
+    // `codecvt<wchar_t, char, mbstate_t>`: the bytes of `c` in a file, -1 for none; the character that `n` bytes
+    // begin with, as many of them as it has, 0 when it needs more, -1 when they are none.
+    virtual int encode(int c, char* to, mbstate_t& state) const = 0;
+    virtual int decode(const char* from, int n, int& c, mbstate_t& state) const = 0;
+    virtual const locale& of() const = 0;
+};
+class __stream_locale_ptr {
+    const __stream_locale* p_ = nullptr;
+public:
+    constexpr __stream_locale_ptr() noexcept {}
+    explicit __stream_locale_ptr(const __stream_locale* p) noexcept : p_(p) { __count_up(p_->uses_); }
+    __stream_locale_ptr(const __stream_locale_ptr& o) noexcept : p_(o.p_) { if (p_) __count_up(p_->uses_); }
+    __stream_locale_ptr& operator=(const __stream_locale_ptr& o) noexcept {
+        __stream_locale_ptr copy(o);
+        swap(copy);
+        return *this;
+    }
+    ~__stream_locale_ptr() { if (p_ && __count_down(p_->uses_)) delete p_; }
+    void swap(__stream_locale_ptr& o) noexcept { const __stream_locale* t = p_; p_ = o.p_; o.p_ = t; }
+    explicit operator bool() const noexcept { return p_ != nullptr; }
+    const __stream_locale* operator->() const noexcept { return p_; }
+    const __stream_locale* get() const noexcept { return p_; }
+};
+// Of `locale::global`, for the streams made from now on.
+inline __stream_locale_ptr __global_stream_locale;
+
+// The two for a locale made with a facet of the program. Defined in <locale>.
+template<class Facet> __stream_locale_ptr __facets_for_streams(const locale& l);
+
+// https://en.cppreference.com/w/cpp/locale/locale
+class locale {
+public:
+    class facet;
+    class id;
+    using category = int;
+    static constexpr category none     = 0;
+    static constexpr category collate  = 0x0010;
+    static constexpr category ctype    = 0x0020;
+    static constexpr category monetary = 0x0040;
+    static constexpr category numeric  = 0x0080;
+    static constexpr category time     = 0x0100;
+    static constexpr category messages = 0x0200;
+    static constexpr category all      = collate | ctype | monetary | numeric | time | messages;
+
+    locale() noexcept : locale(__global()) {}
+    locale(const locale& other) noexcept;
+    explicit locale(const char* name) : first_(nullptr) {
+        if (name == nullptr) throw runtime_error("locale: a null pointer for a name");
+        if (!__is_classic(name)) throw runtime_error("locale: there is no locale of this name");
+    }
+    explicit locale(const string& name) : locale(name.c_str()) {}
+    locale(const locale& other, const char* name, category cats) : locale(other, locale(name), cats) {}
+    locale(const locale& other, const string& name, category cats) : locale(other, locale(name), cats) {}
+    template<class Facet> locale(const locale& other, Facet* f) : locale(other) {
+        if (f != nullptr) __install(&Facet::id, f, &__facets_for_streams<Facet>);
+    }
+    // [locale.cons]/15: the facets of `cats` from `one`, the others from `other`.
+    locale(const locale& other, const locale& one, category cats);
+    ~locale();
+    locale& operator=(const locale& other) noexcept;
+
+    template<class Facet> locale combine(const locale& other) const;
+    // [locale.members]/4: "*" for a locale without a name.
+    string name() const { return first_ != nullptr ? "*" : "C"; }
+    bool operator==(const locale& other) const { return first_ == other.first_; }
+    template<class CharT, class Traits, class Allocator>
+    bool operator()(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) const;
+
+    static locale global(const locale& l);
+    static const locale& classic() {
+        static const locale c("C");
+        return c;
+    }
+
+    // The facet that the program has installed for `key`, null when the one of the classic locale is meant.
+    const facet* __installed(const id* key) const noexcept;
+    bool __has_one_of(category cats) const noexcept;
+    // Null for the classic locale.
+    __stream_locale_ptr __for_streams() const;
+
+private:
+    static bool __is_classic(const char* name) {
+        const char* const posix = "POSIX";
+        if (name[0] == '\0' || (name[0] == 'C' && name[1] == '\0')) return true;
+        for (int i = 0; i < 6; ++i)
+            if (name[i] != posix[i]) return false;
+        return true;
+    }
+    // The facets of the program, the last one first: a locale made from another shares what the other has.
+    struct __node;
+    using __maker = __stream_locale_ptr (*)(const locale&);
+    const __node* first_;
+
+    static locale& __global() {
+        static locale l("C");
+        return l;
+    }
+    void __install(const id* key, const facet* f, __maker streams);
+    // The facets of `cats` that `list` names, as `one` has them.
+    void __take(const __node* list, const locale& one, category cats);
+};
+
+// https://en.cppreference.com/w/cpp/locale/locale/facet
+class locale::facet {
+    friend class locale;
+    mutable long uses_ = 0;
+    size_t refs_;
+public:
+    facet(const facet&) = delete;
+    facet& operator=(const facet&) = delete;
+protected:
+    // With `refs == 0` the last locale that has the facet deletes it.
+    explicit facet(size_t refs = 0) : refs_(refs) {}
+    virtual ~facet() {}
+};
+
+// https://en.cppreference.com/w/cpp/locale/locale/id
+//
+// `category_` is not `none` for the standard facets, which every locale has.
+class locale::id {
+    category category_;
+public:
+    constexpr id() noexcept : category_(none) {}
+    constexpr explicit id(category c) noexcept : category_(c) {}
+    id(const id&) = delete;
+    id& operator=(const id&) = delete;
+    category __category() const noexcept { return category_; }
+};
+
+struct locale::__node {
+    mutable long uses;
+    const id* key;
+    const facet* f;
+    const __node* next;
+    __maker streams;
+};
+inline locale::locale(const locale& other) noexcept : first_(other.first_) {
+    if (first_ != nullptr) __count_up(first_->uses);
+}
+inline locale::~locale() {
+    for (const __node* n = first_; n != nullptr && __count_down(n->uses);) {
+        const __node* const next = n->next;
+        if (n->f != nullptr && __count_down(n->f->uses_) && n->f->refs_ == 0) delete n->f;
+        delete n;
+        n = next;
+    }
+}
+inline locale& locale::operator=(const locale& other) noexcept {
+    locale copy(other);
+    const __node* const mine = first_;
+    first_ = copy.first_;
+    copy.first_ = mine;
+    return *this;
+}
+inline const locale::facet* locale::__installed(const id* key) const noexcept {
+    for (const __node* n = first_; n != nullptr; n = n->next)
+        if (n->key == key) return n->f;
+    return nullptr;
+}
+inline bool locale::__has_one_of(category cats) const noexcept {
+    for (const __node* n = first_; n != nullptr; n = n->next)
+        if (n->f != nullptr && (n->key->__category() & cats) != 0) return true;
+    return false;
+}
+inline void locale::__install(const id* key, const facet* f, __maker streams) {
+    first_ = new __node{1, key, f, first_, streams};
+    if (f != nullptr) __count_up(f->uses_);
+}
+inline void locale::__take(const __node* list, const locale& one, category cats) {
+    for (const __node* n = list; n != nullptr; n = n->next) {
+        const facet* const f = one.__installed(n->key);
+        if ((n->key->__category() & cats) != 0 && __installed(n->key) != f) __install(n->key, f, n->streams);
+    }
+}
+inline locale::locale(const locale& other, const locale& one, category cats) : locale(cats == all && one.first_ == nullptr ? one : other) {
+    __take(one.first_, one, cats);
+    if (first_ != nullptr) __take(other.first_, one, cats);
+}
+inline __stream_locale_ptr locale::__for_streams() const { return first_ != nullptr ? first_->streams(*this) : __stream_locale_ptr(); }
+inline locale locale::global(const locale& l) {
+    const locale old = __global();
+    __global_stream_locale = l.__for_streams();
+    __global() = l;
+    return old;
+}
+
+}  // namespace std

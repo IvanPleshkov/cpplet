@@ -68,6 +68,9 @@ public:
     void swap(basic_filebuf& other) {
         std::FILE* h = handle_; handle_ = other.handle_; other.handle_ = h;
         char_type c = gbuf_; gbuf_ = other.gbuf_; other.gbuf_ = c;
+        int n = bytes_of_last_; bytes_of_last_ = other.bytes_of_last_; other.bytes_of_last_ = n;
+        mbstate_t s = state_; state_ = other.state_; other.state_ = s;
+        this->__imbued_.swap(other.__imbued_);
         bool mine = this->eback() != nullptr, theirs = other.eback() != nullptr;
         ptrdiff_t my_pos = this->gptr() - this->eback(), their_pos = other.gptr() - other.eback();
         this->__window(theirs, their_pos);
@@ -99,11 +102,29 @@ public:
     }
 
     // Direct byte-level helpers used by the stream wrappers below.
+    // A file has bytes: a wider character goes through the `codecvt` of the
+    // buffer's locale ([filebuf.virtuals]/3, /10), which is ASCII for the
+    // classic one.
     long _read(char_type* buf, long cap) {
-        return handle_ ? __cpplet_fs_file_read(handle_, buf, cap) : -1;
+        if (!handle_) return -1;
+        if constexpr (sizeof(char_type) == 1) return __cpplet_fs_file_read(handle_, buf, cap);
+        else {
+            long n = 0;
+            while (n < cap && __decode(buf[n])) ++n;
+            return n;
+        }
     }
     long _write(const char_type* buf, long len) {
-        return handle_ ? __cpplet_fs_file_write(handle_, buf, len) : -1;
+        if (!handle_) return -1;
+        if constexpr (sizeof(char_type) == 1) return __cpplet_fs_file_write(handle_, buf, len);
+        else {
+            for (long i = 0; i < len; ++i) {
+                char bytes[16];
+                const int n = __encode(buf[i], bytes);
+                if (n < 0 || __cpplet_fs_file_write(handle_, bytes, n) != n) return i;
+            }
+            return len;
+        }
     }
     // The host file position runs AHEAD of the stream by the unread
     // characters of the get window (`underflow` fills it, the
@@ -111,14 +132,14 @@ public:
     // seek and `_tell` subtract them, a seek discards the window, and
     // the stream is not at end-of-file while the window holds a char.
     long _seek(long offset, int whence) {
-        if (whence == 1) offset -= static_cast<long>(this->egptr() - this->gptr());
+        if (whence == 1) offset -= __unread();
         this->setg(nullptr, nullptr, nullptr);
         return handle_ ? __cpplet_fs_file_seek(handle_, offset, whence) : -1;
     }
     long _tell() const {
         if (handle_ == 0) return -1;
         long p = static_cast<long>(__cpplet_fs_file_tell(handle_));
-        return p < 0 ? p : p - static_cast<long>(this->egptr() - this->gptr());
+        return p < 0 ? p : p - __unread();
     }
     void _flush() { if (handle_) __cpplet_fs_file_flush(handle_); }
 
@@ -181,6 +202,28 @@ protected:
     }
 
 private:
+    // The bytes of the file that the get window holds unread.
+    long __unread() const { return static_cast<long>(this->egptr() - this->gptr()) * bytes_of_last_; }
+    int __encode(char_type c, char* to) {
+        if (this->__imbued_) return this->__imbued_->encode(static_cast<int>(c), to, state_);
+        to[0] = static_cast<char>(c);
+        return c >= char_type(0) && c < char_type(128) ? 1 : -1;
+    }
+    bool __decode(char_type& c) {
+        char bytes[16];
+        for (int n = 1; n <= 16 && __cpplet_fs_file_read(handle_, bytes + n - 1, 1) == 1; ++n) {
+            int ch = static_cast<unsigned char>(bytes[0]);
+            const int used = this->__imbued_ ? this->__imbued_->decode(bytes, n, ch, state_) : ch < 128 ? 1 : -1;
+            if (used < 0) return false;
+            if (used == 0) continue;
+            c = static_cast<char_type>(ch);
+            bytes_of_last_ = n;
+            return true;
+        }
+        return false;
+    }
+    mbstate_t state_{};
+    int bytes_of_last_ = 1;
     void __window(bool filled, ptrdiff_t pos) {
         if (filled) this->setg(&gbuf_, &gbuf_ + pos, &gbuf_ + 1);
         else this->setg(nullptr, nullptr, nullptr);
@@ -389,12 +432,10 @@ using filebuf  = basic_filebuf <char, char_traits<char>>;
 using ifstream = basic_ifstream<char, char_traits<char>>;
 using ofstream = basic_ofstream<char, char_traits<char>>;
 using fstream  = basic_fstream <char, char_traits<char>>;
-// CB-LATER: wchar variants depend on `wchar_t` lowering of the
-// streambuf hierarchy.
-// using wfilebuf  = basic_filebuf <wchar_t, char_traits<wchar_t>>;
-// using wifstream = basic_ifstream<wchar_t, char_traits<wchar_t>>;
-// using wofstream = basic_ofstream<wchar_t, char_traits<wchar_t>>;
-// using wfstream  = basic_fstream <wchar_t, char_traits<wchar_t>>;
+using wfilebuf  = basic_filebuf <wchar_t, char_traits<wchar_t>>;
+using wifstream = basic_ifstream<wchar_t, char_traits<wchar_t>>;
+using wofstream = basic_ofstream<wchar_t, char_traits<wchar_t>>;
+using wfstream  = basic_fstream <wchar_t, char_traits<wchar_t>>;
 
 // [fstream.syn]
 template<class CharT, class Traits>

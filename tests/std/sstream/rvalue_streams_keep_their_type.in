@@ -1,0 +1,19 @@
+// #3348: `Istream&& operator>>(Istream&& is, T&& value)` and its twin return the
+// stream they were given, not its base ([istream.rvalue], [ostream.rvalue]).
+#include <sstream>
+#include <string>
+#include <type_traits>
+#include <utility>
+struct Log : std::ostringstream { int tag = 9; };
+struct In : std::istringstream { using std::istringstream::istringstream; int tag = 8; };
+int main() {
+    int x = 0, y = 0;
+    if ((Log() << 1 << "a").tag != 9) return 50;
+    if ((In("3 4") >> x >> y).tag != 8 || x != 3 || y != 4) return 51;
+    std::string s = (std::ostringstream() << 4 << "b").str();
+    if (s != "4b") return 52;
+    static_assert(std::is_same_v<decltype(std::declval<In>() >> x), In&&>);
+    static_assert(std::is_same_v<decltype(std::declval<Log>() << x), Log&&>);
+    if (!(std::istringstream("7") >> x) || x != 7) return 53;
+    return 42;
+}

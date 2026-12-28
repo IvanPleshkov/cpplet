@@ -3,11 +3,13 @@
 // https://en.cppreference.com/w/cpp/header/format
 
 #include "__formatter"
+#include "__locale"
 #include "__monostate"
 #include "__range_access"
 #include "concepts"
 #include "iosfwd"
 #include "iterator"
+#include "memory"
 #include "stdexcept"
 #include "string"
 #include "string_view"
@@ -117,6 +119,8 @@ struct __format_spec {
     int precision = -1;
     int width_arg = -1;            // the index of a nested `{}`
     int precision_arg = -1;
+    bool localized = false;        // `L`
+    const __stream_locale* names = nullptr;  // for `L`, when the locale is not the classic one
 };
 
 // The next character of a text: how many code units it has. `c` is -1 for a
@@ -287,6 +291,7 @@ constexpr const CharT* __format_parse(basic_format_parse_context<CharT>& pc, __f
     }
     if (p != e && *p == 'L') {
         if (text || kind == pointer) throw format_error("format error: this argument takes no `L`");
+        spec.localized = true;
         ++p;
     }
     if (p != e && *p != '}') {
@@ -351,6 +356,16 @@ constexpr Out __format_pad_number(Out out, const CharT* s, size_t n, size_t lead
         return std::__format_put(out, s + lead, n - lead);
     }
     return std::__format_pad(out, s, n, size, spec, '>');
+}
+
+// The same for a number of the classic locale and another one ([format.string.std]/17).
+template<class Out, class CharT>
+Out __format_localized(Out out, const CharT* s, size_t n, size_t lead, bool integer, const __format_spec<CharT>& spec) {
+    const string narrow(s, s + n);
+    const unique_ptr<int[]> to(new int[2 * n]);
+    const int size = spec.names->number(narrow.data(), static_cast<int>(n), static_cast<int>(lead), integer, to.get(), sizeof(CharT) > 1);
+    const basic_string<CharT> text(to.get(), to.get() + size);
+    return std::__format_pad_number(out, text.data(), text.size(), lead, spec);
 }
 
 // ---- text ----------------------------------------------------------------
@@ -419,8 +434,9 @@ constexpr Out __format_narrow(Out out, const char* s, const __format_spec<CharT>
 
 // ---- numbers -------------------------------------------------------------
 
-template<class Out, class CharT>
-constexpr Out __format_integer(Out out, unsigned long long value, bool negative, const __format_spec<CharT>& spec) {
+// `Bits` is `unsigned long long`, or `unsigned __int128`.
+template<class Out, class Bits, class CharT>
+constexpr Out __format_integer(Out out, Bits value, bool negative, const __format_spec<CharT>& spec) {
     const char type = spec.type;
     if (type == 'c') {
         const bool with_sign = is_signed_v<CharT>;
@@ -430,8 +446,9 @@ constexpr Out __format_integer(Out out, unsigned long long value, bool negative,
         const CharT c = static_cast<CharT>(negative ? 0 - value : value);
         return std::__format_pad(out, &c, 1, 1, spec, '<');
     }
-    CharT buffer[72] = {};
-    int at = 72;
+    constexpr int room = sizeof(Bits) * 8 + 8;
+    CharT buffer[room] = {};
+    int at = room;
     if (type == 0 || type == 'd') {
         do {
             buffer[--at] = static_cast<CharT>('0' + static_cast<int>(value % 10));
@@ -455,7 +472,8 @@ constexpr Out __format_integer(Out out, unsigned long long value, bool negative,
     if (negative) buffer[--at] = CharT('-');
     else if (spec.sign != '-') buffer[--at] = static_cast<CharT>(spec.sign);
     if (negative || spec.sign != '-') ++lead;
-    return std::__format_pad_number(out, buffer + at, static_cast<size_t>(72 - at), lead, spec);
+    if (spec.names) return std::__format_localized(out, buffer + at, static_cast<size_t>(room - at), lead, true, spec);
+    return std::__format_pad_number(out, buffer + at, static_cast<size_t>(room - at), lead, spec);
 }
 
 template<class Out, class CharT>
@@ -473,6 +491,14 @@ constexpr Out __format_character(Out out, CharT value, const __format_spec<CharT
 
 template<class Out, class CharT>
 constexpr Out __format_boolean(Out out, bool value, const __format_spec<CharT>& spec) {
+    if (spec.names && (spec.type == 0 || spec.type == 's')) {
+        const bool wide = sizeof(CharT) > 1;
+        const int size = spec.names->truth(value, nullptr, wide);
+        const unique_ptr<int[]> name(new int[size]);
+        spec.names->truth(value, name.get(), wide);
+        const basic_string<CharT> text(name.get(), name.get() + size);
+        return std::__format_text(out, text.data(), text.size(), spec);
+    }
     if (spec.type == 0 || spec.type == 's') return std::__format_narrow(out, value ? "true" : "false", spec);
     return std::__format_integer(out, static_cast<unsigned long long>(value), false, spec);
 }
@@ -527,9 +553,11 @@ Out __format_floating(Out out, string text, __format_spec<CharT> spec) {
         if (!point) text.insert(exponent, 1, '.');
     }
     if constexpr (is_same_v<CharT, char>) {
+        if (spec.names && finite) return std::__format_localized(out, text.data(), text.size(), lead, false, spec);
         return std::__format_pad_number(out, text.data(), text.size(), lead, spec);
     } else {
         basic_string<CharT> wide(text.begin(), text.end());
+        if (spec.names && finite) return std::__format_localized(out, wide.data(), wide.size(), lead, false, spec);
         return std::__format_pad_number(out, wide.data(), wide.size(), lead, spec);
     }
 }
@@ -697,6 +725,7 @@ template<class CharT, class Context>
 void __format_resolve(__format_spec<CharT>& spec, Context& ctx) {
     if (spec.width_arg >= 0) spec.width = ctx.arg(static_cast<size_t>(spec.width_arg)).__as_size();
     if (spec.precision_arg >= 0) spec.precision = ctx.arg(static_cast<size_t>(spec.precision_arg)).__as_size();
+    if (spec.localized) spec.names = ctx.__names();
 }
 
 // One replacement field; `pc` is after the `:` or at the `}`. Not a member, so
@@ -751,6 +780,7 @@ template<class Context>
 class basic_format_args {
     const basic_format_arg<Context>* args_ = nullptr;
     size_t size_ = 0;
+    const __stream_locale* names_ = __global_stream_locale.get();
 public:
     basic_format_args() noexcept = default;
     basic_format_args(const basic_format_arg<Context>* args, size_t size) noexcept : args_(args), size_(size) {}
@@ -759,6 +789,13 @@ public:
     basic_format_arg<Context> get(size_t i) const noexcept {
         return i < size_ ? args_[i] : basic_format_arg<Context>();
     }
+    // The names and signs of a locale (null: the classic one), which `L` asks for.
+    basic_format_args __in(const __stream_locale* names) const noexcept {
+        basic_format_args copy = *this;
+        copy.names_ = names;
+        return copy;
+    }
+    const __stream_locale* __names() const noexcept { return names_; }
 };
 template<class Context, size_t N>
 basic_format_args(__format_arg_store<Context, N>) -> basic_format_args<Context>;
@@ -791,7 +828,8 @@ public:
     basic_format_context& operator=(const basic_format_context&) = delete;
 
     basic_format_arg<basic_format_context> arg(size_t id) const noexcept { return args_.get(id); }
-    // `locale()` needs <locale>, which <format> does not include.
+    std::locale locale() const { return __names() ? __names()->of() : std::locale::classic(); }
+    const __stream_locale* __names() const noexcept { return args_.__names(); }
     iterator out() { return std::move(out_); }
     void advance_to(iterator it) { out_ = std::move(it); }
 };
@@ -836,7 +874,7 @@ template<class T, class CharT>
 struct __integer_formatter : __format_base<CharT, __format_kind::int_> {
     template<class Context> typename Context::iterator format(T value, Context& ctx) const {
         if constexpr (is_signed_v<T>) return std::__format_signed(ctx.out(), value, this->__resolved(ctx));
-        else return std::__format_integer(ctx.out(), value, false, this->__resolved(ctx));
+        else return std::__format_integer(ctx.out(), static_cast<unsigned long long>(value), false, this->__resolved(ctx));
     }
 };
 template<class CharT> struct formatter<signed char, CharT> : __integer_formatter<signed char, CharT> {};
@@ -849,6 +887,19 @@ template<class CharT> struct formatter<long, CharT> : __integer_formatter<long, 
 template<class CharT> struct formatter<unsigned long, CharT> : __integer_formatter<unsigned long, CharT> {};
 template<class CharT> struct formatter<long long, CharT> : __integer_formatter<long long, CharT> {};
 template<class CharT> struct formatter<unsigned long long, CharT> : __integer_formatter<unsigned long long, CharT> {};
+#ifdef __SIZEOF_INT128__
+// No kind of `basic_format_arg` holds one: it goes the way of a class.
+template<class T, class CharT>
+struct __int128_formatter : __format_base<CharT, __format_kind::int_> {
+    template<class Context> typename Context::iterator format(T value, Context& ctx) const {
+        const bool negative = value < 0;
+        const unsigned __int128 bits = static_cast<unsigned __int128>(value);
+        return std::__format_integer(ctx.out(), negative ? 0 - bits : bits, negative, this->__resolved(ctx));
+    }
+};
+template<class CharT> struct formatter<__int128, CharT> : __int128_formatter<__int128, CharT> {};
+template<class CharT> struct formatter<unsigned __int128, CharT> : __int128_formatter<unsigned __int128, CharT> {};
+#endif
 
 template<class T, class CharT>
 struct __floating_formatter : __format_base<CharT, __format_kind::double_> {
@@ -1265,10 +1316,15 @@ template<class CharT> using __format_context_of = basic_format_context<__format_
 inline string vformat(string_view fmt, format_args args) { return std::__vformat<char>(fmt, args); }
 template<class CharT = wchar_t>
 wstring vformat(wstring_view fmt, wformat_args args) { return std::__vformat<CharT>(fmt, args); }
-// The text of the "C" locale is the only one there is.
-inline string vformat(const locale&, string_view fmt, format_args args) { return std::__vformat<char>(fmt, args); }
+inline string vformat(const locale& l, string_view fmt, format_args args) {
+    const __stream_locale_ptr names = l.__for_streams();
+    return std::__vformat<char>(fmt, args.__in(names.get()));
+}
 template<class CharT = wchar_t>
-wstring vformat(const locale&, wstring_view fmt, wformat_args args) { return std::__vformat<CharT>(fmt, args); }
+wstring vformat(const locale& l, wstring_view fmt, wformat_args args) {
+    const __stream_locale_ptr names = l.__for_streams();
+    return std::__vformat<CharT>(fmt, args.__in(names.get()));
+}
 
 template<class Out, class CharT>
 Out __vformat_to(Out out, basic_string_view<CharT> fmt, basic_format_args<__format_context_of<CharT>> args) {
@@ -1293,12 +1349,14 @@ Out vformat_to(Out out, wstring_view fmt, wformat_args args) {
     return std::__vformat_to<Out, CharT>(std::move(out), fmt, args);
 }
 template<class Out>
-Out vformat_to(Out out, const locale&, string_view fmt, format_args args) {
-    return std::__vformat_to<Out, char>(std::move(out), fmt, args);
+Out vformat_to(Out out, const locale& l, string_view fmt, format_args args) {
+    const __stream_locale_ptr names = l.__for_streams();
+    return std::__vformat_to<Out, char>(std::move(out), fmt, args.__in(names.get()));
 }
 template<class Out, class CharT = wchar_t>
-Out vformat_to(Out out, const locale&, wstring_view fmt, wformat_args args) {
-    return std::__vformat_to<Out, CharT>(std::move(out), fmt, args);
+Out vformat_to(Out out, const locale& l, wstring_view fmt, wformat_args args) {
+    const __stream_locale_ptr names = l.__for_streams();
+    return std::__vformat_to<Out, CharT>(std::move(out), fmt, args.__in(names.get()));
 }
 
 // The common part of the functions below. The arguments are in an array of
@@ -1310,6 +1368,14 @@ basic_string<CharT> __format_all(basic_string_view<CharT> fmt, Args&... args) {
     (list[n++].__set(args), ...);
     return std::__vformat<CharT>(fmt, basic_format_args<__format_context_of<CharT>>(list, n));
 }
+template<class CharT, class... Args>
+basic_string<CharT> __format_all_in(const locale& l, basic_string_view<CharT> fmt, Args&... args) {
+    const __stream_locale_ptr names = l.__for_streams();
+    basic_format_arg<__format_context_of<CharT>> list[sizeof...(Args) + 1];
+    size_t n = 0;
+    (list[n++].__set(args), ...);
+    return std::__vformat<CharT>(fmt, basic_format_args<__format_context_of<CharT>>(list, n).__in(names.get()));
+}
 
 // https://en.cppreference.com/w/cpp/utility/format/format
 template<class... Args>
@@ -1317,12 +1383,12 @@ string format(format_string<Args...> fmt, Args&&... args) { return std::__format
 template<class... Args>
 wstring format(wformat_string<Args...> fmt, Args&&... args) { return std::__format_all(fmt.get(), args...); }
 template<class... Args>
-string format(const locale&, format_string<Args...> fmt, Args&&... args) {
-    return std::__format_all(fmt.get(), args...);
+string format(const locale& l, format_string<Args...> fmt, Args&&... args) {
+    return std::__format_all_in(l, fmt.get(), args...);
 }
 template<class... Args>
-wstring format(const locale&, wformat_string<Args...> fmt, Args&&... args) {
-    return std::__format_all(fmt.get(), args...);
+wstring format(const locale& l, wformat_string<Args...> fmt, Args&&... args) {
+    return std::__format_all_in(l, fmt.get(), args...);
 }
 
 // https://en.cppreference.com/w/cpp/utility/format/format_to
@@ -1342,12 +1408,14 @@ Out format_to(Out out, wformat_string<Args...> fmt, Args&&... args) {
     return std::__format_all_to(std::move(out), fmt.get(), args...);
 }
 template<class Out, class... Args>
-Out format_to(Out out, const locale&, format_string<Args...> fmt, Args&&... args) {
-    return std::__format_all_to(std::move(out), fmt.get(), args...);
+Out format_to(Out out, const locale& l, format_string<Args...> fmt, Args&&... args) {
+    const auto text = std::__format_all_in(l, fmt.get(), args...);
+    return std::__format_put(std::move(out), text.data(), text.size());
 }
 template<class Out, class... Args>
-Out format_to(Out out, const locale&, wformat_string<Args...> fmt, Args&&... args) {
-    return std::__format_all_to(std::move(out), fmt.get(), args...);
+Out format_to(Out out, const locale& l, wformat_string<Args...> fmt, Args&&... args) {
+    const auto text = std::__format_all_in(l, fmt.get(), args...);
+    return std::__format_put(std::move(out), text.data(), text.size());
 }
 
 // https://en.cppreference.com/w/cpp/utility/format/format_to_n
@@ -1372,14 +1440,14 @@ format_to_n_result<Out> format_to_n(Out out, iter_difference_t<Out> n, wformat_s
     return std::__format_first(std::move(out), n, std::__format_all(fmt.get(), args...));
 }
 template<class Out, class... Args>
-format_to_n_result<Out> format_to_n(Out out, iter_difference_t<Out> n, const locale&, format_string<Args...> fmt,
+format_to_n_result<Out> format_to_n(Out out, iter_difference_t<Out> n, const locale& l, format_string<Args...> fmt,
                                     Args&&... args) {
-    return std::__format_first(std::move(out), n, std::__format_all(fmt.get(), args...));
+    return std::__format_first(std::move(out), n, std::__format_all_in(l, fmt.get(), args...));
 }
 template<class Out, class... Args>
-format_to_n_result<Out> format_to_n(Out out, iter_difference_t<Out> n, const locale&, wformat_string<Args...> fmt,
+format_to_n_result<Out> format_to_n(Out out, iter_difference_t<Out> n, const locale& l, wformat_string<Args...> fmt,
                                     Args&&... args) {
-    return std::__format_first(std::move(out), n, std::__format_all(fmt.get(), args...));
+    return std::__format_first(std::move(out), n, std::__format_all_in(l, fmt.get(), args...));
 }
 
 // https://en.cppreference.com/w/cpp/utility/format/formatted_size
@@ -1392,12 +1460,12 @@ size_t formatted_size(wformat_string<Args...> fmt, Args&&... args) {
     return std::__format_all(fmt.get(), args...).size();
 }
 template<class... Args>
-size_t formatted_size(const locale&, format_string<Args...> fmt, Args&&... args) {
-    return std::__format_all(fmt.get(), args...).size();
+size_t formatted_size(const locale& l, format_string<Args...> fmt, Args&&... args) {
+    return std::__format_all_in(l, fmt.get(), args...).size();
 }
 template<class... Args>
-size_t formatted_size(const locale&, wformat_string<Args...> fmt, Args&&... args) {
-    return std::__format_all(fmt.get(), args...).size();
+size_t formatted_size(const locale& l, wformat_string<Args...> fmt, Args&&... args) {
+    return std::__format_all_in(l, fmt.get(), args...).size();
 }
 
 }  // namespace std

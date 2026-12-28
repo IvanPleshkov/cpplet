@@ -26,8 +26,13 @@ public:
     using off_type = typename Traits::off_type;
 
     virtual ~basic_streambuf() = default;
-    locale pubimbue(const locale&);
-    locale getloc() const;
+    locale pubimbue(const locale& l) {
+        const locale old = getloc();
+        imbue(l);
+        __imbued_ = l.__for_streams();
+        return old;
+    }
+    locale getloc() const { return __imbued_ ? __imbued_->of() : locale::classic(); }
     // [streambuf.buffer]
     basic_streambuf* pubsetbuf(char_type* s, streamsize n) { return setbuf(s, n); }
     pos_type pubseekoff(off_type off, ios_base::seekdir way, ios_base::openmode which = ios_base::in | ios_base::out) {
@@ -98,6 +103,7 @@ protected:
         t = pbase_; pbase_ = rhs.pbase_; rhs.pbase_ = t;
         t = pptr_;  pptr_  = rhs.pptr_;  rhs.pptr_  = t;
         t = epptr_; epptr_ = rhs.epptr_; rhs.epptr_ = t;
+        __imbued_.swap(rhs.__imbued_);
     }
 
     // [streambuf.get.area]
@@ -122,13 +128,7 @@ protected:
     }
 
     // [streambuf.virtuals] — the defaults the standard specifies.
-    // [streambuf.virt.locales]/3 — the default does nothing, but a body
-    // needs `locale` COMPLETE (std/locale), which this header does not
-    // include: a defined `imbue(const locale&)` over the forward
-    // declaration lowered to a Placeholder ("reference to a type that did
-    // not lower") in every TU. Declared only until <streambuf> can see
-    // <locale>; it is reached only through the vtable (#1938 counts it).
-    virtual void imbue(const locale&);
+    virtual void imbue(const locale&) {}
     virtual basic_streambuf* setbuf(char_type*, streamsize) { return this; }
     virtual pos_type seekoff(off_type, ios_base::seekdir, ios_base::openmode = ios_base::in | ios_base::out) {
         return pos_type(off_type(-1));
@@ -169,6 +169,9 @@ protected:
         return i;
     }
     virtual int_type overflow(int_type = Traits::eof()) { return Traits::eof(); }
+
+    // What the locale of the buffer answers, null for the classic one.
+    __stream_locale_ptr __imbued_ = __global_stream_locale;
 
 private:
     char_type* eback_;

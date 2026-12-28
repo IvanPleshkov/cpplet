@@ -1,0 +1,124 @@
+// A locale with facets of the program: `locale(l, new F)`, `imbue`, what the streams ask them, and who
+// deletes them. Every function of <locale> was a stub (#3408). The text on stdout is that of g++.
+#include <iomanip>
+#include <iostream>
+#include <iterator>
+#include <locale>
+#include <sstream>
+#include <string>
+#include <vector>
+
+struct German : std::numpunct<char> {
+    static inline int alive = 0;
+    explicit German(std::size_t refs = 0) : std::numpunct<char>(refs) { ++alive; }
+    ~German() { --alive; }
+    char do_decimal_point() const override { return ','; }
+    char do_thousands_sep() const override { return '.'; }
+    std::string do_grouping() const override { return "\3"; }
+    std::string do_truename() const override { return "wahr"; }
+    std::string do_falsename() const override { return "falsch"; }
+};
+struct Indian : std::numpunct<char> {
+    std::string do_grouping() const override { return "\3\2"; }
+};
+struct Wide : std::numpunct<wchar_t> {
+    wchar_t do_thousands_sep() const override { return L'\''; }
+    std::string do_grouping() const override { return "\3"; }
+};
+struct Commas : std::ctype<char> {
+    static const mask* table() {
+        static std::vector<mask> t(classic_table(), classic_table() + table_size);
+        t[','] |= space;
+        t[' '] &= ~space;
+        return t.data();
+    }
+    Commas() : std::ctype<char>(table()) {}
+};
+struct Unit : std::locale::facet {
+    static std::locale::id id;
+    std::string name;
+    explicit Unit(std::string n) : name(n) {}
+};
+std::locale::id Unit::id;
+
+int main() {
+    const std::locale classic = std::locale::classic();
+    {
+        const std::locale de(classic, new German);
+        if (German::alive != 1) return 50;
+        if (de.name() != "*" || classic.name() != "C" || de == classic || !(de == std::locale(de))) return 51;
+        std::cout.imbue(de);
+        std::cout << 1234567 << ' ' << -1234 << ' ' << 999 << ' ' << 1234567.891 << ' ' << std::fixed << 1234567.891 << ' '
+                  << std::defaultfloat << 0.5 << ' ' << 1e20 << ' ' << 12345678901234567ull << '\n';
+        std::cout << std::boolalpha << true << ' ' << false << ' ' << std::setw(12) << 1234567 << ' ' << std::setw(12) << std::left
+                  << 1234 << '|' << std::internal << std::setfill('*') << std::setw(10) << -12345 << '|' << std::showpos << 1000 << '\n';
+        std::cout << std::noshowpos << std::hex << 0xabcdef12 << ' ' << std::showbase << 0xabcdef << std::dec << std::right << '\n';
+        if (std::cout.getloc() != de || std::cout.rdbuf()->getloc() != de) return 52;
+        if (std::cout.imbue(classic) != de) return 53;
+        std::cout << 1234567 << ' ' << 1.5 << ' ' << true << '\n';
+
+        std::istringstream in("1.234.567 1.234,5 12.34 wahr falsch 7");
+        in.imbue(de);
+        int i = 0, bad = 0;
+        double d = 0;
+        bool t = false, f = true;
+        in >> i >> d;
+        if (!in || i != 1234567 || d != 1234.5) return 54;
+        in >> bad;
+        if (!in.fail()) return 55;
+        in.clear();
+        in >> std::boolalpha >> t >> f >> i;
+        if (!in || !t || f || i != 7 || !in.eof()) return 56;
+    }
+    if (German::alive != 0) return 57;
+    {
+        German mine(1);
+        { std::locale a(classic, &mine), b(a, new Unit("km")), c(b); }
+        if (German::alive != 1) return 58;
+    }
+    std::ostringstream o;
+    o.imbue(std::locale(classic, new Indian));
+    o << 123456789 << ' ' << 12;
+    if (o.str() != "12,34,56,789 12") return 59;
+    std::wostringstream w;
+    w.imbue(std::locale(classic, new Wide));
+    w << 1234567 << L' ' << std::boolalpha << true;
+    if (w.str() != L"1'234'567 true") return 60;
+
+    std::istringstream csv("one,two words,three");
+    csv.imbue(std::locale(classic, new Commas));
+    const std::vector<std::string> cells{std::istream_iterator<std::string>(csv), {}};
+    if (cells != std::vector<std::string>{"one", "two words", "three"}) return 61;
+
+    const std::locale km(classic, new Unit("km"));
+    if (!std::has_facet<Unit>(km) || std::has_facet<Unit>(classic)) return 62;
+    if (std::use_facet<Unit>(km).name != "km") return 63;
+    try {
+        std::use_facet<Unit>(classic);
+        return 64;
+    } catch (const std::bad_cast&) {}
+    const std::locale both = std::locale(classic, new German).combine<Unit>(km);
+    if (std::use_facet<Unit>(both).name != "km" || std::use_facet<std::numpunct<char>>(both).decimal_point() != ',') return 65;
+    const std::locale numbers(km, both, std::locale::numeric);
+    if (std::use_facet<std::numpunct<char>>(numbers).thousands_sep() != '.' || !std::has_facet<Unit>(numbers)) return 66;
+    const std::locale none(both, classic, std::locale::numeric);
+    if (std::use_facet<std::numpunct<char>>(none).decimal_point() != '.') return 67;
+
+    const std::locale old = std::locale::global(both);
+    if (old != classic || std::locale() != both) return 68;
+    std::ostringstream after;
+    after << 12345;
+    std::locale::global(classic);
+    std::ostringstream again;
+    again << 12345;
+    if (after.str() != "12.345" || again.str() != "12345" || std::locale() != classic) return 69;
+    std::ostringstream copy;
+    copy.copyfmt(after);
+    copy << 4321;
+    if (copy.str() != "4.321" || copy.getloc() != both) return 70;
+    try {
+        std::locale none_such("no_SUCH");
+        return 71;
+    } catch (const std::runtime_error&) {}
+    return 42;
+}

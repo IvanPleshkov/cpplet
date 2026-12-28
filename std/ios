@@ -6,6 +6,7 @@
 #include "system_error"
 #include "string"
 #include "exception"
+#include "__locale"
 
 namespace std {
 
@@ -105,8 +106,12 @@ public:
     streamsize precision(streamsize p) { streamsize old = precision_; precision_ = p; return old; }
     streamsize width() const { return width_; }
     streamsize width(streamsize w) { streamsize old = width_; width_ = w; return old; }
-    locale imbue(const locale&);
-    locale getloc() const;
+    locale imbue(const locale& l) {
+        const locale old = getloc();
+        locale_ = l.__for_streams();
+        return old;
+    }
+    locale getloc() const { return locale_ ? locale_->of() : locale::classic(); }
     static int xalloc() { throw 0; }
     long& iword(int) { throw 0; }
     void*& pword(int) { throw 0; }
@@ -136,6 +141,7 @@ protected:
     fmtflags flags_ = skipws | dec;
     streamsize precision_ = 6;
     streamsize width_ = 0;
+    __stream_locale_ptr locale_;
 };
 
 // https://en.cppreference.com/w/cpp/io/io_errc
@@ -266,6 +272,7 @@ public:
         this->flags_ = rhs.flags_;
         this->width_ = rhs.width_;
         this->precision_ = rhs.precision_;
+        this->locale_ = rhs.locale_;
         tie_ = rhs.tie_;
         fill_ = rhs.fill_;
         exceptions(rhs.except_);
@@ -273,11 +280,22 @@ public:
     }
     char_type fill() const { return fill_; }
     char_type fill(char_type ch) { char_type old = fill_; fill_ = ch; return old; }
-    locale imbue(const locale&);
-    // No locale facets: the "C" locale's `ctype` maps the basic
-    // character set to itself.
-    char narrow(char_type c, char) const { return static_cast<char>(c); }
-    char_type widen(char c) const { return static_cast<char_type>(c); }
+    locale imbue(const locale& l) {
+        const locale old = ios_base::imbue(l);
+        if (sb_ != nullptr) sb_->pubimbue(l);
+        return old;
+    }
+    // The classic locale knows the characters of ASCII.
+    char narrow(char_type c, char other) const {
+        if (this->locale_) return this->locale_->narrow(static_cast<int>(c), other, __wide);
+        return !__wide || (c >= char_type(0) && c < char_type(128)) ? static_cast<char>(c) : other;
+    }
+    char_type widen(char c) const {
+        return this->locale_ ? static_cast<char_type>(this->locale_->widen(c, __wide)) : static_cast<char_type>(c);
+    }
+    bool __is_space(char_type c) const {
+        return this->locale_ ? this->locale_->is_space(static_cast<int>(c), __wide) : __classic_isspace(c);
+    }
 
 protected:
     // [basic.ios.cons]/2 — the default constructor leaves the object
@@ -291,6 +309,7 @@ protected:
         except_ = goodbit;
         if (sb) state_ = goodbit;
         else    state_ = badbit;
+        this->locale_ = __global_stream_locale;
         fill_ = widen(' ');
         this->flags_ = skipws | dec;
         this->width_ = 0;
@@ -304,6 +323,7 @@ protected:
         this->flags_ = rhs.flags_;
         this->width_ = rhs.width_;
         this->precision_ = rhs.precision_;
+        this->locale_ = rhs.locale_;
         tie_ = rhs.tie_;
         state_ = rhs.state_;
         except_ = rhs.except_;
@@ -320,8 +340,12 @@ protected:
         iostate state = state_; state_ = rhs.state_; rhs.state_ = state;
         state = except_; except_ = rhs.except_; rhs.except_ = state;
         char_type c = fill_; fill_ = rhs.fill_; rhs.fill_ = c;
+        this->locale_.swap(rhs.locale_);
     }
     void set_rdbuf(basic_streambuf<CharT, Traits>* sb) { sb_ = sb; }
+
+    // Which facets are meant, those of `char` or of `wchar_t`.
+    static constexpr bool __wide = sizeof(char_type) > 1;
 
     basic_streambuf<CharT, Traits>* sb_;
     basic_ostream<CharT, Traits>* tie_;

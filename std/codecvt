@@ -13,27 +13,124 @@ enum codecvt_mode {
     little_endian = 1
 };
 
+// The three facets below: `Text` reads and writes the code points outside. `state.__count` is 1 when the
+// place of the byte order mark is behind, `state.__value` 1 when a mark has said the other byte order.
+template<class Elem, unsigned long Maxcode, codecvt_mode Mode, bool Pairs, class Text>
+class __codecvt_of_text : public codecvt<Elem, char, mbstate_t> {
+protected:
+    using result = codecvt_base::result;
+    explicit __codecvt_of_text(size_t refs) : codecvt<Elem, char, mbstate_t>(refs) {}
+    result do_out(mbstate_t& state, const Elem* from, const Elem* from_end, const Elem*& from_next,
+                  char* to, char* to_end, char*& to_next) const override {
+        from_next = from;
+        to_next = to;
+        const bool little = (Mode & little_endian) != 0;
+        if ((Mode & generate_header) != 0 && state.__count == 0) {
+            const result r = Text::write(0xFEFF, to_next, to_end, little);
+            if (r != codecvt_base::ok) return r;
+        }
+        state.__count = 1;
+        return __convert_text(from_next, from_end, to_next, to_end, Maxcode, __read_wide<Pairs, Elem>,
+                              [little](unsigned c, char*& t, char* e) { return Text::write(c, t, e, little); });
+    }
+    result do_in(mbstate_t& state, const char* from, const char* from_end, const char*& from_next,
+                 Elem* to, Elem* to_end, Elem*& to_next) const override {
+        from_next = from;
+        to_next = to;
+        if ((Mode & consume_header) != 0 && state.__count == 0 && from != from_end) {
+            if (const int n = Text::mark(from, from_end, (Mode & little_endian) != 0, state.__value)) {
+                if (n < 0) return codecvt_base::partial;
+                from_next += n;
+            }
+            state.__count = 1;
+        }
+        const bool little = ((Mode & little_endian) != 0) != (state.__value != 0);
+        return __convert_text(from_next, from_end, to_next, to_end, Maxcode,
+                              [little](const char*& f, const char* e, unsigned& c) { return Text::read(f, e, c, little); },
+                              __write_wide<Pairs, Elem>);
+    }
+    int do_encoding() const noexcept override { return 0; }
+    bool do_always_noconv() const noexcept override { return false; }
+    int do_max_length() const noexcept override { return (Mode & consume_header) != 0 ? 7 : 4; }
+};
+struct __utf8_text {
+    static codecvt_base::result read(const char*& from, const char* end, unsigned& c, bool) { return __read_utf8(from, end, c); }
+    static codecvt_base::result write(unsigned c, char*& to, char* end, bool) { return __write_utf8(c, to, end); }
+    // The length of the mark at `from`, 0 when there is none, -1 when the text is too short to tell.
+    static int mark(const char* from, const char* end, bool, unsigned&) {
+        const char bom[3] = {'\xEF', '\xBB', '\xBF'};
+        for (int i = 0; i < 3; ++i) {
+            if (from + i == end) return -1;
+            if (from[i] != bom[i]) return 0;
+        }
+        return 3;
+    }
+};
+struct __utf16_text {
+    static unsigned unit(const char* p, bool little) {
+        const unsigned a = static_cast<unsigned char>(p[0]), b = static_cast<unsigned char>(p[1]);
+        return little ? b << 8 | a : a << 8 | b;
+    }
+    static codecvt_base::result read(const char*& from, const char* end, unsigned& c, bool little) {
+        if (end - from < 2) return codecvt_base::partial;
+        char16_t units[2] = {static_cast<char16_t>(unit(from, little)), 0};
+        int n = 1;
+        if (units[0] >= 0xD800 && units[0] < 0xDC00) {
+            if (end - from < 4) return codecvt_base::partial;
+            units[n++] = static_cast<char16_t>(unit(from + 2, little));
+        }
+        const char16_t* p = units;
+        const codecvt_base::result r = __read_wide<true>(p, static_cast<const char16_t*>(units + n), c);
+        if (r == codecvt_base::ok) from += 2 * n;
+        return r;
+    }
+    static codecvt_base::result write(unsigned c, char*& to, char* end, bool little) {
+        char16_t units[2];
+        char16_t* p = units;
+        const codecvt_base::result r = __write_wide<true>(c, p, units + 2);
+        if (r != codecvt_base::ok) return r;
+        if (end - to < 2 * (p - units)) return codecvt_base::partial;
+        for (const char16_t* u = units; u != p; ++u) {
+            *to++ = static_cast<char>(little ? *u & 0xFF : *u >> 8);
+            *to++ = static_cast<char>(little ? *u >> 8 : *u & 0xFF);
+        }
+        return codecvt_base::ok;
+    }
+    static int mark(const char* from, const char* end, bool little, unsigned& other) {
+        if (end - from < 2) return -1;
+        if (unit(from, little) == 0xFEFF) return 2;
+        other = unit(from, little) == 0xFFFE;
+        return other != 0 ? 2 : 0;
+    }
+};
+
 // https://en.cppreference.com/w/cpp/locale/codecvt_utf8
+//
+// UTF-8 outside; inside each character is a code point (UCS-2 when `Elem` has two bytes).
 template<class Elem, unsigned long Maxcode = 0x10ffff, codecvt_mode Mode = (codecvt_mode)0>
-class codecvt_utf8 : public codecvt<Elem, char, int> {
+class codecvt_utf8 : public __codecvt_of_text<Elem, Maxcode, Mode, false, __utf8_text> {
 public:
-    explicit codecvt_utf8(size_t refs = 0) {}
+    explicit codecvt_utf8(size_t refs = 0) : __codecvt_of_text<Elem, Maxcode, Mode, false, __utf8_text>(refs) {}
     ~codecvt_utf8() {}
 };
 
 // https://en.cppreference.com/w/cpp/locale/codecvt_utf16
+//
+// The bytes of UTF-16 outside, the first one the higher one unless `little_endian`.
 template<class Elem, unsigned long Maxcode = 0x10ffff, codecvt_mode Mode = (codecvt_mode)0>
-class codecvt_utf16 : public codecvt<Elem, char, int> {
+class codecvt_utf16 : public __codecvt_of_text<Elem, Maxcode, Mode, false, __utf16_text> {
 public:
-    explicit codecvt_utf16(size_t refs = 0) {}
+    explicit codecvt_utf16(size_t refs = 0) : __codecvt_of_text<Elem, Maxcode, Mode, false, __utf16_text>(refs) {}
     ~codecvt_utf16() {}
 };
 
 // https://en.cppreference.com/w/cpp/locale/codecvt_utf8_utf16
+//
+// UTF-8 outside, UTF-16 inside.
 template<class Elem, unsigned long Maxcode = 0x10ffff, codecvt_mode Mode = (codecvt_mode)0>
-class codecvt_utf8_utf16 : public codecvt<Elem, char, int> {
+class codecvt_utf8_utf16 : public __codecvt_of_text<Elem, Maxcode, Mode, true, __utf8_text> {
 public:
-    explicit codecvt_utf8_utf16(size_t refs = 0) {}
+    explicit codecvt_utf8_utf16(size_t refs = 0) : __codecvt_of_text<Elem, Maxcode, Mode, true, __utf8_text>(refs) {}
     ~codecvt_utf8_utf16() {}
 };
 

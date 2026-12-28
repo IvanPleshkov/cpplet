@@ -1,0 +1,15 @@
+// `std::wcout` and `std::wcin` had no definition. In the classic locale a wide character that is none of ASCII
+// is written as `?`. g++ and clang++ return 42 and print the same.
+#include <iomanip>
+#include <iostream>
+#include <string>
+int main() {
+    std::wcout << L"wide " << 42 << L' ' << std::setw(6) << 1.5 << L' ' << std::boolalpha << true << L" narrow " << "text" << std::endl;
+    if (!std::wcout) return 50;
+    if (std::wcin.tie() != &std::wcout || (std::wcerr.flags() & std::ios::unitbuf) == 0) return 51;
+    std::wclog << L"";
+    std::wstring word;
+    if (std::wcin >> word) return 52;
+    std::wcout << L"\u00E9!" << L"again\n";
+    return std::wcout.good() ? 42 : 54;
+}

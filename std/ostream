@@ -64,9 +64,15 @@ public:
         pf(*this);
         return *this;
     }
-    // [ostream.inserters.arithmetic] — `num_put` in the "C" locale.
+    // [ostream.inserters.arithmetic] — `num_put` with the `numpunct` of the stream.
     basic_ostream& operator<<(bool b) {
         if ((this->flags() & ios_base::boolalpha) != 0) {
+            if (this->locale_) {
+                const int n = this->locale_->truth(b, nullptr, this->__wide);
+                __characters text(n);
+                this->locale_->truth(b, text.p, this->__wide);
+                return __put_chars(text.p, n, 0);
+            }
             if (b) return __put_chars("true", 4, 0);
             return __put_chars("false", 5, 0);
         }
@@ -180,8 +186,10 @@ public:
     // the `n` characters at `s` padded with `fill()` to `width()`;
     // `left` pads after, `internal` pads after the first `split`
     // characters (a sign or a `0x` base prefix), anything else pads
-    // before. Resets `width(0)`. Characters widen one to one.
-    basic_ostream& __put_chars(const char* s, streamsize n, streamsize split) {
+    // before. Resets `width(0)`. A `char` is widened, an `int` is a
+    // character of the stream already.
+    template<class Source>
+    basic_ostream& __put_chars(const Source* s, streamsize n, streamsize split) {
         sentry se(*this);
         if (!se) return *this;
         streamsize w = this->width();
@@ -200,11 +208,11 @@ public:
         streamsize i = 0;
         while (ok && i < before) { ok = !Traits::eq_int_type(sb->sputc(f), Traits::eof()); ++i; }
         i = 0;
-        while (ok && i < split) { ok = !Traits::eq_int_type(sb->sputc(this->widen(s[i])), Traits::eof()); ++i; }
+        while (ok && i < split) { ok = !Traits::eq_int_type(sb->sputc(__character(s[i])), Traits::eof()); ++i; }
         i = 0;
         while (ok && i < mid) { ok = !Traits::eq_int_type(sb->sputc(f), Traits::eof()); ++i; }
         i = split;
-        while (ok && i < n) { ok = !Traits::eq_int_type(sb->sputc(this->widen(s[i])), Traits::eof()); ++i; }
+        while (ok && i < n) { ok = !Traits::eq_int_type(sb->sputc(__character(s[i])), Traits::eof()); ++i; }
         i = 0;
         while (ok && i < after) { ok = !Traits::eq_int_type(sb->sputc(f), Traits::eof()); ++i; }
         if (!ok) this->setstate(ios_base::badbit);
@@ -213,6 +221,23 @@ public:
     }
 
 private:
+    char_type __character(char c) const { return this->widen(c); }
+    char_type __character(int c) const { return static_cast<char_type>(c); }
+    struct __characters {
+        int* p;
+        explicit __characters(int n) : p(new int[n]) {}
+        __characters(const __characters&) = delete;
+        __characters& operator=(const __characters&) = delete;
+        ~__characters() { delete[] p; }
+    };
+    // The `n` characters of a number of the classic locale, as the locale of the stream has them.
+    basic_ostream& __put_number(const char* s, int n, int split, bool integer) {
+        if (!this->locale_) return __put_chars(s, n, split);
+        __characters text(2 * n);
+        n = this->locale_->number(s, n, split, integer, text.p, this->__wide);
+        return __put_chars(text.p, n, split);
+    }
+
     // `sv` is the value for the decimal conversion of a signed type,
     // `uv` its unsigned image for `oct` / `hex` (and the value itself
     // for an unsigned type, `is_unsigned`).
@@ -237,7 +262,7 @@ private:
             len += __format_int(sv, buf + len);
             if (buf[0] == '-' || buf[0] == '+') split = 1;
         }
-        return __put_chars(buf, len, split);
+        return __put_number(buf, len, split, true);
     }
 
     // [ostream.inserters.arithmetic] for a floating value: num_put's
@@ -269,12 +294,12 @@ private:
         int split = 0;
         if (n <= 128) {
             split = (small[0] == '-' || small[0] == '+') ? 1 : 0;
-            return __put_chars(small, static_cast<int>(n), split);
+            return __put_number(small, static_cast<int>(n), split, false);
         }
         char* big = new char[static_cast<unsigned long>(n)];
         __cpplet_fmt(v, conv, prec, flags, big, n);
         split = (big[0] == '-' || big[0] == '+') ? 1 : 0;
-        __put_chars(big, static_cast<int>(n), split);
+        __put_number(big, static_cast<int>(n), split, false);
         delete[] big;
         return *this;
     }
