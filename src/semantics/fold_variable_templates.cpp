@@ -9625,7 +9625,13 @@ bool fold_variable_templates(Node& root, SymbolTable* st) {
     // (`same<K<false>, K<0>>`), each spells its non-type arguments as the
     // parameter's type does.
     normalize_fixed_nttp_args_in(root, st->target_info());
-    rewrite(root, maps);
+    {
+        // The key of a type asks for values of its own (`reduce_member_in_class_body`), hundreds of times. The
+        // rewrite takes its maps from before it, too, and adds no declaration.
+        std::optional<FoldMapWindow> fold_maps;
+        if (st && st->tu_root() == &root) fold_maps.emplace(*st, "fold_variable_templates");
+        rewrite(root, maps);
+    }
     if (st && root.kind == NodeKind::Root && !collected->var_templates.empty())
         declare_defined_specializations(root, maps, std::string());
     // #2791 — only into a TU: a constraint's one-expression wrapper
