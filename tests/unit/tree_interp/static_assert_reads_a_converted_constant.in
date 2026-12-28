@@ -1,0 +1,77 @@
+// #2051 — `constexpr int k = 3.9;` in a function: `static_assert` reads the value of the declared
+// type, not the initializer.
+struct D {
+    long v;
+    constexpr D(long x) : v(x) {}
+    constexpr operator int() const { return static_cast<int>(v) * 7; }
+};
+struct E {
+    int v;
+    constexpr E(const D& d) : v(static_cast<int>(d.v) * 10) {}
+};
+template <class T> struct S {
+    T v;
+    constexpr S(T x) : v(x) {}
+    template <class U> constexpr S(const S<U>& o) : v(o.v * 10) {}
+};
+struct Base { int v; };
+struct Derived : Base { int w; };
+struct Length {
+    int n;
+    constexpr Length(const char* s) : n(0) { while (s[n]) ++n; }
+};
+enum Small { Zero, One };
+enum class Letter : char { X = 5 };
+template <class T> bool of() {
+    constexpr T k = 3.9;
+    static_assert(k == T(3.9));
+    constexpr T twice = k * 2;
+    static_assert(twice == T(k * 2));
+    return k == T(3.9);
+}
+constexpr D gc(2);
+constexpr E ga = gc;
+int main() {
+    constexpr int k = 3.9;
+    static_assert(k == 3);
+    constexpr unsigned char byte = 300;
+    static_assert(byte == 44);
+    constexpr unsigned most = -1;
+    static_assert(most > 0);
+    constexpr bool b = 5;
+    static_assert(b == 1 && b + 1 == 2);
+    constexpr int three = 3;
+    constexpr double a = three, a2{three};
+    static_assert(a / 2 == 1.5 && a2 / 2 == 1.5);
+    constexpr float f = 0.1;
+    static_assert(f != 0.1);
+    const int plain = 3.9;
+    static_assert(plain == 3);
+    constexpr D c(2);
+    constexpr int number = c;
+    static_assert(number == 14);
+    constexpr E e = c, e2{c}, e3 = D(3);
+    static_assert(e.v == 20 && e2.v == 20 && e3.v == 30);
+    constexpr long five = 5;
+    constexpr D made = five;
+    static_assert(made.v == 5);
+    constexpr D copy = c;
+    static_assert(copy.v == 2);
+    constexpr Derived derived{{4}, 6};
+    constexpr Base part = derived;
+    static_assert(part.v == 4);
+    constexpr S<long> s(2);
+    constexpr S<int> t = s;
+    static_assert(t.v == 20);
+    constexpr const char* text = "abcd";
+    constexpr Length length = text, length2 = {text};
+    static_assert(length.n == 4 && length2.n == 4 && text[1] == 'b');
+    constexpr int one = One;
+    constexpr Small small = One;
+    constexpr Letter letter = Letter::X;
+    static_assert(one == 1 && small == One && letter == Letter::X);
+    static_assert(ga.v == 20);
+    if (k != 3 || byte != 44 || number != 14 || e.v != 20 || t.v != 20 || ga.v != 20) return 50;
+    if (!of<int>() || !of<double>()) return 51;
+    return 42;
+}

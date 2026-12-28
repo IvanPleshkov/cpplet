@@ -2833,7 +2833,8 @@ NodePtr Lowerer::value_of_declared_type(const Node& type, const Node& init, Node
                              || declared->kind == TypeKind::Float) && !declared->enum_of;
     if (!arithmetic && declared->kind != TypeKind::Struct) return value;
     if (arithmetic && init.kind == NodeKind::BoolLit && declared->kind == TypeKind::Bool) return value;
-    if (arithmetic && literal_type(init) == declared) return value;
+    // A floating literal may have more precision than its type (i386) until it is converted.
+    if (arithmetic && declared->kind != TypeKind::Float && literal_type(init) == declared) return value;
     if (declared->kind == TypeKind::Struct) {
         const NodePtr written = infer_type(init, st_, current_scope_);
         const Node* of = written.get();

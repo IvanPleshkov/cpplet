@@ -1,0 +1,28 @@
+// `(*this)(1)` in a lambda calls an `operator()` of the class that the lambda is written in, with the
+// operators of its base classes named by using-declarations. (Works already: a pin.)
+struct A { int operator()(int k) const { return k + 1; } };
+struct B { int operator()(const char*) const { return 7; } };
+struct D : A, B {
+    using A::operator();
+    using B::operator();
+    int by_this() { auto l = [this] { return (*this)(1) + (*this)("x"); }; return l(); }
+    int by_parameter() const { return [this](int k) { return (*this)(k); }(4); }
+    int by_reference() { return [&] { return (*this)(1); }(); }
+    int by_copy() { return [*this] { return (*this)(1); }(); }
+};
+template <class... Bs> struct Overloaded : Bs... {
+    using Bs::operator()...;
+    int f() { auto l = [this] { return (*this)(1) + (*this)("x"); }; return l(); }
+    template <class T> int g(T x) { return [this, x] { return (*this)(x); }(); }
+};
+int main() {
+    D d;
+    if (d.by_this() != 9) return 50;
+    if (d.by_parameter() != 5) return 51;
+    if (d.by_reference() != 2) return 52;
+    if (d.by_copy() != 2) return 53;
+    Overloaded<A, B> o;
+    if (o.f() != 9) return 54;
+    if (o.g(5) != 6 || o.g("y") != 7) return 55;
+    return 42;
+}
