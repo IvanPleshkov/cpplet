@@ -579,6 +579,7 @@ static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, cons
     std::vector<const Node*> operands;
     std::vector<const Declaration*> classes, enumerations;
     const Declaration* first = nullptr;
+    std::string types;
     for (const auto& c : e.children) {
         const NodePtr type = c && !tree_has_dependent_name_ref(*c) ? infer_operand_type(*c, st, scope, registry) : nullptr;
         if (!type || tree_has_dependent_name_ref(*type)) return {};
@@ -594,9 +595,25 @@ static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, cons
                                                   registry));
         enumerations.push_back(classes.back() ? nullptr : semantics::enumeration_type_decl_named(bare));
         if (!first) first = classes.back() ? classes.back() : enumerations.back();
+        if (const Declaration* const d = classes.back() ? classes.back() : enumerations.back())
+            types += std::to_string(reinterpret_cast<std::uintptr_t>(d)) + ',';
+        else semantics::append_structural_key(bare, types);
     }
     if (!first || first->is_template) return {};
     const std::string name = "operator" + std::string(punct_spelling(e.punct_id));
+    // `(Kind & flag) != 0` in a class template is asked in each of its instances, and each time every operator of `std`
+    // was a candidate.
+    const auto is_class = [](const Declaration* d) { return d && d->ast_node && d->ast_node->kind != NodeKind::EnumDecl; };
+    std::string key;
+    if (std::none_of(classes.begin(), classes.end(), is_class)) {
+        const Scope* s = scope;
+        while (s && !scope_pred::is_namespace_like(s) && !s->find_direct(name)) s = s->parent;
+        key = name + '@' + std::to_string(reinterpret_cast<std::uintptr_t>(s)) + ':' + types;
+        if (st.built_in_operators.count(key)) {
+            built_in = true;
+            return {};
+        }
+    }
     // Asked away from the expression: what the namespace of the class sees, if that is all.
     const Scope* const from = scope ? scope : first->owning_scope;
     OperatorCandidates set = operator_candidates(st, operands, from, name, registry, &e);
@@ -611,9 +628,10 @@ static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, cons
     };
     if (!set.any_non_member_viable) {
         built_in = scope || !another_may_be_viable();
+        if (built_in && !key.empty())
+            st.built_in_operators.insert(std::move(key));
         return {};
     }
-    const auto is_class = [](const Declaration* d) { return d && d->ast_node && d->ast_node->kind != NodeKind::EnumDecl; };
     if (!at_instantiation(scope))
         drop_declarations_after(set.non_members, e, std::any_of(classes.begin(), classes.end(), is_class)
                                                         ? NoneVisible::KeepAll : NoneVisible::DropLate);

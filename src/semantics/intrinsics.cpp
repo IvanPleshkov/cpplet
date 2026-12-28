@@ -1,3 +1,4 @@
+#include "semantics/fold_variable_templates.h"
 #include "semantics/requirement_parameters.h"
 #include "semantics/adl.h"
 #include "semantics/intrinsics.h"
@@ -7879,6 +7880,8 @@ void fold_registry_entries(SymbolTable& st, std::string_view file_name,
                            Diagnostics* diagnostics, std::size_t from,
                            bool fold_in_defaults, bool* deferred) {
     const auto& entries = registry.entries();
+    // The instances are written, the declarations of the root are not.
+    const FoldMapWindow fold_maps(st, "fold_intrinsics");
     for (std::size_t i = from; i < entries.size(); ++i) {
         const auto& entry = entries[i];
         if (!entry || entry->pruned || !entry->tree) continue;

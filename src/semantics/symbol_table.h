@@ -560,6 +560,9 @@ public:
     // Which of them an id of an alias template stands for, or null, while there are so many instances.
     std::unordered_map<std::string, const Node*> types_of_alias_ids;
     std::size_t types_of_alias_ids_instances = 0;
+    // The operators with an enumeration, and no class, for an operand that no function of the program can be
+    // (`select_nonmember_operator`), by the types of the operands. An instance declares friends for its own objects only.
+    std::unordered_set<std::string> built_in_operators;
     // The same for `class_for_access` (constraint.cpp), by the scope and the structure of the type.
     std::unordered_map<std::string, const Declaration*> classes_for_access;
     std::size_t classes_for_access_instances = 0;
