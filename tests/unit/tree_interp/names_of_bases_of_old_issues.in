@@ -1,0 +1,83 @@
+// Names of base classes in issues that later work cured: the injected-class-name of a template base, a
+// constructor template of a base defined outside, `this->A::g()` beside inherited constructors, a
+// pointer to a member of a base for one of the derived class.
+
+// #1263
+namespace n1263_a {
+template<class T> struct BaseT { T b; BaseT(T x) : b(x) {} };
+template<class T> struct D : BaseT<T> { D(T x) : BaseT<T>(x) {} int f() { auto y = typename D::BaseT(this->b); return y.b; } int g() { return typename BaseT<T>::BaseT(this->b).b; } };
+int run() { D<int> d(42); if (d.f() != 42) return 50; return 42; }
+}
+
+// #1263
+namespace n1263_b {
+template<class T> struct BaseT { T b; BaseT(T x) : b(x) {} };
+struct D : BaseT<int> { D(int x) : BaseT(x) {} int f() { return BaseT(this->b).b; } BaseT g() { return BaseT(b + 1); } int h() { BaseT* p = new BaseT(b); int r = p->b; delete p; return r; } };
+struct E : D { E(int x) : D(x) {} int k() { return BaseT(b).b; } };
+int run() { D d(42); if (d.f() != 42) return 50; if (d.g().b != 43) return 51; if (d.h() != 42) return 52; E e(4); if (e.k() != 4) return 53; return 42; }
+}
+
+// #1263
+namespace n1263_c {
+template<class T> struct BaseT { T b; BaseT(T x) : b(x) {} };
+template<class T> struct D : BaseT<T> { D(T x) : BaseT<T>(x) {} int f() { return BaseT(this->b).b; } };
+int run() { D<int> d(42); return d.f(); }
+}
+
+// #1113
+namespace n1113_c {
+struct B { int a; template<class U> B(U); }; template <class U> B::B(U u) : a(u + 1) {} struct D : B { D() : B(41) {} };
+template<class T> struct TB { T a; template<class U> TB(U); }; template<class T> template <class U> TB<T>::TB(U u) : a(u + 1) {} struct E : TB<int> { E() : TB<int>(41) {} };
+int run() { D d; if (d.a != 42) return 50; E e; if (e.a != 42) return 51; return 42; }
+}
+
+// #3345
+namespace n3345_0 {
+struct A {
+    int k;
+    A(int x) : k(x) {}
+    int g() const { return k; }
+    static int s() { return 8; }
+};
+struct O : A {
+    using A::A;
+    int g() const { return 1; }
+    int f() const { return this->A::g(); }
+    int d() const { return this->A::k; }
+    int t() const { return this->A::s(); }
+};
+int run() {
+    O o(9);
+    if (o.f() != 9) return 50;
+    if (o.d() != 9) return 51;
+    if (o.t() != 8) return 52;
+    return 42;
+}
+}
+
+// #2006
+namespace n2006_0 {
+struct B { int g() { return 1; } int g() const { return 2; } };
+struct D : B {};
+struct X { int h() { return 1; } };
+int run() { int (D::*p)() const = &B::g; D d; if ((d.*p)() != 2) return 50;
+  return 42; }
+}
+
+// #2006
+namespace n2006_d {
+struct B { int g() { return 1; } int g() const { return 2; } int g(int) { return 3; } }; struct M : B {}; struct D : M {};
+using CP = int (D::*)() const; int call(int (D::*p)() const) { D d; return (d.*p)(); } CP ret() { return &B::g; } struct H { CP c = &B::g; int (D::*n)(int) = &M::g; };
+int run() { if (call(&B::g) != 2) return 50; D d; if ((d.*ret())() != 2) return 51; H h; if ((d.*h.c)() != 2) return 52; if ((d.*h.n)(1) != 3) return 53; int (D::*p)() const; p = &D::g; if ((d.*p)() != 2) return 54; auto q = static_cast<int (D::*)()>(&B::g); if ((d.*q)() != 1) return 55; return 42; }
+}
+
+int main() {
+    if (n1263_a::run() != 42) return 50;
+    if (n1263_b::run() != 42) return 51;
+    if (n1263_c::run() != 42) return 52;
+    if (n1113_c::run() != 42) return 53;
+    if (n3345_0::run() != 42) return 54;
+    if (n2006_0::run() != 42) return 55;
+    if (n2006_d::run() != 42) return 56;
+    return 42;
+}

@@ -1,0 +1,11 @@
+// #1994: `std::exit` destroys the objects with static storage duration, and no local one.
+#include <cstdio>
+#include <cstdlib>
+struct G {
+    const char* n;
+    G(const char* s) : n(s) { std::printf("+%s ", s); }
+    ~G() { std::printf("-%s ", n); }
+};
+G g("g");
+void f() { static G l("l"); G here("here"); std::exit(42); }
+int main() { f(); return 1; }

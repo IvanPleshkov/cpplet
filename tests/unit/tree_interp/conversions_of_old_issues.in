@@ -1,0 +1,142 @@
+// Conversion functions and converting constructors of issues that later work cured: the const of the
+// source object, a reference bound to the result, `T&` and `const T&` out of a conversion function,
+// an array of char, a derived source, `explicit` beside a constructor that is not, `*it = x`.
+#include <string>
+
+// #1254
+namespace n1254_a {
+struct Box { explicit operator bool() { return false; } operator bool() const { return true; } };
+struct Num { operator int() { return 1; } operator int() const { return 2; } };
+int run() {
+  const Box cb; Box b; using CB = const Box; CB ab; const Box& rb = b; const Box* pb = &b;
+  if (cb) {} else return 50;
+  if (b) return 51;
+  if (ab) {} else return 52;
+  if (rb) {} else return 53;
+  if (*pb) {} else return 54;
+  if (!cb) return 55;
+  if (!b) {} else return 56;
+  if ((cb ? 1 : 2) != 1) return 57;
+  if ((b ? 1 : 2) != 2) return 58;
+  if (!static_cast<bool>(cb)) return 59;
+  if (static_cast<bool>(b)) return 60;
+  const Num cn; Num n; const Num& rn = n;
+  int x = cn; int y = n; int z = rn;
+  if (x != 2) return 61;
+  if (y != 1) return 62;
+  if (z != 2) return 63;
+  if (cn + 0 != 2) return 64;
+  if (n + 0 != 1) return 65;
+  if (static_cast<int>(cn) != 2) return 66;
+  if (static_cast<int>(n) != 1) return 67;
+  if ((int)rn != 2) return 68;
+  long l = cn; if (l != 2) return 69;
+  switch (cn) { case 2: break; default: return 70; }
+  switch (n) { case 1: break; default: return 71; }
+  return 42;
+}
+}
+
+// #1410
+namespace n1410_a {
+struct A { int x; }; struct C { operator A() const { return A{42}; } }; int g(const A& a) { return a.x; } int run() { C c; return g(c); }
+}
+
+// #1410
+namespace n1410_b {
+struct C { int pad[3]; }; struct A { int x; A(const C& c) : x(42) {} }; int g(const A& a) { return a.x; } int run() { C c; return g(c); }
+}
+
+// #1277
+namespace n1277_a {
+struct Str { const char* p; Str() : p(nullptr) {} Str(const char* q) : p(q) {} };
+int f(Str s) { return s.p[1]; }
+int run() { char buf[5] = "abcd"; char (&ar)[5] = buf; Str s; s = ar; if (s.p[0] != 'a') return 50; if (f(ar) != 'b') return 51; Str t = ar; if (t.p[2] != 'c') return 52;
+ struct M { char (&r)[5]; } m{buf}; s = m.r; if (s.p[3] != 'd') return 53; if (f(m.r) != 'b') return 54; return 42; }
+}
+
+// #1277
+namespace n1277_b {
+int g(char (&ar)[5]) { std::string s = ar; std::string t; t = ar; return s == "abcd" && t == "abcd"; }
+int run() { char buf[5] = "abcd"; return g(buf) ? 42 : 50; }
+}
+
+// #833
+namespace n833_a {
+struct T { int v; T(int x) : v(x) {} };
+struct S { T a{7}; T b{42}; operator T&() { return b; } };
+struct CS { T a{7}; T b{42}; operator const T&() const { return b; } };
+int f(T& t) { return t.v; } int g(const T& t) { return t.v; } int h(T t) { return t.v; }
+int run() {
+  S s; CS c;
+  T& r = s; if (r.v != 42) return 50; if (&r != &s.b) return 51;
+  const T& q = c; if (q.v != 42) return 52; if (&q != &c.b) return 53;
+  if (f(s) != 42) return 54; if (g(c) != 42) return 55; if (h(s) != 42) return 56; if (h(c) != 42) return 57;
+  T t = s; if (t.v != 42) return 58; T u = c; if (u.v != 42) return 59;
+  if (static_cast<T&>(s).v != 42) return 60; if (static_cast<const T&>(c).v != 42) return 61;
+  if (s.operator T&().v != 42) return 62; if (c.operator const T&().v != 42) return 63;
+  t = c; if (t.v != 42) return 64; const T& qs = s; if (&qs != &s.b) return 65; r.v = 3; if (s.b.v != 3) return 66;
+  return 42; }
+}
+
+// #833
+namespace n833_b {
+struct S { int v = 42; operator const int*() const { return &v; } };
+int run() { S x; if (*x.operator const int*() != 42) return 50; const int* p = x; return *p; }
+}
+
+// #1078
+namespace n1078_c {
+struct B { int b = 5; }; struct U : B { int u = 6; }; struct T { int v; T(const B& b) : v(b.b) {} }; int f(T t) { return t.v; } int g(const T& t) { return t.v; }
+int run() { U u1, u2; T a[2] = {u1, u2}; if (a[0].v != 5 || a[1].v != 5) return 50; if (f(u1) != 5) return 51; if (g(u1) != 5) return 52; T t = u1; if (t.v != 5) return 53; t = u2; if (t.v != 5) return 54; return 42; }
+}
+
+// #1510
+namespace n1510_a {
+struct Box { int v; template<class T> explicit Box(T) : v(1) {} template<class T> Box(T*) : v(2) {} };
+int f(Box b) { return b.v; } Box g(int* p) { return p; }
+int run() { int i = 0; Box b = &i; if (b.v != 2) return 50; if (f(&i) != 2) return 51; if (g(&i).v != 2) return 52; Box c(&i); if (c.v != 2) return 53; Box d(i); if (d.v != 1) return 54; return 42; }
+}
+
+// #1510
+namespace n1510_b {
+struct Box; struct Src { operator Box() const; };
+struct Box { int v; Box(int, int) : v(2) {} template<class U> explicit Box(U) : v(1) {} };
+Src::operator Box() const { return Box(1, 2); }
+int f(Box b) { return b.v; } Box g(Src s) { return s; }
+int run() { Src s; Box b = s; if (b.v != 2) return 50; if (f(s) != 2) return 51; if (g(s).v != 2) return 52; return 42; }
+}
+
+// #1510
+namespace n1510_c {
+struct Box; struct Src { operator Box() const; };
+struct Box { int v; Box(int, int) : v(2) {} template<class U> Box(U) : v(1) {} };
+Src::operator Box() const { return Box(1, 2); }
+int run() { Src s; Box b = s; return b.v == 2 ? 42 : 50 + b.v; }
+}
+
+// #1103
+namespace n1103_a {
+struct Val { int v; Val(int x) : v(x) {} };
+int copies = 0, moves = 0;
+struct BI { BI& operator=(const Val& x) { ++copies; return *this; } BI& operator=(Val&& x) { ++moves; return *this; } BI& operator*() { return *this; } BI& operator++() { return *this; } BI operator++(int) { return *this; } };
+void f(BI it) { Val x(3); *it = x; ++it; *it++ = x; *it = Val(4); const Val c(4); *it = c; *it = static_cast<Val&&>(x); }
+template<class I> void g(I it) { Val x(3); *it = x; ++it; *it++ = x; *it = Val(4); }
+int run() { f(BI{}); if (copies != 3) return 50; if (moves != 2) return 51; g(BI{}); if (copies != 5) return 52; if (moves != 3) return 53; return 42; }
+}
+
+int main() {
+    if (n1254_a::run() != 42) return 50;
+    if (n1410_a::run() != 42) return 51;
+    if (n1410_b::run() != 42) return 52;
+    if (n1277_a::run() != 42) return 53;
+    if (n1277_b::run() != 42) return 54;
+    if (n833_a::run() != 42) return 55;
+    if (n833_b::run() != 42) return 56;
+    if (n1078_c::run() != 42) return 57;
+    if (n1510_a::run() != 42) return 58;
+    if (n1510_b::run() != 42) return 59;
+    if (n1510_c::run() != 42) return 60;
+    if (n1103_a::run() != 42) return 61;
+    return 42;
+}

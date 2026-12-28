@@ -1,0 +1,5 @@
+// #1078: `T(U&&)` does not convert an lvalue.
+struct U {};
+struct T { int v; T(U&&) : v(1) {} };
+int g(T t) { return t.v; }
+int main() { U u; return g(u); }

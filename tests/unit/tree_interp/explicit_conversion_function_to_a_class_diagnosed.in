@@ -1,0 +1,11 @@
+// #1220: an explicit conversion function to a class is no candidate where an object is copied.
+struct W { int v; };
+struct S { int x = 42; explicit operator W() const { return W{x}; } };
+int f(W w) { return w.v; }
+int g(const W& w) { return w.v; }
+W h() { S s; return s; }
+int main() {
+    S s;
+    W r = s;
+    return r.v + f(s) + g(s) + h().v;
+}

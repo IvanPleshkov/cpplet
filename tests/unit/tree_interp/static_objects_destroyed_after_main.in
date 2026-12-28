@@ -1,0 +1,21 @@
+// #1994: objects with static storage duration are destroyed after `main` in the reverse order of
+// their construction: namespace scope, array, local ones, and
+// what `std::atexit` was given between them.
+#include <cstdio>
+#include <cstdlib>
+struct G {
+    const char* n;
+    G(const char* s) : n(s) { std::printf("+%s ", s); }
+    ~G() { std::printf("-%s ", n); }
+};
+G g("g");
+G arr[2] = {{"a0"}, {"a1"}};
+G& local() { static G l("l"); return l; }
+void at() { std::printf("at "); }
+int main() {
+    local();
+    std::atexit(at);
+    static G m("m");
+    std::printf("main ");
+    return 42;
+}

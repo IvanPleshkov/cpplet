@@ -1,0 +1,126 @@
+// Initializations of issues that later work cured: an omitted element with a default initializer or a
+// constructor, a constructor template as the default constructor, a braced argument beside a copy
+// constructor, an aggregate copied, moved or captured by member, a braced default initializer.
+#include <string>
+#include <type_traits>
+#include <vector>
+
+// #2431
+namespace n2431_0 {
+int calls = 0;
+int f() { ++calls; return 3; }
+struct A { int x; int y = f(); };
+int run() {
+    A a{1};
+    if (a.y != 3) return 50;
+    if (calls != 1) return 51;
+    return 42;
+}
+}
+
+// #2431
+namespace n2431_1 {
+struct T {
+    T* self; int v;
+    explicit T(int x) : self(this), v(x) {}
+    T(const T& o) : self(this), v(o.v) {}
+    ~T() {}
+};
+T mk(int k) { return T(k); }
+struct W { int x; T t = mk(5); };
+int run() {
+    W a{1};
+    if (a.t.self != &a.t) return 50;
+    return 42;
+}
+}
+
+// #2246
+namespace n2246_b {
+struct B { int x = 1; template<class... A> B(A...) : x(3 + (int)sizeof...(A)) {} };
+struct M { B b; int k; }; struct M2 { B b; int k; M2() : k(0) {} }; struct D : B { int q; }; struct D2 : B { D2() {} };
+B f() { return {}; }
+int run() { M m; if (m.b.x != 3) return 50; M2 m2; if (m2.b.x != 3) return 51; D d; if (d.x != 3) return 52; D2 d2; if (d2.x != 3) return 53; if (f().x != 3) return 54;
+ B arr[2] = {}; if (arr[0].x != 3 || arr[1].x != 3) return 55; M z{}; if (z.b.x != 3) return 56; M y = {B(1), 2}; if (y.b.x != 4) return 57; B a3[2]; if (a3[1].x != 3) return 58; B* p = new B[2]; int r = p[1].x; delete[] p; if (r != 3) return 59; return 42; }
+}
+
+// #2246
+namespace n2246_e {
+struct B2 { int x = 1; template<class... A, class = std::enable_if_t<(sizeof...(A) > 1)>> B2(A...) : x(5) {} B2(int) : x(7) {} };
+struct E { int x = 1; template<class T = int> E(T t = 4) : x(t) {} };
+int run() { B2 b2(3); if (b2.x != 7) return 50; B2 b3(3, 4); if (b3.x != 5) return 51; E* e = new E; int k = e->x; delete e; if (k != 4) return 52; E e2; if (e2.x != 4) return 53; E e3{}; if (e3.x != 4) return 54; E* e4 = new E(); k = e4->x; delete e4; if (k != 4) return 55; return 42; }
+}
+
+// #3302
+namespace n3302_0 {
+struct Pt { int x, y; };
+struct S { int k; S(Pt p) : k(p.x + p.y) {} S(const S&) = default; };
+struct M { int k; M(Pt p) : k(p.x + p.y) {} M(M&&) = default; };
+struct D { int k; D(Pt p, int z = 0) : k(p.x + p.y + z) {} D(const D& o) : k(o.k) {} };
+int run() {
+    S a({1, 2});
+    if (a.k != 3) return 50;
+    M b({1, 2});
+    if (b.k != 3) return 51;
+    D c({1, 2});
+    if (c.k != 3) return 52;
+    S* p = new S({1, 2});
+    int k = p->k;
+    delete p;
+    if (k != 3) return 53;
+    S e{{1, 2}};
+    if (e.k != 3) return 54;
+    return 42;
+}
+}
+
+// #1160
+namespace n1160_a {
+struct I { int v; I(int x) : v(x) {} I(const I& o) : v(o.v) {} ~I() {} };
+struct W { I a[2]; ~W(){} }; int run() { W w{{I(3),I(4)}}; W c = w; return c.a[0].v + c.a[1].v == 7 ? 42 : 50; }
+}
+
+// #1160
+namespace n1160_b {
+struct A { std::string s; int n; }; struct B { std::string s; int n; ~B() {} };
+int run() { A a{"x", 1}; B b{"yy", 2}; A c = a; B d = b; return c.s == "x" && d.s == "yy" && d.n == 2 ? 42 : 50; }
+}
+
+// #1556
+namespace n1556_0 {
+int g_move = 0;
+struct U { int v; U(int x = 0) : v(x) {} U(const U& o) : v(o.v) {}
+  U& operator=(const U& o) { v = o.v; return *this; }
+  U& operator=(U&& o) { v = o.v; o.v = -1; ++g_move; return *this; } ~U() {} };
+struct M { U u; int k; };
+int run() { M m2{U(2), 2}; m2 = {U(5), 5};
+  if (m2.u.v != 5) return 50; if (g_move != 1) return 51; return 42; }
+}
+
+// #1345
+namespace n1345_a {
+template <class T> int f() { struct A { int a; int b; }; A l{1, 2}; auto g = [l] { return l.a + l.b; }; return g(); }
+template <class T> int h() { struct N { int a; int b; }; struct A { N n; int c[2]; }; A l{{1, 2}, {3, 4}}; auto g = [&l] { return l.n.a + l.n.b + l.c[0] + l.c[1]; }; return g(); }
+int run() { if (f<int>() != 3) return 50; if (h<int>() != 10) return 51; return 42; }
+}
+
+// #1267
+namespace n1267_a {
+struct U { int a = 1; U() {} U(int x) : a(x) {} }; struct P { U m_ = U{7}; U n_ = U{}; std::vector<int> v_ = std::vector<int>{1, 2}; };
+struct R { U u; }; struct Q { R p_ = R{U{7}}; };
+int run() { P p; if (p.m_.a != 7) return 50; if (p.n_.a != 1) return 51; if (p.v_.size() != 2 || p.v_[1] != 2) return 52; Q q; if (q.p_.u.a != 7) return 53; return 42; }
+}
+
+int main() {
+    if (n2431_0::run() != 42) return 50;
+    if (n2431_1::run() != 42) return 51;
+    if (n2246_b::run() != 42) return 52;
+    if (n2246_e::run() != 42) return 53;
+    if (n3302_0::run() != 42) return 54;
+    if (n1160_a::run() != 42) return 55;
+    if (n1160_b::run() != 42) return 56;
+    if (n1556_0::run() != 42) return 57;
+    if (n1345_a::run() != 42) return 58;
+    if (n1267_a::run() != 42) return 59;
+    return 42;
+}

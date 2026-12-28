@@ -1,0 +1,4 @@
+<unknown>:6:14: error: no viable conversion from 'S' to 'W' in copy-initialization: no converting constructor of 'W' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:9:5: error: no viable conversion from 'S' to 'W' in copy-initialization: no converting constructor of 'W' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:10:20: error: no viable conversion from 'S' to 'W' in copy-initialization: no converting constructor of 'W' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:10:27: error: no viable conversion from 'S' to 'W' in copy-initialization: no converting constructor of 'W' accepts it, and no conversion function takes it ([over.match.copy])

@@ -1,0 +1,17 @@
+// #1069 (an explicit constructor template), #1254 (a const object and a conversion function that is
+// not const), #1977 (a constructor and a conversion function that are equally good).
+struct A { int v; template <class T> explicit A(T t) : v(t) {} };
+int f(A a) { return a.v; }
+struct Num { operator int() { return 42; } };
+struct Q;
+struct P { int v; operator Q() const; };
+struct Q { int k; Q(int x) : k(x) {} Q(const P& p) : k(p.v) {} };
+P::operator Q() const { return Q(v + 100); }
+int main() {
+    A a = 42;
+    const Num n;
+    int x = n;
+    P p{1};
+    Q q = p;
+    return a.v + f(42) + x + q.k;
+}
