@@ -7190,7 +7190,8 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             // which under `--program` hijacks other TUs' uses of the
             // same specialization (#1018 mechanism 2).
             // So: reuse the existing declaration instead of adding one.
-            if (g_template_wrapped_depth == 0 && current) {
+            // An alias in a class template may be a template; a typedef is none.
+            if ((g_template_wrapped_depth == 0 || node.kind == NodeKind::TypedefDecl) && current) {
                 const Node* target = alias_target_of(node);
                 const auto* hit = target ? current->find_direct(nm) : nullptr;
                 if (hit) {
@@ -7206,10 +7207,21 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                         const Node* prev_target =
                             prev->ast_node ? alias_target_of(*prev->ast_node)
                                            : nullptr;
-                        // Only an alias can be redeclared this way; a
-                        // class/enum of the same name is a different
-                        // (ill-formed) shape — leave today's behaviour
-                        // so a later validate pass can diagnose it.
+                        // `typedef enum E { a } E;`, `typedef struct S S;`
+                        // (#2780): the class or enumeration keeps its name.
+                        // Any other target makes the name mean two types
+                        // (ill-formed) — a later validate pass reports it.
+                        if (!prev_target && target->kind == NodeKind::NameRef && target->text == nm
+                            && !target->is_global_qualified) {
+                            if (scope_pred::is_class(current)) {
+                                // The body of a class is searched by name as well: an empty declaration.
+                                Node& mut = const_cast<Node&>(node);
+                                mut.kind = NodeKind::TokenPunct;
+                                mut.punct_id = PunctuatorId::Semicolon;
+                                mut.children.clear();
+                            } else st.note_tu_declares(current, nm, &node);
+                            return;
+                        }
                         if (!prev_target) break;
                         // D7 — the ONE predicate, shared with
                         // merge_program's cross-TU Opaque dedup.

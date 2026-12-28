@@ -1,0 +1,31 @@
+// A typedef that gives a class or an enumeration its own name again declares nothing new
+// ([dcl.typedef]/3, #2780), also in the declaration that defines it.
+struct S { int v; }; typedef struct S S;
+typedef enum mo { a, b } mo;
+typedef struct T { int x; struct T* next; } T;
+typedef struct U { int k; } *UP, U;
+typedef enum mo mo;
+enum k { z = 5 }; typedef enum k k;
+typedef enum class ec { v = 3 } ec;
+typedef union un { int i; char c; } un;
+namespace n { typedef struct T { char c; } T; int size(T) { return sizeof(T); } }
+template <class T> struct Box { typedef struct Item { T q = 3; } Item; typedef enum Kind { x, y = 7 } Kind; Item i; Kind k = y; };
+int pick(mo m) { return m == b ? 1 : 0; }
+int pick(ec) { return 2; }
+template<class X> int size(X) { return sizeof(X); }
+int main() {
+    mo m = b; enum mo m2 = a;
+    if (pick(m) != 1 || pick(m2) != 0 || pick(ec::v) != 2) return 50;
+    T t{4, nullptr}; struct T t2{5, &t};
+    if (t2.next->x != 4) return 51;
+    U u{6}; UP p = &u;
+    if (p->k != 6) return 52;
+    if (n::size(n::T{}) != 1 || size(n::T{}) != 1 || size(t) == 1) return 53;
+    k kk = z; ec e = ec::v; un w; w.i = 65; S s{7};
+    if (kk != 5 || static_cast<int>(e) != 3 || w.c != 'A' || s.v != 7) return 54;
+    Box<int> box; Box<int>::Item item; Box<int>::Kind kind = Box<int>::x;
+    if (box.i.q + item.q != 6 || box.k != 7 || kind != 0) return 57;
+    typedef enum inner { i0, i1 } inner;
+    inner in = i1; { typedef struct inner { int q; } inner; inner j{8}; if (j.q != 8) return 55; }
+    return in == i1 ? 42 : 56;
+}
