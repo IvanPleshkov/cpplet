@@ -2104,8 +2104,12 @@ int Compiler::run_pipeline(Stage stop) {
         bool made_objects = false;
         STEP("fold_variable_ids_over_calls",
              made_objects = semantics::fold_variable_ids_over_calls(*root, registry, st));
-        if (made_objects)
+        if (made_objects) {
+            // `const auto& n = std::tuple_size_v<decltype(t)>;`: the class that the initializer names.
+            STEP("instantiate_all#objects", instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_));
+            STEP("mark_dependent_names#objects", mark_dependent_names_with_instances(st, *root, registry));
             STEP("resolve_overloads#objects", resolve_overloads(st, registry, diagnostics_, *root));
+        }
     }
     STEP("fold_intrinsics#final", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_, /*final_pass=*/true));
     // #876 — a SECOND `if constexpr` fold, here at the last possible

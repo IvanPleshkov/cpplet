@@ -1,0 +1,37 @@
+// `take(size_v<decltype(t)>)` with a `const int&` parameter needs the variable itself, not its value. The class
+// that its initializer names, `size_of<Tup<int, double>>`, was made by nobody when the type of `t` is known
+// late, from a deduced return type: the variable was 0. `std::cout << std::tuple_size_v<decltype(t)>` is this.
+template <class T, T v> struct Constant { static constexpr T value = v; };
+template <class... T> struct Tup {};
+template <class T> struct size_of;
+template <class T> struct size_of<const T> : size_of<T> {};
+template <class... T> struct size_of<Tup<T...>> : Constant<int, sizeof...(T)> {};
+template <class T> inline constexpr int size_v = size_of<T>::value;
+template <class T> constexpr int twice_v = 2 * size_of<T>::value;
+
+template <class... T> constexpr Tup<T...> make(T...) { return {}; }
+template <class T> auto pass(const T& t) { return t; }
+int take(const int& r) { return r; }
+struct Out {
+    int last = -1;
+    Out& operator<<(const int& n) { last = n; return *this; }
+};
+
+int main() {
+    auto t = pass(make(1, 2.5));
+    if (take(size_v<decltype(t)>) != 2) return 50;
+    Tup<int, char, long> three;
+    auto u = pass(three);
+    const int& r = twice_v<decltype(u)>;
+    if (r != 6) return 51;
+    auto v = pass(Tup<int>{});
+    const int* p = &size_v<decltype(v)>;
+    if (*p != 1) return 52;
+    Out o;
+    auto w = pass(make(1, 2, 3, 4));
+    o << size_v<decltype(w)>;
+    if (o.last != 4) return 53;
+    auto generic = [](auto x) { auto y = pass(x); return take(size_v<decltype(y)>); };
+    if (generic(make(1, 2, 3, 4, 5)) != 5) return 54;
+    return 42;
+}
