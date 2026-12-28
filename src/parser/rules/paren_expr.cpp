@@ -159,4 +159,19 @@ public:
 
 }  // namespace
 
+bool is_body_of_unfolded_lambda(const Node& p, std::size_t i) {
+    const Node* const body = peek(p, i);
+    if (!body || body->kind != NodeKind::Block) return false;
+    if (is_lambda_declarator_paren(p, i)) return true;   // `[&] { … }`
+    // Back over `mutable`, `noexcept(…)`, `-> T` to the parameters.
+    for (long back = -1; back > -24; --back) {
+        const Node* const x = peek(p, i, back);
+        if (!x || x->kind == NodeKind::Block || x->kind == NodeKind::ExprStmt
+            || is_punct(x, PunctuatorId::Semicolon)) return false;
+        if ((x->kind == NodeKind::ParenGroup || x->kind == NodeKind::ParamList)
+            && is_lambda_declarator_paren(p, index_alive_offset(p, i, back))) return true;
+    }
+    return false;
+}
+
 RulePtr make_paren_expr_rule() { return std::make_unique<ParenExprRule>(); }

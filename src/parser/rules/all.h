@@ -190,6 +190,10 @@ bool cast_named_primary_defers_to_pending_call(const Node& p, std::size_t i);
 bool cast_named_primary_group_in_cast_position(const Node& p,
                                                std::size_t i);
 
+// paren_expr.cpp — is the block at `i` the body of a lambda still to be folded
+// (`[&]<std::size_t... I>(seq<I...>) { … }(s);`, while `std::size_t ... I` is no parameter yet)?
+bool is_body_of_unfolded_lambda(const Node& p, std::size_t i);
+
 // Cross-rule query, cast_unary_ambig.cpp -> paren_expr.cpp (#1472).
 // True when the ParenGroup at `p.children[i]` is a `( Name )` cast
 // prefix followed by a PREFIX OPERATOR and its operand — `(T)-1`,

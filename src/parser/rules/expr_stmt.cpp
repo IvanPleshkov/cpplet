@@ -105,6 +105,9 @@ public:
             if (declared && declared->kind == NodeKind::NameRef
                 && is_punct(peek(p, i, -2), PunctuatorId::Comma)) return {};
         }
+        // Nor the arguments of a call of the lambda whose body is in front of them.
+        if (e->kind == NodeKind::ParenExpr && is_body_of_unfolded_lambda(p, index_alive_offset(p, i, -1)))
+            return {};
         // Nor the last operand of a comma list one of whose items still
         // waits for its braces: `f(1), W{2}, h(3);` — brace-construct-expr
         // folds `W{2}` once the items before it are expressions, and

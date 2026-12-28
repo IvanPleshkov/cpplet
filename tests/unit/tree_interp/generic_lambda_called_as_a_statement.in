@@ -1,0 +1,38 @@
+// The statement `[&]<std::size_t... I>(…) { … }(args);`: the arguments are no statement of their own.
+namespace std {
+using size_t = decltype(sizeof(0));
+template <class T, T... I> struct integer_sequence {};
+template <size_t... I> using index_sequence = integer_sequence<size_t, I...>;
+}  // namespace std
+template <class... Ts> int sizes() {
+    int n = 0;
+    [&]<std::size_t... I>(std::index_sequence<I...>) {
+        ((n += static_cast<int>(I) + 1), ...);
+    }(std::index_sequence<0, 1, 2>{});
+    n *= 10;
+    [&]<class... U>(U... u) { ((n += u), ...); }(1, static_cast<int>(sizeof...(Ts)));
+    return n;
+}
+int main() {
+    int n = 0;
+    [&](int k) { n += k; }(3);
+    if (n != 3) return 50;
+    [&]<int I>(int k) { n += k * I; }.template operator()<2>(4);
+    if (n != 11) return 51;
+    [&]<class T>(T k) { n += k; }(4);
+    if (n != 15) return 52;
+    [&]<std::size_t... I>(std::index_sequence<I...>) { n += sizeof...(I); }(std::index_sequence<7, 8>{});
+    if (n != 17) return 53;
+    [&n]<int... I>(int) noexcept -> void { n += 1; }(0);
+    if (n != 18) return 54;
+    [&] { n = 1; }(), n += 5;
+    if (n != 6) return 55;
+    int (*f)(int) = [](int k) { return k + 1; };
+    (n);
+    (n = f(n));
+    if (n != 7) return 56;
+    for (int i = 0; i < 2; ++i) [&]<class T>(T k) { n += k; }(i);
+    if (n != 8) return 57;
+    if (sizes<char, int>() != 63) return 58;
+    return 42;
+}
