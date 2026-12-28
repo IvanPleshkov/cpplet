@@ -1,10 +1,10 @@
 // C-5 round 2 (docs/design/consolidation/instance-aliases.md §4) — TWO
-// alias chains that each exhaust `canonical::peel_alias_target`'s 4-hop
-// budget must still be TWO types.  The first cut of this step spelled
-// ONE shared marker, so `Box<P5>` and `Box<Q5>` were filed under one key
+// alias chains that each exhaust the bound of `canonical::peel_alias_target`
+// (16 hops since #2794) must still be TWO types.  The first cut of this step spelled
+// ONE shared marker, so `Box<P18>` and `Box<Q18>` were filed under one key
 // and became one IR class — the silent-wrong-body shape #1176/#1186 had
 // just closed.  The marker is per alias DECLARATION now
-// (`<alias-depth-exceeded:P5@3:63>`), so HEAD's key separation is kept
+// (`<alias-depth-exceeded:P18@…>`), so HEAD's key separation is kept
 // while the cut stays unmatchable by any real spelling and loud under
 // CPPLET_DBG_KEYS=1.  Runs identically on HEAD and on the patch.
 struct Cell {
@@ -15,8 +15,12 @@ struct Dell {
     long a, b, c;
 };
 
-using P1 = Cell; using P2 = P1; using P3 = P2; using P4 = P3; using P5 = P4;
-using Q1 = Dell; using Q2 = Q1; using Q3 = Q2; using Q4 = Q3; using Q5 = Q4;
+using P1 = Cell; using P2 = P1; using P3 = P2; using P4 = P3; using P5 = P4; using P6 = P5;
+using P7 = P6; using P8 = P7; using P9 = P8; using P10 = P9; using P11 = P10; using P12 = P11;
+using P13 = P12; using P14 = P13; using P15 = P14; using P16 = P15; using P17 = P16; using P18 = P17;
+using Q1 = Dell; using Q2 = Q1; using Q3 = Q2; using Q4 = Q3; using Q5 = Q4; using Q6 = Q5;
+using Q7 = Q6; using Q8 = Q7; using Q9 = Q8; using Q10 = Q9; using Q11 = Q10; using Q12 = Q11;
+using Q13 = Q12; using Q14 = Q13; using Q15 = Q14; using Q16 = Q15; using Q17 = Q16; using Q18 = Q17;
 
 template <class T>
 struct Box {
@@ -24,9 +28,9 @@ struct Box {
 };
 
 int main() {
-    Box<P5> a;
+    Box<P18> a;
     a.v.x = 7;
-    Box<Q5> b;
+    Box<Q18> b;
     b.v.a = 9;
     if (a.v.x != 7) return 50;   // 50: the Cell chain kept its own type
     if (b.v.a != 9) return 51;   // 51: the Dell chain kept its own type

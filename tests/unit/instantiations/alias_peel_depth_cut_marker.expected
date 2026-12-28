@@ -23,6 +23,42 @@
   (UsingAliasDecl
     (NameRef P5 -> P5@19:1)
     (NameRef P4 -> P4@18:1))
+  (UsingAliasDecl
+    (NameRef P6 -> P6@20:1)
+    (NameRef P5 -> P5@19:1))
+  (UsingAliasDecl
+    (NameRef P7 -> P7@21:1)
+    (NameRef P6 -> P6@20:1))
+  (UsingAliasDecl
+    (NameRef P8 -> P8@22:1)
+    (NameRef P7 -> P7@21:1))
+  (UsingAliasDecl
+    (NameRef P9 -> P9@23:1)
+    (NameRef P8 -> P8@22:1))
+  (UsingAliasDecl
+    (NameRef P10 -> P10@24:1)
+    (NameRef P9 -> P9@23:1))
+  (UsingAliasDecl
+    (NameRef P11 -> P11@25:1)
+    (NameRef P10 -> P10@24:1))
+  (UsingAliasDecl
+    (NameRef P12 -> P12@26:1)
+    (NameRef P11 -> P11@25:1))
+  (UsingAliasDecl
+    (NameRef P13 -> P13@27:1)
+    (NameRef P12 -> P12@26:1))
+  (UsingAliasDecl
+    (NameRef P14 -> P14@28:1)
+    (NameRef P13 -> P13@27:1))
+  (UsingAliasDecl
+    (NameRef P15 -> P15@29:1)
+    (NameRef P14 -> P14@28:1))
+  (UsingAliasDecl
+    (NameRef P16 -> P16@30:1)
+    (NameRef P15 -> P15@29:1))
+  (UsingAliasDecl
+    (NameRef P17 -> P17@31:1)
+    (NameRef P16 -> P16@30:1))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam class
@@ -40,15 +76,15 @@
     (Block
       (VarDecl
         (TemplateId
-          (NameRef Box -> Box@22:1)
+          (NameRef Box -> Box@35:1)
           (TemplateArgList
-            (NameRef P5 -> P5@19:1)))
+            (NameRef P17 -> P17@31:1)))
         (NameRef b))
       (ExprStmt
         (BinaryOp =
           (MemberAccess .
             (MemberAccess .
-              (NameRef b -> b@27:5)
+              (NameRef b -> b@40:5)
               (NameRef v))
             (NameRef x))
           (IntegerLit 42)))
@@ -56,7 +92,7 @@
         (BinaryOp !=
           (MemberAccess .
             (MemberAccess .
-              (NameRef b -> b@27:5)
+              (NameRef b -> b@40:5)
               (NameRef v))
             (NameRef x))
           (IntegerLit 42))
@@ -65,11 +101,11 @@
       (ReturnStmt
         (IntegerLit 42)))))
 
-== Instance: Box<<alias-depth-exceeded:P5@19:1>> ==
+== Instance: Box<<alias-depth-exceeded:P17@31:1>> ==
 (ClassDecl struct
-  (NameRef Box<<alias-depth-exceeded:P5@19:1>>)
+  (NameRef Box<<alias-depth-exceeded:P17@31:1>>)
   (ClassBody struct
     (VarDecl
-      (NameRef P5 -> P5@19:1)
+      (NameRef P17 -> P17@31:1)
       (NameRef v))))
 

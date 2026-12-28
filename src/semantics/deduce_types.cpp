@@ -272,7 +272,7 @@ const Node* unwrap_alias_step(const Node* n) {
 }
 
 const Node* unwrap_alias(const Node* n) {
-    for (int i = 0; i < 8 && n; ++i) {
+    for (int i = 0; i < 16 && n; ++i) {
         const Node* next = unwrap_alias_step(n);
         if (next == n) return n;
         n = next;

@@ -1,8 +1,8 @@
 // C-5 (docs/design/consolidation/instance-aliases.md §4) — the alias
-// peel's 4-hop budget (`canonical::peel_alias_target`) is REACHED here:
-// `P5 -> P4 -> P3 -> P2 -> P1` spends every hop before the chain lands
+// peel's bound (`canonical::peel_alias_target`, 16 hops since #2794) is REACHED here:
+// `P17 -> P16 -> ... -> P1` spends every hop before the chain lands
 // on `Cell`. The cut used to be SILENT — it returned "not an alias" and
-// the caller spelled the literal name, filing `Box<P5>`, a key in the
+// the caller spelled the literal name, filing `Box<P17>`, a key in the
 // primary's alias vocabulary that no other spelling of the same type can
 // hit. It now spells `<alias-depth-exceeded>`, a marker no registered
 // key can match, and prints one `[alias-depth]` line per cut under
@@ -16,7 +16,20 @@ using P1 = P0;
 using P2 = P1;
 using P3 = P2;
 using P4 = P3;
-using P5 = P4;   // 5 hops from the alias to the class — one over budget
+using P5 = P4;
+using P6 = P5;
+using P7 = P6;
+using P8 = P7;
+using P9 = P8;
+using P10 = P9;
+using P11 = P10;
+using P12 = P11;
+using P13 = P12;
+using P14 = P13;
+using P15 = P14;
+using P16 = P15;
+using P17 = P16;
+// 17 hops from the last alias to the class: one over the bound
 
 template <class T>
 struct Box {
@@ -24,7 +37,7 @@ struct Box {
 };
 
 int main() {
-    Box<P5> b;
+    Box<P17> b;
     b.v.x = 42;
     if (b.v.x != 42) return 50;   // 50: the cut must not change behaviour
     return 42;                    // 42: ran to the end

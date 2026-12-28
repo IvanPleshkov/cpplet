@@ -1,0 +1,42 @@
+// #2794: `A5` over four other aliases of `long` is `long`, for deduction, for the key of an instance and
+// for a partial specialization, up to sixteen of them. Deduction stopped at four, and `g(a, 1L)` took `g(...)`.
+#include <type_traits>
+struct C { int v = 1; };
+template <class T, class U> struct same { static constexpr bool v = false; };
+template <class T> struct same<T, T> { static constexpr bool v = true; };
+template <class T> struct Box { T t{}; static int count; };
+template <class T> int Box<T>::count = 0;
+template <class T> int g(T, T) { return 1; }
+int g(...) { return 0; }
+template <class T> int p(T*) { return 1; }
+template <class T> int p(T) { return 0; }
+namespace n {
+using L1 = long; typedef L1 L2; using L3 = L2; typedef L3 L4; using L5 = L4; using L6 = L5; using L7 = L6;
+using L8 = L7; using L9 = L8; using L10 = L9; using L11 = L10; using L12 = L11; using L13 = L12;
+}
+using C1 = C; using C2 = C1; using C3 = C2; using C4 = C3; using C5 = C4; using C6 = C5; using C7 = C6;
+using C8 = C7; using C9 = C8; using C10 = C9; using C11 = C10;
+using P1 = int*; using P2 = P1; using P3 = P2; using P4 = P3; using P5 = P4; using P6 = P5; using P7 = P6;
+using P8 = P7; using P9 = P8; using P10 = P9;
+template <class T> struct W { using a = T; using b = a; using c = b; using d = c; using e = d; using f = e; };
+int main() {
+    n::L5 a = 1;
+    if (g(a, 1L) != 1) return 50;
+    n::L13 b = 1;
+    if (g(1L, b) != 1 || g(a, b) != 1) return 51;
+    C11 c; C d;
+    if (g(c, d) != 1) return 52;
+    if (!same<n::L13, long>::v || !same<C, C11>::v || !same<P10, int*>::v) return 53;
+    Box<C11> x; Box<C>& y = x;
+    y.t.v = 5;
+    if (x.t.v != 5) return 54;
+    Box<n::L6>::count = 3;
+    if (Box<long>::count != 3 || Box<n::L13>::count != 3) return 55;
+    P10 q = nullptr;
+    if (p(q) != 1) return 56;
+    static_assert(std::is_same_v<Box<P10>, Box<int*>> && std::is_same_v<n::L13, long>);
+    static_assert(std::is_same_v<Box<W<long>::f>, Box<long>>);
+    W<C5>::f w;
+    if (g(w, d) != 1 || w.v != 1) return 57;
+    return 42;
+}

@@ -215,7 +215,8 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   so C-1b/C-2 widen it (bases; a dependent base's members). Function/
   block-scope aliases were EXCLUDED here because their pin survives the
   boundary (C-2); the alias→alias chase in `try_reduce_qname_member`
-  caps at 4 hops silently (C-5 makes it loud).
+  caps at 4 hops silently (C-5 makes it loud; #2794 raised the
+  cap of plain aliases to 16).
 * **C-1b — dependent nested types and members.** A class / enum /
   enumerator declared inside a template's scope chain is dependent; a
   member (static data member, member function used as a value) whose
@@ -452,8 +453,8 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   exceeded:P5@19:1>`; round 1's one shared marker keyed every over-budget
   chain onto ONE instance — the review caught it with two 5-hop chains;
   not a refusal: the type is renderable, only the hop budget declined,
-  and a refusal would trap legal code HEAD runs); the 4-hop cut pinned by
-  a golden and a two-chain test, the depth-8 one loud but unreached —
+  and a refusal would trap legal code HEAD runs); the cut (4 hops then, 16
+  for plain aliases since #2794) pinned by a golden and a two-chain test, the depth-8 one loud but unreached —
   recursion over tests/std/ranges peaks at 3. D7 done: one `alias_decls_equivalent`;
   the textual Opaque key did no work the structural check was not
   redoing; a same-name / different-type alias across TUs is diagnosed by

@@ -508,7 +508,7 @@ const Declaration* pinned_decl(const Node& n) {
 // every aliased iterator in std/ and the detection-idiom spec matched
 // raw pointers vacuously.
 const Node* peel_binding_aliases(const Node* n) {
-    for (int i = 0; n && i < 8; ++i) {
+    for (int i = 0; n && i < 16; ++i) {
         const Declaration* d = pinned_decl(*n);
         if (!d || !d->ast_node) return n;
         const Node& ad = *d->ast_node;

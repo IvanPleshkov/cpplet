@@ -1079,7 +1079,10 @@ const Node* instance_member_alias_target(const Node& qn) {
 }  // namespace
 
 const Node* peel_alias_target(const Node& head, bool* depth_exceeded) {
-    int peel = 0;
+    // `plain`: hops from an alias to what it is written as. A chain of
+    // them ends, so its bound is that of the other readers of types
+    // (#2794); `peel` counts the hops to members of instances.
+    int peel = 0, plain = 0;
     const Node* cur = &head;
     while (cur
            && (cur->kind == NodeKind::NameRef
@@ -1164,10 +1167,9 @@ const Node* peel_alias_target(const Node& head, bool* depth_exceeded) {
         // hop's own target is in hand, so it fires only when the chain
         // really is still an alias with somewhere to go; a chain that
         // ends on a class name or an unbound parameter returns the same
-        // nullptr it always did, with the flag untouched. The budget is
-        // unchanged (hops 0..3 proceed, the 5th is refused).
-        if (peel >= 4) {
-            note_alias_depth_cut("peel_alias_target (4 hops)",
+        // nullptr it always did, with the flag untouched.
+        if (peel >= 4 || plain >= 16) {
+            note_alias_depth_cut("peel_alias_target",
                                  cut_name_of(*cur));
             if (depth_exceeded) *depth_exceeded = true;
             return nullptr;
@@ -1183,7 +1185,7 @@ const Node* peel_alias_target(const Node& head, bool* depth_exceeded) {
             const Node* member = instance_member_alias_target(*tgt);
             if (!member) break;
             if (peel >= 4) {
-                note_alias_depth_cut("peel_alias_target (4 hops)",
+                note_alias_depth_cut("peel_alias_target",
                                      cut_name_of(*tgt));
                 if (depth_exceeded) *depth_exceeded = true;
                 return nullptr;
@@ -1209,7 +1211,7 @@ const Node* peel_alias_target(const Node& head, bool* depth_exceeded) {
             return tgt;
         }
         cur = tgt;
-        ++peel;
+        ++plain;
     }
     return nullptr;
 }

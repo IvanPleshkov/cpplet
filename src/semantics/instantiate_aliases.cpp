@@ -2376,7 +2376,7 @@ NodePtr try_reduce_plain_alias_tid(const Node& a, SymbolTable& st) {
         leaf = &a;
     }
     if (!leaf) return nullptr;
-    // `peel_alias_target` already bounds the chain (4 hops) and
+    // `peel_alias_target` already bounds the chain and
     // refuses a target carrying an unbound template parameter.
     const Node* tgt = canonical::peel_alias_target(*leaf);
     if (!tgt || tgt->kind != NodeKind::TemplateId

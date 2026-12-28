@@ -378,14 +378,14 @@ bool spell(const Node& n, std::string& out, const target::TargetInfo& ti);
 // decision is `Contract::Alias` (the scope-walk preset accepts only
 // a namespace/global-scope alias — cb105).
 // `depth_exceeded`, when non-null, is set to true iff the walk stopped
-// because the 4-hop budget ran out WITH the chain still standing on an
-// alias — the C-5 depth cut. Every other nullptr return ("not an
+// because the budget (16 plain hops, 4 members of instances) ran out
+// WITH the chain still standing on an alias — the C-5 depth cut. Every other nullptr return ("not an
 // alias", "unbound parameter", "no target") leaves it alone.
 const Node* peel_alias_target(const Node& head,
                               bool* depth_exceeded = nullptr);
 
 // C-5 (instance-aliases.md §4) — the two alias-peel budgets used to be
-// SILENT: `peel_alias_target` (4 hops) and instantiate_aliases.cpp's
+// SILENT: `peel_alias_target` and instantiate_aliases.cpp's
 // `try_reduce_alias_template_id_impl` (depth 8) both returned "no
 // reduction", which every caller spells as the literal alias NAME —
 // exactly the decoy-minting spelling the whole C family is about, and
