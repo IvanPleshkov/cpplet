@@ -1,0 +1,35 @@
+// The members of an anonymous union of a block, in a template, a constant expression, a lambda and
+// a switch (#3265).
+
+namespace p0 {
+static union { int ga; float gf; };
+int run() {
+  ga = 5;
+  if (ga != 5) return 50;
+  union { int la; unsigned lu; };
+  la = -1;
+  if (lu != 0xffffffffu) return 51;
+  return 42;
+}
+}
+
+namespace p1 {
+template<class T> T low(T v) { union { T whole; unsigned char bytes[sizeof(T)]; }; whole = v; bytes[0] = 0; return whole; }
+template<class T> struct S { T m(T v) { union { T a = 3; long b; }; T r = a; a = v; return r + a; } };
+constexpr int c() { union { int a = 4; char b; }; a += 1; return a; }
+static_assert(c() == 5);
+struct P { int v; P(int x) : v(x) {} };
+int lam() { auto l = [](int v) { union { int i; unsigned u; }; i = v; return u; }; return l(7); }
+static union { int glob; float gf; };
+int run() {
+  if (low(0x1234) != 0x1200 || low<short>(0x77ff) != 0x7700) return 50; if (S<int>{}.m(4) != 7) return 51; if (S<long>{}.m(5) != 8) return 52;
+  if (lam() != 7) return 53; auto g = [] { return ++glob; }; g(); if (g() != 2) return 54; auto h = [&](auto k) { return glob + k; }; if (h(1) != 3) return 55;
+  switch (glob) { case 2: union { int s; char t; }; s = 3; if (s != 3) return 56; } return 42;
+}
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}

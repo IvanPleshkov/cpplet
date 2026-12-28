@@ -1,0 +1,26 @@
+// A member of an anonymous union whose type is an unnamed class (#2332): its members, its functions
+// and its size are those of a named one.
+#include <cstddef>
+
+namespace p0 {
+struct S6 { union { char x; struct { short p; char q; } s; }; char z; };
+int run() { return sizeof(S6) == 6 ? 42 : 50; }
+}
+
+namespace p1 {
+template<class T> struct V { union { T a; struct { T p = 1; char q; T sum() const { return p + q; } } s; struct { int k[3]; struct { int z; } deep; } t; }; char tail; V() : s{} {} };
+struct S { union { char x; struct { short p; char q; int get() const { return p + q; } } s; union { int u; char c; } w; }; char z; };
+struct R { struct Named { int n = 4; int twice() { return n * 2; } }; union { Named m; int raw; }; R() : m{} {} };
+struct Q { union { long l; struct { union { int in; struct { char lo, hi; } h; }; int after; } s; }; };
+int run() {
+  if (sizeof(S) != 8 || offsetof(S, z) != 4) return 50; S s{}; s.s.p = 3; s.s.q = 4; if (s.s.get() != 7) return 51; s.w.u = 65; if (s.w.c != 'A' || s.x != 'A') return 52;
+  V<int> v; v.s.q = 2; if (v.s.sum() != 3 || v.a != 1) return 53; V<short> h; h.t.deep.z = 9; if (h.t.deep.z != 9 || sizeof(h.t) != 16) return 54;
+  R r; if (r.m.twice() != 8 || r.raw != 4) return 56; Q q; q.s.in = 0x4241; q.s.after = 1; if (q.s.h.hi != 'B' || q.s.after != 1 || sizeof(Q) != 8) return 57; S c = s; if (c.w.u != 65) return 58; return 42;
+}
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    return 42;
+}

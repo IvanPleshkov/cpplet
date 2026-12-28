@@ -1,0 +1,24 @@
+// The members of an anonymous union of a namespace or of a block are names of that scope
+// ([class.union.anon]/1, #3265), each of them the object the union has there.
+template<class T, class U> constexpr bool same = false; template<class T> constexpr bool same<T, T> = true;
+namespace ns { static union { int na; float nf; }; int get() { return na; } struct K { int m() { return ns::na + na; } }; }
+namespace { static union { long ua; char ub[8]; }; }
+static union { int x; long long both = 7; };
+static union { int zero; };
+int f(int v) { static union { int count; char c; }; count += v; return count; }
+int main() {
+  if (both != 7 || x != 7) return 50; both = 1ll << 32; if (x != 0) return 51; if (zero) return 52;
+  ns::na = 4; if (ns::get() != 4 || ns::K{}.m() != 8) return 53; ::ns::na = 5; if (ns::na != 5) return 54;
+  if (sizeof(ns::na) != 4 || sizeof(::ns::nf) != 4 || sizeof(::both) != 8) return 67;
+  ua = 0; ub[0] = 9; if (ua != 9) return 55; ::ua = 3; if (::ua != 3) return 56;
+  f(2); f(3); if (f(1) != 6) return 57;
+  union { int la; unsigned lu; const char* p; };
+  static_assert(same<decltype(la), int>); static_assert(same<decltype((la)), int&>); static_assert(sizeof(lu) == 4);
+  la = -1; if (lu != 0xffffffffu) return 58; int* q = &la; *q = 6; if (lu != 6) return 59;
+  if (static_cast<void*>(&la) != static_cast<void*>(&p)) return 60;
+  { int la = 3; la++; if (la != 4 || lu != 6) return 61; }
+  { union { int la = 8; char d; }; if (la != 8) return 62; la = 1; } if (la != 6) return 63;
+  for (int i = 0; i < 3; ++i) { union { int k = 5; float g; }; k += i; if (k != 5 + i) return 64; }
+  p = "ab"; if (p[1] != 'b') return 65; la += 2; int& r = la; r = 11; if (la != 11) return 66;
+  return 42;
+}

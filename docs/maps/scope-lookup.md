@@ -17,6 +17,7 @@ Files: `src/semantics/scope_builder.cpp` (2256 lines, builder), `lookup.cpp` (71
 
 ## Entry points & flow
 
+- An anonymous union of a block or a namespace is rewritten right behind `mark_dependent_names` by `name_anonymous_unions` (#3265): the union and its object get names (`__anon_union_K`, `__anon_union_object_K`), and every name pinned to one of the members becomes `__anon_union_object_K.member`. `scope_builder` still declares the members as variables of the scope around, which is what lookup needs; after the pass nothing refers to those declarations. The anonymous unions of a class are members and stay.
 - `mark_dependent_names` accepts multiple nondependent alias candidates when `same_canonical_type` proves their targets identical (#2301), including type-only lookup in template arguments. A namespace using-directive alongside a global alias no longer leaves that type name unpinned.
 
 

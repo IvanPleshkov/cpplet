@@ -93,7 +93,13 @@ void Lowerer::collect_classes(const Node& n) {
                 name_p = name_p->children.empty()
                            ? nullptr : name_p->children.back().get();
             }
-            if (!name_p || name_p->kind != NodeKind::NameRef) return;
+            if (!name_p || name_p->kind != NodeKind::NameRef) {
+                // An anonymous union is no class of its own, the classes in it are (#2332).
+                if (ast_helpers::is_anonymous_member(n))
+                    for (const auto& c : n.children.front()->children)
+                        if (c) collect_classes(*c);
+                return;
+            }
             // c6f5 — a superseded pattern closure is a pattern body:
             // like a primary under its TemplateDecl it gets no
             // ir::Class, so no member of it is collected or lowered.
@@ -1731,7 +1737,12 @@ void Lowerer::collect_functions(const Node& n) {
             return;
         case NodeKind::ClassDecl: {
             auto it = class_ast_to_ir_.find(NodeKey{&n});
-            if (it == class_ast_to_ir_.end()) return;
+            if (it == class_ast_to_ir_.end()) {
+                if (ast_helpers::is_anonymous_member(n))   // #2332
+                    for (const auto& c : n.children.front()->children)
+                        if (c && c->kind == NodeKind::ClassDecl) collect_functions(*c);
+                return;
+            }
             Class* cls = it->second;
             const Node* body = find_classbody(n);
             if (!body) return;
