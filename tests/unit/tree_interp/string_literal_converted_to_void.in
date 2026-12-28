@@ -1,0 +1,15 @@
+// `(void)"text"` discards the literal ([expr.static.cast]/6). It was evaluated as a literal of type void, which
+// trapped: "a string literal of type void, whose characters have no object representation".
+#define CHECK(c, text) ((void)((c) || (++failed, 0)), (void)(text))
+int failed = 0;
+constexpr int f() { (void)"x"; return 7; }
+static_assert(f() == 7); static_assert(((void)"x", true)); static_assert((void("x"), f()) == 7);
+template <class T> int g(T t) { static_cast<void>("y"); (void)L"wide"; void(u8"z"); return t; }
+int main() {
+    (void)"a"; void("b"); static_cast<void>("c"); (void)("d"); (void)*"e"; (void)&"f";
+    int k = ((void)"g", 5); if (k != 5) return 50;
+    CHECK(k == 5, "five"); if (failed) return 51; CHECK(k == 6, "six"); if (failed != 1) return 52;
+    if (f() != 7 || g(8) != 8) return 53;
+    k == 5 ? (void)"h" : (void)0;
+    return 42;
+}

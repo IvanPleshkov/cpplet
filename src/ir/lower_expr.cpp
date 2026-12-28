@@ -463,8 +463,9 @@ IrNodePtr Lowerer::discard_void_cast_operand(IrNodePtr& inner,
     const IrNode* given = inner.get();
     IrNodePtr owned = own_discarded_value(std::move(inner), operand);
     if (!owned) return placeholder(cast, "cast: operand didn't lower");
-    // The type of a `new` says what it makes: it is no type of the cast.
-    if (owned.get() != given || to_rvalue_wraps(*owned) || owned->kind == IrKind::New) {
+    // The type of a `new` says what it makes, that of a string literal its characters: no type of the cast.
+    if (owned.get() != given || to_rvalue_wraps(*owned) || owned->kind == IrKind::New
+        || owned->kind == IrKind::StringConst) {
         auto cv = make_node(IrKind::Convert, cast);
         cv->type = void_t;
         cv->children.push_back(std::move(owned));
