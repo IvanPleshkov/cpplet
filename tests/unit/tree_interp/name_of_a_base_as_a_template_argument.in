@@ -1,0 +1,74 @@
+// In a class derived from `Self<int>` the name `Self` is the type `Self<int>` ([temp.local]/1), as a template argument
+// too. It was the name of the template there: `f<Self>()` of two such classes was one function, that of the class seen
+// first, and `Box<Self>` was no type.
+template <class T> struct Self { T t; Self(T x) : t(x) {} Self() : t() {} };
+template <class C> struct Box { static constexpr int v = sizeof(C); C* p; };
+template <class C> constexpr int size = sizeof(C);
+template <class C> int f() { return sizeof(C); }
+template <class C> int built(int r) { C c(r); return sizeof(c.t); }
+template <class C, class D> int two(D) { return sizeof(C) * 10 + sizeof(D); }
+template <class C> int by_pointer(C*) { return sizeof(C); }
+template <class C> int many() { return sizeof(C); }
+template <class C> int many(int) { return sizeof(C) + 1; }
+
+// A template is asked for: the name is that of the template.
+template <template <class> class C> struct Of { static constexpr int v = sizeof(C<short>); };
+template <class C> int either() { return 100 + sizeof(C); }
+template <template <class> class C, int = 0> int either_template() { return 200; }
+
+struct I : Self<int> {
+    int a() { return f<Self>(); }
+    int b() { return Box<Self>::v; }
+    int c() { return size<Self>; }
+    int d() { return built<Self>(3); }
+    int e() { return two<Self>('x'); }
+    int g() { Box<Self> b{}; return by_pointer(b.p); }
+    int h() { return f<Box<Self>*>() == sizeof(void*) && f<const Self&>() == sizeof(int); }
+    int i() { return many<Self>() * 10 + many<Self>(1); }
+    int j() { return f<Self[3]>(); }
+    int out();
+    struct In { int k() { return f<Self>(); } };
+};
+struct C : Self<char> {
+    int a() { return f<Self>(); }
+    int b() { return Box<Self>::v; }
+    int c() { return size<Self>; }
+    int d() { return built<Self>(3); }
+    int e() { return two<Self>('x'); }
+    int g() { Box<Self> b{}; return by_pointer(b.p); }
+    int h() { return f<Box<Self>*>() == sizeof(void*) && f<const Self&>() == 1; }
+    int i() { return many<Self>() * 10 + many<Self>(1); }
+    int j() { return f<Self[3]>(); }
+    int out();
+    struct In { int k() { return f<Self>(); } };
+    int l() { return Of<Self>::v; }
+    int m() { return either<Self>() + either_template<Self>(); }
+};
+int I::out() { return f<Self>() + Box<Self>::v; }
+int C::out() { return f<Self>() + Box<Self>::v; }
+
+// Through a class between, through an alias, and in a template.
+struct Next : C { int a() { return f<Self>(); } };
+using Base = Self<short>;
+struct Aliased : Base { int a() { return f<Self>() + Box<Self>::v; } };
+template <class T> struct Derived : Self<char> { T u; int a() { return f<Self>() * 10 + Box<Self>::v + sizeof(T) - sizeof(u); } };
+
+int main() {
+    I i;
+    C c;
+    if (i.a() != sizeof(int) || c.a() != 1) return 50;
+    if (i.b() != sizeof(int) || c.b() != 1) return 51;
+    if (i.c() != sizeof(int) || c.c() != 1) return 52;
+    if (i.d() != sizeof(int) || c.d() != 1) return 53;
+    if (i.e() != sizeof(int) * 10 + 1 || c.e() != 11) return 54;
+    if (i.g() != sizeof(int) || c.g() != 1) return 55;
+    if (!i.h() || !c.h()) return 56;
+    if (i.i() != sizeof(int) * 11 + 1 || c.i() != 12) return 57;
+    if (i.j() != 3 * sizeof(int) || c.j() != 3) return 58;
+    if (i.out() != 2 * sizeof(int) || c.out() != 2) return 59;
+    if (I::In().k() != sizeof(int) || C::In().k() != 1) return 60;
+    if (c.m() != 301 || c.l() != sizeof(short)) return 61;
+    if (Next().a() != 1 || Aliased().a() != 2 * sizeof(short)) return 62;
+    if (Derived<int>().a() != 11 || Derived<long>().a() != 11) return 63;
+    return 42;
+}

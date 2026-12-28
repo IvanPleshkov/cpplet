@@ -24,6 +24,7 @@
 #include "semantics/intrinsics.h"
 #include "semantics/merge_program.h"
 #include "semantics/lower_lambdas.h"
+#include "semantics/name_inherited_classes.h"
 #include "semantics/overload.h"
 #include "semantics/constraint.h"
 #include "semantics/deduce.h"
@@ -1641,6 +1642,7 @@ int Compiler::run_pipeline(Stage stop) {
         return 1;
     }
     STEP("mark_dependent_names", mark_dependent_names(st, *root));
+    STEP("name_inherited_classes", name_inherited_classes(st, *root));
     STEP("validate_dependent_base_names", validate_dependent_base_names(st, diagnostics_, *root));
     if (diagnostics_.has_errors()) {
         diagnostics_.emit_to(std::cerr);
