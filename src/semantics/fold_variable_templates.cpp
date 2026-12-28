@@ -8951,6 +8951,12 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         }
         if (slot_inlined && written && maps.bound_cuts != slot_cuts)
             n.children[i] = std::move(written);
+        // `const Ref<G>` with `using Ref = T&;` is `G&` ([dcl.ref]/1, #3250).
+        if (Node* const q = n.children[i].get(); q && q->kind == NodeKind::QualifiedType && q->children.size() == 1
+            && q->children[0] && q->children[0]->kind == NodeKind::ReferenceType) {
+            NodePtr reference = std::move(q->children[0]);
+            n.children[i] = std::move(reference);
+        }
         if (slot_inlined && !slot_key.empty() && n.children[i]) {
             if (maps.bound_cuts != slot_cuts
                 || maps.member_copy_fold_cut.size() != slot_copy_cuts) {

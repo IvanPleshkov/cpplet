@@ -1074,6 +1074,12 @@ bool adjust_array_parameter_type(NodePtr& ty, const Declaration& d,
 void drop_cv_over_reference_in(NodePtr& ty, SymbolTable& st,
                                const Scope* scope,
                                const InstanceRegistry* registry) {
+    if (ty && (ty->kind == NodeKind::NameRef || ty->kind == NodeKind::QualifiedName)) {
+        // `using CGR = const GR;` (#3250)
+        if (NodePtr collapsed = collapsed_reference_argument(*ty, st, scope);
+            collapsed && collapsed->kind == NodeKind::ReferenceType) ty = std::move(collapsed);
+        return;
+    }
     if (!ty || ty->kind != NodeKind::QualifiedType) return;
     const Node* inner = ast_helpers::peel_cv(ty.get());
     if (!inner || inner == ty.get()) return;

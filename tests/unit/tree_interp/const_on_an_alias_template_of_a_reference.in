@@ -1,0 +1,55 @@
+// #3250: a cv-qualifier on a name that stands for a reference is ignored ([dcl.ref]/1), for the name of an
+// alias template too. `const Ref<G> x` was read as a `const G`, and `g(x)` took `g(const T&)`.
+#include <type_traits>
+#include <tuple>
+#include <utility>
+struct G { int v = 0; };
+template<class T> using Ref = T&;
+template<class T> using RRef = T&&;
+template<class T> struct alr { using type = T&; };
+template<class T> using alr_t = typename alr<T>::type;
+template<class T> int g(T&) { return 1; }
+template<class T> int g(const T&) { return 2; }
+template<class T> int r(T&) { return 1; }
+template<class T> int r(T&&) { return 3; }
+template<class T> int both(T t) { const Ref<T> x = t; return g(x); }
+struct M { G b; const Ref<G> m; M() : m(b) {} const Ref<G> get() { return b; } };
+template<class T> struct TM { T b; const Ref<T> m; TM() : m(b) {} int k() { return g(m); } };
+const Ref<G> give(const Ref<G> p) { p.v = 9; return p; }
+using RG = const Ref<G>;
+int main() {
+    G b;
+    const Ref<G> x = b;
+    if (g(x) != 1) return 50;
+    volatile Ref<G> w = b;
+    if (g(w) != 1) return 51;
+    const volatile alr_t<G> y = b;
+    if (g(y) != 1) return 52;
+    const alr<G>::type z = b;
+    if (g(z) != 1) return 53;
+    if (both(b) != 1) return 54;
+    M m;
+    if (g(m.m) != 1 || g(m.get()) != 1) return 55;
+    TM<G> t;
+    if (t.k() != 1 || g(t.m) != 1) return 56;
+    if (g(give(b)) != 1 || b.v != 9) return 57;
+    RG q = b;
+    if (g(q) != 1) return 58;
+    Ref<G>&& c = b;
+    if (r(c) != 1) return 59;
+    static_assert(std::is_same_v<decltype(x), G&> && std::is_same_v<const Ref<G>, G&> && std::is_same_v<const std::add_lvalue_reference_t<G>, G&>);
+    const Ref<const G> k = b;
+    if (g(k) != 2) return 60;
+    auto& a = x;
+    if (g(a) != 1) return 61;
+    a.v = 3;
+    if (b.v != 3) return 62;
+    const std::add_lvalue_reference_t<int> i = b.v;
+    i = 7;
+    if (b.v != 7) return 63;
+    const std::tuple_element_t<0, std::tuple<int&>> te = b.v;
+    if (g(te) != 1) return 64;
+    const RRef<G> rr = std::move(b);
+    if (g(rr) != 1) return 65;
+    return 42;
+}
