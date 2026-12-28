@@ -1,0 +1,68 @@
+// An argument of type `void` initializes no parameter, so a requirement with such a call is not satisfied: `one(x.none())`
+// with `void none()`. `void(x.none())` is a cast and valid.
+template<class T> struct traits { using pointer = void; };
+template<class T> struct traits<T*> { using pointer = T*; };
+template<class I> struct It {
+    I i;
+    typename traits<I>::pointer operator->() const { return static_cast<typename traits<I>::pointer>(i); }
+    typename traits<I>::pointer get() const { return static_cast<typename traits<I>::pointer>(i); }
+};
+using Nothing = void;
+struct S {
+    void none() const {}
+    Nothing alias() const {}
+    int some() const { return 1; }
+    int take(int k) const { return k; }
+    template<class T> int take_any(T&&) const { return 1; }
+    int operator()(int k) const { return k; }
+    static void stat() {}
+};
+struct FromInt { FromInt(int) {} };
+template<class T> int one(const T&) { return 1; }
+template<class T> int copy(T) { return 1; }
+template<class... T> int many(T&&...) { return 1; }
+int ellipsis(...) { return 1; }
+int plain(int k) { return k; }
+void nothing() {}
+
+template<class X> concept PassNone = requires(const X& x) { one(x.none()); };
+template<class X> concept PassAlias = requires(const X& x) { copy(x.alias()); };
+template<class X> concept PassMany = requires(const X& x) { many(1, x.none()); };
+template<class X> concept PassEllipsis = requires(const X& x) { ellipsis(x.none()); };
+template<class X> concept PassPlain = requires(const X& x) { plain(x.none()); };
+template<class X> concept PassMember = requires(const X& x) { x.take(x.none()); };
+template<class X> concept PassMemberTemplate = requires(const X& x) { x.take_any(x.none()); };
+template<class X> concept PassObject = requires(const X& x) { x(x.none()); };
+template<class X> concept PassStatic = requires { one(X::stat()); };
+template<class X> concept PassSome = requires(const X& x) { one(x.some()); x.take(x.some()); x(x.some()); many(x.some(), 1); };
+template<class X> concept CastNone = requires(const X& x) { void(x.none()); (void)x.none(); static_cast<void>(x.none()); };
+template<class X> concept CallsNone = requires(const X& x) { x.none(); x.alias(); X::stat(); };
+template<class X> concept Arrow = requires(const X& x) { one(x.operator->()); };
+template<class X> concept Get = requires(const X& x) { copy(x.get()); };
+template<class X, class F> concept Calls = requires(F f) { one(f()); };
+template<class X> concept Makes = requires(const X& x) { FromInt(x.some()); };
+
+template<class X> int choose(const X& x) {
+    if constexpr (requires { one(x.none()); }) return one(x.none());
+    else return 5;
+}
+template<class F> int kept(F f) requires requires { one(f()); } { return one(f()); }
+template<class F> int kept(F f) { f(); return 9; }
+
+int main() {
+    if (PassNone<S> || PassAlias<S>) return 50;
+    if (PassMany<S>) return 51;
+    if (PassEllipsis<S> || PassPlain<S>) return 52;
+    if (PassMember<S> || PassMemberTemplate<S> || PassObject<S>) return 53;
+    if (PassStatic<S>) return 54;
+    if (!PassSome<S>) return 55;
+    if (!CastNone<S> || !CallsNone<S>) return 56;
+    if (Arrow<It<long>> || Get<It<long>>) return 57;
+    if (!Arrow<It<int*>> || !Get<It<int*>>) return 58;
+    if (Calls<S, void (*)()> || !Calls<S, int (*)()>) return 59;
+    if (!Makes<S>) return 60;
+    if (choose(S{}) != 5) return 61;
+    if (kept(nothing) != 9 || kept([] { return 3; }) != 1) return 62;
+    if (kept([] {}) != 9) return 63;
+    return 42;
+}

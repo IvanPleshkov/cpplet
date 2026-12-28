@@ -139,6 +139,7 @@ public:
             if (const std::optional<bool> answer = without_a_class(e, with_class)) return *answer;
             if (with_class) return refused(*with_class);
         }
+        if (e.kind == NodeKind::CallExpr && passes_void(e)) return true;
         if (e.resolved_decl) {   // `f(x)` for a variable `f`, `A()` and `E(x)` for a type
             if (e.kind != NodeKind::CallExpr || tree_has_dependent_name_ref(e)) return false;
             const DeclKind kind = e.resolved_decl->kind;
@@ -172,6 +173,20 @@ public:
                 && !tree_has_dependent_name_ref(e) && conditional_refused(e);
         default: return false;
         }
+    }
+
+    // `f(x.reset())` with a `void reset();`: an expression of type `void` initializes no parameter of any `f`
+    // ([conv.general]/6). `void(x.reset())` is a cast.
+    bool passes_void(const Node& e) {
+        if (e.children.size() != 2 || !e.children[1] || e.children[1]->kind != NodeKind::ArgList
+            || tree_has_dependent_name_ref(e)) return false;
+        const auto& args = e.children[1]->children;
+        return std::any_of(args.begin(), args.end(), [&](const NodePtr& a) {
+                   const Node* const bare = a ? ast_helpers::peel_parens(a.get()) : nullptr;
+                   return bare && (bare->kind == NodeKind::CallExpr || bare->kind == NodeKind::CastExpr
+                                   || bare->kind == NodeKind::NamedCast)
+                       && operand(*bare).view.kind == Kind::Void;
+               }) && !(names_a_type(*e.children[0]) && view(*e.children[0]).kind == Kind::Void);
     }
 
     bool names_what_is_only_declared(const Node& type) { return view(type).incomplete; }
