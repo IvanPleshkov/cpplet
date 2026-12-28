@@ -718,8 +718,10 @@ NodePtr call_expr_return_type(const Node& call,
         && !head->children.empty() && head->children.back()) {
         pin = head->children.back()->resolved_decl;
     }
+    const Node* const first = head->kind == NodeKind::QualifiedName && !head->children.empty() && head->children[0]
+        ? head->children[0].get() : head;
     Scope* rank_scope = from_scope ? from_scope
-        : const_cast<Scope*>(head->ordinary_lookup_scope);
+        : const_cast<Scope*>(first->ordinary_lookup_scope);
     if (!rank_scope && pin && pin->kind == DeclKind::Function) {
         rank_scope = pin->owning_scope;
     }

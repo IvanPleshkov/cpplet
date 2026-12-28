@@ -540,8 +540,10 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     const Node* lookup_name = &callee;
     if (callee.kind == NodeKind::TemplateId && !callee.children.empty()
         && callee.children[0]) lookup_name = callee.children[0].get();
-    req.from_scope = path.size() == 1 && lookup_name->ordinary_lookup_scope
-        ? const_cast<Scope*>(lookup_name->ordinary_lookup_scope) : scope;
+    const Node* const first_name = lookup_name->kind == NodeKind::QualifiedName && !lookup_name->children.empty()
+        && lookup_name->children[0] ? lookup_name->children[0].get() : lookup_name;      // `ps` of `ps::f`
+    req.from_scope = first_name->ordinary_lookup_scope
+        ? const_cast<Scope*>(first_name->ordinary_lookup_scope) : scope;
     if (req.from_scope && !req.from_scope->tu_index) req.tu = unit_of_written(callee);   // `static int n = f();`
     req.kind = LookupKind::Ordinary;
     req.definition_context = path.size() == 1 && !is_global_qualified_name(callee);

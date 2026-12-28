@@ -1,0 +1,30 @@
+// #2875 — `using pt = decltype(ps::f(declv<S>()));` in a namespace, with several `f`: `ps` is the class
+// of that namespace wherever `n::pt<long long>` is written ([temp.res.general]/1).
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+template <class T> T&& declv();
+template <class T, class U> struct same { static constexpr bool v = false; };
+template <class T> struct same<T, T> { static constexpr bool v = true; };
+namespace n {
+struct ps { static int f(int); static long long f(long long); static char* f(char*); };
+namespace in { int g(int); long long g(long long); }
+template <class S> using pt = decltype(ps::f(declv<S>()));
+template <class S> using qt = decltype(in::g(declv<S>()));
+template <class S> struct outer { static constexpr bool value = same<pt<S>, long long>::v; };
+}
+namespace other {
+struct ps { static char f(long long); static char f(int); };
+int k = sizeof(n::pt<long long>);
+bool ok = same<n::pt<long long>, long long>::v && same<n::qt<int>, int>::v;
+}
+template <class T> struct Uses { n::pt<T> value; };
+int main() {
+    if (!same<n::pt<long long>, long long>::v || !same<n::pt<int>, int>::v) return 50;
+    if (!__is_same(n::pt<char*>, char*)) return 51;
+    if (!n::outer<long long>::value || n::outer<int>::value) return 52;
+    if (other::k != 8 || !other::ok) return 53;
+    Uses<long long> u{1LL << 40};
+    if (u.value != 1LL << 40 || sizeof(u.value) != 8) return 54;
+    n::qt<long long> w = 1LL << 41;
+    if (w >> 41 != 1) return 55;
+    return 42;
+}

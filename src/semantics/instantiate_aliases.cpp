@@ -1298,6 +1298,10 @@ void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
     // survives it and stays the picker's.
     std::vector<const Declaration*> entity = found;
     collapse_function_redeclarations(entity, &n);
+    // Of the several functions `ps::f` the arguments choose one, at the use; `ps` is what it is here.
+    if (entity.size() > 1 && name->kind == NodeKind::QualifiedName && !is_global_qualified_name(*name->children[0])
+        && !name->is_global_qualified && !name->children[0]->ordinary_lookup_scope)
+        name->children[0]->ordinary_lookup_scope = def_scope;
     if (entity.size() != 1 || !entity[0]->ast_node) return;
     const Declaration* only = entity[0];
     // c6f4b r2 (R4a-b) — the callee NAME may already carry a pin (the
