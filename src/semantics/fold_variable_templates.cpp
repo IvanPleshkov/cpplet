@@ -1907,14 +1907,15 @@ void append_function_qualifiers(const Node& n, std::string& out) {
 // answered the same way by one pass (same maps, same arguments).
 void append_pick_fingerprint(const Node& n, std::string& out) {
     // In bytes, by one append: a compilation makes these keys for some million nodes.
+    // Of fixed widths: with pointers of four bytes (wasm32) a pointer before the value would leave a hole.
     struct Values {
-        const void* pin;
+        std::uint64_t pin;
         std::int64_t value;
-        std::size_t text_size;
-        int kind, keyword, punct, modifiers;
-    } const values{n.resolved_decl, n.int_value, n.text.size(), static_cast<int>(n.kind), static_cast<int>(n.keyword_id),
-                   static_cast<int>(n.punct_id), static_cast<int>(n.type_modifiers)};
-    static_assert(sizeof(Values) == 2 * sizeof(void*) + 24, "no padding, which would differ in equal keys");
+        std::uint64_t text_size;
+        std::int32_t kind, keyword, punct, modifiers;
+    } const values{reinterpret_cast<std::uintptr_t>(n.resolved_decl), n.int_value, n.text.size(), static_cast<int>(n.kind),
+                   static_cast<int>(n.keyword_id), static_cast<int>(n.punct_id), static_cast<int>(n.type_modifiers)};
+    static_assert(sizeof(Values) == 40, "no padding, which would differ in equal keys");
     out.append(reinterpret_cast<const char*>(&values), sizeof values);
     out.append(n.text.data(), n.text.size());
     ast_helpers::append_function_type_flags(n, out);
@@ -4026,7 +4027,6 @@ NodePtr plain_int_literal(std::int64_t v, const Node& loc) {
     auto lit = std::make_unique<Node>();
     lit->kind = NodeKind::IntegerLit;
     lit->int_value = v < 0 ? -v : v;
-    lit->text = std::to_string(lit->int_value);
     lit->start_loc = loc.start_loc;
     lit->end_loc = loc.end_loc;
     if (v >= 0) return lit;
