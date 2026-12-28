@@ -1,0 +1,89 @@
+// #2056: a comparison of two constants of a class, a rewritten one as well, is a constant
+// in an array bound, a width, an enumerator and a case label.
+#include <compare>
+
+struct S { int x; constexpr auto operator<=>(const S&) const = default; };
+struct E { int x; constexpr bool operator==(const E&) const = default; };
+struct L { int x; constexpr bool operator<(const L& o) const { return x < o.x; } };
+struct F { int x; friend constexpr bool operator<(F a, F b) { return a.x < b.x; } };
+template <int N> struct Arr { static constexpr int n = N; };
+
+// 50: a defaulted <=>, at namespace scope
+namespace c01 {
+int arr[(S{1} < S{2}) ? 3 : 1];
+int run() { return sizeof(arr) == 12 ? 42 : 50; }
+}
+
+// 51: in a block
+namespace c02 {
+int run() { int arr[(S{1} < S{2}) ? 3 : 1]; return sizeof(arr) == 12 ? 42 : 50; }
+}
+
+// 52: a member <
+namespace c03 {
+int arr[(L{1} < L{2}) ? 3 : 1];
+int run() { return sizeof(arr) == 12 ? 42 : 50; }
+}
+
+// 53: a friend <
+namespace c04 {
+int arr[(F{1} < F{2}) ? 3 : 1];
+int run() { return sizeof(arr) == 12 ? 42 : 50; }
+}
+
+// 54: a defaulted ==
+namespace c05 {
+int arr[(E{1} == E{2}) ? 3 : 1];
+int run() { return sizeof(arr) == 4 ? 42 : 50; }
+}
+
+// 55: != by it
+namespace c06 {
+int arr[(E{1} != E{2}) ? 3 : 1];
+int run() { return sizeof(arr) == 12 ? 42 : 50; }
+}
+
+// 56: an enumerator, a case label
+namespace c12 {
+enum { e1 = (S{1} < S{2}) ? 3 : 1 };
+int run() { switch (3) { case (S{1} < S{2}) ? 3 : 1: return e1 == 3 ? 42 : 51; } return 50; }
+}
+
+// 57: named constants
+namespace c14 {
+constexpr S a{1}, b{2}; int arr[(a < b) ? 3 : 1];
+int run() { int ar2[(a >= b) ? 3 : 1]; return sizeof(arr) == 12 && sizeof(ar2) == 4 ? 42 : 50; }
+}
+
+// 58: in a class template
+namespace c15 {
+template <int A, int B> struct Bx { int v[S{A} < S{B} ? 3 : 1]; };
+int run() { return sizeof(Bx<1, 2>) == 12 && sizeof(Bx<2, 1>) == 4 ? 42 : 50; }
+}
+
+// 59: members, a bit-field
+namespace c16 {
+struct H { int v[(S{1} < S{2}) ? 3 : 1]; unsigned w : (S{1} < S{2}) ? 3 : 1; };
+int run() { H h; h.w = 7; return sizeof(h.v) == 12 && h.w == 7 ? 42 : 50; }
+}
+
+// 60: negated
+namespace c17 {
+int arr[!(S{3} <= S{2}) ? 3 : 1];
+int run() { return sizeof(arr) == 12 ? 42 : 50; }
+}
+
+int main() {
+    if (c01::run() != 42) return 50;
+    if (c02::run() != 42) return 51;
+    if (c03::run() != 42) return 52;
+    if (c04::run() != 42) return 53;
+    if (c05::run() != 42) return 54;
+    if (c06::run() != 42) return 55;
+    if (c12::run() != 42) return 56;
+    if (c14::run() != 42) return 57;
+    if (c15::run() != 42) return 58;
+    if (c16::run() != 42) return 59;
+    if (c17::run() != 42) return 60;
+    return 42;
+}

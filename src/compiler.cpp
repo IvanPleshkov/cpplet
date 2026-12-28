@@ -2112,6 +2112,7 @@ int Compiler::run_pipeline(Stage stop) {
             STEP("resolve_overloads#objects", resolve_overloads(st, registry, diagnostics_, *root));
         }
     }
+    STEP("fold_declared_sizes", semantics::fold_declared_sizes(*root, registry, st));
     STEP("fold_intrinsics#final", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_, /*final_pass=*/true));
     // #876 — a SECOND `if constexpr` fold, here at the last possible
     // moment before lowering. The INST-segment call above cannot see

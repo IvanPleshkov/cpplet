@@ -1591,8 +1591,13 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
             || volatile_object_type(elem)) return {};
         return {elem, clause, object.built};
     }
-    if (expr.kind != NodeKind::MemberAccess || expr.punct_id == PunctuatorId::Arrow
-        || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]) return {};
+    if (expr.kind == NodeKind::UnaryOp && expr.punct_id == PunctuatorId::Star && expr.children.size() == 1
+        && expr.children[0] && expr.children[0]->kind == NodeKind::ThisExpr)
+        return ctx.this_object ? *ctx.this_object : ConstantSubobject{};
+    if (expr.kind != NodeKind::MemberAccess || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]) return {};
+    if (expr.punct_id == PunctuatorId::Arrow)
+        return expr.children[0]->kind == NodeKind::ThisExpr && ctx.this_object
+            ? member_subobject(*ctx.this_object, expr.children[1]->text) : ConstantSubobject{};
     return member_subobject(constant_subobject(*expr.children[0], depth + 1, ctx),
                             expr.children[1]->text);
 }
@@ -2937,6 +2942,24 @@ const Declaration* provable_user_operator(const Node& expr, const Node* enum_bei
     return found;
 }
 
+// `x.f(args)`, where `object` is what is known of `x`. `may_override`: `f` is not qualified, `x.I::f()`.
+FoldedValue eval_member_function(const Declaration* d, const Node& x, const ConstantSubobject& object, bool may_override,
+                                 const std::vector<const Node*>& args, int depth, const EvalCtx& ctx) {
+    // `i.f()` calls the function of the object's class, `i.I::f()` that of `I`.
+    const Node* const made = object.type && object.init ? object.type : type_of_complete_object(x, depth);
+    const Declaration* const cls = d ? class_of_object(made, *d) : nullptr;
+    if (d && may_override && may_be_virtual(*d)) d = final_overrider(*d, cls);
+    if (!d || d->kind != DeclKind::Function || d->is_static_member || (!d->is_constexpr && !d->is_consteval) || d->is_template
+        || !d->ast_node || d->ast_node->kind != NodeKind::FuncDef || d->ast_node->children.empty() || !d->ast_node->children[0]
+        || too_deep(depth)) return {};
+    // Of an object that is not understood no member has a value:
+    // `return V;` of `std::integral_constant` reads none.
+    const bool known = object.type && object.init && object.init->kind == NodeKind::InitList;
+    if (!known && !names_or_makes_an_object(x, depth, ctx)) return {};
+    return eval_function_body(d->ast_node, d->ast_node->children[0].get(), args, depth, ctx, known ? &object : nullptr,
+                              nullptr, cls);
+}
+
 // #1840 — the value of an operator expression that provably calls the
 // operator function `d`: a call of it with the operands as its
 // arguments. Only a constexpr function defined here; unknown otherwise,
@@ -2975,8 +2998,22 @@ FoldedValue eval_class_operator(const Node& expr, int depth, const EvalCtx& ctx,
     if (!ctx.selected_definition || too_deep(depth)
         || std::none_of(expr.children.begin(), expr.children.end(), may_be_object)
         || tree_has_dependent_name_ref(expr)) return {};
-    if (const Declaration* const d = expr.resolved_decl)
-        return d->kind == DeclKind::Function && !d->is_template ? eval_operator_call(*d, expr, depth, ctx) : FoldedValue{};
+    if (const Declaration* const d = expr.resolved_decl) {
+        if (d->kind != DeclKind::Function || d->is_template || expr.is_rewritten_spaceship) return {};
+        FoldedValue v;
+        if (!d->owning_scope || d->owning_scope->kind != ScopeKind::Class || d->declared_as_friend) {
+            if (!expr.is_reversed_operands) v = eval_operator_call(*d, expr, depth, ctx);
+        } else if (d->ast_node && !ast_helpers::has_explicit_object_parameter(*d->ast_node)) {
+            const std::size_t object = expr.is_reversed_operands ? 1 : 0;
+            std::vector<const Node*> args;
+            for (std::size_t i = 0; i < expr.children.size(); ++i)
+                if (i != object) args.push_back(expr.children[i].get());
+            v = eval_member_function(d, *expr.children[object], constant_subobject(*expr.children[object], depth + 1, ctx),
+                                     /*may_override=*/true, args, depth, ctx);
+        }
+        if (v.kind == FoldedValue::Bool && expr.is_rewritten_eq && expr.punct_id == PunctuatorId::NotEqual) v.bool_val = !v.bool_val;
+        return v;
+    }
     const SelectedDefinition def = (*ctx.selected_definition)(expr, written_in(ctx));
     if (built_in) *built_in = def.built_in;
     if (!def.tree) return def.function ? eval_operator_call(*def.function, expr, depth, ctx) : FoldedValue{};
@@ -3442,27 +3479,11 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                                 d = (*ctx.selected_definition)(expr, ctx.call_scope).function;
                             }
                         }
-                        // `i.f()` calls the function of the object's class, `i.I::f()` that of `I`.
-                        const Node* const made = object.type && object.init
-                            ? object.type : type_of_complete_object(*callee->children[0], depth);
-                        const Declaration* const cls = d ? class_of_object(made, *d) : nullptr;
-                        if (d && callee->children[1]->kind == NodeKind::NameRef && may_be_virtual(*d))
-                            d = final_overrider(*d, cls);
-                        if (!d || d->kind != DeclKind::Function || d->is_static_member
-                            || (!d->is_constexpr && !d->is_consteval) || d->is_template
-                            || !d->ast_node || d->ast_node->kind != NodeKind::FuncDef
-                            || d->ast_node->children.empty() || !d->ast_node->children[0]
-                            || too_deep(depth) || args.kind != NodeKind::ArgList)
-                            return {};
-                        // Of an object that is not understood no member has a value:
-                        // `return V;` of `std::integral_constant` reads none.
-                        const bool known = object.type && object.init && object.init->kind == NodeKind::InitList;
-                        if (!known && !names_or_makes_an_object(*callee->children[0], depth, ctx)) return {};
+                        if (args.kind != NodeKind::ArgList) return {};
                         std::vector<const Node*> arg_nodes;
                         for (const auto& a : args.children) arg_nodes.push_back(a.get());
-                        return eval_function_body(d->ast_node, d->ast_node->children[0].get(),
-                                                  arg_nodes, depth, ctx, known ? &object : nullptr,
-                                                  nullptr, cls);
+                        return eval_member_function(d, *callee->children[0], object,
+                                                    callee->children[1]->kind == NodeKind::NameRef, arg_nodes, depth, ctx);
                     }
                     if (ctx.selected_definition && !too_deep(depth)
                         && args.kind == NodeKind::ArgList
@@ -8432,6 +8453,38 @@ void reduce_bound_to_value(NodePtr& bound, SymbolTable& st) {
     bound = std::move(lit);
 }
 
+bool calls_a_selected_function(const Node& e) {
+    return e.kind == NodeKind::CallExpr
+        || ((e.kind == NodeKind::BinaryOp || e.kind == NodeKind::UnaryOp || e.kind == NodeKind::SubscriptExpr) && e.resolved_decl)
+        || std::any_of(e.children.begin(), e.children.end(), [](const NodePtr& c) { return c && calls_a_selected_function(*c); });
+}
+
+// In its own list an enumerator has the type of its initializer ([dcl.enum]/5): no operator of the enumeration takes it.
+bool names_enumerator_of(const Node& e, const Node& list) {
+    const Declaration* const d = enumerator_decl(e);
+    return (d && d->enum_decl_node == &list) || std::any_of(e.children.begin(), e.children.end(), [&](const NodePtr& c) {
+        return c && names_enumerator_of(*c, list); });
+}
+
+void fold_declared_sizes(Node& n, SymbolTable& st, const Node* list = nullptr) {
+    if (n.kind == NodeKind::TemplateDecl && !n.children.empty() && n.children[0] && !n.children[0]->children.empty()) return;
+    const bool enumerator = n.kind == NodeKind::Enumerator;
+    if (enumerator || n.kind == NodeKind::ArrayType || n.kind == NodeKind::BitFieldDecl) {
+        const std::size_t at = n.kind == NodeKind::BitFieldDecl && n.children.size() > 2 ? 2 : 1;
+        NodePtr* const e = n.children.size() > at && n.children[at] ? &n.children[at] : nullptr;
+        if (e && calls_a_selected_function(**e) && !(enumerator && list && names_enumerator_of(**e, *list))) {
+            if (!enumerator) {
+                reduce_bound_to_value(*e, st);
+            } else if (NodePtr value = tree_has_dependent_name_ref(**e) ? nullptr : fold_template_arg(**e, st)) {
+                st.adopt_synth_node(std::move(*e));
+                *e = std::move(value);
+            }
+        }
+    }
+    for (const auto& c : n.children)
+        if (c) fold_declared_sizes(*c, st, n.kind == NodeKind::EnumDecl ? &n : list);
+}
+
 // d15 — the operator shapes a non-type template argument written around
 // a concept-id takes (`array<int, Big<char> + 4>`, `Y<(C<int>) * 2>`):
 // only these are walked for a concept-id SUB-expression, never a type
@@ -8458,6 +8511,11 @@ bool fold_concept_id_template_args_rec(Node& n, SymbolTable& st, bool in_templat
         && n.children[1]) {
         fold_concept_ids_in_bound(n.children[1], st);
         reduce_bound_to_value(n.children[1], st);
+    }
+    // The width of a bit-field, `[type, name, width, init?]` or `[type, width]`.
+    if (n.kind == NodeKind::BitFieldDecl) {
+        const std::size_t at = n.children.size() > 2 ? 2 : 1;
+        if (n.children.size() > at && n.children[at]) reduce_bound_to_value(n.children[at], st);
     }
     bool list_changed = false;
     for (auto& c : n.children) {
@@ -8490,6 +8548,13 @@ void fold_concept_id_template_args(Node& n, SymbolTable& st) {
 }
 
 }  // namespace
+
+// Contract in fold_constants.h.
+void fold_declared_sizes(Node& root, InstanceRegistry& registry, SymbolTable& st) {
+    fold_declared_sizes(root, st);
+    for (const auto& instance : registry.entries())
+        if (instance && instance->tree && !instance->pruned) fold_declared_sizes(*instance->tree, st);
+}
 
 void fold_concept_id_args(Node& root, SymbolTable& st) {
     fold_concept_id_template_args(root, st);

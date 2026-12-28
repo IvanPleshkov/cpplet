@@ -229,6 +229,10 @@ bool is_floating_nttp_type(const Node& type, const target::TargetInfo& ti);
 // that could be meant, this pass names it in the expression, or puts the value of the built-in operator there.
 void settle_operators_of_enumerations(Node& root, SymbolTable& st);
 
+// Array bounds, widths of bit-fields and enumerators that call a function, an operator of a class as well:
+// their values are known once the functions are selected.
+void fold_declared_sizes(Node& root, InstanceRegistry& registry, SymbolTable& st);
+
 // Is `n` part of `tree` in the program, by the order of their tokens? Yes where the order of `n` is not known.
 bool written_within(const Node& n, const Node& tree);
 
