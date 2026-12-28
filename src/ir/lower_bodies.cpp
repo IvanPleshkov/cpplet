@@ -2876,6 +2876,16 @@ NodePtr Lowerer::value_of_declared_type(const Node& type, const Node& init, Node
 void Lowerer::substitute_constexpr_locals_impl(
     Node& cond,
     std::unordered_set<const Declaration*>& in_progress) {
+    // `[k]` of a constant copies its value; the frame of the function around it is not here.
+    if (cond.kind == NodeKind::Capture && cond.children.size() == 1 && !cond.is_pack && cond.children[0]
+        && cond.children[0]->kind == NodeKind::NameRef && cond.children[0]->resolved_decl) {
+        NodePtr value = deep_copy(*cond.children[0]);
+        if (const Declaration* const v = entity_behind_capture(st_, *value->resolved_decl, value->tu_order))
+            value->resolved_decl = v;
+        substitute_constexpr_locals_impl(*value, in_progress);
+        if (value->kind != NodeKind::NameRef) cond.children.push_back(std::move(value));
+        return;
+    }
     for (auto& c : cond.children) {
         if (!c) continue;
         // `&v`: the address of a variable with storage of its own, not of
@@ -2953,18 +2963,22 @@ void Lowerer::substitute_constexpr_locals_impl(
     // and the call operator is implicitly `constexpr`, so `auto f =
     // [](int x){ return x * 2; }; static_assert(f(21) == 42);` is a
     // constant expression even though `f` is not spelled `constexpr`
-    // (#275). Anything with a capture (explicit or defaulted) reads
+    // (#275). So is one that copies `constexpr` variables: its body reads
+    // their values ([expr.const]/5.9). Any other capture reads
     // enclosing locals and stays out.
-    bool is_captureless_lambda = false;
+    bool reads_constants_only = false;
     if (init->kind == NodeKind::LambdaExpr && !init->children.empty()
         && init->children[0]
-        && init->children[0]->kind == NodeKind::CaptureList
-        && init->children[0]->children.empty()
-        && init->children[0]->punct_id != PunctuatorId::Assign
-        && init->children[0]->punct_id != PunctuatorId::Amp) {
-        is_captureless_lambda = true;
+        && init->children[0]->kind == NodeKind::CaptureList) {
+        const auto& captures = init->children[0]->children;
+        reads_constants_only = std::all_of(captures.begin(), captures.end(), [&](const NodePtr& c) {
+            const Declaration* const named = c && c->children.size() == 1 && !c->is_pack && c->children[0]
+                ? c->children[0]->resolved_decl : nullptr;
+            const Declaration* const v = named ? entity_behind_capture(st_, *named, c->tu_order) : nullptr;
+            return v && v->kind == DeclKind::Variable && v->is_constexpr;
+        });
     }
-    if (!d->is_constexpr && !is_captureless_lambda) {
+    if (!d->is_constexpr && !reads_constants_only) {
         const Node* ty = vd->children.empty() ? nullptr
                                               : vd->children[0].get();
         bool type_is_const = false;

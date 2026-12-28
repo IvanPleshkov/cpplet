@@ -1981,12 +1981,8 @@ std::size_t frame_slot(const ConstexprFrame& frame, const Node& name) {
     for (std::size_t i = frame.size(); i-- > 0;) {
         const Node* decl = frame[i].first;
         const Declaration* rd = name.resolved_decl;
-        if (rd ? rd->ast_node == decl
-               : (decl->children.size() >= 2 && decl->children[1]
-                  && decl->children[1]->kind == NodeKind::NameRef
-                  && decl->children[1]->text == name.text)) {
-            return i;
-        }
+        const Node* const own = ast_helpers::child_at(*decl, decl->kind == NodeKind::Capture ? 0 : 1);
+        if (rd ? rd->ast_node == decl : own && own->kind == NodeKind::NameRef && own->text == name.text) return i;
     }
     return frame.size();
 }
@@ -2396,6 +2392,53 @@ bool is_call_operator_of_a_stateless_closure(const Declaration& d) {
     return false;
 }
 
+// The variable `l` of the call `l(41)`; once resolved, the name stands for the call operator.
+const Declaration* variable_of_called_closure(const Node& callee) {
+    const Declaration* const d = callee.kind == NodeKind::NameRef ? callee.resolved_decl : nullptr;
+    if (!d || d->kind == DeclKind::Variable) return d;
+    const Scope* const closure = d->kind == DeclKind::Function && d->name == "operator()" ? d->owning_scope : nullptr;
+    for (const Scope* s = closure && closure->owning_decl ? closure->lambda_enclosing : nullptr; s; s = s->parent)
+        if (const auto* const found = s->find_direct(callee.text))
+            for (const Declaration* const v : *found) {
+                const Node* const init = v && v->kind == DeclKind::Variable && v->ast_node
+                    ? ast_helpers::child_at(*v->ast_node, 2) : nullptr;
+                if (init && init->kind == NodeKind::LambdaExpr && init->text == closure->owning_decl->name) return v;
+            }
+    return nullptr;
+}
+
+// What the closure of `lambda` copied, each under its Capture: `all`, or only the constants of the function
+// around it, which the body reads whatever the closure is ([expr.const]/5.9). False: it holds something else.
+bool captured_values(const Node& lambda, bool all, int depth, const EvalCtx& ctx,
+                     std::vector<std::pair<const Node*, FoldedValue>>& out) {
+    const Node* const list = ast_helpers::child_at(lambda, 0);
+    if (!list || list->kind != NodeKind::CaptureList) return false;
+    for (const NodePtr& c : list->children) {
+        const Node* const name = c ? ast_helpers::child_at(*c, 0) : nullptr;
+        if (!name || name->kind != NodeKind::NameRef || c->punct_id == PunctuatorId::Ellipsis
+            || c->keyword_id == KeywordId::This) return false;
+        if (c->children.size() > 1 && c->children[1]) {
+            out.emplace_back(c.get(), all && !c->is_pack ? eval(*c->children[1], depth + 1, ctx) : FoldedValue{});
+            continue;
+        }
+        const Declaration* entity = name->resolved_decl;
+        for (const Scope* s = entity && entity->ast_node == c.get() && entity->owning_scope ? entity->owning_scope->parent
+                                                                                          : nullptr; s; s = s->parent)
+            if (const auto* const found = s->find_direct(name->text)) {
+                entity = found->size() == 1 ? found->front() : nullptr;
+                break;
+            }
+        FoldedValue value;
+        if (entity && entity->ast_node != c.get() && (entity->is_constexpr || (all && !c->is_pack))) {
+            const NodePtr outer = deep_copy(*name);
+            outer->resolved_decl = entity;
+            value = eval(*outer, depth + 1, ctx);
+        }
+        out.emplace_back(c.get(), value);
+    }
+    return true;
+}
+
 // The value of a call of the constexpr function (or captureless lambda)
 // `fn`, with the argument expressions `args`, its result converted to
 // `ret_type` when one is declared. #1840: shared by the CallExpr leg and a
@@ -2405,7 +2448,8 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
                                const EvalCtx& ctx,
                                const ConstantSubobject* this_object = nullptr,
                                Scope* body_scope = nullptr,
-                               const Declaration* this_class = nullptr) {
+                               const Declaration* this_class = nullptr,
+                               std::vector<std::pair<const Node*, FoldedValue>> captured = {}) {
     const target::TargetInfo& ti = *ctx.ti;
     // #1840 — a result of ENUMERATION type (`constexpr Fl operator|(Fl,
     // Fl)`) is held as the enumeration's value, the way an enumeration
@@ -2455,7 +2499,7 @@ FoldedValue eval_function_body(const Node* fn, const Node* ret_type,
         ++g_constant_evaluations_cut;
         return {};
     }
-    ConstexprFrame bound;
+    ConstexprFrame bound = std::move(captured);
     std::vector<std::pair<const Node*, ConstantSubobject>> objects;
     // No statement reads what `...` takes.
     const bool ellipsis = !params->children.empty() && params->children.back()
@@ -3237,6 +3281,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 // for a lambda that deduces it.
                 const Node* ret_type = nullptr;
                 Scope* body_scope = nullptr;
+                std::vector<std::pair<const Node*, FoldedValue>> captured;
                 // #2711 — `([] { return 3; })()`: the parenthesized callee
                 // names the same function or closure.
                 // So do `(&f)(2)` and `(*f)(2)`.
@@ -3250,6 +3295,18 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 // `l(2)` with `constexpr auto l = [](int x) { … };`
                 if (const Node* const init = auto_constant_initializer(*callee);
                     init && init->kind == NodeKind::LambdaExpr) callee = init;
+                // The same with captures, `constexpr` or not.
+                bool constant_closure = true;
+                if (const Declaration* const v = variable_of_called_closure(*callee);
+                    v && v->ast_node && v->ast_node->kind == NodeKind::VarDecl) {
+                    const Node* const init = ast_helpers::child_at(*v->ast_node, 2);
+                    const Node* const captures = init && init->kind == NodeKind::LambdaExpr
+                        ? ast_helpers::child_at(*init, 0) : nullptr;
+                    if (captures && !captures->children.empty()) {
+                        callee = init;
+                        constant_closure = v->is_constexpr;
+                    }
+                }
                 if (callee->kind == NodeKind::LambdaExpr) {
                     // #2945 — an immediately-invoked lambda with no
                     // capture (`noexcept([] { return true; }())`): its
@@ -3259,9 +3316,9 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                     if (too_deep(depth)
                         || args.kind != NodeKind::ArgList || callee->children.empty()
                         || !callee->children[0]
-                        || callee->children[0]->kind != NodeKind::CaptureList
-                        || !callee->children[0]->children.empty()) return {};
+                        || !captured_values(*callee, constant_closure, depth, ctx, captured)) return {};
                     fn = callee;
+                    if (!captured.empty() && is_generic_lambda(*callee)) return {};
                     // `[](auto x) { … }(3)`: the call operator that the overload resolution made for `int`.
                     const Declaration* const made = expr.resolved_decl;
                     if (made && !made->is_template && is_call_operator_of_a_stateless_closure(*made)
@@ -3376,7 +3433,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 std::vector<const Node*> arg_nodes;
                 for (const auto& a : args.children) arg_nodes.push_back(a.get());
                 return eval_function_body(fn, ret_type, arg_nodes, depth, ctx, nullptr, body_scope,
-                                          callee->kind == NodeKind::NameRef ? ctx.this_class : nullptr);
+                                          callee->kind == NodeKind::NameRef ? ctx.this_class : nullptr, std::move(captured));
             }
             if (args.kind != NodeKind::ArgList
                 && args.kind != NodeKind::InitList) {

@@ -1,0 +1,31 @@
+// #1991 — a closure that copied constants is called in a constant expression: a static_assert, the
+// bound of an array, a template argument. A `constexpr` closure has the values of all its captures;
+// one that is not `constexpr` has those of the `constexpr` variables around it ([expr.const]/5.9).
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+template <int N> struct Tag { static constexpr int v = N; };
+constexpr int twice_through_a_lambda(int n) { return [n](int k) { return n * k; }(2); }
+constexpr int both(int n) { return [=, m = n + 1] { return n * 100 + m; }(); }
+template <int N> int in_template() {
+    constexpr int k = N * 2;
+    constexpr auto f = [k](int x) { return k + x; };
+    static_assert(f(1) == N * 2 + 1);
+    char a[f(3)];
+    return int(sizeof(a));
+}
+int main() {
+    constexpr int k = 2;
+    auto cl = [=]() constexpr { return k + 40; };
+    static_assert(cl() == 42);
+    constexpr auto named = [k] { return k + 40; };
+    static_assert(named() == 42);
+    constexpr auto add = [a = 3, b = 4](int c) { return a * b + c; };
+    static_assert(add(1) == 13);
+    char x[add(1)];
+    if (sizeof(x) != 13) return 50;
+    if (Tag<add(2)>::v != 14 || Tag<named()>::v != 42) return 51;
+    static_assert(twice_through_a_lambda(21) == 42);
+    if (Tag<twice_through_a_lambda(4)>::v != 8 || Tag<both(3)>::v != 304) return 52;
+    if (in_template<5>() != 13) return 53;
+    if (cl() != 42 || named() != 42 || add(0) != 12) return 54;
+    return 42;
+}
