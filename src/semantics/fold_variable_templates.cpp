@@ -2784,6 +2784,11 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     auto not_yet_a_value = [&](const std::vector<const Node*>& req) {
         return guessed || values_exposed || nttp_not_yet_a_value(req);
     };
+    // `S<In<1>>` with `class U = In<sz<T>()>`: which type `U` is waits for the instance of `sz`.
+    auto type_wants_a_value = [&](const std::vector<const Node*>& req) {
+        return std::any_of(req.begin(), req.end(), [&](const Node* r) {
+            return r && !any_dependent_name_ref(*r) && nested_nttp_arg_wants_evaluation(*r, *maps.ti, 0); });
+    };
     auto primary_answer = [&](const std::vector<const Node*>& req) {
         if (some_nttp_arg_wants_evaluation(primary_tdecl, req, *maps.ti)) {
             ++maps.guessed_primary_picks;
@@ -2814,6 +2819,11 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         const bool wanting = some_nttp_arg_wants_evaluation(primary_tdecl, requested, *maps.ti);
         if (decided) *decided = !wanting;
         if (wanting && a_call_has_no_value(primary_tdecl, requested, *maps.ti)) return FoldSpecPick::Undecided;
+        if (type_wants_a_value(requested)) {
+            if (decided) *decided = false;
+            const InstanceRegistry* const reg = maps.st->instance_registry();
+            if (reg && !reg->root_ast()) return FoldSpecPick::Undecided;
+        }
         return primary_answer(requested);
     }
     // The evaluation continues the caller's #480 depth (one bound for
