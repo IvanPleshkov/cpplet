@@ -1872,6 +1872,23 @@ void wrap_declaring_substatement(SymbolTable& st, const Node& parent,
                                  std::size_t idx, Scope* current) {
     if (idx >= parent.children.size()) return;
     const Node* stmt = parent.children[idx].get();
+    const auto wrap = [&] {
+        Node& mut = const_cast<Node&>(parent);
+        auto block = node_at(NodeKind::Block, *stmt);
+        block->children.push_back(std::move(mut.children[idx]));
+        mut.children[idx] = std::move(block);
+    };
+    // `if (x) lbl: S x;`: the declaration behind the labels is in that scope too.
+    if (stmt && stmt->kind == NodeKind::LabelStmt) {
+        const Node* labeled = stmt;
+        while (labeled && labeled->kind == NodeKind::LabelStmt && !labeled->children.empty())
+            labeled = labeled->children.back().get();
+        if (labeled && labeled->kind != NodeKind::Block && labeled->kind != NodeKind::LabelStmt
+            && (labeled->kind != NodeKind::ExprStmt
+                || (labeled->children.size() == 1
+                    && declaration_opening(labeled->children[0]).form != DeclarationOpening::None))) wrap();
+        return;
+    }
     if (!stmt || stmt->kind != NodeKind::ExprStmt
         || stmt->children.size() != 1) {
         return;
@@ -1892,11 +1909,7 @@ void wrap_declaring_substatement(SymbolTable& st, const Node& parent,
         g_call_rereads->pending.push_back({&parent, stmt, current, true});
         return;
     }
-    if (!names_a_type_only(st, *opening.type, current)) return;
-    Node& mut = const_cast<Node&>(parent);
-    auto block = node_at(NodeKind::Block, *stmt);
-    block->children.push_back(std::move(mut.children[idx]));
-    mut.children[idx] = std::move(block);
+    if (names_a_type_only(st, *opening.type, current)) wrap();
 }
 
 // #2919 — does every name in a type copied from `from_src` (where the
