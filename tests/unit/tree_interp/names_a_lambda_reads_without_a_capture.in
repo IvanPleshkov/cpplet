@@ -1,0 +1,22 @@
+// What a name in a lambda without captures means: a variable of a namespace, a constant or a static of
+// the block, `using ns::nv;` in the block, a local declared behind the lambda. (`int x; [] { return x; }`
+// is ill-formed and answered a global `x`.)
+namespace ns { int nv = 42; int deep() { return 3; } }
+int x = 7, y = 8, z = 9, later = 10, s = 11, size = 5; const int k = 4; struct Item { int v = 6; }; int item() { return 1; }
+int f(int n) { return n; } double pi = 3.5;
+struct M { int x = 20, w = 21; int get(int) { return [this] { return x + w; }(); } int hide() { return [this] { auto g = [this](int x) { return x + this->x; }; return g(1); }(); } };
+template <class T> T sum(T a) { auto l = [](T x) { T y = x; return y + z; }; return l(a); }
+int main() {
+  extern int x; auto a = [] { return x; }; if (a() != 7) return 50;
+  using ns::nv; auto b = [] { return nv + ns::deep(); }; if (b() != 45) return 51;
+  auto c = [] { return later; }; int later = 1; if (c() != 10 || later != 1) return 52;
+  static int s = 3; auto d = [] { return s; }; if (d() != 3) return 53;
+  const int k = 40; auto e = [] { return k; }; if (e() != 40) return 54;
+  { int y = 1; (void)y; } auto g = [] { return y; }; if (g() != 8) return 55;
+  int size = 3; auto h = [size] { return size; }; auto i = [&] { return size; }; auto j = [=] { return [=] { return size; }(); }; if (h() + i() + j() != 9) return 56;
+  auto m = [](int size) { return size; }; if (m(4) != 4) return 57; auto n = [] { int size = 6; { int size = 2; (void)size; } return size; }; if (n() != 6) return 58;
+  auto o = [] { return sizeof(size); }; if (o() != sizeof(int)) return 59; char pi = 'a'; auto p = [] { return sizeof(pi) == 1; }; if (!p()) return 60;
+  auto q = [z = 1] { return z; }; int z = 100; if (q() != 1 || z != 100) return 61; if (M{}.get(3) != 41 || M{}.hide() != 21) return 62; if (sum(3) != 12) return 63;
+  auto r = [](auto z) { return [z] { return z; }(); }; if (r(5) != 5) return 64; constexpr double e2 = 2.5; auto t = [] { return e2 > 2; }; if (!t()) return 65;
+  int f = 3; auto u = [] { return ::f(2); }; if (u() + f != 5) return 66; auto v = [] { struct L { int x = 1; int get() { return x; } }; return L{}.get(); }; if (v() != 1) return 67;
+  return 42; }

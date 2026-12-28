@@ -359,6 +359,8 @@ public:
     bool filters(const Scope* s) const;
     // Rules 2 and 3 for one declaration found in `s`.
     bool hides(const Scope* s, const Declaration* d) const;
+    // Rule 2 alone: `d`, declared before the lambda, is a variable that it has to capture.
+    bool waits_for_capture(const Declaration* d) const;
     // Rule 3 for a PIN made without this walk: true when walking from
     // `from` crosses an edge, then reaches `d`'s own scope, and `d` is a
     // block / function declaration written AFTER that lambda. The

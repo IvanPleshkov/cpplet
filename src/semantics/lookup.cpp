@@ -1886,6 +1886,8 @@ bool const_integral_with_initializer(const Declaration* d) {
 bool crossing_needs_capture(const Declaration* d) {
     if (!d) return false;
     if (d->kind != DeclKind::Variable) return false;
+    // `using ns::v;` in the block.
+    if (d->owning_scope && scope_pred::is_namespace_like(d->owning_scope)) return false;
     return !d->is_static_local && !d->is_constexpr
         && !const_integral_with_initializer(d);
 }
@@ -2155,6 +2157,12 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                 for (Declaration* d : *direct) {
                     if (!edge.hides(s, d)) scratch.nocap.push_back(d);
                 }
+                // `int x; [] { return x; }` means that `x`, which has no value in the closure, and no
+                // other one further out ([basic.lookup.unqual]/1).
+                if (scratch.nocap.empty() && !scratch.qualifiers_only
+                    && std::any_of(direct->begin(), direct->end(), [&](const Declaration* d) {
+                           return d && d->owning_scope == s && !d->is_extern_decl && edge.waits_for_capture(d); }))
+                    return nullptr;
                 direct = scratch.nocap.empty() ? nullptr
                                                : &scratch.nocap;
             }
@@ -2658,6 +2666,10 @@ bool LambdaEdgeWalk::hides(const Scope* s, const Declaration* d) const {
     if (!filters(s)) return false;
     return (capture_filter_ && crossing_needs_capture(d))
         || declared_after(d, at_);
+}
+
+bool LambdaEdgeWalk::waits_for_capture(const Declaration* d) const {
+    return capture_filter_ && crossing_needs_capture(d) && !declared_after(d, at_);
 }
 
 bool LambdaEdgeWalk::pin_declared_after(const Scope* from,
