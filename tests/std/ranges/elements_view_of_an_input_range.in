@@ -1,0 +1,21 @@
+// elements_view over an input range with a sentinel: the elements are values.
+#include <cstddef>
+#include <ranges>
+#include <type_traits>
+#include <utility>
+struct Counter {
+    int v;
+    using value_type = std::pair<int, int>;
+    using difference_type = std::ptrdiff_t;
+    std::pair<int, int> operator*() const { return {v, v * v}; }
+    Counter& operator++() { ++v; return *this; }
+    void operator++(int) { ++v; }
+    bool operator==(int n) const { return v == n; }
+};
+int main() {
+    auto input = std::ranges::subrange(Counter{1}, 4) | std::views::values;
+    static_assert(std::is_same_v<decltype(*input.begin()), int> && !std::ranges::common_range<decltype(input)>);
+    int sum = 0;
+    for (int x : input) sum += x;
+    return sum == 14 ? 42 : 50;
+}

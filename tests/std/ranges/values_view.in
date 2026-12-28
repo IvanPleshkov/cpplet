@@ -1,0 +1,13 @@
+// values of a map: they are written through the view, and a const view has them too.
+#include <map>
+#include <ranges>
+#include <type_traits>
+int main() {
+    std::map<unsigned, int> m{{1, 2}, {3, 4}, {5, 6}};
+    const auto vals = m | std::views::values;
+    static_assert(std::is_same_v<decltype(*vals.begin()), int&>);
+    for (int& v : vals) v *= 10;
+    if (m[3] != 40) return 50;
+    if (*--vals.end() != 60) return 51;
+    return 42;
+}

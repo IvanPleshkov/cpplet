@@ -1,0 +1,15 @@
+// a const elements_view, and its iterator made from the other one.
+#include <ranges>
+#include <tuple>
+#include <utility>
+#include <vector>
+int main() {
+    std::vector<std::tuple<int, char>> rows{{1, 'a'}, {2, 'b'}, {3, 'c'}};
+    auto names = rows | std::views::elements<1>;
+    int s = 0;
+    for (const char& n : std::as_const(names)) s = s * 4 + (n - 'a');
+    if (s != 6) return 50;
+    decltype(std::as_const(names).begin()) it = names.begin();
+    if (*it != 'a') return 51;
+    return 42;
+}

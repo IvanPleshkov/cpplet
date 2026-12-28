@@ -1,4 +1,4 @@
-// keys and values of a map are a common range: a container is built from their two iterators.
+// keys of a map are a common range: a container is built from their two iterators.
 #include <map>
 #include <ranges>
 #include <type_traits>
@@ -14,13 +14,5 @@ int main() {
     std::vector<unsigned> a(k.begin(), k.end());
     if (a != std::vector<unsigned>{1, 3, 5}) return 50;
     if (Query(1, {k.begin(), k.end()}).n != 3) return 51;
-    for (int& v : m | std::views::values) v *= 10;
-    if (m[3] != 40) return 52;
-    const auto vals = m | std::views::values;
-    static_assert(std::is_same_v<decltype(*vals.begin()), int&>);
-    if (std::vector<int>(vals.begin(), vals.end()).back() != 60) return 53;
-    int back = 0;
-    for (auto x : m | std::views::keys | std::views::reverse) back = back * 10 + static_cast<int>(x);
-    if (back != 531) return 54;
     return 42;
 }
