@@ -1,0 +1,40 @@
+// `K<C<char>::a[2]>`: a member that the template declares as an object is a value,
+// and the brackets after it are a subscript, as after the member of a plain class.
+struct P { constexpr int operator[](int i) const { return i * 2; } };
+template <class T> struct C {
+    static constexpr P p = {};
+    static constexpr int a[3] = {5, 2, sizeof(T)};
+    static constexpr int m[2][2] = {{1, 2}, {3, sizeof(T) * 10}};
+    typedef T t;
+    template <int N> struct In { static constexpr int b[2] = {N, N + 1}; };
+};
+struct Plain { static constexpr int a[3] = {4, 5, 6}; };
+namespace n { template <class T> struct D : C<T> { static constexpr int own[2] = {8, 9}; }; }
+
+template <int N> struct K { static constexpr int v = N; };
+template <class T> struct Size { static constexpr int v = sizeof(T); };
+template <int N> int f() { return N; }
+template <class T> int f() { return 1000 + int(sizeof(T)); }
+
+template <class T> struct User {
+    static constexpr int one = K<C<T>::a[2]>::v;
+    static constexpr int two = K<n::D<T>::own[1]>::v + K<C<char>::a[0]>::v;
+    static int call() { return f<C<T>::a[1]>(); }
+};
+
+int main() {
+    if (K<C<char>::a[2]>::v != 1) return 50;
+    if (K<C<char>::p[2]>::v != 4) return 51;
+    if (K<C<char>::m[1][0]>::v != 3) return 52;
+    if (K<C<char>::m[0][1]>::v != 2) return 53;
+    if (K<C<short>::m[1][1]>::v != 20) return 54;
+    if (K<Plain::a[1]>::v != 5) return 55;
+    if (K<n::D<char>::own[0]>::v != 8) return 56;
+    if (K<C<int>::In<7>::b[1]>::v != 8) return 57;
+    if (f<C<char>::a[0]>() != 5) return 58;
+    if (User<short>::one != 2 || User<short>::two != 14 || User<short>::call() != 2) return 59;
+    // A type stays a type.
+    if (Size<C<char>::t[2]>::v != 2 || Size<C<short>::t[3]>::v != 6) return 60;
+    if (f<C<char>::t[2]>() != 1002) return 61;
+    return 42;
+}

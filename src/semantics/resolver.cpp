@@ -1321,7 +1321,15 @@ bool try_subscript_template_arg(Node& arg, Scope* current,
     if (!base || (base->kind != NodeKind::NameRef
                   && base->kind != NodeKind::QualifiedName)) return false;
     auto path = path_of(*base);
-    if (path.empty()) return false;
+    // `K<C<char>::a[2]>`: a member of a specialization is what the template declares.
+    const std::function<bool(const Node&)> add_templates = [&](const Node& n) {
+        if (n.kind == NodeKind::NameRef) path.push_back(n.text);
+        else if (n.kind == NodeKind::TemplateId) return !n.children.empty() && add_templates(*n.children[0]);
+        else return n.kind == NodeKind::QualifiedName
+            && std::all_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return add_templates(*c); });
+        return true;
+    };
+    if (path.empty() && !add_templates(*base)) return false;
     LookupRequest req;
     req.path = std::move(path);
     req.from_scope = current;
