@@ -1,0 +1,71 @@
+// [stmt.jump]/2: a jump destroys the objects of the scopes it leaves in the
+// reverse order of their construction. In a coroutine a local that is alive at
+// a suspension lives in the frame, and one of a block without a suspension
+// stays a plain local: `continue`, `break` and `goto` out of such a block
+// ended the frame's locals FIRST and the block's own behind them, silently.
+// So did a jump out of a handler with the exception object ([except.throw]/4).
+// Every line is the output of g++ and clang++.
+#include <coroutine>
+#include <initializer_list>
+
+char out[200];
+int used = 0;
+void put(char c, int id) { out[used++] = c; out[used++] = static_cast<char>('0' + id); }
+
+struct S { int id; S(int k) : id(k) { put('+', k); } S(const S& o) : id(o.id) { put('=', id); } ~S() { put('-', id); } };
+struct T {
+    struct promise_type {
+        T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+};
+struct Make { int k; bool await_ready() { return true; } void await_suspend(std::coroutine_handle<>) {} S await_resume() { return S(k); } };
+using Wait = std::suspend_always;
+
+T continues() { for (int i = 0; i < 2; ++i) { S v(1); co_await Wait{}; { S l(2); if (i == 0) continue; } } }
+T breaks() { for (;;) { S v(1); co_await Wait{}; { S a(2); { S b(3); if (b.id == 3) break; } } } }
+T goes_out() { for (;;) { S v(1); co_await Wait{}; for (S x : {S(2), S(3)}) { S l(4); if (x.id == 2) goto done; } } done: put('.', 0); }
+T goes_back() { int n = 0; back: S v(1); co_await Wait{}; { S l(2); if (n++ == 0) goto back; } }
+T awaited_value() { for (int i = 0; i < 2; ++i) { S v = co_await Make{1}; { S l(2); if (i == 0) continue; } } }
+T extended_value() { for (int i = 0; i < 2; ++i) { const S& v = co_await Make{1}; co_await Wait{}; { S l(2); if (v.id == 1 && i == 0) continue; } } }
+T out_of_a_switch() { switch (1) { case 1: { S v(1); co_await Wait{}; { S l(2); if (l.id == 2) break; } } } }
+T out_of_a_case() { for (int i = 0; i < 2; ++i) { S v(1); co_await Wait{}; switch (i) { case 0: { S l(2); continue; } default: { S k(3); break; } } } }
+T out_of_a_try() { for (;;) { S v(1); co_await Wait{}; try { S l(2); if (l.id == 2) break; } catch (...) {} } }
+T out_of_a_handler() { for (int i = 0; i < 2; ++i) { S v(1); co_await Wait{}; try { throw S(7); } catch (S& e) { S l(2); if (i == 0) continue; } } }
+T out_of_two_handlers() { for (;;) { S v(1); co_await Wait{}; try { throw S(7); } catch (S&) { S l(2); try { throw S(8); } catch (S&) { S m(3); break; } } } }
+T handler_with_co_return() { for (int i = 0; i < 2; ++i) { S v(1); co_await Wait{}; try { throw S(7); } catch (S& e) { S l(2); { S k(3); if (i == 0) continue; } co_return; } } }
+T in_a_try_that_waits() { for (;;) { S v(1); try { co_await Wait{}; S k(2); { S l(3); if (l.id == 3) break; } } catch (...) {} } }
+T branch_beside_one_that_waits() { for (int i = 0; i < 2; ++i) { S v(1); if (i == 1) { co_await Wait{}; } else { S l(2); continue; } } }
+
+bool is(T (*f)(), const char* want) {
+    used = 0;
+    T t = f();
+    while (!t.h.done()) t.h.resume();
+    t.h.destroy();
+    out[used] = 0;
+    int k = 0;
+    while (want[k] && out[k] == want[k]) ++k;
+    return out[k] == want[k];
+}
+
+int main() {
+    if (!is(continues, "+1+2-2-1+1+2-2-1")) return 50;
+    if (!is(breaks, "+1+2+3-3-2-1")) return 51;
+    if (!is(goes_out, "+1+2+3=2+4-4-2-3-2-1.0")) return 52;
+    if (!is(goes_back, "+1+2-2-1+1+2-2-1")) return 53;
+    if (!is(awaited_value, "+1+2-2-1+1+2-2-1")) return 54;
+    if (!is(extended_value, "+1+2-2-1+1+2-2-1")) return 55;
+    if (!is(out_of_a_switch, "+1+2-2-1")) return 56;
+    if (!is(out_of_a_case, "+1+2-2-1+1+3-3-1")) return 57;
+    if (!is(out_of_a_try, "+1+2-2-1")) return 58;
+    if (!is(out_of_a_handler, "+1+7+2-2-7-1+1+7+2-2-7-1")) return 59;
+    if (!is(out_of_two_handlers, "+1+7+2+8+3-3-8-2-7-1")) return 60;
+    if (!is(handler_with_co_return, "+1+7+2+3-3-2-7-1+1+7+2+3-3-2-7-1")) return 61;
+    if (!is(in_a_try_that_waits, "+1+2+3-3-2-1")) return 62;
+    if (!is(branch_beside_one_that_waits, "+1+2-2-1+1-1")) return 63;
+    return 42;
+}
