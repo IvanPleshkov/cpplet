@@ -2431,6 +2431,15 @@ private:
         }
         if (object.kind != Kind::Class) return true;
         if (member.kind != Kind::Member || member.core->children.size() != 2 || !member.core->children[1]) return false;
+        // /6: the qualifiers of the function are those of its object parameter.
+        if (const Node* const called = member.core->children[0].get(); called && called->kind == NodeKind::FunctionType) {
+            Declaration function;
+            function.kind = DeclKind::Function;
+            function.ast_node = const_cast<Node*>(called);
+            function.is_const_method = called->keyword_id == KeywordId::Const;
+            if (arrow) object.ref = TypeView::LValue;
+            if (refuses_object(function, object)) return true;
+        }
         const TypeView of = view(*member.core->children[1]);
         return of.kind == Kind::Class && bases_read(object) && !same_named(of, object)
             && concrete_base_relation(object.named, of.named, st_) == BaseRelation::None;

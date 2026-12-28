@@ -1,0 +1,51 @@
+// #3427: (m.*p)() in a requirement needs a member function that takes the object:
+// const, & and && of its type are read.
+#include <type_traits>
+#include <utility>
+
+// 50: pointers as template arguments
+namespace a {
+struct M { int f() { return 1; } int g() const { return 2; } int l() & { return 3; } int r() && { return 4; } int cl() const & { return 5; } int v() volatile { return 6; } int d = 0; mutable int mu = 0; const int k = 1; };
+template <auto Q> concept CC = requires(const M& m) { (m.*Q)(); };
+template <auto Q> concept CL = requires(M& m) { (m.*Q)(); };
+template <auto Q> concept CR = requires(M& m) { (static_cast<M&&>(m).*Q)(); };
+template <auto Q> concept CP = requires(const M* m) { (m->*Q)(); };
+template <auto Q> concept PR = requires { (M().*Q)(); };
+int run() { if (CC<&M::f>) return 50; if (!CC<&M::g>) return 51; if (CC<&M::l>) return 52; if (CC<&M::r>) return 53; if (!CC<&M::cl>) return 54; if (CC<&M::v>) return 55;
+ if (!CL<&M::f> || !CL<&M::g> || !CL<&M::l> || !CL<&M::cl> || !CL<&M::v>) return 56; if (CL<&M::r>) return 57;
+ if (!CR<&M::f> || !CR<&M::g> || !CR<&M::r> || !CR<&M::cl>) return 58; if (CR<&M::l>) return 59; if (CP<&M::f>) return 60; if (!CP<&M::g>) return 61; if (PR<&M::l>) return 62; if (!PR<&M::r> || !PR<&M::cl>) return 63; return 42; }
+}
+
+// 51: void_t
+namespace b {
+struct M { int f() { return 1; } int g() const { return 2; } int l() & { return 3; } int r() && { return 4; } int cl() const & { return 5; } int v() volatile { return 6; } int d = 0; mutable int mu = 0; const int k = 1; };
+template <class F, class O, class = void> struct can : std::false_type { };
+template <class F, class O> struct can<F, O, std::void_t<decltype((std::declval<O>().*std::declval<F>())())>> : std::true_type { };
+int run() { if (can<int (M::*)(), const M&>::value) return 50; if (!can<int (M::*)() const, const M&>::value) return 51; if (can<int (M::*)() &, M>::value) return 52; if (!can<int (M::*)() &, M&>::value) return 53; if (can<int (M::*)() &&, M&>::value) return 54; if (!can<int (M::*)() const &, M>::value) return 55; if (can<int (M::*)() const, volatile M&>::value) return 56; return 42; }
+}
+
+// 52: data members, a derived class
+namespace c {
+struct M { int f() { return 1; } int g() const { return 2; } int l() & { return 3; } int r() && { return 4; } int cl() const & { return 5; } int v() volatile { return 6; } int d = 0; mutable int mu = 0; const int k = 1; };
+template <auto Q> concept W = requires(const M& m) { m.*Q = 1; }; template <auto Q> concept WM = requires(M& m) { m.*Q = 1; };
+struct D : M { }; template <auto Q> concept DD = requires(const D& d) { (d.*Q)(); }; template <auto Q> concept PD = requires(const D* d) { (d->*Q)(); };
+int run() { if (W<&M::d>) return 50; if (!WM<&M::d>) return 51; if (WM<&M::k>) return 53; if (DD<&M::f>) return 54; if (!DD<&M::g>) return 55; if (PD<&M::f>) return 56; if (!PD<&M::g>) return 57; return std::is_invocable_v<int (M::*)(), const M&> ? 58 : 42; }
+}
+
+// 53: parameters of the requirement, overloads
+namespace d {
+struct M { int f() { return 1; } int g() const { return 2; } int l() & { return 3; } int r() && { return 4; } int cl() const & { return 5; } int v() volatile { return 6; } int d = 0; mutable int mu = 0; const int k = 1; };
+template <class T> concept Run = requires(const T& t, int (T::*p)(), int (T::*q)() const) { (t.*q)(); };
+template <class T> concept Bad = requires(const T& t, int (T::*p)()) { (t.*p)(); };
+template <class T> int g(const T& t, int (T::*p)()) requires requires { (t.*p)(); } { return 1; } template <class T> int g(const T&, ...) { return 2; }
+template <class T, class P> auto call(T& t, P p, int) -> decltype((t.*p)()) { return (t.*p)(); } template <class T, class P> int call(T&, P, long) { return 9; }
+int run() { if (!Run<M> || Bad<M>) return 50; const M c; M m; if (g(c, &M::f) != 2) return 51; if (call(c, &M::f, 0) != 9) return 52; if (call(m, &M::f, 0) != 1) return 53; if (call(c, &M::g, 0) != 2) return 54; return 42; }
+}
+
+int main() {
+    if (a::run() != 42) return 50;
+    if (b::run() != 42) return 51;
+    if (c::run() != 42) return 52;
+    if (d::run() != 42) return 53;
+    return 42;
+}
