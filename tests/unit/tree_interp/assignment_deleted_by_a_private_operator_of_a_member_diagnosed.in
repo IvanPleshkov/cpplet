@@ -1,0 +1,25 @@
+// #1507: the implicit assignment of a class is deleted when the one of a member or a base is private
+// ([class.copy.assign]/7), also when the member is an array, when the operator has no body, when the source is a
+// temporary, and in a template. The members were copied bit by bit, or the private operator was called.
+struct Declared { int v = 1; Declared() = default; Declared(const Declared&) = default; private: Declared& operator=(const Declared&); };
+struct Array { Declared a[2]; };
+struct Member { Declared a; };
+struct Base : Declared { int k = 0; };
+template <class T> struct P { T v = 1; private: P& operator=(const P& o) { v = o.v; return *this; } };
+template <class T> struct W { P<T> p; };
+struct Open { friend struct Holder; private: Open& operator=(const Open&) { return *this; } };
+struct Holder { Open o; };
+int main() {
+    Array a, b;
+    a = b;
+    Member c, d;
+    c = d;
+    c = Member();
+    Base e, f;
+    e = f;
+    W<int> g, h;
+    g = h;
+    Holder i, j;
+    i = j;
+    return 42;
+}

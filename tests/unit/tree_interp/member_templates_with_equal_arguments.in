@@ -1,0 +1,22 @@
+// #1918: two member templates of a class with the same template arguments are two functions, each with its own
+// body and its own statics ([temp.fct]): constructors, whose instances are both called `Ex<void>::Ex<int>` in the
+// trace of CPPLET_DBG_CHAIN, and functions. An instance is found by its template and its name.
+struct Tag {};
+template <class G> struct U { G g; };
+template <class T> struct Ex {
+    int which = 0, n = 0;
+    template <class... A> Ex(Tag, A&&...) : which(1) { static int calls = 0; n = ++calls; }
+    template <class G> Ex(U<G>&&) : which(2) { static int calls = 0; n = ++calls; }
+    template <class G> Ex(const U<G>&) : which(3) { static int calls = 0; n = ++calls; }
+    template <class G> int f(Tag, G) { static int calls = 0; return 10 + ++calls; }
+    template <class G> int f(U<G>) { static int calls = 0; return 20 + ++calls; }
+};
+
+int main() {
+    const U<int> u{2};
+    Ex<void> a(Tag{}, 3), b(U<int>{1}), c(u), d(Tag{}, 4), e(U<int>{5});
+    if (a.which != 1 || b.which != 2 || c.which != 3 || d.which != 1 || e.which != 2) return 50;
+    if (a.n != 1 || b.n != 1 || c.n != 1 || d.n != 2 || e.n != 2) return 51;
+    if (a.f(Tag{}, 1) != 11 || a.f(U<int>{1}) != 21 || a.f(Tag{}, 2) != 12) return 52;
+    return 42;
+}

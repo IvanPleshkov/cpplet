@@ -1,0 +1,5 @@
+<unknown>:14:26: error: call to deleted function 'operator+'
+<unknown>:15:19: error: call to deleted function 'operator<<'
+<unknown>:16:26: error: call to deleted function 'operator+'
+<unknown>:17:9: error: call to deleted function 'operator=='
+<unknown>:10:42: error: call to deleted function 'operator+'

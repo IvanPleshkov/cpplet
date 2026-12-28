@@ -1,0 +1,5 @@
+<unknown>:14:5: error: use of deleted assignment operator of 'Array' (implicitly deleted: member 'a' of type 'Declared' has an inaccessible copy assignment operator)
+<unknown>:16:5: error: use of deleted assignment operator of 'Member' (implicitly deleted: member 'a' of type 'Declared' has an inaccessible copy assignment operator)
+<unknown>:17:5: error: use of deleted assignment operator of 'Member' (implicitly deleted: member 'a' of type 'Declared' has an inaccessible copy assignment operator)
+<unknown>:19:5: error: use of deleted assignment operator of 'Base' (implicitly deleted: base class 'Declared' has an inaccessible copy assignment operator)
+<unknown>:21:5: error: use of deleted assignment operator of 'W<int>' (implicitly deleted: member 'p' of type 'P<int>' has an inaccessible copy assignment operator)

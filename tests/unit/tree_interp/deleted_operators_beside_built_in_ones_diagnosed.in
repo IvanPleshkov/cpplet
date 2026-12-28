@@ -1,0 +1,20 @@
+// #2841: a deleted operator function that is not a member, chosen by `x + 41`; the same where a conversion makes
+// a built-in operator possible, which is the worse match ([over.match.oper], [dcl.fct.def.delete]/2); and in a
+// template. Each was refused only when the program came there.
+struct X { int v = 1; };
+int operator+(const X&, int) = delete;
+int operator<<(X&, int) = delete;
+struct C { operator int() const { return 1; } };
+int operator+(const C&, int) = delete;
+bool operator==(const C&, const C&) = delete;
+template <class T> int add(T t) { return t + 41; }
+int main() {
+    X x;
+    C c;
+    if (x.v == 5) return x + 41;
+    if (x.v == 6) x << 1;
+    if (x.v == 7) return c + 1;
+    if (c == c) return 1;
+    if (x.v == 8) return add(X{});
+    return c - 1;
+}

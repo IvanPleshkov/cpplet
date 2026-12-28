@@ -1,0 +1,19 @@
+// #1870: `T` is `int` for one operand and `double` for the other, so the deduction fails ([temp.deduct.type]/2)
+// and there is no operator for the operands. The template was taken with the first `T`. The operators whose `T`
+// comes from one operand alone are right.
+template <class T> struct V2 { T a, b; };
+template <class T> struct id { using type = T; };
+template <class T> V2<T> operator*(T k, V2<T> v) { return {k * v.a, k * v.b}; }
+template <class T> bool operator==(T k, V2<T> v) { return v.a == k; }
+template <class T> V2<T>& operator<<(V2<T>& v, T k) { v.a = k; return v; }
+template <class T> V2<T> operator+(typename id<T>::type k, V2<T> v) { return {k + v.a, k + v.b}; }
+template <class U> double in_a_template(U u) { return (3 * u).a; }
+int main() {
+    V2<double> v{0.5, 1.5};
+    V2<double> right = 2 + v;
+    right = 2.0 * v;
+    V2<double> r = 2 * v;
+    if (2 == v) return 1;
+    v << 2;
+    return in_a_template(v) > r.a + right.a;
+}

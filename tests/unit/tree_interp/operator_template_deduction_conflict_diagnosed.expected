@@ -1,0 +1,4 @@
+<unknown>:15:20: error: invalid operands to binary expression ('int' and 'V2<double>'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:16:9: error: invalid operands to binary expression ('int' and 'V2<double>'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:17:5: error: invalid operands to binary expression ('V2<double>' and 'int'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:10:56: error: invalid operands to binary expression ('int' and 'V2<double>'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)

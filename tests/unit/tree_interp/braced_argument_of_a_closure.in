@@ -1,0 +1,35 @@
+// #2061: a braced argument where the parameter of a closure is `const std::vector<const T*>&`, in the range of a
+// `for` too. The call had no type. Also a parameter by value, a generic lambda, a function object and a template.
+#include <string>
+#include <vector>
+struct Cand { int v; };
+struct Count { std::size_t operator()(const std::vector<const Cand*>& c) const { return c.size(); } };
+
+template <class T> int from_a_template() {
+    T a{1}, b{2};
+    auto pick = [](const std::vector<const T*>& cs) { return cs; };
+    int sum = 0;
+    for (const T* c : pick({&a, &b})) sum += c->v;
+    for (auto* c : pick({&b, &b})) sum += c->v;
+    return sum;
+}
+
+int main() {
+    Cand a{1}, b{2};
+    auto pick = [](const std::vector<const Cand*>& cs) { return cs; };
+    int sum = 0;
+    for (const Cand* c : pick({&a, &b})) sum += c->v;
+    if (sum != 3) return 50;
+    for (auto* c : pick({&a, &b, &b})) sum += c->v;
+    if (sum != 8) return 51;
+    if (!pick({}).empty()) return 52;
+    auto by_value = [](std::vector<const Cand*> cs) { return cs.size(); };
+    if (by_value({&a, &b, &a}) != 3) return 53;
+    auto generic = [](const std::vector<const Cand*>& cs, auto k) { return cs[k]->v; };
+    if (generic({&a, &b}, 1) != 2) return 54;
+    if (Count{}({&a, &b}) != 2) return 55;
+    if (from_a_template<Cand>() != 7) return 56;
+    auto second = [](const std::vector<std::string>& v) { return v[1].size(); };
+    if (second({"a", "bcd"}) != 3) return 57;
+    return 42;
+}

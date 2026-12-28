@@ -1,0 +1,29 @@
+// #3397: a parameter pack whose declarator is a pointer to a function, `T (*...p)()`, or to a member function
+// ([dcl.fct]: the ellipsis stands before the name, inside the parentheses). `f` was not declared.
+template <class... T> int f(T (*...p)()) { return (int)sizeof...(T) * 10 + (0 + ... + (int)p()); }
+template <class... T> int by_parameter(int (*...p)(T)) { return (0 + ... + p(T(5))); }
+struct S {
+    int k = 6;
+    int six() { return k; }
+    long seven() { return k + 1; }
+};
+template <class... R> int members(S& s, R (S::*...p)()) { return (0 + ... + (int)(s.*p)()); }
+template <class... T> struct Sum {
+    int v;
+    Sum(T (*...p)()) : v((0 + ... + (int)p())) {}
+};
+
+int one() { return 1; }
+long two() { return 2; }
+int same(int x) { return x; }
+int next(long x) { return (int)x + 1; }
+
+int main() {
+    if (f(one) != 11 || f(one, two) != 23 || f() != 0) return 50;
+    if (f<int>(one) != 11 || f<int, long>(&one, &two) != 23) return 51;
+    if (by_parameter(same, next) != 11) return 52;
+    S s;
+    if (members(s, &S::six, &S::seven) != 13) return 53;
+    if (Sum<int, long>(one, two).v != 3) return 54;
+    return 42;
+}
