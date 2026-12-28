@@ -844,11 +844,15 @@ private:
             || is_punct(before(i), PunctuatorId::ScopeResolution)) return false;
         const std::string_view name = at(o - 1)->text;
         if (used_namespaces_.count(name)) return false;
-        for (std::size_t b = open_[i]; b != kNone; b = open_[b]) {
-            if (!is_punct(at(b), PunctuatorId::LeftBrace)) continue;
-            for (std::size_t k = b; k-- > 0;) {   // what stands in front of the brace
+        for (std::size_t p = i; p != kNone; p = open_[p]) {
+            const std::size_t around = open_[p];
+            if (around != kNone && !is_namespace_brace(around) && !is_class_brace(around)) continue;
+            // The declaration that `i` stands in: `namespace detail {`, `int detail::f(int a = …) {`, `bool detail::S::flag = …`.
+            for (std::size_t k = p; k-- > 0;) {
+                // `detail::S::S() : a{1}, b{2} {`
                 if (is_punct(at(k), PunctuatorId::Semicolon) || is_open_bracket(k)
-                    || is_punct(at(k), PunctuatorId::RightBrace)) break;
+                    || (is_punct(at(k), PunctuatorId::RightBrace) && !is_punct(at(k + 1), PunctuatorId::Comma)
+                        && !is_punct(at(k + 1), PunctuatorId::LeftBrace))) break;
                 if (match_[k] != kNone) k = match_[k];
                 else if (is_id(at(k)) && at(k)->text == name) return false;
             }

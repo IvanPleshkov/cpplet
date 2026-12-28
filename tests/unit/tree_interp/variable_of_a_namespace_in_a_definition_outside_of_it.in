@@ -1,0 +1,39 @@
+// `most < 8 && 9 > (2)` is a comparison in every definition of a member of the namespace that has the variable
+// `most`: in the initializer of a static member, in a default argument, behind `: v{a} {`, and in the
+// namespace itself. A template of that name stands outside.
+template <class T, class U> int most(U) { return 0; }
+template <class T> int least(int) { return 0; }
+
+namespace n {
+int most = 6;
+struct S {
+    static bool flag;
+    int v;
+    bool r;
+    S(int a, int b);
+};
+bool dflt(int a, bool r);
+bool here() { return most < 8 && 9 > (2); }
+}  // namespace n
+
+bool n::S::flag = most < 8 && 9 > (2);
+n::S::S(int a, int b) : v{a}, r{false} { r = most < a && b > (2); }
+bool n::dflt(int a, bool r = most < 8 && 9 > (3)) { return a > 1 && r; }
+
+namespace deep::down { int least = 1; bool f(int); struct T { bool g(); }; }
+bool deep::down::f(int k) { return least < k && k > (2); }
+bool deep::down::T::g() { if (true) { return least < 2 && 3 > (2); } return false; }
+
+namespace m { inline namespace v1 { int least = 1; } bool f(); }
+bool m::f() { return least < 2 && 3 > (2); }
+
+int main() {
+    if (!n::S::flag) return 50;
+    if (!n::S(8, 9).r) return 51;
+    if (!n::here()) return 52;
+    if (!deep::down::f(5)) return 53;
+    if (!deep::down::T{}.g()) return 54;
+    if (!m::f()) return 55;
+    if (most<int>(3) != 0 || least<int>(4) != 0) return 56;
+    return 42;
+}
