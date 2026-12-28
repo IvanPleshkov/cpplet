@@ -1084,14 +1084,16 @@ void reduce_pattern_aliases(NodePtr& slot, SymbolTable& st) {
     }
 }
 
-bool names_alias_template(const Node& n);
-bool holds_alias_template_id(const Node& n);
+bool names_alias_template(const Node& n, const SymbolTable* st = nullptr);
+bool holds_alias_template_id(const Node& n, const SymbolTable* st = nullptr);
+// What an alias template-id stands for; null while its class does not decide that.
+NodePtr alias_template_target(const Node& tid, SymbolTable* st);
 
 }  // namespace
 
-void expand_pattern_aliases(NodePtr& slot, const std::unordered_set<std::string_view>& own) {
-    for (int hop = 0; slot && names_alias_template(*slot) && hop < kArgReductionBackstop; ++hop) {
-        NodePtr target = expand_alias_template_pattern(*slot, *pinned_decl(*slot->children[0]));
+void expand_pattern_aliases(NodePtr& slot, const std::unordered_set<std::string_view>& own, SymbolTable* st) {
+    for (int hop = 0; slot && names_alias_template(*slot, st) && hop < kArgReductionBackstop; ++hop) {
+        NodePtr target = alias_template_target(*slot, st);
         if (!target) return;
         const std::function<bool(const Node&)> computed = [&](const Node& n) {
             return ((n.kind == NodeKind::QualifiedName || n.kind == NodeKind::DecltypeExpr) && mentions_any_name(n, own))
@@ -1104,7 +1106,7 @@ void expand_pattern_aliases(NodePtr& slot, const std::unordered_set<std::string_
     }
     if (!slot || slot->kind == NodeKind::QualifiedName) return;
     for (NodePtr& c : slot->children)
-        if (c) expand_pattern_aliases(c, own);
+        if (c) expand_pattern_aliases(c, own, st);
 }
 
 bool pattern_holds_alias_template(const Node& pattern) { return holds_alias_template_id(pattern); }
@@ -1152,7 +1154,7 @@ std::vector<const Node*> ordering_patterns(
         NodePtr copy = deep_copy(*a);
         if (!copy) continue;  // a non-null node always copies
         rename(*copy);
-        expand_pattern_aliases(copy, tp_out);
+        expand_pattern_aliases(copy, tp_out, &st);
         reduce_pattern_aliases(copy, st);
         if (copy->kind != NodeKind::PackExpansion) {
             fill_short_arg_lists_rec(*copy, nullptr, ti);
@@ -1195,10 +1197,16 @@ bool is_value_expression(const Node& n) {
 
 const Declaration* class_template_primary_of(const Node& head);
 
-bool names_alias_template(const Node& n) {
+bool names_alias_template(const Node& n, const SymbolTable* st) {
     if (n.kind != NodeKind::TemplateId || n.children.empty() || !n.children[0]) return false;
     const Declaration* d = pinned_decl(*n.children[0]);
-    return d && d->template_decl_node && d->ast_node && d->ast_node->kind == NodeKind::UsingAliasDecl;
+    if (d && d->template_decl_node && d->ast_node && d->ast_node->kind == NodeKind::UsingAliasDecl) return true;
+    return st && member_alias_template_of_class_template(n, *st);   // `W<int>::N<U>`
+}
+
+NodePtr alias_template_target(const Node& tid, SymbolTable* st) {
+    if (st && member_alias_template_of_class_template(tid, *st)) return expand_member_alias_template(tid, *st);
+    return expand_alias_template_pattern(tid, *pinned_decl(*tid.children[0]));
 }
 
 // Calls `f(slot, asked)` for each value inside the type `n` that is computed
@@ -1244,15 +1252,15 @@ bool holds_computed_value(const Node& n, const std::unordered_set<std::string_vi
 }
 
 // The alias template-ids in `slot` as the types they stand for.
-void expand_alias_template_ids(NodePtr& slot, int depth = 0) {
+void expand_alias_template_ids(NodePtr& slot, SymbolTable& st, int depth = 0) {
     if (!slot || depth > 16) return;
-    if (names_alias_template(*slot)) {
-        NodePtr target = expand_alias_template_pattern(*slot, *pinned_decl(*slot->children[0]));
+    if (names_alias_template(*slot, &st)) {
+        NodePtr target = alias_template_target(*slot, &st);
         if (!target) return;
         slot = std::move(target);
-        return expand_alias_template_ids(slot, depth + 1);
+        return expand_alias_template_ids(slot, st, depth + 1);
     }
-    for (NodePtr& c : slot->children) expand_alias_template_ids(c, depth);
+    for (NodePtr& c : slot->children) expand_alias_template_ids(c, st, depth);
     // `C<T&>` with `C<T>` for `const T` is `T&` ([dcl.ref]/1, [dcl.fct]/7).
     const Node* const inner = slot->children.empty() ? nullptr : slot->children[0].get();
     if (!inner) return;
@@ -1267,9 +1275,9 @@ void expand_alias_template_ids(NodePtr& slot, int depth = 0) {
     }
 }
 
-bool holds_alias_template_id(const Node& n) {
-    return names_alias_template(n)
-        || std::any_of(n.children.begin(), n.children.end(), [](const NodePtr& c) { return c && holds_alias_template_id(*c); });
+bool holds_alias_template_id(const Node& n, const SymbolTable* st) {
+    return names_alias_template(n, st)
+        || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && holds_alias_template_id(*c, st); });
 }
 
 bool try_match_spec_list(SymbolTable& st,
@@ -2160,7 +2168,7 @@ bool try_match_spec_list(SymbolTable& st,
         // compares the value once `T` is known.
         if (!holds_computed_value(pattern, spec_tp)) return false;
         NodePtr given = deep_copy(pattern);
-        expand_alias_template_ids(given);
+        expand_alias_template_ids(given, st);
         bool computed = false;
         for_each_computed_value(*given, arg, spec_tp, [&](const NodePtr& value, const Node& asked) {
             const_cast<NodePtr&>(value) = deep_copy(asked);   // of the copy `given`
@@ -2681,9 +2689,9 @@ bool try_match_spec_list(SymbolTable& st,
 
     // The pattern `Id<const T&>` is matched as the type it stands for, `T&` ([temp.alias]/2).
     auto match_at = [&](const Node& written, const Node& arg) -> bool {
-        if (!holds_alias_template_id(written)) return match_type_at(written, arg);
+        if (!holds_alias_template_id(written, &st)) return match_type_at(written, arg);
         NodePtr pattern = deep_copy(written);
-        expand_alias_template_ids(pattern);
+        expand_alias_template_ids(pattern, st);
         out.mapping_storage.push_back(std::move(pattern));
         return match_type_at(*out.mapping_storage.back(), arg);
     };
@@ -2940,11 +2948,11 @@ void compute_written_values(SymbolTable& st, const Declaration& primary, const D
                             std::vector<NodePtr>& storage) {
     for (std::size_t i = 0; i < list.size() && i < requested_args.size(); ++i) {
         if (!list[i] || !requested_args[i] || list[i]->kind == NodeKind::PackExpansion) return;
-        const bool alias = holds_alias_template_id(*list[i]);
+        const bool alias = holds_alias_template_id(*list[i], &st);
         if ((!alias && !holds_value_to_compute(*list[i], binds_non_type_parameter(primary.template_decl_node, i)))
             || mentions_any_name(*list[i], spec_type_params(spec))) continue;
         NodePtr read = alias ? deep_copy(*list[i]) : nullptr;
-        expand_alias_template_ids(read);   // `S<A<3>>` for `template <int N> using A = In<In<N>::v>;`
+        expand_alias_template_ids(read, st);   // `S<A<3>>` for `template <int N> using A = In<In<N>::v>;`
         const Node& arg = read ? *read : *list[i];
         const bool value = binds_non_type_parameter(primary.template_decl_node, i);
         if (!holds_value_to_compute(arg, value) || holds_value_to_compute(*requested_args[i], value)

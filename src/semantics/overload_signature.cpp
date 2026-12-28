@@ -3062,14 +3062,16 @@ static const Declaration* declaring_class_instance(
     return found.front();
 }
 
-// Whether `tmpl` is a member template of a class that is not a template, nor
-// inside one: it has no outer instance, whatever class the receiver is.
+// Whether `tmpl` is a member template of a class that is no template, at namespace scope or inside of such a
+// class or of an instance (`O<char>::Base`): its outer instance is never the receiver's class, and the instance
+// around it is written into the body and the key already.
 static bool member_of_plain_class(const Declaration& tmpl) {
     const Scope* s = tmpl.owning_scope;
     if (!s || s->kind != ScopeKind::Class) return false;
-    for (; s; s = s->parent) {
+    for (const Scope* const own = s; s; s = s->parent) {
         if (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global) continue;
         const Declaration* const cls = s->kind == ScopeKind::Class ? s->owning_decl : nullptr;
+        if (cls && cls->is_specialization && s != own) return true;
         if (!cls || cls->is_template || cls->template_decl_node || cls->is_specialization) return false;
     }
     return true;

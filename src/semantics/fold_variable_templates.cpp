@@ -5166,10 +5166,25 @@ SameArguments compare_step_arguments(const Node& tdecl, const std::vector<PathSt
                                      std::size_t u, const std::vector<PathStep>& spec,
                                      std::size_t s, const TargetMaps& maps) {
     if (tdecl.children.empty() || !tdecl.children[0]) return SameArguments::Undecided;
-    return compare_completed_arguments(tdecl, *use[u].tid, *spec[s].tid,
-                                       *step_with_class_defaults(use, u, tdecl, maps),
-                                       *step_with_class_defaults(spec, s, tdecl, maps),
-                                       *maps.ti);
+    const NodePtr full_use = step_with_class_defaults(use, u, tdecl, maps);
+    NodePtr full_spec = step_with_class_defaults(spec, s, tdecl, maps);
+    const SameArguments written = compare_completed_arguments(tdecl, *use[u].tid, *spec[s].tid, *full_use,
+                                                              *full_spec, *maps.ti);
+    if (written == SameArguments::Yes || maps.cur_inline_depth + 1 >= kMaxInlineDepth) return written;
+    // `template <> template <> int Y<int>::w<In<In<3>::v>>` is the one of `w<In<3>>`.
+    const NodePtr values = deep_copy(*spec[s].tid);
+    bool wants = false;
+    for (Node* const tid : {values.get(), full_spec.get()}) {
+        Node& list = *tid->children[1];
+        if (std::none_of(list.children.begin(), list.children.end(), [&](const NodePtr& a) {
+                return a && nested_nttp_arg_wants_evaluation(*a, *maps.ti); })) continue;
+        wants = true;
+        const std::size_t size = list.children.size();
+        evaluate_arg_copies(maps, list, tdecl.children[0].get(), maps.cur_inline_depth,
+                            [](const std::vector<const Node*>&) { return false; });
+        if (list.children.size() != size) return SameArguments::Undecided;
+    }
+    return wants ? compare_completed_arguments(tdecl, *use[u].tid, *values, *full_use, *full_spec, *maps.ti) : written;
 }
 
 bool name_class_of_step(std::vector<PathStep>& path, const TargetMaps& maps,

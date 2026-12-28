@@ -308,5 +308,5 @@ bool is_constructor_specialization(const Node& template_decl);
 // `X<O<T>>` with `template<class T> using O = S<T, M<T>>;` is `X<S<T, M<T>>>`, and more specialized than `X<S<T, U>>`.
 // `own` are the parameters of the template the pattern belongs to. An alias that does not name every one given to it
 // (`void_t<T>`), or whose type is a member of one (`typename T::type`), stays as written: nothing is deduced from it.
-void expand_pattern_aliases(NodePtr& slot, const std::unordered_set<std::string_view>& own);
+void expand_pattern_aliases(NodePtr& slot, const std::unordered_set<std::string_view>& own, SymbolTable* st = nullptr);
 bool pattern_holds_alias_template(const Node& pattern);

@@ -1,0 +1,61 @@
+// #3396, #3406, #1743, #1748, #3422, #1196: which specialization or instance a template-id names, where a member
+// of a class template or a value to compute is in it.
+template <int N> struct In { static constexpr int v = N; };
+template <class T> struct Y {
+    template <class U> static constexpr int w = 1;
+    template <int K> static constexpr int k = 1;
+};
+template <> template <> constexpr int Y<int>::w<In<In<3>::v>> = 7;
+template <> template <> constexpr int Y<In<In<2>::v>>::k<9> = 8;
+
+// A pattern with a member alias template.
+template <class T, class U> struct S { int v; };
+template <class T> struct W { template <class U> using N = S<T, U>; };
+template <class T> struct H { static constexpr int k = 0; };
+template <class U> struct H<W<int>::N<U>> { static constexpr int k = 4; };
+
+// A template template parameter is a member template.
+template <class T> struct Outer { template <class U, class V = T> struct Box { U u; V v; }; };
+struct Plain { template <class U> struct Box { U u; }; };
+template <class T> struct M { static constexpr int v = 0; };
+template <template <class, class...> class Tm, class T, class... R> struct M<Tm<T, R...>> {
+    static constexpr int v = 1 + sizeof...(R);
+};
+template <template <class, class...> class Tm, class T, class... R> int arguments(const Tm<T, R...>&) {
+    return 1 + sizeof...(R);
+}
+template <class T> struct G { static constexpr int v = M<typename T::template Box<int>>::v; };
+
+// A member template of a base that is a member of the class template.
+template <class T> struct O {
+    struct Base { template <class U> int size(U) { return sizeof(U) * 10 + sizeof(T); } };
+    template <class R> struct DD : Base {};
+    struct E : Base {};
+};
+struct F : O<short>::Base {};
+
+namespace q {
+struct Holder {
+    using Short = Outer<short>;
+    Short::Box<char> b{'a', 3};
+};
+}
+
+int main() {
+    if (Y<int>::w<In<3>> != 7 || Y<int>::w<In<4>> != 1 || Y<char>::w<In<3>> != 1) return 50;
+    if (Y<In<2>>::k<9> != 8 || Y<In<2>>::k<8> != 1) return 51;
+    if (H<S<int, char>>::k != 4 || H<S<char, char>>::k != 0) return 52;
+    if (M<Outer<char>::Box<int>>::v != 2 || M<Plain::Box<int>>::v != 1 || M<int>::v != 0) return 53;
+    if (G<Plain>::v != 1) return 54;
+    Outer<char>::Box<int> x{1, 'c'};
+    if (arguments(x) != 2) return 55;
+    O<char>::DD<int> d;
+    O<int>::E e;
+    F f;
+    if (d.size('a') != 11 || d.size(1) != int(sizeof(int)) * 10 + 1) return 56;
+    if (e.size('a') != 10 + int(sizeof(int))) return 57;
+    if (f.size('a') != 10 + int(sizeof(short))) return 58;
+    q::Holder h;
+    if (h.b.v != 3 || sizeof(h.b.v) != sizeof(short)) return 59;
+    return 42;
+}

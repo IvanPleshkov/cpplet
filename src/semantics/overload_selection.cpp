@@ -3608,6 +3608,7 @@ bool defer_object_call_request(SymbolTable& st,
                                const SubstitutionMap& mapping,
                                const SubstitutionPackMap& pack_mapping,
                                const Declaration* outer) {
+    if (!outer && instantiate_internal::request_needs_outer_instance(template_decl, st)) return false;
     if (request_key_is_dependent(mapping, pack_mapping)) return false;
     // The dedup key: the template, the enclosing instance and the
     // canonical spelling of every binding, in name order. A binding

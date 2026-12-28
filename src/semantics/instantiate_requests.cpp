@@ -2132,6 +2132,41 @@ bool explicit_member_class_of(SymbolTable& st, const Declaration* primary, const
     return explicit_member_class_spec_for(st, *primary, head, args, name, spec);
 }
 
+NodePtr complete_member_template_id(const Node& tid, SymbolTable& st, const Declaration** named) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2 || !tid.children[0] || !tid.children[1]
+        || tid.children[0]->kind != NodeKind::QualifiedName || tid.children[0]->children.size() < 2) return nullptr;
+    const Node& head = *tid.children[0];
+    const Declaration* own = type_of_instance(head, st);
+    if (!own) {   // `H::In`, a member of a class that is no template
+        const Node* const before = head.children[head.children.size() - 2].get();
+        const Declaration* const cls = before && before->kind == NodeKind::NameRef ? before->resolved_decl : nullptr;
+        const Scope* const scope = cls && cls->kind == DeclKind::Type && !cls->is_template ? cls->introduced_scope : nullptr;
+        const auto* const members = scope_pred::is_class(scope) && head.children.back()
+            ? scope->find_direct(head.children.back()->text) : nullptr;
+        if (members && members->size() == 1) own = members->front();
+    }
+    if (!own || !own->is_template || !own->template_decl_node || !own->ast_node
+        || own->ast_node->kind != NodeKind::ClassDecl) return nullptr;
+    NodePtr id = deep_copy(tid);
+    DefaultFillScratch scratch{id.get()};
+    SubstitutionMap mapping;
+    SubstitutionPackMap packs;
+    if (!build_mapping(*own->template_decl_node, *id, mapping, packs, st)) return nullptr;
+    *named = own;
+    return id;
+}
+
+// The instance that `Outer<short>::Box`, or `O2::Box` with `using O2 = Outer<short>;`, names a member template of.
+static const Declaration* instance_before_the_last_name(const Node& head, SymbolTable& st) {
+    if (head.kind != NodeKind::QualifiedName || head.children.size() < 2) return nullptr;
+    const NodePtr path = deep_copy(head);
+    path->children.pop_back();
+    path->resolved_decl = nullptr;
+    const Node& owner = path->children.size() == 1 ? *path->children[0] : *path;
+    const Declaration* const cls = class_decl_for_type(owner, st, nullptr, st.instance_registry());
+    return cls && cls->is_specialization && !cls->is_dependent ? cls : nullptr;
+}
+
 bool request_class_instance(const Node& tid, SymbolTable& st) {
     const InstanceRegistry* const registry = st.instance_registry();
     if (!registry || tid.kind != NodeKind::TemplateId || tid.children.size() < 2
@@ -2158,10 +2193,12 @@ bool request_class_instance(const Node& tid, SymbolTable& st) {
     complete_default_arguments(*filled, st);
     SubstitutionMap mapping;
     SubstitutionPackMap packs;
+    // A member template of a class template has one set of instances for each instance of that.
+    const Declaration* const outer = request_needs_outer_instance(*td, st) ? instance_before_the_last_name(head, st) : nullptr;
     if (!build_mapping(*td, *filled, mapping, packs, st)
         || mapping_binds_unresolved_name(mapping, packs)   // `materialize_one` would refuse it
-        || find_existing_instance(*td, mapping, packs, nullptr, st, *registry)
-        || !defer_object_call_request(st, *td, mapping, packs, nullptr)) {
+        || find_existing_instance(*td, mapping, packs, outer, st, *registry)
+        || !defer_object_call_request(st, *td, mapping, packs, outer)) {
         return false;
     }
     ++g_class_requests_waited_for;

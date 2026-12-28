@@ -399,6 +399,10 @@ const Declaration* member_alias_template_of_class_template(const Node& tid, cons
 // arguments select. Null while they do not decide one.
 NodePtr expand_member_alias_template(const Node& tid, SymbolTable& st);
 
+// `Outer<char>::In<int, char>` for `Outer<char>::In<int>` with `template <class U, class W = T> struct In`, and that
+// template in `named`: read from the class templates, so that no instance is needed. Null for any other shape.
+NodePtr complete_member_template_id(const Node& tid, SymbolTable& st, const Declaration** named);
+
 // #1618 — the declared-type sweep of the resolve fixpoint: every
 // non-dependent `decltype` and alias-template id in the program (the
 // root once, then each registry instance once) is typed the way the
@@ -699,6 +703,11 @@ bool request_key_is_dependent(const SubstitutionMap& mapping,
 // type); null keeps the pins-only answer.
 NodePtr reduce_decltype_template_arg(const Node& a, SymbolTable& st,
                                      const Scope* scope = nullptr);
+
+// True for a member template of a class template: a request for it has to name the instance that it is a member of.
+namespace instantiate_internal {
+bool request_needs_outer_instance(const Node& template_decl, const SymbolTable& st);
+}
 
 // #2141 — [temp.inst]/2–3: a class template specialisation named in a
 // `decltype` operand is implicitly instantiated when the operand needs

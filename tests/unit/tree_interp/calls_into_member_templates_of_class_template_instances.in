@@ -1,0 +1,82 @@
+// #1666, #3419, #3418, #1363: a member class template of an instance, `Q<long>::In<char>`, is a class like any
+// other: its members have types, its static member templates are called through its name, inside and outside of it,
+// and its friends are found by their arguments, however many templates are around it.
+int pick(char) { return 1; }
+int pick(long) { return 2; }
+int pick(int) { return 3; }
+template <class T> struct Q { template <class U> struct In { U u; T t; }; };
+int data_members() {
+    Q<long>::In<char> q{'q', 5};
+    auto u = q.u;
+    auto& t = q.t;
+    decltype(q.u) v = q.u;
+    if (pick(u) != 1 || pick(t) != 2 || pick(v) != 1) return 50;
+    auto w = Q<int>::In<long>{7L, 1}.u;
+    return pick(w) == 2 && w == 7 ? 42 : 51;
+}
+
+template <class V> struct View {
+    template <bool C> struct it { V cur; };
+    template <bool C> struct sen {
+        template <bool D> static const V& current(const it<D>& i) { return i.cur; }
+        static int over(int) { return 1; }
+        static int over(long) { return 2; }
+        template <bool D> friend bool eq(const it<D>& x, const sen& y) { return sen::current(x) == 1; }
+        friend bool same(const it<false>& x, const sen&) { return sen<C>::current(x) == 1; }
+        template <bool D> bool is(const it<D>& x) const { return sen::current(x) == 1; }
+    };
+};
+int static_member_templates() {
+    View<int>::it<false> i{1};
+    View<int>::sen<true> s;
+    if (!eq(i, s) || !same(i, s) || !s.is(i)) return 52;
+    if (View<int>::sen<true>::current(i) != 1) return 53;
+    if (View<int>::sen<false>::over(1) != 1 || View<int>::sen<false>::over(1L) != 2) return 54;
+    return 42;
+}
+
+namespace n {
+template <class V> struct Tree {
+    template <class T> struct Pair {
+        template <class U> struct Leaf {
+            T t;
+            U u;
+            int m() const { return t + u; }
+            int operator+(int k) const { return t + u + k; }
+            friend int sum(const Leaf& i) { return i.t + i.u; }
+            friend int operator-(const Leaf& i, int k) { return i.t + i.u - k; }
+        };
+    };
+};
+template <class A> struct Outer {
+    template <class B> struct Inner {
+        B b;
+        template <class C> C call(C c) { return c + b; }
+        template <class C> static int size() { return sizeof(A) * 100 + sizeof(B) * 10 + sizeof(C); }
+    };
+    template <class U = A> struct In { U v; int g() { return v; } };
+};
+int in_a_namespace() {
+    Outer<double>::Inner<int> x{40};
+    if (x.call<int>(2) != 42 || x.call(2L) != 42) return 55;
+    if (Outer<short>::Inner<int>::size<char>() != 241) return 59;
+    Outer<int>::In<> i{42};
+    Outer<char>::In<> c{'a'};
+    return i.g() == 42 && sizeof(c) == 1 ? 42 : 60;
+}
+}
+int three_templates() {
+    n::Tree<int>::Pair<char>::Leaf<long> i{3, 4};
+    if (i.m() != 7 || sum(i) != 7) return 56;
+    if (i + 1 != 8 || i - 1 != 6) return 57;
+    auto j = i;
+    auto k = j.u;
+    return k == 4 && pick(k) == 2 && sum(j) == 7 ? 42 : 58;
+}
+
+int main() {
+    if (int r = data_members(); r != 42) return r;
+    if (int r = static_member_templates(); r != 42) return r;
+    if (int r = n::in_a_namespace(); r != 42) return r;
+    return three_templates();
+}

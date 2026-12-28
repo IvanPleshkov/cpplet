@@ -4183,6 +4183,14 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                                         tid_canonical, st.target_info())) {
                     return nullptr;
                 }
+                // `Q<long>::In<char>` is filed with the members of `Q<long>`: no path of names leads there.
+                const Node& head = *base->children[0];
+                if (head.kind == NodeKind::QualifiedName
+                    && std::any_of(head.children.begin(), head.children.end(),
+                                   [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; })) {
+                    const Declaration* const cls = class_decl_for_type(*base, st, scope, registry);
+                    if (cls && !cls->is_template && !cls->is_dependent) nested_in_instance = cls;
+                }
             } else if (base->kind == NodeKind::QualifiedName) {
                 // #942 — a receiver whose declared type is written
                 // QUALIFIED (`ns::N d;` / `Outer::Nested d;`) was

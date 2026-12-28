@@ -598,6 +598,8 @@ const Declaration* find_instance_structural(const Node& receiver_tid,
             || !inst->decl->introduced_scope) {
             continue;
         }
+        // `Outer<short int>::Box<char, short int>` is filed under `Outer` too, and is no `Outer<char>`.
+        if (inst->decl->specialization_of && inst->decl->specialization_of->name != head_name) continue;
         const Node* spec = inst->decl->specialization_args;
         if (!spec || spec->kind != NodeKind::TemplateArgList) continue;
         // Compare via a synthetic pairing: receiver args against the
@@ -730,7 +732,11 @@ const Declaration* instance_nested_class_decl(
     if (!tid_node.children.empty() && tid_node.children[0]
         && tid_node.children[0]->kind == NodeKind::QualifiedName) {
         const Node& head = *tid_node.children[0];
-        for (std::size_t i = 0; i + 1 < head.children.size(); ++i) {
+        // `View<int>::Pair<char>::In`: the head leads through an instance, which the ladder below enters itself.
+        const bool through_instance = tid == 0
+            && std::any_of(head.children.begin(), head.children.end() - 1,
+                           [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; });
+        for (std::size_t i = 0; !through_instance && i + 1 < head.children.size(); ++i) {
             if (!head.children[i]
                 || head.children[i]->kind != NodeKind::NameRef) {
                 return nullptr;

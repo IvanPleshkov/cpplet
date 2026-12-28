@@ -503,11 +503,36 @@ const Declaration* outer_class_instance_of_type(
     return nullptr;
 }
 
+// The members `f` that `View<int>::sen<true>::f` names, and `sen<true>::f` within `View<int>`: the class is filed
+// with the members of `View<int>`, where no path of names leads. Empty for any other callee.
+static LookupResult members_of_member_template_instance(const Node& callee, SymbolTable& st, const Scope* scope,
+                                                        const InstanceRegistry* registry) {
+    LookupResult out;
+    const Node* const name = callee.kind == NodeKind::TemplateId && !callee.children.empty()
+        ? callee.children[0].get() : &callee;
+    if (!name || name->kind != NodeKind::QualifiedName || name->children.size() < 2 || !name->children.back()
+        || name->children.back()->kind != NodeKind::NameRef || !name->children[name->children.size() - 2]
+        || name->children[name->children.size() - 2]->kind != NodeKind::TemplateId) return out;
+    const NodePtr before = deep_copy(*name);
+    before->children.pop_back();
+    before->resolved_decl = nullptr;
+    const Node& written = before->children.size() == 1 ? *before->children[0] : *before;
+    if (tree_has_dependent_name_ref(written)) return out;
+    const Declaration* const cls = class_decl_for_type(written, st, scope, registry ? registry : st.instance_registry());
+    if (!cls || cls->is_template || cls->is_dependent || !cls->owning_scope
+        || cls->owning_scope->kind != ScopeKind::Class) return out;
+    const ClassMembers members = class_member_lookup(*cls, *name->children.back(), st);
+    if (members.found && !members.unknown) out.candidates.assign(members.found->begin(), members.found->end());
+    return out;
+}
+
 bool collect_call_candidates(SymbolTable& st, const Node& callee,
                              Scope* scope, const Node& args,
                              const InstanceRegistry* registry,
                              CallCandidates& out) {
+    LookupResult members = members_of_member_template_instance(callee, st, scope, registry);
     auto path = callee_path(callee, st);
+    if (path.empty() && members.found_any()) path = {members.candidates[0]->name, members.candidates[0]->name};
     if (path.empty()) return false;
 
     LookupRequest req;
@@ -549,7 +574,8 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
         // The first name of a qualified one is looked up at the call too:
         // a later `using a::T;` of the block does not change `T::v()`.
         if (path.size() > 1 && !req.declared_before_order) req.declared_before_order = callee.tu_order;
-        res = (path.size() == 1 && !global_qualified)
+        res = members.found_any() ? std::move(members)
+            : (path.size() == 1 && !global_qualified)
             ? lookup_visible_at(st, req, callee.tu_order)
             : lookup(st, req);
     }
@@ -2415,6 +2441,9 @@ void resolve_member_call(SymbolTable& st,
         class_path.push_back(member_qualified_class->name);
     }
     bool nested_template_receiver = has_nested_template_head(*base_p);
+    // The receiver's class is an instance that identity gave: its scope is the member scope to read, and
+    // no name has to be spelled for it (`Outer<double>::Inner<int> x;` inside a namespace is filed with it).
+    bool member_template_instance_receiver = false;
     // A qualified receiver may cross a template instance, e.g.
     // O<long>::NN. The shared type resolver walks that instance's
     // scope; a name-only path cannot represent this qualifier.
@@ -2425,6 +2454,7 @@ void resolve_member_call(SymbolTable& st,
             && !nested->is_template && !nested->is_dependent) {
             class_d = nested;
             class_path.push_back(nested->name);
+            member_template_instance_receiver = true;
         }
     }
     // #2734 — identity beats the name for a MEMBER class template too.
@@ -2438,7 +2468,6 @@ void resolve_member_call(SymbolTable& st,
     // call `it.get()` was never pinned and `auto x = it.get()` stayed
     // untyped. The pinned primary knows its owning class; the shared
     // type resolver reads the instance from that owner's bucket.
-    bool member_template_instance_receiver = false;
     if (!class_d && base_p->kind == NodeKind::TemplateId
         && !base_p->children.empty() && base_p->children[0]
         && base_p->children[0]->kind == NodeKind::NameRef) {
@@ -2511,6 +2540,7 @@ void resolve_member_call(SymbolTable& st,
                 class_d = nested;
                 class_path = {nested->name};
                 nested_template_receiver = true;
+                member_template_instance_receiver = true;
                 break;
             }
         }

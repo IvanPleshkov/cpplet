@@ -1552,17 +1552,20 @@ bool deduce_pattern(const Node& pattern,
         const Node* arg_list_owner = &arg;
         if (head_is_template_param) {
             if (a_name.empty()) return false;
+            const Declaration* member_template = nullptr;   // `Outer<char>::In`
+            NodePtr member_id;
             // c6-r3 (#1657) — the ttp is bound to the class template
             // the argument DENOTES, never to the head as spelled. An
             // alias-template-id argument is transparent ([temp.alias]/2:
             // `AV<int>` IS `V2<int>`): expand it through the ONE alias
             // expander the pattern side uses and deduce against the
-            // target. A head that still names no class template the
-            // arm can read — an alias the expander cannot reduce, a
-            // member template reached through a qualifier
-            // (`Outer<char>::In<int>`, whose defaults are spelled in
-            // the instance's arguments) — REFUSES the binding: binding
-            // the spelling would let one type pick two specialisations.
+            // target. A member template reached through a qualifier
+            // (`Outer<char>::In<int>`) is found in the class template,
+            // with its defaults (`complete_member_template_id`). A head
+            // that still names no class template the arm can read — an
+            // alias the expander cannot reduce — REFUSES the binding:
+            // binding the spelling would let one type pick two
+            // specialisations.
             {
                 const Node& ahead = *arg.children[0];
                 const Declaration* ad = ahead.resolved_decl;
@@ -1592,7 +1595,9 @@ bool deduce_pattern(const Node& pattern,
                 // ordering deduces one spec's pattern from another's:
                 // `Tm<U, int>` with `Tm` the other spec's ttp) or an
                 // unpinned bare name keeps the as-spelled binding.
-                if (!class_template_primary(ahead)
+                if (!class_template_primary(ahead) && t_ttp_symbols && !tree_has_dependent_name_ref(arg))
+                    member_id = complete_member_template_id(arg, *t_ttp_symbols, &member_template);
+                if (!member_id && !class_template_primary(ahead)
                     && (ahead.kind == NodeKind::QualifiedName
                         || (ad && ad->kind != DeclKind::TemplateParam))) {
                     return false;
@@ -1606,7 +1611,7 @@ bool deduce_pattern(const Node& pattern,
             // argument's head is pinned to a class template.
             if (const Node* ttp = current_ttp_named(p_name)) {
                 const Declaration* aprim =
-                    class_template_primary(*arg.children[0]);
+                    member_template ? member_template : class_template_primary(*arg.children[0]);
                 const Node* p_list =
                     !ttp->children.empty() ? ttp->children[0].get() : nullptr;
                 const Node* a_list =
@@ -1626,7 +1631,7 @@ bool deduce_pattern(const Node& pattern,
             // carries the defaulted tail (`Rest...` over `M<int, long>`
             // with two defaults is four long, not two). The ONE
             // completer (specialize.cpp `fill_defaulted_args`).
-            if (NodePtr completed = complete_defaulted_template_args(arg, ti)) {
+            if (NodePtr completed = member_id ? std::move(member_id) : complete_defaulted_template_args(arg, ti)) {
                 arg_list_owner = completed.get();
                 owned_storage.push_back(std::move(completed));
             }

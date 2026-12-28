@@ -513,8 +513,6 @@ extern int g_pack_closure_fresh_id;
 extern std::unordered_set<std::string> g_synthesized_closure_tags;
 void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                                       const Node* pattern);
-bool request_needs_outer_instance(const Node& template_decl,
-                                  const SymbolTable& st);
 extern bool* g_spec_pick_wait_out;
 extern bool* g_spec_pick_asks_out;
 extern bool g_spec_pick_pass_follows;
