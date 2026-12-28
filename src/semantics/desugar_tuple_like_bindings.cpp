@@ -481,6 +481,28 @@ const Node* peel_to_binding_class(const Node* t, SymbolTable& st,
     return t;
 }
 
+// The class template-id, with its reference and cv, that a member alias of an instance stands
+// for: `const std::tuple<A, B>&` for the `const_reference` of `std::queue<std::tuple<A, B>>`, which
+// is the one of its container. Null for any other type.
+NodePtr named_by_member_alias(const Node& type, SymbolTable& st) {
+    const Declaration* const alias = type.kind == NodeKind::NameRef ? type.resolved_decl : nullptr;
+    if (!alias || !alias->owning_scope || alias->owning_scope->kind != ScopeKind::Class) return nullptr;
+    NodePtr out = deep_copy(type);
+    NodePtr* core = &out;
+    for (int hop = 0; hop < 32; ++hop) {
+        const Node* const target = value_category::alias_hop_through_pin(core->get());
+        NodePtr named = target ? deep_copy(*target)
+            : (*core)->kind == NodeKind::QualifiedName ? reduce_member_alias_for_key(**core, st) : nullptr;
+        if (!named) break;
+        // A reference to a reference, a `const` one.
+        if (core != &out && named->kind == NodeKind::ReferenceType) return nullptr;
+        *core = std::move(named);
+        while (((*core)->kind == NodeKind::ReferenceType || (*core)->kind == NodeKind::QualifiedType)
+               && (*core)->children.size() == 1 && (*core)->children[0]) core = &(*core)->children[0];
+    }
+    return (*core)->kind == NodeKind::TemplateId && !tree_has_dependent_name_ref(*out) ? std::move(out) : nullptr;
+}
+
 }  // namespace
 
 bool is_tuple_like_binding_source(SymbolTable& st, const Scope* scope,
@@ -986,6 +1008,7 @@ struct Walker {
         // type we can't tell which path applies, so we skip.
         NodePtr src_type = infer_type(init, st, current, registry);
         if (!src_type) return false;
+        if (NodePtr named = named_by_member_alias(*src_type, st)) src_type = std::move(named);
         // #2783 — a member access's E carries the object's cv, as
         // `auto& e = w.m;` deduces it ([expr.ref]/6.2): `infer_type`
         // answers the member's DECLARED type, and the one member-access

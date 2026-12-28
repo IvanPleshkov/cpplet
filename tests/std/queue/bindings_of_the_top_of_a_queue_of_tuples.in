@@ -1,0 +1,28 @@
+// `const auto [key, i] = q.top();`: the return type is the member alias `const_reference`, a tuple-like class.
+#include <queue>
+#include <stack>
+#include <string>
+#include <tuple>
+int main() {
+    std::priority_queue<std::tuple<int, std::string>> q;
+    q.emplace(1, "one");
+    q.emplace(3, "three");
+    q.emplace(2, "two");
+    const auto [key, name] = q.top();
+    if (key != 3 || name != "three") return 50;
+    q.pop();
+    const auto& [next, next_name] = q.top();
+    if (next != 2 || next_name != "two") return 51;
+    std::queue<std::tuple<int, int, int>> f;
+    f.push({1, 2, 3});
+    auto [a, b, c] = f.front();
+    a = 9;
+    auto& [x, y, z] = f.back();
+    x = 7;
+    if (a != 9 || b != 2 || c != 3 || std::get<0>(f.front()) != 7 || y != 2 || z != 3) return 52;
+    std::stack<std::tuple<std::string, int>> s;
+    s.emplace("top", 5);
+    auto [word, count] = s.top();
+    if (word != "top" || count != 5) return 53;
+    return 42;
+}
