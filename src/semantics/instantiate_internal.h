@@ -209,7 +209,7 @@ bool nested_class_member_specialized(SymbolTable& st,
                                      std::string_view name,
                                      bool in_plain_class = false);
 const Scope* class_scope_around(const Scope* s);
-void reduce_sibling_alias_template_args(Node& tree, const Node& pattern);
+void reduce_sibling_alias_template_args(Node& tree, const Node& pattern, SymbolTable& st);
 void reduce_member_alias_args_walk(Node& n, SymbolTable& st,
                                    bool in_static_assert);
 bool names_plain_class(const Declaration& d);

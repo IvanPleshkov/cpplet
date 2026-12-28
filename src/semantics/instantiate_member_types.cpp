@@ -105,7 +105,7 @@ bool may_name_member_of(const Node& name, const Node& pattern) {
 }
 
 void rewrite_sibling_alias_args(Node& n, const ClassScopeAliasMap& aliases,
-                                bool is_class_body, const Node& pattern,
+                                bool is_class_body, const Node& pattern, SymbolTable& st,
                                 const std::unordered_set<std::string_view>& shadowed) {
     if (!is_class_body && n.kind == NodeKind::ClassBody) return;
     // #707 — a function-local `using iterator = int;` SHADOWS the
@@ -118,7 +118,7 @@ void rewrite_sibling_alias_args(Node& n, const ClassScopeAliasMap& aliases,
         std::unordered_set<std::string_view> local = shadowed;
         for (auto& c : n.children) {
             if (!c) continue;
-            rewrite_sibling_alias_args(*c, aliases, false, pattern, local);
+            rewrite_sibling_alias_args(*c, aliases, false, pattern, st, local);
             std::string_view name = local_alias_decl_name(*c);
             if (!name.empty()) local.insert(name);
         }
@@ -142,16 +142,18 @@ void rewrite_sibling_alias_args(Node& n, const ClassScopeAliasMap& aliases,
             // stack (tests/unit/tree_interp/
             // lower_type_alias_occurs_check).
             if (target.kind != NodeKind::TemplateId) continue;
-            if (template_id_names_alias_template(target)) continue;
             if (!args_are_concrete(target)) continue;
-            NodePtr rep = deep_copy(target);
+            // `using S = add<Q, D<3>>;`: the type that the alias template stands for.
+            NodePtr rep = template_id_names_alias_template(target) ? try_reduce_alias_template_id(target, st)
+                                                                   : deep_copy(target);
+            if (!rep || rep->kind == NodeKind::QualifiedName) continue;
             rep->start_loc = a->start_loc;
             rep->end_loc = a->end_loc;
             a = std::move(rep);
         }
     }
     for (auto& c : n.children) {
-        if (c) rewrite_sibling_alias_args(*c, aliases, false, pattern, shadowed);
+        if (c) rewrite_sibling_alias_args(*c, aliases, false, pattern, st, shadowed);
     }
 }
 
@@ -159,14 +161,14 @@ void rewrite_sibling_alias_args(Node& n, const ClassScopeAliasMap& aliases,
 
 // Entry point: `tree` is a freshly substituted class-instance body
 // (a ClassDecl) of `pattern`. No-op for every other instance kind.
-void reduce_sibling_alias_template_args(Node& tree, const Node& pattern) {
+void reduce_sibling_alias_template_args(Node& tree, const Node& pattern, SymbolTable& st) {
     if (tree.kind != NodeKind::ClassDecl) return;
     for (auto& c : tree.children) {
         if (!c || c->kind != NodeKind::ClassBody) continue;
         ClassScopeAliasMap aliases;
         collect_class_scope_alias_targets(*c, aliases);
         if (aliases.empty()) continue;
-        rewrite_sibling_alias_args(*c, aliases, /*is_class_body=*/true, pattern, {});
+        rewrite_sibling_alias_args(*c, aliases, /*is_class_body=*/true, pattern, st, {});
     }
 }
 

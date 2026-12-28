@@ -1946,6 +1946,21 @@ Instance* materialize_one(const Node& template_decl,
                 }
             }
         }
+        // `n::p`, a name of `swap<char>`, is the type that the alias template stands for.
+        const Node* named = v;
+        for (int hop = 0; named && hop < 16; ++hop) {
+            const Node* const next = value_category::alias_hop_through_pin(named);
+            if (!next) break;
+            named = next;
+        }
+        if (named != v && named && template_id_names_alias_template(*named) && args_are_concrete(*named)) {
+            NodePtr reduced = try_reduce_alias_template_id(*named, st);
+            if (reduced && tree_is_fully_reduced(*reduced)) {
+                mapping_reduced_storage.push_back(std::move(reduced));
+                reduced_mapping[kv.first] = mapping_reduced_storage.back().get();
+                continue;
+            }
+        }
         // #1481 - a `decltype(expr)` argument must reach the BODY as
         // the type it DENOTES, not as the DecltypeExpr node. The
         // registry KEY already reduces it (`alias_reduce_hook` ->
@@ -2024,7 +2039,7 @@ Instance* materialize_one(const Node& template_decl,
         // …and the sibling-alias arguments this body still spells in
         // the primary's own vocabulary (`Rev<iterator>`), which would
         // otherwise be filed as a decoy instance. #517 item 3.
-        reduce_sibling_alias_template_args(*sub_result.tree, *local_body);
+        reduce_sibling_alias_template_args(*sub_result.tree, *local_body, st);
         // …and its non-type arguments folded to their values, #2033.
         const ClassInstancesForLayout sizes(registry, diagnostics);
         semantics::convert_objects_to_constants(*sub_result.tree, st);

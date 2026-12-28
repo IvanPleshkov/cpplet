@@ -1,0 +1,67 @@
+// #3429 #3430 — an alias template computes a value from its arguments, `using mul = D<A::l + B::l>;`. The type is `D<4>`
+// under every name it gets: for a trait, a specialization, an overload, an object of a variable template.
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+template <int L> struct D { static constexpr int l = L; };
+template <class T> constexpr int ex = 0;
+template <> constexpr int ex<D<4>> = 1;
+template <class T> struct Pt { static constexpr int v = 0; };
+template <int N> struct Pt<D<N>> { static constexpr int v = N; };
+template <class T> struct Box { T* p; };
+template <class T> int ov(T*) { return 0; }
+int ov(D<4>*) { return 1; }
+template <class T> int count = 0;
+constexpr int plus(int a, int b) { return a + b; }
+template <class A, class B> struct Sum { static constexpr int value = A::l + B::l; using type = D<A::l + B::l>; };
+template <class A, class B> using add = D<A::l + B::l>;
+template <class A, class B> using call = D<plus(A::l, B::l)>;
+template <class A, class B> using trait = D<Sum<A, B>::value>;
+template <class A, class B> using member = typename Sum<A, B>::type;
+template <class A> using neg = D<-A::l>;
+template <class A, class B> using sub = add<A, neg<B>>;
+
+using S = add<D<1>, D<3>>;
+using C = call<D<1>, D<3>>;
+using T = trait<D<1>, D<3>>;
+using M = member<D<1>, D<3>>;
+using R = add<D<1>, D<1>>;
+using Two = add<R, D<2>>;
+using Hop = Two;
+using Sub = sub<D<7>, D<3>>;
+typedef add<D<2>, D<2>> Old;
+
+struct Plain {
+    using S = call<D<2>, D<2>>;
+    static int f() { return same<D<4>, S> + ex<S> + (Pt<S>::v == 4) + ov((S*)0); }
+};
+template <class Q> struct Tm {
+    using S = add<Q, D<3>>;
+    using Next = add<S, Q>;
+    static int f() { return same<D<4>, S> + ex<S> + (Pt<Next>::v == 5) + ov((S*)0); }
+};
+template <class Q> int fn() {
+    using S = call<Q, D<3>>;
+    return same<D<4>, S> + ex<S> + (Pt<S>::v == 4) + ov((S*)0);
+}
+template <class X> int all() { return same<D<4>, X> + ex<X> + (Pt<X>::v == 4) + ov((X*)0); }
+
+int main() {
+    if (!same<D<4>, S> || !same<C, D<4>> || !same<D<4>, T> || !same<D<4>, M>) return 50;
+    if (!same<D<4>, Two> || !same<Hop, D<4>> || !same<D<4>, Sub> || !same<Old, S>) return 51;
+    if (ex<S> != 1 || ex<C> != 1 || ex<T> != 1 || ex<M> != 1 || ex<Two> != 1 || ex<Sub> != 1) return 52;
+    if (Pt<S>::v != 4 || Pt<C>::v != 4 || Pt<T>::v != 4 || Pt<M>::v != 4 || Pt<Hop>::v != 4) return 53;
+    if (ov((S*)0) != 1 || ov((C*)0) != 1 || ov((M*)0) != 1 || ov((Two*)0) != 1) return 54;
+    if (!same<Box<D<4>>, Box<S>> || !same<D<4>*, C*> || !same<const D<4>&, const T&> || !same<D<4>[2], S[2]>) return 55;
+    if (!same<D<4>(int, D<4>), S(int, S)>) return 56;
+    ++count<S>;
+    if (&count<S> != &count<D<4>> || &count<C> != &count<Two> || count<D<4>> != 1) return 57;
+    if (R::l != 2 || S::l != 4 || Hop::l != 4) return 58;
+    using Local = add<D<3>, D<1>>;
+    using Again = add<Local, D<0>>;
+    if (!same<D<4>, Local> || !same<Again, S> || ex<Local> != 1 || Pt<Again>::v != 4) return 59;
+    if (Plain::f() != 4) return 60;
+    if (Tm<D<1>>::f() != 4) return 61;
+    if (fn<D<1>>() != 4) return 62;
+    if (all<S>() != 4 || all<C>() != 4 || all<Two>() != 4) return 63;
+    return 42;
+}

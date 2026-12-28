@@ -5760,6 +5760,13 @@ NodePtr try_inline_class_member(
         qname.children.size() >= 3
             ? qname.children[qname.children.size() - 3].get() : nullptr,
         maps);
+    // `R::l` with `using R = Mul<D<1>, D<1>>;`, in an instance too.
+    for (int hop = 0; head_raw && alias_template_of(*head_raw) && hop < 16; ++hop) {
+        NodePtr named = try_inline_alias_template(*head_raw, maps);
+        if (!named) return nullptr;
+        inlined_owner = std::move(named);
+        head_raw = alias_head_target(inlined_owner.get(), nullptr, maps);
+    }
     if (head_raw && head_raw->kind == NodeKind::QualifiedName) {
         if (NodePtr inlined = try_inline_type_alias(*head_raw, maps)) {
             inlined_owner = std::move(inlined);
@@ -7597,7 +7604,9 @@ const Declaration* declare_var_template_object(
     bool wants = false;
     for (const Node* r : requested) {
         if (!r) return nullptr;
-        values.children.push_back(deep_copy(*r));
+        NodePtr named = type_naming_nttp_to_evaluate(*r, *st);
+        wants |= named != nullptr;
+        values.children.push_back(named ? std::move(named) : deep_copy(*r));
         wants |= (mentions_alias_template(*r, *st) && expose_values_behind_aliases(values.children.back(), *st))
             || nested_nttp_arg_wants_evaluation(*r, *maps.ti);
     }
@@ -8952,6 +8961,20 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                     }
                 }
             }
+            // `using S = Mul<D<1>, D<3>>;` with `using Mul = D<A::l + B::l>;` is `D<4>` from here on: each
+            // reader of `S` would have to look behind `Mul` for a value otherwise.
+            if (maps.st && n.children[i] && !any_dependent_name_ref(*n.children[i])
+                && mentions_alias_template(*n.children[i], *maps.st)) {
+                NodePtr shown = type_naming_nttp_to_evaluate(*n.children[i], *maps.st);
+                if (!shown) {
+                    shown = deep_copy(*n.children[i]);
+                    if (!expose_values_behind_aliases(shown, *maps.st)) shown.reset();
+                }
+                if (shown) {
+                    maps.retired.push_back(std::move(n.children[i]));
+                    n.children[i] = std::move(shown);
+                }
+            }
             // The target node itself stays (see above), but what it
             // CONTAINS is an ordinary type position: a template
             // argument in it is folded exactly as it would be in a
@@ -9877,11 +9900,12 @@ NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st, int hops)
         // `using Y = S<int>::type;`, and `Y` is the argument.
         const Node* const named = value_category::alias_hop_through_pin(&arg);
         if (!named || hops > 16 || any_dependent_name_ref(*named)) return nullptr;
-        if (nested_nttp_arg_wants_evaluation(*named, st.target_info(), 0)
-            && named->kind == NodeKind::TemplateId && class_template_decl_of(*named))
-            return deep_copy(*named);
         return type_naming_nttp_to_evaluate(*named, st, hops + 1);
     }
+    // What a name stands for: `D<A::l + B::l>` behind `using S = Mul<D<1>, D<3>>;`.
+    if (hops > 0 && arg.kind == NodeKind::TemplateId && class_template_decl_of(arg)
+        && !any_dependent_name_ref(arg) && nested_nttp_arg_wants_evaluation(arg, st.target_info(), 0))
+        return deep_copy(arg);
     if (arg.kind == NodeKind::DecltypeExpr) {
         // `decltype(p)` with a `Box<S<int>::type> p;`
         const NodePtr named = hops > 16 || any_dependent_name_ref(arg) ? nullptr : infer_decltype_type(arg, st, nullptr, st.instance_registry());
@@ -9914,19 +9938,24 @@ NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st, int hops)
             return whole;
         }
     } else {
-        // `S<int>::type*`, `const S<int>::type&`
+        // `S<int>::type*`, `const S<int>::type&`, `S(int, S*)`
         if (arg.kind != NodeKind::PointerType && arg.kind != NodeKind::ReferenceType
-            && arg.kind != NodeKind::QualifiedType && arg.kind != NodeKind::ArrayType) return nullptr;
-        if (arg.children.empty() || !arg.children[0]) return nullptr;
-        NodePtr inner = type_naming_nttp_to_evaluate(*arg.children[0], st, hops);
-        if (!inner) return nullptr;
-        type = deep_copy(arg);
-        type->children[0] = std::move(inner);
+            && arg.kind != NodeKind::QualifiedType && arg.kind != NodeKind::ArrayType
+            && arg.kind != NodeKind::FunctionType && arg.kind != NodeKind::ParamList && arg.kind != NodeKind::ParamDecl) return nullptr;
+        for (std::size_t i = 0; i < arg.children.size(); ++i) {
+            if (!arg.children[i] || (i > 0 && arg.kind != NodeKind::FunctionType && arg.kind != NodeKind::ParamList)) continue;
+            NodePtr inner = type_naming_nttp_to_evaluate(*arg.children[i], st, hops);
+            if (!inner) continue;
+            if (!type) type = deep_copy(arg);
+            type->children[i] = std::move(inner);
+        }
         return type;
     }
-    if (!type || undecided_alias_pick_count() != guesses
-        || !nested_nttp_arg_wants_evaluation(*type, st.target_info(), 0)) return nullptr;
-    return type;
+    if (!type || undecided_alias_pick_count() != guesses) return nullptr;
+    if (nested_nttp_arg_wants_evaluation(*type, st.target_info(), 0)) return type;
+    // `C<D<1>>::S` is `Mul<D<1>, D<3>>`, and that a type with a value.
+    return hops <= 16 && type->kind == NodeKind::TemplateId && alias_template_of(*type)
+        ? type_naming_nttp_to_evaluate(*type, st, hops + 1) : nullptr;
 }
 }  // namespace
 
