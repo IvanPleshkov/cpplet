@@ -3242,6 +3242,11 @@ static bool names_unfolded_argument(const Node& t, SymbolTable& st, int depth) {
     return false;
 }
 
+static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::string_view file_name,
+                                   std::string_view enclosing_function_name, InstanceRegistry* registry,
+                                   Diagnostics* diagnostics, const Node* enclosing_class,
+                                   const std::vector<LocalTypeAlias>* local_aliases, Scope* enclosing_scope);
+
 NodePtr try_fold_intrinsic_call(const Node& call,
                                   SymbolTable& st,
                                   std::string_view file_name,
@@ -3252,6 +3257,19 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                                   const std::vector<LocalTypeAlias>*
                                       local_aliases,
                                   Scope* enclosing_scope) {
+    const long guesses = undecided_alias_pick_count();
+    NodePtr value = fold_intrinsic_call(call, st, file_name, enclosing_function_name, registry, diagnostics, enclosing_class,
+                                        local_aliases, enclosing_scope);
+    // `__is_same(R, E)` with an alias `R` for `conditional_t<is_floating_point<int>::value, G, E>`: while the condition
+    // has no value the pick is a guess, and a later pass answers.
+    const InstanceRegistry* const made = st.instance_registry();
+    return (!made || !made->root_ast()) && undecided_alias_pick_count() != guesses ? nullptr : std::move(value);
+}
+
+static NodePtr fold_intrinsic_call(const Node& call, SymbolTable& st, std::string_view file_name,
+                                   std::string_view enclosing_function_name, InstanceRegistry* registry,
+                                   Diagnostics* diagnostics, const Node* enclosing_class,
+                                   const std::vector<LocalTypeAlias>* local_aliases, Scope* enclosing_scope) {
     if (call.kind != NodeKind::CallExpr || call.children.size() < 2) {
         return nullptr;
     }

@@ -1,0 +1,56 @@
+// A member template picks a type of its class by a trait. Before the trait has a value the pick is a guess, and no
+// question about the type is answered with it.
+#include <type_traits>
+struct P {
+    struct E {};
+    struct G {};
+    struct H {};
+    template <class T> struct One { using type = std::conditional_t<std::is_floating_point<T>::value, G, E>; };
+    template <class T> struct Way {
+        using type = std::conditional_t<std::is_class_v<T>, G, std::conditional_t<std::is_union_v<T>, H, E>>;
+    };
+};
+namespace n {
+struct E {};
+struct G {
+    G(int) {}
+};
+template <class T> struct One { using type = std::conditional_t<std::is_floating_point<T>::value, G, E>; };
+}  // namespace n
+union U {
+    int i;
+};
+template <class... T> struct Ls {};
+template <class A, class B> struct Join;
+template <class... A, class... B> struct Join<Ls<A...>, Ls<B...>> { using type = Ls<A..., B...>; };
+template <class... L> struct All;
+template <class L> struct All<L> { using type = L; };
+template <class L, class M, class... R> struct All<L, M, R...> {
+    using type = typename All<typename Join<L, M>::type, R...>::type;
+};
+template <template <class> class F, class L> struct Filter;
+template <template <class> class F, class... T>
+struct Filter<F, Ls<T...>> : All<Ls<>, std::conditional_t<F<T>::value, Ls<T>, Ls<>>...> {};
+template <class T> int arm() {
+    using R = typename P::One<T>::type;
+    if constexpr (std::is_same_v<R, P::E>) return 1;
+    else return 2;
+}
+int main() {
+    using R = P::One<int>::type;
+    static_assert(std::is_same<R, P::E>::value);
+    if (!std::is_same_v<R, P::E> || std::is_same_v<R, P::G>) return 50;
+    if (arm<int>() != 1 || arm<float>() != 2) return 51;
+    using A = P::Way<int>::type;
+    using B = P::Way<U>::type;
+    using C = P::Way<P>::type;
+    if (!std::is_same_v<A, P::E> || !std::is_same_v<B, P::H> || !std::is_same_v<C, P::G>) return 52;
+    using N = n::One<int>::type;
+    using M = n::One<double>::type;
+    if (!std::is_same_v<N, n::E> || !std::is_same_v<M, n::G>) return 53;
+    if (std::is_convertible_v<int, N> || !std::is_convertible_v<int, M>) return 54;
+    if (std::is_constructible_v<N, int> || !std::is_constructible_v<M, int>) return 55;
+    using F = Filter<std::is_integral, Ls<int, float, char>>::type;
+    if (!std::is_same_v<F, Ls<int, char>>) return 56;
+    return 42;
+}

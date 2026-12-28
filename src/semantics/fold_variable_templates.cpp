@@ -6781,9 +6781,10 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
     }
     if (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
         decl = n.children[0]->resolved_decl;
+        // `conditional_t<a, G, conditional_t<b, H, E>>`: the second one is an argument of the first, asked about below.
         if (decl && decl->is_template && decl->ast_node
-            && decl->ast_node->kind == NodeKind::UsingAliasDecl) {
-            if (std::find(active.begin(), active.end(), decl) != active.end()) return true;
+            && decl->ast_node->kind == NodeKind::UsingAliasDecl
+            && std::find(active.begin(), active.end(), decl) == active.end()) {
             active.push_back(decl);
             NodePtr expanded = expand_alias_template_pattern(n, *decl);
             const bool unresolved = expanded
@@ -7759,6 +7760,7 @@ const Declaration* declare_var_template_object(
                        == NodeKind::TemplateParamList
             ? primary_tdecl.children[0].get() : nullptr;
     // `vt<typename If<(same<int, char>), int, double>::type>` is `vt<double>`: the alias is read by a value.
+    const long guesses = undecided_alias_pick_count();
     Node values;
     values.kind = NodeKind::TemplateArgList;
     bool wants = false;
@@ -7803,6 +7805,9 @@ const Declaration* declare_var_template_object(
         }
     }
     name += '>';
+    // A type that an alias picks before its condition has a value is a guess, and no name for an object.
+    const InstanceRegistry* const made = st->instance_registry();
+    if (undecided_alias_pick_count() != guesses && (!made || !made->root_ast())) return nullptr;
     if (const auto* bucket = scope->find_direct(name)) {
         for (Declaration* d : *bucket) {
             if (d && d->kind == DeclKind::Variable) return d;
