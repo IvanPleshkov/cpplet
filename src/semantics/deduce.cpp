@@ -535,8 +535,12 @@ static NodePtr adjust_arg_for_param(
 // `t(p)` with `int* p` met an array pattern: nothing deduced. Null when
 // the written type is neither (a reference to an array keeps its array:
 // `T (&a)[N]` deduces N). A cv-qualified alias of an array is left as
-// written. Declared in deduce.h.
+// written. An alias template is the type that it names (#3393). Declared in deduce.h.
 NodePtr adjusted_parameter_pattern(const Node& written) {
+    if (const Declaration* const alias = alias_template_head_decl(written)) {
+        const NodePtr target = expand_alias_template_pattern(written, *alias);
+        return target ? adjusted_parameter_pattern(*target) : nullptr;
+    }
     NodePtr pointee;
     if (written.kind == NodeKind::ArrayType && !written.children.empty()
         && written.children[0]) {

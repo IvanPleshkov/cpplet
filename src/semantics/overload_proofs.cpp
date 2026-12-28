@@ -2457,17 +2457,22 @@ bool leaves_a_parameter_undeduced(const Declaration& d, std::size_t given) {
     const auto end = std::any_of(taken.begin(), taken.end(), [](const NodePtr& p) { return !p || p->is_pack; })
         ? taken.end() : taken.begin() + static_cast<std::ptrdiff_t>(std::min(given, taken.size()));
     return std::any_of(params.begin(), params.end(), [&](const NodePtr& p) {
-        if (!p || p->kind != NodeKind::TemplateTypeParam || p->is_pack || p->children.size() > 1) return false;
-        if (p->children.empty()) return true;
-        return p->children[0] && p->children[0]->kind == NodeKind::NameRef
-            && std::none_of(taken.begin(), end, [&](const NodePtr& c) {
-                   return c && names(names, *c, p->children[0]->text, 0); });
+        if (!p || p->is_pack || ast_helpers::template_param_default(*p)
+            || (p->kind != NodeKind::TemplateTypeParam && p->kind != NodeKind::TemplateNonTypeParam)) return false;
+        const Node* const name = ast_helpers::template_param_name_node(*p);
+        return !name
+            || std::none_of(taken.begin(), end, [&](const NodePtr& c) {
+                   if (!c) return false;
+                   // The bound of an array that is a pointer deduces nothing: `h(T[N])`.
+                   const NodePtr adjusted = c->children.empty() || !c->children[0]
+                       ? nullptr : adjusted_parameter_pattern(*c->children[0]);
+                   return names(names, adjusted ? *adjusted : *c, name->text, 0); });
     });
 }
 
-// The parameter type `t` with an alias template in it looked through: `P<T>&` with
-// `template<class T> using P = T*;` is `T*&`. Null where it names none.
-NodePtr behind_alias_templates(const Node& t) {
+// The parameter type `t` with the alias templates in it looked through: `P<P<T>>&` with
+// `template<class T> using P = T*;` is `T**&`. Null where it names none.
+NodePtr behind_alias_templates(const Node& t, int depth = 0) {
     NodePtr out;
     for (int hops = 0; hops < 8; ++hops) {
         const Node* at = out ? out.get() : &t;
@@ -2482,11 +2487,20 @@ NodePtr behind_alias_templates(const Node& t) {
         const Declaration* const alias = alias_template_head_decl(*at);
         NodePtr target = alias ? expand_alias_template_pattern(*at, *alias) : nullptr;
         // `R<T>&` with a reference for `R<T>` collapses.
-        if (!target || (reference && target->kind == NodeKind::ReferenceType)) return out;
+        if (!target || (reference && target->kind == NodeKind::ReferenceType)) break;
         if (!out) out = deep_copy(t);
         NodePtr* slot = &out;
         while (wrappers-- > 0) slot = &(*slot)->children[0];
         *slot = std::move(target);
+    }
+    const Node& whole = out ? *out : t;
+    if (depth >= 8 || whole.kind == NodeKind::DecltypeExpr || whole.kind == NodeKind::QualifiedName) return out;
+    for (std::size_t i = 0; i < whole.children.size(); ++i) {
+        const Node* const part = (out ? *out : t).children[i].get();
+        NodePtr read = part ? behind_alias_templates(*part, depth + 1) : nullptr;
+        if (!read) continue;
+        if (!out) out = deep_copy(t);
+        out->children[i] = std::move(read);
     }
     return out;
 }
@@ -2794,6 +2808,8 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
         if (!pt || !args[i]) return false;
         const NodePtr aliased = behind_alias_templates(*pt);
         if (aliased) pt = aliased.get();
+        const NodePtr adjusted = adjusted_parameter_pattern(*pt);
+        if (adjusted) pt = adjusted.get();
         const RefCvShape p = peel_ref_cv(*pt);
         // A braced list deduces an array or a `std::initializer_list`, by its elements
         // ([temp.deduct.call]/1).
@@ -2843,10 +2859,10 @@ bool deduction_provably_fails(SymbolTable& st, const Declaration& d,
             }
             continue;
         }
-        // `T*`, `T (*)(U)`, `T C::*`: the argument has that form, or becomes a pointer
+        // `T*`, `T (*)(U)`, `T C::*`, `T (&)[N]`: the argument has that form, or becomes a pointer
         // ([temp.deduct.call]/2). A name may be typed as a pointer for a function.
         if (p.core && (p.core->kind == NodeKind::PointerType || p.core->kind == NodeKind::MemberPointerType
-                       || (p.core->kind == NodeKind::FunctionType && p.is_ref))
+                       || ((p.core->kind == NodeKind::FunctionType || p.core->kind == NodeKind::ArrayType) && p.is_ref))
             && deduces_a_parameter(d, *p.core)) {
             const Node* const named = peel_type_alias_chain(peel_ref_cv(*arg_types[i]).core, st, scope,
                                                             st.instance_registry());

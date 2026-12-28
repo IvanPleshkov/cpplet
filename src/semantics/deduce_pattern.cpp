@@ -873,6 +873,7 @@ bool deduce_pattern(const Node& pattern,
         if (!strict_partial_spec && !under_reference && arg.kind == NodeKind::FunctionType
             && pattern.children[0]
             && (pattern.children[0]->kind == NodeKind::FunctionType
+                || alias_template_head_decl(*pattern.children[0])   // `F<R, A...>*`
                 || deducible_parameter_name(*pattern.children[0],
                                             type_param_names))) {
             return deduce_pattern(*pattern.children[0], arg,

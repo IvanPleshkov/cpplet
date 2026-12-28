@@ -84,7 +84,8 @@ NodePtr expand_over_template_params(const Node& pattern,
         if (pp->kind == NodeKind::TemplateTypeParam
             && !pp->children.empty()) {
             name_node = pp->children[0].get();
-        } else if (pp->kind == NodeKind::TemplateNonTypeParam
+        } else if ((pp->kind == NodeKind::TemplateNonTypeParam
+                    || pp->kind == NodeKind::TemplateTemplateParam)
                    && pp->children.size() >= 2) {
             name_node = pp->children[1].get();
         }

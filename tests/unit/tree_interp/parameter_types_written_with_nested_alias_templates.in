@@ -1,0 +1,51 @@
+// #3393: a parameter type that is written with alias templates is the type that they name: `T**`, `R (*)(A...)`,
+// `T (&)[N]`, `T*` for an array by value, `B<T>`. A requirement refused the call, or accepted one that is invalid,
+// and an ordinary call deduced `N` from an array that the parameter has as a pointer.
+template <class T> using P = T*;
+template <class R, class... A> using F = R(A...);
+template <class T, int N> using Arr = T[N];
+template <template <class> class V, class T> using Ap = V<T>;
+template <class T> struct B { T value; };
+template <class T> struct Other {};
+
+template <class T> int h1(P<P<T>>) { return sizeof(T); }
+template <class R, class... A> int h2(F<R, A...>*) { return sizeof...(A); }
+template <class T, int N> int h3(Arr<T, N>&) { return N; }
+template <class T, int N> int h4(Arr<T, N>) { return N; }
+int h4(...) { return -1; }
+template <class T, int N> void h4only(Arr<T, N>);
+template <class T> int h5(Ap<B, T>) { return sizeof(T); }
+template <class T> int h6(const P<Ap<B, T>>&) { return sizeof(T); }
+template <int N> void nowhere(int);
+template <int N = 4> void with_default(int);
+
+template <class T> concept C1 = requires(T t) { h1(t); };
+template <class T> concept C2 = requires(T t) { h2(t); };
+template <class T> concept C3 = requires(T& t) { h3(t); };
+template <class T> concept C4 = requires(T& t) { h4only(t); };
+template <class T> concept C5 = requires(T t) { h5(t); };
+template <class T> concept C6 = requires(T t) { h6(t); };
+template <class T> concept C7 = requires(T t) { nowhere(t); };
+template <class T> concept C8 = requires(T t) { nowhere<3>(t); };
+template <class T> concept C9 = requires(T t) { with_default(t); };
+
+int two(char, long) { return 0; }
+
+int main() {
+    if (!C1<int**> || C1<int*> || C1<int>) return 50;
+    if (!C2<int (*)(char)> || !C2<void (*)()> || C2<int*> || C2<int>) return 51;
+    if (!C3<int[3]> || C3<int> || C3<int*>) return 52;
+    if (C4<int[3]> || C4<int*>) return 53;
+    if (!C5<B<int>> || C5<int> || C5<Other<int>>) return 54;
+    if (!C6<B<int>*> || C6<B<int>> || C6<int*>) return 55;
+    if (C7<int> || !C8<int> || !C9<int>) return 56;
+    char** names = nullptr;
+    if (h1(names) != 1) return 57;
+    if (h2(two) != 2) return 58;
+    int a[3] = {};
+    if (h3(a) != 3) return 59;
+    if (h4(a) != -1 || h4<int, 5>(a) != 5) return 60;
+    B<char> b{'x'};
+    if (h5(b) != 1 || h6(&b) != 1) return 61;
+    return 42;
+}
