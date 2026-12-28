@@ -1,0 +1,49 @@
+// [cpp.cond]/13: `true` is 1 in `#if` and every other name that is no macro is 0; [lex.digraph]: `and`, `not` are
+// operators there as well; the second operand of `0 && x` is not evaluated. `#if true` took the `#else`, silently.
+#define FEATURE true
+#define OFF false
+int n = 0;
+#if true
+int f1() { return 1; }
+#else
+int f1() { return 0; }
+#endif
+#if FEATURE && !OFF
+int f2() { return 1; }
+#else
+int f2() { return 0; }
+#endif
+#if false || some_name
+int f3() { return 0; }
+#elif true
+int f3() { return 1; }
+#endif
+#if defined(FEATURE) and not defined(NO_SUCH_MACRO)
+int f4() { return 1; }
+#else
+int f4() { return 0; }
+#endif
+#if 0 or (5 bitand 4) == 4 and (1 bitor 2) not_eq 0 and (6 xor 2) == 4 and compl 0 == -1
+int f5() { return 1; }
+#else
+int f5() { return 0; }
+#endif
+#if 2 || 1 / 0
+int f6() { return 1; }
+#endif
+#if !(0 && 1 / 0) && !(0 && (1 || 2 % 0))
+int f7() { return 1; }
+#endif
+#if true + true == 2 && (true ? 1 : 1 / 0)
+int f8() { return 1; }
+#else
+int f8() { return 0; }
+#endif
+int main() {
+    if (!f1()) return 50;
+    if (!f2()) return 51;
+    if (!f3()) return 52;
+    if (!f4()) return 53;
+    if (!f5()) return 54;
+    return f6() + f7() + f8() == 3 ? 42 : 55;
+}

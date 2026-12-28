@@ -102,6 +102,7 @@ private:
     // Recursive-descent parser; reads from prepared_tokens_ via cursor_.
     PpValue parse_ternary();
     PpValue parse_arm(bool unevaluated);
+    PpValue unless(bool unevaluated, PpValue (ExpressionEvaluator::*parse)());
     PpValue parse_logical_or();
     PpValue parse_logical_and();
     PpValue parse_bit_or();

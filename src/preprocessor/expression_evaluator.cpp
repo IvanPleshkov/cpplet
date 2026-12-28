@@ -4,6 +4,9 @@
 #include "lexer/literal_encoding.h"
 #include "lexer/literal_escape_resolver.h"
 
+#include <algorithm>
+#include <iterator>
+#include <string_view>
 #include <utility>
 
 ExpressionEvaluator::ExpressionEvaluator(Callbacks callbacks)
@@ -20,8 +23,13 @@ void ExpressionEvaluator::report_error(std::string_view message) const {
 // diagnostic escapes. Nested conditionals stack, hence the depth
 // counter rather than a flag.
 PpValue ExpressionEvaluator::parse_arm(bool unevaluated) {
+    return unless(unevaluated, &ExpressionEvaluator::parse_ternary);
+}
+
+// The operand that `parse` reads, unevaluated as the second one of `0 && 1 / 0` is ([expr.log.and]/1).
+PpValue ExpressionEvaluator::unless(bool unevaluated, PpValue (ExpressionEvaluator::*parse)()) {
     if (unevaluated) ++unevaluated_depth_;
-    const PpValue v = parse_ternary();
+    const PpValue v = (this->*parse)();
     if (unevaluated) --unevaluated_depth_;
     return v;
 }
@@ -312,9 +320,21 @@ std::vector<PreprocessingToken> ExpressionEvaluator::replace_unknown_identifiers
     out.reserve(input.size());
     for (const PreprocessingToken& tok : input) {
         if (tok.kind == PreprocessingTokenKind::Identifier) {
+            // [lex.digraph]: `and`, `not` and the others are the operators.
+            static constexpr std::pair<std::string_view, std::string_view> kOperators[] = {
+                {"and", "&&"}, {"or", "||"}, {"not", "!"}, {"not_eq", "!="},
+                {"bitand", "&"}, {"bitor", "|"}, {"xor", "^"}, {"compl", "~"}};
             PreprocessingToken replacement = tok;
-            replacement.kind = PreprocessingTokenKind::PreprocessingNumber;
-            replacement.lexeme = "0";
+            const auto op = std::find_if(std::begin(kOperators), std::end(kOperators),
+                                         [&](const auto& o) { return o.first == tok.lexeme; });
+            if (op != std::end(kOperators)) {
+                replacement.kind = PreprocessingTokenKind::Punctuator;
+                replacement.lexeme = op->second;
+            } else {
+                // [cpp.cond]/13: every identifier but `true` is 0.
+                replacement.kind = PreprocessingTokenKind::PreprocessingNumber;
+                replacement.lexeme = tok.lexeme == "true" ? "1" : "0";
+            }
             out.push_back(replacement);
         } else {
             out.push_back(tok);
@@ -359,7 +379,7 @@ PpValue ExpressionEvaluator::parse_ternary() {
 PpValue ExpressionEvaluator::parse_logical_or() {
     PpValue left = parse_logical_and();
     while (match_punctuator("||")) {
-        const PpValue right = parse_logical_and();
+        const PpValue right = unless(left.value != 0, &ExpressionEvaluator::parse_logical_and);
         left = PpValue{(left.value || right.value) ? 1 : 0, false};
     }
     return left;
@@ -368,7 +388,7 @@ PpValue ExpressionEvaluator::parse_logical_or() {
 PpValue ExpressionEvaluator::parse_logical_and() {
     PpValue left = parse_bit_or();
     while (match_punctuator("&&")) {
-        const PpValue right = parse_bit_or();
+        const PpValue right = unless(left.value == 0, &ExpressionEvaluator::parse_bit_or);
         left = PpValue{(left.value && right.value) ? 1 : 0, false};
     }
     return left;
