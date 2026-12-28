@@ -4,6 +4,7 @@
 
 #include "semantics/aggregate.h"
 #include "semantics/instantiate_internal.h"
+#include "semantics/types_over_calls.h"
 
 namespace instantiate_internal {
 namespace {
@@ -143,9 +144,10 @@ void rewrite_sibling_alias_args(Node& n, const ClassScopeAliasMap& aliases,
             // lower_type_alias_occurs_check).
             if (target.kind != NodeKind::TemplateId) continue;
             if (!args_are_concrete(target)) continue;
-            // `using S = add<Q, D<3>>;`: the type that the alias template stands for.
-            NodePtr rep = template_id_names_alias_template(target) ? try_reduce_alias_template_id(target, st)
-                                                                   : deep_copy(target);
+            // `using S = add<Q, D<3>>;`: the type that the alias template stands for, when a value is computed there.
+            const bool alias = template_id_names_alias_template(target);
+            if (alias && !semantics::shows_a_computed_value(target)) continue;
+            NodePtr rep = alias ? try_reduce_alias_template_id(target, st) : deep_copy(target);
             if (!rep || rep->kind == NodeKind::QualifiedName) continue;
             rep->start_loc = a->start_loc;
             rep->end_loc = a->end_loc;

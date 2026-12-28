@@ -2333,12 +2333,17 @@ const Node* member_alias_of_instance(const Node& qname) {
                                                                    : nullptr;
 }
 
+// What the class template `cls`, or a specialization, declares the type `name` as; null for any other member.
+const Node* member_alias_in_pattern(const Declaration& cls, std::string_view name) {
+    const Scope* const body = class_scope_of(cls);
+    const auto* const found = body ? body->find_direct(name) : nullptr;
+    return found && found->size() == 1 && found->front()->ast_node ? ast_helpers::alias_target_of(*found->front()->ast_node)
+                                                                   : nullptr;
+}
+
 // Is there a call in a template argument of what the class template `cls`, or a specialization, declares `name` as?
 bool member_type_over_a_call(const Declaration& cls, std::string_view name, int hops = 0) {
-    const Scope* const body = hops > 8 ? nullptr : class_scope_of(cls);
-    const auto* const found = body ? body->find_direct(name) : nullptr;
-    const Node* const declared = found && found->size() == 1 && found->front()->ast_node ? found->front()->ast_node : nullptr;
-    const Node* const target = declared ? ast_helpers::alias_target_of(*declared) : nullptr;
+    const Node* const target = hops > 8 ? nullptr : member_alias_in_pattern(cls, name);
     const std::function<bool(const Node&)> over_a_call = [&](const Node& n) {
         if (n.kind == NodeKind::NameRef && n.text != name && member_type_over_a_call(cls, n.text, hops + 1)) return true;
         const Declaration* const alias = alias_template_of(n);
@@ -2559,6 +2564,7 @@ std::string enclosing_fingerprint(const EnclosingInstance& e, SymbolTable& st) {
 }
 
 NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st, int hops = 0);
+NodePtr type_over_constants(const Node& type, SymbolTable& st);   // below
 
 // How often a constraint of a specialization had no verdict yet.
 long g_picks_without_a_verdict = 0;
@@ -9133,14 +9139,8 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             }
             // `using S = Mul<D<1>, D<3>>;` with `using Mul = D<A::l + B::l>;` is `D<4>` from here on: each
             // reader of `S` would have to look behind `Mul` for a value otherwise.
-            if (maps.st && n.children[i] && !any_dependent_name_ref(*n.children[i])
-                && mentions_alias_template(*n.children[i], *maps.st)) {
-                NodePtr shown = type_naming_nttp_to_evaluate(*n.children[i], *maps.st);
-                if (!shown) {
-                    shown = deep_copy(*n.children[i]);
-                    if (!expose_values_behind_aliases(shown, *maps.st)) shown.reset();
-                }
-                if (shown) {
+            if (maps.st && n.children[i]) {
+                if (NodePtr shown = type_over_constants(*n.children[i], *maps.st)) {
                     maps.retired.push_back(std::move(n.children[i]));
                     n.children[i] = std::move(shown);
                 }
@@ -10125,6 +10125,49 @@ bool type_waits_for_a_value(const Node& type, const target::TargetInfo& ti) {
 }
 
 namespace {
+// Is a type asked about in `t`: `conditional_t<random_access_iterator<I>, …>`? The answer can change while the classes
+// are being completed, and is read where the type is used; the sum of two constants can be read at any time.
+bool asks_about_a_type(const Node& t) {
+    if (t.kind == NodeKind::RequiresExpr || t.kind == NodeKind::NoexceptExpr) return true;
+    if (t.kind == NodeKind::CallExpr && !t.children.empty() && t.children[0] && t.children[0]->kind == NodeKind::NameRef
+        && rules::is_intrinsic_callee_name(t.children[0]->text)) return true;
+    if (t.kind == NodeKind::TemplateId && !t.children.empty() && t.children[0]) {
+        const Node& head = *t.children[0];
+        const Declaration* d = head.resolved_decl;
+        if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty() && head.children.back())
+            d = head.children.back()->resolved_decl;
+        if (!d || d->kind == DeclKind::Concept || d->kind == DeclKind::Variable) return true;
+    }
+    return std::any_of(t.children.begin(), t.children.end(), [](const NodePtr& c) { return c && asks_about_a_type(*c); });
+}
+}  // namespace
+
+bool shows_a_computed_value(const Node& type, int hops) {
+    if (type.kind == NodeKind::TemplateId && type.children.size() >= 2 && type.children[1]) {
+        const Node* const of_class = class_template_decl_of(type);
+        const Declaration* const alias = of_class ? nullptr : alias_template_of(type);
+        const Node* const tdecl = alias ? alias->template_decl_node : of_class;
+        const Node* const params = tdecl && !tdecl->children.empty() ? tdecl->children[0].get() : nullptr;
+        for (std::size_t i = 0; params && !params->children.empty() && i < type.children[1]->children.size(); ++i) {
+            const Node* const arg = type.children[1]->children[i].get();
+            if (arg && params->children[std::min(i, params->children.size() - 1)]->kind == NodeKind::TemplateNonTypeParam
+                && arg->kind != NodeKind::NameRef && !is_template_arg_literal(*arg) && !asks_about_a_type(*arg)) return true;
+        }
+        const Node* const target = alias && alias->ast_node && hops < 8 ? ast_helpers::alias_target_of(*alias->ast_node) : nullptr;
+        if (target && shows_a_computed_value(*target, hops + 1)) return true;
+    }
+    // `typename Sum<A, B>::type` with a `using type = D<A::l + B::l>;` in `Sum`.
+    if (type.kind == NodeKind::QualifiedName && type.children.size() == 2 && type.children[0] && type.children[1]
+        && type.children[0]->kind == NodeKind::TemplateId && !type.children[0]->children.empty() && type.children[0]->children[0]) {
+        const Declaration* const cls = class_template_primary(*type.children[0]->children[0]);
+        const Node* const target = cls && hops < 8 ? member_alias_in_pattern(*cls, type.children[1]->text) : nullptr;
+        if (target && shows_a_computed_value(*target, hops + 1)) return true;
+    }
+    return std::any_of(type.children.begin(), type.children.end(),
+                       [&](const NodePtr& c) { return c && shows_a_computed_value(*c, hops); });
+}
+
+namespace {
 // The type `arg` names through a member alias, where that type is one
 // `nested_nttp_arg_wants_evaluation` asks for; null otherwise, and where the
 // member was read from a primary template on a guess.
@@ -10186,9 +10229,21 @@ NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st, int hops)
     }
     if (!type || undecided_alias_pick_count() != guesses) return nullptr;
     if (nested_nttp_arg_wants_evaluation(*type, st.target_info(), 0)) return type;
-    // `C<D<1>>::S` is `Mul<D<1>, D<3>>`, and that a type with a value.
-    return hops <= 16 && type->kind == NodeKind::TemplateId && alias_template_of(*type)
+    // `C<D<1>>::S` is `Mul<D<1>, D<3>>`, and that a type with a value; `remove_cv_t<T>` is none.
+    return hops <= 16 && type->kind == NodeKind::TemplateId && alias_template_of(*type) && shows_a_computed_value(*type)
         ? type_naming_nttp_to_evaluate(*type, st, hops + 1) : nullptr;
+}
+
+// `D<D<1>::l + D<3>::l>` for `Mul<D<1>, D<3>>`: what `type` stands for where a value is computed there from constants;
+// null for any other type.
+NodePtr type_over_constants(const Node& type, SymbolTable& st) {
+    if (!shows_a_computed_value(type) || any_dependent_name_ref(type) || !mentions_alias_template(type, st)) return nullptr;
+    NodePtr shown = type_naming_nttp_to_evaluate(type, st);
+    if (!shown) {
+        shown = deep_copy(type);
+        if (!expose_values_behind_aliases(shown, st)) return nullptr;
+    }
+    return asks_about_a_type(*shown) ? nullptr : std::move(shown);
 }
 }  // namespace
 
