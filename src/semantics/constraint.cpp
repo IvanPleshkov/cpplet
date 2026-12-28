@@ -4900,6 +4900,31 @@ void pin_parameters(Node& n, const Scope& params) {
 
 namespace {
 
+// The value of the intrinsic call `call`. A trait of a class that has no instance yet, `__is_constructible(W<T>, …)`,
+// has none: the class is made then, or asked for where none can be.
+NodePtr fold_trait(const Node& call, SymbolTable& st, const Scope* scope) {
+    const auto fold = [&] {
+        return semantics::try_fold_intrinsic_call(call, st, {}, {}, nullptr, nullptr, nullptr, nullptr,
+                                                  const_cast<Scope*>(scope));
+    };
+    NodePtr value = fold();
+    if (value || call.children.size() != 2 || !call.children[0] || call.children[0]->text.substr(0, 2) != "__"
+        || !call.children[1]) return value;
+    bool made = false;
+    for (const auto& arg : call.children[1]->children) {
+        if (!arg || tree_has_dependent_name_ref(*arg)) continue;
+        NodePtr type = deep_copy(*peel_ref_cv(arg.get()));
+        reduce_inferred_alias_ids(type, st);
+        const Node* const named = type ? peel_ref_cv(peel_type_alias_chain(type.get(), st, scope, st.instance_registry()))
+                                       : nullptr;
+        if (!named || named->kind != NodeKind::TemplateId
+            || class_instance_for_type(*named, st, scope, st.instance_registry())) continue;
+        if (class_instance_for_layout(*named, st)) made = true;
+        else (void)request_class_instance(*named, st);
+    }
+    return made ? fold() : nullptr;
+}
+
 // An intrinsic call that is an OPERAND of an integral constant
 // expression atom (`__variant_fun_index(T, Ts...) < sizeof...(Ts)`,
 // `__array_rank(T) == 2`) folds the way the whole-atom call does below
@@ -4918,8 +4943,7 @@ void fold_intrinsic_operands_in_place(Node& n, SymbolTable& st,
             || c->children[0]->text.substr(0, 2) != "__") {
             continue;
         }
-        NodePtr folded = semantics::try_fold_intrinsic_call(*c, st, {}, {},
-            nullptr, nullptr, nullptr, nullptr, const_cast<Scope*>(scope));
+        NodePtr folded = fold_trait(*c, st, scope);
         if (folded && (folded->kind == NodeKind::IntegerLit
                        || folded->kind == NodeKind::BoolLit)) {
             c = std::move(folded);
@@ -5121,8 +5145,7 @@ bool fold_atom_verdict(const Node& expr,
     // trait intrinsic. Try the intrinsic folder once more on the
     // post-var-template tree.
     if (folded_root->kind == NodeKind::CallExpr) {
-        NodePtr folded = semantics::try_fold_intrinsic_call(*folded_root, st, {}, {},
-            nullptr, nullptr, nullptr, nullptr, const_cast<Scope*>(scope));
+        NodePtr folded = fold_trait(*folded_root, st, scope);
         if (folded && folded->kind == NodeKind::BoolLit) {
             const bool v = (folded->keyword_id == KeywordId::True);
             out = {v, v ? nullptr : &expr};
@@ -6462,8 +6485,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
             // A `reduce_member_alias_args_all(*sub.tree, st)` used to
             // run here (#494 concepts cluster); RETIRED in C-5 with the
             // other three — see the evidence at the wrapper site above.
-            NodePtr folded = semantics::try_fold_intrinsic_call(*sub.tree, st, {}, {},
-                nullptr, nullptr, nullptr, nullptr, const_cast<Scope*>(scope));
+            NodePtr folded = fold_trait(*sub.tree, st, scope);
             if (folded && folded->kind == NodeKind::BoolLit) {
                 const bool v = (folded->keyword_id == KeywordId::True);
                 return {v, v ? nullptr : &expr};

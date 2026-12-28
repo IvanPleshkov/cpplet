@@ -1,0 +1,38 @@
+// #2009: a trait of a class template instance in a constraint, where nothing else has made that instance: the
+// class is made, and the answer is that of the class. The constraint counted as satisfied, or a concept-id had no value.
+template <class T> struct Wr { T t; Wr(T x) : t(x) {} Wr(const Wr&) = delete; };
+template <class T> struct Two { T a, b; Two(T x, T y) : a(x), b(y) {} };
+template <class T> struct Dtor { ~Dtor() = delete; };
+template <class T> constexpr bool copyable = __is_constructible(T, const T&);
+template <class T> using WrOf = Wr<T>;
+
+template <class T> requires copyable<Wr<T>> int a(T) { return 1; }
+template <class T> int a(T) { return 2; }
+template <class T> requires (__is_constructible(Wr<T>, const Wr<T>&)) int b(T) { return 1; }
+template <class T> int b(T) { return 2; }
+template <class T> requires (!__is_constructible(Wr<T>, const Wr<T>&)) int c(T) { return 1; }
+template <class T> int c(T) { return 2; }
+template <class T> requires (__is_constructible(Wr<T>, T)) int d(T) { return 1; }
+template <class T> int d(T) { return 2; }
+template <class T> requires (__is_constructible(Two<T>, T) || __is_constructible(Two<T>, T, T, T)) int e(T) { return 1; }
+template <class T> int e(T) { return 2; }
+template <class T> requires (__is_constructible(WrOf<T>&&, const WrOf<T>&) == true) int f(T) { return 1; }
+template <class T> int f(T) { return 2; }
+
+template <class T> concept Copies = __is_constructible(Wr<T>, const Wr<T>&);
+template <class T> concept FromPointer = __is_constructible(Two<T>, int*);
+template <class T> concept TwoCopies = __is_constructible(Two<T>, const Two<T>&);
+template <class T> concept Made = __is_constructible(Dtor<T>);
+
+int main() {
+    if (a('x') != 2) return 50;
+    if (b(short(1)) != 2) return 51;
+    if (c(1) != 1) return 52;
+    if (d(1L) != 1) return 53;
+    if (e(1.0) != 2) return 54;
+    if (f(1.0f) != 2) return 55;
+    if (Copies<unsigned> || Copies<bool>) return 56;
+    if (FromPointer<int> || !TwoCopies<unsigned char>) return 57;
+    if (Made<int>) return 58;
+    return 42;
+}
