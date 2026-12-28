@@ -10,11 +10,12 @@
 // class TEMPLATE (`P<T>::F::g`), dropped until the merge pass's owner
 // walk learned nested owners. Then it was a member of a member class
 // TEMPLATE, defined under TWO template heads (`Q<T>::G<U>::g`), until
-// #3227. Both carry their bodies now. The token is pinned by a shape
-// still dropped: a member TEMPLATE of such a class with a non-template
-// overload beside it, defined under THREE heads (`Q<T>::G<U>::k<V>`,
-// g++ and clang: 42). The load-bearing line is
-// `(Function Q<int>::G<char>::k<char> no-body-called`. When that is
+// #3227. Then it was a member TEMPLATE of such a class with a
+// non-template overload beside it, defined under THREE heads
+// (`Q<T>::G<U>::k<V>`), until #3338. All three carry their bodies now.
+// The token is pinned by a shape still dropped: such a member under FOUR
+// heads (`R<T>::A<U>::I<V>::k<W>`, g++ and clang: 42). The load-bearing
+// line is `(Function R<int>::A<int>::I<int>::k<char> no-body-called`. When that is
 // fixed, this golden changes to a real body — re-bless it then, it is
 // the point, and find the next dropped shape for the token.
 //
@@ -35,6 +36,18 @@ template <class T> template <class U> int Q<T>::G<U>::g() { return 42; }
 template <class T> template <class U> int Q<T>::G<U>::k(int) { return 1; }
 template <class T> template <class U> template <class V>
 int Q<T>::G<U>::k(V) { return -42; }
+template <class T> struct R {
+    template <class U> struct A {
+        template <class V> struct I {
+            int k(int);
+            template <class W> int k(W);
+        };
+    };
+};
+template <class T> template <class U> template <class V>
+int R<T>::A<U>::I<V>::k(int) { return 1; }
+template <class T> template <class U> template <class V> template <class W>
+int R<T>::A<U>::I<V>::k(W) { return 0; }
 
 int h(int);
 
@@ -47,5 +60,6 @@ struct B {
 int main() {
     P<int>::F pf;
     Q<int>::G<char> qg;
-    return pf.g() + qg.g() + qg.k('a');
+    R<int>::A<int>::I<int> ri;
+    return pf.g() + qg.g() + qg.k('a') + ri.k('a');
 }

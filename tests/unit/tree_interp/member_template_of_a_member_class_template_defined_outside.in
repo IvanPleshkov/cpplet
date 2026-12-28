@@ -1,0 +1,39 @@
+// #3338: `template <class T> template <class U> template <class V> int R<T>::In<U>::h(V)`, one head for each of
+// the templates, with other names than the class has for the parameters.
+template <class T> struct R {
+    template <class U> struct In {
+        U u;
+        In(int);
+        template <class V> In(V, U);
+        int h(int);
+        template <class V> int h(V);
+        template <class V> int h(V*);
+        template <class V, class W> V g(V, W, T, U);
+        template <class V> int operator+(V) const;
+        template <class V> int q(V) requires (sizeof(V) == 1);
+        template <class V> int q(V) requires (sizeof(V) != 1);
+    };
+};
+template <class A> template <class B> R<A>::In<B>::In(int k) : u(k) {}
+template <class A> template <class B> template <class C> R<A>::In<B>::In(C c, B b) : u(b + c) {}
+template <class T> template <class U> int R<T>::In<U>::h(int) { return 4; }
+template <class T> template <class U> template <class V> int R<T>::In<U>::h(V) { return 3; }
+template <class T> template <class U> template <class V> int R<T>::In<U>::h(V*) { return 5; }
+template <class A> template <class B> template <class C, class D> C R<A>::In<B>::g(C c, D d, A a, B b) {
+    return c + d + a + b + u + sizeof(A) * 100 + sizeof(B) * 10;
+}
+template <class A> template <class B> template <class C> int R<A>::In<B>::operator+(C c) const { return u + c; }
+template <class A> template <class B> template <class C> int R<A>::In<B>::q(C) requires (sizeof(C) == 1) { return 1; }
+template <class A> template <class B> template <class C> int R<A>::In<B>::q(C) requires (sizeof(C) != 1) { return 2; }
+
+int main() {
+    R<char>::In<short> a(5), b(2, short(3));
+    if (a.u != 5 || b.u != 5) return 50;
+    if (a.h(1) != 4) return 51;
+    if (a.h('c') != 3) return 52;
+    if (a.h("c") != 5) return 53;
+    if (a.g(1L, 2, char(3), short(4)) != 15 + 100 + 10 * long(sizeof(short))) return 54;
+    if (a + 4 != 9) return 55;
+    if (a.q('c') != 1 || a.q(1) != 2) return 56;
+    return 42;
+}

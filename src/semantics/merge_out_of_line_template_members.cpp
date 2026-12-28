@@ -1005,7 +1005,8 @@ std::vector<ChildList*> namespace_lists(const std::vector<ChildList*>& scope, st
 //
 // (b) nests the two heads, so `decls[i]` is a `TemplateDecl` whose
 // declaration is itself a `TemplateDecl` — the parser folds that
-// inside-out. (a) has no class head at all and names its owner with a
+// inside-out; for a member class template there is one head more between
+// the two. (a) has no class head at all and names its owner with a
 // bare `C`. Either way the definition is spliced over the bodiless
 // in-class `FuncDecl` (a constructor template's `CtorDecl`, #1110),
 // INSIDE the in-class template head, so the member's own parameters keep
@@ -1024,18 +1025,21 @@ bool try_merge_member_template(ChildList& decls, std::size_t i,
     }
     if (outer.children[0]->kind != NodeKind::TemplateParamList) return false;
     const bool nested = outer.children.back()->kind == NodeKind::TemplateDecl;
-    Node& mem = nested ? *outer.children.back() : outer;
-    if (nested) {
-        if (mem.children.size() < 2 || !mem.children[0] || !mem.children.back()) {
-            return false;
-        }
-        if (mem.children[0]->kind != NodeKind::TemplateParamList) return false;
-    }
+    const auto is_head = [](const Node& t) {
+        return t.children.size() >= 2 && t.children[0] && t.children.back()
+            && t.children[0]->kind == NodeKind::TemplateParamList;
+    };
+    if (nested && !is_head(*outer.children.back())) return false;
+    // `template <class T> template <class U> template <class V> int R<T>::In<U>::h(V v)`.
+    Node* const second = nested && outer.children.back()->children.back()->kind == NodeKind::TemplateDecl
+        ? outer.children.back().get() : nullptr;
+    if (second && !is_head(*second->children.back())) return false;
+    Node& mem = second ? *second->children.back() : nested ? *outer.children.back() : outer;
 
     NodePtr* const slot = definition_slot(mem.children.back());
     if (!slot || !defines_function(**slot)) return false;
     Node& def = **slot;
-    if (def.kind == NodeKind::CtorDef && spec_leaves.count(specialized_function_leaf(def))) return false;
+    if ((second || def.kind == NodeKind::CtorDef) && spec_leaves.count(specialized_function_leaf(def))) return false;
     DefLayout lay;
     def_layout(def.kind, lay);
     Node& qn = *def.children[lay.name_idx];
@@ -1060,10 +1064,10 @@ bool try_merge_member_template(ChildList& decls, std::size_t i,
     for (std::size_t k = 0; k < member_idx; ++k) {
         if (!flatten_qualifier(*qn.children[k], comps)) return false;
     }
-    HeadParams hp;
-    if (nested && !head_params(outer, hp)) return false;
+    HeadParams hp, inner;
+    if ((nested && !head_params(outer, hp)) || (second && !head_params(*second, inner))) return false;
     Owner owner;
-    const bool of_class = find_owner_body(scope, comps, nested ? &hp : nullptr, false, owner);
+    const bool of_class = find_owner_body(scope, comps, nested ? &hp : nullptr, false, owner, second ? &inner : nullptr);
     const std::vector<ChildList*> lists = of_class ? std::vector<ChildList*>{&owner.body->children}
         : nested ? std::vector<ChildList*>{} : namespace_lists(scope, comps);
     if (lists.empty()) return false;

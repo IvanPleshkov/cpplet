@@ -8,8 +8,14 @@
     (Methods g ~F))
   (Class Q<int>
     (Methods ~Q<int>))
+  (Class R<int>
+    (Methods ~R<int>))
   (Class Q<int>::G<char>
     (Methods g k k<char> ~G<char>))
+  (Class R<int>::A<int>
+    (Methods ~A<int>))
+  (Class R<int>::A<int>::I<int>
+    (Methods k k<char> ~I<int>))
   (Function h no-body
     (Returns (Int int))
     (Param  (Int int)))
@@ -33,24 +39,35 @@
     (Returns (Int int))
     (Local pf (Struct P<int>::F))
     (Local qg (Struct Q<int>::G<char>))
+    (Local ri (Struct R<int>::A<int>::I<int>))
     (Body
       (Block
         (VarDecl pf)
         (VarDecl qg)
+        (VarDecl ri)
         (Return
           (BinaryOp Add
             (BinaryOp Add
-              (Call g
+              (BinaryOp Add
+                (Call g
+                  (UnaryOp AddrOf
+                    (VarRef pf)))
+                (Call g
+                  (UnaryOp AddrOf
+                    (VarRef qg))))
+              (Call k<char>
                 (UnaryOp AddrOf
-                  (VarRef pf)))
-              (Call g
-                (UnaryOp AddrOf
-                  (VarRef qg))))
+                  (VarRef qg))
+                (IntConst 97)))
             (Call k<char>
               (UnaryOp AddrOf
-                (VarRef qg))
+                (VarRef ri))
               (IntConst 97))))
         (Cleanup
+          (ExprStmt
+            (Call ~I<int>
+              (UnaryOp AddrOf
+                (VarRef ri))))
           (ExprStmt
             (Call ~G<char>
               (UnaryOp AddrOf
@@ -73,9 +90,22 @@
       (Block
         (Return
           (IntConst 42)))))
-  (Function Q<int>::G<char>::k<char> no-body-called
+  (Function R<int>::A<int>::I<int>::k no-body
+    (Returns (Int int))
+    (Param this (Pointer (Struct R<int>::A<int>::I<int>)))
+    (Param  (Int int)))
+  (Function Q<int>::G<char>::k<char>
     (Returns (Int int))
     (Param this (Pointer (Struct Q<int>::G<char>)))
+    (Param  (Int char))
+    (Body
+      (Block
+        (Return
+          (UnaryOp Neg
+            (IntConst 42))))))
+  (Function R<int>::A<int>::I<int>::k<char> no-body-called
+    (Returns (Int int))
+    (Param this (Pointer (Struct R<int>::A<int>::I<int>)))
     (Param  (Int char)))
   (Function B::operator=
     (Returns (Reference (Struct B)))
@@ -108,9 +138,24 @@
     (Param this (Pointer (Struct Q<int>)))
     (Body
       (Block)))
+  (Function R<int>::~R<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct R<int>)))
+    (Body
+      (Block)))
   (Function Q<int>::G<char>::~G<char>
     (Returns (Void))
     (Param this (Pointer (Struct Q<int>::G<char>)))
+    (Body
+      (Block)))
+  (Function R<int>::A<int>::~A<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct R<int>::A<int>)))
+    (Body
+      (Block)))
+  (Function R<int>::A<int>::I<int>::~I<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct R<int>::A<int>::I<int>)))
     (Body
       (Block)))
   (Entry main))
