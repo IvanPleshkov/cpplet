@@ -1,0 +1,67 @@
+// #3253: a program with an operator template for its own flags, `template <class E> requires
+// flags<E> … operator|(E, E)`, and class templates over the built-in operators of another
+// enumeration. `(Kind & map_bit) != 0` was "names a constant object instead of its value", and
+// `Element<T, map_bit | multi_bit>::v` was 0, silently.
+
+namespace lib {
+enum kind { map_bit = 1, multi_bit = 2 };
+template <class T, int V> struct Element { static constexpr int v = V; };
+template <class T, int Kind> struct Table {
+    static constexpr bool is_map = (Kind & map_bit) != 0;
+    static constexpr int both = map_bit | multi_bit;
+    using A = Element<T, is_map>;
+    using B = Element<T, both>;
+    using C = Element<T, map_bit | multi_bit>;
+    using D = Element<T, is_map ? map_bit : map_bit | multi_bit>;
+    static int f() { return A::v * 1000 + B::v * 100 + C::v * 10 + D::v; }
+};
+}
+
+// The same beside the operators, which are declared later.
+enum kind { map_bit = 1, multi_bit = 2 };
+enum class Perm : unsigned { r = 1, w = 2, all = 40 };
+template <class T, int V> struct Element { static constexpr int v = V; };
+template <class T, int Kind> struct Table {
+    static constexpr bool is_map = (Kind & map_bit) != 0;
+    static constexpr int both = map_bit | multi_bit;
+    using A = Element<T, is_map>;
+    using B = Element<T, both>;
+    using C = Element<T, map_bit | multi_bit>;
+    using D = Element<T, is_map ? map_bit : map_bit | multi_bit>;
+    static int f() { return A::v * 1000 + B::v * 100 + C::v * 10 + D::v; }
+};
+
+template <class E> inline constexpr bool flags = false;
+template <> inline constexpr bool flags<Perm> = true;
+template <class E, bool = flags<E>> struct If {};
+template <class E> struct If<E, true> { using type = E; };
+
+template <class E> requires flags<E>
+constexpr E operator|(E a, E b) { return E((unsigned(a) | unsigned(b)) + 10); }
+template <class E> constexpr typename If<E>::type operator&(E a, E b) { return E((unsigned(a) & unsigned(b)) + 20); }
+
+// The enumeration that the operators are for, and the other one after them.
+template <class T, Perm P> struct Rights { static constexpr unsigned v = unsigned(P); };
+template <class T> struct User {
+    static constexpr Perm both = Perm::r | Perm::w;
+    using A = Rights<T, both>;
+    using B = Rights<T, Perm::r & Perm::w>;
+    using C = Element<T, map_bit | multi_bit>;
+    static int f() { return A::v * 100 + B::v + C::v; }
+};
+
+int main() {
+    if (lib::Table<int, 1>::f() != 1331) return 50;
+    if (lib::Table<int, 2>::f() != 333) return 51;
+    if (lib::Table<Perm, 3>::f() != 1331) return 52;
+    if (Table<int, 1>::f() != 1331) return 53;
+    if (Table<int, 2>::f() != 333) return 54;
+    if (Table<Perm, 3>::f() != 1331) return 55;
+    if (User<int>::f() != 1323) return 56;
+    if (User<Perm>::f() != 1323) return 57;
+    char bound[lib::map_bit | lib::multi_bit];
+    if (sizeof bound != 3) return 58;
+    if (Element<int, map_bit | multi_bit>::v != 3) return 59;
+    if (Rights<int, Perm::r | Perm::w>::v != 13) return 60;
+    return 42;
+}

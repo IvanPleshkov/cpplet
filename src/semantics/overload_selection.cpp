@@ -574,8 +574,8 @@ static bool at_instantiation(const Scope* s) {
 
 // The operator function that `x @ y` or `@x` calls, where an operand is an object of a class
 // and no candidate is a member. None where another candidate, or the built-in operator with a
-// conversion of the object, is not certainly worse.
-static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, const Scope* scope) {
+// conversion of the object, is not certainly worse. `built_in`: no function can be called.
+static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, const Scope* scope, bool& built_in) {
     const InstanceRegistry* const registry = st.instance_registry();
     std::vector<const Node*> operands;
     std::vector<const Declaration*> classes, enumerations;
@@ -601,16 +601,24 @@ static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, cons
     // Asked away from the expression: what the namespace of the class sees, if that is all.
     const Scope* const from = scope ? scope : first->owning_scope;
     OperatorCandidates set = operator_candidates(st, operands, from, name, registry, &e);
-    if (!set.complete || !set.members.empty() || !set.any_non_member_viable) return {};
+    if (!set.complete || !set.members.empty()) return {};
+    // One that only the place of the expression sees.
+    const auto another_may_be_viable = [&] {
+        for (const Declaration* d : operator_candidates(st, operands, nullptr, name, registry).non_members)
+            if (std::find(set.non_members.begin(), set.non_members.end(), d) == set.non_members.end()
+                && !is_only_a_friend(*d, st.target_info())   // The set has those of the operands' classes.
+                && operator_candidate_may_be_viable(st, d, false, operands, from)) return true;
+        return false;
+    };
+    if (!set.any_non_member_viable) {
+        built_in = scope || !another_may_be_viable();
+        return {};
+    }
     const auto is_class = [](const Declaration* d) { return d && d->ast_node && d->ast_node->kind != NodeKind::EnumDecl; };
     if (!at_instantiation(scope))
         drop_declarations_after(set.non_members, e, std::any_of(classes.begin(), classes.end(), is_class)
                                                         ? NoneVisible::KeepAll : NoneVisible::DropLate);
-    if (!scope)
-        for (const Declaration* d : operator_candidates(st, operands, nullptr, name, registry).non_members)
-            if (std::find(set.non_members.begin(), set.non_members.end(), d) == set.non_members.end()
-                && !is_only_a_friend(*d, st.target_info())   // The set has those of the operands' classes.
-                && operator_candidate_may_be_viable(st, d, false, operands, from)) return {};
+    if (!scope && another_may_be_viable()) return {};
     PickResult pick = pick_best(set.non_members, operands, st, from, nullptr, registry, nullptr, nullptr);
     const Declaration* const chosen = pick.template_decl ? pick.template_decl : pick.concrete;
     // What stands around the namespace of an operand may be hidden from the expression.
@@ -641,8 +649,12 @@ static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, cons
 
 semantics::SelectedDefinition constexpr_definition_of_call(SymbolTable& st, const Node& call,
                                                            Scope* scope) {
-    if (call.kind == NodeKind::BinaryOp || call.kind == NodeKind::UnaryOp)
-        return definition_of_pick(st, select_nonmember_operator(st, call, scope));
+    if (call.kind == NodeKind::BinaryOp || call.kind == NodeKind::UnaryOp) {
+        bool built_in = false;
+        semantics::SelectedDefinition def = definition_of_pick(st, select_nonmember_operator(st, call, scope, built_in));
+        def.built_in = built_in;
+        return def;
+    }
     if (call.kind != NodeKind::CallExpr || call.children.size() != 2 || !call.children[0]
         || !call.children[1])
         return {};

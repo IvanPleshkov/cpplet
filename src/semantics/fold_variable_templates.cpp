@@ -6160,7 +6160,7 @@ NodePtr try_inline_class_member(
     }
     // The name of a class around it that this pass cannot tell, or an operator that may be one of
     // the program's functions: the instance has the value.
-    if (holds_class_pattern(*sub.tree) || holds_unproven_operator(*sub.tree, *maps.ti)) return nullptr;
+    if (holds_class_pattern(*sub.tree) || holds_unproven_operator(*sub.tree, *init, *maps.ti, maps.st)) return nullptr;
     sub.tree->start_loc = qname.start_loc;
     sub.tree->end_loc = qname.end_loc;
     // Post-substitute literal-init unwrap. `static constexpr T name
@@ -7860,13 +7860,13 @@ bool loses_doubtful_argument(const Node& init, const SubstitutionMap& mapping,
 // `T::A | T::B` in the initializer of a specialization: argument-dependent lookup finds what is
 // declared after the template too ([temp.dep.candidate]), so the place of such an operator is
 // taken away where that proves a function (#3253).
-void see_later_operators(Node& n, const target::TargetInfo& ti) {
-    if (n.tu_order && holds_unproven_operator(n, ti)) {
+void see_later_operators(Node& n, const Node& written, const TargetMaps& maps) {
+    if (n.tu_order && holds_unproven_operator(n, written, *maps.ti, maps.st)) {
         const std::uint32_t written = std::exchange(n.tu_order, 0);
         if (!operator_may_call_user_function(n)) n.tu_order = written;
     }
     for (const auto& c : n.children)
-        if (c) see_later_operators(*c, ti);
+        if (c) see_later_operators(*c, written, maps);
 }
 
 bool has_operator(const Node& n) {
@@ -8071,8 +8071,8 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
             const SubstitutionResult own = substitute(*init, mapping, pack_map, *maps.ti);
             if (!own.ok || !own.tree) return false;
             if (has_constexpr_modifier(wrapper)) {
-                see_later_operators(*own.tree, *maps.ti);
-                return holds_unproven_operator(*own.tree, *maps.ti);
+                see_later_operators(*own.tree, *init, maps);
+                return holds_unproven_operator(*own.tree, *init, *maps.ti, maps.st);
             }
             return var_template_names_object(wrapper, type, own.tree.get(), maps.st, primary);
         };
@@ -8107,7 +8107,7 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     if (!init || (dependent_args && loses_doubtful_argument(*init, mapping, pack_map))) return nullptr;
     SubstitutionResult sub = substitute(*init, mapping, pack_map, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
-    if (!dependent_args) see_later_operators(*sub.tree, *maps.ti);
+    if (!dependent_args) see_later_operators(*sub.tree, *init, maps);
     NodePtr replacement = initialiser_outside_class(
         std::move(sub.tree), *use_tid, primary, mapping, pack_map, maps);
     // CB-197: for class-typed var templates initialised with an

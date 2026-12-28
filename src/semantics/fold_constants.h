@@ -51,10 +51,11 @@ NodePtr try_fold_constant(const Node& expr, SymbolTable& st, const Scope* scope,
 // scope chain and viable on the operands ([over.match.oper]/3.2). A
 // constant evaluator must then not compute the built-in operator.
 bool operator_may_call_user_function(const Node& expr);
-// Does `tree`, the copy of an initializer with the arguments of a template in it, hold an operator
-// over enumeration operands that a function may answer which only the overload resolution finds: a
-// template, or one that is declared after the initializer (#3253)?
-bool holds_unproven_operator(const Node& tree, const target::TargetInfo& ti);
+// Does `tree`, the copy of the initializer `written` with the arguments of a template in it, hold an
+// operator of the initializer over enumeration operands that a function may answer which only the
+// overload resolution finds: a template, or one that is declared after the initializer (#3253)?
+// An operator of an argument stands where the argument is written.
+bool holds_unproven_operator(const Node& tree, const Node& written, const target::TargetInfo& ti, SymbolTable* st);
 
 // True for an argument that is ALREADY a literal (IntegerLit / BoolLit /
 // CharLit / FloatLit): there is nothing to fold, and replacing it with
@@ -81,7 +82,9 @@ using SizeofQuery = std::function<std::optional<std::int64_t>(const Node&)>;
 // template's parameters replaced, filed nowhere. `names` are the
 // declarations of the copy's own parameters and variables, found in
 // `scopes`, the function's first. Neither is set when the call's definition is not known.
+// `built_in`: no function is a candidate for the operator, whatever is declared after it.
 struct SelectedDefinition {
+    bool built_in = false;
     const Declaration* function = nullptr;
     NodePtr tree;
     std::vector<std::unique_ptr<Scope>> scopes;
