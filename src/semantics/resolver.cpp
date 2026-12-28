@@ -2271,6 +2271,37 @@ void pin_overload_in_template_argument(SymbolTable& st, const Node& call, Scope*
         name->resolved_decl = pick.decl;
 }
 
+// `TT<char>` for `template <template <class, int = 5> class TT>` is `TT<char, 5>`, whatever the
+// template behind it says ([temp.arg.template]/4, [temp.param]/14).
+void add_defaults_of_template_parameter(SymbolTable& st, Node& id, Scope* here) {
+    if (id.children.size() != 2 || !id.children[0] || !id.children[1]
+        || id.children[0]->kind != NodeKind::NameRef || !id.children[0]->is_dependent) return;
+    LookupRequest req;
+    req.path.push_back(id.children[0]->text);
+    req.from_scope = here;
+    req.kind = LookupKind::Ordinary;
+    req.tu = id.tu_index;
+    const LookupResult res = lookup(st, req);
+    const Node* const p = res.is_ambiguous || res.candidates.size() != 1 ? nullptr : res.candidates.front()->ast_node;
+    if (!p || p->kind != NodeKind::TemplateTemplateParam || p->children.empty() || !p->children[0]) return;
+    auto& args = id.children[1]->children;
+    const auto& params = p->children[0]->children;
+    SubstitutionMap mapping;
+    for (std::size_t i = 0; i < params.size(); ++i) {
+        if (!params[i] || params[i]->is_pack) return;
+        if (i >= args.size()) {
+            const Node* const def = ast_helpers::template_param_default(*params[i]);
+            if (!def) return;
+            SubstitutionResult r = substitute(*def, mapping, st.target_info());
+            if (!r.ok || !r.tree) return;
+            args.push_back(std::move(r.tree));
+        }
+        if (!args[i] || args[i]->kind == NodeKind::PackExpansion) return;
+        const std::string_view name = ast_helpers::template_param_name(*params[i]);
+        if (!name.empty()) mapping[name] = args[i].get();
+    }
+}
+
 // `S x; [&] { return sizeof(x); }` in a template: the closure is one class for
 // all instances, where a name of the template means nothing. The operand names
 // the local variable all the same, and not a global behind it; a type that
@@ -3207,6 +3238,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
     }
     if (node.kind == NodeKind::VarDecl) name_constants_in_initializer(st, node, here);
     if (node.kind == NodeKind::CallExpr) pin_overload_in_template_argument(st, node, here);
+    if (node.kind == NodeKind::TemplateId) add_defaults_of_template_parameter(st, node, here);
     // #2729 — [temp.dep.type]/10: `decltype(e)` with a type-dependent
     // `e` is a dependent type. No NameRef under it carries the flag
     // when `e` names a VARIABLE of dependent type (`decltype(u)` for

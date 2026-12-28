@@ -1,0 +1,29 @@
+// #1569: a template template parameter has default arguments of its own, which stand for
+// what `TT<char>` leaves out ([temp.param]/14), and a default that is a template.
+template <class T> struct Box { using type = T; };
+template <class T, template <class> class H = Box> struct UsesBox { using type = typename H<T>::type; };
+template <class T, int N> struct Arr { T a[N]; static constexpr int n = N; };
+template <class A, class B> struct Two { A a; B b; };
+template <class T, int N = 9> struct Nine { static constexpr int n = N; };
+
+template <template <class, int = 5> class TT> struct Size { static int f() { return sizeof(TT<char>); } };
+template <template <class, int = 5> class TT> int body() { TT<char> x; x.a[4] = 9; return x.a[4] + TT<char>::n; }
+template <template <class, int M = 5> class TT> int by_pointer(TT<char>*) { return TT<char>::n; }
+template <class T, template <class, int = sizeof(T)> class TT> struct Outer { TT<char> m; };
+template <template <class X, class = X*> class TT> int own_name() { TT<int> t{1, nullptr}; int v = 3; t.b = &v; return *t.b + t.a; }
+template <template <class, int = 5> class TT> int written() { return TT<char, 2>::n * 10 + TT<char>::n; }
+template <template <class, int> class TT> int none() { return TT<char, 3>::n; }
+
+int main() {
+    if (sizeof(UsesBox<short>::type) != 2) return 50;
+    if (Size<Arr>::f() != 5) return 51;
+    if (body<Arr>() != 14) return 52;
+    if (by_pointer<Arr>(nullptr) != 5) return 53;
+    if (sizeof(Outer<int, Arr>) != 4 || sizeof(Outer<char, Arr>) != 1) return 54;
+    if (own_name<Two>() != 4) return 55;
+    if (written<Arr>() != 25) return 56;
+    if (none<Arr>() != 3) return 57;
+    // The default of the parameter, not the one of the argument.
+    if (written<Nine>() != 25) return 58;
+    return 42;
+}
