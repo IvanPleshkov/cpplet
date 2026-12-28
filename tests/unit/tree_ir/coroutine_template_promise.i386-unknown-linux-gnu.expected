@@ -310,6 +310,14 @@
               (Convert
                 (LValueToRValue
                   (VarRef b)))))))))
+  (Function __largest constexpr
+    (Returns (Int unsigned int))
+    (Param a (Int unsigned int))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef a))))))
   (Function is_constant_evaluated constexpr
     (Returns (Bool))
     (Body
