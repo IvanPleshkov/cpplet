@@ -1,0 +1,35 @@
+// #1900: with `using B::B;` the name `B` in the class still names the type. `auto x = b.v;` had
+// no type then.
+struct B {
+    int v;
+    B(int x) : v(x) {}
+    B(int x, int y) : v(x + y) {}
+    static int s() { return 8; }
+};
+struct D : B {
+    using B::B;
+    int local() { B b(v + 1); auto x = b.v; return x; }
+    int braced() { B b{1, 2}; auto& r = b; return r.v; }
+    B made() { return B(7); }
+    int by_new() { B* p = new B(3); auto x = p->v; delete p; return x; }
+    int by_auto() { auto b = B(4); return b.v; }
+    int of_static() { return B::s(); }
+    int parameter(B q) { auto z = q.v; return z; }
+};
+template <class T> struct X : B {
+    using B::B;
+    int local() { B b(v + 1); auto x = b.v; return x; }
+};
+int main() {
+    D d(41);
+    if (d.local() != 42) return 50;
+    if (d.braced() != 3) return 51;
+    if (d.made().v != 7) return 52;
+    if (d.by_new() != 3) return 53;
+    if (d.by_auto() != 4) return 54;
+    if (d.of_static() != 8) return 55;
+    if (d.parameter(B(6)) != 6) return 56;
+    X<int> x(1);
+    if (x.local() != 2) return 57;
+    return 42;
+}

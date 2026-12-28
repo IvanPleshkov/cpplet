@@ -2196,27 +2196,14 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         // template argument breaks. A constructor is never found by
         // name ([class.ctor.general]/1); only the QUALIFIED `X::X`
         // names it ([class.qual]/2), and that goes through the
-        // component loop's `find_direct`, not here. An instance is
-        // named `n::W<int>` and files its constructors under `W`:
-        // there the walk goes on to the template.
-        const auto own_name = [&](std::string_view own) {
-            if (own == name) return true;
-            const std::size_t args = own.find('<');
-            if (args == std::string_view::npos) return false;
-            own = own.substr(0, args);
-            const std::size_t colon = own.rfind(':');
-            return (colon == std::string_view::npos ? own : own.substr(colon + 1)) == name;
-        };
-        const bool names_own_class = s != from && scope_pred::is_class(s)
-                                     && s->owning_decl
-                                     && own_name(s->owning_decl->name);
-        const bool strip_own_ctors =
-            (s == from && scope_pred::is_class(s)) || names_own_class;
+        // component loop's `find_direct`, not here.
+        // #1900 — nor is a constructor of `B` that `using B::B;` files in this class.
+        const bool strip_ctors = scope_pred::is_class(s);
         if (direct) {
             bool any_dtor = false;
             for (Declaration* d : *direct) {
                 if (is_invisible_dtor_entry(d)
-                    || (strip_own_ctors
+                    || (strip_ctors
                         && is_inherited_invisible_ctor_entry(d))) {
                     any_dtor = true;
                     break;
@@ -2233,7 +2220,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                 scratch.nodtor.clear();
                 for (Declaration* d : *direct) {
                     if (!is_invisible_dtor_entry(d)
-                        && !(strip_own_ctors
+                        && !(strip_ctors
                              && is_inherited_invisible_ctor_entry(d))
                         && visible_in_tu(d, tu)
                         && visible_before(s, d, tu, scratch.declared_before_order)) {
