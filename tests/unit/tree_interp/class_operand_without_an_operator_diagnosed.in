@@ -1,0 +1,20 @@
+// #1108: an operator function whose parameter takes the operand through an explicit constructor alone is
+// no candidate, and a built-in operator takes no object of a class. The program was refused when it ran.
+struct O { int v; explicit O(int x) : v(x) {} O operator-(O b) const { return O(v - b.v); } };
+O operator+(O a, O b) { return O(a.v + b.v); }
+bool operator==(O a, O b) { return a.v == b.v; }
+struct S {};
+template <class T> struct Twice { T t; T get() const { return t * 2; } };
+int main() {
+    O o(1);
+    S s, t;
+    o + 1;
+    1 + o;
+    o == 1;
+    o - 1;
+    s + t;
+    s < 1;
+    Twice<S>{}.get();
+    Twice<O> unused{O(2)};
+    return o.v + unused.t.v;
+}

@@ -8192,11 +8192,13 @@ private:
     // parameter the operand can never reach. Anything else — unknown.
     bool class_comparison_provably_has_no_candidate(const Class* lhs,
                                                     const Class* rhs);
-    // Reports the error and returns true when the proof holds and the
-    // site is not a deferred (eagerly materialised instance) body.
-    bool diagnose_class_comparison_without_candidate(const IrNodePtr& lhs,
-                                                     const IrNodePtr& rhs,
-                                                     const Node& n);
+    // The operands of a built-in binary operator that no operator function
+    // took, one of a class at least: reports the error and returns true when
+    // it is proven that there is none ([over.match.oper]) and the site is not
+    // a deferred (eagerly materialised instance) body.
+    bool diagnose_operands_without_operator(const IrNodePtr& lhs,
+                                            const IrNodePtr& rhs,
+                                            const Node& n);
     std::vector<const Node*> cmp_nonmember_candidates_;
     std::vector<std::string_view> cmp_candidate_friend_of_;
     std::vector<std::string_view> cmp_nested_class_names_;

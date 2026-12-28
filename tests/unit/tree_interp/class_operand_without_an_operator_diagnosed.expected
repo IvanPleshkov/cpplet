@@ -1,0 +1,7 @@
+<unknown>:11:5: error: invalid operands to binary expression ('O' and 'int'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:12:5: error: invalid operands to binary expression ('int' and 'O'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:13:5: error: invalid operands to binary expression ('O' and 'int'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:14:5: error: invalid operands to binary expression ('O' and 'int'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:15:5: error: invalid operands to binary expression ('S' and 'S'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:16:5: error: invalid operands to binary expression ('S' and 'int'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:7:63: error: invalid operands to binary expression ('S' and 'int'): no viable operator and no conversion to a type with a built-in one ([over.match.oper]/3)

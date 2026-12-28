@@ -6,6 +6,7 @@
 
 #include "ir/arith_conv.h"
 #include "ir/callable_select.h"
+#include "ir/exception_rules.h"
 
 #include <algorithm>
 
@@ -776,7 +777,7 @@ IrNodePtr Lowerer::refuse_deleted_assign(const Node& site,
     return hard_placeholder(site, msg);
 }
 
-// L6 — the proof behind `diagnose_class_comparison_without_candidate`.
+// L6 — the proof behind `diagnose_operands_without_operator`.
 // Every helper answers ONE-SIDED: `true` only for a shape it can decide.
 namespace {
 
@@ -1274,7 +1275,7 @@ bool Lowerer::class_comparison_provably_has_no_candidate(const Class* lhs,
     return true;
 }
 
-bool Lowerer::diagnose_class_comparison_without_candidate(
+bool Lowerer::diagnose_operands_without_operator(
         const IrNodePtr& lhs, const IrNodePtr& rhs, const Node& n) {
     if (n.resolved_decl || n.is_reversed_operands) return false;
     // Inside either arm of an `if constexpr` (cpplet lowers both as a
@@ -1282,28 +1283,32 @@ bool Lowerer::diagnose_class_comparison_without_candidate(
     // and which one that is is not decided here).
     if (constexpr_if_depth_ > 0) return false;
     const Class* cls[2] = {nullptr, nullptr};
+    std::string types[2];
     const IrNodePtr* sides[2] = {&lhs, &rhs};
     for (int i = 0; i < 2; ++i) {
         const IrNodePtr& e = *sides[i];
         if (!e || e->kind == IrKind::Placeholder || !e->type) return false;
         TypePtr t = e->type;
         if (t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
-        if (t->kind != TypeKind::Struct || !t->class_def) return false;
+        types[i] = type_name(t);
+        if (t->kind != TypeKind::Struct || !t->class_def) continue;
         const ClassOf co = class_of_operand(*e);
         if (co.answer != ClassAnswer::Yes || co.cls != t->class_def) {
             return false;
         }
         cls[i] = t->class_def;
     }
-    if (!class_comparison_provably_has_no_candidate(cls[0], cls[1])) {
+    if (!cls[0] && !cls[1]) return false;
+    // The types that the operands have in the source, and every operator
+    // function that takes them (#1108: `o + 1` with an explicit constructor).
+    bool waits = false;
+    if (!(cls[0] && cls[1] && class_comparison_provably_has_no_candidate(cls[0], cls[1]))
+        && (!operands_provably_refused(n, st_, current_scope_, nullptr, nullptr, waits) || waits)) {
         return false;
     }
-    std::string msg = "invalid operands to binary expression ('";
-    msg.append(cls[0]->name.data(), cls[0]->name.size());
-    msg += "' and '";
-    msg.append(cls[1]->name.data(), cls[1]->name.size());
-    msg += "'): no viable comparison operator and no conversion to a type "
-           "with a built-in one ([over.match.oper]/3)";
+    std::string msg = "invalid operands to binary expression ('" + types[0] + "' and '" + types[1]
+        + "'): no viable operator and no conversion to a type "
+          "with a built-in one ([over.match.oper]/3)";
     // Filed under the unit the site belongs to (docs/design/on-use-units.md):
     // a body, an NSDMI, a static member's initialiser, a closure. Instance
     // code — a member nothing calls, a hidden friend of an instance, the
@@ -1316,11 +1321,18 @@ bool Lowerer::diagnose_class_comparison_without_candidate(
     deleted_call_reported_.insert(NodeKey{&n});
     const UnitKey u = current_unit();
     if (u.is_none()) return false;   // no context: unknown, silent (one-sided)
+    const DiagnosticLocation at = diag_loc(n);
+    // The conversion of an operand says more: "'operator int' is explicit".
+    const auto filed = unit_diags_.find(u);
+    if (diag_.has_error_at(at)
+        || (filed != unit_diags_.end()
+            && std::any_of(filed->second.begin(), filed->second.end(), [&](const DeferredDiag& d) {
+                   return d.loc.line == at.line && d.loc.column == at.column; }))) return false;
     if (!unit_on_use(u)) {
-        diag_.error(diag_loc(n), std::move(msg));
+        diag_.error(at, std::move(msg));
         return true;
     }
-    file_deferred(u, diag_loc(n), std::move(msg));
+    file_deferred(u, at, std::move(msg));
     return false;
 }
 
@@ -2622,9 +2634,8 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
         // would hide the struct lvalue from the conversion.
         convert_class_operands_for_builtin(lhs_lo, rhs_lo, n, BinOp::Lt);
         // L6 — the same proof as the other comparisons, below.
-        if (diagnose_class_comparison_without_candidate(lhs_lo, rhs_lo, n)) {
-            return placeholder(n, "comparison of two class operands with no "
-                                  "viable operator");
+        if (diagnose_operands_without_operator(lhs_lo, rhs_lo, n)) {
+            return placeholder(n, "class operand with no viable operator");
         }
         // #1684 — [expr.spaceship]/3: the lvalue-to-rvalue, array-to-
         // pointer and function-to-pointer conversions apply to the
@@ -2922,15 +2933,10 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
     // its conversion function. Must run before `to_rvalue`, which would
     // otherwise wrap the struct lvalue and hide it from the conversion.
     convert_class_operands_for_builtin(lhs_lo, rhs_lo, n, op);
-    // L6 — two class operands still here at a comparison: loud when no
-    // candidate can exist (the proof is in
-    // `class_comparison_provably_has_no_candidate`); otherwise the
-    // parked #1120 arm below and today's lowering, unchanged.
-    if ((op == BinOp::Eq || op == BinOp::Ne || op == BinOp::Lt
-         || op == BinOp::Le || op == BinOp::Gt || op == BinOp::Ge)
-        && diagnose_class_comparison_without_candidate(lhs_lo, rhs_lo, n)) {
-        return placeholder(n, "comparison of two class operands with no "
-                              "viable operator");
+    // L6 — a class operand still here: loud when no candidate can exist;
+    // otherwise the parked #1120 arm below and today's lowering, unchanged.
+    if (diagnose_operands_without_operator(lhs_lo, rhs_lo, n)) {
+        return placeholder(n, "class operand with no viable operator");
     }
     out->children.push_back(to_rvalue(std::move(lhs_lo)));
     out->children.push_back(to_rvalue(std::move(rhs_lo)));
