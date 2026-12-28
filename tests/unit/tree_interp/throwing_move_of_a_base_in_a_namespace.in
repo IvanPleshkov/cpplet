@@ -1,0 +1,35 @@
+// [except.spec]/7: the implicit move constructor of `Map` may throw where that of its base may. The base was asked by a
+// name without its namespace, no constructor took that, and the move was promised not to throw.
+template<class T> constexpr bool nothrow_copy = __is_nothrow_constructible(T, const T&);
+template<class T> constexpr bool nothrow_move = __is_nothrow_constructible(T, T&&);
+struct Throws { Throws() {} Throws(const Throws&) {} };
+struct Calm {};
+namespace n {
+template<class V, class H, class P> struct Table {
+    H h; P p;
+    Table() {}
+    Table(Table&& x) noexcept(nothrow_copy<H> && nothrow_copy<P>) : h(x.h), p(x.p) {}
+};
+template<class V, class H, class P> struct Map : Table<V, H, P> { using Table<V, H, P>::Table; };
+struct Fixed : Table<int, Throws, Calm> {};
+struct Outer { template<class T> struct In { T t; In() {} In(In&& x) noexcept(nothrow_copy<T>) : t(x.t) {} }; };
+}
+template<class V, class H> struct Global { H h; Global() {} Global(Global&& x) noexcept(nothrow_copy<H>) : h(x.h) {} };
+struct A : n::Table<int, Throws, Calm> {};
+struct B : n::Table<int, Calm, Throws> {};
+struct C : n::Table<int, Calm, Calm> {};
+struct D : Global<int, Throws> {};
+struct E : n::Outer::In<Throws> {};
+struct F : n::Outer::In<Calm> {};
+int main() {
+    if (nothrow_move<A>) return 50;
+    if (nothrow_move<B>) return 51;
+    if (!nothrow_move<C>) return 52;
+    if (nothrow_move<D>) return 53;
+    if (nothrow_move<n::Fixed>) return 54;
+    if (nothrow_move<n::Map<int, Throws, Calm>>) return 55;
+    if (!nothrow_move<n::Map<int, Calm, Calm>>) return 56;
+    if (nothrow_move<E>) return 57;
+    if (!nothrow_move<F>) return 58;
+    return 42;
+}

@@ -1,0 +1,24 @@
+// [dcl.init.ref]/5.4.4: `int&&` does not bind the lvalue that `operator int&()` returns, and a temporary is made only for another type.
+template<class A, class B> constexpr bool conv = __is_convertible(A, B);
+struct C { int v = 7; operator int&() { return v; } };
+struct D { int v = 7; operator int() { return v; } };
+struct E { int v = 7; operator int&&() { return static_cast<int&&>(v); } };
+struct F { long v = 7; operator long&() { return v; } };
+struct G { int v = 7; operator int&() { return v; } operator int() const { return v; } };
+int main() {
+    if (conv<C&, int&&>) return 50;
+    if (!conv<C&, int&>) return 51;
+    if (!conv<C&, const int&>) return 52;
+    if (!conv<D&, int&&>) return 53;
+    if (!conv<E&, int&&>) return 54;
+    if (conv<F&, long&&>) return 55;
+    if (!conv<C&, int>) return 56;
+    if (conv<C&, long&>) return 57;
+    if (conv<C, int&&>) return 58;
+    if (!conv<const G&, int&&>) return 59;
+    if (conv<const C&, int&>) return 60;
+    if (!conv<C&, const long&>) return 61;
+    if (conv<D&, int&>) return 62;
+    if (conv<C&, const int&&>) return 63;
+    return 42;
+}

@@ -1,0 +1,26 @@
+// The base of `conj<B, R...>` is chosen by `B::value`. With `n::no` for `B`, an alias in a namespace, that
+// value was not known when `conj<n::no, n::yes>::value` was read, and the primary template of `cond` was taken for the answer.
+template<class T, T v> struct constant { static constexpr T value = v; };
+template<bool B, class T, class F> struct cond { using type = T; };
+template<class T, class F> struct cond<false, T, F> { using type = F; };
+template<bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
+template<class... B> struct conj : constant<bool, true> {};
+template<class B> struct conj<B> : B {};
+template<class B, class... R> struct conj<B, R...> : cond_t<bool(B::value), conj<R...>, B> {};
+template<class... B> struct disj : constant<bool, false> {};
+template<class B> struct disj<B> : B {};
+template<class B, class... R> struct disj<B, R...> : cond_t<bool(B::value), B, disj<R...>> {};
+template<class... B> constexpr bool conj_v = conj<B...>::value;
+template<class... B> constexpr bool disj_v = disj<B...>::value;
+namespace n { using no = constant<bool, false>; using yes = constant<bool, true>; namespace m { using no = constant<bool, false>; } }
+int main() {
+    if (conj<n::no, n::yes>::value) return 50;
+    if (conj_v<n::no, n::yes>) return 51;
+    if (conj_v<n::yes, n::no>) return 52;
+    if (!conj_v<n::yes, n::yes, n::yes>) return 53;
+    if (conj_v<n::m::no, n::yes>) return 54;
+    if (!disj_v<n::no, n::yes>) return 55;
+    if (!disj<n::yes, n::no>::value) return 56;
+    if (disj_v<n::no, n::m::no>) return 57;
+    return 42;
+}

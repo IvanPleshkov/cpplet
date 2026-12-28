@@ -1368,6 +1368,10 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
     if (NodePtr again = try_reduce_qname_member(*sr.tree, st)) {
         return again;
     }
+    // `It<V, is_map ? 2 : 1>` with a static member `is_map` of the class is `It<V, 2>`: outside of the class, in the
+    // arguments of a template, nobody folds it, and the class was filed by the name `Map<int>::iterator`.
+    if (const InstanceRegistry* const registry = st.instance_registry(); registry && registry->root_ast())
+        fold_nttp_args_in_instance_body(*sr.tree, st, registry->root_ast());
     // `using s = char[k];` is the type `char[4]`; unknown before `k` is computed.
     if (!semantics::evaluate_array_bounds_in(*sr.tree, st)) ++g_undecided_alias_picks;
     return std::move(sr.tree);

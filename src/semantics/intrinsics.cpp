@@ -7258,6 +7258,13 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             bool value = user_conversion_exists(*from, fd, *to, td, st, scope,
                 src_lvalue, src_const, false, false, &selected, false, nullptr, &result, nullptr,
                 &undecided);
+            // `int&&` does not bind the lvalue that `operator int&()` returns ([dcl.init.ref]/5.4.4).
+            if (value && !undecided && !td && result && result->kind == NodeKind::ReferenceType
+                && result->punct_id == PunctuatorId::Amp && to_written && to_written->kind == NodeKind::ReferenceType
+                && to_written->punct_id == PunctuatorId::LogicalAnd && !result->children.empty()) {
+                const Node* const returned = peel_type_alias_global(unwrap_type(peel_type_alias_global(result->children[0].get())));
+                if (returned && same_canonical_type(*returned, *to, st.target_info())) value = false;
+            }
             if (value && !undecided && fd && td && result && selected) {
                 const Declaration* ctor = nullptr;
                 switch (converting_ctor_rival(*selected, *from, *fd, *td, st, scope,

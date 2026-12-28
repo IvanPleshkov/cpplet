@@ -1834,19 +1834,18 @@ bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
     }
     if (class_member_reads
         && a.kind == NodeKind::QualifiedName && a.children.size() >= 2) {
-        for (std::size_t k = 0; k + 1 < a.children.size(); ++k) {
-            const Node* owner = a.children[k].get();
-            if (!owner) continue;
-            if (owner->kind == NodeKind::TemplateId) return true;
-            if (owner->kind == NodeKind::NameRef) {
-                auto it = maps.collected->type_aliases.find(owner->text);
-                if (it != maps.collected->type_aliases.end() && it->second
-                    && (it->second->kind == NodeKind::TemplateId
-                        || it->second->kind == NodeKind::QualifiedName)) {
-                    return true;
-                }
-            }
-        }
+        // `B::value` with `std::false_type` for `B` is a qualified name in a qualified name.
+        const std::function<bool(const Node&)> names_specialization = [&](const Node& owner) {
+            if (owner.kind == NodeKind::QualifiedName)
+                return std::any_of(owner.children.begin(), owner.children.end(),
+                                   [&](const NodePtr& c) { return c && names_specialization(*c); });
+            if (owner.kind != NodeKind::NameRef) return owner.kind == NodeKind::TemplateId;
+            const auto it = maps.collected->type_aliases.find(owner.text);
+            return it != maps.collected->type_aliases.end() && it->second
+                && (it->second->kind == NodeKind::TemplateId || it->second->kind == NodeKind::QualifiedName);
+        };
+        for (std::size_t k = 0; k + 1 < a.children.size(); ++k)
+            if (a.children[k] && names_specialization(*a.children[k])) return true;
     }
     const std::size_t first = (class_member_reads
                                && a.kind == NodeKind::CallExpr)

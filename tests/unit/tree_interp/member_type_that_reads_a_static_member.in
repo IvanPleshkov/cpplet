@@ -1,0 +1,36 @@
+// `Map<int>::iterator` is `It<int, 2>`: the argument `is_map ? 2 : 1` reads a static member of the class around the alias.
+// As an argument of a template the type was filed by the name `Map<int>::iterator`, so `Pair<…, bool>` was two classes.
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+namespace n {
+template<class V, int K> struct It { V* p; static constexpr int kind = K; };
+template<class A, class B> struct Pair { A first; B second; Pair(A a, B b) : first(a), second(b) {} };
+template<class V, int F> struct Table {
+    static constexpr bool is_map = (F & 1) != 0;
+    static constexpr int twice() { return is_map ? 4 : 2; }
+    using iterator = It<V, is_map ? 2 : 1>;
+    using const_iterator = It<const V, is_map + 5>;
+    V v = 42;
+    Pair<iterator, bool> put() { return Pair<iterator, bool>(iterator{&v}, true); }
+    Pair<const_iterator, int> get() const { return Pair<const_iterator, int>(const_iterator{&v}, 7); }
+};
+template<class K> struct Map : Table<K, 1> {
+    using table = Table<K, 1>;
+    using typename table::iterator;
+    using const_iterator = typename table::const_iterator;
+};
+template<class K> struct Set : Table<K, 2> { using table = Table<K, 2>; using iterator = typename table::iterator; };
+}
+int main() {
+    n::Map<int> m;
+    n::Pair<n::Map<int>::iterator, bool> p = m.put();
+    if (*p.first.p != 42 || !p.second) return 50;
+    if (!same<decltype(p), decltype(m.put())>::value) return 51;
+    n::Pair<n::Map<int>::const_iterator, int> q = m.get();
+    if (*q.first.p != 42 || q.second != 7 || decltype(q.first)::kind != 6) return 52;
+    n::Set<long> s;
+    n::Pair<n::Set<long>::iterator, bool> r = s.put();
+    if (*r.first.p != 42 || decltype(r.first)::kind != 1) return 53;
+    if (same<decltype(p), n::Pair<n::Set<int>::iterator, bool>>::value) return 54;
+    return 42;
+}

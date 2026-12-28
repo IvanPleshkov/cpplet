@@ -2783,10 +2783,13 @@ bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
     }
     for (const Declaration* base : bases) {
         if (!base) continue;
-        auto name = std::make_unique<Node>();
-        name->kind = NodeKind::NameRef;
-        name->text = base->name;
-        name->resolved_decl = const_cast<Declaration*>(base);
+        NodePtr name = base->is_specialization ? semantics::instance_type_node(*base, *cls->ast_node, st.instance_registry()) : nullptr;
+        if (!name) {
+            name = std::make_unique<Node>();
+            name->kind = NodeKind::NameRef;
+            name->text = base->name;
+            name->resolved_decl = const_cast<Declaration*>(base);
+        }
         if (!subobject_nothrow(*name, base->owning_scope)) return false;
     }
     for (const Declaration* member : semantics::own_data_members(cls, st)) {
