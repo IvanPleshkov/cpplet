@@ -2497,8 +2497,10 @@ void resolve_operator(SymbolTable& st,
     const Declaration* member_in_order = nullptr;
     bool member_in_order_is_free = false;
     PickProbe member_probe;
+    const Declaration* member_chosen = nullptr;   // a template, where `m` is a specialization of it
     const Declaration* m = try_member_operator(st, args, scope, name,
-                                               &registry, &diagnostics, &member_probe);
+                                               &registry, &diagnostics, &member_probe, &member_chosen);
+    const bool of_member_template = m && member_chosen && member_chosen->is_template;
     operand_type_memo_invalidate();
     if (!m && name == "operator=" && op_node.punct_id == PunctuatorId::Assign
         && assign_to_the_base_of_a_using_declaration(op_node, st, scope, registry)) {
@@ -2525,7 +2527,10 @@ void resolve_operator(SymbolTable& st,
         // A specialization of an operator template is chosen again below, where its template is known.
         const bool freer_is_instance = rewritable && freer && freer->is_specialization;
         bool settled = !eq_reversible;
-        if (settled && rewritable) {
+        // A rewritten candidate that is no template is better than a specialization ([over.match.best.general]/2.5).
+        if (settled && rewritable && !freer && of_member_template) {
+            settled = false;
+        } else if (settled && rewritable) {
             const Declaration& in_order = freer ? *freer : *m;
             const std::vector<const Node*> given(args.begin() + (freer ? 0 : 1), args.end());
             std::vector<int> ranks;
@@ -2797,6 +2802,7 @@ void resolve_operator(SymbolTable& st,
     struct RewriteCand {
         bool found = false;
         const Declaration* member = nullptr;  // materialised already
+        const Declaration* member_template = nullptr;   // of which `member` is a specialization
         PickResult pick;                      // a free candidate
         std::vector<int> ranks;  // per `cand_args` slot; empty = unknown
     };
@@ -2805,9 +2811,10 @@ void resolve_operator(SymbolTable& st,
                 const std::vector<const Node*>& cand_args) -> RewriteCand {
         RewriteCand rc;
         RewriteCand of_member;   // one that converts an operand: a better function may be no member
+        const Declaration* chosen = nullptr;
         const Declaration* mem =
             try_member_operator(st, cand_args, scope, target,
-                                &registry, &diagnostics);
+                                &registry, &diagnostics, nullptr, &chosen);
         operand_type_memo_invalidate();
         // refbind S2 — a member the receiver cannot bind (a non-const
         // member on a const object, a ref-qualifier against the
@@ -2825,6 +2832,7 @@ void resolve_operator(SymbolTable& st,
             && (target != "operator==" || is_rewrite_target(*mem, object, st))) {
             rc.found = true;
             rc.member = mem;
+            rc.member_template = chosen && chosen->is_template ? chosen : nullptr;
             if (!mem->is_template && cand_args.size() >= 1) {
                 std::vector<const Node*> explicit_args(cand_args.begin() + 1,
                                                        cand_args.end());
@@ -3207,6 +3215,25 @@ void resolve_operator(SymbolTable& st,
         return found;
     };
 
+    const auto template_of = [](const RewriteCand& c) { return c.member ? c.member_template : c.pick.template_decl; };
+    // Is the rewritten candidate `c` better than `in_order` by the conversions? Where they are equal, a
+    // function that is no template, or the more specialized one, comes first (/2.5, /2.6), before /2.8.
+    const auto is_better_than = [&](const RewriteCand& c, const std::vector<int>& ranks,
+                                    const Declaration& in_order, const std::vector<int>& in_ranks) {
+        if (ranks.size() != 2 || in_ranks.size() != 2) return false;
+        if (ranks != in_ranks) return compare_ranks(ranks, in_ranks) > 0;
+        if (!in_order.is_template || !in_order.template_decl_node) return false;
+        const Declaration* const other = template_of(c);
+        const bool member = in_order.owning_scope && in_order.owning_scope->kind == ScopeKind::Class;
+        if (!other) return c.member || c.pick.concrete;
+        if (!other->template_decl_node || member != (c.member != nullptr)) return false;
+        const Node& a = *other->template_decl_node;
+        const Node& b = *in_order.template_decl_node;
+        return is_more_specialized(a, b, st.target_info(), 2)
+            || (!is_more_specialized(b, a, st.target_info(), 2) && constraints_may_order(a, b)
+                && is_more_constrained(other->associated_constraints(), {}, {}, in_order.associated_constraints(), {}, {},
+                                       st, scope, a.children[0].get(), b.children[0].get()));
+    };
     auto try_rewritten = [&]() -> bool {
         const PunctuatorId p = op_node.punct_id;
         const bool relational = p == PunctuatorId::Less
@@ -3237,15 +3264,11 @@ void resolve_operator(SymbolTable& st,
         if (reversed.ranks.size() == 2) {
             rev_ranks = {reversed.ranks[1], reversed.ranks[0]};
         }
-        // /2.1 then /2.9 between the two rewritten candidates: the
-        // reversed one wins only when STRICTLY better (or alone).
-        bool take_reversed = false;
-        if (reversed.found && !in_order.found) {
-            take_reversed = true;
-        } else if (reversed.found && in_order.found
-                   && compare_ranks(rev_ranks, in_order.ranks) > 0) {
-            take_reversed = true;
-        }
+        // The reversed one wins only when it is better before /2.9, or alone.
+        const Declaration* const in_order_template = in_order.found ? template_of(in_order) : nullptr;
+        const bool take_reversed = reversed.found
+            && (!in_order.found || compare_ranks(rev_ranks, in_order.ranks) > 0
+                || (in_order_template && is_better_than(reversed, rev_ranks, *in_order_template, in_order.ranks)));
         RewriteCand* win = take_reversed ? &reversed
                          : (in_order.found ? &in_order : nullptr);
         RewriteCand* other = take_reversed
@@ -3437,9 +3460,9 @@ void resolve_operator(SymbolTable& st,
     // is ambiguous by the standard and keeps the in-order pick, as
     // before (one-sided: never a new rejection). `try_rewritten` then
     // runs its own built-in competition and materialisation.
-    auto reversed_beats_in_order = [&](std::vector<int> in_ranks) -> bool {
+    auto reversed_beats_in_order = [&](const Declaration& in_order, std::vector<int> in_ranks) -> bool {
         if (!eq_reversible || in_ranks.size() != 2) return false;
-        if (in_ranks[0] == kRankExact && in_ranks[1] == kRankExact) {
+        if (in_ranks[0] == kRankExact && in_ranks[1] == kRankExact && !in_order.is_template) {
             return false;   // nothing is strictly better
         }
         const std::vector<const Node*> rev_args = {args[1], args[0]};
@@ -3448,7 +3471,7 @@ void resolve_operator(SymbolTable& st,
         if (!reversed.found || reversed.ranks.size() != 2) return false;
         const std::vector<int> rev_ranks = {reversed.ranks[1],
                                             reversed.ranks[0]};
-        return compare_ranks(rev_ranks, in_ranks) > 0;
+        return is_better_than(reversed, rev_ranks, in_order, in_ranks);
     };
     auto pick_ranks = [&](const PickResult& p) -> std::vector<int> {
         std::vector<int> r;
@@ -3491,16 +3514,8 @@ void resolve_operator(SymbolTable& st,
         const RewriteCand reversed = find_rewrite_candidate(target, {args[1], args[0]});
         std::vector<int> reversed_ranks = reversed.ranks;
         std::reverse(reversed_ranks.begin(), reversed_ranks.end());
-        // Equal conversions: a function that is no template, or the more specialized one, comes first (/2.5, /2.6).
-        const auto better = [&](const RewriteCand& c, const std::vector<int>& ranks) {
-            if (ranks.size() != 2) return false;
-            if (ranks != in_ranks) return compare_ranks(ranks, in_ranks) > 0;
-            const Node* const own = in_order.template_decl_node;
-            if (!in_order.is_template || !own || c.member) return false;
-            return c.pick.concrete || (c.pick.template_decl && c.pick.template_decl->template_decl_node
-                && is_more_specialized(*c.pick.template_decl->template_decl_node, *own, st.target_info(), 2));
-        };
-        return (better(same, same.ranks) || better(reversed, reversed_ranks)) && try_rewritten();
+        return (is_better_than(same, same.ranks, in_order, in_ranks)
+                || is_better_than(reversed, reversed_ranks, in_order, in_ranks)) && try_rewritten();
     };
     if (member_in_order) {
         std::vector<int> in_ranks;
@@ -3524,8 +3539,9 @@ void resolve_operator(SymbolTable& st,
             }
             operand_type_memo_invalidate();
         }
-        if (reversed_beats_in_order(in_ranks) && try_rewritten()) return;
-        if (rewritable && rewritten_beats(*member_in_order, in_ranks)) return;
+        const Declaration& in_order = !member_in_order_is_free && of_member_template ? *member_chosen : *member_in_order;
+        if (reversed_beats_in_order(in_order, in_ranks) && try_rewritten()) return;
+        if (rewritable && rewritten_beats(in_order, in_ranks)) return;
         op_node.resolved_decl = member_in_order;
         op_node.is_reversed_operands = false;
         return;
@@ -3565,7 +3581,7 @@ void resolve_operator(SymbolTable& st,
     PickResult pick = pick_best(functions, args, st, scope, nullptr, &registry);
     operand_type_memo_invalidate();
     if ((pick.concrete || pick.template_decl) && eq_reversible
-        && reversed_beats_in_order(pick_ranks(pick)) && try_rewritten()) {
+        && reversed_beats_in_order(pick.concrete ? *pick.concrete : *pick.template_decl, pick_ranks(pick)) && try_rewritten()) {
         return;
     }
     if (rewritable && (pick.concrete || pick.template_decl)) {

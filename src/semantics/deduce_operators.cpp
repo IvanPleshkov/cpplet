@@ -1829,10 +1829,12 @@ NodePtr class_comparison_reading(const Node& expr, SymbolTable& st,
         return nullptr;
     if (t_unevaluated_operand) {
         const Scope* sc = scope ? scope : t_unevaluated_operand->scope();
+        // A rewritten candidate is asked first: the written name alone may select a template that it beats.
+        const OperatorChoice choice = choose_operator(expr, st, sc, &expr);
+        if (choice.rewritten || choice.built_in) return nullptr;
         NodePtr selected = unevaluated_member_operator_type(expr, st, sc, registry,
                                                             /*comparison=*/true);
-        const OperatorChoice choice = selected ? OperatorChoice{} : choose_operator(expr, st, sc);
-        pending = !selected && !choice.rewritten && !choice.built_in;
+        pending = !selected;
         return selected;
     }
     if (st.operator_pins_final()) return nullptr;
