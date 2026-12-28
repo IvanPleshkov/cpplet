@@ -2468,7 +2468,10 @@ ConstraintResult eval_requires_expr(const Node& re,
             return class_waits(from.get()) || target_waits;
         }
         if (e.kind != NodeKind::CallExpr || e.children.empty() || !e.children[0]) return false;
-        const NodePtr callee = infer_operand_type(*e.children[0], st, eval_scope);
+        const NodePtr callee = [&] {
+            const ExceptionSpecsNotAsked parameters_alone;
+            return infer_operand_type(*e.children[0], st, eval_scope);
+        }();
         const Node* fn = written_type(callee.get());
         const bool pointer = fn && fn->kind == NodeKind::PointerType && !fn->children.empty();
         if (pointer) fn = written_type(fn->children[0].get());

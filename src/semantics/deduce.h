@@ -377,6 +377,16 @@ public:
     AutoTypesKept& operator=(const AutoTypesKept&) = delete;
     static void initializer_resolved(const Node& variable);
 };
+// While one is alive the type of a function does not say what the condition of its `noexcept(condition)` is: for a
+// function that is called, whose parameters are asked. The condition can ask again what is being asked (`swap` of a
+// pair asks whether its parts can be swapped), and an answer that was cut short for that is not kept.
+class ExceptionSpecsNotAsked {
+public:
+    ExceptionSpecsNotAsked();
+    ~ExceptionSpecsNotAsked();
+    ExceptionSpecsNotAsked(const ExceptionSpecsNotAsked&) = delete;
+    ExceptionSpecsNotAsked& operator=(const ExceptionSpecsNotAsked&) = delete;
+};
 // While one is alive a copy of an operand has the type that is known of the operand itself.
 class OperandCopies {
 public:

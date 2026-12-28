@@ -789,6 +789,8 @@ NodePtr substitute_member_ret(const Declaration& member,
     return std::move(sr.tree);
 }
 
+namespace { thread_local int g_exception_specs_not_asked = 0; }
+
 // A Declaration that names a FUNCTION has no type slot
 // (`type_slot_of` returns null), but its type is synthesisable:
 // `FunctionType(ret_type, params)`. Shared by `infer_type`'s NameRef
@@ -810,14 +812,10 @@ NodePtr synth_function_type(const Declaration& d, const Node& expr, SymbolTable*
     fnt->is_noexcept = d.ast_node->is_noexcept;
     // `noexcept(sizeof(T) == 1)` of an instance: no pass has put the value on the function yet.
     // (Within a condition the types of the functions that it names are not asked for theirs.)
-    static thread_local bool in_a_condition = false;
-    const Node* const spec = st && !in_a_condition ? semantics::exception_spec_of(*d.ast_node) : nullptr;
+    const Node* const spec = st && g_exception_specs_not_asked == 0 ? semantics::exception_spec_of(*d.ast_node) : nullptr;
     if (spec && spec->keyword_id == KeywordId::Invalid && spec->children.size() == 1 && spec->children[0]) {
         const Scope* const scope = d.introduced_scope ? d.introduced_scope : d.owning_scope;
-        const struct Within {
-            Within() { in_a_condition = true; }
-            ~Within() { in_a_condition = false; }
-        } within;
+        const ExceptionSpecsNotAsked within;
         if (const auto value = semantics::evaluate_exception_condition(*spec->children[0], *st, scope))
             fnt->is_noexcept = *value;
     }
@@ -999,6 +997,9 @@ const Declaration* addressed_member_decl(const Node& operand) {
 }
 
 }  // namespace deduce_internal
+
+ExceptionSpecsNotAsked::ExceptionSpecsNotAsked() { ++deduce_internal::g_exception_specs_not_asked; }
+ExceptionSpecsNotAsked::~ExceptionSpecsNotAsked() { --deduce_internal::g_exception_specs_not_asked; }
 
 NodePtr function_type_of(const Declaration& function, const Node& at) {
     return synth_function_type(function, at, nullptr);
