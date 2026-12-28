@@ -337,7 +337,8 @@ bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
             && !class_has_unfolded_operator_member(cls)) {
             // Nor does one whose result no standard conversion takes there:
             // `operator unsigned()` for a pointer.
-            const ConversionTarget target{to_nullptr ? *nullptr_t_builtin_node() : *p.core, st, scope};
+            ConversionTarget target{to_nullptr ? *nullptr_t_builtin_node() : *p.core, st, scope};
+            target.argument = true;
             if (class_has_no_conversion_function(*cls, 0, &st, registry, &target)) return true;
         }
     }
@@ -389,7 +390,8 @@ bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
                 && cls->ast_node->kind == NodeKind::ClassDecl) return true;
         }
         const Declaration* const cls = class_decl_for_type(*a.core, st, scope, st.instance_registry());
-        const ConversionTarget target{param_type, st, scope};
+        ConversionTarget target{param_type, st, scope};
+        target.argument = true;
         return (a.core->kind == NodeKind::PointerType && pointer_known)
             || a.core->kind == NodeKind::MemberPointerType
             || a.core->kind == NodeKind::FunctionType
@@ -3505,7 +3507,8 @@ bool arg_reaches_no_class_param(SymbolTable& st, const Declaration& d, const Nod
             if (bases.size() > 64 || !verdict_bases_known(*c, &direct)) return false;
             bases.insert(bases.end(), direct.begin(), direct.end());
         }
-        const ConversionTarget target{pt, st, d.owning_scope, a.is_const};
+        ConversionTarget target{pt, st, d.owning_scope, a.is_const};
+        target.argument = true;
         if (!class_has_no_conversion_function(*ac, 0, &st, registry, &target)) return false;
     } else if (!named && a.core->kind != NodeKind::PointerType && a.core->kind != NodeKind::ArrayType
                && a.core->kind != NodeKind::MemberPointerType && a.core->kind != NodeKind::FunctionType

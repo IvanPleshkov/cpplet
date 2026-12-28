@@ -345,6 +345,20 @@ const Declaration* closure_call_operator(const Declaration& cls) {
     return hit && hit->size() == 1 ? (*hit)[0] : nullptr;
 }
 
+// Is the function template `td` declared `explicit`? For `explicit(b)` that is known with its arguments only.
+static bool is_explicit_always(const Node& td) {
+    for (const NodePtr& child : td.children)
+        for (const Node* mods = child.get(); mods && mods->kind == NodeKind::DeclModifierList;
+             mods = mods->children.empty() ? nullptr : mods->children.back().get())
+            for (std::size_t k = 0; k + 1 < mods->children.size(); ++k) {
+                const Node* const kw = mods->children[k].get();
+                const Node* const next = mods->children[k + 1].get();
+                if (kw && next && kw->kind == NodeKind::TokenKw && kw->keyword_id == KeywordId::Explicit)
+                    return next->kind == NodeKind::TokenKw || k + 2 == mods->children.size();
+            }
+    return false;
+}
+
 bool class_has_no_conversion_function(const Declaration& cls, int depth,
         SymbolTable* st, const InstanceRegistry* registry,
         const ConversionTarget* to) {
@@ -378,6 +392,10 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth,
             if (!fn || (fn->kind != NodeKind::FuncDecl && fn->kind != NodeKind::FuncDef)
                 || fn->children.size() < 2 || !fn->children[1]) return false;
             const Node& name = *fn->children[1];
+            if (to && to->argument && is_explicit_always(*m)) {
+                to->refused = true;
+                continue;
+            }
             if (name.kind != NodeKind::NameRef
                 && (name.kind != NodeKind::OperatorName
                     || name.punct_id == PunctuatorId::Invalid)) return false;
@@ -387,6 +405,11 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth,
         if (kv.first.size() > 9 && kv.first.substr(0, 9) == "operator ") {
             for (const Declaration* d : kv.second) {
                 if (!d || d->kind != DeclKind::Function || (st && conversion_refused(*d, *st))) continue;
+                if (to && to->argument && d->is_explicit
+                    && (!d->is_template || (d->template_decl_node && is_explicit_always(*d->template_decl_node)))) {
+                    to->refused = true;
+                    continue;
+                }
                 if (to && to->const_object && !d->is_const_method && !d->is_template
                     && member_ref_qual(d) == MemberRefQual::None) {
                     to->uncallable = true;

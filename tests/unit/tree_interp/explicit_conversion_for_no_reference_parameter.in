@@ -1,0 +1,47 @@
+// An `explicit` conversion function converts no argument ([over.best.ics]/1), for a parameter of reference type either:
+// `f(e)` with `explicit operator int*()` and `int f(int* const&)`.
+struct None { int a = 1; };
+struct Explicit { int a = 1; int* p = nullptr; explicit operator int*() const { return p; } explicit operator int() const { return a; } };
+struct Implicit { int a = 1; int* p = nullptr; operator int*() const { return p; } };
+struct Any { int a = 1; template<class T> explicit operator T() const { return T(); } };
+struct AnyImplicit { int a = 1; template<class T> operator T() const { return T(); } };
+struct Sometimes { template<class T> explicit(sizeof(T) == 1) operator T() const { return T(); } };
+struct Never { explicit(false) operator int*() const { return nullptr; } explicit(true) operator char*() const { return nullptr; } };
+struct Derived : Explicit {};
+struct Both : Implicit { explicit operator char*() const { return nullptr; } };
+template<class T> struct Holder { T t; explicit operator T*() const { return nullptr; } };
+
+int by_const_ref(int* const&, int = 0) { return 1; }
+int by_rvalue(int*&&) { return 1; }
+int by_value(int*) { return 1; }
+int by_char(char* const&) { return 1; }
+int number(const int&) { return 1; }
+
+template<class T> concept ConstRef = requires(T&& t) { by_const_ref(static_cast<T&&>(t)); };
+template<class T> concept RvalueRef = requires(T&& t) { by_rvalue(static_cast<T&&>(t)); };
+template<class T> concept Value = requires(T&& t) { by_value(static_cast<T&&>(t)); };
+template<class T> concept Char = requires(T&& t) { by_char(static_cast<T&&>(t)); };
+template<class T> concept Number = requires(T&& t) { number(static_cast<T&&>(t)); };
+template<class T> concept Direct = requires(const T& t) { static_cast<int*>(t); (int*)t; by_const_ref(static_cast<int*>(t)); };
+
+template<class T> int pick(const T& t) requires ConstRef<const T&> { return by_const_ref(t); }
+template<class T> int pick(const T&) { return 2; }
+template<class T> auto det(int, const T& t) -> decltype(by_const_ref(t)) { return by_const_ref(t); }
+template<class T> int det(long, const T&) { return 2; }
+
+int main() {
+    if (ConstRef<Explicit> || ConstRef<Explicit&> || ConstRef<const Explicit&>) return 50;
+    if (RvalueRef<Explicit> || Value<Explicit> || Number<Explicit>) return 51;
+    if (ConstRef<None> || RvalueRef<None>) return 52;
+    if (!ConstRef<Implicit> || !RvalueRef<Implicit&> || !Value<Implicit> || !ConstRef<const Implicit&>) return 53;
+    if (ConstRef<Any> || RvalueRef<Any> || Number<Any>) return 54;
+    if (!ConstRef<AnyImplicit> || !RvalueRef<AnyImplicit> || !Number<AnyImplicit>) return 55;
+    if (!ConstRef<Sometimes>) return 56;
+    if (!ConstRef<Never> || Char<Never>) return 57;
+    if (ConstRef<Derived> || !ConstRef<Both> || Char<Both>) return 58;
+    if (ConstRef<Holder<int>> || RvalueRef<Holder<int>>) return 59;
+    if (!Direct<Explicit> || !Direct<Implicit> || !Direct<Holder<int>> || !Direct<Any>) return 60;
+    if (pick(Explicit{}) != 2 || pick(Implicit{}) != 1) return 61;
+    if (det(0, Explicit{}) != 2 || det(0, Implicit{}) != 1 || det(0, Any{}) != 2) return 62;
+    return 42;
+}

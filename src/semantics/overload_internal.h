@@ -950,6 +950,9 @@ struct ConversionTarget {
     bool const_object = false;   // for a member that is not `const`: not callable
     bool no_null = false;        // instead of `param`: anything but a `nullptr_t`
     bool function = false;       // instead of `param`: a function or a pointer to one
+    // `param` is initialized from an argument: by no `explicit` function. Not set where a call is diagnosed:
+    // the lowering names the function.
+    bool argument = false;
     mutable bool uncallable = false, refused = false;   // what was met
 
     // A class with uncallable ones only is the lowering's to name.
