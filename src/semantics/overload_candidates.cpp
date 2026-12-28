@@ -3837,6 +3837,16 @@ void make_call_operator_for_target(SymbolTable& st, InstanceRegistry& registry, 
             (void)w73_over_over::deduce_from_target(*d, nullptr, function, st, &registry, &diagnostics);
 }
 
+bool is_generic_lambda(const Node& operand) {
+    const Node* const e = ast_helpers::peel_parens(&operand);
+    if (!e || e->kind != NodeKind::LambdaExpr) return false;
+    return std::any_of(e->children.begin(), e->children.end(), [](const NodePtr& part) {
+        return part && (part->kind == NodeKind::TemplateParamList
+            || (part->kind == NodeKind::ParamList && std::any_of(part->children.begin(), part->children.end(),
+                    [](const NodePtr& p) {
+                        return p && !p->children.empty() && p->children[0] && type_contains_auto_anchor(*p->children[0]); }))); });
+}
+
 // The function names in an initializer, each by the type of what it initializes ([over.over]/1.1,
 // [dcl.init.list], [dcl.init.aggr]), or by the parameter of the constructor that takes it (/1.3).
 struct NamesInInitializer {
@@ -3854,7 +3864,7 @@ struct NamesInInitializer {
             && init.children[0]->kind == NodeKind::ArgList) return select(*init.children[0], type, scope);   // `S s(f, 1);`
         const bool list = init.kind == NodeKind::InitList;
         if (!list && init.kind != NodeKind::ArgList) {
-            if (w73_over_over::function_name_operand(init)
+            if ((w73_over_over::function_name_operand(init) || is_generic_lambda(init))
                 && !for_constructor({&init}, nullptr, type, scope, /*direct=*/init.kind == NodeKind::ParenExpr))   // `S s(f);`
                 select_function_by_target(st, registry, diagnostics, init, type, scope, here);
             make_call_operator_for_target(st, registry, diagnostics, init, type, scope, here);
@@ -3887,8 +3897,8 @@ struct NamesInInitializer {
     // `direct`: an explicit constructor counts.
     bool for_constructor(const std::vector<Node*>& clauses, const Node* list, const Node& type, const Scope* scope,
                          bool direct) const {
-        if (std::none_of(clauses.begin(), clauses.end(),
-                         [&](const Node* c) { return names_overload_set(*c, st, here); })) return false;
+        if (std::none_of(clauses.begin(), clauses.end(), [&](const Node* c) {
+                return names_overload_set(*c, st, here) || is_generic_lambda(*c); })) return false;
         const Node* const core = list_type_core(&type, st, scope, &registry);
         if (!core || core->kind == NodeKind::ArrayType || core->kind == NodeKind::BuiltinType
             || core->kind == NodeKind::PointerType) return false;

@@ -1,0 +1,52 @@
+// `C c{[](auto x) { … }}`, `C c(…)`, `C(…)`, `new C{…}`, a member initialized so, with a constructor
+// `C(int (*)(int))`: the parameter gives the type that the call operator of the generic lambda is
+// made for ([expr.prim.lambda.closure]/11). There was none, and the object could not be made
+// ("aggregate route on a class with constructors").
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+struct C {
+    int (*f)(int);
+    int kind;
+    C(int (*g)(int)) : f(g), kind(1) {}
+    C(int (*g)(int), int k) : f(g), kind(k) {}
+    template <class T> C(T, const char*) : f(nullptr), kind(9) {}
+};
+struct Two {
+    int (*a)(int, int);
+    double (*b)(double);
+    Two(int (*x)(int, int), double (*y)(double)) : a(x), b(y) {}
+};
+struct D : C {
+    C more;
+    D() : C([](auto x) { return x * 2; }), more{[](auto x) { return x * 3; }, 5} {}
+};
+struct Agg { C c; int n; };
+int call(C c, int n) { return c.f(n); }
+template <class T> struct Of {
+    T (*f)(T);
+    explicit Of(T (*g)(T)) : f(g) {}
+};
+template <class T> T twice(T x) {
+    Of<T> o{[](auto y) { return decltype(y)(y + y); }};
+    return o.f(x);
+}
+int main() {
+    C a{[](auto x) { return x + 40; }};
+    C b([](auto x) { return x + 1; });
+    C c{[](auto x) { return x + 2; }, 7};
+    if (a.f(2) != 42 || b.f(2) != 3 || c.f(2) != 4 || a.kind != 1 || c.kind != 7) return 50;
+    if (call(C([](auto x) { return x - 1; }), 5) != 4) return 51;
+    C* p = new C{[]<class T>(T x) { return x * 5; }};
+    int n = p->f(3);
+    delete p;
+    if (n != 15) return 52;
+    D d;
+    if (d.f(4) != 8 || d.more.f(4) != 12 || d.more.kind != 5) return 53;
+    Two t{[](auto x, auto y) { return x * y; }, [](auto x) { return x / 2; }};
+    if (t.a(6, 7) != 42 || t.b(5.0) != 2.5) return 54;
+    if (twice(4) != 8 || twice('\2') != 4 || twice(1.5) != 3.0) return 55;
+    Agg g{{[](auto x) { return x + 9; }}, 3};
+    if (g.c.f(1) != 10 || g.n != 3) return 56;
+    C e([](auto x) { return x; }, "c");
+    if (e.kind != 9) return 57;
+    return 42;
+}
