@@ -666,8 +666,8 @@ bool qname_names_alias(const Node& n) {
 
 // C-5a (#1193) — the SYNTACTIC half of the member-expansion identity:
 // node KIND and TEXT, children in order. No locations (a substituted
-// copy carries the QualifiedName's, not the original's) and no
-// `resolved_decl` (the copy sites are free to drop it, #472), because
+// copy carries the QualifiedName's, not the original's) and, but for an
+// alias, no `resolved_decl` (the copy sites are free to drop it, #472), because
 // two spellings of the same written type must key alike or a cycle is
 // invisible. This spells the ARGUMENTS and the unpinned-head fallback
 // of `append_member_expansion_key` below; the HEAD gets its identity
@@ -678,6 +678,15 @@ void append_member_shape(const Node& n, std::string& out) {
     out += std::to_string(static_cast<int>(n.kind));
     out += ':';
     out += n.text;
+    // An alias of a class or a block is one per instance: `iterator_traits<__iter>::reference` of
+    // `reverse_view<V>` leads to that of `reverse_view<W>`, another `__iter`, for a view of a view.
+    const ::Declaration* const alias = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+    if (alias && alias->ast_node && alias->owning_scope
+        && (alias->ast_node->kind == NodeKind::UsingAliasDecl || alias->ast_node->kind == NodeKind::TypedefDecl)
+        && alias->owning_scope->kind != ScopeKind::Namespace && alias->owning_scope->kind != ScopeKind::Global) {
+        out += '@';
+        text_format::append_hex(out, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(alias)), 1);
+    }
     // c6f1p3 — a literal's VALUE is its identity: the folder builds an
     // `IntegerLit` / `BoolLit` with `int_value` set and `text` EMPTY
     // (fold_constants.cpp `make_int_lit`), so two folded non-type
