@@ -1,0 +1,34 @@
+// A type argument that is an alias of a member type whose value argument is computed.
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+template <long N, long D = 1> struct ratio { static constexpr long num = N, den = D; };
+template <class A> struct half { using type = ratio<A::num / 2, A::den>; };
+template <class A, class B> struct mul { static constexpr long g = 2; using type = ratio<A::num * B::num / g, A::den * B::den / g>; };
+template <class A, class B> using mul_t = typename mul<A, B>::type;
+template <class T> struct cls { static constexpr int k = 1; };
+template <> struct cls<ratio<12>> { static constexpr int k = 2; };
+template <long N> struct cls<ratio<N, 3>> { static constexpr int k = 3 + N; };
+using G = half<ratio<24>>::type;
+struct K { using M = half<ratio<24>>::type; using P = M*; };
+template <class T> int in_template() { using L = typename half<T>::type; return same<L, ratio<12>>::v ? cls<L>::k : 0; }
+int main() {
+    using Y = half<ratio<24>>::type;
+    using Z = Y;
+    using W = ratio<G::num + 1, 1>;
+    if (!same<Y, ratio<12>>::v) return 50;
+    if (!same<Z, ratio<12>>::v) return 51;
+    if (!same<G, ratio<12>>::v) return 52;
+    if (!same<K::M, ratio<12>>::v) return 53;
+    if (!same<K::P, ratio<12>*>::v) return 54;
+    if (!same<Y*, ratio<12>*>::v) return 55;
+    if (!same<const Y&, const ratio<12>&>::v) return 56;
+    if (same<Y, ratio<13>>::v) return 57;
+    if (!same<W, ratio<13>>::v) return 58;
+    if (cls<Y>::k != 2 || cls<Z>::k != 2 || cls<G>::k != 2 || cls<W>::k != 1) return 59;
+    using V = mul_t<ratio<8, 3>, ratio<3, 2>>;
+    if (cls<V>::k != 15 || !same<V, ratio<12, 3>>::v) return 60;
+    static_assert(same<V, ratio<12, 3>>::v && !same<V, ratio<12, 4>>::v);
+    if (in_template<ratio<24>>() != 2) return 61;
+    if (V::num != 12 || V::den != 3) return 62;
+    return 42;
+}

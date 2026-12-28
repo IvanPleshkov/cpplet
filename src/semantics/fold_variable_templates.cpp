@@ -2405,7 +2405,7 @@ std::string enclosing_fingerprint(const EnclosingInstance& e, SymbolTable& st) {
     return out;
 }
 
-NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st);
+NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st, int hops = 0);
 
 // How often a constraint of a specialization had no verdict yet.
 long g_picks_without_a_verdict = 0;
@@ -7066,6 +7066,8 @@ NodePtr try_inline_type_alias(const Node& qname, const TargetMaps& maps,
         return nullptr;
     }
     NodePtr res = inline_type_alias_target(*head, qname, maps, leaf.text);
+    // `using type = ratio<A::num, g>;` with a member `g` of the same class: the class has to be asked.
+    if (res && any_dependent_name_ref(*res) && !any_dependent_name_ref(qname)) return nullptr;
     return res;
 }
 
@@ -9694,19 +9696,33 @@ bool nested_nttp_arg_wants_evaluation(const Node& arg,
 // The type `arg` names through a member alias, where that type is one
 // `nested_nttp_arg_wants_evaluation` asks for; null otherwise, and where the
 // member was read from a primary template on a guess.
-NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st) {
+NodePtr type_naming_nttp_to_evaluate(const Node& arg, SymbolTable& st, int hops) {
+    if (arg.kind == NodeKind::NameRef) {
+        // `using Y = S<int>::type;`, and `Y` is the argument.
+        const Node* const named = value_category::alias_hop_through_pin(&arg);
+        if (!named || hops > 16 || any_dependent_name_ref(*named)) return nullptr;
+        if (nested_nttp_arg_wants_evaluation(*named, st.target_info(), 0)
+            && named->kind == NodeKind::TemplateId && class_template_decl_of(*named))
+            return deep_copy(*named);
+        return type_naming_nttp_to_evaluate(*named, st, hops + 1);
+    }
     const long guesses = undecided_alias_pick_count();
     NodePtr type;
     if (arg.kind == NodeKind::QualifiedName) {
         type = member_alias_type_as_written(arg, st);
     } else if (arg.kind == NodeKind::TemplateId) {
         type = try_reduce_alias_template_id(arg, st);
+        // `mul_t<R, Q>` for `typename mul<R, Q>::type`: not reduced while a value is missing.
+        const Declaration* const alias = type || hops > 16 ? nullptr : alias_template_of(arg);
+        if (alias && !any_dependent_name_ref(arg))
+            if (const NodePtr target = expand_alias_template_pattern(arg, *alias))
+                return type_naming_nttp_to_evaluate(*target, st, hops + 1);
     } else {
         // `S<int>::type*`, `const S<int>::type&`
         if (arg.kind != NodeKind::PointerType && arg.kind != NodeKind::ReferenceType
             && arg.kind != NodeKind::QualifiedType && arg.kind != NodeKind::ArrayType) return nullptr;
         if (arg.children.empty() || !arg.children[0]) return nullptr;
-        NodePtr inner = type_naming_nttp_to_evaluate(*arg.children[0], st);
+        NodePtr inner = type_naming_nttp_to_evaluate(*arg.children[0], st, hops);
         if (!inner) return nullptr;
         type = deep_copy(arg);
         type->children[0] = std::move(inner);
@@ -10028,6 +10044,12 @@ bool evaluate_array_bounds_in(Node& n, SymbolTable& st) {
     if (!st.tu_root() || nttp_arg_evaluation_suppressed()) return false;
     NttpArgEvaluationReentryGuard no_reentry;
     return evaluate_array_bound(n, st, *st.tu_root()) && all;
+}
+
+NodePtr member_type_with_values(const Node& arg, SymbolTable& st) {
+    NodePtr type = type_naming_nttp_to_evaluate(arg, st);
+    return type && evaluate_nttp_args_for_key_in(*type, st) && !nested_nttp_arg_wants_evaluation(*type, st.target_info())
+        ? std::move(type) : nullptr;
 }
 
 bool evaluate_nttp_args_for_key_in(Node& n, SymbolTable& st) {

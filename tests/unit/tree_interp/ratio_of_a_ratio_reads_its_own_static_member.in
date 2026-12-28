@@ -1,0 +1,34 @@
+// A member type whose arguments read a static member of the same class, through chains of
+// alias templates and nested classes, for each instance.
+namespace n {
+constexpr long long gcd(long long a, long long b) { return b == 0 ? a : gcd(b, a % b); }
+template <long long N, long long D = 1> struct ratio {
+    static constexpr long long num = N / gcd(N, D), den = D / gcd(N, D);
+    using type = ratio<num, den>;
+};
+template <class A, class B> struct sum {
+    static constexpr long long g = gcd(A::den, B::den);
+    using type = typename ratio<A::num * (B::den / g) + B::num * (A::den / g), A::den * (B::den / g)>::type;
+};
+template <class A, class B> using add = typename sum<A, B>::type;
+template <class A, class B> struct difference { using type = typename sum<A, ratio<-B::num, B::den>>::type; };
+template <class A, class B> using subtract = typename difference<A, B>::type;
+}
+template <long long N> struct whole { static constexpr long long num = N; };
+template <class A> struct twice { static constexpr long long g = A::num; using type = whole<A::num + g>; };
+template <class A> struct twice_by_name { static constexpr long long g = A::num; using type = whole<A::num + twice_by_name<A>::g>; };
+int main() {
+    using Half = n::ratio<1, 2>; using Sixth = n::ratio<1, 6>;
+    using R = n::add<n::add<Half, Sixth>, Sixth>;
+    if (R::num != 5 || R::den != 6) return 50;
+    if (n::add<n::add<Half, Sixth>, Sixth>::num != 5) return 51;
+    using S = n::sum<n::sum<Half, Sixth>::type, Sixth>::type;
+    if (S::num != 5 || S::den != 6) return 52;
+    using T = n::subtract<n::subtract<Half, Sixth>, Sixth>;
+    if (T::num != 1 || T::den != 6) return 53;
+    using Four = twice<twice<whole<1>>::type>::type;
+    if (Four::num != 4) return 54;
+    using Eight = twice_by_name<twice_by_name<whole<2>>::type>::type;
+    if (Eight::num != 8) return 55;
+    return 42;
+}

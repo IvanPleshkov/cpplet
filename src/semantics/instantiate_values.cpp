@@ -524,6 +524,14 @@ void name_decltypes_of_constant_members(Node& n, SymbolTable& st, const Scope* s
     }
 }
 
+// `g` or `A::num / g` with a static member `g` of the instance.
+bool reads_per_instance_static_member(const Node& n) {
+    if (n.kind == NodeKind::DecltypeExpr || n.kind == NodeKind::LambdaExpr) return false;
+    return names_per_instance_static_member(n)
+        || std::any_of(n.children.begin(), n.children.end(),
+                       [](const NodePtr& c) { return c && reads_per_instance_static_member(*c); });
+}
+
 // #3175 — every non-type argument slot of `n` that names this
 // instance's own static member (`names_per_instance_static_member`,
 // read AFTER the instance's names are re-pinned to its declarations),
@@ -549,7 +557,7 @@ void fold_per_instance_member_args(Node& n, SymbolTable& st,
     Node& args = *n.children[1];
     for (std::size_t i = 0; i < args.children.size(); ++i) {
         NodePtr& a = args.children[i];
-        if (!a || !names_per_instance_static_member(*a)) continue;
+        if (!a || !reads_per_instance_static_member(*a)) continue;
         if (!params) params = template_param_list_of_head(n);
         if (!params || params->children.empty()) return;
         const std::size_t pi = std::min(i, params->children.size() - 1);
@@ -676,11 +684,17 @@ void fold_nttp_args_reading_sizes(const Node& template_decl, const Node& tid,
     const semantics::ArgumentsWrittenIn somewhere(nullptr);
     for (std::size_t i = 0; i < args.children.size(); ++i) {
         NodePtr& a = args.children[i];
-        if (!a || template_arg_is_default_filled(*a)
-            || !nttp_arg_wants_evaluation(*a, *template_decl.children[0], i, st.target_info()))
-            continue;
-        NodePtr value = deep_copy(*a);
-        if (!fold_nttp_slot_to_value(value, st, tu_root)) continue;
+        if (!a || template_arg_is_default_filled(*a)) continue;
+        NodePtr value;
+        if (nttp_arg_wants_evaluation(*a, *template_decl.children[0], i, st.target_info())) {
+            value = deep_copy(*a);
+            if (!fold_nttp_slot_to_value(value, st, tu_root)) continue;
+        } else if (a->kind == NodeKind::QualifiedName || a->kind == NodeKind::TemplateId) {
+            // `sum<sum<R>::type>` is `sum<ratio<2>>`: the member of an instance that is not filed under that
+            // name yet is not found by any later use.
+            value = semantics::member_type_with_values(*a, st);
+        }
+        if (!value) continue;
         std::swap(a, value);
         replaced.push_back(std::move(value));
     }

@@ -152,6 +152,9 @@ bool pick_specialization_evaluating_args(
 // One-sided: an argument with no trusted literal stays as written.
 // True when something was replaced. Off where the pick is off.
 bool evaluate_nttp_args_for_key_in(Node& n, SymbolTable& st);
+// `ratio<12>` for `half<ratio<24>>::type`, the member alias `ratio<A::num / g>`: the type that the
+// argument `arg` names, where its own arguments are to be computed and have their values now.
+NodePtr member_type_with_values(const Node& arg, SymbolTable& st);
 // The bounds of the array types in `n`, constant expressions that name no parameter,
 // as their values: `char[V<int>::k]` is `char[4]`. False when one stays as written.
 bool evaluate_array_bounds_in(Node& n, SymbolTable& st);
