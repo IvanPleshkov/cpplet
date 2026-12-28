@@ -1,0 +1,89 @@
+// A member type chosen by a constant that a constexpr function of the class computes from the
+// traits of <type_traits>: `std::is_same_v<Width<int>::type, int>` was false, although the type
+// was `int` everywhere else.
+#include <type_traits>
+
+template <class T> struct Width {
+    static constexpr int count() { return std::is_integral_v<T> ? 3 : 4; }
+    static constexpr int n = count();
+    using type = std::conditional_t<(n > 3), double, int>;
+};
+template <class T> struct Holder {
+    static constexpr bool big() { return sizeof(T) > 4 && !std::is_pointer_v<T>; }
+    using type = std::conditional_t<big(), T*, T>;
+};
+
+struct Text { const char* s; };
+
+template <class T> struct Kind {
+    static constexpr int get() {
+        if (std::is_integral_v<T>) return 1;
+        if (std::is_floating_point_v<T>) return 2;
+        if (std::is_same_v<T, Text>) return 3;
+        return std::is_pointer_v<T> ? 4 : 0;
+    }
+};
+template <int K> struct Name { static constexpr char letter = '?'; };
+template <> struct Name<1> { static constexpr char letter = 'i'; };
+template <> struct Name<2> { static constexpr char letter = 'r'; };
+template <> struct Name<3> { static constexpr char letter = 't'; };
+template <> struct Name<4> { static constexpr char letter = 'p'; };
+template <class T> char letter(const T&) { return Name<Kind<T>::get()>::letter; }
+
+// The place of `T` in `Ts...`, as a hand-written variant computes it.
+template <class T, class... Ts> constexpr int index_of() {
+    int i = 0;
+    bool found = false;
+    ((found ? 0 : (std::is_same_v<T, Ts> ? (found = true, 0) : ++i)), ...);
+    return found ? i : -1;
+}
+struct S { int v; };
+template <class... Ts> struct Choice {
+    int index = -1;
+    Choice() = default;
+    Choice(const Choice&) = delete;
+    template <class T, int I = index_of<std::decay_t<T>, Ts...>()> requires (I >= 0)
+    Choice& operator=(T&&) { index = I; return *this; }
+};
+
+// The same type as what a function returns.
+template <class T> struct Box { using value_type = T; T v; };
+template <class C> struct Sum {
+    static constexpr bool is_box() { return std::is_same_v<C, Box<typename C::value_type>>; }
+    using type = std::conditional_t<is_box() && std::is_integral_v<typename C::value_type>, long long, double>;
+};
+template <class C> typename Sum<C>::type total(const C& c) { typename Sum<C>::type t{}; t += c.v; return t; }
+
+int main() {
+    if (!std::is_same_v<Width<int>::type, int>) return 50;
+    if (!std::is_same_v<Width<float>::type, double>) return 51;
+    if (!std::is_integral_v<Width<int>::type> || std::is_integral_v<Width<float>::type>) return 52;
+    Width<int>::type w = 2.5;
+    if (w != 2) return 53;
+    if (!std::is_same_v<Holder<int>::type, int>) return 54;
+    if (!std::is_same_v<Holder<double>::type, double*>) return 55;
+    if (!std::is_same<typename Holder<char*>::type, char*>::value) return 56;
+
+    double d = 1;
+    Text s{"a"};
+    if (letter(1) != 'i' || letter(d) != 'r') return 57;
+    if (letter(s) != 't' || letter(&d) != 'p' || letter(S{1}) != '?') return 58;
+
+    Choice<int, S, double> v;
+    v = 5;
+    if (v.index != 0) return 59;
+    v = S{1};
+    if (v.index != 1) return 60;
+    v = d;
+    if (v.index != 2) return 61;
+
+    Box<double> real{0.75};
+    Box<int> whole{3};
+    if (total(real) != 0.75 || total(whole) != 3) return 62;
+    if (!std::is_same_v<Sum<Box<double>>::type, double>) return 63;
+    if (!std::is_same_v<decltype(total(real)), double>) return 64;
+    if (!std::is_same_v<decltype(total(whole)), long long>) return 65;
+    auto sum = total(real);
+    if (!std::is_same_v<decltype(sum), double> || sum != 0.75) return 66;
+    return 42;
+}

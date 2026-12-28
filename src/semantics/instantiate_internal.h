@@ -375,7 +375,7 @@ bool fold_nttp_slot_to_value(NodePtr& a, SymbolTable& st,
 void expand_integer_seq(NodePtr& slot, SymbolTable& st, const Node* tu_root);
 void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
                                      const Node* tu_root, const Scope* scope = nullptr);
-void name_decltypes_of_constant_members(Node& n, SymbolTable& st);
+void name_decltypes_of_constant_members(Node& n, SymbolTable& st, const Scope* scope = nullptr);
 void fold_per_instance_member_args(Node& n, SymbolTable& st,
                                    const Node* tu_root);
 

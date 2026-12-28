@@ -1,0 +1,76 @@
+// `using type = bool_constant<value>;`, where `value` is a member of the same class template, computed by a
+// function of the class. `f(typename Trait<T>::type{})` had no candidate, `Pick<value>` no value.
+template <bool B> struct bool_constant { static constexpr bool value = B; };
+template <int N> struct int_constant { static constexpr int value = N; };
+template <class T> T&& declval();
+template <bool B, class A, class C> struct conditional { using type = A; };
+template <class A, class C> struct conditional<false, A, C> { using type = C; };
+template <bool B, class A, class C> using conditional_t = typename conditional<B, A, C>::type;
+template <class T> struct is_int { static constexpr bool value = false; };
+template <> struct is_int<int> { static constexpr bool value = true; };
+template <class T> constexpr bool is_int_v = is_int<T>::value;
+
+struct Sized { int size() const { return 3; } };
+int f(bool_constant<true>) { return 1; }
+int f(bool_constant<false>) { return 9; }
+
+template <class T> struct Small { static constexpr bool value = sizeof(T) == 1; using type = bool_constant<value>; };
+
+template <class T> class HasSize {
+    template <class U> static constexpr auto test(int) -> decltype(declval<U>().size(), true) { return true; }
+    template <class> static constexpr bool test(...) { return false; }
+public:
+    static constexpr bool value = test<T>(0);
+    using type = bool_constant<value>;
+};
+template <class T> struct HasSize2 {
+    template <class U> static bool_constant<true> test(decltype(declval<U>().size())*);
+    template <class> static bool_constant<false> test(...);
+    static constexpr bool value = decltype(test<T>(nullptr))::value;
+    using type = bool_constant<value>;
+    using answer = decltype(test<T>(nullptr));
+};
+template <class T> struct HasSize3 {
+    template <class U> static decltype(declval<U>().size(), bool_constant<true>()) test(int);
+    template <class> static bool_constant<false> test(...);
+    using type = decltype(test<T>(0));
+};
+
+template <class T> struct Member { static constexpr bool test(int) { return sizeof(T) == 1; } static constexpr bool value = test(0); using type = bool_constant<value>; };
+
+template <class T> constexpr bool narrow(T) { return sizeof(T) <= 4; }
+template <class T> struct Argument { static constexpr bool m = narrow(T()); static constexpr int v = conditional<m, int_constant<1>, int_constant<2>>::type::value; };
+
+template <class T> struct Counted {
+    static constexpr int count() { return is_int_v<T> ? 3 : 4; }
+    static constexpr int n = count();
+    static constexpr int k = is_int_v<T> ? 3 : 4;
+    using type = typename conditional<(n > 3), double, int>::type;
+    using other = conditional_t<(k > 3), double, int>;
+    static constexpr int size() { return sizeof(T) == 4 ? 3 : 4; }
+    static constexpr int s = size();
+    int_constant<s> tag;
+};
+
+template <class T> int dispatch(const T&) { return f(typename HasSize<T>::type{}) * 10 + f(typename HasSize2<T>::type()); }
+
+int main() {
+    if (f(typename Small<char>::type{}) != 1 || f(typename Small<int>::type{}) != 9) return 50;
+    if (f(typename HasSize<Sized>::type{}) != 1 || f(typename HasSize<int>::type{}) != 9) return 51;
+    if (!HasSize2<Sized>::type::value || HasSize2<int>::type::value) return 52;
+    if (f(typename HasSize2<Sized>::answer{}) != 1 || f(typename HasSize2<int>::answer{}) != 9) return 53;
+    if (f(typename HasSize3<Sized>::type{}) != 1 || f(typename HasSize3<int>::type{}) != 9) return 54;
+    if (!Member<char>::type::value || Member<int>::type::value) return 55;
+    if (Argument<int>::v != 1 || Argument<double>::v != 2) return 56;
+    Counted<int>::type i = 2.5;
+    Counted<char>::type d = 2.5;
+    if (i != 2 || d != 2.5) return 57;
+    Counted<int>::other j = 2.5;
+    Counted<char>::other e = 2.5;
+    if (j != 2 || e != 2.5) return 58;
+    if (decltype(Counted<int>{}.tag)::value != 3 || decltype(Counted<char>{}.tag)::value != 4) return 59;
+    if (dispatch(Sized{}) != 11 || dispatch(3) != 99) return 60;
+    typename HasSize<Sized>::type a;
+    if (f(a) != 1) return 61;
+    return 42;
+}

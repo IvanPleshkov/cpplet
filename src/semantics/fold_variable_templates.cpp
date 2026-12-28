@@ -6372,6 +6372,27 @@ bool function_of_class_pattern(const Node& n) {
         && is_member_of_class_pattern(d->specialization_of ? *d->specialization_of : *d);
 }
 
+// Does `n`, a part of a class template, name a constant or a function of it: `value` in
+// `bool_constant<value>`, `test` in `decltype(test<T>(0))`?
+bool names_constant_of_class_pattern(const Node& n, const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+                                     bool called = false) {
+    if (n.kind == NodeKind::NameRef && !mapping.count(n.text) && !packs.count(n.text)
+        && (n.resolved_decl ? (n.resolved_decl->kind == DeclKind::Variable || n.resolved_decl->kind == DeclKind::Function)
+                                  && is_member_of_class_pattern(*n.resolved_decl)
+                            : n.is_dependent || called)) return true;   // (overloaded functions have no pin)
+    for (std::size_t i = 0; i < n.children.size(); ++i)
+        if (n.children[i] && names_constant_of_class_pattern(*n.children[i], mapping, packs, i == 0
+                && (n.kind == NodeKind::CallExpr || (called && n.kind == NodeKind::TemplateId)))) return true;
+    return false;
+}
+
+// Is there a `C<args>::m` in `n`, for the class template named `cls`?
+bool names_member_of(const Node& n, std::string_view cls) {
+    return (n.kind == NodeKind::QualifiedName && !n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::TemplateId && template_id_name(*n.children[0]) == cls)
+        || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names_member_of(*c, cls); });
+}
+
 // `using A = U;` in the class template `U`: a type of an instance.
 bool alias_of_class_pattern(const Node& n) {
     static thread_local int depth = 0;
@@ -6747,10 +6768,20 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     // (`using V = U;`): lifted out of the class they are requalified
     // `Head<args>::U`, exactly as a lifted static member's initializer
     // is, so the slot's next round folds them too.
-    if (member != "type") {
+    const bool of_constant = member == "type" && maps.st && names_constant_of_class_pattern(*target, mapping, pack_mapping);
+    if (member != "type" || of_constant) {
         sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd,
                                                 target, head, mapping,
                                                 pack_mapping, *maps.ti);
+    }
+    // `using type = bool_constant<value>;`: with the value, or the class is asked when there is an instance.
+    if (of_constant) {
+        Node holder;
+        holder.kind = NodeKind::TemplateArgList;
+        holder.children.push_back(std::move(sub.tree));
+        fold_template_arg_constants(holder, *maps.st);
+        if (names_member_of(holder, template_id_name(head))) return nullptr;
+        sub.tree = std::move(holder.children[0]);
     }
     // Expanding a primary's pack can expose a concrete decltype call before
     // its callable/return type is ready. Keep the member alias until the

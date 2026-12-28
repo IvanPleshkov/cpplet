@@ -491,6 +491,12 @@ semantics::SelectedDefinition definition_of_copy(SymbolTable& st, const Declarat
             if (c) self(self, *c, in);
     };
     declare(declare, *tree, open_scope(*tree, d.owning_scope, ScopeKind::Function));
+    // `static constexpr auto test(int) -> decltype(declval<U>().size(), true)`: the value is a `bool`.
+    if (NodePtr* const type = tree->children.empty() ? nullptr : &tree->children[0];
+        type && *type && (*type)->kind == NodeKind::DecltypeExpr) {
+        NodePtr named = infer_decltype_type(**type, st, def.scopes.front().get(), st.instance_registry());
+        if (named && named->kind == NodeKind::BuiltinType) *type = std::move(named);
+    }
     def.tree = std::move(tree);
     return def;
 }
@@ -535,7 +541,10 @@ semantics::SelectedDefinition static_member_of_template_id(SymbolTable& st, cons
         || (!f->is_constexpr && !f->is_consteval) || !f->ast_node || f->ast_node->kind != NodeKind::FuncDef) return {};
     SubstitutionResult copy = substitute(*f->ast_node, pick.spec ? pick.spec_mapping : bound,
                                          pick.spec_pack_mapping, st.target_info());
-    return copy.ok && copy.tree ? definition_of_copy(st, *f, std::move(copy.tree)) : semantics::SelectedDefinition{};
+    if (!copy.ok || !copy.tree) return {};
+    if (Node* const body = copy.tree->children.empty() ? nullptr : copy.tree->children.back().get())
+        read_constants_of_specializations(*body, st, f->owning_scope);
+    return definition_of_copy(st, *f, std::move(copy.tree));
 }
 
 }  // namespace

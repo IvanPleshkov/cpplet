@@ -502,16 +502,24 @@ void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
 
 // `static constexpr decltype(g()) size = K;` in an instance: the value of such a
 // constant is asked by its type, so a builtin one is written out.
-void name_decltypes_of_constant_members(Node& n, SymbolTable& st) {
+void name_decltypes_of_constant_members(Node& n, SymbolTable& st, const Scope* scope) {
+    if (const Scope* const own = st.scope_for(&n)) scope = own;
     for (auto& c : n.children) {
         if (!c) continue;
         if (c->kind == NodeKind::ClassBody || c->kind == NodeKind::ClassDecl || c->kind == NodeKind::DeclModifierList)
-            name_decltypes_of_constant_members(*c, st);
+            name_decltypes_of_constant_members(*c, st, scope);
         if (c->kind != NodeKind::VarDecl || c->children.size() < 3 || !c->children[0]) continue;
+        // `static constexpr bool value = decltype(test<T>(0))::value;`: a member of the class that names.
+        if (Node* const init = c->children[2].get(); init && init->kind == NodeKind::QualifiedName
+            && !init->children.empty() && init->children[0] && init->children[0]->kind == NodeKind::DecltypeExpr
+            && !tree_has_dependent_name_ref(*init->children[0])) {
+            NodePtr of = infer_decltype_type(*init->children[0], st, scope, st.instance_registry());
+            if (of && of->kind == NodeKind::TemplateId && args_are_concrete(*of)) init->children[0] = std::move(of);
+        }
         NodePtr* type = &c->children[0];
         while (*type && (*type)->kind == NodeKind::QualifiedType && !(*type)->children.empty()) type = &(*type)->children[0];
         if (!*type || (*type)->kind != NodeKind::DecltypeExpr || tree_has_dependent_name_ref(**type)) continue;
-        NodePtr named = infer_decltype_type(**type, st, st.scope_for(&n), st.instance_registry());
+        NodePtr named = infer_decltype_type(**type, st, scope, st.instance_registry());
         if (named && named->kind == NodeKind::BuiltinType) *type = std::move(named);
     }
 }

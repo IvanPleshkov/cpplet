@@ -5189,6 +5189,7 @@ void read_constants_of_specializations(Node& tree, SymbolTable& st, const Scope*
     variable_templates_used(tree, st, scope, used);
     if (!used.empty()) semantics::fold_variable_templates_in(tree, used, &st);
     inline_static_member_constants(tree, st, scope, 0);
+    fold_intrinsic_operands_in_place(tree, st, scope);
 }
 
 ClassMembers class_member_lookup(const Declaration& cls, const Node& name, SymbolTable& st) {

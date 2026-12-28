@@ -3204,6 +3204,26 @@ bool type_is_not_read_yet(const Node* a, const Node* b, SymbolTable& st) {
 }
 }  // namespace
 
+// Whether `t`, or the type an alias in it names, has a template argument that is an
+// expression without a value yet: the specialization it picks is not known.
+static bool names_unfolded_argument(const Node& t, SymbolTable& st, int depth) {
+    if (t.kind == NodeKind::TemplateId && t.children.size() > 1 && t.children[1])
+        for (const auto& arg : t.children[1]->children)
+            if (arg && (arg->kind == NodeKind::ParenExpr || arg->kind == NodeKind::BinaryOp
+                        || arg->kind == NodeKind::UnaryOp || arg->kind == NodeKind::TernaryExpr
+                        || arg->kind == NodeKind::CallExpr)
+                && !nttp_value(*arg, st.target_info())) return true;
+    if (t.kind == NodeKind::NameRef || t.kind == NodeKind::QualifiedName) {
+        const Declaration* const d = depth < 16 ? type_node_decl(&t) : nullptr;
+        const Node* const target = d && d->ast_node && !d->is_template
+            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        if (target && names_unfolded_argument(*target, st, depth + 1)) return true;
+    }
+    for (const auto& c : t.children)
+        if (c && names_unfolded_argument(*c, st, depth)) return true;
+    return false;
+}
+
 NodePtr try_fold_intrinsic_call(const Node& call,
                                   SymbolTable& st,
                                   std::string_view file_name,
@@ -4531,6 +4551,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // category rule, and reduces the alias spellings an
             // inferred type carries (#818 / #1428 — `std::move`'s
             // `remove_reference_t<int&>&&` is `int&&` here as in a key).
+            const long guesses = undecided_alias_pick_count();
             NodePtr ty = infer_decltype_type(*a, st, scope);
             // `decltype(ranges::begin(v))`: the call of an object, whose function is an instance.
             if (!ty && st.instance_registry()) ty = infer_decltype_type(*a, st, scope, st.instance_registry());
@@ -4543,6 +4564,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // `V2::value_type`, a member alias of a plain class the
             // class traits must see through).
             if (ty) reduce_inferred_alias_ids(ty, st);
+            // `Info<C>::elem` whose `conditional_t<is_vec(), long long, double>` has no value yet.
+            if (ty && !t_final_fold && registry && undecided_alias_pick_count() != guesses) return nullptr;
             // An answer that is not yet a value (deduce.h
             // `decltype_answer_not_yet_a_value`): an EARLY answer that
             // still names a member nothing has looked up (`Out::In`
@@ -4671,6 +4694,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // `diff_t<I>` with `using I = decltype(v.begin());` before the call has a type.
         if (a && !t_final_fold && (a->kind == NodeKind::TemplateId || a->kind == NodeKind::QualifiedName)
             && has_untyped_decltype(*a, st, scope)) return nullptr;
+        // `Cnt<int>::type` with `using type = conditional_t<(n > 3), double, int>;` before `n` is folded.
+        if (a && !t_final_fold && registry && names_unfolded_argument(*a, st, 0)) return nullptr;
     }
 
     // Past every early bail — commit the staged `decltype` rewrites

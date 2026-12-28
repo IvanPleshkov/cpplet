@@ -214,6 +214,9 @@ bool args_are_concrete_at(const Node& subtree,
         if (subtree.is_dependent) return false;
         const Declaration* d = subtree.resolved_decl;
         if (d && d->kind == DeclKind::TemplateParam) return false;
+        // `static constexpr bool value = test(0);` of a class template, with a `test` of that template.
+        if (d && d->kind == DeclKind::Variable && scope_pred::is_class(d->owning_scope)
+            && semantics::constant_of_dependent_value(subtree)) return false;
         // A local alias can hide a still-dependent lambda/function
         // parameter (using X = T*). Such an alias has no class-instance
         // remapping context: its target must itself be concrete before
