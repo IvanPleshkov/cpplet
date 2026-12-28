@@ -1,0 +1,39 @@
+// `noexcept(a @ b)` asks the function that is selected, not whether one of the candidates throws nothing
+// ([expr.unary.noexcept]/3, [except.spec]/6). `->*` is an operator like the others.
+struct R {
+    int v;
+    int operator%(int) { return 1; }
+    int operator%(char) noexcept { return 1; }
+    int operator->*(int) { return 1; }
+    int operator->*(char) noexcept { return 1; }
+    bool operator==(int) const { return true; }
+    bool operator==(char) const noexcept { return true; }
+};
+struct Q { int v; };
+int operator+(Q, int) { return 1; }
+int operator+(Q, char) noexcept { return 1; }
+int operator->*(Q, int) { return 1; }
+int operator->*(Q, char) noexcept { return 1; }
+struct One { int v; int& operator->*(int) { return v; } };
+struct Conv { int v; operator int() const noexcept { return v; } int operator-(Conv) noexcept { return 1; } int operator-(long) { return 1; } };
+template <class T, class U> constexpr bool percent = noexcept(T{} % U{});
+template <class T> bool arrow(T x) { return noexcept(x->*1); }
+
+int main() {
+    R r{1};
+    Q q{1};
+    One o{1};
+    Conv c{1};
+    int R::* m = &R::v;
+    R* p = &r;
+    if (noexcept(r % 1) || !noexcept(r % 'a')) return 50;
+    if (noexcept(r->*1) || !noexcept(r->*'a')) return 51;
+    if (noexcept(q + 1) || !noexcept(q + 'a')) return 52;
+    if (noexcept(q->*1) || !noexcept(q->*'a')) return 53;
+    if (noexcept(o->*1) || !noexcept(p->*m) || !noexcept(r.*m)) return 54;
+    if (noexcept(r == 1) || !noexcept(r == 'a') || noexcept(r != 1) || !noexcept('a' == r)) return 55;
+    if (!noexcept(c - c) || noexcept(c - 2L) || !noexcept(c + 1)) return 56;
+    if (percent<R, int> || !percent<R, char>) return 57;
+    if (arrow(r) || arrow(q) || arrow(o)) return 58;
+    return 42;
+}

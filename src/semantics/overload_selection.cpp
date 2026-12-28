@@ -989,6 +989,7 @@ bool read_operator_use(const Node& e, SymbolTable& st, const Scope* scope, Opera
         case PunctuatorId::PercentAssign: case PunctuatorId::AmpAssign:
         case PunctuatorId::PipeAssign: case PunctuatorId::CaretAssign:
         case PunctuatorId::LeftShiftAssign: case PunctuatorId::RightShiftAssign:
+        case PunctuatorId::ArrowStar:
             break;
         // The candidates of both operand orders and of the rewritten names
         // ([over.match.oper]/3.4), each to be refused.
@@ -1113,6 +1114,9 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
     const bool comparison = use.comparison, builtin_fallback = use.builtin_fallback;
     std::vector<NodePtr> types;
     if (!typed(operands, types)) return false;
+    if (throwing)
+        if (const Declaration* const chosen = choose_operator(e, st, scope, &e).function)
+            if (declared_throwing(*chosen, st, nullptr)) return true;
     const auto barred = [&](const Declaration* d, bool member, const Declaration* object_class = nullptr) {
         return (member ? deleted_or_inaccessible(d, access_from, object_class, st) : decl_is_deleted(d))
             || (comparison && d && defaulted_comparison_is_deleted(*d, st))
