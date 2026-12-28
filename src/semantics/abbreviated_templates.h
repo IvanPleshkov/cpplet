@@ -37,6 +37,16 @@ void abbreviate_function_templates(SymbolTable& st, Node& root);
 // kept by name. Runs before out-of-line definitions are merged.
 void name_unnamed_parameter_packs(SymbolTable& st, Node& root);
 
+// #3300 — a base class that is a decltype-specifier gets a name, that of an alias (or alias
+// template) declared before the class:
+//     template <class T> struct Has : decltype(test<T>(0)) {};
+// is read as
+//     template <class T> using __base = decltype(test<T>(0));
+//     template <class T> struct Has : __base<T> {};
+// The name has the class and the place in the source in it, so that it is the same in every
+// translation unit. Runs before `stamp_tu_order`.
+void name_decltype_bases(SymbolTable& st, Node& root);
+
 // #2723 — the other placeholder positions: a `C auto` / `C
 // decltype(auto)` typing a VarDecl or a FuncDef / FuncDecl return is
 // rewritten to the bare `auto` (`BuiltinType auto`) whose ONE child is

@@ -374,7 +374,8 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
     // walk has to meet that clause's `:` before the class key. Without
     // one it is an elaborated type (`struct Outer<int>::template In<int>
     // gv{};`), and its braces are an initializer or a body, not a class.
-    bool template_kw_pending = false;
+    // So must the `decltype` of `struct S : decltype(f(0)) { … }` (#3300).
+    bool base_clause_pending = false;
     // The token visited just before `x`, i.e. `x`'s right neighbour.
     const Node* right = nullptr;
     for (std::size_t scan = siblings.size(); scan > 0 && walked < kMaxLookback;) {
@@ -401,7 +402,7 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
             if (x->keyword_id == KeywordId::Class
                 || x->keyword_id == KeywordId::Struct
                 || x->keyword_id == KeywordId::Union) {
-                if (template_kw_pending) return false;
+                if (base_clause_pending) return false;
                 if (!found_class) kw_index = scan;
                 found_class = true;
                 class_kw = x->keyword_id;
@@ -418,13 +419,17 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
             // through a member template, `: Outer<T>::template AI<T>`
             // ([temp.names]/5): transparent only right after a `::`,
             // so a template head still ends the walk, and only if a
-            // base clause's `:` follows (`template_kw_pending`).
+            // base clause's `:` follows (`base_clause_pending`).
             if (x->keyword_id == KeywordId::Template && scan > 0
                 && siblings[scan - 1]
                 && siblings[scan - 1]->kind == NodeKind::TokenPunct
                 && siblings[scan - 1]->punct_id
                        == PunctuatorId::ScopeResolution) {
-                template_kw_pending = true;
+                base_clause_pending = true;
+                continue;
+            }
+            if (x->keyword_id == KeywordId::Decltype && right_of_x && right_of_x->kind == NodeKind::ParenGroup) {
+                base_clause_pending = true;
                 continue;
             }
             break;
@@ -440,7 +445,7 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
         }
         if (x->kind == NodeKind::TokenPunct) {
             const PunctuatorId pid = x->punct_id;
-            if (pid == PunctuatorId::Colon) template_kw_pending = false;
+            if (pid == PunctuatorId::Colon) base_clause_pending = false;
             if (pid == PunctuatorId::Colon
                 || pid == PunctuatorId::ScopeResolution
                 || pid == PunctuatorId::Comma

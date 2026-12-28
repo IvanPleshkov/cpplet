@@ -428,7 +428,118 @@ void unconstrain_placeholders_walk(Node& n) {
         if (c) unconstrain_placeholders_walk(*c);
 }
 
+bool names(const Node& n, std::string_view name) {
+    return (n.kind == NodeKind::NameRef && n.text == name)
+        || std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) { return c && names(*c, name); });
+}
+
+NodePtr make_list(NodeKind kind, NodePtr first, NodePtr second, const Node& src) {
+    auto n = std::make_unique<Node>();
+    n->kind = kind;
+    n->start_loc = src.start_loc;
+    n->end_loc = src.end_loc;
+    if (first) n->children.push_back(std::move(first));
+    if (second) n->children.push_back(std::move(second));
+    return n;
+}
+
+// `template <class T, int N = 3>` without the default arguments, each parameter with a name.
+NodePtr head_without_defaults(SymbolTable& st, const Node& head) {
+    NodePtr out = deep_copy(head);
+    for (std::size_t i = 0; i < out->children.size(); ++i) {
+        Node& p = *out->children[i];
+        const std::size_t name = p.kind == NodeKind::TemplateTypeParam ? 0 : 1;
+        while (p.children.size() > name + 1) p.children.pop_back();
+        if (p.children.size() == name)
+            p.children.push_back(make_name_ref(st.intern("__tbase" + std::to_string(i)), p));
+    }
+    return out;
+}
+
+// The declarations that name the base `spec`, a BaseSpec with a decltype-specifier, of the class
+// `cls`; `head`: the parameters of the class template. `pack`: `: decltype(f(Ts()))...`, an alias
+// of one element.
+void name_decltype_base(SymbolTable& st, Node& spec, const Node& cls, const Node* head, bool pack,
+                        std::vector<NodePtr>& before) {
+    const Node* own = cls.children[0].get();
+    if (own->kind == NodeKind::TemplateId && !own->children.empty() && own->children[0]) own = own->children[0].get();
+    const std::string_view class_name = own->kind == NodeKind::NameRef ? own->text : std::string_view{};
+    NodePtr operand = std::move(spec.children[0]);
+    const Node& at = *operand;
+    NodePtr params = head && !head->children.empty() ? head_without_defaults(st, *head) : nullptr;
+    // `struct D : decltype(base_of<D>())`: the class is declared before its bases.
+    if (own == cls.children[0].get() && names(*operand, class_name)) {
+        NodePtr declared = make_list(NodeKind::ClassDecl, deep_copy(*own), nullptr, cls);
+        declared->keyword_id = cls.keyword_id;
+        before.push_back(params ? make_list(NodeKind::TemplateDecl, deep_copy(*params), std::move(declared), cls)
+                                : std::move(declared));
+    }
+    NodePtr args = params ? make_list(NodeKind::TemplateArgList, nullptr, nullptr, at) : nullptr;
+    for (std::size_t i = 0; params && i < params->children.size();) {
+        Node& p = *params->children[i];
+        NodePtr arg = deep_copy(*p.children[p.kind == NodeKind::TemplateTypeParam ? 0 : 1]);
+        if (p.is_pack && pack && !names(*operand, arg->text)) {
+            params->children.erase(params->children.begin() + static_cast<std::ptrdiff_t>(i));
+            continue;
+        }
+        if (p.is_pack && !pack) arg = make_list(NodeKind::PackExpansion, std::move(arg), nullptr, at);
+        if (pack) p.is_pack = false;
+        args->children.push_back(std::move(arg));
+        ++i;
+    }
+    const std::string_view name = st.intern("__base_" + std::string(class_name) + "_" + std::to_string(at.start_loc.line)
+                                            + "_" + std::to_string(at.start_loc.column));
+    const auto named = [&] {
+        NodePtr n = make_name_ref(name, at);
+        n->is_dependent = false;   // as written: `mark_dependent_names` decides
+        return n;
+    };
+    spec.children[0] = params ? make_list(NodeKind::TemplateId, named(), std::move(args), at) : named();
+    NodePtr alias = make_list(NodeKind::UsingAliasDecl, named(), std::move(operand), at);
+    before.push_back(params ? make_list(NodeKind::TemplateDecl, std::move(params), std::move(alias), at)
+                            : std::move(alias));
+}
+
+// `before`: what is to be declared before the declaration that `n` is in; `head`: the parameters of
+// the template that `n` declares.
+void name_decltype_bases_in(SymbolTable& st, Node& n, const Node* head, std::vector<NodePtr>& before) {
+    if (n.kind == NodeKind::ClassDecl && n.children.size() > 1 && n.children[0]) {
+        for (std::size_t i = 1; i < n.children.size(); ++i) {
+            Node* const c = n.children[i].get();
+            if (!c || (c->kind != NodeKind::BaseSpec && c->kind != NodeKind::BaseSpecList)) continue;
+            const auto visit = [&](Node& spec, bool pack) {
+                if (spec.kind == NodeKind::BaseSpec && !spec.children.empty() && spec.children[0]
+                    && spec.children[0]->kind == NodeKind::DecltypeExpr)
+                    name_decltype_base(st, spec, n, head, pack, before);
+            };
+            visit(*c, false);
+            for (std::size_t k = 0; c->kind == NodeKind::BaseSpecList && k < c->children.size(); ++k) {
+                Node& entry = *c->children[k];
+                const bool pack = entry.kind == NodeKind::PackExpansion && !entry.children.empty() && entry.children[0];
+                visit(pack ? *entry.children[0] : entry, pack);
+            }
+        }
+    }
+    const bool list = n.kind == NodeKind::Root || n.kind == NodeKind::NamespaceBody || n.kind == NodeKind::ClassBody
+        || n.kind == NodeKind::Block;
+    const Node* const own_head = n.kind == NodeKind::TemplateDecl && !n.children.empty() ? n.children[0].get() : nullptr;
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        if (!n.children[i]) continue;
+        std::vector<NodePtr> here;
+        name_decltype_bases_in(st, *n.children[i], own_head, list ? here : before);
+        for (NodePtr& d : here) {
+            n.children.insert(n.children.begin() + static_cast<std::ptrdiff_t>(i), std::move(d));
+            ++i;
+        }
+    }
+}
+
 }  // namespace
+
+void name_decltype_bases(SymbolTable& st, Node& root) {
+    std::vector<NodePtr> none;
+    name_decltype_bases_in(st, root, nullptr, none);
+}
 
 void name_unnamed_parameter_packs(SymbolTable& st, Node& root) {
     if (root.kind == NodeKind::TemplateDecl || root.kind == NodeKind::LambdaExpr) {

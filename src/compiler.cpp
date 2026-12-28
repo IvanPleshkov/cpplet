@@ -1528,6 +1528,7 @@ int Compiler::run_pipeline(Stage stop) {
     }
 
     // ---- PRE: pre-scope desugars + scope build -------------------------------
+    STEP("name_decltype_bases", name_decltype_bases(st, *root));
     // #682: freeze the TU's document order while the tree still IS the
     // parse tree. Two-phase lookup needs "declared before this point"
     // and `SourceLocation` can't answer that across `#include`s.

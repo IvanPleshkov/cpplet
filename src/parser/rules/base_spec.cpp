@@ -9,7 +9,7 @@ namespace {
 // `class/struct NameRef? [final]?` head → BaseSpec (single) or
 // BaseSpecList (multi-base). Each base becomes a BaseSpec node whose
 // `keyword_id` holds the access keyword (Invalid = unspecified) and
-// whose single child is the base name (NameRef / QualifiedName).
+// whose single child is the base name (NameRef / QualifiedName) or a DecltypeExpr.
 class BaseSpecRule : public Rule {
 public:
     std::string_view name() const override { return "base-spec"; }
@@ -112,7 +112,9 @@ public:
                           && base_name->kind != NodeKind::QualifiedName
                           // `: integral_constant<size_t, 2>` — the
                           // base class is itself a TemplateId.
-                          && base_name->kind != NodeKind::TemplateId)) {
+                          && base_name->kind != NodeKind::TemplateId
+                          // `: decltype(test<T>(0))` (`name_decltype_bases`)
+                          && base_name->kind != NodeKind::DecltypeExpr)) {
                 // Trailing comma or malformed shape — bail.
                 return {};
             }

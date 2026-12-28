@@ -1,0 +1,85 @@
+// #3300: a base class may be a decltype-specifier ([class.derived.general]/1), as in the detection
+// idiom `struct has_size : decltype(test<T>(0)) {};`. The class was lost: "use of undeclared
+// identifier".
+
+struct yes { static constexpr bool value = true; };
+struct no { static constexpr bool value = false; };
+template <class T> T&& make();
+
+template <class T> auto test(int) -> decltype(make<T&>().size(), yes());
+template <class T> no test(...);
+template <class T> struct has_size : decltype(test<T>(0)) {};
+
+// The detector with its functions in a class, and a second parameter with a default.
+struct Detector {
+    template <class U, class V> static yes check(decltype(make<U&>() + make<V&>())*);
+    template <class, class> static no check(...);
+};
+template <class T, class U = T> struct has_plus : decltype(Detector::check<T, U>(nullptr)) {};
+
+struct B {
+    int b = 2;
+    virtual int id() const { return 1; }
+};
+B object;
+struct Of_temporary : decltype(B{}) {};
+struct Of_object : public decltype(object) {
+    int id() const override { return b + 5; }
+};
+struct C { int c = 3; };
+struct Two final : private C, decltype(B()) {
+    int sum() const { return b + c; }
+};
+template <class T> struct Of_parameter : decltype(T{}) {};
+template <class T> struct Of_parameter<T*> : virtual decltype(T{}) { int p = 9; };
+template <> struct Of_parameter<int> : decltype(C{}) {};
+
+// A pack of them, beside a parameter that is not in the pattern, and one without a name.
+template <int N> struct Num { int get(Num) const { return N; } };
+template <int N> Num<N + 1> next(Num<N>);
+template <class T, class, class... Ns> struct All : decltype(next(Ns{}))... {
+    using decltype(next(Ns{}))::get...;
+    T t = 4;
+};
+
+// The class in its own base clause.
+template <class D> struct Crtp {
+    int twice() const { return 2 * static_cast<const D*>(this)->v; }
+};
+template <class D> Crtp<D> base_of();
+struct Self : decltype(base_of<Self>()) { int v = 21; };
+template <class T> struct Self_of : decltype(base_of<Self_of<T>>()) { T v = 20; };
+
+template <class T> struct Outer {
+    static T from(int);
+    struct In : decltype(from(0)) {};
+    template <class U> struct Of : decltype(U{}), decltype(T{}) {};
+};
+
+namespace n { struct Base { int n = 8; }; Base f(); }
+namespace m { struct D : decltype(n::f()) {}; }
+
+struct String { int size(); };
+
+int main() {
+    if (!has_size<String>::value || has_size<int>::value) return 50;
+    if (!has_plus<int>::value || has_plus<B>::value || !has_plus<int*, long>::value) return 51;
+    if (Of_temporary().b != 2 || Of_temporary().id() != 1) return 52;
+    Of_object o;
+    const B& base = o;
+    if (base.id() != 7) return 53;
+    if (Two().sum() != 5) return 54;
+    if (Of_parameter<B>().b != 2) return 55;
+    if (Of_parameter<B*>().b != 2 || Of_parameter<B*>().p != 9) return 56;
+    if (Of_parameter<int>().c != 3) return 57;
+    if (Self().twice() != 42 || Self_of<int>().twice() != 40) return 58;
+    if (Outer<B>::In().b != 2) return 59;
+    Outer<B>::Of<C> of;
+    if (of.b != 2 || of.c != 3) return 60;
+    if (m::D().n != 8) return 61;
+    struct Local : decltype(object) { int l = 6; };
+    if (Local().b + Local().l != 8) return 62;
+    All<int, char, Num<1>, Num<5>> all;
+    if (all.t != 4 || all.get(Num<2>()) != 2 || all.get(Num<6>()) != 6) return 63;
+    return 42;
+}
