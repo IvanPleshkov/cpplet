@@ -1396,9 +1396,27 @@ Instance* materialize_one(const Node& template_decl,
         }
         EnclosingInstance enclosing;
         enclosing.instance = outer_class_inst;
-        const long asked = class_requests_waited_for();
+        const long asked = class_requests_waited_for(), guesses = undecided_alias_pick_count();
         spec_match = select_specialization(st, *primary, requested_args,
                                            enclosing);
+        // `pair<D, U, decay_t<D>, U>` with a member `D` of a class that is just being made: the key has read
+        // both as `long long`, so the pick compares what the key says.
+        if (!spec_match.spec && undecided_alias_pick_count() != guesses && class_requests_waited_for() != asked) {
+            std::vector<const Node*> read = requested_args;
+            std::vector<NodePtr> types;
+            for (const Node*& a : read) {
+                NodePtr type = a ? alias_reduce_hook(st)(*a) : nullptr;
+                if (!type && a && a->kind == NodeKind::QualifiedName) type = reduce_member_alias_for_key(*a, st);
+                if (!type) continue;
+                a = type.get();
+                types.push_back(std::move(type));
+            }
+            SpecMatch again = types.empty() ? SpecMatch{} : select_specialization(st, *primary, read, enclosing);
+            if (again.spec) {
+                spec_match = std::move(again);
+                for (NodePtr& t : types) spec_match.mapping_storage.push_back(std::move(t));
+            }
+        }
         if (!spec_match.spec && primary->kind == DeclKind::Function) {
             if (const Declaration* declared =
                     specialized_declaration_of(st, *primary)) {

@@ -1,0 +1,18 @@
+// join_view whose outer range counts in `long long` and whose inner ones in `ptrdiff_t`: `common_type` of the two is asked
+// before there is the outer iterator. The compiler took a class for its own base, and ended with a crash.
+#include <ranges>
+#include <type_traits>
+#include <vector>
+int main() {
+    auto joined = std::views::iota(1LL, 4LL)
+        | std::views::transform([](long long k) { return std::vector<int>(k, int(k)); }) | std::views::join;
+    int n = 0;
+    for (int x : joined) n = n * 10 + x;
+    if (n != 122333) return 50;
+    auto of_int = std::views::iota(1, 4)
+        | std::views::transform([](int k) { return std::vector<int>(k, k); }) | std::views::join;
+    n = 0;
+    for (int x : of_int) n = n * 10 + x;
+    if (n != 122333) return 51;
+    return std::is_same_v<std::common_type_t<long long, std::ptrdiff_t>, long long> ? 42 : 52;
+}
