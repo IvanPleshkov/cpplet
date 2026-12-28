@@ -1,0 +1,30 @@
+// The copy of a pair that is not const makes a constructor late; the class before it is moved by a constructor
+// template, which is no move constructor and deletes nothing.
+#include <algorithm>
+#include <utility>
+template <class A> struct Cell {
+    A a;
+    Cell() : a() {}
+    Cell(const Cell&) = default;
+    template <class U> Cell(Cell<U>&& o) : a(o.a) {}
+};
+template <class T> void exchange_both(T& a, T& b) {
+    T t = std::move(a);
+    a = std::move(b);
+    b = std::move(t);
+}
+int main() {
+    Cell<int> x, y;
+    Cell<int> w = std::move(x);
+    x.a = 5;
+    exchange_both(x, y);
+    std::pair<int, char> p{3, 'c'};
+    std::pair<int, char> q = p;
+    if (y.a != 5 || x.a != 0 || w.a != 0) return 50;
+    if (q.first != 3 || q.second != 'c') return 51;
+    Cell<int> all[3];
+    all[0].a = 3, all[1].a = 1, all[2].a = 2;
+    std::sort(all, all + 3, [](const Cell<int>& l, const Cell<int>& r) { return l.a < r.a; });
+    if (all[0].a != 1 || all[1].a != 2 || all[2].a != 3) return 52;
+    return 42;
+}

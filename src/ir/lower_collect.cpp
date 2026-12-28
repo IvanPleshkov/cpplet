@@ -5658,7 +5658,8 @@ bool ctor_param_is_selfref(const Variable& pv, const Class* cls);
 // The same for a whole constructor: may it be a copy or move constructor of
 // `cls`, its other parameters having default arguments (#3319)?
 bool ctor_may_copy_or_move(const Function& m, const Class* cls) {
-    return m.params.size() >= 2 && m.params[1]
+    // A specialization of a constructor template never is one ([class.copy.ctor]/1).
+    return !m.is_template_instance && m.params.size() >= 2 && m.params[1]
         && ctor_param_is_selfref(*m.params[1], cls)
         && callable_select::ctor_accepts_arity(m, 1);
 }
