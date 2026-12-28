@@ -1,0 +1,34 @@
+// `V<bool, A>` is no match for `V<int, X>`: deduction does not convert between
+// the arithmetic types inside a template argument list, and the class
+// `V<bool, X>`, which refuses to be made, is never asked for.
+template<class T, class A> struct V { int n; };
+template<class A> struct V<bool, A> { static_assert(sizeof(A) == 0); };
+template<class T, class A> bool operator==(const V<T, A>& a, const V<T, A>& b) { return a.n == b.n; }
+template<class A> bool operator==(const V<bool, A>&, const V<bool, A>&) { return false; }
+template<class T, class A> int f(const V<T, A>&) { return 1; }
+template<class A> int f(const V<bool, A>&) { return 2; }
+template<class A> int f(const V<long, A>&) { return 3; }
+template<class A> int f(const V<unsigned char, A>&) { return 4; }
+// A parameter outside the list converts as ever.
+template<class A> int g(const V<int, A>& v, long k) { return v.n + (int)k; }
+template<class T, int N> struct Arr { T v[N]; };
+template<class T> int h(const Arr<T, 3>&) { return 5; }
+template<class T, int N> int h(const Arr<T, N>&) { return 6; }
+using word = unsigned long;
+template<class T> struct Traits { using size = decltype(sizeof(0)); };
+template<class T> int k(const V<typename Traits<int>::size, T>&) { return 7; }
+template<class T> int k2(const V<word, T>&) { return 8; }
+struct X {};
+int main() {
+    V<int, X> a{3}, b{3};
+    V<long, X> l{1};
+    V<unsigned char, X> c{1};
+    V<decltype(sizeof(0)), X> w{1};
+    if (!(a == b)) return 50;
+    if (f(a) != 1 || f(l) != 3 || f(c) != 4) return 51;
+    if (g(a, 'a') != 100 || g(a, 1.5) != 4) return 52;
+    if (h(Arr<int, 3>{}) != 5 || h(Arr<int, 4>{}) != 6) return 53;
+    if (k(w) != 7) return 54;
+    if (sizeof(word) == sizeof(sizeof(0))) { V<word, X> u{1}; if (k2(u) != 8) return 55; }
+    return 42;
+}

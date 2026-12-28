@@ -1815,6 +1815,11 @@ bool deduce_pattern(const Node& pattern,
             // incompatible, `f(const box<T>&)` lost to `f(...)`, and an
             // `operator==(const up<T, D>&, nullptr_t)` was never a
             // candidate for `up<int[]>` (#3038 round 2).
+            // Nor does the conversion of one arithmetic type to another: `V<bool, A>` is no match for `V<int, X>`.
+            // Accepted, it had the class `V<bool, X>` made for the ranking, with all its members.
+            if (!strict_partial_spec && denotes_arithmetic(*pp) && denotes_arithmetic(*ap))
+                return types_equal_with_identity(*pp, *ap, ti) || (denotes_size_t(*pp, ti) && denotes_size_t(*ap, ti))
+                    || same_canonical_type(*pp, *ap, ti);
             if (deduce_pattern(*pp, *ap, type_param_names, mapping,
                                owned_storage, ti, false,
                                strict_partial_spec,
