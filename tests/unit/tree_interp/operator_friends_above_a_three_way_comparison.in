@@ -1,0 +1,48 @@
+// A function body in a class sees all the friend operators of the class, also where the last member is an
+// `operator<=>`, behind which cpplet writes `<`, `>`, `<=` and `>=`.
+struct Order {
+    int v;
+};
+constexpr bool operator<(Order o, int) { return o.v < 0; }
+constexpr bool operator>(Order o, int) { return o.v > 0; }
+constexpr bool operator<=(Order o, int) { return o.v <= 0; }
+constexpr bool operator>=(Order o, int) { return o.v >= 0; }
+class Num {
+    long n;
+
+public:
+    constexpr Num(long a = 0) : n(a) {}
+    constexpr long v() const { return n; }
+    explicit constexpr operator double() const { return n; }
+    constexpr Num abs() const { return *this < 0 ? -*this : *this; }
+    constexpr Num& operator+=(const Num& o) { return *this = *this + o; }
+    constexpr bool between(Num a, Num b) const { return a <= *this && *this < b; }
+    constexpr bool is(Num a) const { return *this == a && !(*this != a); }
+    friend constexpr Num operator-(const Num& a) { return {-a.n}; }
+    friend constexpr Num operator+(const Num& a, const Num& b) { return {a.n + b.n}; }
+    friend constexpr bool operator==(const Num& a, const Num& b) { return a.n == b.n; }
+    friend constexpr Order operator<=>(const Num& a, const Num& b) { return {(int)(a.n - b.n)}; }
+};
+class Mem {
+    int n;
+
+public:
+    Mem(int a) : n(a) {}
+    explicit operator bool() const { return n != 0; }
+    int neg() const { return (-*this).n; }
+    bool below(Mem o) const { return *this < o; }
+    friend Mem operator-(const Mem& a) { return {-a.n}; }
+    Order operator<=>(const Mem& o) const { return {n - o.n}; }
+};
+static_assert(Num(-3).abs().v() == 3 && Num(2).between(1, 3));
+int main() {
+    if (Num(-42).abs().v() != 42 || Num(7).abs().v() != 7) return 50;
+    Num a = 1;
+    a += 2;
+    if (a.v() != 3) return 51;
+    if (!a.between(3, 4) || a.between(4, 9) || a.between(0, 3)) return 52;
+    if (!a.is(3) || a.is(4)) return 53;
+    if (Mem(5).neg() != -5) return 54;
+    if (!Mem(1).below(2) || Mem(2).below(2)) return 55;
+    return 42;
+}

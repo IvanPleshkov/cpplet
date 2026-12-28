@@ -2813,14 +2813,15 @@ void drop_declarations_after(std::vector<const Declaration*>& functions,
 
 namespace overload_internal {
 
-// The last node of a pre-order-numbered subtree is its rightmost-deepest one; the maximum along that path
-// tolerates a node added after the numbering.
+// The nodes are numbered in pre-order, so the last one is in the child with the largest number. That need not be the
+// last child: the comparisons made for an `operator<=>` stand behind the members, without a number.
 std::uint32_t last_written_in(const Node& tree) {
     std::uint32_t last = 0;
     for (const Node* n = &tree; n;) {
         last = std::max(last, n->tu_order);
         const Node* next = nullptr;
-        for (std::size_t k = n->children.size(); k > 0 && !next; --k) next = n->children[k - 1].get();
+        for (const auto& c : n->children)
+            if (c && c->tu_order && (!next || c->tu_order >= next->tu_order)) next = c.get();
         n = next;
     }
     return last;
