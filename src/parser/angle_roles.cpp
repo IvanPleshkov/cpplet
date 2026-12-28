@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -768,7 +769,9 @@ private:
     }
 
     // `game::count < 8 && y > (2)` beside `std::count`: is the name at `i`, behind a `::`, a variable or an
-    // enumerator of the scope in front of it, and no scope of that name declares a template so called?
+    // enumerator of the scope in front of it? Which scope `game` names takes lookup, so every scope of that name
+    // has to declare such a variable itself, and none a template so called: `b::detail` may have the
+    // `count` of a using-declaration or of a base class where `a::detail` has a variable.
     // What a namespace or a class declares itself hides what its using-directives and its bases bring.
     bool names_variable_of_its_scope(std::size_t i) const {
         const std::string_view name = at(i)->text;
@@ -786,35 +789,80 @@ private:
                        return open_[d.at] == kNone && variable(d);
                    });
         }
-        std::vector<std::string_view> scopes{scope->text};
-        if (const auto named = others_.find(scope->text); named != others_.end())
+        std::vector<std::string_view> names{scope->text};
+        for (std::size_t s = 0; s < names.size(); ++s) {
+            const auto named = others_.find(names[s]);
+            if (named == others_.end()) continue;
             for (const Declared& d : named->second) {
-                if (i < d.from || d.to < i) continue;
                 if (is_kw(before(d.at), KeywordId::Namespace)) {   // `namespace g = game;`
                     std::size_t k = d.at + 1;
                     while (k < n_ && !is_punct(at(k), PunctuatorId::Semicolon)) ++k;
-                    if (is_id(before(k))) scopes.push_back(before(k)->text);
-                } else if (template_parameters_.count(d.at) || names_a_type(d.at)) {
+                    if (is_id(before(k)) && std::find(names.begin(), names.end(), before(k)->text) == names.end())
+                        names.push_back(before(k)->text);
+                } else if (names_a_type(d.at) || (template_parameters_.count(d.at) && d.from <= i && i <= d.to)) {
                     return false;                                  // of whatever that type is
                 }
             }
-        const auto in_scope = [&](std::size_t o) {
+        }
+        std::vector<std::string> open;   // the scopes of these names without the variable so far
+        for (const std::string_view n : names)
+            if (const auto known = named_scopes().find(n); known != scopes_.end())
+                for (const std::size_t o : known->second) open.push_back(path_of_scope(o));
+        if (open.empty()) return false;
+        // The scopes that have what is declared in the braces at `o` among their members.
+        const auto each_scope = [&](std::size_t o, const auto& f) {
             for (; o != kNone; o = open_[o]) {
-                if (std::find(scopes.begin(), scopes.end(), name_of_scope(o)) != scopes.end()) return true;
-                if (!is_namespace_brace(o) || is_named_namespace(o)) return false;
+                if (!name_of_scope(o).empty()) f(path_of_scope(o));
+                if (!is_namespace_brace(o) || is_named_namespace(o)) return;
             }
-            return false;
         };
-        if (const auto known = template_scopes_.find(name); known != template_scopes_.end()
-            && std::any_of(known->second.begin(), known->second.end(), in_scope)) return false;
-        return std::any_of(it->second.begin(), it->second.end(), [&](const Declared& d) {
+        bool has_template = false;
+        if (const auto known = template_scopes_.find(name); known != template_scopes_.end())
+            for (const std::size_t o : known->second)
+                each_scope(o, [&](const std::string& path) {
+                    has_template = has_template || std::find(open.begin(), open.end(), path) != open.end();
+                });
+        if (has_template) return false;
+        const auto declared_in = [&](std::size_t o) {
+            each_scope(o, [&](const std::string& path) {
+                open.erase(std::remove(open.begin(), open.end(), path), open.end());
+            });
+        };
+        for (const Declared& d : it->second) {
             const std::size_t o = open_[d.at];
-            if (o == kNone) return false;
+            if (o == kNone || d.at >= i) continue;
             const std::size_t key = class_key_of(o);
-            const bool listed = key != kNone && (is_kw(at(key), KeywordId::Enum) || is_kw(before(key), KeywordId::Enum));
-            if (listed) return d.at < i && (in_scope(o) || (declared_inside_brackets(d.at, open_[o]) && in_scope(open_[o])));
-            return variable(d) && in_scope(o);
-        });
+            if (key != kNone && (is_kw(at(key), KeywordId::Enum) || is_kw(before(key), KeywordId::Enum))) {
+                declared_in(o);
+                if (declared_inside_brackets(d.at, open_[o])) declared_in(open_[o]);
+            } else if (variable(d)) {
+                declared_in(o);
+            }
+        }
+        return open.empty();
+    }
+
+    // The braces of every namespace, class and enumeration, by its last name.
+    const std::unordered_map<std::string_view, std::vector<std::size_t>>& named_scopes() const {
+        if (scopes_.empty())
+            for (std::size_t o = 0; o < n_; ++o)
+                if (is_open_bracket(o) && is_punct(at(o), PunctuatorId::LeftBrace))
+                    if (const std::string_view name = name_of_scope(o); !name.empty()) scopes_[name].push_back(o);
+        return scopes_;
+    }
+
+    // `a::detail` for the braces at `o`: the same for each part of a namespace. A class has
+    // one definition, and its specializations have others: its braces tell them apart.
+    std::string path_of_scope(std::size_t o) const {
+        if (!is_namespace_brace(o)) return "{" + std::to_string(o);
+        std::string path;
+        for (; o != kNone; o = open_[o]) {
+            std::string part;
+            for (std::size_t k = o; is_id(before(k)) || is_punct(before(k), PunctuatorId::ScopeResolution); --k)
+                if (is_id(before(k))) part = std::string(before(k)->text) + "::" + part;
+            path = part + path;
+        }
+        return path;
     }
 
     // `using S = …;`, `typedef … S;`: is the name declared at `d` another one of some type?
@@ -1259,6 +1307,7 @@ private:
     std::unordered_map<std::string_view, std::vector<std::size_t>> nested_templates_;
     // The brackets, or `kNone`, around every declaration that may be a template's: too many is the safe side.
     std::unordered_map<std::string_view, std::vector<std::size_t>> template_scopes_;
+    mutable std::unordered_map<std::string_view, std::vector<std::size_t>> scopes_;   // see `named_scopes`
     std::unordered_set<std::string_view> namespaces_, classes_;   // see `note_scope_name`
     std::unordered_set<std::string_view> used_namespaces_;   // see `note_using`
     std::unordered_map<std::string_view, std::vector<Declared>> others_;

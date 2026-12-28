@@ -1,0 +1,62 @@
+// `b::detail::count<int>(1)` calls a template, though `a::detail` has a variable `count`: two scopes with one last name
+// have nothing in common. The `<` was a comparison: refused, and in an operand of `decltype` another overload was chosen
+// without a word. Where every scope of that name has the variable, `<` compares.
+#include <algorithm>
+namespace tmpl {
+template <class T> int count(T x) { return int(x) + 1; }
+template <class T> struct array { static constexpr int n = sizeof(T); };
+}
+namespace a { namespace detail { int count = 5; int array = 5; } }
+namespace b { namespace detail { using tmpl::count; using tmpl::array; } }
+template <class T> auto chosen(T t) -> decltype(b::detail::count<T>(t)) { return 3; }
+int chosen(...) { return 4; }
+template <class T> concept Counts = requires(T t) { b::detail::count<T>(t); };
+
+// A using-declaration of the library, and a block of the namespace that is opened again.
+namespace app { namespace detail { int count = 6, find = 1; } }
+namespace lib { namespace detail { using std::find; using std::count; } }
+int in_lib(int* v) { return int(lib::detail::count<int*, int>(v, v + 3, 1)); }
+
+// The template comes from a base class.
+struct Base {
+    template <class T> static int size(T x) { return int(x) + 1; }
+    template <int N> static int number() { return N; }
+};
+namespace a { struct Traits { static constexpr int size = 3; }; }
+namespace b { struct Traits : Base {}; }
+// A partial specialization is a class of its own.
+template <class T> struct S { static constexpr int number = 6; };
+template <class T> struct S<T*> : Base { int f() { return S::number<3>(); } };
+// An alias of a class, and one of a namespace, in another scope.
+namespace a { struct Policy { static constexpr int size = 3; }; }
+namespace b { using Policy = Base; }
+namespace a { namespace short_name { int count = 1; } }
+namespace b { namespace short_name = tmpl; }
+// The scope at the file, and one of that name inside of another.
+namespace x { namespace game { int count = 5; } }
+namespace game { using tmpl::count; }
+
+// A namespace in two parts, of which one has the variable, is one scope.
+namespace parts { int count = 6; }
+namespace parts { int other = 1; }
+namespace outer::parts { int count = 7; }
+namespace outer { namespace parts { int more = 1; } }
+
+int main() {
+    int v[3] = {1, 2, 1};
+    int y = 9;
+    if (chosen(1) != 3) return 50;
+    if (!Counts<int>) return 51;
+    if (in_lib(v) != 2) return 52;
+    if (b::Traits::size<int>(3) != 4) return 53;
+    if (S<int*>{}.f() != 3 || S<int>::number != 6) return 54;
+    if (b::Policy::size<int>(3) != 4) return 55;
+    if (b::short_name::count<int>(3) != 4) return 56;
+    if (game::count<int>(3) != 4) return 57;
+    if (b::detail::array<int>::n != 4) return 58;
+    b::detail::array<char> one;
+    if (one.n != 1) return 59;
+    if (!(parts::count < 8 && y > (2))) return 60;
+    if (!(outer::parts::count < 8 && y > (2))) return 61;
+    return a::detail::count + app::detail::count + a::Traits::size == 14 ? 42 : 62;
+}
