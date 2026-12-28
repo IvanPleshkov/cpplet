@@ -15,16 +15,16 @@
     (Body
       (Block
         (Return
-          (Placeholder "return object of A: argument has no type (<ReturnStmt>)" @22:22))
+          (Placeholder "return object of A: argument has no type (<ReturnStmt>)" @24:22))
         (Return
-          (Placeholder "return object of B: argument has no type (<ReturnStmt>)" @22:35)))))
+          (Placeholder "return object of B: argument has no type (<ReturnStmt>)" @24:35)))))
   (Function two_namespaces
     (Body
       (Block
         (Return
-          (Placeholder "return object of N1::T: argument has no type (<ReturnStmt>)" @24:25))
+          (Placeholder "return object of N1::T: argument has no type (<ReturnStmt>)" @26:25))
         (Return
-          (Placeholder "return object of N2::T: argument has no type (<ReturnStmt>)" @24:42)))))
+          (Placeholder "return object of N2::T: argument has no type (<ReturnStmt>)" @26:42)))))
   (Function int_vs_double
     (Body
       (Block
@@ -33,6 +33,18 @@
         (Return
           (FloatConst 1.5)))))
   (Function int_vs_ref
+    (Param r (Reference (Int int)))
+    (Param v (Int int))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef r)))
+        (Return
+          (LValueToRValue
+            (VarRef v))))))
+  (Function value_of_a_reference
+    (Returns (Int int))
     (Param r (Reference (Int int)))
     (Param v (Int int))
     (Body
