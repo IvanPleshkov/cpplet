@@ -1,0 +1,92 @@
+// #1354 #1344 #1343 #1353 #1404 #1038 #1527: closures written inside a template. Lambdas in lambdas,
+// captures of a local of a class local to the template, a local class named like an outer one,
+// a generic lambda called with a local class, member functions of a class template.
+template <class T> int f(T x) { return [x] { return [x] { return x; }(); }(); }
+template <class T> int g(T x) { auto o = [&] { auto i = [&] { return x + 1; }; return i(); }; return o(); }
+template <class T> int h(T x) { return [=] { return [=] { return [=] { return x; }(); }(); }(); }
+template <class T> int k(T x) { auto o = [x] { return [x](auto y) { return x + y; }(2); }; return o(); }
+template <class T> struct S {
+    T v;
+    int m() { return [this] { return [this] { return v; }(); }(); }
+    int g(int x) {
+        auto l = [this, x] { auto m = [this, x] { auto n = [=, this] { return v + x; }; return n(); }; return m(); };
+        return l();
+    }
+};
+
+template <class T> int by_reference() { struct L { T a; }; L l{42}; auto g = [&l] { return l.a; }; return g(); }
+template <class T> int by_copy() { struct L { T a; }; L l{40}; auto g = [l] { return l.a; }; return g() + (l.a - 38); }
+template <class T> struct M {
+    int f() { struct L { T a; }; L l{42}; auto g = [&] { return l.a; }; auto h = [l] { return l.a; }; return g() == h() ? l.a : 1; }
+};
+
+struct A { int q; };
+struct B { int k; };
+template <class T> int hides(A b) { { B b{42}; auto l = [b] { return b.k; }; return l(); } }
+template <class T> int in_for() { struct Lo { T k; }; int r = 0; for (Lo l{0}; l.k < 3; ++l.k) { auto g = [&] { return l.k; }; r += g(); } return r; }
+template <class T> int in_if() { struct Lo { T k; }; if (Lo l{5}; l.k) { auto g = [l] { return l.k; }; return g(); } return 0; }
+template <class T> int of_auto() { struct Lo { T k; }; auto l = Lo{6}; auto g = [l] { return l.k; }; return g(); }
+
+template <class T> int gen() {
+    struct G { T a; int id() { return sizeof(T); } };
+    G g{};
+    auto l = [](auto& x) { return x.id() * 10 + (int)sizeof(x.a); };
+    return l(g);
+}
+
+template <class T> struct Impl { T v; };
+template <class T> struct W {
+    struct Node { T k; int get() { return k; } };
+    using Ctx = Impl<T>;
+    int a() { Node n{42}; auto l = [&] { return n.get(); }; return l(); }
+    int b() { Ctx c{42}; auto l = [&] { return c.v; }; return l(); }
+    int c() { Ctx c{40}; auto l = [&](auto x) { return c.v + x; }; return l(2); }
+    int d() { struct Loc { T q; }; Loc z{42}; auto l = [&] { return z.q; }; return l(); }
+    int e() { Node n{42}; auto l = [n]() mutable { return n.k; }; return l(); }
+    int f(Node& n) { Node* p = &n; auto l = [p] { return p->k; }; return l(); }
+};
+
+template <class T> int three(T tv, T b) {
+    auto l = [&] { int k = 1; auto m = [&] { auto n = [&] { return tv + b + k; }; return n(); }; return m(); };
+    return l();
+}
+
+int main() {
+    // 1. #1344 #1354: lambdas in lambdas
+    if (f(42) != 42) return 50;
+    if (g(41) != 42) return 51;
+    if (h(42) != 42) return 52;
+    if (k(40) != 42) return 53;
+    S<int> s{40};
+    if (s.m() != 40) return 54;
+    if (s.g(2) != 42) return 55;
+    // 2. #1343: a class local to the template
+    if (by_reference<int>() != 42 || by_reference<char>() != 42) return 56;
+    if (by_copy<int>() != 42) return 57;
+    if (M<int>{}.f() != 42) return 58;
+    // 3. #1353: the entity in scope at the lambda, not the first of that name
+    if (hides<int>(A{1}) != 42) return 59;
+    if (in_for<int>() != 3) return 60;
+    if (in_if<int>() != 5) return 61;
+    if (of_auto<int>() != 6) return 62;
+    // 4. #1404: a generic lambda called with a local class
+    if (gen<char>() != 11) return 63;
+    if (gen<double>() != 88) return 64;
+    // 5. #1038: members of a class template
+    W<int> w;
+    if (w.a() != 42) return 65;
+    if (w.b() != 42) return 66;
+    if (w.c() != 42) return 67;
+    if (w.d() != 42) return 68;
+    if (w.e() != 42) return 69;
+    W<int>::Node n{42};
+    if (w.f(n) != 42) return 70;
+    if (W<char>{}.a() != 42 || W<char>{}.c() != 42) return 71;
+    // 6. #1527: three deep
+    if (three(20, 21) != 42) return 72;
+    if (three<short>(1, 2) != 4) return 73;
+    auto in_generic = [](auto a, int q) { auto l = [=] { auto m = [=] { return a + q; }; return m(); }; return l(); };
+    if (in_generic(1LL, 2) != 3) return 74;
+    if (in_generic(5, 2) != 7) return 75;
+    return 42;
+}

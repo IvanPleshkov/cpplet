@@ -1,0 +1,49 @@
+// #1989 #1609 #3384: function parameter packs captured by a lambda, lambdas with parameters from the
+// pack of the enclosing template, and a constexpr closure called in a template argument.
+template <class... Ts> int s1(Ts... xs) { auto f = [&] { return (xs + ...); }; return f(); }
+template <class... Ts> int s2(Ts... xs) { auto f = [&xs...] { return (xs + ...); }; return f(); }
+template <class... Ts> int s3(Ts... xs) { auto f = [xs...] { return (xs + ...); }; return f(); }
+template <class... Ts> int s4(Ts... xs) { auto f = [=] { return (xs + ...) + (int)sizeof...(xs); }; return f(); }
+template <class... Ts> int s5(Ts&&... xs) { auto f = [&] { ((xs += 1), ...); }; f(); return (xs + ...); }
+template <class... Ts> int s6(Ts... xs) { auto f = [... ys = xs] { return (ys + ...); }; return f(); }
+
+int bias() { return 1; }
+template <class... Ts> struct V {
+    static int bias() { return 100; }
+    int run(Ts... ts) {
+        auto l = [](Ts... xs, int tail) {
+            int s = (0 + ... + (int)xs);
+            enum { K = 2 };
+            struct L { int q = 5; };
+            return s + K + L{}.q + tail + bias();
+        };
+        return l(ts..., 1000);
+    }
+    int cnt(Ts... ts) { auto l = [](Ts... xs) { return sizeof...(xs); }; return l(ts...); }
+};
+template <class... Ts> int fn(Ts... ts) { auto l = [](auto... xs) { return (xs + ...) + (int)sizeof...(xs); }; return l(ts...); }
+
+template <int N> struct Iq { static constexpr int m = N; };
+
+int main() {
+    // 1. #1989
+    if (s1(20, 22) != 42) return 50;
+    if (s2(20, 22) != 42) return 51;
+    if (s3(20, 22) != 42) return 52;
+    if (s4(20, 22) != 44) return 53;
+    int a = 1, b = 2;
+    if (s5(a, b) != 5 || a != 2) return 54;
+    if (s6(1, 2, 3) != 6) return 55;
+    // 2. #1609: `bias` is the member, `K` and `L` are of the lambda
+    V<int, long long, short> v;
+    if (v.run(1, 2, 3) != 1113) return 56;
+    V<int> w;
+    if (w.run(4) != 1111) return 57;
+    if (v.cnt(1, 2, 3) != 3) return 58;
+    if (fn(1, 2) != 5) return 59;
+    // 3. #3384
+    constexpr int k = 2;
+    auto l = [&] { constexpr auto f = [=](int a) { return a + k; }; return Iq<f(1)>::m; };
+    if (l() != 3) return 60;
+    return 42;
+}

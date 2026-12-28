@@ -1,0 +1,52 @@
+// #2813 #1634 #1652: a pack deduced through the pattern of its parameter, partial ordering of
+// templates with packs, and an unnamed parameter whose type is a specialization of a variadic template.
+template <class... Ts> struct P {};
+int unnamed(P<int, char>) { return 1; }
+
+template <class T> struct S { T v; };
+template <class... T> int nptr(T*... p) { return sizeof...(p); }
+template <class... T> long long sum(const S<T>&... s) { return (0LL + ... + s.v); }
+
+template <class T> int a(T) { return 3; }
+template <class T> int a(T*) { return 4; }
+template <class T, class... Rs> int b(T, Rs...) { return 3; }
+template <class T> int b(T) { return 4; }
+template <class... Ts> int c(Ts...) { return 3; }
+template <class T, class U> int c(T, U) { return 4; }
+template <class... Ts> int d(P<Ts...>, Ts...) { return 3; }
+template <class T> int d(P<T>, T) { return 4; }
+template <class T> int e(const T&) { return 3; }
+template <class T> int e(T&) { return 4; }
+template <class R, class... As> int fp(R (*)(As...)) { return 3; }
+template <class R> int fp(R (*)(int)) { return 4; }
+template <class... Ts> int g(P<Ts...>*) { return 3; }
+template <class T> int g(P<T, T>*) { return 4; }
+int f1(int) { return 0; }
+int f2(int, char) { return 0; }
+
+int main() {
+    // 1. #1652
+    P<int, char> two;
+    if (unnamed(two) != 1) return 50;
+    // 2. #2813
+    int x = 0;
+    long long y = 0;
+    if (nptr(&x, &y) != 2) return 51;
+    S<int> sa{40};
+    S<long long> sb{2};
+    if (sum(sa, sb) != 42) return 52;
+    // 3. #1634
+    int i = 0;
+    const int ci = 0;
+    if (a(1) != 3 || a(&i) != 4) return 53;
+    if (b(1) != 4 || b(1, 2) != 3) return 54;
+    if (c(1, 2) != 4 || c(1) != 3) return 55;
+    if (d(P<int>{}, 1) != 4 || d(P<int, char>{}, 1, 'a') != 3) return 56;
+    if (e(i) != 4 || e(1) != 3 || e(ci) != 3) return 57;
+    if (fp(f1) != 4) return 58;
+    if (fp(f2) != 3) return 59;
+    P<int, int> q;
+    if (g(&q) != 4) return 60;
+    if (g(&two) != 3) return 61;
+    return 42;
+}

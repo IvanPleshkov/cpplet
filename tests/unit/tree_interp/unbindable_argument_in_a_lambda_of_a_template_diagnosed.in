@@ -1,0 +1,14 @@
+// #2922: the body of a lambda in a function template is checked like any other: `A&` does not bind to a `B`.
+struct A { int a = 7; };
+struct B { int b = 9; };
+struct S { int h(A& x) { return x.a; } };
+int h(A& x) { return x.a; }
+template <class U> int free_function() {
+    auto l = [] { B bb; return h(bb); };
+    return l();
+}
+template <class U> int member() {
+    auto l = [] { S s; B bb; return s.h(bb); };
+    return l();
+}
+int main() { return free_function<int>() + member<int>(); }
