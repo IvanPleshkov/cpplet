@@ -1,0 +1,24 @@
+// #1114: the names of a base that is an instance: its injected-class-name after the class
+// (`A<int>::A`), and a member template of a class.
+template <class T> struct A { T v; A(T x) : v(x) {} };
+struct Outer { template <class T> struct In { T v; In(T x) : v(x) {} }; };
+namespace ns { template <class T> struct N { T v; N(T x) : v(x) {} }; }
+struct A1 : A<int> { A1() : A<int>::A(12) {} };
+struct A2 : A<int>, A<char> { A2() : A<char>::A('c'), A<int>::A(13) {} };
+struct O1 : Outer::In<int> { O1() : In(1) {} };
+struct O2 : Outer::In<int> { O2() : Outer::In<int>(2) {} };
+struct O3 : Outer::In<int> { O3() : Outer::In<int>::In(3) {} };
+struct N1 : ns::N<int> { N1() : ns::N<int>::N(4) {} };
+struct N2 : ns::N<int> { N2() : ns::N<int>(5) {} };
+struct N3 : ns::N<int> { N3() : N(6) {} };
+template <class T> struct D1 : A<T> { D1() : A<T>::A(7) {} };
+template <class T> struct D2 : Outer::In<T> { D2() : Outer::In<T>(8) {} };
+int main() {
+    if (A1().v != 12) return 50;
+    A2 a;
+    if (a.A<int>::v != 13 || a.A<char>::v != 'c') return 51;
+    if (O1().v != 1 || O2().v != 2 || O3().v != 3) return 52;
+    if (N1().v != 4 || N2().v != 5 || N3().v != 6) return 53;
+    if (D1<int>().v != 7 || D2<int>().v != 8) return 54;
+    return 42;
+}

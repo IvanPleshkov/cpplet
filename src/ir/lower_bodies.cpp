@@ -876,6 +876,31 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         });
         return hits == 1 ? hit : nullptr;
     };
+    // The one base subobject that is an instance of a class template with the
+    // name `nm`. The instance `Class` is named with its arguments and, since
+    // #1347, the namespace or class of the primary (`ns::TB2<int>`), so the
+    // template-name COMPONENT is compared. Two bases with one such name from two
+    // namespaces stay unmatched rather than resolved by luck.
+    auto direct_base_by_template_leaf = [&](std::string_view nm) -> Class* {
+        if (nm.empty() || nm.find('<') != std::string_view::npos) return nullptr;
+        auto template_leaf = [](std::string_view s) {
+            const std::size_t lt = s.find('<');
+            if (lt == std::string_view::npos) return std::string_view{};
+            std::string_view head = s.substr(0, lt);
+            const std::size_t cc = head.rfind("::");
+            return cc == std::string_view::npos ? head : head.substr(cc + 2);
+        };
+        Class* hit = nullptr;
+        bool several = false;
+        any_base([&](Class* b) {
+            if (b != hit && template_leaf(b->name) == nm) {
+                several = hit != nullptr;
+                hit = b;
+            }
+            return several;
+        });
+        return several ? nullptr : hit;
+    };
     // #547 — a mem-initializer whose target is a class-template
     // specialization base is spelled as a TemplateId (`A<int>(a)`,
     // the only legal spelling), while an instantiated base `Class`
@@ -923,45 +948,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             }
             // #1112 — the INJECTED-CLASS-NAME of a class-template base
             // ([temp.local]/1): inside `struct F : TB<int>`, `TB(5, 6)`
-            // names the base `TB<int>`. The instance `Class` is named
-            // with its arguments, so the bare text never matched and
-            // the mem-initializer was DROPPED — the base ran
-            // zero-filled on a valid program. Accept the head match
-            // only when exactly ONE base subobject carries that head,
-            // the same rule the TemplateId path applies below.
-            if (name_n.text.find('<') == std::string_view::npos) {
-                const Class* hit = nullptr;
-                int hits = 0;
-                // (a virtual base is listed under BOTH `bases` and
-                // `virtual_subobjects`; count each class once.)
-                // #1347 — an instance's name now carries the primary's
-                // declaring NAMESPACE (`ns::TB2<int>`), so the prefix
-                // test this used to run (`name` starts with the written
-                // text and then `<`) no longer sees the injected class
-                // name of a namespaced base. Compare the base's own
-                // template-name COMPONENT instead: `ns::TB2<int>` ->
-                // `TB2`. `hits == 1` still does the disambiguating, so
-                // two same-leaf bases from two namespaces stay
-                // unmatched rather than resolved by luck.
-                auto template_leaf = [](std::string_view s) {
-                    const std::size_t lt = s.find('<');
-                    if (lt == std::string_view::npos) return std::string_view{};
-                    std::string_view head = s.substr(0, lt);
-                    const std::size_t cc = head.rfind("::");
-                    return cc == std::string_view::npos
-                               ? head : head.substr(cc + 2);
-                };
-                auto consider = [&](Class* b) {
-                    if (!b || b == hit) return;
-                    if (template_leaf(b->name) == name_n.text) {
-                        ++hits;
-                        hit = b;
-                    }
-                };
-                for (Class* b : cls->bases) consider(b);
-                for (Class* vb : cls->virtual_subobjects) consider(vb);
-                if (hits == 1) return hit->name;
-            }
+            // names the base `TB<int>`.
+            if (Class* b = direct_base_by_template_leaf(name_n.text)) return b->name;
             return name_n.text;
         }
         // #1112 — a QUALIFIED base name (`ns::B(3, 4)`, `ns::TB<int>(…)`):
@@ -971,13 +959,23 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // last component's text (a NameRef or a TemplateId).
         if (name_n.kind == NodeKind::QualifiedName
             && !name_n.children.empty() && name_n.children.back()) {
-            TypePtr bt = lower_type(name_n);
+            // In `A<int>::A(12)` (#1114) the last component is the injected-class-name
+            // of the class before it, which is the base.
+            const auto& parts = name_n.children;
+            const Node* before = parts.size() > 1 ? parts[parts.size() - 2].get() : nullptr;
+            const bool injected = before && before->kind == NodeKind::TemplateId
+                && parts.back()->kind == NodeKind::NameRef && !before->children.empty() && before->children[0]
+                && canonical::template_id_head_leaf(*before->children[0]).text == parts.back()->text;
+            TypePtr bt = lower_type(injected && parts.size() == 2 ? *before : name_n);
             if (bt && bt->kind == TypeKind::Struct && bt->class_def
                 && names_direct_base(bt->class_def->name)) {
                 return bt->class_def->name;
             }
-            const Node& last = *name_n.children.back();
-            if (last.kind == NodeKind::NameRef) return last.text;
+            const Node& last = *parts.back();
+            if (last.kind == NodeKind::NameRef) {
+                if (Class* b = direct_base_by_template_leaf(last.text)) return b->name;
+                return last.text;
+            }
             if (last.kind == NodeKind::TemplateId) {
                 buf.clear();
                 if (canonicalize_template_id(last, buf)) return buf;
@@ -986,7 +984,12 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         }
         if (name_n.kind != NodeKind::TemplateId) return {};
         buf.clear();
-        if (canonicalize_template_id(name_n, buf)) return buf;
+        const bool spelled = canonicalize_template_id(name_n, buf);
+        if (Class* b = spelled ? direct_base_by_name(buf) : nullptr) return b->name;
+        // `Outer::In<int>(2)` (#1114): the class says how it is named.
+        if (TypePtr bt = lower_type(name_n); bt && bt->kind == TypeKind::Struct && bt->class_def
+            && names_direct_base(bt->class_def->name)) return bt->class_def->name;
+        if (spelled) return buf;
         if (!name_n.children.empty() && name_n.children[0]
             && name_n.children[0]->kind == NodeKind::NameRef) {
             return name_n.children[0]->text;
