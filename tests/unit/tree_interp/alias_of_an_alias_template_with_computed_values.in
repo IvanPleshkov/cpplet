@@ -1,0 +1,32 @@
+// `using Speed = Div<Length, Time>;` is `Dim<1, -1>`: the values are computed in the alias template.
+template <int L, int T> struct Dim { static constexpr int length = L, time = T; };
+template <class A, class B> using Div = Dim<A::length - B::length, A::time - B::time>;
+template <class A, class B> using Mul = Dim<A::length + B::length, A::time + B::time>;
+template <class A, class B> inline constexpr bool same = __is_same(A, B);
+template <class D> struct Quantity { using dim = D; double v; };
+template <class D, class E> constexpr auto operator/(const Quantity<D>& a, const Quantity<E>& b) {
+    return Quantity<Div<D, E>>{a.v / b.v};
+}
+using Length = Dim<1, 0>;
+using Time = Dim<0, 1>;
+using Speed = Div<Dim<1, 0>, Dim<0, 1>>;
+template <class T> int kind() {
+    if constexpr (same<T, Speed>) return 1;
+    else return 3;
+}
+int main() {
+    static_assert(same<Dim<1, -1>, Speed>);
+    static_assert(same<Speed, Dim<1, -1>>);
+    static_assert(!same<Speed, Dim<1, 1>>);
+    constexpr Quantity<Length> d{90};
+    constexpr Quantity<Time> t{2};
+    constexpr auto v = d / t;
+    static_assert(same<decltype(v)::dim, Speed>);
+    if (v.v != 45) return 50;
+    using Local = Mul<Time, Time>;
+    if (!same<Local, Dim<0, 2>>) return 51;
+    if (kind<Dim<1, -1>>() != 1) return 52;
+    if (kind<Dim<2, -3>>() != 3) return 53;
+    if (kind<Local>() != 3) return 54;
+    return 42;
+}

@@ -1,4 +1,5 @@
 #include "semantics/requirement_parameters.h"
+#include "semantics/adl.h"
 #include "semantics/intrinsics.h"
 
 #include "semantics/ast_helpers.h"
@@ -5382,9 +5383,17 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // ([temp.type]/1: `K<n>` is `K<3>`); the pass that folds arguments
         // runs after this one.
         if (!names_template_id(*lhs) && !names_template_id(*rhs)) return make_bool_lit(false, call);
-        NodePtr lv = deep_copy(lhs_n), rv = deep_copy(rhs_n);
+        // `using Speed = Div<Length, Time>;` is `Dim<Length::n - Time::n>` before it is `Dim<-2>`.
+        NodePtr lv = complete_defaulted_template_args(*l, st.target_info());
+        NodePtr rv = complete_defaulted_template_args(*r, st.target_info());
+        if (!lv) lv = std::move(l);
+        if (!rv) rv = std::move(r);
         semantics::fold_template_arg_constants(*lv, st);
         semantics::fold_template_arg_constants(*rv, st);
+        // The values are not asked for before the classes are made: a later pass answers.
+        const InstanceRegistry* const made = st.instance_registry();
+        const auto has_no_value = [&](const Node& t) { return names_alias_with_arguments(t) || names_unfolded_argument(t, st, 0); };
+        if ((!made || !made->root_ast()) && (has_no_value(*lv) || has_no_value(*rv))) return nullptr;
         return make_bool_lit(types_equal_with_identity(*lv, *rv, st.target_info())
                                  || same_canonical_type(*lv, *rv, st.target_info()), call);
     }
