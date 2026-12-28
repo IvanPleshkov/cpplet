@@ -1177,7 +1177,7 @@ bool names_type_not_known_yet(const SubstitutionMap& mapping, const Substitution
                               const Scope* scope) {
     const auto awaits = [&](const Node* arg) {
         return arg && ((type_awaits_arguments(*arg, st, scope) && has_untyped_decltype(*arg, st, scope))
-                       || names_member_of_class_to_be_made(*arg, st, scope)); };
+                       || (names_member_of_class_to_be_made(*arg, st, scope) && !type_provably_ill_formed(*arg, st, scope))); };
     return std::any_of(mapping.begin(), mapping.end(), [&](const auto& m) { return awaits(m.second); })
         || std::any_of(packs.begin(), packs.end(), [&](const auto& p) {
                return std::any_of(p.second.begin(), p.second.end(), awaits); });

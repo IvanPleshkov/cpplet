@@ -1,0 +1,33 @@
+// `same<typename tr<I>::prim, tr<I>>` for a `tr<int*>` without `prim` is not
+// satisfied ([temp.constr.atomic]/3). While `tr<int*>` was still to be made the
+// answer was open, and the default argument `typename w<I>::type` was taken from
+// the specialization that must not be chosen: `c<int*>` was `c<int*, int*>`.
+// `std::__iter_concept` is written so. g++ and clang++ return 42.
+template<class T, class U> concept same = __is_same(T, U);
+template<class T> struct tr { using prim = tr; using cat = char; };
+template<class T> struct tr<T*> { using cat = int; };
+template<class I> struct w { using type = tr<I>; };
+template<class I> requires same<typename tr<I>::prim, tr<I>> struct w<I> { using type = I; };
+template<class I, class T = typename w<I>::type> struct c { T* p; using type = int; };
+template<class I> struct c<I, I> { using type = char; };
+template<class R> constexpr bool is_int = __is_same(typename c<R>::type, int);
+
+// The other way that it is false: `prim` is another type.
+template<class T> struct tr2 { using prim = tr2; };
+template<class T> struct tr2<T*> { using prim = int; };
+template<class I> struct w2 { using type = tr2<I>; };
+template<class I> requires same<typename tr2<I>::prim, tr2<I>> struct w2<I> { using type = I; };
+template<class I, class T = typename w2<I>::type> struct c2 { T* p; };
+int main() {
+    if (!__is_same(typename c<int*>::type, int)) return 50;
+    if (!is_int<int*>) return 51;
+    c<int*> x;
+    if (!__is_same(decltype(x.p), tr<int*>*)) return 52;
+    if (!__is_same(typename c<int>::type, char)) return 53;
+    if (is_int<long>) return 54;
+    c2<int*> y;
+    if (!__is_same(decltype(y.p), tr2<int*>*)) return 55;
+    c2<int> z;
+    if (!__is_same(decltype(z.p), int*)) return 56;
+    return 42;
+}
