@@ -370,7 +370,31 @@ constexpr const char* kLibraryBuiltinSupport =
      " while (__n < __w && (__x & __top) == 0) { __x = __x << 1; ++__n; }"     \
      " return __n - 1; }\n"}
 
+// `__builtin_nan(p)` where `p` is no literal: the `nan` of the C library, whose payload is
+// `strtoull(p, 0)` when all of `p` is that number ([std/cmath] `nan_payload`), else 0. `BITS` are
+// the low bits of a quiet NaN of the type, `MASK` those of the payload.
+#define CPPLET_NAN(SUF, FT, BITS, MASK)                                       \
+    {"__builtin_nan" SUF,                                                      \
+     "inline " FT " __builtin_nan" SUF "(const char* __s) {"                   \
+     " unsigned __b = 10; if (*__s == '0') { __b = 8; ++__s;"                  \
+     " if (*__s == 'x' || *__s == 'X') { __b = 16; ++__s; } }"                 \
+     " unsigned long long __v = 0; bool __sat = false;"                        \
+     " for (; *__s; ++__s) { const char __c = *__s; unsigned __d = 99;"        \
+     " if (__c >= '0' && __c <= '9') __d = __c - '0';"                         \
+     " else if (__c >= 'a' && __c <= 'f') __d = __c - 'a' + 10;"               \
+     " else if (__c >= 'A' && __c <= 'F') __d = __c - 'A' + 10;"               \
+     " if (__d >= __b) { __v = 0; break; }"                                    \
+     " __sat = __sat || __v > (~0ull - __d) / __b; __v = __v * __b + __d; }"   \
+     " if (__sat && !*__s) __v = ~0ull;"                                       \
+     " " FT " __r = __builtin_nan" SUF "(\"\"); " BITS " __u;"                 \
+     " __cpplet_memcpy(&__u, &__r, sizeof __u); __u |= __v & " MASK ";"        \
+     " __cpplet_memcpy(&__r, &__u, sizeof __u); return __r; }\n"}
+
 constexpr LibraryBuiltin kLibraryBuiltins[] = {
+    CPPLET_NAN("", "double", "unsigned long long", "0x7ffffffffffffull"),
+    CPPLET_NAN("f", "float", "unsigned int", "0x3fffffu"),
+    CPPLET_NAN("l", "long double", "unsigned long long",
+               "(__LDBL_MANT_DIG__ == 64 ? 0x3fffffffffffffffull : ~0ull)"),
     CPPLET_BITSCAN("", "unsigned int", "int"),
     CPPLET_BITSCAN("l", "unsigned long", "long"),
     CPPLET_BITSCAN("ll", "unsigned long long", "long long"),
@@ -493,6 +517,9 @@ std::string library_builtin_prelude(const std::vector<Token>& tokens) {
         }
         const auto* id = std::get_if<std::string_view>(&t.payload);
         if (!id || id->size() < 10 || id->substr(0, 10) != "__builtin_") continue;
+        // `__builtin_nan("5")` is a constant (intrinsics.cpp), in `<limits>` and `<cmath>` as well.
+        if (id->substr(10, 3) == "nan" && k + 2 < tokens.size() && tokens[k + 2].kind == TokenKind::StringLiteral)
+            continue;
         for (std::size_t i = 0; i < kCount; ++i) {
             if (*id == kLibraryBuiltins[i].name) { named[i] = true; any = true; }
         }
@@ -506,6 +533,7 @@ std::string library_builtin_prelude(const std::vector<Token>& tokens) {
     return src;
 }
 
+#undef CPPLET_NAN
 #undef CPPLET_BITSCAN
 #undef CPPLET_BITSCAN_CTZ_CLZ
 #undef CPPLET_BITSCAN_WIDTH

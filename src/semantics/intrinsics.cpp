@@ -4250,9 +4250,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             n->float_value = std::numeric_limits<double>::infinity();
             return n;
         }
-        // GCC folds only a string LITERAL argument (any other reaches the
-        // C library at run time, #2574's report); its bytes are the payload.
+        // GCC folds only a string LITERAL argument; its bytes are the payload. Any other
+        // reaches the function of that name (compiler.cpp, `CPPLET_NAN`) at run time.
         std::string_view payload;
+        if (args.children.size() == 1 && args.children[0] && args.children[0]->kind != NodeKind::StringLit
+            && (name == "__builtin_nan" || name == "__builtin_nanf" || name == "__builtin_nanl")) return nullptr;
         if (args.children.size() == 1 && args.children[0]
             && args.children[0]->kind == NodeKind::StringLit) {
             payload = args.children[0]->text;

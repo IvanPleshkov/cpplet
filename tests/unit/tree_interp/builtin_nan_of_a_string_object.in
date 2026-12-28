@@ -1,0 +1,24 @@
+// #2704 — `__builtin_nan(p)` with a string that is no literal: the payload is read at run time.
+#include <cmath>
+#include <cstring>
+unsigned long long bits(double d) { unsigned long long u; std::memcpy(&u, &d, 8); return u; }
+unsigned bits(float f) { unsigned u; std::memcpy(&u, &f, 4); return u; }
+constexpr double d5 = __builtin_nan("5");
+int main() {
+    const char* p = "5";
+    const double a = __builtin_nan(p);
+    if (a == a) return 50;
+    if (bits(a) != bits(d5)) return 51;
+    if ((bits(a) & 0xfffffffffffffULL) != 0x8000000000005ULL) return 52;
+    const char* hex = "0x2a";
+    if (bits(__builtin_nan(hex)) != bits(__builtin_nan("0x2a"))) return 53;
+    char octal[] = {'0', '1', '7', '\0'};
+    if (bits(__builtin_nan(octal)) != bits(__builtin_nan("017"))) return 54;
+    if (bits(__builtin_nanf(p)) != bits(__builtin_nanf("5"))) return 55;
+    const long double l = __builtin_nanl(p);
+    if (l == l) return 56;
+    const char* none = "";
+    if (bits(__builtin_nan(none)) != bits(__builtin_nan(""))) return 57;
+    if (!std::isnan(std::nan(p))) return 58;
+    return 42;
+}
