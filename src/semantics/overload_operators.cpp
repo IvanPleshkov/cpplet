@@ -339,9 +339,12 @@ static std::vector<const Declaration*> explicit_object_operators(const Node& obj
     named.text = name;
     const ClassMembers members = class_member_lookup(*cls, named, st);
     std::vector<const Declaration*> out;
-    if (members.found)
-        for (const Declaration* d : *members.found)
-            if (d && takes_an_explicit_object(*d, st)) out.push_back(d);
+    // In an instance `using B<T>::operator++` names the function of the base's instance.
+    std::vector<Declaration*> own;
+    if (const Scope* const body = members.found && members.holder ? class_scope_of(*members.holder) : nullptr)
+        class_own_member_set(body, name, own);
+    for (const Declaration* d : own)
+        if (d && takes_an_explicit_object(*d, st)) out.push_back(d);
     return out;
 }
 

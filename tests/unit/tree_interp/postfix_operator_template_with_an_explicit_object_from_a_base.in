@@ -1,0 +1,96 @@
+// #3436: x++ takes operator++(this Self&, int) of a base, through a using-declaration too,
+// and not the prefix one of the class itself.
+
+// 50: operator--, Self&
+namespace a {
+struct P { template <typename Self> auto operator--(this Self& self, int) { auto old = self; --self; return old; } };
+struct D : P { using P::operator--; int n = 0; D& operator--() { n += 2; return *this; } };
+int run() { D d; const D e = d--; if (e.n != 0) return 50; if (d.n != 2) return 51; --d; if (d.n != 4) return 52; const D f = d.operator--(0); return f.n == 4 && d.n == 6 ? 42 : 53; }
+}
+
+// 51: Self by value, and in a template
+namespace b {
+struct P { template <typename Self> auto operator++(this Self self, int) { ++self; return self; } };
+struct D : P { using P::operator++; int n = 0; D& operator++() { n += 2; return *this; } };
+template <class T> int up(T& t) { auto o = t++; return o.n; }
+int run() { D d; if ((d++).n != 2) return 50; if (d.n != 0) return 51; return up(d) == 2 ? 42 : 52; }
+}
+
+// 52: a base that depends
+namespace c {
+template <class T> struct P { template <typename Self> Self operator++(this Self& self, int) { Self old = self; ++self; return old; } };
+template <class T> struct D : P<T> { using P<T>::operator++; T n = 0; D& operator++() { n += 2; return *this; } };
+int run() { D<int> d; D<long> l; D<int> e = d++; if (e.n != 0 || d.n != 2) return 50; if ((l++).n != 0) return 51; for (int i = 0; i < 3; i++) d++; return d.n == 8 && l.n == 2 ? 42 : 52; }
+}
+
+// 53: no template: the class, a base, a free function
+namespace d {
+struct A { int n = 0; A& operator++() { n += 1; return *this; } int operator++(int) { n += 10; return 7; } int operator++(int) const { return 9; } };
+struct B : A { }; struct C { int n = 0; }; C& operator++(C& c) { c.n += 1; return c; } int operator++(C& c, int) { c.n += 10; return 8; }
+int run() { A a; if (a++ != 7 || a.n != 10) return 50; ++a; if (a.n != 11) return 51; const A k; if (k++ != 9) return 52; B b; if (b++ != 7) return 53; if ((++b).n != 11) return 54; C c; if (c++ != 8) return 55; if ((++c).n != 11) return 56; return 42; }
+}
+
+// 54: explicit objects that are no templates
+namespace e {
+struct S { int n = 0; S& operator++(this S& s) { s.n += 1; return s; } int operator++(this S& s, int) { s.n += 10; return 5; } int operator++(this const S& s, int) { return 6; } };
+struct T { int n = 0; template <class Self> int operator++(this Self&& s, int) { return sizeof(s); } T& operator++() { n = 3; return *this; } };
+int run() { S s; if (s++ != 5 || s.n != 10) return 50; ++s; if (s.n != 11) return 51; const S k; if (k++ != 6) return 52; T t; if (t++ != sizeof(T)) return 53; ++t; return t.n == 3 ? 42 : 54; }
+}
+
+// 55: Self is the class of the object
+namespace f {
+struct P { template <typename Self> auto operator++(this Self& self, int) { auto old = self; ++self; return old; } int k = 1; };
+struct D : P { int n = 0; using P::operator++; D& operator++() { n += 2; return *this; } }; struct E : D { int z = 5; };
+struct H { D d; D operator*() { return d++; } };
+int run() { E x; auto o = x++; if (sizeof(o) != sizeof(E)) return 50; if (o.n != 0 || x.n != 2 || o.z != 5) return 51; H h; if ((*h).n != 0) return 52; return h.d.n == 2 ? 42 : 53; }
+}
+
+// 56: ordinary members of a dependent base
+namespace a2 {
+template <class T> struct P { T k = 0; int operator++(int) { k += 10; return 7; } int operator+(int) { return 8; } };
+template <class T> struct D : P<T> { using P<T>::operator++; using P<T>::operator+; T n = 0; D& operator++() { n += 2; return *this; } int operator+(long*) { return 1; } };
+int run() { D<int> d; if (d++ != 7) return 50; if (d.k != 10) return 51; if (d + 1 != 8) return 52; ++d; return d.n == 2 ? 42 : 53; }
+}
+
+// 57: member templates of a dependent base
+namespace b2 {
+template <class T> struct P { template <class U> int operator+(U) { return 8; } template <class U> int operator++(U) { return 9; } };
+template <class T> struct D : P<T> { using P<T>::operator++; using P<T>::operator+; T n = 0; D& operator++() { n += 2; return *this; } int operator+(long*) { return 1; } };
+int run() { D<int> d; if (d + 1 != 8) return 50; if (d++ != 9) return 51; ++d; return d.n == 2 ? 42 : 53; }
+}
+
+// 58: binary operators of a dependent base
+namespace c2 {
+template <class T> struct P { template <class S> int operator+(this S& s, int) { return 8; } int operator-(this P& s, int) { return 9; } };
+template <class T> struct D : P<T> { using P<T>::operator-; using P<T>::operator+; T n = 0; int operator+(long*) { return 1; }  int operator-(long*) { return 1; } };
+int run() { D<int> d; if (d + 1 != 8) return 50; if (d - 1 != 9) return 51; return 42; }
+}
+
+// 59: no using-declaration
+namespace d2 {
+template <class T> struct P { template <class S> int operator+(this S& s, int) { return sizeof(S); } template <class S> int operator++(this S& s, int) { return sizeof(S); } };
+template <class T> struct D : P<T> { T n[5] = {}; };
+int run() { D<int> d; if (d + 1 != 20) return 50; if (d++ != 20) return 51; return 42; }
+}
+
+// 60: beside a function of the same shape
+namespace e2 {
+template <class T> struct P { template <class S> int f(this S& s, int) { return sizeof(S); } template <class S> int operator++(this S& s, int) { return sizeof(S); } };
+template <class T> struct D : P<T> { using P<T>::f; using P<T>::operator++; T n[5] = {}; void f(); void operator++(); };
+int run() { D<int> d; if (d.f(1) != 20) return 50; if (d.operator++(0) != 20) return 51; return d++ == 20 ? 42 : 52; }
+}
+
+int main() {
+    if (a::run() != 42) return 50;
+    if (b::run() != 42) return 51;
+    if (c::run() != 42) return 52;
+    if (d::run() != 42) return 53;
+    if (e::run() != 42) return 54;
+    if (f::run() != 42) return 55;
+    if (a2::run() != 42) return 56;
+    if (b2::run() != 42) return 57;
+    if (c2::run() != 42) return 58;
+    if (d2::run() != 42) return 59;
+    if (e2::run() != 42) return 60;
+    return 42;
+}
