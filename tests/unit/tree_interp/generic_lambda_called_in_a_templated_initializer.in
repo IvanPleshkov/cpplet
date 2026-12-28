@@ -1,0 +1,37 @@
+// #2039 — `static constexpr int v = [](auto a) { return T(a); }(21);` in a class template, and in a variable
+// template: the body of the generic lambda names the template's parameter.
+template <int N> struct I { static constexpr int v = N; };
+template <class T> struct R {
+    static constexpr int value = [](auto a) { T b = T(a); return int(b) + a; }(21);
+    static constexpr int z = [](auto a) { return int(sizeof(T)) + a; }(38);
+    static constexpr auto f = [](auto a) { T b = T(a); return int(b) + a; };
+    static constexpr int two = [](auto a, auto... r) { return int(sizeof(T)) + a + (0 + ... + r); }(1, 2, 3);
+    static inline int in = [](auto a) { return T(a) + 1; }(41);
+    static constexpr int t = []<class U>(U u) { return int(sizeof(T) + sizeof(U)) + u; }(1);
+    static constexpr int me = [](auto a) { return a + z; }(1);
+    static constexpr int s = 1 + [](auto a) -> int { return T(a); }(2) * 3;
+};
+template <class T> inline constexpr int value = [](auto a) { T b = T(a); return int(b) + a; }(21);
+template <class T> constexpr auto fv = [](auto a) { T b = T(a); return int(b) + a; };
+template <class T, class U> constexpr int pv = [](auto a) { return int(sizeof(T) * 10 + sizeof(U)) + a; }(0);
+template <class T> constexpr int pv<T, char> = [](auto a) { return int(sizeof(T)) + a; }(100);
+template <class T> struct Rc { static constexpr int k = [](const auto& a) { return int(a.v) + int(sizeof(T)); }(I<5>{}); };
+
+int main() {
+    // 1. static data members
+    static_assert(R<int>::value == 42 && R<char>::value == 42);
+    static_assert(I<R<int>::z>::v == 42 && I<R<char>::z>::v == 39);
+    static_assert(R<int>::f(21) == 42 && R<char>::f(256) == 256);
+    static_assert(R<int>::two == 10 && R<char>::two == 7);
+    if (R<int>::in != 42) return 50;
+    static_assert(R<int>::t == 9 && R<char>::t == 6);
+    static_assert(R<int>::me == 43 && R<char>::me == 40);
+    static_assert(R<bool>::s == 4 && R<int>::s == 7);
+    // 2. variable templates, a partial specialization
+    static_assert(value<int> == 42 && value<char> == 42);
+    static_assert(fv<char>(256) == 256 && fv<int>(21) == 42);
+    static_assert(pv<int, short> == 42 && pv<int, char> == 104);
+    static_assert(Rc<int>::k == 9 && Rc<char>::k == 6);
+    if (R<int>::value + R<char>::z != 81) return 51;
+    return 42;
+}

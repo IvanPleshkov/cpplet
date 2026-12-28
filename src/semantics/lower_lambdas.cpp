@@ -1267,11 +1267,12 @@ private:
             return;
         case NodeKind::TemplateDecl: {
             if (params) return;   // a member defined out of its class
-            const Node* own = nullptr;
+            Node* own = nullptr;
             for (auto& c : d.children) {
                 if (c && c->kind == NodeKind::TemplateParamList) own = c.get();
             }
             if (!own) return;
+            closure_types(d, *own, path, made);
             for (auto& c : d.children) {
                 if (c && c.get() != own) {
                     declaration(*c, path, in_class,
@@ -1315,6 +1316,72 @@ private:
         }
     }
 
+    // `template <class T, class C = decltype([](T a, T b) { … })>`, `template <class T> using L = decltype([](T a) { … });`:
+    // the closure is of another type for each T, and nobody gives the copy of the lambda in a type a closure
+    // of its own. A class template over the parameters before it stands beside the declaration.
+    void closure_types(Node& d, Node& own, const std::string& path, std::vector<NodePtr>& made) {
+        for (std::size_t k = 0; k < own.children.size(); ++k) {
+            if (!own.children[k] || own.children[k]->kind != NodeKind::TemplateTypeParam) continue;
+            for (std::size_t i = 1; i < own.children[k]->children.size(); ++i)
+                if (own.children[k]->children[i])
+                    closure_type(own.children[k]->children[i], own, k, declared_name(*own.children[k]), path, made);
+        }
+        for (auto& c : d.children)
+            if (c && c->kind == NodeKind::UsingAliasDecl && c->children.size() >= 2 && c->children[1])
+                closure_type(c->children[1], own, own.children.size(), name_of(*c, 0), path, made);
+    }
+
+    void closure_type(NodePtr& type, const Node& own, std::size_t before, std::string_view name,
+                      const std::string& path, std::vector<NodePtr>& made) {
+        if (type->kind == NodeKind::LambdaExpr) return;
+        if (type->kind != NodeKind::DecltypeExpr || type->children.size() != 1 || !type->children[0]
+            || type->children[0]->kind != NodeKind::LambdaExpr) {
+            for (auto& c : type->children)
+                if (c) closure_type(c, own, before, name, path, made);
+            return;
+        }
+        Node& lam = *type->children[0];
+        if (!captures_nothing(lam)) return;
+        std::vector<std::string_view> names;
+        collect_name_refs(lam, names);
+        auto params = std::make_unique<Node>();
+        params->kind = NodeKind::TemplateParamList;
+        auto args = std::make_unique<Node>();
+        args->kind = NodeKind::TemplateArgList;
+        bool named = false;
+        for (std::size_t k = 0; k < before; ++k) {
+            const Node* const p = own.children[k].get();
+            const std::string_view pn = p ? declared_name(*p) : std::string_view{};
+            if (!p || (p->is_pack && k + 1 != before)) return;
+            if (pn.empty()) continue;
+            named = named || has_name(names, pn);
+            params->children.push_back(deep_copy(*p));
+            args->children.push_back(argument_for(*p, pn));
+        }
+        if (!named) return;
+        const std::string_view closure = st_.intern("__lambda_of_" + std::string(name) + "_" + std::to_string(counts_[path + "::" + std::string(name)]++));
+        NodePtr cls = build_closure_class(lam, closure, st_, {}, {}, /*opaque_scope=*/false);
+        if (!cls) return;
+        auto td = std::make_unique<Node>();
+        td->kind = NodeKind::TemplateDecl;
+        td->start_loc = lam.start_loc;
+        td->end_loc = lam.end_loc;
+        td->children.push_back(std::move(params));
+        td->children.push_back(std::move(cls));
+        made.push_back(std::move(td));
+        type = with_arguments(closure, lam, *args);
+    }
+
+    // The argument that hands the parameter `p` on: `T`, `Ts...`.
+    static NodePtr argument_for(const Node& p, std::string_view name) {
+        NodePtr arg = make_name_ref(name, p);
+        if (!p.is_pack) return arg;
+        auto expansion = std::make_unique<Node>();
+        expansion->kind = NodeKind::PackExpansion;
+        expansion->children.push_back(std::move(arg));
+        return expansion;
+    }
+
     void variable(Node& vd, const std::string& path, bool in_class,
                   const Node* params, std::vector<NodePtr>& made) {
         const std::string_view name = name_of(vd, 1);
@@ -1333,14 +1400,7 @@ private:
                 pack = p->is_pack;
                 if (pn.empty()) continue;
                 own->children.push_back(deep_copy(*p));
-                NodePtr arg = make_name_ref(pn, *p);
-                if (pack) {
-                    auto pe = std::make_unique<Node>();
-                    pe->kind = NodeKind::PackExpansion;
-                    pe->children.push_back(std::move(arg));
-                    arg = std::move(pe);
-                }
-                args->children.push_back(std::move(arg));
+                args->children.push_back(argument_for(*p, pn));
             }
         }
         // `constexpr auto f = [](T x) { … };` — the closure object: the
@@ -1412,7 +1472,12 @@ private:
                 Node* lam = const_cast<Node*>(
                     ast_helpers::peel_parens(n.children[0].get()));
                 if (lam && lam->kind == NodeKind::LambdaExpr) {
-                    if (!is_plain(*lam)) continue;
+                    if (!is_plain(*lam)) {
+                        // `[](auto a) { return T(a); }(21)`: the call of the closure that such a function returns.
+                        if (captures_nothing(*lam))
+                            n.children[0] = closure_from_function(*lam, path, name, in_class, own, args, made);
+                        continue;
+                    }
                     const LambdaParts parts = inspect_lambda(*lam);
                     const std::string_view fn = next_name(path, name);
                     made.push_back(declare(
@@ -1463,8 +1528,12 @@ private:
 
     static NodePtr callee(std::string_view fn, const Node& lam, const Node& own,
                           const Node& args) {
+        return own.children.empty() ? make_name_ref(fn, lam) : with_arguments(fn, lam, args);
+    }
+
+    // `name<args>`
+    static NodePtr with_arguments(std::string_view fn, const Node& lam, const Node& args) {
         NodePtr name = make_name_ref(fn, lam);
-        if (own.children.empty()) return name;
         auto tid = std::make_unique<Node>();
         tid->kind = NodeKind::TemplateId;
         tid->start_loc = lam.start_loc;

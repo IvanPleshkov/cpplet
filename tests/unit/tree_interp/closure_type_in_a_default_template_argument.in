@@ -1,0 +1,70 @@
+// `template <class T, class Less = decltype([](const T& a, const T& b) { … })>` and `template <class T>
+// using Less = decltype([](const T& a, const T& b) { … });`: the closure has another type for each T.
+template <class T, class Less = decltype([](const T& a, const T& b) { return a < b; })>
+T max_of(T a, T b, Less less = {}) { return less(a, b) ? b : a; }
+template <class T, class Less = decltype([](const T& a, const T& b) { return a < b; })>
+struct Best {
+    Less less;
+    T of(T a, T b) const { return less(a, b) ? b : a; }
+};
+template <class T, class Free = decltype([](T* p) { delete p; })>
+struct Own {
+    T* p;
+    Free free;
+    ~Own() { free(p); }
+};
+int dead = 0;
+struct X { ~X() { ++dead; } };
+
+template <class T, int N, class C = decltype([](T x) { return x * N; })> T times(T x) { return C{}(x); }
+template <class... Ts, class C = decltype([](Ts... t) { return (t + ... + 0); })>
+int total(Ts... t) { return C{}(t...); }
+template <class T, class Less = decltype([](T a, T b) { return a < b; }),
+          class Greater = decltype([](T a, T b) { return Less{}(b, a); })>
+int both(T a, T b) { return Less{}(a, b) * 10 + Greater{}(a, b); }
+template <class T, class C = decltype([](int k) { return k * (int)sizeof(T); })> int bytes(int k) { return C{}(k); }
+
+struct S {
+    template <class T, class Less = decltype([](const T& a, const T& b) { return a < b; })>
+    T max_of(T a, T b, Less less = Less()) const { return less(a, b) ? b : a; }
+};
+namespace n {
+template <class T> struct V { T t; };
+template <class T, class Get = decltype([](const V<T>& v) { return v.t; })>
+auto get(const V<T>& v, Get g = {}) { return g(v); }
+}
+template <template <class> class W, class T, class C = decltype([](W<T> w) { return w.t; })>
+auto unwrap(W<T> w) { return C{}(w); }
+
+template <class T> using Half = decltype([] { return T(7) / 2; });
+template <class T> using Bytes = decltype([](int k) { return k * (int)sizeof(T); });
+template <class T> using Square = decltype([](T a) {
+    auto g = [&](T b) { return a * b; };
+    return g(a);
+});
+template <class T> struct Holder {
+    Bytes<T> c;
+    int run(int k) { return c(k); }
+};
+template <class T, class F = decltype([](T a) -> T { return a; })> struct Fn { T (*p)(T) = F{}; };
+
+int main() {
+    if (max_of(3, 42) != 42 || max_of(2.5, 1.5) != 2.5) return 50;
+    if (max_of(1, 2, [](int a, int b) { return a > b; }) != 1) return 51;
+    if (Best<int>{}.of(3, 42) != 42 || Best<double>{}.of(2.5, 1.5) != 2.5) return 52;
+    { Own<X> a{new X}; Own<int> b{new int}; }
+    if (dead != 1) return 53;
+    if (times<int, 3>(4) != 12 || times<double, 2>(1.5) != 3) return 54;
+    if (total(1, 2L, 'a') != 100 || total() != 0) return 55;
+    if (both(1, 2) != 10 || both(2.5, 1.5) != 1) return 56;
+    if (bytes<char>(3) != 3 || bytes<int>(3) != 12) return 57;
+    if (S{}.max_of(3, 42) != 42 || S{}.max_of(2.5, 1.5) != 2.5) return 58;
+    if (n::get(n::V<int>{7}) != 7 || n::get(n::V<double>{1.5}) != 1.5) return 59;
+    if (unwrap(n::V<int>{4}) != 4) return 60;
+    if (Half<int>{}() != 3 || Half<double>{}() != 3.5) return 61;
+    if (Bytes<char>{}(3) != 3 || Bytes<int>{}(3) != 12) return 62;
+    if (Square<int>{}(6) != 36 || Square<double>{}(1.5) != 2.25) return 63;
+    if (Holder<char>{}.run(2) != 2 || Holder<int>{}.run(2) != 8) return 64;
+    if (Fn<int>{}.p(9) != 9) return 65;
+    return 42;
+}
