@@ -72,6 +72,9 @@ p4)     probe=$probes/p4_preprocessor.cpp
              src/lexer/source_character_mapper.cpp
              src/lexer/line_splicer.cpp
              src/lexer/preprocessing_token_lexer.cpp
+             src/lexer/literal_escape_resolver.cpp
+             src/lexer/named_character_table.cpp
+             src/lexer/named_character_table_data.cpp
              src/diagnostics/diagnostics.cpp
              src/target/target.cpp
              src/target/itanium_cxx_abi.cpp
@@ -345,6 +348,7 @@ execute) probe=$probes/execute_program.cpp
              src/semantics/constraint.cpp
              src/semantics/declaration.cpp
              src/semantics/deduce*.cpp
+             src/semantics/derive_comparison_ops.cpp
              src/semantics/fold_constants.cpp
              src/semantics/fold_variable_templates.cpp
              src/semantics/instantiate*.cpp
