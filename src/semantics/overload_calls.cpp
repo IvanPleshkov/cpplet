@@ -504,7 +504,8 @@ const Declaration* outer_class_instance_of_type(
 }
 
 // The members `f` that `View<int>::sen<true>::f` names, and `sen<true>::f` within `View<int>`: the class is filed
-// with the members of `View<int>`, where no path of names leads. Empty for any other callee.
+// with the members of `View<int>`, where no path of names leads. And those of `ptr<int>::f` with an alias template
+// `ptr` of the class around: a class template `ptr` outside has that name too. Empty for any other callee.
 static LookupResult members_of_member_template_instance(const Node& callee, SymbolTable& st, const Scope* scope,
                                                         const InstanceRegistry* registry) {
     LookupResult out;
@@ -520,7 +521,8 @@ static LookupResult members_of_member_template_instance(const Node& callee, Symb
     if (tree_has_dependent_name_ref(written)) return out;
     const Declaration* const cls = class_decl_for_type(written, st, scope, registry ? registry : st.instance_registry());
     if (!cls || cls->is_template || cls->is_dependent || !cls->owning_scope
-        || cls->owning_scope->kind != ScopeKind::Class) return out;
+        || (cls->owning_scope->kind != ScopeKind::Class
+            && !template_id_names_alias_template(*before->children.back()))) return out;
     const ClassMembers members = class_member_lookup(*cls, *name->children.back(), st);
     if (members.found && !members.unknown) out.candidates.assign(members.found->begin(), members.found->end());
     return out;

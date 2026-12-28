@@ -1,0 +1,28 @@
+// #1588: `ptr<int>` is the alias template of the class, `Box<int*>`, where a class template `ptr` is outside:
+// in the class, in a class template and named through both.
+template <class T> struct Box { static int& n() { static int c = 0; return c; } int v = 5; };
+template <class T> struct ptr { static int& n() { static int c = 0; return c; } int v = 6; };
+struct H {
+    template <class U> using ptr = Box<U*>;
+    ptr<int> m;
+    int f() { return ptr<int>::n(); }
+};
+template <class T> struct G {
+    template <class U> using ptr = Box<U*>;
+    ptr<T> m;
+    int f() { return ptr<T>::n(); }
+    int g() { ptr<T> x; return x.v; }
+    template <class W> int h() { return ptr<W>::n(); }
+};
+int main() {
+    Box<int*>::n() = 3;
+    ptr<int>::n() = 9;
+    H h;
+    if (H::ptr<int>::n() != 3 || h.f() != 3 || h.m.n() != 3) return 50;
+    G<int> g;
+    if (g.f() != 3 || g.m.n() != 3 || g.g() != 5) return 51;
+    if (g.h<int>() != 3 || g.h<char>() != 0) return 52;
+    if (G<char>::ptr<int>::n() != 3 || G<char>::ptr<int>{}.v != 5) return 53;
+    if (::ptr<int>::n() != 9 || ::ptr<int>{}.v != 6) return 54;
+    return 42;
+}
