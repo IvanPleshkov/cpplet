@@ -264,7 +264,58 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
         return SIZE_MAX;
     };
 
+    // The candidates that are no templates are ranked once, for `exact_function` and in the loop below.
+    struct PlainRank {
+        const Declaration* decl;
+        int rank;
+        std::vector<int> ranks;
+        bool undecided = false, ambiguous = false;
+    };
+    std::vector<PlainRank> plain_ranks;
+    const auto plain_rank = [&](const Declaration& d) -> const PlainRank& {
+        for (const PlainRank& known : plain_ranks)
+            if (known.decl == &d) return known;
+        PlainRank r{&d, 0, {}};
+        r.rank = rank_args_vec(d, args, st, scope, &r.ranks, &cached_arg_types, registry, &r.undecided, &r.ambiguous);
+        return plain_ranks.emplace_back(std::move(r));
+    };
+    // A function that is no template and takes every argument as it is: by value, where an array may become a
+    // pointer, or an lvalue by an lvalue reference and an rvalue by an rvalue reference with the cv of the argument.
+    // No conversion of a template is better, and of two equal ones the template loses ([over.match.best]/2.1, 2.4),
+    // so its deduction and its constraints need no answer.
+    const auto exact_function = [&]() -> bool {
+        if (explicit_template_args || n_args == 0
+            || std::none_of(functions.begin(), functions.end(), [](const Declaration* d) { return d->is_template; })
+            || std::any_of(args.begin(), args.end(), [](const Node* a) { return !a || a->kind == NodeKind::InitList; })
+            || std::any_of(cached_arg_types.begin(), cached_arg_types.end(), [](const NodePtr& t) { return !t; }))
+            return false;
+        return std::any_of(functions.begin(), functions.end(), [&](const Declaration* d) {
+            if (d->is_template || d->is_specialization || !d->ast_node || d->associated_constraints()
+                || ast_helpers::has_explicit_object_parameter(*d->ast_node) || decl_has_c_ellipsis(*d) || n_args < param_count_min(*d)
+                || n_args > param_count(*d) || pack_position(*d) != SIZE_MAX
+                || (object && object_param_rank(*d, *object) != kRankExact)) return false;
+            const PlainRank& r = plain_rank(*d);
+            if (r.rank != kRankExact || r.undecided || r.ambiguous) return false;
+            for (int i = 0; i < n_args; ++i) {
+                const Node& type = *cached_arg_types[i];
+                const Node* const param = param_type_at_node(*d->ast_node, i);
+                if (!param) return false;
+                const auto category = arg_category(*args[i], &type, st, scope);
+                const StandardSequence to = standard_sequence(*args[i], type, category, *param, st, scope, d->owning_scope);
+                if (to.state != StandardSequence::State::Viable || !to.identity) return false;
+                if (!to.reference) continue;
+                const bool lvalue = category == refbind::Category::LValue;
+                if (category == refbind::Category::Unknown || (to.reference == 1) != lvalue || to.binds_function
+                    || param->kind != NodeKind::ReferenceType || param->children.empty() || !param->children[0]
+                    || top_cv_quals(*param->children[0]) != top_cv_quals(type)) return false;
+            }
+            return true;
+        });
+    };
+    const bool no_template_wins = exact_function();
+
     for (const Declaration* d : functions) {
+        if (no_template_wins && d->is_template) continue;
         // A cached specialization is not an independent overload. Its
         // primary must deduce and validate this call, including used
         // default arguments; a previous f<int> cannot rescue f<double>
@@ -390,11 +441,11 @@ PickResult pick_best(const std::vector<const Declaration*>& all_functions,
             // Arguments the parameters refuse decide first: the clause of
             // another class's `friend void swap(Box&, Box&) requires
             // swappable<T>` may ask about the very call that is resolved.
-            std::vector<int> ranks;
-            bool rank_undecided = false, ambiguous_conversion = false;
+            const PlainRank& plain = plain_rank(*d);
+            std::vector<int> ranks = plain.ranks;
+            const bool rank_undecided = plain.undecided, ambiguous_conversion = plain.ambiguous;
             bool on_trust = false;
-            int r = rank_args_vec(*d, args, st, scope, &ranks,
-                                   &cached_arg_types, registry, &rank_undecided, &ambiguous_conversion);
+            int r = plain.rank;
             if (r == kRankIncompat && !rank_undecided
                 && (!probe || !d->associated_constraints()
                     || candidate_refused_by_proof(st, d, args, cached_arg_types,

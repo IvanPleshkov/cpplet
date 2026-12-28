@@ -1,0 +1,72 @@
+// [over.match.best]/2.1, 2.4: a function that takes every argument as it is wins over each template, which then
+// needs no deduction. Where a template takes one of them better, it wins as before.
+template <class T> struct Counted { static constexpr bool ok = sizeof(T) > 0; };
+template <class T> concept Ok = Counted<T>::ok;
+struct S { int v; };
+
+int value(int, const char*) { return 1; }
+template <class A, class B> requires Ok<A> int value(A, B) { return 2; }
+
+int constant(const S&) { return 1; }
+template <class T> requires Ok<T> int constant(T&) { return 2; }
+
+int right(const S&) { return 1; }
+template <class T> int right(T&&) { return 2; }
+
+int both(S&&) { return 1; }
+int both(S&) { return 3; }
+template <class T> int both(T&&) { return 2; }
+
+int pointer(const char*, unsigned long) { return 1; }
+template <class A, class B> int pointer(A, B) { return 2; }
+
+int call(void (*)()) { return 1; }
+template <class T> int call(T) { return 2; }
+void quiet() noexcept {}
+void loud() {}
+
+int list(int, int) { return 1; }
+template <class T> int list(T, int) { return 2; }
+
+struct M {
+    int at(int) const { return 1; }
+    template <class T> int at(T) { return 2; }
+    int on(int) { return 1; }
+    template <class T> int on(T) const { return 2; }
+    int put(unsigned long n, const char* s) { return n ? 1 : s != nullptr; }
+    template <class T> requires Ok<T> int put(unsigned long, const T&) { return 2; }
+};
+
+template <class T> int inside(const S& s, S& w, T t) {
+    const char* p = "x";
+    return constant(s) * 1000 + constant(w) * 100 + value(t, p) * 10 + right(s);
+}
+
+int main() {
+    const S c{1}; S m{2};
+    if (value(1, "a") != 1) return 50;
+    if (value(1L, "a") != 2) return 51;
+    if (value('a', "a") != 2) return 52;
+    if (constant(c) != 1) return 53;
+    if (constant(m) != 2) return 54;
+    if (constant(S{3}) != 1) return 55;
+    if (right(c) != 1) return 56;
+    if (right(m) != 2) return 57;
+    if (right(S{3}) != 2) return 58;
+    if (right(static_cast<const S&&>(c)) != 2) return 59;
+    if (both(m) != 3 || both(S{1}) != 1 || both(c) != 2) return 60;
+    char buffer[4] = "abc"; const char* text = buffer;
+    if (pointer(buffer, 1ul) != 2) return 61;
+    if (pointer(text, 1ul) != 1 || pointer("abc", 1ul) != 1) return 62;
+    if (pointer(text, 1) != 2) return 63;
+    if (call(loud) != 1) return 64;
+    if (call(quiet) != 2) return 65;
+    if (list(1, {2}) != 1) return 66;
+    const M cm{}; M mm;
+    if (cm.at(1) != 1 || mm.at(1) != 2) return 67;
+    if (mm.on(1) != 1 || cm.on(1) != 2) return 68;
+    if (mm.put(1ul, text) != 1 || mm.put(1, "a") != 1 || mm.put(1ul, m) != 2) return 69;
+    if (inside(c, m, 5) != 1211) return 70;
+    if (inside(c, m, 5L) != 1221) return 71;
+    return 42;
+}

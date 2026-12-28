@@ -899,33 +899,33 @@ public:
     }
     template<class It, class It2> requires (__is_position<It> && __is_position<It2>)
     constexpr basic_string& replace(It i1, It2 i2, const basic_string& s) {
-        return replace(i1 - _data, i2 - i1, s);
+        return replace(static_cast<size_type>(i1 - _data), static_cast<size_type>(i2 - i1), s);
     }
     template<class It, class It2> requires (__is_position<It> && __is_position<It2>)
     constexpr basic_string& replace(It i1, It2 i2, const CharT* s, size_type n) {
-        return replace(i1 - _data, i2 - i1, s, n);
+        return replace(static_cast<size_type>(i1 - _data), static_cast<size_type>(i2 - i1), s, n);
     }
     template<class It, class It2> requires (__is_position<It> && __is_position<It2>)
     constexpr basic_string& replace(It i1, It2 i2, const CharT* s) {
-        return replace(i1 - _data, i2 - i1, s);
+        return replace(static_cast<size_type>(i1 - _data), static_cast<size_type>(i2 - i1), s);
     }
     template<class It, class It2, class T>
         requires (__is_position<It> && __is_position<It2> && __string_view_like_v<T, CharT, Traits>)
     constexpr basic_string& replace(It i1, It2 i2, const T& t) {
         basic_string_view<CharT, Traits> sv = t;
-        return replace(i1 - _data, i2 - i1, sv.data(), sv.size());
+        return replace(static_cast<size_type>(i1 - _data), static_cast<size_type>(i2 - i1), sv.data(), sv.size());
     }
     template<class It, class It2> requires (__is_position<It> && __is_position<It2>)
     constexpr basic_string& replace(It i1, It2 i2, size_type n, CharT c) {
-        return replace(i1 - _data, i2 - i1, n, c);
+        return replace(static_cast<size_type>(i1 - _data), static_cast<size_type>(i2 - i1), n, c);
     }
     template<class It, class It2, class InputIt> requires (__is_position<It> && __is_position<It2> && !is_integral_v<InputIt>)
     constexpr basic_string& replace(It i1, It2 i2, InputIt first, InputIt last) {
-        return replace(i1 - _data, i2 - i1, basic_string(first, last, _alloc));
+        return replace(static_cast<size_type>(i1 - _data), static_cast<size_type>(i2 - i1), basic_string(first, last, _alloc));
     }
     template<class It, class It2> requires (__is_position<It> && __is_position<It2>)
     constexpr basic_string& replace(It i1, It2 i2, initializer_list<CharT> il) {
-        return replace(i1 - _data, i2 - i1, il.begin(), il.size());
+        return replace(static_cast<size_type>(i1 - _data), static_cast<size_type>(i2 - i1), il.begin(), il.size());
     }
 
     constexpr size_type copy(CharT* s, size_type n, size_type pos = 0) const {

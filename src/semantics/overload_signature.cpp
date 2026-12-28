@@ -2276,13 +2276,16 @@ int rank_template_candidate(const Declaration& cand,
     // round), and the round after the drain the constraint decides from
     // the instance. A caller that cannot wait (no `undecided`
     // out-parameter) keeps the old path.
-    if (undecided && constraint_requests_pending(cand.associated_constraints(),
+    // `C<T>` for the `T` of the template that the call stands in has no value: the call is resolved in an instance.
+    const bool dependent = cand.associated_constraints() && request_key_is_dependent(out_mapping, out_pack_mapping);
+    if (dependent && constraint_undecided) *constraint_undecided = true;
+    if (undecided && !dependent && constraint_requests_pending(cand.associated_constraints(),
                                                  out_mapping, named_packs,
                                                  st, scope)) {
         *undecided = true;
         return kRankIncompat;
     }
-    if (cand.associated_constraints()) {
+    if (cand.associated_constraints() && !dependent) {
         const long waited_before = class_requests_waited_for();
         ConstraintResult cr = evaluate_associated_constraints(cand.associated_constraints(),
                                                     out_mapping,
