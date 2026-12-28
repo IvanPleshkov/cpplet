@@ -957,8 +957,8 @@ bool deduce_pattern(const Node& pattern,
         // `extent<T[], 0>` partial spec would absorb `extent<T[N], 0>`
         // for any concrete `T[3]`, leaving the more-specialised
         // bounded form unable to dominate at partial-ordering time.
-        // CB-50.
-        if (strict_partial_spec) {
+        // CB-50. Nor does `T (&)[]` take an `int[3]` ([temp.deduct.call]/4).
+        if (strict_partial_spec || under_reference) {
             const bool pattern_has_size = pattern.children.size() >= 2;
             const bool arg_has_size = arg.children.size() >= 2;
             if (pattern_has_size != arg_has_size) return false;

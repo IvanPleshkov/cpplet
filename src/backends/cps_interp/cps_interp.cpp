@@ -5693,6 +5693,10 @@ private:
     bool byte_repr(TypePtr t) const {
         return GuestMemory::byte_repr(module_->target, t);
     }
+    // `int[]`, which only a reference or a pointer names.
+    bool is_unbounded_array(TypePtr t) const {
+        return t && t->kind == TypeKind::Array && t->array.size == 0 && byte_repr(t->array.elem);
+    }
     static Place byte_place(GuestAddr g, TypePtr t) {
         Place p;
         p.set_bytes(g, t);
@@ -5806,7 +5810,7 @@ private:
             // a `T`.
             while (t && t->kind == TypeKind::Reference) t = t->pointee;
             if (!t) t = pointee_of(ptr.type);
-            if (t && byte_repr(t)) {
+            if (t && (byte_repr(t) || is_unbounded_array(t))) {
                 out = byte_place(*g, t);
                 return true;
             }
@@ -10171,11 +10175,17 @@ private:
             TypePtr at = base_pl.btype();
             if (!at || at->kind != TypeKind::Array)
                 boom("Subscript base isn't an array value");
-            if (idx < 0 || static_cast<std::uint64_t>(idx) > at->array.size)
-                boom("Subscript index out of range");
             const std::int64_t es =
                 type_byte_size(module_->target, at->array.elem);
             GuestAddr e = base_pl.gaddr();
+            if (is_unbounded_array(at)) {   // the object there knows its bound
+                gmem().check_arith(e, idx, es, "Subscript", boom_fail());
+                e.addr += static_cast<std::uint64_t>(idx * es);
+                reg_place_ = byte_place(e, at->array.elem);
+                return;
+            }
+            if (idx < 0 || static_cast<std::uint64_t>(idx) > at->array.size)
+                boom("Subscript index out of range");
             e.addr += static_cast<std::uint64_t>(idx * es);
             reg_place_ = byte_place(e, at->array.elem);
             reg_place_.one_past =

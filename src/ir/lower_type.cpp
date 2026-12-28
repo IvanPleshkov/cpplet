@@ -713,6 +713,16 @@ TypePtr Lowerer::deduced_array_type(const Node& t, const Node* init) {
     return nullptr;
 }
 
+// What a pointer or a reference may refer to: also an array of unknown
+// bound (`int (&r)[] = a;`), which no object has for its type.
+TypePtr Lowerer::lower_referred_type(const Node& t) {
+    if (TypePtr r = lower_type(t)) return r;
+    const Node* array = callable_select::peel_type_alias_node(&t);
+    while (array && array->kind == NodeKind::QualifiedType && !array->children.empty())
+        array = callable_select::peel_type_alias_node(array->children[0].get());
+    return array ? deduced_array_type(*array, nullptr) : nullptr;
+}
+
 TypePtr Lowerer::lower_type(const Node& t) {
     // Memoise (AST node, current_scope_) → Type. The chase loops
     // inside `lower_type_impl` recursively re-enter for shared
@@ -861,7 +871,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             // that did not lower is an honest null, never a `(Pointer
             // ?)` half-type.
             if (t.children.empty()) return nullptr;
-            TypePtr inner = lower_type(*t.children[0]);
+            TypePtr inner = lower_referred_type(*t.children[0]);
             return inner ? a.pointer_to(inner) : nullptr;
         }
         case NodeKind::FunctionType: {
@@ -958,7 +968,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             {
                 // C2: same rule as PointerType — no `(Reference ?)`.
                 if (t.children.empty()) return nullptr;
-                TypePtr inner = lower_type(*t.children[0]);
+                TypePtr inner = lower_referred_type(*t.children[0]);
                 if (!inner) return nullptr;
                 return a.reference_to(inner,
                                       t.punct_id == PunctuatorId::LogicalAnd

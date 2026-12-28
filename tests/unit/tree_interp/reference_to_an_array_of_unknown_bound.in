@@ -1,0 +1,70 @@
+// A reference or a pointer to an array of unknown bound refers to an array of any bound (P0388,
+// [dcl.init.ref], [conv.qual]; #1823, #3211).
+
+namespace p0 {
+int f(const char (&s)[]) { return s[1]; }
+int g(int (&a)[]) { a[2] = 9; return a[0]; }
+int h(int (*p)[]) { return (*p)[1]; }
+int m(int (&&t)[]) { return t[0]; }
+using Open = int[];
+int k(const Open& o) { return o[2]; }
+extern int later[];
+int first() { return later[0]; }
+int later[2] = {6, 7};
+int run() {
+    const char (&r)[] = "ab";
+    if (r[1] != 'b') return 50;
+    if (f("xy") != 'y') return 51;
+    int a[3] = {1, 2, 3};
+    int (&rb)[] = a;
+    if (rb[1] != 2) return 52;
+    rb[1] = 5;
+    if (a[1] != 5) return 53;
+    if (g(a) != 1 || a[2] != 9) return 54;
+    int (*p)[] = &a;
+    if ((*p)[0] != 1 || h(&a) != 5) return 55;
+    if (k(a) != 9) return 56;
+    if (first() != 6) return 57;
+    int (&rl)[] = later;
+    if (rl[1] != 7) return 58;
+    int s = 0;
+    for (int* q = rb; q != rb + 3; ++q) s += *q;
+    if (s != 15) return 59;
+    int two[2][2] = {{1, 2}, {3, 4}};
+    int (&rt)[][2] = two;
+    if (rt[1][0] != 3) return 60;
+    return 42;
+}
+}
+
+namespace p1 {
+template<class T, int N> int size(T (&)[N]) { return N; }
+int one(int (&)[]) { return 1; }
+struct S { int (&r)[]; };
+int run() {
+    int a[3] = {1, 2, 3}; int b[4] = {4, 5, 6, 7};
+    if (size(a) != 3) return 50;
+    if (one(b) != 1) return 51;
+    S s{b};
+    if (s.r[3] != 7) return 54;
+    if (static_cast<int (&)[]>(b)[2] != 6) return 55;
+    int (&open)[] = b;
+    int (&again)[] = open;
+    if (&again[0] != b) return 56;
+    if (!__is_same(decltype(open), int (&)[])) return 57;
+    return 42;
+}
+}
+
+namespace p2 {
+template <class T, int N> int g(T (&)[N]) { return N; } template <class T> int g(T (&a)[]) { return a[1]; }
+int h(int (&&a)[]) { return a[1]; } int k(const int (&a)[]) { return a[2]; }
+int run() { int a[3] = {1, 41, 3}; int (&r)[] = a; return g(a) == 3 && g(r) == 41 && h({4, 5}) == 5 && k({6, 7, 8}) == 8 && k(a) == 3 ? 42 : 50; }
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    return 42;
+}

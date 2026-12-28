@@ -2121,6 +2121,7 @@ private:
     // with no storage. Returns null when `t` is not a bound-less
     // `ArrayType` or its element type does not lower.
     TypePtr deduced_array_type(const Node& t, const Node* init);
+    TypePtr lower_referred_type(const Node& t);
     // #1283 gap 4a — the INHERITED half of `Cls<args>::member_type`.
     // `lower_type_impl`'s QualifiedName arm resolves the leaf either
     // in the instance's class scope or, when no instance exists, in

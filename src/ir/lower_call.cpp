@@ -8276,6 +8276,10 @@ IrNodePtr Lowerer::build_brace_list_for_param(const Node& list,
     }
     // [dcl.init.list]/3.9 — a reference to an array binds a temporary array
     // that the list initialises: `T(const int (&a)[2])` from `T({1, 2})`.
+    if (param_full && param_full->kind == TypeKind::Reference && param_t && !list.children.empty()
+        && param_t->kind == TypeKind::Array && param_t->array.size == 0
+        && list.children[0] && list.children[0]->kind != NodeKind::StringLit)   // `int (&&a)[]` from `{1, 2}`
+        param_t = module_->types.array_of(param_t->array.elem, static_cast<std::uint32_t>(list.children.size()));
     if (param_full && param_full->kind == TypeKind::Reference && param_t
         && param_t->kind == TypeKind::Array && param_t->array.size > 0
         && list_fits_array(list, param_t) && !refers_to_mutable_array(param)
