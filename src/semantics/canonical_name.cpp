@@ -368,6 +368,13 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                 fname = fs->owning_decl ? std::string(fs->owning_decl->name)
                     : std::string(simple_operator_name_text(nn));
             }
+            // The body of a LambdaExpr as it is written (the closure has a copy of
+            // it): the `Cand` of one lambda is not the `Cand` of another.
+            if (fname.empty() && fs->ast_node->kind == NodeKind::LambdaExpr
+                && fs->ast_node->text.substr(0, 9) == "__lambda_") {
+                fname = "$";
+                fname += fs->ast_node->text.substr(2);
+            }
             if (!fname.empty()) {
                 OwnerNames fowners;
                 for (const Scope* p = self_qualified ? nullptr : fs->parent;

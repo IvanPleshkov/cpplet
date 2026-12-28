@@ -2030,8 +2030,9 @@ void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
         for (std::size_t i = from; i < registry.entries().size(); ++i) {
             const auto& inst = registry.entries()[i];
             if (!inst) continue;
-            inst->superseded_closure_decoy =
-                !dead.empty() && instance_belongs_to_closure(*inst, dead);
+            // Kept: `materialize_one` marks one over a class of a LambdaExpr (#3189).
+            inst->superseded_closure_decoy = inst->superseded_closure_decoy
+                || (!dead.empty() && instance_belongs_to_closure(*inst, dead));
         }
     };
     // The entries the last stamp of this lowering already closed over.
@@ -2039,7 +2040,9 @@ void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
                                        && index->entries_closed <= registry.entries().size()
                                    ? index->entries_closed : 0;
     stamp(closed);
-    if (dead.empty() || !root) return;
+    if (!root || (dead.empty()
+                  && std::none_of(registry.entries().begin(), registry.entries().end(),
+                                  [](const auto& inst) { return inst && inst->superseded_closure_decoy; }))) return;
     // Every closure class of the TU by name (a closure name is a
     // reserved identifier unique in the TU) — where a tag found in a
     // decoy's tree is looked up when it joins `dead`. Read only here,

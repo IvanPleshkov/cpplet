@@ -545,6 +545,40 @@ bool mapping_binds_primary_member_type(
     return false;
 }
 
+// #3189 — is `s` in the body of a LambdaExpr, or in an instance over a type of one?
+// The program runs the copy of that body in the closure's `operator()`, whose classes
+// are other declarations: nothing lowered uses `Box<Cand>` over the class of this one,
+// and it has no IR type (`Instance::superseded_closure_decoy`).
+bool in_body_of_lambda_expression(const Scope* s, const InstanceRegistry& registry) {
+    for (; s && !scope_pred::is_namespace_like(s); s = s->parent) {
+        if (s->kind == ScopeKind::Function && s->ast_node && s->ast_node->kind == NodeKind::LambdaExpr) return true;
+        const Instance* const around = s->kind == ScopeKind::Class && s->owning_decl
+            && s->owning_decl->is_specialization ? registry.find(s->owning_decl->name) : nullptr;
+        if (around && around->decl == s->owning_decl && around->superseded_closure_decoy) return true;
+    }
+    return false;
+}
+
+bool names_type_of_lambda_expression(const Node& n, const InstanceRegistry& registry, int hops = 0) {
+    const Declaration* const d = n.kind == NodeKind::NameRef ? n.resolved_decl : nullptr;
+    if (d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias)) {
+        if (in_body_of_lambda_expression(d->owning_scope, registry)) return true;
+        const Node* const target = d->kind == DeclKind::TypeAlias && d->ast_node && hops < 8
+            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        if (target && names_type_of_lambda_expression(*target, registry, hops + 1)) return true;
+    }
+    return std::any_of(n.children.begin(), n.children.end(), [&](const NodePtr& c) {
+        return c && names_type_of_lambda_expression(*c, registry, hops); });
+}
+
+bool mapping_binds_type_of_lambda_expression(const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping,
+                                             const InstanceRegistry& registry) {
+    const auto names = [&](const Node* arg) { return arg && names_type_of_lambda_expression(*arg, registry); };
+    return std::any_of(mapping.begin(), mapping.end(), [&](const auto& kv) { return names(kv.second); })
+        || std::any_of(pack_mapping.begin(), pack_mapping.end(), [&](const auto& kv) {
+               return std::any_of(kv.second.begin(), kv.second.end(), names); });
+}
+
 }  // namespace
 
 // F5 / C-4 rule (a). True when `template_decl` is declared inside the
@@ -1993,6 +2027,8 @@ Instance* materialize_one(const Node& template_decl,
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),
                                    depth, &template_decl);
+    inst->superseded_closure_decoy = mapping_binds_type_of_lambda_expression(mapping, pack_mapping, registry)
+        || (outer_class_inst && in_body_of_lambda_expression(outer_class_inst->introduced_scope, registry));
     inst->awaits_variable_pick = semantics::variable_picks_without_a_verdict() != no_verdict
         || semantics::arguments_without_a_type() != no_type;
     // Stash the synth TemplateArgList so a downstream member-

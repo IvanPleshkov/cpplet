@@ -3130,6 +3130,20 @@ void record_base_classes(SymbolTable& st, const Node& sd, Declaration* decl, Sco
     }
 }
 
+// #3301 — a closure stands in front of the namespace that its lambda is in, and of
+// the bases of the classes in its body: they are looked up when all is registered.
+struct ClassOfClosure { const Node* cls; Declaration* decl; Scope* parent; };
+std::vector<ClassOfClosure>* g_classes_of_closures = nullptr;    // set while `build_scopes` runs
+
+void note_class_of_closure(const Node& sd, Declaration* decl, Scope* parent) {
+    if (!g_classes_of_closures || decl->bases.empty()) return;
+    for (const Scope* s = parent; s && !scope_pred::is_namespace_like(s); s = s->parent)
+        if (s->kind == ScopeKind::Class && s->owning_decl && s->owning_decl->name.rfind("__lambda_", 0) == 0) {
+            g_classes_of_closures->push_back({&sd, decl, parent});
+            return;
+        }
+}
+
 void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
     if (sd.children.empty()) return;
     // Anonymous union/struct (no leading NameRef child) — inject members
@@ -3294,6 +3308,7 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
         st.bind_node_scope(&sd, class_scope);
     }
     record_base_classes(st, sd, decl, parent);
+    note_class_of_closure(sd, decl, parent);
     visit_class_body(st, sd, *decl, class_scope);
 }
 
@@ -8179,7 +8194,10 @@ void build_scopes(SymbolTable& st, const Node& root) {
     CallRereads rereads;
     CallRereads* const saved_rereads = g_call_rereads;
     g_call_rereads = &rereads;
+    std::vector<ClassOfClosure> classes_of_closures;
+    g_classes_of_closures = &classes_of_closures;
     visit_children(st, root, &st.root());
+    g_classes_of_closures = nullptr;
     g_pending_using = nullptr;
     // #848 — second chance for the using-directives / namespace
     // aliases whose target had not been walked yet. Every declaration
@@ -8231,6 +8249,12 @@ void build_scopes(SymbolTable& st, const Node& root) {
             cs->lambda_enclosing = bs;
             place_init_captures(st, *closure, *cs);
         }
+    }
+    for (const ClassOfClosure& c : classes_of_closures) {
+        auto& unnamed = st.classes_with_unnamed_base;
+        unnamed.erase(std::remove(unnamed.begin(), unnamed.end(), c.decl), unnamed.end());
+        c.decl->bases.clear();
+        record_base_classes(st, *c.cls, c.decl, c.parent);
     }
     // #1825 round 2 — the deferred block-scope elaborated specifiers,
     // now that every class is complete and every closure reaches its

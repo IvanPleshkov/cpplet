@@ -1,0 +1,63 @@
+// #3189 — `Box<Cand>` for a class or an enumeration that the body of a lambda declares: the program runs the
+// copy of the body in the closure, and the one over the class of the written body is no code of it.
+template <class T> struct Box {
+    T t;
+    Box& operator=(const Box& o) { t = o.t; return *this; }
+};
+template <class It> struct Back { It at; Back& operator=(const Back& o) { at = o.at; return *this; } auto& get() { return at[-1]; } };
+template <class T> struct List {
+    using iterator = T*;
+    using back_iterator = Back<iterator>;
+    T items[4];
+    int n = 0;
+    void add(const T& x) { items[n++] = x; }
+    struct Cursor { T* at; T& get() { return *at; } };
+    Cursor first() { return Cursor{items}; }
+    back_iterator last() { back_iterator b{items}, e{items + n}; b = e; return b; }
+    template <class F> int count(F f) { int r = 0; for (int i = 0; i < n; ++i) r += f(items[i]); return r; }
+};
+template <class T> T second(T a, T b) { return b; }
+
+template <class T> int of_template(T v) {
+    auto f = [&] { struct Cand { T rank; }; Box<Cand> a{{v}}, b{{(T)(v + 2)}}; a = b; return (int)a.t.rank; };
+    return f();
+}
+
+// Two lambdas, each with a `Cand` of its own.
+int one(int m) { return [&] { struct Cand { int a; }; Box<Cand> b{{m}}; return b.t.a; }(); }
+int two(int m) { return [&] { struct Cand { int a, b; }; Box<Cand> b{{m, 1}}; return b.t.a + b.t.b; }(); }
+
+int main() {
+    // 1. a class
+    auto f = [] { struct Cand { int rank; }; Box<Cand> a{{20}}, b{{42}}; a = b; return a.t.rank; };
+    if (f() != 42) return 50;
+    auto r = [] { struct C { int v; }; return Box<C>{{42}}; }();
+    if (r.t.v != 42) return 51;
+    // 2. members of the instance: a nested class, a member template called with a lambda
+    auto g = [] {
+        struct Cand { int rank; bool operator<(const Cand& o) const { return rank < o.rank; } };
+        List<Cand> l;
+        l.add({3});
+        l.add({5});
+        l.first().get().rank = 4;
+        return l.count([](const Cand& c) { return c.rank; }) * 10 + (l.items[0] < l.items[1]);
+    };
+    if (g() != 91) return 52;
+    // 3. an enumeration
+    auto e = [] { enum E { A = 3, B = 4 }; Box<E> x{A}, y{B}; x = y; return (int)second(A, x.t); };
+    if (e() != 4) return 53;
+    // 4. a constant expression, a lambda in a lambda, a generic one, a template
+    constexpr int c = [] { struct C { int v; }; Box<C> b{{42}}; return b.t.v; }();
+    static_assert(c == 42);
+    auto nested = [] { auto in = [] { struct K { int h; }; Box<K> b{{42}}; return b.t.h; }; return in(); };
+    if (nested() != 42) return 54;
+    auto generic = [](auto x) { struct K { decltype(x) t; }; Box<K> a{{x}}, b{{x}}; b.t.t += 1; a = b; return (int)a.t.t; };
+    if (generic(3) != 4 || generic('\5') != 6) return 55;
+    if (of_template(40) != 42 || of_template<char>(40) != 42) return 56;
+    // 5. an instance that a member type of the instance names
+    auto last = [] { struct Cand { int rank; }; List<Cand> l; l.add({3}); l.add({5}); return l.last().get().rank; };
+    if (last() != 5) return 57;
+    // 6. classes of one name
+    if (one(42) != 42 || two(41) != 42) return 58;
+    return 42;
+}

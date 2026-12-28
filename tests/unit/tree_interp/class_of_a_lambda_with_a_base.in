@@ -1,0 +1,50 @@
+// #3301 — `[] { struct K : Y { int h() { return y; } }; … }`: the base of a class that the body of a lambda
+// declares is found from where the lambda stands, so the class has the members of the base.
+struct Y { int y = 6; int g() { return y; } virtual ~Y() {} virtual int v() { return 1; } };
+template <class T> struct TB { T t{}; int size() { return (int)sizeof(T); } };
+namespace ns {
+struct Z { int z = 5; };
+template <class T> struct H { T h{}; };
+int in_namespace() { return [] { struct K : Z { int h() { return z + 1; } }; return K().h(); }(); }
+}
+
+int global = [] { struct K : Y { int h() { return y + 1; } }; return K().h(); }();
+
+struct M {
+    int m = 7;
+    int f() { return [this] { struct K : ns::Z { int q; int sum() { return z + q; } }; K k; k.q = m; return k.sum(); }(); }
+};
+
+template <class T> int of_template(T a) {
+    auto l = [&] { struct K : TB<T> { int h() { return this->size(); } }; K k; k.t = a; return (int)k.t + k.h(); };
+    return l();
+}
+
+int main() {
+    // 1. members, a virtual function and the conversion to the base
+    auto l = [](int q) {
+        struct K : Y { int h() { return y; } int v() override { return 2; } };
+        K k;
+        k.y = q;
+        Y& r = k;
+        return k.h() + r.v() * 10 + k.g() * 100;
+    };
+    if (l(6) != 626) return 50;
+    // 2. at namespace scope, in a namespace, in a member function, in a template
+    if (global != 7) return 51;
+    if (ns::in_namespace() != 6) return 52;
+    if (M().f() != 12) return 53;
+    if (of_template<int>(1) != 1 + (int)sizeof(int) || of_template<char>(2) != 3) return 54;
+    // 3. a lambda in a lambda, a generic one
+    auto nested = [] { auto in = [] { struct K : ns::H<int> { int d = 2; int s() { return h + d; } }; K k; k.h = 40; return k.s(); }; return in(); };
+    if (nested() != 42) return 55;
+    auto generic = [](auto x) { struct K : TB<decltype(x)> { int d = 1; }; K k; k.t = x; return (int)k.t + k.d; };
+    if (generic(3) != 4 || generic('\5') != 6) return 56;
+    // 4. the nearest `Y`; a base that is a class of the lambda, too
+    struct Y { int y = 99; };
+    auto near = [] { struct K : Y { int h() { return y; } }; return K().h(); };
+    if (near() != 99) return 57;
+    auto two = [] { struct A { int a = 20; }; struct B : A { int b = 22; int s() { return a + b; } }; return B().s(); };
+    if (two() != 42) return 58;
+    return 42;
+}
