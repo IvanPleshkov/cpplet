@@ -1,0 +1,40 @@
+// #3323: a constructor template expands its own pack in lockstep with the pack
+// of the bases ([temp.variadic]/8).
+// #3417: a concept over a specialization with a dependent base has a value.
+struct A { int a = 0; A() = default; A(int k) : a(k) {} };
+struct B { int b = 0; B() = default; B(int k) : b(k) {} };
+struct Two { int x = 0, y = 0; Two() = default; Two(int i, int j) : x(i), y(j) {} };
+template <class... Bs> struct D5 : Bs... { template <class... Us> D5(char, Us... us) : Bs(us)... {} };
+template <class... Bs> struct D6 : Bs... { template <class... Us> D6(Us&&... us) : Bs(static_cast<Us&&>(us))... {} };
+template <class... Bs> struct D7 : Bs... { D7(const Bs&... us) : Bs(us)... {} };
+template <class... Bs> struct D8 : Bs... {
+    template <class... Us, class... Vs> D8(void (*)(Vs...), Us... us) : Bs(us, int(sizeof(Vs)))... {}
+};
+template <int N> struct Num : Two { using Two::Two; };
+template <class... Bs> struct D9 : Bs... {
+    int sum = 0;
+    template <class... Us> explicit D9(Us... us) : Bs{us}..., sum((us + ... + 0)) {}
+};
+void sizes(char, short) {}
+
+template <class T, class C> struct G {};
+template <class C> struct Base { int s = 0; };
+template <class C> struct NoCopy { NoCopy() = default; NoCopy(const NoCopy&) = delete; };
+template <class C> struct G<int, C> : Base<C> {};
+template <class C> struct G<long, C> : NoCopy<C> {};
+template <class T> concept Copies = __is_constructible(T, const T&);
+template <class T> concept Q = Copies<G<T, char>>;
+template <class T> constexpr int which() { if constexpr (Q<T>) return 1; else return 2; }
+
+int main() {
+    { D5<A, B> d('c', 1, 2); if (d.a != 1 || d.b != 2) return 50; }
+    { D6<A, B> d(1, 2); if (d.a != 1 || d.b != 2) return 51; }
+    { D7<A, B> d(1, 2); if (d.a != 1 || d.b != 2) return 52; }
+    { D8<Num<0>, Num<1>> d(sizes, 7, 8);
+      if (d.Num<0>::x != 7 || d.Num<0>::y != 1 || d.Num<1>::x != 8 || d.Num<1>::y != 2) return 53; }
+    { D9<A, B> d(3, 4); if (d.a != 3 || d.b != 4 || d.sum != 7) return 54; }
+    { D5<> d('c'); (void)d; }
+    if (!Q<int> || !Q<char> || Q<long>) return 55;
+    if (which<int>() != 1 || which<long>() != 2) return 56;
+    return 42;
+}

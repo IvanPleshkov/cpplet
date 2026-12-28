@@ -34,7 +34,7 @@ public:
         // `last` is `args`, or the `...` of `Bs(b)...`: a pack expansion of
         // the whole mem-initializer ([class.base.init]/17), which
         // substitution expands like any other (#3241).
-        struct InitSlot { std::size_t name, args, last; };
+        struct InitSlot { std::size_t name, args, last; bool pack = false; };
         std::vector<InitSlot> slots;
         std::size_t j = index_alive_offset(p, i, 1);
         // `: e_(42)` / `: e_{42}` shapes both fold here. Brace-init
@@ -44,6 +44,11 @@ public:
             return n && (n->kind == NodeKind::ParenGroup
                          || n->kind == NodeKind::ParenExpr
                          || n->kind == NodeKind::InitList);
+        };
+        // `Bs{b}..., m(1)`: the braces and the dots are an element of a list already.
+        auto is_expanded_braces = [](const Node* n) {
+            return n && n->kind == NodeKind::PackExpansion && n->children.size() == 1
+                && n->children[0] && n->children[0]->kind == NodeKind::InitList;
         };
         // Init slot name can be any of:
         //   * NameRef                — `m_(args)` or `B(args)` for
@@ -64,12 +69,14 @@ public:
             if (args_idx == static_cast<std::size_t>(-1)) break;
             const Node* args = p.children[args_idx].get();
             if (!is_init_slot_name(name)) break;
-            if (!is_args_wrapper(args)) break;
-            slots.push_back({j, args_idx, args_idx});
+            const bool expanded = is_expanded_braces(args);
+            if (!expanded && !is_args_wrapper(args)) break;
+            slots.push_back({j, args_idx, args_idx, expanded});
             j = index_alive_offset(p, args_idx, 1);
             if (j == static_cast<std::size_t>(-1)) break;
             if (is_punct(p.children[j].get(), PunctuatorId::Ellipsis)) {
                 slots.back().last = j;
+                slots.back().pack = true;
                 j = index_alive_offset(p, j, 1);
                 if (j == static_cast<std::size_t>(-1)) break;
             }
@@ -91,7 +98,7 @@ public:
         for (const InitSlot& s : slots) {
             const Node& wrap = *p.children[s.args];
             if (wrap.kind == NodeKind::ParenExpr) continue;
-            if (wrap.kind == NodeKind::InitList) continue;
+            if (wrap.kind == NodeKind::InitList || is_expanded_braces(&wrap)) continue;
             if (wrap.children.empty()) continue;
             if (wrap.children.size() == 1
                 && wrap.children[0]->kind == NodeKind::ArgList) continue;
@@ -107,7 +114,7 @@ public:
         const std::size_t last_consumed = slots.back().last;
         auto rep = fresh(NodeKind::MemInitList, *colon, *p.children[last_consumed]);
         const auto append = [&](NodePtr mi, const InitSlot& s) {
-            if (s.last != s.args) {
+            if (s.pack) {
                 auto pack = fresh(NodeKind::PackExpansion, *mi, *mi);
                 pack->children.push_back(std::move(mi));
                 mi = std::move(pack);
@@ -118,6 +125,10 @@ public:
             auto mi = fresh(NodeKind::MemInit,
                             *p.children[s.name], *p.children[s.args]);
             mi->children.push_back(std::move(p.children[s.name]));
+            if (is_expanded_braces(p.children[s.args].get())) {
+                NodePtr braces = std::move(p.children[s.args]->children[0]);
+                p.children[s.args] = std::move(braces);
+            }
             Node& wrap = *p.children[s.args];
             // #872 — brace-init keeps its InitList as the MemInit's
             // initialiser: `h{1, 2, 3}` is list-initialisation

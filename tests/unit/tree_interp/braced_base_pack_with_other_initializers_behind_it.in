@@ -1,0 +1,48 @@
+// `D(Us... us) : Bs{us}..., sum(5) {}`: a base pack that is initialized with braces,
+// with other initializers behind it ([class.base.init]/17).
+struct A { int a = 0; A() = default; A(int k) : a(k) {} };
+struct B { int b = 0; B() = default; B(int k) : b(k) {} };
+struct Agg { int x, y; };
+template <int N> struct Pair { int x = 0, y = 0; };
+
+template <class... Bs> struct After : Bs... {
+    int sum;
+    int more = 0;
+    template <class... Us> explicit After(Us... us) : Bs{us}..., sum((us + ... + 0)), more{3} {}
+};
+template <class... Bs> struct Between : Agg, Bs... {
+    int last;
+    explicit Between(int k) : Agg{k, k + 1}, Bs{k * 2}..., last{9} {}
+};
+template <class... Bs> struct Before : Bs... {
+    int sum = 1;
+    explicit Before(int k) : Bs{k}... { sum += k; }
+};
+template <int... Ns> struct Many : Pair<Ns>... {
+    int last;
+    explicit Many(int k) : Pair<Ns>{Ns, k}..., last(k) {}
+};
+template <class... Bs> struct Outside : Bs... {
+    int sum;
+    Outside(int k);
+};
+template <class... Bs> Outside<Bs...>::Outside(int k) : Bs{k}..., sum(k + 1) {}
+
+int main() {
+    After<A, B> d(3, 4);
+    if (d.a != 3 || d.b != 4) return 50;
+    if (d.sum != 7) return 51;
+    if (d.more != 3) return 52;
+    Between<A, B> e(5);
+    if (e.x != 5 || e.y != 6 || e.a != 10 || e.b != 10) return 53;
+    if (e.last != 9) return 54;
+    Before<B, A> f(2);
+    if (f.a != 2 || f.b != 2 || f.sum != 3) return 55;
+    Many<1, 2> m(8);
+    if (m.Pair<1>::x != 1 || m.Pair<2>::x != 2 || m.Pair<1>::y != 8 || m.last != 8) return 56;
+    Outside<A, B> o(6);
+    if (o.a != 6 || o.b != 6 || o.sum != 7) return 57;
+    After<> none;
+    if (none.sum != 0 || none.more != 3) return 58;
+    return 42;
+}
