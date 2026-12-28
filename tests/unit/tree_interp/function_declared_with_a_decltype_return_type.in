@@ -1,0 +1,121 @@
+// A function whose return type is written `decltype(…)`, declared first and defined later (#2884): the
+// declaration is one of a function, with a parameter clause, in a template and in a class too.
+
+namespace p0 {
+template<class T> decltype(T()) f(T);
+template<class T> decltype(T()) f(T t){ return t + 1; }
+int run(){ return f<int>(41); }
+}
+
+namespace p1 {
+template<class T> decltype(T() + 1) f(T);
+template<class T> decltype(T() + 1) f(T t){ return t + 1; }
+int run(){ return f(41); }
+}
+
+namespace p2 {
+template<class T> decltype(T() + 1) f(T);
+template<class U> decltype(U() + 1) f(U t){ return t + 1; }
+int run(){ return f(41); }
+}
+
+namespace p3 {
+template<class T> auto f(T a) -> decltype(a.x + 1);
+template<class T> auto f(T b) -> decltype(b.x + 1) { return b.x + 1; }
+struct S { int x; };
+int run(){ return f(S{41}); }
+}
+
+namespace p4 {
+template<int N> struct I { int v = N; };
+template<int N> I<N + 1> f(I<N>);
+template<int N> I<N + 1> f(I<N> i) { return {}; }
+template<class T> decltype(sizeof(T)) g(T);
+template<class T> decltype(sizeof(T)) g(T t) { return sizeof(t); }
+int run(){ return f(I<41>{}).v == 42 && g(1) == sizeof(int) ? 42 : 50; }
+}
+
+namespace p5 {
+struct S { template<class T> decltype(T() + 1) f(T); template<class T> static auto g(T t) -> decltype(-t); };
+template<class T> decltype(T() + 1) S::f(T t) { return t + 1; }
+template<class T> auto S::g(T u) -> decltype(-u) { return -u; }
+int run(){ S s; return s.f(41) == 42 && S::g(-42) == 42 ? 42 : 50; }
+}
+
+namespace p6 {
+template<class T> decltype(T()) f(T);
+template<class T> decltype(T()) f(T);
+int run(){ return f<int>(41); }
+template<class T> decltype(T()) f(T t){ return t + 1; }
+}
+
+namespace p7 {
+template<class T> struct X { T v; };
+template<class T> decltype(sizeof(T)) h4(T, int);
+template<class T> decltype(sizeof(T)) h5(X<T>);
+template<class T> decltype(sizeof(T)) h6(const T*);
+template<class T> decltype(sizeof(T)) h7(T, T);
+template<class T> decltype(sizeof(T)) h8(int);
+template<class T> decltype(sizeof(T)) h9(X<T>, X<int>);
+template<class T> decltype(sizeof(T)) h10();
+struct M { decltype(sizeof(1)) a(M, int); decltype(sizeof(1)) b(X<int>); decltype(sizeof(1)) c(int); decltype(sizeof(1)) d(M); };
+int run() {
+  int n = 0;
+  n += h4<int>(1, 1) + h5<int>({1}) + h6<int>(&n) + h7<int>(1, 1) + h8<int>(1) + h9<int>({1}, {1}) + h10<int>();
+  M m; n += m.a(m, 1) + m.b({1}) + m.c(1) + m.d(m);
+  return n == 28 + 4 ? 42 : 50;
+}
+template<class T> decltype(sizeof(T)) h4(T, int) { return sizeof(T); }
+template<class T> decltype(sizeof(T)) h5(X<T>) { return sizeof(T); }
+template<class T> decltype(sizeof(T)) h6(const T*) { return sizeof(T); }
+template<class T> decltype(sizeof(T)) h7(T, T) { return sizeof(T); }
+template<class T> decltype(sizeof(T)) h8(int) { return sizeof(T); }
+template<class T> decltype(sizeof(T)) h9(X<T>, X<int>) { return sizeof(T); }
+template<class T> decltype(sizeof(T)) h10() { return sizeof(T); }
+decltype(sizeof(1)) M::a(M, int) { return 1; }
+decltype(sizeof(1)) M::b(X<int>) { return 1; }
+decltype(sizeof(1)) M::c(int) { return 1; }
+decltype(sizeof(1)) M::d(M) { return 1; }
+}
+
+namespace p8 {
+struct S { int v; };
+decltype(1 + 1) f(S);
+decltype(1 + 1) f(S s) { return s.v; }
+int run(){ return f(S{42}); }
+}
+
+namespace p9 {
+struct S { int v; decltype(sizeof(0)) f(S); decltype(nullptr) g(S); };
+decltype(sizeof(0)) S::f(S s) { return s.v; }
+decltype(nullptr) S::g(S s) { return nullptr; }
+int run(){ S s{42}; return s.g(s) == nullptr ? s.f(s) : 50; }
+}
+
+namespace p10 {
+namespace ns { template<class T> T f(T); }
+template<class T> T ns::f(T v){ return v+v; }
+int run(){ return ns::f(21); }
+}
+
+namespace p11 {
+template<class T> decltype(T() + 1) f(T);
+template<class T> decltype(T() + 1) f(T t){ return t + 1; }
+int run(){ return f<int>(41); }   // Placeholder "call target unresolved: f<int>"; g++ and clang++: 42
+}
+
+int main() {
+    if (p0::run() != 42) return 50;
+    if (p1::run() != 42) return 51;
+    if (p2::run() != 42) return 52;
+    if (p3::run() != 42) return 53;
+    if (p4::run() != 42) return 54;
+    if (p5::run() != 42) return 55;
+    if (p6::run() != 42) return 56;
+    if (p7::run() != 42) return 57;
+    if (p8::run() != 42) return 58;
+    if (p9::run() != 42) return 59;
+    if (p10::run() != 42) return 60;
+    if (p11::run() != 42) return 61;
+    return 42;
+}

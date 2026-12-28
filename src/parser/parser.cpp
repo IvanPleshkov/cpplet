@@ -1555,7 +1555,12 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                         if (!is_name(h)) return false;
                         widened = true;
                     }
-                    if (!widened || !is_type_shape(h)) return false;
+                    // `decltype(T() + 1) f(T, int);`: no operand of an
+                    // expression stands before a name.
+                    const bool computed = h && h->kind == NodeKind::ParenGroup
+                        && rules::is_kw(live_before(k, k2), KeywordId::Decltype);
+                    if (computed) k = k2;
+                    if (!computed && (!widened || !is_type_shape(h))) return false;
                     // Walk back over the rest of a qualified type
                     // (`std::vector<int>*`, `a::B<X>::C&`).
                     const Node* pre = live_before(k, k2);
