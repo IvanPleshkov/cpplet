@@ -227,6 +227,8 @@ NodePtr nested_commas(const Node& comma) {
         pair->start_loc = left->start_loc;
         pair->end_loc = comma.children[i]->end_loc;
         pair->tu_index = comma.tu_index;
+        pair->tu_order = comma.tu_order;
+        pair->in_instance = comma.in_instance;
         pair->children.push_back(std::move(left));
         pair->children.push_back(deep_copy(*comma.children[i]));
         left = std::move(pair);
@@ -971,12 +973,9 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 for (std::size_t i = 1; user_operator_possible && i < expr.children.size(); ++i) {
                     const std::vector<const Node*> pair{expr.children[i - 1].get(), expr.children[i].get()};
                     // #2741 r2 — scope-less (the key hook typing a
-                    // decltype early), `operator_candidates` ranks a LOCAL
-                    // operand in the candidate's own scope, where it is
-                    // invisible and reads Incompat: `same<decltype((x,
-                    // y)), int>` with a viable `operator,(const X&, const
-                    // Y&)` was typed as `y`. Its "nothing viable" is a
-                    // proof there only when nothing was ranked.
+                    // decltype early), `operator_candidates` has every
+                    // `operator,` of the program: only an empty set is a
+                    // proof there.
                     // A template is asked for its deduction too: `T*` takes no `short`.
                     if (from && operator_order_provably_unviable(st, pair, from, "operator,", registry)) continue;
                     if (expr.children.size() == 2 && choose_operator(expr, st, from).built_in) continue;
@@ -2782,7 +2781,7 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                         : (t_unevaluated_operand ? t_unevaluated_operand->scope()
                                                  : nullptr);
                     const LogicalNotVerdict lv = logical_not_verdict(
-                        o.get(), *expr.children[0], expr, st, sc, registry);
+                        o.get(), *expr.children[0], expr, st, sc, registry, &expr);
                     if (lv == LogicalNotVerdict::Builtin
                         || lv == LogicalNotVerdict::BuiltinIfWellFormed)
                         return make_builtin(KeywordId::Bool, expr);

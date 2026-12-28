@@ -1162,7 +1162,7 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
     };
     const auto barred_one_beats_built_in = [&](const std::string& op, const std::vector<const Node*>& args,
                                                const std::vector<NodePtr>& at) {
-        const OperatorCandidates cands = operator_candidates(st, args, scope, op, registry);
+        const OperatorCandidates cands = operator_candidates(st, args, scope, op, registry, &e);
         const Declaration* const object_class = class_instance_for_type(*at[0], st, scope, registry);
         return cands.complete
             && (std::any_of(cands.members.begin(), cands.members.end(), [&](const Declaration* d) {
@@ -1200,7 +1200,7 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st, const S
     // True when every candidate that is neither deleted nor inaccessible is refused.
     const auto refused = [&](const std::string& op, const std::vector<const Node*>& operands,
                              const std::vector<NodePtr>& types, bool rewritten_one = false) {
-        OperatorCandidates cands = operator_candidates(st, operands, scope, op, registry);
+        OperatorCandidates cands = operator_candidates(st, operands, scope, op, registry, &e);
         if (!cands.complete) return false;
         if (rewritten_one && op == "operator==") keep_rewrite_targets(cands, *operands[0], st, scope, registry);
         std::vector<const Node*> explicit_args(operands.begin() + 1, operands.end());
@@ -1484,7 +1484,11 @@ OperatorChoice choose_operator(const Node& e, SymbolTable& st, const Scope* scop
         for (const std::string& op : use.rewritten)
             if (!add(op, true, false) || !add(op, true, true)) return unknown;
     }
-    if (candidates.empty()) return unknown;
+    if (candidates.empty()) {
+        OperatorChoice none;
+        none.built_in = reaches_built_in;
+        return none;
+    }
     UnevaluatedOperandScope unevaluated(scope);
     const auto refused = [&](const CallCandidate& c) {
         std::vector<const Node*> given = use.operands;

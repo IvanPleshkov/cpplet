@@ -1343,7 +1343,7 @@ std::vector<const Declaration*> operator_non_member_candidates(
         auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes, scope,
                                         definition_point ? unit_of_written(*definition_point) : 0);
         if (!adl.empty()) {
-            if (positioned) {
+            if (positioned && overload_internal::sees_later_operators(*definition_point, scope)) {
                 for (const Declaration* d : adl) {
                     if (d && d->ast_node) poi_exempt.insert(d->ast_node);
                 }
@@ -1509,7 +1509,7 @@ bool operator_candidate_may_be_viable(SymbolTable& st,
     const auto reached = [&] {
         for (std::size_t i = 0; rs && i < ranked.size(); ++i) {
             const Node* const pt = param_type_at(*d, static_cast<int>(i));
-            const NodePtr at = pt ? infer_operand_type(*ranked[i], st, rs, st.instance_registry()) : nullptr;
+            const NodePtr at = pt ? infer_operand_type(*ranked[i], st, scope, st.instance_registry()) : nullptr;
             if (at && (arg_reaches_no_class_param(st, *d, *pt, *at, *ranked[i], rs)
                        || param_provably_unreachable(*pt, *at, *ranked[i], st, rs))) return false;
         }
@@ -1528,7 +1528,12 @@ bool operator_candidate_may_be_viable(SymbolTable& st,
             if (type) reduce_inferred_alias_ids(type, st);
             if (!type_fully_read(type.get())) return reached();
         }
-    return !rs || (rank_args_vec(*d, ranked, st, rs) != kRankIncompat && reached());
+    if (!rs) return true;
+    // The candidate's scope does not see a local variable that is an operand.
+    std::vector<NodePtr> types;
+    for (const Node* const a : ranked)
+        if (!scope) types.push_back(infer_operand_type(*a, st, nullptr, st.instance_registry()));
+    return rank_args_vec(*d, ranked, st, rs, nullptr, scope ? nullptr : &types) != kRankIncompat && reached();
 }
 
 // #3027 — overload.h.

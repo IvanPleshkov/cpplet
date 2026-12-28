@@ -784,11 +784,13 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
     // whose non-member half is provably not viable for these
     // operands (`operator_candidates`, the resolver's own lookup and
     // ranking) is the member half alone, and the other way round.
+    std::vector<const Node*> operands;
+    for (const auto& c : expr.children) operands.push_back(c.get());
+    if (postfix) operands.push_back(free_args->children[0].get());   // `0`
+    const OperatorCandidates both = operator_candidates(st, operands, scope, name, registry, &expr);
+    // Every function is declared after the expression.
+    if (!member_answer && both.complete && !both.any()) return nullptr;
     if (left_has_members) {
-        std::vector<const Node*> operands;
-        for (const auto& c : expr.children) operands.push_back(c.get());
-        if (postfix) operands.push_back(free_args->children[0].get());   // `0`
-        const OperatorCandidates both = operator_candidates(st, operands, scope, name, registry);
         if (member_answer && operator_non_members_provably_unviable(st, both, operands, scope, registry))
             return member_answer;
         if (member_answer || !both.complete || both.any_member_viable) {

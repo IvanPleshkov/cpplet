@@ -2462,7 +2462,7 @@ bool may_override(const Node& by, const Scope* scope, const Node& virtual_fn, co
 bool converted_for_built_in_operator(const Node& e, const std::vector<NodePtr*>& types, SymbolTable& st,
                                      const Scope* scope) {
     bool waits = false;
-    return scope && OperandChecks(st, scope, nullptr, waits).converts_for_built_in(e, types);
+    return scope && OperandChecks(st, scope, &e, waits).converts_for_built_in(e, types);
 }
 
 bool names_no_one_function(const Node& e, SymbolTable& st, const Scope* scope) {

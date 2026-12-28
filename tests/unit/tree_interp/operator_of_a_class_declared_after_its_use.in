@@ -1,0 +1,70 @@
+// An operator that is declared after `decltype(a + b)` is no candidate for it: the operands convert to the types of a
+// built-in one ([over.match.oper]/3.2, [basic.scope.pdecl]). In an instance argument-dependent lookup finds it.
+#include <concepts>
+#include <type_traits>
+struct Big { char c[40]; constexpr operator bool() const { return true; } };
+struct C { int v; constexpr operator int() const noexcept { return v; } };
+template <class T> using Sum = decltype(T{} + T{});
+template <class T> using Eq = decltype(T{} == T{});
+template <class T> auto sum(T a, T b) -> decltype(a + b) { return a + b; }
+template <class T> constexpr int size = sizeof(decltype(T{} * T{}));
+template <class T> int in_body(T a, T b) { return sizeof(decltype(a - b)) + sizeof(decltype(-a)); }
+
+int before() {
+    C a{1}, b{2};
+    if (!std::is_same_v<decltype(a + b), int>) return 50;
+    if (!std::is_same_v<decltype(a == b), bool>) return 51;
+    if (!std::is_same_v<decltype(a < 2), bool>) return 52;
+    if (sizeof(decltype(2 * a)) != sizeof(int)) return 53;
+    if (sizeof(a - b) != sizeof(int) || sizeof(decltype(a - b)) != sizeof(int)) return 54;
+    if (!std::is_same_v<decltype(-a), int> || !std::is_same_v<decltype(!a), bool>) return 55;
+    decltype(a + b) s = a + b;
+    auto t = a + b;
+    if (s != 3 || t != 3 || sizeof t != sizeof(int)) return 56;
+    auto f = [](C x, C y) -> decltype(x + y) { return x + y; };
+    if (f(a, b) != 3 || sizeof f(a, b) != sizeof(int)) return 57;
+    if (!std::is_same_v<decltype(a && b), bool> || !std::is_same_v<decltype(1 == a), bool>) return 58;
+    if (!noexcept(a + b) || !noexcept(a == b) || !requires { { a + b } -> std::same_as<int>; }) return 59;
+    return 0;
+}
+struct Member {
+    C a{1};
+    int n = sizeof(decltype(a + a));
+    decltype(C{4} + C{5}) sum = 9;
+};
+
+constexpr Big operator+(C, C) { return {}; }
+constexpr Big operator-(C, C) { return {}; }
+constexpr Big operator*(C, C) { return {}; }
+constexpr Big operator*(int, C) { return {}; }
+constexpr Big operator==(C, C) { return {}; }
+constexpr Big operator==(int, C) { return {}; }
+constexpr Big operator<(C, int) { return {}; }
+constexpr Big operator-(C) { return {}; }
+constexpr Big operator!(C) { return {}; }
+constexpr Big operator&&(C, C) { return {}; }
+
+int after() {
+    C a{1}, b{2};
+    if (!std::is_same_v<decltype(a + b), Big> || !std::is_same_v<decltype(a == b), Big>) return 60;
+    if (!std::is_same_v<decltype(a < 2), Big> || !std::is_same_v<decltype(1 == a), Big>) return 61;
+    if (sizeof(decltype(2 * a)) != sizeof(Big) || sizeof(a - b) != sizeof(Big)) return 62;
+    if (!std::is_same_v<decltype(-a), Big> || !std::is_same_v<decltype(!a), Big>) return 63;
+    auto t = a + b;
+    if (sizeof t != sizeof(Big) || !std::is_same_v<decltype(a && b), Big>) return 64;
+    // From an instance.
+    if (!std::is_same_v<Sum<C>, Big> || !std::is_same_v<Eq<C>, Big>) return 65;
+    if (sizeof(sum(a, b)) != sizeof(Big) || size<C> != sizeof(Big)) return 66;
+    if (in_body(a, b) != 2 * sizeof(Big)) return 67;
+    if (Member{}.n != sizeof(int) || Member{}.sum != 9) return 68;
+    // The operands of a bound are local variables.
+    int x[sizeof(a == b)], y[sizeof(a < 2) + 1];
+    if (sizeof x != 40 * sizeof(int) || sizeof y != 41 * sizeof(int) || noexcept(a + b)) return 69;
+    return 0;
+}
+
+int main() {
+    if (int r = before()) return r;
+    if (int r = after()) return r;
+    return 42;
+}
