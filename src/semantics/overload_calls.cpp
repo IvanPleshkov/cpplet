@@ -3168,6 +3168,30 @@ static CalledMember called_member(const Node& access, SymbolTable& st, const Sco
     return out;
 }
 
+// Some functions `m` of `x.m(args)` have an explicit object parameter and some do not: is the best one of the
+// first kind? It is called `S::m(x, args)` then, which has an argument more than the others may take.
+static bool best_member_takes_the_object(const Node& call, SymbolTable& st, const Scope* scope) {
+    MemberCallSet m;
+    if (!read_member_call_set(call, st, scope, m) || m.written || m.with_object.empty()) return false;
+    std::vector<CallCandidate> functions;
+    for (const Declaration* d : m.raw) {
+        if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
+        const bool of_object = !ast_helpers::has_explicit_object_parameter(*d->ast_node);
+        if (of_object && (d->is_static_member || param_list_has_pack(*d) || decl_has_c_ellipsis(*d)
+                          || param_count(*d) >= static_cast<int>(m.with_object.size()))) return false;
+        functions.push_back({d, of_object});
+    }
+    const auto refused = [&](const CallCandidate& c) {
+        const std::vector<const Node*>& args = c.of_object ? m.args : m.with_object;
+        const std::vector<NodePtr>& types = c.of_object ? m.arg_types : m.with_object_types;
+        return !args.empty() && (deduction_provably_fails(st, *c.decl, args, types, scope, !c.of_object)
+                                 || candidate_refused_by_proof(st, c.decl, args, types, {c.decl}, scope, !c.of_object));
+    };
+    RankedCandidates ranked;
+    candidates_tie(st, functions, nullptr, m.with_object, m.with_object_types, scope, refused, nullptr, nullptr, &ranked);
+    return ranked.best != SIZE_MAX && !ranked.viable[ranked.best].of_object;
+}
+
 NodePtr explicit_object_call(const Node& call, SymbolTable& st, const Scope* scope) {
     const bool subscript = call.kind == NodeKind::SubscriptExpr;
     if (!st.has_explicit_object_functions() || (call.kind != NodeKind::CallExpr && !subscript)
@@ -3227,8 +3251,7 @@ NodePtr explicit_object_call(const Node& call, SymbolTable& st, const Scope* sco
         req.from_scope = const_cast<Scope*>(scope);
         req.kind = LookupKind::Ordinary;
         const LookupResult found = lookup(st, req);
-        if (found.candidates.empty() || !std::all_of(found.candidates.begin(), found.candidates.end(), takes_the_object))
-            return nullptr;
+        if (std::none_of(found.candidates.begin(), found.candidates.end(), takes_the_object)) return nullptr;
         const auto at = [&](NodeKind kind) {
             auto n = std::make_unique<Node>();
             n->kind = kind;
@@ -3246,8 +3269,10 @@ NodePtr explicit_object_call(const Node& call, SymbolTable& st, const Scope* sco
         member->children.push_back(deep_copy(*call.children[1]));
         return explicit_object_call(*member, st, scope);
     }
-    if (!member_called.core || !member_called.members.found || member_called.members.found->empty()
-        || !std::all_of(member_called.members.found->begin(), member_called.members.found->end(), takes_the_object))
+    if (!member_called.core || !member_called.members.found || member_called.members.found->empty()) return nullptr;
+    const std::vector<Declaration*>& found = *member_called.members.found;
+    if (!std::all_of(found.begin(), found.end(), takes_the_object)
+        && (std::none_of(found.begin(), found.end(), takes_the_object) || !best_member_takes_the_object(call, st, scope)))
         return nullptr;
     const Node& access = *callee;
     const Node* const core = member_called.core;
