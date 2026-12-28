@@ -1,0 +1,28 @@
+// A class below `G : A<4>` finds the members of `G` before those of `A<4>`. `H::type` was the
+// one of `A<4>`.
+template <int N> struct A {
+    using type = char[N];
+    struct In { char c[N + 2]; };
+    int d = N;
+    int f() const { return N; }
+    enum { e = N };
+};
+struct G : A<4> {
+    using type = char[9];
+    struct In { char c[8]; };
+    int d = 7;
+    int f() const { return 6; }
+    enum { e = 5 };
+};
+struct H : G {};
+struct I : H { H::type a; H::In b; };
+template <class T> int size() { return (int)sizeof(typename T::type) + (int)sizeof(typename T::In); }
+int main() {
+    H h;
+    if (sizeof(H::type) != 9 || sizeof(H::In) != 8) return 50;
+    if (h.d != 7 || h.f() != 6 || H::e != 5) return 51;
+    if (sizeof(I::a) != 9 || sizeof(I::b) != 8) return 52;
+    if (size<H>() != 17 || size<A<4>>() != 10) return 53;
+    if (h.A<4>::d != 4 || h.A<4>::f() != 4 || sizeof(A<4>::type) != 4) return 54;
+    return 42;
+}

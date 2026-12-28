@@ -3065,6 +3065,9 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             if (picked && !any_template_id && picked->ast_node && !picked->is_template
                 && ast_helpers::alias_target_of(*picked->ast_node) && in_another_template(*picked, here))
                 picked = nullptr;
+            // `using Two::e;` with `struct Two : A<5> {}`: the enumerator of `A<5>`, when that is made.
+            if (picked && !any_template_id && picked->kind == DeclKind::Enumerator && in_another_template(*picked, here))
+                picked = nullptr;
             // The type of `&S::size` names the class, `unsigned long (Str<char>::*)() const`.
             if (picked && picked->kind == DeclKind::Function && !picked->is_static_member
                 && parent_kind == NodeKind::UnaryOp && parent_node && parent_node->punct_id == PunctuatorId::Amp

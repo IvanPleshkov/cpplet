@@ -1,0 +1,71 @@
+// `using Two::f;` with `struct Two : A<5>`: the class that the using-declaration names is no
+// template, the member comes from the instance that is its base. Before, both bases of `G` gave
+// one, and the first was taken: `g.f()` was 4.
+template <int N> struct A {
+    using type = char[N];
+    typedef char other[N + 1];
+    struct In { char c[N + 2]; };
+    enum E { e = N + 3 };
+    int d = N;
+    static constexpr int s = N * 10;
+    static int g() { return N + 1; }
+    int f() const { return N; }
+    int f(int) const { return N + 20; }
+    template <class T> int t() const { return N + (int)sizeof(T); }
+    int operator()() const { return N; }
+};
+struct One : A<4> {};
+struct Two : A<5> {};
+struct G : One, Two {
+    using Two::type; using Two::other; using Two::In; using Two::E; using Two::e;
+    using Two::d; using Two::s; using Two::g; using Two::f; using Two::t; using Two::operator();
+    int f(int, int) const { return 77; }
+    int inside() const {
+        type a; In b;
+        return (int)sizeof a + (int)sizeof b + d + this->d + f() + this->f() + e + s + g() + t<char>() + (*this)();
+    }
+    int by_lambda() const { return [&] { return d + e + s + f() + (int)sizeof(type); }(); }
+    int out_of_line();
+};
+int G::out_of_line() { d = 9; type q; return d + (int)sizeof q + e + f(1) + f(1, 2); }
+struct H : G {
+    int below() const { type a; In b; return (int)sizeof a + (int)sizeof b + d + f() + e + s + g() + t<char>(); }
+};
+// Two instances that are direct bases.
+struct P : A<1>, A<2> { using A<2>::type; using A<2>::In; using A<2>::e; using A<2>::f; using A<2>::d; };
+template <class T> struct K : T {
+    using T::d; using T::f; using T::e; using typename T::type;
+    int sum() const { type a; return (int)sizeof a + d + f() + e; }
+};
+template <class T> int all(const T& t) {
+    typename T::type a;
+    return (int)sizeof a + t.d + t.f() + T::e + T::s + T::g() + t.template t<char>() + t();
+}
+template <class T> int through_pointer(const T& t) { auto p = &T::d; return t.*p; }
+template <class T> struct Id { using type = T; };
+struct I : Id<int> {};
+struct J : Id<long long> {};
+struct D : I, J { using J::type; };
+int main() {
+    G g; const H h{}; P p; K<G> k; K<H> l;
+    if (g.f() != 5 || h.f() != 5 || g.f(1) != 25 || g.f(1, 2) != 77) return 50;
+    if (g.d != 5 || h.d != 5) return 51;
+    if (sizeof(G::type) != 5 || sizeof(H::type) != 5 || sizeof(G::other) != 6 || sizeof(H::In) != 7) return 52;
+    if (G::e != 8 || H::e != 8 || (int)H::E(8) != 8) return 53;
+    if (G::s != 50 || H::s != 50 || g.s != 50 || H::g() != 6) return 54;
+    if (g.t<char>() != 6 || h.t<char>() != 6 || g() != 5) return 55;
+    if (g.inside() != 5 + 7 + 5 + 5 + 5 + 5 + 8 + 50 + 6 + 6 + 5) return 56;
+    if (g.by_lambda() != 73 || h.by_lambda() != 73) return 57;
+    if (h.below() != 5 + 7 + 5 + 5 + 8 + 50 + 6 + 6) return 58;
+    if (g.out_of_line() != 9 + 5 + 8 + 25 + 77 || g.d != 9) return 59;
+    g.d = 5;
+    if (k.sum() != 23 || l.sum() != 23) return 60;
+    if (all(g) != 90 || all(h) != 90 || all(k) != 90) return 61;
+    int (G::*r)() const = &G::f;
+    if ((g.*r)() != 5 || (h.*r)() != 5) return 62;
+    if (through_pointer(g) != 5 || through_pointer(h) != 5) return 63;
+    if (p.f() != 2 || p.d != 2 || P::e != 5 || sizeof(P::type) != 2 || sizeof(P::In) != 4) return 64;
+    D::type x = 0;
+    if (sizeof x != sizeof(long long)) return 65;
+    return 42;
+}

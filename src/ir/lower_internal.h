@@ -4504,6 +4504,8 @@ private:
     // (subobj mode — vbases of the recursive class are skipped, so
     // diamonds resolve to the single most-derived vbase copy).
     bool find_field(Class* cls, std::string_view name, std::vector<std::size_t>& out_path, bool& out_ambiguous, const Declaration* want = nullptr);
+    void keep_member_of_lookup(Class* cls, std::string_view name, const Declaration* want,
+                               std::vector<std::vector<std::size_t>>& hits, const std::vector<Class*>& hit_classes);
 
     enum class Mode { Complete, Subobj };
 

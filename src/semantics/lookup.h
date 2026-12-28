@@ -290,14 +290,14 @@ void class_template_base_instance_scopes(const Declaration* derived,
                                          std::vector<Scope*>& out);
 
 // #2127 — the Class scopes of the registered instances of the class
-// template `primary` that the using-declarations of `cls` name for
-// `member` (`using B<long>::operator+=;` in `DT<long>`: `B<long>`).
-// Such a declaration makes `member` a member of `cls`, hiding every
-// base's ([class.member.lookup]/4). Appended to `out`, distinct; a
-// qualifier that is not a template-id of `primary` (an alias, a
-// different base) or not filed yet contributes nothing.
+// template `primary` that the using-declarations of `derived` name for
+// `member` (`using B<long>::operator+=;` in `DT<long>`: `B<long>`;
+// `using Two::f;` with `struct Two : B<long>`: the same).
+// Such a declaration makes `member` a member of `derived`, hiding every
+// base's ([class.member.lookup]/4). Appended to `out`, distinct; an
+// alias, a different base or an instance not filed yet contributes nothing.
 void using_declared_instance_scopes(SymbolTable& st,
-                                    const Declaration* cls,
+                                    const Declaration* derived,
                                     std::string_view member,
                                     const Declaration* primary,
                                     std::vector<Scope*>& out);

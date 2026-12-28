@@ -6423,6 +6423,20 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
     req.kind = LookupKind::Ordinary;
     apply_global_qualifier(st, tgt, req);   // #1253: `using ::ns::T;`
     LookupResult res = lookup(st, req);
+    // `using Two::d;` with `struct Two : A<5> {}`: ordinary lookup reads only the functions of a base
+    // that is not instantiated yet.
+    if (!res.found_any() && node.kind == NodeKind::UsingDecl && node.keyword_id != KeywordId::Enum
+        && scope_pred::is_class(current) && path.size() >= 2) {
+        LookupRequest qualifier = req;
+        qualifier.path.pop_back();
+        const LookupResult named = lookup(st, qualifier);
+        const Declaration* const cls = named.candidates.size() == 1 ? named.candidates.front() : nullptr;
+        std::vector<Declaration*> inherited;
+        bool ambiguous = false;
+        if (cls && cls->kind == DeclKind::Type && scope_pred::is_class(cls->introduced_scope))
+            collect_class_base_members(cls, local_name, inherited, ambiguous, nullptr, /*inspect_primary_members=*/true);
+        if (!ambiguous) res.candidates.assign(inherited.begin(), inherited.end());
+    }
     // Not found = "not walked yet" as far as this pass can tell, so
     // it is the one retryable verdict. An AMBIGUOUS target is a real
     // answer and registering more declarations can only keep it

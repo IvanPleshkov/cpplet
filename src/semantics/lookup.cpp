@@ -952,8 +952,8 @@ static UsingSet using_declared_member_set(const Declaration* cls,
             // answer; a class template's own name (the injected-class-
             // name of a base, `using B::f;`) denotes the base's ONE
             // instance, and is undecided when the template is a base
-            // more than once. A plain class names itself: its entries
-            // are concrete and need no mapping.
+            // more than once. A plain class names itself, and what it has
+            // of a base `A<5>` is the member of that instance.
             const Declaration* d = q.resolved_decl;
             if (!d && q.kind == NodeKind::QualifiedName && !q.children.empty()
                 && q.children.back()) {
@@ -961,7 +961,7 @@ static UsingSet using_declared_member_set(const Declaration* cls,
             }
             if (!d || d->kind != DeclKind::Type || !d->introduced_scope) return;
             Scope* inst = nullptr;
-            if (d->is_specialization && scope_pred::is_class(d->introduced_scope)) {
+            if (scope_pred::is_class(d->introduced_scope)) {
                 inst = d->introduced_scope;
             } else if (scope_pred::is_template_params(d->introduced_scope)) {
                 std::vector<Scope*> all;
@@ -1058,13 +1058,13 @@ bool map_using_primary_member_to_instance(
 // c3-r3 — the ONE rule for what an entry found DIRECTLY in a class
 // scope denotes, shared by walk_chain's direct union and
 // `collect_from_bases` so both sides of the union hand back one entity
-// under one identity. A data-member entry a using-declaration
+// under one identity. An entry for a data member, a type or an enumerator that a using-declaration
 // re-registered from a class-template PRIMARY (its owning scope is not
 // the scope `s` it was found in, and is a template's class body)
 // denotes the instantiated base's member once that base exists
 // (map_using_primary_member_to_instance, rooted at `owner`, the class
-// whose scope `s` is); every other entry denotes itself. DATA members
-// only: a function entry is re-pinned onto the instance's method by
+// whose scope `s` is); every other entry denotes itself. No
+// functions: a function entry is re-pinned onto the instance's method by
 // the IR, and its position in the set is what overload_candidates.cpp's
 // same-signature dedup ("first occurrence wins") and callable_select's
 // [namespace.udecl]/14 merge read — moving the instance's `f(int)`
@@ -1084,7 +1084,8 @@ bool map_using_primary_member_to_instance(
 bool may_denote_other_entry(const Scope* s, const Declaration* owner,
                             const Declaration* d) {
     return d && owner && !owner->bases.empty()
-           && d->kind == DeclKind::Variable
+           && (d->kind == DeclKind::Variable || d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias
+               || d->kind == DeclKind::Enumerator)
            && d->owning_scope != s
            && scope_pred::is_class(d->owning_scope)
            && scope_pred::is_template_params(d->owning_scope->parent);
@@ -1463,9 +1464,11 @@ const Declaration* uninstantiated_base_member(SymbolTable& st, const Declaration
             }
         }
         // Ordinary lookup reads the bases of the primary template instead.
-        if (const Declaration* d = of_specialization && !e.primary_scope ? member_of(e.scope) : nullptr) {
+        const Declaration* const own = e.primary_scope ? nullptr : member_of(e.scope);
+        if (own && !of_specialization) continue;   // it hides those of the bases of `e.cls`
+        if (own) {
             if (path) path->push_back(step);
-            return d;
+            return own;
         }
         if (const Declaration* d = uninstantiated_base_member(st, base, name, depth + 1, unknown, path,
                                                               of_specialization || base != e.cls)) {
@@ -3015,15 +3018,15 @@ void class_template_base_instance_scopes(const Declaration* derived,
 }
 
 void using_declared_instance_scopes(SymbolTable& st,
-                                    const Declaration* cls,
+                                    const Declaration* derived,
                                     std::string_view member,
                                     const Declaration* primary,
                                     std::vector<Scope*>& out) {
-    if (!cls || !cls->ast_node || !primary || member.empty()
-        || cls->ast_node->kind != NodeKind::ClassDecl) {
+    if (!derived || !derived->ast_node || !primary || member.empty()
+        || derived->ast_node->kind != NodeKind::ClassDecl) {
         return;
     }
-    for (const auto& c : cls->ast_node->children) {
+    for (const auto& c : derived->ast_node->children) {
         if (!c || c->kind != NodeKind::ClassBody) continue;
         for (const auto& u : c->children) {
             if (!u || u->kind != NodeKind::UsingDecl
@@ -3042,10 +3045,19 @@ void using_declared_instance_scopes(SymbolTable& st,
             if (declared_name_of(*qn.children.back(), st) != member) {
                 continue;
             }
-            Scope* s = written_template_id_instance_scope(
-                *qn.children[qn.children.size() - 2], primary);
-            if (s && std::find(out.begin(), out.end(), s) == out.end()) {
-                out.push_back(s);
+            const Node& qualifier = *qn.children[qn.children.size() - 2];
+            const auto add = [&](Scope* s) {
+                if (s && std::find(out.begin(), out.end(), s) == out.end()) out.push_back(s);
+            };
+            add(written_template_id_instance_scope(qualifier, primary));
+            // `using Two::f;` with `struct Two : A<5> {}`: the instance that has the `f` of `Two`.
+            const Declaration* const cls = qualifier.kind == NodeKind::NameRef ? qualifier.resolved_decl : nullptr;
+            if (!cls || cls->kind != DeclKind::Type || !scope_pred::is_class(cls->introduced_scope)) continue;
+            std::vector<Declaration*> members;
+            append_qualified_member_set(cls->introduced_scope, member, members);
+            for (const Declaration* const m : members) {
+                const Declaration* const owner = m->owning_scope ? m->owning_scope->owning_decl : nullptr;
+                if (owner && owner->specialization_of == primary && scope_pred::is_class(m->owning_scope)) add(m->owning_scope);
             }
         }
     }

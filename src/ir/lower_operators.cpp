@@ -3627,6 +3627,33 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     return out;
 }
 
+// Of the fields `name` that the layout of `cls` has, `hits`, only those of the class whose member a
+// lookup in `cls` finds. A lookup that finds one, unambiguously ([class.member.lookup]/3), names one
+// member by construction; a using-declaration re-registers its target in the class. A pin, `want`,
+// that reached a base member some other way is not trusted to pick among the subobjects: in a body
+// instantiated for the wrong owner it names one of two equally-found members (#2127's `_deeper`
+// shape must stay loud).
+void Lowerer::keep_member_of_lookup(Class* cls, std::string_view name, const Declaration* want,
+                                    std::vector<std::vector<std::size_t>>& hits,
+                                    const std::vector<Class*>& hit_classes) {
+    const Scope* const scope = hits.size() > 1 && cls->ast_back ? st_.scope_for(cls->ast_back) : nullptr;
+    if (!scope) return;
+    // The denoted set, as semantic lookup reads it: a using entry in the raw bucket may still be the
+    // primary's declaration. This also serves explicit object access, which has no pin.
+    std::vector<Declaration*> found;
+    bool ambiguous = false;
+    class_own_member_set(scope, name, found);
+    // `struct H : G {}` with the using-declaration in `G`: `G` is where the lookup stops.
+    if (found.empty() && scope->owning_decl) collect_class_base_members(scope->owning_decl, name, found, ambiguous);
+    if (ambiguous || found.size() != 1 || (want && want != found.front())) return;
+    const Scope* const holder = found.front()->owning_scope;
+    if (!holder || holder == scope || !holder->owning_decl) return;
+    std::vector<std::vector<std::size_t>> kept;
+    for (std::size_t h = 0; h < hits.size(); ++h)
+        if (hit_classes[h] && hit_classes[h]->ast_back == holder->owning_decl->ast_node) kept.push_back(hits[h]);
+    if (!kept.empty()) hits = std::move(kept);
+}
+
 // Looks up a field in `cls`'s flattened list.
 //
 // The flat field list has one entry per physical subobject's
@@ -3689,52 +3716,15 @@ bool Lowerer::find_field(Class* cls, std::string_view name,
                 }
             }
         }
-        // Only a member the class's OWN scope holds — a
-        // using-declaration re-registers its target there — is a
-        // lookup that stopped in `cls` and so names one member by
-        // construction ([class.member.lookup]/3). A pin that reached
-        // a base member some other way is not trusted to pick among
-        // the subobjects: in a body instantiated for the wrong owner
-        // it names one of two equally-found members (#2127's
-        // `_deeper` shape must stay loud).
-        const Node* want_owner = nullptr;
-        const Scope* own_scope =
-            cls->ast_back ? st_.scope_for(cls->ast_back) : nullptr;
-        std::vector<Declaration*> own_members;
-        class_own_member_set(own_scope, name, own_members);
-        // A using entry in the raw bucket may still be the primary's
-        // declaration. Read the denoted set, as semantic lookup does.
-        // This also serves explicit object access, which has no pin.
-        if (own_members.size() == 1) {
-            const Declaration* denoted = own_members.front();
-            if ((!want || want == denoted)
-                && denoted->owning_scope && denoted->owning_scope != own_scope
-                && denoted->owning_scope->owning_decl) {
-                want_owner = denoted->owning_scope->owning_decl->ast_node;
-            }
-        }
-        if (want_owner) {
-            bool any_owner = false;
-            for (std::size_t h = 0; h < hits.size(); ++h) {
-                if (!drop[h] && hit_classes[h]
-                    && hit_classes[h]->ast_back == want_owner) {
-                    any_owner = true;
-                }
-            }
-            if (any_owner) {
-                for (std::size_t h = 0; h < hits.size(); ++h) {
-                    if (!hit_classes[h]
-                        || hit_classes[h]->ast_back != want_owner) {
-                        drop[h] = true;
-                    }
-                }
-            }
-        }
         std::vector<std::vector<std::size_t>> kept;
+        std::vector<Class*> kept_classes;
         for (std::size_t h = 0; h < hits.size(); ++h) {
-            if (!drop[h]) kept.push_back(std::move(hits[h]));
+            if (drop[h]) continue;
+            kept.push_back(std::move(hits[h]));
+            kept_classes.push_back(hit_classes[h]);
         }
         hits = std::move(kept);
+        keep_member_of_lookup(cls, name, want, hits, kept_classes);
     }
     if (hits.size() > 1) { out_ambiguous = true; return false; }
     out_path = std::move(hits.front());
@@ -3846,10 +3836,12 @@ bool Lowerer::qualified_member_path(Class* recv_cls, const Node& qualifier,
     // the receiver's own class there is no descent yet, so the
     // complete layout still applies.
     std::vector<std::vector<std::size_t>> hits;
+    std::vector<Class*> hit_classes;
     find_field_collect(qual_cls, name,
                        base_path.empty() ? Mode::Complete : Mode::Subobj,
-                       base_path, hits);
+                       base_path, hits, &hit_classes);
     if (hits.empty()) return false;
+    keep_member_of_lookup(qual_cls, name, nullptr, hits, hit_classes);
     if (hits.size() > 1) { out_ambiguous = true; return false; }
     out_path = std::move(hits.front());
     return true;
@@ -5065,9 +5057,9 @@ IrNodePtr Lowerer::static_member_value_in_class(Class* cls,
     if (!cls || !cls->ast_back) return nullptr;
     Scope* cls_scope = st_.scope_for(cls->ast_back);
     if (!cls_scope) return nullptr;
-    const auto* hit = cls_scope->find_direct(name);
-    if (!hit) return nullptr;
-    for (const Declaration* sd : *hit) {
+    std::vector<Declaration*> own;
+    class_own_member_set(cls_scope, name, own);
+    for (const Declaration* sd : own) {
         // `x.v` where `v` is an enumerator of an enumeration of the class
         // is that enumerator, a prvalue ([expr.ref]/6.5).
         if (sd && sd->kind == DeclKind::Enumerator) {
