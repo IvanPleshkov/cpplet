@@ -1,0 +1,49 @@
+// #3320: `C(C&)` beside `C(const C&)`: the source is a member of a base named through `this`, or what an
+// iterator gives whose `reference` is an alias. It was "no callable copy constructor".
+#include <vector>
+struct C {
+    int v = 0;
+    C() {}
+    C(C&) : v(1) {}
+    C(const C&) : v(2) {}
+    C& operator=(const C&) { return *this; }
+};
+struct A0 { mutable C w; const C k; };
+struct A { C m; };
+struct B : A0, A { C& r; B(C& c) : r(c) {} };
+struct V : virtual A {};
+struct D : B {
+    using B::B;
+    int f() { C a = this->m; return a.v; }
+    int g() const { C a = this->m; return a.v; }
+    int h() const { C a = this->w; return a.v; }
+    int i() { C a = this->k; return a.v; }
+    int j() const { C a = this->r; return a.v; }
+};
+struct E : V {
+    int f() { C a = this->m; return a.v; }
+    int g() const { C a = this->m; return a.v; }
+};
+template <class T> struct F : T {
+    int f() { C a = this->m; return a.v; }
+    int g() const { C a = this->m; return a.v; }
+};
+int main() {
+    C c;
+    D d(c);
+    if (d.f() != 1 || d.g() != 2) return 50;
+    if (d.h() != 1 || d.i() != 2 || d.j() != 1) return 51;
+    E e;
+    if (e.f() != 1 || e.g() != 2) return 52;
+    F<A> f;
+    if (f.f() != 1 || f.g() != 2) return 53;
+    std::vector<C> v(1);
+    C x = *v.rbegin();
+    if (x.v != 1) return 54;
+    const auto& cv = v;
+    C y = *cv.rbegin();
+    if (y.v != 2) return 55;
+    C z = v[0], u = cv[0];
+    if (z.v != 1 || u.v != 2) return 56;
+    return 42;
+}

@@ -2685,7 +2685,19 @@ const Field* Lowerer::member_field_by_type(const Node& e, bool& is_static) {
         if (f.name == name.text) return &f;
     }
     is_static = t->class_def->bases.empty();
-    return nullptr;
+    // `this->m` with an `m` of a base (#3320): its slot is in that of the base.
+    std::vector<std::size_t> path;
+    bool ambiguous = false;
+    if (is_static || !find_field(t->class_def, name.text, path, ambiguous) || ambiguous) return nullptr;
+    const Class* in = t->class_def;
+    const Field* f = nullptr;
+    for (const std::size_t at : path) {
+        // The first step is one of the complete object, the others of a base in it.
+        if (!in || at >= (f ? in->nv_fields : in->fields).size()) return nullptr;
+        f = &(f ? in->nv_fields : in->fields)[at];
+        in = f->type && f->type->kind == TypeKind::Struct ? f->type->class_def : nullptr;
+    }
+    return f && f->name == name.text ? f : nullptr;
 }
 
 // Contract in lower_internal.h.
@@ -2783,8 +2795,13 @@ Lowerer::RefConst Lowerer::source_constness(const Node& e) {
         if (a == RefConst::Unknown || b == RefConst::Unknown) return RefConst::Unknown;
         return a == RefConst::Const ? a : b;
     }
-    const NodePtr ty = infer_type(e, st_, current_scope_, &reg_);
-    const RefConst typed = object_type_constness(ty.get());
+    NodePtr ty = infer_type(e, st_, current_scope_, &reg_);
+    RefConst typed = object_type_constness(ty.get());
+    if (typed == RefConst::Unknown && ty) {
+        // `element_type&`, `tuple_element_t<1, P>&`: what the alias stands for (#3320).
+        reduce_inferred_alias_ids(ty, st_);
+        typed = object_type_constness(ty.get());
+    }
     if (typed == RefConst::Const) return typed;
     if (typed == RefConst::Unknown) {
         return argument_is_const(e, {}) ? RefConst::Const : RefConst::Unknown;
