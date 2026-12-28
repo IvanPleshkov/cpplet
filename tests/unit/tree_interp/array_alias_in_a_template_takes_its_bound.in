@@ -1,0 +1,93 @@
+// #2665: an alias of an array of unknown bound in a template, or as the type of a temporary, takes
+// the bound from the initializer as `T a[] = {…}` does. The variable was "multi-element brace-init
+// not yet supported" and the temporary "call callee shape not yet lowered". So was a temporary of
+// an alias template's array type, with a bound or without.
+
+struct Counted {
+    static inline int alive = 0;
+    int v;
+    Counted(int x) : v(x) { ++alive; }
+    Counted(const Counted& o) : v(o.v) { ++alive; }
+    ~Counted() { --alive; }
+};
+
+template <class T> int local(T v) {
+    using L = T[];
+    L l = {v, v};
+    L one = {v};
+    return l[0] + l[1] + sizeof l / sizeof l[0] + sizeof one / sizeof one[0];
+}
+template <class T> int local_typedef(T v) {
+    typedef const T L[];
+    L l = {v, v, v};
+    int s = 0;
+    for (T x : l) s += x;
+    return s;
+}
+template <class T, class... A> int of_pack(A... a) {
+    using L = T[];
+    const L l = {T(a)...};
+    int s = sizeof l / sizeof(T);
+    for (auto& x : l) s += x;
+    return s;
+}
+template <class T> struct Member {
+    using L = T[];
+    static constexpr L table = {40, 2};
+    int f(T v) {
+        L l = {v, v, v};
+        return sizeof l / sizeof(T);
+    }
+};
+template <class C> int name() {
+    using S = C[];
+    S s = "abc";
+    return sizeof s;
+}
+
+// Each element of the pack in order, the idiom of C++11.
+template <class... A> int in_order(A... a) {
+    using swallow = int[];
+    int s = 0;
+    (void)swallow{0, (s = s * 10 + a, 0)...};
+    return s;
+}
+
+template <class T> using Many = T[];
+template <class T> using Pair = T[2];
+template <class T> using Same = T;
+template <class T> int temporaries(T v) {
+    int s = 0;
+    for (T x : Many<T>{v, v, v}) s += x;
+    for (T x : Pair<T>{v, v}) s += x;
+    return s;
+}
+int sum(const int (&a)[2]) { return a[0] + a[1]; }
+template <int N> int count(const int (&)[N]) { return N; }
+
+int main() {
+    if (local(20) != 43) return 50;
+    if (local_typedef(5) != 15) return 51;
+    if (of_pack<int>(1, 2L, '\3') != 9) return 52;
+    if (Member<int>::table[0] + Member<int>::table[1] != 42) return 53;
+    if (sizeof(Member<int>::table) != 2 * sizeof(int)) return 54;
+    if (Member<int>{}.f(1) != 3) return 55;
+    if (name<char>() != 4) return 56;
+    if (in_order(1, 2, 3) != 123 || in_order() != 0) return 57;
+    if (temporaries(2) != 10) return 58;
+    if (sum(Pair<int>{40, 2}) != 42) return 59;
+    if (count(Many<int>{1, 2, 3}) != 3) return 60;
+    int s = 0;
+    for (int x : Same<int[]>{40, 2}) s += x;
+    using Local = int[];
+    for (int x : Local{1, 2}) s += x;
+    int other[2] = {5, 6};
+    for (int x : decltype(other){7, 8}) s += x;
+    if (s != 60) return 61;
+    for (const Counted& c : Many<Counted>{1, 2, 3}) {
+        s += c.v;
+        if (Counted::alive != 3) return 62;
+    }
+    if (s != 66 || Counted::alive != 0) return 63;
+    return 42;
+}

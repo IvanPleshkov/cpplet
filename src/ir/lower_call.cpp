@@ -5602,6 +5602,14 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
            && cv_core->children.size() == 1 && cv_core->children[0]) {
         cv_core = cv_core->children[0].get();
     }
+    // `Pair<int>{e0, e1}` with `template <class T> using Pair = T[2];` — a temporary array, as with
+    // the name of an array type above.
+    if ((cv_core->kind == NodeKind::ArrayType || cv_core->kind == NodeKind::DecltypeExpr)
+        && n.children.size() >= 2 && n.children[1] && n.children[1]->kind == NodeKind::InitList) {
+        const TypePtr array = lower_type(*cv_core);
+        if (array && array->kind == TypeKind::Array && array->array.size > 0)
+            return array_list_temporary(*n.children[1], array);
+    }
     TypePtr cv_target = nullptr;
     if (cv_core != &callee) {
         cv_target = lower_type(*cv_core);

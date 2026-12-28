@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -809,26 +810,31 @@ Node* unbounded_array_of(const Node& decl) {
         && arr->children[0] ? arr : nullptr;
 }
 
-// `U u = {1, 2, 39};` with `using U = int[];`: each variable has a bound of its
-// own (#2665), so the declaration gets the array type in place of the name.
-void write_out_unbounded_alias(SymbolTable& st, Node& decl, const Scope* scope) {
-    if (decl.kind != NodeKind::VarDecl || decl.children.size() < 3 || !decl.children[0] || !decl.children[2]
-        || (decl.children[2]->kind != NodeKind::InitList && decl.children[2]->kind != NodeKind::StringLit)) return;
-    NodePtr type = deep_copy(*decl.children[0]);
-    NodePtr* slot = &type;
+// `U u = {1, 2, 39};` or `U{1, 2, 39}` with `using U = int[];`: each object has a bound of its
+// own (#2665), so the array type is written in place of the name, `type`. The array type of a
+// template keeps the names of the template's parameters. Null when `type` is no such name.
+Node* write_out_unbounded_alias(SymbolTable& st, NodePtr& type, const Scope* scope) {
+    NodePtr written = deep_copy(*type);
+    NodePtr* slot = &written;
     for (int hop = 0; hop < 16; ++hop) {
         while ((*slot)->kind == NodeKind::QualifiedType && (*slot)->children.size() == 1 && (*slot)->children[0])
             slot = &(*slot)->children[0];
         const NodeKind kind = (*slot)->kind;
         if (kind != NodeKind::NameRef && kind != NodeKind::QualifiedName && kind != NodeKind::TemplateId) break;
-        const Node* const named = peel_type_alias_chain(slot->get(), st, scope, st.instance_registry());
-        if (!named || named == slot->get()) return;
+        // `using L = T[];` of the template that `scope` is in: what `L` is depends, not which `L` it is.
+        Node* const name = slot->get();
+        const bool dependent = std::exchange(name->is_dependent, name->is_dependent && (!scope || kind != NodeKind::NameRef));
+        const Node* const named = peel_type_alias_chain(name, st, scope, st.instance_registry());
+        name->is_dependent = dependent;
+        if (!named || named == name) return nullptr;
         NodePtr copy = deep_copy(*named);
         retarget_locs(*copy, **slot);
         *slot = std::move(copy);
     }
-    if ((*slot)->kind == NodeKind::ArrayType && (*slot)->children.size() == 1 && (*slot)->children[0]
-        && !contains_dependent_node(**slot)) decl.children[0] = std::move(type);
+    Node* const array = slot->get();
+    if (array->kind != NodeKind::ArrayType || array->children.size() != 1 || !array->children[0]) return nullptr;
+    type = std::move(written);
+    return array;
 }
 
 // `member` marks a NON-STATIC data member: its type must be complete
@@ -839,7 +845,11 @@ void write_out_unbounded_alias(SymbolTable& st, Node& decl, const Scope* scope) 
 // null for a substituted instance body, which has no scopes.
 void bounds_walk(SymbolTable& st, Node& n, bool member,
                  std::vector<const Node*>* ancestors) {
-    if (!member && n.kind == NodeKind::VarDecl && n.children.size() >= 3 && n.children[2]) {
+    const bool variable = !member && n.kind == NodeKind::VarDecl && n.children.size() >= 3 && n.children[0]
+        && n.children[2];
+    const bool temporary = n.kind == NodeKind::CallExpr && n.children.size() == 2 && n.children[0] && n.children[1]
+        && n.children[1]->kind == NodeKind::InitList;
+    if (variable || temporary) {
         const Scope* scope = nullptr;
         if (ancestors) {
             for (auto it = ancestors->rbegin();
@@ -847,8 +857,15 @@ void bounds_walk(SymbolTable& st, Node& n, bool member,
                 scope = st.scope_for(*it);
             }
         }
-        write_out_unbounded_alias(st, n, scope);
-        complete_array_bound(st, n, scope);
+        const Node& init = *n.children[variable ? 2 : 1];
+        Node* const array = init.kind == NodeKind::InitList || init.kind == NodeKind::StringLit
+            ? write_out_unbounded_alias(st, n.children[0], scope) : nullptr;
+        if (temporary && array) {
+            if (NodePtr bound = initializer_bound(*array->children[0], init, st, scope))
+                array->children.push_back(std::move(bound));
+            n.resolved_decl = nullptr;
+        }
+        if (variable) complete_array_bound(st, n, scope);
     }
     if (ancestors) ancestors->push_back(&n);
     for (auto& c : n.children) {
