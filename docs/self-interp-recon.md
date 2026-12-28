@@ -132,6 +132,21 @@ templates; the raw count cannot. Read §3.2 before treating the count as
 progress and §3.3 before comparing two runs. ~21 min / 72 MB of IR at the
 first full measurement; 138 s to today's rc=1 rejection.
 
+**Is a `concrete` site reached at all?** The bucket `dead` of the census knows a member that copies its own
+parameter, not a helper behind it. The proof is the generated C, which holds only what is reached:
+
+```
+./cpplet --program --emit-c -I std -I src $(find src -name '*.cpp' -not -path 'src/rt/*' | sort) -o whole.c
+grep -c 'cpl_trap("not supported' whole.c      # 0 = no Placeholder is reached
+```
+
+2026-12-28 (874c115b3, an hour, 92 MB of C): 0, with `concrete=7 dead=3` in the ladder against `concrete=0 dead=10`
+of the landing before. The seven are `__node_source<…>::make<const pair<const K, unique_ptr<V>>>` of the hash table
+that asks its allocator (3f6b6880e): the copy of a table whose elements cannot be copied, in a helper now
+(`_add_elements<false>`), and in the copy constructor itself before. A program that does copy such a table has the
+trap in its C, one that only moves it has not. Do not look for `(Call <full name>` in the dump instead: calls are
+printed by the short name.
+
 ### 1.3 Execution ladder — `tools/self-interp-rung.sh`
 
 ```
@@ -195,6 +210,7 @@ is — see §3.6. `CPPLET_TRACE_CALLS=1` is inherited; keep the log (§3.5).
 | unit suite (`./cpplet-test --suite tests/unit`, `CPPLET_UNTYPED_STRICT=1` since 2026-09-26) | **2783/0/4** | 28762e9b, 2026-09-28 (job 1450; 2419/0/4 at 7fc1c79f on 09-11) |
 | FULL std (`./cpplet-test --suite tests/std -j 3`, STRICT) | **944/0/3** | 28762e9b, 2026-09-28 (job 1450; 896/0/2 at 7fc1c79f on 09-11) |
 | per-TU sweep | **198/198 clean** — sixteen TIMEOUTs under load, each re-run alone with `tools/self-interp-tu.sh`, rc=0. A TIMEOUT is not a clean TU: twice on 2026-08-29 one hid a real rejection (#1089 `std::string += string_view`; #1095 `Preprocessor(…, cpp_standard_)` refused through a pre-picked ctor argument) | c7091e4c, 2026-09-10 (198/198 at every landing since 0a0a9e20, 2026-08-29) |
+| whole-program ladder, 2026-12-28 | **rc=0, 7 concrete + 3 dead, none of them reached** (§1.2); 282 TUs, 86905 functions, no called function without a body; 63 min beside a full gate | 874c115b3 |
 | whole-program ladder | **rc=0, 0 concrete + 5 dead** (57fd4cc0, job 1440, 2026-09-28 — the five are `pair<K, unique_ptr<…>>` bodies no one calls, [temp.inst]/3 noise; the last concrete site was #1929 on 09-27; ~7 min and ~3 GB since the 09-26 memory milestone). The #1938 `no-body-called` census reads 2 (`basic_streambuf::imbue` ×2, declared-only). Landing rule: `tools/ladder-judge.py` per function — no pre-existing function may gain a concrete Placeholder, no function may lose its body (view 1n). Previous: rc=0, 105 = 102 concrete + 3 dead, judged by function against job 990's 156 = 153 + 3 (5 functions gaining, every one C2 stage (b)'s designed refusal `reference to a type that did not lower: <BuiltinType>&` at a former half-typed `(Reference ?)`: `ArrayTypeRule::apply`, `ArrayPointerDeclRule::apply`, `ArrayPointerParamRule::apply`, `move<auto&>`, `probe_construct` — 0 regressions; closures 69 → 15 with no reason rising). On 09-10/11: 292 = 179 + 113 (c7091e4c) → 284 = 171 + 113 (job 970, C2 gaps 4a/4b) → 156 = 153 + 3 (job 980: #1398 (B) drops the never-called copy members instead of bucketing them — the dead bucket 113 → 3; gap 4c) → 105 = 102 + 3 (job 1020: gaps 4d–4i, C2 stages (b)(c)(d) — five functions GAIN by design, each a former half-typed `(Reference ?)` now refused loudly: `ArrayTypeRule::apply`, `ArrayPointerDeclRule::apply`, `ArrayPointerParamRule::apply`, `move<auto&>`, `probe_construct`) → 105 = 102 concrete + 3 dead. Since #1398 (A) the count splits REACHABLE debt (`concrete`) from `[temp.inst]/3-dead` bodies; since #1398 (B) those bodies are not lowered at all | 7fc1c79f, 2026-09-11, Linux (16 cores) |
 | — previous good run | rc=0, 911 Placeholders; 65 988 functions / 608 with Placeholders | 9200749b (2026-08-28 dawn) |
 | execution ladder p1–p7 | **42** — unchanged | 2026-08-27 evening, Linux (16 cores), #1004 tree |
