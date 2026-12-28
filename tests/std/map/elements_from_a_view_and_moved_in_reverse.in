@@ -1,0 +1,20 @@
+// #3414: `insert(first, last)` over a view whose elements are `pair<int, string>`,
+// not the map's `pair<const int, string>`. #1188: `std::move(it->second)` through
+// a reverse iterator.
+#include <map>
+#include <ranges>
+#include <string>
+#include <utility>
+#include <vector>
+int main() {
+    std::vector<int> v{3, 1, 2};
+    auto stars = v | std::views::transform([](int x) { return std::pair<int, std::string>(x, std::string(x, '*')); });
+    std::map<int, std::string> m;
+    m.insert(stars.begin(), stars.end());
+    if (m.size() != 3 || m[2] != "**") return 50;
+    std::vector<std::string> out;
+    for (auto it = m.rbegin(); it != m.rend(); ++it) out.push_back(std::move(it->second));
+    if (out.size() != 3 || out[0] != "***" || out[2] != "*") return 51;
+    if (!m[1].empty()) return 52;
+    return 42;
+}

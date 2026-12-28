@@ -1,0 +1,36 @@
+// With <ranges> included each comparison of a program has the operators of all its iterators for candidates.
+// `repeat`, `iota`, `take` and `filter` with the comparisons of strings, pairs, tuples and durations took minutes
+// (#1969). g++ and clang++ return 42 too.
+#include <chrono>
+#include <iterator>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+int main() {
+    int s = 0;
+    for (int v : std::views::iota(0, 5) | std::views::filter([](int x) { return x % 2 == 0; })) s += v;
+    if (s != 6) return 50;
+    for (int v : std::views::iota(0) | std::views::take(3)) s += v;
+    if (s != 9) return 51;
+    std::string_view sv = "x";
+    std::string str = "ab";
+    if (!(sv == "x") || !(str == "ab")) return 52;
+    std::pair<int, long> p{1, 2}, q{1, 2};
+    std::tuple<int, char> t1{1, 'a'}, t2{1, 'a'};
+    if (!(p == q) || !(t1 == t2)) return 53;
+    const auto sec = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::milliseconds(1000));
+    if (!(sec == std::chrono::seconds(1))) return 54;
+    auto r = std::views::repeat(7);
+    auto it = r.begin();
+    if (*it != 7 || it == r.end() || std::unreachable_sentinel == it) return 55;
+    auto next = it;
+    ++next;
+    if (!(next != it) || !(it < next)) return 56;
+    auto three = std::views::repeat(7, 3);
+    int n = 0;
+    for (auto i = three.begin(), e = three.end(); i != e; ++i) n += *i;
+    if (n != 21) return 57;
+    return 42;
+}

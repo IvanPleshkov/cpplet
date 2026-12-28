@@ -1,0 +1,42 @@
+// `std::invoke_result_t` for a function, a member and a closure (#781), and a member function of a const object
+// through `std::invoke`, a projection and `mem_fn` (#2008). Pinned: both work since other repairs.
+#include <algorithm>
+#include <functional>
+#include <ranges>
+#include <type_traits>
+#include <vector>
+int f(int, double) { return 1; }
+struct A {
+    int v;
+    long g(char) { return 1; }
+};
+struct F { char operator()(int) const { return 'a'; } };
+struct M {
+    int v = 42;
+    int get() const { return v; }
+    int plus(int x) { return v + x; }
+};
+int main() {
+    auto l = [](int x) { return x * 2.0; };
+    static_assert(std::is_same_v<std::invoke_result_t<decltype(f), int, double>, int>);
+    static_assert(std::is_same_v<std::invoke_result_t<decltype(&f), int, double>, int>);
+    static_assert(std::is_same_v<std::invoke_result_t<decltype(&A::g), A&, char>, long>);
+    static_assert(std::is_same_v<std::invoke_result_t<decltype(&A::v), A&>, int&>);
+    static_assert(std::is_same_v<std::invoke_result_t<F, int>, char>);
+    static_assert(std::is_same_v<std::invoke_result_t<decltype(l), int>, double>);
+    static_assert(!std::is_invocable_v<F, void*>);
+    const M cm;
+    M m;
+    if (std::invoke(&M::get, cm) != 42) return 50;
+    if (std::invoke(&M::plus, m, 1) != 43 || std::invoke(&M::plus, &m, 1) != 43 || std::invoke(&M::v, m) != 42) return 51;
+    auto p = &M::get;
+    auto through = [p](const M& x) { return (x.*p)(); };
+    if (through(m) != 42) return 52;
+    std::vector<M> v{{3}, {1}, {2}};
+    std::ranges::sort(v, {}, &M::get);
+    if (v[0].v != 1 || v[2].v != 3) return 53;
+    if (std::ranges::find(v, 2, &M::get) - v.begin() != 1 || std::ranges::find(v, 3, &M::v)->v != 3) return 54;
+    auto mf = std::mem_fn(&M::get);
+    if (mf(m) != 42 || mf(&m) != 42) return 55;
+    return 42;
+}

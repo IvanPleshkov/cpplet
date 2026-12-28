@@ -1,0 +1,20 @@
+// `std::common_type<int, X, long>` has no `type`, which is no error (#1693), and the concepts
+// `three_way_comparable` and `three_way_comparable_with` answer (#2609). Pinned: both work since other repairs.
+#include <compare>
+#include <type_traits>
+struct X {};
+struct Y {};
+struct S {
+    int v;
+    auto operator<=>(const S&) const = default;
+};
+template<class... T> concept has_common_type = requires { typename std::common_type<T...>::type; };
+template<class T> concept ordered = std::three_way_comparable<T>;
+int main() {
+    if (has_common_type<int, X, long> || has_common_type<X, Y>) return 50;
+    if (!has_common_type<int, long, short> || !has_common_type<X, X>) return 51;
+    if (!ordered<int> || !ordered<S> || ordered<X>) return 52;
+    if (!std::three_way_comparable_with<int, long>) return 53;
+    if (!std::three_way_comparable<double, std::partial_ordering> || std::three_way_comparable<double, std::strong_ordering>) return 54;
+    return 42;
+}
