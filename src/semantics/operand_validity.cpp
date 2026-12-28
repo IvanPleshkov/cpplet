@@ -183,11 +183,14 @@ public:
         const Node& bare = *ast_helpers::peel_parens(&e);
         if (tree_has_dependent_name_ref(bare)) return false;
         const auto several = [&](const std::vector<const Declaration*>& found) {
-            if (found.empty() || std::any_of(found.begin(), found.end(), [](const Declaration* d) {
-                    return !d || d->kind != DeclKind::Function || !d->ast_node || d->is_specialization; })) return false;
-            return std::any_of(found.begin(), found.end(), [&](const Declaration* d) {
-                return d->is_template
-                    || (d != found.front() && !same_parameters(*d, *found.front())); });
+            // A template stays one when an instance of it is filed beside it.
+            const bool has_template = std::any_of(found.begin(), found.end(), [](const Declaration* d) {
+                return d && d->is_template; });
+            if (found.empty() || std::any_of(found.begin(), found.end(), [&](const Declaration* d) {
+                    return !d || d->kind != DeclKind::Function || !d->ast_node
+                        || (d->is_specialization && !has_template); })) return false;
+            return has_template || std::any_of(found.begin(), found.end(), [&](const Declaration* d) {
+                return d != found.front() && !same_parameters(*d, *found.front()); });
         };
         // `operator T`, `operator new`: not looked up by this spelling, as `operator()` and `operator+` are.
         const auto other_operator = [](std::string_view name) {

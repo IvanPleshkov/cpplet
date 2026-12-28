@@ -1,0 +1,38 @@
+// #3423: `&T::t` of a member template names no one function ([over.over]), also when an instance of the template is
+// there already. After any call of `f.t(1)`, or after the concept `t<F>` was asked, `at<F>` was true.
+struct F {
+    template <class U> int t(U) { return sizeof(U); }
+    template <class U> int g(U) { return sizeof(U); }
+    int one(int);
+    int two(int);
+    int two(char);
+    static int s;
+    int u;
+};
+template <class T> concept at = requires { &T::t; };
+template <class T> concept t = requires(T f) { f.t; };
+
+template <class T> concept ag = requires { &T::g; };
+template <class T> concept gi = requires { &T::template g<int>; };
+
+template <class T> concept aone = requires { &T::one; };
+template <class T> concept atwo = requires { &T::two; };
+template <class T> concept as = requires { &T::s; };
+template <class T> concept au = requires { &T::u; };
+template <class T> concept no = requires { &T::nothing; };
+
+int main() {
+    if (t<F>) return 50;
+    if (at<F>) return 51;
+    if (!gi<F>) return 52;
+    F f;
+    if (f.g('a') != 1 || f.g(1) != sizeof(int)) return 53;
+    if (ag<F>) return 54;
+    if (!aone<F>) return 55;
+    if (atwo<F>) return 56;
+    if (!as<F> || !au<F>) return 57;
+    if (no<F>) return 58;
+    int (F::*p)(char) = &F::g;
+    if ((f.*p)('b') != 1) return 59;
+    return 42;
+}
