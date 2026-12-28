@@ -200,7 +200,7 @@ tests came from exact hits versus fallback, and never exits 0 under
 rule: the changed kind's directory plus the unit suite before every
 commit.
 
-**The cost of a compilation**: `tools/compile-cost.sh [-j N]` measures four small programs of
+**The cost of a compilation**: `tools/compile-cost.sh [-j N]` measures five small programs of
 tests/compile-cost/ under valgrind, in instructions, so that a busy machine changes nothing. One that
 costs over 3 % more than its pin in pins.txt FAILs. Run it before a landing (about a minute a program);
 `--bless` writes new pins, lower ones after each gain. The pins hold for one host compiler (g++ 13), so CI
