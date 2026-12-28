@@ -1,0 +1,54 @@
+// `auto f(const S& p, int i) { if (i) return p; else return S{1}; }`: `auto` takes the type of a
+// value, which is no const one ([dcl.type.auto.deduct]/4), so both give `S`. The two types were
+// compared as `const S` and `S`: no return type, and the caller stopped ("has no type"). Only a
+// body without a `return` of its own outermost block asked. An array is a pointer to compare, too.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+struct S { int v; };
+auto made(const S& p, int i) { if (i) return p; else return S{1}; }
+auto element(const int* p, int i) {
+    if (i) return p[0];
+    else { int r{42}; return r; }
+}
+auto text(int i) { if (i) return "a"; else return "bcd"; }
+auto text_or(const char* p, int i) { if (i) return "a"; else return p; }
+template <class T> auto copy(const T& x, int i) {
+    switch (i) {
+        case 0: return x;
+        case 1: { T y = x; return y; }
+        default: throw 0;
+    }
+}
+struct V {
+    int d[3];
+    int n;
+    const int& at(int i) const { return d[i]; }
+    auto first() const { if (n == 0) return 0; else return d[0]; }
+    auto get(int i) const { if (i < n) { return at(i); } else { return -1; } }
+    auto* place(int i) { if (i) return &d[0]; else { int* const q = &d[1]; return q; } }
+};
+auto fact(const int n) { if (n < 2) return n; else return n * fact(n - 1); }
+int three(int x) { return x * 3; }
+auto function(int i) { if (i) return three; else return &three; }
+template <class T, class F> auto fold(const T* v, int n, F f) {
+    auto rec = [&](auto& self, int i) {
+        if (i + 1 == n) return v[i];
+        else { T r = self(self, i + 1); return f(v[i], r); }
+    };
+    return rec(rec, 0);
+}
+int main() {
+    S s{7};
+    if (made(s, 1).v != 7 || made(s, 0).v != 1) return 50;
+    int a[] = {5, 6, 7};
+    if (element(a, 1) != 5 || element(a, 0) != 42) return 51;
+    if (text(1)[0] != 'a' || text(0)[2] != 'd' || text_or("xyz", 0)[1] != 'y') return 52;
+    if (copy(s, 0).v != 7 || copy(5, 1) != 5) return 53;
+    V v{{4, 5, 6}, 3};
+    if (v.first() != 4 || v.get(1) != 5 || v.get(9) != -1 || *v.place(0) != 5) return 54;
+    if (fact(5) != 120 || function(0)(3) != 9) return 55;
+    auto less = [](const auto& x, auto y) { if (x < y) return x; else return y; };
+    if (less(3, 2) != 2 || less(1.5, 2.5) != 1.5) return 56;
+    if (fold(a, 3, [](int x, int y) { return x - y; }) != 6) return 57;
+    if (fold(&s, 1, [](const S& x, const S&) { return x; }).v != 7) return 58;
+    return 42;
+}
