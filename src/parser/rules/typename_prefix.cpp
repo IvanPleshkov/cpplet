@@ -720,7 +720,10 @@ public:
                      && t->children[0]->kind == NodeKind::QualifiedName)) return false;
             const Node* left = peek(p, i, -1);
             const Node* next = peek(p, i, 2);
-            if (is_kw(left, KeywordId::New))
+            // `new (p) typename X<T>::e(1)`: the placement stands between.
+            const bool placed = left && i > 1 && is_kw(peek(p, i, -2), KeywordId::New)
+                && (left->kind == NodeKind::ParenGroup || left->kind == NodeKind::ParenExpr);
+            if (is_kw(left, KeywordId::New) || placed)
                 return !is_punct(next, PunctuatorId::ScopeResolution)
                     && !is_punct(next, PunctuatorId::Less);
             if (!next || (next->kind != NodeKind::ParenGroup && next->kind != NodeKind::ParenExpr
@@ -750,6 +753,13 @@ public:
             if (p.kind == NodeKind::Block && is_punct(left, PunctuatorId::Comma)
                 && !angle::find_enclosing_angle(p, index_alive_offset(p, i, -1), angle::kBackFuncCallDeclarator).found)
                 return true;
+            // `M m{typename M::A(1)}`: braces without a `;` hold values.
+            if (p.kind == NodeKind::Block && !left) {
+                const Node* after = nullptr;
+                for (long k = 3; (after = peek(p, i, k)); ++k)
+                    if (is_punct(after, PunctuatorId::Semicolon) || is_stmt_kind(after->kind)) break;
+                if (!after) return true;
+            }
             const bool starts_statement = p.kind == NodeKind::Block
                 && (!left || is_punct(left, PunctuatorId::Semicolon) || is_stmt_kind(left->kind));
             return starts_statement

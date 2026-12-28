@@ -1,0 +1,52 @@
+// `typename T::U(args)` makes a value as the first element of a braced list
+// and after the placement of a new-expression.
+void* operator new(__SIZE_TYPE__, void* p) noexcept { return p; }
+struct Counts { int n = 0; };
+struct Alloc { Counts* c; explicit Alloc(Counts* x) : c(x) {} };
+template<class A> struct Map {
+    using allocator_type = A;
+    using value_type = int;
+    int k;
+    explicit Map(const A& a) : k(a.c->n) {}
+    Map(const A& a, int more) : k(a.c->n + more) {}
+};
+struct Pair { int a, b; };
+template<class M> int first_in_braces() {
+    Counts c;
+    c.n = 7;
+    M m{typename M::allocator_type(&c)};
+    M n{typename M::allocator_type(&c), 3};
+    M o = M{typename M::allocator_type{&c}, typename M::value_type(5)};
+    return m.k + n.k + o.k;   // 7 + 10 + 12
+}
+template<class M> int values() {
+    int a{typename M::value_type(1)};
+    int b = {typename M::value_type(2)};
+    Pair p{typename M::value_type(3), typename M::value_type(4)};
+    int d[]{typename M::value_type(5), 6};
+    return a + b + p.a + p.b + d[0] + d[1] + int{typename M::value_type(7)};
+}
+template<class M> int take(Pair p) { return p.a * 10 + p.b; }
+template<class M> int placed() {
+    alignas(int) unsigned char room[sizeof(int)];
+    int* x = new (room) typename M::value_type(4);
+    int r = *x;
+    r += *::new (static_cast<void*>(room)) typename M::value_type(5);
+    r += *::new (static_cast<void*>(room)) typename M::value_type{6};
+    ::new (static_cast<void*>(room)) typename M::value_type;
+    return r;
+}
+template<class M> int statements() {
+    { typename M::value_type(x); x = 3; { typename M::value_type(y), z = 4; y = z; return x + y; } }
+}
+template<class M> constexpr bool types = requires { typename M::value_type; };
+int main() {
+    using M = Map<Alloc>;
+    if (first_in_braces<M>() != 29) return 50;
+    if (values<M>() != 28) return 51;
+    if (take<M>({typename M::value_type(3), 4}) != 34) return 52;
+    if (placed<M>() != 15) return 53;
+    if (statements<M>() != 7) return 54;
+    if (!types<M> || types<Alloc>) return 55;
+    return 42;
+}
