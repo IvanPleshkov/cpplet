@@ -1702,6 +1702,13 @@ void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
     if (n.kind == NodeKind::ConstrainedAutoType
         || n.kind == NodeKind::RequiresExpr
         || n.kind == NodeKind::RequiresClause) {
+        // `requires(R& r) { requires C<decltype(r.begin())>; }`: the operand of a nested requirement
+        // is no type-constraint. The whole expression is asked: it declares `r`.
+        if (n.kind == NodeKind::RequiresExpr && !type_constraint && !n.children.empty() && n.children.back()
+            && std::any_of(n.children.back()->children.begin(), n.children.back()->children.end(), [](const NodePtr& c) {
+                   return c && c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Requires; })
+            && !has_dependent(n) && !tree_has_dependent_name_ref(n)
+            && evaluate_constraint(n, {}, {}, st, &st.root()).undecided) waiting.push_back(deep_copy(n));
         type_constraint = true;
     }
     if (!type_constraint && n.kind == NodeKind::TemplateId

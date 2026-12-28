@@ -4706,6 +4706,12 @@ SpecMatch select_specialization(SymbolTable& st,
                      std::string(primary.name).c_str(), specs.size(), requested_args.size());
     }
     if (specs.empty()) return none;
+    // `tr<decltype(r.begin())>` where the type of `r` is still a parameter: `T*` may take it, or `T`.
+    if (std::any_of(requested_args.begin(), requested_args.end(), [&](const Node* a) {
+            return a && a->kind == NodeKind::DecltypeExpr && has_untyped_decltype(*a, st, &st.root()); })) {
+        none.undecided = true;
+        return none;
+    }
     const Declaration* owner = class_of_scope(primary.owning_scope);
     const bool in_class = owner != nullptr;
     EnclosingInstance enclosing = through;

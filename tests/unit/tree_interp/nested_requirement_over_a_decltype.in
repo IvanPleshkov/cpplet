@@ -1,0 +1,51 @@
+// A nested requirement about the type of an expression over a parameter of the
+// requires-expression. In a variable template no class was asked for, and the
+// program stopped with "cannot determine the value of this concept-id"; in a
+// member template or a constructor `tr<decltype(r.begin())>` was given the
+// specialization for `T` before the type was known, `const char*`, and the
+// function was no candidate. g++ and clang++ return 42.
+template<class T, class U> concept same = __is_same(T, U);
+template<class T, class U> constexpr bool same_v = __is_same(T, U);
+template<class...> using void_type = void;
+template<class T, class = void> struct tr {};
+template<class T> struct tr<T, void_type<typename T::vt>> { using vt = typename T::vt; };
+template<class T> struct tr<T*> { using vt = T; };
+template<class T> struct step;
+template<class T> struct step<T*> { using dt = long; };
+template<class I> struct through { using type = step<I>; };
+template<class I> using step_t = typename through<I>::type::dt;
+struct Text { const char* begin() const { return "*+"; } };
+struct Number { int begin() const { return 1; } };
+template<class I> concept walks = requires(I i, const step_t<I> n) { i += n; };
+
+template<class R> constexpr bool walkable = requires(R& r) { requires walks<decltype(r.begin())>; };
+template<class R> constexpr bool walks_itself = requires { requires walks<R>; };
+template<class R> constexpr bool of_chars = requires(R& r) { requires same<typename tr<decltype(r.begin())>::vt, const char>; };
+
+template<class C> struct View {
+    const C* p;
+    template<class R> requires (requires(R& r) { requires same_v<typename tr<decltype(r.begin())>::vt, const C>; })
+    explicit View(R&& r) : p(r.begin()) {}
+    template<class R> requires (requires(R& r) { requires same_v<typename tr<decltype(r.begin())>::vt, const C>; })
+    int second(R&& r) { return r.begin()[1]; }
+    int second(...) { return 0; }
+};
+struct Plain {
+    const char* p;
+    template<class R> requires (requires(R& r) { requires same_v<typename tr<decltype(r.begin())>::vt, const char>; })
+    explicit Plain(R&& r) : p(r.begin()) {}
+};
+int main() {
+    Text t;
+    Number n;
+    if (!walkable<Text> || !walkable<const Text>) return 50;
+    if (!walks_itself<int*>) return 51;
+    if (!of_chars<Text>) return 52;
+    View<char> v(t);
+    if (*v.p != '*') return 53;
+    if (v.second(t) != '+') return 54;
+    if (v.second(n) != 0) return 55;
+    Plain p(t);
+    if (*p.p != '*') return 56;
+    return 42;
+}
