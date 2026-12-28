@@ -1,0 +1,22 @@
+// Classes of the library that hold a class nested in another instance.
+#include <ranges>
+#include <string>
+#include <vector>
+
+// #1474: a view of a view, an iterator of an iterator
+namespace i1474 {
+int run() {
+    std::vector<int> v{1, 2, 3, 4};
+    int s = 0;
+    for (int x : v | std::views::filter([](int i) { return i % 2 == 0; }) | std::views::transform([](int i) { return i * 10; })) s += x;
+    if (s != 60) return 50;
+    std::string a = "abc", b;
+    for (auto it = a.rbegin(); it != a.rend(); ++it) b += *it;
+    if (b != "cba") return 51;
+    std::ranges::subrange r(v.begin() + 1, v.end());
+    if (r.size() != 3 || r.front() != 2 || r.back() != 4 || r[1] != 3 || r.empty()) return 52;
+    return 42;
+}
+}
+
+int main() { return i1474::run(); }

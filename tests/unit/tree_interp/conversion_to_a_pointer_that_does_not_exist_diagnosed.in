@@ -1,0 +1,41 @@
+// Conversions between pointer types, and to a pointer, that do not exist.
+
+// #2003: a member that is not noexcept or volatile, for a pointer type that asks for it
+namespace i2003_a {
+struct M { int f() { return 1; } int g() noexcept { return 2; } int h() volatile { return 3; } }; int fr() { return 1; } int fn() noexcept { return 2; }
+int run() { int (M::*p)() noexcept = &M::f; M m; return (m.*p)(); }
+}
+
+namespace i2003_b {
+struct M { int f() { return 1; } int g() noexcept { return 2; } int h() volatile { return 3; } }; int fr() { return 1; } int fn() noexcept { return 2; }
+int run() { int (M::*p)() volatile = &M::f; M m; return (m.*p)(); }
+}
+
+namespace i2003_c {
+struct M { int f() { return 1; } int g() noexcept { return 2; } int h() volatile { return 3; } }; int fr() { return 1; } int fn() noexcept { return 2; }
+int run() { int (*p)() noexcept = fr; return p(); }
+}
+
+// #1725: an argument of type `void`
+namespace i1725 {
+void g() {}
+int f(int) { return 50; }
+int run() { return f(g()); }
+}
+
+// #2722: an integer that is not a null pointer constant, for a pointer
+namespace i2722_vc {
+int f(int* p) { return p ? 2 : 3; }
+int run() { int i = 1; (void)i;
+ int* p = 1; return p != nullptr;
+}
+}
+
+namespace i2722_vd {
+int f(int* p) { return p ? 2 : 3; }
+int run() { int i = 1; (void)i;
+ int* p; p = 1; return p != nullptr;
+}
+}
+
+int main() { return 42; }

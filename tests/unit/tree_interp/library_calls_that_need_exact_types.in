@@ -1,0 +1,52 @@
+// Library calls that need the exact type of an expression.
+#include <functional>
+#include <type_traits>
+
+// #781: `std::invoke_result_t`
+namespace i781 {
+int f(int, double) { return 1; }
+struct M { int v; long g(char) { return 1; } };
+struct F { char operator()(int) const { return 'a'; } };
+int run() {
+    static_assert(std::is_same_v<std::invoke_result_t<decltype(f), int, double>, int>);
+    static_assert(std::is_same_v<std::invoke_result_t<decltype(&f), int, double>, int>);
+    static_assert(std::is_same_v<std::invoke_result_t<decltype(&M::g), M&, char>, long>);
+    static_assert(std::is_same_v<std::invoke_result_t<decltype(&M::v), M&>, int&>);
+    static_assert(std::is_same_v<std::invoke_result_t<F, int>, char>);
+    auto l = [](int x) { return x * 2.0; };
+    static_assert(std::is_same_v<std::invoke_result_t<decltype(l), int>, double>);
+    static_assert(!std::is_invocable_v<F, void*>);
+    return 42;
+}
+}
+
+// #1693: `std::common_type` of three types in a requirement
+namespace i1693 {
+// No common type for 3 args must be SFINAE-friendly (no ::type)
+struct X {}; struct Y {};
+template<class... T> concept has_ct = requires { typename std::common_type<T...>::type; };
+int run() {
+    if (has_ct<int, X, long>) return 50;
+    if (has_ct<X, Y>) return 51;
+    if (!has_ct<int, long, short>) return 52;
+    return 42;
+}
+}
+
+// #1980: `std::function` from a function named by an alias
+namespace i1980 {
+struct T { int k; T(const char* p) : k(p[0]) {} };
+const char* ps[] = {"a"};
+using F1 = std::function<int(int)>;
+using IT = int;
+using F2 = std::function<IT(IT)>;
+int f(int x) { return x + 1; }
+int run() { T t = ps[0]; if (t.k != 'a') return 50; F1 a = f; F2 b = a; if (b(1) != 2) return 51; F1 c = b; if (c(41) != 42) return 52; return 42; }
+}
+
+int main() {
+    if (i781::run() != 42) return 50;
+    if (i1693::run() != 42) return 51;
+    if (i1980::run() != 42) return 52;
+    return 42;
+}

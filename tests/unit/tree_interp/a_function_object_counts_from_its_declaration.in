@@ -1,0 +1,21 @@
+// #1671: a function object of a namespace hides a global function only after its declaration.
+char f(int) { return 0; }
+long g(int) { return 0; }
+namespace v {
+  struct F { long operator()(int) const { return 1; } };
+  auto use() { return f(0); }
+  inline constexpr F f{};
+  auto use2() { return f(0); }
+  inline constexpr F g{};
+  auto use3() { return g(0); }
+  inline short (*p)(int) = nullptr;
+  short pz(int) { return 3; }
+  auto use4() { p = pz; return p(1); }
+}
+int main() {
+  if (sizeof(v::use()) != 1) return 50;
+  if (sizeof(v::use2()) != sizeof(long) || v::use2() != 1) return 51;
+  if (v::use3() != 1) return 52;
+  if (v::use4() != 3) return 53;
+  return 42;
+}

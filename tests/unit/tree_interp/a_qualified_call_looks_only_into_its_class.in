@@ -1,0 +1,8 @@
+// #866: `Trait<T>::get()` and `tget<U, T...>::at()` beside functions of the same names in the class and in the global scope.
+int get() { return 1; }
+int at() { return 2; }
+template <class T> struct Trait { static T get() { return 42; } };
+template <class... Ts> struct tget; template <class U, class... Tail> struct tget<U, Tail...> { static int at() { return sizeof...(Tail) + 40; } };
+struct S { static int get() { return 3; } int f() { return Trait<int>::get(); } template <class U, class... T> int g() { return tget<U, T...>::at(); } };
+template <class T> int h() { return Trait<T>::get(); }
+int main() { S s; if (s.f() != 42) return 50; if (s.g<int, char, char>() != 42) return 51; if (h<int>() != 42) return 52; return 42; }

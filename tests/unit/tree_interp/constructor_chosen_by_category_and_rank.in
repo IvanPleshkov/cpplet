@@ -1,0 +1,217 @@
+// The constructor is the one of overload resolution, for every form of initialization and every value category.
+#include <cstddef>
+#include <memory>
+#include <utility>
+#include <vector>
+
+// #1084: `V v = {5};` is copy-list-initialization, `V v{5};` is not: an explicit constructor counts only in the second
+namespace i1084_b {
+struct V { int v; explicit V(int x) : v(x) {} };
+int run() {
+  V v{5}; return v.v;
+}
+}
+
+// #1105: the category of an operand such as `loc.self()` or a conditional chooses between copy and move
+namespace i1105 {
+int cp = 0, mv = 0;
+struct D {};
+template <class T, class A = D> struct Val {
+    T v{};
+    Val() {}
+    Val(const Val& o) : v(o.v) { cp++; }
+    Val(Val&& o) : v(o.v) { mv++; }
+    Val& operator=(const Val& o) { cp++; return *this; }
+    Val& operator=(Val&& o) { mv++; return *this; }
+    Val self() { return Val(); }
+    Val& me() { return *this; }
+};
+using V = Val<int>;
+template <class T> struct H {
+    using E = Val<T>;
+    E loc;
+    E arr[2];
+    void run() { E d; d = loc.self(); d = arr[0].self(); bool c = true; d = c ? E() : E(); d = loc.me(); }
+};
+int run() {
+    V a, d, l[2];
+    d = a.self();
+    d = l[0].self();
+    if (cp != 0 || mv != 2) return 50;
+    bool c = true;
+    d = c ? V() : V();
+    if (cp != 0 || mv != 3) return 51;
+    d = c ? a : l[0];
+    if (cp != 1) return 52;
+    cp = mv = 0;
+    H<int> h;
+    h.run();
+    if (cp != 1 || mv != 3) return 53;
+    return 42;
+}
+}
+
+// #1169: a constructor template that deduces `nullptr_t` beats `Z(int*)` for `nullptr`
+namespace i1169 {
+struct Z { int t; template <class T> Z(T) : t(9) {} Z(int*) : t(2) {} };
+int run() {
+    Z z(nullptr);
+    if (z.t != 9) return 50;
+    Z y(0);
+    if (y.t != 9) return 51;
+    int i;
+    Z x(&i);
+    if (x.t != 2) return 52;
+    long l = 1;
+    Z w(l);
+    if (w.t != 9) return 53;
+    return 42;
+}
+}
+
+// #1275: an lvalue does not go to a constructor that takes `T&&`
+namespace i1275_b {
+struct S { int v; S() : v(0) {} S(int&& x) : v(x) {} }; struct C { int v; C() : v(0) {} C(const int& x) : v(x) {} };
+int run() { S s; int&& r = 4;
+  s = 4; if (s.v != 4) return 50; s = std::move(r); if (s.v != 4) return 51; C c; int l = 3; c = l; if (c.v != 3) return 52; return 42;
+}
+}
+
+// #1276: `OnlyPtr(const char*)` does not take an `int`
+namespace i1276_d {
+struct O { int k; O() : k(0) {} O(const char* p) : k(p ? 1 : 2) {} }; int f(O o) { return o.k; }
+int run() { O op; int i = 0; int& lr = i;
+  op = "x"; if (op.k != 1) return 50; op = nullptr; if (op.k != 2) return 51; op = 0; if (op.k != 2) return 52; return 42;
+}
+}
+
+// #1297: the forwarding constructor template beside the copy constructor
+namespace i1297 {
+struct R { int k; R(const int&, const int&) : k(1) {} template <class A, class B> R(A&&, B&&) : k(2) {} };
+struct B { int v; B(int x) : v(x) {} };
+struct P { int k; P(int, const B&) : k(1) {} template <class A, class C> P(A&&, C&&) : k(2) {} };
+int run() {
+    R r(1, 2);
+    if (r.k != 2) return 50;
+    B b(1);
+    P p(1, b);
+    if (p.k != 2) return 51;
+    P arr[1] = {P(1, B(7))};
+    if (arr[0].k != 2) return 52;
+    const int c = 1;
+    R q(c, c);
+    if (q.k != 1) return 53;
+    if (R(1, 2).k != 2) return 54;
+    R* n = new R(1, 2);
+    if (n->k != 2) return 55;
+    delete n;
+    const B cb(2);
+    P z(c, cb);
+    if (z.k != 2) return 56;
+    return 42;
+}
+}
+
+// #1331: a variable of type `std::nullptr_t` chooses the overload for it
+namespace i1331 {
+struct C { int k; C(void*) : k(1) {} C(std::nullptr_t) : k(2) {} };
+struct D { int k; D(std::nullptr_t) : k(3) {} };
+template <class T> int g(T) { return 1; }
+template <> int g<std::nullptr_t>(std::nullptr_t) { return 2; }
+int f(int*) { return 1; }
+int f(std::nullptr_t) { return 2; }
+struct M { std::nullptr_t n = nullptr; };
+template <class T> int fw(T&& t) { return f(static_cast<T&&>(t)); }
+int run() {
+    std::nullptr_t np = nullptr;
+    C c(np);
+    if (c.k != 2) return 50;
+    D d = np;
+    if (d.k != 3) return 51;
+    if (g(np) != 2) return 52;
+    if (g(nullptr) != 2) return 53;
+    if (g(1) != 1) return 54;
+    if (f(np) != 2) return 55;
+    M m;
+    if (f(m.n) != 2) return 56;
+    std::unique_ptr<int> p(np);
+    if (p) return 57;
+    if (fw(np) != 2 || fw(nullptr) != 2) return 58;
+    return 42;
+}
+}
+
+// #1336: `std::move(object)` reaches a constructor template
+namespace i1336 {
+template <class T> struct Box {
+    int tag;
+    Box(int) : tag(0) {}
+    template <class U> Box(const Box<U>& o) : tag(1) {}
+    template <class U> Box(Box<U>&& o) : tag(2) {}
+};
+struct S { static int f(int a, int b = 1) { return 1; } int f(const char*) { return 2; } int go() { return f(3) * 10 + f("a"); } };
+int run() {
+    const Box<int> c(7);
+    Box<long> b(std::move(c));
+    if (b.tag != 1) return 50;
+    Box<int> x(1);
+    Box<long> d(std::move(x));
+    if (d.tag != 2) return 51;
+    using std::move;
+    Box<long> e(move(x));
+    if (e.tag != 2) return 52;
+    Box<long> f(x);
+    if (f.tag != 1) return 53;
+    S s;
+    if (s.go() != 12) return 54;
+    return 42;
+}
+}
+
+// #1466: `T(B&)` before `T(const B&)` for an object that is not const
+namespace i1466 {
+struct B { int tag; };
+struct D : B { int y; };
+struct Z { int z; };
+struct E : Z, B { int w; };
+struct T { T(B&) { v = 1; } T(const B&) { v = 2; } int v; };
+int bv(B b) { return b.tag; }
+int run() {
+    D d;
+    T t(d);
+    if (t.v != 1) return 50;
+    const D cd{};
+    T u(cd);
+    if (u.v != 2) return 51;
+    std::vector<B> vb;
+    d.tag = 3;
+    vb.push_back(d);
+    if (vb[0].tag != 3) return 52;
+    E e;
+    e.z = 1;
+    e.tag = 4;
+    vb.push_back(e);
+    if (vb[1].tag != 4) return 53;
+    vb.emplace_back(e);
+    if (vb[2].tag != 4) return 54;
+    if (bv(e) != 4) return 55;
+    B b = e;
+    if (b.tag != 4) return 56;
+    vb.insert(vb.begin(), e);
+    if (vb[0].tag != 4) return 57;
+    return 42;
+}
+}
+
+int main() {
+    if (i1084_b::run() != 5) return 50;
+    if (i1105::run() != 42) return 51;
+    if (i1169::run() != 42) return 52;
+    if (i1275_b::run() != 42) return 53;
+    if (i1276_d::run() != 42) return 54;
+    if (i1297::run() != 56) return 55;
+    if (i1331::run() != 42) return 56;
+    if (i1336::run() != 42) return 57;
+    if (i1466::run() != 42) return 58;
+    return 42;
+}

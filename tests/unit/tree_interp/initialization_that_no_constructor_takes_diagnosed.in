@@ -1,0 +1,101 @@
+// Initializations and assignments that no constructor or operator allows.
+#include <utility>
+
+// #1034: two user-defined conversions in one initialization
+namespace i1034_a {
+struct U { int v; };
+struct T { int* p; T(int); T(U u) { p = new int(u.v); } T(const T& o) : p(new int(*o.p)) {} ~T() { delete p; } };
+struct H { T m; H(T v) : m(v) {} };
+H f(U& u) { return u; }
+int run() { U u{3}; return *f(u).m.p; }
+}
+
+namespace i1034_b {
+struct U { int v; };
+struct T { int* p; T(int); T(U u) { p = new int(u.v); } T(const T& o) : p(new int(*o.p)) {} ~T() { delete p; } };
+struct H { T m; H(T v) : m(v) {} };
+int g(H h) { return *h.m.p; }
+int run() { U u{3}; return g(u); }
+}
+
+// #1088: an explicit constructor template in copy-initialization
+namespace i1088_a {
+struct X { int v; template <class T> explicit X(T t) : v(t) {} };
+template <class T> struct Y { int v; template <class U> explicit Y(U t) : v(t) {} };
+int g(X x) { return x.v; }
+int h(Y<int> y) { return y.v; }
+int run() { return h(7); }
+}
+
+namespace i1088_b {
+struct X { int v; template <class T> explicit X(T t) : v(t) {} };
+template <class T> struct Y { int v; template <class U> explicit Y(U t) : v(t) {} };
+int g(X x) { return x.v; }
+int h(Y<int> y) { return y.v; }
+int run() { X x = 5; return x.v; }
+}
+
+// #1094: an explicit conversion function in copy-initialization
+namespace i1094 {
+struct U { int v; }; struct S { int v; explicit operator U() const { return U{v + 1}; } };
+int take(U u) { return u.v; }
+int run() { S s{7}; return take(s); }
+}
+
+// #1275: an lvalue for an operator or a constructor that takes `T&&`
+namespace i1275_a {
+struct S { int v; S() : v(0) {} S(int&& x) : v(x) {} }; struct C { int v; C() : v(0) {} C(const int& x) : v(x) {} };
+int run() { S s; int&& r = 4;
+  s = r; return s.v;
+}
+}
+
+// #1276: an `int` for a class that is made from a pointer
+namespace i1276_a {
+struct O { int k; O() : k(0) {} O(const char* p) : k(p ? 1 : 2) {} }; int f(O o) { return o.k; }
+int run() { O op; int i = 0; int& lr = i;
+  op = 3; return op.k;
+}
+}
+
+namespace i1276_b {
+struct O { int k; O() : k(0) {} O(const char* p) : k(p ? 1 : 2) {} }; int f(O o) { return o.k; }
+int run() { O op; int i = 0; int& lr = i;
+  op = lr; return op.k;
+}
+}
+
+// #1378: an array of a class whose default constructor is deleted
+namespace i1378_a {
+struct T { int v = 0; T() = delete; T(int x) : v(x) {} }; struct M { T t; int k; }; struct G { int v; G() : v(3) {} };
+int run() { T* p = new T[3]; delete[] p; return 42; }
+}
+
+namespace i1378_b {
+struct T { int v = 0; T() = delete; T(int x) : v(x) {} }; struct M { T t; int k; }; struct G { int v; G() : v(3) {} };
+int run() { T a[3]; return 42; }
+}
+
+namespace i1378_c {
+struct T { int v = 0; T() = delete; T(int x) : v(x) {} }; struct M { T t; int k; }; struct G { int v; G() : v(3) {} };
+int run() { M* p = new M[2]; delete[] p; return 42; }
+}
+
+// #2212: narrowing in a braced list for a reference to an array
+namespace i2212_b {
+template <int N> int f(const int (&a)[N]) { return a[0] + a[1] + N - 2; } template <class T, int N> int g(T (&&a)[N]) { return a[N - 1] + N; }
+int run() { return f({20, 2.5}); }
+}
+
+// #2543: a temporary for a data member that is a reference
+namespace i2543_va {
+enum EU : unsigned { EU1 = 1, EU5 = 5 }; EU g = EU1;
+struct M { const unsigned& re; M(EU& e) : re(e) {} }; int run() { EU e = EU1; M m(e); return m.re; }
+}
+
+namespace i2543_vc {
+enum EU : unsigned { EU1 = 1, EU5 = 5 }; EU g = EU1;
+struct M { const int& r; M() : r(5) {} }; int run() { M m; return 42; }
+}
+
+int main() { return 42; }

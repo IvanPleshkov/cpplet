@@ -1,0 +1,137 @@
+// Class template arguments from the initializer.
+#include <map>
+#include <set>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+// #1206: `W w = 3;`
+namespace i1206 {
+template <class T> struct W { T v; W(T x) : v(x) {} };
+template <int N> struct FS { char d[N]; constexpr FS(const char (&s)[N]) { for (int i = 0; i < N; ++i) d[i] = s[i]; } };
+template <int N> FS(const char (&)[N]) -> FS<N>;
+int run() {
+    FS fs = "abc";
+    if (sizeof(fs) != 4 || fs.d[1] != 'b') return 50;
+    W w = 3;
+    static_assert(std::is_same_v<decltype(w), W<int>>);
+    if (w.v != 3) return 51;
+    std::pair p = std::pair(1, 2);
+    if (p.second != 2) return 52;
+    W c = w;
+    if (c.v != 3) return 53;
+    W x = {4.5};
+    if (x.v != 4.5) return 54;
+    return 42;
+}
+}
+
+// #1471: guides beside an unused parameter
+namespace i1471 {
+template <class T, class U = int> struct Bag { T v; Bag(const T* b, const T* e) : v(e - b) {} int size() const { return v; } };
+template <class I, class U = int> Bag(I, I) -> Bag<int, U>;
+template <class T> struct Al { T* take(T* p) { *p = 7; return p; } };
+int run() {
+    int b[] = {3, 1, 3, 2};
+    Bag g(b, b + 4);
+    if (g.size() != 4) return 50;
+    std::multiset<int> m(b, b + 4);
+    if (m.size() != 4 || m.count(3) != 2) return 51;
+    std::vector<int> v(b, b + 4);
+    std::set s(v.begin(), v.end());
+    if (s.size() != 3 || *s.begin() != 1) return 52;
+    std::vector<std::pair<int, char>> w{{1, 'a'}};
+    std::map mm(w.begin(), w.end());
+    if (mm[1] != 'a') return 53;
+    Al<int> al;
+    int cell = 0;
+    if (*al.take(&cell) != 7) return 54;
+    return 42;
+}
+}
+
+// #3359: an empty pack
+namespace i3359 {
+struct M {}; template<class... T> struct all { static constexpr int size = sizeof...(T); explicit all(T&... m) {} };
+int run() { all e; if (e.size != 0) return 53; return 42; }
+}
+
+// #3412: a constant argument that calls a function template of type `auto`
+namespace i3412 {
+template<unsigned N> struct Arr { bool d[N]; constexpr unsigned size() const { return N; } };
+template<unsigned N> constexpr auto sieve() { Arr<N + 1> c{}; return c; }
+template<unsigned N> constexpr unsigned cnt() { return sieve<N>().size(); }
+template<unsigned N> constexpr auto primes() { Arr<cnt<N>()> out{}; return out; }
+int run() { constexpr auto k = primes<10>(); return k.size() == 11 ? 42 : 1; }
+}
+
+// #3415: a guide with a concept in a conditional argument
+namespace i3415 {
+template<class T> T&& dv();
+enum class K : bool { un, si };
+struct It { int operator*() const; };
+struct L { It begin(); It end(); };
+namespace N { struct Bg { template<class T> constexpr auto operator()(T&& t) const { return t.begin(); } }; inline constexpr Bg begin{};
+template<class T> using it = decltype(N::begin(dv<T&>())); }
+template<class S> concept big = sizeof(S) > 100;
+template<class I, K k> struct Q { template<class T> Q(T&&) {} int f() { return k == K::si; } };
+template<class T> Q(T&&) -> Q<int, big<N::it<T>> ? K::si : K::un>;
+int run() { L l; Q q(l); return 42 + q.f(); }
+}
+
+// #3413: a template template parameter handed on to a function template
+namespace i3413 {
+template<class T> struct vec { T t; vec(T x) : t(x) {} };
+template<class C, class R> int to(R&& r) { C c(r); return 1; }
+template<template<class> class C, class R> int to(R&& r) { C c(r); return 2; }
+template<template<class> class C> struct Cl { template<class R> auto operator()(R&& r) const { return to<C>(static_cast<R&&>(r)); } };
+int run() { return Cl<vec>()(3) == 2 ? 42 : 1; }
+}
+
+// #2813: patterns of function parameter packs
+namespace i2813 {
+template <class T> struct S { T v; };
+template <class... Ts> struct sizes;
+template <class... Ts> struct sizes<Ts*...> { static constexpr int n = sizeof...(Ts); };
+template <class... T> int nptr(T*... p) { return sizeof...(p); }
+template <class... T> long sum(const S<T>&... s) { return (0L + ... + s.v); }
+template <class... T> int cp(const T*... p) { return (0 + ... + (int)*p); }
+template <class... T> int pp(T**... p) { return (0 + ... + (int)**p); }
+template <class... T> int lead(int k, T*... p) { return k + (0 + ... + (int)*p); }
+template <class... T> long bv(S<T>... p) { return (0L + ... + p.v); }
+template <class... T> int rf(S<T>&... p) { ((p.v += 1), ...); return sizeof...(p); }
+template <class... T> int ex(const S<T>&... p) { return sizeof...(p) + sizeof...(T); }
+template <class... T> int plain(const T&... p) { return sizeof...(p); }
+int run() {
+    int x = 3;
+    long y = 4;
+    if (nptr(&x, &y) != 2) return 50;
+    S<int> a{40};
+    S<long> b{2};
+    if (sum(a, b) != 42) return 51;
+    if (nptr(&x) != 1 || nptr<int, int>(&x, &x) != 2) return 52;
+    if (cp(&x, &y) != 7) return 53;
+    int* px = &x;
+    long* py = &y;
+    if (pp(&px, &py) != 7) return 54;
+    if (lead(1, &x, &y) != 8 || lead(1) != 1) return 55;
+    if (bv(S<int>{1}, S<long>{2}) != 3) return 56;
+    if (rf(a) != 1 || a.v != 41) return 57;
+    if (ex<int, long>(a, b) != 4) return 58;
+    if (plain(x, y) != 2) return 59;
+    if (sizes<int*, long*>::n != 2) return 60;
+    if (nptr() != 0) return 61;
+    return 42;
+}
+}
+
+int main() {
+    if (i1206::run() != 42) return 50;
+    if (i1471::run() != 42) return 51;
+    if (i3359::run() != 42) return 52;
+    if (i3412::run() != 42) return 53;
+    if (i3415::run() != 42) return 54;
+    if (i3413::run() != 42) return 55;
+    if (i2813::run() != 42) return 56;
+    return 42;
+}

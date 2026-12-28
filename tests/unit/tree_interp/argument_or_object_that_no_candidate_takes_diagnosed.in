@@ -1,0 +1,37 @@
+// An argument that no candidate takes, and members that a const object does not have.
+
+// #1276: an `int` for a class that is made from a pointer
+namespace i1276_c {
+struct O { int k; O() : k(0) {} O(const char* p) : k(p ? 1 : 2) {} }; int f(O o) { return o.k; }
+int run() { O op; int i = 0; int& lr = i;
+  return f(i);
+}
+}
+
+// #1504: an assignment to a const object
+namespace i1504_b {
+struct C { int v; void set() { v = 3; } }; using CC = const C; struct W { const C m; CC k; const int i = 1; }; 
+int run() { W w{{1}, {2}}; w.m = C{2}; return 42; }
+}
+
+namespace i1504_d {
+struct C { int v; void set() { v = 3; } }; using CC = const C; struct W { const C m; CC k; const int i = 1; }; 
+int run() { W w{{1}, {2}}; w.k.set(); return 42; }
+}
+
+// #2722: an integer that is not a null pointer constant, for a pointer
+namespace i2722_va {
+int f(int* p) { return p ? 2 : 3; }
+int run() { int i = 1; (void)i;
+ return f(1);
+}
+}
+
+namespace i2722_vb {
+int f(int* p) { return p ? 2 : 3; }
+int run() { int i = 1; (void)i;
+ return f(i);
+}
+}
+
+int main() { return 42; }

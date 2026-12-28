@@ -1,0 +1,6 @@
+<unknown>:6:38: error: no viable conversion from 'int()i2003_a::M::*' to 'int() noexcept i2003_a::M::*'
+<unknown>:11:38: error: no viable conversion from 'int()i2003_b::M::*' to 'int() volatile i2003_b::M::*'
+<unknown>:16:35: error: no viable conversion from 'int()' to 'int() noexcept*'
+<unknown>:23:22: error: no viable conversion from 'void' to 'int'
+<unknown>:30:11: error: no viable conversion from 'int' to 'int*'
+<unknown>:37:14: error: no viable conversion from 'int' to 'int*'

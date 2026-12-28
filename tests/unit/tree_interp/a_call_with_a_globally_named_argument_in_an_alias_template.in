@@ -1,0 +1,30 @@
+// #1655: `using iterator_t = decltype(begin(::dv<T&>()));`, where `begin` is a function object.
+template <class T> T&& dv();
+template <class T> struct traits;
+template <class T> struct traits<T*> { using difference_type = long; using reference = T&; };
+template <class It> class rit {
+    It current;
+    public: using difference_type = typename ::traits<It>::difference_type;
+    constexpr explicit rit(It i) : current(i) {}
+    constexpr rit& operator+=(difference_type n) { current -= n; return *this; }
+    constexpr typename ::traits<It>::reference operator*() const { It t = current; return *--t; }
+};
+struct begin_fn { template <class T> constexpr auto operator()(T&& t) const { return t.begin(); } };
+inline constexpr begin_fn begin{};
+template <class T> using iterator_t = decltype(begin(::dv<T&>()));
+template <class V> struct rview {
+    V base_{};
+    using __iter = iterator_t<V>;
+    using __rev_iter = rit<__iter>;
+    constexpr __rev_iter b() { return __rev_iter(begin(base_) + 3); }
+};
+struct Vec { int d[3] = {42, 2, 3}; int* begin() { return d; } };
+int main() {
+    rview<Vec> rv{};
+    auto b = rv.b();
+    if (*b != 3) return 50;
+    b += 1;
+    if (*b != 2) return 51;
+    b += 1;
+    return *b;
+}

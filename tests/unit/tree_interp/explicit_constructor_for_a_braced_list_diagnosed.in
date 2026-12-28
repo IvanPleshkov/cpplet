@@ -1,0 +1,17 @@
+// An explicit constructor is no candidate that may be chosen for `V v = {5};`; a const variable is not assigned.
+
+// #1084: an explicit constructor in copy-list-initialization
+namespace i1084_a {
+struct V { int v; explicit V(int x) : v(x) {} };
+int run() {
+  V v = {5}; return v.v;
+}
+}
+
+// #1504: an assignment to a const object
+namespace i1504_c {
+struct C { int v; void set() { v = 3; } }; using CC = const C; struct W { const C m; CC k; const int i = 1; }; 
+int run() { W w{{1}, {2}}; w.i = 2; return 42; }
+}
+
+int main() { return 42; }

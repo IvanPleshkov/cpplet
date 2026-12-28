@@ -1,0 +1,57 @@
+// No candidate can take the argument, or no single one is the best: the program is refused at compile time.
+
+// #2922: an argument that the reference cannot bind, in a lambda of a function template
+namespace i2922_va {
+struct A { int a = 7; }; struct B { int b = 9; }; int h(A& x) { return x.a; } struct S { int h(A& x) { return x.a; } };
+template <class U> int t() { auto l = [] { B bb; return h(bb); }; return l(); }
+int run() { return t<int>(); }
+}
+
+namespace i2922_vb {
+struct A { int a = 7; }; struct B { int b = 9; }; int h(A& x) { return x.a; } struct S { int h(A& x) { return x.a; } };
+template <class U> int t() { auto l = [] { S s; B bb; return s.h(bb); }; return l(); }
+int run() { return t<int>(); }
+}
+
+namespace i2922_vc {
+struct A { int a = 7; }; struct B { int b = 9; }; int h(A& x) { return x.a; } struct S { int h(A& x) { return x.a; } };
+template <class U> int t() { if constexpr (sizeof(U) == 4) { auto l = [] { S s; B bb; return s.h(bb); }; return l(); } return 1; }
+int run() { return t<int>(); }
+}
+
+// #2929: `operator=` of two bases
+namespace i2929 {
+struct B1 { int m = 0; B1& operator=(int) { m = 1; return *this; } };
+struct B2 { int n = 0; B2& operator=(int) { n = 2; return *this; } };
+struct D : B1, B2 { using B1::operator=; using B2::operator=; };
+int run() { D d; d = 3; return 42; }
+}
+
+// #3061: a constructor and a conversion function that are equally good
+namespace i3061_va {
+struct T;
+struct X { operator T() const; };
+struct T { int n; T(const X&) : n(1) {} T(int k) : n(k) {} };
+X::operator T() const { return T(2); }
+using TA = T;
+int f(const T& t) { return t.n; }
+int g(const TA& t) { return t.n; }
+int run() {
+    return f(X{});
+}
+}
+
+namespace i3061_vb {
+struct T;
+struct X { operator T() const; };
+struct T { int n; T(const X&) : n(1) {} T(int k) : n(k) {} };
+X::operator T() const { return T(2); }
+using TA = T;
+int f(const T& t) { return t.n; }
+int g(const TA& t) { return t.n; }
+int run() {
+    return g(X{});
+}
+}
+
+int main() { return 42; }

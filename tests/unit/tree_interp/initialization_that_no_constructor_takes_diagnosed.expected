@@ -1,0 +1,14 @@
+<unknown>:27:22: error: no viable conversion in copy-initialisation: the only constructor of 'i1088_a::Y<int>' that matches is explicit
+<unknown>:35:13: error: no viable conversion in copy-initialisation: the only constructor of 'i1088_b::X' that matches is explicit
+<unknown>:87:22: error: narrowing conversion in a braced argument
+<unknown>:93:46: error: reference member 're' binds to a temporary object whose lifetime would be shorter than the lifetime of the constructed object ([class.base.init]/8)
+<unknown>:98:34: error: reference member 'r' binds to a temporary object whose lifetime would be shorter than the lifetime of the constructed object ([class.base.init]/8)
+<unknown>:42:33: error: no viable conversion from 'i1094::S' to 'i1094::U' in copy-initialization: no converting constructor of 'i1094::U' accepts it, and no conversion function takes it ([over.match.copy])
+<unknown>:71:20: error: an array new-expression of 'i1378_a::T' default-initializes elements its initializer does not cover, but 'i1378_a::T' has no default constructor ([expr.new]/24, [class.default.ctor])
+<unknown>:81:20: error: an array new-expression of 'i1378_c::M' default-initializes elements its initializer does not cover, but 'i1378_c::M' has no default constructor ([expr.new]/24, [class.default.ctor])
+<unknown>:9:13: error: no viable conversion from 'i1034_a::U' to 'i1034_a::H' (no constructor of the destination takes it, and it has no conversion function)
+<unknown>:18:28: error: no viable conversion from 'i1034_b::U' to 'i1034_b::H' (no constructor of the destination takes it, and it has no conversion function)
+<unknown>:76:13: error: default-initialization calls a deleted default constructor
+<unknown>:49:3: error: no assignment operator of the class takes these operands
+<unknown>:57:3: error: no assignment operator of the class takes these operands
+<unknown>:64:3: error: no assignment operator of the class takes these operands

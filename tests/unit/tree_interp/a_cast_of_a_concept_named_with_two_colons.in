@@ -1,0 +1,25 @@
+// #3416: `kind(::sized<S, I>)` as the default argument of a template parameter.
+template<class S, class I> concept sized = requires(const S& s, const I& i) { s - i; };
+enum class kind : bool { unsized, sized };
+struct It { friend bool operator==(It, It) { return true; } };
+template<class I, class S = I, kind K = kind(::sized<S, I>)>
+struct sub {
+    static constexpr bool stores = K == kind::sized && !::sized<S, I>;
+    I b; S e; int n = 0;
+    constexpr sub(I i, S s) requires (!stores) : b(i), e(s) {}
+    constexpr sub(I i, S s, int n) requires (K == kind::sized) : b(i), e(s), n(n) {}
+    constexpr int size() const requires (K == kind::sized) { if constexpr (stores) return n; else return e - b; }
+};
+template<class I, class S> sub(I, S) -> sub<I, S>;
+template<class I, class S> sub(I, S, unsigned long) -> sub<I, S, kind::sized>;
+int main() {
+    int a[4];
+    sub s(a, a + 4);
+    if (s.size() != 4) return 50;
+    sub t(It{}, It{});
+    if (t.n != 0) return 51;
+    sub<It> u(It{}, It{});
+    sub w(It{}, It{}, 3);
+    if (w.size() != 3) return 52;
+    return 42;
+}

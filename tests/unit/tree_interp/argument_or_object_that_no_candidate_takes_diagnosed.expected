@@ -1,0 +1,5 @@
+<unknown>:7:10: error: no matching function for call to 'f' with argument types (int); candidates: f(i1276_c::O) [argument 1: no implicit conversion from 'int' to 'i1276_c::O']
+<unknown>:14:28: error: no viable 'operator=' for assignment to an object of type 'const i1504_b::C' from argument type (i1504_b::C); candidates: operator=(const C&) (implicit) [its implicit object parameter cannot bind a const object], operator=(C&&) (implicit) [its implicit object parameter cannot bind a const object]
+<unknown>:19:32: error: no viable member function 'set': the object is const (an lvalue) and no candidate's implicit object parameter binds it
+<unknown>:26:9: error: no matching function for call to 'f' with argument types (int); candidates: f(int*) [argument 1: no implicit conversion from 'int' to 'int*']
+<unknown>:33:9: error: no matching function for call to 'f' with argument types (int); candidates: f(int*) [argument 1: no implicit conversion from 'int' to 'int*']

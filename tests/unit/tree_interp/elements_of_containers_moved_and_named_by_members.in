@@ -1,0 +1,76 @@
+// Library calls on the elements of containers.
+#include <algorithm>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+// #1188: `std::move(it->second)` of a reverse iterator
+namespace i1188 {
+int run() {
+    std::map<int, std::string> m{{1, "a"}, {2, "b"}};
+    std::vector<std::string> out;
+    for (auto it = m.rbegin(); it != m.rend(); ++it) out.push_back(std::move(it->second));
+    if (out.size() != 2 || out[0] != "b" || out[1] != "a") return 50;
+    if (!m[1].empty()) return 51;
+    return 42;
+}
+}
+
+// #1266: a map with values that can only be moved, in a range `for`
+namespace i1266 {
+int run() {
+    std::unordered_map<int, std::unique_ptr<int>> m;
+    m.emplace(1, std::make_unique<int>(40));
+    m.emplace(2, std::make_unique<int>(2));
+    int s = 0;
+    for (auto& kv : m) s += *kv.second;
+    if (s != 42) return 50;
+    s = 0;
+    for (const auto& kv : m) s += *kv.second;
+    if (s != 42) return 51;
+    s = 0;
+    for (auto&& kv : m) s += *kv.second;
+    if (s != 42) return 52;
+    s = 0;
+    for (auto& [k, v] : m) s += *v + k;
+    if (s != 45) return 53;
+    std::vector<std::unique_ptr<int>> v;
+    v.push_back(std::make_unique<int>(3));
+    for (auto& p : v) *p += 1;
+    for (const auto& p : v) if (*p != 4) return 54;
+    for (auto&& p : v) if (*p != 4) return 55;
+    return 42;
+}
+}
+
+// #2008: pointers to members through `std::invoke` and the projections
+namespace i2008 {
+struct M { int v = 42; int cf() const { return v; } int k(int x) { return v + x; } };
+int run() {
+    const M cm;
+    if (std::invoke(&M::cf, cm) != 42) return 50;
+    M m;
+    if (std::invoke(&M::k, m, 1) != 43 || std::invoke(&M::k, &m, 1) != 43 || std::invoke(&M::v, m) != 42) return 51;
+    auto p = &M::cf;
+    auto l = [p](const M& x) { return (x.*p)(); };
+    if (l(m) != 42) return 52;
+    std::vector<M> v{{3}, {1}, {2}};
+    std::ranges::sort(v, {}, &M::cf);
+    if (v[0].v != 1 || v[2].v != 3) return 53;
+    if (std::ranges::find(v, 2, &M::cf) - v.begin() != 1) return 54;
+    if (std::ranges::find(v, 3, &M::v)->v != 3) return 55;
+    auto mf = std::mem_fn(&M::cf);
+    if (mf(m) != 42 || mf(&m) != 42) return 56;
+    return 42;
+}
+}
+
+int main() {
+    if (i1188::run() != 42) return 50;
+    if (i1266::run() != 42) return 51;
+    if (i2008::run() != 42) return 52;
+    return 42;
+}

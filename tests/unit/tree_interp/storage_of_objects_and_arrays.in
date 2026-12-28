@@ -1,0 +1,106 @@
+// Arrays, alignment and lifetime of storage.
+#include <coroutine>
+#include <cstdint>
+#include <cstdlib>
+#include <new>
+
+// #1260: a data member whose type is an alias of an array
+namespace i1260 {
+struct Box { int v; int operator*() const { return v; } };
+using BA = Box[2];
+using BB = BA;
+BA glob{{1}, {2}};
+struct H { BA arr; BB brr; int f() const { return *arr[0] + *arr[1] + *brr[1]; } };
+int run() {
+    H h{{{30}, {10}}, {{0}, {2}}};
+    if (h.f() != 42) return 50;
+    BA l{{3}, {4}};
+    if (*l[1] != 4) return 51;
+    if (*glob[1] != 2) return 52;
+    if (sizeof(BA) != 8 || sizeof(H) != 16) return 53;
+    H k{};
+    k.arr[1].v = 5;
+    if (k.f() != 5) return 54;
+    return 42;
+}
+}
+
+// #2386: `alignas` on variables
+namespace i2386 {
+alignas(16) char g[3];
+alignas(64) int gi;
+struct T { long double d; T() : d(1) {} };
+template <class X> int f() {
+    alignas(X) unsigned char b[sizeof(X)];
+    auto* p = new (b) X;
+    int r = reinterpret_cast<std::uintptr_t>(b) % alignof(X);
+    p->~X();
+    return r;
+}
+int run() {
+    char z = 1;
+    alignas(16) char l[3];
+    char c = 2;
+    alignas(32) char m[5];
+    alignas(128) static char s[2];
+    auto al = [](void* p, int n) { return reinterpret_cast<std::uintptr_t>(p) % n == 0; };
+    if (!al(g, 16) || !al(&gi, 64)) return 50;
+    if (!al(l, 16)) return 51;
+    if (!al(m, 32)) return 52;
+    if (!al(s, 128)) return 53;
+    char c2 = 3;
+    alignas(T) unsigned char buf[sizeof(T)];
+    T* t = new (buf) T;
+    if (t->d != 1) return 54;
+    if (f<T>()) return 55;
+    return 39 + z + (c + c2) / 2;
+}
+}
+
+// #2992: the state of a coroutine that ends is destroyed
+namespace i2992 {
+int d = 0, al = 0;
+struct Tr { int k; Tr(int x) : k(x) {} Tr(const Tr& o) : k(o.k) {} Tr(Tr&& o) : k(o.k) {} ~Tr() { d++; } };
+struct T {
+    struct promise_type {
+        Tr t{1};
+        static void* operator new(std::size_t n) { al++; return std::malloc(n); }
+        static void operator delete(void* p) { al--; std::free(p); }
+        T get_return_object() { return {}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+T co(Tr p) { co_await std::suspend_never{}; }
+struct L {
+    struct promise_type {
+        static void* operator new(std::size_t n) { al++; return std::malloc(n); }
+        static void operator delete(void* p) { al--; std::free(p); }
+        L get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+L c2() { co_return; }
+int run() {
+    { Tr a(1); co(a); } if (d != 3) return 50;
+    if (al != 0) return 51;
+    auto l = c2();
+    if (al != 1) return 52;
+    l.h.destroy();
+    if (al != 0) return 53;
+    return 42;
+}
+}
+
+int main() {
+    if (i1260::run() != 42) return 50;
+    if (i2386::run() != 42) return 51;
+    if (i2992::run() != 50) return 52;
+    return 42;
+}

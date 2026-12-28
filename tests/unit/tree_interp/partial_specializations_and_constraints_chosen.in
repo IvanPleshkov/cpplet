@@ -1,0 +1,298 @@
+// Which partial specialization, and which constrained overload, is chosen.
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <variant>
+
+// #1131: a pattern that leaves out a default argument
+namespace i1131 {
+template <class T> struct Del {};
+template <class T, class D = Del<T>> struct Box {};
+template <class T> struct Trait { static constexpr int v = 50; };
+template <class T> struct Trait<Box<T>> { static constexpr int v = 42; };
+template <class T> struct T2 { static constexpr int v = 50; };
+template <class T> struct T2<Box<Box<T>>> { static constexpr int v = 42; };
+int run() {
+    if (Trait<Box<int>>::v != 42) return 50;
+    if (Trait<Box<int, Del<int>>>::v != 42) return 51;
+    if (T2<Box<Box<int, Del<int>>>>::v != 42) return 52;
+    if (T2<Box<Box<int>, Del<Box<int>>>>::v != 42) return 53;
+    if (Trait<Box<int, char>>::v != 50) return 54;
+    return 42;
+}
+}
+
+// #1152: a constraint that is false removes the candidate
+namespace i1152_b {
+template <class U> requires (sizeof(U) == 1) int g(U&&) { return 1; }
+template <class U> int g2(U&&) { return 42; } template <class U> requires (sizeof(U) == 1) int g2(U&&) { return 1; }
+int run() { if (g2(5) != 42) return 50; if (g2('a') != 1) return 51; return 42; }
+}
+
+namespace i1152_c {
+template <class U> requires (sizeof(U) == 1) int g(U&&) { return 1; }
+struct R { int k; R(int x) : k(x) {} R(const R& o) : k(o.k) {} template <class U> requires (sizeof(U) == 1) R(U&&) : k(99) {} };
+int run() { R r(5); R s(r); if (s.k != 5) return 50; R t(static_cast<R&&>(r)); if (t.k != 5) return 51; R q('a'); if (q.k != 99) return 52; return 42; }
+}
+
+// #1351: a partial specialization on `T&` for a deduced lvalue reference
+namespace i1351 {
+template <class T> struct L { static constexpr int v = 0; };
+template <class T> struct L<T&> { static constexpr int v = 1; };
+template <class T> struct Pt { static constexpr int v = 0; };
+template <class T> struct Pt<T*> { static constexpr int v = 1; };
+template <class T> int probe(T&& x) { return L<T>::v; }
+template <class T> int pp(T x) { return Pt<T>::v; }
+template <class T> int px(T&& x) { return L<T&&>::v; }
+int run() {
+    int i = 1;
+    const int c = 2;
+    if (probe(i) != 1) return 50;
+    if (probe(c) != 1) return 51;
+    if (probe(1) != 0) return 52;
+    if (probe(std::move(i)) != 0) return 53;
+    if (pp(&i) != 1 || pp(i) != 0) return 54;
+    if (px(i) != 1 || px(1) != 0) return 55;
+    return 42;
+}
+}
+
+// #1521: a constraint that does not depend on the parameters
+namespace i1521 {
+template <class T> concept Big = sizeof(T) > 4;
+template <class T> struct S {
+    int f(int) requires Big<T> { return 1; }
+    int f(long) { return 2; }
+    int g(int) requires (sizeof(T) == 1) { return 3; }
+    int g(int) requires (sizeof(T) != 1 && !Big<T>) { return 4; }
+};
+template <class T> constexpr bool pv = sizeof(T) == 8;
+template <class T> struct Q { static constexpr bool ok = pv<T>; int h(int) requires ok { return 5; } int h(...) { return 6; } };
+int run() {
+    S<int> s;
+    if (s.f(1) != 2) return 50;
+    S<double> d;
+    if (d.f(1) != 1) return 51;
+    S<char> c;
+    if (c.g(1) != 3) return 52;
+    if (s.g(1) != 4) return 53;
+    Q<double> q;
+    if (q.h(1) != 5) return 54;
+    Q<int> r;
+    if (r.h(1) != 6) return 55;
+    return 42;
+}
+}
+
+// #1628: a pack pattern inside another pattern
+namespace i1628 {
+template <class... Ts> struct P {};
+template <class T> struct X {};
+template <class T> struct CT { static constexpr int v = 1; };
+template <class... Bs> struct CT<X<P<Bs*...>>> { static constexpr int v = 3; };
+template <class A> struct CT<X<P<A*, A*>>> { static constexpr int v = 4; };
+template <class T> struct D { static constexpr int v = 1; };
+template <class... A> struct D<P<X<A>...>> { static constexpr int v = 10 + sizeof...(A); };
+int run() {
+    if (CT<X<P<int*, long*>>>::v != 3) return 50;
+    if (CT<X<P<int*, int*>>>::v != 4) return 51;
+    if (CT<X<P<int*, long>>>::v != 1) return 52;
+    if (D<P<X<int>, X<char>>>::v != 12) return 53;
+    if (D<P<X<int>, char>>::v != 1) return 54;
+    return 42;
+}
+}
+
+// #1634: a candidate with a pack beside others
+namespace i1634 {
+template <class... Ts> struct P {};
+template <class T> int a(T) { return 3; }
+template <class T> int a(T*) { return 4; }
+template <class T, class... Rs> int b(T, Rs...) { return 3; }
+template <class T> int b(T) { return 4; }
+template <class... Ts> int c(Ts...) { return 3; }
+template <class T, class U> int c(T, U) { return 4; }
+template <class... Ts> int d(P<Ts...>, Ts...) { return 3; }
+template <class T> int d(P<T>, T) { return 4; }
+template <class T> int e(const T&) { return 3; }
+template <class T> int e(T&) { return 4; }
+template <class R, class... As> int fp(R (*)(As...)) { return 3; }
+template <class R> int fp(R (*)(int)) { return 4; }
+template <class... Ts> int g(P<Ts...>*) { return 3; }
+template <class T> int g(P<T, T>*) { return 4; }
+int f1(int) { return 0; }
+int f2(int, char) { return 0; }
+int run() {
+    int i = 0;
+    const int ci = 0;
+    if (a(1) != 3 || a(&i) != 4) return 50;
+    if (b(1) != 4 || b(1, 2) != 3) return 51;
+    if (c(1, 2) != 4 || c(1) != 3) return 52;
+    if (d(P<int>{}, 1) != 4 || d(P<int, char>{}, 1, 'a') != 3) return 53;
+    if (e(i) != 4 || e(1) != 3 || e(ci) != 3) return 54;
+    if (fp(f1) != 4) return 55;
+    if (fp(f2) != 3) return 56;
+    P<int, char> p;
+    P<int, int> q;
+    if (g(&q) != 4) return 57;
+    if (g(&p) != 3) return 58;
+    return 42;
+}
+}
+
+// #1652: a parameter pack without a name
+namespace i1652 {
+int dt = 0;
+struct Q { int v; Q(int x) : v(x) {} Q(const Q& o) : v(o.v) {} ~Q() { dt++; } };
+template <class...> struct P { Q q{3}; int z = 1; };
+template <class, class> struct P2 { Q q{4}; };
+template <int...> struct PN { int z = 5; };
+int f(P<int, char> p) { return p.q.v; }
+int g(P2<int, char> p) { return p.q.v; }
+int h(PN<1, 2> p) { return p.z; }
+int run() {
+    { P<int, char> two; if (f(two) != 3) return 50; P2<int, char> t2; if (g(t2) != 4) return 51; PN<1, 2> n; if (h(n) != 5) return 52; }
+    if (dt != 4) return 53;
+    return 42;
+}
+}
+
+// #1662: the argument is converted to the type of the parameter
+namespace i1662 {
+int pick(char) { return 1; }
+int pick(int) { return 2; }
+int pick(long) { return 3; }
+int pick(bool) { return 4; }
+template <int N> int iw() { return pick(N); }
+template <long N> int lw() { return pick(N); }
+template <bool B> int bw() { return pick(B); }
+template <char C> int cw() { return pick(C); }
+template <int N> struct I { static int f() { return pick(N); } };
+template <class T, T v> struct ic { static int f() { return pick(v); } };
+enum E { e1 = 1 };
+template <class T> struct Dq { static int f() { return I<sizeof(T)>::f(); } };
+int run() {
+    if (iw<'a'>() != 2) return 50;
+    if (lw<5>() != 3) return 51;
+    if (bw<1>() != 4) return 52;
+    if (cw<'z'>() != 1) return 53;
+    if (cw<65>() != 1) return 54;
+    if (I<'a'>::f() != 2 || I<e1>::f() != 2 || I<true>::f() != 2) return 55;
+    if (ic<long, 3>::f() != 3 || ic<bool, 1>::f() != 4) return 56;
+    if (Dq<int>::f() != 2) return 57;
+    return 42;
+}
+}
+
+// #1744: a template template parameter that has a constant parameter
+namespace i1744 {
+template<class T> struct S { static constexpr int v = 0; };
+template<template<class...> class Tm, class... A> struct S<Tm<A...>> { static constexpr int v = 1 + sizeof...(A); };
+template<class T> struct N { static constexpr int v = 0; };
+template<template<class, auto> class Tm, class T, auto K> struct N<Tm<T, K>> { static constexpr int v = 1; };
+template<class T> struct Z { static constexpr int v = 0; };
+template<template<class, std::size_t> class Tm, class T, std::size_t K> struct Z<Tm<T, K>> { static constexpr int v = (int)K; };
+template<auto... Vs> struct VP {};
+int run() { return 40 + (Z<std::array<int, 5>>::v); }
+}
+
+// #2684: a trait whose `value` comes from an alias template as base
+namespace i2684 {
+template <class T, T v> struct ic { static constexpr T value = v; };
+template <bool B> using bc = ic<bool, B>;
+template <class T> struct is_sgn : bc<std::is_signed_v<T>> {};
+template <class T> requires is_sgn<T>::value int k(T) { return 4; }
+template <class T> int k(T) { return 5; }
+template <class T> constexpr bool isv = is_sgn<T>::value;
+template <class T> requires isv<T> int k2(T) { return 4; }
+template <class T> int k2(T) { return 5; }
+template <class T> concept Int = std::is_integral_v<T>;
+template <Int T> requires std::is_signed_v<T> int k3(T) { return 4; }
+template <Int T> int k3(T) { return 5; }
+template <std::integral T> requires std::is_signed_v<T> int k4(T) { return 4; }
+template <std::integral T> int k4(T) { return 5; }
+template <class T> int k4(T) { return 6; }
+int run() {
+    if (is_sgn<unsigned>::value) return 50;
+    if (k(1u) != 5 || k(1) != 4) return 51;
+    if (k2(1) != 4 || k2(1u) != 5) return 52;
+    if (k3(1u) != 5 || k3(1) != 4) return 53;
+    if (k4(1) != 4 || k4(1u) != 5 || k4(1.5) != 6) return 54;
+    return 42;
+}
+}
+
+// #2685: members that differ only in their constraints, defined outside
+namespace i2685 {
+template <class T> constexpr bool is_ptr = std::is_pointer_v<T>;
+template <class T> struct S { int m() const requires is_ptr<T>; int m() const requires (!is_ptr<T>); int o() const requires is_ptr<T>; };
+template <class T> int S<T>::m() const requires is_ptr<T> { return 3; }
+template <class T> int S<T>::m() const requires (!is_ptr<T>) { return 4; }
+template <class T> int S<T>::o() const requires is_ptr<T> { return 5; }
+struct N { template <class U> int f(U) const requires std::is_same_v<U, int>; template <class U> int f(U) const requires (!std::is_same_v<U, int>); };
+template <class U> int N::f(U) const requires std::is_same_v<U, int> { return 6; }
+template <class U> int N::f(U) const requires (!std::is_same_v<U, int>) { return 7; }
+template <class T> struct O {
+    template <class U> struct I { int g() const requires std::is_same_v<T, U>; int g() const requires (!std::is_same_v<T, U>); };
+};
+template <class T> template <class U> int O<T>::I<U>::g() const requires std::is_same_v<T, U> { return 8; }
+template <class T> template <class U> int O<T>::I<U>::g() const requires (!std::is_same_v<T, U>) { return 9; }
+int run() {
+    S<int> s;
+    S<int*> p;
+    if (s.m() != 4) return 50;
+    if (p.m() != 3) return 51;
+    if (p.o() != 5) return 52;
+    N n;
+    if (n.f(1) != 6 || n.f('a') != 7) return 53;
+    O<int>::I<int> i;
+    O<int>::I<char> j;
+    if (i.g() != 8) return 54;
+    if (j.g() != 9) return 55;
+    return 42;
+}
+}
+
+// #3002: a partial specialization with a constraint
+namespace i3002 {
+template <class T> concept Big = sizeof(typename T::type) > 4;
+template <class T> struct S { static constexpr int v = 1; };
+template <class T> requires Big<T> struct S<T> { static constexpr int v = 2; };
+struct A { using type = double; };
+struct B { using type = char; };
+template <class T> struct Inc { using type = T; static constexpr int k = S<Inc>::v; };
+template <class T> struct U { static constexpr int v = S<T>::v; };
+template <class T> struct H { using type = T; S<H<T>>* p; };
+template <class T, bool = (sizeof(T) > 4)> struct W { static constexpr int v = 1; };
+template <class T> requires (T::k > 3) struct W<T, false> { static constexpr int v = 2; };
+struct K1 { static constexpr int k = 5; };
+struct K2 { static constexpr int k = 1; };
+int run() {
+    if (S<A>::v != 2 || S<B>::v != 1 || S<int>::v != 1) return 50;
+    if (U<A>::v != 2 || U<B>::v != 1) return 51;
+    if (S<H<double>>::v != 2 || S<H<char>>::v != 1) return 52;
+    if (W<K1>::v != 2 || W<K2>::v != 1) return 53;
+    if (Inc<double>::k != 2) return 54;
+    return 42;
+}
+}
+
+int main() {
+    if (i1131::run() != 42) return 50;
+    if (i1152_b::run() != 42) return 51;
+    if (i1152_c::run() != 42) return 52;
+    if (i1351::run() != 42) return 53;
+    if (i1521::run() != 42) return 54;
+    if (i1628::run() != 42) return 55;
+    if (i1634::run() != 42) return 56;
+    if (i1652::run() != 42) return 57;
+    if (i1662::run() != 42) return 58;
+    if (i1744::run() != 45) return 59;
+    if (i2684::run() != 42) return 60;
+    if (i2685::run() != 42) return 61;
+    if (i3002::run() != 42) return 62;
+    return 42;
+}

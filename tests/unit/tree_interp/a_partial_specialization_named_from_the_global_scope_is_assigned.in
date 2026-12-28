@@ -1,0 +1,25 @@
+// #869: a member `operator=` template of a partial specialization, called for an object of `::n::fn<int(int)>`.
+namespace n {
+    template <class S> struct fn;
+    template <class R, class A> struct fn<R(A)> {
+        int k = 0;
+        fn() {}
+        fn(const fn& o) : k(o.k + 100) {}
+        template <class F> fn(F) : k(10) {}
+        fn& operator=(const fn& o) { k = 5; return *this; }
+        template <class F> fn& operator=(F&& f) { k = f(1); return *this; }
+    };
+}
+struct L { int operator()(int x) const { return x + 41; } };
+int main() {
+    n::fn<int(int)> f;
+    f = L{};
+    if (f.k != 42) return 50;
+    L l;
+    f = l;
+    if (f.k != 42) return 51;
+    ::n::fn<int(int)> g;
+    g = [](int x) { return x + 1; };
+    if (g.k != 2) return 52;
+    return 42;
+}

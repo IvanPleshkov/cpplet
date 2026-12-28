@@ -1,0 +1,6 @@
+<unknown>:40:14: error: conversion from 'i3061_va::X' to 'i3061_va::T' is ambiguous: a constructor and a conversion function are equally good ([over.match.copy], [over.match.best])
+<unknown>:53:14: error: conversion from 'i3061_vb::X' to 'i3061_vb::T' is ambiguous: a constructor and a conversion function are equally good ([over.match.copy], [over.match.best])
+<unknown>:6:57: error: no matching function for call to 'h': no candidate can accept the arguments
+<unknown>:12:64: error: no matching member function for call to 'h': no candidate can accept the arguments
+<unknown>:18:96: error: no matching member function for call to 'h': no candidate can accept the arguments
+<unknown>:27:18: error: no assignment operator of the class takes these operands

@@ -1,0 +1,91 @@
+// Moved streams, a formatter of a user class, memory resources.
+#include <format>
+#include <map>
+#include <memory_resource>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+// #1584: `std::pmr`
+namespace i1584 {
+struct R : std::pmr::memory_resource {
+    int n = 0, live = 0;
+    void* do_allocate(std::size_t b, std::size_t a) override { n++; live++; return std::pmr::new_delete_resource()->allocate(b, a); }
+    void do_deallocate(void* p, std::size_t b, std::size_t a) override { live--; std::pmr::new_delete_resource()->deallocate(p, b, a); }
+    bool do_is_equal(const std::pmr::memory_resource& o) const noexcept override { return this == &o; }
+};
+int run() {
+    std::pmr::string s = "ab";
+    if (s.size() != 2) return 50;
+    s += "a long string that has to be allocated somewhere";
+    if (s.size() < 40) return 51;
+    R r;
+    {
+        std::pmr::vector<int> v(&r);
+        v.push_back(1);
+        v.push_back(2);
+        if (v[1] != 2 || r.n == 0) return 52;
+        std::pmr::string t("another long string that has to be allocated", &r);
+        if (t.get_allocator().resource() != &r) return 53;
+    }
+    if (r.live) return 54;
+    char buf[1024];
+    std::pmr::monotonic_buffer_resource mb(buf, sizeof buf);
+    std::pmr::vector<int> w({1, 2, 3}, &mb);
+    if ((char*)&w[0] < buf || (char*)&w[0] >= buf + 1024) return 55;
+    if (std::pmr::get_default_resource() != std::pmr::new_delete_resource()) return 56;
+    std::pmr::polymorphic_allocator<int> pa;
+    int* p = pa.allocate(3);
+    pa.deallocate(p, 3);
+    return 42;
+}
+}
+
+// #2479: moved and swapped string streams
+namespace i2479 {
+struct Report { int id = 3; std::ostringstream out; };
+int run() {
+    Report a;
+    a.out << "x";
+    Report b = std::move(a);
+    b.out << "y";
+    if (b.out.str() != "xy") return 50;
+    std::ostringstream p, q;
+    p << "pp";
+    q << 7;
+    p.swap(q);
+    if (p.str() != "7" || q.str() != "pp") return 51;
+    q = std::move(p);
+    if (q.str() != "7") return 52;
+    std::istringstream i("1 2"), j;
+    j = std::move(i);
+    int x, y;
+    j >> x >> y;
+    if (x + y != 3) return 53;
+    std::istringstream k("5");
+    k.swap(j);
+    j >> x;
+    if (x != 5) return 54;
+    std::stringstream s;
+    s << "ab";
+    std::stringstream t(std::move(s));
+    std::string z;
+    t >> z;
+    if (z != "ab") return 55;
+    std::stringbuf b1("q"), b2;
+    b1.swap(b2);
+    if (b2.str() != "q") return 56;
+    std::stringbuf b3(std::move(b2));
+    if (b3.str() != "q") return 57;
+    std::stringstream u;
+    u.swap(t);
+    return 42;
+}
+}
+
+int main() {
+    if (i1584::run() != 42) return 50;
+    if (i2479::run() != 42) return 51;
+    return 42;
+}

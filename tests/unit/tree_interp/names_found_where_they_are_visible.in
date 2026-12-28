@@ -1,0 +1,150 @@
+// Lookup: scopes, argument-dependent lookup, access in a requirement.
+#include <concepts>
+#include <iterator>
+
+// #878: the discarded arm of `if constexpr` is not instantiated
+namespace i878 {
+template <class T> struct af { static constexpr bool value = false; };
+struct A { static constexpr int id = 1; };
+template <class T> concept HasId = requires { T::id; };
+template <class T> int g(T t) { if constexpr (HasId<T>) return 42; else { static_assert(af<T>::value, "no"); return 1; } }
+template <class T> int h(T t) { if constexpr (sizeof(T) == 1) return 41; else { typename T::nope x; return x.bad(); } }
+template <class T> struct Bad { static_assert(af<T>::value); int v; };
+template <class T> int k(T t) { if constexpr (sizeof(T) == 1) return 40; else { Bad<T> b; return b.v; } }
+int run() { A a; if (g(a) != 42) return 50; if (h('a') != 41) return 51; if (k('a') != 40) return 52; return 42; }
+}
+
+// #1115: a data member named like a type
+namespace i1115 {
+template <class T> struct TB { T v; }; using TBI = TB<int>;
+struct F : TBI { int TBI; }; using Al = int; struct G { int Al; int get() { return Al; } };
+int run() { F f; f.TBI = 40; f.v = 2; if (f.TBI + f.v != 42) return 50; G g; g.Al = 3; if (g.get() != 3) return 51; F* p = &f; if (p->TBI != 40) return 52; return 42; }
+}
+
+// #1226: a hidden friend template with a constraint
+namespace i1226 {
+template <class T> using dt = std::iter_difference_t<T>;
+template <class I> struct ci {
+    I i;
+    int n;
+    template <class I2> requires std::common_with<I2, I> friend constexpr dt<I2> operator-(const ci& x, const ci<I2>& y) { return y.n - x.n; }
+};
+int run() {
+    int a[3];
+    ci<int*> x{a, 1}, y{a, 43};
+    if (x - y != 42) return 50;
+    ci<const int*> z{a, 3};
+    if (x - z != 2) return 51;
+    std::counted_iterator<int*> p(a, 3), q(a + 1, 2);
+    if (q - p != 1) return 52;
+    return 42;
+}
+}
+
+// #1272: an initializer at namespace scope
+namespace i1272 {
+int live = 0, d = 0;
+struct U { int v; U(int x) : v(x) { ++live; } U(const U& o) : v(o.v) { ++live; } ~U() { --live; ++d; } };
+int rd(const U& u) { return u.v; }
+int f() { U t(1); return t.v; }
+U g = U(7);
+int h = rd(U(5));
+const U& r = U(6);
+int run() { if (live != 2 || g.v != 7 || h != 5 || r.v != 6) return 50; if (d != 1) return 51; f(); if (live != 2) return 52; return 42; }
+}
+
+// #1317: a base that is a specialization of the class template itself
+namespace i1317 {
+template <int N> struct Nn : Nn<N - 1> { int f() { return N + Nn<N - 1>::f(); } };
+template <> struct Nn<0> { int f() { return 0; } };
+template <class T> struct A { template <class U> U conv() const { return U(7); } int ga() const { return 1; } };
+template <class T> struct B : A<T> { using A<T>::ga; int ga(int) const { return 2; } };
+template <class T> struct C : B<T> {};
+int run() {
+    if (Nn<5>{}.f() != 15) return 50;
+    C<int> c;
+    if (c.template conv<long>() != 7) return 51;
+    if (c.ga() + c.ga(0) != 3) return 52;
+    return 42;
+}
+}
+
+// #1724: only declarations before the use are candidates
+namespace i1724_1 {
+struct C { int v; };
+bool operator==(C, long) { return false; }
+int use() { C c{1}; return (c != 1) ? 42 : 50; }   // !(c == 1L) -> true
+bool operator==(C, int) { return true; }
+int run() { return use(); }
+}
+
+namespace i1724_2 {
+namespace n { struct C { int v; }; int f(C, long) { return 42; } }
+int use() { n::C c{1}; return f(c, 1); }
+namespace n { int f(C, int) { return 50; } }
+int run() { return use(); }
+}
+
+// #2525: a requirement satisfied by an operator template of a namespace
+namespace i2525 {
+namespace Q { struct Z {}; template <class T> bool operator!(T) { return true; } }
+template <class T> concept Notable = requires(T t) { !t; };
+int run() {
+    if (!Notable<Q::Z>) return 50;
+    Q::Z z;
+    if (!(!z)) return 51;
+    return 42;
+}
+}
+
+// #2970: the initializer of a static data member names members
+namespace i2970 {
+struct S { static int x; static int y; static int z; static int fn() { return 5; } static int w; };
+int x = 1;
+int S::x = 42;
+int S::y(x);
+int S::z = x;
+int S::w(fn());
+int run() { if (S::y != 42) return 50; if (S::z != 42) return 51; if (S::w != 5) return 52; return 42; }
+}
+
+// #3297: a private member does not satisfy a requirement
+namespace i3297 {
+class D {
+    D(int) {}
+    void m() {}
+    int n = 0;
+    using ty = int;
+public:
+    D() {}
+};
+template <class T> int ctor(...) { return 1; }
+template <class T> auto ctor(int) -> decltype(T(1), 0) { return 2; }
+template <class T> int type(...) { return 1; }
+template <class T> int type(int, typename T::ty = 0) { return 2; }
+template <class T> concept HasM = requires(T t) { t.m(); };
+template <class T> concept HasN = requires(T t) { t.n; };
+template <class T> concept HasTy = requires { typename T::ty; };
+int run() {
+    if (HasM<D>) return 50;
+    if (HasN<D>) return 51;
+    if (HasTy<D>) return 52;
+    if (ctor<D>(0) != 1) return 53;
+    if (type<D>(0) != 1) return 54;
+    return 42;
+}
+}
+
+int main() {
+    if (i878::run() != 42) return 50;
+    if (i1115::run() != 42) return 51;
+    if (i1226::run() != 42) return 52;
+    if (i1272::run() != 42) return 53;
+    if (i1317::run() != 42) return 54;
+    if (i1724_1::run() != 42) return 55;
+    if (i1724_2::run() != 42) return 56;
+    if (i2525::run() != 42) return 57;
+    if (i2970::run() != 42) return 58;
+    if (i3297::run() != 42) return 59;
+    return 42;
+}

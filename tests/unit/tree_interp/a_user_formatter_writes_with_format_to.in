@@ -1,0 +1,18 @@
+// #1582: `std::formatter` for user classes: one writes with `std::format_to`, one is derived from the formatter of `int`.
+#include <format>
+#include <string>
+struct Pt { int x, y; };
+template <> struct std::formatter<Pt> {
+    constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
+    template <class FC> auto format(const Pt& p, FC& ctx) const { return std::format_to(ctx.out(), "({},{})", p.x, p.y); }
+};
+struct Q { int k; };
+template <> struct std::formatter<Q> : std::formatter<int> {
+    auto format(const Q& q, std::format_context& ctx) const { return std::formatter<int>::format(q.k, ctx); }
+};
+int main() {
+    if (std::format("{}", Pt{3, 4}) != "(3,4)") return 53;
+    if (std::format("a{}b{}", Pt{3, 4}, 5) != "a(3,4)b5") return 54;
+    if (std::format("{:03}", Q{7}) != "007") return 55;
+    return 42;
+}

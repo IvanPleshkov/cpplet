@@ -1,0 +1,464 @@
+// One type has one instance, whatever the names it is written with, and two types have two.
+#include <chrono>
+#include <functional>
+#include <optional>
+#include <type_traits>
+#include <vector>
+
+// #1090: `const` twice is `const`
+namespace i1090 {
+template <class T> struct C { static int n; };
+template <class T> int C<T>::n = 0;
+template <class T> void inc() { C<const T>::n++; }
+int run() {
+    int x = 42;
+    auto r = std::cref(std::cref(x));
+    static_assert(std::is_same_v<decltype(r), std::reference_wrapper<const int>>);
+    inc<const int>();
+    inc<int>();
+    if (C<const int>::n != 2) return 50;
+    const int cx = 1;
+    auto q = std::cref(cx);
+    static_assert(std::is_same_v<decltype(q), std::reference_wrapper<const int>>);
+    return r.get();
+}
+}
+
+// #1162: a parameter written without its default argument
+namespace i1162 {
+template <class T> struct Alloc {};
+template <class T, class A = Alloc<T>> struct Deq { T v; };
+template <class T, class C = Deq<T>> struct Que { C c; };
+template <class T> int drain(Que<T>& q) { return q.c.v; }
+template <class T> int d2(Que<Deq<T>>& q) { return 7; }
+int run() {
+    Que<int> q{{42}};
+    if (drain(q) != 42) return 50;
+    Que<int, Deq<int, Alloc<int>>> r{{41}};
+    if (drain(r) != 41) return 51;
+    Que<Deq<int>> z{};
+    if (d2(z) != 7) return 52;
+    return 42;
+}
+}
+
+// #1287: `duration_cast` with a duration named by an alias
+namespace i1287 {
+int run() {
+    using namespace std::chrono;
+    if (duration_cast<milliseconds>(seconds(3)).count() != 3000) return 50;
+    if (duration_cast<seconds>(milliseconds(3999)).count() != 3) return 51;
+    auto t = system_clock::from_time_t(100);
+    if (system_clock::to_time_t(t) != 100) return 52;
+    steady_clock::duration d = milliseconds(5);
+    if (duration_cast<microseconds>(d).count() != 5000) return 53;
+    return 42;
+}
+}
+
+// #1295: a reference to an alias from a traits class
+namespace i1295 {
+template <class I, class = void> struct Traits;
+template <class T> struct Traits<T*, void> { using reference = T&; using pointer = T*; };
+struct P { int x; };
+template <class I> struct R {
+    I p;
+    typename Traits<I>::reference operator*() const { return *p; }
+    typename Traits<I>::pointer operator->() const { return p; }
+};
+template <class I> int rd(typename Traits<I>::reference r) { return r.x; }
+template <class I> typename Traits<I>::reference gt(I i) { return *i; }
+int run() {
+    P a{42};
+    R<P*> r{&a};
+    auto& q = *r;
+    if (q.x != 42) return 50;
+    auto w = *r;
+    if (w.x != 42) return 51;
+    decltype(*r) e = *r;
+    e.x = 41;
+    if (a.x != 41) return 52;
+    if (rd<P*>(a) != 41) return 53;
+    auto& g = gt(&a);
+    if (g.x != 41) return 54;
+    if (r->x != 41) return 55;
+    using V = std::vector<P>;
+    V v{{1}, {2}};
+    V::reverse_iterator kt = v.rbegin();
+    if (kt->x != 2) return 56;
+    auto& z = *kt;
+    if (z.x != 2) return 57;
+    return 42;
+}
+}
+
+// #1358: an alias template behind several qualifiers
+namespace i1358 {
+namespace n {
+    template <class I> using const_iterator = const I*;
+    struct C { using const_iterator = int*; };
+    template <class T> struct W { using type = T; };
+    template <class T> struct U { typename W<T>::type::const_iterator p; int g() { typename W<T>::type::const_iterator q = p; return *q; } };
+    template <class T> struct A { using const_iterator = T*; };
+    template <class T> int h(T* t) { typename A<T>::const_iterator p = t; return *p; }
+}
+int run() {
+    int i = 42;
+    n::U<n::C> u{&i};
+    if (u.g() != 42) return 50;
+    n::C::const_iterator p = &i;
+    if (*p != 42) return 51;
+    if (n::h(&i) != 42) return 52;
+    return 42;
+}
+}
+
+// #1362: `vector<int>` with and without its allocator
+namespace i1362 {
+int n = 0;
+template <class T> struct Cn { static int k; };
+template <class T> int Cn<T>::k = 0;
+template <class T> void f(T) { Cn<T>::k++; }
+template <class T> int st() { static int c = 0; return ++c; }
+template <class T> int ff(T) { static int c = 0; return ++c; }
+int run() {
+    std::vector<int> v;
+    f(v);
+    f<std::vector<int>>(v);
+    f<std::vector<int, std::allocator<int>>>(v);
+    if (Cn<std::vector<int>>::k != 3) return 50;
+    st<std::vector<int>>();
+    if (st<std::vector<int, std::allocator<int>>>() != 2) return 51;
+    ff(v);
+    if (ff<std::vector<int>>(v) != 2) return 52;
+    using namespace std;
+    if (ff<vector<int, allocator<int>>>(v) != 3) return 53;
+    return 42;
+}
+}
+
+// #1374: an alias template whose default argument is a qualified name
+namespace i1374 {
+template <class A, class B> struct pick_first { using type = A; };
+template <class T> struct Counter { static int n; };
+template <class T> int Counter<T>::n = 0;
+template <class T> struct Id { using type = T; };
+template <class A, class B, class C = typename pick_first<A, B>::type> using tri_t = C;
+template <class A, class B, class C = typename pick_first<A, B>::type> using tid = typename Id<C>::type;
+int run() {
+    Counter<tri_t<long, short, long>>::n++;
+    Counter<tri_t<long, short>>::n++;
+    Counter<long>::n++;
+    if (Counter<long>::n != 3) return 50;
+    Counter<tid<char, short>>::n++;
+    Counter<tid<int, short, char>>::n++;
+    if (Counter<char>::n != 2) return 51;
+    tri_t<int, char> x = 5;
+    if (sizeof(x) != 4) return 52;
+    return 42;
+}
+}
+
+// #1382: a static member of templates with one name in two namespaces
+namespace i1382 {
+namespace a { template <class T> struct Tr { static int s; static constexpr int c = 10; }; template <class T> int Tr<T>::s = 10; }
+namespace b { template <class T> struct Tr { static int s; static constexpr int c = 20; }; }
+template <class T> int b::Tr<T>::s = 20;
+template <class T> struct O { template <class U> struct In { static int s; }; struct P { static int q; }; };
+template <class T> template <class U> int O<T>::In<U>::s = sizeof(T) + sizeof(U);
+template <class T> int O<T>::P::q = sizeof(T);
+int run() {
+    if (b::Tr<char>::c != 20 || a::Tr<char>::c != 10) return 50;
+    if (b::Tr<char>::s != 20 || a::Tr<char>::s != 10) return 51;
+    if (O<int>::In<char>::s != 5) return 52;
+    if (O<short>::P::q != 2) return 53;
+    b::Tr<int>::s = 3;
+    if (b::Tr<char>::s != 20 || a::Tr<int>::s != 10) return 54;
+    return 42;
+}
+}
+
+// #1383: function templates with one name in two namespaces
+namespace i1383 {
+namespace a { template <class T> int f(T) { static int n = 0; return ++n; } }
+namespace b { template <class T> int f(T) { static int n = 10; return ++n; } }
+namespace { template <class T> int f(T) { static int n = 100; return ++n; } }
+int run() {
+    a::f(1);
+    if (b::f(1) != 11) return 50;
+    if (a::f(2) != 2) return 51;
+    if (f(1) != 101) return 52;
+    int (*p)(int) = &b::f<int>;
+    if (p(1) != 12) return 53;
+    return 42;
+}
+}
+
+// #1386: a member alias of an instance in a namespace
+namespace i1386 {
+namespace b {
+    template <class T> struct Alloc { using value_type = T; };
+    template <class A> struct Tr {
+        using ptr = typename A::value_type*;
+        ptr p;
+        ptr get() { ptr q = p; return q; }
+        using self = Tr;
+        self* me() { return this; }
+    };
+}
+namespace a { template <class A> struct Tr { using ptr = long; ptr p; }; }
+template <class T> int k(b::Tr<b::Alloc<T>>& t) { return *t.get(); }
+int run() {
+    char c = 42;
+    b::Tr<b::Alloc<char>> t{&c};
+    if (*t.get() != 42) return 50;
+    if (t.me()->p != &c) return 51;
+    if (k(t) != 42) return 52;
+    b::Tr<b::Alloc<char>>::ptr z = &c;
+    if (*z != 42) return 53;
+    a::Tr<b::Alloc<char>> u{5};
+    if (sizeof(u.p) != sizeof(long)) return 54;
+    return 42;
+}
+}
+
+// #1387: a global `Holder` and one in another namespace
+namespace i1387 {
+namespace std { template <class T> struct Holder { T v; int id() { return 1; } static constexpr int k = 1; }; }
+template <class T> struct Holder { T v; int id() { return 2; } static constexpr int k = 2; };
+namespace n {
+    template <class T> struct A { template <class U> struct rebind { using other = A<U>; }; T v; };
+    template <class Al> struct Q {
+        using O = typename Al::template rebind<int>::other;
+        O o;
+        int sz() { typename Al::template rebind<int>::other z{7}; return z.v + sizeof(z); }
+    };
+}
+int run() {
+    std::Holder<int> a{1};
+    Holder<int> b{2};
+    if (a.id() != 1 || b.id() != 2) return 50;
+    if (std::Holder<int>::k != 1 || Holder<int>::k != 2) return 51;
+    n::Q<n::A<char>> q{};
+    if (q.sz() != 11) return 52;
+    if (sizeof(q.o) != 4) return 53;
+    return 42;
+}
+}
+
+// #1412: a qualified member type as a template argument
+namespace i1412 {
+struct Box { int k; };
+template <class T> struct B;
+template <class T> struct B<T*> { using type = T; };
+template <class T> struct A { using type = char; };
+template <class T> struct A<const T> { using type = T; };
+template <class T> struct Q {
+    typename A<const typename B<T>::type>::type v;
+    int g() { typename A<const typename B<T>::type>::type z = v; return z.k; }
+};
+template <class T> int read0(const typename A<T>::type& x) { return x.k; }
+int take(typename A<const Box>::type& b) { return b.k; }
+int run() {
+    Q<Box*> q{{42}};
+    if (q.g() != 42) return 50;
+    Box b{41};
+    if (read0<const Box>(b) != 41) return 51;
+    if (take(b) != 41) return 52;
+    return 42;
+}
+}
+
+// #1417: the target of an alias is looked up where the alias is
+namespace i1417 {
+namespace n { struct Type { int pad; int xs; }; }
+using TypePtr = n::Type*;
+struct Type { char other; long xs; };
+int f(TypePtr t) { struct Type { double xs; }; return t->xs; }
+template <class T> struct V { T* p; T* operator->() { return p; } };
+using VT = V<n::Type>;
+auto g(TypePtr t) { struct Type { char xs; }; auto z = t->xs; return sizeof(z) == 4 ? z : 0; }
+int run() {
+    n::Type q{1, 42};
+    if (f(&q) != 42) return 50;
+    TypePtr t = &q;
+    if (t->xs != 42) return 51;
+    auto z = t->xs;
+    if (sizeof(z) != sizeof(int) || z != 42) return 52;
+    VT v{&q};
+    auto y = v->xs;
+    if (sizeof(y) != sizeof(int) || y != 42) return 53;
+    if (g(&q) != 42) return 54;
+    return 42;
+}
+}
+
+// #1453: `auto it = v.begin();` for two element types
+namespace i1453 {
+int k(int*) { return 1; }
+int k(char*) { return 2; }
+template <class T> struct Vec { using iterator = T*; T a[2]; iterator begin() { return a; } };
+template <class A, class B> constexpr bool same(A, B) { return std::is_same_v<A, B>; }
+int run() {
+    Vec<int> v{{1, 2}};
+    Vec<char> w{{'a', 'b'}};
+    auto it = v.begin();
+    auto jt = w.begin();
+    if (same(it, jt)) return 50;
+    if (std::is_same_v<decltype(it), decltype(jt)>) return 51;
+    if (k(it) != 1 || k(jt) != 2) return 52;
+    std::vector<int> x{1};
+    std::vector<char> y{'a'};
+    auto p = x.begin();
+    auto q = y.begin();
+    if (std::is_same_v<decltype(p), decltype(q)>) return 53;
+    if (sizeof(*q) != 1) return 54;
+    return 42;
+}
+}
+
+// #1458: a template and a function that differ in `const`
+namespace i1458 {
+int f(const int&) { return 1; }
+template <class T> int f(T&) { return 2; }
+struct S { int v; };
+int g(const S&) { return 1; }
+template <class T> int g(T&) { return 2; }
+template <class T> struct Q {
+    int h(const S&) { return 1; }
+    template <class U> int h(U&) { return 2; }
+    int go() { auto s = S{1}; const S c{2}; return h(s) * 10 + h(c); }
+    int go2() { auto s = S{1}; return g(s); }
+};
+int run() {
+    int i = 0;
+    if (f(i) != 2) return 50;
+    if (f(1) != 1) return 51;
+    S s;
+    if (g(s) != 2) return 52;
+    Q<int> q;
+    if (q.go() != 21) return 53;
+    if (q.go2() != 2) return 54;
+    const int c = 1;
+    if (f(c) != 1) return 55;
+    return 42;
+}
+}
+
+// #1535: an alias whose head depends on a parameter
+namespace i1535 {
+template <class T> struct rr { using type = T; };
+template <class T> struct rr<T&> { using type = T; };
+template <class T> struct rr<const T&> { using type = T; };
+template <class T> using rcr = typename rr<T>::type;
+int cp = 0, mv = 0;
+struct S { S() {} S(const S&) { cp++; } S(S&&) { mv++; } };
+template <class T> decltype(auto) mvv(T&& t) { return static_cast<rcr<T>&&>(t); }
+int k(int&) { return 1; }
+int k(int&&) { return 2; }
+template <class R> struct rv { R* p; int id() { return sizeof(R); } };
+template <class R> auto all(R&& r) { return rv<rcr<R>>{&r}; }
+template <class R> auto all2(R&& r) -> rv<rcr<R>> { return {&r}; }
+int run() {
+    int a = 1;
+    if (k(mvv(a)) != 2) return 50;
+    S s;
+    S d = mvv(s);
+    if (cp || mv != 1) return 51;
+    char c[3]{};
+    if (all(c).id() != 3) return 52;
+    if (all2(a).id() != 4) return 53;
+    short q = 1;
+    if (all2(q).id() != 2) return 54;
+    return 42;
+}
+}
+
+// #1673: `V::t::b` with a template parameter `V`
+namespace i1673 {
+template <long A, long B = 1> struct R { static constexpr long b = B * 2 + A; static long g() { return b; } };
+struct V1 { using t = R<3, 3>; };
+struct V2 { using t = R<3, 40>; };
+template <class V> long get() { return V::t::b; }
+template <class V> long get2() { return V::t::g(); }
+template <class V> constexpr long vt = V::t::b;
+using W = V2;
+template <class X> struct TV { using t = R<4, 4>; };
+struct V5 { struct t { static constexpr long b = 99; }; };
+namespace n { struct V6 { using t = R<1, 1>; }; }
+template <class V> struct C { static constexpr long k = V::t::b; long m() { return V::t::b; } };
+int run() {
+    if (get<V1>() != 9) return 50;
+    if (get<V2>() != 83) return 51;
+    if (vt<V2> != 83) return 52;
+    if (vt<V1> != 9) return 53;
+    if (W::t::b != 83) return 54;
+    if (TV<int>::t::b != 12) return 55;
+    if (V5::t::b != 99) return 56;
+    if (n::V6::t::b != 3) return 57;
+    if (get<W>() != 83 || get<TV<int>>() != 12 || get<V5>() != 99 || get<n::V6>() != 3) return 58;
+    if (C<V2>::k != 83 || C<V1>{}.m() != 9 || C<n::V6>::k != 3) return 59;
+    if (get2<V2>() != 83) return 60;
+    return 42;
+}
+}
+
+// #1898: a data member whose type names a dependent qualified type
+namespace i1898 {
+template <class T> struct Val { T v; };
+struct O { struct al { using value_type = int; }; };
+template <class T> struct R { struct In { T k; }; };
+template <class T> struct D { Val<typename T::al::value_type> v; int get() { return sizeof(v.v); } };
+template <class T> struct E {
+    struct In { T q; int g() { return q; } };
+    Val<typename R<T>::In> a;
+    Val<In> b;
+    int get() { a.v.k = 3; b.v.q = 4; return a.v.k + b.v.g(); }
+};
+int run() {
+    D<O> d;
+    if (d.get() != sizeof(int)) return 50;
+    E<int> e;
+    if (e.get() != 7) return 51;
+    E<char> f;
+    if (f.get() != 7 || sizeof(f) != 2) return 52;
+    Val<std::optional<int>::value_type> z{3};
+    z.v = z.v + 39;
+    return z.v;
+}
+}
+
+// #3356: a function that returns an alias of an instance
+namespace i3356 {
+namespace n { namespace c {
+template<int N> struct per {};
+template<class R, class P> struct dur { R v; constexpr explicit dur(R r) : v(r) {} };
+using ms = dur<long, per<1000>>;
+c::ms mk() { return c::ms(5); }
+} }
+template<class R, class P> bool g(const n::c::dur<R, P>& d) { return d.v == 5; }
+int run() { return g(n::c::mk()) ? 42 : 50; }
+}
+
+int main() {
+    if (i1090::run() != 42) return 50;
+    if (i1162::run() != 42) return 51;
+    if (i1287::run() != 42) return 52;
+    if (i1295::run() != 42) return 53;
+    if (i1358::run() != 42) return 54;
+    if (i1362::run() != 42) return 55;
+    if (i1374::run() != 42) return 56;
+    if (i1382::run() != 42) return 57;
+    if (i1383::run() != 42) return 58;
+    if (i1386::run() != 42) return 59;
+    if (i1387::run() != 42) return 60;
+    if (i1412::run() != 42) return 61;
+    if (i1417::run() != 42) return 62;
+    if (i1453::run() != 42) return 63;
+    if (i1458::run() != 42) return 64;
+    if (i1535::run() != 42) return 65;
+    if (i1673::run() != 42) return 66;
+    if (i1898::run() != 42) return 67;
+    if (i3356::run() != 42) return 68;
+    return 42;
+}

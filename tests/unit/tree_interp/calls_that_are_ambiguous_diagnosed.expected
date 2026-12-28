@@ -1,0 +1,11 @@
+<unknown>:7:20: error: no matching function for call to 'g': associated constraints are not satisfied
+<unknown>:14:20: error: call to function 'a::h' is ambiguous (no candidate has the best argument conversions)
+<unknown>:20:20: error: call to function 'f' is ambiguous (no candidate has the best argument conversions)
+<unknown>:43:10: error: no eligible operator for comparison of a scoped enumeration with a different type
+<unknown>:44:11: error: no eligible operator for comparison of a scoped enumeration with a different type
+<unknown>:56:9: error: call to function 'f' is ambiguous (no candidate has the best argument conversions)
+<unknown>:63:11: error: call to member function 'f' is ambiguous (the implicit object argument and the arguments rank no candidate best)
+<unknown>:79:12: error: call to function 'f' is ambiguous (no candidate has the best argument conversions)
+<unknown>:94:12: error: call to function 'f' is ambiguous (no candidate has the best argument conversions)
+<unknown>:105:11: error: no matching function for call to 'ns::tg' with argument types (i3255::ns::P): argument 1: no implicit conversion from 'i3255::ns::P' to 'int'
+<unknown>:106:11: error: no matching function for call to 'tg' with argument types (i3255::ns::P): argument 1: no implicit conversion from 'i3255::ns::P' to 'int'

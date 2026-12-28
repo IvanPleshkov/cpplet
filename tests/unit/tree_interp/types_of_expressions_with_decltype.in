@@ -1,0 +1,289 @@
+// The types that `decltype` gives.
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+// #1119: a call with an empty pack
+namespace i1119 {
+template <class F, class... A> struct ir { using type = decltype(std::declval<F>()(std::declval<A>()...)); };
+struct Fi { int operator()() const { return 1; } };
+struct G { char operator()(int, int) { return 1; } };
+int run() {
+    ir<Fi>::type i = 7;
+    if (i != 7) return 50;
+    static_assert(std::is_same_v<ir<Fi>::type, int>);
+    static_assert(std::is_same_v<ir<G, int, int>::type, char>);
+    return 42;
+}
+}
+
+// #1236: the name of a structured binding
+namespace i1236 {
+template <class T> struct Box { static int n; };
+template <class T> int Box<T>::n = 0;
+int run() {
+    std::pair<int, double> pr{1, 2.5};
+    auto [a, b] = pr;
+    auto& [c, d] = pr;
+    auto&& [e, f] = std::pair<int, double>{3, 4};
+    Box<decltype(a)>::n++;
+    Box<decltype(c)>::n++;
+    Box<decltype(e)>::n++;
+    Box<decltype(b)>::n += 10;
+    Box<decltype(d)>::n += 10;
+    if (Box<int>::n != 3) return 50;
+    if (Box<double>::n != 20) return 51;
+    static_assert(std::is_same_v<decltype(f), double>);
+    return 42;
+}
+}
+
+// #1261: data members declared with `decltype`
+namespace i1261 {
+struct Box { int v; int operator*() const { return v; } };
+Box gb{21};
+int fi() { return 1; }
+struct H {
+    decltype((gb)) dref;
+    decltype(gb)* dptr;
+    decltype(fi()) k = 3;
+    std::vector<decltype(gb)> vs;
+    H() : dref(gb), dptr(&gb) {}
+    int f() const { return *dref + **dptr; }
+};
+int run() {
+    H h;
+    if (h.f() != 42) return 50;
+    if (h.k != 3) return 51;
+    h.vs.push_back(gb);
+    if (h.vs[0].v != 21) return 52;
+    h.dref.v = 1;
+    if (gb.v != 1) return 53;
+    return 42;
+}
+}
+
+// #1504: `static_cast<decltype(c)&&>(x)`
+namespace i1504_a {
+struct C { int v; void set() { v = 3; } }; using CC = const C; struct W { const C m; CC k; const int i = 1; }; 
+int run() { C c{1}; C d(static_cast<decltype(c)&&>(c)); return d.v == 1 ? 42 : 50; }
+}
+
+// #2044: the call of a function template
+namespace i2044 {
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+struct S1 { int a = 1; };
+template <class T> using Id = T;
+struct O { template <class T> Id<T>* k(T* p) { return p; } };
+template <class T> struct Tr { using type = long; };
+template <class T> typename Tr<T>::type g(T) { return {}; }
+S1 g(const char*) { return {}; }
+template <class T> T h(T*) { return T{}; }
+S1 h(int) { return {}; }
+int run() {
+    O o;
+    int i = 4;
+    if (!same<decltype(o.k(&i)), int*>::v) return 50;
+    if (!same<decltype(g(5)), long>::v) return 51;
+    decltype(g(5)) x = 3;
+    if (x != 3 || sizeof(x) != sizeof(long)) return 52;
+    if (!same<decltype(h<int>(nullptr)), int>::v) return 53;
+    if (!same<decltype(h<long>(0)), long>::v) return 54;
+    if (!same<decltype(h(&i)), int>::v) return 55;
+    return 42;
+}
+}
+
+// #2547: `decltype(g)& d = g;` is a declaration
+namespace i2547 {
+struct S { int v; };
+int g;
+S s;
+int run() {
+    decltype(g)& d = g;
+    d = 3;
+    if (g != 3) return 50;
+    decltype(s)&& r = static_cast<S&&>(s);
+    r.v = 4;
+    if (s.v != 4) return 51;
+    const decltype(g)& c = g;
+    if (c != 3) return 52;
+    decltype(g)* p = &g;
+    *p = 5;
+    if (g != 5) return 53;
+    int a = 6, b = 7;
+    (void)(decltype(a)(b) * 2);
+    decltype(a) x = decltype(a)(b) & a;
+    if (x != 6) return 54;
+    for (decltype(g)& q = g; q < 7; ++q) {}
+    return g == 7 ? 42 : 55;
+}
+}
+
+// #2756: `*this` and captures inside a template
+namespace i2756 {
+template <class T> struct Id { using type = T; };
+template <class T> using id_t = T;
+template <class T> struct Rc { using type = T; };
+template <class T> struct Rc<const T> { using type = T; };
+template <class T> using rc_t = typename Rc<T>::type;
+template <class T> struct S {
+    int f() const { return __is_same(typename Id<decltype(*this)>::type, const S<T>&); }
+    int g() const { return __is_same(decltype(*this), const S<T>&); }
+    int h() { return std::is_same_v<std::remove_reference_t<decltype(*this)>, S<T>>; }
+};
+template <class U> int g(U u) {
+    U x = u;
+    auto z = u;
+    if (!S<U>{}.f()) return 50;
+    auto l1 = [u] { return __is_same(typename Id<decltype(u)>::type, int); };
+    if (!l1()) return 51;
+    auto l2 = [&x] { return __is_same(typename Id<decltype(x)>::type, int); };
+    if (!l2()) return 52;
+    using A = id_t<decltype(u)>;
+    if (!__is_same(A, int)) return 53;
+    auto l3 = [&x] { return std::is_same_v<std::decay_t<decltype(x)>, int>; };
+    if (!l3()) return 54;
+    using B = std::remove_const_t<decltype(z)>;
+    if (!__is_same(B, int)) return 55;
+    using C = rc_t<decltype(z)>;
+    if (!__is_same(C, int)) return 56;
+    if (!S<U>{}.g()) return 57;
+    auto l4 = [&] { return __is_same(typename Id<decltype(x)>::type, int); };
+    if (!l4()) return 58;
+    S<U> s;
+    if (!s.h()) return 59;
+    return 42;
+}
+int run() { return g(1); }
+}
+
+// #2762: a default template argument from the call of a function template
+namespace i2762 {
+template <class T> T&& dv();
+template <class T> struct Id { using type = T; };
+template <class T> auto plus1(T t) -> decltype(t + 1) { return t + 1; }
+template <class T> auto plus2(T t) { return t + 1; }
+template <class T> T plus3(T t) { return t; }
+template <class T, class R = decltype(plus1(T{}))> int d1(T) { return __is_same(R, long); }
+template <class T, class R = decltype(plus2(T{}))> int d2(T) { return __is_same(R, long); }
+template <class T, class R = decltype(plus1(dv<T>()))> int d3(T) { return __is_same(R, long); }
+template <class T, class R = decltype(plus2(dv<T>()))> int d4(T) { return __is_same(R, long); }
+template <class T, class R = typename Id<decltype(plus1(T{}))>::type> int d5(T) { return __is_same(R, long); }
+template <class T, class R = typename Id<decltype(plus2(T{}))>::type> int d6(T) { return __is_same(R, long); }
+template <class T, class R = decltype(plus3(T{}))> int d7(T) { return __is_same(R, long); }
+int run() {
+    if (!d1(3L)) return 50;
+    if (!d2(3L)) return 51;
+    if (!d3(3L)) return 52;
+    if (!d4(3L)) return 53;
+    if (!d5(3L)) return 54;
+    if (!d6(3L)) return 55;
+    if (!d7(3L)) return 56;
+    return 42;
+}
+}
+
+// #2793: a local declared `auto` in a template with explicit arguments
+namespace i2793_va {
+template<class T> struct Id { using type = T; };
+template<class T> struct K {
+    static constexpr int v =
+    1;
+};
+template<class T> struct K<T&> { static constexpr int v = 42; };
+template<class T> int b1(T v) { auto&& x = v; return K<decltype(x)>::v; }
+template<class T> int b2() { T v{}; auto&& x = v; return K<decltype(x)>::v; }
+template<class T> int b3(T v) { auto x = v; return K<decltype(x)>::v; }
+template<class T> int b4(T v) { T& x = v; return K<decltype(x)>::v; }
+template<class T> int b5(T v) { auto&& x = v; return __is_same(typename Id<decltype(x)>::type, int&) ? 42 : 50; }
+int run() {
+    return b1<long>(5L);
+}
+}
+
+namespace i2793_vb {
+template<class T> struct Id { using type = T; };
+template<class T> struct K {
+    static constexpr int v =
+    1;
+};
+template<class T> struct K<T&> { static constexpr int v = 42; };
+template<class T> int b1(T v) { auto&& x = v; return K<decltype(x)>::v; }
+template<class T> int b2() { T v{}; auto&& x = v; return K<decltype(x)>::v; }
+template<class T> int b3(T v) { auto x = v; return K<decltype(x)>::v; }
+template<class T> int b4(T v) { T& x = v; return K<decltype(x)>::v; }
+template<class T> int b5(T v) { auto&& x = v; return __is_same(typename Id<decltype(x)>::type, int&) ? 42 : 50; }
+int run() {
+    return b2<int>();
+}
+}
+
+namespace i2793_vc {
+template<class T> struct Id { using type = T; };
+template<class T> struct K {
+    static constexpr int v =
+    42;
+};
+template<class T> int b1(T v) { auto&& x = v; return K<decltype(x)>::v; }
+template<class T> int b2() { T v{}; auto&& x = v; return K<decltype(x)>::v; }
+template<class T> int b3(T v) { auto x = v; return K<decltype(x)>::v; }
+template<class T> int b4(T v) { T& x = v; return K<decltype(x)>::v; }
+template<class T> int b5(T v) { auto&& x = v; return __is_same(typename Id<decltype(x)>::type, int&) ? 42 : 50; }
+int run() {
+    return b3<long>(5L);
+}
+}
+
+namespace i2793_vd {
+template<class T> struct Id { using type = T; };
+template<class T> struct K {
+    static constexpr int v =
+    1;
+};
+template<class T> struct K<T&> { static constexpr int v = 42; };
+template<class T> int b1(T v) { auto&& x = v; return K<decltype(x)>::v; }
+template<class T> int b2() { T v{}; auto&& x = v; return K<decltype(x)>::v; }
+template<class T> int b3(T v) { auto x = v; return K<decltype(x)>::v; }
+template<class T> int b4(T v) { T& x = v; return K<decltype(x)>::v; }
+template<class T> int b5(T v) { auto&& x = v; return __is_same(typename Id<decltype(x)>::type, int&) ? 42 : 50; }
+int run() {
+    int a = b1(5L);
+    return a == 42 ? b1<long>(5L) : 50;
+}
+}
+
+namespace i2793_ve {
+template<class T> struct Id { using type = T; };
+template<class T> struct K {
+    static constexpr int v =
+    1;
+};
+template<class T> struct K<T&> { static constexpr int v = 42; };
+template<class T> int b1(T v) { auto&& x = v; return K<decltype(x)>::v; }
+template<class T> int b2() { T v{}; auto&& x = v; return K<decltype(x)>::v; }
+template<class T> int b3(T v) { auto x = v; return K<decltype(x)>::v; }
+template<class T> int b4(T v) { T& x = v; return K<decltype(x)>::v; }
+template<class T> int b5(T v) { auto&& x = v; return __is_same(typename Id<decltype(x)>::type, int&) ? 42 : 50; }
+int run() {
+    return b4<long>(5L) == 42 && b5<int>(1) == 42 && b1(5L) == 42 ? 42 : 51;
+}
+}
+
+int main() {
+    if (i1119::run() != 42) return 50;
+    if (i1236::run() != 42) return 51;
+    if (i1261::run() != 42) return 52;
+    if (i1504_a::run() != 42) return 53;
+    if (i2044::run() != 42) return 54;
+    if (i2547::run() != 42) return 55;
+    if (i2756::run() != 42) return 56;
+    if (i2762::run() != 42) return 57;
+    if (i2793_va::run() != 42) return 58;
+    if (i2793_vb::run() != 42) return 59;
+    if (i2793_vc::run() != 42) return 60;
+    if (i2793_vd::run() != 42) return 61;
+    if (i2793_ve::run() != 42) return 62;
+    return 42;
+}

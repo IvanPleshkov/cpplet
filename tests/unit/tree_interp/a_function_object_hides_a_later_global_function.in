@@ -1,0 +1,9 @@
+// #1671: a function object of a namespace, and `decltype` of its call in an alias template.
+namespace v { struct F { long operator()(int) const { return 1; } }; inline constexpr F f{};
+  template<class X> using f_t = decltype(f(X())); }
+char f(int) { return 0; }
+namespace w { template<class X> char f(X) { return 0; } int use() { v::f_t<int> r = 0; return sizeof(r) == sizeof(long) ? 42 : 50; } }
+int main() {
+  v::f_t<int> r = 0; if (sizeof(r) != sizeof(long)) return 51;
+  return w::use();
+}

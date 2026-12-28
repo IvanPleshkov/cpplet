@@ -1,0 +1,17 @@
+// #1756: `rebind_alloc<U>` of a class that is no template: the alias ends at a class without a member `type`
+// ([allocator.traits.types]/12, written out here). The variable had no type, and the program ran.
+template <class A, class U> struct Fallback {};
+template <template <class, class...> class Tm, class T, class... Args, class U> struct Fallback<Tm<T, Args...>, U> { using type = Tm<U, Args...>; };
+template <class A, class U, class = void> struct Rebind : Fallback<A, U> {};
+template <class A> struct Traits { template <class U> using rebind_alloc = typename Rebind<A, U>::type; };
+
+template <class T> struct Alloc { using value_type = T; };
+struct Plain { using value_type = int; };
+
+int main() {
+    Traits<Alloc<int>>::rebind_alloc<long> good;
+    (void)good;
+    Traits<Plain>::rebind_alloc<long> r;
+    (void)r;
+    return 42;
+}

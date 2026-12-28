@@ -1,0 +1,176 @@
+// What may stand for a constant template parameter.
+#include <array>
+#include <cstddef>
+
+// #1195: an enumerator named with its scope, from a class template
+namespace i1195 {
+template <int N> struct Arr { static int f() { return N; } };
+template <class T> struct S {
+    enum E { k = sizeof(T) };
+    int a() { return Arr<E::k>::f(); }
+    int b() { return Arr<S::E::k>::f(); }
+    int c() { return Arr<k>::f(); }
+};
+int run() {
+    S<char> c;
+    S<long long> l;
+    if (c.a() != 1 || l.a() != 8) return 50;
+    if (c.b() != 1 || l.b() != 8) return 51;
+    if (c.c() != 1 || l.c() != 8) return 52;
+    return 42;
+}
+}
+
+// #1357: pointers and pointers to members
+namespace i1357 {
+struct P { int a; int b; int g(int x) { return x + a; } };
+template <int P::*M> struct MP { int get(P p) { return p.*M; } };
+template <int* Q> struct NP { int has() { return Q == nullptr ? 42 : *Q; } };
+int gi = 7;
+int f(int x) { return x + 1; }
+template <int (*F)(int)> struct FP { int c(int x) { return F(x); } };
+template <const char* S> struct SP { char c() { return S[1]; } };
+static constexpr char st[] = "abc";
+template <int (P::*F)(int)> struct MF { int c(P& p) { return (p.*F)(1); } };
+int run() {
+    MP<&P::a> m;
+    MP<&P::b> m2;
+    P p{3, 4};
+    if (m.get(p) != 3 || m2.get(p) != 4) return 50;
+    NP<nullptr> n;
+    if (n.has() != 42) return 51;
+    NP<&gi> n2;
+    if (n2.has() != 7) return 52;
+    FP<&f> q;
+    FP<f> q2;
+    if (q.c(1) != 2 || q2.c(2) != 3) return 53;
+    SP<st> s;
+    if (s.c() != 'b') return 54;
+    MF<&P::g> mf;
+    if (mf.c(p) != 4) return 55;
+    return 42;
+}
+}
+
+// #1592: a subscript of a constexpr array
+namespace i1592 {
+template <int N> struct I { static const int value = N; };
+constexpr int arr[3] = {4, 5, 6};
+struct C { static const int w = I<arr[1]>::value; };
+using J = I<arr[2]>;
+template <int K> struct Q { static constexpr int v = I<arr[K]>::value; I<arr[K]> m; };
+template <class T> struct S { static constexpr int v = 1; };
+template <class T, int N> struct S<T[N]> { static constexpr int v = N; };
+int run() {
+    if (C::w != 5) return 50;
+    if (J::value != 6) return 51;
+    if (Q<0>::v != 4) return 52;
+    if (S<int[7]>::v != 7) return 53;
+    I<arr[0] + 1> z;
+    if (z.value != 5) return 54;
+    constexpr int k = 2;
+    if (I<arr[k]>::value != 6) return 55;
+    return 42;
+}
+}
+
+// #2054: a pointer to a member, with the built-in `!=` after the call
+namespace i2054 {
+struct M { int v; int im() const { return v; } int two() const { return 2; } int nc() { return 3; } };
+template <int (M::*P)() const> int nt(const M& m) { return (m.*P)(); }
+template <auto P> auto na(M& m) { return (m.*P)(); }
+template <int M::*P> int nd(const M& m) { return m.*P; }
+int run() {
+    M m{42};
+    if (nt<&M::two>(m) != 2) return 50;
+    if (nt<&M::im>(m) != 42) return 51;
+    if (na<&M::nc>(m) != 3) return 52;
+    if (nd<&M::v>(m) == 41) return 53;
+    if (nt<&M::im>(m) < 42) return 54;
+    return nt<&M::im>(m) + nd<&M::v>(m) - 42;
+}
+}
+
+// #2698: a reference to a const variable is the variable, not its value
+namespace i2698 {
+template <const int& R> struct S { static const int* addr() { return &R; } static int get() { return R; } static inline int n = 0; };
+template <const int& R> int gt() { return R; }
+const int c1 = 3, c2 = 3;
+int v1 = 5;
+struct M { static constexpr int k = 7; };
+template <const int& R> const int* fa() { return &R; }
+int run() {
+    if (S<c1>::addr() != &c1 || S<c2>::addr() != &c2) return 50;
+    if (S<c1>::get() != 3 || gt<c1>() != 3) return 51;
+    S<c1>::n = 4;
+    if (S<c2>::n != 0) return 52;
+    if (S<v1>::addr() != &v1) return 53;
+    if (S<M::k>::addr() != &M::k) return 54;
+    if (fa<c2>() != &c2) return 55;
+    return 42;
+}
+}
+
+// #2853: a constexpr local from `sizeof` of a variable
+namespace i2853 {
+template <int N> struct A { int v = N; };
+template <int N> int f() { return N; }
+int g;
+int run() {
+    int x = 5;
+    int xs[] = {1, 2, 3};
+    constexpr int k = sizeof(x);
+    A<k> a;
+    if (a.v != 4) return 50;
+    constexpr std::size_t n = sizeof(xs) / sizeof(xs[0]);
+    std::array<int, n> b{};
+    if (b.size() != 3) return 51;
+    static const std::array<int, n> t = [] { std::array<int, n> q{}; q[2] = 7; return q; }();
+    if (t[2] != 7) return 52;
+    if ([] { int b[k] = {}; return (int)sizeof(b); }() != 16) return 53;
+    if ([] { return k; }() != 4) return 54;
+    if (f<k>() != 4) return 55;
+    { constexpr int k = sizeof x; A<k> a; if (a.v != 4) return 56; }
+    { constexpr int k = alignof(decltype(x)); A<k> a; if (a.v != 4) return 57; }
+    { using T = decltype(x); constexpr int k = sizeof(T); A<k> a; if (a.v != 4) return 58; }
+    { constexpr int k = sizeof(g); A<k> a; if (a.v != 4) return 59; }
+    int arr[k];
+    if (sizeof arr != 16) return 60;
+    return 42;
+}
+}
+
+// #2987: a default argument `sizeof(T)`
+namespace i2987 {
+template <class T> struct Box { T t[3]; };
+template <class T, int N = sizeof(T)> struct S { static constexpr int v = N; char c[N]; };
+template <class T, int N = sizeof(T)> int f(T) { return N; }
+struct P { int a, b; };
+int run() {
+    if (S<Box<int>>::v != 12) return 50;
+    if (sizeof(S<Box<char>>) != 3) return 51;
+    if (f(Box<short>{}) != 6) return 52;
+    if (S<P>::v != 8) return 53;
+    if (f(P{}) != 8) return 54;
+    return 42;
+}
+}
+
+// #3411: a literal operator template with a placeholder for a deduced class
+namespace i3411 {
+template<unsigned N> struct FS { char data[N]{}; constexpr FS(const char (&s)[N]) { for (unsigned i = 0; i < N; ++i) data[i] = s[i]; } };
+template<FS S> constexpr int operator""_len() { return sizeof(S.data) - 1; }
+int run() { return "drawer"_len == 6 ? 42 : 1; }
+}
+
+int main() {
+    if (i1195::run() != 42) return 50;
+    if (i1357::run() != 42) return 51;
+    if (i1592::run() != 42) return 52;
+    if (i2054::run() != 42) return 53;
+    if (i2698::run() != 42) return 54;
+    if (i2853::run() != 42) return 55;
+    if (i2987::run() != 42) return 56;
+    if (i3411::run() != 42) return 57;
+    return 42;
+}

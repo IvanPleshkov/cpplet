@@ -1,0 +1,111 @@
+// A call is ambiguous: no candidate is the best one for every argument ([over.match.best]).
+#include <compare>
+
+// #1152: a constraint that is false
+namespace i1152_a {
+template <class U> requires (sizeof(U) == 1) int g(U&&) { return 1; }
+int run() { return g(5); }
+}
+
+// #1448: a function declared in an inline namespace and another one in the namespace around it
+namespace i1448 {
+namespace a { inline namespace v1 { int h(int); } }
+namespace a { int h(int v) { return v + 1; } }      // a::h, not a::v1::h
+int run() { return a::h(41) == 42 ? 42 : 50; }       // clang: ambiguous (a::h vs a::v1::h)
+}
+
+// #1897: `f(0)` with `int*` and `long`
+namespace i1897 {
+int f(int*) { return 1; } int f(long) { return 2; }
+int run() { return f(0); }
+}
+
+// #2250: a comparison of a scoped enumeration with an `int`
+namespace i2250_vb {
+struct MP { enum Kind { k0, k1 = 1, k2 }; int v; MP(Kind k) : v(k + 10) {} };
+int operator-(MP) { return 100; }
+int operator!(MP) { return 101; }
+int operator+(MP a, MP b) { return 7; }
+std::strong_ordering operator<=>(MP a, MP::Kind b) { return a.v <=> int(b) + 11; }
+int& operator+=(int& a, MP b) { a = 77; return a; }
+enum class Sc { a = 1, b };
+struct W { int v; W(int x) : v(x) {} W(Sc s) : v(int(s)) {} };
+std::strong_ordering operator<=>(const W& a, const W& b) { return a.v <=> b.v; }
+bool operator==(const W& a, const W& b) { return a.v == b.v; }
+int run() {
+    MP m(MP::k1);
+    if (-MP::k1 != -1) return 50;
+    if (!MP::k1) return 51;
+    if ((MP::k1 <=> m) <= 0 && false) return 52;
+    auto r = MP::k1 <=> m;
+    if (r != 0 && !(r > 0) && !(r < 0)) return 53;
+    if (!(r > 0) ) return 54;
+    if ((Sc::a <=> 2) >= 0) return 55;
+    if (!(Sc::b == 2)) return 56;
+    int i = 1;
+    i += MP::k1;
+    if (i != 2) return 57;
+    return 42;
+}
+}
+
+// #2702: the argument is an expression
+namespace i2702_va {
+int f(int) { return 1; } int f(double) { return 2; } struct S { int f(int) { return 1; } int f(double) { return 2; } }; struct C { C(int) {} C(double) {} };
+int run() { unsigned x = 1; S s; (void)s;
+ return f(x + 1u);
+}
+}
+
+namespace i2702_vc {
+int f(int) { return 1; } int f(double) { return 2; } struct S { int f(int) { return 1; } int f(double) { return 2; } }; struct C { C(int) {} C(double) {} };
+int run() { unsigned x = 1; S s; (void)s;
+ return s.f(x + 1u);
+}
+}
+
+// #3115: the argument is a comma expression
+namespace i3115_va {
+struct S { int v; };
+struct X { operator S() const& { return S{1}; } operator S() && { return S{2}; } };
+int f(const S&, int) { return 1; }
+int f(S&&, long) { return 2; }
+int g(const S&) { return 1; }
+int g(S&&) { return 2; }
+X mk() { return X{}; }
+int run() {
+    int n = 0;
+    (void)n;
+    return f((n, mk()), 0);
+}
+}
+
+namespace i3115_vb {
+struct S { int v; };
+struct X { operator S() const& { return S{1}; } operator S() && { return S{2}; } };
+int f(const S&, int) { return 1; }
+int f(S&&, long) { return 2; }
+int g(const S&) { return 1; }
+int g(S&&) { return 2; }
+X mk() { return X{}; }
+int run() {
+    int n = 0;
+    (void)n;
+    return f(mk(), 0);
+}
+}
+
+// #3255: an explicit template argument whose parameter cannot take the argument
+namespace i3255 {
+// ill-formed ([temp.arg.explicit]/6, [over.match.viable]): with the explicit T = int the
+// parameter is `int`, and ns::P does not convert to int — g++ and clang reject both calls.
+namespace ns { struct P {}; template<class T> int tg(T) { return 7; } }
+int run() {
+  ns::P p;
+  int a = ns::tg<int>(p);   // qualified
+  int b = tg<int>(p);       // found by ADL (C++20)
+  return a + b;
+}
+}
+
+int main() { return 42; }

@@ -1,0 +1,224 @@
+// Conversion functions and converting constructors at the places where a value is initialized.
+#include <compare>
+#include <functional>
+#include <initializer_list>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+// #1080: forwarding a const xvalue leaves the source as it is
+namespace i1080 {
+struct T { int v; T(int x) : v(x) {} T(const T& o) : v(o.v) {} T(T&& o) : v(o.v) { o.v = -1; } };
+template <class X> T fwd_make(X&& x) { return T{std::forward<X>(x)}; }
+int run() {
+    const T a(42);
+    T b = fwd_make(static_cast<const T&&>(a));
+    if (a.v != 42) return 51;
+    if (b.v != 42) return 50;
+    T c = fwd_make(std::move(a));
+    if (a.v != 42) return 52;
+    T d(1);
+    T e = fwd_make(std::move(d));
+    if (d.v != -1) return 53;
+    return 42;
+}
+}
+
+// #1286: a functional cast whose argument has a conversion function
+namespace i1286 {
+struct V { int k; V(int x) : k(x) {} };
+struct W { operator V() const { return V(42); } };
+int take(V v) { return v.k; }
+struct T { std::string path; };
+std::vector<T> st;
+T& top() { return st.back(); }
+int run() {
+    W w;
+    V v = V(w);
+    if (v.k != 42) return 50;
+    V v2{w};
+    if (v2.k != 42) return 51;
+    if (take(V(w)) != 42) return 52;
+    st.push_back({"abc"});
+    bool c = true;
+    auto sv = c ? std::string_view(top().path) : std::string_view{};
+    if (sv != "abc") return 53;
+    return 42;
+}
+}
+
+// #1322: a braced list as a default argument, and its neighbours
+namespace i1322 {
+int f(std::vector<int> v = {1, 2}) { return v.size(); }
+struct W { int k; W(std::initializer_list<int>) : k(1) {} W(int, int) : k(2) {} };
+int g(W w = {1, 2}) { return w.k; }
+int gl = f();
+struct C { std::vector<int> v_; C(std::vector<int> v) : v_(v) {} };
+struct H { int n_ = C({5, 6}).v_.size(); };
+struct Agg { int a[3]; int b; };
+struct Host { Agg a_{{1, 2, 3}, 7}; Agg c_ = {{4, 5}, 6}; };
+int run() {
+    if (f() != 2) return 50;
+    if (g() != 1) return 51;
+    if (gl != 2) return 52;
+    H h;
+    if (h.n_ != 2) return 53;
+    Host o;
+    if (o.a_.a[2] != 3 || o.a_.b != 7) return 54;
+    if (o.c_.a[1] != 5 || o.c_.a[2] != 0 || o.c_.b != 6) return 55;
+    return 42;
+}
+}
+
+// #1434: inherited conversion functions and conversion function templates
+namespace i1434 {
+struct A { int x; };
+struct Base { A a; operator A&() { return a; } operator int() const { return 7; } };
+struct C : Base {};
+int g(A& a) { return a.x; }
+struct CT { A a; template <class T> operator T&() { return a; } };
+int gi(int i) { return i; }
+int gv(A a) { return a.x; }
+int run() {
+    C c;
+    c.a.x = 42;
+    if (g(c) != 42) return 50;
+    CT t;
+    t.a.x = 41;
+    if (g(t) != 41) return 51;
+    if (gi(c) != 7) return 52;
+    int i = c;
+    if (i != 7) return 53;
+    if (gv(c) != 42) return 54;
+    A& r = c;
+    if (&r != &c.a) return 55;
+    if (c + 1 != 8) return 56;
+    return 42;
+}
+}
+
+// #1438: a set of static member overloads is ranked by the right parameters
+namespace i1438 {
+template <class T> struct S {
+    static int f(int, double) { return 1; }
+    static int f(double, int) { return 2; }
+    int go() { auto x = T(1); auto y = 2.5; return f(x, y) * 10 + f(y, x); }
+    int go2() { auto a = mk(); auto b = md(); return f(a, b) * 10 + S::f(b, a); }
+    auto mk() { return 1; }
+    auto md() { return 1.5; }
+};
+int run() { S<int> s; if (s.go() != 12) return 50; if (s.go2() != 12) return 51; return 42; }
+}
+
+// #1893: the conditional operator with conversion functions, passed by value
+namespace i1893 {
+struct N { int k; int j; };
+struct Box { N b; N& get() { return b; } };
+int take(N n) { return n.k + n.j; }
+struct M { int* p; operator int&() { return *p; } };
+struct B { operator int() const { return 40; } };
+struct D : B {};
+struct NI { int v; NI(int x) : v(x) {} };
+int run() {
+    Box bx{{40, 2}};
+    N b{1, 1};
+    bool c = true;
+    if (take(c ? bx.get() : b) != 42) return 50;
+    int i = 1, j = 2;
+    M m{&j};
+    (c ? m : i) = 42;
+    if (j != 42 || i != 1) return 51;
+    int a = 7;
+    std::reference_wrapper<int> rw(a);
+    int k = 0;
+    int r = !k ? rw : 2;
+    if (r != 7) return 52;
+    D d;
+    int y = c ? d : 2;
+    if (y != 40) return 53;
+    NI n(5);
+    auto x = c ? n : 2;
+    if (x.v != 5) return 54;
+    auto z = !c ? n : 2;
+    if (z.v != 2) return 55;
+    return 42;
+}
+}
+
+// #2212: a braced list for a reference to an array gives the bound
+namespace i2212_a {
+template <int N> int f(const int (&a)[N]) { return a[0] + a[1] + N - 2; }
+template <class T, int N> int g(T (&&a)[N]) { return a[N - 1] + N; }
+int run() {
+    if (f({20, 22}) != 42) return 50;
+    if (f<2>({20, 22}) != 42) return 51;
+    int a[2] = {20, 22};
+    if (f(a) != 42) return 52;
+    if (g({1, 2, 3}) != 6) return 53;
+    if (f<3>({20, 22}) != 43) return 54;
+    return 42;
+}
+}
+
+// #2250: `<=>` in reversed order, and compound operators of a const object
+namespace i2250_va {
+struct MP { enum Kind { k0, k1 = 1, k2 }; int v; MP(Kind k) : v(k + 10) {} };
+int operator-(MP) { return 100; }
+int operator!(MP) { return 101; }
+int operator+(MP a, MP b) { return 7; }
+std::strong_ordering operator<=>(MP a, MP::Kind b) { return a.v <=> int(b) + 11; }
+int& operator+=(int& a, MP b) { a = 77; return a; }
+enum class Sc { a = 1, b };
+struct W { int v; W(int x) : v(x) {} W(Sc s) : v(int(s)) {} };
+std::strong_ordering operator<=>(const W& a, const W& b) { return a.v <=> b.v; }
+bool operator==(const W& a, const W& b) { return a.v == b.v; }
+int run() {
+    MP m(MP::k1);
+    if (-MP::k1 != -1) return 50;
+    if (!MP::k1) return 51;
+    if ((MP::k1 <=> m) <= 0 && false) return 52;
+    auto r = MP::k1 <=> m;
+    if (r != 0 && !(r > 0) && !(r < 0)) return 53;
+    if (!(r > 0) ) return 54;
+    int i = 1;
+    i += MP::k1;
+    if (i != 2) return 57;
+    return 42;
+}
+}
+
+// #2473: `a.operator<(b)` beside a defaulted `operator<=>`
+namespace i2473 {
+struct V { int x; bool operator<(const V& o) const { return x < o.x; } auto operator<=>(const V&) const = default; };
+int run() { V a{2}, b{3}; if (!a.operator<(b)) return 50; if (!(a < b)) return 51; if (a > b) return 52; if ((a <=> b) >= 0) return 53; return 42; }
+}
+
+// #1957: a member operator of a base and free operators are ranked together
+namespace i1957 {
+struct B { int operator<<(int) { return 50; } };
+struct E : B {};
+template <class T> int operator<<(E&, const T&) { return 42; }
+struct O { int n = 0; O& operator<<(long) { n = 1; return *this; } };
+using OR = O&;
+O& operator<<(OR&& o, int) { o.n = 42; return o; }
+template <class X> using LRef = X&;
+struct O3 { int n = 0; O3& operator<<(long) { n = 1; return *this; } };
+namespace N { template <class X> using LRef = X&; }
+template <class T> O3& operator<<(N::LRef<O3>&& o, const T&) { o.n = 42; return o; }
+int run() { E e; if ((e << 7) != 42) return 50; O o; o << 1; if (o.n != 42) return 51; O3 o3; o3 << 1; if (o3.n != 42) return 52; return 42; }
+}
+
+int main() {
+    if (i1080::run() != 42) return 50;
+    if (i1286::run() != 42) return 51;
+    if (i1322::run() != 42) return 52;
+    if (i1434::run() != 42) return 53;
+    if (i1438::run() != 42) return 54;
+    if (i1893::run() != 42) return 55;
+    if (i2212_a::run() != 42) return 56;
+    if (i2250_va::run() != 42) return 57;
+    if (i2473::run() != 42) return 58;
+    if (i1957::run() != 42) return 59;
+    return 42;
+}

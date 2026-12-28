@@ -1,0 +1,20 @@
+// #1256: `int (*p)(int) = ::tmpl<int>;` beside a member template of the same name.
+template <class T> T tmpl(T x) { return x + 1; }
+int ap(int (*f)(int), int x) { return f(x); }
+struct S {
+    template <class T> static T tmpl(T x) { return x + 100; }
+    int f() { int (*p)(int) = ::tmpl<int>; return p(1); }
+    int g() { auto q = &::tmpl<int>; return q(1); }
+    int h() { return ap(::tmpl<int>, 1); }
+    int m() { return tmpl<int>(1); }
+    int n() { int (*p)(int) = tmpl<int>; return p(1); }
+};
+int main() {
+    S s;
+    if (s.m() != 101) return 50;
+    if (s.f() != 2) return 51;
+    if (s.g() != 2) return 52;
+    if (s.h() != 2) return 53;
+    if (s.n() != 101) return 54;
+    return 42;
+}

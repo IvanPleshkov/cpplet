@@ -1,0 +1,288 @@
+// Shapes that the grammar allows as an expression and as a declaration.
+#include <type_traits>
+#include <utility>
+
+// #796: `v > T{x}` and `v >> T{x}`
+namespace i796 {
+struct T { int v; explicit T(int x) : v(x) {} };
+struct S { int v; };
+bool operator>(int a, T t) { return a > t.v; }
+int operator>>(int a, T t) { return a >> t.v; }
+bool operator>(S a, S b) { return a.v > b.v; }
+template <class X> struct Box { X v; };
+int run() {
+  int v = 80;
+  bool r = v > T{3}; if (!r) return 50;
+  int q = v >> T{1}; if (q != 40) return 51;
+  S s{5}; bool w = s > S{4}; if (!w) return 52;
+  auto z = v > T{100}; if (z) return 53;
+  Box<int> b{99}; if (b.v != 99) return 54;
+  Box<Box<int>> bb{{7}}; if (bb.v.v != 7) return 55;
+  int k = 3; k = v >> T{2}; if (k != 20) return 56;
+  if (v > T{79}) return 42;
+  return 57;
+}
+}
+
+// #834: a statement that is an expression with `T::value`
+namespace i834 {
+template <class T> struct rr { using type = T; }; template <class T> struct rr<T&> { using type = T; }; template <class T> struct rr<T&&> { using type = T; };
+template <class T> typename rr<T>::type&& rmove(T&& t) { return static_cast<typename rr<T>::type&&>(t); }
+struct M { int v; M(int x) : v(x) {} M(M&& o) : v(o.v) { o.v = 0; } };
+int run() {
+  int a = 1; 
+  if (!std::is_same<decltype(a), int>::value) return 50;
+  if (!std::is_same<std::remove_reference_t<decltype(std::move(a))>, int>::value) return 51;
+  std::remove_reference_t<decltype(std::move(a))> z = 5; if (z != 5) return 52;
+  M m(7); M n = rmove(m); if (n.v != 7 || m.v != 0) return 53;
+  return 42;
+}
+}
+
+// #1096: a comma expression in parentheses as an initializer
+namespace i1096 {
+int run() {
+    int a = 1, b = 2;
+    int r = (a = 5, b = 6);
+    if (r != 6 || a != 5) return 50;
+    r = (a = 7, b = 8);
+    if (r != 8 || a != 7) return 51;
+    int q((a = 1, b = 3));
+    if (q != 3) return 52;
+    const int z = (a++, a + 10);
+    if (z != 12) return 53;
+    return 42;
+}
+}
+
+// #1097: `a, a * b`
+namespace i1097 {
+int f(int a, int b) { return a, a * b; }
+int run() {
+    int a = 6, b = 7, r;
+    r = a, a * b;
+    if (r != 6) return 50;
+    int q = (a, a * b);
+    if (q != 42) return 51;
+    if (f(6, 7) != 42) return 52;
+    a++, a * b;
+    if (a != 7) return 53;
+    return 42;
+}
+}
+
+// #1210: deduction guides at class scope
+namespace i1210 {
+template <class T> concept Any = true;
+struct Outer { template <class T> struct In { T v; In(T x, int) : v(x) {} In(T x) : v(x) {} }; template <class T> In(T, T) -> In<T*>; };
+template <class T> struct S { T v; template <class U> S(U x) : v(x) {} };
+template <class T> requires Any<T> S(T) -> S<T>;
+template <class T> struct W { T v; W(int x) : v(x) {} };
+W(int) -> W<long long>;
+template <> struct Outer::In<char*> { int v = 77; In(char, char) {} };
+int run() {
+    S s(40);
+    if (s.v != 40) return 50;
+    W w(2);
+    if (sizeof(w.v) != 8) return 51;
+    Outer::In i('a', 'b');
+    if (i.v != 77) return 52;
+    Outer::In j(5);
+    if (j.v != 5) return 53;
+    return 42;
+}
+}
+
+// #1230: `m * y` in the head of a `for`
+namespace i1230 {
+struct M { int n; };
+int operator*(const M& m, int y) { return m.n * y; }
+int mul(const M& m, int* q) { return m.n * *q; }
+int mul2(const M* m, int** q) { return m->n * **q; }
+int run() {
+    M m{1};
+    int y = 3;
+    int hits = 0;
+    for (int i = 0; m * y; ++i) { ++hits; if (hits > 2) break; }
+    if (hits != 3) return 50;
+    M z{0};
+    hits = 0;
+    for (int i = 0; z * y; ++i) { ++hits; if (hits > 2) break; }
+    if (hits) return 53;
+    M k{6};
+    int s = 7;
+    int* ps = &s;
+    if (mul(k, &s) != 42) return 51;
+    if (mul2(&k, &ps) != 42) return 52;
+    int c = 0;
+    while (z * y) { c++; break; }
+    if (c) return 54;
+    return 42;
+}
+}
+
+// #1262: `typename C<T>::type(v)` in an expression
+namespace i1262 {
+template <class T> struct C { struct type { T v; type(T x) : v(x) {} }; };
+template <class T> struct Id { using type = T; };
+template <class T> struct D {
+    int a(T v) { return typename C<T>::type(v).v; }
+    typename C<T>::type b(T v) { return typename C<T>::type(v); }
+    int c(T v) { return typename C<T>::type{v}.v; }
+    int s() { return sizeof(typename C<T>::type); }
+    int n(T v) { auto* p = new typename C<T>::type(v); int r = p->v; delete p; return r; }
+    T e(double d) { return typename Id<T>::type(d); }
+};
+int run() {
+    D<int> d;
+    if (d.a(42) != 42) return 50;
+    if (d.b(42).v != 42) return 51;
+    if (d.c(42) != 42) return 52;
+    if (d.s() != 4) return 53;
+    if (d.n(42) != 42) return 54;
+    if (d.e(4.5) != 4) return 55;
+    return 42;
+}
+}
+
+// #1335: a cast of a braced temporary after `else` and `do`
+namespace i1335 {
+struct L { int v; L(int x) : v(x) { n = x; } static int n; };
+int L::n = 0;
+struct I { int v; operator int() const { return v; } };
+struct E { int k = 1; };
+int run() {
+    int x = 0;
+    bool c = false;
+    if (c) x = 1;
+    else (void)L{9};
+    if (L::n != 9) return 50;
+    if (c) x = 1;
+    else x = (int)I{5};
+    if (x != 5) return 51;
+    do (void)L{4};
+    while (false);
+    if (L::n != 4) return 52;
+    try { throw E(); } catch (E) { x = 10; }
+    if (x != 10) return 53;
+    try { throw E(); } catch (const E&) { x = 11; }
+    if (x != 11) return 54;
+    E e;
+    try { throw &e; } catch (E*) { x = 12; }
+    if (x != 12) return 55;
+    return 42;
+}
+}
+
+// #1461: function types and references to them
+namespace i1461 {
+typedef int (&FR)(int);
+int f(int x) { return x; }
+FR r = f;
+using FR2 = int (&)(int);
+FR2 r2 = f;
+template <class T> struct S { static int n; };
+template <class T> int S<T>::n = 0;
+int tk(int (*p)(const int)) { return p(3); }
+int tr(int (&p)(int)) { return p(4); }
+int va(int, ...) { return 1; }
+int ne(int x) noexcept { return x; }
+int run() {
+    if (r(41) + 1 != 42) return 50;
+    if (r2(5) != 5) return 51;
+    S<int (*)(int, ...)>::n = 1;
+    S<int (*)(int)>::n = 2;
+    S<int (*)(int) noexcept>::n = 3;
+    S<int(int, ...)>::n = 4;
+    S<int(int) noexcept>::n = 5;
+    S<int(int)>::n = 6;
+    if (S<int (*)(int, ...)>::n != 1) return 52;
+    if (S<int (*)(int)>::n != 2) return 53;
+    if (S<int (*)(int) noexcept>::n != 3) return 54;
+    if (S<int(int, ...)>::n != 4) return 55;
+    if (S<int(int) noexcept>::n != 5) return 56;
+    if (S<int (*)(const int)>::n != 2) return 57;
+    if (S<int(const int)>::n != 6) return 58;
+    if (tk(&f) != 3) return 59;
+    if (tr(f) != 4) return 60;
+    if (tk(f) != 3) return 61;
+    return 42;
+}
+}
+
+// #1475: deduction guides and trailing return types with nested template arguments
+namespace i1475 {
+template <class A, class B> struct Pr { A a; B b; };
+template <class T> struct W { using type = T; };
+struct H { using first = int; };
+template <class T, class C = char> struct Set { T v; int n; template <class It> Set(It, It) : v{}, n(5) {} };
+template <class It> Set(It, It) -> Set<Pr<typename It::first, long long>, Pr<typename It::first, char>>;
+template <class T> auto k(T) -> typename T::first { return 6; }
+template <class T> auto f(T) -> Pr<const typename W<typename T::first>::type, int> { return {1, 2}; }
+struct K { using key = short; };
+int run() {
+    H h;
+    if (k(h) != 6) return 50;
+    Set s(h, h);
+    if (s.n != 5 || sizeof(s.v) != sizeof(Pr<int, long long>)) return 51;
+    auto m = [](auto p) -> Pr<typename decltype(p)::key, int> { return {3, 4}; };
+    auto r = m(K{});
+    if (r.b != 4 || sizeof(r.a) != 2) return 52;
+    if (f(h).b != 2) return 53;
+    return 42;
+}
+}
+
+// #1826: `struct S` as a type in every place
+namespace i1826 {
+template<class T> struct X { T v; };
+struct S { int a; S(int x) : a(x) {} };
+int f([[maybe_unused]] struct S s) { return s.a; }
+int g(struct X<int>* p) { return p->v; }
+struct S mk(int x) { return S{x}; }
+template <class T> int tp() { return sizeof(T); }
+struct X<int> mx() { return {5}; }
+int h(int, [[maybe_unused]] const struct S& s) { return s.a; }
+int run() {
+    X<int> x{2};
+    void* vp = &x;
+    S s0{0};
+    struct S s{f(s0) + g(&x) + mk(40).a};
+    if (s.a != 42) return 50;
+    S* p = new (struct S)(s.a - ((struct X<int>*)vp)->v);
+    int r = p->a + 2;
+    delete p;
+    if (r != 42) return 51;
+    if (static_cast<struct S*>((void*)&s)->a != 42) return 52;
+    if (tp<struct S>() != sizeof(int)) return 53;
+    if (mx().v != 5) return 54;
+    if (h(1, s) != 42) return 55;
+    struct S t(7);
+    struct S u = 8;
+    if (t.a + u.a != 15) return 56;
+    if (sizeof(struct S) != sizeof(int)) return 57;
+    return 42;
+}
+}
+
+// #3375: `(id)(b) & x` with a function `id`
+namespace i3375 {
+int id(int k) { return k; }
+int run() { int b = 5, x = 4; int* p = &x; return ((id)(b) & x) == 4 && (id)(b) * *p == 20 ? 42 : 50; }
+}
+
+int main() {
+    if (i796::run() != 42) return 50;
+    if (i834::run() != 42) return 51;
+    if (i1096::run() != 42) return 52;
+    if (i1097::run() != 42) return 53;
+    if (i1210::run() != 42) return 54;
+    if (i1230::run() != 42) return 55;
+    if (i1262::run() != 42) return 56;
+    if (i1335::run() != 42) return 57;
+    if (i1461::run() != 42) return 58;
+    if (i1475::run() != 42) return 59;
+    if (i1826::run() != 42) return 60;
+    if (i3375::run() != 42) return 61;
+    return 42;
+}

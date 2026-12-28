@@ -1,0 +1,18 @@
+// Types that are not declared, not complete or not there.
+
+// #1121: a return type that is not declared
+namespace i1121 {
+struct S { Handle mk() { int b = 7; return b; } };
+int run() { S s; s.mk(); return 3; }
+}
+
+// #2340: a bound that is no constant: the class is incomplete, the variable has no value
+namespace i2340_a {
+struct S { char c; char buf[sizeof(S)]; }; int run() { return sizeof(S) == 1 ? 42 : 50; }
+}
+
+namespace i2340_c {
+struct I; struct S { char c; char buf[sizeof(I)]; }; struct I { int x; }; int run() { return sizeof(S); }
+}
+
+int main() { return 42; }

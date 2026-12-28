@@ -1,0 +1,11 @@
+// A call is ambiguous: no candidate is the best one for every argument ([over.match.best]).
+
+// #2702: the argument is an expression
+namespace i2702_vb {
+int f(int) { return 1; } int f(double) { return 2; } struct S { int f(int) { return 1; } int f(double) { return 2; } }; struct C { C(int) {} C(double) {} };
+int run() { unsigned x = 1; S s; (void)s;
+ return f(x);
+}
+}
+
+int main() { return 42; }

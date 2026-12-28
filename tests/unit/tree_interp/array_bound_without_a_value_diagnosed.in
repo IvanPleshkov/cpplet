@@ -1,0 +1,5 @@
+// #2340: the bound of an array is a variable whose value is not known here, so it is no constant
+// ([dcl.array]/1). The bound was taken as 0.
+extern const int n;
+struct S { char buf[n]; };
+int main() { return 42; }

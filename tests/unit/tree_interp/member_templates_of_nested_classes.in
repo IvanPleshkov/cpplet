@@ -1,0 +1,237 @@
+// Member templates and nested classes of class templates.
+#include <any>
+#include <string>
+#include <typeinfo>
+#include <vector>
+
+// #1132: members with one name in two instances
+namespace i1132 {
+struct X { int id() { return 1; } }; template <class T> struct Vec { T v; int tag() { return v.id(); } };
+namespace ns { struct X { int id() { return 2; } }; int f() { Vec<X> b{X{}}; return b.tag(); } }
+int run() { Vec<X> a{X{}}; if (a.tag() != 1) return 50; if (ns::f() != 2) return 51; Vec<ns::X> c{}; if (c.tag() != 2) return 52; return 42; }
+}
+
+// #1190: a nested class of two instances is two classes
+namespace i1190 {
+template <class T> struct W { struct In { T v; virtual int id() { return sizeof(T); } virtual ~In() {} }; struct Pl { T v; }; };
+int run() {
+    W<int>::In a;
+    W<char>::In b;
+    if (typeid(a) == typeid(b)) return 50;
+    if (typeid(W<int>::Pl) == typeid(W<char>::Pl)) return 51;
+    std::any x = W<int>::Pl{3};
+    if (std::any_cast<W<char>::Pl>(&x)) return 52;
+    if (!std::any_cast<W<int>::Pl>(&x)) return 53;
+    try { throw W<char>::Pl{'a'}; } catch (W<int>::Pl&) { return 54; } catch (W<char>::Pl& p) { if (p.v != 'a') return 55; }
+    W<int>::In* p = &a;
+    if (p->id() != 4) return 56;
+    if (b.id() != 1) return 57;
+    return 42;
+}
+}
+
+// #1197: a member template where the arguments of the object's class are aliases
+namespace i1197 {
+template <long N, long D> struct ratio { static constexpr long num = N; };
+template <class R, class P> struct dur { R r; template <class T> T as() const { return (T)r * P::num; } int raw() const { return r; } };
+struct clk { using rep = long long; using period = ratio<3, 1>; using duration = dur<rep, period>; };
+int run() {
+    dur<clk::rep, clk::period> d{14};
+    if (d.as<int>() != 42) return 50;
+    if (d.raw() != 14) return 51;
+    clk::duration e{2};
+    if (e.as<short>() != 6) return 52;
+    const dur<clk::rep, clk::period>& r = d;
+    if (r.as<long>() != 42) return 53;
+    return 42;
+}
+}
+
+// #1198: a member function called from a member template of a nested template
+namespace i1198 {
+struct Outer {
+    using key = long;
+    template <class K> struct M { K k; template <class Q> Q as() const { return (Q)k + (Q)bump(); } int bump() const { return 1; } };
+    using MK = M<key>;
+};
+int run() { Outer::MK m{3}; if (m.as<int>() != 4) return 50; Outer::M<char> c{41}; if (c.as<int>() != 42) return 51; return 42; }
+}
+
+// #1289: a qualified member through a template parameter
+namespace i1289 {
+template <class R> struct Dur { R r; static constexpr R zero = 7; using rep = R; template <class L> static int conv() { return sizeof(L); } };
+template <> struct Dur<bool> { using rep = short; static constexpr int zero = 3; template <class L> static int conv() { return 100 + sizeof(L); } };
+template <class D> struct TP {
+    int a() { return [&] { return D::zero; }(); }
+    int b() { return D::template conv<int>(); }
+    int c() { return typename D::rep() + 5; }
+};
+template <class T, class U> struct ct { using type = T; };
+template <class T, class U> using ct_t = typename ct<T, U>::type;
+struct S { static int f() { return 9; } };
+namespace nn { using SA = ct_t<S, int>; }
+int run() {
+    TP<Dur<int>> t;
+    TP<Dur<bool>> u;
+    if (t.a() != 7) return 50;
+    if (u.a() != 3) return 51;
+    if (t.b() != 4) return 52;
+    if (u.b() != 104) return 53;
+    if (nn::SA::f() != 9) return 54;
+    if (t.c() != 5 || u.c() != 5) return 55;
+    return 42;
+}
+}
+
+// #1474: a nested class as an argument
+namespace i1474 {
+template <class T> struct Holder { T v; int id() { return v.k; } };
+template <class T> struct Outer {
+    struct In { int k = sizeof(T); };
+    static Holder<In> s;
+    struct Mid { struct In { int k = 7; }; };
+    Holder<typename Mid::In> m;
+};
+template <class T> Holder<typename Outer<T>::In> Outer<T>::s;
+template <class T> struct Ps { struct In { int k = 1; }; Holder<In> h; };
+template <class T> struct Ps<T*> { struct In { int k = 2; }; Holder<In> h; };
+int run() {
+    if (Outer<int>::s.v.k != 4) return 50;
+    Holder<Outer<int>::In> h;
+    if (h.v.k != 4) return 51;
+    Holder<Outer<char>::Mid::In> m;
+    if (m.v.k != 7) return 52;
+    Outer<int> o;
+    if (o.m.id() != 7) return 53;
+    Ps<int*> p;
+    if (p.h.id() != 2) return 54;
+    Holder<Ps<int*>::In> q;
+    if (q.id() != 2) return 55;
+    return 42;
+}
+}
+
+// #1603: a hidden friend of a member class template is found by its argument
+namespace i1603 {
+template <class T> struct O {
+    template <class U> struct I {
+        U u;
+        friend int f(I i) { return i.u + 1; }
+        friend bool operator==(const I& a, const I& b) { return a.u == b.u; }
+        template <class V> friend int tf(const I& i, V v) { return i.u + v; }
+    };
+};
+struct NF { template <class U> struct J; };
+template <class U> struct NF::J { U u; friend int g(J j) { return j.u + 2; } };
+template <class T> struct OO { template <class U> struct I; };
+template <class T> template <class U> struct OO<T>::I { U u; friend int val(const I& i) { return i.u + sizeof(T); } };
+int run() {
+    O<int>::I<int> i{1}, k{1};
+    if (f(i) != 2) return 50;
+    NF::J<int> j{2};
+    if (g(j) != 4) return 51;
+    OO<int>::I<int> o{3};
+    if (val(o) != 7) return 52;
+    if (!(i == k)) return 53;
+    if (tf(i, 4) != 5) return 54;
+    O<char>::I<int> c{5};
+    if (f(c) != 6) return 55;
+    OO<char>::I<int> p{3};
+    if (val(p) != 4) return 56;
+    return 42;
+}
+}
+
+// #2817: a static data member template is an object
+namespace i2817 {
+struct K { template<class T> static int m; template<class T> static inline int i = 40; template<class T> static constexpr int c = sizeof(T) + 38; };
+template<class T> int K::m = 5;
+template<class U> struct J {
+    template<class T> static constexpr int m = sizeof(T) + sizeof(U) + 34;
+    template<class T> static inline int w = sizeof(U);
+    template<class T> static int o;
+};
+template<class U> template<class T> int J<U>::o = sizeof(T) * 10 + sizeof(U);
+int run() {
+    K::m<int> += 37;
+    if (K::m<int> != 42) return 50;
+    if (K::m<char> != 5) return 51;
+    K::i<int> = 42;
+    int& r = K::i<int>;
+    if (r != 42 || K::i<char> != 40) return 52;
+    if (K::c<int> != 42) return 53;
+    if (J<int>::m<int> != 42) return 54;
+    J<int>::w<char> = 7;
+    if (J<int>::w<char> != 7 || J<int>::w<int> != 4 || J<char>::w<char> != 1) return 55;
+    if (J<char>::o<int> != 41) return 56;
+    J<char>::o<int>++;
+    if (J<char>::o<int> != 42) return 57;
+    int* p = &K::m<int>;
+    *p = 6;
+    if (K::m<int> != 6) return 58;
+    return 42;
+}
+}
+
+// #2974: a pointer to a specialization of a member function template
+namespace i2974 {
+struct C {
+    int v;
+    template <int N> int tn() { return v + N; }
+    template <class T> int f(T t) { return t + 1; }
+    template <class T> static int sf(T t) { return t + 2; }
+};
+template <> int C::f<long>(long t) { return 100; }
+template <class T> struct Q { template <class U> int g(U u) { return sizeof(T) + u; } };
+int run() {
+    C c{40};
+    auto p = &C::tn<2>;
+    if ((c.*p)() != 42) return 50;
+    int (C::*q)(int) = &C::f<int>;
+    if ((c.*q)(1) != 2) return 51;
+    auto r = &C::f<long>;
+    if ((c.*r)(1) != 100) return 52;
+    auto s = &C::sf<int>;
+    if (s(1) != 3) return 53;
+    auto l = [&] { auto z = &C::tn<3>; return (c.*z)(); };
+    if (l() != 43) return 54;
+    auto g = &Q<char>::g<int>;
+    Q<char> k;
+    if ((k.*g)(1) != 2) return 55;
+    return 42;
+}
+}
+
+// #2988: `ov(T)` and `ov(T*)` with the same arguments are two functions
+namespace i2988 {
+template <class T> int ov(T) { return 1; }
+template <class T> int ov(T*) { return 2; }
+template <> int ov<char>(char) { return 3; }
+template <> int ov<char>(char*) { return 4; }
+template <class T> int st(T) { static int n = 0; return ++n; }
+template <class T> int st(T*) { static int n = 10; return ++n; }
+int run() {
+    char c = 'a';
+    int i = 0;
+    if (ov(c) != 3 || ov(&c) != 4) return 50;
+    if (ov(i) != 1 || ov(&i) != 2) return 51;
+    st(i);
+    if (st<int>(&i) != 11) return 52;
+    if (st<int>(i) != 2) return 53;
+    return 42;
+}
+}
+
+int main() {
+    if (i1132::run() != 42) return 50;
+    if (i1190::run() != 42) return 51;
+    if (i1197::run() != 42) return 52;
+    if (i1198::run() != 42) return 53;
+    if (i1289::run() != 42) return 54;
+    if (i1474::run() != 42) return 56;
+    if (i1603::run() != 42) return 57;
+    if (i2817::run() != 42) return 58;
+    if (i2974::run() != 42) return 59;
+    if (i2988::run() != 42) return 60;
+    return 42;
+}
