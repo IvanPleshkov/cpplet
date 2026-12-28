@@ -1,0 +1,36 @@
+// A class may have a conversion function for a volatile object beside the plain
+// one, as `std::atomic` has. The volatile twin was dropped before the choice, and
+// `(double)v` was refused: "conversion function is not volatile-qualified". g++
+// and clang++ return 42.
+struct A {
+    double x;
+    operator double() const { return x; }
+    operator double() const volatile { return x + 1; }
+};
+struct B {
+    int x;
+    operator int() { return x; }
+    operator int() const { return x + 10; }
+    operator int() volatile { return x + 100; }
+    operator int() const volatile { return x + 1000; }
+};
+struct D : A {};
+int main() {
+    volatile A v{41};
+    A c{42};
+    double d = v, e = c;
+    if (d != 42 || e != 42) return 50;
+    if ((double)v != 42 || static_cast<double>(v) != 42) return 51;
+    if (v != 42 || v + 1 != 43 || c + 1 != 43) return 52;
+    B b{1};
+    const B cb{1};
+    volatile B vb{1};
+    const volatile B cvb{1};
+    int i = b, j = cb, k = vb, l = cvb;
+    if (i != 1 || j != 11 || k != 101 || l != 1001) return 53;
+    if ((int)b != 1 || (int)cb != 11 || (int)vb != 101 || (int)cvb != 1001) return 54;
+    if (b != 1 || cb != 11 || vb != 101 || cvb != 1001) return 55;
+    volatile D vd{{1}};
+    if ((double)vd != 2) return 56;
+    return 42;
+}

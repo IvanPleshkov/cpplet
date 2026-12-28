@@ -1107,7 +1107,8 @@ void Lowerer::flatten_class_methods() {
     // member-declarator rules to fold `volatile` at all, such a
     // member failed to parse and so was not a candidate anywhere.
     // A volatile member with no plain twin — #852's own shape — is
-    // untouched and stays callable.
+    // untouched and stays callable. A conversion function keeps both:
+    // `pick_scalar_conversion` asks which one a volatile object takes.
     //
     // Idempotent (a pruned duplicate is simply not there the second
     // time), which the on-demand re-run from
@@ -1133,7 +1134,7 @@ void Lowerer::flatten_class_methods() {
         for (Function* m : cls->methods) {
             if (m && m->owning_class == cls.get()
                 && m->ast_back && m->ast_back->is_volatile_method
-                && has_plain_twin(m)) {
+                && !is_conversion_op(m) && has_plain_twin(m)) {
                 continue;
             }
             kept.push_back(m);
