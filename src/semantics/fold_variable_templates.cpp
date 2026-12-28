@@ -2552,17 +2552,11 @@ bool bind_members_of_plain_classes(Node& n, SymbolTable& st) {
     return bound;
 }
 
-// Does the constant folder stop at its depth limit in one of these arguments? (`Tag<(int)F<300>::f()>`)
-bool evaluation_is_cut(const std::vector<const Node*>& requested, const Node& args, SymbolTable& st) {
-    Node holder;
-    holder.kind = NodeKind::TemplateArgList;
-    holder.start_loc = args.start_loc;
-    holder.end_loc = args.end_loc;
-    for (const Node* r : requested)
-        if (r) holder.children.push_back(deep_copy(*r));
-    const long before = constant_evaluations_cut();
-    fold_template_arg_constants(holder, st);
-    return constant_evaluations_cut() != before;
+// Is one of the arguments a call that the folder has no value for: `Is<f(4)>`?
+bool a_call_has_no_value(const Node& primary_tdecl, const std::vector<const Node*>& req, const target::TargetInfo& ti) {
+    for (std::size_t i = 0; i < req.size(); ++i)
+        if (req[i] && holds_call(*req[i]) && nttp_arg_wants_evaluation(*req[i], *primary_tdecl.children[0], i, ti)) return true;
+    return false;
 }
 
 FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
@@ -2819,7 +2813,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     if (!not_yet_a_value(requested)) {
         const bool wanting = some_nttp_arg_wants_evaluation(primary_tdecl, requested, *maps.ti);
         if (decided) *decided = !wanting;
-        if (wanting && evaluation_is_cut(requested, args, *maps.st)) return FoldSpecPick::Undecided;
+        if (wanting && a_call_has_no_value(primary_tdecl, requested, *maps.ti)) return FoldSpecPick::Undecided;
         return primary_answer(requested);
     }
     // The evaluation continues the caller's #480 depth (one bound for
@@ -2876,7 +2870,6 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     const long cuts_before = maps.bound_cuts;
     const long untrusted_before = maps.untrusted_reads;
     const long guessed_primaries_before = maps.guessed_primary_picks;
-    const long evaluations_cut = constant_evaluations_cut();
     evaluate_arg_copies(maps, holder,
                         primary_tdecl.children.empty()
                             ? nullptr : primary_tdecl.children[0].get(),
@@ -2931,8 +2924,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         return as_written();
     }
     // `Tag<F<300>::n>`: a value that the folder did not get to is no reason for the primary.
-    const bool cut_short = constant_evaluations_cut() != evaluations_cut
-        && some_nttp_arg_wants_evaluation(primary_tdecl, evaluated, *maps.ti);
+    const bool cut_short = a_call_has_no_value(primary_tdecl, evaluated, *maps.ti);
     const bool undecided = cut_short || not_yet_a_value(evaluated);
     // Not a value with a fold below CUT (the depth bound or the slot
     // retry cap): the cut's answer (`Settled::Cut`), not "undecided".

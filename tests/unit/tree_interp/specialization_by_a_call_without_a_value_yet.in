@@ -1,0 +1,33 @@
+// `Is<f(4)>::v` is the member of the specialization `Is<4>`, whatever `f` does in its body: a local
+// reference, a pointer, a `double`, a lambda, a `try`, a function that takes a reference. What the
+// constant folder could not compute was taken for "no specialization fits", so the primary
+// template answered without a word; now the pick waits for the evaluation behind it.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+template <int N> struct Is { using type = char; static constexpr int v = 1; int m() const { return 1; } };
+template <> struct Is<4> { using type = int; static constexpr int v = 2; int m() const { return 2; } };
+template <bool B, class T, class F> struct cond { using type = F; };
+template <class T, class F> struct cond<true, T, F> { using type = T; };
+
+constexpr int by_reference(int k) { int n = 1; int& r = n; r = k; return n; }
+constexpr int by_pointer(int k) { int n = 1; int* p = &n; *p = k; return n; }
+constexpr int by_double(int k) { double d = k; d *= 2.5; return int(d / 2.5); }
+constexpr int by_lambda(int k) { int n = 0; auto add = [&](int x) { n += x; }; add(k); return n; }
+constexpr void increment(int& x) { ++x; }
+constexpr int by_call(int k) { int n = k - 1; increment(n); return n; }
+constexpr int by_try(int k) { try { return k; } catch (...) { return 0; } }
+constexpr auto deduced(int k) { auto n = k; const auto m = n; return m; }
+template <class... T> constexpr int sum(T... t) { return (t + ... + 0); }
+constexpr int by_pack(int k) { return sum(k, 1, 2) - 3; }
+
+int main() {
+    if (Is<by_reference(4)>::v != 2 || Is<by_reference(5)>::v != 1) return 50;
+    if (Is<by_pointer(4)>::v != 2 || Is<by_double(4)>::v != 2 || Is<by_lambda(4)>::v != 2) return 51;
+    if (Is<by_call(4)>::v != 2 || Is<by_try(4)>::v != 2 || Is<by_pack(4)>::v != 2) return 52;
+    if (Is<deduced(4)>::v != 2 || Is<deduced(3)>::v != 1) return 53;
+    Is<by_pointer(4)> x;
+    typename Is<by_pointer(4)>::type y = 300;
+    if (x.m() != 2 || y != 300) return 54;
+    if (sizeof(typename cond<by_call(4) == 4, int, char>::type) != sizeof(int)) return 55;
+    if (sizeof(typename cond<(by_call(4) > 4), int, char>::type) != 1) return 56;
+    return 42;
+}
