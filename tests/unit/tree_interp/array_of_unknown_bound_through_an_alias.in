@@ -1,0 +1,39 @@
+// An array of unknown bound takes its bound from the initializer, also when an alias names its type
+// ([dcl.array]/7): each variable has a bound of its own.
+using U = int[];
+typedef const char S[];
+namespace n {
+struct E { int v; };
+using Es = E[];
+using CEs = const Es;
+}
+template <class T> using Arr = T[];
+U g = {1, 2, 39};
+S gs = "abc";
+template <class T> int count(T v) {
+    Arr<T> a = {v, v, v, v};
+    return sizeof(a) / sizeof(T);
+}
+struct H { static inline U m = {4, 5}; };
+int main() {
+    U u = {1, 2, 39};
+    if (u[0] + u[1] + u[2] != 42 || sizeof(u) != 3 * sizeof(int)) return 50;
+    U o = {42};
+    if (o[0] != 42 || sizeof(o) != sizeof(int)) return 51;
+    if (g[2] != 39 || sizeof(g) != 3 * sizeof(int)) return 52;
+    if (sizeof(gs) != 4 || gs[2] != 'c') return 53;
+    n::CEs es{{7}, {8}};
+    if (es[1].v != 8 || sizeof(es) != 2 * sizeof(n::E)) return 54;
+    static const U k = {1, 2};
+    if (sizeof(k) != 2 * sizeof(int) || k[1] != 2) return 55;
+    Arr<long> w = {1, 2, 3};
+    if (sizeof(w) != 3 * sizeof(long) || w[2] != 3) return 56;
+    if (count('a') != 4) return 57;
+    if (sizeof(H::m) != 2 * sizeof(int) || H::m[1] != 5) return 58;
+    int s = 0;
+    for (int x : u) s += x;
+    if (s != 42) return 59;
+    U a1 = {1}, a2 = {1, 2};
+    if (sizeof(a1) != sizeof(int) || sizeof(a2) != 2 * sizeof(int)) return 60;
+    return 42;
+}

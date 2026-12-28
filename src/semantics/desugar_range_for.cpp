@@ -809,6 +809,28 @@ Node* unbounded_array_of(const Node& decl) {
         && arr->children[0] ? arr : nullptr;
 }
 
+// `U u = {1, 2, 39};` with `using U = int[];`: each variable has a bound of its
+// own (#2665), so the declaration gets the array type in place of the name.
+void write_out_unbounded_alias(SymbolTable& st, Node& decl, const Scope* scope) {
+    if (decl.kind != NodeKind::VarDecl || decl.children.size() < 3 || !decl.children[0] || !decl.children[2]
+        || (decl.children[2]->kind != NodeKind::InitList && decl.children[2]->kind != NodeKind::StringLit)) return;
+    NodePtr type = deep_copy(*decl.children[0]);
+    NodePtr* slot = &type;
+    for (int hop = 0; hop < 16; ++hop) {
+        while ((*slot)->kind == NodeKind::QualifiedType && (*slot)->children.size() == 1 && (*slot)->children[0])
+            slot = &(*slot)->children[0];
+        const NodeKind kind = (*slot)->kind;
+        if (kind != NodeKind::NameRef && kind != NodeKind::QualifiedName && kind != NodeKind::TemplateId) break;
+        const Node* const named = peel_type_alias_chain(slot->get(), st, scope, st.instance_registry());
+        if (!named || named == slot->get()) return;
+        NodePtr copy = deep_copy(*named);
+        retarget_locs(*copy, **slot);
+        *slot = std::move(copy);
+    }
+    if ((*slot)->kind == NodeKind::ArrayType && (*slot)->children.size() == 1 && (*slot)->children[0]
+        && !contains_dependent_node(**slot)) decl.children[0] = std::move(type);
+}
+
 // `member` marks a NON-STATIC data member: its type must be complete
 // ([class.mem]/2 — `int m[] = {1, 2};` in a class is ill-formed), so it
 // is never completed. `ancestors` is the path from the root (the root
@@ -817,7 +839,7 @@ Node* unbounded_array_of(const Node& decl) {
 // null for a substituted instance body, which has no scopes.
 void bounds_walk(SymbolTable& st, Node& n, bool member,
                  std::vector<const Node*>* ancestors) {
-    if (!member && unbounded_array_of(n)) {
+    if (!member && n.kind == NodeKind::VarDecl && n.children.size() >= 3 && n.children[2]) {
         const Scope* scope = nullptr;
         if (ancestors) {
             for (auto it = ancestors->rbegin();
@@ -825,6 +847,7 @@ void bounds_walk(SymbolTable& st, Node& n, bool member,
                 scope = st.scope_for(*it);
             }
         }
+        write_out_unbounded_alias(st, n, scope);
         complete_array_bound(st, n, scope);
     }
     if (ancestors) ancestors->push_back(&n);

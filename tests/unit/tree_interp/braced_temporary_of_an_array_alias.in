@@ -1,0 +1,15 @@
+// `A{e0, e1}` with an alias of an array type is a temporary array ([expr.type.conv]/2), also as the
+// range of a range-for.
+using A3 = int[3];
+int sum(const A3& a) { return a[0] + a[1] + a[2]; }
+int main() {
+    if (sum(A3{10, 12, 20}) != 42) return 50;
+    A3&& r = A3{10, 12, 20};
+    if (r[0] + r[1] + r[2] != 42) return 51;
+    int s = 0;
+    for (auto&& x : A3{10, 12, 20}) s += x;
+    if (s != 42) return 52;
+    for (auto x : A3{1}) s += x;
+    if (s != 43) return 53;
+    return 42;
+}
