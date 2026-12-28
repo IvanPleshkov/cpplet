@@ -1,0 +1,90 @@
+// [dcl.init.aggr]/7, [dcl.init.list]/4: the elements of an aggregate are initialized in order, so the initializer
+// of one can read those before it in the same object. A read of them gave 0 in static storage, silently.
+struct P { int x; int y; };
+struct Text { const char* s; int n; };
+struct Bits { unsigned a : 4; unsigned b : 4; };
+struct Line { P from; P to; };
+struct Array { int n = 1; int a[3] = {n, n + 1, a[0] + a[1]}; };
+struct Pair { int n = 1; P p = {n, p.x + 1}; };
+struct ByConstructor { int n = 1; P p; int a[2]; ByConstructor() : p{n, p.x + 1}, a{n + 5, a[0]} {} };
+struct S { int v; S(int i) : v(i) {} ~S() {} };
+struct WithClass { S s; int k; S t; };
+
+int length(const char* s) {
+    int n = 0;
+    while (s[n]) ++n;
+    return n;
+}
+
+int one = 1;
+extern P global;
+int through_the_name() { return global.x + 4; }
+P global = {one, through_the_name()};
+P second = {one, second.x + 1};
+int numbers[4] = {one, 2, numbers[0] + numbers[1]};
+static Array array_object;
+Line line = {{one, 2}, {line.from.y, line.to.x + 5}};
+
+P make(P p) { return {p.y, p.x}; }
+P swapped(const P& p) { return P{p.y, p.x}; }
+
+int main() {
+    P p = {1, p.x + 1};
+    if (p.y != 2) return 50;
+    P q{.x = 5, .y = q.x * 2};
+    if (q.y != 10) return 51;
+    P two[2] = {{1, 2}, {two[0].y, two[1].x + 5}};
+    if (two[1].y != 7) return 52;
+    Text t{"abc", length(t.s)};
+    if (t.n != 3) return 53;
+    Bits b{3, b.a + 1u};
+    if (b.b != 4) return 54;
+    Array a;
+    if (a.a[2] != 3) return 55;
+    Array listed{};
+    if (listed.a[2] != 3) return 56;
+    Array given{5};
+    if (given.a[2] != 11) return 57;
+    Array* made = new Array;
+    if (made->a[2] != 3) return 58;
+    delete made;
+    Pair pair;
+    if (pair.p.y != 2) return 59;
+    ByConstructor c;
+    if (c.p.y != 2 || c.a[1] != 6) return 60;
+    WithClass w{S(3), w.s.v + 1, w.k + 1};
+    if (w.k != 4 || w.t.v != 5) return 61;
+    static P s = {1, s.x + 1};
+    if (s.y != 2) return 62;
+    if (global.y != 5 || second.y != 2) return 63;
+    if (numbers[2] != 3 || numbers[3] != 0) return 64;
+    if (array_object.a[2] != 3) return 65;
+    if (line.to.x != 2 || line.to.y != 7) return 66;
+    int r[3] = {1, (r[0] = 5, 2), r[0]};
+    if (r[0] != 5 || r[2] != 5) return 67;
+    P copied[2] = {two[1], {copied[0].y, copied[0].x}};
+    if (copied[1].x != 7 || copied[1].y != 2) return 77;
+
+    // An assignment has its object complete before it stores: nothing is read back here.
+    p = P{p.y, p.x};
+    if (p.x != 2 || p.y != 1) return 68;
+    p = {p.y, p.x};
+    if (p.x != 1 || p.y != 2) return 69;
+    p = make(p);
+    if (p.x != 2 || p.y != 1) return 70;
+    p = swapped(p);
+    if (p.x != 1 || p.y != 2) return 71;
+    P f{0, 1};
+    for (int i = 0; i < 10; ++i) f = {f.y, f.x + f.y};
+    if (f.x != 55) return 72;
+    two[0] = {two[1].y, two[0].x};
+    if (two[0].x != 7 || two[0].y != 1) return 73;
+    two[0] = P{two[0].y, two[0].x};
+    if (two[0].x != 1 || two[0].y != 7) return 74;
+    line = {line.to, line.from};
+    if (line.from.y != 7 || line.to.y != 2) return 75;
+    P& alias = p;
+    alias = {alias.y, p.x};
+    if (p.x != 2 || p.y != 1) return 76;
+    return 42;
+}

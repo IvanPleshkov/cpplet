@@ -1179,6 +1179,7 @@ private:
     // of the declaration of each of its cleanup targets.
     std::unordered_map<const IrNode*, BlockOrder> block_order_;
     std::unordered_map<const IrNode*, std::vector<AggregatePart>> ordered_parts_;
+    std::unordered_map<const IrNode*, bool> reads_built_element_;   // `reads_built_element`
     // #2116 — the next `envs_` / `ctrl_` sizes that print a
     // CPPLET_HEAP_STATS trajectory line (`enter_function`).
     std::size_t stat_envs_next_ = 4096;
@@ -5434,7 +5435,7 @@ private:
                 const AssemblyBlock block(gmem(), at, lent == nullptr);
                 const std::uint64_t es =
                     static_cast<std::uint64_t>(type_byte_size(module_->target, et));
-                for (std::size_t i = 0; i < extent; ++i) {
+                for (std::size_t i = array_filled_in_order(n) ? childVals.size() : 0; i < extent; ++i) {
                     GuestAddr e = at;
                     e.addr += es * i;
                     if (i < childVals.size()) store_object(et, e, childVals[i]);
@@ -5560,7 +5561,7 @@ private:
     // code of its class (a default member initializer) runs between the
     // elements written before and after it. Empty when no member is: the
     // elements are then evaluated first and stored together
-    // (`KConstructArg`).
+    // (`KConstructArg`), unless one can read an element before it (`reads_built_element`).
     const std::vector<AggregatePart>& ordered_parts(const IrNode& n) {
         const auto [it, fresh] = ordered_parts_.try_emplace(&n);
         if (!fresh) return it->second;
@@ -5570,11 +5571,47 @@ private:
                    || (p.kind != AggregatePart::Child
                        && ir::runs_member_initialisers(n.class_ref->fields[p.field].type));
         };
-        if (std::any_of(parts.begin(), parts.end(), runs_code)) it->second = std::move(parts);
+        if (reads_built_element(n) || std::any_of(parts.begin(), parts.end(), runs_code)) it->second = std::move(parts);
         return it->second;
     }
+    // May an element of the aggregate `n` behind the first read one before it: `P p{1, p.x + 1}`? Not one of
+    // constants and variables of its own.
+    bool reads_built_element(const IrNode& n) {
+        const auto [it, fresh] = reads_built_element_.try_emplace(&n, false);
+        if (!fresh) return it->second;
+        for (std::size_t k = 1; k < construct_arg_count(n) && !it->second; ++k)
+            it->second = reads_an_object(*construct_arg(n, k));
+        return it->second;
+    }
+    static bool reads_an_object(const IrNode& e) {
+        switch (e.kind) {
+        case IrKind::IntConst: case IrKind::MemberOffsetConst: case IrKind::FloatConst: case IrKind::BoolConst:
+        case IrKind::IsConstantEvaluated: case IrKind::NullPtrConst: case IrKind::StringConst: case IrKind::FuncAddr:
+            return false;
+        case IrKind::VarRef: case IrKind::GlobalRef:
+            return e.type && e.type->kind == TypeKind::Reference;
+        case IrKind::UnaryOp:
+            if (e.un_op == UnOp::Deref) return true;
+            break;
+        case IrKind::Construct:
+            if (e.callee) return true;
+            break;
+        case IrKind::Convert: case IrKind::LValueToRValue: case IrKind::BinaryOp: case IrKind::Ternary:
+            break;
+        default:
+            return true;
+        }
+        return std::any_of(e.children.begin(), e.children.end(), [](const auto& c) { return c && reads_an_object(*c); });
+    }
+    // The same for an array that is built in place: where its elements go as each has its value.
+    const GuestAddr* array_filled_in_order(const IrNode& n) {
+        if (n.callee || n.class_ref || !n.type || n.type->kind != TypeKind::Array) return nullptr;
+        const GuestAddr* const lent = aggregate_lend_of(n);
+        return lent && reads_built_element(n) ? lent : nullptr;
+    }
     bool begin_aggregate(const IrNode& n) {
-        if (n.callee || !n.class_ref || !ir::runs_member_initialisers(n.class_ref)
+        if (n.callee || !n.class_ref
+            || (!ir::runs_member_initialisers(n.class_ref) && !(aggregate_lend_of(n) && reads_built_element(n)))
             || ordered_parts(n).empty())
             return false;
         // (The object's type is its class's: a discarded `(void)T{}` stamps
@@ -7922,6 +7959,12 @@ private:
                     break;
                 case Ctrl::KConstructArg: {
                     c.args.push_back(std::move(reg_));  // w61 — see KLToR
+                    if (const GuestAddr* const at = array_filled_in_order(*c.node)) {
+                        const TypePtr et = c.node->type->array.elem;
+                        GuestAddr e = *at;
+                        e.addr += static_cast<std::uint64_t>(type_byte_size(module_->target, et)) * c.idx;
+                        if (c.idx < static_cast<std::size_t>(c.node->type->array.size)) store_object(et, e, c.args.back());
+                    }
                     if (c.idx + 1 < construct_arg_count(*c.node)) {
                         std::size_t next = c.idx + 1;
                         const IrNode* cn = c.node;
@@ -10999,7 +11042,10 @@ private:
                     && (lhs.type->kind == TypeKind::Struct
                         || lhs.type->kind == TypeKind::Array)
                     && n.children[0] && n.children[1]
-                    && has_producer(n.children[1].get(), lhs.type)
+                    && (has_producer(n.children[1].get(), lhs.type)
+                        // … and of an aggregate with an element that may read one before it.
+                        || (n.children[1]->kind == IrKind::Construct && !n.children[1]->callee
+                            && reads_built_element(*n.children[1])))
                     && pure_place(*n.children[0])) {
                     Ctrl k = mk(Ctrl::KAssignLend);
                     k.node = &n;
