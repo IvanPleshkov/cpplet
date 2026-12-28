@@ -2391,6 +2391,18 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                 if (m->body) continue;
                 name_hits.push_back(m);
             }
+            // `operator SI()` in the class and `G::operator int()` name one type (#1884).
+            if (const Node* const to = is_op && name_hits.empty() ? conv_target_of_operator_name(def_name) : nullptr) {
+                Scope* const saved_scope = current_scope_;
+                if (Scope* const s = target_class->ast_back ? st_.scope_for(target_class->ast_back) : nullptr)
+                    current_scope_ = s;
+                const TypePtr type = lower_type(*to);
+                current_scope_ = saved_scope;
+                for (Function* m : callable_select::conversion_functions_in_hierarchy(target_class))
+                    if (type && m->owning_class == target_class && !m->body && m->return_type == type
+                        && callable_select::declared_cv_levels(m->ret_type_ast)
+                               == callable_select::declared_cv_levels(to)) name_hits.push_back(m);
+            }
             Function* target_fn =
                 name_hits.size() == 1 ? name_hits.front() : nullptr;
             if (name_hits.size() > 1) {

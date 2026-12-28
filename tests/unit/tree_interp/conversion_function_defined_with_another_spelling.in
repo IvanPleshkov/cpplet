@@ -1,0 +1,52 @@
+// A conversion function is named by its type: the definition may write another name of the type, or
+// another name of the template parameter, than the class does ([class.conv.fct], [temp.mem.func]/1).
+using SI = int;
+int k = 5;
+struct G {
+    operator SI() const;
+    operator const SI*();
+    operator long() const;
+};
+G::operator int() const { return 7; }
+G::operator const int*() { return &k; }
+G::operator long() const { return 8; }
+template <class T> struct X {
+    T t;
+    operator T() const;
+    operator T*();
+    explicit operator bool() const;
+};
+template <class U> X<U>::operator U() const { return t; }
+template <class U> X<U>::operator U*() { return &t; }
+template <class U> X<U>::operator bool() const { return t == 42; }
+template <class A, class B> struct Two {
+    A a;
+    B b;
+    operator A() const;
+    operator B() const;
+};
+template <class B, class A> Two<B, A>::operator B() const { return a; }
+template <class B, class A> Two<B, A>::operator A() const { return b; }
+int main() {
+    G g;
+    int x = g;
+    if (x != 7) return 50;
+    const int* q = g;
+    if (*q != 5) return 51;
+    long l = g;
+    if (l != 8) return 52;
+    X<int> y{42};
+    int v = static_cast<const X<int>&>(y);
+    if (v != 42) return 53;
+    int* p = y;
+    if (p != &y.t) return 54;
+    if (!y) return 55;
+    const X<int> z{1};
+    if (z) return 56;
+    if (static_cast<const X<int>&>(y).operator int() != 42) return 57;
+    Two<char, long> w{'a', 9};
+    char c = w;
+    long n = w;
+    if (c != 'a' || n != 9) return 58;
+    return 42;
+}

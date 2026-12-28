@@ -714,11 +714,16 @@ bool find_owner_body(const std::vector<ChildList*>& scope,
 // `NameRef` compared by text; an operator is an `OperatorName`, asked
 // through THE shared predicate (`same_operator_name`, parser/ast.h —
 // #1223 r2: `lower_collect` answered the same question with a second
-// one of its own).
-bool same_member_name(const Node& decl, const Node& def) {
+// one of its own). `from` / `to`: the definition's template parameter names
+// and the class's, which the target of a conversion function is written in.
+bool same_member_name(const Node& decl, const Node& def, const std::vector<std::string_view>& from = {},
+                      const std::vector<std::string_view>& to = {}) {
     if (decl.kind != def.kind) return false;
     if (def.kind == NodeKind::NameRef) return decl.text == def.text;
-    return same_operator_name(decl, def);
+    if (from == to || !conv_target_of_operator_name(def)) return same_operator_name(decl, def);
+    const NodePtr renamed = deep_copy(def);
+    rename_template_params(*renamed, from, to);
+    return same_operator_name(decl, *renamed);
 }
 
 // The bodiless `FuncDecl` in `body` that the out-of-line definition `def`
@@ -791,7 +796,7 @@ bool find_splice_target(Node& body, NodeKind want, NodeKind want_alt,
         if (!fn || (fn->kind != want && fn->kind != want_alt)) continue;
         if (fn->children.size() <= lay.param_idx) continue;
         if (!fn->children[lay.name_idx]) continue;
-        if (!same_member_name(*fn->children[lay.name_idx], name)) continue;
+        if (!same_member_name(*fn->children[lay.name_idx], name, from, to)) continue;
         if (param_count(*fn) == nparams) found.push_back(slot);
     }
     if (found.size() > 1) {
@@ -897,7 +902,6 @@ bool find_member_template_target(const std::vector<ChildList*>& lists,
         const Node* fn = m.slot.node();
         if (!fn || fn->kind != want) continue;
         if (fn->children.size() <= lay.param_idx || !fn->children[lay.name_idx]) continue;
-        if (!same_member_name(*fn->children[lay.name_idx], name)) continue;
         if (param_count(*fn) != param_count(def)) continue;
         m.tpl = d.get();
         m.from = from;
@@ -907,6 +911,7 @@ bool find_member_template_target(const std::vector<ChildList*>& lists,
             m.from.push_back(mem_from[k]);
             m.to.push_back(here[k]);
         }
+        if (!same_member_name(*fn->children[lay.name_idx], name, m.from, m.to)) continue;
         found.push_back(std::move(m));
     }
     if (found.size() > 1) {
@@ -1078,7 +1083,7 @@ bool try_merge_member_template(ChildList& decls, std::size_t i,
     def.children[lay.name_idx] = std::move(bare_name);
     if (!target.from.empty()) {
         for (std::size_t k = 0; k < def.children.size(); ++k) {
-            if (k == lay.name_idx || !def.children[k]) continue;
+            if (!def.children[k] || (k == lay.name_idx && !conv_target_of_operator_name(*def.children[k]))) continue;
             rename_template_params(*def.children[k], target.from, target.to);
         }
     }
@@ -1752,9 +1757,9 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
     NodePtr bare_name = std::move(qn.children.back());
     fn->children[lay.name_idx] = std::move(bare_name);
     if (owner.from != owner.to) {
-        // Everything but the function's own name slot.
+        // Everything but the function's own name slot, unless that names a type.
         for (std::size_t k = 0; k < fn->children.size(); ++k) {
-            if (k == lay.name_idx || !fn->children[k]) continue;
+            if (!fn->children[k] || (k == lay.name_idx && !conv_target_of_operator_name(*fn->children[k]))) continue;
             rename_template_params(*fn->children[k], owner.from, owner.to);
         }
     }
