@@ -3315,6 +3315,26 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             if (spell_conversion_target(*target, name)) node.text = st.intern(name);
         }
     }
+    // `M::step(4)`, `M::step<int>(4)` with `using M = decltype(e);`: a member template is found in the class only.
+    if (node.kind == NodeKind::QualifiedName && node.children.size() > 1 && index_in_parent == 0
+        && (parent_kind == NodeKind::CallExpr || parent_kind == NodeKind::TemplateId)
+        && node.children[0] && node.children[0]->kind == NodeKind::NameRef && !node.children[0]->is_dependent) {
+        const Scope* at = nullptr;
+        const Node* named = node.children[0].get();
+        for (int hop = 0; hop < 16; ++hop) {
+            const Node* const next = value_category::alias_hop_through_pin(named);
+            if (!next) break;
+            at = named->resolved_decl->owning_scope;
+            named = next;
+        }
+        NodePtr type = named->kind == NodeKind::DecltypeExpr && named != node.children[0].get()
+            ? reduce_decltype_template_arg(*named, st, at) : nullptr;
+        if (type && (type->kind == NodeKind::NameRef || type->kind == NodeKind::TemplateId
+                     || type->kind == NodeKind::QualifiedName) && !tree_has_dependent_name_ref(*type)) {
+            node.children[0] = std::move(type);
+            mark_walk(st, node, here, parent_kind, index_in_parent, parent_node);
+        }
+    }
     // A decltype nested-name-specifier denotes a class, just like a
     // written class name. Reduce only after its operand's names are
     // pinned, using the same concrete-type contract as template args.

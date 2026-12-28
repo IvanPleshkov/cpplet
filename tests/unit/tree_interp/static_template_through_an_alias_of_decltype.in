@@ -1,0 +1,33 @@
+// `M::step(y)`, a static member function template of the class that `using M = decltype(m);` names.
+struct Euler {
+    static constexpr int order = 1;
+    template <class T> static T step(T y) { return y + 1; }
+    static int plain(int y) { return y + 2; }
+};
+struct Double {
+    static constexpr int order = 4;
+    template <class T> static T step(T y) { return y * 2; }
+    static int plain(int y) { return y * 3; }
+};
+template <class M, class T> T integrate(T y, int n) { for (int i = 0; i < n; ++i) y = M::step(y); return y; }
+template <class T> int by_parameter(T m) { using M = decltype(m); return M::step(4); }
+Double at_namespace;
+using AtNamespace = decltype(at_namespace);
+int main() {
+    const auto run = [](auto m) { using M = decltype(m); return M::step(3) * 10 + M::order; };
+    if (run(Euler{}) != 41) return 50;
+    if (run(Double{}) != 64) return 51;
+    const auto through = [](auto m) { using M = decltype(m); return integrate<M>(3, 2); };
+    if (through(Euler{}) != 5) return 52;
+    if (through(Double{}) != 12) return 53;
+    if (by_parameter(Double{}) != 8) return 54;
+    Euler e;
+    using M = decltype(e);
+    if (M::step<int>(4) != 5 || M::step(6) != 7 || M::plain(1) != 3) return 55;
+    using N = M;
+    if (N::step(9) != 10) return 56;
+    if (AtNamespace::step(5) != 10) return 57;
+    using P = decltype(Double{});
+    if (P::step(7LL) != 14) return 58;
+    return 42;
+}
