@@ -1,0 +1,48 @@
+// `{}` for a class that has only inherited constructors calls its implicit
+// default constructor ([class.default.ctor]/1). The conversion was undecided, so
+// a function with two declarations was not chosen while the type of `auto` was
+// asked, and an overload set was left without an answer: `{}` for a
+// `std::unordered_map` parameter. g++ and clang++ return 42.
+struct R { int value = 0; };
+struct B {
+    int n = 7;
+    B() {}
+    explicit B(int k) : n(k) {}
+};
+struct M : B { using B::B; };
+template<class T> struct TB { T n = 7; TB() {} explicit TB(T k) : n(k) {} };
+template<class T> struct TM : TB<T> { using base = TB<T>; using base::TB; };
+R twice(int e, const M& m);
+R twice(int e, const M& m) {
+    if (e == 3) {
+        auto result = twice(2, {});
+        result.value += 1;
+        return result;
+    }
+    return {m.n};
+}
+R twice(int e, const TM<int>& m, char);
+R twice(int e, const TM<int>& m, char) {
+    if (e == 3) {
+        auto result = twice(2, {}, 'x');
+        result.value += 2;
+        return result;
+    }
+    return {m.n};
+}
+// No conversion of `{}`: the default constructor of the base is deleted.
+struct D { D() = delete; D(int) {} };
+struct N : D { using D::D; };
+int which(const N&, int = 0) { return 1; }
+int which(const M&) { return 2; }
+int one(int) { return 1; }
+int one(const M&) { return 2; }
+int main() {
+    if (twice(3, {}).value != 8) return 50;
+    if (twice(3, {}, 'x').value != 9) return 51;
+    if (one({}) != 1) return 52;
+    auto n = one(M{});
+    if (n != 2) return 53;
+    if (which(N{5}) != 1 || which(M{}) != 2) return 54;
+    return 42;
+}

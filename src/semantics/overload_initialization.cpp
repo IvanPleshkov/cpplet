@@ -2350,7 +2350,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
         && std::none_of(ctors.begin(), ctors.end(), [&](const Declaration* d) {
                return d->owning_scope == cls->introduced_scope;
            })) {
-        if (list.children.empty() || holds_object_of_class()) return copy_refused.value_or(unknown);
+        if (list.children.empty()) ctors.clear();
+        else if (holds_object_of_class()) return copy_refused.value_or(unknown);
     }
     std::vector<const Declaration*> list_ctors;
     bool has_default = false;
