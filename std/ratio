@@ -26,19 +26,29 @@ public:
     using type = ratio<num, den>;
 };
 
+// [ratio.arithmetic]: each names the reduced ratio of the result. What the two sides have in common is taken out
+// first: a product that the result does not need does not overflow.
+template<class R1, class R2> struct __ratio_sum {
+    static constexpr intmax_t __g = std::__ratio_gcd(R1::den, R2::den);
+    using type = typename ratio<R1::num * (R2::den / __g) + R2::num * (R1::den / __g), R1::den * (R2::den / __g)>::type;
+};
+template<class R1, class R2> struct __ratio_product {
+    static constexpr intmax_t __g1 = std::__ratio_gcd(R1::num, R2::den);
+    static constexpr intmax_t __g2 = std::__ratio_gcd(R2::num, R1::den);
+    using type = typename ratio<(R1::num / __g1) * (R2::num / __g2), (R1::den / __g2) * (R2::den / __g1)>::type;
+};
+template<class R1, class R2> struct __ratio_quotient {
+    static_assert(R2::num != 0, "std::ratio_divide: division by zero");
+    using type = typename __ratio_product<R1, ratio<R2::den, R2::num>>::type;
+};
 // https://en.cppreference.com/w/cpp/numeric/ratio/ratio_add
-template<class R1, class R2> struct ratio_add { using type = ratio<R1::num * R2::den + R2::num * R1::den, R1::den * R2::den>; static constexpr intmax_t num = type::num; static constexpr intmax_t den = type::den; };
+template<class R1, class R2> using ratio_add = typename __ratio_sum<R1, R2>::type;
 // https://en.cppreference.com/w/cpp/numeric/ratio/ratio_subtract
-template<class R1, class R2> struct ratio_subtract { using type = ratio<R1::num * R2::den - R2::num * R1::den, R1::den * R2::den>; static constexpr intmax_t num = type::num; static constexpr intmax_t den = type::den; };
+template<class R1, class R2> using ratio_subtract = typename __ratio_sum<R1, ratio<-R2::num, R2::den>>::type;
 // https://en.cppreference.com/w/cpp/numeric/ratio/ratio_multiply
-template<class R1, class R2> struct ratio_multiply { using type = ratio<R1::num * R2::num, R1::den * R2::den>; static constexpr intmax_t num = type::num; static constexpr intmax_t den = type::den; };
+template<class R1, class R2> using ratio_multiply = typename __ratio_product<R1, R2>::type;
 // https://en.cppreference.com/w/cpp/numeric/ratio/ratio_divide
-template<class R1, class R2> struct ratio_divide { using type = ratio<R1::num * R2::den, R1::den * R2::num>; static constexpr intmax_t num = type::num; static constexpr intmax_t den = type::den; };
-
-template<class R1, class R2> using ratio_add_t = typename ratio_add<R1, R2>::type;
-template<class R1, class R2> using ratio_subtract_t = typename ratio_subtract<R1, R2>::type;
-template<class R1, class R2> using ratio_multiply_t = typename ratio_multiply<R1, R2>::type;
-template<class R1, class R2> using ratio_divide_t = typename ratio_divide<R1, R2>::type;
+template<class R1, class R2> using ratio_divide = typename __ratio_quotient<R1, R2>::type;
 
 // https://en.cppreference.com/w/cpp/numeric/ratio/ratio_equal
 template<class R1, class R2> struct ratio_equal : bool_constant<R1::num == R2::num && R1::den == R2::den> {};

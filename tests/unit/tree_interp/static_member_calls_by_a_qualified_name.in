@@ -1,0 +1,51 @@
+// `static constexpr long long g = n::gcd(A::den, B::den);`: the qualified name of the only function
+// that it finds is that function in each instance, read by the type arguments of other templates.
+namespace m { constexpr long long twice(long long a) { return a * 2; } }
+namespace n {
+constexpr long long gcd(long long a, long long b) { return b == 0 ? a : gcd(b, a % b); }
+constexpr int pick(int) { return 1; }
+constexpr int pick(char) { return 2; }
+namespace deep { constexpr long long half(long long a) { return a / 2; } }
+template <long long N, long long D = 1> struct ratio {
+    static constexpr long long num = N / n::gcd(N, D), den = D / n::gcd(N, D);
+    using type = ratio<num, den>;
+};
+template <class A, class B> struct prod {
+    static constexpr long long g1 = n::gcd(A::num, B::den), g2 = n::gcd(B::num, A::den);
+    using type = typename ratio<(A::num / g1) * (B::num / g2), (A::den / g2) * (B::den / g1)>::type;
+};
+template <class A, class B> struct sum {
+    static constexpr long long g = n::gcd(A::den, B::den);
+    using type = typename ratio<A::num * (B::den / g) + B::num * (A::den / g), A::den * (B::den / g)>::type;
+};
+template <class A> struct quad {
+    static constexpr long long v = m::twice(A::num), w = n::deep::half(A::num);
+    using type = ratio<v * 2, w>;
+};
+template <class A, class B> using mul = typename prod<A, B>::type;
+template <class A, class B> using add = typename sum<A, B>::type;
+template <class A, class B> using divide = typename prod<A, ratio<B::den, B::num>>::type;
+template <class T> struct chosen { static constexpr int v = n::pick(T{}); template <int N> struct tag { static constexpr int k = N; }; using type = tag<v>; };
+}  // namespace n
+template <class Scale = n::ratio<1>> struct Q {
+    long long v;
+    constexpr explicit Q(long long k) : v(k) {}
+    template <class S2> constexpr Q(const Q<S2>& o) : v(o.v * n::divide<S2, Scale>::num / n::divide<S2, Scale>::den) {}
+};
+template <class S> constexpr auto twice(const Q<S>& a) { return Q<n::divide<S, n::ratio<1, 2>>>(a.v); }
+template <class A, class B> constexpr auto operator*(const Q<A>& a, const Q<B>& b) { return Q<n::mul<A, B>>(a.v * b.v); }
+int main() {
+    using R = n::add<n::mul<n::ratio<1, 2>, n::ratio<2, 3>>, n::ratio<2, 3>>;
+    if (R::num != 1 || R::den != 1) return 50;
+    using P = n::mul<n::mul<n::ratio<1, 2>, n::ratio<2, 3>>, n::ratio<2, 3>>;
+    if (P::num != 2 || P::den != 9) return 51;
+    auto t = twice(Q<n::ratio<42>>(1));
+    Q<> si = t;
+    if (si.v != 84) return 52;
+    Q<> area = Q<n::ratio<1000>>(3) * Q<n::ratio<1, 10>>(2);
+    if (area.v != 600) return 53;
+    using F = n::quad<n::add<n::ratio<5, 2>, n::ratio<3, 2>>>::type;
+    if (F::num != 8 || F::den != 1) return 54;
+    if (n::chosen<int>::type::k != 1 || n::chosen<char>::type::k != 2) return 55;
+    return 42;
+}

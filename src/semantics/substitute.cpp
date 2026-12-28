@@ -17,6 +17,19 @@ thread_local int g_unevaluated_depth = 0;
 // The name an argument-less call calls, for the walk below that name.
 thread_local const Node* g_argumentless_callee = nullptr;
 
+// Is `d` all that the qualified name `name` finds, `n::gcd`? The arguments of a call add nothing to a
+// qualified name ([basic.lookup.argdep]), so every copy of it calls that function.
+bool is_the_only_function_of_the_name(const Node& name, const Declaration& d) {
+    if (name.children.size() < 2 || d.is_template || d.is_deleted || !d.owning_scope) return false;
+    const Node* const last = name.children.back().get();
+    const Node* const in = name.children[name.children.size() - 2].get();
+    if (!last || last->kind != NodeKind::NameRef || !in || !in->resolved_decl
+        || in->resolved_decl->kind != DeclKind::Namespace
+        || in->resolved_decl->introduced_scope != d.owning_scope) return false;
+    const auto* const found = d.owning_scope->find_direct(last->text);
+    return found && found->size() == 1 && found->front() == &d;
+}
+
 // Find the pack-name referenced inside a `PackExpansion` pattern.
 // Returns the first dependent NameRef whose text is in
 // `pack_mapping`. Most patterns reference a single pack (`args...`,
@@ -840,7 +853,9 @@ NodePtr walk(const Node& subtree,
                 // nothing to a call without arguments, `dv<const T&>()`.
                 if ((subtree.kind == NodeKind::NameRef
                          ? g_unevaluated_depth == 0 || &subtree == g_argumentless_callee
-                         : subtree.kind == NodeKind::QualifiedName && &subtree == g_argumentless_callee)
+                         : subtree.kind == NodeKind::QualifiedName
+                             && (&subtree == g_argumentless_callee
+                                 || (g_unevaluated_depth == 0 && is_the_only_function_of_the_name(subtree, *rd))))
                     && rd->owning_scope
                     && (rd->owning_scope->kind == ScopeKind::Namespace
                         || rd->owning_scope->kind == ScopeKind::Global)) {
