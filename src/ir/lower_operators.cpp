@@ -1925,6 +1925,29 @@ IrNodePtr Lowerer::lower_binary_operands(const Node& n) {
         //             stays a stamped bypass (5) the census counts;
         //   Trivial — the store below IS the assignment
         //             ([class.copy.assign]/12), stamped at the tail.
+        // #2655 — an operand of a class that has X as a VIRTUAL base: the X is
+        // not at the front of the object, so it is named here, and what
+        // follows assigns from an X of the same value category.
+        if (assign_cls && !assign_deferred_refusal && rhs && rhs->type) {
+            TypePtr rt = rhs->type;
+            if (rt->kind == TypeKind::Reference && rt->pointee) rt = rt->pointee;
+            const Class* from = rt->kind == TypeKind::Struct ? rt->class_def : nullptr;
+            const TypePtr x = module_->types.struct_of(assign_cls);
+            if (from && std::find(from->virtual_subobjects.begin(), from->virtual_subobjects.end(),
+                                  assign_cls) != from->virtual_subobjects.end()) {
+                // A reference cast (`static_cast<D&&>(d)`) is the address of its operand.
+                if (rhs->kind == IrKind::UnaryOp && rhs->un_op == UnOp::AddrOf)
+                    rhs = std::move(rhs->children[0]);
+                if (slice_to_base_subobject(rhs, x, *n.children[1], /*materialize_prvalue=*/true)
+                    && assign_rhs == AssignRhsCategory::Rvalue) {
+                    auto xvalue = make_node(IrKind::UnaryOp, n);
+                    xvalue->un_op = UnOp::AddrOf;
+                    xvalue->type = module_->types.reference_to(x, RefKind::RValue);
+                    xvalue->children.push_back(std::move(rhs));
+                    rhs = std::move(xvalue);
+                }
+            }
+        }
         // #1050 r2 (O1) — [over.match.oper]/3 + [over.best.ics]: the
         // class's own `operator=` takes `const X&` / `X&&`, so an RHS of
         // an UNRELATED class reaches it only through a user-defined

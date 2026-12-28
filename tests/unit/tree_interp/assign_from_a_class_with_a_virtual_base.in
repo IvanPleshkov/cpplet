@@ -1,0 +1,70 @@
+// #2655: `b = d;` where `B` is a virtual base of the class of `d` assigns from that subobject. The
+// whole `d` was stored into `b`.
+struct B { int v = 0; };
+struct V1 : virtual B {};
+struct V2 : virtual B {};
+struct VD : V1, V2 { int z = 9; };
+struct S { int v = 0; S& operator=(int) { v = -1; return *this; } };
+struct SV : virtual S {};
+struct U {
+    int v = 0, copies = 0, moves = 0;
+    U() {}
+    U(const U&) = default;
+    U& operator=(const U& o) { v = o.v; ++copies; return *this; }
+    U& operator=(U&& o) { v = o.v; o.v = -5; ++moves; return *this; }
+};
+struct UV : virtual U {};
+VD made(int k) { VD d; d.v = k; return d; }
+UV made_u(int k) { UV d; d.v = k; return d; }
+VD& same(VD& d) { return d; }
+struct Holder { B b; VD d; };
+int main() {
+    VD d; d.v = 4;
+    B b;
+    b = d;
+    if (b.v != 4) return 50;
+    B c = d;
+    if (c.v != 4) return 51;
+    V1 v1;
+    v1 = d;
+    if (v1.v != 4) return 52;
+    SV sv; sv.v = 5;
+    S s;
+    s = sv;
+    if (s.v != 5) return 53;
+    UV uv; uv.v = 6;
+    U u;
+    u = uv;
+    if (u.v != 6 || u.copies != 1 || u.moves != 0) return 54;
+    u = static_cast<UV&&>(uv);
+    if (u.v != 6 || u.copies != 1 || u.moves != 1 || uv.v != -5) return 55;
+    u = made_u(7);
+    if (u.v != 7 || u.moves != 2) return 56;
+    B* pb = &b;
+    d.v = 8;
+    *pb = d;
+    if (b.v != 8) return 57;
+    const VD cd = d;
+    b = B();
+    b = cd;
+    if (b.v != 8) return 58;
+    b = static_cast<VD&&>(d);
+    if (b.v != 8) return 59;
+    b = made(3);
+    if (b.v != 3) return 60;
+    b = VD();
+    if (b.v != 0) return 61;
+    b = same(d);
+    if (b.v != 8) return 62;
+    VD e;
+    e = d;
+    if (e.v != 8 || e.z != 9) return 63;
+    Holder h;
+    h.d.v = 11;
+    h.b = h.d;
+    if (h.b.v != 11) return 64;
+    B& r = h.b;
+    (r = d).v += 1;
+    if (h.b.v != 9 || d.v != 8) return 65;
+    return 42;
+}
