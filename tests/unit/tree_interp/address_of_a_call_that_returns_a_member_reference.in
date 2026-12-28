@@ -1,0 +1,32 @@
+// #2766: `decltype(&dv<T&>())` in an alias template, where `dv` returns
+// `typename arr<T>::type`, a reference: the pointer to it was `arr<T&>::type*`,
+// which no pointer matched, silently.
+#include <type_traits>
+#include <utility>
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+template <class T> struct arr { using type = T&&; };
+template <class T> typename arr<T>::type dv() noexcept;
+template <class T> std::add_lvalue_reference_t<T> dl() noexcept;
+template <class T> using AddrT = decltype(&dv<T&>());
+template <class T> using AddrL = decltype(&dl<T>());
+template <class T> using AddrS = decltype(&std::declval<T&>());
+template <class T> using PlusT = decltype(dv<T&>() + 0);
+template <class T> using NegT = decltype(-dv<T&>());
+template <class T> using IdT = decltype(dv<T&>());
+template <class T, class = void> struct has { static constexpr bool value = false; };
+template <class T> struct has<T, std::void_t<decltype(&dv<T>())>> { static constexpr bool value = true; };
+struct B { int m; };
+int main() {
+    if (!same<IdT<int>, int&>::value) return 50;
+    if (!same<PlusT<int>, int>::value) return 51;
+    if (!same<NegT<int>, int>::value) return 52;
+    if (!same<AddrT<int>, int*>::value) return 53;
+    if (!same<AddrT<const B>, const B*>::value) return 54;
+    if (!same<AddrL<B>, B*>::value) return 55;
+    if (!same<AddrS<int[3]>, int (*)[3]>::value) return 56;
+    if (!same<AddrT<int*>, int**>::value) return 57;
+    if (!has<int&>::value) return 58;
+    if (has<int>::value) return 59;
+    return 42;
+}

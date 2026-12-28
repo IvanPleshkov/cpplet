@@ -1025,6 +1025,14 @@ static NodePtr infer_type_as_spelled(const Node& expr,
                 NodePtr inner_ty = infer_type(*expr.children[0], st, scope, registry);
                 // `&f<int>` before `f` is resolved: which function it names is not known yet.
                 if (inner_ty && is_the_operand_itself(*inner_ty, *expr.children[0])) return nullptr;
+                // `&declval<T&>()`: the reference is behind `add_rvalue_reference<T&>::type` (#2766).
+                if (const Node* t = member ? nullptr : peel_type_alias_chain(inner_ty.get(), st, scope, registry);
+                    t && (t->kind == NodeKind::QualifiedName || t->kind == NodeKind::TemplateId)
+                    && unevaluated_type_spells_reducible_alias(*t)) {
+                    NodePtr reduced = deep_copy(*t);
+                    reduce_inferred_operand_type(reduced, st);
+                    if (reduced && reduced->kind == NodeKind::ReferenceType) inner_ty = std::move(reduced);
+                }
                 // In a `decltype` nothing pins it.
                 const bool built_in_only = type_takes_no_user_operator(inner_ty.get());
                 if (inner_ty && !member && t_unevaluated_operand && !expr.is_builtin_addressof && !built_in_only
