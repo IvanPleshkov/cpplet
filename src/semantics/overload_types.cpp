@@ -307,7 +307,9 @@ private:
         const auto kind = static_cast<int>(n.kind);
         const auto kw = static_cast<int>(n.keyword_id);
         const auto punct = static_cast<int>(n.punct_id);
-        const auto mods = static_cast<unsigned long long>(n.type_modifiers);
+        // (The type stamped on a literal too: `decltype(5)` for a `short` 5 and an `unsigned short` 5.)
+        const auto mods = static_cast<unsigned long long>(n.type_modifiers)
+                          | static_cast<unsigned long long>(n.int_literal_form) << 8;
         const auto ival = static_cast<long long>(n.int_value);
         const auto pin = reinterpret_cast<std::uintptr_t>(n.resolved_decl);
         // [dcl.fct]/13 — `noexcept` and a member function's `volatile`

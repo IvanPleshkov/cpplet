@@ -96,13 +96,30 @@ std::int64_t normalise_to(const target::TargetInfo& ti, std::int64_t v, IntKind 
     return convert_to_int_kind(v, t, ti);
 }
 
+// (Of a kind of 128 bits the values that 64 signed bits hold are carried, any other is unknown.)
 FoldedValue int_of(const target::TargetInfo& ti, std::int64_t v, IntKind t) {
-    if (!int_kind_fits_folder(t, ti)) return {};
+    if (!int_kind_fits_folder(t, ti) && (ity_bits(ti, t) != 128 || (v < 0 && ity_unsigned(ti, t)))) return {};
     FoldedValue r;
     r.kind = FoldedValue::Int;
     r.int_val = normalise_to(ti, v, t);
     r.ity = t;
     return r;
+}
+
+ir::Wide exact_value(const target::TargetInfo& ti, const FoldedValue& v) {
+    return is_u64_pattern(ti, v) ? ir::Wide::from_u64(static_cast<std::uint64_t>(v.int_val)) : ir::Wide::from_i64(v.int_val);
+}
+
+bool is_wide(const target::TargetInfo& ti, IntKind t) { return ity_bits(ti, t) > 64; }
+
+// The value `exact` of a kind of 128 bits.
+FoldedValue wide_of(const target::TargetInfo& ti, ir::Wide exact, IntKind t) {
+    return ir::Wide::from_i64(exact.low_i64()) == exact ? int_of(ti, exact.low_i64(), t) : FoldedValue{};
+}
+
+// An integer converted to `t` ([conv.integral]/3), a kind of 128 bits too.
+FoldedValue converted_to(const target::TargetInfo& ti, const FoldedValue& v, IntKind t) {
+    return is_wide(ti, t) ? wide_of(ti, exact_value(ti, v), t) : int_of(ti, v.int_val, t);
 }
 
 // #2319 (#2300 T5) — the result of a SIGNED operation whose exact value
@@ -117,6 +134,7 @@ FoldedValue signed_exact(const target::TargetInfo& ti, ir::Wide exact,
                          IntKind t) {
     const unsigned bits = ti.int_rep(t).width_bits;
     if (ir::wide_wrap(exact, bits, true) != exact) return {};
+    if (is_wide(ti, t)) return wide_of(ti, exact, t);
     return int_of(ti, exact.low_i64(), t);
 }
 
@@ -328,6 +346,38 @@ FoldedValue compare_category_with_zero(PunctuatorId op,
     }
 }
 
+// `l OP r` in the common type `t` of 128 bits; no shift.
+FoldedValue eval_wide_binary(const target::TargetInfo& ti, PunctuatorId op, const FoldedValue& l, const FoldedValue& r,
+                             IntKind t) {
+    const ir::Wide lw = exact_value(ti, l), rw = exact_value(ti, r);
+    // (`-1` is 2^128 - 1 there.)
+    if (ity_unsigned(ti, t) && (ir::wide_slt(lw, ir::Wide{}) || ir::wide_slt(rw, ir::Wide{}))) return {};
+    const auto truth = [](bool b) { return FoldedValue{FoldedValue::Bool, 0, b}; };
+    switch (op) {
+        case PunctuatorId::Plus:         return wide_of(ti, ir::wide_add(lw, rw), t);
+        case PunctuatorId::Minus:        return wide_of(ti, ir::wide_sub(lw, rw), t);
+        case PunctuatorId::Less:         return truth(ir::wide_slt(lw, rw));
+        case PunctuatorId::LessEqual:    return truth(!ir::wide_slt(rw, lw));
+        case PunctuatorId::Greater:      return truth(ir::wide_slt(rw, lw));
+        case PunctuatorId::GreaterEqual: return truth(!ir::wide_slt(lw, rw));
+        case PunctuatorId::Equal:        return truth(lw == rw);
+        case PunctuatorId::NotEqual:     return truth(lw != rw);
+        default: break;
+    }
+    const std::int64_t li = l.int_val, ri = r.int_val;
+    if (is_u64_pattern(ti, l) || is_u64_pattern(ti, r)) return {};
+    switch (op) {
+        case PunctuatorId::Star:    return wide_of(ti, ir::wide_mul(lw, rw), t);
+        case PunctuatorId::Slash:
+            return ri == 0 ? FoldedValue{} : ri == -1 ? wide_of(ti, ir::wide_neg(lw), t) : int_of(ti, li / ri, t);
+        case PunctuatorId::Percent: return ri == 0 ? FoldedValue{} : int_of(ti, ri == -1 ? 0 : li % ri, t);
+        case PunctuatorId::Amp:     return int_of(ti, li & ri, t);
+        case PunctuatorId::Pipe:    return int_of(ti, li | ri, t);
+        case PunctuatorId::Caret:   return int_of(ti, li ^ ri, t);
+        default: return {};
+    }
+}
+
 FoldedValue eval_binary(const target::TargetInfo& ti, const Node& expr, const FoldedValue& l,
                           const FoldedValue& r) {
     // #1683 — `c OP 0` / `0 OP c` for a category value `c`. The other
@@ -376,6 +426,10 @@ FoldedValue eval_binary(const target::TargetInfo& ti, const Node& expr, const Fo
             if (bad_count) return {};
             const unsigned n = static_cast<unsigned>(r.int_val);
             const std::uint64_t lu = static_cast<std::uint64_t>(l.int_val);
+            if (is_wide(ti, t))
+                return expr.punct_id == PunctuatorId::LeftShift
+                    ? wide_of(ti, ir::wide_shl(ir::Wide::from_i64(l.int_val), n), t)
+                    : int_of(ti, l.int_val >> std::min(n, 63u), t);
             if (expr.punct_id == PunctuatorId::LeftShift) {
                 return int_of(ti, static_cast<std::int64_t>(lu << n), t);
             }
@@ -389,6 +443,7 @@ FoldedValue eval_binary(const target::TargetInfo& ti, const Node& expr, const Fo
         // (exact for an unsigned type; for a signed one a well-formed
         // constant expression never overflows).
         const IntKind t = common_type(ti, l.ity, r.ity);
+        if (is_wide(ti, t)) return eval_wide_binary(ti, expr.punct_id, l, r, t);
         const std::int64_t li = normalise_to(ti, l.int_val, t);
         const std::int64_t ri = normalise_to(ti, r.int_val, t);
         const std::uint64_t lu = static_cast<std::uint64_t>(li);
@@ -477,6 +532,7 @@ FoldedValue eval_unary(const target::TargetInfo& ti, const Node& expr, const Fol
                 if (ti.is_signed(o.ity))
                     return signed_exact(
                         ti, ir::wide_neg(ir::Wide::from_i64(o.int_val)), o.ity);
+                if (is_wide(ti, o.ity)) return wide_of(ti, ir::wide_neg(ir::Wide::from_i64(o.int_val)), o.ity);
                 return int_of(ti, static_cast<std::int64_t>(0 - u), o.ity);
             case PunctuatorId::Tilde:
                 return int_of(ti, static_cast<std::int64_t>(~u), o.ity);
@@ -1035,7 +1091,9 @@ FoldedValue cast_to_builtin(const target::TargetInfo& ti, const Node* t, const F
     }
     // An integer kind (the ONE mapping); float/double/void/auto are not
     // an NTTP value.
-    if (!int_kind_of(*t)) return {};
+    const std::optional<IntKind> to = int_kind_of(*t);
+    if (!to) return {};
+    if (is_wide(ti, *to) && v.kind == FoldedValue::Int) return converted_to(ti, v, *to);
     return int_of(ti, narrow_to_builtin(ti, raw, *t), promoted_ity(ti, *t));
 }
 
@@ -1956,6 +2014,8 @@ FoldedValue read_integral_constant_anew(const Node& type, const Node& init,
         if (v.kind == FoldedValue::Int) return {FoldedValue::Bool, 0, v.int_val != 0};
         return float_operand_as_integral(*ctx.ti, &type, *value, depth + 1);
     }
+    if (v.kind == FoldedValue::Int && is_wide(*ctx.ti, promoted_ity(*ctx.ti, type)))
+        return converted_to(*ctx.ti, v, promoted_ity(*ctx.ti, type));
     if (v.kind == FoldedValue::Int)
         return int_of(*ctx.ti, narrow_to_builtin(*ctx.ti, v.int_val, type),
                       promoted_ity(*ctx.ti, type));
@@ -3694,7 +3754,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 const FoldedValue o =
                     eval(*expr.children[taken ? 2 : 1], depth + 1, ctx);
                 if (o.kind == FoldedValue::Int) {
-                    return int_of(ti, v.int_val, common_type(ti, v.ity, o.ity));
+                    return converted_to(ti, v, common_type(ti, v.ity, o.ity));
                 }
             }
             return v;
@@ -4506,6 +4566,12 @@ bool stamp_literal_as_type(Node& lit, const Node& type, const target::TargetInfo
     // [temp.arg.nontype]/2: the argument has the PARAMETER's type — its
     // own, not the promoted one (T2 review N2: `template <short N>` makes
     // `auto x = N;` a `short`).
+    if (*k == IntKind::Int128 || *k == IntKind::UInt128) {
+        // The literal carries 64 bits, and the signed ones are extended.
+        const std::optional<IntKind> own = integer_literal_kind_of(lit, ti);
+        if (!own || (lit.int_value < 0 && (*k == IntKind::UInt128 || !ti.is_signed(*own)))) return false;
+        return stamp_int_literal_kind(lit, *k);
+    }
     if (!int_kind_fits_folder(*k, ti)) return false;
     lit.int_value = narrow_to_builtin(ti, lit.int_value, *t);
     return stamp_int_literal_kind(lit, *k);
@@ -4534,6 +4600,7 @@ NodePtr fold_nttp_argument_as_type(const Node& arg, const Node& type,
         case IntKind::Int: case IntKind::UInt:
         case IntKind::Long: case IntKind::ULong:
         case IntKind::LongLong: case IntKind::ULongLong:
+        case IntKind::Int128: case IntKind::UInt128:
         case IntKind::Bool:
             break;
         default:

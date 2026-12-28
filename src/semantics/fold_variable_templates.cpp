@@ -1915,7 +1915,8 @@ void append_pick_fingerprint(const Node& n, std::string& out) {
         std::uint64_t text_size;
         std::int32_t kind, keyword, punct, modifiers;
     } const values{reinterpret_cast<std::uintptr_t>(n.resolved_decl), n.int_value, n.text.size(), static_cast<int>(n.kind),
-                   static_cast<int>(n.keyword_id), static_cast<int>(n.punct_id), static_cast<int>(n.type_modifiers)};
+                   static_cast<int>(n.keyword_id), static_cast<int>(n.punct_id),
+                   static_cast<int>(n.type_modifiers) | static_cast<int>(n.int_literal_form) << 8};   // (`short(5)`, `(unsigned short)5`)
     static_assert(sizeof(Values) == 40, "no padding, which would differ in equal keys");
     out.append(reinterpret_cast<const char*>(&values), sizeof values);
     out.append(n.text.data(), n.text.size());
@@ -8335,6 +8336,7 @@ void append_slot_fingerprint(const Node& n, std::string& out) {
     out += std::to_string(static_cast<int>(n.punct_id));
     out += ':';
     out += std::to_string(static_cast<int>(n.type_modifiers));
+    if (n.int_literal_form) out += '#' + std::to_string(static_cast<int>(n.int_literal_form));
     out += ':';
     out += std::to_string(reinterpret_cast<std::uintptr_t>(n.resolved_decl));
     if (n.kind == NodeKind::FloatLit || n.kind == NodeKind::TokenFloatLit) {
