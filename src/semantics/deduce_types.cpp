@@ -404,10 +404,11 @@ const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
         }
         if (t->kind == NodeKind::NameRef) {
             if (scope_pred::is_class_or_enum(t->resolved_decl)) return t;
-            // The parameter `C` of `begin(C& c)` is no `using C = char;` that `scope` finds.
-            if (t->is_dependent) return t;
             const Declaration* d = lookup_single_decl(t->text, st, scope, t);
             if (!d || !d->ast_node) return t;
+            // The parameter `C` of `begin(C& c)` is no `using C = char;` that `scope` finds.
+            if (t->is_dependent && !t->resolved_decl && d->owning_scope
+                && d->owning_scope->kind != ScopeKind::Class) return t;
             const Node& decl = *d->ast_node;
             const Node* target = nullptr;
             if (decl.kind == NodeKind::UsingAliasDecl

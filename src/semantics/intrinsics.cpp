@@ -1,3 +1,4 @@
+#include "semantics/requirement_parameters.h"
 #include "semantics/intrinsics.h"
 
 #include "semantics/ast_helpers.h"
@@ -7650,6 +7651,7 @@ void walk(Node& node, SymbolTable& st,
     // the source spells them. Only scope-introducing nodes (FuncDef,
     // Block, ClassDecl, NamespaceDecl, …) have one bound; every other
     // node forwards its parent's (#403).
+    const RequirementParameters requirement(node);
     Scope* here_scope = enclosing_scope;
     if (Scope* own = st.scope_for(&node)) here_scope = own;
     // Update the enclosing-function cursor when entering a FuncDef.

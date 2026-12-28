@@ -1,4 +1,5 @@
 #include "semantics/value_category.h"
+#include "semantics/requirement_parameters.h"
 #include "semantics/resolver.h"
 
 #include "parser/ast.h"
@@ -2434,6 +2435,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                NodeKind parent_kind, std::size_t index_in_parent,
                const Node* parent_node = nullptr,
                bool declaration_head = false) {
+    const semantics::RequirementParameters requirement(node);
     Scope* here = current;
     if (Scope* s = st.scope_for(&node)) here = s;
     if (NodePtr type = decltype_of_this(node, here)) node = std::move(*type);

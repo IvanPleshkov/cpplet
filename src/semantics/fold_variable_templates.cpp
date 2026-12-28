@@ -1,4 +1,5 @@
 #include "semantics/fold_variable_templates.h"
+#include "semantics/requirement_parameters.h"
 
 #include "semantics/ast_helpers.h"
 #include "semantics/builtin_kinds.h"
@@ -8659,6 +8660,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
     // decltype observes the declared type/category, not an initializer
     // substituted for the named object (#2357).
     if (n.kind == NodeKind::DecltypeExpr) return;
+    const RequirementParameters requirement(n);
     struct ArgDepthScope {
         const TargetMaps& m;
         int saved;

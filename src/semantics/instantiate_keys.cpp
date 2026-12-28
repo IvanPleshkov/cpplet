@@ -3,6 +3,7 @@
 // The other files of the subject: docs/maps/resolve.md.
 
 #include "semantics/instantiate_internal.h"
+#include "semantics/requirement_parameters.h"
 
 // #1496 family 2 — "is this argument, bound to a TYPE parameter, the
 // injected-class-name of a class template seen from inside that
@@ -650,6 +651,7 @@ void reduce_template_args_of(Node& n, SymbolTable& st) {
 
 void reduce_typename_member_aliases_in_template_args(Node& n,
                                                      SymbolTable& st) {
+    const semantics::RequirementParameters requirement(n);
     for (auto& c : n.children) {
         if (!c) continue;
         reduce_typename_member_aliases_in_template_args(*c, st);

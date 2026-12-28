@@ -1,3 +1,4 @@
+#include "semantics/requirement_parameters.h"
 #include "semantics/specialize.h"
 #include "semantics/fold_variable_templates.h"
 
@@ -4708,7 +4709,8 @@ SpecMatch select_specialization(SymbolTable& st,
     if (specs.empty()) return none;
     // `tr<decltype(r.begin())>` where the type of `r` is still a parameter: `T*` may take it, or `T`.
     if (std::any_of(requested_args.begin(), requested_args.end(), [&](const Node* a) {
-            return a && a->kind == NodeKind::DecltypeExpr && has_untyped_decltype(*a, st, &st.root()); })) {
+            return a && a->kind == NodeKind::DecltypeExpr && semantics::RequirementParameters::named_in(*a)
+                && has_untyped_decltype(*a, st, &st.root()); })) {
         none.undecided = true;
         return none;
     }
