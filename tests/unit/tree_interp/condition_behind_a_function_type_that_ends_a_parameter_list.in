@@ -1,0 +1,26 @@
+// `int f(void (*)() noexcept(B))`: a condition behind the parameters of a function type
+// that ends a parameter list ([except.spec]/1, [dcl.fct]/1).
+constexpr bool yes = true;
+int calls = 0;
+void q() noexcept { ++calls; }
+void r() { calls += 10; }
+int one(int) noexcept { return 1; }
+
+int last(void (*)() noexcept(yes)) { return 1; }
+int named(void (*p)() noexcept(yes)) { p(); return 2; }
+int middle(void (*)() noexcept(yes), int k) { return k; }
+int with_default(void (*p)() noexcept(yes) = q) { p(); return 3; }
+int plain(void (*p)() noexcept(false)) { p(); return 4; }
+int reference(int (&p)(int) noexcept(yes)) { return p(0); }
+int bare(void (*)() noexcept) { return 5; }
+int bare_named(void (*p)() noexcept) { p(); return 6; }
+int sized(void (*p)() noexcept(sizeof(int) == 4)) { p(); return 7; }
+
+int main() {
+    if (last(q) != 1 || named(q) != 2 || middle(q, 9) != 9 || calls != 1) return 50;
+    if (with_default() != 3 || calls != 2) return 51;
+    if (plain(r) != 4 || calls != 12) return 52;
+    if (reference(one) != 1) return 53;
+    if (bare(q) != 5 || bare_named(q) != 6 || sized(q) != 7 || calls != 14) return 54;
+    return 42;
+}

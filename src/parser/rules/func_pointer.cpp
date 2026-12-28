@@ -333,6 +333,29 @@ bool params_group_collapsed(const Node& pg) {
     return live <= 1;
 }
 
+// `R (*)(P) noexcept`, `… noexcept(B)`: the exception specification of the function type that
+// begins at `i`, behind its two groups. As the last thing of a parameter list it has nothing
+// behind it, where `absorb_exception_spec` reports the end.
+void absorb_specification_of(Node& fn_type, const Node& p, std::size_t i, std::size_t& consumed) {
+    constexpr std::size_t kEnd = static_cast<std::size_t>(-1);
+    const std::size_t at = index_alive_offset(p, i, 3);
+    if (at == kEnd) return;
+    const Node* const first = p.children[at].get();
+    const std::size_t second = index_alive_offset(p, at, 1);
+    if (is_kw(first, KeywordId::Noexcept) && second == kEnd) {
+        fn_type.is_noexcept = true;
+        consumed = at + 1 - i;
+        return;
+    }
+    bool is_noexcept = false;
+    NodePtr condition;
+    const std::size_t after = absorb_exception_spec(p, at, &is_noexcept, &condition);
+    if (after == at || (after == kEnd && !condition && !is_noexcept)) return;
+    fn_type.is_noexcept = is_noexcept;
+    attach_exception_condition(fn_type, std::move(condition));
+    consumed = (after != kEnd ? after : (second == kEnd ? at : second) + 1) - i;
+}
+
 class FuncPointerTypeRule : public Rule {
 public:
     explicit FuncPointerTypeRule(bool composer) : composer_(composer) {}
@@ -392,20 +415,7 @@ public:
         // FunctionType so [conv.fctptr] noexcept ranks can fire in
         // overload picking; the tree-interp IR continues to ignore
         // the bit at call sites — only the type identity is used.
-        std::size_t after_params = index_alive_offset(p, i, 3);
-        if (after_params != static_cast<std::size_t>(-1)) {
-            bool spec_noexcept = false;
-            NodePtr exception_condition;
-            std::size_t after_spec = absorb_exception_spec(p, after_params,
-                                                            &spec_noexcept,
-                                                            &exception_condition);
-            if (after_spec != static_cast<std::size_t>(-1)
-                && after_spec > after_params) {
-                fn_type->is_noexcept = spec_noexcept;
-                attach_exception_condition(*fn_type, std::move(exception_condition));
-                consumed = after_spec - i;
-            }
-        }
+        absorb_specification_of(*fn_type, p, i, consumed);
         if (is_ref) {
             auto ref = fresh(NodeKind::ReferenceType, *fn_type, *fn_type);
             // `&` vs `&&` lives only in `punct_id` — an unstamped
@@ -2029,33 +2039,8 @@ public:
         // Optional trailing exception spec — `int (*fp)(int) noexcept`
         // inside a parameter list. Stamped onto the FunctionType per
         // [dcl.fct]/13 so the overload picker can rank fn-ptr arg
-        // conversions ([conv.fctptr]). Special-case bare `noexcept`
-        // at parent end: `absorb_exception_spec` bails when there's
-        // no token after, so we recognise the token ourselves.
-        std::size_t after_params = index_alive_offset(p, i, 3);
-        if (after_params != static_cast<std::size_t>(-1)) {
-            const Node* tok = p.children[after_params].get();
-            if (tok && tok->kind == NodeKind::TokenKw
-                && tok->keyword_id == KeywordId::Noexcept) {
-                std::size_t past = index_alive_offset(p, after_params, 1);
-                if (past == static_cast<std::size_t>(-1)) {
-                    // Bare `noexcept` at end of parent ParenGroup.
-                    fn_type->is_noexcept = true;
-                    consumed = after_params + 1 - i;
-                } else {
-                    bool spec_noexcept = false;
-                    NodePtr exception_condition;
-                    std::size_t after_spec = absorb_exception_spec(
-                        p, after_params, &spec_noexcept, &exception_condition);
-                    if (after_spec != static_cast<std::size_t>(-1)
-                        && after_spec > after_params) {
-                        fn_type->is_noexcept = spec_noexcept;
-                        attach_exception_condition(*fn_type, std::move(exception_condition));
-                        consumed = after_spec - i;
-                    }
-                }
-            }
-        }
+        // conversions ([conv.fctptr]).
+        absorb_specification_of(*fn_type, p, i, consumed);
         NodePtr ptr;
         if (decl_op == PunctuatorId::Amp) {
             ptr = fresh(NodeKind::ReferenceType, *fn_type, *fn_type);
