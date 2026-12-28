@@ -122,6 +122,7 @@ private:
     void note_template(std::string_view name, std::size_t where) {
         templates_.insert(name);
         std::size_t o = open_[where];
+        template_scopes_[name].push_back(o);
         if (o != kNone && !is_namespace_brace(o)) member_templates_.insert(name);
         while (o != kNone && is_namespace_brace(o) && !is_named_namespace(o)) o = open_[o];
         if (o == kNone) file_templates_.insert(name);
@@ -766,6 +767,78 @@ private:
         });
     }
 
+    // `game::count < 8 && y > (2)` beside `std::count`: is the name at `i`, behind a `::`, a variable or an
+    // enumerator of the scope in front of it, and no scope of that name declares a template so called?
+    // What a namespace or a class declares itself hides what its using-directives and its bases bring.
+    bool names_variable_of_its_scope(std::size_t i) const {
+        const std::string_view name = at(i)->text;
+        const auto it = others_.find(name);
+        if (it == others_.end() || !is_punct(before(i), PunctuatorId::ScopeResolution)) return false;
+        const auto variable = [&](const Declared& d) {
+            return d.at < i && (declares_in_list(d.at)
+                                || (surely_declares(d.at) && !is_punct(at(d.at + 1), PunctuatorId::LeftParen)));
+        };
+        const Node* scope = before(i, 2);
+        if (!is_id(scope)) {   // `::count`
+            return !is_punct(scope, PunctuatorId::Greater) && !is_punct(scope, PunctuatorId::RightShift)
+                && !is_punct(scope, PunctuatorId::RightParen) && !file_templates_.count(name)
+                && std::any_of(it->second.begin(), it->second.end(), [&](const Declared& d) {
+                       return open_[d.at] == kNone && variable(d);
+                   });
+        }
+        std::vector<std::string_view> scopes{scope->text};
+        if (const auto named = others_.find(scope->text); named != others_.end())
+            for (const Declared& d : named->second) {
+                if (i < d.from || d.to < i) continue;
+                if (is_kw(before(d.at), KeywordId::Namespace)) {   // `namespace g = game;`
+                    std::size_t k = d.at + 1;
+                    while (k < n_ && !is_punct(at(k), PunctuatorId::Semicolon)) ++k;
+                    if (is_id(before(k))) scopes.push_back(before(k)->text);
+                } else if (template_parameters_.count(d.at) || names_a_type(d.at)) {
+                    return false;                                  // of whatever that type is
+                }
+            }
+        const auto in_scope = [&](std::size_t o) {
+            for (; o != kNone; o = open_[o]) {
+                if (std::find(scopes.begin(), scopes.end(), name_of_scope(o)) != scopes.end()) return true;
+                if (!is_namespace_brace(o) || is_named_namespace(o)) return false;
+            }
+            return false;
+        };
+        if (const auto known = template_scopes_.find(name); known != template_scopes_.end()
+            && std::any_of(known->second.begin(), known->second.end(), in_scope)) return false;
+        return std::any_of(it->second.begin(), it->second.end(), [&](const Declared& d) {
+            const std::size_t o = open_[d.at];
+            if (o == kNone) return false;
+            const std::size_t key = class_key_of(o);
+            const bool listed = key != kNone && (is_kw(at(key), KeywordId::Enum) || is_kw(before(key), KeywordId::Enum));
+            if (listed) return d.at < i && (in_scope(o) || (declared_inside_brackets(d.at, open_[o]) && in_scope(open_[o])));
+            return variable(d) && in_scope(o);
+        });
+    }
+
+    // `using S = …;`, `typedef … S;`: is the name declared at `d` another one of some type?
+    bool names_a_type(std::size_t d) const {
+        if (is_kw(before(d), KeywordId::Using)) return true;
+        for (std::size_t k = d; k-- > 0;) {
+            const Node* n = at(k);
+            if (is_kw(n, KeywordId::Typedef)) return true;
+            if (is_punct(n, PunctuatorId::Semicolon) || is_open_bracket(k)) return false;
+            if (match_[k] != kNone) k = match_[k];
+        }
+        return false;
+    }
+
+    // The last name of the namespace, the class or the enumeration whose braces open at `o`; empty for none.
+    std::string_view name_of_scope(std::size_t o) const {
+        const std::size_t key = class_key_of(o);
+        if (key == kNone)
+            return is_namespace_brace(o) && is_id(before(o)) ? before(o)->text : std::string_view{};
+        std::size_t k = after_attributes(key + 1);
+        while (is_id(at(k)) && is_punct(at(k + 1), PunctuatorId::ScopeResolution)) k += 2;
+        return is_id(at(k)) ? at(k)->text : std::string_view{};
+    }
+
     // Does a using-declaration in the block at `o` bring the name at `i`
     // back, `{ using ::f; f<int>(1); }`? It may name the template.
     bool names_again(std::size_t o, std::size_t i) const {
@@ -1047,6 +1120,7 @@ private:
                 && !is_punct(left, PunctuatorId::ScopeResolution)
                 && (hidden_by_local(i - 1) || names_variable_of_the_file(i - 1)))
                 return Role::Operator;
+            if (tmpl && other && names_variable_of_its_scope(i - 1)) return Role::Operator;
             return Role::Unknown;
         }
         if (head->kind != NodeKind::TokenPunct) return Role::Unknown;
@@ -1183,6 +1257,8 @@ private:
     std::unordered_set<std::size_t> declared_by_template_, template_parameters_;
     // The brackets where the templates of a name are declared, those of the file left out.
     std::unordered_map<std::string_view, std::vector<std::size_t>> nested_templates_;
+    // The brackets, or `kNone`, around every declaration that may be a template's: too many is the safe side.
+    std::unordered_map<std::string_view, std::vector<std::size_t>> template_scopes_;
     std::unordered_set<std::string_view> namespaces_, classes_;   // see `note_scope_name`
     std::unordered_set<std::string_view> used_namespaces_;   // see `note_using`
     std::unordered_map<std::string_view, std::vector<Declared>> others_;

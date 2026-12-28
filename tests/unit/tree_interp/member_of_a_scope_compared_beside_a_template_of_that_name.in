@@ -1,0 +1,41 @@
+// [basic.lookup.qual]: the name behind `::` is looked up in that scope alone, so `game::count < 8 && 9 > (2)` are two
+// comparisons, though `std::count` is a template. It was a call `game::count<8 && 9>(2)`: refused, or false.
+#include <algorithm>
+namespace game {
+int count = 6;
+extern const bool ok;
+enum Level { min = 1, max = 5 };
+struct S { static int find; static bool flag; static bool f(int x) { return S::find < x && 9 > (2); } };
+enum class Kind { min, max = 3 };
+inline namespace v1 { constexpr int fill = 2, copy = 3; }
+}
+int game::S::find = 4;
+const bool game::ok = game::count < 8 && game::count > (2);
+bool game::S::flag = game::S::find < 8 && 9 > (2);
+int search = 3;
+namespace a::detail { int merge = 7; }
+namespace g = a::detail;
+// A template of the scope stays one.
+namespace tools {
+template <int N> bool count(int x) { return N > x; }
+template <class T, class U> T max(U x) { return T(x) + 1; }
+struct W { template <int N> static int find(int x) { return N + x; } };
+}
+namespace other { int count = 1; }
+template <class S> int through_parameter() { return S::template find<3>(4); }
+int main() {
+    int y = 9;
+    if (!game::ok || !game::S::flag) return 50;
+    if (!(game::count < 8 && y > (2))) return 51;
+    if (!(game::max < 8 && y > (2)) || !(game::min < 8 && y > (2))) return 52;
+    if (!(game::Level::max < 8 && y > (2))) return 53;
+    if (!game::S::f(5) || game::S::f(4)) return 54;
+    if (!(game::Kind::min < game::Kind::max && y > (2))) return 55;
+    if (!(game::copy < 8 && y > (2)) || !(game::v1::fill < 8 && y > (2))) return 56;
+    if (!(::search < 8 && y > (2))) return 57;
+    if (!(a::detail::merge < 8 && y > (2)) || !(g::merge < 8 && y > (2))) return 58;
+    if (!tools::count<8>(2) || tools::count<8 && 9>(2)) return 59;
+    if (tools::max<int>(2) != 3 || tools::W::find<8>(2) != 10 || through_parameter<tools::W>() != 7) return 60;
+    if (std::max<int>(2, 3) != 3) return 61;
+    return other::count < 8 && y > (2) ? 42 : 62;
+}
