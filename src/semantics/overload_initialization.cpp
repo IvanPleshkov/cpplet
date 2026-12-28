@@ -1996,6 +1996,11 @@ ListConversion list_conversion(const Node& list, const Node& target,
         const Declaration* const from = class_of(*a, scope);
         const Declaration* const made = class_of(*p, ps);
         const bool reference = declared && declared->kind == NodeKind::ReferenceType;
+        if (from && made && from != made && result.rank != kRankIncompat && !result.error
+            && base_conversion_refused(from, made, st, scope) && (reference || !constructor_may_take_derived(*made, *from, st))) {
+            result.error = "a braced value converts to a base class that is inaccessible here or ambiguous";
+            return result;
+        }
         // The copy of an object is made by a constructor, which may be deleted ([dcl.init.general]/16.6.2);
         // a prvalue of the class is the object itself.
         if (from && made && !reference && result.rank != kRankIncompat && !made->is_template

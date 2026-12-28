@@ -1,0 +1,62 @@
+// An object of a derived class is one of its base where the base is accessible and a single one ([dcl.init.ref]/5).
+// A requirement and the traits read it for `f(d)`, but not for `b = d`, `B{d}` and a constructor that takes the base.
+// In the class itself the conversion is valid; `B(d)` was refused there for an aggregate `B`.
+#include <type_traits>
+
+struct B { int k = 7; };
+struct C { int k = 1; C() {} C(const C& c) : k(c.k) {} C& operator=(const C&) = default; };
+struct Takes { Takes() {} Takes(const B&) {} Takes& operator=(const B&) { return *this; } };
+struct D : private B, private C {
+    static int in(); static int in_c();
+    template <class T> static constexpr bool in_template = requires (B b, T d) { b = d; };
+    template <class T> friend struct Friend;
+};
+struct Public : B {};
+struct Left : B {}; struct Right : B {}; struct Twice : Left, Right {};
+struct V1 : virtual B {}; struct V2 : virtual B {}; struct Once : V1, V2 {};
+
+int D::in() {
+    return requires (B b, D d) { b = d; } + 2 * requires (D d) { B(d); } + 4 * requires (D d) { static_cast<const B&>(d); }
+         + 8 * requires (D d) { static_cast<B>(d); } + 16 * requires (D d) { (B)d; } + 32 * requires (D d) { B{d}; }
+         + 64 * requires (D d) { new B(d); };
+}
+int D::in_c() {
+    return requires (C c, D d) { c = d; } + 2 * requires (D d) { C(d); } + 4 * requires (D d) { static_cast<const C&>(d); }
+         + 8 * requires (D d) { static_cast<C>(d); } + 32 * requires (D d) { C{d}; } + 64 * requires (D d) { new C(d); };
+}
+template <class To, class T> int from_outside() {
+    return requires (To b, T d) { b = d; } + 2 * requires (T d) { To(d); } + 4 * requires (T d) { static_cast<const To&>(d); }
+         + 8 * requires (T d) { static_cast<To>(d); } + 32 * requires (T d) { To{d}; } + 64 * requires (T d) { new To(d); };
+}
+template <class T> struct Friend { static constexpr bool value = requires (B b, T d) { b = d; }; };
+
+template <class To, class T> constexpr int traits =
+    std::is_assignable_v<To&, T> + 2 * std::is_assignable_v<To&, T&> + 4 * std::is_constructible_v<To, T>
+    + 8 * std::is_constructible_v<To, const T&> + 16 * std::is_convertible_v<T, To> + 32 * std::is_nothrow_assignable_v<To&, T>;
+
+// Something else than the base takes the object.
+struct Any {
+    int k = 0;
+    Any() {} Any(const Any&) = default; Any& operator=(const Any&) = default;
+    template <class T> Any(const T&) : k(5) {}
+    template <class T> Any& operator=(const T&) { k = 6; return *this; }
+};
+struct OfAny : private Any {};
+struct X { int x = 4; };
+struct TakesX { TakesX() {} TakesX(const X&) {} };
+struct OfTakesX : private TakesX { operator X() const { return {}; } };
+
+int main() {
+    if (D::in() != 127 || D::in_c() != 111) return 50;
+    if (!D::in_template<D> || !Friend<D>::value) return 51;
+    if (from_outside<B, D>() != 0 || from_outside<C, D>() != 0 || from_outside<B, Twice>() != 0) return 52;
+    if (from_outside<B, Public>() != 111 || from_outside<B, Once>() != 111 || from_outside<B, B>() != 111) return 53;
+    static_assert(traits<B, D> == 0 && traits<C, D> == 0 && traits<B, Twice> == 0);
+    static_assert(traits<B, Public> == 63 && traits<B, Once> == 63);
+    static_assert(traits<Takes, D> == 0 && traits<Takes, Twice> == 0 && traits<Takes, Public> == 31);
+    static_assert((traits<Any, OfAny> & 15) == 15);
+    static_assert(!std::is_constructible_v<TakesX, OfTakesX> && std::is_constructible_v<TakesX, X>);
+    Any a; OfAny o; a = o;
+    if (a.k != 6 || Any(o).k != 5) return 54;
+    return 42;
+}

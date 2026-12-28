@@ -1173,13 +1173,15 @@ bool probe_construct(const Node& target_type,
             ? probe_resolve_class_decl(*src_named, st, scope)
             : nullptr;
         // A copy-initialisation from a DERIVED class (the by-value
-        // slice, [dcl.init]/17.6.2) runs the same pick: the caller has
-        // already proved the base accessible and unambiguous.
+        // slice, [dcl.init]/17.6.2) runs the same pick, where the base is
+        // accessible at this place and unambiguous.
         const bool same_class = src_cls == cls_decl
             && (!cls_decl->is_template || (src_named && types_equal_with_identity(*src_named, *t, st.target_info())));
         if (same_class
             || (src_cls && src_cls != cls_decl
-                && converts_to_base(src_cls, cls_decl, st))) {
+                && (converts_to_base(src_cls, cls_decl, st)
+                    || (concrete_base_relation(src_cls, cls_decl, st) != BaseRelation::None
+                        && !base_conversion_refused(src_cls, cls_decl, st, scope ? scope : &st.root()))))) {
             // Same-class ctor set, ranked with deletion in view. An
             // outright-winning `= delete`d copy/move ctor makes the
             // type non-constructible from its own type.
@@ -1721,6 +1723,15 @@ bool probe_construct(const Node& target_type,
         return true;
     }
 
+    // An argument is an object of a derived class, whose base the parameter takes is ambiguous or not
+    // accessible: the constructor is viable, and its call ill-formed ([over.best.ics.general]/2).
+    const auto takes_a_barred_base = [&](const Declaration& ctor) {
+        const Scope* const at = scope ? scope : &st.root();
+        for (std::size_t i = 0; i < std::min(arg_types.size(), ctor_param_count(ctor)); ++i)
+            if (const Node* const p = ctor_param_type_at(ctor, i);
+                p && arg_types[i] && converts_to_a_barred_base(*arg_types[i], at, *p, ctor.owning_scope, st, at)) return true;
+        return false;
+    };
     if (std::any_of(ctors->begin(), ctors->end(), [](const Declaration* d) {
             return d && d->is_template && d->template_decl_node;
         })) {
@@ -1778,6 +1789,7 @@ bool probe_construct(const Node& target_type,
         if (!winner || winner->is_deleted
             || winner->access == Declaration::Access::Private
             || winner->access == Declaration::Access::Protected
+            || (!pick.template_decl && takes_a_barred_base(*winner))
             || inherited_constructor_deleted(*winner, *cls_decl, st, undecided)) return false;
         if (require_trivial && !ctor_looks_trivial(*winner)) return false;
         if (!require_nothrow) return true;
@@ -1793,6 +1805,10 @@ bool probe_construct(const Node& target_type,
     }
 
     ProbeCandidates cands;
+    // The implicit copy constructor for an object of a derived class is no declaration here.
+    if (const Scope* const at = scope ? scope : &st.root();
+        arg_types.size() == 1 && arg_types[0] && converts_to_a_barred_base(*arg_types[0], at, *t, at, st, at))
+        cands.add(kRankConversion, /*deleted=*/true, false, false);
     // Refused below only because the rank asks no user-defined conversion,
     // or because an argument falls to a `...`.
     std::vector<const Declaration*> converting;
@@ -1930,7 +1946,7 @@ bool probe_construct(const Node& target_type,
                                                       &ctor_undecided))) {
                     ok = false;
                 }
-                const bool deleted = ctor->is_deleted || probe_inaccessible(*ctor)
+                const bool deleted = ctor->is_deleted || probe_inaccessible(*ctor) || takes_a_barred_base(*ctor)
                     || inherited_constructor_deleted(*ctor, *cls_decl, st, &ctor_undecided);
                 cands.add(score, deleted, ok, ctor_undecided, /*is_template=*/false, ctor);
             }
@@ -2268,7 +2284,7 @@ bool probe_assign(const Node& target_type,
     // Add the implicit copy / move assignment candidates, given the
     // score of binding each one's parameter (-1: does not bind).
     auto add_implicit = [&](ProbeCandidates& cands, int copy_score,
-                            int move_score, bool converted_ok = true, bool waits = false) {
+                            int move_score, bool converted_ok = true, bool waits = false, bool barred = false) {
         if (user_copy_assign || !implicit_viable) return;
         if (copy_score < 0 && move_score < 0) return;
         const auto& f = assign_facts();
@@ -2276,6 +2292,7 @@ bool probe_assign(const Node& target_type,
         // throwing exactly when a subobject's is ([except.spec]/7).
         auto add_one = [&](int score, bool deleted, bool move) {
             bool u = waits;
+            deleted = deleted || barred;
             const bool ok = deleted || (converted_ok && (!require_nothrow || implicit_copy_nothrow(cls_decl, true, move, st, &u))
                                         && (!require_trivial || (move ? f.move_trivial : f.copy_trivial)));
             cands.add(score, deleted, ok, u);
@@ -2513,6 +2530,11 @@ bool probe_assign(const Node& target_type,
     const bool derived_source =
         conversion_rank(*u, *t, st, scope, scope, /*allow_udc=*/false,
                         refbind::Category::Unknown) != kRankIncompat;
+    // ... to a base that may be ambiguous or not accessible: the operator is viable, and its call ill-formed.
+    const auto from_barred_base = [&](const Node& param, const Scope* written) {
+        const Scope* const at = scope ? scope : &st.root();
+        return converts_to_a_barred_base(*u, at, param, written ? written : at, st, at);
+    };
     int converts = -1;   // implicitly_converts_to_class(), asked once
     auto converts_to_class = [&]() {
         if (converts < 0) converts = implicitly_converts_to_class() ? 1 : 0;
@@ -2618,7 +2640,8 @@ bool probe_assign(const Node& target_type,
                     ok = ok && conversion_ok(op_undecided);
                 }
                 if (score < 0) continue;
-                cands.add(score, state == 1 || probe_inaccessible(*op), ok, op_undecided, /*is_template=*/false, op);
+                cands.add(score, state == 1 || probe_inaccessible(*op) || (derived_source && from_barred_base(*t, nullptr)), ok,
+                          op_undecided, /*is_template=*/false, op);
                 continue;
             }
             // `operator=(A&)` takes no rvalue, `operator=(A&&)` no lvalue and nothing `const` ([dcl.init.ref]/5).
@@ -2632,7 +2655,8 @@ bool probe_assign(const Node& target_type,
                                       /*allow_udc=*/false,
                                       refbind::Category::Unknown);
             if (r != kRankIncompat) {
-                cands.add(r, op->is_deleted || probe_inaccessible(*op), ok, op_undecided, /*is_template=*/false, op);
+                cands.add(r, op->is_deleted || probe_inaccessible(*op) || from_barred_base(*dst, op->owning_scope), ok,
+                          op_undecided, /*is_template=*/false, op);
                 continue;
             }
             // #2957 — [over.best.ics]/6, [over.ics.user]: a user-defined
@@ -2681,7 +2705,7 @@ bool probe_assign(const Node& target_type,
             const int bc = probe_bind_score(implicit_copy_param(), src_shape);
             const int bm = probe_bind_score(implicit_move_param, src_shape);
             add_implicit(cands, bc < 0 ? -1 : kRankConversion + bc,
-                         bm < 0 ? -1 : kRankConversion + bm);
+                         bm < 0 ? -1 : kRankConversion + bm, true, false, from_barred_base(*t, nullptr));
         } else if (converts_to_class()) {
             bool waits = false;
             const bool ok = conversion_ok(waits);
@@ -3529,8 +3553,15 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     const auto implicit = selected || probe.undecided || probe.ambiguous
         ? pick_implicit_assignment(expr, selected, st, scope)
         : pick_implicit_assignment_among(expr, nullptr, st, scope);
+    // The parameter is a reference to a base of the right operand ([dcl.init.ref]/5).
+    const auto binds_barred_base = [&](const Node* param, const Scope* written) {
+        return !list && param && !tree_has_dependent_name_ref(*param)
+            && converts_to_a_barred_base(*rhs, scope, *param, written, st, access_from ? access_from : scope);
+    };
     if (implicit.kind != ImplicitAssignmentPick::None && (!throwing || implicit.is_deleted))
-        return !throwing && implicit.is_deleted;
+        return !throwing && (implicit.is_deleted || binds_barred_base(lhs.get(), scope));
+    if (const Node* const p = !throwing && selected && !selected->is_template ? param_type_at(*selected, 0) : nullptr;
+        p && p->kind == NodeKind::ReferenceType && binds_barred_base(p, selected->owning_scope)) return true;
     if (!implicit.known && selected && selected->is_template
         && class_decl_for_type(*rhs, st, scope, st.instance_registry()) == target)
         return false; // Implicit candidates are outside this proof's supported model.
