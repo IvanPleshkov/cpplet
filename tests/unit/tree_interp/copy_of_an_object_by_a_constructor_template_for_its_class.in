@@ -1,0 +1,44 @@
+// `template <class U> P(P<U>& o)` takes a non-const lvalue better than `P(const P&)` ([over.ics.rank]/3.2.6), and
+// `U` is deduced from the class itself. The copy constructor was called, silently.
+template <class T> struct P {
+    T a; int by = 0;
+    P(T t) : a(t) {}
+    template <class U> P(P<U>& o) : a(o.a), by(1) {}
+    P(const P& o) : a(o.a), by(2) {}
+};
+template <class T, class V> struct Q {   // the copy constructor is trivial
+    T a = 0; V b = 0; int by = 0;
+    Q() {}
+    template <class U, class W> Q(Q<U, W>& o) : a(o.a), b(o.b), by(1) {}
+    Q(const Q&) = default;
+};
+template <class T> struct R {            // `R<U>&&` is no forwarding reference
+    T a; int by = 0;
+    R(T t) : a(t) {}
+    template <class U> R(R<U>&& o) : a(o.a), by(1) {}
+    R(const R& o) : a(o.a), by(2) {}
+    R(R&& o) : a(o.a), by(3) {}
+};
+template <class T, class V> struct S {   // the class does not deduce `S<U, U>`
+    int by = 0; S() {}
+    template <class U> S(S<U, U>&) : by(1) {}
+    S(const S&) : by(2) {}
+};
+int by_value(P<int> p) { return p.by; } P<int> give(P<int>& p) { return p; }
+int by_value(Q<int, long> q) { return q.by; }
+template <class T> int in_template(T t) { T u = t; return u.by; }
+int main() {
+    P<int> p(3); const P<int> c(4);
+    P<int> a = p; if (a.by != 1 || a.a != 3) return 50;
+    P<int> b(p); if (b.by != 1) return 51;
+    P<int> d{p}; if (d.by != 1) return 52;
+    if (P<int>(c).by != 2 || P<int>(static_cast<P<int>&&>(p)).by != 2) return 53;
+    if (by_value(p) != 1 || by_value(c) != 2 || give(p).by != 1) return 54;
+    P<long> w = p; if (w.by != 1) return 55;
+    Q<int, long> q; const Q<int, long> cq; Q<int, long> q1 = q, q2 = cq; if (q1.by != 1 || q2.by != 0) return 56;
+    if (by_value(q) != 1 || in_template(q) != 1) return 57;
+    R<int> r(5); const R<int> cr(6); R<int> r1 = r, r2 = cr, r3 = static_cast<R<int>&&>(r); if (r1.by != 2 || r2.by != 2 || r3.by != 3) return 58;
+    R<long> r4 = static_cast<R<int>&&>(r); if (r4.by != 1) return 59;
+    S<int, long> s; S<int, long> s1 = s; if (s1.by != 2) return 60;
+    return 42;
+}

@@ -4911,7 +4911,9 @@ SelfCopyMoveSet self_copy_move_set(const Class* cls,
 enum class SelfTmplParam { NotCandidate, ByValue, LRef, ConstLRef,
                            Forwarding, ConstRRef, Unknown,
                            // a bound only: that binding or worse
-                           ByValueAtBest, ConstLRefAtBest };
+                           ByValueAtBest, ConstLRefAtBest,
+                           // `X<U>&` and `X<U>&&` in the class template `X`
+                           OwnLRef, OwnRRef };
 
 SelfTmplParam self_tmpl_first_param(const Node& member) {
     const Node* ctor = nullptr;
@@ -4996,6 +4998,20 @@ SelfTmplParam self_tmpl_first_param(const Node& member) {
         if (first->is_pack) return SelfTmplParam::Unknown;
         if (ref == 0) return SelfTmplParam::ByValueAtBest;
         if (ref == 1 && is_const) return SelfTmplParam::ConstLRefAtBest;
+        // Parameters of its own for all arguments of the class: an object of the class deduces them.
+        const auto names_own_class = [&](const Node& id) {
+            if (id.kind != NodeKind::TemplateId || id.children.size() != 2 || !id.children[0] || !id.children[1]
+                || !ctor->children[0] || id.children[0]->kind != NodeKind::NameRef
+                || id.children[0]->text != ctor->children[0]->text) return false;
+            std::vector<std::string_view> seen;
+            for (const auto& a : id.children[1]->children) {
+                if (!own_type_param(a.get(), false) || std::find(seen.begin(), seen.end(), a->text) != seen.end())
+                    return false;
+                seen.push_back(a->text);
+            }
+            return !seen.empty();
+        };
+        if (!is_const && names_own_class(*t)) return ref == 1 ? SelfTmplParam::OwnLRef : SelfTmplParam::OwnRRef;
         return SelfTmplParam::Unknown;
     }
     if (ref == 0) return SelfTmplParam::ByValue;
@@ -5020,6 +5036,9 @@ SelfBinding self_tmpl_binding(SelfTmplParam p, bool rvalue, int cv) {
     case SelfTmplParam::Forwarding: return {rvalue ? 3 : 2, cv};
     case SelfTmplParam::ConstRRef:
         return rvalue ? SelfBinding{3, 1} : SelfBinding{};
+    // Nothing to deduce the cv from, and `X<U>&&` is no forwarding reference.
+    case SelfTmplParam::OwnLRef: return !rvalue && !cv ? SelfBinding{2, 0} : SelfBinding{};
+    case SelfTmplParam::OwnRRef: return rvalue && !cv ? SelfBinding{3, 0} : SelfBinding{};
     default: return {};
     }
 }
