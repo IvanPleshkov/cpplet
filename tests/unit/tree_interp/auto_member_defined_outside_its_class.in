@@ -1,0 +1,35 @@
+// #1473 — `auto S::m() { … }`: a call has the type that the definition gives it, `void` too.
+int seen = 0;
+struct S {
+    auto m();
+    auto n(int);
+    auto& r();
+    int v = 6;
+};
+auto S::m() { seen = 1; }
+auto S::n(int k) { return k * 2.5; }
+auto& S::r() { return v; }
+struct Big { char d[200]; };
+template <class T> auto pick(T v) { if constexpr (sizeof(T) > 100) { return v; } else { seen = 2; } }
+void sink() {}
+int main() {
+    static_assert(__is_same(decltype(sink()), void));
+    S s;
+    static_assert(__is_same(decltype(s.m()), void));
+    static_assert(__is_same(decltype(S().m()), void));
+    static_assert(__is_same(decltype(s.n(1)), double));
+    static_assert(__is_same(decltype(s.r()), int&));
+    s.m();
+    if (seen != 1) return 50;
+    if (s.n(2) != 5.0) return 51;
+    s.r() = 9;
+    if (s.v != 9) return 52;
+    Big b{};
+    b.d[3] = 7;
+    static_assert(__is_same(decltype(pick(b)), Big));
+    static_assert(__is_same(decltype(pick(3)), void));
+    if (pick(b).d[3] != 7) return 53;
+    pick(3);
+    if (seen != 2) return 54;
+    return 42;
+}

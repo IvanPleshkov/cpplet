@@ -14,6 +14,7 @@
 #include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/fold_variable_templates.h"
 #include "semantics/overload.h"
+#include "semantics/overload_internal.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
@@ -2193,6 +2194,9 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
     // A site that cannot veto is not inferred at all: its answer has
     // no consumer, and `infer_type` is not free of consequences (it
     // reaches lookup and can materialise an instance).
+    // `return r; return v;` with `int& r` and `int v`: each deduces as `auto x = r;` does.
+    const bool by_value = !is_decltype_auto(type) && !wrapper_chain_has_reference(type);
+    const NodePtr value_type = by_value ? decay_auto_inference(deep_copy(*inferred)) : nullptr;
     for (std::size_t i = 0; i < returns.size(); ++i) {
         if (recursive_ref) break;   // checked under the stamp, below
         if (i == ref) continue;
@@ -2218,7 +2222,9 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
             return nullptr;
         }
         reduce_inferred_alias_ids(other, st);
-        if (!same_deduced_type(*inferred, *other, st.target_info())) return nullptr;
+        if (by_value) other = decay_auto_inference(std::move(other));
+        const Node* const first = by_value ? value_type.get() : inferred.get();
+        if (!first || !other || !same_deduced_type(*first, *other, st.target_info())) return nullptr;
     }
     // #3153 — the reference's type as the other returns must match it,
     // kept before the decay below (the comparison above reads the same).
@@ -2374,6 +2380,31 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
     return result;
 }
 
+// `struct S { auto f(); }; auto S::f() { return 1; }`: the declaration in the class, which a
+// call finds, has the type that `def` deduced.
+void deduce_declaration_in_class(const Node& def, SymbolTable& st) {
+    const Node& name = *def.children[1];
+    const Node* const leaf = name.kind == NodeKind::QualifiedName && !name.children.empty() ? name.children.back().get() : nullptr;
+    if (!leaf || leaf->kind != NodeKind::NameRef) return;
+    Declaration definition;
+    definition.name = leaf->text;
+    definition.kind = DeclKind::Function;
+    definition.ast_node = &def;
+    for (const SymbolTable::OutOfLineFunction& written : st.out_of_line_functions_named(leaf->text)) {
+        const auto* const declared = written.fn == &def && written.owner ? written.owner->find_direct(leaf->text) : nullptr;
+        if (!declared) continue;
+        for (const Declaration* const d : *declared) {
+            const Node* const in_class = d && d->kind == DeclKind::Function && !d->is_template ? d->ast_node : nullptr;
+            if (!in_class || in_class->kind != NodeKind::FuncDecl || in_class->children.empty() || !in_class->children[0]
+                || !contains_auto_anchor(*in_class->children[0]) || in_class->keyword_id != def.keyword_id
+                || in_class->punct_id != def.punct_id || in_class->is_volatile_method != def.is_volatile_method
+                || !overload_internal::function_param_lists_equal(&definition, d, &st.target_info(), false)) continue;
+            const_cast<Node*>(in_class)->children[0] = deep_copy(*def.children[0]);
+            st.deduced_returns.insert(in_class);
+        }
+    }
+}
+
 // `in_template`: `fd` is a template's own declaration, not an instance.
 bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
                       const InstanceRegistry* reg, bool in_template) {
@@ -2390,6 +2421,7 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
     }
     fd.children[0] = std::move(inferred);
     st.deduced_returns.insert(&fd);
+    if (!in_template) deduce_declaration_in_class(fd, st);
     return true;
 }
 

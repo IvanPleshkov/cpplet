@@ -1,0 +1,33 @@
+// #1479 — `auto f(int& r, int v) { return r; return v; }`: each `return` gives `int`.
+auto one(int& r, int v) { return r; return v; }
+auto two(const int& r, int v) { { return v; } return r; }
+auto f(int& r, int v) { if (v > 5) return r; return v; }
+auto f2(const int& r, int v) { if (v > 5) return v; return r; }
+auto g(int* p, int (&a)[3]) { if (p) return p; return a; }
+template <class T> auto h(T& r, T v) { if (v > 5) return r; return v; }
+auto l = [](int& r, int v) { if (v) return r; return v; };
+struct C { int v; };
+auto c(C& r) { if (r.v) return r; return C{3}; }
+int main() {
+    int x = 7;
+    static_assert(__is_same(decltype(one(x, 3)), int));
+    static_assert(__is_same(decltype(two(x, 3)), int));
+    if (one(x, 3) != 7 || two(x, 3) != 3) return 57;
+    static_assert(__is_same(decltype(f(x, 3)), int));
+    static_assert(__is_same(decltype(f2(x, 3)), int));
+    static_assert(__is_same(decltype(h(x, 3)), int));
+    static_assert(__is_same(decltype(l(x, 3)), int));
+    if (f(x, 6) != 7 || f(x, 3) != 3) return 50;
+    if (f2(x, 6) != 6 || f2(x, 3) != 7) return 51;
+    if (h(x, 6) != 7 || h(x, 3) != 3) return 52;
+    if (l(x, 1) != 7 || l(x, 0) != 0) return 53;
+    int a[3] = {1, 2, 3};
+    static_assert(__is_same(decltype(g(&x, a)), int*));
+    if (*g(nullptr, a) != 1 || *g(&x, a) != 7) return 54;
+    C q{0};
+    static_assert(__is_same(decltype(c(q)), C));
+    if (c(q).v != 3) return 55;
+    q.v = 4;
+    if (c(q).v != 4) return 56;
+    return 42;
+}
