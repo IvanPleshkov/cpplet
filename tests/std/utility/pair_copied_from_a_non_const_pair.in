@@ -1,0 +1,24 @@
+// `std::pair<int, C> q = p;` with a `p` that is not const takes
+// `pair(pair<U1, U2>&)` and with it `C(C&)` ([pairs.pair]); a copy of the
+// standard types with a constructor template for everything stays a copy.
+#include <string>
+#include <utility>
+#include <tuple>
+#include <optional>
+#include <functional>
+#include <any>
+#include <variant>
+#include <memory>
+struct C { int how = 0; C() = default; C(C&) : how(1) {} C(const C&) : how(2) {} C(C&&) : how(3) {} };
+int main() {
+  std::pair<int, C> p; std::pair<int, C> q = p; if (q.second.how != 1) return 50;
+  const std::pair<int, C> cp; std::pair<int, C> r = cp; if (r.second.how != 2) return 51;
+  std::pair<int, C> m = std::move(p); if (m.second.how != 3) return 52;
+  auto [a, b] = q; if (b.how != 1) return 53;
+  std::optional<C> o; o.emplace(); std::optional<C> o2 = o; if (o2->how != 2) return 54;
+  std::function<int()> f = [] { return 7; }; std::function<int()> g = f; if (g() != 7 || f() != 7) return 55;
+  std::any x = 5; std::any y = x; if (std::any_cast<int>(y) != 5) return 56;
+  std::variant<int, C> v = 3; std::variant<int, C> w = v; if (std::get<0>(w) != 3) return 57;
+  std::tuple<int, C> t; std::tuple<int, C> u = t; (void)u;
+  std::pair<int, std::string> s{1, "abc"}; auto s2 = s; if (s2.second != "abc" || s.second != "abc") return 58;
+  return 42; }

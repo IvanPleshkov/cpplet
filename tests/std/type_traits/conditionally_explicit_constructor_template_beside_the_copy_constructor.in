@@ -1,0 +1,13 @@
+#include <utility>
+#include <type_traits>
+struct C { int how = 0; C() = default; C(C&) : how(1) {} C(const C&) : how(2) {} };
+struct D { int how = 0; D() = default; explicit D(D&) : how(1) {} D(const D&) : how(2) {} };
+template <class T> struct P { T v{}; int how = 0; P() = default; P(const P& o) : v(o.v), how(1) {} template <class U> explicit(!std::is_convertible_v<U&, T>) P(P<U>& o) : v(o.v), how(2) {} };
+template <class T> struct Q { T v{}; int how = 0; Q() = default; Q(const Q& o) : v(o.v), how(1) {} template <class U> explicit Q(Q<U>& o) : v(o.v), how(2) {} };
+int main() {
+  P<C> p; P<C> q = p; if (q.how != 2 || q.v.how != 1) return 50; P<C> r(p); if (r.how != 2) return 51;
+  P<int> pi; P<int> pj = pi; if (pj.how != 2) return 52;
+  Q<C> a; Q<C> b = a; if (b.how != 1 || b.v.how != 2) return 53; Q<C> c(a); if (c.how != 2 || c.v.how != 1) return 54;
+  P<D> d; P<D> e = d; if (e.how != 2 || e.v.how != 1) return 55; P<D> f(d); if (f.how != 2) return 56;
+  std::pair<C, C> x; std::pair<C, C> y(x); if (y.first.how != 1 || y.second.how != 1) return 57;
+  return 42; }

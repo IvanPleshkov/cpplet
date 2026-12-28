@@ -397,6 +397,9 @@ bool member_is_ctor_template(const Node& member, const Node** ctor = nullptr,
 // into a plain `typename U` is visible only on the Declaration
 // (`associated_constraints`); the caller asks that half.
 bool ctor_templates_provably_unguarded(const Class* cls);
+// The same of one constructor template (true for any other member).
+// `but_clause`: its requires-clause is evaluated by the caller.
+bool ctor_template_provably_unguarded(const Node& member, bool but_clause = false);
 
 // The class body's constructor TEMPLATES split by `explicit` (a false
 // `explicit(cond)` counts as plain). A late instance's own declaration
@@ -404,8 +407,9 @@ bool ctor_templates_provably_unguarded(const Class* cls);
 // template's declaration — so its `Function::is_explicit` cannot say;
 // the class body, where the specifier is written, can.
 // The constructor template `member` (a TemplateDecl) is `explicit`, its
-// condition not proven false.
-bool ctor_template_is_explicit(const Node& member, const target::TargetInfo& ti);
+// condition not proven false. `conditional`: whether it has a condition,
+// whose value may hang on the arguments of the template.
+bool ctor_template_is_explicit(const Node& member, const target::TargetInfo& ti, bool* conditional = nullptr);
 void count_ctor_templates_by_explicitness(const Class* cls,
                                           std::size_t& explicit_n,
                                           std::size_t& plain_n, const target::TargetInfo& ti);

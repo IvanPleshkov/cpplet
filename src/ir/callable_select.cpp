@@ -362,13 +362,7 @@ bool class_declares_ctor_template(const Class* cls) {
     return false;
 }
 
-bool ctor_templates_provably_unguarded(const Class* cls) {
-    if (!cls || !cls->ast_back) return false;
-    const Node* class_body = nullptr;
-    for (const auto& c : cls->ast_back->children) {
-        if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
-    }
-    if (!class_body) return false;
+bool ctor_template_provably_unguarded(const Node& member, bool but_clause) {
     auto is_ctor = [](const Node& n) {
         return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
     };
@@ -417,58 +411,69 @@ bool ctor_templates_provably_unguarded(const Class* cls) {
         }
         return true;
     };
+    const Node* ctor = nullptr;
+    bool params_plain = true;
+    bool other = false;
+    std::vector<std::string_view> names;
+    for (const auto& tc : member.children) {
+        if (!tc) continue;
+        if (tc->kind == NodeKind::TemplateParamList) {
+            for (const auto& tp : tc->children) {
+                if (!tp) continue;
+                // An unconstrained type parameter (a pack too) with
+                // no default; anything else may be a guard.
+                if (tp->kind != NodeKind::TemplateTypeParam
+                    || tp->children.size() != 1 || !tp->children[0]
+                    || tp->children[0]->kind != NodeKind::NameRef) {
+                    params_plain = false;
+                    continue;
+                }
+                names.push_back(tp->children[0]->text);
+            }
+            continue;
+        }
+        if (is_ctor(*tc)) { ctor = tc.get(); continue; }
+        if (tc->kind == NodeKind::DeclModifierList) {
+            for (const auto& mc : tc->children) {
+                if (mc && is_ctor(*mc)) ctor = mc.get();
+            }
+            continue;
+        }
+        if (but_clause && tc->kind == NodeKind::RequiresClause) continue;
+        other = true;
+    }
+    return !ctor || (params_plain && !other && ctor_unguarded(*ctor, names));
+}
+
+bool ctor_templates_provably_unguarded(const Class* cls) {
+    if (!cls || !cls->ast_back) return false;
+    const Node* class_body = nullptr;
+    for (const auto& c : cls->ast_back->children) {
+        if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
+    }
+    if (!class_body) return false;
     for (const auto& member : class_body->children) {
         if (!member) continue;
         // A requires-clause the parser left unfolded at class-body level
         // (`TemplateParamList` + `requires` loose in the body): unread.
         if (member->kind == NodeKind::TemplateParamList) return false;
         if (member->kind != NodeKind::TemplateDecl || is_constructor_specialization(*member)) continue;
-        const Node* ctor = nullptr;
-        bool params_plain = true;
-        bool other = false;
-        std::vector<std::string_view> names;
-        for (const auto& tc : member->children) {
-            if (!tc) continue;
-            if (tc->kind == NodeKind::TemplateParamList) {
-                for (const auto& tp : tc->children) {
-                    if (!tp) continue;
-                    // An unconstrained type parameter (a pack too) with
-                    // no default; anything else may be a guard.
-                    if (tp->kind != NodeKind::TemplateTypeParam
-                        || tp->children.size() != 1 || !tp->children[0]
-                        || tp->children[0]->kind != NodeKind::NameRef) {
-                        params_plain = false;
-                        continue;
-                    }
-                    names.push_back(tp->children[0]->text);
-                }
-                continue;
-            }
-            if (is_ctor(*tc)) { ctor = tc.get(); continue; }
-            if (tc->kind == NodeKind::DeclModifierList) {
-                for (const auto& mc : tc->children) {
-                    if (mc && is_ctor(*mc)) ctor = mc.get();
-                }
-                continue;
-            }
-            other = true;
-        }
-        if (!ctor) continue;            // not a constructor template
-        if (!params_plain || other || !ctor_unguarded(*ctor, names)) {
-            return false;
-        }
+        if (!ctor_template_provably_unguarded(*member)) return false;
     }
     return true;
 }
 
-bool ctor_template_is_explicit(const Node& member, const target::TargetInfo& ti) {
+bool ctor_template_is_explicit(const Node& member, const target::TargetInfo& ti, bool* conditional) {
     for (const auto& tc : member.children) {
         if (!tc || tc->kind != NodeKind::DeclModifierList) continue;
         for (std::size_t k = 0; k < tc->children.size(); ++k) {
             const Node* m = tc->children[k].get();
             if (!m || m->kind != NodeKind::TokenKw || m->keyword_id != KeywordId::Explicit)
                 continue;
-            const Node* cond = k + 1 < tc->children.size() ? tc->children[k + 1].get() : nullptr;
+            // The declaration itself is the last child.
+            const Node* cond = k + 2 < tc->children.size() && tc->children[k + 1]
+                    && tc->children[k + 1]->kind != NodeKind::TokenKw ? tc->children[k + 1].get() : nullptr;
+            if (conditional) *conditional = cond != nullptr;
             if (!cond || !semantics::explicit_condition_is_false(*cond, ti)) return true;
         }
     }

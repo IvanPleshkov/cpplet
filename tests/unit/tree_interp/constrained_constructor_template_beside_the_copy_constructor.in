@@ -1,0 +1,24 @@
+// `template <class U> requires C<U> X(U&&)` for an `x` that is not const binds
+// better than `X(const X&)` and is called, where its clause holds
+// ([over.ics.rank]/3.2.6, [over.match.viable]/3). The copy constructor was called.
+template <class T, class U> inline constexpr bool same = false; template <class T> inline constexpr bool same<T, T> = true;
+template <class T> struct rc { using type = T; }; template <class T> struct rc<T&> { using type = T; }; template <class T> struct rc<const T&> { using type = T; }; template <class T> struct rc<const T> { using type = T; };
+struct X { int how = 0; X() = default; X(const X&) : how(1) {} X(X&&) : how(2) {} template <class U> requires (!same<typename rc<U>::type, X>) X(U&&) : how(3) {} };
+struct Y { int how = 0; Y() = default; Y(const Y&) : how(1) {} Y(Y&&) : how(2) {} template <class U> requires (sizeof(U) > 0) Y(U&&) : how(3) {} };
+template <class T> concept Big = sizeof(T) > 100;
+struct Z { int how = 0; Z() = default; Z(const Z&) : how(1) {} template <Big U> Z(U&&) : how(3) {} };
+struct W { int how = 0; W() = default; W(const W&) : how(1) {} template <class U> W(U&&) requires (sizeof(U) > 0) : how(3) {} };
+struct V { int how = 0; V() = default; V(const V&) : how(1) {} template <class U> requires Big<U> V(U&&) : how(3) {} template <class U> requires (sizeof(U) < 100) V(U&) : how(4) {} };
+template <class T> int by(T t) { return t.how; }
+template <class T> struct H { T t; int how; H(T& x) : t(x), how(t.how) {} };
+int main() {
+  X x; X x2 = x; if (x2.how != 1) return 50; X x3(5); if (x3.how != 3) return 51;
+  Y y; Y y2 = y; if (y2.how != 3) return 52; const Y cy; Y y3 = cy; if (y3.how != 1) return 53; if (by(y) != 3) return 54;
+  Z z; Z z2 = z; if (z2.how != 1) return 55;
+  W w; W w2 = w; if (w2.how != 3) return 56;
+  V v; V v2 = v; if (v2.how != 4) return 57;
+  H<Y> h(y); if (h.how != 3) return 58; H<Y> h2 = h; if (h2.t.how != 1) return 59;
+  Y arr[2] = {y, cy}; if (arr[0].how != 3 || arr[1].how != 1) return 60;
+  auto l = [y] { return y.how; }; if (l() != 3) return 61;
+  Y* n = new Y(y); if (n->how != 3) return 62; delete n;
+  return 42; }

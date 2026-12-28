@@ -5229,6 +5229,27 @@ bool Lowerer::ctor_templates_lose_to_self_copy(const Class* owner,
     return true;
 }
 
+// As written; null for a constructor without a declaration.
+static const Node* first_parameter_type(const Function& ctor) {
+    const Node* const list = ctor.ast_back && ctor.ast_back->children.size() > 1 ? ctor.ast_back->children[1].get() : nullptr;
+    const Node* const p = list && list->kind == NodeKind::ParamList && !list->children.empty() ? list->children[0].get() : nullptr;
+    return p && p->kind == NodeKind::ParamDecl && !p->children.empty() ? p->children[0].get() : nullptr;
+}
+
+static bool refers_to_const(const Node& reference) {
+    const Node* const t = reference.children.empty() ? nullptr : reference.children[0].get();
+    return t && t->kind == NodeKind::QualifiedType && t->keyword_id == KeywordId::Const;
+}
+
+// Whether the constraints of the constructor template `member` are the requires-clause of its head
+// or none: not a type-constraint (`template <Ints U>`) nor a clause behind the parameters.
+static bool constrained_by_its_head_alone(const SymbolTable& st, const Node& member) {
+    const Declaration* const d = st.primary_for_template_decl(&member);
+    if (!d) return false;
+    const AssociatedConstraints c = d->associated_constraints();
+    return !c.trailing && c.head == template_head_constraint(member);
+}
+
 Function* Lowerer::prefer_self_ctor_template(Class* cls, Function* crowned,
                                              const Node& arg,
                                              InitCategory cat,
@@ -5264,28 +5285,38 @@ Function* Lowerer::prefer_self_ctor_template(Class* cls, Function* crowned,
         if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
     }
     if (!class_body) return crowned;
-    bool any_better = false;
+    bool any_better = false, any_tie = false;
     for (const auto& m : class_body->children) {
         if (!m || m->kind != NodeKind::TemplateDecl) continue;
-        // [over.match.copy]: copy-initialization has no explicit one.
+        // [over.match.copy]: copy-initialization has no explicit one. The value of
+        // `explicit(!is_convertible_v<U1&, T1>)` is known of the instance below.
+        bool conditional = false;
         if (!allow_explicit
-            && callable_select::ctor_template_is_explicit(*m, module_->target.info)) {
+            && callable_select::ctor_template_is_explicit(*m, module_->target.info, &conditional)
+            && !conditional) {
             continue;
         }
         switch (self_ctor_template_verdict(*m, cls, a)) {
-        case SelfTmplVerdict::Better:       any_better = true; break;
+        case SelfTmplVerdict::Better:
+            // S5 review R1 — crowned on rank alone, so the template must be
+            // provably viable once deduced: no guard but the requires-clause
+            // of its head, which the instantiation below evaluates.
+            if (!callable_select::ctor_template_provably_unguarded(*m, /*but_clause=*/true)
+                || !constrained_by_its_head_alone(st_, *m)) {
+                return crowned;
+            }
+            any_better = true;
+            break;
         case SelfTmplVerdict::NotCandidate: break;
+        // `pair(const pair<U1, U2>&)` beside `pair(pair<U1, U2>&)`.
+        case SelfTmplVerdict::NotBetter:
+            if (!crowned) return crowned;
+            any_tie = true;
+            break;
         default:                            return crowned;
         }
     }
     if (!any_better) return crowned;
-    // S5 review R1 — crowned on rank alone, so the template must be
-    // provably viable once deduced: no guard the instantiation leg does
-    // not evaluate.
-    if (!callable_select::ctor_templates_provably_unguarded(cls)
-        || class_declares_constrained_ctor(st_, *cls)) {
-        return crowned;
-    }
     Function* tf = allow_explicit ? nullptr : try_converting_ctor_template(
         cls, args_holder, loc_src, cat, CtorTemplateConstraints::RequireSatisfied);
     if (!tf) {
@@ -5296,6 +5327,16 @@ Function* Lowerer::prefer_self_ctor_template(Class* cls, Function* crowned,
     if (!tf || tf == crowned || !tf->is_template_instance
         || tf->owning_class != cls || (!allow_explicit && tf->is_explicit)) {
         return crowned;
+    }
+    // The one that was picked may be one that ties with the copy constructor.
+    if (any_tie) {
+        const Node* const by_template = first_parameter_type(*tf);
+        const Node* const by_copy = first_parameter_type(*crowned);
+        if (!by_template || !by_copy || by_template->kind != NodeKind::ReferenceType
+            || by_copy->kind != NodeKind::ReferenceType
+            || (by_template->punct_id == by_copy->punct_id && refers_to_const(*by_template) == refers_to_const(*by_copy))) {
+            return crowned;
+        }
     }
     return tf;
 }
