@@ -51,6 +51,10 @@ NodePtr try_fold_constant(const Node& expr, SymbolTable& st, const Scope* scope,
 // scope chain and viable on the operands ([over.match.oper]/3.2). A
 // constant evaluator must then not compute the built-in operator.
 bool operator_may_call_user_function(const Node& expr);
+// Does `tree`, the copy of an initializer with the arguments of a template in it, hold an operator
+// over enumeration operands that a function may answer which only the overload resolution finds: a
+// template, or one that is declared after the initializer (#3253)?
+bool holds_unproven_operator(const Node& tree, const target::TargetInfo& ti);
 
 // True for an argument that is ALREADY a literal (IntegerLit / BoolLit /
 // CharLit / FloatLit): there is nothing to fold, and replacing it with

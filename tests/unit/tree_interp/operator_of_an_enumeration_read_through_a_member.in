@@ -1,0 +1,49 @@
+// #3253 — `static constexpr int v = T::A | T::B;` with an operator that is declared after the
+// template, or that is a template: a reader of `Y<H>::v` has the value of its call.
+namespace M { enum G { A = 1, B = 2 }; }
+namespace P {
+enum E { A = 1, B = 2 };
+template <class V> constexpr int operator|(V, V) { return 64; }
+}
+template <class T> struct Y { static constexpr int v = T::A | T::B; };
+template <class T> struct Neg { static constexpr int v = ~T::A; };
+template <int N> struct I { static constexpr int v = N; };
+template <class T> struct Z {
+    static constexpr int v = I<(T::A | T::B)>::v;
+    enum { e = T::A | T::B };
+};
+template <class T> struct Below : Y<T> {};
+template <class T> constexpr int variable = T::A | T::B;
+struct H { static constexpr M::G A = M::A, B = M::B; };
+namespace M {
+constexpr int operator|(G, G) { return 32; }
+constexpr int operator~(G) { return 17; }
+}
+struct HP { static constexpr P::E A = P::A, B = P::B; };
+namespace Q { enum E { A = 1, B = 2 }; }
+struct HQ { static constexpr Q::E A = Q::A, B = Q::B; };
+namespace L {
+enum E { A = 1, B = 2 };
+template <class V> constexpr int operator|(V, V) { return 16; }   // after `Y`, `Z`
+}
+struct HL { static constexpr L::E A = L::A, B = L::B; };
+template <int N> int number() { return N; }
+int main() {
+    if (Y<H>::v != 32) return 50;
+    if (Neg<H>::v != 17) return 51;
+    if (Z<H>::v != 32) return 52;
+    if (Z<H>::e != 32) return 53;
+    if (Below<H>::v != 32) return 54;
+    if (variable<H> != 32) return 55;
+    if (number<Y<H>::v>() != 32) return 56;
+    if (sizeof(char[Y<H>::v]) != 32) return 57;
+    if constexpr (Y<H>::v == 3) return 58;
+    if (Y<HP>::v != 64) return 59;
+    if (Z<HP>::v != 64) return 60;
+    if (variable<HP> != 64) return 61;
+    if (Y<HL>::v != 16 || sizeof(char[Y<HL>::v]) != 16 || Z<HL>::v != 16) return 64;
+    // Nobody declares one: the built-in operator.
+    if (Y<HQ>::v != 3 || Z<HQ>::v != 3 || Z<HQ>::e != 3 || variable<HQ> != 3) return 62;
+    if (sizeof(char[Y<HQ>::v]) != 3 || number<Y<HQ>::v>() != 3) return 63;
+    return 42;
+}

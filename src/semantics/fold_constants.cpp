@@ -1913,6 +1913,7 @@ FoldedValue read_integral_constant_anew(const Node& type, const Node& init,
     fresh.sizeof_query = ctx.sizeof_query;
     fresh.selected_definition = ctx.selected_definition;
     fresh.call_scope = written_in;
+    fresh.substituted = written_in && written_in->owning_decl && written_in->owning_decl->is_specialization;
     const FoldedValue v = eval(*value, depth + 1, fresh);
     if (type.keyword_id == KeywordId::Bool) {
         if (v.kind == FoldedValue::Bool) return v;
@@ -3540,6 +3541,19 @@ std::int64_t sizeof_of_type_ast(const Node& t, const target::TargetInfo& ti) {
 bool operator_may_call_user_function(const Node& expr) {
     if ((expr.kind != NodeKind::BinaryOp && expr.kind != NodeKind::UnaryOp)) return false;
     return provable_user_operator(expr, nullptr, 0) != nullptr;
+}
+
+bool holds_unproven_operator(const Node& tree, const target::TargetInfo& ti) {
+    if ((tree.kind == NodeKind::BinaryOp || tree.kind == NodeKind::UnaryOp) && !tree.resolved_decl
+        && !provable_user_operator(tree, nullptr, 0)) {
+        EvalCtx ctx(ti);
+        ctx.substituted = true;
+        bool open = false;
+        eval_unproven_operator(tree, 0, ctx, open);
+        if (open) return true;
+    }
+    return std::any_of(tree.children.begin(), tree.children.end(),
+                       [&](const NodePtr& c) { return c && holds_unproven_operator(*c, ti); });
 }
 
 static NodePtr fold_to_literal(const Node& expr, const EvalCtx& ctx) {
