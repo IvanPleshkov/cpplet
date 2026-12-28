@@ -1,0 +1,99 @@
+// A function body, a default argument and a default member initializer see the friends that the class declares further down
+// ([class.mem.general]/7); an enumerator, a static member, a width and an array bound do not.
+#include <compare>
+#include <cstdio>
+namespace one {
+struct Num {
+    int v;
+    static int s() { return Num{2} + Num{3}; }
+    int m(Num o) const { return *this + o; }
+    int out(Num o) const;
+    int def(Num o, int k = Num{4} + Num{5}) const { return k + o.v; }
+    int nx(Num o) const noexcept(noexcept(Num{1} + Num{2})) { return 1; }
+    int lam(Num o) const { auto l = [=, this](Num k) { return *this + k + o; }; return l(o); }
+    operator int() const { return v; }
+    friend int operator+(Num a, Num b) noexcept { return a.v * b.v; }
+    friend int operator-(Num a) { return a.v + 100; }
+    int neg() const { return -*this; }
+    struct In { int k = Num{6} + Num{7}; int g() const { return Num{1} + Num{9}; } static constexpr int c = 5; struct Deep { int z = Num{2} + Num{2}; }; };
+    friend bool operator<(Num a, Num b) { return a.v > b.v; }
+    bool less(Num o) const { return *this < o; }
+    bool eq(Num o) const { return *this == o; }
+    bool ne(Num o) const { return *this != o; }
+    friend bool operator==(Num a, Num b) { return a.v % 2 == b.v % 2; }
+};
+int Num::out(Num o) const { return *this + o; }
+void run() {
+    std::printf("%d %d %d %d %d %d %d\n", Num::s(), Num{4}.m(Num{5}), Num{4}.out(Num{5}), Num{4}.def(Num{5}), Num{4}.nx(Num{1}), Num{4}.lam(Num{5}), noexcept(Num{4}.nx(Num{1})));
+    std::printf("%d %d %d %d %d %d %d\n", Num{4}.neg(), Num::In{}.k, Num::In{}.g(), Num::In::Deep{}.z, Num{4}.less(Num{5}), Num{4}.eq(Num{6}), Num{4}.ne(Num{6}));
+}
+}
+namespace two {
+struct S {
+    enum F { a = 1, b = 2 };
+    enum G { both = a | b };                       // the built-in one
+    static constexpr int c = a | b;                // the built-in one
+    int arr[a | b];                                // the built-in one
+    int w : a | b;
+    int d = a | b;                                 // the friend
+    int e : 8 = a | b;
+    static_assert((a | b) == 3);
+    decltype(a | b) t() { return {}; }
+    int m() const { return a | b; }
+    int n(int k = a | b) const { return k; }
+    S(int k = a | b) : q(a | b), r(k) {}
+    int q, r;
+    friend constexpr int operator|(F, F) { return 21; }
+    int after() const { return a | b; }
+    static constexpr int c2 = a & b;
+    friend constexpr long operator&(F, F) { return 22; }
+};
+void run() {
+    S s;
+    std::printf("%d %d %d %d %d\n", S::both, S::c, int(sizeof s.arr / sizeof(int)), s.d, s.e);
+    std::printf("%d %d %d %d %d %d %d\n", int(sizeof s.t()), s.m(), s.n(), s.q, s.r, s.after(), S::c2);
+}
+}
+namespace three {
+namespace lib {
+template <class T> struct Vec {
+    T x;
+    operator bool() const { return true; }
+    T dot(const Vec& o) const { return *this * o; }
+    Vec twice() const { return *this + *this; }
+    friend T operator*(const Vec& a, const Vec& b) { return a.x * b.x + 1000; }
+    friend Vec operator+(const Vec& a, const Vec& b) { return {T(a.x + b.x)}; }
+};
+class Ptr {
+    int* p;
+public:
+    explicit Ptr(int* q) : p(q) {}
+    explicit operator bool() const { return p; }
+    bool same(const Ptr& o) const { return *this == o; }
+    bool other(const Ptr& o) const { return *this != o; }
+    bool null() const { return *this == nullptr; }
+    friend bool operator==(const Ptr& a, const Ptr& b) { return a.p == b.p; }
+    friend bool operator==(const Ptr& a, decltype(nullptr)) { return !a.p; }
+};
+struct Outer { struct Inner; int k; int go() const; friend int operator%(Outer a, Outer b) { return 77; } operator int() const { return k; } };
+struct Outer::Inner { int z = Outer{9} % Outer{5}; int f() { return Outer{9} % Outer{5} + (Later{1} ^ Later{2}); } struct Later { int k; operator int() const { return k; } friend int operator^(Later, Later) { return 1000; } }; };
+int Outer::go() const { return *this % *this; }
+}
+int f() {
+    struct L { int v; operator int() const { return v; } int m() const { return *this - L{1}; } int operator-(L o) const { return 500; } };
+    return L{5}.m();
+}
+void run() {
+    int a = 0, b = 0;
+    lib::Ptr p(&a), q(&b), n(nullptr);
+    std::printf("%d %d %d\n", lib::Vec<int>{3}.dot({4}), lib::Vec<int>{3}.twice().x, f());
+    std::printf("%d %d %d %d\n", p.same(q), p.same(p), p.other(q), n.null());
+    std::printf("%d %d %d\n", lib::Outer{3}.go(), lib::Outer::Inner{}.z, lib::Outer::Inner{}.f());
+}
+}
+int main() {
+    one::run();
+    two::run();
+    three::run();
+    return 42;
+}

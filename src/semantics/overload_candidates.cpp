@@ -2813,6 +2813,74 @@ void drop_declarations_after(std::vector<const Declaration*>& functions,
 
 namespace overload_internal {
 
+// The last node of a pre-order-numbered subtree is its rightmost-deepest one; the maximum along that path
+// tolerates a node added after the numbering.
+std::uint32_t last_written_in(const Node& tree) {
+    std::uint32_t last = 0;
+    for (const Node* n = &tree; n;) {
+        last = std::max(last, n->tu_order);
+        const Node* next = nullptr;
+        for (std::size_t k = n->children.size(); k > 0 && !next; --k) next = n->children[k - 1].get();
+        n = next;
+    }
+    return last;
+}
+
+// The child of `n` that `place` is written in, and its index.
+static std::pair<const Node*, std::size_t> child_around(const Node& n, const Node& place) {
+    std::pair<const Node*, std::size_t> out{nullptr, 0};
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        const Node* const c = n.children[i].get();
+        if (c && c->tu_order && c->tu_order <= place.tu_order && (!out.first || c->tu_order > out.first->tu_order)) out = {c, i};
+    }
+    return out;
+}
+
+// Is `place` in a function body, a default argument, an exception specification or a default member initializer
+// of the class `cls` that it is written in, or of a class nested there ([class.mem.general]/7)?
+static bool in_complete_class_context(const Node& cls, const Node& place) {
+    const Node* const body = child_around(cls, place).first;
+    if (!body || body->kind != NodeKind::ClassBody) return false;
+    const Node* member = child_around(*body, place).first;
+    while (member && (member->kind == NodeKind::DeclModifierList || member->kind == NodeKind::TemplateDecl)) {
+        const auto [part, at] = child_around(*member, place);
+        if (!part || at + 1 != member->children.size()) return false;   // `explicit(a | b)`
+        if (part->kind == NodeKind::VarDecl
+            && std::any_of(member->children.begin(), member->children.end(), [](const NodePtr& m) {
+                   return m && m->kind == NodeKind::TokenKw && m->keyword_id == KeywordId::Static; })) return false;
+        member = part;
+    }
+    if (!member) return false;
+    const auto [part, at] = child_around(*member, place);
+    if (!part) return false;
+    switch (member->kind) {
+    case NodeKind::ClassDecl: return in_complete_class_context(*member, place);
+    case NodeKind::VarDecl: return at >= 2;        // after the type and the name
+    case NodeKind::BitFieldDecl: return at >= 3;   // and the width
+    case NodeKind::FuncDef: case NodeKind::FuncDecl: if (at == 0) return false; break;
+    case NodeKind::CtorDef: case NodeKind::CtorDecl: case NodeKind::DtorDef: case NodeKind::DtorDecl: break;
+    default: return false;
+    }
+    if (part->kind != NodeKind::ParamList) return part->kind != NodeKind::RequiresClause;
+    const Node* const param = child_around(*part, place).first;
+    return param && child_around(*param, place).second > 0;
+}
+
+// Contract in overload_internal.h.
+Node place_that_sees_friends(const Node& place, const Scope* scope, const std::vector<const Declaration*>& functions) {
+    Node out;
+    out.tu_order = place.tu_order;
+    if (!place.tu_order || std::none_of(functions.begin(), functions.end(), [&](const Declaration* d) {
+            return d && d->declared_as_friend && d->ast_node && d->ast_node->tu_order > place.tu_order; })) return out;
+    for (const Scope* s = scope; s; s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+        if (s->kind != ScopeKind::Class || s->lambda_enclosing || !s->ast_node || s->ast_node->kind != NodeKind::ClassDecl
+            || !s->ast_node->tu_order || s->ast_node->tu_order > place.tu_order) continue;
+        const std::uint32_t last = last_written_in(*s->ast_node);
+        if (last > place.tu_order && in_complete_class_context(*s->ast_node, place)) out.tu_order = std::max(out.tu_order, last + 1);
+    }
+    return out;
+}
+
 // Dedupe a function-decl list by `ast_node` while preserving order.
 // Used to merge ordinary-lookup and ADL-lookup candidate sets.
 std::vector<const Declaration*> dedupe_by_ast_node(

@@ -790,22 +790,7 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
             }
             Node cutoff;
             cutoff.tu_order = callee.tu_order;
-            // The last node of a pre-order-numbered subtree is its
-            // rightmost-deepest one; the max along that path tolerates a
-            // node added after the numbering.
-            for (const Node* n = outer_class; n;) {
-                if (n->tu_order >= cutoff.tu_order) {
-                    cutoff.tu_order = n->tu_order + 1;
-                }
-                const Node* next = nullptr;
-                for (std::size_t k = n->children.size(); k > 0; --k) {
-                    if (n->children[k - 1]) {
-                        next = n->children[k - 1].get();
-                        break;
-                    }
-                }
-                n = next;
-            }
+            if (outer_class) cutoff.tu_order = std::max(cutoff.tu_order, last_written_in(*outer_class) + 1);
             std::vector<const Declaration*> at_call =
                 dedupe_by_ast_node(function_decls_of(res), adl);
             drop_declarations_after(at_call, cutoff);

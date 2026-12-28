@@ -624,9 +624,11 @@ static PickResult select_nonmember_operator(SymbolTable& st, const Node& e, cons
             st.built_in_operators.insert(std::move(key));
         return {};
     }
-    if (!overload_internal::sees_later_operators(e, scope))
-        drop_declarations_after(set.non_members, e, std::any_of(classes.begin(), classes.end(), is_class)
-                                                        ? NoneVisible::KeepAll : NoneVisible::DropLate);
+    if (!overload_internal::sees_later_operators(e, scope)) {
+        const Scope* const around = scope ? scope : first->introduced_scope ? first->introduced_scope : from;
+        drop_declarations_after(set.non_members, overload_internal::place_that_sees_friends(e, around, set.non_members),
+                                std::any_of(classes.begin(), classes.end(), is_class) ? NoneVisible::KeepAll : NoneVisible::DropLate);
+    }
     if (!scope && another_may_be_viable()) return {};
     PickResult pick = pick_best(set.non_members, operands, st, from, nullptr, registry, nullptr, nullptr);
     const Declaration* const chosen = pick.template_decl ? pick.template_decl : pick.concrete;

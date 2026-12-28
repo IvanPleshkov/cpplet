@@ -1270,14 +1270,15 @@ bool overload_internal::sees_later_operators(const Node& op, const Scope* scope)
     return false;
 }
 
-// Drops the functions that are declared after `place`, those of `exempt` excepted. An operator whose
+// Drops the functions that the place `written` does not see yet, those of `exempt` excepted. An operator whose
 // functions are all declared later is the built-in one, where that has a meaning: the comma always
 // has, any other unless an operand is of a class that converts to nothing. There cpplet goes on
 // accepting the later function, as it accepts a later callee.
-static void drop_operators_declared_after(std::vector<const Declaration*>& functions, const Node& place,
+static void drop_operators_declared_after(std::vector<const Declaration*>& functions, const Node& written,
                                           const std::unordered_set<const Node*>& exempt, SymbolTable& st,
                                           const std::vector<const Node*>& args, const Scope* scope,
                                           std::string_view name, const InstanceRegistry* registry) {
+    const Node place = overload_internal::place_that_sees_friends(written, scope, functions);
     drop_declarations_after(functions, place, NoneVisible::KeepAll, &exempt);
     std::vector<const Declaration*> visible = functions;
     drop_declarations_after(visible, place, NoneVisible::DropLate, &exempt);

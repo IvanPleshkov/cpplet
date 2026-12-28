@@ -1419,6 +1419,11 @@ bool defaulted_comparison_is_deleted(const Declaration& d, SymbolTable& st);
 // Does argument-dependent lookup for the operator expression `op`, asked at `scope`, find the functions that are
 // declared after it: is `op` in a template or in an instance ([temp.dep.candidate])? Defined in overload_operators.cpp.
 bool sees_later_operators(const Node& op, const Scope* scope);
+// The place `written`, or the end of the outermost class around it that is complete there: a function body in a class
+// sees the friends that the class declares further down. `functions`: the candidates; without a later friend among
+// them nothing is looked for.
+Node place_that_sees_friends(const Node& written, const Scope* scope, const std::vector<const Declaration*>& functions);
+std::uint32_t last_written_in(const Node& tree);   // the largest `tu_order` of its nodes
 bool deleted_or_inaccessible(const Declaration* d, const Scope* access_from,
                              const Declaration* naming, SymbolTable& st);
 
