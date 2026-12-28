@@ -2937,7 +2937,8 @@ const Declaration* materialise_pick(PickResult& pick,
         // internal-invariant assertion it now is.
         if (request_key_is_dependent(pick.template_mapping,
                                      pick.template_pack_mapping)
-            || member_of_class_pattern(*pick.template_decl)) {
+            || member_of_class_pattern(*pick.template_decl)
+            || semantics::type_argument_is_class_pattern(*pick.template_decl->template_decl_node, pick.template_mapping)) {
             return nullptr;
         }
         return instantiate_on_demand(
@@ -3109,7 +3110,8 @@ const Declaration* materialise_pick_with_outer(
         // arguments concrete.
         if (request_key_is_dependent(pick.template_mapping,
                                      pick.template_pack_mapping)
-            || (!outer_class_inst && member_of_class_pattern(*pick.template_decl))) {
+            || (!outer_class_inst && member_of_class_pattern(*pick.template_decl))
+            || semantics::type_argument_is_class_pattern(*pick.template_decl->template_decl_node, pick.template_mapping)) {
             return nullptr;
         }
         return instantiate_on_demand(

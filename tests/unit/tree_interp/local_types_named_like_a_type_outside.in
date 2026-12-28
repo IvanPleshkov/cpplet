@@ -1,0 +1,51 @@
+// #1462, #1320, #2818: a class local to a constructor, a destructor or a lambda is another type than the one of
+// its name outside, also as a template argument, and hides the name of the class template around it.
+template <class T> struct Box { T v; int id() { return v.id(); } };
+struct S { int id() { return 1; } };
+
+int in_a_lambda() { return [] { struct S { int id() { return 20; } }; Box<S> b; return b.id(); }(); }
+struct Made {
+    int v;
+    Made() { struct S { int id() { return 30; } }; Box<S> b; v = b.id(); }
+    Made(int) { struct S { int id() { return 31; } }; Box<S> b; v = b.id(); }
+};
+struct Gone {
+    int* to;
+    ~Gone() { struct S { int id() { return 32; } }; Box<S> b; *to = b.id(); }
+    int m() { struct S { int id() { return 33; } }; Box<S> b; return b.id(); }
+};
+template <class T> int in_a_template(T) {
+    struct S { int id() { return 40 + sizeof(T); } };
+    return [] { Box<S> b; return b.id(); }();
+}
+
+// The name of the class template around the local type.
+template <class T> struct C {
+    T v;
+    int cls() { struct C { int k = 3; }; C loc; return loc.k; }
+    template <class U> int with(U) { struct C { U k = 4; }; C loc; return loc.k; }
+    int enu() { enum C { a, b = 7 }; C x = b; return x; }
+    int ali() { using C = long; C q = 5; return q + sizeof(C); }
+    int inner() { { struct C { int k = 6; }; C x; v = x.k; } C o{9}; return o.v; }
+};
+
+// `sum<D>()` in a member of `D` is `sum<D<N>>()`.
+template <class T> int sum() { T t; return t.v; }
+template <int N> struct D { int v = N; int run() { return sum<D>(); } };
+
+int main() {
+    Box<S> g;
+    if (g.id() != 1) return 50;
+    if (in_a_lambda() != 20) return 51;
+    if (Made().v != 30 || Made(1).v != 31) return 52;
+    int gone = 0;
+    { Gone x{&gone}; if (x.m() != 33) return 53; }
+    if (gone != 32) return 54;
+    if (in_a_template('a') != 41 || in_a_template(1) != 40 + int(sizeof(int))) return 55;
+    C<int> c{1};
+    if (c.cls() != 3 || c.with(1) != 4) return 56;
+    if (c.enu() != 7 || c.ali() != 5 + int(sizeof(long))) return 57;
+    if (c.inner() != 9 || c.v != 6) return 58;
+    D<9> d;
+    return d.run() == 9 ? 42 : 59;
+}

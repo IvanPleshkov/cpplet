@@ -1,6 +1,7 @@
 #include "semantics/substitute.h"
 
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/builtin_kinds.h"
@@ -598,6 +599,14 @@ NodePtr walk_lambda_with_packs(const Node& le, const SubstitutionMap& mapping, c
     return out;
 }
 
+// Does the statement `n` declare a type of the name `name`, `struct C { ... };`, `enum C { ... };`, `using C = long;`?
+bool declares_local_type(const Node& n, std::string_view name) {
+    const Node* const declared = n.kind == NodeKind::ClassDecl || n.kind == NodeKind::EnumDecl
+        ? (n.children.empty() ? nullptr : n.children[0].get())
+        : n.kind == NodeKind::UsingAliasDecl || n.kind == NodeKind::TypedefDecl ? ast_helpers::alias_name_of(n) : nullptr;
+    return declared && declared->kind == NodeKind::NameRef && declared->text == name;
+}
+
 NodePtr walk(const Node& subtree,
              const SubstitutionMap& mapping,
              const SubstitutionPackMap& pack_mapping,
@@ -917,7 +926,16 @@ NodePtr walk(const Node& subtree,
          || subtree.kind == NodeKind::FieldDecl
          || subtree.kind == NodeKind::FuncDef
          || subtree.kind == NodeKind::FuncDecl);
+    // From a local type of the class's own name on, that name is the local type's ([basic.scope.block]).
+    const InjectedClassNameMap* names = &injected;
+    InjectedClassNameMap hidden;
     for (std::size_t i = 0; i < subtree.children.size(); ++i) {
+        if (subtree.kind == NodeKind::Block && names == &injected && !injected.name.empty() && subtree.children[i]
+            && declares_local_type(*subtree.children[i], injected.name)) {
+            hidden = injected;
+            hidden.name = {};
+            names = &hidden;
+        }
         // CB-212 / null-safety: skip tombstones in the children
         // vector. The parser-recovery path leaves nullptr slots in
         // some AST nodes (consumed-but-not-replaced spike-rule
@@ -1076,7 +1094,7 @@ NodePtr walk(const Node& subtree,
             || (subtree.kind == NodeKind::VarDecl
                 && subtree.is_out_of_line_static_def && i == 2);
         bool& child_ok = deferred_slot ? body_ok : ok;
-        out->children.push_back(walk(c, mapping, pack_mapping, injected, ti,
+        out->children.push_back(walk(c, mapping, pack_mapping, *names, ti,
                                       child_in_id_head,
                                       child_parent_is_type_shape,
                                       child_ok, child_argument_params));

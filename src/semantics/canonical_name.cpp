@@ -118,20 +118,27 @@ void spell_member_template_owner_prefix(const ::Declaration* primary,
 // blocks. The first of them is spelled as if it were the only one; a later
 // one carries its number.
 //
+// The name of a function definition: the first child of a constructor and a destructor, which have no type before it.
+static const Node* name_slot_of_definition(const Node& fn) {
+    const std::size_t at = fn.kind == NodeKind::CtorDef || fn.kind == NodeKind::DtorDef ? 0 : 1;
+    return fn.children.size() > 1 ? fn.children[at].get() : nullptr;
+}
+
 // The overload: definitions spelled like `fs`'s own (`t<char>` is not `t`)
 // before it in its scope.
 static std::size_t earlier_function_definitions(const Scope& fs) {
-    if (!fs.parent || !fs.ast_node) return 0;
+    const Node* const own = fs.parent && fs.ast_node ? name_slot_of_definition(*fs.ast_node) : nullptr;
+    if (!own) return 0;
+    const bool ctor = fs.ast_node->kind == NodeKind::CtorDef;
     for (const auto& entry : fs.parent->by_name) {
         std::size_t before = 0;
         bool here = false;
         for (const ::Declaration* f : entry.second) {
             if (!f || f->kind != DeclKind::Function || !f->ast_node) continue;
             if (f->ast_node == fs.ast_node) { here = true; break; }
-            if (f->ast_node->kind == NodeKind::FuncDef && f->ast_node->children.size() >= 2
-                && f->ast_node->children[1]
-                && f->ast_node->children[1]->text == fs.ast_node->children[1]->text)
-                ++before;
+            const Node* const name = f->ast_node->kind == (ctor ? NodeKind::CtorDef : NodeKind::FuncDef)
+                ? name_slot_of_definition(*f->ast_node) : nullptr;
+            if (name && name->text == own->text) ++before;
         }
         if (here) return before;
     }
@@ -309,16 +316,31 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
     std::string fn_prefix;
     if (is_class_or_enum) {
         const Scope* fs = nullptr;
+        const Scope* innermost = nullptr;
+        // Of a lambda that has no closure class yet: its place in the source.
+        std::string lambdas;
         for (const Scope* p = d.owning_scope; p; p = p->parent) {
-            if (p->kind == ScopeKind::Function) { fs = p; break; }
+            if (p->kind == ScopeKind::Function) {
+                if (!innermost) innermost = p;
+                fs = p;
+                if (!p->ast_node || p->ast_node->kind != NodeKind::LambdaExpr) break;
+                lambdas.insert(0, "lambda$" + std::to_string(p->ast_node->start_loc.line) + "$"
+                                      + std::to_string(p->ast_node->start_loc.column) + "()::");
+                fs = nullptr;
+                continue;
+            }
             if (p->kind != ScopeKind::Block && p->kind != ScopeKind::Class) {
                 break;                            // namespace / global
             }
         }
-        if (fs && fs->ast_node && fs->ast_node->children.size() >= 2
-            && fs->ast_node->children[1]) {
-            const Node& nn = *fs->ast_node->children[1];
+        const Node* const name_slot = fs && fs->ast_node ? name_slot_of_definition(*fs->ast_node) : nullptr;
+        if (name_slot) {
+            const Node& nn = *name_slot;
             std::string fname;
+            const NodeKind fn_kind = fs->ast_node->kind;
+            const bool dtor = (fn_kind == NodeKind::DtorDef || fn_kind == NodeKind::OutOfLineDtorDef)
+                && nn.kind == NodeKind::NameRef && !nn.text.empty() && nn.text[0] != '~';
+            if (dtor) fname = "~";
             // A QualifiedName in the name slot ALREADY carries the
             // owner (an out-of-line definition writes it, and so does
             // a member-template INSTANCE: `C::memtpl<int>`), so the
@@ -361,20 +383,25 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                     fn_prefix += '$';
                     fn_prefix += std::to_string(k);
                 }
-                // The type the block itself declares: `d`, or the local
-                // class it is nested in.
-                const ::Declaration* local = &d;
-                while (local->owning_scope && local->owning_scope->kind == ScopeKind::Class
-                       && local->owning_scope->owning_decl) {
-                    local = local->owning_scope->owning_decl;
-                }
-                std::size_t block = 0;
-                if (local->owning_scope
-                    && count_earlier_local_types(*fs, *local->owning_scope, local->name, block)
-                    && block != 0) {
-                    fn_prefix += "$b";
-                    fn_prefix += std::to_string(block);
-                }
+                fn_prefix += "::";
+            }
+        }
+        fn_prefix += lambdas;
+        if (innermost && !fn_prefix.empty()) {
+            // The type the block itself declares: `d`, or the local
+            // class it is nested in.
+            const ::Declaration* local = &d;
+            while (local->owning_scope && local->owning_scope->kind == ScopeKind::Class
+                   && local->owning_scope->owning_decl) {
+                local = local->owning_scope->owning_decl;
+            }
+            std::size_t block = 0;
+            if (local->owning_scope
+                && count_earlier_local_types(*innermost, *local->owning_scope, local->name, block)
+                && block != 0) {
+                fn_prefix.resize(fn_prefix.size() - 2);
+                fn_prefix += "$b";
+                fn_prefix += std::to_string(block);
                 fn_prefix += "::";
             }
         }

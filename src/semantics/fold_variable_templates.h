@@ -3,6 +3,8 @@
 #include "parser/ast.h"
 
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 class InstanceRegistry;
@@ -95,6 +97,9 @@ bool constant_of_dependent_value(const Node& name);
 // `U::k`, `U*`, `W<U>` in `template <class T> struct U`: the injected-class-name is that of an
 // instance, which has `U<int>` for it ([temp.local]/1). Asks for the node around the name.
 bool names_class_pattern(const Node& n);
+// The same of an argument list: `f<U>()` in that class, with a type parameter of `f`.
+bool type_argument_is_class_pattern(const Node& template_decl,
+                                    const std::unordered_map<std::string_view, const Node*>& arguments);
 // Is there a class in `n` that only an instance names: `S<U::k + 1>`?
 bool holds_class_pattern(const Node& n);
 

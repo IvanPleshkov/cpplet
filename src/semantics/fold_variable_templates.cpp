@@ -6288,6 +6288,17 @@ bool names_class_pattern(const Node& n) {
     }
 }
 
+bool type_argument_is_class_pattern(const Node& template_decl,
+                                    const std::unordered_map<std::string_view, const Node*>& arguments) {
+    if (template_decl.children.empty() || !template_decl.children[0]) return false;
+    return std::any_of(template_decl.children[0]->children.begin(), template_decl.children[0]->children.end(),
+                       [&](const NodePtr& p) {
+        const Node* const name = p && p->kind == NodeKind::TemplateTypeParam ? ast_helpers::template_param_name_node(*p) : nullptr;
+        const auto bound = name ? arguments.find(name->text) : arguments.end();
+        return bound != arguments.end() && is_class_pattern(bound->second);
+    });
+}
+
 bool holds_class_pattern(const Node& n) {
     const Node* const head = n.kind == NodeKind::QualifiedName && !n.children.empty() ? n.children[0].get() : nullptr;
     return names_class_pattern(n) || (head && head->kind == NodeKind::NameRef && head->is_dependent)
