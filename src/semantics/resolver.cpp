@@ -2639,7 +2639,11 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         // #1242 — a leading `::` sends this name to the global
         // namespace and nowhere else, so the enclosing class / block
         // never gets a say.
-        apply_global_qualifier(st, node, req);
+        // The first name of `::Shape::f` is one of the file too, though a template
+        // parameter or a class around it be called `Shape`: the path has the mark.
+        const bool heads_a_global_path = index_in_parent == 0 && parent_node
+            && parent_node->kind == NodeKind::QualifiedName && parent_node->is_global_qualified;
+        apply_global_qualifier(st, heads_a_global_path ? *parent_node : node, req);
         // #2638 / #2612 — what is declared only AFTER this name (a
         // using-declaration / using-directive, a block-scope variable)
         // is not visible to it: the phase-1 pin must not bind it (a

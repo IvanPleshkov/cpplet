@@ -1,0 +1,37 @@
+// The first name of a path behind a leading `::` is looked up in the global
+// namespace only ([basic.lookup.qual.general], [namespace.qual]): neither a template
+// parameter nor a namespace around the use with that name has a say.
+struct Shape { static int f() { return 7; } static constexpr int sides = 4; using type = int; };
+struct Other { static int f() { return 2; } static constexpr int sides = 9; using type = char; };
+
+template <class Shape> int call() { return Shape::f() * 10 + ::Shape::f(); }
+template <class Shape> int value() { return Shape::sides * 10 + ::Shape::sides; }
+template <class Shape> int size() {
+    return static_cast<int>(sizeof(typename Shape::type) * 10 + sizeof(::Shape::type));
+}
+template <class Shape> struct Holds {
+    using outer = ::Shape::type;
+    using inner = typename Shape::type;
+    static constexpr int sum = sizeof(outer) * 10 + sizeof(inner);
+    int member() { return ::Shape::f() * 10 + Shape::f(); }
+};
+
+namespace n { template <class T> struct A { static constexpr int k = sizeof(T); }; using ai = A<int>; }
+namespace o {
+namespace n { using ai = ::n::A<char>; }
+template <class R> struct Q { static constexpr int z = n::ai::k + ::n::ai::k * 1000; };
+template <class R> int in_a_body() { return n::ai::k + ::n::ai::k * 10; }
+}
+
+int main() {
+    if (call<Other>() != 27) return 50;
+    if (value<Other>() != 94) return 51;
+    if (size<Other>() != 14) return 52;
+    if (Holds<Other>::sum != 41) return 53;
+    if (Holds<Other>{}.member() != 72) return 54;
+    if (o::Q<int>::z != 4001) return 55;
+    if (o::in_a_body<int>() != 41) return 56;
+    // The parameter and the class of the file are the same.
+    if (call<Shape>() != 77) return 57;
+    return 42;
+}
