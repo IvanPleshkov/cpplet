@@ -1,0 +1,37 @@
+// elements_view over a random access range and over an input range.
+#include <iterator>
+#include <ranges>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct Counter {
+    int v;
+    using value_type = std::pair<int, int>;
+    using difference_type = std::ptrdiff_t;
+    std::pair<int, int> operator*() const { return {v, v * v}; }
+    Counter& operator++() { ++v; return *this; }
+    void operator++(int) { ++v; }
+    bool operator==(int n) const { return v == n; }
+};
+int main() {
+    std::vector<std::tuple<int, std::string>> rows{{1, "a"}, {2, "b"}, {3, "c"}};
+    auto names = rows | std::views::elements<1>;
+    static_assert(std::ranges::random_access_range<decltype(names)>);
+    static_assert(std::is_same_v<std::iterator_traits<decltype(names.begin())>::iterator_category, std::random_access_iterator_tag>);
+    if (names[2] != "c" || names.end() - names.begin() != 3 || *(names.begin() + 1) != "b" || names.size() != 3) return 50;
+    if (!(names.begin() < names.end()) || names.begin() >= names.end()) return 51;
+    std::string s;
+    for (const auto& n : std::as_const(names)) s += n;
+    if (s != "abc") return 52;
+    auto it = names.begin();
+    decltype(std::as_const(names).begin()) cit = it;
+    if (*cit != "a") return 53;
+    auto input = std::ranges::subrange(Counter{1}, 4) | std::views::values;
+    static_assert(std::is_same_v<decltype(*input.begin()), int> && !std::ranges::common_range<decltype(input)>);
+    int sum = 0;
+    for (int x : input) sum += x;
+    if (sum != 14) return 54;
+    return 42;
+}
