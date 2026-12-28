@@ -2270,6 +2270,13 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // bind to the expr's lvalue rather than
                     // rvalue-load it.
                     if (cap.children.size() >= 2 && cap.children[1]) {
+                        // `[v = {1, 2}]` is a `std::initializer_list`.
+                        if (IrNodePtr list = lower_list_element(
+                                *cap.children[1], own_field_type_at(out->children.size()))) {
+                            out->children.push_back(std::move(list));
+                            ++filled;
+                            continue;
+                        }
                         IrNodePtr init_ir = lower_expr(*cap.children[1]);
                         if (cap.is_pack) {
                             TypePtr ref_t =

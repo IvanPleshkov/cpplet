@@ -145,6 +145,7 @@ NodePtr desugar(SymbolTable& st, Node& rf) {
     // (#538).
     const bool braced_range =
         range_expr && range_expr->kind == NodeKind::InitList;
+    if (braced_range) range_expr->punct_id = PunctuatorId::Assign;   // `auto&& __range = {7};`
     out->children.push_back(make_var_decl(braced_range
                                               ? make_auto_type(rf)
                                               : make_auto_ref_type(rf),

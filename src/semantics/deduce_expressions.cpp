@@ -3808,20 +3808,11 @@ static NodePtr infer_type_as_spelled(const Node& expr,
             return nullptr;
         }
         case NodeKind::InitList: {
-            // Direct-list-init `auto p{X}` (C++17): a single-element
-            // InitList deduces the element's type.
-            if (expr.children.size() == 1 && expr.children[0]) {
+            // [dcl.type.auto.deduct]/4: `auto p{x};` deduces the type of the element, and `auto p = {x};`,
+            // marked by the parser (`take_copy_initializer`), an `initializer_list`, as every longer list.
+            if (expr.children.size() == 1 && expr.children[0] && expr.punct_id != PunctuatorId::Assign) {
                 return infer_type(*expr.children[0], st, scope, registry);
             }
-            // Multi-element copy-list-init (`auto x = {a, b, c}`):
-            // the standard says this deduces `std::initializer_list<T>`
-            // where `T` is the common element type. We can't tell
-            // copy-list-init (`=`) from direct-list-init (`{...}`)
-            // here — both produce the same `InitList` AST — but
-            // direct-list-init with multiple elements is ill-formed
-            // for `auto` under C++17, so accepting it as
-            // `initializer_list<T>` is consistent: the only legal
-            // shape that reaches here matches that interpretation.
             return infer_initializer_list_type(expr, st, scope, registry);
         }
         case NodeKind::MemberAccess: {

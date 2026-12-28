@@ -396,6 +396,11 @@ public:
                               *bg_children[entry_start],
                               *x);
             cap->is_pack = by_ref;
+            // The initializer of `v = e`; a braced one is marked as it is in a declaration.
+            const auto push_copy_init = [&](const Node& init) {
+                cap->children.push_back(deep_copy(init));
+                if (init.kind == NodeKind::InitList) cap->children.back()->punct_id = PunctuatorId::Assign;
+            };
             // `v{e}` / `q(e)` and their by-ref `&r{e}` spelling (#2805).
             const Node* direct_init = nullptr;
             const Node* direct_name = direct_init_capture(x, &direct_init);
@@ -478,7 +483,7 @@ public:
                             cap->text = cap->children[0]->text;
                         }
                     }
-                    cap->children.push_back(deep_copy(*init));
+                    push_copy_init(*init);
                     k += 2;
                 }
             } else if (x->kind == NodeKind::BinaryOp
@@ -498,7 +503,7 @@ public:
                     cap->punct_id = PunctuatorId::Ellipsis;
                     cap->text = x->children[0]->text;
                 }
-                cap->children.push_back(deep_copy(*x->children[1]));
+                push_copy_init(*x->children[1]);
                 ++k;
             } else if (x->kind == NodeKind::BinaryOp
                        && x->punct_id == PunctuatorId::Assign

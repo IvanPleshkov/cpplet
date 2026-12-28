@@ -1,0 +1,32 @@
+// #3299: `auto x = {7};` is a `std::initializer_list<int>` ([dcl.type.auto.deduct]/4), and
+// `auto x{7};` an `int`. Both were an `int`.
+#include <initializer_list>
+#include <string>
+#include <type_traits>
+int main() {
+    auto x = {7};
+    static_assert(std::is_same_v<decltype(x), std::initializer_list<int>>);
+    if (x.size() != 1 || *x.begin() != 7) return 50;
+    auto y{7};
+    static_assert(std::is_same_v<decltype(y), int>);
+    const auto c = {7};
+    if (c.size() != 1) return 51;
+    auto s = {std::string("a")};
+    if (s.begin()->size() != 1) return 52;
+    int sum = 0;
+    for (int i : {3}) sum += i;
+    for (auto z = {4}; int i : z) sum += i;
+    if (sum != 7) return 53;
+    if (auto w = {4}; w.size() != 1) return 54;
+    static auto t = {1.5};
+    if (*t.begin() != 1.5) return 55;
+    auto p = {&sum};
+    if (**p.begin() != 7) return 56;
+    auto l = [q = {5}] { return *q.begin() + (int)q.size(); };
+    if (l() != 6) return 57;
+    auto m = [q = {5, 6}] { int k = 0; for (int i : q) k += i; return k; };
+    if (m() != 11) return 58;
+    auto n = [q{5}] { return q + 1; };
+    if (n() != 6) return 59;
+    return 42;
+}
