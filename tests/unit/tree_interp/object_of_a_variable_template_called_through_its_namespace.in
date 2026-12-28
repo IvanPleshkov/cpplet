@@ -1,0 +1,64 @@
+// `n::add<5>(v)`: a call of an object of a variable template that is named through its namespace
+// or class ([temp.names]/8, [over.call.object]/1).
+struct R { int v; int get() const { return v; } };
+template <int N> struct fn { int k = N; constexpr R operator()(int& r) const { return R{r + k}; } };
+template <int N> struct count_calls { int seen = 0; int operator()(int by) { return seen += by * N; } };
+template <class T> struct make { template <class U> constexpr T operator()(U u) const { return static_cast<T>(u + off); } T off = 2; };
+template <class T> struct plain_static { static T operator()(int i) { return T(i); } };
+struct Base { int base = 3; int operator()(int i) const { return base * i; } };
+template <int N> struct Derived : Base { int own = N; };
+template <int N> struct dyn { int k = N; virtual int operator()(int i) const { return i + k; } };
+template <int N> struct place { int k = N; const place* operator()() const { return this; } };
+
+namespace n {
+template <int N> inline constexpr fn<N> add{};
+template <int N> count_calls<N> counter{};
+template <class T> inline constexpr make<T> to{};
+template <class T> inline constexpr plain_static<T> st{};
+template <int N> inline constexpr Derived<N> der{};
+template <int N> const dyn<N> dy{};
+template <int N> inline constexpr place<N> pl{};
+template <class T> inline constexpr auto twice = [](T t) { return t + t; };
+namespace deep { template <int N> inline constexpr fn<N> add{N * 2}; }
+}
+namespace alias = n::deep;
+struct S { template <int N> static constexpr fn<N> add{}; };
+template <int N> inline constexpr fn<N> add{N + 100};
+namespace m {
+template <int N> inline constexpr fn<N> add{N + 200};
+int outer(int v) { R r = ::add<7>(v); return r.v; }
+int own(int v) { R r = add<7>(v); return r.v; }
+}
+
+namespace { template <int N> constexpr fn<N> hid{}; }
+int in_unnamed(int v) { R r = hid<10>(v); return r.v; }
+
+int take(R r) { return r.v; }
+int by_ref(const R& r) { return r.v; }
+template <int N> int inside(int v) { R x = n::add<N>(v); return x.v + take(n::add<N + 1>(v)); }
+
+int main() {
+    int v = 5;
+    if (take(n::add<5>(v)) != 10 || by_ref(n::add<5>(v)) != 10 || n::add<5>(v).v != 10) return 50;
+    R x = n::add<5>(v);
+    auto y = ::n::add<6>(v);
+    if (x.v != 10 || y.v != 11 || n::add<5>(v).get() != 10) return 51;
+    if (n::deep::add<5>(v).v != 15 || alias::add<4>(v).v != 13 || take(alias::add<4>(v)) != 13) return 52;
+    if (take(S::add<7>(v)) != 12 || take(add<7>(v)) != 112 || take(::add<7>(v)) != 112) return 53;
+    if (n::counter<2>(1) != 2 || n::counter<2>(4) != 10 || n::counter<2>.seen != 10 || n::counter<3>.seen != 0) return 54;
+    if (m::outer(v) != 112 || m::own(v) != 212 || m::add<7>(v).v != 212) return 63;
+    int t = n::to<long>('a');
+    if (t != 'a' + 2 || n::to<char>(63) != 'A' || sizeof(n::to<char>(63)) != 1) return 55;
+    int s = n::st<int>(9);
+    if (s != 9) return 56;
+    int d = n::der<4>(5);
+    if (d != 15) return 57;
+    int w = n::dy<4>(5);
+    if (w != 9) return 58;
+    if (n::pl<1>() != &n::pl<1> || n::pl<1>() == nullptr) return 59;
+    int l = n::twice<int>(21);
+    if (l != 42) return 60;
+    if (inside<1>(10) != 23) return 61;
+    { using namespace n; int q = take(n::add<8>(v)); if (q != 13) return 62; }
+    return in_unnamed(3) == 13 ? 42 : 64;
+}

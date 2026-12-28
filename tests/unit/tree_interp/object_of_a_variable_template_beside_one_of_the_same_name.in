@@ -1,0 +1,26 @@
+// `n::c<5>()` calls the object of `n`, not `::c<5>` ([basic.lookup.qual]/1); a pointer or a reference
+// to a function named that way is called through ([expr.call]/1).
+int one(int i) { return i + 1; }
+template <class T> T gen(T t) { return t + 2; }
+namespace n {
+template <int N> int (*fp)(int) = one;
+template <class T> T (&fr)(T) = gen<T>;
+template <class T> constexpr T (*cp)(T) = &gen<T>;
+template <int N> struct A { int (*f)(int) = one; };
+template <int N> A<N> obj{};
+inline namespace v1 { template <int N> struct cnt { int s = N; int operator()() { return ++s; } }; template <int N> cnt<N> c{}; }
+}
+template <int N> n::cnt<N> c{100};
+template <int N> int in_template() { return n::fp<N>(1) + n::c<N>(); }
+int main() {
+    if (n::fp<1>(4) != 5) return 50;
+    n::fp<1> = gen<int>;
+    if (n::fp<1>(4) != 6 || n::fp<2>(4) != 5 || (*n::fp<1>)(4) != 6) return 51;
+    if (n::fr<int>(4) != 6 || n::cp<long>(4) != 6 || n::obj<3>.f(1) != 2) return 52;
+    if (n::c<5>() != 6 || n::c<5>() != 7 || n::v1::c<5>() != 8 || n::c<5>.s != 8) return 53;
+    if (in_template<9>() != 12 || in_template<9>() != 13) return 54;
+    auto l = [](auto x) { return n::c<20>() + x; };
+    if (l(1) != 22 || l(1L) != 23) return 55;
+    if (c<5>() != 101 || ::c<5>() != 102 || n::c<5>() != 9) return 56;
+    return 42;
+}

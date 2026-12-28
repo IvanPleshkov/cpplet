@@ -7689,6 +7689,42 @@ const Declaration* declare_var_template_object(
     return d;
 }
 
+// `object`, the name of a specialization of a variable template, as the callee of a call: the full path
+// `::n::add<5>`. Overload resolution leaves the `operator()` that it picks on the callee, and the object is
+// looked up by name again; `add<5>` alone is found only from `n`, or is another one, `::add<5>`.
+NodePtr object_as_callee(NodePtr object) {
+    const Declaration* const d = object->kind == NodeKind::NameRef ? object->resolved_decl : nullptr;
+    if (!d || d->kind != DeclKind::Variable) return object;
+    std::vector<const Scope*> outer;
+    for (const Scope* s = d->owning_scope; s && s->kind != ScopeKind::Global; s = s->parent) {
+        if (s->kind != ScopeKind::Namespace) return object;
+        if (s->is_unnamed_namespace) continue;
+        if (s->name.empty()) return object;
+        outer.push_back(s);
+    }
+    if (outer.empty()) {
+        object->is_global_qualified = true;
+        return object;
+    }
+    auto path = std::make_unique<Node>();
+    path->kind = NodeKind::QualifiedName;
+    path->start_loc = object->start_loc;
+    path->end_loc = object->end_loc;
+    path->is_global_qualified = true;
+    path->resolved_decl = d;
+    for (auto ns = outer.rbegin(); ns != outer.rend(); ++ns) {
+        auto part = std::make_unique<Node>();
+        part->kind = NodeKind::NameRef;
+        part->text = (*ns)->name;
+        part->resolved_decl = (*ns)->owning_decl;
+        part->start_loc = object->start_loc;
+        part->end_loc = object->start_loc;
+        path->children.push_back(std::move(part));
+    }
+    path->children.push_back(std::move(object));
+    return path;
+}
+
 // Path (1) of the rewrite loop: `name<args>` where `name` is a
 // registered variable template → the (spec-selected) initializer
 // with template parameters substituted. Returns null when the fold
@@ -7717,7 +7753,7 @@ bool is_addressed_template(const Node& tid, const SymbolTable& st) {
     return st.addressed_variable_template_names.count(template_id_name(tid)) != 0;
 }
 
-// Is it, or may it be? `reading`: how this place reads it (`reading_of`). The object of a member access and what a function returns keep the
+// Is it, or may it be? `reading`: how this place reads it (`reading_of`). The object of a member access or of a call and what a function returns keep the
 // value unless the program takes the address of a specialisation of that template
 // somewhere, when both must be one object.
 bool use_needs_object(const Node& n, const Node& c, const TargetMaps& maps, Reading reading) {
@@ -7729,7 +7765,7 @@ bool use_needs_object(const Node& n, const Node& c, const TargetMaps& maps, Read
         return true;
     return (n.kind == NodeKind::ArgList || n.kind == NodeKind::InitList
             || n.kind == NodeKind::ReturnStmt
-            || (n.kind == NodeKind::MemberAccess && n.children[0].get() == &c))
+            || ((n.kind == NodeKind::MemberAccess || n.kind == NodeKind::CallExpr) && n.children[0].get() == &c))
         && is_addressed_template(c, *st);
 }
 
@@ -9036,7 +9072,8 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                 } else if (auto inlined =
                         try_inline_var_template(*child, maps, child_prefix,
                                                 use_needs_object(n, *child, maps, reading))) {
-                    n.children[i] = std::move(inlined);
+                    n.children[i] = n.kind == NodeKind::CallExpr && i == 0 ? object_as_callee(std::move(inlined))
+                                                                           : std::move(inlined);
                     changed = true;
                     slot_inlined = true;
                     continue;
@@ -10234,7 +10271,7 @@ void rewrite_object_var_templates(Node& n, const TargetMaps& maps, Reading outer
         if (const Node* primary = address ? pinned_var_template_of(*c)
                                           : object_var_template_of(*c, maps.st)) {
             if (NodePtr ref = try_inline_var_template(*c, maps, std::string(), address)) {
-                c = std::move(ref);
+                c = n.kind == NodeKind::CallExpr && i == 0 ? object_as_callee(std::move(ref)) : std::move(ref);
                 continue;
             }
             // An argument no fold can map — the injected-class-name
