@@ -1,0 +1,36 @@
+// Which class has which defaulted comparison, where one macro writes them all.
+#include <compare>
+#include <type_traits>
+#define ORDER(C) auto operator<=>(const C&) const = default;
+#define STRONG(C) std::strong_ordering operator<=>(const C&) const = default;
+#define EQUAL(C) bool operator==(const C&) const = default;
+#define BOTH(C) friend auto operator<=>(const C&, const C&) = default; friend bool operator==(const C&, const C&) = default;
+#define CLASS(Name, Member, What) struct Name { Member v; What(Name) };
+struct No { int i; };                                     // no comparison
+struct Less { int i; bool operator<(const Less& o) const { return i < o.i; } bool operator==(const Less& o) const { return i == o.i; } };
+CLASS(A, int, ORDER) CLASS(B, int, STRONG) CLASS(C, int, EQUAL) CLASS(D, int, BOTH)
+CLASS(An, No, ORDER) CLASS(Bn, No, STRONG) CLASS(Cn, No, EQUAL) CLASS(Dn, No, BOTH)
+CLASS(Al, Less, ORDER) CLASS(Bl, Less, STRONG) CLASS(Cl, Less, EQUAL)
+template <class T> concept eq = requires(const T& a) { a == a; };
+template <class T> concept ne = requires(const T& a) { a != a; };
+template <class T> concept lt = requires(const T& a) { a < a; };
+template <class T> concept tw = requires(const T& a) { a <=> a; };
+static_assert(eq<A> && ne<A> && lt<A> && tw<A>);
+static_assert(eq<B> && ne<B> && lt<B> && tw<B>);
+static_assert(eq<C> && ne<C> && !lt<C> && !tw<C>);
+static_assert(eq<D> && ne<D> && lt<D> && tw<D>);
+static_assert(!eq<An> && !ne<An> && !lt<An> && !tw<An>);
+static_assert(!eq<Bn> && !ne<Bn> && !lt<Bn> && !tw<Bn>);
+static_assert(!eq<Cn> && !ne<Cn> && !lt<Cn> && !tw<Cn>);
+static_assert(!eq<Dn> && !ne<Dn> && !lt<Dn> && !tw<Dn>);
+static_assert(eq<Al> && ne<Al> && !lt<Al> && !tw<Al>);
+static_assert(eq<Bl> && ne<Bl> && lt<Bl> && tw<Bl>);
+static_assert(eq<Cl> && ne<Cl> && !lt<Cl> && !tw<Cl>);
+int main() {
+    if (!(A{1} < A{2}) || A{1} == A{2} || !(A{1} != A{2}) || A{2} <= A{1}) return 50;
+    if (!(B{1} < B{2}) || B{1} == B{2} || !(B{1} != B{2}) || B{2} <= B{1}) return 51;
+    if (C{1} == C{2} || !(C{1} != C{2})) return 52;
+    if (!(D{1} < D{2}) || D{1} == D{2} || !(D{1} != D{2}) || D{2} <= D{1}) return 53;
+    if (!(Bl{{1}} < Bl{{2}}) || (Bl{{1}} <=> Bl{{1}}) != 0 || Bl{{1}} != Bl{{1}}) return 54;
+    return 42;
+}

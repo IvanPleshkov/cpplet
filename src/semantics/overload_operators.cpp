@@ -989,14 +989,10 @@ const Declaration* try_member_operator(SymbolTable& st,
                     tid_inst = retry_root;
                 } else if (inst_pick.concrete
                            && inst_pick.concrete->ast_node) {
-                    const SourceLocation& il =
-                        inst_pick.concrete->ast_node->start_loc;
                     const Declaration* by_pos = nullptr;
                     for (const Declaration* d : member_fns) {
                         if (d->is_template || !d->ast_node) continue;
-                        const SourceLocation& dl = d->ast_node->start_loc;
-                        if (dl.offset == il.offset && dl.line == il.line
-                            && dl.column == il.column) {
+                        if (is_one_declaration(*d->ast_node, *inst_pick.concrete->ast_node)) {
                             by_pos = d;
                             break;
                         }
@@ -1034,13 +1030,9 @@ const Declaration* try_member_operator(SymbolTable& st,
                     // copy assignment suppresses ([class.copy.assign]/2).
                     // The null pick lets the caller's unviable verdict
                     // speak. An unproven refusal keeps the old pick.
-                    const SourceLocation& pl =
-                        pick.concrete->ast_node->start_loc;
                     for (const Declaration* d : from_inst) {
-                        if (!d || d->is_template || !d->ast_node) continue;
-                        const SourceLocation& dl = d->ast_node->start_loc;
-                        if (dl.offset != pl.offset || dl.line != pl.line
-                            || dl.column != pl.column) continue;
+                        if (!d || d->is_template || !d->ast_node
+                            || !is_one_declaration(*d->ast_node, *pick.concrete->ast_node)) continue;
                         const bool refused =
                             (object_known
                              && object_param_rank(*d, object) == kRankIncompat)
@@ -1552,20 +1544,15 @@ static bool enum_only_operator_excludes(const Declaration* fn, const std::vector
                                         const std::vector<const Declaration*>& operand_enums,
                                         SymbolTable& st, const InstanceRegistry* registry);
 
-// Is `d` made beside a defaulted comparison (derive_comparison_ops.cpp)? Its name begins where
-// the function does: no return type is written before it.
+// Is `d` made by derive_comparison_ops.cpp, beside a comparison of the program or as its default `==`?
 bool is_derived_comparison(const Declaration& d) {
-    const Node* const f = d.ast_node;
-    return f && f->children.size() > 1 && f->children[1] && f->children[1]->kind == NodeKind::OperatorName
-        && f->children[1]->start_loc.offset == f->start_loc.offset;
+    return d.ast_node && d.ast_node->made_comparison == Node::MadeComparison::Function;
 }
 
 // Is `d` the function made beside `from`, the comparison that the program declares (or the `==`
 // of a defaulted `<=>`)? To call it is to call the rewritten candidate.
 static bool is_derived_from(const Declaration& d, const Declaration& from) {
-    return is_derived_comparison(d) && from.ast_node && d.ast_node->tu_index == from.ast_node->tu_index
-        && d.ast_node->start_loc.line == from.ast_node->start_loc.line
-        && d.ast_node->start_loc.offset == from.ast_node->start_loc.offset;
+    return is_derived_comparison(d) && from.ast_node && d.ast_node->comparison_source == from.ast_node->comparison_source;
 }
 
 namespace {
@@ -1586,9 +1573,7 @@ bool overload_internal::defaulted_comparison_is_deleted(const Declaration& d, Sy
     const bool three_way = d.name == "operator<=>";
     if (d.kind != DeclKind::Function || d.is_template || (!three_way && d.name != "operator==") || !fn
         || fn->kind != NodeKind::FuncDef || fn->children.empty() || !fn->children.back()) return false;
-    // The body that derive_comparison_ops.cpp makes stands where the declaration starts.
-    const Node& made = *fn->children.back();
-    if (made.kind != NodeKind::Block || made.start_loc.offset != fn->start_loc.offset) return false;
+    if (fn->made_comparison == Node::MadeComparison::No) return false;
     const Declaration* const cls = compared_class(d, st);
     const Scope* const body = cls && !cls->is_template && !cls->is_dependent ? class_scope_of(*cls) : nullptr;
     if (!body || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl) return false;
@@ -1597,9 +1582,7 @@ bool overload_internal::defaulted_comparison_is_deleted(const Declaration& d, Sy
     asked.push_back(&d);
     struct Leave { ~Leave() { asked.pop_back(); } } leave;
 
-    // `auto` was replaced by a type that ends where the declaration does.
-    const Node& returned = *fn->children[0];
-    const bool category_given = three_way && returned.end_loc.offset != fn->end_loc.offset;
+    const bool category_given = fn->made_comparison == Node::MadeComparison::BodyOfWrittenCategory;
     const auto refused = [&](PunctuatorId op, const Node& type) {
         Node e;
         e.kind = NodeKind::BinaryOp;

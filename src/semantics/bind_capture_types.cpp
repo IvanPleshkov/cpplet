@@ -2657,8 +2657,12 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
 // `static` / `constexpr` local, a local enumerator, a local type or
 // alias) is only found here.
 namespace {
-bool declared_before(const Declaration* d, const SourceLocation& at) {
+bool declared_before(const Declaration* d, const Node& site) {
     if (!d) return false;
+    // All that a macro writes stands at one place: the order tells more, where both have one.
+    if (d->ast_node && d->ast_node->tu_order && site.tu_order && d->ast_node->tu_index == site.tu_index)
+        return d->ast_node->tu_order < site.tu_order;
+    const SourceLocation& at = site.start_loc;
     const SourceLocation& l =
         d->ast_node ? d->ast_node->start_loc : d->location;
     return l.line < at.line || (l.line == at.line && l.column < at.column);
@@ -2676,7 +2680,7 @@ void collect_site_scope_names(const Scope* site_scope,
         }
         for (const auto& [name, decls] : s->by_name) {
             for (const Declaration* d : decls) {
-                if (declared_before(d, site.start_loc)) {
+                if (declared_before(d, site)) {
                     out.insert(name);
                     break;
                 }

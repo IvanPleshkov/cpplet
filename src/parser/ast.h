@@ -1377,6 +1377,17 @@ struct NodePayload {
     // `operator<=>` declarations so `<`, `<=`, `>`, `>=` can be
     // synthesised as siblings in the same ClassBody.
     bool is_defaulted = false;
+    // Set by `derive_comparison_ops` on the comparisons that it writes. A location cannot tell them:
+    // all that a macro writes stands where the macro is called.
+    enum class MadeComparison : std::uint8_t {
+        No,
+        Function,               // the program wrote no such function, or `bool operator==(…) = default;`
+        Body,                   // `auto operator<=>(…) = default;`: the body and the return type
+        BodyOfWrittenCategory,  // `std::strong_ordering operator<=>(…) = default;`: the body
+    };
+    MadeComparison made_comparison = MadeComparison::No;
+    // The same number, not 0, on a comparison of the program and on the functions made beside it.
+    std::uint64_t comparison_source = 0;
     // B5 marker: set on FuncDecl / FuncDef / CtorDef / CtorDecl /
     // DtorDef / DtorDecl when the source spelled a non-throwing
     // exception specification — `noexcept`, `noexcept(true)`, or
@@ -1836,6 +1847,10 @@ NodePtr wrap_token_as_node(const Token& token);
 // when a rule emits two interpretations of the same input it must copy the
 // shared children rather than alias them.
 NodePtr deep_copy(const Node& node);
+
+// Are `a` and `b` one declaration of the source: a node and its copy in an instance, or two copies? They stand at
+// one place, but so does all that a macro writes: there the order in the TU tells them apart.
+bool is_one_declaration(const Node& a, const Node& b);
 
 // Render `node` as a multi-line indented S-expression for golden tests:
 //   (FuncDef

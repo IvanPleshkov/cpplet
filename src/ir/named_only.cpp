@@ -887,7 +887,7 @@ private:
     // A class template, `of` with the head `n`, needs what its instances do.
     bool instances_need(const Node& n, const Node& of) {
         for (const auto& i : p_.registry.entries()) {
-            if (!i || !i->tree || i->tree->kind != NodeKind::ClassDecl || i.get() == &target_ || !is_same_place(of, *i->tree)) continue;
+            if (!i || !i->tree || i->tree->kind != NodeKind::ClassDecl || i.get() == &target_ || !is_one_declaration(of, *i->tree)) continue;
             const Node* const args = i->synth_args_tree.get();
             if (!args) {
                 if (with_parameters({}, n)) return true;
@@ -1035,7 +1035,7 @@ private:
             bool alone = is_last && !is_lambda && i.tree && found != p_.templates.end();
             for (std::size_t k = 0; alone && k < found->second.size(); ++k) {
                 const Node& decl = *NamedOnly::Program::declared_by(*found->second[k].decl);
-                if (is_same_place(decl, *i.tree)) own = &found->second[k];
+                if (is_one_declaration(decl, *i.tree)) own = &found->second[k];
                 // The other functions of the name are those of a call; of a class some members may
                 // be defined outside.
                 else if (!is_function(*i.tree) && !is_plain_choice(found->second[k])) alone = false;
@@ -1044,11 +1044,6 @@ private:
                              : template_needs(is_lambda ? std::string_view("__lambda_") : name)) return true;
         }
         return false;
-    }
-
-    static bool is_same_place(const Node& a, const Node& b) {
-        return a.start_loc.offset == b.start_loc.offset && a.start_loc.line == b.start_loc.line
-            && a.start_loc.column == b.start_loc.column;
     }
 
     // Some template of this name got the class, or a type made of it, for a parameter. `deduced`:
@@ -1296,7 +1291,7 @@ private:
             const Node* const params = parameters_of(*f.decl);
             if (!params) return true;
             // Of the function that is called, `relates` has seen the types.
-            if (call.callee->ast_back && is_same_place(*f.decl, *call.callee->ast_back)) continue;
+            if (call.callee->ast_back && is_one_declaration(*f.decl, *call.callee->ast_back)) continue;
             if (i >= params->children.size()) continue;
             const Node* const param = params->children[i].get();
             if (!param || param->kind == NodeKind::VariadicEllipsis) continue;

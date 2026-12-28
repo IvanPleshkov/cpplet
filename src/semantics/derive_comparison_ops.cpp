@@ -1195,6 +1195,18 @@ NodePtr build_synth_param_list(const Node& source_paramlist,
     return pl;
 }
 
+// The function that a member declaration holds, with the number that the functions made beside it get.
+Node* number_comparison(Node& member) {
+    Node* fn = &member;
+    if (member.kind == NodeKind::DeclModifierList) {
+        fn = nullptr;
+        for (auto& c : member.children)
+            if (c && (c->kind == NodeKind::FuncDecl || c->kind == NodeKind::FuncDef)) fn = c.get();
+    }
+    if (fn) fn->comparison_source = fn->serial;
+    return fn;
+}
+
 // Generate a `FuncDef` for one synthesised comparison operator. The
 // body comes from the op-specific builders above; the param list is
 // rewritten so the body can address the right-hand side via the
@@ -1220,6 +1232,8 @@ NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
     rep->keyword_id = friend_form ? KeywordId::Invalid
                                   : source.keyword_id; // const passthrough only for members.
     rep->is_defaulted = false;
+    rep->made_comparison = Node::MadeComparison::Function;
+    rep->comparison_source = source.serial;
 
     auto ret = std::make_unique<Node>();
     ret->kind = NodeKind::BuiltinType;
@@ -1458,17 +1472,7 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
         // a definition with the memberwise body, name its parameters
         // the way the siblings' bodies expect (`__rhs` / `__lhs`), and
         // pin an `auto` return type to the comparison category.
-        Node* mut_outer = body.children[pos].get();
-        Node* mut_src = mut_outer;
-        if (mut_src && mut_src->kind == NodeKind::DeclModifierList) {
-            mut_src = nullptr;
-            for (auto& c : mut_outer->children) {
-                if (c && (c->kind == NodeKind::FuncDecl
-                          || c->kind == NodeKind::FuncDef)) {
-                    mut_src = c.get();
-                }
-            }
-        }
+        Node* const mut_src = number_comparison(*body.children[pos]);
         if (mut_src && mut_src->is_defaulted
             && mut_src->children.size() >= 3 && mut_src->children[2]
             && mut_src->children[2]->kind == NodeKind::ParamList) {
@@ -1530,6 +1534,7 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
                                      arrays));
             mut_src->kind = NodeKind::FuncDef;
             mut_src->is_defaulted = false;
+            mut_src->made_comparison = auto_ret ? Node::MadeComparison::Body : Node::MadeComparison::BodyOfWrittenCategory;
         }
     }
 
@@ -1583,6 +1588,7 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
     for (auto it = user_spaceship_positions.rbegin();
          it != user_spaceship_positions.rend(); ++it) {
         const std::size_t pos = *it;
+        number_comparison(*body.children[pos]);
         const Node& outer = *body.children[pos];
         const Node& src = *unwrap_modifier_list(outer);
         const bool propagate_constexpr = source_is_constexpr(outer);
@@ -1739,11 +1745,5 @@ void derive_comparison_ops(Node& root) {
 }
 
 bool is_derived_comparison(const Node& fn) {
-    if (fn.kind != NodeKind::FuncDef || fn.children.size() < 3 || !fn.children[1] || !fn.children[2]) return false;
-    const Node& params = *fn.children[2];
-    if (fn.children[1]->kind != NodeKind::OperatorName || params.children.empty() || !params.children.back()) return false;
-    // The name that `build_synth_param_list` gives the right operand.
-    const Node& rhs = *params.children.back();
-    return rhs.children.size() > 1 && rhs.children[1] && rhs.children[1]->kind == NodeKind::NameRef
-        && rhs.children[1]->text == "__rhs";
+    return fn.kind == NodeKind::FuncDef && fn.made_comparison != Node::MadeComparison::No;
 }

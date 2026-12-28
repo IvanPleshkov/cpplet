@@ -5399,7 +5399,7 @@ void append_exact(const Node& n, std::string& out) {
         flags = flags * 2 + flag;
     append_values(out, n.kind, n.start_loc.offset, n.start_loc.line, n.start_loc.column, n.end_loc.offset, n.tu_order,
                   n.tu_index, n.lambda_pointer_conversion, n.float_wide ? 1 : 0, n.deleted_reason.size(),
-                  n.keyword_id, n.punct_id, n.int_value, n.float_value, n.type_modifiers, n.int_literal_form,
+                  n.keyword_id, n.punct_id, n.made_comparison, n.comparison_source, n.int_value, n.float_value, n.type_modifiers, n.int_literal_form,
                   n.resolved_decl, n.requires_definition_scope, n.ordinary_lookup_scope, n.decltype_definition_scope,
                   n.rewritten_zero_cmp, n.excess_template_args_accepted, n.arrow_chain_error, n.captured_as,
                   n.text.size(), n.ud_suffix.size(), n.children.size(), flags);

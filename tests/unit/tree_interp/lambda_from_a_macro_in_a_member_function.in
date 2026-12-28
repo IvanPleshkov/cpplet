@@ -1,0 +1,27 @@
+// A lambda in a member function: which name hides a member, where one macro writes all.
+using Order = char;
+struct S {
+    int n = 5; static constexpr int c = 6; enum { e = 7 }; using A = char; int m() const { return 8; }
+#define HIDE static int n = 1; constexpr int c = 2; enum { e = 3 }; using A = int; auto l = [&] { return n * 1000 + c * 100 + e * 10 + int(sizeof(A)); }; return l();
+#define AFTER auto l = [&] { return n * 1000 + c * 100 + e * 10 + int(sizeof(A)); }; static int n = 1; constexpr int c = 2; enum { e = 3 }; using A = int; return l() + n + c + e + int(sizeof(A));
+#define TYPES auto l = [] { return int(sizeof(Order)); }; using Order = long long; auto k = [] { return int(sizeof(Order)); }; return l() * 10 + k();
+    int hide() { HIDE }
+    int after() { AFTER }
+    int types() { TYPES }
+    int hide_out(); int after_out();
+};
+int S::hide_out() { HIDE }
+int S::after_out() { AFTER }
+template <class T> struct V { int n = 5; static constexpr int c = 6; enum { e = 7 }; using A = char; int hide() { HIDE } int after() { AFTER } int types() { TYPES } };
+int main() {
+    S s; V<int> v;
+    if (s.hide() != 1234) return 50;
+    if (s.after() != 5671 + 10) return 51;
+    if (s.types() != 18) return 52;
+    if (s.hide_out() != 1234) return 53;
+    if (s.after_out() != 5671 + 10) return 54;
+    if (v.hide() != 1234) return 55;
+    if (v.after() != 5671 + 10) return 56;
+    if (v.types() != 18) return 57;
+    return 42;
+}

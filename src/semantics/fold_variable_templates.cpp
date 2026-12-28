@@ -5688,10 +5688,7 @@ bool step_is_no_member_of(const PathStep& step, std::string_view owner) {
 // Is one of the two class templates the copy of the other that an instance
 // of the enclosing class holds? The class itself is compared by the caller.
 bool copies_of_one_template(const Declaration& a, const Declaration& b) {
-    return a.name == b.name && a.ast_node && b.ast_node
-        && a.ast_node->start_loc.offset == b.ast_node->start_loc.offset
-        && a.ast_node->start_loc.line == b.ast_node->start_loc.line
-        && a.ast_node->start_loc.column == b.ast_node->start_loc.column;
+    return a.name == b.name && a.ast_node && b.ast_node && is_one_declaration(*a.ast_node, *b.ast_node);
 }
 
 // #3337 — does an explicit specialisation filed in

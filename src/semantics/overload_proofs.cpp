@@ -1215,11 +1215,8 @@ std::optional<bool> declared_nothrow(const Declaration& d, SymbolTable& st, cons
                                      std::optional<std::size_t> given) {
     const Node* const fn = d.ast_node && d.ast_node->kind == NodeKind::TemplateDecl
         ? template_wrapped_decl(*d.ast_node) : d.ast_node;
-    if (!fn || d.is_compiler_builtin || defaulted_without_exception_spec(*fn)) return std::nullopt;
-    // The body made for a defaulted comparison stands where its declaration starts.
-    const Node* const body = fn->kind == NodeKind::FuncDef && !fn->children.empty() ? fn->children.back().get() : nullptr;
-    if (body && std::tie(body->start_loc.line, body->start_loc.column)
-                <= std::tie(fn->start_loc.line, fn->start_loc.column)) return std::nullopt;
+    if (!fn || d.is_compiler_builtin || defaulted_without_exception_spec(*fn)
+        || fn->made_comparison != Node::MadeComparison::No) return std::nullopt;
     // The condition of a template is that of the specialization ([except.spec]/13), which only the pick names.
     const Node* const spec = !picked && (d.is_template || d.template_decl_node) ? semantics::exception_spec_of(*fn) : nullptr;
     if (spec && spec->keyword_id == KeywordId::Invalid && !spec->children.empty()) return std::nullopt;

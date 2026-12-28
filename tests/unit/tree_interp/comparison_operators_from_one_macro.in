@@ -1,0 +1,64 @@
+// All that a macro writes stands at one place. Which of two operators the program declares, and which the
+// compiler makes beside a comparison, is not told by a location.
+#include <compare>
+int calls = 0;
+struct R { int v; };
+#define MEMBERS(op, sign) bool operator op(const R& r) const { calls += sign; return v op r.v; }
+struct M { int v; MEMBERS(==, 1) MEMBERS(!=, 100) MEMBERS(<, 1000) MEMBERS(>=, 10000) };
+#define FRIENDS(op, sign) friend bool operator op(const F& a, const R& r) { calls += sign; return a.v op r.v; }
+struct F { int v; FRIENDS(==, 1) FRIENDS(!=, 100) FRIENDS(<, 1000) FRIENDS(>=, 10000) };
+struct G { int v; };
+#define FREE(op, sign) bool operator op(const G& a, const R& r) { calls += sign; return a.v op r.v; }
+FREE(==, 1) FREE(!=, 100) FREE(<, 1000) FREE(>=, 10000)
+struct T { int v; };
+#define TEMPLATES(op, sign) template <class A> bool operator op(const T& a, const A& r) { calls += sign; return a.v op r.v; }
+TEMPLATES(==, 1) TEMPLATES(!=, 100) TEMPLATES(<, 1000) TEMPLATES(>=, 10000)
+#define MT(op, sign) template <class A> bool operator op(const A& r) const { calls += sign; return v op r.v; }
+struct N { int v; MT(==, 1) MT(!=, 100) MT(<, 1000) MT(>=, 10000) };
+template <class X> struct CT { X v; MT(==, 1) MT(!=, 100) MT(<, 1000) MT(>=, 10000) };
+enum class E { a, b };
+#define ENUM(op, sign) bool operator op(E x, R r) { calls += sign; return int(x) op r.v; }
+ENUM(==, 1) ENUM(!=, 100) ENUM(<, 1000) ENUM(>=, 10000)
+template <class X> int check(X x, int base) {
+    calls = 0; if (x == R{1}) return base; if (calls != 1) return base + 1;
+    calls = 0; if (!(x != R{1})) return base + 2; if (calls != 100) return base + 3;
+    calls = 0; if (!(x < R{1})) return base + 4; if (calls != 1000) return base + 5;
+    calls = 0; if (x >= R{1}) return base + 6; if (calls != 10000) return base + 7;
+    return 0;
+}
+int failed = 0;
+template <typename L> struct Lhs {
+    const L& l;
+#define OP(op) template <typename A> void operator op(const A& r) const { rep(static_cast<bool>(l op r)); }
+    OP(==) OP(!=)
+    void rep(bool ok) const { if (!ok) ++failed; }
+};
+#define PAIR(N) struct N { int v; bool operator==(const N& o) const { calls += 1; return v == o.v; } bool operator!=(const N& o) const { calls += 100; return v != o.v; } };
+#define THREE(N) struct N { int v; std::strong_ordering operator<=>(const N& o) const { calls += 1; return v <=> o.v; } bool operator<(const N& o) const { calls += 100; return v < o.v; } bool operator==(const N&) const = default; };
+#define WAY(N) struct N { int v; std::strong_ordering operator<=>(const N& o) const { calls += 1; return v <=> o.v; } bool operator==(const N& o) const { calls += 10; return v == o.v; } };
+#define FROM(N, O) struct N { int v; N(int i) : v(i) {} N(const O& o) : v(o.v) {} friend bool operator==(const N& a, const N& b) { calls += 1; return a.v == b.v; } friend bool operator!=(const N& a, const N& b) { calls += 100; return a.v != b.v; } };
+PAIR(P) PAIR(Q) THREE(Three) WAY(W) FROM(X, P) FROM(Y, Q)
+#define IN_SPACE(N, k) namespace N { struct S { int v; }; inline int operator==(S, S) { return k; } inline int operator!=(S, S) { return k + 1; } inline int operator<(S, S) { return k + 2; } }
+IN_SPACE(one, 10) IN_SPACE(two, 20)
+int main() {
+    if (int r = check(M{0}, 50)) return r;
+    if (int r = check(F{0}, 58)) return r;
+    if (int r = check(G{0}, 66)) return r;
+    if (int r = check(T{0}, 74)) return r;
+    if (int r = check(N{0}, 82)) return r;
+    if (int r = check(CT<int>{0}, 90)) return r;
+    if (int r = check(E::a, 98)) return r;
+    M m{0}; calls = 0; if (!(m != R{1}) || calls != 100) return 106;
+    N n{0}; calls = 0; if (!(n != R{1}) || calls != 100) return 107;
+    G g{0}; calls = 0; if (!(g != R{1}) || calls != 100) return 108;
+    E e = E::a; calls = 0; if (!(e != R{1}) || calls != 100) return 109;
+    int a = 6; Lhs<int> l{a}; l == 6; if (failed != 0) return 48; l != 6; if (failed != 1) return 49;
+    P p{1}, p2{2}; calls = 0; if (p == p2 || calls != 1) return 110; calls = 0; if (!(p != p2) || calls != 100) return 111;
+    Three t{1}, t2{2}; calls = 0; if (!(t < t2) || calls != 100) return 112; calls = 0; if (t > t2 || calls != 1) return 113; if (t == t2 || !(t != t2)) return 114;
+    W w{1}, w2{2}; calls = 0; if (!(w < w2) || calls != 1) return 115; calls = 0; if (!(w != w2) || calls != 10) return 116;
+    X x(1); calls = 0; if (x != p || calls != 100) return 117; Y y(1); calls = 0; if (!(y != Q{2}) || calls != 100) return 118;
+    if ((one::S{} == one::S{}) != 10 || (two::S{} == two::S{}) != 20) return 119;
+    if ((one::S{} != one::S{}) != 11 || (two::S{} != two::S{}) != 21) return 120;
+    if ((one::S{} < one::S{}) != 12 || (two::S{} < two::S{}) != 22) return 121;
+    return 42;
+}

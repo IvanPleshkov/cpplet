@@ -1,0 +1,34 @@
+// Two overloads of one name from one macro stand at one place of the source. An instance has both.
+#define TWO int f(int) const { return 1; } int f(long) const { return 2; } int operator+(int) const { return 3; } int operator+(long) const { return 4; } int operator()(int) const { return 5; } int operator()(long) const { return 6; } int operator[](int) const { return 7; } int operator[](long) const { return 8; }
+#define TWOT template <class X> int g(X) const { return 1; } template <class X> int g(X*) const { return 2; } template <class X> int operator*(X) const { return 3; } template <class X> int operator*(X*) const { return 4; }
+#define CT(N) N(int) : k(1) {} N(long) : k(2) {} N(const char*) : k(3) {}
+struct S { TWO TWOT };
+template <class T> struct V { TWO TWOT T t; };
+template <class T> struct C { int k; CT(C) };
+struct D { int k; CT(D) };
+template <class T> struct B : V<T> {};
+#define FREE template <class T> int h(T) { return 1; } template <class T> int h(T*) { return 2; } int h2(int) { return 3; } int h2(long) { return 4; } template <class T> int operator-(V<T>, int) { return 5; } template <class T> int operator-(V<T>, long) { return 6; }
+FREE
+template <class A> int all(const A& a) {
+    int* p = nullptr;
+    if (a.f(1) != 1 || a.f(1L) != 2) return 1;
+    if (a + 1 != 3 || a + 1L != 4) return 2;
+    if (a(1) != 5 || a(1L) != 6) return 3;
+    if (a[1] != 7 || a[1L] != 8) return 4;
+    if (a.g(1) != 1 || a.g(p) != 2) return 5;
+    if (a * 1 != 3 || a * p != 4) return 6;
+    return 0;
+}
+int main() {
+    if (int r = all(S{})) return 50 + r;
+    if (int r = all(V<int>{})) return 60 + r;
+    if (int r = all(B<int>{})) return 70 + r;
+    V<char> v{}; int* p = nullptr;
+    if (v.f(1) != 1 || v.f(1L) != 2 || v + 1 != 3 || v + 1L != 4) return 80;
+    if (v(1) != 5 || v(1L) != 6 || v[1] != 7 || v[1L] != 8) return 81;
+    if (v.g(1) != 1 || v.g(p) != 2 || v * 1 != 3 || v * p != 4) return 82;
+    if (C<int>(1).k != 1 || C<int>(1L).k != 2 || C<int>("").k != 3 || D(1).k != 1 || D(1L).k != 2 || D("").k != 3) return 83;
+    if (h(1) != 1 || h(p) != 2 || h2(1) != 3 || h2(1L) != 4) return 84;
+    if (v - 1 != 5 || v - 1L != 6) return 85;
+    return 42;
+}

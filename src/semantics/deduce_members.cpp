@@ -734,15 +734,12 @@ NodePtr substitute_member_ret(const Declaration& member,
         const Node* slot = nullptr;
         int matches = 0;
         if (const auto* cands = inst_scope->find_direct(member.name)) {
-            const SourceLocation& at = member.ast_node->start_loc;
             for (const Declaration* d : *cands) {
                 const Node* fn = d ? d->ast_node : nullptr;
                 if (!fn || d->is_template
                     || (fn->kind != NodeKind::FuncDef
                         && fn->kind != NodeKind::FuncDecl)
-                    || fn->start_loc.offset != at.offset
-                    || fn->start_loc.line != at.line
-                    || fn->start_loc.column != at.column
+                    || !is_one_declaration(*fn, *member.ast_node)
                     || fn->children.empty() || !fn->children[0]) {
                     continue;
                 }

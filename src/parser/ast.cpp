@@ -63,6 +63,14 @@ void stamp_tu_order(Node& root) {
     }
 }
 
+bool is_one_declaration(const Node& a, const Node& b) {
+    if (a.start_loc.offset != b.start_loc.offset || a.start_loc.line != b.start_loc.line
+        || a.start_loc.column != b.start_loc.column) return false;
+    // The orders of two TUs, of a node that a pass has made and of a template and its function say nothing.
+    return !a.tu_order || !b.tu_order || a.tu_index != b.tu_index || a.tu_order == b.tu_order
+        || (a.kind == NodeKind::TemplateDecl) != (b.kind == NodeKind::TemplateDecl);
+}
+
 // #798: TU identity. Iterative for the same reason `stamp_tu_order` is.
 void stamp_tu_index(Node& root, std::uint32_t index) {
     std::vector<Node*> stack{&root};

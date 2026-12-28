@@ -1,0 +1,35 @@
+// Constructors, conversions, nested templates and friends in class templates, two from one macro.
+#include <type_traits>
+#define CT(N) N(int) : k(1) {} N(long) : k(2) {} template <class X> N(X*) : k(3) {} template <class X> N(X&) : k(4) {}
+template <class T> struct C { int k; CT(C) };
+#define CONV operator int() const { return 1; } operator long() const { return 2; } explicit operator bool() const { return true; }
+template <class T> struct O { CONV };
+#define NEST template <class U> struct In { int g(U) const { return 1; } int g(U*) const { return 2; } }; template <class U> struct Jn { int g(U) const { return 3; } }; In<T> a; Jn<T> b;
+template <class T> struct Out { NEST };
+#define FR friend int fr(W a, T) { return 1; } friend int fr(W a, T*) { return 2; } friend int operator%(W, T) { return 3; } friend int operator%(W, T*) { return 4; }
+template <class T> struct W { FR };
+#define ST static int s(int) { return 1; } static int s(char) { return 2; } static constexpr int c1 = 5; static constexpr int c2 = 6; using A = int; using B = char;
+template <class T> struct S { ST };
+#define RET decltype(T{} + 1) r(int) const { return 1; } decltype(T{} + 1L) r(long) const { return 2; } auto r2(int) const -> decltype(T{}) { return 3; } auto r2(long) const -> decltype(T{} + 1L) { return 4; }
+template <class T> struct R { RET };
+#define ASG N& operator=(int) { k = 1; return *this; } N& operator=(long) { k = 2; return *this; } N& operator=(const N&) { k = 3; return *this; } N& operator=(N&&) { k = 4; return *this; } N& operator+=(int) { k = 5; return *this; } N& operator+=(long) { k = 6; return *this; }
+template <class T> struct N { int k = 0; ASG };
+#define OUT int o(int); int o(long);
+template <class T> struct D { OUT };
+template <class T> int D<T>::o(int) { return 1; }
+template <class T> int D<T>::o(long) { return 2; }
+template <class A> int late(A) { A x; x = 1; if (x.k != 1) return 1; x = 1L; if (x.k != 2) return 2; A y; x = y; if (x.k != 3) return 3; x = A{}; if (x.k != 4) return 4; x += 1; if (x.k != 5) return 5; x += 1L; if (x.k != 6) return 6; return 0; }
+int main() {
+    int i = 0; char ch = 'a';
+    if (C<int>(1).k != 1 || C<int>(1L).k != 2 || C<int>(&i).k != 3 || C<int>(ch).k != 4) return 50;
+    O<int> o; if (static_cast<int>(o) != 1 || static_cast<long>(o) != 2 || !o) return 51;
+    long l = o; int j = o; if (l != 2 || j != 1) return 52;
+    Out<int> t; if (t.a.g(1) != 1 || t.a.g(&i) != 2 || t.b.g(1) != 3) return 53;
+    W<int> w; if (fr(w, 1) != 1 || fr(w, &i) != 2 || w % 1 != 3 || w % &i != 4) return 54;
+    if (S<int>::s(1) != 1 || S<int>::s('a') != 2 || S<int>::c1 != 5 || S<int>::c2 != 6 || sizeof(S<int>::B) != 1 || !std::is_same_v<S<int>::A, int>) return 55;
+    R<int> r; if (r.r(1) != 1 || r.r(1L) != 2 || r.r2(1) != 3 || r.r2(1L) != 4) return 56;
+    static_assert(std::is_same_v<decltype(r.r(1L)), long> && std::is_same_v<decltype(r.r(1)), int> && std::is_same_v<decltype(r.r2(1L)), long>);
+    if (int e = late(N<int>{})) return 60 + e;
+    D<int> d; if (d.o(1) != 1 || d.o(1L) != 2) return 57;
+    return 42;
+}

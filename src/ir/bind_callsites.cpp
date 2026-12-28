@@ -249,7 +249,6 @@ std::string declarator_shape(const Node* t) {
 // elsewhere) — the callers keep their fallbacks.
 static Function* method_cloned_from(Class* cls, std::string_view name,
                                     const Node& pinned) {
-    const SourceLocation& pin_loc = pinned.start_loc;
     std::vector<Class*> level{cls};
     std::unordered_set<Class*> seen{cls};
     while (!level.empty()) {
@@ -258,11 +257,7 @@ static Function* method_cloned_from(Class* cls, std::string_view name,
             for (Function* m : c->methods) {
                 if (m->name != name || m->owning_class != c) continue;
                 if (!m->ast_back) continue;
-                const SourceLocation& ml = m->ast_back->start_loc;
-                if (ml.offset == pin_loc.offset && ml.line == pin_loc.line
-                    && ml.column == pin_loc.column) {
-                    return m;
-                }
+                if (is_one_declaration(*m->ast_back, pinned)) return m;
             }
             for (Class* b : c->bases) {
                 if (b && seen.insert(b).second) next.push_back(b);

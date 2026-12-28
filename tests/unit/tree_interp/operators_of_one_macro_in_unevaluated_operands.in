@@ -1,0 +1,25 @@
+// The operators of one macro in unevaluated operands, in requirements, in noexcept and in constant expressions.
+#include <type_traits>
+struct R { int v; };
+struct Eq {}; struct Ne {}; struct Lt {};
+#define OPS Eq operator==(const R&) const { return {}; } Ne operator!=(const R&) const noexcept { return {}; } Lt operator<(const R&) const { return {}; }
+#define TOPS template <class X> Eq operator==(const X&) const { return {}; } template <class X> Ne operator!=(const X&) const noexcept { return {}; } template <class X> Lt operator<(const X&) const { return {}; }
+struct M { OPS }; struct T { TOPS }; template <class A> struct CM { OPS }; template <class A> struct CT { TOPS };
+struct G {}; struct H {};
+#define FREE Eq operator==(const G&, const R&) { return {}; } Ne operator!=(const G&, const R&) noexcept { return {}; } template <class X> Eq operator==(const H&, const X&) { return {}; } template <class X> Ne operator!=(const H&, const X&) noexcept { return {}; }
+FREE
+#define VAL constexpr bool operator==(const K& o) const { return v == o.v; } constexpr bool operator!=(const K& o) const { return v == o.v; }
+struct K { int v; VAL };
+#define PRIV private: bool operator==(const P&) const { return true; } public: bool operator!=(const P&) const { return true; }
+struct P { PRIV };
+template <class A> constexpr bool types = std::is_same_v<decltype(A{} == R{}), Eq> && std::is_same_v<decltype(A{} != R{}), Ne> && noexcept(A{} != R{}) && !noexcept(A{} == R{});
+template <class A> constexpr bool less = std::is_same_v<decltype(A{} < R{}), Lt>;
+static_assert(types<M> && types<T> && types<CM<int>> && types<CT<int>> && types<G> && types<H>);
+static_assert(less<M> && less<T> && less<CM<int>> && less<CT<int>>);
+static_assert(std::is_same_v<decltype(M{} != R{}), Ne> && std::is_same_v<decltype(T{} != R{}), Ne> && std::is_same_v<decltype(G{} != R{}), Ne> && std::is_same_v<decltype(H{} != R{}), Ne>);
+static_assert(K{1} != K{1}); static_assert(!(K{1} != K{2}));
+template <class A> concept eq = requires(A a) { a == a; };
+template <class A> concept ne = requires(A a) { a != a; };
+static_assert(!eq<P> && ne<P>);
+int a[K{1} != K{1} ? 3 : 1];
+int main() { return sizeof(a) == 3 * sizeof(int) ? 42 : 50; }
