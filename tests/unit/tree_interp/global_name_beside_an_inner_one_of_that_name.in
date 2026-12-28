@@ -1,0 +1,28 @@
+// [basic.lookup.qual.general]: `::util::str` is the one of the file, whatever `util` the namespace around the call has.
+namespace util { int str(int x) { return x * 100; } }
+struct Shape { static int count() { return 3; } static const int sides = 4; };
+struct Base { virtual int n() { return 5; } virtual ~Base() = default; };
+template <class T> struct Box { static int size() { return 7; } };
+namespace game {
+namespace util { int str(int x) { return x; } template <class T> int two(T x) { return x * 2; } }
+struct Shape { static int count() { return 30; } static const int sides = 8; };
+template <class T> struct Box { static int size() { return 70; } };
+int inner() { return util::str(1); }
+int global() { return ::util::str(1); }
+int shapes() { return Shape::count() + ::Shape::count(); }
+int sides() { return Shape::sides * 10 + ::Shape::sides; }
+struct Base : ::Base { int n() override { return ::Base::n() * 10 + 4; } };
+template <class T> int through(T x) { return ::util::str(x) + util::str(x) + ::Box<T>::size() + Box<T>::size(); }
+template <class T> using R = decltype(::util::str(T()));
+int own() { return ::game::util::str(9) + game::util::two(4); }
+}
+int main() {
+    if (game::inner() != 1 || game::global() != 100) return 50;
+    if (game::shapes() != 33) return 51;
+    if (game::sides() != 84) return 52;
+    game::Base b;
+    if (b.n() != 54 || static_cast<Base&>(b).n() != 54 || b.::Base::n() != 5) return 53;
+    if (game::through(2) != 200 + 2 + 7 + 70) return 54;
+    if (!__is_same(game::R<int>, int)) return 55;
+    return game::own() == 17 ? 42 : 56;
+}
