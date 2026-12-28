@@ -1,0 +1,49 @@
+// A constexpr variable of a function has its declared type in a static_assert, not the type of its initializer.
+struct A { double v; constexpr A(double k) : v(k) {} constexpr operator int() const { return 7; } };
+struct B { double v; constexpr B(const A& a) : v(a.v * 2) {} };
+struct D : A { constexpr D(int k) : A(k) {} int z = 5; };
+template <class S> struct Q {
+    double v;
+    constexpr explicit Q(double k) : v(k) {}
+    template <class S2> constexpr Q(const Q<S2>& o) : v(o.v * 2) {}
+};
+enum E : unsigned char { e1 = 1, e2 = 200 };
+template <class T> constexpr int half_of_seven() {
+    constexpr T d = 7;
+    static_assert(d / 2 == (sizeof(T) == sizeof(double) ? 3.5 : 3));
+    return static_cast<int>(d / 2 * 2);
+}
+int main() {
+    constexpr int k = 2.7;
+    static_assert(k == 2 && k * 2 == 4);
+    constexpr unsigned u = -1;
+    static_assert(u > 0 && u + 1 == 0);
+    constexpr unsigned char c = 300;
+    static_assert(c == 44);
+    constexpr double d = 7;
+    static_assert(d / 2 == 3.5);
+    constexpr long long big = 1 << 20;
+    static_assert(big * big == (1LL << 40));
+    constexpr bool b = 5;
+    static_assert(b == true && b + b == 2);
+    constexpr float f = 0.1;
+    static_assert(f != 0.1);
+    constexpr int e = e2;
+    static_assert(e + e == 400);
+    constexpr const char* s = "abc";
+    static_assert(s[1] == 'b');
+    constexpr A a(90.0);
+    constexpr B braced{a}, parens(a), copied = a;
+    static_assert(braced.v == 180.0 && parens.v == 180.0 && copied.v == 180.0);
+    constexpr int seven = a;
+    static_assert(seven == 7);
+    constexpr D derived(3);
+    constexpr A sliced = derived;
+    static_assert(sliced.v == 3 && sizeof(sliced) == sizeof(A));
+    constexpr Q<int> q(90.0);
+    constexpr Q<char> converted = q, same(Q<char>(4.0));
+    static_assert(converted.v == 180.0 && same.v == 4.0);
+    if (half_of_seven<double>() != 7 || half_of_seven<int>() != 6) return 50;
+    if (d / 2 != 3.5 || k != 2 || converted.v != 180.0 || copied.v != 180.0) return 51;
+    return 42;
+}

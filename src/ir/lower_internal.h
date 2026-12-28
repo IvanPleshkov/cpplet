@@ -2234,6 +2234,8 @@ private:
     // static_assert(*begin == 'a');` where the chain through `sv`'s
     // init repeatedly re-enters through the same Declaration*.
     void substitute_constexpr_locals_impl(Node& cond, std::unordered_set<const Declaration*>& in_progress);
+    // The value of `T v = init;`, written as an expression: `init` converted to `T`, where the two types differ.
+    NodePtr value_of_declared_type(const Node& type, const Node& init, NodePtr value);
 
     IrNodePtr lower_stmt(const Node& n);
 

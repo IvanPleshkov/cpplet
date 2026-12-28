@@ -2825,6 +2825,48 @@ GlobalVar* Lowerer::const_local_array(const Declaration& d,
     return object;
 }
 
+// Contract in lower_internal.h.
+NodePtr Lowerer::value_of_declared_type(const Node& type, const Node& init, NodePtr value) {
+    const TypePtr declared = lower_type(type);
+    if (!declared || !value) return value;
+    const bool arithmetic = (declared->kind == TypeKind::Bool || declared->kind == TypeKind::Int
+                             || declared->kind == TypeKind::Float) && !declared->enum_of;
+    if (!arithmetic && declared->kind != TypeKind::Struct) return value;
+    if (arithmetic && init.kind == NodeKind::BoolLit && declared->kind == TypeKind::Bool) return value;
+    if (arithmetic && literal_type(init) == declared) return value;
+    if (declared->kind == TypeKind::Struct) {
+        const NodePtr written = infer_type(init, st_, current_scope_);
+        const Node* of = written.get();
+        while (of && (of->kind == NodeKind::ReferenceType || of->kind == NodeKind::QualifiedType)
+               && !of->children.empty()) of = of->children[0].get();
+        const TypePtr given = of ? lower_type(*of) : TypePtr{};
+        const bool differs = given
+            && (given->kind == TypeKind::Struct ? given->class_def && given->class_def != declared->class_def
+                                                : given->kind == TypeKind::Bool || given->kind == TypeKind::Int
+                                                      || given->kind == TypeKind::Float || given->kind == TypeKind::Pointer);
+        if (!differs) return value;
+    }
+    auto converted = std::make_unique<Node>();
+    converted->start_loc = init.start_loc;
+    converted->end_loc = init.end_loc;
+    const Node& bare = type.kind == NodeKind::QualifiedType && !type.children.empty() && type.children[0]
+        ? *type.children[0] : type;
+    converted->children.push_back(deep_copy(bare));
+    if (arithmetic) {
+        converted->kind = NodeKind::CastExpr;
+        converted->children.push_back(std::move(value));
+        return converted;
+    }
+    converted->kind = NodeKind::CallExpr;
+    auto args = std::make_unique<Node>();
+    args->kind = NodeKind::ArgList;
+    args->start_loc = init.start_loc;
+    args->end_loc = init.end_loc;
+    args->children.push_back(std::move(value));
+    converted->children.push_back(std::move(args));
+    return converted;
+}
+
 // Visited-set guard prevents runaway recursion when a constexpr
 // local's initializer references another (already-being-expanded)
 // constexpr local — e.g. `constexpr auto begin = sv.begin();
@@ -2987,7 +3029,7 @@ void Lowerer::substitute_constexpr_locals_impl(
             && var_ty.children[0]->kind == NodeKind::NameRef
             && var_ty.children[0]->text == "initializer_list";
         if (single_copy) {
-            replacement = deep_copy(*single_copy);
+            replacement = value_of_declared_type(*vd->children[0], *single_copy, deep_copy(*single_copy));
         } else if (var_is_array || var_is_init_list) {
             replacement = deep_copy(*init);
             folded_il_local = var_is_init_list;
@@ -3048,7 +3090,8 @@ void Lowerer::substitute_constexpr_locals_impl(
         replacement->children.push_back(deep_copy(*vd->children[0]));
         replacement->children.push_back(std::move(args));
     } else {
-        replacement = deep_copy(*init);
+        replacement = vd->children.empty() || !vd->children[0]
+            ? deep_copy(*init) : value_of_declared_type(*vd->children[0], *init, deep_copy(*init));
     }
     in_progress.insert(d);
     substitute_constexpr_locals_impl(*replacement, in_progress);
